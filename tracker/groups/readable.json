@@ -21,6 +21,13 @@
       "title": "Address arithmetic into a typed array prints as indexing",
       "detail": "Owner (2026-11-28) finish line (docs/factory.md, Goal). Some accesses into a typed array still build the address by hand: Ref::<[Evolution; 5]>::new(i << 3 + (species*5 << 3) + 0x832531c).idx(0).method() where pret has gEvolutionTable[species][i].method. Fold scaled sums onto a typed base as .idx() chains. Done when loads and stores by raw or hand-built address fall in the leftover counts on Emerald, Metroid (held out) doesn't rise, and both native route checks pass.",
       "needs": ["readable/leftover-counts"]
+    },
+    {
+      "id": "readable/pass",
+      "title": "june reads ten Emerald functions beside pret's C and passes",
+      "kind": "gate",
+      "detail": "Owner (2026-11-28): the finish line (docs/factory.md, Goal). With the leftover counts low enough to set bars, an agent picks ten Emerald functions (a mix of sizes; half of them chosen at random) and shows each lift beside pret's C. june passes when she'd as soon edit the lift as the C. Bars for the counts are set with june from the first measurements, not before.",
+      "needs": ["readable/leftover-counts"]
     }
   ]
 }
