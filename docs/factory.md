@@ -55,7 +55,9 @@ native route checks keep passing. Done when june passes the gate
 picked at random. The bars for the counts are set with her from the first
 measurements.
 **After it:** names and types recovered from the lift alone, for games
-with no decomp, scored against pret with its names hidden.
+with no decomp, scored against pret with its names hidden. It's defined
+with june when `readable/pass` passes, not before: this line shows how to
+measure readability, and the next one's oracle depends on that.
 
 **Worth the tokens because:** the work is many similar, separately checkable steps (one screen feature,
 one test ROM, one game checkpoint), and mGBA judges each without june.
