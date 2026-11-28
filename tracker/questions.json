@@ -2163,7 +2163,13 @@
         "by": "485d4a85",
         "host": "quack"
       },
-      "answer": null
+      "answer": {
+        "key": "a",
+        "by": "owner",
+        "via": "f12b0d66",
+        "at": "2026-11-28T17:31:58Z",
+        "decision": "d/llm-signatures"
+      }
     },
     {
       "id": "q/llm-call-forms",

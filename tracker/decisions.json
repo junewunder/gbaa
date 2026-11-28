@@ -1675,6 +1675,15 @@
       "by": "96b9b809",
       "at": "2026-11-27T23:00:51Z",
       "scope": ["native/*"]
+    },
+    {
+      "id": "d/llm-signatures",
+      "title": "May an LLM pass change a function's signature: Yes, through a per-game prototype file",
+      "why": "the LLM writes mods/<game>/protos.toml, which the lift uses as it uses the names files' prototypes (winning over them), still refused where the summaries prove a read; every caller changes at the next lift; a stand-in may take that shape; builds {unit:native/lift-proto-overrides}",
+      "by": "owner",
+      "at": "2026-11-28T17:31:58Z",
+      "question": "q/llm-signatures",
+      "via": "f12b0d66"
     }
   ]
 }
