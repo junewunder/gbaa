@@ -4618,3 +4618,4 @@
 {"at":"2026-11-28T17:56:36Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"add-group","text":"new group: Emerald's lift reads like pret's C"}
 {"at":"2026-11-28T17:56:38Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"add-unit","id":"readable/leftover-counts","text":"new unit: pret-score counts the lift's machine leftovers per function"}
 {"at":"2026-11-28T17:56:53Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"add-unit","id":"readable/jump-table-cases","text":"new unit: Jump-table switches match on case values, not code addresses"}
+{"at":"2026-11-28T17:56:55Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"add-unit","id":"readable/index-fold","text":"new unit: Address arithmetic into a typed array prints as indexing"}
