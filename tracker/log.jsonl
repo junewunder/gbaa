@@ -4627,3 +4627,4 @@
 {"at":"2026-11-28T17:57:23Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-helper-auto","text":"Repeats past a bar print as generated helpers: renamed from native/lift-helper-auto"}
 {"at":"2026-11-28T17:57:25Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-pointer-returns","text":"A result that holds a pointer returns Ref<T>: renamed from native/lift-pointer-returns"}
 {"at":"2026-11-28T17:57:28Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-lend-null-index","text":"Borrowed pointers kept on a null check or an index: renamed from native/lift-lend-null-index"}
+{"at":"2026-11-28T17:57:30Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/names-stack-pieces","text":"A stack struct in DWARF pieces gets its names-file slot: renamed from native/names-stack-pieces"}
