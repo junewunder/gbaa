@@ -1684,6 +1684,14 @@
       "at": "2026-11-28T17:31:58Z",
       "question": "q/llm-signatures",
       "via": "f12b0d66"
+    },
+    {
+      "id": "d/readability-rules-are-tuned-on-emerald-metroid",
+      "title": "Readability rules are tuned on Emerald; Metroid is held out",
+      "why": "june, 2026-11-28: the goal is general lifter rules, not an Emerald port. Units look at Emerald's functions only; Metroid's are scored, never read while designing a rule. A rule that helps Emerald and not Metroid is overfitting.",
+      "by": "owner",
+      "at": "2026-11-28T17:57:52Z",
+      "scope": ["group:readable"]
     }
   ]
 }
