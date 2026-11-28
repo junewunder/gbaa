@@ -39,6 +39,24 @@ june)"): lean codegen (done), then structured codegen that still matches
 exactly (the `structured` group, ending at june's gate), and only then more
 ROMs than Emerald. Don't start other games before that gate passes.
 
+**Current finish line** (june, 2026-11-28; the `readable` group):
+Emerald's native lift reads like pret's C, from general lifter rules.
+pret's names, types and prototypes are given; the lift's printing is what's
+judged. The goal is not a hand-made Rust Emerald: no Emerald-only rules,
+and Emerald stand-ins don't count as progress. The yardstick is
+`just pret-score`'s per-function count of machine leftovers against pret's
+C (register-named locals, sp arithmetic, raw-address loads and stores,
+labelled blocks, matches on code addresses, pointer copies, casts the C
+lacks), with no LLM judge for now. Rules are designed looking at Emerald
+only; Metroid is held out, scored but never read while designing a rule,
+and a rule that helps Emerald but not Metroid is overfitting. Both games'
+native route checks keep passing. Done when june passes the gate
+`readable/pass`: ten Emerald functions read beside pret's C, half of them
+picked at random. The bars for the counts are set with her from the first
+measurements.
+**After it:** names and types recovered from the lift alone, for games
+with no decomp, scored against pret with its names hidden.
+
 **Worth the tokens because:** the work is many similar, separately checkable steps (one screen feature,
 one test ROM, one game checkpoint), and mGBA judges each without june.
 
