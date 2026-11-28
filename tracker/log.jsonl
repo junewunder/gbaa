@@ -4632,3 +4632,4 @@
 {"at":"2026-11-28T17:57:34Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-unread-addr-sums","text":"Typed pointers' addr() sums nothing reads leave the lift: renamed from native/lift-unread-addr-sums"}
 {"at":"2026-11-28T17:57:36Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-signed-loads","text":"Loads of signed C fields print as i32: renamed from native/lift-signed-loads"}
 {"at":"2026-11-28T17:57:39Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-signed-registers","text":"Register locals compared signed declared i32: renamed from native/lift-signed-registers"}
+{"at":"2026-11-28T17:57:41Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-arm-let-values","text":"A register set in each if arm prints as the if's value: renamed from native/lift-arm-let-values"}
