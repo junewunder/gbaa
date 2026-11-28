@@ -64,6 +64,12 @@
       "title": "The lift's report lists its repeated pure regions",
       "detail": "docs/native-port-design.md, 'LLM rewrites that add helpers and change signatures', section 2: a clone count over the lift, each maximal pure region (an expression tree, or a single-entry single-exit region that only loads and computes one register) normalised (inputs by role, constants kept), listed by occurrences x size with the functions it is in: the candidates an LLM pass names as helpers. Check: Mirror's report lists the task struct lookup near its 1,070 sites; just lift-check passes; just check.",
       "uses": ["heavy"]
+    },
+    {
+      "id": "readable/lift-helper-auto",
+      "title": "Repeats past a bar print as generated helpers",
+      "detail": "From the owner, 2026-11-27 (q/helpers-shared-by-many-functions, a and b). With the matcher from {unit:native/lift-helper-match}, every repeated pure region in the clone count ({unit:readable/lift-clone-count}) past a size and count bar prints once as a helper with a name made from its shape (h_<hash>) and a call at every exact match, with no declaration and no LLM step; the body is the pattern itself, exact. A [[helper]] entry for the same pattern renames it. The bar lives in lift-check.toml. Done when: lift-check has a C program with one shape inlined at many sites and a near miss, its lift prints one generated helper, Mirror's lift prints the generated helpers (count in the report), its native route still matches, and just check passes.",
+      "needs": ["readable/lift-clone-count", "native/lift-helper-match"]
     }
   ]
 }

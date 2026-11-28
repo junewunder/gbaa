@@ -4624,3 +4624,4 @@
 {"at":"2026-11-28T17:57:07Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"edit","id":"readable/pass","text":"june reads ten Emerald functions beside pret's C and passes: edited (needs)"}
 {"at":"2026-11-28T17:57:18Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-proto-two-forms","text":"Emerald: GetMonData's two-argument calls take a prototype: renamed from native/lift-proto-two-forms"}
 {"at":"2026-11-28T17:57:21Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-clone-count","text":"The lift's report lists its repeated pure regions: renamed from native/lift-clone-count"}
+{"at":"2026-11-28T17:57:23Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-helper-auto","text":"Repeats past a bar print as generated helpers: renamed from native/lift-helper-auto"}

@@ -1638,7 +1638,7 @@
         "native/lift-helper-match",
         "native/fn-check-helper",
         "native/lift-task-struct",
-        "native/lift-helper-auto"
+        "readable/lift-helper-auto"
       ],
       "replaces": "d/helpers-shared-by-many-functions"
     },

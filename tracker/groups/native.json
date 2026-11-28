@@ -5325,7 +5325,7 @@
       "id": "native/lift-task-struct",
       "title": "Mirror's task struct lookups print as one helper",
       "detail": "docs/research/llm-pilot.md, round two. Every Mirror task function starts with katam's TaskGetStructPtr: the current task's structOffset as IWRAM bytes (off + 0x03000000) or, with flags & 0x10, EWRAM words ((off << 2) + 0x02000000). The lift prints the two arms each time: 1,070 '<< 2).wrapping_add(0x2000000)' in Mirror's src/m_*.rs on 4ff1b2c1; in 4 of the 20 pilot rewrites. Recognising the expression is exact; its name has to come from the names files (a macro has no symbol), so the shape is likely a names-file declaration of an inlined helper the lift matches (Nightmare's engine may share it). Done when: the count falls, lift-check passes, the C programs and a game judged (decision).",
-      "needs": ["native/lift-helper-match", "native/lift-helper-auto"],
+      "needs": ["native/lift-helper-match", "readable/lift-helper-auto"],
       "uses": ["heavy"],
       "notes": [
         {
@@ -6172,12 +6172,6 @@
       "id": "native/minish-stop-eeprom-wait",
       "title": "Minish Cap's lift: past its EEPROM ready wait (frame 4)",
       "uses": ["heavy"]
-    },
-    {
-      "id": "native/lift-helper-auto",
-      "title": "Repeats past a bar print as generated helpers",
-      "detail": "From the owner, 2026-11-27 (q/helpers-shared-by-many-functions, a and b). With the matcher from {unit:native/lift-helper-match}, every repeated pure region in the clone count ({unit:readable/lift-clone-count}) past a size and count bar prints once as a helper with a name made from its shape (h_<hash>) and a call at every exact match, with no declaration and no LLM step; the body is the pattern itself, exact. A [[helper]] entry for the same pattern renames it. The bar lives in lift-check.toml. Done when: lift-check has a C program with one shape inlined at many sites and a near miss, its lift prints one generated helper, Mirror's lift prints the generated helpers (count in the report), its native route still matches, and just check passes.",
-      "needs": ["readable/lift-clone-count", "native/lift-helper-match"]
     },
     {
       "id": "native/lift-returns-cross-context",
