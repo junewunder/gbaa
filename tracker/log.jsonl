@@ -4622,3 +4622,4 @@
 {"at":"2026-11-28T17:56:57Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"add-unit","id":"readable/pass","text":"new unit: june reads ten Emerald functions beside pret's C and passes"}
 {"at":"2026-11-28T17:57:05Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"add-unit","id":"readable/register-split","text":"new unit: A reused register prints as one variable per use"}
 {"at":"2026-11-28T17:57:07Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"edit","id":"readable/pass","text":"june reads ten Emerald functions beside pret's C and passes: edited (needs)"}
+{"at":"2026-11-28T17:57:18Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-proto-two-forms","text":"Emerald: GetMonData's two-argument calls take a prototype: renamed from native/lift-proto-two-forms"}

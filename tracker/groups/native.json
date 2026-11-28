@@ -4925,7 +4925,7 @@
         {
           "at": "2026-11-24T19:18:31Z",
           "by": "c2904337",
-          "text": "Lift-check ran before merging main (8585a9b brought c/loops and indent.rs); after the merge only just check and lift-metrics (0 over) ran. Raised: entries_beyond_one (adapters), c-fnptr-gcc lines 634. Follow-ups: {unit:native/lift-proto-r3-align}, {unit:native/lift-proto-two-forms}."
+          "text": "Lift-check ran before merging main (8585a9b brought c/loops and indent.rs); after the merge only just check and lift-metrics (0 over) ran. Raised: entries_beyond_one (adapters), c-fnptr-gcc lines 634. Follow-ups: {unit:native/lift-proto-r3-align}, {unit:readable/lift-proto-two-forms}."
         },
         {
           "at": "2026-11-24T18:36:41Z",
@@ -5933,7 +5933,7 @@
     {
       "id": "native/lift-returns-past-holes",
       "title": "Results read past a stopped caller; dead-path parameters",
-      "detail": "Left by A call takes back only the registers its caller reads ({unit:native/lift-returns-read}), 2026-11-24: Metroid still has 1,061 shaped functions giving back several registers. Causes, in docs/native-stage-b.md's known gap: a direct caller whose run stopped at a hole demands all four of every callee (what it reads before the hole, on paths that write the register before it, is seen and could narrow it); a caller in another code context likewise; an unknown jump by value (Metroid's IWRAM 0x03003ba0) gives every addressed function all that its callers read; and a parameter only a path the summaries can't prove dead reads stays one (Emerald's GetMonData2 r2). Measure with results_several, tuple_calls and just pret-score's results rows. Check (code-shape work, judged on the C programs, Metroid and Emerald): just lift-check passes with 0 differences on every program and every planted fault caught; the metrics barred lower on the C rows and in Metroid's and Emerald's private bars; both games build and run 600 of 600 frames headless; just check passes. Sprint 2026-11-24: after {unit:native/lift-returns-read} (results_several and tuple_calls exist only there). The C rows are already 0 there (c-jump-gcc 1 and 2), so the bars that must fall are the games': Metroid below 1,061 and 5,110, Emerald below 626 and 22,220; Metroid's native route 0 differences. GetMonData's r2 cause is {unit:native/lift-proto-two-forms}'s, not this unit's.",
+      "detail": "Left by A call takes back only the registers its caller reads ({unit:native/lift-returns-read}), 2026-11-24: Metroid still has 1,061 shaped functions giving back several registers. Causes, in docs/native-stage-b.md's known gap: a direct caller whose run stopped at a hole demands all four of every callee (what it reads before the hole, on paths that write the register before it, is seen and could narrow it); a caller in another code context likewise; an unknown jump by value (Metroid's IWRAM 0x03003ba0) gives every addressed function all that its callers read; and a parameter only a path the summaries can't prove dead reads stays one (Emerald's GetMonData2 r2). Measure with results_several, tuple_calls and just pret-score's results rows. Check (code-shape work, judged on the C programs, Metroid and Emerald): just lift-check passes with 0 differences on every program and every planted fault caught; the metrics barred lower on the C rows and in Metroid's and Emerald's private bars; both games build and run 600 of 600 frames headless; just check passes. Sprint 2026-11-24: after {unit:native/lift-returns-read} (results_several and tuple_calls exist only there). The C rows are already 0 there (c-jump-gcc 1 and 2), so the bars that must fall are the games': Metroid below 1,061 and 5,110, Emerald below 626 and 22,220; Metroid's native route 0 differences. GetMonData's r2 cause is {unit:readable/lift-proto-two-forms}'s, not this unit's.",
       "check": "recorded",
       "needs": ["native/lift-returns-read"],
       "uses": ["heavy"],
@@ -5975,25 +5975,6 @@
         "host": "quack",
         "landed": "2026-11-27T09:38:50Z"
       }
-    },
-    {
-      "id": "native/lift-proto-two-forms",
-      "title": "Emerald: GetMonData's two-argument calls take a prototype",
-      "detail": "From {unit:native/lift-signature-holes}: pret declares GetMonData with two parameters and with three (GetBoxMonData2 and GetBoxMonData3 at one address), so a two-argument call passes whatever r2 holds and GetBoxMonData reads it for the fields that copy out. The summaries prove the read, so Emerald refuses 682 prototypes (501 callers pass their entry r2 on, 181 whose callers pass the r2 they left) and 194 more through return f(x) and falls: 876 of its 888 proto_shapes_refused (docs/research/signature-holes.md). Where every call's field is a constant that copies nothing out, the read isn't reached: a per-call reading of the field (the values names give MON_DATA_*) could take the prototype there. Check (code-shape work, judged on the C programs and Emerald): Emerald's proto_shapes_refused down, barred in mods/emerald/lift-bars.toml; Emerald builds and runs 600 of 600 frames headless, and its route check stays at 0 differences once {unit:native/emerald-native-route} is done; just lift-check passes; just check passes.",
-      "check": "recorded",
-      "uses": ["heavy"],
-      "notes": [
-        {
-          "at": "2026-11-27T05:50:42Z",
-          "by": "1c8e564b",
-          "text": "Trust pret's two-argument prototype at these calls (the owner, 2026-11-27: Emerald is the focus, easiest path); no form file, no path-sensitive proof."
-        },
-        {
-          "at": "2026-11-25T06:21:45Z",
-          "by": "485d4a85",
-          "text": "Design: docs/native-port-design.md, 'LLM rewrites that add helpers and change signatures'. q/llm-call-forms adds a third way: Emerald's [[form]] for GetMonData, tested by unread-argument variants ({unit:native/lift-call-forms})."
-        }
-      ]
     },
     {
       "id": "native/lift-for-ram-bounds-games",
@@ -6100,7 +6081,7 @@
     {
       "id": "native/llm-helpers-signatures-design",
       "title": "LLM rewrites add helpers and change signatures: design",
-      "detail": "From the owner, 2026-11-24 (her thoughts on q/mirror-s-task-struct-lookups and q/getmondata-s-argument-calls-prove; not yet a decision). Today an LLM rewrite is one function in, one function out, in the lift's fixed shape, checked by just fn-check; it can't add an item several functions share, and it can't change a signature, since every caller is lifted code. She wants the LLM pass able to do both: name a repeated inlined shape as a new Rust function or macro (case by case: katam's TaskGetStructPtr, 1,070 times in the Amazing Mirror's lift), and change a function's signature (Emerald's GetMonData, declared with two parameters and with three). She doubts the lifter can find such things by rule over and over. Write the design, a section of docs/native-port-design.md, no code: (1) what a rewrite may and may not do today, from fn_check.rs, the stand-in shape, {unit:native/standin-lift-names} and {unit:native/cut-callee-shapes}; (2) shared helpers: who finds the repeated shape (a clone count over the lift is mechanical; the choice and the name aren't), where the helper lives (private, mods/<game>/), whether the LLM rewrites each site or declares the shape once and the lifter applies it at every exact match, macro or function and what decides; (3) signatures: how a changed signature reaches every caller at once, and per-call-site forms; (4) the check for each, tests not proof as for rewrites (june, 2026-11-13): what fn-check, lift-check's planted faults and a game's native route each catch, and what nothing catches; (5) what becomes of {unit:native/lift-task-struct} and {unit:native/lift-proto-two-forms} under each choice, and the units to file. Done when: the section is on main, it ends with the choices that are the owner's as just ask questions (options, what each changes, a default), and just check passes.",
+      "detail": "From the owner, 2026-11-24 (her thoughts on q/mirror-s-task-struct-lookups and q/getmondata-s-argument-calls-prove; not yet a decision). Today an LLM rewrite is one function in, one function out, in the lift's fixed shape, checked by just fn-check; it can't add an item several functions share, and it can't change a signature, since every caller is lifted code. She wants the LLM pass able to do both: name a repeated inlined shape as a new Rust function or macro (case by case: katam's TaskGetStructPtr, 1,070 times in the Amazing Mirror's lift), and change a function's signature (Emerald's GetMonData, declared with two parameters and with three). She doubts the lifter can find such things by rule over and over. Write the design, a section of docs/native-port-design.md, no code: (1) what a rewrite may and may not do today, from fn_check.rs, the stand-in shape, {unit:native/standin-lift-names} and {unit:native/cut-callee-shapes}; (2) shared helpers: who finds the repeated shape (a clone count over the lift is mechanical; the choice and the name aren't), where the helper lives (private, mods/<game>/), whether the LLM rewrites each site or declares the shape once and the lifter applies it at every exact match, macro or function and what decides; (3) signatures: how a changed signature reaches every caller at once, and per-call-site forms; (4) the check for each, tests not proof as for rewrites (june, 2026-11-13): what fn-check, lift-check's planted faults and a game's native route each catch, and what nothing catches; (5) what becomes of {unit:native/lift-task-struct} and {unit:readable/lift-proto-two-forms} under each choice, and the units to file. Done when: the section is on main, it ends with the choices that are the owner's as just ask questions (options, what each changes, a default), and just check passes.",
       "priority": 79,
       "record": {
         "state": "done",
