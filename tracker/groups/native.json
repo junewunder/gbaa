@@ -6201,14 +6201,6 @@
       "uses": ["heavy"]
     },
     {
-      "id": "native/lift-signed-registers",
-      "title": "Register locals compared signed declared i32",
-      "detail": "From {unit:native/lift-signed-values}: codegen::native::signed types only immutable lets. Register locals (the entries' tuple let, parameters, plain assignments; as {unit:native/lift-pointer-registers} bound Refs, keeping Entries' two copies) hold Mirror's 1,132 (rN as i32) and C loop counters (i, n): c-loops' compares are mostly these. Also 1,307 lets compared signed are copied into a register local (r0 = v;), each a cast more today. Same min cut over lets and locals. Done when: Mirror's as-i32 compares fall, lift-check passes, C programs and a game judged, Mirror's native route 0 differences.",
-      "check": "recorded",
-      "needs": ["native/lift-signed-values"],
-      "uses": ["heavy"]
-    },
-    {
       "id": "native/lift-arm-let-values",
       "title": "A register set in each if arm prints as the if's value",
       "detail": "After {unit:native/lift-arm-values} a labelled block whose breaks each end an if's arm prints as that if, but each arm still writes the register (r3 = 0x1ac / r3 = 0x14c) read after the join; the pilot's rewrites wrote let top = if … { … } else { … }. Print a register written last in every arm of an if (or match) and read after it, not before, as that statement's value. Also left by {unit:native/lift-arm-values} (Metroid, by where the first break left is): deeper in an if arm 857, in another labelled block 1032, in a match arm 371: these need the plan (a tail shared by arms), not the text. Done when: the new metric barred on the C rows and Metroid, lift-check passes, Metroid's native route 0 differences.",
