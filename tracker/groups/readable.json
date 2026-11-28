@@ -27,7 +27,12 @@
       "title": "june reads ten Emerald functions beside pret's C and passes",
       "kind": "gate",
       "detail": "Owner (2026-11-28): the finish line (docs/factory.md, Goal). With the leftover counts low enough to set bars, an agent picks ten Emerald functions (a mix of sizes; half of them chosen at random) and shows each lift beside pret's C. june passes when she'd as soon edit the lift as the C. Bars for the counts are set with june from the first measurements, not before.",
-      "needs": ["readable/leftover-counts"]
+      "needs": [
+        "readable/leftover-counts",
+        "readable/register-split",
+        "readable/jump-table-cases",
+        "readable/index-fold"
+      ]
     },
     {
       "id": "readable/register-split",
