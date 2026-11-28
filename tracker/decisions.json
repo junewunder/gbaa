@@ -1700,6 +1700,14 @@
       "by": "owner",
       "at": "2026-11-28T17:57:54Z",
       "scope": ["group:readable"]
+    },
+    {
+      "id": "d/pret-s-names-and-types-are-given-for-this",
+      "title": "pret's names and types are given for this finish line",
+      "why": "june, 2026-11-28: recovering names and types without a decomp is a later finish line. Here pret's map is an input, and the lift's printing is what's judged.",
+      "by": "owner",
+      "at": "2026-11-28T17:57:57Z",
+      "scope": ["group:readable"]
     }
   ]
 }
