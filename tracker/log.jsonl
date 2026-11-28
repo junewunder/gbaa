@@ -4635,3 +4635,4 @@
 {"at":"2026-11-28T17:57:41Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-arm-let-values","text":"A register set in each if arm prints as the if's value: renamed from native/lift-arm-let-values"}
 {"at":"2026-11-28T17:57:43Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"rename","id":"readable/lift-stack-args","text":"A callee's stack arguments pass as parameters: renamed from native/lift-stack-args"}
 {"at":"2026-11-28T17:57:52Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"decide","text":"decided: Readability rules are tuned on Emerald; Metroid is held out","d":"d/readability-rules-are-tuned-on-emerald-metroid"}
+{"at":"2026-11-28T17:57:54Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"decide","text":"decided: No LLM judge in the readability oracle for now","d":"d/no-llm-judge-in-the-readability-oracle-for-now"}

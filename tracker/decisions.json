@@ -1692,6 +1692,14 @@
       "by": "owner",
       "at": "2026-11-28T17:57:52Z",
       "scope": ["group:readable"]
+    },
+    {
+      "id": "d/no-llm-judge-in-the-readability-oracle-for-now",
+      "title": "No LLM judge in the readability oracle for now",
+      "why": "june, 2026-11-28: try mechanical measures first (pret-score's counts plus her gate), see how well they track readability, then reconsider an occasional LLM judge.",
+      "by": "owner",
+      "at": "2026-11-28T17:57:54Z",
+      "scope": ["group:readable"]
     }
   ]
 }
