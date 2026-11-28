@@ -1634,7 +1634,7 @@
       "by": "owner",
       "at": "2026-11-27T05:50:40Z",
       "scope": [
-        "native/lift-clone-count",
+        "readable/lift-clone-count",
         "native/lift-helper-match",
         "native/fn-check-helper",
         "native/lift-task-struct",

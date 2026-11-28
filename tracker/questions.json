@@ -2106,7 +2106,7 @@
         {
           "key": "a",
           "label": "Declared once by example; the lifter prints it at every exact match",
-          "changes": "the LLM writes one [[helper]] in mods/<game>/helpers.toml naming one site; the lifter prints that site's code once as the helper and a call at every match; builds {unit:native/lift-clone-count}, {unit:native/lift-helper-match}, {unit:native/fn-check-helper}; Mirror's lookup becomes a declaration (its question's option b, written by the LLM pass)"
+          "changes": "the LLM writes one [[helper]] in mods/<game>/helpers.toml naming one site; the lifter prints that site's code once as the helper and a call at every match; builds {unit:readable/lift-clone-count}, {unit:native/lift-helper-match}, {unit:native/fn-check-helper}; Mirror's lookup becomes a declaration (its question's option b, written by the LLM pass)"
         },
         {
           "key": "b",
@@ -2121,7 +2121,7 @@
         }
       ],
       "default": "a",
-      "blocks": ["native/lift-clone-count", "native/lift-helper-match", "native/fn-check-helper"],
+      "blocks": ["readable/lift-clone-count", "native/lift-helper-match", "native/fn-check-helper"],
       "asked": {
         "at": "2026-11-25T06:04:39Z",
         "by": "485d4a85",
@@ -2223,14 +2223,14 @@
           "label": "Fully automatic: the lifter names them",
           "changes": "every repeat past a size and count bar becomes a helper with a generated name (by shape, e.g. h_3f2a); no LLM step and no LLM-written bodies, so the body test unit is dropped; Mirror's lookup is one of them",
           "drops": ["native/fn-check-helper"],
-          "releases": ["native/lift-clone-count", "native/lift-helper-match", "native/lift-task-struct"]
+          "releases": ["readable/lift-clone-count", "native/lift-helper-match", "native/lift-task-struct"]
         },
         {
           "key": "c",
           "label": "No lifter helpers: LLM rewrites carry their own",
           "changes": "the lifter only gets the clone count; each rewrite has its own copy, so the 1,070 sites shrink only as their functions get rewritten",
           "drops": ["native/lift-helper-match", "native/fn-check-helper", "native/lift-task-struct"],
-          "releases": ["native/lift-clone-count"]
+          "releases": ["readable/lift-clone-count"]
         },
         {
           "key": "d",
@@ -2241,7 +2241,7 @@
       ],
       "default": "a",
       "blocks": [
-        "native/lift-clone-count",
+        "readable/lift-clone-count",
         "native/lift-helper-match",
         "native/fn-check-helper",
         "native/lift-task-struct"
