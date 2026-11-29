@@ -41,6 +41,12 @@ pub struct Game {
     pub decomp: String,
     #[serde(default)]
     pub note: String,
+    /// The ROM's file name in the ROMs folder, for `--lift`.
+    #[serde(default)]
+    pub rom: String,
+    /// Its stand-ins for `--lift` (none when empty or missing).
+    #[serde(default)]
+    pub holes: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -214,6 +220,10 @@ pub struct Score {
     /// before they were scored).
     #[serde(default)]
     pub results: Results,
+    /// Machine leftovers against pret's C ([`leftovers`]; missing from a
+    /// summary written before they were counted).
+    #[serde(default)]
+    pub leftovers: leftovers::Leftovers,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -310,14 +320,11 @@ fn is_entry(n: &str) -> bool {
         && n[2..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The printed functions of a lift's source files, each named as a reader
-/// sees it (an `x_<key>` entry by the function its one-line wrapper calls
-/// or is called by), with its printed lines and the source lines its notes
-/// name; those with no note left out.
-pub fn fn_lines<'a>(files: impl IntoIterator<Item = &'a str> + Clone) -> Vec<FnLines> {
-    // One-line wrappers tie an entry to its name, either way round.
+/// The entries' names as a reader sees them: an `x_<key>` entry by the
+/// function its one-line wrapper calls or is called by.
+fn entry_names<'a>(files: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, String> {
     let mut names: BTreeMap<String, String> = BTreeMap::new();
-    for t in files.clone() {
+    for t in files {
         for l in t.lines() {
             let Some(a) = fn_start(l) else { continue };
             let Some(body) = l.trim_end().strip_suffix(" }") else {
@@ -333,45 +340,65 @@ pub fn fn_lines<'a>(files: impl IntoIterator<Item = &'a str> + Clone) -> Vec<FnL
             };
         }
     }
+    names
+}
+
+/// The printed functions of a lift's source files, each named as a reader
+/// sees it ([`entry_names`]), with its body's lines (the `fn` line and the
+/// closing `}` left out); one-line functions (wrappers) left out.
+pub fn lift_functions<'a>(
+    files: impl IntoIterator<Item = &'a str> + Clone,
+) -> Vec<(String, Vec<&'a str>)> {
+    let names = entry_names(files.clone());
     let mut out = Vec::new();
     for t in files {
-        let mut cur: Option<(String, u64, std::collections::BTreeSet<&str>)> = None;
-        let mut close = |c: Option<(String, u64, std::collections::BTreeSet<&str>)>| {
-            if let Some((name, lines, notes)) = c
-                && !notes.is_empty()
-            {
-                out.push(FnLines {
-                    name: names.get(&name).cloned().unwrap_or(name),
-                    lines,
-                    source_lines: notes.len() as u64,
-                });
-            }
-        };
+        let mut cur: Option<(String, Vec<&'a str>)> = None;
         for l in t.lines() {
             if let Some(n) = fn_start(l) {
-                close(cur.take());
-                cur = Some((n.to_string(), 0, Default::default()));
-                if !l.trim_end().ends_with('{') {
-                    // A one-line function.
-                    close(cur.take());
+                out.extend(cur.take());
+                if l.trim_end().ends_with('{') {
+                    let name = names.get(n).cloned().unwrap_or_else(|| n.to_string());
+                    cur = Some((name, Vec::new()));
                 }
                 continue;
             }
-            let Some((_, lines, notes)) = cur.as_mut() else {
+            let Some((_, body)) = cur.as_mut() else {
                 continue;
             };
             if l == "}" {
-                close(cur.take());
+                out.extend(cur.take());
                 continue;
             }
+            body.push(l);
+        }
+        out.extend(cur.take());
+    }
+    out
+}
+
+/// The printed functions of a lift's source files, named as
+/// [`lift_functions`] names them, with their printed lines and the source
+/// lines their notes name; those with no note left out.
+pub fn fn_lines<'a>(files: impl IntoIterator<Item = &'a str> + Clone) -> Vec<FnLines> {
+    let mut out = Vec::new();
+    for (name, body) in lift_functions(files) {
+        let mut lines = 0;
+        let mut notes = std::collections::BTreeSet::new();
+        for l in body {
             let s = l.trim();
             if codegen::native::is_line_note(l) {
                 notes.insert(&s[3..]);
             } else if !s.is_empty() && !s.starts_with("//") {
-                *lines += 1;
+                lines += 1;
             }
         }
-        close(cur.take());
+        if !notes.is_empty() {
+            out.push(FnLines {
+                name,
+                lines,
+                source_lines: notes.len() as u64,
+            });
+        }
     }
     out
 }
@@ -557,26 +584,7 @@ pub fn table(now: &Summary, against: Option<&Summary>) -> String {
         }
         cells.push(r);
     }
-    let cols = cells[0].len();
-    let width: Vec<usize> = (0..cols)
-        .map(|c| {
-            cells
-                .iter()
-                .map(|r| r[c].chars().count())
-                .max()
-                .unwrap_or(0)
-        })
-        .collect();
-    let mut t = String::new();
-    for r in &cells {
-        let line: Vec<String> = r
-            .iter()
-            .zip(&width)
-            .map(|(c, w)| format!("{c:<w$}"))
-            .collect();
-        t += line.join("  ").trim_end();
-        t += "\n";
-    }
+    let mut t = columns(&cells);
     for g in &now.game {
         if !g.note.is_empty() {
             t += &format!("\n{}: {}\n", g.name, g.note);
@@ -597,12 +605,130 @@ pub fn table(now: &Summary, against: Option<&Summary>) -> String {
             );
         }
     }
+    t += &leftover_table(now, against);
+    t
+}
+
+/// `x` with its change from `was` in brackets, when there is a `was`.
+fn with_f(x: f64, was: Option<f64>) -> String {
+    match was {
+        Some(w) => format!("{x} ({:+})", x - w),
+        None => format!("{x}"),
+    }
+}
+
+/// The leftovers' table ([`leftovers`]): a row per kind, a column per
+/// game, each cell the median and 90th percentile of a function's
+/// leftovers and their total; `against`'s changes in brackets. Then, per
+/// game and kind, the [`WORST`] functions with the most, each with its
+/// count in the lift and in C.
+pub fn leftover_table(now: &Summary, against: Option<&Summary>) -> String {
+    let was = |g: &Score| against.and_then(|a| a.game.iter().find(|w| w.name == g.name));
+    let mut cells: Vec<Vec<String>> = vec![
+        std::iter::once("leftovers against C: median, p90, total".to_string())
+            .chain(now.game.iter().map(|g| g.name.clone()))
+            .collect(),
+    ];
+    let mut r = vec!["functions counted (named in both)".to_string()];
+    for g in &now.game {
+        r.push(with(
+            g.leftovers.functions,
+            was(g).map(|w| w.leftovers.functions),
+        ));
+    }
+    cells.push(r);
+    for (k, label) in leftovers::KINDS.iter().zip(leftovers::KIND_LABELS) {
+        let mut r = vec![label.to_string()];
+        for g in &now.game {
+            let d = leftovers::KindScore::default();
+            let s = g.leftovers.kinds.get(*k).unwrap_or(&d);
+            let w = was(g).and_then(|w| w.leftovers.kinds.get(*k));
+            r.push(format!(
+                "{}, {}, {}",
+                with_f(s.median, w.map(|w| w.median)),
+                with_f(s.p90, w.map(|w| w.p90)),
+                with(s.total, w.map(|w| w.total)),
+            ));
+        }
+        cells.push(r);
+    }
+    let mut t = String::from("\n");
+    t += &columns(&cells);
+    for g in &now.game {
+        t += &format!(
+            "\n{}: the {WORST} functions with the most leftovers of each kind (lift-C):\n",
+            g.name
+        );
+        for k in leftovers::KINDS {
+            let Some(s) = g.leftovers.kinds.get(k) else {
+                continue;
+            };
+            let list: Vec<String> = s
+                .worst
+                .iter()
+                .map(|w| format!("{} {}-{}", w.name, w.lift, w.c))
+                .collect();
+            t += &format!("  {k} ({} fns with any):\n", s.fns_with);
+            t += &wrap(&list.join(", "), 96, "    ");
+        }
+    }
+    t
+}
+
+/// `s` wrapped at `width` after commas, each line indented by `indent`.
+fn wrap(s: &str, width: usize, indent: &str) -> String {
+    let mut out = String::new();
+    let mut line = String::new();
+    for w in s.split(' ') {
+        if !line.is_empty() && line.len() + 1 + w.len() > width {
+            out += indent;
+            out += &line;
+            out += "\n";
+            line.clear();
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line += w;
+    }
+    if !line.is_empty() {
+        out += indent;
+        out += &line;
+        out += "\n";
+    }
+    out
+}
+
+/// Rows of cells as columns, each padded to its widest.
+fn columns(cells: &[Vec<String>]) -> String {
+    let cols = cells[0].len();
+    let width: Vec<usize> = (0..cols)
+        .map(|c| {
+            cells
+                .iter()
+                .map(|r| r[c].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut t = String::new();
+    for r in cells {
+        let line: Vec<String> = r
+            .iter()
+            .zip(&width)
+            .map(|(c, w)| format!("{c:<w$}"))
+            .collect();
+        t += line.join("  ").trim_end();
+        t += "\n";
+    }
     t
 }
 
 fn get(s: &Score, k: &str) -> u64 {
     s.lift.get(k).copied().unwrap_or(0)
 }
+
+pub mod leftovers;
 
 #[cfg(test)]
 mod tests;

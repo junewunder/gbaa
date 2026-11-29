@@ -1032,11 +1032,17 @@ lift-metrics *args:
     {{lock}} cargo build -q --release -p codegen --bin gbaa-lift --bin gbaa-lift-check
     {{cap}} MemoryMax=4G target/release/gbaa-lift-check crates/codegen/lift-check.toml --data {{quote(gbaa_data)}} --metrics-only "$@"
 
-# The lift scored against pret (native/lift-pret-score; crates/pret-score; docs/tools/commands.md): for each game of crates/pret-score/games.toml (Emerald, Metroid), its lift as it is in out/lift-<name> (lift it first) beside what the pret names map it was lifted with offers, one table: functions named, lines against the decomp's C lines, line notes, locals, value names, named fields, texts, loops, fn words proven, results against the map's prototypes (void / one value), the median lines per source line per function and the worst 20. Writes OUT/summary.toml. ARGS: --out DIR (default out/pret-score/<git short hash>[-dirty]), --against DIR2 (changes in brackets), --from DIR (print DIR's summary), --only NAME. About 15 s.
+# The lift scored against pret (native/lift-pret-score, readable/leftover-counts; crates/pret-score; docs/tools/commands.md): for each game of crates/pret-score/games.toml (Emerald, Metroid), its lift as it is in out/lift-<name> (lift it first, or `just pret-score-ci`) beside what the pret names map it was lifted with offers, one table: functions named, lines against the decomp's C lines, line notes, locals, value names, named fields, texts, loops, fn words proven, results against the map's prototypes (void / one value), the median lines per source line per function and the worst 20; then the machine leftovers counted per function against pret's C for it (register-named locals, sp arithmetic, raw-address loads and stores, labels, matches on code addresses, pointer copies, casts): median, 90th percentile and total, and the worst 20 of each. Writes OUT/summary.toml. ARGS: --out DIR (default out/pret-score/<git short hash>[-dirty]), --against DIR2 (changes in brackets; default the last run's, the newest other out/pret-score/*), --from DIR (print DIR's summary), --only NAME, --write-doc FILE (also as a numbers file), --lift [--roms DIR] (lift each game first, no build). About 15 s.
 [positional-arguments]
 pret-score *args:
     {{lock}} cargo build -q --release -p pret-score
     {{cap}} MemoryMax=4G target/release/pret-score --data {{quote(gbaa_data)}} "$@"
+
+# The readable group's CI (readable/leftover-counts; tracker/project.json's ci step `pret-score`): lifts Emerald and Metroid afresh with gbaa-lift (no build, at once, from ~/ROMs/gba), then `just pret-score` on them, against the last run (out/pret-score/<commit>/summary.toml keeps each). The table is the evidence: it fails only when a lift or the score does. About 30 min (Emerald's lift), under 2 GB. ARGS go to pret-score.
+[positional-arguments]
+pret-score-ci *args:
+    {{lock}} cargo build -q --release -p pret-score -p codegen --bin pret-score --bin gbaa-lift
+    {{cap}} MemoryMax=6G target/release/pret-score --data {{quote(gbaa_data)}} --lift "$@"
 
 # Milestone 2's pass check (#32): `recompile-check` (at TIMING, exact unless told), then the two frame dumps (out/<name>/{interp,recompiled}.png) must be byte-identical. Prints the guest-cycle split between recompiled code and the interpreter fallback (decision 1). Heavy: builds a generated crate.
 first-frame rom frames="60" timing="exact":
