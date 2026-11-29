@@ -5880,9 +5880,21 @@ impl FnPrinter<'_, '_> {
 
     /// The function's values that save casts as `i32` declared so
     /// ([`signed`]): last, after the `Ref` bindings. The entries' text
-    /// (both copies, [`Entries`]) is left as it is.
+    /// (both copies, [`Entries`]) is left as it is, but for the marks of
+    /// signed loads, which every text loses here ([`signed::unmark`]).
     fn sign_values(&mut self, s: &mut String, head: usize) {
-        let Some((text, n)) = signed::sign(&s[head..]) else {
+        let signed = signed::sign(&s[head..]);
+        // Its marked loads are plain ones wherever this pass leaves them.
+        if s[head..].contains(signed::MARK) {
+            let plain = signed::unmark(&s[head..]);
+            s.replace_range(head.., &plain);
+            if let Some(e) = self.soft.entries.get_mut(&self.f.entry) {
+                for t in [&mut e.adapter, &mut e.keep_x, &mut e.no_x] {
+                    *t = signed::unmark(t);
+                }
+            }
+        }
+        let Some((text, n)) = signed else {
             return;
         };
         if n == 0 {
@@ -8953,7 +8965,17 @@ impl FnPrinter<'_, '_> {
                             o.load(&format!("{}{m}", self.val(addr)), bytes(width))
                         }
                         (None, None, Some(r)) if r.named => {
-                            format!("g.get({})", self.field_ptr(i, r, addr))
+                            // A signed C word's load: marked for
+                            // [`signed`], which prints it `g.val(…)` where
+                            // its let is `i32`, else `g.get(…)` again.
+                            let get = match width == Width::Word
+                                && !self.holes.open_bus.contains_key(&at)
+                                && self.field_signed(i, r)
+                            {
+                                true => signed::MARK,
+                                false => "g.get(",
+                            };
+                            format!("{get}{})", self.field_ptr(i, r, addr))
                         }
                         (None, None, Some(r)) => match r.base {
                             Some((b, c)) => self.heap.load(r.f, &self.val(b), r.f.off - c),
@@ -9438,6 +9460,27 @@ impl FnPrinter<'_, '_> {
     fn load_value(&self, x: ValueId, k: u32) -> Option<String> {
         let vs = self.load_values.get(&x.index())?;
         self.value_name(vs, k)
+    }
+
+    /// Whether the access `i` names ([`FnPrinter::field_ptr`]) is a whole
+    /// signed integer field ([`crate::types::Types::signed_at`]).
+    fn field_signed(&self, i: usize, r: HeapRef) -> bool {
+        let Some(maps) = self.holes.fields.as_deref() else {
+            return false;
+        };
+        let w = r.f.width as u32;
+        if r.idx.is_some() {
+            return self
+                .field_idx
+                .get(&(self.cur, i))
+                .is_some_and(|x| fields::indexed_signed(&maps.types, x, w));
+        }
+        !r.joined
+            && r.bits.is_none()
+            && self
+                .field_at
+                .get(&(self.cur, i))
+                .is_some_and(|at| maps.types.signed_at(&at.ty, at.off, w))
     }
 
     /// The printed pointer of the access at inst `i` through a pointer
