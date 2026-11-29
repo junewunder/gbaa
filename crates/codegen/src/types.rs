@@ -490,6 +490,25 @@ impl Types {
         (scalar && self.size(&leaf) == w && self.bits_at(ty, off, w).is_empty()).then_some(steps)
     }
 
+    /// The run of whole scalar fields an access of `w` bytes at `off`
+    /// into `ty` covers exactly, two or more with no bytes between (modern
+    /// GCC's one `str` of a struct's two `s16`s; readable/names-stack-pieces):
+    /// each one's offset from `off`, width and steps. `None` where the
+    /// bytes are one field ([`Types::scalar_at`]) or not such a run.
+    pub fn scalars_at(&self, ty: &Ty, off: u32, w: u32) -> Option<Vec<(u32, u32, Vec<Step>)>> {
+        let mut v = Vec::new();
+        let mut at = 0;
+        while at < w {
+            let (n, steps) = [1, 2, 4]
+                .into_iter()
+                .filter(|n| at + n <= w && *n < w)
+                .find_map(|n| Some((n, self.scalar_at(ty, off + at, n)?)))?;
+            v.push((at, n, steps));
+            at += n;
+        }
+        (v.len() > 1).then_some(v)
+    }
+
     /// The objects of `ty` that start `off` bytes in, outermost first:
     /// `ty` itself at 0, then the fields and elements starting there,
     /// through those holding it (a bitfield is none).
@@ -1370,6 +1389,25 @@ fields = [
         assert_eq!(t.objects_at(&task, 8), vec![s16x16.clone(), Ty::U16]);
         assert_eq!(t.objects_at(&task, 0), vec![task.clone(), Ty::U32]);
         assert_eq!(t.objects_at(&task, 9), Vec::<Ty>::new());
+    }
+
+    #[test]
+    fn a_merged_access_covers_a_run_of_whole_fields() {
+        let t = Types::new(&map());
+        let task = t.of_c("struct Task").unwrap();
+        let d = |i| vec![Step::Field("data".into()), Step::Idx(i)];
+        // One word over data[2] and data[3]: both, in order.
+        assert_eq!(
+            t.scalars_at(&task, 12, 4),
+            Some(vec![(0, 2, d(2)), (2, 2, d(3))])
+        );
+        // One field is no run; next's byte and the padding after it, none.
+        assert_eq!(t.scalars_at(&task, 8, 2), None);
+        assert_eq!(t.scalars_at(&task, 6, 2), None);
+        assert_eq!(t.scalars_at(&task, 4, 4), None);
+        // Bitfields' bytes are no field.
+        let obj = t.of_c("struct Obj").unwrap();
+        assert_eq!(t.scalars_at(&obj, 0, 4), None);
     }
 
     #[test]
