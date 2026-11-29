@@ -5966,19 +5966,8 @@
         "by": "e59b0e10",
         "at": "2026-11-29T13:30:02Z",
         "evidence": "Review fix made: loaded_bound joins each complete pointer-call site's callees (RamWrites::via, by site), else any; the for proof takes such a call in a round. Test a_round_calling_through_a_pointer_stores_its_callees_writes (callee storing the bound: loop; elsewhere: for). At e52dd96b (main 6f56329a merged): Metroid loops_not_for 436 (main) -> 416, loops_for 260 -> 280, bar 440 -> 416; Emerald 3211 -> 3196, loops_for 1172 -> 1187, bar lowered (mods b7a3608, 22fc454). Both lifts 600 of 600 frames; native routes Metroid 2700 and Emerald 5400 frames, 0 differences. Bars over on both games equal main's own lift. just lift-check passed; just check passed before and after merging main 9a780a00. Emerald's IRQ push is {unit:native/lift-for-irq-mode-stack}'s.",
-        "branch": "unit/native/lift-for-ram-bounds-games",
         "host": "sparkle",
-        "landing": {
-          "at": "2026-11-29T13:30:02Z",
-          "by": "e59b0e10",
-          "host": "sparkle",
-          "pid": 4460,
-          "start": "126779",
-          "beats": true,
-          "session": "e59b0e10-ec09-4097-9c33-d7315c08b858",
-          "lane": "sparkle/2"
-        },
-        "pushed": true
+        "landed": "2026-11-29T13:49:43Z"
       },
       "notes": [
         {
@@ -5996,13 +5985,7 @@
           "by": "3f97f4d2",
           "text": "Emerald's gbaa-lift alone takes ~22 min and ~10G on quack (GBAA_FOR_WHY on); Metroid's 90 s. Ending oamLength and link playerCount loops load the bound through a pointer a round's store or call may change: alias work, not filed."
         }
-      ],
-      "review": {
-        "fixes": 0,
-        "at": "2026-11-29T08:54:45Z",
-        "findings": "- crates/codegen/src/native/writes.rs:444-453 together with crates/codegen/src/native.rs:7710-7723 (`loaded_bound`): this can print an unsound `for`. Before this branch, a call through a pointer (`Plan::CallVia`, or `Plan::Dynamic { ret: Some(_) }`) set `w.any = true` on its own block's `by_block` entry, so `loaded_bound` turned down any round containing one. Now, when the function flow's site is complete, `local` only adds that site's callees to the function-level `callees` list and leaves the block's `by_block` entry without `any`. `loaded_bound` builds a round's writes from `by_block` plus `ram_writes.call(target)` for `Plan::Call` and for plain jumps out of the function. It has no arm for `CallVia` or `Dynamic { ret: Some }`, so a round that calls through a pointer now looks like it stores nothing there, even if the callee stores to the bound's bytes. The function-level summary (`by_fn`) and the IRQ summary still join these callees, so only this per-round check is affected. Fix: in `loaded_bound`'s exits loop, add an arm for `Plan::CallVia { .. } | Plan::Dynamic { ret: Some(_), .. }`. Look up the site (`settled`'s `f.sites`, keyed by `x.at`). If it is complete and not a tail call, join `self.ram_writes.call(c)` for each callee; otherwise set `w = Writes::any()`. Another way: make `writes::local` record each block's pointer-call callees so callers of `by_block` can join them. Add a test where a loop round calls through a pointer whose complete callee set stores to the bound's global, and check that the loop stays a `loop`. After the fix, rerun Metroid's and Emerald's `loops_not_for` and the 600-frame and native-route checks: the recorded counts may change."
-      },
-      "round": "2026-11-27T20:24:03Z"
+      ]
     },
     {
       "id": "native/lift-open-bus-typed",
