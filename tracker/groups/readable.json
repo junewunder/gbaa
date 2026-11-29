@@ -322,15 +322,22 @@
       "needs": ["native/lift-signed-values"],
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "ace44e8d",
-        "session": "ace44e8d-0f4f-4588-af9d-3c69eae127a9",
-        "host": "quack",
-        "pid": 777965,
-        "start": "11847486",
-        "at": "2026-11-29T09:02:20Z",
+        "at": "2026-11-29T10:04:39Z",
+        "evidence": "Signed C ints (s8/s16/s32/int) are i8/i16/i32 in the t module; a 32-bit load of a whole one is marked for codegen::native::signed, which prints it g.val(p) (prelude Game::val, i32) where its let goes i32, else g.get(p). Mirror (holes applied) against the base b15b6ea9 lift: lets_signed 657->2894, casts 40190->38074, (name as i32) compares 6805->4700, lines 496104->496103; refs_bound_proven 721->720 and ref_new_at_use +4 (one s16 array read through both s16* and u16*). Mirror native route (units/kirby-mirror-native.toml, play build rebuilt): pass, 3000 frames, 0 differences, audio same. C programs: lift-metrics base vs new differ only in lines_types +39 (the prelude's new Word/Guest/Signed impls and val), no bar over; just lift-check passed; just check passed at fe87e905 (main already merged).",
         "branch": "unit/readable/lift-signed-loads",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-11-29T10:04:39Z",
+          "by": "ace44e8d",
+          "host": "quack",
+          "pid": 777965,
+          "start": "11847486",
+          "beats": true,
+          "session": "ace44e8d-0f4f-4588-af9d-3c69eae127a9",
+          "lane": "quack/1"
+        }
       },
       "round": "2026-11-29T09:02:20Z"
     },
