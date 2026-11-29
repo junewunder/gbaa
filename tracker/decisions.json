@@ -1708,6 +1708,15 @@
       "by": "owner",
       "at": "2026-11-28T17:57:57Z",
       "scope": ["group:readable"]
+    },
+    {
+      "id": "d/c-list-agbcc-s-lines-and-value-lets-bars-rise",
+      "title": "c-list-agbcc's lines and value_lets bars rise by 1",
+      "why": "Main at 448a6df8 ({unit:readable/index-fold} merged) lifts c-list-agbcc to lines 584 and value_lets 147, over bars 583 and 146: spawn's node.addr() printed once as let v4 for its two uses. The lifter at bbe80fe4 gives 583/146. Its native route still passes in lift-check.",
+      "by": "22efc9b5",
+      "at": "2026-11-29T08:06:51Z",
+      "scope": ["group:readable"],
+      "until": "2026-11-29T14:00:01Z"
     }
   ]
 }
