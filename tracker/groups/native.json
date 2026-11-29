@@ -5986,18 +5986,22 @@
       "uses": ["heavy"],
       "priority": 69,
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "e667361b",
-        "session": "e667361b-2475-47d1-b379-d2522e7a408a",
-        "host": "quack",
-        "pid": 463899,
-        "start": "10865097",
-        "at": "2026-11-29T06:07:35Z",
+        "at": "2026-11-29T07:10:47Z",
+        "evidence": "At 215599f5 (the review's parenthesized load-plus-constant fix 2eb19ed1, with a unit test, plus main merged): Metroid loops_not_for 422 (bar was 436), 600 of 600 frames, native route 2700 frames 0 differences; Emerald loops_not_for 3220 (was 3230), 600 of 600 frames, native route 5400 frames 0 differences; just lift-check passed; just check passed. Emerald's IRQ stores are held by {unit:native/lift-for-irq-mode-stack}; Metroid's pointer-loaded bounds by {unit:native/lift-for-bound-through-pointer}.",
         "branch": "unit/native/lift-for-ram-bounds-games",
-        "resumed": "721da0aa",
-        "prevSession": "721da0aa-bdd0-4ca2-9e84-fd3410cea632",
-        "pushed": true,
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-11-29T07:10:47Z",
+          "by": "e667361b",
+          "host": "quack",
+          "pid": 463899,
+          "start": "10865097",
+          "beats": true,
+          "session": "e667361b-2475-47d1-b379-d2522e7a408a",
+          "lane": "quack/1"
+        }
       },
       "notes": [
         {
