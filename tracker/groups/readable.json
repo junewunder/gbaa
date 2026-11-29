@@ -236,15 +236,22 @@
       "check": "recorded",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "246d1166",
-        "session": "246d1166-0f45-4ece-b30e-5fb6022aafb8",
-        "host": "sparkle",
-        "pid": 4460,
-        "start": "126779",
-        "at": "2026-11-29T07:49:21Z",
+        "at": "2026-11-29T09:54:35Z",
+        "evidence": "pret-names reads DW_OP_piece locations as a slot where the stack pieces agree; names/c-chain-gcc.toml remade: frame()'s ctx slot 12. Frame accesses covering a run of whole fields fit (merged str of two s16s, set field by field), so ctx is Local<t::Ctx, 20>, its callees Lent<'_, t::Ctx>; c-chain-gcc lent_locals_untyped 2 -> 1. After merging main (b5cfe414): just lift-check passed, 47 programs 0 differences, every planted fault caught, c-chain-gcc's --plant-lent=0x080003b2 through the typed Lent (frame 47); just check passed. c-list-agbcc bars +1 lines/value_lets, measured at 448a6df8 without this change. Loop review pending.",
         "branch": "unit/readable/names-stack-pieces",
-        "beats": true
+        "host": "sparkle",
+        "landing": {
+          "at": "2026-11-29T09:54:35Z",
+          "by": "246d1166",
+          "host": "sparkle",
+          "pid": 4460,
+          "start": "126779",
+          "beats": true,
+          "session": "246d1166-0f45-4ece-b30e-5fb6022aafb8",
+          "lane": "sparkle/2"
+        }
       },
       "round": "2026-11-29T07:49:21Z"
     },
