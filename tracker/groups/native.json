@@ -5200,6 +5200,17 @@
       "needs": ["native/fnref-dense"],
       "uses": ["heavy"],
       "priority": 74,
+      "record": {
+        "state": "claimed",
+        "by": "30811ef6",
+        "session": "30811ef6-08d1-48cf-beb0-6f57c56fae70",
+        "host": "quack",
+        "pid": 464490,
+        "start": "10865730",
+        "at": "2026-11-29T10:52:52Z",
+        "branch": "unit/native/fnref-dense-keys-left",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-11-29T07:43:41Z",
