@@ -498,11 +498,11 @@ fn refusal(n: &Node, p: Shape, proven: u8) -> Option<String> {
 /// Where [`proven_params`] and [`proven_after`] found each register (by
 /// register; a read after it at the register plus 4), as the report
 /// words it.
-pub fn proofs(sums: &Summaries, k: u32) -> BTreeMap<u8, String> {
+pub fn proofs(sums: &Summaries, k: u32, forms: &Forms) -> BTreeMap<u8, String> {
     let mut out = BTreeMap::new();
     let Some(s) = sums.get(k) else { return out };
     for &r in s.causes.keys().filter(|&&r| r < 4) {
-        match sums.root(k, r) {
+        match root(sums, k, r, forms) {
             Some((f, Cause::Reads(at))) => {
                 out.insert(r, format!("read at 0x{at:08x}, in 0x{f:08x}"));
             }
@@ -522,7 +522,7 @@ pub fn proofs(sums: &Summaries, k: u32) -> BTreeMap<u8, String> {
             continue;
         }
         let root = match c {
-            Cause::Callee { callee, .. } => sums.root(callee, r),
+            Cause::Callee { callee, .. } => passed_root(sums, callee, r, forms),
             _ => Some((caller, c)),
         };
         if let Some((f, Cause::Reads(at) | Cause::Bios { at, .. })) = root {
@@ -535,18 +535,57 @@ pub fn proofs(sums: &Summaries, k: u32) -> BTreeMap<u8, String> {
     out
 }
 
+/// Each function's parameters that every one of its prototype's forms
+/// passes (bit `n` for rN), by key, where a form passes fewer than its
+/// summary reads: pret's `GetMonData`, declared with two parameters
+/// (`GetMonData2`) and with three (`GetMonData3`) at one address, gives
+/// r0 and r1 (readable/lift-proto-two-forms). A register a form doesn't
+/// pass, a caller passing it on proves nothing read: pret's prototype is
+/// trusted at those calls (the owner, 2026-11-27), as a two-argument C
+/// call of `GetMonData` passes whatever r2 holds and asks for a field
+/// that doesn't read it.
+pub type Forms = BTreeMap<u32, u8>;
+
+/// [`Summaries::root`], but no root where the chain passes `r` on to a
+/// callee one of whose prototype's forms doesn't pass it ([`Forms`]).
+fn root(sums: &Summaries, entry: u32, r: u8, forms: &Forms) -> Option<(u32, Cause)> {
+    let (mut f, mut seen) = (entry, BTreeSet::new());
+    loop {
+        let c = *sums.get(f)?.causes.get(&r)?;
+        match c {
+            Cause::Callee { callee, .. } if seen.insert(f) => {
+                if forms.get(&callee).is_some_and(|p| p & 1 << r == 0) {
+                    return None;
+                }
+                f = callee;
+            }
+            _ => return Some((f, c)),
+        }
+    }
+}
+
+/// The root of `r` passed on to `callee` ([`root`]), none where a form
+/// of `callee`'s doesn't pass it.
+fn passed_root(sums: &Summaries, callee: u32, r: u8, forms: &Forms) -> Option<(u32, Cause)> {
+    if forms.get(&callee).is_some_and(|p| p & 1 << r == 0) {
+        return None;
+    }
+    root(sums, callee, r, forms)
+}
+
 /// The registers of r0-r3 `k`'s summary proves read at entry: those whose
 /// cause, followed through the callees it is passed on to, is an
-/// instruction's read or a BIOS call's ([`Summaries::root`]); not an
-/// indirect call's, which the summaries take to read all four.
-pub fn proven_params(sums: &Summaries, k: u32) -> u8 {
+/// instruction's read or a BIOS call's ([`root`]); not an indirect
+/// call's, which the summaries take to read all four, nor one passed on
+/// to a callee a form of whose prototype doesn't pass it ([`Forms`]).
+pub fn proven_params(sums: &Summaries, k: u32, forms: &Forms) -> u8 {
     let Some(s) = sums.get(k) else { return 0 };
     s.causes
         .keys()
         .filter(|&&r| r < 4)
         .filter(|&&r| {
             matches!(
-                sums.root(k, r),
+                root(sums, k, r, forms),
                 Some((_, Cause::Reads(_) | Cause::Bios { .. }))
             )
         })
@@ -556,8 +595,9 @@ pub fn proven_params(sums: &Summaries, k: u32) -> u8 {
 /// What `k`'s callers' runs prove read after it (r0-r3): their own
 /// instructions' reads (`read_after`), and the registers they pass on to
 /// a callee whose chain ends in such a read (`passed_after`'s, by
-/// [`Summary::passed_by`]).
-pub fn proven_after(sums: &Summaries, k: u32) -> u8 {
+/// [`Summary::passed_by`]; not one a form of that callee's prototype
+/// doesn't pass, [`Forms`]).
+pub fn proven_after(sums: &Summaries, k: u32, forms: &Forms) -> u8 {
     let Some(s) = sums.get(k) else { return 0 };
     let mut m = s.read_after as u8 & 0xf;
     for (&r, &(caller, c)) in &s.passed_by {
@@ -565,7 +605,7 @@ pub fn proven_after(sums: &Summaries, k: u32) -> u8 {
             continue;
         }
         let root = match c {
-            Cause::Callee { callee, .. } => sums.root(callee, r),
+            Cause::Callee { callee, .. } => passed_root(sums, callee, r, forms),
             _ => Some((caller, c)),
         };
         if matches!(root, Some((_, Cause::Reads(_) | Cause::Bios { .. }))) {
@@ -609,7 +649,9 @@ pub fn changed(s: &Summary) -> u8 {
 }
 
 /// The summaries of one context's functions, by key.
-/// `proto` gives a function's prototype shape and whether it is forced.
+/// `proto` gives a function's prototype shape and whether it is forced;
+/// `forms`, what every form of a prototype passes ([`Forms`]).
+#[allow(clippy::too_many_arguments)]
 pub fn nodes_of<'a>(
     ctx_index: usize,
     funcs: &[Func],
@@ -618,6 +660,7 @@ pub fn nodes_of<'a>(
     standin: impl Fn(u32) -> bool,
     addressed: impl Fn(u32) -> bool,
     proto: impl Fn(u32) -> Option<(Shape, bool)>,
+    forms: &Forms,
 ) -> Vec<(u32, Node<'a>)> {
     funcs
         .iter()
@@ -632,9 +675,9 @@ pub fn nodes_of<'a>(
                     addressed: addressed(f.entry),
                     proto: proto(f.entry).map(|(p, _)| p),
                     forced: proto(f.entry).is_some_and(|(_, f)| f),
-                    proven_params: proven_params(sums, f.entry),
-                    proven_after: proven_after(sums, f.entry),
-                    proofs: proofs(sums, f.entry),
+                    proven_params: proven_params(sums, f.entry, forms),
+                    proven_after: proven_after(sums, f.entry, forms),
+                    proofs: proofs(sums, f.entry, forms),
                 },
             )
         })
@@ -1029,5 +1072,52 @@ mod tests {
         f.returns = false;
         let nodes = BTreeMap::from([(1, node(&f, &[], &[]))]);
         assert_eq!(shapes(&nodes).shaped[&1].results, 0);
+    }
+
+    #[test]
+    fn a_register_a_callees_short_form_doesnt_pass_proves_nothing() {
+        // g(mon, field[, data]) reads r2 (GetMonData3); c passes its entry
+        // r2 on to g; d calls x, then passes the r2 x left on to g. With
+        // g's two-parameter form, neither proves r2 read.
+        let mut g = sum(0b0111, 0b0001, [DEF, KEEP, KEEP, KEEP]);
+        g.causes = (0..3).map(|r| (r, Cause::Reads(0x10))).collect();
+        let mut c = sum(0b0111, 0b0001, [DEF, KEEP, KEEP, KEEP]);
+        c.causes = (0..3)
+            .map(|r| {
+                (
+                    r,
+                    Cause::Callee {
+                        callee: 1,
+                        at: 0x20,
+                    },
+                )
+            })
+            .collect();
+        let mut x = sum(0, 0, [DEF, KEEP, KEEP, KEEP]);
+        x.passed_after = 0b0100;
+        x.passed_by.insert(
+            2,
+            (
+                4,
+                Cause::Callee {
+                    callee: 1,
+                    at: 0x30,
+                },
+            ),
+        );
+        let sums = Summaries {
+            by_entry: BTreeMap::from([(1, g), (2, c), (3, x)]),
+            runs: 0,
+        };
+        let none = Forms::new();
+        assert_eq!(proven_params(&sums, 2, &none), 0b0111);
+        assert_eq!(proven_after(&sums, 3, &none), 0b0100);
+        assert!(proofs(&sums, 3, &none).contains_key(&6));
+        let forms = Forms::from([(1, 0b0011)]);
+        assert_eq!(proven_params(&sums, 2, &forms), 0b0011);
+        assert_eq!(proven_after(&sums, 3, &forms), 0);
+        assert!(!proofs(&sums, 2, &forms).contains_key(&2));
+        // g's own read of r2 stands: its prototype is the long form.
+        assert_eq!(proven_params(&sums, 1, &forms), 0b0111);
     }
 }

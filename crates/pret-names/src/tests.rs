@@ -630,3 +630,34 @@ fn a_bitfield_straddling_its_unit_is_placed_from_lower() {
     // Not a bitfield.
     assert_eq!(place_bits(4, 2, None, None, None), (4, 2, None));
 }
+
+#[test]
+fn a_headers_declarations_are_read_as_prototypes() {
+    use values::protos_in;
+    let h = "u32 GetMonData3(struct Pokemon *mon, s32 field, u8 *data);\n\
+             u32 GetMonData2(struct Pokemon *mon, s32 field); // two\n\
+             extern const u8 *GetName(u16 id);\n\
+             void (*sCallback)(void);\n\
+             #define F(x) G(x);\n\
+             typedef void (*TaskFunc)(u8 taskId);\n\
+             return Foo(x);\n\
+             x = Bar(y);\n";
+    let ps = protos_in(h);
+    assert_eq!(
+        ps,
+        [
+            (
+                "GetMonData3".to_string(),
+                "u32 GetMonData3(struct Pokemon *mon, s32 field, u8 *data)".to_string()
+            ),
+            (
+                "GetMonData2".to_string(),
+                "u32 GetMonData2(struct Pokemon *mon, s32 field)".to_string()
+            ),
+            (
+                "GetName".to_string(),
+                "const u8 *GetName(u16 id)".to_string()
+            ),
+        ]
+    );
+}
