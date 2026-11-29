@@ -4721,3 +4721,4 @@
 {"at":"2026-11-29T10:10:45Z","actor":"loop","tag":"cbf39b19","host":"quack","cmd":"claim","id":"readable/lift-signed-registers","text":"Register locals compared signed declared i32: claimed"}
 {"at":"2026-11-29T10:14:03Z","actor":"loop","tag":"fe19e1c6","host":"quack","cmd":"add-unit","id":"readable/lift-unread-entry-copies","text":"new unit: Entry copies of a borrowed pointer nothing reads leave"}
 {"at":"2026-11-29T10:22:20Z","actor":"loop","tag":"manual","host":"sparkle","cmd":"merged","id":"readable/lift-clone-count","text":"The lift's report lists its repeated pure regions: on main"}
+{"at":"2026-11-29T10:22:25Z","actor":"loop","tag":"76febcd1","host":"sparkle","cmd":"claim","id":"readable/lift-arm-let-values","text":"A register set in each if arm prints as the if's value: claimed"}
