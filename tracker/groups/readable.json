@@ -8,7 +8,19 @@
       "id": "readable/leftover-counts",
       "title": "pret-score counts the lift's machine leftovers per function",
       "detail": "Owner (2026-11-28): the finish line is Emerald's lift reading like pret's C, from general lifter rules, with pret's names and types given (docs/factory.md, Goal). This is its yardstick. Extend crates/pret-score to count, per function, against pret's C for the same function: register-named locals (r0-r12, vNN), sp arithmetic and bank_sp, loads and stores by raw address, labelled blocks and breaks, matches on code addresses, copies of one pointer under new names, and casts the C has none of. Print median, 90th percentile and the worst 20 for each, Emerald and Metroid side by side, kept in summary.toml with changes against the last run. Metroid is the held-out game: report it, never tune to it. No LLM judge (owner, 2026-11-28). Also run it as the group's CI so the lanes re-measure each night. Done when the counts print for both games and a first measurement is recorded in docs/.",
-      "priority": 90
+      "priority": 90,
+      "record": {
+        "state": "claimed",
+        "by": "52eac321",
+        "session": "52eac321-edbb-4f02-92e4-d2cf7254d58b",
+        "host": "sparkle",
+        "pid": 85752,
+        "start": "1175466",
+        "at": "2026-11-29T01:21:36Z",
+        "branch": "unit/readable/leftover-counts",
+        "beats": true
+      },
+      "round": "2026-11-29T01:21:36Z"
     },
     {
       "id": "readable/jump-table-cases",

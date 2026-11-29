@@ -4639,3 +4639,4 @@
 {"at":"2026-11-28T17:57:57Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"decide","text":"decided: pret's names and types are given for this finish line","d":"d/pret-s-names-and-types-are-given-for-this"}
 {"at":"2026-11-28T18:01:31Z","actor":"session","tag":"f12b0d66","host":"quack","cmd":"edit","id":"readable/pass","text":"june reads ten Emerald functions beside pret's C and passes: edited (detail)"}
 {"at":"2026-11-29T01:20:18Z","actor":"session","tag":"8fa85d8b","host":"sparkle","cmd":"overseer","text":"overseer dc1612 on sparkle attached, replacing 1aef5e on quack"}
+{"at":"2026-11-29T01:21:36Z","actor":"loop","tag":"52eac321","host":"sparkle","cmd":"claim","id":"readable/leftover-counts","text":"pret-score counts the lift's machine leftovers per function: claimed"}
