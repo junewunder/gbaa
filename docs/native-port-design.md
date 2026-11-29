@@ -1293,23 +1293,10 @@ them.
 
 **Shared helpers.**
 
-- *Finding them.* The candidates are mechanical
-  (`readable/lift-clone-count`, built 2026-11-29: `codegen::native::clones`).
-  The report lists each maximal pure region
-  (an expression tree, or a single-entry, single-exit region that only
-  loads and computes one register), normalised (inputs by role, constants
-  kept), with its occurrences times its size and the functions it is in:
-  the top 20 in `report.txt`, all in `clones.txt`. As built, a tree is
-  one block's IR (a load joins only where no store separates it from the
-  use), and the region is a diamond: a guarded jump to one arm, the other
-  the head's rest or the block after it, each arm writing the same one
-  register the lift keeps (the printer's dead writes say which). The IR's
-  own spellings are folded (`adc` with a constant carry as an add or
-  compare, chains of constant adds, a load's rotate for a misaligned
-  address), and a diamond is counted again with what its condition and
-  arms share taken as inputs, so Mirror's lookup with the task passed and
-  with `gCurTask` loaded in place is one form: 1,055 sites in 1,048
-  functions, first in the list.
+- *Finding them.* Mechanical (`codegen::native::clones`, which says how): each
+  maximal pure region (an expression tree, or a single-entry, single-exit region
+  that only loads and computes one register), normalised (inputs by role,
+  constants kept), by occurrences x size with its functions (`clones.txt`).
   The choice and the name are an LLM's, read against the names files and
   the source (`TaskGetStructPtr` is a katam macro, with no symbol). No rule
   tells a concept the authors had from a compiler idiom or chance.
