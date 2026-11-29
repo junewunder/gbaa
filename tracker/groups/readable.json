@@ -39,7 +39,19 @@
       "id": "readable/index-fold",
       "title": "Address arithmetic into a typed array prints as indexing",
       "detail": "Owner (2026-11-28) finish line (docs/factory.md, Goal). Some accesses into a typed array still build the address by hand: Ref::<[Evolution; 5]>::new(i << 3 + (species*5 << 3) + 0x832531c).idx(0).method() where pret has gEvolutionTable[species][i].method. Fold scaled sums onto a typed base as .idx() chains. Done when loads and stores by raw or hand-built address fall in the leftover counts on Emerald, Metroid (held out) doesn't rise, and both native route checks pass.",
-      "needs": ["readable/leftover-counts"]
+      "needs": ["readable/leftover-counts"],
+      "record": {
+        "state": "claimed",
+        "by": "d20b4684",
+        "session": "d20b4684-01b3-4567-ab54-0296d03dd5cd",
+        "host": "sparkle",
+        "pid": 4138,
+        "start": "126265",
+        "at": "2026-11-29T04:54:22Z",
+        "branch": "unit/readable/index-fold",
+        "beats": true
+      },
+      "round": "2026-11-29T04:54:22Z"
     },
     {
       "id": "readable/pass",
