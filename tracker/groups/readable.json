@@ -343,19 +343,8 @@
         "by": "76febcd1",
         "at": "2026-11-29T12:38:42Z",
         "evidence": "New pass native/arm_values.rs: an if or match whose arms each end writing one name prints as that write of its value (a movable write before stands for arms not writing it). arm_values_left barred at 0 on all 48 lift-check rows and on Metroid (mods/metroid/lift-bars.toml; Emerald 1). Metroid 910 converted, 0 left; Emerald 2288, 1 left; GBAA_ARM_VALUES=off 0, and only lines and arm_values differ from it on Metroid. just lift-check passed (every program 0 differences, every planted fault caught) and Metroid's native route 2700 frames 0 differences, both at f33235b1; after merging main (068ff1d5) lift-metrics 0 over, 0 under, and just check passed. No subagent review (the loop reviews the diff).",
-        "branch": "unit/readable/lift-arm-let-values",
         "host": "sparkle",
-        "landing": {
-          "at": "2026-11-29T12:38:42Z",
-          "by": "76febcd1",
-          "host": "sparkle",
-          "pid": 4138,
-          "start": "126265",
-          "beats": true,
-          "session": "76febcd1-28c2-4c23-a8d5-7f81b65b6a99",
-          "lane": "sparkle/1"
-        },
-        "pushed": true
+        "landed": "2026-11-29T13:01:31Z"
       },
       "notes": [
         {
@@ -363,8 +352,7 @@
           "by": "76febcd1",
           "text": "Bars for Metroid and Emerald are in the mods repo's commit aa6acb5 (sparkle's shared mods clone, not pushed). The earlier mods commit 01f08bc that {unit:native/lift-arm-values} named wasn't in that clone, so this one also lowers Metroid's labelled_blocks to 2274."
         }
-      ],
-      "round": "2026-11-29T10:22:25Z"
+      ]
     },
     {
       "id": "readable/lift-stack-args",

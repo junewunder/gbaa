@@ -976,21 +976,9 @@
         "by": "2c24ddd5",
         "at": "2026-11-29T12:52:24Z",
         "evidence": "Merged origin/main into unit/readable/lift-arm-let-values; lift-check.toml conflict on native-entry-jump's lines bar settled at 18051, the merged lift's measured value; just lift-metrics 0 over bars; just check passed (exit 0).",
-        "branch": "unit/readable/lift-arm-let-values",
         "host": "sparkle",
-        "landing": {
-          "at": "2026-11-29T12:52:24Z",
-          "by": "2c24ddd5",
-          "host": "sparkle",
-          "pid": 4138,
-          "start": "126265",
-          "beats": true,
-          "session": "2c24ddd5-1585-43fc-9a22-cd08e88fd8dd",
-          "lane": "sparkle/1"
-        },
-        "pushed": true
-      },
-      "round": "2026-11-29T12:39:09Z"
+        "landed": "2026-11-29T13:01:31Z"
+      }
     }
   ]
 }
