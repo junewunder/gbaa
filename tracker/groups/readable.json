@@ -203,18 +203,8 @@
         "by": "22efc9b5",
         "at": "2026-11-29T08:44:11Z",
         "evidence": "c9ff298d: ref_results types a returned name by the declaration in scope (read on the depth-indented body); new barred metric returns_addr, 0 on all lift-check programs, Metroid, Emerald. Emerald typed results 33->41, returns_addr 10->0, 600/600 frames. Metroid 600/600, native route 2700 frames 0 differences. just lift-check passed (planted faults caught); just check passed. c-list-agbcc bars +1 from main's index-fold merge (same at 448a6df8 without this change), decision recorded.",
-        "branch": "unit/readable/lift-pointer-returns",
         "host": "quack",
-        "landing": {
-          "at": "2026-11-29T08:54:47Z",
-          "by": "manual",
-          "host": "quack",
-          "pid": 777965,
-          "start": "11847486",
-          "lane": "quack/1",
-          "beats": true
-        },
-        "pushed": true
+        "landed": "2026-11-29T09:02:14Z"
       },
       "notes": [
         {
@@ -222,8 +212,7 @@
           "by": "60eb6360",
           "text": "Split from {unit:native/lift-pointer-signatures} (params only). ref_params::lift is the place: c-chain-gcc memcpy ends return dst.addr() (dst: Ref<u8>); its caller assigns r0 = memcpy(..). Check: lift-check, Metroid route, a returns_addr metric."
         }
-      ],
-      "round": "2026-11-29T07:19:07Z"
+      ]
     },
     {
       "id": "readable/lift-lend-null-index",

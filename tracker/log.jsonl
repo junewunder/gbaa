@@ -4707,3 +4707,4 @@
 {"at":"2026-11-29T08:57:28Z","actor":"loop","tag":"0f864200","host":"sparkle","cmd":"unclaim","id":"readable/lift-clone-count","text":"The lift's report lists its repeated pure regions: handed back by its session, its work kept (1 commit on its branch); ready"}
 {"at":"2026-11-29T08:57:45Z","actor":"loop","tag":"f0b836a7","host":"sparkle","cmd":"claim","id":"readable/lift-clone-count","text":"The lift's report lists its repeated pure regions: claimed (picking up after 0f864200)"}
 {"at":"2026-11-29T09:02:11Z","actor":"loop","tag":"manual","host":"quack","cmd":"drop","id":"merge/quack-main-check","text":"Main's check fails on quack: dropped: `just check` passes on quack again: {unit:readable/lift-pointer-returns} landed"}
+{"at":"2026-11-29T09:02:14Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/lift-pointer-returns","text":"A result that holds a pointer returns Ref<T>: on main"}
