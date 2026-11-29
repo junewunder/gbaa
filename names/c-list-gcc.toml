@@ -1,9 +1,9 @@
-# Names for c-list-gcc.gba, from pret's symbols in c-list-gcc.elf.
-# Written by `just pret-names` (crates/pret-names). Don't edit.
+# Names for c-list-gcc.gba (c/list/, built by `just c-tests`), from its ELF's symbols and DWARF.
+# Written by `just c-names` (crates/pret-names). Don't edit.
 
 [map]
 rom_sha1 = "8036de9d2a9040b8882e5061e702588fcfcb97bb"
-source = "c-list-gcc.elf"
+source = "gbaa c/list/ (c-list-gcc.elf, just c-tests)"
 format = 1
 #
 # Keys are codegen's function keys (bit 0 set = Thumb; an IWRAM copy's
@@ -456,4 +456,5 @@ fields = [
 # #define families of pret's include/constants/ that a field takes, by
 # the prefix its name spells (`optionsTextSpeed`: OPTIONS_TEXT_SPEED_*),
 # and enums a field or global takes by its type (`GameMode`):
-# each value's one name, the fields, as `type.field`, and the globals.
+# each value's one name, the fields, as `type.field`, the globals,
+# and the parameters pret's calls pass them to, as `function:index`.

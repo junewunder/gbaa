@@ -1,9 +1,9 @@
-# Names for c-heap-agbcc.gba (c/, built by `just c-tests`), from its ELF's symbols and DWARF.
-# Written by `just pret-names` (crates/pret-names). Don't edit.
+# Names for c-heap-agbcc.gba (c/heap/, built by `just c-tests`), from its ELF's symbols and DWARF.
+# Written by `just c-names` (crates/pret-names). Don't edit.
 
 [map]
 rom_sha1 = "77cedc76c05e20f63c4f3f57636f0e69014596b4"
-source = "gbaa c/ (c-heap-agbcc.elf, just c-tests)"
+source = "gbaa c/heap/ (c-heap-agbcc.elf, just c-tests)"
 format = 1
 #
 # Keys are codegen's function keys (bit 0 set = Thumb; an IWRAM copy's
@@ -376,5 +376,7 @@ fields = [
 ]
 
 # #define families of pret's include/constants/ that a field takes, by
-# the prefix its name spells (`optionsTextSpeed`: OPTIONS_TEXT_SPEED_*):
-# each value's one name, and the fields, as `type.field`.
+# the prefix its name spells (`optionsTextSpeed`: OPTIONS_TEXT_SPEED_*),
+# and enums a field or global takes by its type (`GameMode`):
+# each value's one name, the fields, as `type.field`, the globals,
+# and the parameters pret's calls pass them to, as `function:index`.

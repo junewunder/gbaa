@@ -125,10 +125,15 @@
 # lines_prelude raised 1482 -> 1494 (native/lift-stack-typed-locals): Lent
 # takes the C type it points at (`Lent<'_, t::Ctx>`, `()` for bytes), so its
 # Clone and Copy are written out. lent_locals_untyped (barred) at the values
-# measured: the lent stack objects left bytes, c-chain-gcc's ctx (modern GCC
-# gives it only as DWARF pieces, no slot) and native-frame-locals' (no names);
-# c-lent's struct Stamp is a Local<t::Stamp, 8> on both builds, whose
-# lines fall by one (240 -> 239, 289 -> 288).
+# measured: the lent stack objects left bytes, native-frame-locals' (no
+# names) among them; c-lent's struct Stamp is a Local<t::Stamp, 8> on both
+# builds, whose lines fall by one (240 -> 239, 289 -> 288).
+# c-chain-gcc's lent_locals_untyped lowered 2 -> 1 (readable/names-stack-pieces):
+# pret-names takes frame()'s ctx's slot from its DWARF pieces, and frame's
+# merged stores (one str of bounds.x and .y) print field by field, so ctx
+# is a Local<t::Ctx, 20>; its lines rise 609 -> 610, the local's comment.
+# c-list-agbcc's lines 583 -> 584 and value_lets 146 -> 147, as measured at
+# 448a6df8 before that unit (readable/index-fold, merged without a lift-check).
 # lines_prelude raised 1494 -> 1506 (native/lift-lend-wider, merged beside
 # it): Lent's idx (an index checked against its length) and NOWHERE (the
 # nonzero address a null check reads). lent_locals_untyped raised by 1 on
@@ -2847,12 +2852,12 @@ io_unnamed = 0
 computed_unknown_unnamed = 6
 bitfield_arith = 0
 bitfield_joined = 0
-lines = 609
+lines = 610
 lines_prelude = 1522
 ref_new_at_use = 0
 params_rebound = 0
 returns_addr = 0
-lent_locals_untyped = 2
+lent_locals_untyped = 1
 ref_to_at_use = 0
 casts = 78
 texts_left = 0
