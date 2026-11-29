@@ -13,18 +13,22 @@
       "detail": "Owner (2026-11-28): the finish line is Emerald's lift reading like pret's C, from general lifter rules, with pret's names and types given (docs/factory.md, Goal). This is its yardstick. Extend crates/pret-score to count, per function, against pret's C for the same function: register-named locals (r0-r12, vNN), sp arithmetic and bank_sp, loads and stores by raw address, labelled blocks and breaks, matches on code addresses, copies of one pointer under new names, and casts the C has none of. Print median, 90th percentile and the worst 20 for each, Emerald and Metroid side by side, kept in summary.toml with changes against the last run. Metroid is the held-out game: report it, never tune to it. No LLM judge (owner, 2026-11-28). Also run it as the group's CI so the lanes re-measure each night. Done when the counts print for both games and a first measurement is recorded in docs/.",
       "priority": 90,
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "4aab61a1",
-        "session": "4aab61a1-2168-44d9-9f07-1bd06db82bd7",
-        "host": "sparkle",
-        "pid": 4138,
-        "start": "126265",
-        "at": "2026-11-29T02:28:58Z",
+        "at": "2026-11-29T03:21:05Z",
+        "evidence": "just pret-score-ci lifted Emerald and Metroid afresh and printed the leftover counts for both (14536 and 2543 fns counted; e.g. register-named locals median 7 vs 11, casts 2 vs 6; 31 min, peak 1.6G), summary in out/pret-score/29ba1f58; first measurement written to docs/readable.numbers.md; CI step pret-score set on the readable group; just check passed at 1f73bd4e+, main merged (up to date).",
         "branch": "unit/readable/leftover-counts",
-        "resumed": "52eac321",
-        "prevSession": "52eac321-edbb-4f02-92e4-d2cf7254d58b",
-        "pushed": true,
-        "beats": true
+        "host": "sparkle",
+        "landing": {
+          "at": "2026-11-29T03:21:05Z",
+          "by": "4aab61a1",
+          "host": "sparkle",
+          "pid": 4138,
+          "start": "126265",
+          "beats": true,
+          "session": "4aab61a1-2168-44d9-9f07-1bd06db82bd7",
+          "lane": "sparkle/1"
+        }
       },
       "round": "2026-11-29T01:21:36Z"
     },
