@@ -4731,3 +4731,4 @@
 {"at":"2026-11-29T10:52:45Z","actor":"loop","tag":"manual","host":"quack","cmd":"reopen","id":"readable/register-split","text":"A reused register prints as one variable per use: back to ready: the loop's review asked for fixes"}
 {"at":"2026-11-29T10:52:52Z","actor":"loop","tag":"30811ef6","host":"quack","cmd":"claim","id":"native/fnref-dense-keys-left","text":"Dense builds leave no ROM keys: c-fnptr-gcc, then Metroid: claimed"}
 {"at":"2026-11-29T10:55:29Z","actor":"loop","tag":"083fa8d0","host":"sparkle","cmd":"edit","id":"readable/names-stack-pieces","text":"A stack struct in DWARF pieces gets its names-file slot: edited (tags)"}
+{"at":"2026-11-29T11:33:03Z","actor":"loop","tag":"083fa8d0","host":"sparkle","cmd":"done","id":"readable/names-stack-pieces","text":"A stack struct in DWARF pieces gets its names-file slot: done"}

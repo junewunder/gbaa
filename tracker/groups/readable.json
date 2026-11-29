@@ -233,15 +233,22 @@
       "uses": ["heavy"],
       "tags": ["slow-check"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "083fa8d0",
-        "session": "083fa8d0-e41a-4bdb-8c40-adb497c48d6a",
-        "host": "sparkle",
-        "pid": 4460,
-        "start": "126779",
-        "at": "2026-11-29T10:04:19Z",
+        "at": "2026-11-29T11:33:03Z",
+        "evidence": "pret-names takes a stack slot from DW_OP_piece entries at fbreg; c-chain-gcc's ctx is a typed Local, its bar lowered. Review fix: every names/c-*-{gcc,agbcc}.toml remade with just c-names (no new slot lines; headers and c-bits line numbers caught up). After merging main (types.rs conflict kept both fns): just check passed, just lift-check passed, 0 differences, every planted fault caught incl. c-chain-gcc --plant-lent.",
         "branch": "unit/readable/names-stack-pieces",
-        "beats": true
+        "host": "sparkle",
+        "landing": {
+          "at": "2026-11-29T11:33:03Z",
+          "by": "083fa8d0",
+          "host": "sparkle",
+          "pid": 4460,
+          "start": "126779",
+          "beats": true,
+          "session": "083fa8d0-e41a-4bdb-8c40-adb497c48d6a",
+          "lane": "sparkle/2"
+        }
       },
       "notes": [
         {
