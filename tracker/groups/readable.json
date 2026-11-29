@@ -297,6 +297,11 @@
       },
       "notes": [
         {
+          "at": "2026-11-29T10:28:28Z",
+          "by": "fe19e1c6",
+          "text": "Register copies nothing reads (CalcTimeDifference: let mut r4; r4 = r0 of p.addr()) live in the entries' text, which drop_sums leaves alone; filed as {unit:readable/lift-unread-entry-copies}. mods commit 5cc9999 (bars) is in the mods repo, unpushed."
+        },
+        {
           "at": "2026-11-29T07:49:00Z",
           "by": "cb3b8bd1",
           "text": "Same family, from {unit:readable/lift-lend-null-index}: Emerald's lift (2026-11-28) has 61 borrowed params read as let rN = p.addr() then copied to a register nothing reads (CalcTimeDifference: r4 = r0; GetServerResultMessage: r3 = r0). Dropping those writes takes ~3 lines each."
