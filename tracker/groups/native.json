@@ -6218,7 +6218,14 @@
       "detail": "From {unit:native/lift-for-ram-bounds-games}: Emerald's IRQ handlers still store anywhere (native::writes), so 63 loops' RAM bounds fail 'bound's bytes may be stored to in a round'. GBAA_FOR_WHY's 'for-why irq' lines name the one cause: IntrMain's stmdb sp!, {lr} after its msr to System mode (0x0800035c; IWRAM copy 0x03002864), a store at an sp the frame can't place. Below the interrupted code's sp, it holds no object: count it as a fresh frame, then measure Emerald's loops_not_for (bar 3220), 600 of 600 frames, just lift-check, just check.",
       "check": "recorded",
       "needs": ["native/lift-for-ram-bounds-games"],
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "notes": [
+        {
+          "at": "2026-11-29T13:29:54Z",
+          "by": "e59b0e10",
+          "text": "Emerald's loops_not_for bar is now 3196 (mods 22fc454, from {unit:native/lift-for-ram-bounds-games}); the 'for-why irq' lines at its head still name only 0x0800035c and 0x03002864. A round's pointer call with a complete callee set now joins its callees' writes."
+        }
+      ]
     },
     {
       "id": "native/lift-const-call-takes",
