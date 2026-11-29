@@ -1717,6 +1717,14 @@
       "at": "2026-11-29T08:06:51Z",
       "scope": ["group:readable"],
       "until": "2026-11-29T14:00:01Z"
+    },
+    {
+      "id": "d/register-splits-declarations-raise-c-lines-bars",
+      "title": "Register splits' declarations raise C lines bars",
+      "why": "{unit:readable/register-split}: each web split off is declared on a line of its own (let mut name: u32 = 0;), so the C programs' lines bars rise by 1-6 (c-div-gcc 765 to 771); the // dwarf notes they replace fell (locals_noted bars lowered). Both native routes pass.",
+      "by": "902a005e",
+      "at": "2026-11-29T08:42:57Z",
+      "scope": ["readable/register-split"]
     }
   ]
 }
