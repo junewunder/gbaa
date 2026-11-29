@@ -1390,7 +1390,8 @@ by hand through `just capped`, `just long start` or that systemd-run line;
   `crates/pret-score/src/leftovers.rs` says how each kind is counted),
   per function against pret's C for the same function, over the
   functions named once in both: register-named locals, sp arithmetic and
-  `bank_sp`, loads and stores by raw address, labelled blocks and breaks,
+  `bank_sp`, loads and stores by raw or hand-built address (a typed `Ref`
+  made from address arithmetic too), labelled blocks and breaks,
   matches on code addresses, pointer copies, casts. Each kind's median,
   90th percentile and total, the two games side by side, then each
   game's worst 20 of each kind (`name lift-C`). The last line is the
