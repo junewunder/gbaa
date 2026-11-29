@@ -987,7 +987,8 @@
           "beats": true,
           "session": "2c24ddd5-1585-43fc-9a22-cd08e88fd8dd",
           "lane": "sparkle/1"
-        }
+        },
+        "pushed": true
       },
       "round": "2026-11-29T12:39:09Z"
     }
