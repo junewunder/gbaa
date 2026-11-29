@@ -53,7 +53,8 @@ and a rule that helps Emerald but not Metroid is overfitting. Both games'
 native route checks keep passing. Done when june passes the gate
 `readable/pass`: ten Emerald functions read beside pret's C, half of them
 picked at random. The bars for the counts are set with her from the first
-measurements.
+measurements (`docs/readable.numbers.md`, 2026-11-29; the group's CI,
+`just pret-score-ci`, measures again each night).
 **After it:** names and types recovered from the lift alone, for games
 with no decomp, scored against pret with its names hidden. It's defined
 with june when `readable/pass` passes, not before: this line shows how to
