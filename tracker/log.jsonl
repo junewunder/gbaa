@@ -4675,3 +4675,4 @@
 {"at":"2026-11-29T07:10:47Z","actor":"loop","tag":"e667361b","host":"quack","cmd":"done","id":"native/lift-for-ram-bounds-games","text":"Games' loops to a bound in RAM print as for: done"}
 {"at":"2026-11-29T07:11:02Z","actor":"loop","tag":"manual","host":"quack","cmd":"add-unit","id":"merge/quack-main-check","text":"new unit: Main's check fails on quack"}
 {"at":"2026-11-29T07:11:12Z","actor":"loop","tag":"bfc42b77","host":"quack","cmd":"claim","id":"merge/quack-main-check","text":"Main's check fails on quack: claimed"}
+{"at":"2026-11-29T07:18:39Z","actor":"loop","tag":"bfc42b77","host":"quack","cmd":"note","id":"merge/quack-main-check","text":"Main's check fails on quack: note: The 02:11 failure was 'exec: cargo: not found' in check-nostd: the loop's main-check ran with a PATH lacking /home/linuxbrew/.linuxbrew/opt/rustup/bin. Rustup unchanged since 11-06. If it recurs, the factory's main-check env drops PATH (owner)."}
