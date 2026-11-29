@@ -4,17 +4,7 @@
   "priority": 80,
   "order": 21,
   "ci": {
-    "steps": ["pret-score"],
-    "running": {
-      "commit": "408ea0a0fec241cc7b0e47778d02566ea7f0cb1d",
-      "by": "a2c0de38",
-      "session": "a2c0de38-9f32-4603-b3c2-da8300d21eee",
-      "host": "quack",
-      "pid": 463899,
-      "start": "10865097",
-      "at": "2026-11-29T06:02:05Z",
-      "beats": true
-    }
+    "steps": ["pret-score"]
   },
   "units": [
     {

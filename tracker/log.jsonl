@@ -4663,3 +4663,4 @@
 {"at":"2026-11-29T05:57:53Z","actor":"loop","tag":"d20b4684","host":"sparkle","cmd":"add-unit","id":"readable/index-fold-cross-block","text":"new unit: A scaled index from another block prints as .idx()"}
 {"at":"2026-11-29T06:02:05Z","actor":"loop","tag":"a2c0de38","host":"quack","cmd":"ci-start","text":"Emerald's lift reads like pret's C: CI started (pret-score)"}
 {"at":"2026-11-29T06:02:12Z","actor":"loop","tag":"902a005e","host":"quack","cmd":"claim","id":"readable/register-split","text":"A reused register prints as one variable per use: claimed"}
+{"at":"2026-11-29T06:07:29Z","actor":"loop","tag":"a2c0de38","host":"quack","cmd":"ci-unclaim","text":"Emerald's lift reads like pret's C: CI given back unstarted"}
