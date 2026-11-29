@@ -661,3 +661,24 @@ fn a_headers_declarations_are_read_as_prototypes() {
         ]
     );
 }
+
+#[test]
+fn pieces_give_a_slot_where_they_agree() {
+    use dwarf::{Home, home};
+    // c-chain-gcc frame()'s ctx: piece 12; fbreg -32; piece 2; reg4;
+    // piece 2; fbreg -28; piece 4. Its start: fbreg -44, so 12 with a
+    // frame base 56 above sp.
+    let ctx = [
+        0x93, 12, 0x91, 0x60, 0x93, 2, 0x54, 0x93, 2, 0x91, 0x64, 0x93, 4,
+    ];
+    assert_eq!(home(&ctx, Some(56)), Some(Home::Slot(12)));
+    assert_eq!(home(&ctx, None), None);
+    // Disagreeing pieces (fbreg -28 where -32 + 4 = -28 would agree).
+    let bad = [0x93, 12, 0x91, 0x60, 0x93, 2, 0x91, 0x60, 0x93, 4];
+    assert_eq!(home(&bad, Some(56)), None);
+    // Registers alone, and a bit piece: no slot.
+    assert_eq!(home(&[0x93, 14, 0x54, 0x93, 2, 0x93, 4], Some(56)), None);
+    assert_eq!(home(&[0x91, 0x60, 0x9d, 8, 0], Some(56)), None);
+    // A plain slot is still one.
+    assert_eq!(home(&[0x91, 0x60], Some(56)), Some(Home::Slot(24)));
+}

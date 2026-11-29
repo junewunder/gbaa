@@ -7,7 +7,8 @@
 //! or `gbaa-lift ROM --find FIELD [FLAGS]`:
 //! the stage-A lifter (`codegen::native`; docs/native-port-design.md,
 //! stage A). Writes the whole program as a Rust crate to OUT (`Cargo.toml`,
-//! `src/`, a copy of the ROM for its data, `report.txt`, and its metrics
+//! `src/`, a copy of the ROM for its data, `report.txt`, its repeated pure
+//! regions, `clones.txt` (`codegen::native::clones`), and its metrics
 //! as TOML, `metrics.toml`), with the
 //! stand-ins and jump targets the holes file gives. Fails, naming each, if
 //! a hard hole is left: the crate then has a `compile_error!` for each and
@@ -860,6 +861,7 @@ fn main() -> ExitCode {
             )
         })
         .and_then(|_| write(&out.join("report.txt"), lifted.report.as_bytes()))
+        .and_then(|_| write(&out.join("clones.txt"), lifted.clones.as_bytes()))
         .and_then(|_| {
             write(
                 &out.join("metrics.toml"),

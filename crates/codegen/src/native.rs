@@ -228,6 +228,7 @@ pub mod banks;
 pub mod bitfields;
 pub mod bounds;
 pub mod casts;
+pub mod clones;
 pub mod cond;
 pub mod counted;
 pub mod cut;
@@ -997,6 +998,9 @@ pub struct Lifted {
     /// Where each block's `pc` was taken out of the modules
     /// ([`pc_marks`]): the crate's `pcs.txt`.
     pub pc_table: String,
+    /// Every repeated pure region, `clones.txt` ([`clones::list`]; the
+    /// report has the top of it).
+    pub clones: String,
 }
 
 /// The literals of `funcs`' constant jumps (not calls) to a RAM
@@ -1656,7 +1660,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     };
     let mut fns = Vec::new();
     let entry = key(0x0800_0000, false);
-    for ((c, lends), lent_types) in codes.iter().zip(&lends).zip(&lent_types) {
+    for (ci, ((c, lends), lent_types)) in codes.iter().zip(&lends).zip(&lent_types).enumerate() {
         for f in &c.funcs {
             fns.push(f.entry);
             let check = holes.fn_check.get(&f.entry);
@@ -1764,6 +1768,8 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     restoring: false,
                 };
                 let text = p.print(c.sums.get(f.entry));
+                // Its pure regions, as printed: a dead write uses nothing.
+                p.soft.clones.func(ci, f.entry, &f.blocks, &p.dead);
                 (text, p.found)
             };
             let (text, found) = match check {
@@ -1910,6 +1916,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             dense_words: BTreeMap::new(),
             touches: std::mem::take(&mut soft.touches),
             pc_table: String::new(),
+            clones: String::new(),
         };
     }
     fns.sort_unstable();
@@ -2876,6 +2883,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     );
     m.push("ref_new_at_use", text().map(ref_binds::at_use).sum());
     m.push("params_rebound", text().map(ref_params::rebound).sum());
+    m.push("returns_addr", text().map(ref_results::returns_addr).sum());
     // Lent stack locals (native/lift-stack-typed-locals): those of their
     // DWARF variable's type (no bar: it should rise), and those left
     // bytes (barred).
@@ -3006,6 +3014,12 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     if let Some(l) = typed_line {
         writeln!(report, "{l}").unwrap();
     }
+    // The repeated pure regions over every printed function
+    // (readable/lift-clone-count, [`clones`]): the top in the report, all
+    // of them in clones.txt.
+    let clone_list = std::mem::take(&mut soft.clones).finish();
+    report.push_str(&clones::report(&clone_list, &holes.fn_names, 20, 6));
+    let clones = clones::list(&clone_list, &holes.fn_names);
     writeln!(
         report,
         "metrics (`name value`; bars: crates/codegen/lift-check.toml):"
@@ -3024,6 +3038,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         },
         touches: soft.touches,
         pc_table,
+        clones,
     }
 }
 
@@ -4758,6 +4773,8 @@ fn one_entry(
 struct Soft {
     /// Each resolved RAM access, with [`Holes::find_touches`].
     touches: Vec<find_field::Touch>,
+    /// The printed functions' pure regions (readable/lift-clone-count).
+    clones: clones::Count,
     /// Each printed function's entries ([`one_entry`]).
     entries: BTreeMap<u32, Entries>,
     /// Loads (false) and stores (true) by where their address is.
@@ -5583,6 +5600,7 @@ impl FnPrinter<'_, '_> {
             self.name_values(&mut s, head);
             self.bind_refs(&mut s, head);
             self.sign_values(&mut s, head);
+            self.drop_sums(&mut s, head);
             return s;
         }
         self.soft.fns_match += 1;
@@ -5629,6 +5647,7 @@ impl FnPrinter<'_, '_> {
         self.name_values(&mut s, head);
         self.bind_refs(&mut s, head);
         self.sign_values(&mut s, head);
+        self.drop_sums(&mut s, head);
         s
     }
 
@@ -5864,9 +5883,21 @@ impl FnPrinter<'_, '_> {
 
     /// The function's values that save casts as `i32` declared so
     /// ([`signed`]): last, after the `Ref` bindings. The entries' text
-    /// (both copies, [`Entries`]) is left as it is.
+    /// (both copies, [`Entries`]) is left as it is, but for the marks of
+    /// signed loads, which every text loses here ([`signed::unmark`]).
     fn sign_values(&mut self, s: &mut String, head: usize) {
-        let Some((text, n)) = signed::sign(&s[head..]) else {
+        let signed = signed::sign(&s[head..]);
+        // Its marked loads are plain ones wherever this pass leaves them.
+        if s[head..].contains(signed::MARK) {
+            let plain = signed::unmark(&s[head..]);
+            s.replace_range(head.., &plain);
+            if let Some(e) = self.soft.entries.get_mut(&self.f.entry) {
+                for t in [&mut e.adapter, &mut e.keep_x, &mut e.no_x] {
+                    *t = signed::unmark(t);
+                }
+            }
+        }
+        let Some((text, n)) = signed else {
             return;
         };
         if n == 0 {
@@ -5879,6 +5910,25 @@ impl FnPrinter<'_, '_> {
         if kept {
             s.replace_range(head.., &text);
             self.soft.lets_signed += n;
+        }
+    }
+
+    /// The function's `let`s of a pure sum nothing reads left out
+    /// ([`unread::drop_unread_sums`]; readable/lift-unread-addr-sums): a
+    /// typed access took the read its `p.addr() + k` was for. Last, as
+    /// the names and `Ref` bindings make those sums. The entries' text
+    /// (both copies, [`Entries`]) is left as it is.
+    fn drop_sums(&mut self, s: &mut String, head: usize) {
+        let (text, n) = unread::drop_unread_sums(&s[head..]);
+        if n == 0 {
+            return;
+        }
+        let kept = self.soft.entries.get(&self.f.entry).is_none_or(|e| {
+            let all = e.all();
+            !s[head..].contains(&all) || text.contains(&all)
+        });
+        if kept {
+            s.replace_range(head.., &text);
         }
     }
 
@@ -9008,7 +9058,17 @@ impl FnPrinter<'_, '_> {
                             o.load(&format!("{}{m}", self.val(addr)), bytes(width))
                         }
                         (None, None, Some(r)) if r.named => {
-                            format!("g.get({})", self.field_ptr(i, r, addr))
+                            // A signed C word's load: marked for
+                            // [`signed`], which prints it `g.val(…)` where
+                            // its let is `i32`, else `g.get(…)` again.
+                            let get = match width == Width::Word
+                                && !self.holes.open_bus.contains_key(&at)
+                                && self.field_signed(i, r)
+                            {
+                                true => signed::MARK,
+                                false => "g.get(",
+                            };
+                            format!("{get}{})", self.field_ptr(i, r, addr))
                         }
                         (None, None, Some(r)) => match r.base {
                             Some((b, c)) => self.heap.load(r.f, &self.val(b), r.f.off - c),
@@ -9493,6 +9553,27 @@ impl FnPrinter<'_, '_> {
     fn load_value(&self, x: ValueId, k: u32) -> Option<String> {
         let vs = self.load_values.get(&x.index())?;
         self.value_name(vs, k)
+    }
+
+    /// Whether the access `i` names ([`FnPrinter::field_ptr`]) is a whole
+    /// signed integer field ([`crate::types::Types::signed_at`]).
+    fn field_signed(&self, i: usize, r: HeapRef) -> bool {
+        let Some(maps) = self.holes.fields.as_deref() else {
+            return false;
+        };
+        let w = r.f.width as u32;
+        if r.idx.is_some() {
+            return self
+                .field_idx
+                .get(&(self.cur, i))
+                .is_some_and(|x| fields::indexed_signed(&maps.types, x, w));
+        }
+        !r.joined
+            && r.bits.is_none()
+            && self
+                .field_at
+                .get(&(self.cur, i))
+                .is_some_and(|at| maps.types.signed_at(&at.ty, at.off, w))
     }
 
     /// The printed pointer of the access at inst `i` through a pointer
@@ -10890,31 +10971,76 @@ impl FnPrinter<'_, '_> {
         }
     }
 
+    /// The accessors of the run of whole fields the `n` bytes at `d` of
+    /// `ty` cover ([`crate::types::Types::scalars_at`]): each one's
+    /// offset from `d`, width and `|s| s.bounds().y()`.
+    fn fields_fn(&self, ty: &crate::types::Ty, d: u32, n: u8) -> Option<Vec<(u32, u32, String)>> {
+        let m = self.holes.fields.as_deref()?;
+        let run = m.types.scalars_at(ty, d, u32::from(n))?;
+        Some(
+            run.into_iter()
+                .map(|(o, w, steps)| (o, w, format!("|s| s{}", lent_types::path(&steps))))
+                .collect(),
+        )
+    }
+
     /// A load of `n` bytes at byte `d` of stack local `l`: a typed one's
-    /// field ([`local_read`] else).
+    /// field, or the fields it covers joined (a merged load), [`local_read`]
+    /// else.
     fn local_read(&self, l: &Local, d: u32, n: u8) -> String {
-        match self.typed_local(l) {
-            Some(x) => {
-                let f = self
-                    .field_fn(&x.ty, d, n)
-                    .expect("a typed local's access fits a field");
-                format!("{}.get({f})", l.name())
-            }
-            None => local_read(l, d, n),
+        let Some(x) = self.typed_local(l) else {
+            return local_read(l, d, n);
+        };
+        if let Some(f) = self.field_fn(&x.ty, d, n) {
+            return format!("{}.get({f})", l.name());
         }
+        let run = self
+            .fields_fn(&x.ty, d, n)
+            .expect("a typed local's access fits a field or a run of them");
+        let parts: Vec<String> = run
+            .iter()
+            .map(|(o, _, f)| match o {
+                0 => format!("{}.get({f})", l.name()),
+                _ => format!("{}.get({f}) << {}", l.name(), o * 8),
+            })
+            .collect();
+        format!("({})", parts.join(" | "))
     }
 
     /// A store of `val`'s low `n` bytes at byte `d` of stack local `l`: a
-    /// typed one's field ([`local_write`] else).
+    /// typed one's field, or each field of the run it covers its part (a
+    /// merged store: a constant split, else the value shifted down), else
+    /// [`local_write`].
     fn local_write(&self, l: &Local, d: u32, n: u8, val: &str) -> String {
-        match self.typed_local(l) {
-            Some(x) => {
-                let f = self
-                    .field_fn(&x.ty, d, n)
-                    .expect("a typed local's access fits a field");
-                format!("{}.set({f}, {val});", l.name())
+        let Some(x) = self.typed_local(l) else {
+            return local_write(l, d, n, val);
+        };
+        if let Some(f) = self.field_fn(&x.ty, d, n) {
+            return format!("{}.set({f}, {val});", l.name());
+        }
+        let run = self
+            .fields_fn(&x.ty, d, n)
+            .expect("a typed local's access fits a field or a run of them");
+        let name = l.name();
+        match const_text(val) {
+            Some(c) => run
+                .iter()
+                .map(|(o, w, f)| {
+                    let part = (u64::from(c) >> (o * 8)) & ((1u64 << (w * 8)) - 1);
+                    format!("{name}.set({f}, {part:#x}u32);")
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => {
+                let sets: Vec<String> = run
+                    .iter()
+                    .map(|(o, _, f)| match o {
+                        0 => format!("{name}.set({f}, v);"),
+                        _ => format!("{name}.set({f}, v >> {});", o * 8),
+                    })
+                    .collect();
+                format!("{{ let v: u32 = {val}; {} }}", sets.join(" "))
             }
-            None => local_write(l, d, n, val),
         }
     }
 
