@@ -970,7 +970,19 @@
       "detail": "Branch `unit/readable/lift-arm-let-values` holds {unit:readable/lift-arm-let-values}, finished but not on main: merging main conflicts in crates/codegen/lift-check.toml. Merge origin/main into that branch, settle the conflicts keeping both sides' intent, run `just check`, commit on the branch, then record this unit done. The loop merges the branch into main after you.",
       "check": "recorded",
       "lane": "sparkle/1",
-      "branch": "unit/readable/lift-arm-let-values"
+      "branch": "unit/readable/lift-arm-let-values",
+      "record": {
+        "state": "claimed",
+        "by": "2c24ddd5",
+        "session": "2c24ddd5-1585-43fc-9a22-cd08e88fd8dd",
+        "host": "sparkle",
+        "pid": 4138,
+        "start": "126265",
+        "at": "2026-11-29T12:39:09Z",
+        "branch": "unit/readable/lift-arm-let-values",
+        "beats": true
+      },
+      "round": "2026-11-29T12:39:09Z"
     }
   ]
 }
