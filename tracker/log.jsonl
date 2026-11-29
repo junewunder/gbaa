@@ -4682,3 +4682,4 @@
 {"at":"2026-11-29T07:19:07Z","actor":"loop","tag":"22efc9b5","host":"quack","cmd":"claim","id":"readable/lift-pointer-returns","text":"A result that holds a pointer returns Ref<T>: claimed"}
 {"at":"2026-11-29T07:33:20Z","actor":"loop","tag":"9486fbc6","host":"sparkle","cmd":"done","id":"native/fnref-dense-keys-left","text":"Dense builds leave no ROM keys: c-fnptr-gcc, then Metroid: done, checked by verifier-acf3a603"}
 {"at":"2026-11-29T07:43:10Z","actor":"loop","tag":"manual","host":"sparkle","cmd":"block","id":"native/fnref-dense-keys-left","text":"Dense builds leave no ROM keys: c-fnptr-gcc, then Metroid: stuck: the loop's review asked for fixes a second time"}
+{"at":"2026-11-29T07:43:15Z","actor":"loop","tag":"cb3b8bd1","host":"sparkle","cmd":"claim","id":"readable/lift-lend-null-index","text":"Borrowed pointers kept on a null check or an index: claimed"}

@@ -198,7 +198,19 @@
       "title": "Borrowed pointers kept on a null check or an index",
       "detail": "Split from {unit:native/lift-lend-wider}, which made a struct return's unread pointer borrowed but found no C row whose lent pointer meets a null check or an index (GBAA_LEND_DEBUG lists frame addresses passed: only c-chain's ctx and rect_union's buffer, and c-jump's setjmp buffer). Grow c/lent with both (if (p) p->n++; a stack array walked by a checked index), then widen frame::lend: a compare of a borrowed pointer with 0 prints as its known outcome (never null; the lift's pN.addr() is 0 natively, so the printer must fold it), an index bounded by the Lent's length. Check: c-lent rows gain borrowers, sp_accesses_escaping_slot bars lowered with each row's 'lent slots' line before and after; just lift-check 0 differences, every planted fault caught; just check.",
       "check": "recorded",
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "cb3b8bd1",
+        "session": "cb3b8bd1-ee32-459e-a9ec-c42909eb1a61",
+        "host": "sparkle",
+        "pid": 4460,
+        "start": "126779",
+        "at": "2026-11-29T07:43:15Z",
+        "branch": "unit/readable/lift-lend-null-index",
+        "beats": true
+      },
+      "round": "2026-11-29T07:43:15Z"
     },
     {
       "id": "readable/names-stack-pieces",
