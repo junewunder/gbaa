@@ -166,18 +166,22 @@
       "uses": ["heavy"],
       "tags": ["slow-check"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "f0b836a7",
-        "session": "f0b836a7-3bb6-4c0d-8482-9b5f57b15181",
-        "host": "sparkle",
-        "pid": 4138,
-        "start": "126265",
-        "at": "2026-11-29T08:57:45Z",
+        "at": "2026-11-29T10:02:52Z",
+        "evidence": "codegen::native::clones (c589b74a): Mirror's report lists the task struct lookup first, 1,055 sites in 1,048 functions (near the 1,070). just lift-check passed (exit 0, liftchk1 on 0d5a6b7, c-list-agbcc bars +1 per decision); just check passed before and after merging origin/main (check2, check3). Doc trimmed to its line budget.",
         "branch": "unit/readable/lift-clone-count",
-        "resumed": "0f864200",
-        "prevSession": "0f864200-682b-4219-a23a-ae478d477a10",
-        "pushed": true,
-        "beats": true
+        "host": "sparkle",
+        "landing": {
+          "at": "2026-11-29T10:02:52Z",
+          "by": "f0b836a7",
+          "host": "sparkle",
+          "pid": 4138,
+          "start": "126265",
+          "beats": true,
+          "session": "f0b836a7-3bb6-4c0d-8482-9b5f57b15181",
+          "lane": "sparkle/1"
+        }
       },
       "notes": [
         {
