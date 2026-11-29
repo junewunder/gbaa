@@ -4642,3 +4642,4 @@
 {"at":"2026-11-29T01:21:36Z","actor":"loop","tag":"52eac321","host":"sparkle","cmd":"claim","id":"readable/leftover-counts","text":"pret-score counts the lift's machine leftovers per function: claimed"}
 {"at":"2026-11-29T01:21:44Z","actor":"loop","tag":"179b72d5","host":"sparkle","cmd":"claim","id":"readable/lift-proto-two-forms","text":"Emerald: GetMonData's two-argument calls take a prototype: claimed"}
 {"at":"2026-11-29T01:46:15Z","actor":"loop","tag":"52eac321","host":"sparkle","cmd":"settle","id":"readable/leftover-counts","text":"pret-score counts the lift's machine leftovers per function: session ended mid-unit"}
+{"at":"2026-11-29T01:46:20Z","actor":"loop","tag":"179b72d5","host":"sparkle","cmd":"settle","id":"readable/lift-proto-two-forms","text":"Emerald: GetMonData's two-argument calls take a prototype: session ended mid-unit"}
