@@ -5206,19 +5206,8 @@
         "checker": "verifier-subagent",
         "at": "2026-11-29T12:16:57Z",
         "evidence": "Final head 62722b4f (main 6f56329a merged, conflict in lift-check.toml settled). Metroid re-measured there (long job fnref-metroid2): --fn-ids dense lift fn_keys_left 152 (unchanged from 149dc822, bar note in mods cee35e2), route-check --native --dense on units/metroid-native.toml pass, 2700 frames, dense records same but RAM. What holds the 152: 125 words not proven (64 arithmetic past the split, mostly one site storing to the pile; 33 never read; 13 used as an address at one IWRAM copy; 13 stored outside RAM; 2 called in part) + 14 code constants not proven (11 arithmetic, 1 stored outside, 1 called in part, 1 bit test); 10 proven words + 1 proven constant held by an unproven sibling; 2 keys a stand-in names. c-fnptr-gcc fn_keys_left 0 (bar 4->0). c-list-agbcc/gcc 4 and 4: kActs' words, arithmetic at a pile store (node fields share one cell), follow-up {unit:readable/fnref-struct-fields}. just lift-check passed and just check passed, both at 62722b4f. Verifier subagent: PASS (its breakdown fix applied).",
-        "branch": "unit/native/fnref-dense-keys-left",
         "host": "quack",
-        "landing": {
-          "at": "2026-11-29T12:16:57Z",
-          "by": "30811ef6",
-          "host": "quack",
-          "pid": 464490,
-          "start": "10865730",
-          "beats": true,
-          "session": "30811ef6-08d1-48cf-beb0-6f57c56fae70",
-          "lane": "quack/2"
-        },
-        "pushed": true
+        "landed": "2026-11-29T12:22:58Z"
       },
       "notes": [
         {
@@ -5236,13 +5225,7 @@
           "by": "691120b3",
           "text": "lift-check + just check passed on 1bac55f5; Metroid dense route 2700 frames pass, fn_keys_left 152. adafa5ae (main's signed-values) raised native-entry-jump casts 323->324, lift-metrics clean; lift-check/check not rerun there."
         }
-      ],
-      "review": {
-        "fixes": 0,
-        "at": "2026-11-29T07:43:10Z",
-        "findings": "- Metroid's dense build was measured and route-checked on an older head than the one that would land. The mods commit ed257f0 that lowers Metroid's private bar from 331 to 152 says \"measured at gbaa 149dc822\". After that, the branch merged origin/main again at 132cf8fd, which brought in main's lifter change that prints address arithmetic into a typed array as indexing ({unit:readable/index-fold}, 448a6df8). That change moves lifter output: it is why c-list-agbcc's lines and value_lets bars were rebarred in ce984f12. `just lift-check` doesn't lift Metroid, so it didn't cover this. The Evidence calls 6d4218c0 the final head but carries Metroid's fn_keys_left 152 and its 2700-frame `route-check --native --dense` pass forward from 149dc822. The earlier review asked for exactly this to be repeated if main moved again. Fix: on 6d4218c0, or whatever the final merge head is, rerun Metroid's `--fn-ids dense` lift as a `just long` job and run `route-check --native --dense` on units/metroid-native.toml. If fn_keys_left differs from 152, update mods/metroid's bar with the old value, the new value and the cause, and update the Metroid number in docs/native-stage-b.md:170. Record the head and both results in the Evidence.\n- The card says to lower Metroid's measured count and say what holds the rest. The Evidence and docs/native-stage-b.md:170 give only the number (\"Metroid 152\"). For the old 326 the card gave a breakdown: words not proven, code constants not proven, and proven words of functions that also have an unproven word. Nothing like that is given for the 152 that remain. Fix: from the final-head Metroid dense lift's OUT/report.txt, group the remaining keys by why they aren't proven. memory/fnref-keys-left-trace.md has the grep for this. Put the breakdown in the Evidence, e.g. N words not proven by reason, M code constants, K proven words held by an unproven sibling, and name the main cause of each. Keep game-derived detail such as function names and addresses in the private mods repo or the tracker, not in the public doc."
-      },
-      "round": "2026-11-27T12:01:49Z"
+      ]
     },
     {
       "id": "native/lift-field-base",
