@@ -4646,3 +4646,4 @@
 {"at":"2026-11-29T01:46:22Z","actor":"loop","tag":"manual","host":"sparkle","cmd":"lanes-stopped","text":"sparkle: the last lane stopped and tidied up; the machine may sleep now"}
 {"at":"2026-11-29T02:28:36Z","actor":"session","tag":"0db8cd9c","host":"sparkle","cmd":"overseer","text":"overseer 2b88c7 on sparkle attached, replacing dc1612 on sparkle"}
 {"at":"2026-11-29T02:28:58Z","actor":"loop","tag":"4aab61a1","host":"sparkle","cmd":"claim","id":"readable/leftover-counts","text":"pret-score counts the lift's machine leftovers per function: claimed (picking up after 52eac321)"}
+{"at":"2026-11-29T02:29:04Z","actor":"loop","tag":"77911584","host":"sparkle","cmd":"claim","id":"readable/lift-proto-two-forms","text":"Emerald: GetMonData's two-argument calls take a prototype: claimed (picking up after 179b72d5)"}

@@ -63,16 +63,17 @@
       "uses": ["heavy"],
       "record": {
         "state": "claimed",
-        "by": "179b72d5",
-        "session": "179b72d5-7778-4d0e-9b0b-5e74ac210043",
+        "by": "77911584",
+        "session": "77911584-5fb2-4e16-a9ab-ebf5de75ad7c",
         "host": "sparkle",
-        "pid": 86221,
-        "start": "1176352",
-        "at": "2026-11-29T01:21:44Z",
+        "pid": 4460,
+        "start": "126779",
+        "at": "2026-11-29T02:29:04Z",
         "branch": "unit/readable/lift-proto-two-forms",
-        "beats": true,
+        "resumed": "179b72d5",
+        "prevSession": "179b72d5-7778-4d0e-9b0b-5e74ac210043",
         "pushed": true,
-        "ended": "2026-11-29T01:46:20Z"
+        "beats": true
       },
       "notes": [
         {
