@@ -934,19 +934,8 @@
         "by": "bfc42b77",
         "at": "2026-11-29T07:18:42Z",
         "evidence": "just check on this branch (= origin/main 448a6df8, merge says up to date) passed, exit 0, all steps through native-check. Logged failure was cargo missing from the loop run's PATH (build-lock: exec cargo not found), not main's code; no change needed.",
-        "branch": "unit/merge/quack-main-check",
         "host": "quack",
-        "landing": {
-          "at": "2026-11-29T07:18:42Z",
-          "by": "bfc42b77",
-          "host": "quack",
-          "pid": 463899,
-          "start": "10865097",
-          "beats": true,
-          "session": "bfc42b77-58a9-4748-9a73-016dcd910f67",
-          "lane": "quack/1"
-        },
-        "pushed": true
+        "landed": "2026-11-29T07:18:54Z"
       },
       "notes": [
         {
@@ -954,8 +943,7 @@
           "by": "bfc42b77",
           "text": "The 02:11 failure was 'exec: cargo: not found' in check-nostd: the loop's main-check ran with a PATH lacking /home/linuxbrew/.linuxbrew/opt/rustup/bin. Rustup unchanged since 11-06. If it recurs, the factory's main-check env drops PATH (owner)."
         }
-      ],
-      "round": "2026-11-29T07:11:12Z"
+      ]
     }
   ]
 }
