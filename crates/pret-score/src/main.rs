@@ -12,6 +12,7 @@
 //! (`target/release/gbaa-lift ROMS/<rom> <lift> --holes <holes> --name
 //! <name>`, ROMS from `--roms DIR`, default `~/ROMs/gba`; its output in
 //! `<lift>.log`), with no build: the group's CI (`just pret-score-ci`).
+//! A ROM missing there exits 79: it couldn't run here.
 
 use pret_score::{
     Games, Score, Summary, c_lines, fn_lines, functions_named, leftovers, lift_functions, metrics,
@@ -239,6 +240,20 @@ fn main() -> ExitCode {
             .iter()
             .filter(|g| only.is_empty() || only.contains(&g.name))
             .collect();
+        // A ROM this machine lacks: it couldn't run, no verdict (exit 79,
+        // a CI step's "didn't run").
+        if lift
+            && let Some(g) = games
+                .iter()
+                .find(|g| !g.rom.is_empty() && !roms.join(&g.rom).is_file())
+        {
+            eprintln!(
+                "pret-score: --lift couldn't run here: no {} ROM at {}",
+                g.name,
+                roms.join(&g.rom).display()
+            );
+            return ExitCode::from(79);
+        }
         if lift && let Err(e) = lift_all(&games, &roms) {
             eprintln!("pret-score: --lift: {e}");
             return ExitCode::FAILURE;

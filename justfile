@@ -1038,7 +1038,7 @@ pret-score *args:
     {{lock}} cargo build -q --release -p pret-score
     {{cap}} MemoryMax=4G target/release/pret-score --data {{quote(gbaa_data)}} "$@"
 
-# The readable group's CI (readable/leftover-counts; tracker/project.json's ci step `pret-score`): lifts Emerald and Metroid afresh with gbaa-lift (no build, at once, from ~/ROMs/gba), then `just pret-score` on them, against the last run (out/pret-score/<commit>/summary.toml keeps each). The table is the evidence: it fails only when a lift or the score does. About 30 min (Emerald's lift), under 2 GB. ARGS go to pret-score.
+# The readable group's CI (readable/leftover-counts; tracker/project.json's ci step `pret-score`): lifts Emerald and Metroid afresh with gbaa-lift (no build, at once, from ~/ROMs/gba), then `just pret-score` on them, against the last run (out/pret-score/<commit>/summary.toml keeps each). Its last line, the leftovers in one line, is the evidence: it fails only when a lift or the score does, and exits 79 (couldn't run here) when a ROM is missing. About 30 min (Emerald's lift), under 2 GB. ARGS go to pret-score.
 [positional-arguments]
 pret-score-ci *args:
     {{lock}} cargo build -q --release -p pret-score -p codegen --bin pret-score --bin gbaa-lift
