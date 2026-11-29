@@ -930,15 +930,22 @@
       "check": "recorded",
       "lane": "quack/1",
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "bfc42b77",
-        "session": "bfc42b77-58a9-4748-9a73-016dcd910f67",
-        "host": "quack",
-        "pid": 463899,
-        "start": "10865097",
-        "at": "2026-11-29T07:11:12Z",
+        "at": "2026-11-29T07:18:42Z",
+        "evidence": "just check on this branch (= origin/main 448a6df8, merge says up to date) passed, exit 0, all steps through native-check. Logged failure was cargo missing from the loop run's PATH (build-lock: exec cargo not found), not main's code; no change needed.",
         "branch": "unit/merge/quack-main-check",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-11-29T07:18:42Z",
+          "by": "bfc42b77",
+          "host": "quack",
+          "pid": 463899,
+          "start": "10865097",
+          "beats": true,
+          "session": "bfc42b77-58a9-4748-9a73-016dcd910f67",
+          "lane": "quack/1"
+        }
       },
       "notes": [
         {
