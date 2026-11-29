@@ -5608,6 +5608,7 @@ impl FnPrinter<'_, '_> {
             self.name_values(&mut s, head);
             self.bind_refs(&mut s, head);
             self.sign_values(&mut s, head);
+            self.drop_sums(&mut s, head);
             self.arm_values(&mut s, head);
             return s;
         }
@@ -5655,13 +5656,14 @@ impl FnPrinter<'_, '_> {
         self.name_values(&mut s, head);
         self.bind_refs(&mut s, head);
         self.sign_values(&mut s, head);
+        self.drop_sums(&mut s, head);
         self.arm_values(&mut s, head);
         s
     }
 
     /// Each `if` and `match` whose arms all end writing one name printed
     /// as that write of its value ([`arm_values`]): last, over every
-    /// other pass's text. `GBAA_ARM_VALUES=off` leaves them, to measure
+    /// other pass's text (theirs match `x = v;` lines). `GBAA_ARM_VALUES=off` leaves them, to measure
     /// against.
     fn arm_values(&mut self, s: &mut String, head: usize) {
         if std::env::var_os("GBAA_ARM_VALUES").is_some_and(|v| v == "off") {
@@ -5931,6 +5933,25 @@ impl FnPrinter<'_, '_> {
         if kept {
             s.replace_range(head.., &text);
             self.soft.lets_signed += n;
+        }
+    }
+
+    /// The function's `let`s of a pure sum nothing reads left out
+    /// ([`unread::drop_unread_sums`]; readable/lift-unread-addr-sums): a
+    /// typed access took the read its `p.addr() + k` was for. Last, as
+    /// the names and `Ref` bindings make those sums. The entries' text
+    /// (both copies, [`Entries`]) is left as it is.
+    fn drop_sums(&mut self, s: &mut String, head: usize) {
+        let (text, n) = unread::drop_unread_sums(&s[head..]);
+        if n == 0 {
+            return;
+        }
+        let kept = self.soft.entries.get(&self.f.entry).is_none_or(|e| {
+            let all = e.all();
+            !s[head..].contains(&all) || text.contains(&all)
+        });
+        if kept {
+            s.replace_range(head.., &text);
         }
     }
 
@@ -10902,31 +10923,76 @@ impl FnPrinter<'_, '_> {
         }
     }
 
+    /// The accessors of the run of whole fields the `n` bytes at `d` of
+    /// `ty` cover ([`crate::types::Types::scalars_at`]): each one's
+    /// offset from `d`, width and `|s| s.bounds().y()`.
+    fn fields_fn(&self, ty: &crate::types::Ty, d: u32, n: u8) -> Option<Vec<(u32, u32, String)>> {
+        let m = self.holes.fields.as_deref()?;
+        let run = m.types.scalars_at(ty, d, u32::from(n))?;
+        Some(
+            run.into_iter()
+                .map(|(o, w, steps)| (o, w, format!("|s| s{}", lent_types::path(&steps))))
+                .collect(),
+        )
+    }
+
     /// A load of `n` bytes at byte `d` of stack local `l`: a typed one's
-    /// field ([`local_read`] else).
+    /// field, or the fields it covers joined (a merged load), [`local_read`]
+    /// else.
     fn local_read(&self, l: &Local, d: u32, n: u8) -> String {
-        match self.typed_local(l) {
-            Some(x) => {
-                let f = self
-                    .field_fn(&x.ty, d, n)
-                    .expect("a typed local's access fits a field");
-                format!("{}.get({f})", l.name())
-            }
-            None => local_read(l, d, n),
+        let Some(x) = self.typed_local(l) else {
+            return local_read(l, d, n);
+        };
+        if let Some(f) = self.field_fn(&x.ty, d, n) {
+            return format!("{}.get({f})", l.name());
         }
+        let run = self
+            .fields_fn(&x.ty, d, n)
+            .expect("a typed local's access fits a field or a run of them");
+        let parts: Vec<String> = run
+            .iter()
+            .map(|(o, _, f)| match o {
+                0 => format!("{}.get({f})", l.name()),
+                _ => format!("{}.get({f}) << {}", l.name(), o * 8),
+            })
+            .collect();
+        format!("({})", parts.join(" | "))
     }
 
     /// A store of `val`'s low `n` bytes at byte `d` of stack local `l`: a
-    /// typed one's field ([`local_write`] else).
+    /// typed one's field, or each field of the run it covers its part (a
+    /// merged store: a constant split, else the value shifted down), else
+    /// [`local_write`].
     fn local_write(&self, l: &Local, d: u32, n: u8, val: &str) -> String {
-        match self.typed_local(l) {
-            Some(x) => {
-                let f = self
-                    .field_fn(&x.ty, d, n)
-                    .expect("a typed local's access fits a field");
-                format!("{}.set({f}, {val});", l.name())
+        let Some(x) = self.typed_local(l) else {
+            return local_write(l, d, n, val);
+        };
+        if let Some(f) = self.field_fn(&x.ty, d, n) {
+            return format!("{}.set({f}, {val});", l.name());
+        }
+        let run = self
+            .fields_fn(&x.ty, d, n)
+            .expect("a typed local's access fits a field or a run of them");
+        let name = l.name();
+        match const_text(val) {
+            Some(c) => run
+                .iter()
+                .map(|(o, w, f)| {
+                    let part = (u64::from(c) >> (o * 8)) & ((1u64 << (w * 8)) - 1);
+                    format!("{name}.set({f}, {part:#x}u32);")
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => {
+                let sets: Vec<String> = run
+                    .iter()
+                    .map(|(o, _, f)| match o {
+                        0 => format!("{name}.set({f}, v);"),
+                        _ => format!("{name}.set({f}, v >> {});", o * 8),
+                    })
+                    .collect();
+                format!("{{ let v: u32 = {val}; {} }}", sets.join(" "))
             }
-            None => local_write(l, d, n, val),
         }
     }
 
