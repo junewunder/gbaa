@@ -4694,3 +4694,4 @@
 {"at":"2026-11-29T08:43:34Z","actor":"loop","tag":"902a005e","host":"quack","cmd":"done","id":"readable/register-split","text":"A reused register prints as one variable per use: done"}
 {"at":"2026-11-29T08:43:51Z","actor":"loop","tag":"manual","host":"quack","cmd":"edit","id":"merge/quack-main-check","text":"Main's check fails on quack: edited (detail, lane)"}
 {"at":"2026-11-29T08:43:59Z","actor":"loop","tag":"manual","host":"quack","cmd":"edit","id":"merge/quack-main-check","text":"Main's check fails on quack: edited (detail, lane)"}
+{"at":"2026-11-29T08:44:05Z","actor":"loop","tag":"fe19e1c6","host":"quack","cmd":"claim","id":"readable/lift-unread-addr-sums","text":"Typed pointers' addr() sums nothing reads leave the lift: claimed"}

@@ -246,6 +246,17 @@
       "id": "readable/lift-unread-addr-sums",
       "title": "Typed pointers' addr() sums nothing reads leave the lift",
       "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "fe19e1c6",
+        "session": "fe19e1c6-8d62-4cd1-8d28-9ba9c40953a1",
+        "host": "quack",
+        "pid": 464490,
+        "start": "10865730",
+        "at": "2026-11-29T08:44:05Z",
+        "branch": "unit/readable/lift-unread-addr-sums",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-11-29T07:49:00Z",
@@ -257,7 +268,8 @@
           "by": "e3bfa97a",
           "text": "Metroid's lift at main c35506d4: unread_lets 28 (bar was 0): let vN = p.addr().wrapping_add(k) nothing reads, in SramRead_FromEwram, SramLoad_DemoRamValues, MellowInit, others; typed accesses took their reads. Raised to 28 in Metroid's bars by {unit:native/lift-lent-games}."
         }
-      ]
+      ],
+      "round": "2026-11-29T08:44:05Z"
     },
     {
       "id": "readable/lift-signed-loads",
