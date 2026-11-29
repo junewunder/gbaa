@@ -167,8 +167,7 @@ build for the host.
   and the code's constants; the rest keep their keys, which `call_fn`
   still finds. `lift-check` builds each program so (`route-check
   --dense`: the same frames, records but RAM). Metrics `fn_ids_dense`,
-  `fn_keys_left` (0 on the C programs but c-list-agbcc's and c-list-gcc's
-  4, readable/fnref-struct-fields; Metroid 152).
+  `fn_keys_left` (0 on the C programs but c-list's 4 and 4; Metroid 152).
 - **Indirect calls pass what their callees read**
   (`native/indirect-call-args`). Done: a call (not a jump by value)
   whose `native/fnref-flow` callee set is complete reads the union of
