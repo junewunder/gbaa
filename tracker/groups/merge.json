@@ -963,6 +963,14 @@
         "host": "quack"
       },
       "round": "2026-11-29T10:36:33Z"
+    },
+    {
+      "id": "merge/sparkle-lane1-readable-lift-arm-let-values",
+      "title": "Merge main on sparkle lane 1",
+      "detail": "Branch `unit/readable/lift-arm-let-values` holds {unit:readable/lift-arm-let-values}, finished but not on main: merging main conflicts in crates/codegen/lift-check.toml. Merge origin/main into that branch, settle the conflicts keeping both sides' intent, run `just check`, commit on the branch, then record this unit done. The loop merges the branch into main after you.",
+      "check": "recorded",
+      "lane": "sparkle/1",
+      "branch": "unit/readable/lift-arm-let-values"
     }
   ]
 }
