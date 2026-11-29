@@ -5367,18 +5367,22 @@
       "detail": "docs/research/llm-pilot.md (both rounds). A word in a stand-in's text, its why included (printed as a comment), is taken by the name picker (codegen::native::named::apply), so a stand-in that says TaskGetNextSlot or gCurTask renames the lift's own to TaskGetNextSlot_ and can't use the name; LLM-written stand-ins use addresses and call_fn by key instead (17 constants in Mirror's pilot). Let a stand-in's words that are the names files' names refer to the lift's (and keep why out of the scan). Done when: a stand-in using a global and a function by name builds and passes fn-check, lift-check passes.",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "fe55b10a",
-        "session": "fe55b10a-e79e-4eae-8e3c-697e357634ba",
-        "host": "quack",
-        "pid": 777965,
-        "start": "11847486",
-        "at": "2026-11-29T12:29:51Z",
+        "at": "2026-11-29T13:24:32Z",
+        "evidence": "Unit test a_stand_ins_names_are_the_lifts passes. fn-check on c-chain-agbcc, holes/fn-check/c-chain-agbcc.toml's frame calling step_world/fill_rect and reading gBodies/gTotalHits by name: 2000 runs same, digest d2890f041e1dbcdc as recorded, interpreter agreed; pass. just lift-check passed; just check passed after merging main (df3fe640). Mirror: pilot's TaskGetNextSlot, TasksExec, IwramMalloc pass fn-check by name (mods 384aa7f); TaskCreate's alignment panic noted on {unit:native/llm-pilot-standins-stale}.",
         "branch": "unit/native/standin-lift-names",
-        "resumed": "15209f84",
-        "prevSession": "15209f84-962e-40b2-a53e-583c020396b9",
-        "pushed": true,
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-11-29T13:24:32Z",
+          "by": "fe55b10a",
+          "host": "quack",
+          "pid": 777965,
+          "start": "11847486",
+          "beats": true,
+          "session": "fe55b10a-e79e-4eae-8e3c-697e357634ba",
+          "lane": "quack/1"
+        }
       },
       "round": "2026-11-28T04:43:50Z"
     },
