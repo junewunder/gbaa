@@ -198,6 +198,14 @@
       "title": "Switch arms name their cases by the value's enum",
       "detail": "Found in {unit:readable/jump-table-cases}: a switch's match (jump table or compare tree) prints its cases as numbers (match r1 { 0 => … 0xa => … }) where pret's C names them (case CMD_END:, case PEN_HOLD:); the compare before it already prints PEN_HOLD. Print each arm's values by the switched value's enum constants where the names map gives the value's type. Done when Emerald's switches on an enum-typed value print named cases, Metroid (held out) doesn't lose any, and both native route checks pass.",
       "uses": ["heavy"]
+    },
+    {
+      "id": "readable/index-fold-cross-block",
+      "title": "A scaled index from another block prints as .idx()",
+      "detail": "Owner (2026-11-28) finish line (docs/factory.md, Goal). After {unit:readable/index-fold}, Emerald still has ~2300 typed Refs built by hand. Most take their index's scale from another block: r6 = species << 2 before a loop, then Ref::<[Evolution; 5]>::new(v16 + ((r6 + species) << 3) + 0x832531c) (pret: gEvolutionTable[species][i]); r5 = (v6*17) << 2 then r5 + 0x2020638 (gSprites[v6]); a size in a register (r6 * v48 + gBattleMons). Also u8 indices narrowed and scaled at once ((r0 << 24) >> 22). Follow register facts (rX = rY * s, rX = constant) across blocks into native/fields.rs's affine sum. Done when loads/stores by raw/built address fall again on Emerald, Metroid (held out) doesn't rise, and both native route checks pass.",
+      "check": "recorded",
+      "needs": ["readable/index-fold"],
+      "uses": ["heavy"]
     }
   ]
 }
