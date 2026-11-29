@@ -224,6 +224,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 pub mod aligned;
+pub mod arm_values;
 pub mod banks;
 pub mod bitfields;
 pub mod bounds;
@@ -2924,6 +2925,11 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // rise), and those left, by why (no bar: labelled_blocks is theirs).
     m.push("joins_to_return", soft.joins_to_return);
     m.push("joins_to_else", soft.joins_to_else);
+    // A value chosen in each arm printed as the `if`'s or `match`'s
+    // (readable/lift-arm-let-values): those printed (no bar: it should
+    // rise) and those a check left (barred).
+    m.push("arm_values", soft.arm_values.done);
+    m.push("arm_values_left", soft.arm_values.left);
     for w in joins::Left::ALL {
         m.push(w.metric(), soft.joins_left.get(&w).copied().unwrap_or(0));
     }
@@ -5022,6 +5028,9 @@ struct Soft {
     joins_to_return: u64,
     joins_to_else: u64,
     joins_left: BTreeMap<joins::Left, u64>,
+    /// `if`s and `match`es printed as their arms' value, and those a
+    /// check left (readable/lift-arm-let-values).
+    arm_values: arm_values::Count,
 }
 
 /// The facts `rN == rM + k` of one function ([`field_base::facts`]), by
@@ -5599,6 +5608,7 @@ impl FnPrinter<'_, '_> {
             self.name_values(&mut s, head);
             self.bind_refs(&mut s, head);
             self.sign_values(&mut s, head);
+            self.arm_values(&mut s, head);
             return s;
         }
         self.soft.fns_match += 1;
@@ -5645,7 +5655,21 @@ impl FnPrinter<'_, '_> {
         self.name_values(&mut s, head);
         self.bind_refs(&mut s, head);
         self.sign_values(&mut s, head);
+        self.arm_values(&mut s, head);
         s
+    }
+
+    /// Each `if` and `match` whose arms all end writing one name printed
+    /// as that write of its value ([`arm_values`]): last, over every
+    /// other pass's text. `GBAA_ARM_VALUES=off` leaves them, to measure
+    /// against.
+    fn arm_values(&mut self, s: &mut String, head: usize) {
+        if std::env::var_os("GBAA_ARM_VALUES").is_some_and(|v| v == "off") {
+            return;
+        }
+        let t = arm_values::apply(&s[head..], &mut self.soft.arm_values);
+        s.truncate(head);
+        s.push_str(&t);
     }
 
     /// Whether a store that may reach I/O, a wait or a halt banks sp first

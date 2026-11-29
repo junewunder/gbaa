@@ -91,7 +91,10 @@
 //! they should rise); `joins_left_*` count those still printed, by where
 //! the first break left is (`in_if`, `in_match`, `in_loop`,
 //! `in_labelled`, `other`, `marked`: no bars, `labelled_blocks` is their
-//! sum's).
+//! sum's). `arm_values` counts the `if`s and `match`es whose arms each
+//! end writing one name printed as that write of their value
+//! (readable/lift-arm-let-values, `super::arm_values`; no bar), and
+//! `arm_values_left` those a check left as they were (barred).
 //!
 //! Casts (`super::casts`, native/lift-cast-types): `casts`, the integer
 //! casts (` as u8` to ` as i64`, and each `prim::sext(`: native/lift-signed-values)
@@ -458,6 +461,7 @@ pub const UNBARRED: &[&str] = &[
     "libgcc_divisions",
     "joins_to_return",
     "joins_to_else",
+    "arm_values",
     "joins_left_in_if",
     "joins_left_in_match",
     "joins_left_in_loop",
