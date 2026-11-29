@@ -101,6 +101,11 @@
       "needs": ["readable/leftover-counts"],
       "notes": [
         {
+          "at": "2026-11-29T11:47:12Z",
+          "by": "cbf39b19",
+          "text": "From {unit:readable/lift-signed-registers}: codegen::native::signed now types register locals and params i32 by min cut; most Mirror registers left u32 also hold a pointer or other value (GBAA_SIGNED_WHY=1 lists why). Split registers should let more go i32."
+        },
+        {
           "at": "2026-11-29T10:52:45Z",
           "by": "manual",
           "text": "The loop's review asked for fixes before landing (all on the card): - docs/tools/commands.md:1233 (the long `gbaa-lift` entry): the new register-split clause (\"a register local the function reuses for unrelated values is one local per web … off with `--no-reg-split`;\") was inser…"
