@@ -5,15 +5,38 @@
   "order": 21,
   "ci": {
     "steps": ["pret-score"],
-    "running": {
+    "passed": {
       "commit": "d8e6dcdd8698206509748c1e536e34428f3c757f",
-      "by": "694848ed",
-      "session": "694848ed-6782-418a-aace-7412ba2fdbfe",
-      "host": "sparkle",
-      "pid": 4138,
-      "start": "126265",
       "at": "2026-11-29T06:17:36Z",
-      "beats": true
+      "by": "694848ed",
+      "evidence": "pret-score: pret-score 448a6df8: leftovers total/median: emerald (14536 fns) reg_locals 134358/6 sp_arith 42260/2 raw_addr 27174/0 labels 29971/0 code_matches 3/0 ptr_copies 31571/1 casts 68541/2; metroid (2543 fns) reg_locals 39439/11 sp_arith 5443/2 raw_addr 6282/0 labels 10476/0 code_matches 38/0 ptr_copies 9396/1 casts 28023/6",
+      "steps": ["pret-score"],
+      "done": [
+        "readable/leftover-counts",
+        "readable/jump-table-cases",
+        "readable/index-fold",
+        "readable/lift-proto-two-forms"
+      ],
+      "open": [
+        "readable/register-split",
+        "readable/lift-clone-count",
+        "readable/lift-helper-auto",
+        "readable/lift-pointer-returns",
+        "readable/lift-lend-null-index",
+        "readable/names-stack-pieces",
+        "readable/fnref-struct-fields",
+        "readable/lift-unread-addr-sums",
+        "readable/lift-signed-loads",
+        "readable/lift-signed-registers",
+        "readable/lift-arm-let-values",
+        "readable/lift-stack-args",
+        "readable/switch-case-names",
+        "readable/index-fold-cross-block"
+      ],
+      "cmds": {
+        "pret-score": "9cd464e2b125"
+      },
+      "secs": 1871
     }
   },
   "units": [
