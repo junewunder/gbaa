@@ -97,6 +97,11 @@
       },
       "notes": [
         {
+          "at": "2026-11-29T05:26:18Z",
+          "by": "77911584",
+          "text": "Emerald bars (mods c3cb618) measured at main eb41eafc; main's {unit:readable/jump-table-cases} (438ccb59) merged after, not re-lifted, may move them. sparkle's mods lacked the route's [[garbage]]; added in c3cb618 (quack may have its own: merge mods)."
+        },
+        {
           "at": "2026-11-27T05:50:42Z",
           "by": "1c8e564b",
           "text": "Trust pret's two-argument prototype at these calls (the owner, 2026-11-27: Emerald is the focus, easiest path); no form file, no path-sensitive proof."
