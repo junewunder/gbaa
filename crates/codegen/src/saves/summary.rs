@@ -1903,6 +1903,16 @@ pub fn summarize_passing(
     }
 }
 
+/// The function a prototype names: the word before its parameters
+/// (`GetMonData3` of `u32 GetMonData3(struct Pokemon *mon, …)`).
+pub fn proto_name(proto: &str) -> Option<&str> {
+    let name = proto[..proto.find('(')?]
+        .split_whitespace()
+        .next_back()?
+        .trim_start_matches('*');
+    (!name.is_empty()).then_some(name)
+}
+
 /// What a prototype gives the registers: its parameters (bit `n` for rN,
 /// r0–r3) and its results (r0, or r0 and r1 for 64 bits; none for a
 /// struct returned through a hidden first argument). `None` where a
