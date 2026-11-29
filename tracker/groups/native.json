@@ -6289,6 +6289,12 @@
           "text": "Mirror's pilot fn-check (llm-pilot.toml header's command, 4 task keys) stops at frame 3 at main 3adfb514: pc 08151bb3, 'a call or jump to 0x081592f5 (CpuSet), which is no function's entry': lifted, but not in FNS (reach). Same with or without {unit:native/standin-lift-names}."
         }
       ]
+    },
+    {
+      "id": "native/lift-for-bound-through-pointer",
+      "title": "Loops to a bound loaded through a pointer print as for",
+      "needs": ["native/lift-for-ram-bounds-games"],
+      "uses": ["heavy"]
     }
   ]
 }

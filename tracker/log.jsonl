@@ -4670,3 +4670,4 @@
 {"at":"2026-11-29T06:17:36Z","actor":"loop","tag":"694848ed","host":"sparkle","cmd":"ci-start","text":"Emerald's lift reads like pret's C: CI started (pret-score)"}
 {"at":"2026-11-29T06:54:39Z","actor":"loop","tag":"694848ed","host":"sparkle","cmd":"ci-pass","text":"Emerald's lift reads like pret's C: CI passed (pret-score)"}
 {"at":"2026-11-29T06:54:44Z","actor":"loop","tag":"0f864200","host":"sparkle","cmd":"claim","id":"readable/lift-clone-count","text":"The lift's report lists its repeated pure regions: claimed"}
+{"at":"2026-11-29T07:10:38Z","actor":"loop","tag":"e667361b","host":"quack","cmd":"add-unit","id":"native/lift-for-bound-through-pointer","text":"new unit: Loops to a bound loaded through a pointer print as for"}
