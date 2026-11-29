@@ -1663,6 +1663,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         codes.iter().map(|c| (&c.ctx, &c.funcs[..], &c.frames)),
         holes,
         psr_fns.wrappers.iter().copied(),
+        settled.map_or(&no_sites, |(f, _, _)| &f.sites),
     );
     // Each function's text by key, in print order: the modules' contents.
     let mut out: Vec<(u32, String)> = Vec::new();
@@ -7649,8 +7650,15 @@ impl FnPrinter<'_, '_> {
                     Plan::Call { target, .. } => c |= 0xf | u16::from(self.gives(target)) << 4,
                     Plan::Swi { .. } => c |= 0xf,
                     Plan::Dynamic { ret: None, .. } => {}
+                    // One whose callee set is complete writes what a direct
+                    // call of each would (unit
+                    // `native/lift-for-ram-bounds-games`).
                     Plan::Dynamic { ret: Some(_), .. } | Plan::CallVia { .. } if on => {
-                        return Err("a pointer call".into());
+                        let cs = self.ram_writes.via.get(&x.at).ok_or("a pointer call")?;
+                        c |= 0xf;
+                        for &t in cs {
+                            c |= u16::from(self.gives(t)) << 4;
+                        }
                     }
                     Plan::Dynamic { ret: Some(_), .. } | Plan::CallVia { .. } => c = u16::MAX,
                 }
@@ -7680,8 +7688,37 @@ impl FnPrinter<'_, '_> {
         if !matches!(px.plan, Plan::Static(_) | Plan::Rekey(_)) {
             return Err("way in not a jump".into());
         }
+        // The block before the way in, by a plain jump its one way in (not
+        // the entry, which its caller enters too): its guards and loads
+        // hold at the way in ([`bounds::Before`]).
+        let before = (p != self.f.entry)
+            .then(|| {
+                let mut ins = Vec::new();
+                for (&k, b) in &self.f.blocks {
+                    for x in exits(self.ctx, b) {
+                        if self.jumps(&b.block.insts[x.index].op, &x).contains(&p) {
+                            ins.push((k, x));
+                        }
+                    }
+                }
+                match ins[..] {
+                    [(k, ref x)]
+                        if k != p && matches!(x.plan, Plan::Static(_) | Plan::Rekey(_)) =>
+                    {
+                        Some(bounds::Before {
+                            insts: &self.f.blocks[&k].block.insts,
+                            exit: x.index,
+                        })
+                    }
+                    _ => None,
+                }
+            })
+            .flatten();
         let mut why = String::new();
         let kept = 0x1fff & !(written | by_calls);
+        // sp too, where no block of the round sets it (a call gives it
+        // back): a bound in a stack slot ([`FnPrinter::loaded_bound`]).
+        let kept_sp = kept | u16::from(written & 1 << 13 == 0) << 13;
         for r in 0..13 {
             let bit = live::reg(r);
             let set = |i: &Inst| matches!(i.op, Op::SetReg(q, _) if q.index() == r);
@@ -7735,9 +7772,10 @@ impl FnPrinter<'_, '_> {
                     back: back.index,
                     way_in: &self.f.blocks[&p].block.insts,
                     enter: px.index,
-                    kept: kept & !(1 << r),
+                    kept: kept_sp & !(1 << r),
                     test: t,
                     via: &via,
+                    before,
                 });
                 if proven.is_ok() {
                     by = Some(t);
@@ -7753,7 +7791,7 @@ impl FnPrinter<'_, '_> {
             };
             let range = match &proven.load {
                 None => proven.range,
-                Some((li, a)) => match self.loaded_bound(latch, *li, a, &round) {
+                Some((li, a)) => match self.loaded_bound(l, *li, a, &round) {
                     Ok(t) => proven.range.replace(bounds::BOUND, &t),
                     Err(w) => {
                         why += &format!("r{r}: {w}; ");
@@ -7792,18 +7830,43 @@ impl FnPrinter<'_, '_> {
     /// [`writes`]) stores to its bytes: a global's in RAM, kept off them;
     /// one through a pointer, with nothing in RAM stored to, but for the
     /// callees' own frames, the BIOS's words at IWRAM's top and, if none
-    /// of its slots escape, this function's frame.
+    /// of its slots escape, this function's frame. One in a stack local
+    /// the frame prints as a Rust local (none lent, so only this
+    /// function's stores reach it), where no block of the round stores to
+    /// it: the local.
     fn loaded_bound(
         &self,
-        latch: &[Inst],
+        lk: u32,
         li: usize,
         a: &bounds::Sym,
         round: &[u32],
     ) -> Result<String, &'static str> {
+        let latch = &self.f.blocks[&lk].block.insts;
         let Op::Load { width, .. } = latch[li].op else {
             return Err("bound not a load");
         };
         let n = bytes(width);
+        let local = self.frame.and_then(|fr| fr.local_at(&self.locals, lk, li));
+        if a.base == Some(13) || local.is_some() {
+            let fr = self.frame.ok_or("bound in the frame's bytes")?;
+            let (lo, d, ln) = local.ok_or("bound in the frame's bytes")?;
+            if lo.lent || self.holes.shadow_locals {
+                return Err("bound in a lent local");
+            }
+            for k in round {
+                let insts = &self.f.blocks[k].block.insts;
+                for (i, inst) in insts.iter().enumerate() {
+                    if matches!(inst.op, Op::Store { .. })
+                        && fr
+                            .local_at(&self.locals, *k, i)
+                            .is_some_and(|(o, _, _)| o.lo == lo.lo)
+                    {
+                        return Err("bound's local stored to in a round");
+                    }
+                }
+            }
+            return Ok(self.local_read(&lo, d, ln));
+        }
         let mut w = self.ram_writes.irq.clone();
         for k in round {
             match self.ram_writes.by_block.get(&(self.f.entry, *k)) {
@@ -7813,6 +7876,15 @@ impl FnPrinter<'_, '_> {
             for x in exits(self.ctx, &self.f.blocks[k]) {
                 match x.plan {
                     Plan::Call { target, .. } => w.join(&self.ram_writes.call(target)),
+                    // A call through a pointer: its callees' where the set
+                    // is complete (else its block's `any`; unit
+                    // `native/lift-for-ram-bounds-games`).
+                    Plan::CallVia { .. } | Plan::Dynamic { ret: Some(_), .. } => {
+                        match self.ram_writes.via.get(&x.at) {
+                            Some(cs) => cs.iter().for_each(|&c| w.join(&self.ram_writes.call(c))),
+                            None => w = writes::Writes::any(),
+                        }
+                    }
                     Plan::Static(t) | Plan::Rekey(t) if !self.f.blocks.contains_key(&t) => {
                         w.join(&self.ram_writes.call(t))
                     }
@@ -13961,6 +14033,59 @@ mod tests {
         let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
         let reset = &text[text.find("pub fn f_08000000(").expect("the reset")..];
         (reset[..reset.find("\n}\n").unwrap()].to_string(), l.metrics)
+    }
+
+    /// A reset passing `f` (0x08000010) a pointer to 0x08000080, which
+    /// loops `for (i = 0; i < gCount; i++) cb(store)` (`gCount` the byte
+    /// at 0x03000070) calling it each round; 0x08000080 stores a byte to
+    /// `store`. `f`'s text.
+    fn calls_through_a_pointer_in_a_round(store: u32) -> String {
+        let mut words = [0xE1A0_0000u32; 0x28];
+        words[0] = 0xE59F_0004; // ldr r0, [pc, #4]: the word at 0x0c
+        words[1] = 0xEB00_0001; // bl 0x08000010
+        words[2] = 0xEAFF_FFFE; // b .
+        words[3] = 0x0800_0080;
+        words[4] = 0xE92D_4070; // push {r4, r5, r6, lr}
+        words[5] = 0xE1A0_6000; // mov r6, r0
+        words[6] = 0xE59F_5030; // ldr r5, [pc, #0x30]: the word at 0x50
+        words[7] = 0xE5D5_1000; // ldrb r1, [r5]
+        words[8] = 0xE351_0000; // cmp r1, #0
+        words[9] = 0xDA00_0006; // ble 0x08000044
+        words[10] = 0xE3A0_4000; // mov r4, #0
+        words[11] = 0xE1A0_E00F; // mov lr, pc
+        words[12] = 0xE12F_FF16; // bx r6
+        words[13] = 0xE284_4001; // add r4, r4, #1
+        words[14] = 0xE5D5_1000; // ldrb r1, [r5]
+        words[15] = 0xE154_0001; // cmp r4, r1
+        words[16] = 0xBAFF_FFF9; // blt 0x0800002c
+        words[17] = 0xE8BD_8070; // pop {r4, r5, r6, pc}
+        words[20] = 0x0300_0070;
+        words[32] = 0xE59F_1008; // ldr r1, [pc, #8]: the word at 0x90
+        words[33] = 0xE5C1_0000; // strb r0, [r1]
+        words[34] = 0xE12F_FF1E; // bx lr
+        words[36] = store;
+        let rom: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let l = lift(&rom, "t", &Holes::parse("").unwrap());
+        let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
+        let f = text
+            .find("pub fn x_08000010(")
+            .or_else(|| text.find("pub fn f_08000010("))
+            .map(|i| &text[i..])
+            .expect("f");
+        f[..f.find("\n}\n").unwrap()].to_string()
+    }
+
+    /// A round's call through a pointer whose callee set is complete
+    /// stores what its callees do (unit
+    /// `native/lift-for-ram-bounds-games`): to the bound's byte, the loop
+    /// stays a `loop`; elsewhere, a `for` to the loaded bound.
+    #[test]
+    fn a_round_calling_through_a_pointer_stores_its_callees_writes() {
+        let other = calls_through_a_pointer_in_a_round(0x0300_0080);
+        assert!(other.contains(": for r4 in "), "{other}");
+        let bound = calls_through_a_pointer_in_a_round(0x0300_0070);
+        assert!(!bound.contains(": for "), "{bound}");
+        assert!(bound.contains(": loop {"), "{bound}");
     }
 
     /// A reset that counts r0 down from 10 in a loop and then spins
