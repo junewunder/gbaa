@@ -38,6 +38,16 @@
         "pret-score": "9cd464e2b125"
       },
       "secs": 1354
+    },
+    "running": {
+      "commit": "e102641e374f2af4dc6572b5b79855cb44bd436f",
+      "by": "cb5052f6",
+      "session": "cb5052f6-0bf7-4c3f-aa75-96f4bed47989",
+      "host": "sparkle",
+      "pid": 4138,
+      "start": "126265",
+      "at": "2026-11-29T13:50:05Z",
+      "beats": true
     }
   },
   "units": [
