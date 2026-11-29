@@ -127,7 +127,10 @@
 //! `Regs::call` for the extended one (barred). `closed_tables`, the jumps
 //! by value through a table Recovery bounded, printed with neither a
 //! return nor a `call_fn` arm (no bar: it should rise), so that the
-//! r0-r3 such an arm would pass aren't live at entry.
+//! r0-r3 such an arm would pass aren't live at entry; `tables_by_case`,
+//! those of them matched on their index with each case's values
+//! (readable/jump-table-cases; no bar: it should rise), not on the code
+//! address the entry holds.
 //!
 //! Results (native/lift-returns-read): `results_several`, the shaped
 //! functions giving back more than one of r0-r3, and `tuple_calls`, the
@@ -170,7 +173,8 @@
 //! own `let` that took a name from what they hold, not `vN` (no bar: it
 //! should rise; [`super::value_names`]); `lets_signed`
 //! (`native/lift-signed-values`), the `let`s declared `i32` where that
-//! saves casts (no bar; [`super::signed`]).
+//! saves casts, and the register locals and parameters
+//! (`readable/lift-signed-registers`) (no bar; [`super::signed`]).
 //! Pointer variables (`native/lift-pointer-types`, [`super::ref_binds`]):
 //! `refs_bound_named` and `refs_bound_proven`, the parameters and `let`s
 //! declared the `Ref<T>` their accesses make of them, by where `T` came
@@ -180,7 +184,9 @@
 //! (`native/lift-pointer-signatures`, [`super::ref_params`]): the `u32`
 //! parameters still bound again in their body (`let n: Ref<T> =
 //! Ref::new(n);`), not typed in the signature (barred, at 0 on the C
-//! programs).
+//! programs). `returns_addr` (`readable/lift-pointer-returns`,
+//! [`super::ref_results`]): the `return p.addr();` lines left, a named
+//! `Ref<T>` returned as its word (barred).
 //! Lent locals (`native/lift-stack-typed-locals`, [`super::lent_types`]):
 //! `lent_locals_typed`, the stack objects lent to callees printed as
 //! their DWARF variable's type, `Local<t::Ctx, N>`, their accesses and
@@ -435,6 +441,7 @@ pub const UNBARRED: &[&str] = &[
     "masks_folded",
     "plain_entry_bodies",
     "closed_tables",
+    "tables_by_case",
     "text_notes",
     "line_notes",
     "text_statics",

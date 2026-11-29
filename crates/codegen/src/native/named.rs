@@ -278,7 +278,7 @@ fn in_pattern(text: &str, e: usize) -> bool {
 }
 
 /// ROM and work RAM, where a constant may be a datum's address.
-fn addressable(x: u32) -> bool {
+pub(super) fn addressable(x: u32) -> bool {
     (0x0800_0000..0x0a00_0000).contains(&x)
         || (0x0200_0000..0x0204_0000).contains(&x)
         || (0x0300_0000..0x0300_8000).contains(&x)

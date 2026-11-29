@@ -82,7 +82,7 @@ impl Writer<'_> {
             return "fn_check::Ty::Bytes(1)".into();
         };
         match ty {
-            Ty::U8 | Ty::U16 | Ty::U32 | Ty::Ptr(_) => {
+            Ty::U8 | Ty::U16 | Ty::U32 | Ty::I8 | Ty::I16 | Ty::I32 | Ty::Ptr(_) => {
                 format!("fn_check::Ty::Scalar({})", t.size(ty))
             }
             Ty::Bytes(n) => format!("fn_check::Ty::Bytes({n})"),

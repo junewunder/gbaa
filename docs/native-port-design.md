@@ -574,8 +574,8 @@ really does something the prototype doesn't say (the alias, the
 uninitialised read), where the analysis is path-insensitive (one loop) or
 has a hole (one VLA), and where indirect calls are assumed to read
 everything. For the stage-A lifter: use the prototype where there is one
-and the summary elsewhere; `GetMonData2`/`GetBoxMonData2`'s callers need
-r2 passed (a third argument, 0 or the leftover) to stay exact; an
+and the summary elsewhere; `GetMonData2`'s callers take pret's two-parameter
+form (the names files' `forms`, readable/lift-proto-two-forms); an
 indirect call's arguments need a decision (all four registers, or the
 callee set's union of summaries where `analysis::jumptable` or the
 function-pointer tables name them). The API: `Summaries::get(entry)`
@@ -1077,7 +1077,7 @@ with the native check and no replaced-library list.
   summary has a hole: the rest take their parameters and give their
   results, `docs/native-stage-b.md`, piece 3; a prototype's, hole or not.) r0-r3 go in and come back; r4-r12, `lr` and
   NZCV are Rust locals (a write nothing reads left out: `native::live`; an entry takes only those its code reads as they came (a function that takes no more than sp, its parameters, an lr proven `RET` and r4-r11 its summary shows unused has its body in its plain entry, the parameters named arguments, and its extended entry calls that), and a value only its own block reads, a direct call's arguments and a return's results included, is a `let` of its own, so a register stays a `mut` local only where its value goes on into another block: native/lift-register-locals); each block's IR values
-  are `let`s, but a pure one used once, or a constant, prints inside its use (native/lift-inline-temps); a sum prints as `wrapping_add` or `wrapping_sub`, never `add_with_carry(..).0`, and nothing prints a `let` it doesn't read: a read only a dead write takes makes nothing live, a load of RAM nothing reads isn't printed, and a compare tree's arm prints only the writes and `let`s it reads (native/lift-plain-arith; metrics `adc_sums` and `unread_lets`, `native::unread`). A counted loop of one block prints as a `for` over its range, proven by running it from a constant start (native/lift-for-loops, `native::counted`); a loop of any number of blocks, calls, `break` and `continue` included, counting by a constant step to a constant or a register it doesn't write, as `for i in 0..n` or `(b + 1..=s).rev()`, the guard before it proving the range isn't empty and nothing wrapping (native/lift-for-bounds, `native::bounds`); its step may go through a second register written once a round in a block on every way to the latch (agbcc's `r9 = r8 + 1` early, `r8 = r9 as u8` at the end; native/lift-for-step-via); its range tested by the latch's jump back, by a latch exit before an unguarded jump back, or by the loop's start, which runs nothing before its test and leaves to where the `for` running out goes, so the range may be empty without a guard (`0..(r5 as i32).max(0) as u32` for a signed bound; native/lift-for-top-tested); the bound may also be a value it loads from RAM each round (a global, a field through a pointer it doesn't write), where nothing that may run in a round (its blocks, what they call, the IRQ handlers) may store to the bound's bytes, by each function's summary of what RAM it may store to (native/lift-for-ram-bounds, `native::writes`), the range ending at the load (`0..g.ram.gBarCount as u32`). Because every function keeps r4-r11 in its own locals, a callee can't change its
+  are `let`s, but a pure one used once, or a constant, prints inside its use (native/lift-inline-temps); a sum prints as `wrapping_add` or `wrapping_sub`, never `add_with_carry(..).0`, and nothing prints a `let` it doesn't read: a read only a dead write takes makes nothing live, a load of RAM nothing reads isn't printed, a pure sum's `let` nothing reads (a typed pointer's `p.addr()` plus a constant, once a typed access took its read) is left out last of all (readable/lift-unread-addr-sums, `unread::drop_unread_sums`), and a compare tree's arm prints only the writes and `let`s it reads (native/lift-plain-arith; metrics `adc_sums` and `unread_lets`, `native::unread`). A counted loop of one block prints as a `for` over its range, proven by running it from a constant start (native/lift-for-loops, `native::counted`); a loop of any number of blocks, calls, `break` and `continue` included, counting by a constant step to a constant or a register it doesn't write, as `for i in 0..n` or `(b + 1..=s).rev()`, the guard before it proving the range isn't empty and nothing wrapping (native/lift-for-bounds, `native::bounds`); its step may go through a second register written once a round in a block on every way to the latch (agbcc's `r9 = r8 + 1` early, `r8 = r9 as u8` at the end; native/lift-for-step-via); its range tested by the latch's jump back, by a latch exit before an unguarded jump back, or by the loop's start, which runs nothing before its test and leaves to where the `for` running out goes, so the range may be empty without a guard (`0..(r5 as i32).max(0) as u32` for a signed bound; native/lift-for-top-tested); the bound may also be a value it loads from RAM each round (a global, a field through a pointer it doesn't write), where nothing that may run in a round (its blocks, what they call, the IRQ handlers) may store to the bound's bytes, by each function's summary of what RAM it may store to (native/lift-for-ram-bounds, `native::writes`), the range ending at the load (`0..g.ram.gBarCount as u32`). Because every function keeps r4-r11 in its own locals, a callee can't change its
   caller's, so the lift is exact for any callee that follows AAPCS,
   whatever the summary proof says. The summary is printed above each
   function (`/// Reads {r0, r1}; returns {r0}`), and a function whose
@@ -1247,8 +1247,8 @@ doc comments of `frame::lend` and `native::code_lends`).
 - **A lent slot** is an escaping one whose only escapes are passes of an
   exact frame address to borrowed parameters. Its object (the lent slots
   and what their borrowers reach) is one local, `[u8; N]` of its bytes, or
-  its names-file variable's type where every access is one field of it
-  (`native/lift-stack-typed-locals`, `codegen::native::lent_types`).
+  its names-file variable's type where every access is one field of it,
+  or a run of whole fields (`native/lift-stack-typed-locals`, `codegen::native::lent_types`).
 - **A pointer to a host local** is a `Lent<'_>`, the prelude's
   `&[Cell<u8>]` and an offset in it (copyable, aliasable: two arguments
   may be one object, as `rect_union(&a, &a)`, beside `g: &mut Game`).
@@ -1293,11 +1293,10 @@ them.
 
 **Shared helpers.**
 
-- *Finding them.* The candidates are mechanical
-  (`native/lift-clone-count`). The report lists each maximal pure region
-  (an expression tree, or a single-entry, single-exit region that only
-  loads and computes one register), normalised (inputs by role, constants
-  kept), with its occurrences times its size and the functions it is in.
+- *Finding them.* Mechanical (`codegen::native::clones`, which says how): each
+  maximal pure region (an expression tree, or a single-entry, single-exit region
+  that only loads and computes one register), normalised (inputs by role,
+  constants kept), by occurrences x size with its functions (`clones.txt`).
   The choice and the name are an LLM's, read against the names files and
   the source (`TaskGetStructPtr` is a katam macro, with no symbol). No rule
   tells a concept the authors had from a compiler idiom or chance.

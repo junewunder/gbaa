@@ -49,6 +49,11 @@ pub struct Func {
     pub proto: String,
     /// The source file of its unit (`src/pokemon.c`).
     pub src: String,
+    /// Its other prototypes: the headers' declarations of the other
+    /// function symbols at its address (pret's `GetMonData2`, two
+    /// parameters, beside DWARF's `GetMonData3`, three;
+    /// readable/lift-proto-two-forms), [`crate::values::read_protos`]'s.
+    pub forms: Vec<String>,
     /// Its end address (exclusive).
     pub end: u32,
     pub locals: Vec<Local>,
@@ -514,10 +519,14 @@ fn addr(e: &gimli::DebuggingInformationEntry<'_, '_, R<'_>>, at: gimli::DwAt) ->
 }
 
 /// A location expression's home: `DW_OP_reg<n>`, or `DW_OP_breg13`/
-/// `DW_OP_breg7`/`DW_OP_fbreg` plus an offset (a stack slot). `fb` is the
-/// frame base's offset from `sp` after the prologue (`None`: not known, so
-/// no `DW_OP_fbreg` slot).
-fn home(expr: &[u8], fb: Option<i32>) -> Option<Home> {
+/// `DW_OP_breg7`/`DW_OP_fbreg` plus an offset (a stack slot), or a
+/// composite of `DW_OP_piece`s ([`pieces_home`]). `fb` is the frame base's
+/// offset from `sp` after the prologue (`None`: not known, so no
+/// `DW_OP_fbreg` slot).
+pub(crate) fn home(expr: &[u8], fb: Option<i32>) -> Option<Home> {
+    if let Some(h) = pieces_home(expr, fb) {
+        return h;
+    }
     let (&op, rest) = expr.split_first()?;
     let sleb = |b: &[u8]| {
         let mut r = EndianSlice::new(b, LittleEndian);
@@ -531,6 +540,56 @@ fn home(expr: &[u8], fb: Option<i32>) -> Option<Home> {
         0x91 => Some(Home::Slot(sleb(rest)? as i32 + fb?)),
         _ => None,
     }
+}
+
+/// A composite location's slot (readable/names-stack-pieces): modern
+/// GCC gives a struct whose address is taken, over the ranges where some
+/// fields sit in registers too, as pieces (`DW_OP_piece 12; DW_OP_fbreg
+/// -32; DW_OP_piece 2; DW_OP_reg4; DW_OP_piece 2; …`). Each piece in a
+/// stack slot puts the variable's start at that slot less the piece's
+/// offset; where every such piece agrees (at least one), that start is
+/// its slot. Pieces in registers or with no location say nothing of it;
+/// any other operation (a bit piece, a computed address), no slot.
+/// `None`: not a composite (no `DW_OP_piece` read), for [`home`]'s plain
+/// reading; `Some(None)`: a composite with no slot.
+fn pieces_home(expr: &[u8], fb: Option<i32>) -> Option<Option<Home>> {
+    let mut r = EndianSlice::new(expr, LittleEndian);
+    let mut pieced = false;
+    let mut step = || -> Option<Home> {
+        let (mut off, mut start, mut cur): (i64, Option<i32>, Option<i32>) = (0, None, None);
+        while !r.is_empty() {
+            match r.read_u8().ok()? {
+                0x50..=0x5f => cur = None,
+                0x7d | 0x77 => cur = Some(r.read_sleb128().ok()? as i32),
+                0x91 => cur = Some(r.read_sleb128().ok()? as i32 + fb?),
+                0x93 => {
+                    pieced = true;
+                    let n = r.read_uleb128().ok()? as i64;
+                    if let Some(s) = cur.take() {
+                        let at = i32::try_from(s as i64 - off).ok()?;
+                        if start.is_some_and(|x| x != at) {
+                            return None;
+                        }
+                        start = Some(at);
+                    }
+                    off += n;
+                }
+                // DW_OP_bit_piece.
+                0x9d => {
+                    pieced = true;
+                    return None;
+                }
+                _ => return None,
+            }
+        }
+        // A location left over with no piece after it.
+        if cur.is_some() {
+            return None;
+        }
+        start.map(Home::Slot)
+    };
+    let h = step();
+    pieced.then_some(h)
 }
 
 /// A declaration's type with its outer `[1]` read as `[]`: agbcc gives
@@ -985,10 +1044,17 @@ impl Debug {
     }
 
     /// `, src = "…", proto = "…"` for the function at `rom_addr`, if
-    /// DWARF has one there.
+    /// DWARF has one there, and `, forms = […]` where it has other forms.
     pub fn func_fields(&self, rom_addr: u32) -> String {
         match self.funcs.get(&(rom_addr & !1)) {
-            Some(f) => format!(", src = {}, proto = {}", quoted(&f.src), quoted(&f.proto)),
+            Some(f) => {
+                let mut o = format!(", src = {}, proto = {}", quoted(&f.src), quoted(&f.proto));
+                if !f.forms.is_empty() {
+                    let fs: Vec<String> = f.forms.iter().map(|p| quoted(p)).collect();
+                    o += &format!(", forms = [{}]", fs.join(", "));
+                }
+                o
+            }
             None => String::new(),
         }
     }

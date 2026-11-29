@@ -54,7 +54,7 @@ are a line or two.
 | 5 | Load rotates for a misaligned address | `ShiftType::Ror` | 44,881 | 432 | `native/lift-aligned-loads` (2026-11-24): 12,090 left, raw `ld32`/`ld16` through untyped pointers; `load_rotates_left` 13,040; `native/lift-aligned-params` (2026-11-27): 10,814 (11,291 on main before it) |
 | 6 | Adds of zero (Thumb's `adds rd, rs, #0` as a move) | `wrapping_add\(0x0\)` | 41,107 | 367 | done (`native/lift-add-zero`, 2026-11-24): 0 |
 | 7 | A u32 as an address: byte loads and stores through a computed value | `\b(ld\|st)(8\|16\|32)\(g,` | 40,309 | 238 | Mirror's DWARF map and `native/lift-index-names` (merging); `load_computed_unknown` 48,412, `store_computed_unknown` 33,281 |
-| 8 | Casts | ` as (u8\|u16\|u32\|i8\|i16\|i32\|u64\|i64)\b` | 39,068 | 368 | `native/lift-cast-types` (2026-11-24): 35,531, a value printed at a width compared, narrowed and shifted in it; `casts` (barred on the lift-check programs). `native/lift-signed-values` (2026-11-27): `casts` counts `prim::sext` too (5,849, so 41,564 on the same lift), and 657 lets compared signed are declared `i32`: 40,190 (`lets_signed`), the signed compares of a name 7,998 to 6,781. Left: lets whose cast only moves to their load (`native/lift-signed-loads`), register locals (`native/lift-signed-registers`); `narrowing_casts` 7,264 |
+| 8 | Casts | ` as (u8\|u16\|u32\|i8\|i16\|i32\|u64\|i64)\b` | 39,068 | 368 | `native/lift-cast-types` (2026-11-24): 35,531, a value printed at a width compared, narrowed and shifted in it; `casts` (barred on the lift-check programs). `native/lift-signed-values` (2026-11-27): `casts` counts `prim::sext` too (5,849, so 41,564 on the same lift), and 657 lets compared signed are declared `i32`: 40,190 (`lets_signed`), the signed compares of a name 7,998 to 6,781. `readable/lift-signed-loads` (2026-11-29): a load of a signed C word is `g.val(p)`, an `i32`, where its let is declared so: 2,894 lets, 38,074, the signed compares of a name 6,805 to 4,700. `readable/lift-signed-registers` (2026-11-29): register locals (`let mut`, the entries' tuple, plain assignments, a loop's step) and parameters (bound again as `i32`) too, and a right side rewritten at its ends so a use inside it is too: against main's lift, 38,074 to 37,252, `lets_signed` 2,894 to 3,816, `(name as i32)` at a `<`/`>` compare 3,251 to 2,694 (of a register 789 to 614), lines +14. Left: registers that hold a pointer or another value too (`readable/register-split`); `narrowing_casts` 7,264 |
 | 9 | sp passed to a callee | `\(g, (r13\|sp)[,)]` | 29,362 | 311 | Exact sp passed only where a stack address reaches RAM (`native/lift-frame-exact-narrow`, ready); stage A keeps sp a parameter by decision |
 | 10 | `bank_sp` before a store | `bank_sp\(` | 14,068 | 127 | `native/lift-frame-exact-narrow`; `bank_sp_calls` 14,068 |
 | 11 | Bare addresses | see above | 18,562 (RAM 7,545, ROM 11,017) | 198 (129, 69) | RAM: Mirror's DWARF map, `native/lift-global-bitfields` (ready); ROM: function words are `native/fnref-dense` and `native/rom-statics` (both waiting) |
@@ -163,6 +163,17 @@ are untouched: the pass types only lets. A let also shifted right or compared un
 `w < v2`) stays `u32` whatever it would save; on the Amazing Mirror none of the 657 was (the same
 40,190 `casts` with that rule, and no `(w as u32) >>` or unsigned compare of a cast in its text).
 
+Since `readable/lift-signed-loads` the names files' signed integers (`s8`, `s16`, `s32`, `int`) are
+`i8`, `i16` and `i32` in the `t` module (`types::Ty::I32`), and a 32-bit load of a whole one reaches
+the pass marked (`signed::MARK`): as a right side it costs nothing as `i32`, `let x: i32 =
+g.val(k.base().x());` (the prelude's `Game::val`, the field as C reads it), and wherever else it
+stays the plain `g.get(…)`. On the Amazing Mirror (lift at b15b6ea9 with the change, holes applied)
+2,894 lets are `i32` (657 before), `casts` 40,190 to 38,074 and the `(name as i32)` compares 6,805
+to 4,700; its native route passes 3,000 frames. One pointer register is bound no longer (sprite
+code that reads one `s16` array through both an `s16 *` and a `u16 *`: `refs_bound_proven` 721 to
+720, `ref_new_at_use` +4). Globals keep their unsigned `Ram` types: a signed global's compare still
+casts.
+
 **9-10, 12, 15-16. The guest stack.** Every call passes sp; every function that keeps a frame moves
 it; a store first tells the IRQ path where sp is:
 
@@ -219,8 +230,9 @@ units do):
   39,068 (`narrowing_casts` 7,265); 35,531 after it (row 8).
 - `native/lift-signed-values`: lets compared signed declared `i32`; 40,190
   of 41,564 once `prim::sext` counts (row 8). Its two follow-ups:
-  `native/lift-signed-loads` (a signed C field's load gives `i32`) and
-  `native/lift-signed-registers` (register locals too).
+  `readable/lift-signed-loads` (a signed C field's load gives `i32`; done
+  2026-11-29: 38,074) and `readable/lift-signed-registers` (register
+  locals too; done 2026-11-29: 37,252).
 - `native/lift-let-names`: a value read twice is named for what it
   holds; bar 606,337 `vN` (`value_lets` 208,204). (Done 2026-11-24:
   305,363, from 524,112 with `--no-let-names`; the rest are compares,

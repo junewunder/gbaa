@@ -7,7 +7,8 @@
 //! or `gbaa-lift ROM --find FIELD [FLAGS]`:
 //! the stage-A lifter (`codegen::native`; docs/native-port-design.md,
 //! stage A). Writes the whole program as a Rust crate to OUT (`Cargo.toml`,
-//! `src/`, a copy of the ROM for its data, `report.txt`, and its metrics
+//! `src/`, a copy of the ROM for its data, `report.txt`, its repeated pure
+//! regions, `clones.txt` (`codegen::native::clones`), and its metrics
 //! as TOML, `metrics.toml`), with the
 //! stand-ins and jump targets the holes file gives. Fails, naming each, if
 //! a hard hole is left: the crate then has a `compile_error!` for each and
@@ -620,6 +621,26 @@ fn main() -> ExitCode {
                         Some((k, (params, results as u8 & 0xf)))
                     })
                     .collect();
+                // A prototype's other forms (pret's two-parameter
+                // GetMonData2 beside GetMonData3): what every form
+                // passes, where one passes fewer (readable/lift-proto-two-forms).
+                holes.proto_forms = map
+                    .functions
+                    .iter()
+                    .filter_map(|(&k, item)| {
+                        let params = |p: &str| {
+                            let name = codegen::saves::proto_name(p)?;
+                            Some(codegen::saves::proto_regs(&map, p, name)?.0)
+                        };
+                        let all = item
+                            .proto
+                            .iter()
+                            .chain(&item.forms)
+                            .filter_map(|p| params(p));
+                        let (every, any) = all.fold((0xf, 0), |(e, a), p| (e & p, a | p));
+                        (!item.forms.is_empty() && every != any).then_some((k, every))
+                    })
+                    .collect();
             }
             if let Some(k) = plant_proto {
                 match holes.protos.get(&k) {
@@ -836,6 +857,7 @@ fn main() -> ExitCode {
             )
         })
         .and_then(|_| write(&out.join("report.txt"), lifted.report.as_bytes()))
+        .and_then(|_| write(&out.join("clones.txt"), lifted.clones.as_bytes()))
         .and_then(|_| {
             write(
                 &out.join("metrics.toml"),

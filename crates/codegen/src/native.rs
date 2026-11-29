@@ -131,7 +131,11 @@
 //!   the same code are one; a labelled block whose body falls off at one
 //!   arm alone takes the code after it into that arm; a compare tree's
 //!   later blocks print nothing in the arms (else they print once, as a
-//!   `match` of their own). A function the plan doesn't take (a block no printed jump reaches, one
+//!   `match` of their own). A jump through a closed table of the
+//!   cartridge ROM matches on its index, each arm's pattern the cases
+//!   whose entries hold its target, in case order
+//!   ([`FnPrinter::table_cases`], readable/jump-table-cases), as a C
+//!   `switch` reads; another indirect jump on its target's key. A function the plan doesn't take (a block no printed jump reaches, one
 //!   nested too deep) stays a whole `loop { match b }` over local labels
 //!   (0 the entry). The text is then indented 4 spaces a brace level
 //!   ([`indent`], unit `native/lift-indent`). Each block starts with `pc` (prelude) of its guest
@@ -212,6 +216,7 @@ use crate::plan;
 use crate::saves::{Assume, Passing, Sets, Summaries, Summary, summarize_passing};
 use analysis::discovery::{self, Discovery};
 use analysis::ir::{BinOp, BitOp, Exit, Inst, Op, ValueId};
+use analysis::program::ROM_BASE;
 use analysis::vsa::func::JumpRes;
 use armv4t::sem::{Flag, PsrMask, ShiftType, Width};
 use frame::{Frame, Kind, Local};
@@ -223,6 +228,7 @@ pub mod banks;
 pub mod bitfields;
 pub mod bounds;
 pub mod casts;
+pub mod clones;
 pub mod cond;
 pub mod counted;
 pub mod cut;
@@ -482,6 +488,12 @@ pub struct Holes {
     /// prove it wrong ([`shape`]). Empty with `gbaa-lift
     /// --no-prototype-shapes`: the summaries' shapes alone.
     pub protos: BTreeMap<u32, (u8, u8)>,
+    /// The parameters every form of a function's prototype passes, by
+    /// key, where the names files give it a form passing fewer than the
+    /// rest (`forms`: pret's `GetMonData2` beside `GetMonData3`, r0 and
+    /// r1): a register passed on to it there proves no read
+    /// ([`shape::Forms`]; readable/lift-proto-two-forms).
+    pub proto_forms: shape::Forms,
     /// The wrong-prototype control (`gbaa-lift --plant-proto=KEY`): the
     /// function's prototype, taken unchecked, returns nothing. The native
     /// check must catch it where a caller uses the value.
@@ -987,6 +999,9 @@ pub struct Lifted {
     /// Where each block's `pc` was taken out of the modules
     /// ([`pc_marks`]): the crate's `pcs.txt`.
     pub pc_table: String,
+    /// Every repeated pure region, `clones.txt` ([`clones::list`]; the
+    /// report has the top of it).
+    pub clones: String,
 }
 
 /// The literals of `funcs`' constant jumps (not calls) to a RAM
@@ -1659,7 +1674,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     };
     let mut fns = Vec::new();
     let entry = key(0x0800_0000, false);
-    for ((c, lends), lent_types) in codes.iter().zip(&lends).zip(&lent_types) {
+    for (ci, ((c, lends), lent_types)) in codes.iter().zip(&lends).zip(&lent_types).enumerate() {
         for f in &c.funcs {
             fns.push(f.entry);
             let check = holes.fn_check.get(&f.entry);
@@ -1767,6 +1782,8 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     restoring: false,
                 };
                 let text = p.print(c.sums.get(f.entry));
+                // Its pure regions, as printed: a dead write uses nothing.
+                p.soft.clones.func(ci, f.entry, &f.blocks, &p.dead);
                 (text, p.found)
             };
             let (text, found) = match check {
@@ -1913,6 +1930,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             dense_words: BTreeMap::new(),
             touches: std::mem::take(&mut soft.touches),
             pc_table: String::new(),
+            clones: String::new(),
         };
     }
     fns.sort_unstable();
@@ -2879,6 +2897,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     );
     m.push("ref_new_at_use", text().map(ref_binds::at_use).sum());
     m.push("params_rebound", text().map(ref_params::rebound).sum());
+    m.push("returns_addr", text().map(ref_results::returns_addr).sum());
     // Lent stack locals (native/lift-stack-typed-locals): those of their
     // DWARF variable's type (no bar: it should rise), and those left
     // bytes (barred).
@@ -2959,6 +2978,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     m.push("entry_lr_returns", n(soft.lr_returns));
     m.push("entry_lr_returns_call_fn", n(soft.lr_returns_call_fn));
     m.push("closed_tables", n(soft.closed_tables));
+    m.push("tables_by_case", n(soft.tables_by_case));
     if let Some(f) = &fnrefs {
         let fn_proven = f.1.keys().filter(|w| f.0.proven(**w)).count();
         m.push("fn_words_proven", n(fn_proven));
@@ -3008,6 +3028,12 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     if let Some(l) = typed_line {
         writeln!(report, "{l}").unwrap();
     }
+    // The repeated pure regions over every printed function
+    // (readable/lift-clone-count, [`clones`]): the top in the report, all
+    // of them in clones.txt.
+    let clone_list = std::mem::take(&mut soft.clones).finish();
+    report.push_str(&clones::report(&clone_list, &holes.fn_names, 20, 6));
+    let clones = clones::list(&clone_list, &holes.fn_names);
     writeln!(
         report,
         "metrics (`name value`; bars: crates/codegen/lift-check.toml):"
@@ -3026,6 +3052,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         },
         touches: soft.touches,
         pc_table,
+        clones,
     }
 }
 
@@ -4760,6 +4787,8 @@ fn one_entry(
 struct Soft {
     /// Each resolved RAM access, with [`Holes::find_touches`].
     touches: Vec<find_field::Touch>,
+    /// The printed functions' pure regions (readable/lift-clone-count).
+    clones: clones::Count,
     /// Each printed function's entries ([`one_entry`]).
     entries: BTreeMap<u32, Entries>,
     /// Loads (false) and stores (true) by where their address is.
@@ -4873,8 +4902,10 @@ struct Soft {
     lr_returns: usize,
     lr_returns_call_fn: usize,
     /// Indirect jumps through a closed table ([`closed_jump`]), printed
-    /// with no return and no `call_fn` arm.
+    /// with no return and no `call_fn` arm; and those of them matched on
+    /// their cases' indices ([`FnPrinter::table_cases`]).
     closed_tables: usize,
+    tables_by_case: usize,
     /// Falls and jumps into another function's entry, printed through its
     /// extended entry.
     falls: usize,
@@ -5088,9 +5119,10 @@ struct FnPrinter<'a, 'b> {
     /// Empty but then.
     unguard: Vec<bool>,
     /// The exits whose printed code doesn't read their target value
-    /// ([`FnPrinter::reads_target`]), by inst, while a block's uses are
-    /// counted. Empty but then.
-    blind: Vec<bool>,
+    /// ([`FnPrinter::blind_exits`]), by inst, while a block's uses are
+    /// counted, with what each reads instead: a jump table's index
+    /// ([`FnPrinter::table_cases`]), else nothing. Empty but then.
+    blind: Vec<Option<Vec<ValueId>>>,
     /// The loads a block may leave out where nothing uses their value
     /// ([`FnPrinter::quiet_loads`]), by inst, while its uses are counted.
     /// Empty but then.
@@ -5582,6 +5614,7 @@ impl FnPrinter<'_, '_> {
             self.name_values(&mut s, head);
             self.bind_refs(&mut s, head);
             self.sign_values(&mut s, head);
+            self.drop_sums(&mut s, head);
             return s;
         }
         self.soft.fns_match += 1;
@@ -5628,6 +5661,7 @@ impl FnPrinter<'_, '_> {
         self.name_values(&mut s, head);
         self.bind_refs(&mut s, head);
         self.sign_values(&mut s, head);
+        self.drop_sums(&mut s, head);
         s
     }
 
@@ -5862,12 +5896,109 @@ impl FnPrinter<'_, '_> {
     }
 
     /// The function's values that save casts as `i32` declared so
-    /// ([`signed`]): last, after the `Ref` bindings. The entries' text
-    /// (both copies, [`Entries`]) is left as it is.
+    /// ([`signed`]): last, after the `Ref` bindings. Of the entries' text
+    /// (both copies, [`Entries`]) only the end they share may change (the
+    /// register locals' tuple, as [`Self::bind_refs`] keeps it), and the
+    /// marks of signed loads, which every text loses here
+    /// ([`signed::unmark`]).
     fn sign_values(&mut self, s: &mut String, head: usize) {
-        let Some((text, n)) = signed::sign(&s[head..]) else {
+        let k = self.f.entry;
+        let (keep, shared) = self.entries_keep(&s[head..]);
+        // A mark in the shared end: the entries stay as they are.
+        let keep =
+            keep.map(
+                |kp| match s[head + kp.track.0..head + kp.track.1].contains(signed::MARK) {
+                    true => ref_binds::Keep {
+                        frozen: (kp.frozen.0, kp.track.1),
+                        track: (kp.track.1, kp.track.1),
+                    },
+                    false => kp,
+                },
+            );
+        let signed = signed::sign_in(&s[head..], keep);
+        // Its marked loads are plain ones wherever this pass leaves them.
+        if s[head..].contains(signed::MARK) {
+            let plain = signed::unmark(&s[head..]);
+            s.replace_range(head.., &plain);
+            if let Some(e) = self.soft.entries.get_mut(&k) {
+                for t in [&mut e.adapter, &mut e.keep_x, &mut e.no_x] {
+                    *t = signed::unmark(t);
+                }
+            }
+        }
+        let Some((text, n, track)) = signed else {
             return;
         };
+        if n == 0 {
+            return;
+        }
+        // The entries as they are now: each copy's own start, then the
+        // common end as signed.
+        let mut new_all = None;
+        if let (Some(e), Some(kp), Some((a, b))) = (self.soft.entries.get(&k), keep, track) {
+            let old = (kp.track.1 - kp.track.0).min(shared);
+            let end = &text[a..b];
+            let ne = Entries {
+                adapter: e.adapter.clone(),
+                keep_x: format!("{}{end}", &e.keep_x[..e.keep_x.len() - old]),
+                no_x: format!("{}{end}", &e.no_x[..e.no_x.len() - old]),
+                taker: e.taker,
+            };
+            if !text.contains(&ne.all()) {
+                return;
+            }
+            new_all = Some(ne);
+        }
+        let kept = match &new_all {
+            Some(_) => true,
+            None => self.soft.entries.get(&k).is_none_or(|e| {
+                let all = e.all();
+                !s[head..].contains(&all) || text.contains(&all)
+            }),
+        };
+        if kept {
+            if let (Some(ne), Some(e)) = (new_all, self.soft.entries.get_mut(&k)) {
+                *e = ne;
+            }
+            s.replace_range(head.., &text);
+            self.soft.lets_signed += n;
+        }
+    }
+
+    /// Where the function's entries are in `text` (one function's printed
+    /// text, [`Entries::all`]): their bytes but the end the two copies
+    /// share frozen, that end tracked; and the shared end's length.
+    fn entries_keep(&self, text: &str) -> (Option<ref_binds::Keep>, usize) {
+        let k = self.f.entry;
+        let all = self.soft.entries.get(&k).map(Entries::all);
+        let at = all
+            .as_ref()
+            .and_then(|e| text.find(e.as_str()).map(|i| (i, i + e.len())));
+        let shared = self.soft.entries.get(&k).map_or(0, |e| {
+            let (a, b) = (e.keep_x.as_bytes(), e.no_x.as_bytes());
+            a.iter()
+                .rev()
+                .zip(b.iter().rev())
+                .take_while(|(x, y)| x == y)
+                .count()
+        });
+        let keep = at.map(|(a, b)| {
+            let mid = b - shared.min(b - a);
+            ref_binds::Keep {
+                frozen: (a, mid),
+                track: (mid, b),
+            }
+        });
+        (keep, shared)
+    }
+
+    /// The function's `let`s of a pure sum nothing reads left out
+    /// ([`unread::drop_unread_sums`]; readable/lift-unread-addr-sums): a
+    /// typed access took the read its `p.addr() + k` was for. Last, as
+    /// the names and `Ref` bindings make those sums. The entries' text
+    /// (both copies, [`Entries`]) is left as it is.
+    fn drop_sums(&mut self, s: &mut String, head: usize) {
+        let (text, n) = unread::drop_unread_sums(&s[head..]);
         if n == 0 {
             return;
         }
@@ -5877,7 +6008,6 @@ impl FnPrinter<'_, '_> {
         });
         if kept {
             s.replace_range(head.., &text);
-            self.soft.lets_signed += n;
         }
     }
 
@@ -6403,7 +6533,7 @@ impl FnPrinter<'_, '_> {
                 })
                 .filter(|((b, _), x)| {
                     let global = konst(insts[*b], x.base).is_some();
-                    fields::address_indexed(&maps.types, x, global, "", "").is_some()
+                    fields::address_indexed(&maps.types, x, global, "", "", "").is_some()
                 })
                 .map(|(k, x)| (key(k), x))
                 .collect(),
@@ -7263,7 +7393,7 @@ impl FnPrinter<'_, '_> {
                     (0..end).all(|i| {
                         !matches!(insts[i].op, Op::GetReg(q) if q.index() == c.reg)
                             || stepped.get(&(*k, i)).is_some_and(|x| {
-                                fields::address_indexed(&maps.types, x, false, "", "").is_some()
+                                fields::address_indexed(&maps.types, x, false, "", "", "").is_some()
                             })
                     })
                 })
@@ -8242,7 +8372,7 @@ impl FnPrinter<'_, '_> {
                             return None;
                         }
                         idx = self.field_idx.get(&(self.cur, i)).filter(|x| {
-                            fields::pointer_indexed(&maps.types, x, width, "", "").is_some()
+                            fields::pointer_indexed(&maps.types, x, width, "", "", "").is_some()
                         });
                         if idx.is_some() {
                             bits = None;
@@ -8269,12 +8399,15 @@ impl FnPrinter<'_, '_> {
                     }
                 };
                 // Through the pointer the address adds a constant to, if
-                // that's in the object: the addition isn't printed.
-                let base = match insts[addr.index()].op {
-                    Op::Bin(BinOp::Add, x, y) if konst(insts, addr).is_none() => {
+                // that's in the object: the addition isn't printed. And
+                // the one that adds a constant to, and so on, while the
+                // constants stay in it (`p + 0x888 + 4` is `p`;
+                // readable/index-fold).
+                let plus = |v: ValueId, off: u32| match insts[v.index()].op {
+                    Op::Bin(BinOp::Add, x, y) if konst(insts, v).is_none() => {
                         match (konst(insts, x), konst(insts, y)) {
-                            (None, Some(c)) if c <= f.off => Some((x, c)),
-                            (Some(c), None) if c <= f.off => Some((y, c)),
+                            (None, Some(c)) if c <= off => Some((x, c)),
+                            (Some(c), None) if c <= off => Some((y, c)),
                             _ => None,
                         }
                     }
@@ -8284,21 +8417,28 @@ impl FnPrinter<'_, '_> {
                         if named && matches!(insts[c.index()].op, Op::Bit(false)) =>
                     {
                         match (konst(insts, a), konst(insts, b)) {
-                            (None, Some(c)) if c <= f.off => Some((a, c)),
-                            (Some(c), None) if c <= f.off => Some((b, c)),
+                            (None, Some(c)) if c <= off => Some((a, c)),
+                            (Some(c), None) if c <= off => Some((b, c)),
                             _ => None,
                         }
                     }
                     _ => None,
                 };
-                let (base, ix) = match idx {
-                    Some(x) => (Some((x.base, 0)), Some(x.i)),
-                    None => (base, None),
+                let mut base = plus(addr, f.off);
+                while let Some((x, c)) = base
+                    && let Some((y, d)) = plus(x, f.off - c)
+                {
+                    base = Some((y, c + d));
+                }
+                let (base, ix, ix2) = match idx {
+                    Some(x) => (Some((x.base, 0)), Some(x.i), x.j.map(|(j, _)| j)),
+                    None => (base, None, None),
                 };
                 Some(HeapRef {
                     f,
                     base,
                     idx: ix,
+                    idx2: ix2,
                     named,
                     bits: bits.filter(|_| named),
                     fold: None,
@@ -8926,7 +9066,17 @@ impl FnPrinter<'_, '_> {
                             o.load(&format!("{}{m}", self.val(addr)), bytes(width))
                         }
                         (None, None, Some(r)) if r.named => {
-                            format!("g.get({})", self.field_ptr(i, r, addr))
+                            // A signed C word's load: marked for
+                            // [`signed`], which prints it `g.val(…)` where
+                            // its let is `i32`, else `g.get(…)` again.
+                            let get = match width == Width::Word
+                                && !self.holes.open_bus.contains_key(&at)
+                                && self.field_signed(i, r)
+                            {
+                                true => signed::MARK,
+                                false => "g.get(",
+                            };
+                            format!("{get}{})", self.field_ptr(i, r, addr))
                         }
                         (None, None, Some(r)) => match r.base {
                             Some((b, c)) => self.heap.load(r.f, &self.val(b), r.f.off - c),
@@ -9413,6 +9563,27 @@ impl FnPrinter<'_, '_> {
         self.value_name(vs, k)
     }
 
+    /// Whether the access `i` names ([`FnPrinter::field_ptr`]) is a whole
+    /// signed integer field ([`crate::types::Types::signed_at`]).
+    fn field_signed(&self, i: usize, r: HeapRef) -> bool {
+        let Some(maps) = self.holes.fields.as_deref() else {
+            return false;
+        };
+        let w = r.f.width as u32;
+        if r.idx.is_some() {
+            return self
+                .field_idx
+                .get(&(self.cur, i))
+                .is_some_and(|x| fields::indexed_signed(&maps.types, x, w));
+        }
+        !r.joined
+            && r.bits.is_none()
+            && self
+                .field_at
+                .get(&(self.cur, i))
+                .is_some_and(|at| maps.types.signed_at(&at.ty, at.off, w))
+    }
+
     /// The printed pointer of the access at inst `i` through a pointer
     /// the names files type ([`fields::pointer`]), counted.
     fn field_ptr(&mut self, i: usize, r: HeapRef, addr: ValueId) -> String {
@@ -9452,8 +9623,9 @@ impl FnPrinter<'_, '_> {
                     None => (self.val(x.base), self.val(ix), false),
                 },
             };
+            let j = x.j.map_or(String::new(), |(j, _)| self.val(j));
             let (e, whole) =
-                fields::pointer_indexed_at(&maps.types, x, r.f.width as u32, &p, &ix, start)
+                fields::pointer_indexed_at(&maps.types, x, r.f.width as u32, &p, &ix, &j, start)
                     .expect("checked when the access was found");
             self.soft.named_index += 1;
             if whole {
@@ -9641,6 +9813,7 @@ impl FnPrinter<'_, '_> {
         let callers = self.callers_off(i).is_some();
         let base = refs[i].and_then(|r| r.base).map(|(b, _)| b);
         let idx = refs[i].and_then(|r| r.idx);
+        let idx2 = refs[i].and_then(|r| r.idx2);
         let fold = refs[i].and_then(|r| r.fold);
         // A holes file's `[[open_bus]]` load prints over its address
         // alone, whatever else would name it.
@@ -9676,16 +9849,22 @@ impl FnPrinter<'_, '_> {
             // variable, not the pointer's read ([`FnPrinter::field_ptr`]).
             Op::Load { .. } if idx.is_some() && self.stepped_access(i) => Vec::new(),
             Op::Store { value, .. } if idx.is_some() && self.stepped_access(i) => vec![value],
-            Op::Load { .. } if base.is_some() => base.into_iter().chain(idx).collect(),
-            Op::Store { value, .. } if base.is_some() => {
-                base.into_iter().chain(idx).chain([value]).collect()
-            }
+            Op::Load { .. } if base.is_some() => base.into_iter().chain(idx).chain(idx2).collect(),
+            Op::Store { value, .. } if base.is_some() => base
+                .into_iter()
+                .chain(idx)
+                .chain(idx2)
+                .chain([value])
+                .collect(),
             _ if let Some(f) = &conds[i] => f.uses.clone(),
             // An element's address by name: its pointer and index, over
             // a narrowing form's sum.
-            _ if let Some(x) = self.elem_addr.get(&(self.cur, i)) => vec![x.base, x.i],
+            _ if let Some(x) = self.elem_addr.get(&(self.cur, i)) => [x.base, x.i]
+                .into_iter()
+                .chain(x.j.map(|(j, _)| j))
+                .collect(),
             _ if let Some((x, f)) = forms[i] => [x].into_iter().chain(f.others()).collect(),
-            Op::Exit(_) if self.blind.get(i).copied().unwrap_or(false) => Vec::new(),
+            Op::Exit(_) if let Some(Some(r)) = self.blind.get(i) => r.clone(),
             ref op => op.operands(),
         };
         let guard = inst
@@ -9749,7 +9928,10 @@ impl FnPrinter<'_, '_> {
                 Op::GetFlag(f) => flag_bit(f),
                 _ => 0,
             };
-            let whole = !matches!(op, Op::Exit(_) | Op::SetCpsr { .. } | Op::SetSpsr { .. });
+            // A jump table matched on its cases prints its index once.
+            let cases = matches!(self.blind.get(i), Some(Some(r)) if !r.is_empty());
+            let whole =
+                cases || !matches!(op, Op::Exit(_) | Op::SetCpsr { .. } | Op::SetSpsr { .. });
             let ops = match &conds[i] {
                 Some(f) if !f.takes_inlined() => Vec::new(),
                 _ => self.operands(insts, i, inst, typed, refs, conds, forms),
@@ -9942,7 +10124,7 @@ impl FnPrinter<'_, '_> {
         let (x, p, ix) = self.ptr_reads.get(&(self.cur, i))?;
         let maps = self.holes.fields.as_deref()?;
         Some(
-            fields::address_indexed(&maps.types, x, false, p, ix)
+            fields::address_indexed(&maps.types, x, false, p, ix, "")
                 .expect("checked when the pointer was found"),
         )
     }
@@ -9953,7 +10135,15 @@ impl FnPrinter<'_, '_> {
         let x = self.elem_addr.get(&(self.cur, i))?;
         let maps = self.holes.fields.as_deref()?;
         let global = konst(&self.f.blocks[&self.cur].block.insts, x.base).is_some();
-        fields::address_indexed(&maps.types, x, global, &self.val(x.base), &self.val(x.i))
+        let j = x.j.map_or(String::new(), |(j, _)| self.val(j));
+        fields::address_indexed(
+            &maps.types,
+            x,
+            global,
+            &self.val(x.base),
+            &self.val(x.i),
+            &j,
+        )
     }
 
     /// Value `x` where an operand goes: its name, or its inlined
@@ -10789,31 +10979,76 @@ impl FnPrinter<'_, '_> {
         }
     }
 
+    /// The accessors of the run of whole fields the `n` bytes at `d` of
+    /// `ty` cover ([`crate::types::Types::scalars_at`]): each one's
+    /// offset from `d`, width and `|s| s.bounds().y()`.
+    fn fields_fn(&self, ty: &crate::types::Ty, d: u32, n: u8) -> Option<Vec<(u32, u32, String)>> {
+        let m = self.holes.fields.as_deref()?;
+        let run = m.types.scalars_at(ty, d, u32::from(n))?;
+        Some(
+            run.into_iter()
+                .map(|(o, w, steps)| (o, w, format!("|s| s{}", lent_types::path(&steps))))
+                .collect(),
+        )
+    }
+
     /// A load of `n` bytes at byte `d` of stack local `l`: a typed one's
-    /// field ([`local_read`] else).
+    /// field, or the fields it covers joined (a merged load), [`local_read`]
+    /// else.
     fn local_read(&self, l: &Local, d: u32, n: u8) -> String {
-        match self.typed_local(l) {
-            Some(x) => {
-                let f = self
-                    .field_fn(&x.ty, d, n)
-                    .expect("a typed local's access fits a field");
-                format!("{}.get({f})", l.name())
-            }
-            None => local_read(l, d, n),
+        let Some(x) = self.typed_local(l) else {
+            return local_read(l, d, n);
+        };
+        if let Some(f) = self.field_fn(&x.ty, d, n) {
+            return format!("{}.get({f})", l.name());
         }
+        let run = self
+            .fields_fn(&x.ty, d, n)
+            .expect("a typed local's access fits a field or a run of them");
+        let parts: Vec<String> = run
+            .iter()
+            .map(|(o, _, f)| match o {
+                0 => format!("{}.get({f})", l.name()),
+                _ => format!("{}.get({f}) << {}", l.name(), o * 8),
+            })
+            .collect();
+        format!("({})", parts.join(" | "))
     }
 
     /// A store of `val`'s low `n` bytes at byte `d` of stack local `l`: a
-    /// typed one's field ([`local_write`] else).
+    /// typed one's field, or each field of the run it covers its part (a
+    /// merged store: a constant split, else the value shifted down), else
+    /// [`local_write`].
     fn local_write(&self, l: &Local, d: u32, n: u8, val: &str) -> String {
-        match self.typed_local(l) {
-            Some(x) => {
-                let f = self
-                    .field_fn(&x.ty, d, n)
-                    .expect("a typed local's access fits a field");
-                format!("{}.set({f}, {val});", l.name())
+        let Some(x) = self.typed_local(l) else {
+            return local_write(l, d, n, val);
+        };
+        if let Some(f) = self.field_fn(&x.ty, d, n) {
+            return format!("{}.set({f}, {val});", l.name());
+        }
+        let run = self
+            .fields_fn(&x.ty, d, n)
+            .expect("a typed local's access fits a field or a run of them");
+        let name = l.name();
+        match const_text(val) {
+            Some(c) => run
+                .iter()
+                .map(|(o, w, f)| {
+                    let part = (u64::from(c) >> (o * 8)) & ((1u64 << (w * 8)) - 1);
+                    format!("{name}.set({f}, {part:#x}u32);")
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => {
+                let sets: Vec<String> = run
+                    .iter()
+                    .map(|(o, _, f)| match o {
+                        0 => format!("{name}.set({f}, v);"),
+                        _ => format!("{name}.set({f}, v >> {});", o * 8),
+                    })
+                    .collect();
+                format!("{{ let v: u32 = {val}; {} }}", sets.join(" "))
             }
-            None => local_write(l, d, n, val),
         }
     }
 
@@ -11245,15 +11480,137 @@ impl FnPrinter<'_, '_> {
     }
 
     /// The exits of a block's `insts` whose printed code doesn't read
-    /// their target ([`FnPrinter::reads_target`]), by inst.
-    fn blind_exits(&self, insts: &[Inst], xs: &[ExitInfo]) -> Vec<bool> {
-        let mut b = vec![false; insts.len()];
+    /// their target ([`FnPrinter::reads_target`]), by inst, with what
+    /// each reads instead: a jump table matched on its cases reads its
+    /// index ([`FnPrinter::table_cases`]), any other nothing.
+    fn blind_exits(&self, insts: &[Inst], xs: &[ExitInfo]) -> Vec<Option<Vec<ValueId>>> {
+        let mut b = vec![None; insts.len()];
         for x in xs {
             if x.index < insts.len() && matches!(insts[x.index].op, Op::Exit(_)) {
-                b[x.index] = !self.reads_target(x);
+                b[x.index] = match self.table_cases(insts, x) {
+                    Some(c) => Some(vec![c.x]),
+                    None => (!self.reads_target(x)).then(Vec::new),
+                };
             }
         }
         b
+    }
+
+    /// The jump through a closed table ([`closed_jump`]) that exit `x` of
+    /// `insts` is, by its cases (readable/jump-table-cases): its target
+    /// the word of the cartridge ROM's table at `base + (x << 2)`, every
+    /// entry Recovery bounds it to a target it resolved. The `match`
+    /// then goes on `x` with each target's indices, as a C `switch`
+    /// reads, not on the code address the entry holds. `None` for any
+    /// other jump, which matches on its target's key.
+    fn table_cases(&self, insts: &[Inst], x: &ExitInfo) -> Option<TableCases> {
+        let Plan::Dynamic { ret: None, .. } = x.plan else {
+            return None;
+        };
+        let (exchange, t) = match insts.get(x.index)?.op {
+            Op::Exit(Exit::Jump(t)) => (false, t),
+            Op::Exit(Exit::JumpExchange(t)) => (true, t),
+            _ => return None,
+        };
+        if self.ctx.base != ROM_BASE || !closed_jump(self.ctx, x.at, x.thumb) {
+            return None;
+        }
+        let src = [x.at, x.at.wrapping_sub(2)]
+            .into_iter()
+            .find_map(|a| self.ctx.disc.rec.jumps.get(&a))
+            .and_then(|j| match j {
+                JumpRes::Resolved(j) => j.table,
+                _ => None,
+            })?;
+        if src.size != 4 {
+            return None;
+        }
+        let op = |v: ValueId| insts.get(v.index()).map(|i| i.op);
+        let cst = |v: ValueId| match op(v)? {
+            Op::Const(c) | Op::Pool(c) => Some(c),
+            _ => None,
+        };
+        // An `ldr`'s rotate by its address's low bits: none, the table's
+        // words aligned.
+        let t = match op(t)? {
+            Op::Shift {
+                kind: ShiftType::Ror,
+                v,
+                ..
+            } => v,
+            _ => t,
+        };
+        let Op::Load {
+            width: Width::Word,
+            addr,
+        } = op(t)?
+        else {
+            return None;
+        };
+        // Thumb's `adds` is an `AddWithCarry` with no carry in.
+        let (a, b) = match op(addr)? {
+            Op::Bin(BinOp::Add, a, b) => (a, b),
+            Op::Adc { a, b, c } if matches!(op(c)?, Op::Bit(false) | Op::Const(0)) => (a, b),
+            _ => return None,
+        };
+        let (base, scaled) = match (cst(a), cst(b)) {
+            (Some(c), None) => (c, b),
+            (None, Some(c)) => (c, a),
+            _ => return None,
+        };
+        let Op::Shift {
+            kind: ShiftType::Lsl,
+            v: ix,
+            amount,
+        } = op(scaled)?
+        else {
+            return None;
+        };
+        if cst(amount)? != 2
+            || base % 4 != 0
+            || src.first < base
+            || (src.first - base) % 4 != 0
+            || u64::from(src.last) + 4 > ROM_BASE as u64 + self.ctx.rom.len() as u64
+        {
+            return None;
+        }
+        let targets: BTreeSet<u32> = self.ctx.table_targets(x.at, x.thumb)?.into_iter().collect();
+        let first = (src.first - base) / 4;
+        let mut keys = Vec::new();
+        for n in 0..src.entries() {
+            let w = self.ctx.read(src.first + 4 * n, 4);
+            let k = match () {
+                _ if exchange && w & 1 != 0 => w,
+                _ if exchange || !x.thumb => w & !3,
+                _ => w | 1,
+            };
+            if !targets.contains(&k) {
+                return None;
+            }
+            keys.push((first + n, k));
+        }
+        Some(TableCases { x: ix, keys })
+    }
+
+    /// The insts of the block whose exit `x` is: the block being
+    /// printed's, else the one holding its instruction.
+    fn exit_insts(&self, x: &ExitInfo) -> Option<&[Inst]> {
+        let f = self.f;
+        let is_exit = |gb: &crate::func::GBlock| {
+            gb.insns.iter().any(|&(a, _)| a == x.at)
+                && matches!(
+                    gb.block.insts.get(x.index),
+                    Some(Inst {
+                        op: Op::Exit(_),
+                        ..
+                    })
+                )
+        };
+        f.blocks
+            .get(&self.cur)
+            .filter(|gb| is_exit(gb))
+            .or_else(|| f.blocks.values().find(|gb| is_exit(gb)))
+            .map(|gb| gb.block.insts.as_slice())
     }
 
     /// Exit `x`'s code ([`FnPrinter::exit_code`]), with the call it makes
@@ -11415,11 +11772,22 @@ impl FnPrinter<'_, '_> {
                         &format!("call_fn(g, {k}, r13, {regs})"),
                     )
                 };
+                // A table matched on its cases: on its index, each arm's
+                // pattern the indices whose entries hold its targets.
+                let cases = closed
+                    .then(|| self.exit_insts(x).and_then(|is| self.table_cases(is, x)))
+                    .flatten();
                 if targets.is_empty() {
                     writeln!(s, "{ind}{t}").unwrap();
                 } else {
                     self.soft.dyn_jumps += 1;
-                    writeln!(s, "{ind}match {k} {{").unwrap();
+                    match &cases {
+                        Some(c) => {
+                            self.soft.tables_by_case += 1;
+                            writeln!(s, "{ind}match {} {{", self.whole(c.x)).unwrap();
+                        }
+                        None => writeln!(s, "{ind}match {k} {{").unwrap(),
+                    }
                     let mut tail_for = false;
                     // Ending the block's code, an arm's `break` to where
                     // falling off it goes is its end; arms of the same
@@ -11448,12 +11816,39 @@ impl FnPrinter<'_, '_> {
                             }
                         }
                     }
+                    // By case, each arm's pattern the indices whose
+                    // entries hold its targets, in the order of its first.
+                    let mut pats: Vec<(u32, String, String)> = Vec::new();
                     for (ks, j) in arms {
-                        let pat: Vec<String> = ks
-                            .iter()
-                            .map(|k| format!("{:#010x}", self.id(*k)))
-                            .collect();
-                        writeln!(s, "{ind}    {} => {{ {j} }}", pat.join(" | ")).unwrap();
+                        let pat = match &cases {
+                            Some(c) => {
+                                let mut ranges: Vec<(u32, u32)> = Vec::new();
+                                for &(n, _) in c.keys.iter().filter(|(_, k)| ks.contains(k)) {
+                                    match ranges.last_mut() {
+                                        Some((_, hi)) if *hi + 1 == n => *hi = n,
+                                        _ => ranges.push((n, n)),
+                                    }
+                                }
+                                let Some(&(first, _)) = ranges.first() else {
+                                    // A target no entry in its bounds holds.
+                                    continue;
+                                };
+                                (first, switch::pattern(&ranges))
+                            }
+                            None => (
+                                0,
+                                ks.iter()
+                                    .map(|k| format!("{:#010x}", self.id(*k)))
+                                    .collect::<Vec<_>>()
+                                    .join(" | "),
+                            ),
+                        };
+                        pats.push((pat.0, pat.1, j));
+                    }
+                    // (Stable: by address, as they were, where not by case.)
+                    pats.sort_by_key(|p| p.0);
+                    for (_, pat, j) in pats {
+                        writeln!(s, "{ind}    {pat} => {{ {j} }}").unwrap();
                     }
                     self.tail_for = tail_for;
                     writeln!(s, "{ind}    _ => {{ {t} }}").unwrap();
@@ -11669,6 +12064,9 @@ struct HeapRef {
     /// A named access's index, the base then the typed pointer it is
     /// added to scaled ([`fields::Indexed`]; native/lift-index-names).
     idx: Option<ValueId>,
+    /// Its second index, into an array in the first's element
+    /// ([`fields::Indexed::j`]; readable/index-fold).
+    idx2: Option<ValueId>,
     /// A named access's bitfield, by its bits ([`bitfields`]).
     bits: Option<(u32, u32)>,
     /// A named store printed as `g.set_bits(..)` with its load.
@@ -12380,6 +12778,7 @@ fn shapes_of(
             |k| holes.standins.contains_key(&k),
             |k| reach.contains(&k),
             proto,
+            &holes.proto_forms,
         ));
     }
     shape::shapes(&nodes)
@@ -12489,6 +12888,14 @@ fn rom_table_callees(
     out.sort_unstable();
     out.dedup();
     Some(out)
+}
+
+/// A jump table's cases ([`FnPrinter::table_cases`]): the index value
+/// `x` its entry is loaded at, and each index Recovery bounds it to with
+/// its entry's target key.
+struct TableCases {
+    x: ValueId,
+    keys: Vec<(u32, u32)>,
 }
 
 /// Whether the indirect jump at `at` goes only to the targets
@@ -12990,7 +13397,7 @@ fn tree_lets(
     insts: &[Inst],
     run: &switch::Run,
     skip: &[bool],
-    blind: &[bool],
+    blind: &[Option<Vec<ValueId>>],
     rest: bool,
 ) -> String {
     let ind = "                ";
@@ -13017,9 +13424,10 @@ fn tree_lets(
         }
         if root {
             let guard = inst.guard.filter(|_| !run.exit(i));
-            // An exit whose printed code doesn't read its target.
+            // An exit whose printed code doesn't read its target (a jump
+            // table's reads its index).
             let ops = match inst.op {
-                Op::Exit(_) if blind.get(i).copied().unwrap_or(false) => Vec::new(),
+                Op::Exit(_) if let Some(Some(r)) = blind.get(i) => r.clone(),
                 op => op.operands(),
             };
             for x in ops.into_iter().chain(guard) {

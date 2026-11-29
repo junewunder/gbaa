@@ -1,6 +1,6 @@
 ---
 title: Running Metroid's native route against a lift variant
-hook: lift, three builds and route-check --native in one long job: 6 min on quack, so check a lifter change on a game
+hook: lift, three builds and route-check --native in one long job: 6 min on quack (both games: 48 min on sparkle), so check a lifter change on a game
 ---
 
 What checked `--fn-ids dense` on a game (native/fnref-dense, 2026-11-24, quack). One `just long start
@@ -32,3 +32,9 @@ target/release/route-check --native target/recompiled/release/gbaa-native-metroi
   --native … units/kirby-mirror-native.toml --name kirby-mirror: about 15 min under `--mem 12G`.
 - A lifted function giving wrong values in a C program: `just fn-check ROM --fn-check KEY … --interp-every 1
   --frames 60` checks each against the interpreter and prints the first differing call's registers.
+- Both games' native route checks after a lifter change (readable/jump-table-cases, 2026-11-28, sparkle): one
+  `just long start NAME --mem 14G -- bash script.sh` running, per game, `just lift ROM out/lift-<name> --name
+  <name>` (guest-pc build included), the play build (`just recompile ROM out/metroid --timing native` /
+  `out/emerald-play … --name emerald-play`, then `just build-recompiled`), and the route-check --native line in
+  `units/<name>-native.toml`'s header. 48 min in all (Metroid 6, Emerald's lift 34, its play build 7, its route
+  2), peak 4.3G. The fresh lifts also serve `just pret-score` (15 s) after.
