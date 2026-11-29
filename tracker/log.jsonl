@@ -4709,3 +4709,4 @@
 {"at":"2026-11-29T09:02:11Z","actor":"loop","tag":"manual","host":"quack","cmd":"drop","id":"merge/quack-main-check","text":"Main's check fails on quack: dropped: `just check` passes on quack again: {unit:readable/lift-pointer-returns} landed"}
 {"at":"2026-11-29T09:02:14Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/lift-pointer-returns","text":"A result that holds a pointer returns Ref<T>: on main"}
 {"at":"2026-11-29T09:02:20Z","actor":"loop","tag":"ace44e8d","host":"quack","cmd":"claim","id":"readable/lift-signed-loads","text":"Loads of signed C fields print as i32: claimed"}
+{"at":"2026-11-29T09:52:36Z","actor":"loop","tag":"f0b836a7","host":"sparkle","cmd":"edit","id":"readable/lift-clone-count","text":"The lift's report lists its repeated pure regions: edited (tags)"}
