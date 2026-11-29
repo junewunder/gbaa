@@ -4654,3 +4654,4 @@
 {"at":"2026-11-29T03:30:39Z","actor":"loop","tag":"ae87081b","host":"sparkle","cmd":"claim","id":"readable/jump-table-cases","text":"Jump-table switches match on case values, not code addresses: claimed"}
 {"at":"2026-11-29T04:36:58Z","actor":"loop","tag":"ae87081b","host":"sparkle","cmd":"add-unit","id":"readable/switch-case-names","text":"new unit: Switch arms name their cases by the value's enum"}
 {"at":"2026-11-29T04:45:23Z","actor":"loop","tag":"ae87081b","host":"sparkle","cmd":"done","id":"readable/jump-table-cases","text":"Jump-table switches match on case values, not code addresses: done"}
+{"at":"2026-11-29T04:54:18Z","actor":"loop","tag":"manual","host":"sparkle","cmd":"merged","id":"readable/jump-table-cases","text":"Jump-table switches match on case values, not code addresses: on main"}

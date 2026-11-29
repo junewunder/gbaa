@@ -31,21 +31,9 @@
         "by": "ae87081b",
         "at": "2026-11-29T04:45:23Z",
         "evidence": "pret-score on fresh lifts vs out/pret-score/29ba1f58: matches on code addresses Emerald 6372 -> 3, Metroid (held out) 2867 -> 38 (callback calls, not tables); register locals -381/-240, pointer copies +18/+2. route-check --native passes: Emerald 5400 frames, Metroid 2700, 0 differences. lift-check --only c-switch-agbcc/gcc passes; new test lift_jump_cases; just check passes; origin/main already merged.",
-        "branch": "unit/readable/jump-table-cases",
         "host": "sparkle",
-        "landing": {
-          "at": "2026-11-29T04:45:23Z",
-          "by": "ae87081b",
-          "host": "sparkle",
-          "pid": 4138,
-          "start": "126265",
-          "beats": true,
-          "session": "ae87081b-a2fb-42f2-af01-bb2f4be1d911",
-          "lane": "sparkle/1"
-        },
-        "pushed": true
-      },
-      "round": "2026-11-29T03:30:39Z"
+        "landed": "2026-11-29T04:54:18Z"
+      }
     },
     {
       "id": "readable/index-fold",
