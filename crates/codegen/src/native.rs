@@ -5582,6 +5582,7 @@ impl FnPrinter<'_, '_> {
             self.name_values(&mut s, head);
             self.bind_refs(&mut s, head);
             self.sign_values(&mut s, head);
+            self.drop_sums(&mut s, head);
             return s;
         }
         self.soft.fns_match += 1;
@@ -5628,6 +5629,7 @@ impl FnPrinter<'_, '_> {
         self.name_values(&mut s, head);
         self.bind_refs(&mut s, head);
         self.sign_values(&mut s, head);
+        self.drop_sums(&mut s, head);
         s
     }
 
@@ -5878,6 +5880,25 @@ impl FnPrinter<'_, '_> {
         if kept {
             s.replace_range(head.., &text);
             self.soft.lets_signed += n;
+        }
+    }
+
+    /// The function's `let`s of a pure sum nothing reads left out
+    /// ([`unread::drop_unread_sums`]; readable/lift-unread-addr-sums): a
+    /// typed access took the read its `p.addr() + k` was for. Last, as
+    /// the names and `Ref` bindings make those sums. The entries' text
+    /// (both copies, [`Entries`]) is left as it is.
+    fn drop_sums(&mut self, s: &mut String, head: usize) {
+        let (text, n) = unread::drop_unread_sums(&s[head..]);
+        if n == 0 {
+            return;
+        }
+        let kept = self.soft.entries.get(&self.f.entry).is_none_or(|e| {
+            let all = e.all();
+            !s[head..].contains(&all) || text.contains(&all)
+        });
+        if kept {
+            s.replace_range(head.., &text);
         }
     }
 
