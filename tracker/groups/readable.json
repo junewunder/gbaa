@@ -231,6 +231,7 @@
       "detail": "From {unit:native/lift-stack-typed-locals}: a lent local is typed only where the names file gives its variable a slot. Modern GCC gives c-chain-gcc frame()'s struct Ctx ctx only as a location list of DW_OP_piece entries (piece 12, fbreg -32, piece 2, ...), so pret-names writes no slot and ctx stays [u8; N] (lent_locals_untyped 1). Wanted: pret-names takes a variable's slot from a piece at fbreg plus its piece offset where the pieces agree, names/c-*-gcc.toml made again; c-chain-gcc's ctx then a Local<t::Ctx, N>, its bar lowered. Check: just lift-check 0 differences, every planted fault caught (c-chain-gcc's --plant-lent then through a typed Lent); just check.",
       "check": "recorded",
       "uses": ["heavy"],
+      "tags": ["slow-check"],
       "record": {
         "state": "claimed",
         "by": "083fa8d0",
