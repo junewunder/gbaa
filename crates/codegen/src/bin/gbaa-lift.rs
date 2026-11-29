@@ -1,7 +1,7 @@
 //! `gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE]
 //! [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT]
 //! [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY]
-//! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--copies N] [--holes-only [--flow]]
+//! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--copies N] [--holes-only [--flow]]
 //! [--fn-check KEY]... [--replace FILE] [--seed N] [--runs N] [--interp-every N]
 //! [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...]`,
 //! or `gbaa-lift ROM --find FIELD [FLAGS]`:
@@ -40,7 +40,11 @@
 //! `native/lift-let-names`); `--no-let-names` leaves them `vN`. A pointer
 //! variable is declared the `Ref<T>` its accesses make of it
 //! (`codegen::native::ref_binds`, unit `native/lift-pointer-types`);
-//! `--no-ref-binds` leaves it `u32`, each access making its `Ref`. `--layout guest` (the
+//! `--no-ref-binds` leaves it `u32`, each access making its `Ref`. A
+//! register local reused for unrelated values is one local per web, each
+//! named from DWARF where its own accesses have a name
+//! (`codegen::native::reg_split`, unit `readable/register-split`);
+//! `--no-reg-split` keeps each register one local. `--layout guest` (the
 //! default) puts them at the guest's offsets, the native check's layout;
 //! `--layout packed` makes them fields in the lifter's order, the rest of
 //! RAM bytes, the play layout, which must draw the same frames (unit
@@ -217,7 +221,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
         eprintln!(
-            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [FLAGS]"
+            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [FLAGS]"
         );
         ExitCode::FAILURE
     };
@@ -240,6 +244,7 @@ fn main() -> ExitCode {
     let mut no_for_loops = false;
     let mut no_let_names = false;
     let mut no_ref_binds = false;
+    let mut no_reg_split = false;
     let (mut no_proto_shapes, mut plant_proto) = (false, None);
     let (mut holes_only, mut holes_flow) = (false, false);
     let (mut plant_slot, mut shadow, mut copies) = (None, false, 1);
@@ -295,6 +300,10 @@ fn main() -> ExitCode {
         }
         if a == "--no-local-names" {
             no_local_names = true;
+            continue;
+        }
+        if a == "--no-reg-split" {
+            no_reg_split = true;
             continue;
         }
         if a == "--no-ref-binds" {
@@ -509,6 +518,7 @@ fn main() -> ExitCode {
     holes.no_for_loops = no_for_loops;
     holes.no_let_names = no_let_names;
     holes.no_ref_binds = no_ref_binds;
+    holes.no_reg_split = no_reg_split;
     holes.plant_slot = plant_slot;
     holes.plant_lent = plant_lent;
     holes.plant_div = plant_div;

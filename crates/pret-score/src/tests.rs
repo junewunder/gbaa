@@ -266,7 +266,7 @@ fn leftovers_count_in_the_lift() {
     // reg_locals r4 v12; sp: bank_sp, wrapping_sub, `r13 -`; raw: ld32,
     // st16, l.st8; labels: 'b:, break 'b, continue 'b; code: two arms;
     // copies: r4 (of a0), p, q; casts: two.
-    assert_eq!(count(LEFT_RUST, true), [2, 3, 3, 3, 2, 3, 2]);
+    assert_eq!(count(LEFT_RUST, true), [2, 3, 3, 3, 2, 3, 2, 0, 0]);
 }
 
 const LEFT_C: &str = "\
@@ -298,7 +298,31 @@ fn leftovers_count_in_c() {
     use leftovers::count;
     // raw: (u16 *)0x06000000, (vu16 *)BG_PLTT; labels: goto, done:;
     // copies: other; casts: four ((u16 *), (u8), (vu16 *), (struct Sprite *)).
-    assert_eq!(count(LEFT_C, false), [0, 0, 2, 2, 0, 1, 4]);
+    assert_eq!(count(LEFT_C, false), [0, 0, 2, 2, 0, 1, 4, 0, 0]);
+}
+
+#[test]
+fn locals_typed_unlike_c() {
+    let rust = "pub fn F(g: &mut Game) -> u32 {
+    let (mut r0, mut species, mut mon) = (s.r[0], s.r[7], 0u32);
+    let mut mode: Ref<[t::Evolution; 5]> = Ref::new(s.r[5]);
+    let sprite: u32 = r0;
+    let mut buf: Local<[u8; 4], 4> = Local::new();
+    let i: u32 = 0;
+    let n = 3;
+}";
+    let c = "{
+    u8 mode;
+    u16 species = 0;
+    struct Pokemon *mon = &gPlayerParty[0];
+    struct Sprite *sprite;
+    u8 buf[4];
+    int i, j;
+    return;
+}";
+    // mode a Ref, C's u8; mon and sprite u32, C's pointers; species, buf
+    // and i agree.
+    assert_eq!(leftovers::wrong_types(rust, c), (1, 2));
 }
 
 #[test]
@@ -378,5 +402,8 @@ fn leftovers_in_one_line() {
         ),
         "{line}"
     );
-    assert!(line.ends_with("casts 0/0\n"), "{line}");
+    assert!(
+        line.ends_with("casts 0/0 wrong_types 0/0 untyped_ptrs 0/0\n"),
+        "{line}"
+    );
 }
