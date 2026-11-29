@@ -290,17 +290,20 @@ fn swi_quiet(comment: u32, thumb: bool) -> bool {
 }
 
 /// The stores of each of a function's own blocks (a call's, a pointer
-/// call's or a BIOS call's `any` among them, a direct callee's not), and
-/// the functions it runs ([`Writes`]).
+/// call's or a BIOS call's `any` among them, a direct callee's not), the
+/// functions it runs ([`Writes`]), and the callees of each of its calls
+/// through a pointer whose set is complete, by site (not in its block's
+/// `any`).
 fn local(
     ctx: &Ctx,
     holes: &Holes,
     f: &Func,
     frame: Option<&super::Frame>,
     sites: &BTreeMap<u32, super::fnref::Site>,
-) -> (BTreeMap<u32, Writes>, Vec<u32>) {
+) -> (BTreeMap<u32, Writes>, Vec<u32>, BTreeMap<u32, Vec<u32>>) {
     let mut by_block = BTreeMap::new();
     let mut callees = Vec::new();
+    let mut via: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     // Each block's registers' provenance at its start, to a fixed point.
     let mut at_start: BTreeMap<u32, [Prov; 16]> = BTreeMap::new();
     at_start.insert(f.entry, [Prov::Any; 16]);
@@ -447,7 +450,8 @@ fn local(
                 Plan::CallVia { .. } | Plan::Dynamic { ret: Some(_), .. } => {
                     match sites.get(&x.at) {
                         Some(s) if s.complete && !s.tail => {
-                            callees.extend(s.callees.iter().copied())
+                            callees.extend(s.callees.iter().copied());
+                            via.insert(x.at, s.callees.iter().copied().collect());
                         }
                         _ => w.any = true,
                     }
@@ -464,7 +468,7 @@ fn local(
             }
         }
     }
-    (by_block, callees)
+    (by_block, callees, via)
 }
 
 /// What [`ram_writes`] finds.
@@ -475,6 +479,10 @@ pub struct RamWrites {
     pub by_fn: BTreeMap<u32, Writes>,
     /// Each block's own, by function and block.
     pub by_block: BTreeMap<(u32, u32), Writes>,
+    /// The callees of each call through a pointer whose set the function
+    /// flow gives complete (not a tail call), by site: their stores are in
+    /// neither the block's `by_block` entry nor (as `any`) marked there.
+    pub via: BTreeMap<u32, Vec<u32>>,
     /// The IRQ handlers', joined.
     pub irq: Writes,
 }
@@ -497,10 +505,12 @@ pub fn ram_writes<'a>(
     sites: &BTreeMap<u32, super::fnref::Site>,
 ) -> RamWrites {
     let mut by_block = BTreeMap::new();
+    let mut via = BTreeMap::new();
     let mut own: BTreeMap<u32, (Writes, Vec<u32>)> = BTreeMap::new();
     for (ctx, funcs, frames) in codes {
         for f in funcs {
-            let (bs, cs) = local(ctx, holes, f, frames.get(&f.entry), sites);
+            let (bs, cs, vs) = local(ctx, holes, f, frames.get(&f.entry), sites);
+            via.extend(vs);
             let mut w = Writes::default();
             for (k, b) in bs {
                 w.join(&b);
@@ -547,6 +557,7 @@ pub fn ram_writes<'a>(
     RamWrites {
         by_fn: all,
         by_block,
+        via,
         irq: on_irq,
     }
 }

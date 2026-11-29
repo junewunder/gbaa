@@ -7496,8 +7496,15 @@ impl FnPrinter<'_, '_> {
                     Plan::Call { target, .. } => c |= 0xf | u16::from(self.gives(target)) << 4,
                     Plan::Swi { .. } => c |= 0xf,
                     Plan::Dynamic { ret: None, .. } => {}
+                    // One whose callee set is complete writes what a direct
+                    // call of each would (unit
+                    // `native/lift-for-ram-bounds-games`).
                     Plan::Dynamic { ret: Some(_), .. } | Plan::CallVia { .. } if on => {
-                        return Err("a pointer call".into());
+                        let cs = self.ram_writes.via.get(&x.at).ok_or("a pointer call")?;
+                        c |= 0xf;
+                        for &t in cs {
+                            c |= u16::from(self.gives(t)) << 4;
+                        }
                     }
                     Plan::Dynamic { ret: Some(_), .. } | Plan::CallVia { .. } => c = u16::MAX,
                 }
@@ -7715,6 +7722,15 @@ impl FnPrinter<'_, '_> {
             for x in exits(self.ctx, &self.f.blocks[k]) {
                 match x.plan {
                     Plan::Call { target, .. } => w.join(&self.ram_writes.call(target)),
+                    // A call through a pointer: its callees' where the set
+                    // is complete (else its block's `any`; unit
+                    // `native/lift-for-ram-bounds-games`).
+                    Plan::CallVia { .. } | Plan::Dynamic { ret: Some(_), .. } => {
+                        match self.ram_writes.via.get(&x.at) {
+                            Some(cs) => cs.iter().for_each(|&c| w.join(&self.ram_writes.call(c))),
+                            None => w = writes::Writes::any(),
+                        }
+                    }
                     Plan::Static(t) | Plan::Rekey(t) if !self.f.blocks.contains_key(&t) => {
                         w.join(&self.ram_writes.call(t))
                     }
@@ -13787,6 +13803,59 @@ mod tests {
         let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
         let reset = &text[text.find("pub fn f_08000000(").expect("the reset")..];
         (reset[..reset.find("\n}\n").unwrap()].to_string(), l.metrics)
+    }
+
+    /// A reset passing `f` (0x08000010) a pointer to 0x08000080, which
+    /// loops `for (i = 0; i < gCount; i++) cb(store)` (`gCount` the byte
+    /// at 0x03000070) calling it each round; 0x08000080 stores a byte to
+    /// `store`. `f`'s text.
+    fn calls_through_a_pointer_in_a_round(store: u32) -> String {
+        let mut words = [0xE1A0_0000u32; 0x28];
+        words[0] = 0xE59F_0004; // ldr r0, [pc, #4]: the word at 0x0c
+        words[1] = 0xEB00_0001; // bl 0x08000010
+        words[2] = 0xEAFF_FFFE; // b .
+        words[3] = 0x0800_0080;
+        words[4] = 0xE92D_4070; // push {r4, r5, r6, lr}
+        words[5] = 0xE1A0_6000; // mov r6, r0
+        words[6] = 0xE59F_5030; // ldr r5, [pc, #0x30]: the word at 0x50
+        words[7] = 0xE5D5_1000; // ldrb r1, [r5]
+        words[8] = 0xE351_0000; // cmp r1, #0
+        words[9] = 0xDA00_0006; // ble 0x08000044
+        words[10] = 0xE3A0_4000; // mov r4, #0
+        words[11] = 0xE1A0_E00F; // mov lr, pc
+        words[12] = 0xE12F_FF16; // bx r6
+        words[13] = 0xE284_4001; // add r4, r4, #1
+        words[14] = 0xE5D5_1000; // ldrb r1, [r5]
+        words[15] = 0xE154_0001; // cmp r4, r1
+        words[16] = 0xBAFF_FFF9; // blt 0x0800002c
+        words[17] = 0xE8BD_8070; // pop {r4, r5, r6, pc}
+        words[20] = 0x0300_0070;
+        words[32] = 0xE59F_1008; // ldr r1, [pc, #8]: the word at 0x90
+        words[33] = 0xE5C1_0000; // strb r0, [r1]
+        words[34] = 0xE12F_FF1E; // bx lr
+        words[36] = store;
+        let rom: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let l = lift(&rom, "t", &Holes::parse("").unwrap());
+        let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
+        let f = text
+            .find("pub fn x_08000010(")
+            .or_else(|| text.find("pub fn f_08000010("))
+            .map(|i| &text[i..])
+            .expect("f");
+        f[..f.find("\n}\n").unwrap()].to_string()
+    }
+
+    /// A round's call through a pointer whose callee set is complete
+    /// stores what its callees do (unit
+    /// `native/lift-for-ram-bounds-games`): to the bound's byte, the loop
+    /// stays a `loop`; elsewhere, a `for` to the loaded bound.
+    #[test]
+    fn a_round_calling_through_a_pointer_stores_its_callees_writes() {
+        let other = calls_through_a_pointer_in_a_round(0x0300_0080);
+        assert!(other.contains(": for r4 in "), "{other}");
+        let bound = calls_through_a_pointer_in_a_round(0x0300_0070);
+        assert!(!bound.contains(": for "), "{bound}");
+        assert!(bound.contains(": loop {"), "{bound}");
     }
 
     /// A reset that counts r0 down from 10 in a loop and then spins
