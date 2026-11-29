@@ -17,21 +17,9 @@
         "by": "4aab61a1",
         "at": "2026-11-29T03:21:05Z",
         "evidence": "just pret-score-ci lifted Emerald and Metroid afresh and printed the leftover counts for both (14536 and 2543 fns counted; e.g. register-named locals median 7 vs 11, casts 2 vs 6; 31 min, peak 1.6G), summary in out/pret-score/29ba1f58; first measurement written to docs/readable.numbers.md; CI step pret-score set on the readable group; just check passed at 1f73bd4e+, main merged (up to date).",
-        "branch": "unit/readable/leftover-counts",
         "host": "sparkle",
-        "landing": {
-          "at": "2026-11-29T03:21:05Z",
-          "by": "4aab61a1",
-          "host": "sparkle",
-          "pid": 4138,
-          "start": "126265",
-          "beats": true,
-          "session": "4aab61a1-2168-44d9-9f07-1bd06db82bd7",
-          "lane": "sparkle/1"
-        },
-        "pushed": true
-      },
-      "round": "2026-11-29T01:21:36Z"
+        "landed": "2026-11-29T03:30:35Z"
+      }
     },
     {
       "id": "readable/jump-table-cases",

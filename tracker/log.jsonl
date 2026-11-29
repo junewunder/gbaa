@@ -4650,3 +4650,4 @@
 {"at":"2026-11-29T03:02:13Z","actor":"loop","tag":"4aab61a1","host":"sparkle","cmd":"project","text":"settings: ci.steps.pret-score set"}
 {"at":"2026-11-29T03:02:14Z","actor":"loop","tag":"4aab61a1","host":"sparkle","cmd":"edit-group","text":"Emerald's lift reads like pret's C: edited (ci)"}
 {"at":"2026-11-29T03:21:05Z","actor":"loop","tag":"4aab61a1","host":"sparkle","cmd":"done","id":"readable/leftover-counts","text":"pret-score counts the lift's machine leftovers per function: done"}
+{"at":"2026-11-29T03:30:35Z","actor":"loop","tag":"manual","host":"sparkle","cmd":"merged","id":"readable/leftover-counts","text":"pret-score counts the lift's machine leftovers per function: on main"}
