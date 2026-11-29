@@ -4733,3 +4733,4 @@
 {"at":"2026-11-29T10:55:29Z","actor":"loop","tag":"083fa8d0","host":"sparkle","cmd":"edit","id":"readable/names-stack-pieces","text":"A stack struct in DWARF pieces gets its names-file slot: edited (tags)"}
 {"at":"2026-11-29T11:33:03Z","actor":"loop","tag":"083fa8d0","host":"sparkle","cmd":"done","id":"readable/names-stack-pieces","text":"A stack struct in DWARF pieces gets its names-file slot: done"}
 {"at":"2026-11-29T11:42:05Z","actor":"loop","tag":"manual","host":"sparkle","cmd":"merged","id":"readable/names-stack-pieces","text":"A stack struct in DWARF pieces gets its names-file slot: on main"}
+{"at":"2026-11-29T11:42:10Z","actor":"loop","tag":"e59b0e10","host":"sparkle","cmd":"claim","id":"native/lift-for-ram-bounds-games","text":"Games' loops to a bound in RAM print as for: claimed"}

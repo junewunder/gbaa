@@ -5975,6 +5975,17 @@
       "needs": ["native/lift-for-ram-bounds", "native/lift-for-top-tested"],
       "uses": ["heavy"],
       "priority": 69,
+      "record": {
+        "state": "claimed",
+        "by": "e59b0e10",
+        "session": "e59b0e10-ec09-4097-9c33-d7315c08b858",
+        "host": "sparkle",
+        "pid": 4460,
+        "start": "126779",
+        "at": "2026-11-29T11:42:10Z",
+        "branch": "unit/native/lift-for-ram-bounds-games",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-11-29T08:55:06Z",
