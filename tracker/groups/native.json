@@ -6239,6 +6239,11 @@
       "uses": ["heavy"],
       "notes": [
         {
+          "at": "2026-11-29T13:24:30Z",
+          "by": "fe55b10a",
+          "text": "From {unit:native/standin-lift-names}: TaskGetNextSlot, TasksExec, TaskCreate call by name now (mods 384aa7f), dodging stale keys; with IwramMalloc's stand-in 3 of 4 pass. TaskCreate still panics: typed pointer 0x03001a27 not aligned (variant runs). IwramMalloc rd_s16 now Ref<i16>."
+        },
+        {
           "at": "2026-11-27T23:00:38Z",
           "by": "96b9b809",
           "text": "Seen 2026-11-27 on main: llm-pilot.toml stand-ins panic 'a call or jump to 0x08152e41, which is no function's entry' (TaskDestroy; TaskCreate 0x08152dd9; KirbyEnterStand 0x0805b8b9; MultiSioInit). Re-key or rewrite their call_fn calls; fn-check all 20."
