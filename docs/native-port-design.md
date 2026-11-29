@@ -575,7 +575,9 @@ uninitialised read), where the analysis is path-insensitive (one loop) or
 has a hole (one VLA), and where indirect calls are assumed to read
 everything. For the stage-A lifter: use the prototype where there is one
 and the summary elsewhere; `GetMonData2`/`GetBoxMonData2`'s callers need
-r2 passed (a third argument, 0 or the leftover) to stay exact; an
+r2 passed (a third argument, 0 or the leftover) to stay exact (since
+`readable/lift-proto-two-forms` pret's two-parameter form is trusted
+at those calls instead: the names files' `forms`); an
 indirect call's arguments need a decision (all four registers, or the
 callee set's union of summaries where `analysis::jumptable` or the
 function-pointer tables name them). The API: `Summaries::get(entry)`

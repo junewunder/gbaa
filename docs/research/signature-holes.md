@@ -91,7 +91,16 @@ gives r4-r11. An indirect call's "reads all four" is no proof.
   own entry r2 on to it; 181 are callees whose callers pass on the r2
   they left. Taking the prototype there would be right wherever the
   field is a number and wrong where it isn't; only a per-call reading of
-  the field could tell.
+  the field could tell. Since `readable/lift-proto-two-forms`
+  (2026-11-28) the prototype is taken there anyway (the owner,
+  2026-11-27: trust pret's two-argument form at these calls):
+  `pret-names` writes a function's other headers' declarations at its
+  address as `forms` (`GetMonData2` and `GetBoxMonData2` beside DWARF's
+  three-parameter `proto`), and a register a form doesn't pass, passed on
+  to that function, proves no read (`shape::Forms`). All 876 go, the
+  194 below with them: Emerald's refusals are 888 → 12, its last 12
+  below, and it still runs 600 of 600 frames and its native route with 0
+  differences.
 - Emerald, 194: a caller reads r2 after them, carried over `return f(x);`
   and falls from another function's proof (the report names no
   instruction for these: the proof is a caller's, not theirs), among them

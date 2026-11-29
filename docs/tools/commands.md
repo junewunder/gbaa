@@ -175,7 +175,7 @@ by hand through `just capped`, `just long start` or that systemd-run line;
   unless every function gets an identifier of its own. It also reads the
   ELF's DWARF 2 to 5 (`pret_names::dwarf`, gimli, agbcc's unterminated abbrev
   tables and short line programs mended first): `src` and `proto` on
-  functions (`src` alone, `src/X.c`, on an object `X.o` built without DWARF), `type` on data, `[locals]` (a row per range of a location list),
+  functions (`src` alone, `src/X.c`, on an object `X.o` built without DWARF), `forms` on a function whose address has other function symbols the tree's `include/` headers declare (their prototypes: pret's two-parameter `GetMonData2` beside DWARF's `GetMonData3`, which the lift trusts at the calls that pass fewer registers, readable/lift-proto-two-forms), `type` on data, `[locals]` (a row per range of a location list),
   `[lines]` and `[types]`, and a `dwarf:` report line; and from the tree's `include/constants/` and
   `src/`, `[values]`: the `#define` families fields take, the enums a field or global takes by its C type, and the parameters pret's calls pass a family to (`args`; `docs/mod-view-design.md`, "Value names"), with a `values:` line; `--src DIR` reads a C program's folder instead (`just c-names NAME`); and
   the tree's `charmap.txt` as `[text]`, for the readable print's string
