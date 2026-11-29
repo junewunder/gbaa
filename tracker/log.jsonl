@@ -4727,3 +4727,4 @@
 {"at":"2026-11-29T10:36:22Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/lift-unread-addr-sums","text":"Typed pointers' addr() sums nothing reads leave the lift: on main"}
 {"at":"2026-11-29T10:36:28Z","actor":"session","tag":"manual","host":"quack","cmd":"add-unit","id":"merge/quack-lane2-readable-register-split","text":"new unit: Merge main on quack lane 2"}
 {"at":"2026-11-29T10:36:33Z","actor":"loop","tag":"d5d985f2","host":"quack","cmd":"claim","id":"merge/quack-lane2-readable-register-split","text":"Merge main on quack lane 2: claimed"}
+{"at":"2026-11-29T10:45:56Z","actor":"loop","tag":"d5d985f2","host":"quack","cmd":"done","id":"merge/quack-lane2-readable-register-split","text":"Merge main on quack lane 2: done"}
