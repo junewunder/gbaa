@@ -1316,8 +1316,9 @@ them.
   function or loop, assigns caller locals that live on, or takes a place.
   Then it is a macro, and the lifter refuses `kind = "fn"`, naming why.
   Mirror's lookup is a function once its arms print as a value; since
-  `native/lift-arm-values` they join at an `if`, each still writing one
-  register, a macro's case.
+  `native/lift-arm-values` they join at an `if`, and since
+  `readable/lift-arm-let-values` a register each arm writes last prints
+  as the `if`'s value (`r3 = if … { … } else { … };`).
 
 **Signatures.** Callers print from the callee's shape, and since
 `native/lift-signature-holes` a names-file prototype sets that shape, refused

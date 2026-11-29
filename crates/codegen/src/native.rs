@@ -224,6 +224,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 pub mod aligned;
+pub mod arm_values;
 pub mod banks;
 pub mod bitfields;
 pub mod bounds;
@@ -2925,6 +2926,11 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // rise), and those left, by why (no bar: labelled_blocks is theirs).
     m.push("joins_to_return", soft.joins_to_return);
     m.push("joins_to_else", soft.joins_to_else);
+    // A value chosen in each arm printed as the `if`'s or `match`'s
+    // (readable/lift-arm-let-values): those printed (no bar: it should
+    // rise) and those a check left (barred).
+    m.push("arm_values", soft.arm_values.done);
+    m.push("arm_values_left", soft.arm_values.left);
     for w in joins::Left::ALL {
         m.push(w.metric(), soft.joins_left.get(&w).copied().unwrap_or(0));
     }
@@ -5023,6 +5029,9 @@ struct Soft {
     joins_to_return: u64,
     joins_to_else: u64,
     joins_left: BTreeMap<joins::Left, u64>,
+    /// `if`s and `match`es printed as their arms' value, and those a
+    /// check left (readable/lift-arm-let-values).
+    arm_values: arm_values::Count,
 }
 
 /// The facts `rN == rM + k` of one function ([`field_base::facts`]), by
@@ -5601,6 +5610,7 @@ impl FnPrinter<'_, '_> {
             self.bind_refs(&mut s, head);
             self.sign_values(&mut s, head);
             self.drop_sums(&mut s, head);
+            self.arm_values(&mut s, head);
             return s;
         }
         self.soft.fns_match += 1;
@@ -5648,7 +5658,21 @@ impl FnPrinter<'_, '_> {
         self.bind_refs(&mut s, head);
         self.sign_values(&mut s, head);
         self.drop_sums(&mut s, head);
+        self.arm_values(&mut s, head);
         s
+    }
+
+    /// Each `if` and `match` whose arms all end writing one name printed
+    /// as that write of its value ([`arm_values`]): last, over every
+    /// other pass's text (theirs match `x = v;` lines). `GBAA_ARM_VALUES=off` leaves them, to measure
+    /// against.
+    fn arm_values(&mut self, s: &mut String, head: usize) {
+        if std::env::var_os("GBAA_ARM_VALUES").is_some_and(|v| v == "off") {
+            return;
+        }
+        let t = arm_values::apply(&s[head..], &mut self.soft.arm_values);
+        s.truncate(head);
+        s.push_str(&t);
     }
 
     /// Whether a store that may reach I/O, a wait or a halt banks sp first
@@ -5882,35 +5906,100 @@ impl FnPrinter<'_, '_> {
     }
 
     /// The function's values that save casts as `i32` declared so
-    /// ([`signed`]): last, after the `Ref` bindings. The entries' text
-    /// (both copies, [`Entries`]) is left as it is, but for the marks of
-    /// signed loads, which every text loses here ([`signed::unmark`]).
+    /// ([`signed`]): last, after the `Ref` bindings. Of the entries' text
+    /// (both copies, [`Entries`]) only the end they share may change (the
+    /// register locals' tuple, as [`Self::bind_refs`] keeps it), and the
+    /// marks of signed loads, which every text loses here
+    /// ([`signed::unmark`]).
     fn sign_values(&mut self, s: &mut String, head: usize) {
-        let signed = signed::sign(&s[head..]);
+        let k = self.f.entry;
+        let (keep, shared) = self.entries_keep(&s[head..]);
+        // A mark in the shared end: the entries stay as they are.
+        let keep =
+            keep.map(
+                |kp| match s[head + kp.track.0..head + kp.track.1].contains(signed::MARK) {
+                    true => ref_binds::Keep {
+                        frozen: (kp.frozen.0, kp.track.1),
+                        track: (kp.track.1, kp.track.1),
+                    },
+                    false => kp,
+                },
+            );
+        let signed = signed::sign_in(&s[head..], keep);
         // Its marked loads are plain ones wherever this pass leaves them.
         if s[head..].contains(signed::MARK) {
             let plain = signed::unmark(&s[head..]);
             s.replace_range(head.., &plain);
-            if let Some(e) = self.soft.entries.get_mut(&self.f.entry) {
+            if let Some(e) = self.soft.entries.get_mut(&k) {
                 for t in [&mut e.adapter, &mut e.keep_x, &mut e.no_x] {
                     *t = signed::unmark(t);
                 }
             }
         }
-        let Some((text, n)) = signed else {
+        let Some((text, n, track)) = signed else {
             return;
         };
         if n == 0 {
             return;
         }
-        let kept = self.soft.entries.get(&self.f.entry).is_none_or(|e| {
-            let all = e.all();
-            !s[head..].contains(&all) || text.contains(&all)
-        });
+        // The entries as they are now: each copy's own start, then the
+        // common end as signed.
+        let mut new_all = None;
+        if let (Some(e), Some(kp), Some((a, b))) = (self.soft.entries.get(&k), keep, track) {
+            let old = (kp.track.1 - kp.track.0).min(shared);
+            let end = &text[a..b];
+            let ne = Entries {
+                adapter: e.adapter.clone(),
+                keep_x: format!("{}{end}", &e.keep_x[..e.keep_x.len() - old]),
+                no_x: format!("{}{end}", &e.no_x[..e.no_x.len() - old]),
+                taker: e.taker,
+            };
+            if !text.contains(&ne.all()) {
+                return;
+            }
+            new_all = Some(ne);
+        }
+        let kept = match &new_all {
+            Some(_) => true,
+            None => self.soft.entries.get(&k).is_none_or(|e| {
+                let all = e.all();
+                !s[head..].contains(&all) || text.contains(&all)
+            }),
+        };
         if kept {
+            if let (Some(ne), Some(e)) = (new_all, self.soft.entries.get_mut(&k)) {
+                *e = ne;
+            }
             s.replace_range(head.., &text);
             self.soft.lets_signed += n;
         }
+    }
+
+    /// Where the function's entries are in `text` (one function's printed
+    /// text, [`Entries::all`]): their bytes but the end the two copies
+    /// share frozen, that end tracked; and the shared end's length.
+    fn entries_keep(&self, text: &str) -> (Option<ref_binds::Keep>, usize) {
+        let k = self.f.entry;
+        let all = self.soft.entries.get(&k).map(Entries::all);
+        let at = all
+            .as_ref()
+            .and_then(|e| text.find(e.as_str()).map(|i| (i, i + e.len())));
+        let shared = self.soft.entries.get(&k).map_or(0, |e| {
+            let (a, b) = (e.keep_x.as_bytes(), e.no_x.as_bytes());
+            a.iter()
+                .rev()
+                .zip(b.iter().rev())
+                .take_while(|(x, y)| x == y)
+                .count()
+        });
+        let keep = at.map(|(a, b)| {
+            let mid = b - shared.min(b - a);
+            ref_binds::Keep {
+                frozen: (a, mid),
+                track: (mid, b),
+            }
+        });
+        (keep, shared)
     }
 
     /// The function's `let`s of a pure sum nothing reads left out

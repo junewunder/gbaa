@@ -91,7 +91,10 @@
 //! they should rise); `joins_left_*` count those still printed, by where
 //! the first break left is (`in_if`, `in_match`, `in_loop`,
 //! `in_labelled`, `other`, `marked`: no bars, `labelled_blocks` is their
-//! sum's).
+//! sum's). `arm_values` counts the `if`s and `match`es whose arms each
+//! end writing one name printed as that write of their value
+//! (readable/lift-arm-let-values, `super::arm_values`; no bar), and
+//! `arm_values_left` those a check left as they were (barred).
 //!
 //! Casts (`super::casts`, native/lift-cast-types): `casts`, the integer
 //! casts (` as u8` to ` as i64`, and each `prim::sext(`: native/lift-signed-values)
@@ -173,7 +176,8 @@
 //! own `let` that took a name from what they hold, not `vN` (no bar: it
 //! should rise; [`super::value_names`]); `lets_signed`
 //! (`native/lift-signed-values`), the `let`s declared `i32` where that
-//! saves casts (no bar; [`super::signed`]).
+//! saves casts, and the register locals and parameters
+//! (`readable/lift-signed-registers`) (no bar; [`super::signed`]).
 //! Pointer variables (`native/lift-pointer-types`, [`super::ref_binds`]):
 //! `refs_bound_named` and `refs_bound_proven`, the parameters and `let`s
 //! declared the `Ref<T>` their accesses make of them, by where `T` came
@@ -458,6 +462,7 @@ pub const UNBARRED: &[&str] = &[
     "libgcc_divisions",
     "joins_to_return",
     "joins_to_else",
+    "arm_values",
     "joins_left_in_if",
     "joins_left_in_match",
     "joins_left_in_loop",
