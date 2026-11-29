@@ -2875,6 +2875,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     );
     m.push("ref_new_at_use", text().map(ref_binds::at_use).sum());
     m.push("params_rebound", text().map(ref_params::rebound).sum());
+    m.push("returns_addr", text().map(ref_results::returns_addr).sum());
     // Lent stack locals (native/lift-stack-typed-locals): those of their
     // DWARF variable's type (no bar: it should rise), and those left
     // bytes (barred).

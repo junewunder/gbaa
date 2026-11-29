@@ -9,10 +9,12 @@
 //! is typed when its signature returns `u32` or `Result<u32, Exit>` and
 //! every `return` line in its body is one of
 //!
-//! - `p.addr()` (or `Ok(p.addr())`), `p` a name its text declares only
-//!   as `Ref<T>`, one `T` for the whole body, and not a register local
-//!   (`r0`-`r15`: a register holds a pointer at one point and a count at
-//!   the next, as list_length's `r0` does);
+//! - `p.addr()` (or `Ok(p.addr())`), `p` declared `Ref<T>` where the
+//!   return stands (the nearest `let` of it still in scope, else the
+//!   parameter's: a name shadowed, as string_util's `dest_copy` is, takes
+//!   the declaration the return sees), one `T` for the whole body, and not
+//!   a register local (`r0`-`r15`: a register holds a pointer at one point
+//!   and a count at the next, as list_length's `r0` does);
 //! - a constant (a null), which becomes `Ref::new(c)`;
 //!
 //! with at least one of the first kind, and its body ends in a `return`,
@@ -27,6 +29,10 @@
 //! `.addr()`, the word the guest's r0 held (the adapters `x_` and `a_`
 //! so), or `.map(Ref::addr)` where it is a `Result` no `?` takes the
 //! `Ref` out of (an adapter passing it back whole). **No byte changes**: `Ref::new` and `addr` are the same word.
+//!
+//! What's left: [`returns_addr`] counts the `return p.addr();` lines
+//! still printed (the report's `returns_addr`, barred), and
+//! `GBAA_REF_RESULTS_WHY=1` prints why each function with one keeps `u32`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,6 +77,26 @@ fn returned(l: &str, result: bool) -> Option<Result<&str, &str>> {
     constant(v).then_some(Err(v))
 }
 
+/// The `return` lines in `t` giving a named `Ref`'s word, `return
+/// p.addr();` or `return Ok(p.addr());`, `p` not a register local
+/// (`returns_addr`, barred): results this pass left `u32`. Over printed
+/// text, named or not.
+pub fn returns_addr(t: &str) -> u64 {
+    t.lines()
+        .filter(|l| {
+            l.trim().strip_prefix("return ").is_some_and(|v| {
+                let v = v.strip_suffix(';').unwrap_or("");
+                let v = v
+                    .strip_prefix("Ok(")
+                    .and_then(|v| v.strip_suffix(')'))
+                    .unwrap_or(v);
+                v.strip_suffix(".addr()")
+                    .is_some_and(|n| ident(n) && !register(n))
+            })
+        })
+        .count() as u64
+}
+
 /// A function this pass types: its text, the bytes of `u32` in its
 /// signature, its `return` lines' edits, and `T`.
 struct Plan {
@@ -83,51 +109,121 @@ struct Plan {
     result: bool,
 }
 
+/// A line's indent: its leading spaces.
+fn indent(l: &str) -> usize {
+    l.len() - l.trim_start_matches(' ').len()
+}
+
+/// What a `let` line declares `n` as: `Some(Some(T))` for `n: Ref<T>`,
+/// `Some(None)` for anything else (another type, a tuple's part, no
+/// type), `None` when the line doesn't declare `n`.
+fn let_declares(l: &str, n: &str) -> Option<Option<String>> {
+    let rest = l.trim_start().strip_prefix("let ")?;
+    let pat = rest.split_once(" = ").map_or(rest, |(p, _)| p);
+    if pat.starts_with('(') {
+        let (names, _) = pat.split_once(')')?;
+        return names
+            .trim_start_matches('(')
+            .split(',')
+            .any(|x| x.trim().trim_start_matches("mut ").trim() == n)
+            .then_some(None);
+    }
+    let pat = pat.strip_prefix("mut ").unwrap_or(pat);
+    let (name, ty) = match pat.split_once(':') {
+        Some((a, t)) => (a.trim(), Some(t.trim())),
+        None => (pat.trim().trim_end_matches(';'), None),
+    };
+    if name != n {
+        return None;
+    }
+    let (refs, other) = declared_refs(&format!("{n}: {}", ty.unwrap_or("_")), n);
+    Some((!other && refs.len() == 1).then(|| refs.into_iter().next().unwrap()))
+}
+
+/// The `Ref` type `n` has at line `at` of `lines` (a body indented by
+/// its depth, [`super::indent::reindent`]'s): the nearest `let` before it
+/// still in scope (a line between at a smaller indent closes or opens its
+/// block), else the parameter list's. `None` where that isn't one
+/// `Ref<T>`.
+fn type_at(params: &str, lines: &[&str], at: usize, n: &str) -> Option<String> {
+    let mut scope = indent(lines[at]);
+    for l in lines[..at].iter().rev() {
+        if l.trim().is_empty() {
+            continue;
+        }
+        let d = indent(l);
+        if d <= scope
+            && let Some(ty) = let_declares(l, n)
+        {
+            return ty;
+        }
+        scope = scope.min(d);
+    }
+    let (refs, other) = declared_refs(params, n);
+    (!other && refs.len() == 1).then(|| refs.into_iter().next().unwrap())
+}
+
 /// The function `f_<k>` in `t` if its result is typed (see the module's
-/// doc).
-fn plan(t: &str, k: u32, text: usize) -> Option<Plan> {
-    let (list, body) = definition(t, k)?;
-    let eol = list.1 + t[list.1..].find('\n')?;
+/// doc); else why not, where it has a `return` of a word from a `Ref`
+/// (`GBAA_REF_RESULTS_WHY=1` prints it).
+fn plan(t: &str, k: u32, text: usize) -> Result<Plan, &'static str> {
+    let (list, body) = definition(t, k).ok_or("no definition")?;
+    let eol = list.1 + t[list.1..].find('\n').ok_or("no definition")?;
     let head = &t[list.1..eol];
     let (result, word) = if head.ends_with(") -> u32 {") {
         (false, "u32 {")
     } else if head.ends_with(") -> Result<u32, Exit> {") {
         (true, "u32, Exit> {")
     } else {
-        return None;
+        return Err("not u32");
     };
     let ret = (eol - word.len(), eol - word.len() + 3);
-    let b = &t[body.0..body.1];
+    // The body's lines as printed (their offsets in `t`), and as indented
+    // by depth for reading: the printer's pieces carry fixed indents
+    // until `reindent` runs, after this pass, and keeps every line.
+    let fixed = indent_body(&t[body.0..body.1]);
+    let mut lines: Vec<(usize, &str)> = Vec::new();
+    let mut at = body.0;
+    for l in t[body.0..body.1].split_inclusive('\n') {
+        lines.push((at, l));
+        at += l.len();
+    }
+    let depth: Vec<&str> = fixed.split_inclusive('\n').collect();
+    if depth.len() != lines.len() {
+        return Err("lines changed by reindent");
+    }
     // No tail expression: the last line returns, can't be reached, or
     // closes a labelled loop at the body's level.
-    let last = b.lines().rev().find(|l| !l.trim().is_empty())?;
+    let last = depth
+        .iter()
+        .rev()
+        .map(|l| l.trim_end())
+        .find(|l| !l.trim().is_empty())
+        .ok_or("empty")?;
+    let top = |l: &&str| l.starts_with("    ") && !l.starts_with("     ");
     let ends = last.trim_start().starts_with("return ")
         || last == "    unreachable!()"
         || (last == "    }"
-            && b.lines()
-                .rfind(|l| l.starts_with("    ") && !l.starts_with("     ") && l != &"    }")
+            && depth
+                .iter()
+                .map(|l| l.trim_end())
+                .rfind(|l| top(l) && l != &"    }" && !l.starts_with("    //"))
                 .is_some_and(|l| l.starts_with("    '") && l.ends_with(": loop {")));
     if !ends {
-        return None;
+        return Err("a tail expression");
     }
-    // Its declarations: the parameter list and the body.
-    let decls = format!("{}\n{b}", &t[list.0..list.1]);
+    let params = &t[list.0..list.1];
     let mut ty: Option<String> = None;
-    let mut lines = Vec::new();
-    let mut at = body.0;
+    let mut edits = Vec::new();
     let mut held = 0;
-    for l in b.split_inclusive('\n') {
+    for (i, &(at, l)) in lines.iter().enumerate() {
         if has_word(l, "return") {
-            let v = returned(l, result)?;
+            let v = returned(l, result).ok_or("another return")?;
             let line = match v {
                 Ok(n) => {
-                    let (refs, other) = declared_refs(&decls, n);
-                    if other || refs.len() != 1 {
-                        return None;
-                    }
-                    let r = refs.into_iter().next().unwrap();
+                    let r = type_at(params, &depth, i, n).ok_or("not one Ref<T>")?;
                     if ty.as_ref().is_some_and(|t| *t != r) {
-                        return None;
+                        return Err("two types");
                     }
                     ty = Some(r);
                     held += 1;
@@ -135,30 +231,47 @@ fn plan(t: &str, k: u32, text: usize) -> Option<Plan> {
                 }
                 Err(c) => l.replacen(c, &format!("Ref::new({c})"), 1),
             };
-            lines.push((at, at + l.len(), line));
+            edits.push((at, at + l.len(), line));
         }
-        at += l.len();
     }
-    (held > 0).then_some(Plan {
+    if held == 0 {
+        return Err("no Ref returned");
+    }
+    Ok(Plan {
         text,
         ret,
-        lines,
-        ty: ty?,
+        lines: edits,
+        ty: ty.ok_or("no Ref returned")?,
         result,
     })
+}
+
+/// A function body indented by depth as it will print: one level in.
+fn indent_body(b: &str) -> String {
+    let wrapped = format!("{{\n{b}}}\n");
+    let r = super::indent::reindent(&wrapped);
+    let inner = r.strip_prefix("{\n").unwrap_or(&r);
+    inner.strip_suffix("}\n").unwrap_or(inner).to_string()
 }
 
 /// Every function of `out` whose returns all give a `Ref<T>` it holds
 /// made to return `Ref<T>`, and its calls taking it. Not those of `skip`
 /// (stand-ins, checked functions, a cut's callees).
 pub fn lift(out: &mut [(u32, String)], skip: &BTreeSet<u32>) -> Typed {
+    let why_on = std::env::var_os("GBAA_REF_RESULTS_WHY").is_some_and(|v| !v.is_empty());
     let mut plans: BTreeMap<u32, Plan> = BTreeMap::new();
     for (ti, (k, t)) in out.iter().enumerate() {
         if skip.contains(k) {
             continue;
         }
-        if let Some(p) = plan(t, *k, ti) {
-            plans.insert(*k, p);
+        match plan(t, *k, ti) {
+            Ok(p) => {
+                plans.insert(*k, p);
+            }
+            Err(why) if why_on && why != "no definition" && returns_addr(t) > 0 => {
+                eprintln!("ref_results: f_{k:08x}: keeps u32: {why}");
+            }
+            Err(_) => {}
         }
     }
     if plans.is_empty() {
@@ -286,6 +399,45 @@ mod tests {
             "{}",
             o[1]
         );
+    }
+
+    #[test]
+    fn the_declaration_in_scope_types_a_shadowed_name() {
+        // A `let` in a closed block and a parameter of another type are
+        // shadowed by the `let` the return sees (string_util's
+        // `dest_copy`, union_room's `data`).
+        let callee = "pub fn f_00000010(g: &mut Game, _: u32, data: Ref<t::A>, dest: u32) -> u32 {\n    let mut data: Ref<t::B> = Ref::new(data.addr());\n    'l1: loop {\n        if dest == 0 {\n            let dest_copy: u32 = dest;\n            break 'l1;\n        }\n        if dest == 1 {\n            return data.addr();\n        }\n        let dest_copy: Ref<t::B> = Ref::new(dest);\n        return dest_copy.addr();\n    }\n    // c:1\n    let dest_copy: Ref<t::B> = Ref::new(dest);\n    return dest_copy.addr();\n}\n";
+        let (o, n) = run(&[(0x10, callee)]);
+        assert_eq!(n.results, 1, "{}", o[0]);
+        assert!(o[0].contains(") -> Ref<t::B> {\n"));
+        assert_eq!(returns_addr(&o[0]), 0);
+        // The `u32` one in scope keeps the word.
+        let word = "pub fn f_00000020(g: &mut Game, _: u32, dest: u32) -> u32 {\n    let dest_copy: Ref<u8> = Ref::new(dest);\n    if dest == 0 {\n        let dest_copy: u32 = dest;\n        return dest_copy;\n    }\n    let (dest_copy, x) = (0u32, 1u32);\n    return dest_copy.addr();\n}\n";
+        let (o, n) = run(&[(0x20, word)]);
+        assert_eq!(n, Typed::default());
+        assert_eq!(o[0], word);
+        assert_eq!(returns_addr(word), 1);
+    }
+
+    #[test]
+    fn scopes_by_depth_not_the_printed_indent() {
+        // The printer's pieces carry fixed indents (statements 16, a
+        // loop's opener 4) until reindent: the `Ref` declared in a closed
+        // `if` doesn't reach the return; the one after it does.
+        let flat = "pub fn f_00000010(g: &mut Game, _: u32, dst: u32) -> u32 {\n                let x: u32 = 0;\n    'l2: loop {\n                if dst == 0 {\n                let dst_copy: u32 = dst;\n                continue 'l2;\n                }\n                let dst_copy: Ref<u8> = Ref::new(dst);\n                return dst_copy.addr();\n    }\n}\n";
+        let (o, n) = run(&[(0x10, flat)]);
+        assert_eq!(n.results, 1, "{}", o[0]);
+        assert!(o[0].contains("                return dst_copy;\n"));
+        let closed = "pub fn f_00000020(g: &mut Game, _: u32, dst: u32) -> u32 {\n    'l2: loop {\n                if dst == 0 {\n                let dst_copy: Ref<u8> = Ref::new(dst);\n                continue 'l2;\n                }\n                let dst_copy: u32 = dst;\n                return dst_copy.addr();\n    }\n}\n";
+        let (o, n) = run(&[(0x20, closed)]);
+        assert_eq!(n, Typed::default());
+        assert_eq!(o[0], closed);
+    }
+
+    #[test]
+    fn returns_addr_counts_named_words() {
+        let t = "    return r0.addr();\n    return Ok(dst.addr());\n    return dst.addr();\n    return (r0, card.addr());\n    return dst;\n";
+        assert_eq!(returns_addr(t), 2);
     }
 
     #[test]
