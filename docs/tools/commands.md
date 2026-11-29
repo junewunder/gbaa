@@ -1375,7 +1375,7 @@ by hand through `just capped`, `just long start` or that systemd-run line;
   `--write-doc docs/native-stage-b.numbers.md` also writes the table as
   that generated numbers file (header, date, commit): rerun it when a
   unit changes the metrics, rather than copying numbers into the plan.
-- `just pret-score [--out DIR] [--against DIR2] [--from DIR] [--only NAME]…`
+- `just pret-score [--out DIR] [--against DIR2] [--from DIR] [--only NAME]… [--write-doc FILE] [--lift [--roms DIR]]`
   (native/lift-pret-score; what each measure is: `crates/pret-score`'s
   module doc): the lift's printing scored against pret, Emerald and
   Metroid, one table: a row per measure, a column per game, each cell the
@@ -1384,7 +1384,25 @@ by hand through `just capped`, `just long start` or that systemd-run line;
   are: lift each first (`just lift`; `gbaa-lift` alone when no build is
   wanted: Emerald's took 28 min, 1.4 GB). Writes `OUT/summary.toml`
   (default `out/pret-score/<git short hash>[-dirty]`); `--against DIR2`
-  shows changes in brackets, `--from DIR` prints DIR's summary. About 5 s.
+  shows changes in brackets (by default against the last run's, the
+  newest other `out/pret-score/*`), `--from DIR` prints DIR's summary.
+  Then the machine leftovers (readable/leftover-counts;
+  `crates/pret-score/src/leftovers.rs` says how each kind is counted),
+  per function against pret's C for the same function, over the
+  functions named once in both: register-named locals, sp arithmetic and
+  `bank_sp`, loads and stores by raw address, labelled blocks and breaks,
+  matches on code addresses, pointer copies, casts. Each kind's median,
+  90th percentile and total, the two games side by side, then each
+  game's worst 20 of each kind (`name lift-C`). The last line is the
+  leftovers in one line (the CI step's evidence). `--write-doc FILE`
+  also writes it as a numbers file (the first measurement:
+  `docs/readable.numbers.md`). Metroid is held out: report it, never
+  tune a rule to it. About 15 s.
+- `just pret-score-ci [ARGS]` (the `readable` group's CI step
+  `pret-score`): `pret-score --lift`, which first lifts both games afresh
+  with `gbaa-lift` (no build, both at once, from `~/ROMs/gba`, each one's
+  output in `out/lift-<name>.log`), then scores them against the last
+  run. About 30 min (Emerald's lift), under 2 GB each.
 - `just native-ten [ROM]` (native/emerald-ten; scores in
   `docs/native-port-design.md`, "Emerald's ten, scored"): fn-diff for
   native functions (`crates/native-fn-diff`). Emerald's ten, lifted by
