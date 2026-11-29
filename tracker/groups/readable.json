@@ -41,15 +41,22 @@
       "detail": "Owner (2026-11-28) finish line (docs/factory.md, Goal). Some accesses into a typed array still build the address by hand: Ref::<[Evolution; 5]>::new(i << 3 + (species*5 << 3) + 0x832531c).idx(0).method() where pret has gEvolutionTable[species][i].method. Fold scaled sums onto a typed base as .idx() chains. Done when loads and stores by raw or hand-built address fall in the leftover counts on Emerald, Metroid (held out) doesn't rise, and both native route checks pass.",
       "needs": ["readable/leftover-counts"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "d20b4684",
-        "session": "d20b4684-01b3-4567-ab54-0296d03dd5cd",
-        "host": "sparkle",
-        "pid": 4138,
-        "start": "126265",
-        "at": "2026-11-29T04:54:22Z",
+        "at": "2026-11-29T06:08:41Z",
+        "evidence": "pret-score on fresh lifts vs main's lifts under the same counter (raw_addr now also counts typed Refs built from address arithmetic): loads/stores by raw/built address Emerald 29071 -> 27083, Metroid (held out) 6909 -> 6282; pointer copies -412/-111, lines -745/-308. route-check --native passes: Emerald 5400 frames, Metroid 2700, 0 differences. New tests a_sum_of_two_scaled_indices_prints_as_two_elements, leftovers_count_hand_built_refs; just check passes after merging origin/main. Cross-block indices (the card's own Evolution example) left to {unit:readable/index-fold-cross-block}.",
         "branch": "unit/readable/index-fold",
-        "beats": true
+        "host": "sparkle",
+        "landing": {
+          "at": "2026-11-29T06:08:41Z",
+          "by": "d20b4684",
+          "host": "sparkle",
+          "pid": 4138,
+          "start": "126265",
+          "beats": true,
+          "session": "d20b4684-01b3-4567-ab54-0296d03dd5cd",
+          "lane": "sparkle/1"
+        }
       },
       "round": "2026-11-29T04:54:22Z"
     },
