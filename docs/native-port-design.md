@@ -1293,11 +1293,10 @@ them.
 
 **Shared helpers.**
 
-- *Finding them.* The candidates are mechanical
-  (`native/lift-clone-count`). The report lists each maximal pure region
-  (an expression tree, or a single-entry, single-exit region that only
-  loads and computes one register), normalised (inputs by role, constants
-  kept), with its occurrences times its size and the functions it is in.
+- *Finding them.* Mechanical (`codegen::native::clones`, which says how): each
+  maximal pure region (an expression tree, or a single-entry, single-exit region
+  that only loads and computes one register), normalised (inputs by role,
+  constants kept), by occurrences x size with its functions (`clones.txt`).
   The choice and the name are an LLM's, read against the names files and
   the source (`TaskGetStructPtr` is a katam macro, with no symbol). No rule
   tells a concept the authors had from a compiler idiom or chance.

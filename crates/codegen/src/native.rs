@@ -228,6 +228,7 @@ pub mod banks;
 pub mod bitfields;
 pub mod bounds;
 pub mod casts;
+pub mod clones;
 pub mod cond;
 pub mod counted;
 pub mod cut;
@@ -997,6 +998,9 @@ pub struct Lifted {
     /// Where each block's `pc` was taken out of the modules
     /// ([`pc_marks`]): the crate's `pcs.txt`.
     pub pc_table: String,
+    /// Every repeated pure region, `clones.txt` ([`clones::list`]; the
+    /// report has the top of it).
+    pub clones: String,
 }
 
 /// The literals of `funcs`' constant jumps (not calls) to a RAM
@@ -1655,7 +1659,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     };
     let mut fns = Vec::new();
     let entry = key(0x0800_0000, false);
-    for ((c, lends), lent_types) in codes.iter().zip(&lends).zip(&lent_types) {
+    for (ci, ((c, lends), lent_types)) in codes.iter().zip(&lends).zip(&lent_types).enumerate() {
         for f in &c.funcs {
             fns.push(f.entry);
             let check = holes.fn_check.get(&f.entry);
@@ -1763,6 +1767,8 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     restoring: false,
                 };
                 let text = p.print(c.sums.get(f.entry));
+                // Its pure regions, as printed: a dead write uses nothing.
+                p.soft.clones.func(ci, f.entry, &f.blocks, &p.dead);
                 (text, p.found)
             };
             let (text, found) = match check {
@@ -1909,6 +1915,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             dense_words: BTreeMap::new(),
             touches: std::mem::take(&mut soft.touches),
             pc_table: String::new(),
+            clones: String::new(),
         };
     }
     fns.sort_unstable();
@@ -3006,6 +3013,12 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     if let Some(l) = typed_line {
         writeln!(report, "{l}").unwrap();
     }
+    // The repeated pure regions over every printed function
+    // (readable/lift-clone-count, [`clones`]): the top in the report, all
+    // of them in clones.txt.
+    let clone_list = std::mem::take(&mut soft.clones).finish();
+    report.push_str(&clones::report(&clone_list, &holes.fn_names, 20, 6));
+    let clones = clones::list(&clone_list, &holes.fn_names);
     writeln!(
         report,
         "metrics (`name value`; bars: crates/codegen/lift-check.toml):"
@@ -3024,6 +3037,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         },
         touches: soft.touches,
         pc_table,
+        clones,
     }
 }
 
@@ -4758,6 +4772,8 @@ fn one_entry(
 struct Soft {
     /// Each resolved RAM access, with [`Holes::find_touches`].
     touches: Vec<find_field::Touch>,
+    /// The printed functions' pure regions (readable/lift-clone-count).
+    clones: clones::Count,
     /// Each printed function's entries ([`one_entry`]).
     entries: BTreeMap<u32, Entries>,
     /// Loads (false) and stores (true) by where their address is.
