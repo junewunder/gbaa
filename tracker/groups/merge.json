@@ -930,12 +930,10 @@
       "check": "recorded",
       "lane": "quack/2",
       "record": {
-        "state": "done",
-        "by": "bfc42b77",
-        "at": "2026-11-29T07:18:42Z",
-        "evidence": "just check on this branch (= origin/main 448a6df8, merge says up to date) passed, exit 0, all steps through native-check. Logged failure was cargo missing from the loop run's PATH (build-lock: exec cargo not found), not main's code; no change needed.",
-        "host": "quack",
-        "landed": "2026-11-29T07:18:54Z"
+        "state": "blocked",
+        "why": "`just check` still fails on quack after 2 sessions were sent to put it right: main itself fails `just check`, while units of mod native readable have outputs in work/ that aren't on main yet",
+        "by": "manual",
+        "at": "2026-11-29T08:44:31Z"
       },
       "notes": [
         {
