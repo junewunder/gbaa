@@ -320,7 +320,7 @@ fn path_last(p: &str) -> Option<&str> {
 }
 
 /// Whether `s` is one call `head…)` whose parenthesis closes at its end.
-fn one_call(s: &str, head: &str) -> bool {
+pub(super) fn one_call(s: &str, head: &str) -> bool {
     let Some(rest) = s.strip_prefix(head) else {
         return false;
     };
@@ -369,8 +369,10 @@ fn from_rhs(rhs: &str, b: &Binding, ctx: &Ctx) -> Option<String> {
         }
         return None;
     }
-    if one_call(e, "g.get(") {
-        return last_field(&e[6..e.len() - 1]).map(snake);
+    for head in ["g.get(", super::signed::MARK] {
+        if one_call(e, head) {
+            return last_field(&e[head.len()..e.len() - 1]).map(snake);
+        }
     }
     let reg = e
         .strip_prefix('r')

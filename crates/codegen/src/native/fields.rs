@@ -706,6 +706,9 @@ pub fn rust(t: &Types, ty: &Ty) -> String {
         Ty::U8 => "u8".into(),
         Ty::U16 => "u16".into(),
         Ty::U32 => "u32".into(),
+        Ty::I8 => "i8".into(),
+        Ty::I16 => "i16".into(),
+        Ty::I32 => "i32".into(),
         Ty::Ptr(to) => format!("Ref<{}>", rust(t, to)),
         Ty::Array(e, n) => format!("[{}; {n}]", rust(t, e)),
         Ty::Named(n) => match t.marker(n) {
@@ -748,6 +751,12 @@ pub fn pointer(
         e.push_str(&format!(".field::<u{}>({o:#x})", 8 * w));
     }
     Some((e, rest.is_none()))
+}
+
+/// Whether the `w` bytes an indexed access ([`Indexed`]) reaches are a
+/// whole signed integer of its element ([`Types::signed_at`]).
+pub fn indexed_signed(t: &Types, x: &Indexed, w: u32) -> bool {
+    element(t, x, "", "", "", false).is_some_and(|(_, elem, off, _)| t.signed_at(&elem, off, w))
 }
 
 /// The printed pointer to the `w` bytes an indexed access ([`Indexed`])

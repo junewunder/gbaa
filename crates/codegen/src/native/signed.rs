@@ -33,6 +33,12 @@
 //! casts over the function: costs on each variable, and one on each copy
 //! between two whose types differ, a minimum cut.
 //!
+//! A load of a whole signed C word (an `s32` or `int` field, unit
+//! `readable/lift-signed-loads`) comes to this pass marked ([`MARK`]):
+//! as a right side, `i32` costs nothing there, `g.val(p)` (the field as C
+//! reads it); everywhere else, and where its let stays `u32`, it prints
+//! `g.get(p)` as any load ([`unmark`]).
+//!
 //! **Each rewrite keeps every bit**: an `i32` and a `u32` of the same bits
 //! convert to each other by `as`, wrapping sums are the same bits in
 //! either, and each use reads the type it read before.
@@ -40,6 +46,15 @@
 use super::casts;
 use super::value_names::{Tok, tokens};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// How the printer marks a load of a signed C word, `g.get(` otherwise:
+/// never left in the text ([`unmark`]), so no lifted crate builds with it.
+pub const MARK: &str = "g.sget(";
+
+/// `text` with each marked load ([`MARK`]) a plain `g.get(…)`.
+pub fn unmark(text: &str) -> String {
+    text.replace(MARK, "g.get(")
+}
 
 /// What a use of a variable costs once it is `i32`, and its text then.
 #[derive(Debug)]
@@ -72,6 +87,9 @@ struct Var {
 /// The right side as `i32`, and the casts that adds (-1 to 1).
 fn rhs_i32(e: &str) -> (String, i32) {
     let t = e.trim();
+    if super::value_names::one_call(t, MARK) {
+        return (format!("g.val({}", &t[MARK.len()..]), 0);
+    }
     if let Some(k) = int_lit(t) {
         return (lit_i32(k), 0);
     }
@@ -400,7 +418,7 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
     }
     let signed = min_cut(&cost, &copies);
     if signed.is_empty() {
-        return Some((text.to_string(), 0));
+        return Some((unmark(text), 0));
     }
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for &v in &signed {
@@ -435,13 +453,13 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
     // Two edits of one span (a right side both copied and rewritten): the
     // text can't say which; leave the function as it is.
     if edits.windows(2).any(|w| w[1].1 > w[0].0) {
-        return Some((text.to_string(), 0));
+        return Some((unmark(text), 0));
     }
     let mut out = text.to_string();
     for (s, e, t) in edits {
         out.replace_range(s..e, &t);
     }
-    Some((out, signed.len()))
+    Some((unmark(&out), signed.len()))
 }
 
 /// The variables to make `i32`: those on the source side of a minimum
@@ -585,6 +603,29 @@ mod tests {
                 "fn f() {\n    let v1: u32 = ((r0 as i32) >> 16) as u32;\n    let c: bool = (v1.wrapping_add(0xffffff00u32) as i32) < 0;\n}\n"
             ),
             "fn f() {\n    let v1: i32 = (r0 as i32) >> 16;\n    let c: bool = v1.wrapping_add(-0x100) < 0;\n}\n"
+        );
+    }
+
+    #[test]
+    fn signed_loads() {
+        // A signed word's load is free as `i32`: one compare is worth it.
+        assert_eq!(
+            s(
+                "fn f(g: &mut Game) {\n    let x: u32 = g.sget(k.base().x());\n    let c: bool = (x as i32) < 0;\n    h(g.sget(k.base().y()));\n}\n"
+            ),
+            "fn f(g: &mut Game) {\n    let x: i32 = g.val(k.base().x());\n    let c: bool = x < 0;\n    h(g.get(k.base().y()));\n}\n"
+        );
+        // Left `u32`, or in a function the pass leaves alone: a plain load.
+        assert_eq!(
+            s("fn f(g: &mut Game) {\n    let x: u32 = g.sget(k.x());\n    h(g, x);\n}\n"),
+            "fn f(g: &mut Game) {\n    let x: u32 = g.get(k.x());\n    h(g, x);\n}\n"
+        );
+        // Only a whole right side.
+        assert_eq!(
+            s(
+                "fn f(g: &mut Game) {\n    let x: u32 = g.sget(k.x()).wrapping_add(1);\n    let c: bool = (x as i32) < 0;\n}\n"
+            ),
+            "fn f(g: &mut Game) {\n    let x: u32 = g.get(k.x()).wrapping_add(1);\n    let c: bool = (x as i32) < 0;\n}\n"
         );
     }
 
