@@ -4741,3 +4741,4 @@
 {"at":"2026-11-29T12:23:03Z","actor":"loop","tag":"eab04219","host":"quack","cmd":"ci-start","text":"Emerald's lift reads like pret's C: CI started (pret-score)"}
 {"at":"2026-11-29T12:29:45Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/lift-signed-registers","text":"Register locals compared signed declared i32: on main"}
 {"at":"2026-11-29T12:29:51Z","actor":"loop","tag":"fe55b10a","host":"quack","cmd":"claim","id":"native/standin-lift-names","text":"Stand-ins may name the lift's globals and functions: claimed (picking up after 15209f84)"}
+{"at":"2026-11-29T12:38:42Z","actor":"loop","tag":"76febcd1","host":"sparkle","cmd":"done","id":"readable/lift-arm-let-values","text":"A register set in each if arm prints as the if's value: done"}
