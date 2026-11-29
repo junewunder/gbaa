@@ -33,6 +33,15 @@ impl Guest for u16 {
 impl Guest for u32 {
     const SIZE: u32 = 4;
 }
+impl Guest for i8 {
+    const SIZE: u32 = 1;
+}
+impl Guest for i16 {
+    const SIZE: u32 = 2;
+}
+impl Guest for i32 {
+    const SIZE: u32 = 4;
+}
 impl<T> Guest for Ref<T> {
     const SIZE: u32 = 4;
 }
@@ -70,6 +79,22 @@ impl Word for u16 {
 impl Word for u32 {
     const BYTES: u32 = 4;
 }
+impl Word for i8 {
+    const BYTES: u32 = 1;
+}
+impl Word for i16 {
+    const BYTES: u32 = 2;
+}
+impl Word for i32 {
+    const BYTES: u32 = 4;
+}
+
+/// A signed C integer (`s8`, `s16`, `s32`): [`Game::val`] loads it as C
+/// reads it, sign-extended to an `i32`.
+pub trait Signed: Word {}
+impl Signed for i8 {}
+impl Signed for i16 {}
+impl Signed for i32 {}
 impl<T> Word for Ref<T> {
     const BYTES: u32 = 4;
 }
@@ -101,6 +126,20 @@ impl Game {
             1 => ld8(self, p.0),
             2 => ld16(self, p.0),
             _ => ld32(self, p.0),
+        }
+    }
+
+    /// `*p` as C reads a signed field: [`Game::get`]'s bytes sign-extended
+    /// to an `i32` (`ldrsb`, `ldrsh`, `ldr`), so a value compared signed
+    /// needs no cast (readable/lift-signed-loads, [`Signed`]).
+    #[inline(always)]
+    #[track_caller]
+    pub fn val<T: Signed>(&mut self, p: Ref<T>) -> i32 {
+        let v = self.get(p);
+        match T::BYTES {
+            1 => v as i8 as i32,
+            2 => v as i16 as i32,
+            _ => v as i32,
         }
     }
 

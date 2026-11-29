@@ -277,6 +277,118 @@ pub fn unread_at(f: &str) -> Vec<usize> {
     out
 }
 
+/// `text` (one or more functions) without its unread `let`s whose value
+/// is a pure sum ([`pure_sum`]: a typed pointer's `p.addr()` plus a
+/// constant, a register's sum), each alone on its line, again until none
+/// is left (a sum read only by one gone); and how many went
+/// (unit `readable/lift-unread-addr-sums`). A load nothing reads stays
+/// (a bus access), as does a `let` of a name some `let` of it reads
+/// (`let x = x…`, whose read [`unread_at`] gives the later `let`).
+pub fn drop_unread_sums(text: &str) -> (String, usize) {
+    let mut text = text.to_string();
+    let mut gone = 0;
+    loop {
+        let dead = unread_at(&text);
+        let mut cut: Vec<(usize, usize)> = Vec::new();
+        for &at in &dead {
+            let start = text[..at].rfind('\n').map_or(0, |p| p + 1);
+            let end = text[at..].find('\n').map_or(text.len(), |p| at + p + 1);
+            let line = text[start..end].trim();
+            let Some(rest) = line.strip_prefix("let ") else {
+                continue;
+            };
+            let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+            let Some((name, rest)) = rest.split_once(": ") else {
+                continue;
+            };
+            let Some((_, e)) = rest.split_once(" = ") else {
+                continue;
+            };
+            let Some(e) = e.strip_suffix(';') else {
+                continue;
+            };
+            // The line binds the unread name itself, first thing.
+            let pre = text[start..at].trim_start();
+            if !(pre == "let " || pre == "let mut ") || !text[at..].starts_with(name) {
+                continue;
+            }
+            if !pure_sum(e) || reads_own(&text, name) {
+                continue;
+            }
+            cut.push((start, end));
+        }
+        if cut.is_empty() {
+            return (text, gone);
+        }
+        gone += cut.len();
+        for &(a, b) in cut.iter().rev() {
+            text.replace_range(a..b, "");
+        }
+    }
+}
+
+/// Whether some `let` of `name` in `t` reads `name` on its right side.
+fn reads_own(t: &str, name: &str) -> bool {
+    t.lines().any(|l| {
+        let l = l.trim_start();
+        let Some(r) = l.strip_prefix("let ") else {
+            return false;
+        };
+        let r = r.strip_prefix("mut ").unwrap_or(r);
+        r.strip_prefix(name)
+            .filter(|r| r.starts_with([':', ' ']))
+            .and_then(|r| r.split_once('='))
+            .is_some_and(|(_, e)| has_word(e, name))
+    })
+}
+
+fn has_word(t: &str, w: &str) -> bool {
+    let b = t.as_bytes();
+    t.match_indices(w).any(|(i, _)| {
+        (i == 0 || !is_word(b[i - 1])) && b.get(i + w.len()).is_none_or(|&c| !is_word(c))
+    })
+}
+
+/// Whether `e` is a value with no effect and no way to panic: names,
+/// numbers, `as` casts, `& | ^ !`, parentheses, and the methods `addr`
+/// (a `Ref`'s or a `Lent`'s address) and `wrapping_add`/`_sub`/`_mul`. Not
+/// a load (`g.get(…)`), a path (`Ref::…`), nor `+ - * << >>` (which panic
+/// on overflow in a debug build).
+pub fn pure_sum(e: &str) -> bool {
+    const METHODS: [&str; 4] = ["addr", "wrapping_add", "wrapping_sub", "wrapping_mul"];
+    let b = e.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if is_word(c) {
+            let s = i;
+            while i < b.len() && is_word(b[i]) {
+                i += 1;
+            }
+            let w = &e[s..i];
+            let called = b.get(i) == Some(&b'(');
+            let method = s > 0 && b[s - 1] == b'.';
+            if b[s].is_ascii_digit() {
+                // A number, or a tuple's field (`x.0`).
+                if called {
+                    return false;
+                }
+            } else if called || method {
+                // A method of the set, called; nothing else after a dot.
+                if !(called && method && METHODS.contains(&w)) {
+                    return false;
+                }
+            }
+            continue;
+        }
+        if !(c == b' ' || c == b'.' || b"()&|^!".contains(&c)) {
+            return false;
+        }
+        i += 1;
+    }
+    !e.trim().is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +426,29 @@ mod tests {
         assert_eq!(read_lets(lets, "break;"), "");
         // A nested block's own `let` of the name: not this one's.
         assert_eq!(read_lets(lets, "let v3: bool = true; cf = v3;"), "");
+    }
+
+    #[test]
+    fn an_unread_sum_goes_and_a_load_stays() {
+        let f = "fn f() {\n    let v1: u32 = p.addr().wrapping_add(0x10);\n    let v2: u32 = v1.wrapping_add(0x4u32);\n    let v3: u32 = g.get(p.x());\n    let v4: u32 = r0.addr() as u16 as u32;\n    let v5: u32 = r1 + 2;\n    let window: u32 = r1.addr();\n    let window: u32 = window.wrapping_add(1);\n    st8(g, v9, 0);\n}\n";
+        let (t, n) = drop_unread_sums(f);
+        // v2 then v1 (read only by v2), and v4; not the load, the `+`,
+        // nor the `window` a later `let` of it reads.
+        assert_eq!(n, 3);
+        assert_eq!(
+            t,
+            "fn f() {\n    let v3: u32 = g.get(p.x());\n    let v5: u32 = r1 + 2;\n    let window: u32 = r1.addr();\n    let window: u32 = window.wrapping_add(1);\n    st8(g, v9, 0);\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_sum_is_names_and_wrapping_methods() {
+        assert!(pure_sum("p.addr().wrapping_add(0x64).wrapping_sub(0x10)"));
+        assert!(pure_sum("(v1 & 0xffu32) ^ !v2"));
+        assert!(!pure_sum("g.get(p)"));
+        assert!(!pure_sum("Ref::<t::W>::new(0x2).addr()"));
+        assert!(!pure_sum("p.window().addr()"));
+        assert!(!pure_sum("v1 << 2"));
+        assert!(!pure_sum("f(v1)"));
     }
 }

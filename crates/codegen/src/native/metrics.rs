@@ -188,7 +188,9 @@
 //! (`native/lift-pointer-signatures`, [`super::ref_params`]): the `u32`
 //! parameters still bound again in their body (`let n: Ref<T> =
 //! Ref::new(n);`), not typed in the signature (barred, at 0 on the C
-//! programs).
+//! programs). `returns_addr` (`readable/lift-pointer-returns`,
+//! [`super::ref_results`]): the `return p.addr();` lines left, a named
+//! `Ref<T>` returned as its word (barred).
 //! Lent locals (`native/lift-stack-typed-locals`, [`super::lent_types`]):
 //! `lent_locals_typed`, the stack objects lent to callees printed as
 //! their DWARF variable's type, `Local<t::Ctx, N>`, their accesses and
