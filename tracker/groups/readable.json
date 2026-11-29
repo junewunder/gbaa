@@ -365,6 +365,13 @@
           "lane": "sparkle/1"
         }
       },
+      "notes": [
+        {
+          "at": "2026-11-29T12:38:50Z",
+          "by": "76febcd1",
+          "text": "Bars for Metroid and Emerald are in the mods repo's commit aa6acb5 (sparkle's shared mods clone, not pushed). The earlier mods commit 01f08bc that {unit:native/lift-arm-values} named wasn't in that clone, so this one also lowers Metroid's labelled_blocks to 2274."
+        }
+      ],
       "round": "2026-11-29T10:22:25Z"
     },
     {
