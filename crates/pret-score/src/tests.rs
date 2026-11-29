@@ -407,3 +407,18 @@ fn leftovers_in_one_line() {
         "{line}"
     );
 }
+
+#[test]
+fn leftovers_count_hand_built_refs() {
+    use leftovers::count;
+    let body = "\
+let a: u32 = g.get(Ref::<t::Sprite>::to(r5.wrapping_add(0x2020638), 0x8).anims());
+let b: u32 = g.get(Ref::<[[t::Evolution; 5]; 412]>::new(gEvolutionTable).idx(species).idx(i).method());
+let c: u32 = g.get(Ref::<[t::Task; 16]>::to((gTasks + 0x8) /* 0x03005e08 */, 0x8).idx(v).data());
+let d: Ref<u8> = Ref::new((i << 1).wrapping_add(p));
+let e: u32 = g.get(Ref::<t::Task>::to(p, f(x.wrapping_add(1))).func());
+";
+    // a and d are built by hand; b names its elements, c's sum is a
+    // constant's name, e's arithmetic is in the offset.
+    assert_eq!(count(body, true)[2], 2);
+}
