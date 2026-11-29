@@ -168,7 +168,8 @@ pub fn is_reg_name(s: &str) -> bool {
 
 fn num_value(s: &str) -> Option<u64> {
     let s = s.replace('_', "");
-    let s = s.trim_end_matches(|c: char| c.is_ascii_alphabetic() && c != 'x' && !c.is_ascii_hexdigit());
+    let s =
+        s.trim_end_matches(|c: char| c.is_ascii_alphabetic() && c != 'x' && !c.is_ascii_hexdigit());
     let s = ["u32", "u16", "u8", "i32", "u64", "usize"]
         .iter()
         .find_map(|t| s.strip_suffix(t))
@@ -238,7 +239,9 @@ pub fn count(body: &str, rust: bool) -> Counts {
                     if matches!(t.get(j), Some(Tok::Ident(_))) {
                         j += 1;
                         if is_punct(t.get(j), ":") {
-                            while j < t.len() && !is_punct(t.get(j), "=") && !is_punct(t.get(j), ";")
+                            while j < t.len()
+                                && !is_punct(t.get(j), "=")
+                                && !is_punct(t.get(j), ";")
                             {
                                 j += 1;
                             }
@@ -256,7 +259,9 @@ pub fn count(body: &str, rust: bool) -> Counts {
                 }
             }
             Tok::Label(_) if rust && is_punct(next, ":") => c[3] += 1,
-            Tok::Num(n) if rust && is_code_addr(n) && (is_punct(next, "=>") || is_punct(next, "|")) => {
+            Tok::Num(n)
+                if rust && is_code_addr(n) && (is_punct(next, "=>") || is_punct(next, "|")) =>
+            {
                 c[4] += 1
             }
             Tok::Punct("(") if !rust => {
@@ -267,7 +272,8 @@ pub fn count(body: &str, rust: bool) -> Counts {
                     let raw = match t.get(end + 1) {
                         Some(Tok::Num(_)) => true,
                         Some(Tok::Ident(n)) => {
-                            n.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                            n.bytes()
+                                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
                                 && n.bytes().any(|b| b.is_ascii_uppercase())
                         }
                         _ => false,
@@ -298,9 +304,12 @@ pub fn count(body: &str, rust: bool) -> Counts {
                 }
                 let before = i.checked_sub(1).and_then(|p| t.get(p));
                 let decl = matches!(before, Some(Tok::Ident(_)))
-                    && i.checked_sub(2)
-                        .and_then(|p| t.get(p))
-                        .is_none_or(|x| is_punct(Some(x), ";") || is_punct(Some(x), "{") || is_punct(Some(x), "}") || matches!(x, Tok::Ident(_)));
+                    && i.checked_sub(2).and_then(|p| t.get(p)).is_none_or(|x| {
+                        is_punct(Some(x), ";")
+                            || is_punct(Some(x), "{")
+                            || is_punct(Some(x), "}")
+                            || matches!(x, Tok::Ident(_))
+                    });
                 if decl
                     && matches!(t.get(j), Some(Tok::Ident(_)))
                     && is_punct(t.get(j + 1), "=")
@@ -373,7 +382,9 @@ pub fn c_functions(src: &str) -> Vec<(String, String)> {
     while i < lines.len() {
         let l = lines[i];
         let start = !l.is_empty()
-            && !l.starts_with(|c: char| c.is_whitespace() || c == '#' || c == '/' || c == '}' || c == '{' || c == '*')
+            && !l.starts_with(|c: char| {
+                c.is_whitespace() || c == '#' || c == '/' || c == '}' || c == '{' || c == '*'
+            })
             && l.contains('(')
             && !l.trim_end().ends_with(';')
             && !l.contains('=');

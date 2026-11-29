@@ -2,7 +2,7 @@
 //! [--from DIR] [--only NAME]... [--write-doc FILE]`: each game's lift
 //! scored against what its pret names map offers and against pret's C
 //! (crates/pret-score; `just pret-score`). Reads the lifts as they are
-//! (lift them first: `just lift`, or `just pret-score-lift`), writes
+//! (lift them first: `just lift`, or `just pret-score-ci`), writes
 //! OUT/summary.toml (OUT defaults to `out/pret-score/<git short
 //! hash>[-dirty]`) and prints the table, with changes from `--against`
 //! DIR's summary in brackets (by default the last run's: the newest other
@@ -158,7 +158,10 @@ fn last_run(out: &Path) -> Option<PathBuf> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.file_name() != out.file_name())
         .filter_map(|p| {
-            let t = std::fs::metadata(p.join("summary.toml")).ok()?.modified().ok()?;
+            let t = std::fs::metadata(p.join("summary.toml"))
+                .ok()?
+                .modified()
+                .ok()?;
             Some((t, p))
         })
         .max()
@@ -267,6 +270,7 @@ fn main() -> ExitCode {
     }
     let table = pret_score::table(&summary, was.as_ref());
     print!("{table}");
+    print!("{}", pret_score::leftover_line(&summary));
     if let Some(path) = &doc {
         let mut notes = vec![format!(
             "Each game's lift scored against pret (`crates/pret-score`'s module doc says what each \

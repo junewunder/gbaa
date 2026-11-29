@@ -361,3 +361,22 @@ fn leftovers_score_against_c() {
     assert_eq!((k.total, k.fns_with), (0, 0));
     assert!(k.worst.is_empty());
 }
+
+#[test]
+fn leftovers_in_one_line() {
+    let l = |n: &str, b: &str| (n.to_string(), b.to_string());
+    let mut g = score(10, 1.0);
+    g.leftovers = leftovers::score(&[l("A", "let r0 = 1; let r1 = 2;")], &[l("A", "{ }")]);
+    let s = Summary {
+        commit: "abc".into(),
+        game: vec![g],
+    };
+    let line = leftover_line(&s);
+    assert!(
+        line.starts_with(
+            "pret-score abc: leftovers total/median: g (1 fns) reg_locals 2/2 sp_arith 0/0"
+        ),
+        "{line}"
+    );
+    assert!(line.ends_with("casts 0/0\n"), "{line}");
+}

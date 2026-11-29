@@ -675,6 +675,36 @@ pub fn leftover_table(now: &Summary, against: Option<&Summary>) -> String {
     t
 }
 
+/// The leftovers in one line, each game's total and median per kind
+/// (`kind total/median`): the last line printed, a CI step's evidence.
+pub fn leftover_line(now: &Summary) -> String {
+    let games: Vec<String> = now
+        .game
+        .iter()
+        .map(|g| {
+            let kinds: Vec<String> = leftovers::KINDS
+                .iter()
+                .map(|k| {
+                    let d = leftovers::KindScore::default();
+                    let s = g.leftovers.kinds.get(*k).unwrap_or(&d);
+                    format!("{k} {}/{}", s.total, s.median)
+                })
+                .collect();
+            format!(
+                "{} ({} fns) {}",
+                g.name,
+                g.leftovers.functions,
+                kinds.join(" ")
+            )
+        })
+        .collect();
+    format!(
+        "pret-score {}: leftovers total/median: {}\n",
+        now.commit,
+        games.join("; ")
+    )
+}
+
 /// `s` wrapped at `width` after commas, each line indented by `indent`.
 fn wrap(s: &str, width: usize, indent: &str) -> String {
     let mut out = String::new();
