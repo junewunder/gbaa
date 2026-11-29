@@ -947,6 +947,14 @@
           "text": "The 02:11 failure was 'exec: cargo: not found' in check-nostd: the loop's main-check ran with a PATH lacking /home/linuxbrew/.linuxbrew/opt/rustup/bin. Rustup unchanged since 11-06. If it recurs, the factory's main-check env drops PATH (owner)."
         }
       ]
+    },
+    {
+      "id": "merge/quack-lane2-readable-register-split",
+      "title": "Merge main on quack lane 2",
+      "detail": "Branch `unit/readable/register-split` holds {unit:readable/register-split}, finished but not on main: merging main conflicts in crates/codegen/lift-check.toml docs/tools/commands.md. Merge origin/main into that branch, settle the conflicts keeping both sides' intent, run `just check`, commit on the branch, then record this unit done. The loop merges the branch into main after you.",
+      "check": "recorded",
+      "lane": "quack/2",
+      "branch": "unit/readable/register-split"
     }
   ]
 }
