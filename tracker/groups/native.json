@@ -5201,15 +5201,23 @@
       "uses": ["heavy"],
       "priority": 74,
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "30811ef6",
-        "session": "30811ef6-08d1-48cf-beb0-6f57c56fae70",
-        "host": "quack",
-        "pid": 464490,
-        "start": "10865730",
-        "at": "2026-11-29T10:52:52Z",
+        "checker": "verifier-subagent",
+        "at": "2026-11-29T12:16:57Z",
+        "evidence": "Final head 62722b4f (main 6f56329a merged, conflict in lift-check.toml settled). Metroid re-measured there (long job fnref-metroid2): --fn-ids dense lift fn_keys_left 152 (unchanged from 149dc822, bar note in mods cee35e2), route-check --native --dense on units/metroid-native.toml pass, 2700 frames, dense records same but RAM. What holds the 152: 125 words not proven (64 arithmetic past the split, mostly one site storing to the pile; 33 never read; 13 used as an address at one IWRAM copy; 13 stored outside RAM; 2 called in part) + 14 code constants not proven (11 arithmetic, 1 stored outside, 1 called in part, 1 bit test); 10 proven words + 1 proven constant held by an unproven sibling; 2 keys a stand-in names. c-fnptr-gcc fn_keys_left 0 (bar 4->0). c-list-agbcc/gcc 4 and 4: kActs' words, arithmetic at a pile store (node fields share one cell), follow-up {unit:readable/fnref-struct-fields}. just lift-check passed and just check passed, both at 62722b4f. Verifier subagent: PASS (its breakdown fix applied).",
         "branch": "unit/native/fnref-dense-keys-left",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-11-29T12:16:57Z",
+          "by": "30811ef6",
+          "host": "quack",
+          "pid": 464490,
+          "start": "10865730",
+          "beats": true,
+          "session": "30811ef6-08d1-48cf-beb0-6f57c56fae70",
+          "lane": "quack/2"
+        }
       },
       "notes": [
         {
