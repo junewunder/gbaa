@@ -200,15 +200,10 @@
       "check": "recorded",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "dropped",
+        "why": "Done already by {unit:native/lift-lend-wider}: c/borrow (both builds) has a null-checked borrowed pointer (mark_or) and a checked index (cell_set/cell_get), all three borrowed, bars lowered there. Lent::addr is the nonzero NOWHERE, so the null check prints correctly. What's left is folding the check to its known outcome, and that has no site in Emerald: its lift of 2026-11-28 (after that merge) has 115 borrowed params, 62 reading p.addr() and 0 of them compared with 0 (one apparent hit was r0 reused after a call). Readability is tuned on Emerald, so the fold changes nothing for this group. The real leftover, 61 dead register copies of p.addr(), is noted on {unit:readable/lift-unread-addr-sums}.",
         "by": "cb3b8bd1",
-        "session": "cb3b8bd1-ee32-459e-a9ec-c42909eb1a61",
-        "host": "sparkle",
-        "pid": 4460,
-        "start": "126779",
-        "at": "2026-11-29T07:43:15Z",
-        "branch": "unit/readable/lift-lend-null-index",
-        "beats": true
+        "at": "2026-11-29T07:49:08Z"
       },
       "round": "2026-11-29T07:43:15Z"
     },
