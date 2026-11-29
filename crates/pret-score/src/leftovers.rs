@@ -11,9 +11,12 @@
 //!   (the same names in C, which has none).
 //! - `sp_arith`: `r13` and `sp` read in arithmetic (next to `+`, `-` or a
 //!   `wrapping_add`/`wrapping_sub`), and `bank_sp` calls.
-//! - `raw_addr`: loads and stores by raw address: every memory call
-//!   ([`MEM_CALLS`]), where C names a field or an element; in C, a cast of a number or an all-capitals
-//!   name to a pointer (`*(vu16 *)BG_PLTT`).
+//! - `raw_addr`: loads and stores by raw or hand-built address: every
+//!   memory call ([`MEM_CALLS`]), where C names a field or an element,
+//!   and every typed `Ref` made from address arithmetic
+//!   (`Ref::<t::Sprite>::new(r5.wrapping_add(0x2020638))`, [`hand_built`];
+//!   readable/index-fold), where C indexes; in C, a cast of a number or
+//!   an all-capitals name to a pointer (`*(vu16 *)BG_PLTT`).
 //! - `labels`: labelled blocks and loops (`'a: {`) and `break 'a` /
 //!   `continue 'a`; in C, labels and `goto`s.
 //! - `code_matches`: match arms on code addresses, a number in ROM
@@ -44,7 +47,7 @@ pub const KINDS: [&str; 7] = [
 pub const KIND_LABELS: [&str; 7] = [
     "register-named locals",
     "sp arithmetic, bank_sp",
-    "loads/stores by raw address",
+    "loads/stores by raw/built address",
     "labelled blocks and breaks",
     "matches on code addresses",
     "pointer copies",
@@ -222,6 +225,9 @@ pub fn count(body: &str, rust: bool) -> Counts {
                 if rust && MEM_CALLS.contains(&s.as_str()) && is_punct(next, "(") {
                     c[2] += 1;
                 }
+                if rust && s == "Ref" && hand_built(&t, i) {
+                    c[2] += 1;
+                }
                 if !rust && s == "goto" {
                     c[3] += 1;
                 }
@@ -325,6 +331,63 @@ pub fn count(body: &str, rust: bool) -> Counts {
     }
     c[0] = regs.len() as u64;
     c
+}
+
+/// Whether the `Ref` at `t[i]` is made from address arithmetic:
+/// `Ref[::<T>]::new(a)` or `Ref[::<T>]::to(a, k)` with a `wrapping_add`,
+/// `wrapping_sub`, `wrapping_mul`, shift or `*` in `a` (a named
+/// constant's `(gTasks + 0x8)` isn't arithmetic the code does).
+pub fn hand_built(t: &[Tok], i: usize) -> bool {
+    let mut j = i + 1;
+    if !is_punct(t.get(j), "::") {
+        return false;
+    }
+    j += 1;
+    if is_punct(t.get(j), "<") {
+        // The turbofish's type: to its matching `>` (`>>` closes two).
+        let mut depth = 0i32;
+        while let Some(x) = t.get(j) {
+            match x {
+                Tok::Punct("<") => depth += 1,
+                Tok::Punct(">") => depth -= 1,
+                Tok::Punct(">>") => depth -= 2,
+                _ => {}
+            }
+            j += 1;
+            if depth <= 0 {
+                break;
+            }
+        }
+        if !is_punct(t.get(j), "::") {
+            return false;
+        }
+        j += 1;
+    }
+    let to = is_ident(t.get(j), "to");
+    if !(to || is_ident(t.get(j), "new")) || !is_punct(t.get(j + 1), "(") {
+        return false;
+    }
+    let mut depth = 0;
+    for x in &t[j + 1..] {
+        match x {
+            Tok::Punct("(") => depth += 1,
+            Tok::Punct(")") => {
+                depth -= 1;
+                if depth == 0 {
+                    return false;
+                }
+            }
+            Tok::Punct(",") if to && depth == 1 => return false,
+            Tok::Punct("<<" | ">>" | "*") => return true,
+            Tok::Ident(w)
+                if matches!(w.as_str(), "wrapping_add" | "wrapping_sub" | "wrapping_mul") =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// A C cast starting at `t[i]`'s `(`: where its `)` is and whether it
