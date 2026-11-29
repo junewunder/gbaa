@@ -78,18 +78,22 @@
       "check": "recorded",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "77911584",
-        "session": "77911584-5fb2-4e16-a9ab-ebf5de75ad7c",
-        "host": "sparkle",
-        "pid": 4460,
-        "start": "126779",
-        "at": "2026-11-29T02:29:04Z",
+        "at": "2026-11-29T05:26:16Z",
+        "evidence": "pret-names writes forms (GetMonData2, GetBoxMonData2); a register a form doesn't pass proves no read. Emerald lift, beside the same lift without forms: proto_shapes_refused 888 -> 12, tuple_calls 16371 -> 2886; bars reset in mods c3cb618. 600 of 600 frames; route-check --native units/emerald-native.toml: pass, 5400 frames, 0 differences, audio same (after adding the text printers' padding [[garbage]] this machine's holes file lacked; the lift without forms failed the same frame 977 byte without it). just lift-check passed; just check passed after merging main 438ccb59.",
         "branch": "unit/readable/lift-proto-two-forms",
-        "resumed": "179b72d5",
-        "prevSession": "179b72d5-7778-4d0e-9b0b-5e74ac210043",
-        "pushed": true,
-        "beats": true
+        "host": "sparkle",
+        "landing": {
+          "at": "2026-11-29T05:26:16Z",
+          "by": "77911584",
+          "host": "sparkle",
+          "pid": 4460,
+          "start": "126779",
+          "beats": true,
+          "session": "77911584-5fb2-4e16-a9ab-ebf5de75ad7c",
+          "lane": "sparkle/2"
+        }
       },
       "notes": [
         {
