@@ -11,16 +11,17 @@
       "priority": 90,
       "record": {
         "state": "claimed",
-        "by": "52eac321",
-        "session": "52eac321-edbb-4f02-92e4-d2cf7254d58b",
+        "by": "4aab61a1",
+        "session": "4aab61a1-2168-44d9-9f07-1bd06db82bd7",
         "host": "sparkle",
-        "pid": 85752,
-        "start": "1175466",
-        "at": "2026-11-29T01:21:36Z",
+        "pid": 4138,
+        "start": "126265",
+        "at": "2026-11-29T02:28:58Z",
         "branch": "unit/readable/leftover-counts",
-        "beats": true,
+        "resumed": "52eac321",
+        "prevSession": "52eac321-edbb-4f02-92e4-d2cf7254d58b",
         "pushed": true,
-        "ended": "2026-11-29T01:46:15Z"
+        "beats": true
       },
       "round": "2026-11-29T01:21:36Z"
     },
