@@ -100,15 +100,22 @@
       "detail": "Owner (2026-11-28) finish line (docs/factory.md, Goal). A register that holds a u8 in one part of a function and a pointer in another prints as one local with one type: in Emerald's GetEvolutionTargetSpecies, pret's u8 mode is declared Ref<[Evolution; 5]> because its register later holds the table pointer. Split each register's live ranges into their own locals, each typed by its own uses and named from DWARF where a range has a name. General rule: no game names in the lifter. Done when the leftover counts' register-named locals and wrong-typed locals fall on Emerald, Metroid (held out) doesn't rise, and both native route checks pass.",
       "needs": ["readable/leftover-counts"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "902a005e",
-        "session": "902a005e-7eff-44ed-9456-57d96526b29e",
-        "host": "quack",
-        "pid": 464490,
-        "start": "10865730",
-        "at": "2026-11-29T06:02:12Z",
+        "at": "2026-11-29T08:43:34Z",
+        "evidence": "pret-score (out/pret-score/split-final against split-base3, same gbaa-lift binary lifted with and without --no-reg-split): Emerald register-named locals 143486 -> 143209, wrong-typed (a Ref where pret's C declares an integer: the new wrong_types kind) 73 -> 24; Metroid (held out, scored only) 39444 -> 39412 and 30 -> 15. Both native route checks pass on split lifts: Metroid 2700 frames, Emerald 5400 frames, 0 differences, audio the same. just check passed on the merge with main (2bf5e556); codegen tests rerun after the bar commits. Left, filed as {unit:readable/ref-through-copies}: untyped_ptrs (an integer where C's is a pointer) 964 -> 1031 on Emerald, 162 -> 185 on Metroid, and ptr_copies 32142 -> 32584. C programs' lines bars rise 1-6 (decision recorded), locals_noted bars lowered.",
         "branch": "unit/readable/register-split",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-11-29T08:43:34Z",
+          "by": "902a005e",
+          "host": "quack",
+          "pid": 464490,
+          "start": "10865730",
+          "beats": true,
+          "session": "902a005e-7eff-44ed-9456-57d96526b29e",
+          "lane": "quack/2"
+        }
       },
       "round": "2026-11-29T06:02:12Z"
     },

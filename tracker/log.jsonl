@@ -4691,3 +4691,4 @@
 {"at":"2026-11-29T08:42:57Z","actor":"loop","tag":"902a005e","host":"quack","cmd":"decide","text":"decided: Register splits' declarations raise C lines bars","d":"d/register-splits-declarations-raise-c-lines-bars"}
 {"at":"2026-11-29T08:43:00Z","actor":"loop","tag":"902a005e","host":"quack","cmd":"add-unit","id":"readable/ref-through-copies","text":"new unit: A register local made a Ref only through its copies is typed"}
 {"at":"2026-11-29T08:43:15Z","actor":"loop","tag":"902a005e","host":"quack","cmd":"edit","id":"readable/ref-through-copies","text":"A register local made a Ref only through its copies is typed: edited (detail, needs)"}
+{"at":"2026-11-29T08:43:34Z","actor":"loop","tag":"902a005e","host":"quack","cmd":"done","id":"readable/register-split","text":"A reused register prints as one variable per use: done"}
