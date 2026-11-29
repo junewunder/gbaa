@@ -392,6 +392,13 @@
       "detail": "Found by {unit:readable/register-split}: once a register's webs are named from DWARF, a C pointer such as buffer prints as a u32 register local while its per-block copies (let buffer_copy: Ref<u8> = Ref::new(buffer)) carry the type; ref_binds counts no Ref made through a copy. pret-score's untyped_ptrs rose on Emerald 964 to 1031 (Metroid 162 to 185) and ptr_copies 32142 to 32584. Type the register local from its copies' Refs (one type), so the copies fold. Done when untyped_ptrs and ptr_copies fall on Emerald, Metroid doesn't rise, both native routes pass.",
       "needs": ["readable/register-split"],
       "uses": ["heavy"]
+    },
+    {
+      "id": "readable/lift-unread-entry-copies",
+      "title": "Entry copies of a borrowed pointer nothing reads leave",
+      "detail": "Emerald's lift keeps 61 functions' 'let mut r4 = 0u32; let r0: u32 = p.addr(); r4 = r0;' (CalcTimeDifference) with r4 never read. A pass dropping a register local only written pure values (and then its addr() let) was tried on the unread-sums unit's branch: it didn't fire, because those lines are the entries' text (Entries keep_x/no_x, both copies kept byte for byte), which drop_sums won't change. Done when the entries print without them: Emerald's native route and lift-check pass.",
+      "check": "recorded",
+      "uses": ["heavy"]
     }
   ]
 }
