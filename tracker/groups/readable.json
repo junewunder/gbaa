@@ -329,19 +329,8 @@
         "by": "cbf39b19",
         "at": "2026-11-29T12:16:11Z",
         "evidence": "codegen::native::signed types register locals (let mut, the entries' tuple, plain assignments, loop steps) and u32 params (rebound i32 after the entries) by the lets' min cut; right sides edited at their ends so inner uses apply. Mirror vs main's lift (same holes): casts 38074->37252, lets_signed 2894->3816, (name as i32) at </> compares 3251->2694, of a register 789->614, lines +14, data_constants_named same. Mirror native route (units/kirby-mirror-native.toml): pass, 3000 frames, 0 differences, audio same. Judged: c-loops-agbcc first_long reads int n (0i32, n = v18, v18 <= 0); Mirror's rebinds mostly a pointer register reused for a number (left for {unit:readable/register-split}). C programs: lift-metrics 0 over, 5 casts bars lowered; just lift-check passed (planted faults caught); just check passed at 6f580eb4 (main merged).",
-        "branch": "unit/readable/lift-signed-registers",
         "host": "quack",
-        "landing": {
-          "at": "2026-11-29T12:16:11Z",
-          "by": "cbf39b19",
-          "host": "quack",
-          "pid": 777965,
-          "start": "11847486",
-          "beats": true,
-          "session": "cbf39b19-53fd-4ae2-b9f6-8cf5cb2d4149",
-          "lane": "quack/1"
-        },
-        "pushed": true
+        "landed": "2026-11-29T12:29:45Z"
       },
       "notes": [
         {
@@ -349,8 +338,7 @@
           "by": "ace44e8d",
           "text": "From {unit:readable/lift-signed-loads}: signed globals still cast at compares (Ram fields stay u32); a pointer read as both s16* and u16* loses its Ref binding now that i16 differs from u16 (Mirror sprite code, 1 case)."
         }
-      ],
-      "round": "2026-11-29T10:10:45Z"
+      ]
     },
     {
       "id": "readable/lift-arm-let-values",
