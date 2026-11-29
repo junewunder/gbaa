@@ -131,7 +131,11 @@
 //!   the same code are one; a labelled block whose body falls off at one
 //!   arm alone takes the code after it into that arm; a compare tree's
 //!   later blocks print nothing in the arms (else they print once, as a
-//!   `match` of their own). A function the plan doesn't take (a block no printed jump reaches, one
+//!   `match` of their own). A jump through a closed table of the
+//!   cartridge ROM matches on its index, each arm's pattern the cases
+//!   whose entries hold its target, in case order
+//!   ([`FnPrinter::table_cases`], readable/jump-table-cases), as a C
+//!   `switch` reads; another indirect jump on its target's key. A function the plan doesn't take (a block no printed jump reaches, one
 //!   nested too deep) stays a whole `loop { match b }` over local labels
 //!   (0 the entry). The text is then indented 4 spaces a brace level
 //!   ([`indent`], unit `native/lift-indent`). Each block starts with `pc` (prelude) of its guest
@@ -212,6 +216,7 @@ use crate::plan;
 use crate::saves::{Assume, Passing, Sets, Summaries, Summary, summarize_passing};
 use analysis::discovery::{self, Discovery};
 use analysis::ir::{BinOp, BitOp, Exit, Inst, Op, ValueId};
+use analysis::program::ROM_BASE;
 use analysis::vsa::func::JumpRes;
 use armv4t::sem::{Flag, PsrMask, ShiftType, Width};
 use frame::{Frame, Kind, Local};
@@ -481,6 +486,12 @@ pub struct Holes {
     /// prove it wrong ([`shape`]). Empty with `gbaa-lift
     /// --no-prototype-shapes`: the summaries' shapes alone.
     pub protos: BTreeMap<u32, (u8, u8)>,
+    /// The parameters every form of a function's prototype passes, by
+    /// key, where the names files give it a form passing fewer than the
+    /// rest (`forms`: pret's `GetMonData2` beside `GetMonData3`, r0 and
+    /// r1): a register passed on to it there proves no read
+    /// ([`shape::Forms`]; readable/lift-proto-two-forms).
+    pub proto_forms: shape::Forms,
     /// The wrong-prototype control (`gbaa-lift --plant-proto=KEY`): the
     /// function's prototype, taken unchecked, returns nothing. The native
     /// check must catch it where a caller uses the value.
@@ -2945,6 +2956,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     m.push("entry_lr_returns", n(soft.lr_returns));
     m.push("entry_lr_returns_call_fn", n(soft.lr_returns_call_fn));
     m.push("closed_tables", n(soft.closed_tables));
+    m.push("tables_by_case", n(soft.tables_by_case));
     if let Some(f) = &fnrefs {
         let fn_proven = f.1.keys().filter(|w| f.0.proven(**w)).count();
         m.push("fn_words_proven", n(fn_proven));
@@ -4859,8 +4871,10 @@ struct Soft {
     lr_returns: usize,
     lr_returns_call_fn: usize,
     /// Indirect jumps through a closed table ([`closed_jump`]), printed
-    /// with no return and no `call_fn` arm.
+    /// with no return and no `call_fn` arm; and those of them matched on
+    /// their cases' indices ([`FnPrinter::table_cases`]).
     closed_tables: usize,
+    tables_by_case: usize,
     /// Falls and jumps into another function's entry, printed through its
     /// extended entry.
     falls: usize,
@@ -5074,9 +5088,10 @@ struct FnPrinter<'a, 'b> {
     /// Empty but then.
     unguard: Vec<bool>,
     /// The exits whose printed code doesn't read their target value
-    /// ([`FnPrinter::reads_target`]), by inst, while a block's uses are
-    /// counted. Empty but then.
-    blind: Vec<bool>,
+    /// ([`FnPrinter::blind_exits`]), by inst, while a block's uses are
+    /// counted, with what each reads instead: a jump table's index
+    /// ([`FnPrinter::table_cases`]), else nothing. Empty but then.
+    blind: Vec<Option<Vec<ValueId>>>,
     /// The loads a block may leave out where nothing uses their value
     /// ([`FnPrinter::quiet_loads`]), by inst, while its uses are counted.
     /// Empty but then.
@@ -9726,7 +9741,7 @@ impl FnPrinter<'_, '_> {
             // a narrowing form's sum.
             _ if let Some(x) = self.elem_addr.get(&(self.cur, i)) => vec![x.base, x.i],
             _ if let Some((x, f)) = forms[i] => [x].into_iter().chain(f.others()).collect(),
-            Op::Exit(_) if self.blind.get(i).copied().unwrap_or(false) => Vec::new(),
+            Op::Exit(_) if let Some(Some(r)) = self.blind.get(i) => r.clone(),
             ref op => op.operands(),
         };
         let guard = inst
@@ -9790,7 +9805,10 @@ impl FnPrinter<'_, '_> {
                 Op::GetFlag(f) => flag_bit(f),
                 _ => 0,
             };
-            let whole = !matches!(op, Op::Exit(_) | Op::SetCpsr { .. } | Op::SetSpsr { .. });
+            // A jump table matched on its cases prints its index once.
+            let cases = matches!(self.blind.get(i), Some(Some(r)) if !r.is_empty());
+            let whole =
+                cases || !matches!(op, Op::Exit(_) | Op::SetCpsr { .. } | Op::SetSpsr { .. });
             let ops = match &conds[i] {
                 Some(f) if !f.takes_inlined() => Vec::new(),
                 _ => self.operands(insts, i, inst, typed, refs, conds, forms),
@@ -11286,15 +11304,137 @@ impl FnPrinter<'_, '_> {
     }
 
     /// The exits of a block's `insts` whose printed code doesn't read
-    /// their target ([`FnPrinter::reads_target`]), by inst.
-    fn blind_exits(&self, insts: &[Inst], xs: &[ExitInfo]) -> Vec<bool> {
-        let mut b = vec![false; insts.len()];
+    /// their target ([`FnPrinter::reads_target`]), by inst, with what
+    /// each reads instead: a jump table matched on its cases reads its
+    /// index ([`FnPrinter::table_cases`]), any other nothing.
+    fn blind_exits(&self, insts: &[Inst], xs: &[ExitInfo]) -> Vec<Option<Vec<ValueId>>> {
+        let mut b = vec![None; insts.len()];
         for x in xs {
             if x.index < insts.len() && matches!(insts[x.index].op, Op::Exit(_)) {
-                b[x.index] = !self.reads_target(x);
+                b[x.index] = match self.table_cases(insts, x) {
+                    Some(c) => Some(vec![c.x]),
+                    None => (!self.reads_target(x)).then(Vec::new),
+                };
             }
         }
         b
+    }
+
+    /// The jump through a closed table ([`closed_jump`]) that exit `x` of
+    /// `insts` is, by its cases (readable/jump-table-cases): its target
+    /// the word of the cartridge ROM's table at `base + (x << 2)`, every
+    /// entry Recovery bounds it to a target it resolved. The `match`
+    /// then goes on `x` with each target's indices, as a C `switch`
+    /// reads, not on the code address the entry holds. `None` for any
+    /// other jump, which matches on its target's key.
+    fn table_cases(&self, insts: &[Inst], x: &ExitInfo) -> Option<TableCases> {
+        let Plan::Dynamic { ret: None, .. } = x.plan else {
+            return None;
+        };
+        let (exchange, t) = match insts.get(x.index)?.op {
+            Op::Exit(Exit::Jump(t)) => (false, t),
+            Op::Exit(Exit::JumpExchange(t)) => (true, t),
+            _ => return None,
+        };
+        if self.ctx.base != ROM_BASE || !closed_jump(self.ctx, x.at, x.thumb) {
+            return None;
+        }
+        let src = [x.at, x.at.wrapping_sub(2)]
+            .into_iter()
+            .find_map(|a| self.ctx.disc.rec.jumps.get(&a))
+            .and_then(|j| match j {
+                JumpRes::Resolved(j) => j.table,
+                _ => None,
+            })?;
+        if src.size != 4 {
+            return None;
+        }
+        let op = |v: ValueId| insts.get(v.index()).map(|i| i.op);
+        let cst = |v: ValueId| match op(v)? {
+            Op::Const(c) | Op::Pool(c) => Some(c),
+            _ => None,
+        };
+        // An `ldr`'s rotate by its address's low bits: none, the table's
+        // words aligned.
+        let t = match op(t)? {
+            Op::Shift {
+                kind: ShiftType::Ror,
+                v,
+                ..
+            } => v,
+            _ => t,
+        };
+        let Op::Load {
+            width: Width::Word,
+            addr,
+        } = op(t)?
+        else {
+            return None;
+        };
+        // Thumb's `adds` is an `AddWithCarry` with no carry in.
+        let (a, b) = match op(addr)? {
+            Op::Bin(BinOp::Add, a, b) => (a, b),
+            Op::Adc { a, b, c } if matches!(op(c)?, Op::Bit(false) | Op::Const(0)) => (a, b),
+            _ => return None,
+        };
+        let (base, scaled) = match (cst(a), cst(b)) {
+            (Some(c), None) => (c, b),
+            (None, Some(c)) => (c, a),
+            _ => return None,
+        };
+        let Op::Shift {
+            kind: ShiftType::Lsl,
+            v: ix,
+            amount,
+        } = op(scaled)?
+        else {
+            return None;
+        };
+        if cst(amount)? != 2
+            || base % 4 != 0
+            || src.first < base
+            || (src.first - base) % 4 != 0
+            || u64::from(src.last) + 4 > ROM_BASE as u64 + self.ctx.rom.len() as u64
+        {
+            return None;
+        }
+        let targets: BTreeSet<u32> = self.ctx.table_targets(x.at, x.thumb)?.into_iter().collect();
+        let first = (src.first - base) / 4;
+        let mut keys = Vec::new();
+        for n in 0..src.entries() {
+            let w = self.ctx.read(src.first + 4 * n, 4);
+            let k = match () {
+                _ if exchange && w & 1 != 0 => w,
+                _ if exchange || !x.thumb => w & !3,
+                _ => w | 1,
+            };
+            if !targets.contains(&k) {
+                return None;
+            }
+            keys.push((first + n, k));
+        }
+        Some(TableCases { x: ix, keys })
+    }
+
+    /// The insts of the block whose exit `x` is: the block being
+    /// printed's, else the one holding its instruction.
+    fn exit_insts(&self, x: &ExitInfo) -> Option<&[Inst]> {
+        let f = self.f;
+        let is_exit = |gb: &crate::func::GBlock| {
+            gb.insns.iter().any(|&(a, _)| a == x.at)
+                && matches!(
+                    gb.block.insts.get(x.index),
+                    Some(Inst {
+                        op: Op::Exit(_),
+                        ..
+                    })
+                )
+        };
+        f.blocks
+            .get(&self.cur)
+            .filter(|gb| is_exit(gb))
+            .or_else(|| f.blocks.values().find(|gb| is_exit(gb)))
+            .map(|gb| gb.block.insts.as_slice())
     }
 
     /// Exit `x`'s code ([`FnPrinter::exit_code`]), with the call it makes
@@ -11456,11 +11596,22 @@ impl FnPrinter<'_, '_> {
                         &format!("call_fn(g, {k}, r13, {regs})"),
                     )
                 };
+                // A table matched on its cases: on its index, each arm's
+                // pattern the indices whose entries hold its targets.
+                let cases = closed
+                    .then(|| self.exit_insts(x).and_then(|is| self.table_cases(is, x)))
+                    .flatten();
                 if targets.is_empty() {
                     writeln!(s, "{ind}{t}").unwrap();
                 } else {
                     self.soft.dyn_jumps += 1;
-                    writeln!(s, "{ind}match {k} {{").unwrap();
+                    match &cases {
+                        Some(c) => {
+                            self.soft.tables_by_case += 1;
+                            writeln!(s, "{ind}match {} {{", self.whole(c.x)).unwrap();
+                        }
+                        None => writeln!(s, "{ind}match {k} {{").unwrap(),
+                    }
                     let mut tail_for = false;
                     // Ending the block's code, an arm's `break` to where
                     // falling off it goes is its end; arms of the same
@@ -11489,12 +11640,39 @@ impl FnPrinter<'_, '_> {
                             }
                         }
                     }
+                    // By case, each arm's pattern the indices whose
+                    // entries hold its targets, in the order of its first.
+                    let mut pats: Vec<(u32, String, String)> = Vec::new();
                     for (ks, j) in arms {
-                        let pat: Vec<String> = ks
-                            .iter()
-                            .map(|k| format!("{:#010x}", self.id(*k)))
-                            .collect();
-                        writeln!(s, "{ind}    {} => {{ {j} }}", pat.join(" | ")).unwrap();
+                        let pat = match &cases {
+                            Some(c) => {
+                                let mut ranges: Vec<(u32, u32)> = Vec::new();
+                                for &(n, _) in c.keys.iter().filter(|(_, k)| ks.contains(k)) {
+                                    match ranges.last_mut() {
+                                        Some((_, hi)) if *hi + 1 == n => *hi = n,
+                                        _ => ranges.push((n, n)),
+                                    }
+                                }
+                                let Some(&(first, _)) = ranges.first() else {
+                                    // A target no entry in its bounds holds.
+                                    continue;
+                                };
+                                (first, switch::pattern(&ranges))
+                            }
+                            None => (
+                                0,
+                                ks.iter()
+                                    .map(|k| format!("{:#010x}", self.id(*k)))
+                                    .collect::<Vec<_>>()
+                                    .join(" | "),
+                            ),
+                        };
+                        pats.push((pat.0, pat.1, j));
+                    }
+                    // (Stable: by address, as they were, where not by case.)
+                    pats.sort_by_key(|p| p.0);
+                    for (_, pat, j) in pats {
+                        writeln!(s, "{ind}    {pat} => {{ {j} }}").unwrap();
                     }
                     self.tail_for = tail_for;
                     writeln!(s, "{ind}    _ => {{ {t} }}").unwrap();
@@ -12421,6 +12599,7 @@ fn shapes_of(
             |k| holes.standins.contains_key(&k),
             |k| reach.contains(&k),
             proto,
+            &holes.proto_forms,
         ));
     }
     shape::shapes(&nodes)
@@ -12530,6 +12709,14 @@ fn rom_table_callees(
     out.sort_unstable();
     out.dedup();
     Some(out)
+}
+
+/// A jump table's cases ([`FnPrinter::table_cases`]): the index value
+/// `x` its entry is loaded at, and each index Recovery bounds it to with
+/// its entry's target key.
+struct TableCases {
+    x: ValueId,
+    keys: Vec<(u32, u32)>,
 }
 
 /// Whether the indirect jump at `at` goes only to the targets
@@ -13031,7 +13218,7 @@ fn tree_lets(
     insts: &[Inst],
     run: &switch::Run,
     skip: &[bool],
-    blind: &[bool],
+    blind: &[Option<Vec<ValueId>>],
     rest: bool,
 ) -> String {
     let ind = "                ";
@@ -13058,9 +13245,10 @@ fn tree_lets(
         }
         if root {
             let guard = inst.guard.filter(|_| !run.exit(i));
-            // An exit whose printed code doesn't read its target.
+            // An exit whose printed code doesn't read its target (a jump
+            // table's reads its index).
             let ops = match inst.op {
-                Op::Exit(_) if blind.get(i).copied().unwrap_or(false) => Vec::new(),
+                Op::Exit(_) if let Some(Some(r)) = blind.get(i) => r.clone(),
                 op => op.operands(),
             };
             for x in ops.into_iter().chain(guard) {

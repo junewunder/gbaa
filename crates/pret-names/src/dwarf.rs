@@ -49,6 +49,11 @@ pub struct Func {
     pub proto: String,
     /// The source file of its unit (`src/pokemon.c`).
     pub src: String,
+    /// Its other prototypes: the headers' declarations of the other
+    /// function symbols at its address (pret's `GetMonData2`, two
+    /// parameters, beside DWARF's `GetMonData3`, three;
+    /// readable/lift-proto-two-forms), [`crate::values::read_protos`]'s.
+    pub forms: Vec<String>,
     /// Its end address (exclusive).
     pub end: u32,
     pub locals: Vec<Local>,
@@ -985,10 +990,17 @@ impl Debug {
     }
 
     /// `, src = "…", proto = "…"` for the function at `rom_addr`, if
-    /// DWARF has one there.
+    /// DWARF has one there, and `, forms = […]` where it has other forms.
     pub fn func_fields(&self, rom_addr: u32) -> String {
         match self.funcs.get(&(rom_addr & !1)) {
-            Some(f) => format!(", src = {}, proto = {}", quoted(&f.src), quoted(&f.proto)),
+            Some(f) => {
+                let mut o = format!(", src = {}, proto = {}", quoted(&f.src), quoted(&f.proto));
+                if !f.forms.is_empty() {
+                    let fs: Vec<String> = f.forms.iter().map(|p| quoted(p)).collect();
+                    o += &format!(", forms = [{}]", fs.join(", "));
+                }
+                o
+            }
             None => String::new(),
         }
     }

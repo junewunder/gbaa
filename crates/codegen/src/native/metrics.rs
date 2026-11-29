@@ -127,7 +127,10 @@
 //! `Regs::call` for the extended one (barred). `closed_tables`, the jumps
 //! by value through a table Recovery bounded, printed with neither a
 //! return nor a `call_fn` arm (no bar: it should rise), so that the
-//! r0-r3 such an arm would pass aren't live at entry.
+//! r0-r3 such an arm would pass aren't live at entry; `tables_by_case`,
+//! those of them matched on their index with each case's values
+//! (readable/jump-table-cases; no bar: it should rise), not on the code
+//! address the entry holds.
 //!
 //! Results (native/lift-returns-read): `results_several`, the shaped
 //! functions giving back more than one of r0-r3, and `tuple_calls`, the
@@ -435,6 +438,7 @@ pub const UNBARRED: &[&str] = &[
     "masks_folded",
     "plain_entry_bodies",
     "closed_tables",
+    "tables_by_case",
     "text_notes",
     "line_notes",
     "text_statics",

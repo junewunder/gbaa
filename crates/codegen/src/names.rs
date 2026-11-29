@@ -48,6 +48,11 @@ pub struct Item {
     /// file's `katam` or `aka` (the decomp's name), which `--cut` and
     /// `--find` take too (native/names-keep-source-lines).
     pub aka: Vec<String>,
+    /// A function's other prototypes, at its one address (`forms`: pret's
+    /// two-parameter `GetMonData2` beside `proto`'s `GetMonData3`): a
+    /// register a form doesn't pass, a call may leave as it is
+    /// (readable/lift-proto-two-forms).
+    pub forms: Vec<String>,
 }
 
 /// Where a local lives (`[locals]`).
@@ -374,6 +379,13 @@ fn item(v: &toml::Value, at: &str) -> Result<Item, String> {
         proto: s("proto").or_else(|| s("type")),
         src: s("src"),
         aka,
+        forms: t
+            .get("forms")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
     })
 }
 
@@ -386,6 +398,9 @@ fn over(mut new: Item, old: &Item, kind: Kind) -> Item {
     new.size = new.size.or(old.size);
     new.file = new.file.or_else(|| old.file.clone());
     new.src = new.src.or_else(|| old.src.clone());
+    if new.forms.is_empty() {
+        new.forms = old.forms.clone();
+    }
     if new.proto.is_none() {
         new.proto = old.proto.as_ref().map(|p| match kind {
             Kind::Func if old.name != new.name => {
