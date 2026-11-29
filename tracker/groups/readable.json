@@ -337,7 +337,8 @@
           "beats": true,
           "session": "ace44e8d-0f4f-4588-af9d-3c69eae127a9",
           "lane": "quack/1"
-        }
+        },
+        "pushed": true
       },
       "round": "2026-11-29T09:02:20Z"
     },
