@@ -289,6 +289,10 @@ fn swi_quiet(comment: u32, thumb: bool) -> bool {
     )
 }
 
+/// Calls through a pointer whose callee set is complete: their callees, by
+/// site ([`RamWrites::via`]).
+type Via = BTreeMap<u32, Vec<u32>>;
+
 /// The stores of each of a function's own blocks (a call's, a pointer
 /// call's or a BIOS call's `any` among them, a direct callee's not), the
 /// functions it runs ([`Writes`]), and the callees of each of its calls
@@ -300,10 +304,10 @@ fn local(
     f: &Func,
     frame: Option<&super::Frame>,
     sites: &BTreeMap<u32, super::fnref::Site>,
-) -> (BTreeMap<u32, Writes>, Vec<u32>, BTreeMap<u32, Vec<u32>>) {
+) -> (BTreeMap<u32, Writes>, Vec<u32>, Via) {
     let mut by_block = BTreeMap::new();
     let mut callees = Vec::new();
-    let mut via: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut via = Via::new();
     // Each block's registers' provenance at its start, to a fixed point.
     let mut at_start: BTreeMap<u32, [Prov; 16]> = BTreeMap::new();
     at_start.insert(f.entry, [Prov::Any; 16]);
@@ -482,7 +486,7 @@ pub struct RamWrites {
     /// The callees of each call through a pointer whose set the function
     /// flow gives complete (not a tail call), by site: their stores are in
     /// neither the block's `by_block` entry nor (as `any`) marked there.
-    pub via: BTreeMap<u32, Vec<u32>>,
+    pub via: Via,
     /// The IRQ handlers', joined.
     pub irq: Writes,
 }
