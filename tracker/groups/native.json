@@ -5201,18 +5201,23 @@
       "uses": ["heavy"],
       "priority": 74,
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "9486fbc6",
-        "session": "9486fbc6-150f-4beb-bda7-6f3099ec89ea",
-        "host": "sparkle",
-        "pid": 4460,
-        "start": "126779",
-        "at": "2026-11-29T05:35:20Z",
+        "checker": "verifier-acf3a603",
+        "at": "2026-11-29T07:33:20Z",
+        "evidence": "Final head 6d4218c0 (main 448a6df8 merged, nothing newer). just lift-check passed on ce984f12 (only a doc line differs to 6d4218c0); just check passed on 6d4218c0. c-fnptr-gcc fn_keys_left 0 (bar 4->0). Metroid dense fn_keys_left 152 (private bar 331->152, mods ed257f0), route-check --native --dense units/metroid-native.toml 2700 frames pass. c-list 4/4 held by kActs through gPool's one object cell: {unit:readable/fnref-struct-fields}. c-list-agbcc lines 583->584, value_lets 146->147 rebarred: main's index-fold lifter gives those alone (identical output, built and compared). Verifier subagent: PASS on all six items.",
         "branch": "unit/native/fnref-dense-keys-left",
-        "resumed": "ea16393b",
-        "prevSession": "ea16393b-903d-4e58-abf7-4e145202b25f",
-        "pushed": true,
-        "beats": true
+        "host": "sparkle",
+        "landing": {
+          "at": "2026-11-29T07:33:20Z",
+          "by": "9486fbc6",
+          "host": "sparkle",
+          "pid": 4460,
+          "start": "126779",
+          "beats": true,
+          "session": "9486fbc6-150f-4beb-bda7-6f3099ec89ea",
+          "lane": "sparkle/2"
+        }
       },
       "notes": [
         {

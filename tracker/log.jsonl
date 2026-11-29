@@ -4680,3 +4680,4 @@
 {"at":"2026-11-29T07:18:54Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"merge/quack-main-check","text":"Main's check fails on quack: on main"}
 {"at":"2026-11-29T07:19:01Z","actor":"loop","tag":"manual","host":"quack","cmd":"edit","id":"merge/quack-main-check","text":"Main's check fails on quack: edited (detail, lane)"}
 {"at":"2026-11-29T07:19:07Z","actor":"loop","tag":"22efc9b5","host":"quack","cmd":"claim","id":"readable/lift-pointer-returns","text":"A result that holds a pointer returns Ref<T>: claimed"}
+{"at":"2026-11-29T07:33:20Z","actor":"loop","tag":"9486fbc6","host":"sparkle","cmd":"done","id":"native/fnref-dense-keys-left","text":"Dense builds leave no ROM keys: c-fnptr-gcc, then Metroid: done, checked by verifier-acf3a603"}
