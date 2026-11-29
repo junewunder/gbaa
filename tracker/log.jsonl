@@ -4738,3 +4738,4 @@
 {"at":"2026-11-29T12:16:11Z","actor":"loop","tag":"cbf39b19","host":"quack","cmd":"done","id":"readable/lift-signed-registers","text":"Register locals compared signed declared i32: done"}
 {"at":"2026-11-29T12:16:57Z","actor":"loop","tag":"30811ef6","host":"quack","cmd":"done","id":"native/fnref-dense-keys-left","text":"Dense builds leave no ROM keys: c-fnptr-gcc, then Metroid: done, checked by verifier-subagent"}
 {"at":"2026-11-29T12:22:58Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"native/fnref-dense-keys-left","text":"Dense builds leave no ROM keys: c-fnptr-gcc, then Metroid: on main"}
+{"at":"2026-11-29T12:23:03Z","actor":"loop","tag":"eab04219","host":"quack","cmd":"ci-start","text":"Emerald's lift reads like pret's C: CI started (pret-score)"}

@@ -37,6 +37,16 @@
         "pret-score": "9cd464e2b125"
       },
       "secs": 1871
+    },
+    "running": {
+      "commit": "62722b4ffc8670b6bdaa7790f753de1e8dae078f",
+      "by": "eab04219",
+      "session": "eab04219-a68b-4ae1-9eca-5615821bcd83",
+      "host": "quack",
+      "pid": 464490,
+      "start": "10865730",
+      "at": "2026-11-29T12:23:03Z",
+      "beats": true
     }
   },
   "units": [
