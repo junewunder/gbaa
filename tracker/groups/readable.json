@@ -4,7 +4,17 @@
   "priority": 80,
   "order": 21,
   "ci": {
-    "steps": ["pret-score"]
+    "steps": ["pret-score"],
+    "running": {
+      "commit": "d8e6dcdd8698206509748c1e536e34428f3c757f",
+      "by": "694848ed",
+      "session": "694848ed-6782-418a-aace-7412ba2fdbfe",
+      "host": "sparkle",
+      "pid": 4138,
+      "start": "126265",
+      "at": "2026-11-29T06:17:36Z",
+      "beats": true
+    }
   },
   "units": [
     {

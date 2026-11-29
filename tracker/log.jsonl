@@ -4667,3 +4667,4 @@
 {"at":"2026-11-29T06:07:35Z","actor":"loop","tag":"e667361b","host":"quack","cmd":"claim","id":"native/lift-for-ram-bounds-games","text":"Games' loops to a bound in RAM print as for: claimed (picking up after 721da0aa)"}
 {"at":"2026-11-29T06:08:41Z","actor":"loop","tag":"d20b4684","host":"sparkle","cmd":"done","id":"readable/index-fold","text":"Address arithmetic into a typed array prints as indexing: done"}
 {"at":"2026-11-29T06:17:32Z","actor":"loop","tag":"manual","host":"sparkle","cmd":"merged","id":"readable/index-fold","text":"Address arithmetic into a typed array prints as indexing: on main"}
+{"at":"2026-11-29T06:17:36Z","actor":"loop","tag":"694848ed","host":"sparkle","cmd":"ci-start","text":"Emerald's lift reads like pret's C: CI started (pret-score)"}
