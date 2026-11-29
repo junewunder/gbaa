@@ -5972,14 +5972,13 @@
         "branch": "unit/native/lift-for-ram-bounds-games",
         "host": "quack",
         "landing": {
-          "at": "2026-11-29T07:10:47Z",
-          "by": "e667361b",
+          "at": "2026-11-29T08:45:45Z",
+          "by": "manual",
           "host": "quack",
-          "pid": 463899,
-          "start": "10865097",
-          "beats": true,
-          "session": "e667361b-2475-47d1-b379-d2522e7a408a",
-          "lane": "quack/1"
+          "pid": 777965,
+          "start": "11847486",
+          "lane": "quack/1",
+          "beats": true
         },
         "pushed": true
       },
