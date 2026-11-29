@@ -1251,7 +1251,15 @@ by hand through `just capped`, `just long start` or that systemd-run line;
   covers (CPU state, an unresolved jump, a BIOS call the prelude lacks, an
   undefined instruction other than a compiler's trap (`udf #255` and the like: a `panic!` and a line of the report), a jump to no code, a summary that returns r4-r11
   or sp changed) fails the lift, naming each, and the build (a
-  `compile_error!` each). `report.txt` lists the soft holes and ends
+  `compile_error!` each). `report.txt` lists the soft holes, then the
+  20 most repeated pure regions over the printed functions, all of which
+  `clones.txt` lists (readable/lift-clone-count, `codegen::native::clones`:
+  each maximal expression tree of a block's IR, pure ops and loads no
+  store separates, and each diamond, a branch whose two arms only load
+  and compute the one register the lift keeps; normalised, inputs `a0`,
+  `a1`… by role and constants kept; by sites x ops, with the functions
+  and each form's first guest address: the candidates for shared helpers,
+  Mirror's task struct lookup first at 1,055 sites), and ends
   with the metrics as `name value` lines (`codegen::native::metrics`):
   lines; functions (lifted, recognised, unrecognised, replaced, with a
   summary hole, four-register without one, bar 0 since `native/lift-params`); callee-saves unproven; hard
