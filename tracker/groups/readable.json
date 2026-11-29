@@ -174,7 +174,8 @@
         "at": "2026-11-29T06:54:44Z",
         "branch": "unit/readable/lift-clone-count",
         "beats": true,
-        "handedBack": "2026-11-29T08:57:28Z"
+        "handedBack": "2026-11-29T08:57:28Z",
+        "pushed": true
       },
       "notes": [
         {
