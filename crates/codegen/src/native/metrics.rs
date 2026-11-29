@@ -169,6 +169,11 @@
 //! name (no bar: it should rise), and `locals_noted`, the variables left a
 //! `// dwarf rN: name` comment instead (barred; `lines` leaves them out).
 //! Both only where the names files give `[locals]` or prototypes.
+//! Register splits (`readable/register-split`, [`super::reg_split`]):
+//! `regs_split`, the register locals printed as a local per web where
+//! that names a web; `reg_webs_added`, the locals those splits added;
+//! `reg_webs_typed`, webs named for the `Ref` type they hold (no bars:
+//! measures).
 //! `lets_named` (`native/lift-let-names`): the values printed as their
 //! own `let` that took a name from what they hold, not `vN` (no bar: it
 //! should rise; [`super::value_names`]); `lets_signed`
@@ -445,6 +450,9 @@ pub const UNBARRED: &[&str] = &[
     "io_named",
     "values_named",
     "locals_named",
+    "regs_split",
+    "reg_webs_added",
+    "reg_webs_typed",
     "lets_named",
     "lets_signed",
     "refs_bound_named",
