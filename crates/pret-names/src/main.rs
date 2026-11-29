@@ -184,6 +184,19 @@ fn run(args: &[String]) -> Result<(), String> {
             names.obj_srcs.insert(format!("{stem}.o"), c);
         }
     }
+    // Each function's other forms (readable/lift-proto-two-forms): the
+    // headers' prototypes of the other function symbols at its address,
+    // pret's two-parameter `GetMonData2` beside DWARF's `GetMonData3`.
+    let mut dbg = dbg;
+    let protos = pret_names::values::read_protos(src);
+    let mut at: BTreeMap<u32, std::collections::BTreeSet<&str>> = BTreeMap::new();
+    for s in syms.iter().filter(|s| s.kind == disc_check::SymKind::Func) {
+        at.entry(s.value & !1).or_default().insert(&s.name);
+    }
+    for (a, f) in dbg.funcs.iter_mut() {
+        let others = at.get(a).into_iter().flatten().filter(|n| **n != f.name);
+        f.forms = others.filter_map(|n| protos.get(*n).cloned()).collect();
+    }
     let from = match &src_dir {
         Some(d) => format!("gbaa {}/ ({}, just c-tests)", d.display(), file(elf)),
         None => source(elf),

@@ -486,6 +486,12 @@ pub struct Holes {
     /// prove it wrong ([`shape`]). Empty with `gbaa-lift
     /// --no-prototype-shapes`: the summaries' shapes alone.
     pub protos: BTreeMap<u32, (u8, u8)>,
+    /// The parameters every form of a function's prototype passes, by
+    /// key, where the names files give it a form passing fewer than the
+    /// rest (`forms`: pret's `GetMonData2` beside `GetMonData3`, r0 and
+    /// r1): a register passed on to it there proves no read
+    /// ([`shape::Forms`]; readable/lift-proto-two-forms).
+    pub proto_forms: shape::Forms,
     /// The wrong-prototype control (`gbaa-lift --plant-proto=KEY`): the
     /// function's prototype, taken unchecked, returns nothing. The native
     /// check must catch it where a caller uses the value.
@@ -12566,6 +12572,7 @@ fn shapes_of(
             |k| holes.standins.contains_key(&k),
             |k| reach.contains(&k),
             proto,
+            &holes.proto_forms,
         ));
     }
     shape::shapes(&nodes)

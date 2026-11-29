@@ -620,6 +620,26 @@ fn main() -> ExitCode {
                         Some((k, (params, results as u8 & 0xf)))
                     })
                     .collect();
+                // A prototype's other forms (pret's two-parameter
+                // GetMonData2 beside GetMonData3): what every form
+                // passes, where one passes fewer (readable/lift-proto-two-forms).
+                holes.proto_forms = map
+                    .functions
+                    .iter()
+                    .filter_map(|(&k, item)| {
+                        let params = |p: &str| {
+                            let name = codegen::saves::proto_name(p)?;
+                            Some(codegen::saves::proto_regs(&map, p, name)?.0)
+                        };
+                        let all = item
+                            .proto
+                            .iter()
+                            .chain(&item.forms)
+                            .filter_map(|p| params(p));
+                        let (every, any) = all.fold((0xf, 0), |(e, a), p| (e & p, a | p));
+                        (!item.forms.is_empty() && every != any).then_some((k, every))
+                    })
+                    .collect();
             }
             if let Some(k) = plant_proto {
                 match holes.protos.get(&k) {
