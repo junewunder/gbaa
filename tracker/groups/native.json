@@ -5371,21 +5371,9 @@
         "by": "fe55b10a",
         "at": "2026-11-29T13:24:32Z",
         "evidence": "Unit test a_stand_ins_names_are_the_lifts passes. fn-check on c-chain-agbcc, holes/fn-check/c-chain-agbcc.toml's frame calling step_world/fill_rect and reading gBodies/gTotalHits by name: 2000 runs same, digest d2890f041e1dbcdc as recorded, interpreter agreed; pass. just lift-check passed; just check passed after merging main (df3fe640). Mirror: pilot's TaskGetNextSlot, TasksExec, IwramMalloc pass fn-check by name (mods 384aa7f); TaskCreate's alignment panic noted on {unit:native/llm-pilot-standins-stale}.",
-        "branch": "unit/native/standin-lift-names",
         "host": "quack",
-        "landing": {
-          "at": "2026-11-29T13:24:32Z",
-          "by": "fe55b10a",
-          "host": "quack",
-          "pid": 777965,
-          "start": "11847486",
-          "beats": true,
-          "session": "fe55b10a-e79e-4eae-8e3c-697e357634ba",
-          "lane": "quack/1"
-        },
-        "pushed": true
-      },
-      "round": "2026-11-28T04:43:50Z"
+        "landed": "2026-11-29T13:31:33Z"
+      }
     },
     {
       "id": "native/cut-callee-shapes",
