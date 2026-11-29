@@ -6,10 +6,10 @@
   "ci": {
     "steps": ["pret-score"],
     "passed": {
-      "commit": "62722b4ffc8670b6bdaa7790f753de1e8dae078f",
-      "at": "2026-11-29T12:23:03Z",
-      "by": "eab04219",
-      "evidence": "pret-score: pret-score 201f499c: leftovers total/median: emerald (14536 fns) reg_locals 143311/7 sp_arith 42255/2 raw_addr 27070/0 labels 29973/0 code_matches 3/0 ptr_copies 31739/1 casts 68552/2; metroid (2543 fns) reg_locals 39435/11 sp_arith 5443/2 raw_addr 6282/0 labels 10476/0 code_matches 38/0 ptr_copies 9393/1 casts 28013/6",
+      "commit": "e102641e374f2af4dc6572b5b79855cb44bd436f",
+      "at": "2026-11-29T13:50:05Z",
+      "by": "cb5052f6",
+      "evidence": "pret-score: pret-score 512d322e: leftovers total/median: emerald (14536 fns) reg_locals 134342/6 sp_arith 42260/2 raw_addr 27153/0 labels 29971/0 code_matches 3/0 ptr_copies 31535/1 casts 68031/2; metroid (2546 fns) reg_locals 39502/11 sp_arith 5453/2 raw_addr 6300/0 labels 10538/0 code_matches 38/0 ptr_copies 9398/1 casts 27919/6",
       "steps": ["pret-score"],
       "done": [
         "readable/leftover-counts",
@@ -21,13 +21,13 @@
         "readable/names-stack-pieces",
         "readable/lift-unread-addr-sums",
         "readable/lift-signed-loads",
-        "readable/lift-signed-registers"
+        "readable/lift-signed-registers",
+        "readable/lift-arm-let-values"
       ],
       "open": [
         "readable/register-split",
         "readable/lift-helper-auto",
         "readable/fnref-struct-fields",
-        "readable/lift-arm-let-values",
         "readable/lift-stack-args",
         "readable/switch-case-names",
         "readable/index-fold-cross-block",
@@ -37,17 +37,7 @@
       "cmds": {
         "pret-score": "9cd464e2b125"
       },
-      "secs": 1354
-    },
-    "running": {
-      "commit": "e102641e374f2af4dc6572b5b79855cb44bd436f",
-      "by": "cb5052f6",
-      "session": "cb5052f6-0bf7-4c3f-aa75-96f4bed47989",
-      "host": "sparkle",
-      "pid": 4138,
-      "start": "126265",
-      "at": "2026-11-29T13:50:05Z",
-      "beats": true
+      "secs": 1732
     }
   },
   "units": [
