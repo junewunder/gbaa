@@ -5,8 +5,17 @@
 //! this pass does: a pass over a function's printed text, after the names
 //! and the `Ref` bindings ([`super::ref_binds`]), like those.
 //!
-//! The variables are the `let w: u32 = e;` of the text (not `mut`: a value
-//! the lift computes once). Declared `i32`, each of its uses prints as:
+//! The variables are the `let w: u32 = e;` of the text, and its register
+//! locals (unit `readable/lift-signed-registers`): a `let mut w: u32 = e;`,
+//! a name of the entries' tuple given a `u32` (`let (mut r4, mut i) =
+//! (s.r[4], 0u32);`, its value `s.r[4] as i32` or `0i32`), and a `u32`
+//! parameter of the body's function, bound again as `i32` after the
+//! entries (`let mut r0: i32 = r0 as i32;`, its `mut` dropped from the
+//! signature: a cast and a line, so it costs two). A `mut` one's every
+//! plain assignment `w = e;` is another right side; one written any other
+//! way (`(a, w) = …`, `[w, a] = …`, `w += 1`, `&mut w`, an assignment its own `;`
+//! doesn't end) or read in a format string stays `u32`. Declared `i32`,
+//! each of its uses prints as:
 //!
 //! - `w as i32` (in parentheses or not): `w`, a cast fewer;
 //! - `w.wrapping_add(k) as i32` (or `_sub`, `k` a literal): the sum in
@@ -16,8 +25,10 @@
 //!   cast keeps the same bits of an `i32` as of a `u32`);
 //! - `w == k` or `w != k` (`k` a literal, the compare's whole operand):
 //!   `k` as an `i32` literal (`v1 == -1`);
-//! - a copy into another such `let` (`let x: u32 = w;`): `w` where both are
-//!   `i32`, else the cast between them;
+//! - a copy into another variable (`let x: u32 = w;`, `x = w;`), or it
+//!   plus a literal (`i = i.wrapping_add(1);`, a loop's step): as it is
+//!   where both are `i32` (the literal as an `i32` one), else the cast
+//!   between them;
 //! - anything else: `(w as u32)`, a cast more (`w as u32` where nothing
 //!   binds tighter around it: an argument, a right side).
 //!
@@ -25,7 +36,7 @@
 //! `w >= 0x10u32`) stays `u32` whatever it would save: it is a `u32` by
 //! what it does.
 //!
-//! Its right side `e` becomes `e as i32`, which costs nothing where `e`
+//! Each right side `e` becomes `e as i32`, which costs nothing where `e`
 //! ends in a cast at least 32 bits wide (`x as i16 as u32` is `x as i16 as
 //! i32`, [`casts::cast`]) or is a literal, saves one where `e` is an `i32`
 //! made `u32` (`((x as i32) >> 16) as u32` is `(x as i32) >> 16`), and
@@ -38,6 +49,12 @@
 //! as a right side, `i32` costs nothing there, `g.val(p)` (the field as C
 //! reads it); everywhere else, and where its let stays `u32`, it prints
 //! `g.get(p)` as any load ([`unmark`]).
+//!
+//! Of the entries' text, which the printer keeps two copies of
+//! ([`super::Entries`]), only the end they share (the tuple) may change:
+//! a variable whose edit would change the rest stays `u32` ([`sign_in`]).
+//! `GBAA_SIGNED_WHY=1` prints to stderr why each variable read signed
+//! stays `u32`: pinned (by what it does) or what it would cost.
 //!
 //! **Each rewrite keeps every bit**: an `i32` and a `u32` of the same bits
 //! convert to each other by `as`, wrapping sums are the same bits in
@@ -109,6 +126,7 @@ struct Edge {
 fn tuple_i32(e: &str) -> (String, i32) {
     let t = e.trim();
     match int_lit(t) {
+        Some(k) if let Some(a) = address(k) => (a, 1),
         Some(k) => {
             let l = lit_i32(k);
             match l.starts_with("i32::") {
@@ -132,25 +150,80 @@ fn tuple_u32(e: &str) -> bool {
 
 /// The right side as `i32`, and the casts that adds (-1 to 1).
 fn rhs_i32(e: &str) -> (String, i32) {
+    let r = rhs_rw(e);
+    (r.text(e), r.cost)
+}
+
+/// A right side's rewrite as `i32`: what goes before and after the bytes
+/// of it that stay (`core`, in `e`), so that an edit inside those (a use
+/// of another variable) still applies; and the casts it adds.
+struct Rw {
+    pre: String,
+    core: (usize, usize),
+    post: String,
+    cost: i32,
+}
+
+impl Rw {
+    fn text(&self, e: &str) -> String {
+        format!("{}{}{}", self.pre, &e[self.core.0..self.core.1], self.post)
+    }
+
+    /// The edits of `span` (whose text is `e`) that make it so, and the
+    /// variables they are for.
+    fn edits(&self, span: (usize, usize), v: usize) -> [(usize, usize, String, Vec<usize>); 2] {
+        let (a, b) = (span.0 + self.core.0, span.0 + self.core.1);
+        [
+            (span.0, a, self.pre.clone(), vec![v]),
+            (b, span.1, self.post.clone(), vec![v]),
+        ]
+    }
+}
+
+/// Where `part` (a slice of `e`) is in it.
+fn at(e: &str, part: &str) -> (usize, usize) {
+    let s = part.as_ptr() as usize - e.as_ptr() as usize;
+    (s, s + part.len())
+}
+
+fn rhs_rw(e: &str) -> Rw {
     let t = e.trim();
+    let keep = |part: &str, pre: &str, post: &str, cost: i32| Rw {
+        pre: pre.to_string(),
+        core: at(e, part),
+        post: post.to_string(),
+        cost,
+    };
+    let whole = |text: String, cost: i32| Rw {
+        pre: text,
+        core: (0, 0),
+        post: String::new(),
+        cost,
+    };
     if super::value_names::one_call(t, MARK) {
-        return (format!("g.val({}", &t[MARK.len()..]), 0);
+        return keep(&t[MARK.len()..], "g.val(", "", 0);
     }
     if let Some(k) = int_lit(t) {
-        return (lit_i32(k), 0);
+        if let Some(a) = address(k) {
+            return whole(a, 1);
+        }
+        return whole(lit_i32(k), 0);
     }
     if let Some((a, ty)) = casts::top_cast(t)
         && matches!(ty, "u32" | "i32" | "u64" | "i64")
     {
         if casts::is_i32(a) {
-            return (casts::unwrap(a).to_string(), -1);
+            return keep(casts::unwrap(a), "", "", -1);
         }
-        return (casts::cast(t, "i32"), 0);
+        return keep(casts::source(t, "i32"), "", " as i32", 0);
     }
     if casts::is_i32(t) {
-        return (t.to_string(), 0);
+        return keep(t, "", "", 0);
     }
-    (format!("{} as i32", operand(t)), 1)
+    match operand(t).len() == t.len() {
+        true => keep(t, "", " as i32", 1),
+        false => keep(t, "(", ") as i32", 1),
+    }
 }
 
 /// `e` as an operand of `as`: in parentheses unless it is one term.
@@ -179,6 +252,12 @@ fn int_lit(t: &str) -> Option<u32> {
         Some(h) => u32::from_str_radix(h, 16).ok(),
         None => t.parse().ok(),
     }
+}
+
+/// An address the names pass may name ([`super::named`], a `u32`
+/// literal it reads) as `i32`: the literal cast.
+fn address(k: u32) -> Option<String> {
+    super::named::addressable(k).then(|| format!("{k:#x}u32 as i32"))
 }
 
 /// The `i32` literal of `k`'s bits.
@@ -223,12 +302,12 @@ pub fn sign_in(text: &str, keep: Option<Keep>) -> Option<(String, usize, Option<
     let assign = |i: usize| punct(i, b'=') && !punct(i + 1, b'=') && !punct(i + 1, b'>');
     // Names bound or written some way this pass doesn't follow: left
     // alone. A closure's or a `for`'s, one assigned with others
-    // (`(a, w) = …`), by an operator (`w += 4`, `w >>= 1`) or lent
+    // (`(a, w) = …`, `[w, a] = …`), by an operator (`w += 4`, `w >>= 1`) or lent
     // (`&mut w`).
     let mut poisoned: BTreeSet<&str> = BTreeSet::new();
     for i in 0..toks.len() {
         let Some(w) = word(i) else {
-            if stmt(i) && punct(i, b'(') {
+            if stmt(i) && (punct(i, b'(') || punct(i, b'[')) {
                 let mut depth = 0i32;
                 let mut j = i;
                 while j < toks.len() {
@@ -825,8 +904,10 @@ fn edits_of(
                 continue;
             }
             let e = &text[d.0..d.1];
-            let t = if tuple { tuple_i32(e).0 } else { rhs_i32(e).0 };
-            edits.push((d.0, d.1, t, vec![v]));
+            match tuple {
+                true => edits.push((d.0, d.1, tuple_i32(e).0, vec![v])),
+                false => edits.extend(rhs_rw(e).edits(d, v)),
+            }
         }
         for u in &var.uses {
             let (s, e, t) = match u {
@@ -1133,8 +1214,24 @@ mod tests {
     }
 
     #[test]
+    fn addresses_stay_u32_literals() {
+        assert_eq!(
+            s(
+                "fn f() {\n    let mut r4: u32 = 0x2023530u32;\n    r4 = ld16(g, r4) as i16 as u32;\n    let c: bool = (r4 as i32) < 0;\n    let d: bool = (r4 as i32) > 2;\n    let e: bool = (r4 as i32) > 3;\n}\n"
+            ),
+            "fn f() {\n    let mut r4: i32 = 0x2023530u32 as i32;\n    r4 = ld16(g, r4 as u32) as i16 as i32;\n    let c: bool = r4 < 0;\n    let d: bool = r4 > 2;\n    let e: bool = r4 > 3;\n}\n"
+        );
+    }
+
+    #[test]
     fn registers_written_otherwise_stay() {
-        for w in ["(r4, r5) = h2(g);", "r4 += 1;", "r4 >>= 1;", "h3(&mut r4);"] {
+        for w in [
+            "(r4, r5) = h2(g);",
+            "[r4, r5] = h2(g)?;",
+            "r4 += 1;",
+            "r4 >>= 1;",
+            "h3(&mut r4);",
+        ] {
             let t = format!(
                 "fn f() {{\n    let (mut r4, mut r5) = (0u32, 0u32);\n    {w}\n    let c: bool = (r4 as i32) < 0;\n    let d: bool = (r4 as i32) > 2;\n}}\n"
             );
