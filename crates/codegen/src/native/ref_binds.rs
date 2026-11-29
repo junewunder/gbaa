@@ -201,13 +201,13 @@ pub fn bind_in(
 }
 
 /// Whether edit `e` changes a byte of `r`, or inserts inside it.
-fn touches(e: &(usize, usize, String), r: (usize, usize)) -> bool {
+pub(super) fn touches(e: &(usize, usize, String), r: (usize, usize)) -> bool {
     e.0 < r.1 && (e.1 > r.0 || (e.0 == e.1 && e.0 > r.0))
 }
 
 /// Where byte `p` goes under `edits` (sorted): an insertion at `p` goes
 /// after it where `start`, else before. `None` inside a replacement.
-fn moved(edits: &[(usize, usize, String)], p: usize, start: bool) -> Option<usize> {
+pub(super) fn moved(edits: &[(usize, usize, String)], p: usize, start: bool) -> Option<usize> {
     let mut q = p as isize;
     for (s, e, t) in edits {
         if *s < p && *e > p {

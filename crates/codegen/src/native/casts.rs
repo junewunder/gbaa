@@ -134,7 +134,7 @@ pub fn is_i32(e: &str) -> bool {
 
 /// What [`cast`] casts: `e`, or what its outer casts to a type at least
 /// as wide as `ty` apply to, as an operand of `as`.
-fn source<'a>(mut e: &'a str, ty: &str) -> &'a str {
+pub fn source<'a>(mut e: &'a str, ty: &str) -> &'a str {
     let (w, _) = int(ty).expect("an integer type");
     while let Some((a, t)) = top_cast(e) {
         match int(t) {
