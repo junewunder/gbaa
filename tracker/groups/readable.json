@@ -182,15 +182,22 @@
       "needs": ["native/lift-pointer-signatures"],
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "22efc9b5",
-        "session": "22efc9b5-27b4-4c33-bc83-0188642b654e",
-        "host": "quack",
-        "pid": 463899,
-        "start": "10865097",
-        "at": "2026-11-29T07:19:07Z",
+        "at": "2026-11-29T08:44:11Z",
+        "evidence": "c9ff298d: ref_results types a returned name by the declaration in scope (read on the depth-indented body); new barred metric returns_addr, 0 on all lift-check programs, Metroid, Emerald. Emerald typed results 33->41, returns_addr 10->0, 600/600 frames. Metroid 600/600, native route 2700 frames 0 differences. just lift-check passed (planted faults caught); just check passed. c-list-agbcc bars +1 from main's index-fold merge (same at 448a6df8 without this change), decision recorded.",
         "branch": "unit/readable/lift-pointer-returns",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-11-29T08:44:11Z",
+          "by": "22efc9b5",
+          "host": "quack",
+          "pid": 463899,
+          "start": "10865097",
+          "beats": true,
+          "session": "22efc9b5-27b4-4c33-bc83-0188642b654e",
+          "lane": "quack/1"
+        }
       },
       "notes": [
         {
