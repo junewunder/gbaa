@@ -14,6 +14,7 @@ Made from each file's frontmatter (`title`, `hook`, `open: true`) by `just memor
 - [Finding why Recovery leaves a ROM's jump unresolved](recovery-unresolved-jump-debugging.md) — jt-check --rom ROM --trace ADDR; widening and frame escapes are the usual causes
 - [Generated-crate builds that hang or outlive their job](generated-crate-gotchas.md) — a name error can look like a 30-minute build; `just long stop` leaves rustc holding the lock; SLP crash on p37
 - [Kirby & the Amazing Mirror: decomp, player struct, scripts](kirby-amazing-mirror.md) — katam matches our ROM; gKirbys at 0x02020EE0; Lua keysRead drives Kirby once stateFn = 0x0803FF65
+- [Measuring a lifter naming or typing change: A/B lifts and the fast loop](lift-naming-ab.md) — same binary twice (one with --no-…), pret-score on each via a games file; C programs lift in seconds with GBAA_UNCAPPED=1; agbcc's DWARF ranges are whole scopes (2026-11-29)
 - [Measuring and profiling the function flow's switches](fnref-switches-how-to-measure.md) — run off and on side by side; eu-stack -i on a line-table build; an empty VAR= is set
 - [mGBA's blending quirks (windows and sprites)](mgba-blend-quirks.md) — with the OBJ window on, mGBA brightens non-target sprites; semi sprites ignore the window's effect bit
 - [pokeemerald's DWARF (locals, types, lines) through gdb](pokeemerald-dwarf.md) — binutils 15.2 rejects agbcc's .debug_abbrev; Fedora gdb reads it (info scope, ptype, info line) (2026-10-26)
