@@ -4746,3 +4746,4 @@
 {"at":"2026-11-29T12:39:04Z","actor":"session","tag":"manual","host":"sparkle","cmd":"add-unit","id":"merge/sparkle-lane1-readable-lift-arm-let-values","text":"new unit: Merge main on sparkle lane 1"}
 {"at":"2026-11-29T12:39:09Z","actor":"loop","tag":"2c24ddd5","host":"sparkle","cmd":"claim","id":"merge/sparkle-lane1-readable-lift-arm-let-values","text":"Merge main on sparkle lane 1: claimed"}
 {"at":"2026-11-29T12:45:41Z","actor":"loop","tag":"eab04219","host":"quack","cmd":"ci-pass","text":"Emerald's lift reads like pret's C: CI passed (pret-score)"}
+{"at":"2026-11-29T12:52:24Z","actor":"loop","tag":"2c24ddd5","host":"sparkle","cmd":"done","id":"merge/sparkle-lane1-readable-lift-arm-let-values","text":"Merge main on sparkle lane 1: done"}
