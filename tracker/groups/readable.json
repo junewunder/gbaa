@@ -337,13 +337,25 @@
       "check": "recorded",
       "needs": ["native/lift-signed-values"],
       "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "cbf39b19",
+        "session": "cbf39b19-53fd-4ae2-b9f6-8cf5cb2d4149",
+        "host": "quack",
+        "pid": 777965,
+        "start": "11847486",
+        "at": "2026-11-29T10:10:45Z",
+        "branch": "unit/readable/lift-signed-registers",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-11-29T10:04:46Z",
           "by": "ace44e8d",
           "text": "From {unit:readable/lift-signed-loads}: signed globals still cast at compares (Ram fields stay u32); a pointer read as both s16* and u16* loses its Ref binding now that i16 differs from u16 (Mirror sprite code, 1 case)."
         }
-      ]
+      ],
+      "round": "2026-11-29T10:10:45Z"
     },
     {
       "id": "readable/lift-arm-let-values",
