@@ -290,7 +290,19 @@
       "detail": "From {unit:native/lift-signed-values} (docs/research/mirror-machine-count.md row 8): Mirror has 5,513 lets compared signed left u32; 5,192 have a u32 right side (mostly g.get of a 32-bit field, a u32 global field), and 3,371 have no other use, so moving the cast to the load is a tie for codegen::native::signed. A typed get/field of an s32, s16 or s8 C field that gives i32 (the prelude's Word for the signed types, from DWARF) makes them free. Done when: Mirror's (name as i32) compares fall, lift-check passes, C programs and a game judged, Mirror's native route 0 differences.",
       "check": "recorded",
       "needs": ["native/lift-signed-values"],
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "ace44e8d",
+        "session": "ace44e8d-0f4f-4588-af9d-3c69eae127a9",
+        "host": "quack",
+        "pid": 777965,
+        "start": "11847486",
+        "at": "2026-11-29T09:02:20Z",
+        "branch": "unit/readable/lift-signed-loads",
+        "beats": true
+      },
+      "round": "2026-11-29T09:02:20Z"
     },
     {
       "id": "readable/lift-signed-registers",
