@@ -27,15 +27,22 @@
       "detail": "Owner (2026-11-28) finish line (docs/factory.md, Goal). A switch compiled to a jump table prints as a load from the table and a match on the code address it loads (match (v21 | 1) { 0x0806d1d5 => … }), nested in labelled blocks. Print it as a match on the switched value with the cases' values, as the compare-tree switch already does. Done when matches on code addresses fall to near 0 in the leftover counts on Emerald, Metroid (held out) doesn't rise, and both native route checks pass.",
       "needs": ["readable/leftover-counts"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "ae87081b",
-        "session": "ae87081b-a2fb-42f2-af01-bb2f4be1d911",
-        "host": "sparkle",
-        "pid": 4138,
-        "start": "126265",
-        "at": "2026-11-29T03:30:39Z",
+        "at": "2026-11-29T04:45:23Z",
+        "evidence": "pret-score on fresh lifts vs out/pret-score/29ba1f58: matches on code addresses Emerald 6372 -> 3, Metroid (held out) 2867 -> 38 (callback calls, not tables); register locals -381/-240, pointer copies +18/+2. route-check --native passes: Emerald 5400 frames, Metroid 2700, 0 differences. lift-check --only c-switch-agbcc/gcc passes; new test lift_jump_cases; just check passes; origin/main already merged.",
         "branch": "unit/readable/jump-table-cases",
-        "beats": true
+        "host": "sparkle",
+        "landing": {
+          "at": "2026-11-29T04:45:23Z",
+          "by": "ae87081b",
+          "host": "sparkle",
+          "pid": 4138,
+          "start": "126265",
+          "beats": true,
+          "session": "ae87081b-a2fb-42f2-af01-bb2f4be1d911",
+          "lane": "sparkle/1"
+        }
       },
       "round": "2026-11-29T03:30:39Z"
     },
