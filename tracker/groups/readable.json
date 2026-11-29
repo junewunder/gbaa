@@ -237,19 +237,8 @@
         "by": "083fa8d0",
         "at": "2026-11-29T11:33:03Z",
         "evidence": "pret-names takes a stack slot from DW_OP_piece entries at fbreg; c-chain-gcc's ctx is a typed Local, its bar lowered. Review fix: every names/c-*-{gcc,agbcc}.toml remade with just c-names (no new slot lines; headers and c-bits line numbers caught up). After merging main (types.rs conflict kept both fns): just check passed, just lift-check passed, 0 differences, every planted fault caught incl. c-chain-gcc --plant-lent.",
-        "branch": "unit/readable/names-stack-pieces",
         "host": "sparkle",
-        "landing": {
-          "at": "2026-11-29T11:33:03Z",
-          "by": "083fa8d0",
-          "host": "sparkle",
-          "pid": 4460,
-          "start": "126779",
-          "beats": true,
-          "session": "083fa8d0-e41a-4bdb-8c40-adb497c48d6a",
-          "lane": "sparkle/2"
-        },
-        "pushed": true
+        "landed": "2026-11-29T11:42:05Z"
       },
       "notes": [
         {
@@ -257,20 +246,7 @@
           "by": "manual",
           "text": "The loop's review asked for fixes before landing (all on the card): - names/ (c-bits-gcc.toml, c-fnptr-gcc.toml, c-heap-gcc.toml, c-jump-gcc.toml, c-list-gcc.toml): the card asks for every names/c-*-gcc.toml to be made again with the new DW_OP_piece reader, but only names/c-chai…"
         }
-      ],
-      "review": {
-        "fixes": 1,
-        "at": "2026-11-29T10:04:14Z",
-        "findings": "- names/ (c-bits-gcc.toml, c-fnptr-gcc.toml, c-heap-gcc.toml, c-jump-gcc.toml, c-list-gcc.toml): the card asks for every names/c-*-gcc.toml to be made again with the new DW_OP_piece reader, but only names/c-chain-gcc.toml was regenerated. The other five still have the old header (\"Written by `just pret-names`\", and no c/<prog>/ source path). Regenerating c-chain-gcc.toml rewrote that header to \"`just c-names`\", so these five were never rerun through the changed pret-names. Any of them could have a local that is only described by DWARF pieces and so now gets a slot, which would leave the committed file out of date. Fix: run `just c-names` for all the gcc C programs (agbcc too if they are stale, at no extra cost) and commit whatever changes. If a slot line appears, run `just lift-check` again and adjust or justify any bar that moves, with a comment in crates/codegen/lift-check.toml. Then update the Evidence to say all the c-*-gcc names files were remade.",
-        "sent": {
-          "evidence": "pret-names reads DW_OP_piece locations as a slot where the stack pieces agree; names/c-chain-gcc.toml remade: frame()'s ctx slot 12. Frame accesses covering a run of whole fields fit (merged str of two s16s, set field by field), so ctx is Local<t::Ctx, 20>, its callees Lent<'_, t::Ctx>; c-chain-gcc lent_locals_untyped 2 -> 1. After merging main (b5cfe414): just lift-check passed, 47 programs 0 differences, every planted fault caught, c-chain-gcc's --plant-lent=0x080003b2 through the typed Lent (frame 47); just check passed. c-list-agbcc bars +1 lines/value_lets, measured at 448a6df8 without this change. Loop review pending.",
-          "by": "246d1166",
-          "host": "sparkle",
-          "branch": "unit/readable/names-stack-pieces",
-          "change": "7d642d7a5aaf6804071053be03940aef4e86a21d"
-        }
-      },
-      "round": "2026-11-29T07:49:21Z"
+      ]
     },
     {
       "id": "readable/fnref-struct-fields",
