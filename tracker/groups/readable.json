@@ -196,14 +196,13 @@
         "branch": "unit/readable/lift-pointer-returns",
         "host": "quack",
         "landing": {
-          "at": "2026-11-29T08:44:11Z",
-          "by": "22efc9b5",
+          "at": "2026-11-29T08:54:47Z",
+          "by": "manual",
           "host": "quack",
-          "pid": 463899,
-          "start": "10865097",
-          "beats": true,
-          "session": "22efc9b5-27b4-4c33-bc83-0188642b654e",
-          "lane": "quack/1"
+          "pid": 777965,
+          "start": "11847486",
+          "lane": "quack/1",
+          "beats": true
         },
         "pushed": true
       },
