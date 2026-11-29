@@ -21,7 +21,12 @@
 //!   there, or the same place in another object of its type (`p + i`).
 //!   An access through `p + i * s`, `s` the size of that array's
 //!   elements or of `p`'s type, prints the element by its index
-//!   (`.idx(i)`, `.add(i)`; [`pointer_indexed`], native/lift-index-names).
+//!   (`.idx(i)`, `.add(i)`; [`pointer_indexed`], native/lift-index-names);
+//!   through `p + i * s + j * s2`, an element of an array inside that one
+//!   too (`.idx(i).idx(j)`, C's `gEvolutionTable[species][i]`;
+//!   readable/index-fold). The sum is followed through subtracts as well
+//!   (`(i << 3) - i`) and the constants added to `p` print in the path,
+//!   not on `p`.
 //!   A word a frame's local slot holds ([`super::frame`]) is what every
 //!   store to the slot stored.
 //! - **Joins.** Over the function's blocks, forwards: a register is
@@ -89,6 +94,10 @@ pub struct Indexed {
     /// The constants added, in the scaled sum or after, less those taken
     /// off (two's complement): where the element is, with the base.
     pub c: u32,
+    /// A second index into an array inside the first's element, and the
+    /// bytes one step of it is (`base + i * s + j * s2 + c`,
+    /// `gEvolutionTable[species][i]`; readable/index-fold).
+    pub j: Option<(ValueId, u32)>,
 }
 
 /// What [`flow`] finds: by block (an index into its `blocks`) and inst,
@@ -228,6 +237,7 @@ pub fn flow_stepped(
                                     i: v,
                                     s,
                                     c: 0,
+                                    j: None,
                                 },
                             );
                         }
@@ -245,7 +255,7 @@ pub fn flow_stepped(
                             _ => None,
                         };
                         if op == BinOp::Add
-                            && let Some(x) = indexed_at(insts, &vt, ValueId(i as u32))
+                            && let Some(x) = index_of(insts, &vt, ValueId(i as u32))
                         {
                             value.insert((b, i), x);
                         }
@@ -285,7 +295,7 @@ pub fn flow_stepped(
                             },
                             _ => None,
                         };
-                        if let Some(x) = indexed_at(insts, &vt, ValueId(i as u32)) {
+                        if let Some(x) = index_of(insts, &vt, ValueId(i as u32)) {
                             value.insert((b, i), x);
                         }
                     }
@@ -295,7 +305,7 @@ pub fn flow_stepped(
                         } else if let Some(p) = &vt[addr.index()] {
                             access.insert((b, i), p.clone());
                             if let Some(x) = stepped_at(insts, &stepped, b, addr)
-                                .or_else(|| indexed_at(insts, &vt, addr))
+                                .or_else(|| index_of(insts, &vt, addr))
                             {
                                 index.insert((b, i), x);
                             }
@@ -321,7 +331,7 @@ pub fn flow_stepped(
                         } else if let Some(p) = &vt[addr.index()] {
                             access.insert((b, i), p.clone());
                             if let Some(x) = stepped_at(insts, &stepped, b, addr)
-                                .or_else(|| indexed_at(insts, &vt, addr))
+                                .or_else(|| index_of(insts, &vt, addr))
                             {
                                 index.insert((b, i), x);
                             }
@@ -478,6 +488,168 @@ fn indexed_at(insts: &[Inst], vt: &[Option<At>], addr: ValueId) -> Option<Indexe
         i,
         s,
         c: c.wrapping_add(k).wrapping_sub(less),
+        j: None,
+    })
+}
+
+/// `addr` as an element ([`Indexed`]): [`indexed_sum`]'s, which follows
+/// the sum further (`(i * 5 + j) * 8` is two indices, `(i * 4 - i) * 4`
+/// one step of 12; readable/index-fold); else [`indexed_at`]'s, whose
+/// index may be a sum of two (`(i + j) * 8`), its base peeled of the
+/// constants added to a typed pointer ([`peel`]).
+fn index_of(insts: &[Inst], vt: &[Option<At>], addr: ValueId) -> Option<Indexed> {
+    indexed_sum(insts, vt, addr).or_else(|| indexed_at(insts, vt, addr).map(|x| peel(insts, vt, x)))
+}
+
+/// `x` with its base the typed pointer the base adds constants to (`p`
+/// for `p + 0x61e`), the constants in `c`: the same address, printed
+/// from `p` (`Ref::<t::View>::new(p).ids().idx(i)`, not
+/// `Ref::<t::View>::to(p.wrapping_add(0x61e), 0x61e).ids().idx(i)`).
+fn peel(insts: &[Inst], vt: &[Option<At>], mut x: Indexed) -> Indexed {
+    while let Some((p, k)) = plus_const(insts, vt, x.base) {
+        x.c = x.c.wrapping_add(k);
+        x.at = vt[p.index()].clone().expect("typed");
+        x.base = p;
+    }
+    x
+}
+
+/// `v` as a typed pointer plus a constant that isn't itself one (two's
+/// complement for one taken off): an add, or Thumb's `adds`/`subs`.
+fn plus_const(insts: &[Inst], vt: &[Option<At>], v: ValueId) -> Option<(ValueId, u32)> {
+    let konst = |x: ValueId| match insts[x.index()].op {
+        Op::Const(c) | Op::Pool(c) if vt[x.index()].is_none() => Some(c),
+        _ => None,
+    };
+    let typed = |x: ValueId| vt[x.index()].is_some();
+    match insts[v.index()].op {
+        Op::Bin(BinOp::Add, a, b) | Op::Adc { a, b, .. }
+            if matches!(insts[v.index()].op, Op::Bin(..))
+                || matches!(insts[v.index()].op, Op::Adc { c, .. } if insts[c.index()].op == Op::Bit(false)) =>
+        {
+            match (konst(a), konst(b)) {
+                (None, Some(k)) if typed(a) => Some((a, k)),
+                (Some(k), None) if typed(b) => Some((b, k)),
+                _ => None,
+            }
+        }
+        Op::Bin(BinOp::Sub, a, b) if typed(a) => Some((a, konst(b)?.wrapping_neg())),
+        Op::Adc { a, b, c } if typed(a) && insts[c.index()].op == Op::Bit(true) => {
+            match insts[b.index()].op {
+                Op::Not(k) => Some((a, konst(k)?.wrapping_neg())),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `x` as a constant plus values scaled by constants, `(c, [(leaf,
+/// s)…])`, through adds, subtracts (Thumb's `a + !b + 1` too), shifts
+/// left and multiplies by constants, `depth` deep: `((i << 3) - i) << 2`
+/// is `i * 28`. A typed constant is a leaf, not a number; a typed
+/// pointer's sums are followed like any other's, down to the pointer.
+/// The same leaf's scales are summed; `None` past four leaves.
+fn affine(
+    insts: &[Inst],
+    vt: &[Option<At>],
+    x: ValueId,
+    depth: u32,
+) -> Option<(u32, Vec<(ValueId, u32)>)> {
+    let leaf = Some((0, vec![(x, 1)]));
+    if depth == 0 {
+        return leaf;
+    }
+    let lin = |y: ValueId| affine(insts, vt, y, depth - 1);
+    let konst = |y: ValueId| match insts[y.index()].op {
+        Op::Const(c) | Op::Pool(c) => Some(c),
+        _ => None,
+    };
+    let sum = |a: ValueId, b: ValueId, neg: bool| {
+        let (ca, mut ta) = lin(a)?;
+        let (cb, tb) = lin(b)?;
+        let m = if neg { u32::MAX } else { 1 };
+        for (l, s) in tb {
+            match ta.iter_mut().find(|(k, _)| *k == l) {
+                Some((_, t)) => *t = t.wrapping_add(s.wrapping_mul(m)),
+                None => ta.push((l, s.wrapping_mul(m))),
+            }
+        }
+        ta.retain(|&(_, s)| s != 0);
+        (ta.len() <= 4).then_some((ca.wrapping_add(cb.wrapping_mul(m)), ta))
+    };
+    let scale = |y: ValueId, k: u32| {
+        let (c, t) = lin(y)?;
+        let t: Vec<_> = t
+            .into_iter()
+            .map(|(l, s)| (l, s.wrapping_mul(k)))
+            .filter(|&(_, s)| s != 0)
+            .collect();
+        Some((c.wrapping_mul(k), t))
+    };
+    match insts[x.index()].op {
+        Op::Const(_) | Op::Pool(_) if vt[x.index()].is_some() => leaf,
+        Op::Const(c) | Op::Pool(c) => Some((c, Vec::new())),
+        Op::Bin(BinOp::Add, a, b) => sum(a, b, false),
+        Op::Bin(BinOp::Sub, a, b) => sum(a, b, true),
+        Op::Adc { a, b, c } => match (&insts[c.index()].op, &insts[b.index()].op) {
+            (Op::Bit(false), _) => sum(a, b, false),
+            (Op::Bit(true), &Op::Not(z)) => sum(a, z, true),
+            _ => leaf,
+        },
+        Op::Shift {
+            kind: armv4t::sem::ShiftType::Lsl,
+            v,
+            amount,
+        } => match konst(amount) {
+            Some(n) if n & 0xff < 32 => scale(v, 1 << (n & 0xff)),
+            _ => leaf,
+        },
+        Op::Bin(BinOp::Mul, a, b) => match (konst(a), konst(b)) {
+            (_, Some(k)) => scale(a, k),
+            (Some(k), _) => scale(b, k),
+            _ => leaf,
+        },
+        _ => leaf,
+    }
+}
+
+/// `addr` as `base + i * s + c`, or `base + i * s + j * s2 + c` (`s >
+/// s2`), from its sum ([`affine`]): one typed pointer, one or two other
+/// values scaled up (by more than nothing, less than half the space),
+/// constants (readable/index-fold). [`element`] finds whether an array
+/// of such elements, and one inside it, is there.
+fn indexed_sum(insts: &[Inst], vt: &[Option<At>], addr: ValueId) -> Option<Indexed> {
+    let (c, terms) = affine(insts, vt, addr, 10)?;
+    let mut base = None;
+    let mut idx = Vec::new();
+    for (v, s) in terms {
+        if vt[v.index()].is_some() {
+            if s != 1 || base.is_some() {
+                return None;
+            }
+            base = Some(v);
+        } else {
+            if matches!(insts[v.index()].op, Op::Const(_) | Op::Pool(_)) || s as i32 <= 0 {
+                return None;
+            }
+            idx.push((v, s));
+        }
+    }
+    let base = base?;
+    idx.sort_by_key(|&(_, s)| std::cmp::Reverse(s));
+    let (i, s, j) = match idx[..] {
+        [(i, s)] => (i, s, None),
+        [(i, s), (j, s2)] if s > s2 => (i, s, Some((j, s2))),
+        _ => return None,
+    };
+    Some(Indexed {
+        base,
+        at: vt[base.index()].clone()?,
+        i,
+        s,
+        c,
+        j,
     })
 }
 
@@ -588,8 +760,15 @@ pub fn pointer(
 /// code's: the base less its offset in its object, the steps to the
 /// element, the element's own offset. As [`pointer`] returns; `None`
 /// where neither fits or it lands on no field.
-pub fn pointer_indexed(t: &Types, x: &Indexed, w: u32, p: &str, i: &str) -> Option<(String, bool)> {
-    pointer_indexed_at(t, x, w, p, i, false)
+pub fn pointer_indexed(
+    t: &Types,
+    x: &Indexed,
+    w: u32,
+    p: &str,
+    i: &str,
+    j: &str,
+) -> Option<(String, bool)> {
+    pointer_indexed_at(t, x, w, p, i, j, false)
 }
 
 /// As [`pointer_indexed`], with `p` the start of the base's object where
@@ -600,9 +779,10 @@ pub fn pointer_indexed_at(
     w: u32,
     p: &str,
     i: &str,
+    j: &str,
     start: bool,
 ) -> Option<(String, bool)> {
-    let (mut e, elem, off, _) = element(t, x, p, i, start)?;
+    let (mut e, elem, off, _) = element(t, x, p, i, j, start)?;
     if off.checked_add(w).is_none_or(|end| end > t.size(&elem)) {
         return None;
     }
@@ -626,12 +806,19 @@ pub fn pointer_indexed_at(
 /// [`pointer_indexed`]'s. `None` where no element fits, the offset is
 /// no field's start, or a step is one byte; or, for a `global` base (a
 /// constant address), where it isn't in an array of such steps.
-pub fn address_indexed(t: &Types, x: &Indexed, global: bool, p: &str, i: &str) -> Option<String> {
+pub fn address_indexed(
+    t: &Types,
+    x: &Indexed,
+    global: bool,
+    p: &str,
+    i: &str,
+    j: &str,
+) -> Option<String> {
     // A byte sum is no element's address.
     if x.s < 2 {
         return None;
     }
-    let (mut e, elem, off, other) = element(t, x, p, i, false)?;
+    let (mut e, elem, off, other) = element(t, x, p, i, j, false)?;
     // A global that isn't an array has no `i`th: an address past it
     // (modern GCC's section anchor plus an offset to another global).
     if global && other {
@@ -686,9 +873,32 @@ fn push_steps(e: &mut String, steps: &[Step]) {
 /// index `i`: its printed `Ref` (an element of the array of `x.s`-byte
 /// elements the base points into, `.idx(i)`, or the `i`th object of the
 /// base's type on from it, `.add(i)`), its type, the offset into it and
-/// whether it is the latter. `start`: `p` is the object's start, not the
-/// base.
+/// whether it is the latter; with a second index `j` ([`Indexed::j`]),
+/// the element of the array of its elements in that one (`.idx(j)`).
+/// `start`: `p` is the object's start, not the base.
 fn element(
+    t: &Types,
+    x: &Indexed,
+    p: &str,
+    i: &str,
+    j: &str,
+    start: bool,
+) -> Option<(String, Ty, u32, bool)> {
+    let (mut e, elem, off, other) = element1(t, x, p, i, start)?;
+    let Some((_, s2)) = x.j else {
+        return Some((e, elem, off, other));
+    };
+    let (to, inner, k, o) = t.array_at(&elem, off, s2).filter(|_| s2 > 1)?;
+    push_steps(&mut e, &to);
+    e.push_str(&match k {
+        0 => format!(".idx({j})"),
+        k => format!(".idx({j}.wrapping_add({k:#x}))"),
+    });
+    Some((e, inner, o, other))
+}
+
+/// [`element`] by the first index alone.
+fn element1(
     t: &Types,
     x: &Indexed,
     p: &str,
@@ -724,8 +934,10 @@ fn element(
         .then(|| t.array_at(&b.ty, (off + back * s) as u32, x.s))
         .flatten();
     match array {
-        // A byte offset into a struct is no element.
-        Some((to, elem, k, o)) if x.s > 1 || to.is_empty() => {
+        // A byte offset into a struct is no element, but where a
+        // constant reaches past its start into an array of bytes in it
+        // (`p->name[i]`, `p + 0x46 + i`; readable/index-fold).
+        Some((to, elem, k, o)) if x.s > 1 || to.is_empty() || off > 0 => {
             push_steps(&mut e, &to);
             e.push_str(&format!(".idx({})", idx(i64::from(k) - back)));
             Some((e, elem, o, false))
@@ -1063,7 +1275,7 @@ fields = [
         let p = |i: usize, w: u32| {
             let x = &f.index[&(0, i)];
             assert_eq!(x.i, ValueId(1));
-            pointer_indexed(&m.types, x, w, "p", "i").map(|(e, named)| {
+            pointer_indexed(&m.types, x, w, "p", "i", "").map(|(e, named)| {
                 assert!(named);
                 e
             })
@@ -1079,7 +1291,7 @@ fields = [
         // A step that is no element's size is no index.
         let mut x = f.index[&(0, 15)].clone();
         x.s = 4;
-        assert_eq!(pointer_indexed(&m.types, &x, 2, "p", "i"), None);
+        assert_eq!(pointer_indexed(&m.types, &x, 2, "p", "i", ""), None);
     }
 
     #[test]
@@ -1120,7 +1332,7 @@ fields = [
         let a = |i: usize, global: bool| {
             let x = &f.value[&(0, i)];
             assert_eq!(x.i, ValueId(1));
-            address_indexed(&m.types, x, global, "p", "i")
+            address_indexed(&m.types, x, global, "p", "i", "")
         };
         assert_eq!(
             a(5, true).as_deref(),
@@ -1144,13 +1356,13 @@ fields = [
         let mut x = f.value[&(0, 5)].clone();
         x.c = 8u32.wrapping_neg();
         assert_eq!(
-            address_indexed(&m.types, &x, true, "p", "i").as_deref(),
+            address_indexed(&m.types, &x, true, "p", "i", "").as_deref(),
             Some("Ref::<[t::Kirby; 4]>::new(p).idx(i.wrapping_sub(0x1)).addr()")
         );
         // `&gKirbys[i + 1].next`: i * 8 + 12.
         x.c = 12;
         assert_eq!(
-            address_indexed(&m.types, &x, true, "p", "i").as_deref(),
+            address_indexed(&m.types, &x, true, "p", "i", "").as_deref(),
             Some("Ref::<[t::Kirby; 4]>::new(p).idx(i.wrapping_add(0x1)).next().addr()")
         );
         // An offset that is no field's start is no field's address.
@@ -1268,16 +1480,147 @@ fields = [
         );
         let x = &f.stepped[&(0, 10)];
         assert_eq!(
-            address_indexed(&m.types, x, false, "r1", "i").as_deref(),
+            address_indexed(&m.types, x, false, "r1", "i", "").as_deref(),
             Some("Ref::<t::Kirby>::new(r1).add(i).addr()")
         );
         let y = &f.index[&(0, 13)];
         assert_eq!((y.base, y.i, y.c), (ValueId(10), ValueId(10), 2));
         assert_eq!(
-            pointer_indexed(&m.types, y, 2, "r1", "i")
+            pointer_indexed(&m.types, y, 2, "r1", "i", "")
                 .map(|(e, _)| e)
                 .as_deref(),
             Some("Ref::<t::Kirby>::new(r1).add(i).pos().y()")
         );
+    }
+
+    fn table_maps() -> Maps {
+        let text = format!(
+            r#"
+[map]
+rom_sha1 = "{SHA}"
+source = "test"
+format = 1
+
+[functions]
+0x08000001 = {{ name = "Mix", size = 16, proto = "void Mix(struct Blender *b, u32 i)" }}
+
+[data]
+0x03000100 = {{ name = "gEvos", size = 160, type = "struct Evo [4][5]" }}
+0x03000200 = {{ name = "gMons", size = 36, type = "struct Mon [3]" }}
+
+[types."struct Evo"]
+kind = "struct"
+size = 8
+fields = [
+  {{ name = "method", off = 0, size = 2, type = "u16" }},
+  {{ name = "target", off = 4, size = 2, type = "u16" }},
+]
+
+[types."struct Mon"]
+kind = "struct"
+size = 12
+fields = [
+  {{ name = "hp", off = 2, size = 2, type = "u16" }},
+]
+
+[types."struct Blender"]
+kind = "struct"
+size = 32
+fields = [
+  {{ name = "state", off = 0, size = 4, type = "u32" }},
+  {{ name = "name", off = 16, size = 8, type = "u8 [8]" }},
+]
+"#
+        );
+        let m = SourceMap::from_texts(SHA, &[&text]).unwrap();
+        Maps {
+            types: m.typed.clone(),
+            locals: m.locals.clone(),
+        }
+    }
+
+    #[test]
+    fn a_sum_of_two_scaled_indices_prints_as_two_elements() {
+        let m = table_maps();
+        // gEvos[r1][r2].target, as (r2 << 3) + ((r1 << 2) + r1 << 3) +
+        // gEvos + 4; gMons[r1].hp, as ((r1 << 2) - r1 << 2) + gMons + 2;
+        // b->name[r2], as b + 0x10 + r2.
+        let lsl = |v: u32, n: u32| {
+            inst(Op::Shift {
+                kind: armv4t::sem::ShiftType::Lsl,
+                v: ValueId(v),
+                amount: ValueId(n),
+            })
+        };
+        let add = |a: u32, b: u32| inst(Op::Bin(BinOp::Add, ValueId(a), ValueId(b)));
+        let b = [
+            inst(Op::Insn(0x0800_0000)),
+            inst(Op::GetReg(Reg(1))),
+            inst(Op::GetReg(Reg(2))),
+            inst(Op::Const(2)),
+            lsl(1, 3),
+            add(4, 1),
+            inst(Op::Const(3)),
+            lsl(5, 6),
+            lsl(2, 6),
+            add(8, 7),
+            inst(Op::Const(0x0300_0100)),
+            add(9, 10),
+            inst(Op::Const(4)),
+            add(11, 12),
+            inst(Op::Load {
+                width: Width::Half,
+                addr: ValueId(13),
+            }),
+            // 15: gMons
+            inst(Op::Bin(BinOp::Sub, ValueId(4), ValueId(1))),
+            lsl(15, 3),
+            inst(Op::Const(0x0300_0202)),
+            add(16, 17),
+            inst(Op::Load {
+                width: Width::Half,
+                addr: ValueId(18),
+            }),
+            // 20: b->name[r2]
+            inst(Op::GetReg(Reg(0))),
+            inst(Op::Const(0x10)),
+            add(20, 21),
+            add(22, 2),
+            inst(Op::Load {
+                width: Width::Byte,
+                addr: ValueId(23),
+            }),
+            inst(Op::Exit(Exit::Jump(ValueId(1)))),
+        ];
+        let f = flow(&m, 0x0800_0001, &[&b], |_, _| Vec::new(), |_, _| None);
+        let p = |i: usize, w: u32| {
+            let x = &f.index[&(0, i)];
+            pointer_indexed(&m.types, x, w, "p", "i", "j").map(|(e, named)| {
+                assert!(named);
+                e
+            })
+        };
+        let x = &f.index[&(0, 14)];
+        assert_eq!((x.i, x.s, x.j), (ValueId(1), 40, Some((ValueId(2), 8))));
+        assert_eq!(
+            p(14, 2).as_deref(),
+            Some("Ref::<[[t::Evo; 5]; 4]>::new(p).idx(i).idx(j).target()")
+        );
+        assert_eq!((f.index[&(0, 19)].i, f.index[&(0, 19)].s), (ValueId(1), 12));
+        assert_eq!(
+            p(19, 2).as_deref(),
+            Some("Ref::<[t::Mon; 3]>::to(p, 0x2).idx(i).hp()")
+        );
+        // The base is the parameter, not its sum with 0x10.
+        let x = &f.index[&(0, 24)];
+        assert_eq!((x.base, x.i, x.s, x.c), (ValueId(20), ValueId(2), 1, 0x10));
+        assert_eq!(
+            p(24, 1).as_deref(),
+            Some("Ref::<t::Blender>::new(p).name().idx(i)")
+        );
+        // At the struct's start, a byte sum is no element.
+        let mut x = f.index[&(0, 24)].clone();
+        x.c = 0;
+        assert_eq!(pointer_indexed(&m.types, &x, 4, "p", "i", ""), None);
     }
 }

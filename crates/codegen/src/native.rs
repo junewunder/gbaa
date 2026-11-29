@@ -6403,7 +6403,7 @@ impl FnPrinter<'_, '_> {
                 })
                 .filter(|((b, _), x)| {
                     let global = konst(insts[*b], x.base).is_some();
-                    fields::address_indexed(&maps.types, x, global, "", "").is_some()
+                    fields::address_indexed(&maps.types, x, global, "", "", "").is_some()
                 })
                 .map(|(k, x)| (key(k), x))
                 .collect(),
@@ -7263,7 +7263,7 @@ impl FnPrinter<'_, '_> {
                     (0..end).all(|i| {
                         !matches!(insts[i].op, Op::GetReg(q) if q.index() == c.reg)
                             || stepped.get(&(*k, i)).is_some_and(|x| {
-                                fields::address_indexed(&maps.types, x, false, "", "").is_some()
+                                fields::address_indexed(&maps.types, x, false, "", "", "").is_some()
                             })
                     })
                 })
@@ -8242,7 +8242,7 @@ impl FnPrinter<'_, '_> {
                             return None;
                         }
                         idx = self.field_idx.get(&(self.cur, i)).filter(|x| {
-                            fields::pointer_indexed(&maps.types, x, width, "", "").is_some()
+                            fields::pointer_indexed(&maps.types, x, width, "", "", "").is_some()
                         });
                         if idx.is_some() {
                             bits = None;
@@ -8269,12 +8269,15 @@ impl FnPrinter<'_, '_> {
                     }
                 };
                 // Through the pointer the address adds a constant to, if
-                // that's in the object: the addition isn't printed.
-                let base = match insts[addr.index()].op {
-                    Op::Bin(BinOp::Add, x, y) if konst(insts, addr).is_none() => {
+                // that's in the object: the addition isn't printed. And
+                // the one that adds a constant to, and so on, while the
+                // constants stay in it (`p + 0x888 + 4` is `p`;
+                // readable/index-fold).
+                let plus = |v: ValueId, off: u32| match insts[v.index()].op {
+                    Op::Bin(BinOp::Add, x, y) if konst(insts, v).is_none() => {
                         match (konst(insts, x), konst(insts, y)) {
-                            (None, Some(c)) if c <= f.off => Some((x, c)),
-                            (Some(c), None) if c <= f.off => Some((y, c)),
+                            (None, Some(c)) if c <= off => Some((x, c)),
+                            (Some(c), None) if c <= off => Some((y, c)),
                             _ => None,
                         }
                     }
@@ -8284,21 +8287,28 @@ impl FnPrinter<'_, '_> {
                         if named && matches!(insts[c.index()].op, Op::Bit(false)) =>
                     {
                         match (konst(insts, a), konst(insts, b)) {
-                            (None, Some(c)) if c <= f.off => Some((a, c)),
-                            (Some(c), None) if c <= f.off => Some((b, c)),
+                            (None, Some(c)) if c <= off => Some((a, c)),
+                            (Some(c), None) if c <= off => Some((b, c)),
                             _ => None,
                         }
                     }
                     _ => None,
                 };
-                let (base, ix) = match idx {
-                    Some(x) => (Some((x.base, 0)), Some(x.i)),
-                    None => (base, None),
+                let mut base = plus(addr, f.off);
+                while let Some((x, c)) = base
+                    && let Some((y, d)) = plus(x, f.off - c)
+                {
+                    base = Some((y, c + d));
+                }
+                let (base, ix, ix2) = match idx {
+                    Some(x) => (Some((x.base, 0)), Some(x.i), x.j.map(|(j, _)| j)),
+                    None => (base, None, None),
                 };
                 Some(HeapRef {
                     f,
                     base,
                     idx: ix,
+                    idx2: ix2,
                     named,
                     bits: bits.filter(|_| named),
                     fold: None,
@@ -9452,8 +9462,9 @@ impl FnPrinter<'_, '_> {
                     None => (self.val(x.base), self.val(ix), false),
                 },
             };
+            let j = x.j.map_or(String::new(), |(j, _)| self.val(j));
             let (e, whole) =
-                fields::pointer_indexed_at(&maps.types, x, r.f.width as u32, &p, &ix, start)
+                fields::pointer_indexed_at(&maps.types, x, r.f.width as u32, &p, &ix, &j, start)
                     .expect("checked when the access was found");
             self.soft.named_index += 1;
             if whole {
@@ -9641,6 +9652,7 @@ impl FnPrinter<'_, '_> {
         let callers = self.callers_off(i).is_some();
         let base = refs[i].and_then(|r| r.base).map(|(b, _)| b);
         let idx = refs[i].and_then(|r| r.idx);
+        let idx2 = refs[i].and_then(|r| r.idx2);
         let fold = refs[i].and_then(|r| r.fold);
         // A holes file's `[[open_bus]]` load prints over its address
         // alone, whatever else would name it.
@@ -9676,14 +9688,20 @@ impl FnPrinter<'_, '_> {
             // variable, not the pointer's read ([`FnPrinter::field_ptr`]).
             Op::Load { .. } if idx.is_some() && self.stepped_access(i) => Vec::new(),
             Op::Store { value, .. } if idx.is_some() && self.stepped_access(i) => vec![value],
-            Op::Load { .. } if base.is_some() => base.into_iter().chain(idx).collect(),
-            Op::Store { value, .. } if base.is_some() => {
-                base.into_iter().chain(idx).chain([value]).collect()
-            }
+            Op::Load { .. } if base.is_some() => base.into_iter().chain(idx).chain(idx2).collect(),
+            Op::Store { value, .. } if base.is_some() => base
+                .into_iter()
+                .chain(idx)
+                .chain(idx2)
+                .chain([value])
+                .collect(),
             _ if let Some(f) = &conds[i] => f.uses.clone(),
             // An element's address by name: its pointer and index, over
             // a narrowing form's sum.
-            _ if let Some(x) = self.elem_addr.get(&(self.cur, i)) => vec![x.base, x.i],
+            _ if let Some(x) = self.elem_addr.get(&(self.cur, i)) => [x.base, x.i]
+                .into_iter()
+                .chain(x.j.map(|(j, _)| j))
+                .collect(),
             _ if let Some((x, f)) = forms[i] => [x].into_iter().chain(f.others()).collect(),
             Op::Exit(_) if let Some(Some(r)) = self.blind.get(i) => r.clone(),
             ref op => op.operands(),
@@ -9945,7 +9963,7 @@ impl FnPrinter<'_, '_> {
         let (x, p, ix) = self.ptr_reads.get(&(self.cur, i))?;
         let maps = self.holes.fields.as_deref()?;
         Some(
-            fields::address_indexed(&maps.types, x, false, p, ix)
+            fields::address_indexed(&maps.types, x, false, p, ix, "")
                 .expect("checked when the pointer was found"),
         )
     }
@@ -9956,7 +9974,15 @@ impl FnPrinter<'_, '_> {
         let x = self.elem_addr.get(&(self.cur, i))?;
         let maps = self.holes.fields.as_deref()?;
         let global = konst(&self.f.blocks[&self.cur].block.insts, x.base).is_some();
-        fields::address_indexed(&maps.types, x, global, &self.val(x.base), &self.val(x.i))
+        let j = x.j.map_or(String::new(), |(j, _)| self.val(j));
+        fields::address_indexed(
+            &maps.types,
+            x,
+            global,
+            &self.val(x.base),
+            &self.val(x.i),
+            &j,
+        )
     }
 
     /// Value `x` where an operand goes: its name, or its inlined
@@ -11832,6 +11858,9 @@ struct HeapRef {
     /// A named access's index, the base then the typed pointer it is
     /// added to scaled ([`fields::Indexed`]; native/lift-index-names).
     idx: Option<ValueId>,
+    /// Its second index, into an array in the first's element
+    /// ([`fields::Indexed::j`]; readable/index-fold).
+    idx2: Option<ValueId>,
     /// A named access's bitfield, by its bits ([`bitfields`]).
     bits: Option<(u32, u32)>,
     /// A named store printed as `g.set_bits(..)` with its load.
