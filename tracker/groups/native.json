@@ -5201,24 +5201,10 @@
       "uses": ["heavy"],
       "priority": 74,
       "record": {
-        "state": "done",
-        "by": "9486fbc6",
-        "checker": "verifier-acf3a603",
-        "at": "2026-11-29T07:33:20Z",
-        "evidence": "Final head 6d4218c0 (main 448a6df8 merged, nothing newer). just lift-check passed on ce984f12 (only a doc line differs to 6d4218c0); just check passed on 6d4218c0. c-fnptr-gcc fn_keys_left 0 (bar 4->0). Metroid dense fn_keys_left 152 (private bar 331->152, mods ed257f0), route-check --native --dense units/metroid-native.toml 2700 frames pass. c-list 4/4 held by kActs through gPool's one object cell: {unit:readable/fnref-struct-fields}. c-list-agbcc lines 583->584, value_lets 146->147 rebarred: main's index-fold lifter gives those alone (identical output, built and compared). Verifier subagent: PASS on all six items.",
-        "branch": "unit/native/fnref-dense-keys-left",
-        "host": "sparkle",
-        "landing": {
-          "at": "2026-11-29T07:33:20Z",
-          "by": "9486fbc6",
-          "host": "sparkle",
-          "pid": 4460,
-          "start": "126779",
-          "beats": true,
-          "session": "9486fbc6-150f-4beb-bda7-6f3099ec89ea",
-          "lane": "sparkle/2"
-        },
-        "pushed": true
+        "state": "blocked",
+        "why": "the loop's review asked for fixes a second time, so it waits for the overseer rather than going round again: - Metroid's dense build was measured and route-checked on an older head than the one that would land. The mods commit ed257f0 that lowers Metroid's private bar from 331 to 152 says \"measured at gbaa 149dc822\". After that, the branch merged origin/main again at 132cf8fd, which brought in main's lift…",
+        "by": "manual",
+        "at": "2026-11-29T07:43:10Z"
       },
       "notes": [
         {
@@ -5238,15 +5224,15 @@
         }
       ],
       "review": {
-        "fixes": 1,
-        "at": "2026-11-27T22:25:05Z",
-        "findings": "- The card's 'Done when' says `just lift-check` must be green on the tree that lands, but the head that would land (adafa5ae) was never checked. The Evidence says so itself: \"full lift-check not rerun on adafa5ae\". `just check` wasn't rerun there either; its last run was on 1bac55f5. adafa5ae merges in main's lifter change, Lifted values keep their sign ({unit:native/lift-signed-values}). The two changes interact: the combined lifter gives native-entry-jump 324 casts, while the branch alone gives 306 and main alone gives 323 (crates/codegen/lift-check.toml:4452-4455). So the combined lifter's output differs from both sides, and `just lift-metrics` alone doesn't show that the dense routes, the planted faults or the fn_keys_left bars still pass. Earlier reviews found the same gap twice, on 016bdd65 and again on 136d51ab. Fix: on adafa5ae or a later head, run `just lift-check` to completion as a long job, then run `just check`. Record the head and both results in the Evidence. If a bar moves because the two changes interact, rebar it in crates/codegen/lift-check.toml with a comment giving the old value, the new value and the cause, then rerun. If Metroid's fn_keys_left differs from 152 (measured on 1bac55f5's lifter), rerun the Metroid dense measurement and `route-check --native --dense` on units/metroid-native.toml, and record the new numbers. If main moves again before landing, repeat this on the final merge head rather than carrying forward results from an earlier head.",
+        "fixes": 2,
+        "at": "2026-11-29T07:43:10Z",
+        "findings": "- Metroid's dense build was measured and route-checked on an older head than the one that would land. The mods commit ed257f0 that lowers Metroid's private bar from 331 to 152 says \"measured at gbaa 149dc822\". After that, the branch merged origin/main again at 132cf8fd, which brought in main's lifter change that prints address arithmetic into a typed array as indexing ({unit:readable/index-fold}, 448a6df8). That change moves lifter output: it is why c-list-agbcc's lines and value_lets bars were rebarred in ce984f12. `just lift-check` doesn't lift Metroid, so it didn't cover this. The Evidence calls 6d4218c0 the final head but carries Metroid's fn_keys_left 152 and its 2700-frame `route-check --native --dense` pass forward from 149dc822. The earlier review asked for exactly this to be repeated if main moved again. Fix: on 6d4218c0, or whatever the final merge head is, rerun Metroid's `--fn-ids dense` lift as a `just long` job and run `route-check --native --dense` on units/metroid-native.toml. If fn_keys_left differs from 152, update mods/metroid's bar with the old value, the new value and the cause, and update the Metroid number in docs/native-stage-b.md:170. Record the head and both results in the Evidence.\n- The card says to lower Metroid's measured count and say what holds the rest. The Evidence and docs/native-stage-b.md:170 give only the number (\"Metroid 152\"). For the old 326 the card gave a breakdown: words not proven, code constants not proven, and proven words of functions that also have an unproven word. Nothing like that is given for the 152 that remain. Fix: from the final-head Metroid dense lift's OUT/report.txt, group the remaining keys by why they aren't proven. memory/fnref-keys-left-trace.md has the grep for this. Put the breakdown in the Evidence, e.g. N words not proven by reason, M code constants, K proven words held by an unproven sibling, and name the main cause of each. Keep game-derived detail such as function names and addresses in the private mods repo or the tracker, not in the public doc.",
         "sent": {
-          "evidence": "Review fix done: just lift-check passed to the end on 136d51ab and on 1bac55f5 (each later main merged; native-entry-jump bars took main's side, --lower-bars lowered 3 each time); just check passed on 038013a9 and 1bac55f5. Metroid on 1bac55f5's lifter: fn_keys_left 152 (was 331), fn_words_not_proven 125, dense build passes route-check --native --dense on units/metroid-native.toml, 2700 frames, 0 differences. c-fnptr-gcc fn_keys_left 0; c-list-agbcc/gcc 4 and 4, held by kActs read back through gPool's one object cell, filed as {unit:native/fnref-struct-fields}. Final head adafa5ae merges main's lift-signed-values: casts on native-entry-jump 324 against main's 323, raised with cause in the toml; lift-metrics 0 over, 0 under there; full lift-check not rerun on adafa5ae.",
-          "by": "691120b3",
-          "host": "quack",
+          "evidence": "Final head 6d4218c0 (main 448a6df8 merged, nothing newer). just lift-check passed on ce984f12 (only a doc line differs to 6d4218c0); just check passed on 6d4218c0. c-fnptr-gcc fn_keys_left 0 (bar 4->0). Metroid dense fn_keys_left 152 (private bar 331->152, mods ed257f0), route-check --native --dense units/metroid-native.toml 2700 frames pass. c-list 4/4 held by kActs through gPool's one object cell: {unit:readable/fnref-struct-fields}. c-list-agbcc lines 583->584, value_lets 146->147 rebarred: main's index-fold lifter gives those alone (identical output, built and compared). Verifier subagent: PASS on all six items.",
+          "by": "9486fbc6",
+          "host": "sparkle",
           "branch": "unit/native/fnref-dense-keys-left",
-          "change": "898e430bcb4b15ec0d7b2b73636833a4dd27f71e"
+          "change": "50afd6a4ac27a7ee1f83a8d5ea5bc6b350d86940"
         }
       },
       "round": "2026-11-27T12:01:49Z"
