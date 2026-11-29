@@ -176,7 +176,8 @@
 //! own `let` that took a name from what they hold, not `vN` (no bar: it
 //! should rise; [`super::value_names`]); `lets_signed`
 //! (`native/lift-signed-values`), the `let`s declared `i32` where that
-//! saves casts (no bar; [`super::signed`]).
+//! saves casts, and the register locals and parameters
+//! (`readable/lift-signed-registers`) (no bar; [`super::signed`]).
 //! Pointer variables (`native/lift-pointer-types`, [`super::ref_binds`]):
 //! `refs_bound_named` and `refs_bound_proven`, the parameters and `let`s
 //! declared the `Ref<T>` their accesses make of them, by where `T` came
