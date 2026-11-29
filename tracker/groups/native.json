@@ -5987,16 +5987,17 @@
       "priority": 69,
       "record": {
         "state": "claimed",
-        "by": "721da0aa",
-        "session": "721da0aa-bdd0-4ca2-9e84-fd3410cea632",
+        "by": "e667361b",
+        "session": "e667361b-2475-47d1-b379-d2522e7a408a",
         "host": "quack",
-        "pid": 1073567,
-        "start": "1755112",
-        "at": "2026-11-28T04:43:46Z",
+        "pid": 463899,
+        "start": "10865097",
+        "at": "2026-11-29T06:07:35Z",
         "branch": "unit/native/lift-for-ram-bounds-games",
-        "beats": true,
+        "resumed": "721da0aa",
+        "prevSession": "721da0aa-bdd0-4ca2-9e84-fd3410cea632",
         "pushed": true,
-        "ended": "2026-11-28T05:34:37Z"
+        "beats": true
       },
       "notes": [
         {
