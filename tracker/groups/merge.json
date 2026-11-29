@@ -960,19 +960,7 @@
         "by": "d5d985f2",
         "at": "2026-11-29T10:45:56Z",
         "evidence": "Merged origin/main into unit/readable/register-split (commit 505d8e86): commands.md keeps both clauses; lift-check.toml lines bars set to the merged measures, just lift-metrics 0 over/0 under; just check passed (exit 0).",
-        "branch": "unit/readable/register-split",
-        "host": "quack",
-        "landing": {
-          "at": "2026-11-29T10:45:56Z",
-          "by": "d5d985f2",
-          "host": "quack",
-          "pid": 464490,
-          "start": "10865730",
-          "beats": true,
-          "session": "d5d985f2-3b7c-4b92-94c8-6875cd20c8e9",
-          "lane": "quack/2"
-        },
-        "pushed": true
+        "host": "quack"
       },
       "round": "2026-11-29T10:36:33Z"
     }
