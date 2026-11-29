@@ -295,6 +295,11 @@
       "check": "recorded",
       "needs": ["readable/index-fold"],
       "uses": ["heavy"]
+    },
+    {
+      "id": "readable/ref-through-copies",
+      "title": "A register local made a Ref only through its copies is typed",
+      "uses": ["heavy"]
     }
   ]
 }
