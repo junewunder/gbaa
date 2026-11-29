@@ -5974,15 +5974,22 @@
       "uses": ["heavy"],
       "priority": 69,
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "e59b0e10",
-        "session": "e59b0e10-ec09-4097-9c33-d7315c08b858",
-        "host": "sparkle",
-        "pid": 4460,
-        "start": "126779",
-        "at": "2026-11-29T11:42:10Z",
+        "at": "2026-11-29T13:30:02Z",
+        "evidence": "Review fix made: loaded_bound joins each complete pointer-call site's callees (RamWrites::via, by site), else any; the for proof takes such a call in a round. Test a_round_calling_through_a_pointer_stores_its_callees_writes (callee storing the bound: loop; elsewhere: for). At e52dd96b (main 6f56329a merged): Metroid loops_not_for 436 (main) -> 416, loops_for 260 -> 280, bar 440 -> 416; Emerald 3211 -> 3196, loops_for 1172 -> 1187, bar lowered (mods b7a3608, 22fc454). Both lifts 600 of 600 frames; native routes Metroid 2700 and Emerald 5400 frames, 0 differences. Bars over on both games equal main's own lift. just lift-check passed; just check passed before and after merging main 9a780a00. Emerald's IRQ push is {unit:native/lift-for-irq-mode-stack}'s.",
         "branch": "unit/native/lift-for-ram-bounds-games",
-        "beats": true
+        "host": "sparkle",
+        "landing": {
+          "at": "2026-11-29T13:30:02Z",
+          "by": "e59b0e10",
+          "host": "sparkle",
+          "pid": 4460,
+          "start": "126779",
+          "beats": true,
+          "session": "e59b0e10-ec09-4097-9c33-d7315c08b858",
+          "lane": "sparkle/2"
+        }
       },
       "notes": [
         {
