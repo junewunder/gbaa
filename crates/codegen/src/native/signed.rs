@@ -44,6 +44,7 @@
 //! either, and each use reads the type it read before.
 
 use super::casts;
+use super::ref_binds::{self, Keep};
 use super::value_names::{Tok, tokens};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -67,21 +68,66 @@ enum Use {
     Same,
     /// `w == k` or `w != k` (`k` a literal: its bytes): `k` as an `i32`.
     Eq(usize, usize, String),
-    /// The whole right side of another variable (its index).
-    Copy(usize),
+    /// The whole of a value given to another variable, or it plus a
+    /// literal (an [`Edge`]).
+    Copy,
     /// Anything else: the word's bytes and whether it needs parentheses.
     Other(usize, usize, bool),
 }
 
-/// One `let w: u32 = e;`.
+/// One variable: a `let w: u32 = e;`, a `let mut w: u32 = e;`, or a name
+/// of a tuple `let (mut r4, mut r5) = (s.r[4], 0u32);`, with its plain
+/// assignments (`w = e;`) where it is `mut`.
 #[derive(Debug)]
 struct Var {
     name: String,
-    /// The `u32` type's bytes.
-    ty: (usize, usize),
-    /// Its right side's bytes.
-    rhs: (usize, usize),
+    /// The `u32` type's bytes (`None` in a tuple, typed by its value).
+    ty: Option<(usize, usize)>,
+    mutable: bool,
+    /// Each value it is given: its bytes, and whether it is a tuple's.
+    defs: Vec<((usize, usize), bool)>,
+    /// A parameter: bound again as `i32` where it is (`let r0: i32 = r0
+    /// as i32;`), its `mut` (the bytes to its name) dropped.
+    param: Option<Option<(usize, usize)>>,
     uses: Vec<Use>,
+}
+
+/// A value given to a variable that is another variable, or one plus a
+/// literal: `dst = src;` or `dst = src.wrapping_add(k);`.
+#[derive(Debug)]
+struct Edge {
+    src: usize,
+    dst: usize,
+    /// The value's bytes.
+    span: (usize, usize),
+    /// `wrapping_add` or `wrapping_sub`, and `k`.
+    sum: Option<(String, u32)>,
+}
+
+/// A tuple's value as `i32`, and the casts that adds: a literal keeps its
+/// suffix (`0u32` is `0i32`), anything else (`s.r[4]`) is cast.
+fn tuple_i32(e: &str) -> (String, i32) {
+    let t = e.trim();
+    match int_lit(t) {
+        Some(k) => {
+            let l = lit_i32(k);
+            match l.starts_with("i32::") {
+                true => (l, 0),
+                false => (format!("{l}i32"), 0),
+            }
+        }
+        None => (format!("{} as i32", operand(t)), 1),
+    }
+}
+
+/// A tuple's value this pass may type: a `u32` literal or a register of
+/// the entry's `Regs` (`s.r[4]`).
+fn tuple_u32(e: &str) -> bool {
+    let t = e.trim();
+    (t.ends_with("u32") && int_lit(t).is_some())
+        || t.strip_prefix("s.r[")
+            .and_then(|r| r.strip_suffix(']'))
+            .is_some_and(|n| n.parse::<u8>().is_ok())
 }
 
 /// The right side as `i32`, and the casts that adds (-1 to 1).
@@ -149,7 +195,17 @@ const SAME: [&str; 5] = ["u8", "i8", "u16", "i16", "u32"];
 /// casts as `i32` declared so, and how many there are. `None` where it
 /// can't tell how the text binds its names.
 pub fn sign(text: &str) -> Option<(String, usize)> {
+    sign_in(text, None).map(|(t, n, _)| (t, n))
+}
+
+/// [`sign`], leaving `keep.frozen` as it is (a variable whose edit would
+/// change it stays `u32`) and giving where `keep.track` went: the
+/// entries' bytes, of which the printer keeps two copies
+/// ([`super::Entries`]) and only their common end (the register locals'
+/// tuple) may change.
+pub fn sign_in(text: &str, keep: Option<Keep>) -> Option<(String, usize, Option<(usize, usize)>)> {
     let toks = tokens(text)?;
+    let after = keep.map_or(0, |k| k.track.1);
     let word = |i: usize| match toks.get(i) {
         Some(&(Tok::Word(s, e), _)) => Some(&text[s..e]),
         _ => None,
@@ -161,25 +217,178 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
         Some(&(_, s)) => s + 1,
         None => text.len(),
     };
-    // Names bound some way this pass doesn't follow: left alone.
+    // A statement starts at token `i`.
+    let stmt = |i: usize| i == 0 || punct(i - 1, b';') || punct(i - 1, b'{') || punct(i - 1, b'}');
+    // An assignment's `=` at token `i` (not `==`, `<=`, `!=`, `=>`).
+    let assign = |i: usize| punct(i, b'=') && !punct(i + 1, b'=') && !punct(i + 1, b'>');
+    // Names bound or written some way this pass doesn't follow: left
+    // alone. A closure's or a `for`'s, one assigned with others
+    // (`(a, w) = …`), by an operator (`w += 4`, `w >>= 1`) or lent
+    // (`&mut w`).
     let mut poisoned: BTreeSet<&str> = BTreeSet::new();
     for i in 0..toks.len() {
+        let Some(w) = word(i) else {
+            if stmt(i) && punct(i, b'(') {
+                let mut depth = 0i32;
+                let mut j = i;
+                while j < toks.len() {
+                    match toks[j].0 {
+                        Tok::Punct(b'(' | b'[' | b'{') => depth += 1,
+                        Tok::Punct(b')' | b']' | b'}') => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                    j += 1;
+                }
+                if assign(j + 1) {
+                    poisoned.extend((i..j).filter_map(word));
+                }
+            }
+            continue;
+        };
+        let op = |k: usize| {
+            [b'+', b'-', b'*', b'/', b'%', b'^', b'|', b'&']
+                .iter()
+                .any(|&c| punct(k, c))
+        };
+        let shift = |k: usize| {
+            (punct(k, b'>') && punct(k + 1, b'>')) || (punct(k, b'<') && punct(k + 1, b'<'))
+        };
+        if (i > 0 && word(i - 1) == Some("for"))
+            || (i > 0 && punct(i - 1, b'|') && (punct(i + 1, b'|') || punct(i + 1, b',')))
+            || (i > 1 && word(i - 1) == Some("mut") && punct(i - 2, b'&'))
+            || (op(i + 1) && assign(i + 2))
+            || (shift(i + 1) && assign(i + 3))
+        {
+            poisoned.insert(w);
+        }
+    }
+    // A name read in a format string (`"{r0}"`), which this pass can't
+    // see: its type would change what it prints.
+    for i in 0..toks.len() {
         if let Some(w) = word(i)
-            && ((i > 0 && word(i - 1) == Some("for"))
-                || (i > 0 && punct(i - 1, b'|') && (punct(i + 1, b'|') || punct(i + 1, b','))))
+            && (text.contains(&format!("{{{w}}}")) || text.contains(&format!("{{{w}:")))
         {
             poisoned.insert(w);
         }
     }
     let mut vars: Vec<Var> = Vec::new();
+    // The body's function: the last `fn` before `after` (the entries'
+    // end), else the first; its `u32` parameters are variables from
+    // token `rebind` (the line after its `{`, or `after` if that is
+    // later), where they are bound again.
+    let fns: Vec<usize> = (0..toks.len())
+        .filter(|&i| word(i) == Some("fn") && word(i + 1).is_some() && punct(i + 2, b'('))
+        .collect();
+    let body_fn = fns
+        .iter()
+        .rev()
+        .find(|&&i| start(i) < after)
+        .or(fns.first())
+        .copied();
+    let mut params: Vec<(String, usize)> = Vec::new();
+    let mut rebind = usize::MAX;
+    let mut rebind_tok = usize::MAX;
+    if let Some(f) = body_fn {
+        let mut depth = 0i32;
+        let mut close = f + 2;
+        while close < toks.len() {
+            match toks[close].0 {
+                Tok::Punct(b'(' | b'[' | b'{') => depth += 1,
+                Tok::Punct(b')' | b']' | b'}') => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+            close += 1;
+        }
+        let open = (close..toks.len()).find(|&k| punct(k, b'{'));
+        if let Some(open) = open {
+            let b = start(open) + 1;
+            rebind = text[b..].find('\n').map_or(b, |n| b + n + 1);
+            if rebind < after {
+                rebind = after;
+            }
+            rebind_tok = (open..toks.len())
+                .find(|&k| start(k) >= rebind)
+                .unwrap_or(toks.len());
+            let mut k = f + 3;
+            while k < close {
+                let m = word(k) == Some("mut");
+                let n = k + usize::from(m);
+                if let Some(name) = word(n)
+                    && punct(n + 1, b':')
+                    && word(n + 2) == Some("u32")
+                    && (punct(n + 3, b',') || n + 3 == close)
+                    && !poisoned.contains(name)
+                {
+                    vars.push(Var {
+                        name: name.to_string(),
+                        ty: None,
+                        mutable: m,
+                        defs: Vec::new(),
+                        param: Some(m.then(|| (start(k), start(n)))),
+                        uses: Vec::new(),
+                    });
+                    params.push((name.to_string(), vars.len() - 1));
+                }
+                // On to the next parameter.
+                let mut d = 0i32;
+                while k < close && !(d == 0 && punct(k, b',')) {
+                    match toks[k].0 {
+                        Tok::Punct(b'(' | b'[' | b'{' | b'<') => d += 1,
+                        Tok::Punct(b')' | b']' | b'}' | b'>') => d -= 1,
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                k += 1;
+            }
+        }
+    }
     // Each open brace group's bindings (`None`: a name bound otherwise,
     // which hides an outer variable of that name).
     let mut frames: Vec<Vec<(String, Option<usize>)>> = vec![Vec::new()];
     let mut pending: Vec<(String, Option<usize>, usize)> = Vec::new();
     // Each use: the variable and the word's token.
     let mut uses: Vec<(usize, usize)> = Vec::new();
+    let mut pinned: BTreeSet<usize> = BTreeSet::new();
+    // The `;` at the depth of token `k`, or `None` where its group closes
+    // first.
+    let semi = |k: usize| {
+        let mut depth = 0i32;
+        let mut m = k;
+        while m < toks.len() {
+            match toks[m].0 {
+                Tok::Punct(b'{' | b'(' | b'[') => depth += 1,
+                Tok::Punct(b'}' | b')' | b']') => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return None;
+                    }
+                }
+                Tok::Punct(b';') if depth == 0 => return Some(m),
+                _ => {}
+            }
+            m += 1;
+        }
+        None
+    };
+    let lookup = |frames: &[Vec<(String, Option<usize>)>], w: &str| {
+        frames
+            .iter()
+            .rev()
+            .find_map(|f| f.iter().rev().find(|(n, _)| n == w).map(|b| b.1))
+    };
     let mut i = 0;
     while i < toks.len() {
+        if i == rebind_tok {
+            let f = frames.last_mut()?;
+            f.extend(params.drain(..).map(|(n, v)| (n, Some(v))));
+        }
         match toks[i].0 {
             Tok::Punct(b'{') => frames.push(Vec::new()),
             Tok::Punct(b'}') => {
@@ -200,18 +409,45 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
             }
             Tok::Word(..) if word(i) == Some("let") => {
                 let mut j = i + 1;
-                if word(j) == Some("mut") {
+                let mutable = word(j) == Some("mut");
+                if mutable {
                     j += 1;
                 }
                 let d = frames.len() - 1;
                 if punct(j, b'(') || punct(j, b'[') {
-                    // A tuple or an array: each name in it hides an outer one.
+                    // A tuple or an array: each name in it hides an outer
+                    // one; a tuple of `mut` names given `u32`s, each a
+                    // variable.
                     let mut k = j;
                     while k < toks.len() && !punct(k, b'=') {
-                        if let Some(w) = word(k).filter(|w| *w != "mut") {
-                            pending.push((w.to_string(), None, d));
-                        }
                         k += 1;
+                    }
+                    let names = tuple_names(&toks, text, j, k);
+                    let vals = names.as_ref().and_then(|_| tuple_vals(&toks, k + 1));
+                    match (names, vals) {
+                        (Some(ns), Some(vs)) if ns.len() == vs.len() => {
+                            for ((n, m), v) in ns.into_iter().zip(vs) {
+                                let typed =
+                                    m && !poisoned.contains(n) && tuple_u32(&text[v.0..v.1]);
+                                let x = typed.then(|| {
+                                    vars.push(Var {
+                                        name: n.to_string(),
+                                        ty: None,
+                                        mutable: true,
+                                        defs: vec![(v, true)],
+                                        param: None,
+                                        uses: Vec::new(),
+                                    });
+                                    vars.len() - 1
+                                });
+                                pending.push((n.to_string(), x, d));
+                            }
+                        }
+                        _ => {
+                            for w in (j..k).filter_map(word).filter(|w| *w != "mut") {
+                                pending.push((w.to_string(), None, d));
+                            }
+                        }
                     }
                     i = k;
                     continue;
@@ -222,27 +458,18 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
                 while k < toks.len() && !punct(k, b'=') {
                     k += 1;
                 }
-                let mut depth = 0i32;
-                let mut m = k + 1;
-                while m < toks.len() {
-                    match toks[m].0 {
-                        Tok::Punct(b'{' | b'(' | b'[') => depth += 1,
-                        Tok::Punct(b'}' | b')' | b']') => depth -= 1,
-                        Tok::Punct(b';') if depth == 0 => break,
-                        _ => {}
-                    }
-                    m += 1;
-                }
-                let plain = word(j - 1) == Some("let")
-                    && punct(j + 1, b':')
+                let m = semi(k + 1).unwrap_or(toks.len());
+                let plain = punct(j + 1, b':')
                     && word(j + 2) == Some("u32")
                     && k == j + 3
                     && !poisoned.contains(name);
                 let v = plain.then(|| {
                     vars.push(Var {
                         name: name.to_string(),
-                        ty: (start(j + 2), end(j + 2)),
-                        rhs: (start(k + 1), start(m)),
+                        ty: Some((start(j + 2), end(j + 2))),
+                        mutable,
+                        defs: vec![((start(k + 1), start(m)), false)],
+                        param: None,
                         uses: Vec::new(),
                     });
                     vars.len() - 1
@@ -250,6 +477,22 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
                 pending.push((name.to_string(), v, d));
                 // The right side reads names bound before it.
                 i = k + 1;
+                continue;
+            }
+            Tok::Word(..) if stmt(i) && assign(i + 1) => {
+                // A plain assignment `w = e;`: another value of `w`.
+                let w = word(i)?;
+                if let Some(Some(v)) = lookup(&frames, w) {
+                    match semi(i + 2) {
+                        Some(m) if vars[v].mutable => {
+                            vars[v].defs.push(((start(i + 2), start(m)), false));
+                        }
+                        _ => {
+                            pinned.insert(v);
+                        }
+                    }
+                }
+                i += 2;
                 continue;
             }
             Tok::Word(..) => {
@@ -261,14 +504,12 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
                     && !punct(i + 2, b':')
                     && i > 0
                     && (punct(i - 1, b'{') || punct(i - 1, b','));
-                if !dot && !path && !field {
-                    let found = frames
-                        .iter()
-                        .rev()
-                        .find_map(|f| f.iter().rev().find(|(n, _)| n == w).map(|b| b.1));
-                    if let Some(Some(v)) = found {
-                        uses.push((v, i));
-                    }
+                if !dot
+                    && !path
+                    && !field
+                    && let Some(Some(v)) = lookup(&frames, w)
+                {
+                    uses.push((v, i));
                 }
             }
             _ => {}
@@ -279,8 +520,12 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
         return None;
     }
     // Each use's form.
-    let rhs_of: BTreeMap<(usize, usize), usize> =
-        vars.iter().enumerate().map(|(n, v)| (v.rhs, n)).collect();
+    let rhs_of: BTreeMap<(usize, usize), usize> = vars
+        .iter()
+        .enumerate()
+        .flat_map(|(n, v)| v.defs.iter().map(move |d| (d.0, n)))
+        .collect();
+    let mut edges: Vec<Edge> = Vec::new();
     // A compare's operand is the whole of what is next to it: nothing
     // binds tighter on either side (`a & w == 0` compares `a & w`).
     let whole_left = |i: usize| {
@@ -317,7 +562,6 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
                     && !(i > 2 && (punct(i - 3, b'<') || punct(i - 3, b'>')))));
         after || before
     };
-    let mut pinned = vec![false; vars.len()];
     for &(v, i) in &uses {
         let (s, e) = (start(i), end(i));
         let unary = i > 0
@@ -336,7 +580,16 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
                     || punct(a - 1, b'>')
                     || punct(a - 1, b'!'))
         };
+        let sum = punct(i + 1, b'.')
+            && matches!(word(i + 2), Some("wrapping_add" | "wrapping_sub"))
+            && punct(i + 3, b'(')
+            && word(i + 4).and_then(int_lit).is_some()
+            && punct(i + 5, b')');
         let u = if unary || i == 0 {
+            Use::Other(s, e, true)
+        } else if assign(i + 1) {
+            // Written where this pass doesn't follow it.
+            pinned.insert(v);
             Use::Other(s, e, true)
         } else if word(i + 1) == Some("as") && word(i + 2) == Some("i32") {
             match grouped(i - 1, i + 3) {
@@ -352,23 +605,34 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
             && whole_right(i + 4)
         {
             Use::Eq(start(i + 3), end(i + 3), lit_i32(k))
-        } else if punct(i + 1, b'.')
-            && let Some(op @ ("wrapping_add" | "wrapping_sub")) = word(i + 2)
-            && punct(i + 3, b'(')
-            && let Some(k) = word(i + 4).and_then(int_lit)
-            && punct(i + 5, b')')
-            && word(i + 6) == Some("as")
-            && word(i + 7) == Some("i32")
-        {
+        } else if sum && word(i + 6) == Some("as") && word(i + 7) == Some("i32") {
+            let op = word(i + 2).unwrap_or_default();
+            let k = word(i + 4).and_then(int_lit).unwrap_or_default();
             let sum = format!("{}.{op}({})", vars[v].name, lit_i32(k));
             match grouped(i - 1, i + 8) {
                 true => Use::Sum(start(i - 1), end(i + 8), sum),
                 false => Use::Sum(s, end(i + 7), sum),
             }
         } else if let Some(&c) = rhs_of.get(&(s, start(i + 1)))
-            && text[s..vars[c].rhs.1].trim() == vars[v].name
+            && text[s..start(i + 1)].trim() == vars[v].name
         {
-            Use::Copy(c)
+            edges.push(Edge {
+                src: v,
+                dst: c,
+                span: (s, start(i + 1)),
+                sum: None,
+            });
+            Use::Copy
+        } else if sum && let Some(&c) = rhs_of.get(&(s, start(i + 6))) {
+            let op = word(i + 2).unwrap_or_default().to_string();
+            let k = word(i + 4).and_then(int_lit).unwrap_or_default();
+            edges.push(Edge {
+                src: v,
+                dst: c,
+                span: (s, start(i + 6)),
+                sum: Some((op, k)),
+            });
+            Use::Copy
         } else {
             // `w as u32` binds tighter than anything around it but a
             // postfix or `<` (read as a type's generics).
@@ -376,14 +640,17 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
                 && (punct(i - 1, b'(')
                     || punct(i - 1, b',')
                     || punct(i - 1, b'{')
+                    || punct(i - 1, b'[')
+                    || word(i - 1) == Some("return")
                     || punct(i - 1, b'=') && !punct(i - 2, b'=') && !punct(i - 2, b'!'))
                 && (punct(i + 1, b',')
                     || punct(i + 1, b')')
+                    || punct(i + 1, b']')
                     || punct(i + 1, b';')
                     || punct(i + 1, b'}'));
             // Shifted right or compared unsigned: it stays `u32`.
             if unsigned(i) {
-                pinned[v] = true;
+                pinned.insert(v);
             }
             Use::Other(s, e, !bare)
         };
@@ -392,74 +659,272 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
     // What each variable saves (negative) or costs as `i32`, and the copies.
     let n = vars.len();
     let mut cost = vec![0i32; n];
-    let mut copies: Vec<(usize, usize)> = Vec::new();
-    let mut copied = vec![false; n];
+    let copies: Vec<(usize, usize)> = edges
+        .iter()
+        .filter(|e| e.src != e.dst)
+        .map(|e| (e.src, e.dst))
+        .collect();
+    let copied: BTreeSet<(usize, usize)> = edges.iter().map(|e| e.span).collect();
     for (v, var) in vars.iter().enumerate() {
         for u in &var.uses {
             match u {
                 Use::Signed(..) | Use::Sum(..) => cost[v] -= 1,
-                Use::Same | Use::Eq(..) => {}
-                Use::Copy(c) => {
-                    copies.push((v, *c));
-                    copied[*c] = true;
-                }
+                Use::Same | Use::Eq(..) | Use::Copy => {}
                 Use::Other(..) => cost[v] += 1,
             }
         }
-    }
-    for (v, var) in vars.iter().enumerate() {
-        if !copied[v] {
-            cost[v] += rhs_i32(&text[var.rhs.0..var.rhs.1]).1;
+        if var.param.is_some() {
+            // Its cast, and the line that binds it again.
+            cost[v] += 2;
         }
-        if pinned[v] {
-            // More than any saving in a function: on the sink side.
-            cost[v] = 1 << 24;
-        }
-    }
-    let signed = min_cut(&cost, &copies);
-    if signed.is_empty() {
-        return Some((unmark(text), 0));
-    }
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for &v in &signed {
-        let var = &vars[v];
-        edits.push((var.ty.0, var.ty.1, "i32".to_string()));
-        let e = &text[var.rhs.0..var.rhs.1];
-        let from = copies.iter().find(|c| c.1 == v).map(|c| c.0);
-        match from {
-            Some(f) if signed.contains(&f) => {}
-            // Its source stays `u32`: that use is the cast.
-            Some(_) => edits.push((var.rhs.0, var.rhs.1, format!("{} as i32", e.trim()))),
-            None => edits.push((var.rhs.0, var.rhs.1, rhs_i32(e).0)),
-        }
-        for u in &var.uses {
-            match u {
-                Use::Signed(s, e) => edits.push((*s, *e, var.name.clone())),
-                Use::Sum(s, e, t) => edits.push((*s, *e, t.clone())),
-                Use::Same => {}
-                Use::Eq(s, e, k) => edits.push((*s, *e, k.clone())),
-                // Its copy takes it as `i32`; one left `u32` casts it.
-                Use::Copy(c) if signed.contains(c) => {}
-                Use::Copy(c) => {
-                    let r = vars[*c].rhs;
-                    edits.push((r.0, r.1, format!("{} as u32", var.name)));
-                }
-                Use::Other(s, e, true) => edits.push((*s, *e, format!("({} as u32)", var.name))),
-                Use::Other(s, e, false) => edits.push((*s, *e, format!("{} as u32", var.name))),
+        for &(d, tuple) in &var.defs {
+            if !copied.contains(&d) {
+                let e = &text[d.0..d.1];
+                cost[v] += if tuple { tuple_i32(e).1 } else { rhs_i32(e).1 };
             }
         }
     }
-    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
-    // Two edits of one span (a right side both copied and rewritten): the
-    // text can't say which; leave the function as it is.
-    if edits.windows(2).any(|w| w[1].1 > w[0].0) {
-        return Some((unmark(text), 0));
+    loop {
+        for &v in &pinned {
+            // More than any saving in a function: on the sink side.
+            cost[v] = 1 << 24;
+        }
+        let signed = min_cut(&cost, &copies);
+        if std::env::var_os("GBAA_SIGNED_WHY").is_some() {
+            let f = body_fn.and_then(|f| word(f + 1)).unwrap_or_default();
+            why(f, &vars, &cost, &pinned, &signed, &poisoned, text);
+        }
+        if signed.is_empty() {
+            return Some((unmark(text), 0, keep.map(|k| k.track)));
+        }
+        let edits = edits_of(text, &vars, &edges, &signed, rebind);
+        // A variable whose edit changes the entries' frozen bytes stays
+        // `u32` (and so does each it is copied to or from there).
+        let frozen: BTreeSet<usize> = keep.map_or_else(BTreeSet::new, |k| {
+            edits
+                .iter()
+                .filter(|e| ref_binds::touches(&(e.0, e.1, String::new()), k.frozen))
+                .flat_map(|e| e.3.iter().copied())
+                .collect()
+        });
+        if !frozen.is_empty() {
+            let before = pinned.len();
+            pinned.extend(frozen);
+            if pinned.len() == before {
+                return Some((unmark(text), 0, keep.map(|k| k.track)));
+            }
+            continue;
+        }
+        let mut edits: Vec<(usize, usize, String)> =
+            edits.into_iter().map(|e| (e.0, e.1, e.2)).collect();
+        edits.sort_by_key(|e| (e.0, e.1));
+        // Two edits of one span: the text can't say which; leave the
+        // function as it is.
+        if edits.windows(2).any(|w| w[1].0 < w[0].1) {
+            return Some((unmark(text), 0, keep.map(|k| k.track)));
+        }
+        let track = match keep {
+            Some(k) => Some((
+                ref_binds::moved(&edits, k.track.0, true)?,
+                ref_binds::moved(&edits, k.track.1, false)?,
+            )),
+            None => None,
+        };
+        let mut out = String::with_capacity(text.len() + edits.len() * 8);
+        let mut at = 0;
+        for (s, e, t) in edits {
+            out.push_str(&text[at..s]);
+            out.push_str(&t);
+            at = e;
+        }
+        out.push_str(&text[at..]);
+        // The marks go after the track is found: [`unmark`] keeps no
+        // length, so the entries' text (which holds none) moves by what
+        // the marks before it lose.
+        let lost = |p: usize| out[..p].matches(MARK).count() * (MARK.len() - "g.get(".len());
+        let track = track.map(|(a, b)| (a - lost(a), b - lost(b)));
+        return Some((unmark(&out), signed.len(), track));
     }
-    let mut out = text.to_string();
-    for (s, e, t) in edits {
-        out.replace_range(s..e, &t);
+}
+
+/// Why each variable read signed stays `u32` (`GBAA_SIGNED_WHY=1`), to
+/// stderr: pinned, or what it would cost.
+fn why(
+    f: &str,
+    vars: &[Var],
+    cost: &[i32],
+    pinned: &BTreeSet<usize>,
+    signed: &BTreeSet<usize>,
+    poisoned: &BTreeSet<&str>,
+    text: &str,
+) {
+    for (v, var) in vars.iter().enumerate() {
+        let reads = var
+            .uses
+            .iter()
+            .filter(|u| matches!(u, Use::Signed(..) | Use::Sum(..)))
+            .count();
+        if reads == 0 || signed.contains(&v) {
+            continue;
+        }
+        let others = var
+            .uses
+            .iter()
+            .filter(|u| matches!(u, Use::Other(..)))
+            .count();
+        let state = if pinned.contains(&v) {
+            "pinned".to_string()
+        } else {
+            format!("cost {}", cost[v])
+        };
+        eprintln!(
+            "signed-why {} {state} reads {reads} others {others} defs {} mut {} in {f}",
+            var.name,
+            var.defs.len(),
+            var.mutable
+        );
     }
-    Some((unmark(&out), signed.len()))
+    for p in poisoned {
+        let n = text.matches(&format!("{p} as i32")).count();
+        if n > 0 {
+            eprintln!("signed-why {p} poisoned reads {n} in {f}");
+        }
+    }
+}
+
+/// The edits that make `signed` `i32`: bytes, text, and the variables
+/// each is for.
+fn edits_of(
+    text: &str,
+    vars: &[Var],
+    edges: &[Edge],
+    signed: &BTreeSet<usize>,
+    rebind: usize,
+) -> Vec<(usize, usize, String, Vec<usize>)> {
+    let mut edits = Vec::new();
+    let copied: BTreeSet<(usize, usize)> = edges.iter().map(|e| e.span).collect();
+    for &v in signed {
+        let var = &vars[v];
+        if let Some(ty) = var.ty {
+            edits.push((ty.0, ty.1, "i32".to_string(), vec![v]));
+        }
+        if let Some(m) = var.param {
+            if let Some((a, b)) = m {
+                edits.push((a, b, String::new(), vec![v]));
+            }
+            let (n, m) = (&var.name, if m.is_some() { "mut " } else { "" });
+            edits.push((
+                rebind,
+                rebind,
+                format!("    let {m}{n}: i32 = {n} as i32;\n"),
+                vec![v],
+            ));
+        }
+        for &(d, tuple) in &var.defs {
+            if copied.contains(&d) {
+                continue;
+            }
+            let e = &text[d.0..d.1];
+            let t = if tuple { tuple_i32(e).0 } else { rhs_i32(e).0 };
+            edits.push((d.0, d.1, t, vec![v]));
+        }
+        for u in &var.uses {
+            let (s, e, t) = match u {
+                Use::Signed(s, e) => (*s, *e, var.name.clone()),
+                Use::Sum(s, e, t) => (*s, *e, t.clone()),
+                Use::Same | Use::Copy => continue,
+                Use::Eq(s, e, k) => (*s, *e, k.clone()),
+                Use::Other(s, e, true) => (*s, *e, format!("({} as u32)", var.name)),
+                Use::Other(s, e, false) => (*s, *e, format!("{} as u32", var.name)),
+            };
+            edits.push((s, e, t, vec![v]));
+        }
+    }
+    for g in edges {
+        let (a, b) = (signed.contains(&g.src), signed.contains(&g.dst));
+        let name = &vars[g.src].name;
+        let e = text[g.span.0..g.span.1].trim();
+        let t = match (a, b, &g.sum) {
+            (false, false, _) | (true, true, None) => continue,
+            (true, true, Some((op, k))) => format!("{name}.{op}({})", lit_i32(*k)),
+            (false, true, _) => format!("{e} as i32"),
+            (true, false, None) => format!("{name} as u32"),
+            (true, false, Some(_)) => format!("({name} as u32){}", &e[name.len()..]),
+        };
+        edits.push((g.span.0, g.span.1, t, vec![g.src, g.dst]));
+    }
+    edits
+}
+
+/// A tuple pattern's names, tokens `j` (its `(`) to `k` (the `=`) and
+/// whether each is `mut`: `None` unless it is only names.
+fn tuple_names<'a>(
+    toks: &[(Tok, usize)],
+    text: &'a str,
+    j: usize,
+    k: usize,
+) -> Option<Vec<(&'a str, bool)>> {
+    let word = |i: usize| match toks.get(i) {
+        Some(&(Tok::Word(s, e), _)) => Some(&text[s..e]),
+        _ => None,
+    };
+    let punct = |i: usize, c: u8| matches!(toks.get(i), Some(&(Tok::Punct(p), _)) if p == c);
+    if !punct(j, b'(') || k < j + 2 || !punct(k - 1, b')') {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut i = j + 1;
+    while i < k - 1 {
+        let m = word(i) == Some("mut");
+        let n = word(i + usize::from(m))?;
+        out.push((n, m));
+        i += 1 + usize::from(m);
+        if punct(i, b',') {
+            i += 1;
+        } else if i != k - 1 {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// A tuple's values from token `j` (its `(`), each one's bytes, where a
+/// `;` follows it: `None` otherwise.
+fn tuple_vals(toks: &[(Tok, usize)], j: usize) -> Option<Vec<(usize, usize)>> {
+    let punct = |i: usize, c: u8| matches!(toks.get(i), Some(&(Tok::Punct(p), _)) if p == c);
+    let end = |i: usize| match toks[i].0 {
+        Tok::Word(_, e) => e,
+        Tok::Punct(_) => toks[i].1 + 1,
+    };
+    if !punct(j, b'(') {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut from = j + 1;
+    let mut i = j + 1;
+    while i < toks.len() {
+        match toks[i].0 {
+            Tok::Punct(b'(' | b'[' | b'{') => depth += 1,
+            Tok::Punct(b')') if depth == 0 => {
+                if i > from {
+                    out.push((toks[from].1, end(i - 1)));
+                }
+                return punct(i + 1, b';').then_some(out);
+            }
+            Tok::Punct(b')' | b']' | b'}') => depth -= 1,
+            Tok::Punct(b',') if depth == 0 => {
+                if i == from {
+                    return None;
+                }
+                out.push((toks[from].1, end(i - 1)));
+                from = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// The variables to make `i32`: those on the source side of a minimum
@@ -641,12 +1106,80 @@ mod tests {
 
     #[test]
     fn scopes() {
-        // The inner `v1` is another value; a `mut` one is never typed.
-        let t = "fn f() {\n    let v1: u32 = r0;\n    {\n        let v1: u32 = ld16(g, x) as i16 as u32;\n        let c: bool = (v1 as i32) < 0;\n    }\n    h(g, v1);\n    let mut r4: u32 = 0;\n    let d: bool = (r4 as i32) < 0;\n}\n";
+        // The inner `v1` is another value.
+        let t = "fn f() {\n    let v1: u32 = r0;\n    {\n        let v1: u32 = ld16(g, x) as i16 as u32;\n        let c: bool = (v1 as i32) < 0;\n    }\n    h(g, v1);\n}\n";
         assert_eq!(
             s(t),
-            "fn f() {\n    let v1: u32 = r0;\n    {\n        let v1: i32 = ld16(g, x) as i16 as i32;\n        let c: bool = v1 < 0;\n    }\n    h(g, v1);\n    let mut r4: u32 = 0;\n    let d: bool = (r4 as i32) < 0;\n}\n"
+            "fn f() {\n    let v1: u32 = r0;\n    {\n        let v1: i32 = ld16(g, x) as i16 as i32;\n        let c: bool = v1 < 0;\n    }\n    h(g, v1);\n}\n"
         );
+    }
+
+    #[test]
+    fn register_locals() {
+        // A tuple's register, its assignments and a loop counter's step.
+        assert_eq!(
+            s(
+                "fn f(g: &mut Game, s: Regs) {\n    let (mut r0, mut r4) = (s.r[0], 0u32);\n    loop {\n        r4 = r4.wrapping_add(0x1);\n        let c: bool = (r4 as i32) < 10;\n        if c {\n            break;\n        }\n        let d: bool = (r4 as i32) >= -2;\n        r4 = ld16(g, r0) as i16 as u32;\n    }\n    h(g, r0);\n}\n"
+            ),
+            "fn f(g: &mut Game, s: Regs) {\n    let (mut r0, mut r4) = (s.r[0], 0i32);\n    loop {\n        r4 = r4.wrapping_add(1);\n        let c: bool = r4 < 10;\n        if c {\n            break;\n        }\n        let d: bool = r4 >= -2;\n        r4 = ld16(g, r0) as i16 as i32;\n    }\n    h(g, r0);\n}\n"
+        );
+        // A `let mut` and a copy into and out of it.
+        assert_eq!(
+            s(
+                "fn f() {\n    let v1: u32 = ld16(g, a) as i16 as u32;\n    let mut n: u32 = 0;\n    n = v1;\n    let c: bool = (n as i32) < 0;\n    let d: bool = (v1 as i32) > 3;\n    let w: u32 = n;\n    h(g, w);\n}\n"
+            ),
+            "fn f() {\n    let v1: i32 = ld16(g, a) as i16 as i32;\n    let mut n: i32 = 0;\n    n = v1;\n    let c: bool = n < 0;\n    let d: bool = v1 > 3;\n    let w: u32 = n as u32;\n    h(g, w);\n}\n"
+        );
+    }
+
+    #[test]
+    fn registers_written_otherwise_stay() {
+        for w in ["(r4, r5) = h2(g);", "r4 += 1;", "r4 >>= 1;", "h3(&mut r4);"] {
+            let t = format!(
+                "fn f() {{\n    let (mut r4, mut r5) = (0u32, 0u32);\n    {w}\n    let c: bool = (r4 as i32) < 0;\n    let d: bool = (r4 as i32) > 2;\n}}\n"
+            );
+            assert_eq!(s(&t), t, "{w}");
+        }
+        // An assignment not ended by its own `;`.
+        let t = "fn f() {\n    let mut r4: u32 = 0u32;\n    if q { r4 = 1 }\n    let c: bool = (r4 as i32) < 0;\n    let d: bool = (r4 as i32) > 2;\n}\n";
+        assert_eq!(s(t), t);
+    }
+
+    #[test]
+    fn entries_kept() {
+        let t = "fn x_1(g: &mut Game, s: Regs) {\n    let (mut r0, mut r4) = (s.r[0], 0u32);\n    let c: bool = (r4 as i32) < 0;\n    let d: bool = (r4 as i32) > 2;\n}\n";
+        let a = t.find("    let (").unwrap();
+        let b = t[a..].find('\n').unwrap() + a + 1;
+        // The tuple frozen: left alone.
+        let k = Keep {
+            frozen: (0, b),
+            track: (b, b),
+        };
+        let (out, n, tr) = sign_in(t, Some(k)).unwrap();
+        assert_eq!((out.as_str(), n, tr), (t, 0, Some((b, b))));
+        // Tracked: where it went.
+        let k = Keep {
+            frozen: (0, a),
+            track: (a, b),
+        };
+        let (out, n, tr) = sign_in(t, Some(k)).unwrap();
+        assert_eq!(n, 1);
+        let (x, y) = tr.unwrap();
+        assert_eq!(&out[x..y], "    let (mut r0, mut r4) = (s.r[0], 0i32);\n");
+    }
+
+    #[test]
+    fn parameters() {
+        // Bound again as `i32` after the `{` line; a `mut` one stays `mut`.
+        assert_eq!(
+            s(
+                "pub fn f(g: &mut Game, mut r0: u32, r1: u32) -> u32 {\n    let b: bool = (r0 as i32) < 5;\n    let c: bool = (r0 as i32) < 0;\n    r0 = r0.wrapping_sub(0x1);\n    let d: bool = (r0 as i32) > (r1 as i32);\n    let e: bool = (r1 as i32) > 4;\n    let h: bool = (r1 as i32) < 9;\n    let j: bool = (r1 as i32) < 7;\n    return r1;\n}\n"
+            ),
+            "pub fn f(g: &mut Game, r0: u32, r1: u32) -> u32 {\n    let mut r0: i32 = r0 as i32;\n    let r1: i32 = r1 as i32;\n    let b: bool = r0 < 5;\n    let c: bool = r0 < 0;\n    r0 = r0.wrapping_sub(1);\n    let d: bool = r0 > (r1);\n    let e: bool = r1 > 4;\n    let h: bool = r1 < 9;\n    let j: bool = r1 < 7;\n    return r1 as u32;\n}\n"
+        );
+        // A name a format string reads stays.
+        let t = "pub fn f(mut r0: u32) {\n    let c: bool = (r0 as i32) < 0;\n    let d: bool = (r0 as i32) < 9;\n    panic!(\"{r0}\");\n}\n";
+        assert_eq!(s(t), t);
     }
 
     #[test]
