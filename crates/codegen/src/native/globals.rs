@@ -152,12 +152,13 @@ pub struct Bit {
 }
 
 /// `ty` as the Rust type of a `Ram` field or a `ram_t` struct's field: a
-/// pointer is a `u32`, a struct its `ram_t` struct.
+/// pointer is a `u32`, a signed integer the unsigned one of its size (the
+/// lift's values are `u32`), a struct its `ram_t` struct.
 fn rust_ty(t: &Types, ty: &Ty) -> String {
     match ty {
-        Ty::U8 => "u8".into(),
-        Ty::U16 => "u16".into(),
-        Ty::U32 | Ty::Ptr(_) => "u32".into(),
+        Ty::U8 | Ty::I8 => "u8".into(),
+        Ty::U16 | Ty::I16 => "u16".into(),
+        Ty::U32 | Ty::I32 | Ty::Ptr(_) => "u32".into(),
         Ty::Array(e, n) => format!("[{}; {n}]", rust_ty(t, e)),
         Ty::Named(n) => format!("ram_t::{}", t.marker(n).unwrap_or("u8")),
         Ty::Bytes(n) => format!("[u8; {n}]"),
@@ -169,9 +170,9 @@ fn rust_ty(t: &Types, ty: &Ty) -> String {
 /// alignment.
 fn align(t: &Types, ty: &Ty) -> Option<u32> {
     match ty {
-        Ty::U8 | Ty::Bytes(_) => Some(1),
-        Ty::U16 => Some(2),
-        Ty::U32 | Ty::Ptr(_) => Some(4),
+        Ty::U8 | Ty::I8 | Ty::Bytes(_) => Some(1),
+        Ty::U16 | Ty::I16 => Some(2),
+        Ty::U32 | Ty::I32 | Ty::Ptr(_) => Some(4),
         Ty::Array(e, _) => align(t, e),
         Ty::Named(n) => {
             let l = t.layout(n)?;
@@ -191,9 +192,9 @@ fn align(t: &Types, ty: &Ty) -> Option<u32> {
 /// A scalar's width: what an access can name whole.
 fn scalar(ty: &Ty) -> Option<u32> {
     match ty {
-        Ty::U8 => Some(1),
-        Ty::U16 => Some(2),
-        Ty::U32 | Ty::Ptr(_) => Some(4),
+        Ty::U8 | Ty::I8 => Some(1),
+        Ty::U16 | Ty::I16 => Some(2),
+        Ty::U32 | Ty::I32 | Ty::Ptr(_) => Some(4),
         _ => None,
     }
 }
