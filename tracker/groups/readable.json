@@ -3,6 +3,9 @@
   "title": "Emerald's lift reads like pret's C",
   "priority": 80,
   "order": 21,
+  "ci": {
+    "steps": ["pret-score"]
+  },
   "units": [
     {
       "id": "readable/leftover-counts",

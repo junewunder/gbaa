@@ -4648,3 +4648,4 @@
 {"at":"2026-11-29T02:28:58Z","actor":"loop","tag":"4aab61a1","host":"sparkle","cmd":"claim","id":"readable/leftover-counts","text":"pret-score counts the lift's machine leftovers per function: claimed (picking up after 52eac321)"}
 {"at":"2026-11-29T02:29:04Z","actor":"loop","tag":"77911584","host":"sparkle","cmd":"claim","id":"readable/lift-proto-two-forms","text":"Emerald: GetMonData's two-argument calls take a prototype: claimed (picking up after 179b72d5)"}
 {"at":"2026-11-29T03:02:13Z","actor":"loop","tag":"4aab61a1","host":"sparkle","cmd":"project","text":"settings: ci.steps.pret-score set"}
+{"at":"2026-11-29T03:02:14Z","actor":"loop","tag":"4aab61a1","host":"sparkle","cmd":"edit-group","text":"Emerald's lift reads like pret's C: edited (ci)"}
