@@ -277,12 +277,16 @@ pub fn sign(text: &str) -> Option<(String, usize)> {
     sign_in(text, None).map(|(t, n, _)| (t, n))
 }
 
+/// [`sign_in`]'s result: the text, how many variables went `i32`, and
+/// where the entries' tracked bytes went.
+pub type Signed = (String, usize, Option<(usize, usize)>);
+
 /// [`sign`], leaving `keep.frozen` as it is (a variable whose edit would
 /// change it stays `u32`) and giving where `keep.track` went: the
 /// entries' bytes, of which the printer keeps two copies
 /// ([`super::Entries`]) and only their common end (the register locals'
 /// tuple) may change.
-pub fn sign_in(text: &str, keep: Option<Keep>) -> Option<(String, usize, Option<(usize, usize)>)> {
+pub fn sign_in(text: &str, keep: Option<Keep>) -> Option<Signed> {
     let toks = tokens(text)?;
     let after = keep.map_or(0, |k| k.track.1);
     let word = |i: usize| match toks.get(i) {
@@ -327,11 +331,7 @@ pub fn sign_in(text: &str, keep: Option<Keep>) -> Option<(String, usize, Option<
             }
             continue;
         };
-        let op = |k: usize| {
-            [b'+', b'-', b'*', b'/', b'%', b'^', b'|', b'&']
-                .iter()
-                .any(|&c| punct(k, c))
-        };
+        let op = |k: usize| b"+-*/%^|&".iter().any(|&c| punct(k, c));
         let shift = |k: usize| {
             (punct(k, b'>') && punct(k + 1, b'>')) || (punct(k, b'<') && punct(k + 1, b'<'))
         };
