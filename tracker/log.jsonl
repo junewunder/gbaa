@@ -4669,3 +4669,4 @@
 {"at":"2026-11-29T06:17:32Z","actor":"loop","tag":"manual","host":"sparkle","cmd":"merged","id":"readable/index-fold","text":"Address arithmetic into a typed array prints as indexing: on main"}
 {"at":"2026-11-29T06:17:36Z","actor":"loop","tag":"694848ed","host":"sparkle","cmd":"ci-start","text":"Emerald's lift reads like pret's C: CI started (pret-score)"}
 {"at":"2026-11-29T06:54:39Z","actor":"loop","tag":"694848ed","host":"sparkle","cmd":"ci-pass","text":"Emerald's lift reads like pret's C: CI passed (pret-score)"}
+{"at":"2026-11-29T06:54:44Z","actor":"loop","tag":"0f864200","host":"sparkle","cmd":"claim","id":"readable/lift-clone-count","text":"The lift's report lists its repeated pure regions: claimed"}

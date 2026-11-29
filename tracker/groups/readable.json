@@ -148,7 +148,19 @@
       "id": "readable/lift-clone-count",
       "title": "The lift's report lists its repeated pure regions",
       "detail": "docs/native-port-design.md, 'LLM rewrites that add helpers and change signatures', section 2: a clone count over the lift, each maximal pure region (an expression tree, or a single-entry single-exit region that only loads and computes one register) normalised (inputs by role, constants kept), listed by occurrences x size with the functions it is in: the candidates an LLM pass names as helpers. Check: Mirror's report lists the task struct lookup near its 1,070 sites; just lift-check passes; just check.",
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "0f864200",
+        "session": "0f864200-682b-4219-a23a-ae478d477a10",
+        "host": "sparkle",
+        "pid": 4138,
+        "start": "126265",
+        "at": "2026-11-29T06:54:44Z",
+        "branch": "unit/readable/lift-clone-count",
+        "beats": true
+      },
+      "round": "2026-11-29T06:54:44Z"
     },
     {
       "id": "readable/lift-helper-auto",
