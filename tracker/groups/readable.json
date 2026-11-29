@@ -185,6 +185,11 @@
       },
       "notes": [
         {
+          "at": "2026-11-29T10:02:58Z",
+          "by": "f0b836a7",
+          "text": "Correction to the evidence: lift-check (liftchk1) ran at c589b74a, not 0d5a6b7. It wasn't rerun after merging main (b15b6ea9, ref_results changes); the unit is tagged slow-check."
+        },
+        {
           "at": "2026-11-29T08:57:26Z",
           "by": "0f864200",
           "text": "Built and committed (c589b74a, codegen::native::clones). Mirror's report: task lookup first, 1,055 sites/1,048 fns. Left: just lift-check (stopped at 2 h, passing so far; c-list-agbcc bars +1 per decision) and just check, then just done."
