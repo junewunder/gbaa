@@ -4679,3 +4679,4 @@
 {"at":"2026-11-29T07:18:42Z","actor":"loop","tag":"bfc42b77","host":"quack","cmd":"done","id":"merge/quack-main-check","text":"Main's check fails on quack: done"}
 {"at":"2026-11-29T07:18:54Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"merge/quack-main-check","text":"Main's check fails on quack: on main"}
 {"at":"2026-11-29T07:19:01Z","actor":"loop","tag":"manual","host":"quack","cmd":"edit","id":"merge/quack-main-check","text":"Main's check fails on quack: edited (detail, lane)"}
+{"at":"2026-11-29T07:19:07Z","actor":"loop","tag":"22efc9b5","host":"quack","cmd":"claim","id":"readable/lift-pointer-returns","text":"A result that holds a pointer returns Ref<T>: claimed"}
