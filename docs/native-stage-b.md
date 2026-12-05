@@ -10,8 +10,8 @@ each title below is a unit's.
 This file is the plan, not a results log. A done piece gets one line:
 what it changed and the unit whose evidence has the detail (`just show
 <id> --full`); how it works is the module doc of the code named; current
-values are in [native-stage-b.numbers.md](native-stage-b.numbers.md),
-written by `just lift-metrics --write-doc docs/native-stage-b.numbers.md`.
+values are `just lift-metrics`' table (bars in
+`crates/codegen/lift-check.toml`).
 What is still open and steers later units is under "Known gaps", at the
 end. `docs/budgets.toml` holds this file to a line budget.
 
@@ -275,7 +275,7 @@ kind for stage B) is measured here for the first time.
 
 **Metroid: Zero Mission at stage A, then Emerald at stage B** (the
 default of the question to june; see the tracker). The hole report
-(`research/native-holes.md`, [its numbers](research/native-holes.numbers.md))
+(`research/native-holes.md`)
 ranked Metroid closest. Emerald (the base of june's romhacks, typed by
 pret's DWARF) has 15,158 functions, the largest literal lift; Metroid
 first tests stage A and the shortcuts on a real agbcc game that builds.

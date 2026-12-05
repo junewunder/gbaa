@@ -8,9 +8,9 @@ native build (`docs/native-port-design.md`, section 6), and what stands
 in the way of each.
 
 This file is the method and what the findings mean. The current counts,
-a row per game, are [native-holes.numbers.md](native-holes.numbers.md),
-written by `just holes-all --write-doc docs/research/native-holes.numbers.md`
-(the corpus is `holes/corpus.toml`); each game's full report is
+a row per game, are `just holes-all`'s table (the corpus is
+`holes/corpus.toml`; `--from out/holes/<commit>` prints a saved run's
+again); each game's full report is
 `just holes ROM`. Each unit that moved the counts is named below; its
 tracker evidence has the before and after (`just show <id> --full`).
 `docs/budgets.toml` holds this file to a line budget.
@@ -314,7 +314,7 @@ lift stopped there until the switcher's stand-in covers it.
 
 ## Each game's worst holes
 
-The counts are the numbers file's; what they are, beyond the summary's:
+The counts are `just holes-all`'s; what they are, beyond the summary's:
 
 - **Metroid: Zero Mission.** Jumps through a register only: two in ROM,
   unreached (0x087608fc, 0x087d8004), and two in its IWRAM copies, both

@@ -31,7 +31,7 @@ pub fn parse(text: &str) -> Result<Budgets, String> {
 /// The message for a doc over its budget.
 pub fn over(path: &str, lines: usize, max: usize) -> String {
     format!(
-        "{path}: {lines} lines, budget {max}: move results to its numbers file or the tracker, or raise the budget with a reason"
+        "{path}: {lines} lines, budget {max}: move results to the tracker, or raise the budget with a reason"
     )
 }
 
@@ -87,7 +87,7 @@ mod tests {
         assert_eq!(
             check(&d, &b),
             vec![
-                "docs/a.md: 3 lines, budget 2: move results to its numbers file or the tracker, or raise the budget with a reason"
+                "docs/a.md: 3 lines, budget 2: move results to the tracker, or raise the budget with a reason"
             ]
         );
         let _ = std::fs::remove_dir_all(&d);

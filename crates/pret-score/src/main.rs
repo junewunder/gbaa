@@ -1,5 +1,5 @@
 //! `pret-score [--games FILE] [--data DIR] [--out DIR] [--against DIR]
-//! [--from DIR] [--only NAME]... [--write-doc FILE]`: each game's lift
+//! [--from DIR] [--only NAME]...`: each game's lift
 //! scored against what its pret names map offers and against pret's C
 //! (crates/pret-score; `just pret-score`). Reads the lifts as they are
 //! (lift them first: `just lift`, or `just pret-score-ci`), writes
@@ -7,8 +7,7 @@
 //! hash>[-dirty]`) and prints the table, with changes from `--against`
 //! DIR's summary in brackets (by default the last run's: the newest other
 //! summary beside OUT). `--from DIR` reads nothing else and prints DIR's
-//! summary. `--write-doc FILE` also writes the table as a generated
-//! numbers file. `--lift` first lifts each game afresh, all at once
+//! summary. `--lift` first lifts each game afresh, all at once
 //! (`target/release/gbaa-lift ROMS/<rom> <lift> --holes <holes> --name
 //! <name>`, ROMS from `--roms DIR`, default `~/ROMs/gba`; its output in
 //! `<lift>.log`), with no build: the group's CI (`just pret-score-ci`).
@@ -23,7 +22,7 @@ use std::process::ExitCode;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: pret-score [--games FILE] [--data DIR] [--out DIR] [--against DIR] [--from DIR] [--only NAME]... [--write-doc FILE] [--lift [--roms DIR]]"
+        "usage: pret-score [--games FILE] [--data DIR] [--out DIR] [--against DIR] [--from DIR] [--only NAME]... [--lift [--roms DIR]]"
     );
     ExitCode::from(2)
 }
@@ -176,7 +175,7 @@ fn main() -> ExitCode {
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share/gbaa")
         });
-    let (mut out, mut against, mut from, mut doc) = (None, None, None, None);
+    let (mut out, mut against, mut from) = (None, None, None);
     let mut only: Vec<String> = Vec::new();
     let mut lift = false;
     let mut roms = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("ROMs/gba");
@@ -196,12 +195,11 @@ fn main() -> ExitCode {
             "--against" => against = Some(PathBuf::from(v)),
             "--from" => from = Some(PathBuf::from(v)),
             "--only" => only.push(v),
-            "--write-doc" => doc = Some(v),
             "--roms" => roms = PathBuf::from(v),
             _ => return usage(),
         }
     }
-    let commit = analysis::numbers_doc::commit();
+    let commit = analysis::stamp::commit();
     let out = out.unwrap_or_else(|| PathBuf::from("out/pret-score").join(&commit));
     if against.is_none() && from.is_none() {
         against = last_run(&out);
@@ -286,32 +284,5 @@ fn main() -> ExitCode {
     let table = pret_score::table(&summary, was.as_ref());
     print!("{table}");
     print!("{}", pret_score::leftover_line(&summary));
-    if let Some(path) = &doc {
-        let mut notes = vec![format!(
-            "Each game's lift scored against pret (`crates/pret-score`'s module doc says what each \
-             measure is; the leftovers, `crates/pret-score/src/leftovers.rs`), at the lift's \
-             commit `{}`. Metroid is held out: reported, never tuned to (docs/factory.md, Goal).",
-            summary.commit
-        )];
-        if let (Some(a), Some(w)) = (&against, &was) {
-            notes.push(format!(
-                "Changes in brackets are against {} (commit `{}`).",
-                a.display(),
-                w.commit
-            ));
-        }
-        let text = analysis::numbers_doc::render(
-            "pret-score",
-            &format!("just pret-score --write-doc {path}"),
-            &analysis::numbers_doc::date(std::time::SystemTime::now()),
-            &analysis::numbers_doc::commit(),
-            &notes,
-            &table,
-        );
-        if let Err(e) = analysis::numbers_doc::write(path, &text) {
-            eprintln!("pret-score: --write-doc: {e}");
-            return ExitCode::FAILURE;
-        }
-    }
     ExitCode::SUCCESS
 }

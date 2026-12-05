@@ -105,7 +105,7 @@ by hand through `just capped`, `just long start` or that systemd-run line;
   logs; fails when a game got worse (hard holes up, a build lost, fewer
   frames). Hours: `just long start nightly --mem 6G -- just nightly`.
 - `just holes-all [--out DIR] [--against DIR2] [--only NAME]… [--cover]
-  [--write-doc FILE] [holes flags…]`: the hole report over the corpus, `holes/corpus.toml`
+  [holes flags…]`: the hole report over the corpus, `holes/corpus.toml`
   (each game's short name, ROM file name under the justfile's `roms`,
   coverage file, and the `--name` its lift takes), `gbaa-holes --corpus` (`crates/hole-report/src/corpus.rs`).
   Runs each game in turn as its own `gbaa-holes ROM … --line` (`--holes` its holes file, found by its lift name as `just lift` does), writing
@@ -122,11 +122,9 @@ by hand through `just capped`, `just long start` or that systemd-run line;
   run one at a time). About 30 minutes for the nine on quack (Imperium the
   longest, 9 minutes; 2026-11-20): run it with `just long start holes -- just holes-all`. Use it, not a loop over `just
   holes`, to compare before and after a change: run it on main, then on
-  the branch with `--against` the first DIR. `--write-doc
-  docs/research/native-holes.numbers.md` also writes the table as that
-  generated numbers file (header, date, commit); `--from DIR` runs
-  nothing and renders DIR's saved `summary.toml` (with `--write-doc`, the
-  file), for a run already made at the commit wanted. The `first stop` column, beside `hard`, is each game's first stop as its last `just lift` recorded it (`LIFTS/lift-<name>/metrics.toml`'s `[run]`; `--lifts LIFTS`, default `out`), kept in `summary.toml`; `-` with no lift there. It isn't rerun: lift the game first (a run made at another commit says `(lifted at COMMIT)`).
+  the branch with `--against` the first DIR. `--from DIR` runs
+  nothing and renders DIR's saved `summary.toml`, for a run already made
+  at the commit wanted. The `first stop` column, beside `hard`, is each game's first stop as its last `just lift` recorded it (`LIFTS/lift-<name>/metrics.toml`'s `[run]`; `--lifts LIFTS`, default `out`), kept in `summary.toml`; `-` with no lift there. It isn't rerun: lift the game first (a run made at another commit says `(lifted at COMMIT)`).
 - `just softfloat-check ROM [--cases N] [--pins]`
   (`gbaa-softfloat-check`, `crates/hole-report/src/bin/softfloat_check.rs`):
   the runtime's stand-ins for libgcc's `__muldf3` and `__divdf3`
@@ -1362,7 +1360,7 @@ by hand through `just capped`, `just long start` or that systemd-run line;
   fails on a metric with none); a new program is a new table, its bars
   at the values its first lift reports. `cargo test -p codegen --test
   lift_bars` shows a lowered bar failing the lift by name.
-- `just lift-metrics [--only NAME]… [--metric REGEX] [--lower-bars] [--write-doc FILE]`
+- `just lift-metrics [--only NAME]… [--metric REGEX] [--lower-bars]`
   (native/lift-bars): `gbaa-lift-check --metrics-only`, step 1 of `just
   lift-check` alone. Lifts every program of
   `crates/codegen/lift-check.toml` (the file is the list; a new table is a
@@ -1380,10 +1378,7 @@ by hand through `just capped`, `just long start` or that systemd-run line;
   it isn't the check: run `just lift-check` before calling a unit done.
   Fails on a metric over its bar. About 15 seconds (the lifts run at
   once).
-  `--write-doc docs/native-stage-b.numbers.md` also writes the table as
-  that generated numbers file (header, date, commit): rerun it when a
-  unit changes the metrics, rather than copying numbers into the plan.
-- `just pret-score [--out DIR] [--against DIR2] [--from DIR] [--only NAME]… [--write-doc FILE] [--lift [--roms DIR]]`
+- `just pret-score [--out DIR] [--against DIR2] [--from DIR] [--only NAME]… [--lift [--roms DIR]]`
   (native/lift-pret-score; what each measure is: `crates/pret-score`'s
   module doc): the lift's printing scored against pret, Emerald and
   Metroid, one table: a row per measure, a column per game, each cell the
@@ -1403,9 +1398,7 @@ by hand through `just capped`, `just long start` or that systemd-run line;
   matches on code addresses, pointer copies, casts. Each kind's median,
   90th percentile and total, the two games side by side, then each
   game's worst 20 of each kind (`name lift-C`). The last line is the
-  leftovers in one line (the CI step's evidence). `--write-doc FILE`
-  also writes it as a numbers file (the first measurement:
-  `docs/readable.numbers.md`). Metroid is held out: report it, never
+  leftovers in one line (the CI step's evidence). Metroid is held out: report it, never
   tune a rule to it. About 15 s.
 - `just pret-score-ci [ARGS]` (the `readable` group's CI step
   `pret-score`): `pret-score --lift`, which first lifts both games afresh

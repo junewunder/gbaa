@@ -53,8 +53,8 @@ and a rule that helps Emerald but not Metroid is overfitting. Both games'
 native route checks keep passing. Done when june passes the gate
 `readable/pass`: ten Emerald functions read beside pret's C, half of them
 picked at random. The bars for the counts are set with her from the first
-measurements (`docs/readable.numbers.md`, 2026-11-29; the group's CI,
-`just pret-score-ci`, measures again each night).
+measurements (2026-11-29; `just pret-score` prints them, and the group's
+CI, `just pret-score-ci`, measures again each night).
 **After it:** names and types recovered from the lift alone, for games
 with no decomp, scored against pret with its names hidden. It's defined
 with june when `readable/pass` passes, not before: this line shows how to
@@ -91,8 +91,9 @@ states in `states/`); `~/ROMs/gba/` read only. Never june's own checkouts.
 route `units/<name>.toml` per ROM path (its checkpoints, one check;
 `docs/tools/commands.md`), agb test programs in `agb/<name>/`
 (source only; builds go to `$GBAA_DATA/agb/`), docs in `docs/` (plan docs
-hold the plan: a unit's measured numbers go in the tracker or a generated
-`*.numbers.md`, and `docs/budgets.toml` caps their lines). Outputs go
+hold the plan: a unit's measured numbers go in its tracker evidence, never
+in a committed doc; the tool that measured them prints them again, and
+`docs/budgets.toml` caps the docs' lines). Outputs go
 in `out/units/<name>/`, generated crates in `out/<game>/`.
 
 ## The oracle
