@@ -620,6 +620,15 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 180
+    },
+    {
+      "id": "readable/stack-slot-locals",
+      "title": "Stack slots print as named locals",
+      "detail": "Locals C keeps on the stack print as st32/ld32(g, r13 + K): CalculateMonStats has 47 (defenseIV .. spDefenseEV, level, newMaxHP, each stat). A frame slot whose address doesn't escape beyond calls that take it by pointer prints as a local named from DWARF (its stack location), and a call taking its address passes it as such (SetMonData(mon, MON_DATA_LEVEL, &level)). Metric: stack_slots. Done when that count falls on Emerald, Metroid (held out) does not rise, the lift builds and both native route checks pass. Found in the {unit:readable/pass} read of 2026-12-06 (ten functions at a3acc104).",
+      "check": "recorded",
+      "needs": ["readable/score-new-kinds"],
+      "uses": ["heavy"],
+      "minMinutes": 180
     }
   ]
 }
