@@ -5,7 +5,8 @@
 //! branch leads to may go on comparing it. [`run`] finds such a run in a
 //! block; [`arms`] gives each leaf of a tree of runs the values of the
 //! compared value that reach it, which the printer prints as the `match`'s
-//! patterns.
+//! patterns: by name where the value takes a family of named values
+//! ([`named_pattern`]).
 //!
 //! The run holds no loads, stores or reads of the flags: its other effects
 //! (register and flag writes) are the arms', each arm printing those before
@@ -422,6 +423,55 @@ pub fn pattern(ranges: &[(u32, u32)]) -> String {
         .join(" | ")
 }
 
+/// [`pattern`] with each value `name` gives a name by that name, as C's
+/// `case PEN_HOLD:` reads (readable/switch-case-names): a range by its
+/// values' names where every one has one and there are at most
+/// [`NAMED_RUN`], else by its ends' where both have one (`A..=B`), else
+/// as numbers. With the values it names.
+pub fn named_pattern(
+    ranges: &[(u32, u32)],
+    name: impl Fn(u32) -> Option<String>,
+) -> (String, Vec<u32>) {
+    let n = |x: u32| {
+        if x < 10 {
+            x.to_string()
+        } else {
+            format!("{x:#x}")
+        }
+    };
+    let mut used = Vec::new();
+    let mut parts = Vec::new();
+    for &(lo, hi) in ranges {
+        if lo == hi {
+            match name(lo) {
+                Some(id) => {
+                    used.push(lo);
+                    parts.push(id);
+                }
+                None => parts.push(n(lo)),
+            }
+            continue;
+        }
+        let run = (hi - lo) < NAMED_RUN;
+        let all: Option<Vec<String>> = run.then(|| (lo..=hi).map(&name).collect()).flatten();
+        match (all, name(lo), name(hi)) {
+            (Some(ids), _, _) => {
+                used.extend(lo..=hi);
+                parts.extend(ids);
+            }
+            (None, Some(a), Some(b)) => {
+                used.extend([lo, hi]);
+                parts.push(format!("{a}..={b}"));
+            }
+            _ => parts.push(format!("{}..={}", n(lo), n(hi))),
+        }
+    }
+    (parts.join(" | "), used)
+}
+
+/// The most values a named range lists one by one ([`named_pattern`]).
+const NAMED_RUN: u32 = 4;
+
 /// Whether `e` is an exit a tree's edge may go on through: a plain jump.
 pub fn plain(e: &Op) -> bool {
     matches!(e, Op::Exit(Exit::Jump(_) | Exit::Fallthrough(_)))
@@ -483,6 +533,25 @@ mod tests {
         }
         exit(&mut s, 0x200, None);
         s
+    }
+
+    #[test]
+    fn named_cases_print_by_name() {
+        let names = |x: u32| match x {
+            0 => Some("PEN_IDLE".to_string()),
+            1 => Some("PEN_RIGHT".to_string()),
+            2 => Some("PEN_DOWN".to_string()),
+            7 => Some("PEN_HOLD".to_string()),
+            9 => Some("PEN_LAST".to_string()),
+            _ => None,
+        };
+        let (p, used) = named_pattern(&[(0, 2), (5, 5), (7, 7)], names);
+        assert_eq!(p, "PEN_IDLE | PEN_RIGHT | PEN_DOWN | 5 | PEN_HOLD");
+        assert_eq!(used, [0, 1, 2, 7]);
+        // A long run by its ends; one with an end unnamed as numbers.
+        let (p, used) = named_pattern(&[(0, 9), (3, 0xff)], names);
+        assert_eq!(p, "PEN_IDLE..=PEN_LAST | 3..=0xff");
+        assert_eq!(used, [0, 9]);
     }
 
     #[test]

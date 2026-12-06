@@ -132,10 +132,15 @@
 //!   arm alone takes the code after it into that arm; a compare tree's
 //!   later blocks print nothing in the arms (else they print once, as a
 //!   `match` of their own). A jump through a closed table of the
-//!   cartridge ROM matches on its index, each arm's pattern the cases
+//!   cartridge ROM matches on its index (the value before it, where the
+//!   index is that less its first case), each arm's pattern the cases
 //!   whose entries hold its target, in case order
 //!   ([`FnPrinter::table_cases`], readable/jump-table-cases), as a C
-//!   `switch` reads; another indirect jump on its target's key. A function the plan doesn't take (a block no printed jump reaches, one
+//!   `switch` reads; another indirect jump on its target's key. A
+//!   `match` on a value that takes a family of named values (a field's
+//!   or global's, an enum parameter's, through the registers that carry
+//!   it) names its cases so, `PEN_HOLD =>` ([`FnPrinter::value_family`],
+//!   readable/switch-case-names). A function the plan doesn't take (a block no printed jump reaches, one
 //!   nested too deep) stays a whole `loop { match b }` over local labels
 //!   (0 the entry). The text is then indented 4 spaces a brace level
 //!   ([`indent`], unit `native/lift-indent`). Each block starts with `pc` (prelude) of its guest
@@ -1844,6 +1849,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     ram_writes: &ram_writes,
                     load_values: BTreeMap::new(),
                     arg_sums: BTreeMap::new(),
+                    ways_in: None,
                     printed: BTreeSet::new(),
                     fall: None,
                     tail_edge: false,
@@ -5421,6 +5427,9 @@ struct FnPrinter<'a, 'b> {
     /// named values: the names by value, which a sum's constant there
     /// prints as (`j.wrapping_add(MON_DATA_MOVE1)`; native/lift-value-args).
     arg_sums: BTreeMap<usize, BTreeMap<u32, String>>,
+    /// Each block's ways in: the block and exit each comes from
+    /// ([`FnPrinter::family_in`]). Made the first time it is asked.
+    ways_in: Option<BTreeMap<u32, Vec<(u32, ExitInfo)>>>,
 }
 
 /// The value of a constant as the printer writes it (`0x2u32`).
@@ -10639,6 +10648,9 @@ impl FnPrinter<'_, '_> {
     ) -> String {
         let ind = "                ";
         let (cur, outs) = (self.cur, self.outs.clone());
+        // Its cases by the names of the values the value takes
+        // (readable/switch-case-names).
+        let fam = self.value_family(cur, insts, t.run.value);
         // (The arms' own blocks print with marks of their own.)
         let mark = self.mark.take();
         let bodies = self.switch_bodies(t, insts, xs, thumb, skip, cur, outs.as_deref(), true);
@@ -10679,10 +10691,10 @@ impl FnPrinter<'_, '_> {
         }
         let mut s = format!("{ind}match {} {{\n", v(t.run.value));
         for (n, (b, a)) in bodies.iter().enumerate() {
-            let pat = if n + 1 == bodies.len() {
-                "_".to_string()
-            } else {
-                switch::pattern(a)
+            let pat = match &fam {
+                _ if n + 1 == bodies.len() => "_".to_string(),
+                Some(vs) => self.named_pattern(a, vs),
+                None => switch::pattern(a),
             };
             let closed = n + 1 < bodies.len() || !open;
             // A one-line arm on one line, an empty one as `{}`.
@@ -11951,7 +11963,9 @@ impl FnPrinter<'_, '_> {
     /// the word of the cartridge ROM's table at `base + (x << 2)`, every
     /// entry Recovery bounds it to a target it resolved. The `match`
     /// then goes on `x` with each target's indices, as a C `switch`
-    /// reads, not on the code address the entry holds. `None` for any
+    /// reads, not on the code address the entry holds; on the value `x`
+    /// is less a constant (its first case), with the indices plus it,
+    /// where it is one (readable/switch-case-names). `None` for any
     /// other jump, which matches on its target's key.
     fn table_cases(&self, insts: &[Inst], x: &ExitInfo) -> Option<TableCases> {
         let Plan::Dynamic { ret: None, .. } = x.plan else {
@@ -12039,7 +12053,300 @@ impl FnPrinter<'_, '_> {
             }
             keys.push((first + n, k));
         }
-        Some(TableCases { x: ix, keys })
+        // An index less its first case (`sub r0, #1`: agbcc's `adds` of
+        // its negation, with carry in) switches on the value before it:
+        // each case its index plus that.
+        let bit = |v: ValueId| match op(v)? {
+            Op::Bit(b) => Some(u32::from(b)),
+            Op::Const(c @ (0 | 1)) => Some(c),
+            _ => None,
+        };
+        let (y, add) = match op(ix)? {
+            Op::Bin(BinOp::Sub, y, k) if let Some(k) = cst(k) => (y, k.wrapping_neg()),
+            Op::Bin(BinOp::Add, y, k) if let Some(k) = cst(k) => (y, k),
+            Op::Adc { a: y, b: k, c } if let (Some(k), Some(c)) = (cst(k), bit(c)) => {
+                (y, k.wrapping_add(c))
+            }
+            _ => (ix, 0),
+        };
+        let (lo, n) = (keys.first()?.0.wrapping_sub(add), keys.len() as u32);
+        if add != 0 && lo.checked_add(n - 1).is_none() {
+            return Some(TableCases { x: ix, keys });
+        }
+        let keys = keys
+            .into_iter()
+            .map(|(n, k)| (n.wrapping_sub(add), k))
+            .collect();
+        Some(TableCases { x: y, keys })
+    }
+
+    /// The family of named values (`[values]`) value `x` of block `b`'s
+    /// `insts` takes, which a `match` on it names its cases by
+    /// (readable/switch-case-names): a load of a field or global that
+    /// takes one ([`FnPrinter::access_values`]), or a register that holds
+    /// one where the block starts, on every way in ([`Fam`]), or a reload
+    /// of a frame slot every store into which holds one
+    /// ([`FnPrinter::slot_family`]: an enum parameter spilled); its copy
+    /// (`adds rD, rS, #0`), its narrowing to a byte or halfword, or an
+    /// `ldr`'s rotate of it by the address's low bits is the same value.
+    fn value_family(
+        &mut self,
+        b: u32,
+        insts: &[Inst],
+        x: ValueId,
+    ) -> Option<BTreeMap<u32, String>> {
+        self.holes.values.as_ref()?;
+        let mut seen = BTreeSet::new();
+        match self.family_of(b, insts, x, &mut seen) {
+            Fam::One(vs) => Some(vs),
+            Fam::Open | Fam::None => None,
+        }
+    }
+
+    /// [`FnPrinter::value_family`] of `x`, the ways in `seen` so far.
+    fn family_of(
+        &mut self,
+        b: u32,
+        insts: &[Inst],
+        x: ValueId,
+        seen: &mut BTreeSet<(u32, u8)>,
+    ) -> Fam {
+        let Some(inst) = insts.get(x.index()) else {
+            return Fam::None;
+        };
+        let cst = |v: ValueId| match insts.get(v.index()).map(|i| i.op) {
+            Some(Op::Const(c)) => Some(c),
+            _ => None,
+        };
+        let zero = |v: ValueId| {
+            matches!(
+                insts.get(v.index()).map(|i| i.op),
+                Some(Op::Const(0) | Op::Bit(false))
+            )
+        };
+        match inst.op {
+            Op::Bin(BinOp::And, y, m) if matches!(cst(m), Some(0xff | 0xffff)) => {
+                self.family_of(b, insts, y, seen)
+            }
+            // A copy: agbcc's `adds rD, rS, #0`.
+            Op::Bin(BinOp::Add | BinOp::Sub | BinOp::Or, y, k) if zero(k) => {
+                self.family_of(b, insts, y, seen)
+            }
+            Op::Adc { a: y, b: k, c } if zero(k) && zero(c) => self.family_of(b, insts, y, seen),
+            // An `ldr`'s rotate by its address's low bits: none, a word's
+            // aligned (as [`FnPrinter::table_cases`] reads it).
+            Op::Shift {
+                kind: ShiftType::Ror,
+                v,
+                ..
+            } if matches!(
+                insts.get(v.index()).map(|i| i.op),
+                Some(Op::Load {
+                    width: Width::Word,
+                    ..
+                })
+            ) =>
+            {
+                self.family_of(b, insts, v, seen)
+            }
+            Op::Shift {
+                kind: ShiftType::Lsr | ShiftType::Asr,
+                v,
+                amount,
+            } if matches!(cst(amount), Some(16 | 24)) => match insts.get(v.index()).map(|i| i.op) {
+                Some(Op::Shift {
+                    kind: ShiftType::Lsl,
+                    v: y,
+                    amount: a,
+                }) if cst(a) == cst(amount) => self.family_of(b, insts, y, seen),
+                _ => Fam::None,
+            },
+            Op::Load { .. } => {
+                if let Some(fam) = self.slot_family(b, x.index(), seen) {
+                    return fam;
+                }
+                let cur = std::mem::replace(&mut self.cur, b);
+                let (typed, _, refs) = self.accesses(insts);
+                let vs = self.access_values(insts, x.index(), &typed, &refs);
+                self.cur = cur;
+                vs.map_or(Fam::None, Fam::One)
+            }
+            Op::GetReg(r) => {
+                // Its last write in the block before, else the block's way in.
+                match insts[..x.index()]
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, i)| matches!(i.op, Op::SetReg(w, _) if w == r))
+                {
+                    Some((_, Inst { guard: Some(_), .. })) => Fam::None,
+                    Some((
+                        _,
+                        &Inst {
+                            op: Op::SetReg(_, v),
+                            ..
+                        },
+                    )) => self.family_of(b, insts, v, seen),
+                    Some(_) => Fam::None,
+                    None => self.family_in(b, r.0, seen),
+                }
+            }
+            _ => Fam::None,
+        }
+    }
+
+    /// The family a reload of a frame slot takes (an enum parameter
+    /// spilled to the stack and read back at the switch): the load at inst
+    /// `i` of block `b` reaches its own frame's slot exactly, a slot no
+    /// callee reaches ([`FnPrinter::slot_kept`]), and every store into the
+    /// function's frame
+    /// that touches those bytes writes them from the same offset, as wide
+    /// or wider; their values' families met. `None`: not such a load
+    /// (ask its access instead).
+    fn slot_family(&mut self, b: u32, i: usize, seen: &mut BTreeSet<(u32, u8)>) -> Option<Fam> {
+        let fr = self.frame?;
+        let frame::Place::Exact(o, n) = *fr.places.get(&(b, i))? else {
+            return None;
+        };
+        if o + i32::from(n) > 0 || !self.slot_kept(fr, o, n)? {
+            return None;
+        }
+        // A slot's way in, kept apart from the registers' (r is 0-15).
+        if !seen.insert((o as u32, SLOT_WAY)) {
+            return Some(Fam::Open);
+        }
+        let f = self.f;
+        let mut stores = Vec::new();
+        for (&(sb, si), p) in &fr.places {
+            let Some(inst) = f.blocks.get(&sb).and_then(|gb| gb.block.insts.get(si)) else {
+                continue;
+            };
+            let Op::Store { value, .. } = inst.op else {
+                continue;
+            };
+            match *p {
+                frame::Place::Exact(so, sn)
+                    if so + i32::from(sn) <= o || o + i32::from(n) <= so => {}
+                frame::Place::Exact(so, sn) if so == o && sn >= n && inst.guard.is_none() => {
+                    stores.push((sb, value));
+                }
+                frame::Place::Elsewhere => {}
+                _ => return Some(Fam::None),
+            }
+        }
+        let mut fam = if stores.is_empty() {
+            Fam::None
+        } else {
+            Fam::Open
+        };
+        for (sb, v) in stores {
+            if matches!(fam, Fam::None) {
+                break;
+            }
+            let insts = &f.blocks[&sb].block.insts;
+            fam = fam.meet(self.family_of(sb, insts, v, seen));
+        }
+        Some(fam)
+    }
+
+    /// Whether no callee reaches bytes `o..o + n` of `fr`, a frame slot
+    /// (`None`: no slot holds them): it doesn't escape, or it escapes only
+    /// by [`Kind::Call`] from addresses at or below it each of which lies
+    /// in a lent object (`self.locals`) that ends below it, whose borrowers
+    /// reach only its bytes ([`frame::lend`]).
+    fn slot_kept(&self, fr: &Frame, o: i32, n: u8) -> Option<bool> {
+        let s = fr.slots.iter().find(|s| s.lo <= o && o < s.hi)?;
+        if o + i32::from(n) > s.hi {
+            return Some(false);
+        }
+        if !s.escapes() {
+            return Some(true);
+        }
+        if s.escapes != Kind::Call as u8 || fr.passed_else.iter().any(|&k| k < s.hi) {
+            return Some(false);
+        }
+        let lent_below = |k: i32| {
+            self.locals
+                .iter()
+                .any(|l| l.lent && l.holds(k) && l.lo + l.len as i32 <= s.lo)
+        };
+        Some(
+            fr.lends
+                .values()
+                .flatten()
+                .all(|&(_, k)| k >= s.hi || lent_below(k)),
+        )
+    }
+
+    /// The family register `r` holds where block `b` starts: the one each
+    /// way in leaves in it (a call's or a SWI's return none in r0-r3, r12
+    /// or lr), the entry's a parameter's whose C type is an enum family's
+    /// ([`crate::types::Types::values_of_arg`]).
+    fn family_in(&mut self, b: u32, r: u8, seen: &mut BTreeSet<(u32, u8)>) -> Fam {
+        if !seen.insert((b, r)) {
+            return Fam::Open;
+        }
+        let mut fam = Fam::Open;
+        if b == self.f.entry {
+            let vs = (r < 4)
+                .then(|| self.holes.values.as_deref()?.values_of_arg(b, r as usize))
+                .flatten();
+            fam = fam.meet(vs.cloned().map_or(Fam::None, Fam::One));
+        }
+        let f = self.f;
+        if self.ways_in.is_none() {
+            let mut m: BTreeMap<u32, Vec<(u32, ExitInfo)>> = BTreeMap::new();
+            for (&k, gb) in &f.blocks {
+                for x in exits(self.ctx, gb) {
+                    for t in successors(self.ctx, &x) {
+                        m.entry(t).or_default().push((k, x));
+                    }
+                }
+            }
+            self.ways_in = Some(m);
+        }
+        let ins = self
+            .ways_in
+            .as_ref()
+            .and_then(|m| m.get(&b))
+            .cloned()
+            .unwrap_or_default();
+        for (p, x) in ins {
+            if matches!(fam, Fam::None) {
+                break;
+            }
+            let returns = x.ret == Some(b)
+                || matches!(x.plan, Plan::Call { ret, .. } | Plan::CallVia { ret, .. } if ret == b)
+                || matches!(x.plan, Plan::Swi { next } if next == b);
+            if returns && matches!(r, 0..=3 | 12 | 14) {
+                return Fam::None;
+            }
+            let pi = &f.blocks[&p].block.insts;
+            let last = pi[..x.index.min(pi.len())]
+                .iter()
+                .rposition(|i| matches!(i.op, Op::SetReg(w, _) if w.0 == r));
+            let got = match last.map(|n| &pi[n]) {
+                Some(Inst { guard: Some(_), .. }) => Fam::None,
+                Some(&Inst {
+                    op: Op::SetReg(_, v),
+                    ..
+                }) => self.family_of(p, pi, v, seen),
+                Some(_) => Fam::None,
+                None => self.family_in(p, r, seen),
+            };
+            fam = fam.meet(got);
+        }
+        fam
+    }
+
+    /// [`switch::named_pattern`] by the names `vs` gives, recorded for
+    /// `main.rs`'s declarations ([`FnPrinter::value_name`]).
+    fn named_pattern(&self, ranges: &[(u32, u32)], vs: &BTreeMap<u32, String>) -> String {
+        let (p, used) = switch::named_pattern(ranges, |v| vs.get(&v).cloned());
+        for v in used {
+            self.value_name(vs, v);
+        }
+        p
     }
 
     /// The insts of the block whose exit `x` is: the block being
@@ -12227,6 +12534,18 @@ impl FnPrinter<'_, '_> {
                 let cases = closed
                     .then(|| self.exit_insts(x).and_then(|is| self.table_cases(is, x)))
                     .flatten();
+                // Its cases by the names of the values the value takes
+                // (readable/switch-case-names), its exit the current block's.
+                let f = self.f;
+                let here = f.blocks.get(&self.cur).map(|gb| gb.block.insts.as_slice());
+                let fam = match (&cases, here) {
+                    (Some(c), Some(is))
+                        if self.exit_insts(x).is_some_and(|e| std::ptr::eq(e, is)) =>
+                    {
+                        self.value_family(self.cur, is, c.x)
+                    }
+                    _ => None,
+                };
                 if targets.is_empty() {
                     writeln!(s, "{ind}{t}").unwrap();
                 } else {
@@ -12283,7 +12602,10 @@ impl FnPrinter<'_, '_> {
                                     // A target no entry in its bounds holds.
                                     continue;
                                 };
-                                (first, switch::pattern(&ranges))
+                                match &fam {
+                                    Some(vs) => (first, self.named_pattern(&ranges, vs)),
+                                    None => (first, switch::pattern(&ranges)),
+                                }
                             }
                             None => (
                                 0,
@@ -13378,9 +13700,37 @@ fn rom_table_callees(
     Some(out)
 }
 
-/// A jump table's cases ([`FnPrinter::table_cases`]): the index value
-/// `x` its entry is loaded at, and each index Recovery bounds it to with
-/// its entry's target key.
+/// The register number [`FnPrinter::slot_family`] marks a frame slot's
+/// way in by, in the `seen` set of (block, register) ways.
+const SLOT_WAY: u8 = 0xff;
+
+/// What the ways into a value say of the family of named values it
+/// takes ([`FnPrinter::value_family`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Fam {
+    /// Nothing yet: only ways round a loop back to where it was asked.
+    Open,
+    /// This family's, its names by value.
+    One(BTreeMap<u32, String>),
+    /// None, or two that differ.
+    None,
+}
+
+impl Fam {
+    /// Both ways' family.
+    fn meet(self, o: Fam) -> Fam {
+        match (self, o) {
+            (Fam::Open, x) | (x, Fam::Open) => x,
+            (Fam::One(a), Fam::One(b)) if a == b => Fam::One(a),
+            _ => Fam::None,
+        }
+    }
+}
+
+/// A jump table's cases ([`FnPrinter::table_cases`]): the value `x` it
+/// switches on, and each case's value Recovery bounds it to with its
+/// entry's target key. Its entry is loaded at `x`, or at `x` plus a
+/// constant (`x - first case`), which the cases take back out.
 struct TableCases {
     x: ValueId,
     keys: Vec<(u32, u32)>,
