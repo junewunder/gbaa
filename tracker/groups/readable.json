@@ -570,17 +570,17 @@
       "minMinutes": 180,
       "record": {
         "state": "claimed",
-        "by": "10043640",
-        "session": "10043640-900d-40dd-b382-bb9e24afb03e",
+        "by": "9ff0465a",
+        "session": "9ff0465a-b3c4-4fb0-b31e-140be314c8b1",
         "host": "quack",
         "pid": 188122,
         "start": "44190404",
-        "at": "2026-12-06T20:29:29Z",
+        "at": "2026-12-06T22:38:39Z",
         "branch": "unit/readable/index-fold-unread-register",
-        "beats": true,
-        "handedBack": "2026-12-06T22:38:20Z",
+        "resumed": "10043640",
+        "prevSession": "10043640-900d-40dd-b382-bb9e24afb03e",
         "pushed": true,
-        "ended": "2026-12-06T22:38:33Z"
+        "beats": true
       },
       "notes": [
         {
