@@ -602,6 +602,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-06T23:45:55Z",
+          "by": "14ab2075",
+          "text": "Code done on branch at c82ff243 (main merged). At bd8ca1d4: both native routes pass, 3 switches named, Metroid named arms 242->298, none lost. Left: just check + both route checks on the merged tip (merge changed unread.rs), one long job --mem 8G, ~50 min, then done."
+        },
+        {
           "at": "2026-12-06T20:54:34Z",
           "by": "b8693606",
           "text": "Needs {unit:readable/switch-case-names} landed first: the same-block index-less-first-case code and the table arms' value_family naming this unit extends (table_cases, exit_code in native.rs) exist only on its unmerged branch (44479e7b), in progress elsewhere."
