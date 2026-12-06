@@ -260,15 +260,23 @@
       "needs": ["native/fnref-dense-keys-left"],
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "e278d578",
-        "session": "e278d578-46ca-493a-88d4-a82ea0280776",
-        "host": "quack",
-        "pid": 2350082,
-        "start": "37640661",
-        "at": "2026-12-06T06:54:03Z",
+        "checker": "verifier-aa247114",
+        "at": "2026-12-06T07:42:19Z",
+        "evidence": "All at tip 33a8818b (holds main a3acc104, up to date with origin/main). (1) just lift-check passed: every metric within bars; c-list-agbcc and c-list-gcc (plain and dense) fn_keys_left, fn_words_not_proven, rom_static_fn_keys all 0. (2) just check passed. (3) Metroid lifted guest-pc and dense (for-cast fix landed, no --no-for-loops); route-check --native --dense on units/metroid-native.toml: pass, 2700 frames, 0 differences, dense build same. (4) Metroid metrics vs main a3acc104's own lift: identical, fn_keys_left 152, fn_words_not_proven 125, rom_static_fn_keys 38 (plain and dense). Fresh verifier subagent checked logs and diff: pass.",
         "branch": "unit/readable/fnref-struct-fields",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T07:42:19Z",
+          "by": "e278d578",
+          "host": "quack",
+          "pid": 2350082,
+          "start": "37640661",
+          "beats": true,
+          "session": "e278d578-46ca-493a-88d4-a82ea0280776",
+          "lane": "quack/3"
+        }
       },
       "notes": [
         {
