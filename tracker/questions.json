@@ -2330,7 +2330,14 @@
         "host": "quack",
         "unit": "readable/switch-case-names"
       },
-      "answer": null
+      "answer": {
+        "key": "a",
+        "note": "june, 2026-12-06: land the 42 now; the 17 left go to their own units. Byte-field cases may already name after merging main, since {unit:readable/word-load-byte-fields} landed.",
+        "by": "owner",
+        "via": "663e8587",
+        "at": "2026-12-06T19:14:30Z",
+        "decision": "d/switch-case-naming-done-s"
+      }
     }
   ]
 }

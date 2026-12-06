@@ -1725,6 +1725,15 @@
       "by": "902a005e",
       "at": "2026-11-29T08:42:57Z",
       "scope": ["readable/register-split"]
+    },
+    {
+      "id": "d/switch-case-naming-done-s",
+      "title": "Is switch case naming done, with what's left in its own units: Done; the rest in their units",
+      "why": "june, 2026-12-06: land the 42 now; the 17 left go to their own units. Byte-field cases may already name after merging main, since {unit:readable/word-load-byte-fields} landed.",
+      "by": "owner",
+      "at": "2026-12-06T19:14:30Z",
+      "question": "q/switch-case-naming-done-s",
+      "via": "663e8587"
     }
   ]
 }
