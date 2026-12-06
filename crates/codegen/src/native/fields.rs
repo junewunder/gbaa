@@ -29,7 +29,11 @@
 //!   not on `p`. A register the sum reads that an earlier block set to a
 //!   constant, or to a multiple of another register this block reads
 //!   (`r6 = species << 2` before a loop), counts as that
-//!   ([`super::reg_facts`]; readable/index-fold-cross-block).
+//!   ([`super::reg_facts`]; readable/index-fold-cross-block). agbcc's
+//!   narrowing and scaling of a `u8` in one pair of shifts,
+//!   `(i << 24) >> 22`, is `(i as u8) * 4`: the index prints
+//!   `u32::from(i as u8)` ([`Indexed::narrow`];
+//!   readable/index-fold-narrowed).
 //!   A word a frame's local slot holds ([`super::frame`]) is what every
 //!   store to the slot stored.
 //! - **Joins.** Over the function's blocks, forwards: a register is
@@ -102,6 +106,21 @@ pub struct Indexed {
     /// bytes one step of it is (`base + i * s + j * s2 + c`,
     /// `gEvolutionTable[species][i]`; readable/index-fold).
     pub j: Option<(ValueId, u32)>,
+    /// The index is `i`'s low 8 or 16 bits, not the whole of it: agbcc
+    /// narrows and scales a `u8` in one pair of shifts, `(i << 24) >> 22`
+    /// for `(i as u8) * 4` (readable/index-fold-narrowed). Printed
+    /// `u32::from(i as u8)` ([`index_text`]), one term: the same word.
+    pub narrow: Option<u32>,
+}
+
+/// `i` (the printed [`Indexed::i`], an operand) as the index it is:
+/// narrowed to its low bits where [`Indexed::narrow`] says so.
+pub fn index_text(x: &Indexed, i: &str) -> String {
+    match x.narrow {
+        Some(8) => format!("u32::from({})", super::casts::cast(i, "u8")),
+        Some(16) => format!("u32::from({})", super::casts::cast(i, "u16")),
+        _ => i.to_string(),
+    }
 }
 
 /// What [`flow`] finds: by block (an index into its `blocks`) and inst,
@@ -246,6 +265,7 @@ pub fn flow_stepped(
                                     s,
                                     c: 0,
                                     j: None,
+                                    narrow: None,
                                 },
                             );
                         }
@@ -497,6 +517,7 @@ fn indexed_at(insts: &[Inst], vt: &[Option<At>], addr: ValueId) -> Option<Indexe
         s,
         c: c.wrapping_add(k).wrapping_sub(less),
         j: None,
+        narrow: None,
     })
 }
 
@@ -562,26 +583,65 @@ fn plus_const(insts: &[Inst], vt: &[Option<At>], v: ValueId) -> Option<(ValueId,
 /// way in ([`reg_facts::Known`]; readable/index-fold-cross-block) is its
 /// constant, or its multiple of another register the block reads before
 /// `x` (`r6 = species << 2` in an earlier block: `species * 4`); a plain
-/// copy or offset stays the register it is. The same leaf's scales are
-/// summed; `None` past four leaves.
+/// copy or offset stays the register it is. A logical shift right of a
+/// shift left by 24 or 16 by less is a narrowed leaf scaled up
+/// (`(i << 24) >> 22` is `(i as u8) * 4`; readable/index-fold-narrowed):
+/// the block's own `(i << 24) >> 24` where it has one before, else `i`
+/// narrowed; a leaf is `(value, bits kept)`, 32 for the whole value. The same
+/// leaf's scales are summed; `None` past four leaves.
 fn affine(
     insts: &[Inst],
     vt: &[Option<At>],
     known: &Known,
     x: ValueId,
     depth: u32,
-) -> Option<(u32, Vec<(ValueId, u32)>)> {
+) -> Option<reg_facts::Sum<(ValueId, u32)>> {
+    use armv4t::sem::ShiftType;
     let fact = |y: ValueId| known.fact(insts, y).filter(|_| vt[y.index()].is_none());
+    let plain = |y: ValueId| match insts[y.index()].op {
+        Op::Const(c) | Op::Pool(c) => Some(c),
+        _ => None,
+    };
     let pre = |y: ValueId| match insts[y.index()].op {
-        Op::Const(_) | Op::Pool(_) if vt[y.index()].is_some() => Some((0, vec![(y, 1)])),
+        Op::Const(_) | Op::Pool(_) if vt[y.index()].is_some() => Some((0, vec![((y, 32), 1)])),
         Op::GetReg(_) => match fact(y)? {
             Fact::Const(k) => Some((k, Vec::new())),
             Fact::Lin { y: r, s, c } if s > 1 => {
                 let g = known.gets[usize::from(r)].filter(|g| g.index() < x.index())?;
-                Some((c, vec![(g, s)]))
+                Some((c, vec![((g, 32), s)]))
             }
             Fact::Lin { .. } => None,
         },
+        Op::Shift {
+            kind: ShiftType::Lsr,
+            v: hi,
+            amount,
+        } => {
+            let n = plain(amount)?;
+            let Op::Shift {
+                kind: ShiftType::Lsl,
+                v: z,
+                amount: m,
+            } = insts[hi.index()].op
+            else {
+                return None;
+            };
+            let m = plain(m)?;
+            // `(i << 24) >> 24` alone is the narrowed value, a leaf.
+            if !matches!(m, 16 | 24) || n == 0 || n >= m || vt[z.index()].is_some() {
+                return None;
+            }
+            // The block's own narrowing of `z` before, if it has one: it
+            // prints by its name.
+            let had = (0..y.index()).map(|w| ValueId(w as u32)).find(|&w| {
+                matches!(insts[w.index()].op, Op::Shift { kind: ShiftType::Lsr, v: h, amount }
+                    if plain(amount) == Some(m)
+                        && matches!(insts[h.index()].op, Op::Shift { kind: ShiftType::Lsl, v, amount }
+                            if v == z && plain(amount) == Some(m)))
+            });
+            let leaf = had.map_or((z, 32 - m), |w| (w, 32));
+            Some((0, vec![(leaf, 1 << (m - n))]))
+        }
         _ => None,
     };
     let konst = |y: ValueId| match insts[y.index()].op {
@@ -591,7 +651,14 @@ fn affine(
             Fact::Lin { .. } => None,
         },
     };
-    reg_facts::affine_by(insts, x, depth, &pre, &|y| Some((0, vec![(y, 1)])), &konst)
+    reg_facts::affine_by(
+        insts,
+        x,
+        depth,
+        &pre,
+        &|y| Some((0, vec![((y, 32), 1)])),
+        &konst,
+    )
 }
 
 /// `addr` as `base + i * s + c`, or `base + i * s + j * s2 + c` (`s >
@@ -603,8 +670,8 @@ fn indexed_sum(insts: &[Inst], vt: &[Option<At>], known: &Known, addr: ValueId) 
     let (c, terms) = affine(insts, vt, known, addr, 10)?;
     let mut base = None;
     let mut idx = Vec::new();
-    for (v, s) in terms {
-        if vt[v.index()].is_some() {
+    for ((v, bits), s) in terms {
+        if vt[v.index()].is_some() && bits == 32 {
             if s != 1 || base.is_some() {
                 return None;
             }
@@ -613,14 +680,16 @@ fn indexed_sum(insts: &[Inst], vt: &[Option<At>], known: &Known, addr: ValueId) 
             if matches!(insts[v.index()].op, Op::Const(_) | Op::Pool(_)) || s as i32 <= 0 {
                 return None;
             }
-            idx.push((v, s));
+            idx.push((v, bits, s));
         }
     }
     let base = base?;
-    idx.sort_by_key(|&(_, s)| std::cmp::Reverse(s));
-    let (i, s, j) = match idx[..] {
-        [(i, s)] => (i, s, None),
-        [(i, s), (j, s2)] if s > s2 => (i, s, Some((j, s2))),
+    idx.sort_by_key(|&(_, _, s)| std::cmp::Reverse(s));
+    let whole = |bits: u32| bits == 32;
+    // A narrowed second index has no way to print yet: only the first's.
+    let (i, narrow, s, j) = match idx[..] {
+        [(i, b, s)] => (i, b, s, None),
+        [(i, b, s), (j, b2, s2)] if s > s2 && whole(b2) => (i, b, s, Some((j, s2))),
         _ => return None,
     };
     Some(Indexed {
@@ -630,6 +699,7 @@ fn indexed_sum(insts: &[Inst], vt: &[Option<At>], known: &Known, addr: ValueId) 
         s,
         c,
         j,
+        narrow: (!whole(narrow)).then_some(narrow),
     })
 }
 
@@ -1675,5 +1745,83 @@ fields = [
         };
         let f = flow(&m, 0x0800_0001, &[&b0, &b1_loop], out, |_, _| None);
         assert!(f.index.get(&(1, 11)).is_none_or(|x| x.s != 40));
+    }
+
+    #[test]
+    fn a_u8_index_narrowed_and_scaled_at_once_prints_narrowed() {
+        let m = table_maps();
+        let shift = |kind, v: u32, n: u32| {
+            inst(Op::Shift {
+                kind,
+                v: ValueId(v),
+                amount: ValueId(n),
+            })
+        };
+        use armv4t::sem::ShiftType::{Lsl, Lsr};
+        let add = |a: u32, b: u32| inst(Op::Bin(BinOp::Add, ValueId(a), ValueId(b)));
+        // gMons[(u8)r1].hp as (((r1 << 24) >> 22) * 3) + gMons + 2:
+        // `(r1 as u8) * 12`; then (r1 << 24) >> 25, no whole step.
+        let b = [
+            inst(Op::Insn(0x0800_0000)),
+            inst(Op::GetReg(Reg(1))),
+            inst(Op::Const(24)),
+            shift(Lsl, 1, 2),
+            inst(Op::Const(22)),
+            shift(Lsr, 3, 4),
+            inst(Op::Const(3)),
+            inst(Op::Bin(BinOp::Mul, ValueId(5), ValueId(6))),
+            inst(Op::Const(0x0300_0202)),
+            add(7, 8),
+            inst(Op::Load {
+                width: Width::Half,
+                addr: ValueId(9),
+            }),
+            inst(Op::Const(25)),
+            shift(Lsr, 3, 11),
+            add(12, 8),
+            inst(Op::Load {
+                width: Width::Half,
+                addr: ValueId(13),
+            }),
+            inst(Op::Exit(Exit::Jump(ValueId(1)))),
+        ];
+        let f = flow(&m, 0x0800_0001, &[&b], |_, _| Vec::new(), |_, _| None);
+        let x = &f.index[&(0, 10)];
+        assert_eq!((x.i, x.s, x.narrow), (ValueId(1), 12, Some(8)));
+        let i = index_text(x, "r1");
+        assert_eq!(i, "u32::from(r1 as u8)");
+        assert_eq!(
+            pointer_indexed(&m.types, x, 2, "p", &i, "")
+                .map(|e| e.0)
+                .as_deref(),
+            Some("Ref::<[t::Mon; 3]>::to(p, 0x2).idx(u32::from(r1 as u8)).hp()")
+        );
+        // A right shift past the left one is no scale of a narrowed index.
+        assert!(f.index.get(&(0, 14)).is_none_or(|x| x.narrow.is_none()));
+        // With the block's own `(r1 << 24) >> 24` (4) before, the index
+        // is that value, whole.
+        let b2 = [
+            inst(Op::Insn(0x0800_0000)),
+            inst(Op::GetReg(Reg(1))),
+            inst(Op::Const(24)),
+            shift(Lsl, 1, 2),
+            shift(Lsr, 3, 2),
+            inst(Op::SetReg(Reg(2), ValueId(4))),
+            shift(Lsl, 1, 2),
+            inst(Op::Const(22)),
+            shift(Lsr, 6, 7),
+            inst(Op::Const(3)),
+            inst(Op::Bin(BinOp::Mul, ValueId(8), ValueId(9))),
+            inst(Op::Const(0x0300_0202)),
+            add(10, 11),
+            inst(Op::Load {
+                width: Width::Half,
+                addr: ValueId(12),
+            }),
+            inst(Op::Exit(Exit::Jump(ValueId(1)))),
+        ];
+        let f = flow(&m, 0x0800_0001, &[&b2], |_, _| Vec::new(), |_, _| None);
+        let x = &f.index[&(0, 13)];
+        assert_eq!((x.i, x.s, x.narrow), (ValueId(4), 12, None));
     }
 }

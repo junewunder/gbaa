@@ -15,9 +15,9 @@
 //! binaries, each optionally followed by its flags (`"BIN
 //! --interp-blocks"`) ([`same_states`]).
 //!
-//! `route-check --lift-mod-run STOCK MOD [--sides N] units/NAME.toml`: a
-//! lift mod's frames beside the stock lift's, native programs both: the
-//! frames that differ listed, side-by-side PNGs of up to N of them and a
+//! `route-check --lift-mod-run [--out DIR] [--sides N] REF PROG... units/NAME.toml`: a
+//! lift mod's frames beside the stock lift's (or another reference's),
+//! native programs all: for each PROG, the frames that differ from REF's listed, side-by-side PNGs of up to N of them and a
 //! zoom on each one's differing pixels (`just lift-mod-run`,
 //! [`lift_mod_run`]).
 //!
@@ -47,7 +47,6 @@
 
 mod lift_mod_run;
 mod native;
-mod route;
 mod same_states;
 mod windows;
 
@@ -59,7 +58,7 @@ use std::process::{Command, ExitCode, Stdio};
 const USAGE: &str = "usage: route-check units/NAME.toml [--through CHECKPOINT]\n       \
                      route-check --missing ROUTE.toml…\n       \
                      route-check --same-states A B [--every N] ROUTE.toml…\n       \
-                     route-check --lift-mod-run STOCK MOD [--sides N] ROUTE.toml\n       \
+                     route-check --lift-mod-run [--out DIR] [--sides N] REF PROG... ROUTE.toml\n       \
                      route-check --args ROUTE.toml\n       \
                      route-check --windows units/NAME.toml [--through CHECKPOINT]\n       \
                      route-check --native NATIVE PLAY ROUTE [--replaced FILE] [--holes FILE] \
@@ -143,26 +142,38 @@ fn main() -> ExitCode {
         }
         return report("same-states", same_states::run(a, b, every, routes, &vars));
     }
-    if let [flag, stock, modded, rest @ ..] = args.as_slice()
+    if let [flag, rest @ ..] = args.as_slice()
         && flag == "--lift-mod-run"
     {
-        let (sides, route) = match rest {
-            [s, n, route] if s == "--sides" => match n.parse() {
-                Ok(n) => (n, route),
-                Err(_) => {
-                    eprintln!("{USAGE}");
-                    return ExitCode::from(2);
+        let (mut sides, mut out, mut pos) = (lift_mod_run::SIDES, None, Vec::new());
+        let mut it = rest.iter();
+        while let Some(a) = it.next() {
+            match (a.as_str(), it.clone().next()) {
+                ("--sides", Some(n)) if n.parse::<usize>().is_ok() => {
+                    sides = n.parse().unwrap();
+                    it.next();
                 }
-            },
-            [route] => (lift_mod_run::SIDES, route),
-            _ => {
-                eprintln!("{USAGE}");
+                ("--out", Some(d)) => {
+                    out = Some(PathBuf::from(d));
+                    it.next();
+                }
+                _ => pos.push(a.clone()),
+            }
+        }
+        let Some((route, progs)) = pos.split_last().filter(|(_, p)| p.len() >= 2) else {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        };
+        let progs = match lift_mod_run::labelled(progs) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{e}\n{USAGE}");
                 return ExitCode::from(2);
             }
         };
         return report(
             "lift-mod-run",
-            lift_mod_run::run(stock, modded, sides, route, &vars),
+            lift_mod_run::run(&progs, out.as_deref(), sides, route, &vars),
         );
     }
     if let [flag, native, play, route, rest @ ..] = args.as_slice()

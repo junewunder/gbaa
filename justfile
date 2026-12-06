@@ -924,7 +924,7 @@ lift rom out="" *flags:
     [ "$lifted" = 0 ] || exit "$lifted"
     exit "$first"
 
-# Lists the lifted functions that write and read FIELD (gbaa-lift --find; codegen::native::find_field). FLAGS go to gbaa-lift. Light.
+# Lists the lifted functions that write and read FIELD (gbaa-lift --find; codegen::native::find_field); with --route R --frames A-B, only those that stored to it on that stretch of the route (codegen::native::find_route). FLAGS go to gbaa-lift. Light.
 [positional-arguments]
 lift-find rom field *flags:
     #!/usr/bin/env bash
@@ -970,7 +970,7 @@ fn-check rom *flags:
     just build-recompiled "$out" guest-pc
     {{cap}} MemoryMax=3G target/recompiled/release/gbaa-native-fn-check-"$name" --headless --frames "$frames" "${input[@]}"
 
-# A lift mod's frames beside the stock lift's along ROUTE (route-check --lift-mod-run), then `just fn-check` of each cut. Fails only when something can't build or run. Heavy: three generated crates.
+# A lift mod's frames beside the stock lift's along ROUTE (route-check --lift-mod-run), then `just fn-check` of each cut. FLAGS: --set NAME=VALUE (repeatable) also runs the mod with each const NAME set, against the same reference (a switch flipped: on should match stock); --ref DIR2, another mod as the reference in stock's place; --name NAME; the rest go to route-check. PNGs in out/lift-mod-run/<mod>/<route>/. Fails only when something can't build or run. Heavy: three or four generated crates.
 [positional-arguments]
 lift-mod-run rom dir route *flags:
     #!/usr/bin/env bash
@@ -982,10 +982,14 @@ lift-mod-run rom dir route *flags:
     # The game's name (its holes file, crate and out folder): --name NAME, else DIR's parent for a
     # mod in mods/<name>/<mod>, else the ROM's file name lowercased. The rest of FLAGS go to route-check.
     name=""
+    ref=""
     flags=()
+    sets=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --name) name=$2; shift 2 ;;
+            --set) sets+=(--set "$2"); shift 2 ;;
+            --ref) ref=$(cd {{quote(invocation_directory())}} && realpath -ms "$2"); shift 2 ;;
             *) flags+=("$1"); shift ;;
         esac
     done
@@ -994,7 +998,9 @@ lift-mod-run rom dir route *flags:
         if [ "$(basename "$(dirname "$parent")")" = mods ]; then name=$(basename "$parent")
         else name=$(basename "$rom" .gba | tr '[:upper:]' '[:lower:]'); fi
     fi
-    [ -f "$dir/replace.toml" ] || { echo "no $dir/replace.toml: cut it with gbaa-lift ROM OUT --cut $dir KEY..." >&2; exit 2; }
+    for d in "$dir" ${ref:+"$ref"}; do
+        [ -f "$d/replace.toml" ] || { echo "no $d/replace.toml: cut it with gbaa-lift ROM OUT --cut $d KEY..." >&2; exit 2; }
+    done
     holes=()
     if [ -f "holes/$name.toml" ]; then holes=(--holes "holes/$name.toml")
     elif [ -f "mods/$name/holes.toml" ]; then holes=(--holes "mods/$name/holes.toml"); fi
@@ -1002,14 +1008,22 @@ lift-mod-run rom dir route *flags:
     mkdir -p "$out"
     {{lock}} cargo build -q --release -p codegen --bin gbaa-lift
     {{lock}} cargo build -q --release -p route-check
-    {{cap}} MemoryMax=16G target/release/gbaa-lift "$rom" "$out/stock" --name "$name-stock" "${holes[@]}" > "$out/stock.lift.txt" || { tail -5 "$out/stock.lift.txt"; exit 1; }
-    {{cap}} MemoryMax=16G target/release/gbaa-lift "$rom" "$out/mod" --name "$name-mod" "${holes[@]}" --replace "$dir/replace.toml" > "$out/mod.lift.txt" || { tail -5 "$out/mod.lift.txt"; exit 1; }
-    # A cut older than this lift's print: say so (a re-cut merges it).
-    grep '^gbaa-lift: the cut of' "$out/mod.lift.txt" || true
-    just build-recompiled "$out/stock"
-    just build-recompiled "$out/mod"
     bin=target/recompiled/release/gbaa-native-"$name"
-    GBAA_DATA={{quote(gbaa_data)}} {{cap}} MemoryMax=8G target/release/route-check --lift-mod-run "$bin"-stock "$bin"-mod "${flags[@]}" "$route"
+    progs=()
+    # One program: its label, then the lift's flags past the holes.
+    side() {
+        l=$1; shift
+        {{cap}} MemoryMax=16G target/release/gbaa-lift "$rom" "$out/$l" --name "$name-$l" "${holes[@]}" "$@" > "$out/$l.lift.txt" || { tail -5 "$out/$l.lift.txt"; exit 1; }
+        # A cut older than this lift's print: say so (a re-cut merges it).
+        grep '^gbaa-lift: the cut of' "$out/$l.lift.txt" || true
+        just build-recompiled "$out/$l"
+        progs+=("$l=$bin-$l")
+    }
+    if [ -n "$ref" ]; then side ref --replace "$ref/replace.toml"; else side stock; fi
+    side mod --replace "$dir/replace.toml"
+    [ ${#sets[@]} -eq 0 ] || side set --replace "$dir/replace.toml" "${sets[@]}"
+    view=out/lift-mod-run/$(basename "$(realpath -ms "$dir")")/$(basename "$route" .toml)
+    GBAA_DATA={{quote(gbaa_data)}} {{cap}} MemoryMax=8G target/release/route-check --lift-mod-run --out "$view" "${progs[@]}" "${flags[@]}" "$route"
     # Each cut against its lift; a difference is the mod's, not a failure.
     just fn-check "$rom" --name "$name" --replace "$dir/replace.toml" --fn-check-cuts > "$out/fn-check.txt" 2>&1 || true
     grep -E '^fn-check:|^ +[A-Za-z]' "$out/fn-check.txt" || true

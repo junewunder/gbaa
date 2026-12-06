@@ -11,7 +11,8 @@
 //! global, through arrays and nested structs), or the datum of that name;
 //! an access matches where its bytes overlap one. An access whose address
 //! the lift can't bound (a pointer from the heap no type explains, one
-//! passed in) isn't seen.
+//! passed in) isn't seen. A busy field's writers are better found along
+//! a route ([`super::find_route`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -100,6 +101,33 @@ fn ram_places(field: &str, names: &Names) -> BTreeMap<u32, Vec<(u32, String)>> {
                 .push((r + (*size).max(1), n.clone()));
         }
     }
+    out
+}
+
+/// The places named `field` in RAM, as guest byte ranges `[lo, hi)`
+/// with their paths, by start (`gbaa-lift --find --route`'s watch): an
+/// array element's `[]` numbered (`gKirbys[0].base.xspeed`) where its
+/// path has one array; else `#i`, its place among the path's, appended.
+pub fn places(field: &str, names: &Names) -> Vec<(u32, u32, String)> {
+    let mut by_path: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
+    for (lo, v) in ram_places(field, names) {
+        for (hi, p) in v {
+            by_path.entry(p).or_default().push((lo, hi));
+        }
+    }
+    let mut out = Vec::new();
+    for (p, spans) in by_path {
+        let n = spans.len();
+        for (i, (lo, hi)) in spans.into_iter().enumerate() {
+            let path = match (n, p.matches("[]").count()) {
+                (1, _) => p.clone(),
+                (_, 1) => p.replacen("[]", &format!("[{i}]"), 1),
+                _ => format!("{p}#{i}"),
+            };
+            out.push((globals::guest(lo), globals::guest(lo) + (hi - lo), path));
+        }
+    }
+    out.sort();
     out
 }
 

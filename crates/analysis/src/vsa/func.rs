@@ -263,6 +263,27 @@ pub struct FuncResult {
     /// The loads and stores reached, by instruction address: how their
     /// addresses are known ([`Access`]), joined over every visit.
     pub accesses: BTreeMap<u32, Access>,
+    /// An instruction's accesses one by one, where it makes more than one
+    /// (an `ldm`'s or `stm`'s words, in the order it makes them): each
+    /// joined over every visit ([`join_each`]). `accesses` has their join.
+    pub transfers: BTreeMap<u32, Vec<Access>>,
+}
+
+/// Joins `xs`, one instruction's accesses in order, into `map`'s entry
+/// for `at`, access by access. Visits that made a different number of
+/// accesses leave the entry empty: nothing known one by one.
+pub fn join_each(map: &mut BTreeMap<u32, Vec<Access>>, at: u32, xs: &[Access]) {
+    match map.get_mut(&at) {
+        None => {
+            map.insert(at, xs.to_vec());
+        }
+        Some(e) if e.len() == xs.len() => {
+            for (a, &b) in e.iter_mut().zip(xs) {
+                *a = a.join(b);
+            }
+        }
+        Some(e) => e.clear(),
+    }
 }
 
 /// How the addresses one memory instruction uses are known, over every
@@ -604,10 +625,17 @@ impl Analysis<'_, '_> {
         }
         let step = exec::step(self.prog, self.sp0, 0, insn, st);
         if self.record {
-            for (sp, dom) in &step.accesses {
-                let a = Access::of(*sp, dom);
+            let each: Vec<Access> = step
+                .accesses
+                .iter()
+                .map(|(sp, dom)| Access::of(*sp, dom))
+                .collect();
+            for &a in &each {
                 let e = self.res.accesses.entry(insn.addr).or_insert(a);
                 *e = e.join(a);
+            }
+            if each.len() > 1 {
+                join_each(&mut self.res.transfers, insn.addr, &each);
             }
         }
         if self.record

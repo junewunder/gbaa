@@ -1,22 +1,26 @@
-//! `route-check --lift-mod-run STOCK MOD [--sides N] ROUTE.toml`: a lift
-//! mod's frames beside the stock lift's (`just lift-mod-run`, unit
+//! `route-check --lift-mod-run [--out DIR] [--sides N] REF PROG... ROUTE.toml`:
+//! a lift mod's frames beside the stock lift's (`just lift-mod-run`, unit
 //! `native/lift-mod-run`; the retired mod view's `--mod-run`, for the
-//! lift). STOCK and MOD are native programs (each a binary, optionally
-//! followed by its flags), run headless along the route as the native
-//! check runs them ([`crate::native::runner`]), every frame hashed. It
-//! lists the frames whose pictures differ, as runs (`31-600`), then runs
-//! both again dumping up to N of them (`--sides`, default
-//! [`SIDES`]: the first of each run, then spread over the rest) and writes
-//! `out/lift-mod-run/<route>/side-N.png` for each: stock, the mod, and
-//! stock dimmed with the differing pixels in red. For each it prints the
-//! differing pixels' bounding box and writes `zoom-N.png`: that box (and
-//! a margin of [`MARGIN`]) cut from stock and from the mod, scaled up
+//! lift). REF and each PROG are native programs (each a binary, optionally
+//! followed by its flags; `LABEL=` before it names it, else REF is
+//! `stock` and the rest `mod`, `mod-2`, …), run headless along the route
+//! as the native check runs them ([`crate::native::runner`]), every frame
+//! hashed. For each PROG it lists the frames whose pictures differ from
+//! REF's, as runs (`31-600`), then runs both again dumping up to N of
+//! them (`--sides`, default [`SIDES`]: the first of each run, then spread
+//! over the rest) and writes `DIR/<label>/side-N.png` for each: REF, the
+//! program, and REF dimmed with the differing pixels in red. For each it
+//! prints the differing pixels' bounding box and writes `zoom-N.png`:
+//! that box (and a margin of [`MARGIN`]) cut from both, scaled up
 //! (native/lift-mod-run-zoom; a 4-digit HUD edit is a few dozen pixels).
-//! A view, not a check: it fails only when a program can't run.
+//! DIR is `out/lift-mod-run/<route>` unless `--out` says. Several PROGs
+//! show a mod and its switch flipped against stock in one run
+//! (native/lift-mod-run-ab). A view, not a check: it fails only when a
+//! program can't run.
 
 use crate::native::runner;
-use crate::route::{Route, Vars};
 use crate::{Stop, Stop::*};
+use route::{Route, Vars};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
@@ -37,9 +41,35 @@ const MARGIN: u32 = 4;
 const ZOOM_TO: u32 = 240;
 const ZOOM_MAX: u32 = 16;
 
+/// The programs' labels and commands: `LABEL=CMD`, or by place `stock`,
+/// `mod`, `mod-2`, …. A label is a file name: no `/`, `.`, space or `=`.
+pub fn labelled(progs: &[String]) -> Result<Vec<(String, String)>, String> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (i, p) in progs.iter().enumerate() {
+        let (l, c) = match p.split_once('=') {
+            Some((l, c)) if !l.is_empty() && !l.contains(['/', ' ', '.']) => {
+                (l.to_string(), c.to_string())
+            }
+            _ => (
+                match i {
+                    0 => "stock".to_string(),
+                    1 => "mod".to_string(),
+                    _ => format!("mod-{i}"),
+                },
+                p.clone(),
+            ),
+        };
+        if out.iter().any(|(o, _)| *o == l) {
+            return Err(format!("two programs are labelled {l}"));
+        }
+        out.push((l, c));
+    }
+    Ok(out)
+}
+
 pub fn run(
-    stock: &str,
-    modded: &str,
+    progs: &[(String, String)],
+    out: Option<&Path>,
     sides: usize,
     route: &str,
     vars: &Vars,
@@ -50,28 +80,58 @@ pub fn run(
             "{route} starts from a save state, which a native program can't load"
         )));
     }
+    let [(rl, rc), rest @ ..] = progs else {
+        return Err(Bad("no programs".into()));
+    };
+    if rest.is_empty() {
+        return Err(Bad("only a reference: nothing to compare it with".into()));
+    }
     let name = Path::new(route)
         .file_stem()
         .map_or(String::new(), |s| s.to_string_lossy().into_owned());
-    let out = PathBuf::from("out/lift-mod-run").join(&name);
+    let out = out.map_or_else(
+        || PathBuf::from("out/lift-mod-run").join(&name),
+        Path::to_path_buf,
+    );
     if out.exists() {
         std::fs::remove_dir_all(&out).map_err(|e| Unrun(format!("{}: {e}", out.display())))?;
     }
     std::fs::create_dir_all(&out).map_err(|e| Unrun(format!("{}: {e}", out.display())))?;
-    runner(&out, "stock", stock, &r, &[], false)?;
-    runner(&out, "mod", modded, &r, &[], false)?;
-    let hs = hashes(&out.join("stock-hashes.txt"))?;
-    let hm = hashes(&out.join("mod-hashes.txt"))?;
+    runner(&out, rl, rc, &r, &[], false)?;
+    let hr = hashes(&out.join(format!("{rl}-hashes.txt")))?;
+    let mut lines = Vec::new();
+    for (l, c) in rest {
+        let says = compare(&out, (rl, rc, &hr), (l, c), sides, &r)?;
+        let line = format!("{l} against {rl}: {says}");
+        println!("{name}: {line}");
+        lines.push(line);
+    }
+    Ok(lines.join("; "))
+}
+
+/// One program's frames against the reference's (its label, command and
+/// hashes): what differs, with its PNGs in `out/<label>/`.
+fn compare(
+    out: &Path,
+    (rl, rc, hr): (&str, &str, &BTreeMap<u64, String>),
+    (l, c): (&str, &str),
+    sides: usize,
+    r: &Route,
+) -> Result<String, Stop> {
+    let name = l;
+    runner(out, l, c, r, &[], false)?;
+    let hm = hashes(&out.join(format!("{l}-hashes.txt")))?;
     let frames = r.frames();
     let differ: Vec<u64> = (1..=frames)
-        .filter(|f| !hs.contains_key(f) || hs.get(f) != hm.get(f))
+        .filter(|f| !hr.contains_key(f) || hr.get(f) != hm.get(f))
         .collect();
     if let Some(f) = differ
         .iter()
-        .find(|f| !hs.contains_key(f) || !hm.contains_key(f))
+        .find(|f| !hr.contains_key(f) || !hm.contains_key(f))
     {
         return Err(Fail(format!(
-            "frame {f}: a program presented no such frame ({} hashes)",
+            "frame {f}: {} presented no such frame ({} hashes)",
+            if hr.contains_key(f) { l } else { rl },
             out.display()
         )));
     }
@@ -80,13 +140,14 @@ pub fn run(
     }
     let runs = ranges(&differ);
     println!(
-        "{name}: {} of {frames} frames differ: {}",
+        "{name}: {} of {frames} frames differ from {rl}'s: {}",
         differ.len(),
         runs.join(", ")
     );
     let pick = picks(&differ, sides);
     let at: Vec<String> = pick.iter().map(u64::to_string).collect();
-    let (ds, dm) = (out.join("stock"), out.join("mod"));
+    let dir = out.join(l);
+    let (ds, dm) = (dir.join(rl), dir.join(l));
     let with_dump = |cmd: &str, dir: &Path| {
         format!(
             "{cmd} --dump-at {} --dump-dir {}",
@@ -95,8 +156,15 @@ pub fn run(
         )
     };
     if !pick.is_empty() {
-        runner(&out, "stock-dump", &with_dump(stock, &ds), &r, &[], false)?;
-        runner(&out, "mod-dump", &with_dump(modded, &dm), &r, &[], false)?;
+        runner(
+            out,
+            &format!("{l}-{rl}-dump"),
+            &with_dump(rc, &ds),
+            r,
+            &[],
+            false,
+        )?;
+        runner(out, &format!("{l}-dump"), &with_dump(c, &dm), r, &[], false)?;
     }
     for &f in &pick {
         let png = format!("frame-{f}.png");
@@ -104,7 +172,7 @@ pub fn run(
         let (wm, hm, pm) = read(&dm.join(&png))?;
         if (ws, hgt) != (wm, hm) {
             return Err(Unrun(format!(
-                "frame {f}: stock is {ws}x{hgt} but the mod {wm}x{hm}"
+                "frame {f}: {rl} is {ws}x{hgt} but {l} {wm}x{hm}"
             )));
         }
         let n = ps
@@ -112,12 +180,12 @@ pub fn run(
             .zip(pm.chunks(3))
             .filter(|(a, b)| a != b)
             .count();
-        let side = out.join(format!("side-{f}.png"));
+        let side = dir.join(format!("side-{f}.png"));
         let (w, h, px) = side_by_side(ws, hgt, &ps, &pm);
         write(&side, w, h, &px)?;
         println!("{name} frame {f}: {n} pixels differ: {}", side.display());
         if let Some(b) = bbox(ws, hgt, &ps, &pm) {
-            let z = out.join(format!("zoom-{f}.png"));
+            let z = dir.join(format!("zoom-{f}.png"));
             let (zw, zh, zx, k) = zoom(ws, hgt, &ps, &pm, b);
             write(&z, zw, zh, &zx)?;
             let (x0, y0, x1, y1) = b;
@@ -134,7 +202,7 @@ pub fn run(
         differ.len(),
         runs.join(", "),
         pick.len(),
-        out.display()
+        dir.display()
     ))
 }
 
@@ -309,7 +377,22 @@ fn write(path: &Path, w: u32, h: u32, px: &[u8]) -> Result<(), Stop> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GAP, GAP_GREY, MARGIN, bbox, picks, ranges, side_by_side, zoom};
+    use super::{GAP, GAP_GREY, MARGIN, bbox, labelled, picks, ranges, side_by_side, zoom};
+
+    #[test]
+    fn programs_take_a_label_or_one_by_place() {
+        let p = |v: &[&str]| labelled(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let got = p(&["bin/a --x=1", "set=bin/b", "bin/c"]).unwrap();
+        let want = [
+            ("stock", "bin/a --x=1"),
+            ("set", "bin/b"),
+            ("mod-2", "bin/c"),
+        ];
+        for ((l, c), (wl, wc)) in got.iter().zip(want) {
+            assert_eq!((l.as_str(), c.as_str()), (wl, wc));
+        }
+        assert!(p(&["a", "stock=b"]).is_err());
+    }
 
     #[test]
     fn the_box_holds_every_differing_pixel() {
