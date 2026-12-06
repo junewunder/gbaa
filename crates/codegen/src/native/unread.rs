@@ -285,46 +285,216 @@ pub fn unread_at(f: &str) -> Vec<usize> {
 /// (a bus access), as does a `let` of a name some `let` of it reads
 /// (`let x = x…`, whose read [`unread_at`] gives the later `let`).
 pub fn drop_unread_sums(text: &str) -> (String, usize) {
+    let (text, n, _) = drop_unread(text, None, false);
+    (text, n)
+}
+
+/// What [`drop_unread`] may change of a function's text: nothing in
+/// `frozen` (the start of its entries that each copy prints its own way,
+/// [`super::Entries`]), and of the end its copies share, which ends at
+/// `end`, the lines whole.
+#[derive(Clone, Copy, Debug)]
+pub struct Frozen {
+    pub frozen: (usize, usize),
+    pub end: usize,
+}
+
+/// `text` without its unread pure sums ([`drop_unread_sums`]) and, with
+/// `copies`, its locals nothing reads (unit
+/// `readable/lift-unread-entry-copies`): a name every mention of which is
+/// a `let` of it given a value with no effect (alone on its line, or one
+/// of a tuple's) or a line `name = <pure sum>;`, as an entry's register
+/// local a body copies a borrowed pointer's address into and never reads
+/// (`let mut r4 = 0u32;` … `r4 = r0;`). Again until none is left: a sum
+/// that copy read goes next. Nothing in `keep`'s frozen span changes;
+/// gives how many sums and names went, and where `keep`'s end is now.
+pub fn drop_unread(
+    text: &str,
+    keep: Option<Frozen>,
+    copies: bool,
+) -> (String, usize, Option<usize>) {
     let mut text = text.to_string();
+    let mut end = keep.map(|k| k.end);
     let mut gone = 0;
+    let touches = |a: usize, b: usize| keep.is_some_and(|k| a < k.frozen.1 && b > k.frozen.0);
     loop {
-        let dead = unread_at(&text);
-        let mut cut: Vec<(usize, usize)> = Vec::new();
-        for &at in &dead {
-            let start = text[..at].rfind('\n').map_or(0, |p| p + 1);
-            let end = text[at..].find('\n').map_or(text.len(), |p| at + p + 1);
-            let line = text[start..end].trim();
-            let Some(rest) = line.strip_prefix("let ") else {
-                continue;
-            };
-            let rest = rest.strip_prefix("mut ").unwrap_or(rest);
-            let Some((name, rest)) = rest.split_once(": ") else {
-                continue;
-            };
-            let Some((_, e)) = rest.split_once(" = ") else {
-                continue;
-            };
-            let Some(e) = e.strip_suffix(';') else {
-                continue;
-            };
-            // The line binds the unread name itself, first thing.
-            let pre = text[start..at].trim_start();
-            if !(pre == "let " || pre == "let mut ") || !text[at..].starts_with(name) {
-                continue;
-            }
-            if !pure_sum(e) || reads_own(&text, name) {
-                continue;
-            }
-            cut.push((start, end));
+        let mut cut: Vec<(usize, usize, String)> = sum_cuts(&text)
+            .into_iter()
+            .filter(|&(a, b)| !touches(a, b))
+            .map(|(a, b)| (a, b, String::new()))
+            .collect();
+        gone += cut.len();
+        if cut.is_empty() && copies {
+            cut = copy_edits(&text, &touches).unwrap_or_default();
+            gone += usize::from(!cut.is_empty());
         }
         if cut.is_empty() {
-            return (text, gone);
+            return (text, gone, end);
         }
-        gone += cut.len();
-        for &(a, b) in cut.iter().rev() {
-            text.replace_range(a..b, "");
+        cut.sort_by_key(|c| c.0);
+        for (a, b, r) in cut.iter().rev() {
+            if let Some(e) = end.as_mut().filter(|e| *a < **e) {
+                *e = (*e + r.len()) - (b - a);
+            }
+            text.replace_range(a..b, r);
         }
     }
+}
+
+/// The lines of `text` that are unread `let`s of a pure sum, as
+/// [`drop_unread_sums`] takes them.
+fn sum_cuts(text: &str) -> Vec<(usize, usize)> {
+    let mut cut: Vec<(usize, usize)> = Vec::new();
+    for at in unread_at(text) {
+        let start = text[..at].rfind('\n').map_or(0, |p| p + 1);
+        let end = text[at..].find('\n').map_or(text.len(), |p| at + p + 1);
+        let line = text[start..end].trim();
+        let Some(rest) = line.strip_prefix("let ") else {
+            continue;
+        };
+        let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+        let Some((name, rest)) = rest.split_once(": ") else {
+            continue;
+        };
+        let Some((_, e)) = rest.split_once(" = ") else {
+            continue;
+        };
+        let Some(e) = e.strip_suffix(';') else {
+            continue;
+        };
+        // The line binds the unread name itself, first thing.
+        let pre = text[start..at].trim_start();
+        if !(pre == "let " || pre == "let mut ") || !text[at..].starts_with(name) {
+            continue;
+        }
+        if !pure_sum(e) || reads_own(text, name) {
+            continue;
+        }
+        if !cut.contains(&(start, end)) {
+            cut.push((start, end));
+        }
+    }
+    cut
+}
+
+/// A `let` line's names and values: `let mut a = v;`, `let a: T = v;`
+/// or `let (a, mut b) = (v, w);` (each name without its `mut`).
+fn let_parts(line: &str) -> Option<(Vec<&str>, Vec<&str>)> {
+    let rest = line.trim().strip_prefix("let ")?.strip_suffix(';')?;
+    let (lhs, rhs) = rest.split_once(" = ")?;
+    fn bare(n: &str) -> Option<&str> {
+        let n = n.trim();
+        let n = n.strip_prefix("mut ").unwrap_or(n);
+        let n = n.split_once(':').map_or(n, |(n, _)| n).trim();
+        (!n.is_empty() && n.bytes().all(is_word)).then_some(n)
+    }
+    match (lhs.strip_prefix('('), rhs.strip_prefix('(')) {
+        (Some(l), Some(r)) => {
+            let names: Option<Vec<&str>> = l.strip_suffix(')')?.split(", ").map(bare).collect();
+            let vals: Vec<&str> = r.strip_suffix(')')?.split(", ").collect();
+            let names = names?;
+            (names.len() == vals.len() && names.len() > 1).then_some((names, vals))
+        }
+        (None, _) if !lhs.contains(['(', ',']) => Some((vec![bare(lhs)?], vec![rhs])),
+        _ => None,
+    }
+}
+
+/// Whether `v` is a `let`'s value with no effect: a pure sum, or a
+/// register of the entry's `Regs` (`s.r[4]`, `s.f[1]`).
+fn pure_value(v: &str) -> bool {
+    let reg = |p: &str| {
+        v.strip_prefix(p)
+            .and_then(|r| r.strip_suffix(']'))
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))
+    };
+    pure_sum(v) || reg("s.r[") || reg("s.f[")
+}
+
+/// The edits that leave out one name of `text` nothing reads, as
+/// [`drop_unread`] takes them: the first `let` name every mention of
+/// which is a pure `let` of it or a pure write `name = …;` alone on its
+/// line, none of them where `frozen` says.
+fn copy_edits(
+    text: &str,
+    frozen: &dyn Fn(usize, usize) -> bool,
+) -> Option<Vec<(usize, usize, String)>> {
+    let mut lines: Vec<(usize, &str)> = Vec::new();
+    let mut at = 0;
+    for l in text.split_inclusive('\n') {
+        lines.push((at, l));
+        at += l.len();
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for (_, l) in &lines {
+        if let Some((ns, _)) = let_parts(l) {
+            for n in ns {
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+        }
+    }
+    'name: for name in names {
+        if name.starts_with('_') || name.bytes().next().is_some_and(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let mut edits = Vec::new();
+        for &(a, l) in &lines {
+            let t = l.trim();
+            if t.starts_with("//") || !has_word(l, name) {
+                continue;
+            }
+            let b = a + l.len();
+            let indent = &l[..l.len() - l.trim_start().len()];
+            let edit = if let Some((ns, vs)) = let_parts(l) {
+                let k = ns.iter().position(|n| *n == name);
+                let Some(k) = k.filter(|&k| pure_value(vs[k])) else {
+                    continue 'name;
+                };
+                // Its own `let`, no value reading it.
+                if vs.iter().any(|v| has_word(v, name)) {
+                    continue 'name;
+                }
+                if ns.len() == 1 {
+                    String::new()
+                } else {
+                    let Some(close) = t.find(") = (") else {
+                        continue 'name;
+                    };
+                    let lhs = &t["let (".len()..close];
+                    let mut lhs: Vec<&str> = lhs.split(", ").collect();
+                    let mut vs = vs;
+                    lhs.remove(k);
+                    vs.remove(k);
+                    match lhs.len() {
+                        1 => format!("{indent}let {} = {};\n", lhs[0], vs[0]),
+                        _ => format!("{indent}let ({}) = ({});\n", lhs.join(", "), vs.join(", ")),
+                    }
+                }
+            } else {
+                let Some(e) = t
+                    .strip_prefix(name)
+                    .and_then(|r| r.strip_prefix(" = "))
+                    .and_then(|r| r.strip_suffix(';'))
+                else {
+                    continue 'name;
+                };
+                if !pure_sum(e) {
+                    continue 'name;
+                }
+                String::new()
+            };
+            if frozen(a, b) {
+                continue 'name;
+            }
+            edits.push((a, b, edit));
+        }
+        if !edits.is_empty() {
+            return Some(edits);
+        }
+    }
+    None
 }
 
 /// Whether some `let` of `name` in `t` reads `name` on its right side.
@@ -439,6 +609,34 @@ mod tests {
             t,
             "fn f() {\n    let v3: u32 = g.get(p.x());\n    let v5: u32 = r1 + 2;\n    let window: u32 = r1.addr();\n    let window: u32 = window.wrapping_add(1);\n    st8(g, v9, 0);\n}\n"
         );
+    }
+
+    #[test]
+    fn a_copy_nothing_reads_goes_with_its_sum() {
+        let f = "pub fn x_1(g: &mut Game, s: Regs) { panic!() }\npub fn f_1(g: &mut Game, p0: Lent<'_>) {\n    let (mut r4, mut r5) = (0u32, 0u32);\n    let mut r6 = 0u32;\n    let r0: u32 = p0.addr();\n    // src/a.c:3\n    r4 = r0;\n    r5 = 0x1u32;\n    r6 = r5;\n    st8(g, r6, 0);\n}\n";
+        // r4 and the `let` of r0 its copy read go; r5 and r6 are read.
+        let (t, n, _) = drop_unread(f, None, true);
+        assert_eq!(n, 2);
+        assert_eq!(
+            t,
+            "pub fn x_1(g: &mut Game, s: Regs) { panic!() }\npub fn f_1(g: &mut Game, p0: Lent<'_>) {\n    let mut r5 = 0u32;\n    let mut r6 = 0u32;\n    // src/a.c:3\n    r5 = 0x1u32;\n    r6 = r5;\n    st8(g, r6, 0);\n}\n"
+        );
+        // A write of a load, a mention in a block's line, a frozen line: stays.
+        let g = "fn f() {\n    let mut r4 = 0u32;\n    r4 = g.get(p.x());\n}\nfn h() {\n    let mut r4 = 0u32;\n    if c { r4 = 1; }\n}\n";
+        assert_eq!(drop_unread(g, None, true).1, 0);
+        let k = "fn f() {\n    let mut r4 = 0u32;\n    r4 = r0;\n}\n";
+        let keep = Frozen {
+            frozen: (0, 30),
+            end: 30,
+        };
+        assert_eq!(drop_unread(k, Some(keep), true).1, 0);
+        // Its end moves back by what went inside it.
+        let keep = Frozen {
+            frozen: (0, 9),
+            end: 45,
+        };
+        let (t, n, end) = drop_unread(k, Some(keep), true);
+        assert_eq!((t.as_str(), n, end), ("fn f() {\n}\n", 1, Some(9)));
     }
 
     #[test]

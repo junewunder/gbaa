@@ -6195,20 +6195,53 @@ impl FnPrinter<'_, '_> {
     }
 
     /// The function's `let`s of a pure sum nothing reads left out
-    /// ([`unread::drop_unread_sums`]; readable/lift-unread-addr-sums): a
-    /// typed access took the read its `p.addr() + k` was for. Last, as
-    /// the names and `Ref` bindings make those sums. The entries' text
-    /// (both copies, [`Entries`]) is left as it is.
+    /// ([`unread::drop_unread`]; readable/lift-unread-addr-sums): a
+    /// typed access took the read its `p.addr() + k` was for; and its
+    /// locals nothing reads, only written pure values
+    /// (readable/lift-unread-entry-copies: an entry's register a body
+    /// copies a borrowed pointer's address into). Last, as the names and
+    /// `Ref` bindings make those sums. Of the entries' text (both copies,
+    /// [`Entries`]) only the end they share changes, as
+    /// [`Self::sign_values`] keeps it. `GBAA_UNREAD_COPIES=off` leaves
+    /// the locals, to measure against.
     fn drop_sums(&mut self, s: &mut String, head: usize) {
-        let (text, n) = unread::drop_unread_sums(&s[head..]);
+        let k = self.f.entry;
+        let copies = std::env::var_os("GBAA_UNREAD_COPIES").is_none_or(|v| v != "off");
+        let (keep, shared) = self.entries_keep(&s[head..]);
+        let frozen = keep.map(|kp| unread::Frozen {
+            frozen: kp.frozen,
+            end: kp.track.1,
+        });
+        let (text, n, end) = unread::drop_unread(&s[head..], frozen, copies);
         if n == 0 {
             return;
         }
-        let kept = self.soft.entries.get(&self.f.entry).is_none_or(|e| {
-            let all = e.all();
-            !s[head..].contains(&all) || text.contains(&all)
-        });
+        // The entries as they are now: each copy's own start, then the
+        // common end as left.
+        let mut new_e = None;
+        if let (Some(e), Some(kp), Some(end)) = (self.soft.entries.get(&k), keep, end) {
+            let old = (kp.track.1 - kp.track.0).min(shared);
+            let tail = &text[kp.track.0..end];
+            let ne = Entries {
+                adapter: e.adapter.clone(),
+                keep_x: format!("{}{tail}", &e.keep_x[..e.keep_x.len() - old]),
+                no_x: format!("{}{tail}", &e.no_x[..e.no_x.len() - old]),
+                taker: e.taker,
+            };
+            if !text.contains(&ne.all()) {
+                return;
+            }
+            new_e = Some(ne);
+        }
+        let kept = new_e.is_some()
+            || self.soft.entries.get(&k).is_none_or(|e| {
+                let all = e.all();
+                !s[head..].contains(&all) || text.contains(&all)
+            });
         if kept {
+            if let (Some(ne), Some(e)) = (new_e, self.soft.entries.get_mut(&k)) {
+                *e = ne;
+            }
             s.replace_range(head.., &text);
         }
     }
