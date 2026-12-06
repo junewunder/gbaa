@@ -602,6 +602,15 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 180
+    },
+    {
+      "id": "readable/c-params",
+      "title": "Parameters take C's names; results are what C returns",
+      "detail": "A function whose prototype the names map gives takes C's parameter names in its signature (FallWarpEffect_WaitWeather(task), GetGenderFromSpeciesAndPersonality(species, personality)), with no r0/r1 parameter and no entry copy into the named local; its result is one value when C returns one, not (u32, u32) handing back a spare register. Metric: reg_params. Done when that count falls on Emerald, Metroid (held out) does not rise, the lift builds and both native route checks pass. Found in the {unit:readable/pass} read of 2026-12-06 (ten functions at a3acc104).",
+      "check": "recorded",
+      "needs": ["readable/score-new-kinds"],
+      "uses": ["heavy"],
+      "minMinutes": 180
     }
   ]
 }

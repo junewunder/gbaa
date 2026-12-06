@@ -4845,3 +4845,4 @@
 {"at":"2026-12-06T11:55:31Z","actor":"loop","tag":"manual","host":"quack","cmd":"lanes-stopped","text":"quack: the last lane stopped and tidied up; the machine may sleep now"}
 {"at":"2026-12-06T19:02:06Z","actor":"session","tag":"663e8587","host":"quack","cmd":"add-unit","id":"readable/score-new-kinds","text":"new unit: pret-score counts the new kinds of leftover"}
 {"at":"2026-12-06T19:02:09Z","actor":"session","tag":"663e8587","host":"quack","cmd":"add-unit","id":"readable/collapse-assign","text":"new unit: Declare-then-assign and needless copies collapse"}
+{"at":"2026-12-06T19:02:11Z","actor":"session","tag":"663e8587","host":"quack","cmd":"add-unit","id":"readable/c-params","text":"new unit: Parameters take C's names; results are what C returns"}
