@@ -6279,13 +6279,25 @@
       "detail": "Main at b736d3e3 lifts Metroid to Rust that doesn't compile: game_over.rs prints 'l2: for mut (r2 as u32) in (0_u32..=63).rev()' and save_file_1.rs 'for mut (i as u32) in 0_u32..3' (E0: not a pattern). Likely from {unit:native/lift-for-ram-bounds-games} (512d322e), which prints a loop over a register local typed narrower as for. Found by {unit:readable/fnref-struct-fields}, whose Metroid route-check could not run. Done when: Metroid's lift builds (just lift on Metroid, guest-pc), its native route passes route-check --native (and --dense) on units/metroid-native.toml, just lift-check and just check pass.",
       "uses": ["heavy"],
       "priority": 1,
+      "record": {
+        "state": "claimed",
+        "by": "d682ec6c",
+        "session": "d682ec6c-d319-4189-ba25-5b45a0939027",
+        "host": "quack",
+        "pid": 2350082,
+        "start": "37640661",
+        "at": "2026-12-06T06:10:08Z",
+        "branch": "unit/native/metroid-for-cast-pattern",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-06T03:46:04Z",
           "by": "8ab79407",
           "text": "Main at 532eea67 ({unit:readable/register-split} merged: a for mut binding stays u32) lifts Metroid to Rust that builds: no 'for mut (x as u32)' left; its native route passed 2700 frames, 0 differences, on {unit:readable/lift-stack-args}'s merge 7e69858c. Likely done already."
         }
-      ]
+      ],
+      "round": "2026-12-06T06:10:08Z"
     }
   ]
 }
