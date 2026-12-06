@@ -53,12 +53,21 @@
 //! too); RAM words at constant addresses, one cell each; for each RAM
 //! object ([`ram_parts`]: RAM cut at the literals the code indexes from),
 //! one cell of what was stored somewhere in it, through a pointer
-//! [`Tok::Ram`]; one for the stacks ([`STACK`]: sp and what is made of
+//! [`Tok::Ram`], and, an array of records (indexed by whole records from
+//! its start, or typed an array of structs by the names files: [`rec_step`]),
+//! one cell a field, through a pointer [`Tok::RamRec`], with what was stored
+//! at its constant addresses by field (`readable/fnref-struct-fields`: a
+//! node's `next`, read through a pointer into a pool, isn't its `act`; a
+//! store through such a pointer that may also be a number read from memory,
+//! a free list's 0, stays out of the pile, as one into an allocation does);
+//! one for the stacks ([`STACK`]: sp and what is made of
 //! it, frame slots that escape); and one pile for every other store (a
 //! pointer the run dropped, [`RAM_ANY`]). A load at a constant address
-//! reads its cell, its object's and the pile; through a pointer somewhere
+//! reads its cell, its object's (and its field's) and the pile; through a pointer somewhere
 //! in an object, the cells at the constant addresses in that object
-//! ([`in_cell`]), that object's and the pile; through a
+//! ([`in_cell`]), that object's (and every field's) and the pile; through a
+//! pointer to a field of a record, that field's, the object's and the pile;
+//! through a
 //! dropped one, the pile, every cell and every object's; through a value
 //! that holds no RAM pointer (an unknown, a number read from memory: the
 //! closed world, below), nothing in RAM, but where the value-set analysis
@@ -386,6 +395,15 @@ enum Tok {
     /// stays in it. [`RAM_ANY`] (start 0): a pointer into RAM the run
     /// dropped, anywhere.
     Ram(u32),
+    /// Somewhere in the RAM object that starts at `o`, an array of
+    /// records ([`rec_step`]), at `f` bytes into a record
+    /// (`readable/fnref-struct-fields`): `&pool[i].act`, as
+    /// [`Tok::RomStep`] is in ROM. A store through it goes to that
+    /// field's cell ([`rec_cell`]), a load reads it: a node's `next` is
+    /// not its `act`, where one cell of the object held every field. A
+    /// constant on moves the field, modulo the record; an index scaled
+    /// by whole records keeps it; anything else makes it [`Tok::Ram`].
+    RamRec(u32, u16),
     /// A pointer into what one call of an allocator returned
     /// (`native/fnref-heap-sites`; `GBAA_FNREF_HEAP`, [`heap_on`]): the
     /// call site ([`G::heap_site`]'s number, from 1) and the offset from
@@ -920,6 +938,10 @@ const OBJS_READ: usize = 4;
 /// and lost its IRQ handler's word).
 const OBJ_REFS: usize = 8;
 
+/// The lowest and highest [`Tok::RamRec`].
+const REC0: Tok = Tok::RamRec(0, 0);
+const REC1: Tok = Tok::RamRec(u32::MAX, u16::MAX);
+
 /// The lowest [`Tok::Ref`].
 const REF0: Tok = Tok::Ref {
     src: Src::Pile(0),
@@ -1265,7 +1287,9 @@ fn ram_indexed_block(
 }
 
 /// The objects in RAM the code indexes from: the start of each, its
-/// largest step, and where it ends, by start. A start is a literal
+/// largest step, where it ends, and the greatest common divisor of its
+/// steps (the record every index from it moves by whole ones of:
+/// [`rec_step`]), by start. A start is a literal
 /// [`ram_indexed`] finds, or the low bound of an access [`FBlock::bases`]
 /// names in RAM. An object ends at the next start that isn't a field of
 /// one below (less than one entry past it, by either one's step, as
@@ -1281,11 +1305,14 @@ fn ram_indexed_block(
 fn ram_objects(
     fns: &[FnIn],
     indexed: &[BTreeMap<(u32, usize), (u32, u32)>],
-) -> BTreeMap<u32, (u32, u32)> {
+) -> BTreeMap<u32, (u32, u32, u32)> {
     let mut steps: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut gcds: BTreeMap<u32, u32> = BTreeMap::new();
     let mut add = |lo: u32, s: u32| {
         let e = steps.entry(ram_canon(lo)).or_default();
         *e = (*e).max(s);
+        let g = gcds.entry(ram_canon(lo)).or_default();
+        *g = gcd(*g, s);
     };
     for (f, ix) in fns.iter().zip(indexed) {
         for (_, &(l, s)) in ix.iter().filter(|(k, _)| k.1 & BASED == 0) {
@@ -1321,7 +1348,7 @@ fn ram_objects(
                 .map(|(c, _)| *c)
                 .find(|&c| !field(c))
                 .unwrap_or(top);
-            (lo, (s, end))
+            (lo, (s, end, gcds[&lo]))
         })
         .collect()
 }
@@ -1331,18 +1358,27 @@ fn ram_objects(
 /// aren't a field of one below, each RAM's first byte, the BIOS's
 /// part of IWRAM ([`BIOS_RAM`]), and each global the names files name
 /// (`named`: start and size), whole; each object runs to the next start,
-/// so every RAM address is in one.
-fn ram_parts(fns: &[FnIn], named: &BTreeMap<u32, u32>) -> BTreeMap<u32, u32> {
+/// so every RAM address is in one. And the objects that are arrays of
+/// records ([`rec_step`]), with the record's size and each one's number
+/// ([`rec_cell`]): those the code indexes by whole records from their
+/// start, and those `records` (the names files' arrays of structs: start
+/// and struct size) names.
+#[allow(clippy::type_complexity)]
+fn ram_parts(
+    fns: &[FnIn],
+    named: &BTreeMap<u32, u32>,
+    records: &BTreeMap<u32, u32>,
+) -> (BTreeMap<u32, u32>, BTreeMap<u32, (u32, u32)>) {
     let indexed: Vec<_> = fns.iter().map(ram_indexed).collect();
     let objs = ram_objects(fns, &indexed);
     let mut starts: BTreeSet<u32> = [0x0200_0000, 0x0300_0000].into_iter().collect();
     // A field's start lies inside the object below it, which ends where
     // the next start that isn't a field begins.
-    let ends: BTreeSet<u32> = objs.values().map(|&(_, e)| e).collect();
+    let ends: BTreeSet<u32> = objs.values().map(|&(_, e, _)| e).collect();
     starts.extend(objs.keys().filter(|&&o| {
         objs.range(..o)
             .next_back()
-            .is_none_or(|(_, &(_, e))| e <= o)
+            .is_none_or(|(_, &(_, e, _))| e <= o)
             || ends.contains(&o)
     }));
     // The top of IWRAM is the BIOS's: the IRQ and supervisor stacks and
@@ -1382,14 +1418,36 @@ fn ram_parts(fns: &[FnIn], named: &BTreeMap<u32, u32>) -> BTreeMap<u32, u32> {
         }
     }
     let v: Vec<u32> = starts.into_iter().collect();
-    v.iter()
+    let parts: BTreeMap<u32, u32> = v
+        .iter()
         .enumerate()
         .map(|(i, &o)| {
             let top = ram_top(o);
             let end = v.get(i + 1).copied().filter(|&n| n < top).unwrap_or(top);
             (o, end)
         })
-        .collect()
+        .collect();
+    // An object the code indexes from its start by whole records, every
+    // index by a multiple of one size (the steps' divisor), or that the
+    // names files type an array of structs, and that holds two records at
+    // least: an array of records, each field kept apart ([`Tok::RamRec`]).
+    // Where both say, a record of both sizes' divisor. A step of 1 or one
+    // larger than [`REC_MAX`] says nothing of fields.
+    let typed: BTreeMap<u32, u32> = records
+        .iter()
+        .filter(|(a, _)| is_ram(**a))
+        .map(|(&a, &n)| (ram_canon(a), n))
+        .collect();
+    let mut recs = BTreeMap::new();
+    for (&o, &end) in &parts {
+        let code = objs.get(&o).map_or(0, |x| x.2);
+        let g = gcd(code, typed.get(&o).copied().unwrap_or(0));
+        if (2..=REC_MAX).contains(&g) && end - o >= 2 * g {
+            let n = recs.len() as u32;
+            recs.insert(o, (g, n));
+        }
+    }
+    (parts, recs)
 }
 
 /// The word the BIOS's IRQ stub calls through (0x03fffffc, as the
@@ -1417,6 +1475,9 @@ thread_local! {
     /// The run's [`ram_parts`] (empty outside [`follow`]: each RAM is one
     /// object).
     static RAM_OBJS: std::cell::RefCell<std::rc::Rc<BTreeMap<u32, u32>>> = std::cell::RefCell::default();
+    /// Its arrays of records ([`rec_step`]): by start, the record's size
+    /// and the array's number.
+    static RAM_RECS: std::cell::RefCell<std::rc::Rc<BTreeMap<u32, (u32, u32)>>> = std::cell::RefCell::default();
     /// Whether the run keeps RAM pointers ([`ram_on`]).
     static RAM_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1467,11 +1528,22 @@ fn ram_env() -> bool {
 struct ObjsGuard;
 
 impl ObjsGuard {
-    fn set(ram: bool, fns: &[FnIn], named: &BTreeMap<u32, u32>) -> ObjsGuard {
+    fn set(
+        ram: bool,
+        fns: &[FnIn],
+        named: &BTreeMap<u32, u32>,
+        records: &BTreeMap<u32, u32>,
+    ) -> ObjsGuard {
         RAM_ON.with(|c| c.set(ram));
         if ram {
-            let objs = ram_parts(fns, named);
+            let (objs, recs) = ram_parts(fns, named, records);
+            if std::env::var_os("GBAA_FNREF_TRACE").is_some() {
+                for (o, (s, _)) in &recs {
+                    eprintln!("records: {o:#010x}, {s} bytes each");
+                }
+            }
             RAM_OBJS.with(|c| *c.borrow_mut() = std::rc::Rc::new(objs));
+            RAM_RECS.with(|c| *c.borrow_mut() = std::rc::Rc::new(recs));
         }
         ObjsGuard
     }
@@ -1481,6 +1553,7 @@ impl Drop for ObjsGuard {
     fn drop(&mut self) {
         RAM_ON.with(|c| c.set(false));
         RAM_OBJS.with(|c| *c.borrow_mut() = std::rc::Rc::default());
+        RAM_RECS.with(|c| *c.borrow_mut() = std::rc::Rc::default());
     }
 }
 
@@ -1577,7 +1650,88 @@ fn is_fn_cell(k: u32) -> bool {
 /// there, every store to a global reran each function that read every
 /// object's cell: 13,000 of Emerald's 15,000 a round.)
 fn is_in_cell(k: u32) -> bool {
-    (0x1800_0000..HEAP_BASE).contains(&k)
+    (0x1800_0000..HEAP_BASE).contains(&k) || is_rec_in_cell(k)
+}
+
+/// The largest record [`Tok::RamRec`] keeps fields of (as
+/// [`ram_objects`]'s `RECORD`).
+const REC_MAX: u32 = 0x1000;
+/// More fields of one array of records than this in a value: somewhere
+/// in it ([`Tok::Ram`]), as a loop moving a pointer by less than a record
+/// would make every field one by one.
+const RECS: usize = 8;
+/// Where the arrays of records' cells are kept ([`rec_cell`]), outside
+/// the address space and past the allocations' ([`HEAP_BASE`]):
+/// [`REC_SPAN`] bytes an array.
+const REC_BASE: u32 = 0x6000_0000;
+/// Each array's cells: what was stored through its pointers by field,
+/// then (at [`REC_MAX`] on) what was stored at its constant addresses by
+/// field ([`rec_in_cell`]).
+const REC_SPAN: u32 = 2 * REC_MAX;
+
+/// The size of a record of the array of records RAM object `o` is
+/// ([`ram_parts`]), if it is one.
+fn rec_step(o: u32) -> Option<u32> {
+    RAM_RECS.with(|c| c.borrow().get(&o).map(|r| r.0))
+}
+
+/// A pointer `d` bytes on from the start of RAM object `o` (which may be
+/// less than 0, an index's constant folded below it, [`indexed_obj`]):
+/// that field of a record if `o` is an array of them, and `exact` (the
+/// pointer is the start plus `d` and a whole number of records); else
+/// somewhere in `o`.
+fn ram_ptr(o: u32, d: i64, exact: bool) -> Tok {
+    match rec_step(o) {
+        Some(s) if exact => Tok::RamRec(o, d.rem_euclid(s as i64) as u16),
+        _ => Tok::Ram(o),
+    }
+}
+
+/// The pointer RAM address `c` plus an index of step `st` the run
+/// doesn't know is: somewhere in [`indexed_obj`]'s object, at `c`'s
+/// field if that is an array of records whose size divides the step.
+fn indexed_ptr(c: u32, st: u32) -> Tok {
+    let o = indexed_obj(c, st);
+    let exact = rec_step(o).is_some_and(|s| st.is_multiple_of(s));
+    // (The field from the address without its mirror, as `o` is.)
+    ram_ptr(o, ram_canon(c) as i64 - o as i64, exact)
+}
+
+/// The cell of what was stored through a pointer to field `f` of a
+/// record of array `o` ([`Tok::RamRec`]): by the field's word, as an
+/// allocation's are ([`heap_cell`]).
+fn rec_cell(o: u32, f: u32) -> u32 {
+    let n = RAM_RECS.with(|c| c.borrow().get(&o).map_or(0, |r| r.1));
+    REC_BASE + n * REC_SPAN + (f & !3)
+}
+
+/// The cell of what was stored at the constant addresses of field `f`
+/// of array `o`'s records, a copy of their cells as [`in_cell`] is of an
+/// object's, which only a load through a pointer to that field reads
+/// (and one somewhere in the array).
+fn rec_in_cell(o: u32, f: u32) -> u32 {
+    rec_cell(o, f) + REC_MAX
+}
+
+/// The array of records, the field's word and whether it is a
+/// [`rec_in_cell`], of cell `k` ([`rec_cell`]).
+fn rec_of_cell(k: u32) -> Option<(u32, u32, bool)> {
+    let n = k.checked_sub(REC_BASE)? / REC_SPAN;
+    let at = (k - REC_BASE) % REC_SPAN;
+    let o = RAM_RECS.with(|c| c.borrow().iter().find(|r| r.1.1 == n).map(|r| *r.0))?;
+    Some((o, at % REC_MAX, at >= REC_MAX))
+}
+
+/// Whether cell `k` is a [`rec_in_cell`].
+fn is_rec_in_cell(k: u32) -> bool {
+    k >= REC_BASE && (k - REC_BASE) % REC_SPAN >= REC_MAX
+}
+
+/// Whether an access at width `w` of field `f` of a record of `s` bytes
+/// is in one word of one record, which a field's cell keeps ([`rec_cell`]);
+/// else it is somewhere in the array.
+fn rec_fits(f: u32, w: u32, s: u32) -> bool {
+    (f & 3) + w <= 4 && f + w <= s
 }
 
 /// The RAM object whose [`obj_cell`] `c` is.
@@ -1709,12 +1863,21 @@ impl Val {
         self.toks.contains(&t)
             || match t {
                 Tok::Num(c) if is_ram(c) && ram_on() => {
+                    let o = ram_obj(c).0;
                     self.toks.contains(&RAM_ANY)
                         || self.toks.contains(&ANYOBJ)
-                        || self.toks.contains(&Tok::Ram(ram_obj(c).0))
+                        || self.toks.contains(&Tok::Ram(o))
+                        || self
+                            .toks
+                            .contains(&ram_ptr(o, (ram_canon(c) - o) as i64, true))
                 }
                 Tok::Ram(o) => {
                     o != 0 && self.toks.contains(&RAM_ANY) || o > 3 && self.toks.contains(&ANYOBJ)
+                }
+                Tok::RamRec(o, _) => {
+                    self.toks.contains(&RAM_ANY)
+                        || self.toks.contains(&ANYOBJ)
+                        || self.toks.contains(&Tok::Ram(o))
                 }
                 Tok::Heap(s, k) => {
                     self.toks.contains(&HEAP_ALL)
@@ -1763,7 +1926,7 @@ impl Val {
         // One pass to see what needs widening; the set (shared) is only
         // changed when something does.
         let (mut nums, mut roms, mut froms, mut steps) = (0, 0, false, 0);
-        let (mut rams, mut objs) = (0, false);
+        let (mut rams, mut objs, mut recs) = (0, false, false);
         let mut heaps = false;
         let ram = ram_on();
         // Whether it holds [`Tok::RomDull`], or [`Tok::RomAny`].
@@ -1773,6 +1936,10 @@ impl Val {
             match *t {
                 Tok::Num(c) if ram && is_ram(c) => rams += 1,
                 Tok::Ram(_) => objs = true,
+                Tok::RamRec(..) => {
+                    objs = true;
+                    recs = true;
+                }
                 Tok::Heap(..) => heaps = true,
                 Tok::Num(_) => nums += 1,
                 Tok::Rom(_) => roms += 1,
@@ -1828,22 +1995,48 @@ impl Val {
             let mut gone = Vec::new();
             let mut new = Vec::new();
             for c in cs {
-                let o = Tok::Ram(ram_obj(c).0);
-                if any || rams > RAMS || self.toks.contains(&o) {
+                let o = ram_obj(c).0;
+                // (Its field, in an array of records: [`Tok::RamRec`].)
+                let p = ram_ptr(o, (ram_canon(c) - o) as i64, true);
+                if any || rams > RAMS || self.toks.contains(&Tok::Ram(o)) || self.toks.contains(&p)
+                {
                     gone.push(Tok::Num(c));
                     if !any && rams > RAMS {
-                        new.push(o);
+                        new.push(p);
                     }
                 }
             }
             if any {
                 gone.extend(self.toks.range(Tok::Ram(1)..=Tok::Ram(u32::MAX)).copied());
+                gone.extend(self.toks.range(REC0..=REC1).copied());
             }
             for t in gone {
                 self.toks.remove(&t);
             }
             for t in new {
+                recs |= matches!(t, Tok::RamRec(..));
                 self.toks.insert(t);
+            }
+        }
+        // Fields of an array somewhere in which the value points: that;
+        // more fields of one than [`RECS`]: somewhere in it.
+        if ram && recs {
+            let fs: Vec<Tok> = self.toks.range(REC0..=REC1).copied().collect();
+            let mut by: BTreeMap<u32, usize> = BTreeMap::new();
+            for t in &fs {
+                if let Tok::RamRec(o, _) = *t {
+                    *by.entry(o).or_default() += 1;
+                }
+            }
+            for t in fs {
+                let Tok::RamRec(o, _) = t else { continue };
+                let whole = self.toks.contains(&Tok::Ram(o));
+                if whole || by[&o] > RECS {
+                    self.toks.remove(&t);
+                    if !whole {
+                        self.toks.insert(Tok::Ram(o));
+                    }
+                }
             }
         }
         // Pointers into more objects than [`OBJS_MAX`], or any beside
@@ -1851,10 +2044,12 @@ impl Val {
         // exact RAM address too.
         // (Also those the block above just made of exact addresses.)
         if ram && (objs || rams > RAMS) {
-            let n = self.toks.range(Tok::Ram(4)..=Tok::Ram(u32::MAX)).count();
+            let n = self.toks.range(Tok::Ram(4)..=Tok::Ram(u32::MAX)).count()
+                + self.toks.range(REC0..=REC1).count();
             let any = self.toks.contains(&ANYOBJ);
             if n > OBJS_MAX || any && n > 0 {
                 self.drop_range(Tok::Ram(4)..=Tok::Ram(u32::MAX));
+                self.drop_range(REC0..=REC1);
                 self.toks.insert(ANYOBJ);
             }
             if self.toks.contains(&ANYOBJ) && !self.toks.contains(&RAM_ANY) {
@@ -2941,11 +3136,64 @@ impl G {
         } else {
             let (o, end) = ram_obj(o);
             self.read_obj(in_cell(o), w, into);
-            self.read_obj(obj_cell(o), w, into);
+            self.read_whole(o, w, into);
             self.read_obj(ANYOBJ_CELL, w, into);
             self.read_fn_cells(o, end.saturating_sub(1).max(o), w, into);
         }
         self.read_pile(w, into);
+    }
+
+    /// What a load at width `w` through a pointer to field `f` of a
+    /// record of array `o` reads ([`Tok::RamRec`]): what was stored
+    /// through such pointers and at its constant addresses, by that
+    /// field ([`G::read_field`]); what was stored somewhere in `o` or in
+    /// some object; and the pile. No other field's: a node's `next` isn't
+    /// its `act` (`readable/fnref-struct-fields`).
+    fn read_in_rec(&mut self, o: u32, f: u16, w: u8, into: &mut Val) {
+        let (o, end) = ram_obj(o);
+        self.read_field(o, f as u32, w, into);
+        // (A constant address's store not in one word of one record.)
+        self.read_obj(in_cell(o), w, into);
+        self.read_obj(obj_cell(o), w, into);
+        self.read_obj(ANYOBJ_CELL, w, into);
+        self.read_fn_cells(o, end.saturating_sub(1).max(o), w, into);
+        self.read_pile(w, into);
+    }
+
+    /// What a load at width `w` of field `f` of array `o`'s records reads
+    /// of its fields' cells ([`rec_cell`], [`rec_in_cell`]): that field's
+    /// word's, or, if the load isn't in one word of one record, every
+    /// field's ([`G::read_fields`]). Nothing, if `o` is no array of
+    /// records.
+    fn read_field(&mut self, o: u32, f: u32, w: u8, into: &mut Val) {
+        let Some(s) = rec_step(o) else { return };
+        if rec_fits(f, w as u32, s) {
+            self.read_obj(rec_cell(o, f), w, into);
+            self.read_obj(rec_in_cell(o, f), w, into);
+        } else {
+            self.read_fields(o, w, into);
+        }
+    }
+
+    /// What a load at width `w` reads of every field's cells of array
+    /// `o`'s records (the function reruns when another is first stored
+    /// to, as for an allocation's: [`G::read_heap`]).
+    fn read_fields(&mut self, o: u32, w: u8, into: &mut Val) {
+        let Some(s) = rec_step(o) else { return };
+        let (lo, hi) = (rec_cell(o, 0), rec_in_cell(o, s - 1));
+        self.rd.range(lo, hi);
+        let cs: Vec<u32> = self.cells.range(lo..=hi).map(|(&c, _)| c).collect();
+        for c in cs {
+            self.read_obj(c, w, into);
+        }
+    }
+
+    /// What a load at width `w` somewhere in object `o` reads of what was
+    /// stored somewhere in it: its cell ([`obj_cell`]) and, an array of
+    /// records, every field's.
+    fn read_whole(&mut self, o: u32, w: u8, into: &mut Val) {
+        self.read_obj(obj_cell(o), w, into);
+        self.read_fields(o, w, into);
     }
 
     /// What a load at width `w` of RAM at `lo..=hi` reads of what was
@@ -3113,7 +3361,7 @@ impl G {
             .range(Tok::Num(0x0200_0000)..REF0)
             .filter(|t| match **t {
                 Tok::Num(c) => is_ram(c),
-                Tok::Ram(_) | Tok::Heap(..) => true,
+                Tok::Ram(_) | Tok::RamRec(..) | Tok::Heap(..) => true,
                 _ => false,
             })
             .copied()
@@ -3356,12 +3604,27 @@ impl G {
                 }
             }
             // And, at a constant RAM address, to its object's cell of
-            // those ([`in_cell`]).
+            // those ([`in_cell`]); in an array of records, to its field's
+            // ([`rec_in_cell`]), or, not in one word of one record, the
+            // array's.
             if let Store::Cell(a) = to
                 && is_ram(a)
                 && ram_on()
             {
-                self.store(Store::Cell(in_cell(ram_obj(a).0)), &new);
+                let o = ram_obj(a).0;
+                let k = match rec_step(o) {
+                    Some(s) => {
+                        let f = (a - o) % s;
+                        let w = new.iter().map(|t| t.1).max().unwrap_or(4);
+                        if rec_fits(f, w as u32, s) {
+                            rec_in_cell(o, f)
+                        } else {
+                            in_cell(o)
+                        }
+                    }
+                    None => in_cell(o),
+                };
+                self.store(Store::Cell(k), &new);
             }
         }
         self.mark(c);
@@ -4103,7 +4366,7 @@ impl G {
             Tok::RomStep(..) => "step",
             Tok::RomDull => "dull",
             Tok::RomAny => "any",
-            Tok::Ram(_) => "ram",
+            Tok::Ram(_) | Tok::RamRec(..) => "ram",
             Tok::Heap(..) => "heap",
             Tok::Ref { src, .. } => match src {
                 Src::Pile(_) => "ref-pile",
@@ -4183,15 +4446,24 @@ impl G {
         if k >= 0x8000_0000 || l.checked_add(k).is_none_or(|at| at >= ram_top(l)) {
             return v;
         }
-        let to = Tok::Ram(indexed_obj(l + k, s));
+        let to = indexed_ptr(l + k, s);
         let mut moved = false;
-        for from in [Tok::Ram(ram_obj(l).0), Tok::Ram(indexed_obj(l, s))] {
-            if from != to && v.toks.remove(&from) {
-                moved = true;
+        for o in [ram_obj(l).0, indexed_obj(l, s)] {
+            // (Or a field of it, an array of records: [`Tok::RamRec`].)
+            let fs: Vec<Tok> = v
+                .toks
+                .range(Tok::RamRec(o, 0)..=Tok::RamRec(o, u16::MAX))
+                .copied()
+                .collect();
+            for from in std::iter::once(Tok::Ram(o)).chain(fs) {
+                if from != to && v.toks.remove(&from) {
+                    moved = true;
+                }
             }
         }
         if moved {
             v.toks.insert(to);
+            v.cap();
         }
         v
     }
@@ -4413,7 +4685,7 @@ fn to_mem(v: &Val, w: u8) -> (Vec<(Tok, u8)>, Vec<Form>) {
             // every one, so a number read from it is none); its pieces, as
             // a ROM pointer's, a number.
             Tok::Num(c) if is_ram(c) && w == 4 && ram_on() => out.push((Tok::Num(ram_canon(c)), 4)),
-            Tok::Ram(_) | Tok::Heap(..) if w == 4 => out.push((t, 4)),
+            Tok::Ram(_) | Tok::RamRec(..) | Tok::Heap(..) if w == 4 => out.push((t, 4)),
             // As it is ([`G::for_mem`] expands any other).
             Tok::Ref { .. } => {
                 debug_assert!(
@@ -4532,7 +4804,7 @@ fn from_mem_one(t: Tok, sw: u8, w: u8, into: &mut Val) {
         // A pointer into RAM read as stored (`native/fnref-ram-pointers`);
         // its bytes, as a ROM pointer's, a number read from memory.
         Tok::Num(c) if is_ram(c) && w == 4 && sw == 4 && ram_on() => t,
-        Tok::Ram(_) | Tok::Heap(..) if w == 4 && sw == 4 => t,
+        Tok::Ram(_) | Tok::RamRec(..) | Tok::Heap(..) if w == 4 && sw == 4 => t,
         // Read at the width it was stored at, it is what was stored; a
         // word from pieces, reassembled; narrower, its bytes.
         Tok::Ref { src, xf } => {
@@ -5529,6 +5801,7 @@ impl Run<'_, '_> {
                             | Tok::RomDull
                             | Tok::RomAny
                             | Tok::Ram(_)
+                            | Tok::RamRec(..)
                             | Tok::Heap(..) => out.unk = true,
                             Tok::Ref { .. } => {
                                 debug_assert!(false, "a Ref not expanded");
@@ -5594,13 +5867,14 @@ impl Run<'_, '_> {
                                 Some(n) => toks.push(num_tok(self.img, shift(kind, c, n))),
                                 None => out.unk = true,
                             },
-                            Tok::Ram(_) | Tok::Heap(..) if keep => toks.push(t),
+                            Tok::Ram(_) | Tok::RamRec(..) | Tok::Heap(..) if keep => toks.push(t),
                             // Shifted, it's no pointer (the closed world).
                             Tok::RomFrom(_)
                             | Tok::RomStep(..)
                             | Tok::RomDull
                             | Tok::RomAny
                             | Tok::Ram(_)
+                            | Tok::RamRec(..)
                             | Tok::Heap(..) => out.unk = true,
                             Tok::Ref { .. } => unreachable!("expanded"),
                         }
@@ -5857,11 +6131,7 @@ impl Run<'_, '_> {
         // object ([`ANYOBJ`]): every cell, every object's cell and the
         // pile, once (each object's own was a `Ref` of its own in the
         // value).
-        let many = ram
-            && a.toks
-                .range(Tok::Ram(3)..=Tok::Ram(u32::MAX))
-                .nth(OBJS_READ)
-                .is_some()
+        let many = ram && a.toks.range(Tok::Ram(3)..=REC1).nth(OBJS_READ).is_some()
             || a.toks.contains(&ANYOBJ);
         if many {
             self.g.read_cells(w, &mut out);
@@ -5889,6 +6159,12 @@ impl Run<'_, '_> {
                 Tok::Ram(o) => {
                     capped = false;
                     self.g.read_in_obj(o, w, &mut out);
+                }
+                // A field of an array of records: that field's cells.
+                Tok::RamRec(..) if many => {}
+                Tok::RamRec(o, f) => {
+                    capped = false;
+                    self.g.read_in_rec(o, f, w, &mut out);
                 }
                 // In an allocation: its site's cells.
                 Tok::Heap(s, k) => {
@@ -5922,7 +6198,12 @@ impl Run<'_, '_> {
                         // somewhere in its object.
                         self.g.read_cell(c, w, &mut out);
                         if ram {
-                            self.g.read_obj(obj_cell(ram_obj(c).0), w, &mut out);
+                            let o = ram_obj(c).0;
+                            self.g.read_obj(obj_cell(o), w, &mut out);
+                            // (And, in an array of records, what was
+                            // stored through pointers to its field.)
+                            self.g
+                                .read_field(o, (c - o) % rec_step(o).unwrap_or(1), w, &mut out);
                             self.g.read_obj(ANYOBJ_CELL, w, &mut out);
                             // (And what was stored through the address
                             // of a function there.)
@@ -6079,7 +6360,7 @@ impl Run<'_, '_> {
                         let os: Vec<u32> =
                             RAM_OBJS.with(|c| c.borrow().range(o..=hi).map(|(&o, _)| o).collect());
                         for o in std::iter::once(o).chain(os) {
-                            self.g.read_obj(obj_cell(o), w, &mut out);
+                            self.g.read_whole(o, w, &mut out);
                         }
                         self.g.read_obj(ANYOBJ_CELL, w, &mut out);
                         self.g.read_fn_cells(lo.saturating_sub(3), hi, w, &mut out);
@@ -6178,14 +6459,16 @@ impl Run<'_, '_> {
         // (Not where the address is a pointer into an allocation that may
         // also be a number, as one loaded from a global that was 0 is: the
         // allocation is where the store goes, and its site's cells are
-        // all the pile would have been split into.)
+        // all the pile would have been split into. Nor into an array of
+        // records, a static program's allocations: a node from a free list
+        // whose end is 0, `readable/fnref-struct-fields`.)
         let ram = ram_on();
-        let heap = a
+        let placed = a
             .toks
-            .range(Tok::Heap(0, 0)..=Tok::Heap(u32::MAX, u32::MAX))
+            .range(REC0..=Tok::Heap(u32::MAX, u32::MAX))
             .next()
             .is_some();
-        if ram && !heap && (a.unk || a.mem || a.toks.is_empty()) {
+        if ram && !placed && (a.unk || a.mem || a.toks.is_empty()) {
             let kept: Vec<(Tok, u8)> = toks
                 .iter()
                 .copied()
@@ -6222,6 +6505,15 @@ impl Run<'_, '_> {
                 Tok::Ram(1) => self.g.store(Store::Cell(STACK_CELL), toks),
                 Tok::Ram(3) => self.g.store(Store::Cell(ANYOBJ_CELL), toks),
                 Tok::Ram(o) => self.g.store(Store::Cell(obj_cell(o)), toks),
+                // A field of an array of records: that field's cell, or,
+                // not in one word of one record, the array's.
+                Tok::RamRec(o, f) => {
+                    let c = match rec_step(o) {
+                        Some(s) if rec_fits(f as u32, w as u32, s) => rec_cell(o, f as u32),
+                        _ => obj_cell(o),
+                    };
+                    self.g.store(Store::Cell(c), toks)
+                }
                 // In an allocation: its word's cell, or, somewhere in it
                 // (or in any allocation), the site's any-cell.
                 Tok::Heap(_, HEAP_UNDER) => {
@@ -6416,7 +6708,7 @@ impl Run<'_, '_> {
                             let os: Vec<u32> = RAM_OBJS
                                 .with(|c| c.borrow().range(o..hi).map(|(&o, _)| o).collect());
                             for o in std::iter::once(o).chain(os).filter(|_| ram_on()) {
-                                self.g.read_obj(obj_cell(o), 4, into);
+                                self.g.read_whole(o, 4, into);
                             }
                             if ram_on() {
                                 self.g.read_obj(ANYOBJ_CELL, 4, into);
@@ -6439,6 +6731,7 @@ impl Run<'_, '_> {
                     self.g.read_obj(STACK_CELL, 4, into);
                 }
                 Tok::Ram(o) if o != 0 => self.g.read_in_obj(o, 4, into),
+                Tok::RamRec(o, _) => self.g.read_in_obj(o, 4, into),
                 Tok::Heap(s, k) if k != HEAP_UNDER => self.g.read_heap(s, HEAP_ANY, 4, into),
                 // I/O, VRAM, OAM: nothing the run stores a function's
                 // address to but through the pile.
@@ -6855,7 +7148,12 @@ fn bin_tok(img: &dyn Image, op: BinOp, x: Option<Tok>, y: Option<Tok>, steps: [u
             (
                 BinOp::Sub,
                 Full,
-                None | Some(Num(0)) | Some(Fn { form: Full, .. }) | Some(Ram(_)) | Some(Heap(..)),
+                None
+                | Some(Num(0))
+                | Some(Fn { form: Full, .. })
+                | Some(Ram(_))
+                | Some(RamRec(..))
+                | Some(Heap(..)),
             ) => fnt(Cmp),
             (BinOp::Sub, Full, Some(Num(c))) if is_ram(c) && ram_on() => fnt(Cmp),
             (BinOp::Or, Full, Some(Num(1))) if kx & 1 == 1 => fnt(Full),
@@ -6899,13 +7197,35 @@ fn bin_tok(img: &dyn Image, op: BinOp, x: Option<Tok>, y: Option<Tok>, steps: [u
     match (op, x, y) {
         _ if !ram_on() => {}
         (BinOp::Add, Some(Num(c)), None) if is_ram(c) => {
-            return R::T(Ram(indexed_obj(c, steps[1])));
+            return R::T(indexed_ptr(c, steps[1]));
         }
         (BinOp::Sub, Some(Num(c)), None) if is_ram(c) => {
             return R::T(Ram(ram_obj(c).0));
         }
         (BinOp::Add, None, Some(Num(c))) if is_ram(c) => {
-            return R::T(Ram(indexed_obj(c, steps[0])));
+            return R::T(indexed_ptr(c, steps[0]));
+        }
+        // A field of an array of records (`readable/fnref-struct-fields`):
+        // plus or less whole records, that field; a constant, the field
+        // it moves to, modulo the record; else somewhere in the array.
+        (BinOp::Add | BinOp::Sub, Some(RamRec(o, f)), None)
+        | (BinOp::Add, None, Some(RamRec(o, f))) => {
+            let st = if x.is_none() { steps[0] } else { steps[1] };
+            let whole = rec_step(o).is_some_and(|s| st.is_multiple_of(s));
+            return R::T(if whole { RamRec(o, f) } else { Ram(o) });
+        }
+        (BinOp::Add, Some(RamRec(o, f)), Some(Num(b)))
+        | (BinOp::Add, Some(Num(b)), Some(RamRec(o, f))) => {
+            return R::T(ram_ptr(o, f as i64 + b as i32 as i64, true));
+        }
+        (BinOp::Sub, Some(RamRec(o, f)), Some(Num(b))) => {
+            return R::T(ram_ptr(o, f as i64 - b as i32 as i64, true));
+        }
+        (BinOp::And, Some(RamRec(o, _)), Some(Num(m)))
+        | (BinOp::And, Some(Num(m)), Some(RamRec(o, _)))
+            if m >= 0xffff_0000 =>
+        {
+            return R::T(Ram(o));
         }
         (BinOp::Add | BinOp::Sub, Some(Ram(o)), None) | (BinOp::Add, None, Some(Ram(o))) => {
             return R::T(Ram(o));
@@ -6947,7 +7267,8 @@ fn bin_tok(img: &dyn Image, op: BinOp, x: Option<Tok>, y: Option<Tok>, steps: [u
                 _ => RAM_ANY,
             });
         }
-        (_, Some(Ram(_) | Heap(..)), _) | (_, _, Some(Ram(_) | Heap(..))) => return R::Unk,
+        (_, Some(Ram(_) | RamRec(..) | Heap(..)), _)
+        | (_, _, Some(Ram(_) | RamRec(..) | Heap(..))) => return R::Unk,
         _ => {}
     }
     let (x, y) = match (x, y) {
@@ -7555,6 +7876,15 @@ fn via(r: Option<Tok>) -> String {
                 Src::Obj(ANYOBJ_CELL, w) => {
                     format!("a read w{w} of what was stored somewhere in some RAM object")
                 }
+                Src::Obj(k, w) if k >= REC_BASE => match rec_of_cell(k) {
+                    Some((o, f, false)) => format!(
+                        "a read w{w} of what was stored through pointers to field {f:#x} of the records at {o:#010x}"
+                    ),
+                    Some((o, f, true)) => format!(
+                        "a read w{w} of the cells of field {f:#x} of the records at {o:#010x}"
+                    ),
+                    None => format!("a read w{w} of the cell {k:#010x}"),
+                },
                 Src::Obj(k, w) if k >= in_cell(0x0200_0000) && k < HEAP_BASE => format!(
                     "a read w{w} of the cells in the RAM object at {:#010x}",
                     obj_of_cell(k - 0x0800_0000).unwrap_or(k)
@@ -7751,6 +8081,10 @@ pub struct Program<'a> {
     /// them: with the RAM pointers on ([`ram_on`]) each such global in
     /// RAM is an object ([`ram_parts`]).
     pub named: &'a BTreeMap<u32, u32>,
+    /// Its arrays of structs, start and struct size, as its names files'
+    /// types give them ([`crate::types::Types::records`]): each field of
+    /// their records is kept apart ([`Tok::RamRec`]).
+    pub records: &'a BTreeMap<u32, u32>,
 }
 
 pub fn follow(fns: &[FnIn], img: &dyn Image, copies: &[(u32, u32, u32)], known: Program) -> Flow {
@@ -7764,6 +8098,7 @@ pub fn follow(fns: &[FnIn], img: &dyn Image, copies: &[(u32, u32, u32)], known: 
         if heap { known.allocs } else { &none },
         live_env(),
         known.named,
+        known.records,
     )
 }
 
@@ -7779,7 +8114,9 @@ fn jumps_by_value(f: &FnIn) -> bool {
 /// allocators whose calls return an allocation of their own
 /// (`native/fnref-heap-sites`; none: no [`Tok::Heap`] is made); and
 /// whether a call takes back only what its callee may change
-/// ([`live_env`]).
+/// ([`live_env`]); and the named globals and arrays of structs
+/// ([`Program`]).
+#[allow(clippy::too_many_arguments)]
 fn follow_live(
     fns: &[FnIn],
     img: &dyn Image,
@@ -7788,13 +8125,14 @@ fn follow_live(
     allocs: &BTreeSet<u32>,
     live: bool,
     named: &BTreeMap<u32, u32>,
+    records: &BTreeMap<u32, u32>,
 ) -> Flow {
     debug_assert!(
         ram || allocs.is_empty(),
         "allocation sites rest on the RAM rules"
     );
     let _code = CodeGuard::set(img);
-    let _objs = ObjsGuard::set(ram, fns, named);
+    let _objs = ObjsGuard::set(ram, fns, named, records);
     let mut g = G {
         loose_args: vec![Val::default(); 4],
         objects: objects(img),
@@ -8291,7 +8629,7 @@ fn follow_live(
                 STACK_CELL => 5,
                 ANYOBJ_CELL => 6,
                 c if is_in_cell(c) => 8,
-                c if c >= HEAP_BASE => 9,
+                c if (HEAP_BASE..REC_BASE).contains(&c) => 9,
                 _ => 7,
             };
             let names = [
@@ -8408,7 +8746,7 @@ fn follow_live(
             let kind = |t: &Tok| match t {
                 Tok::Fn { .. } => 0,
                 // (A pointer into a RAM object with the numbers.)
-                Tok::Num(_) | Tok::Ram(_) | Tok::Heap(..) => 1,
+                Tok::Num(_) | Tok::Ram(_) | Tok::RamRec(..) | Tok::Heap(..) => 1,
                 Tok::Rom(_) => 2,
                 Tok::RomFrom(_) => 3,
                 Tok::RomStep(..) | Tok::RomDull | Tok::RomAny => 4,
@@ -8527,7 +8865,7 @@ fn follow_live(
                     k[match t {
                         Tok::Fn { .. } => 0,
                         Tok::Num(c) if is_ram(*c) => 1,
-                        Tok::Ram(_) | Tok::Heap(..) => 2,
+                        Tok::Ram(_) | Tok::RamRec(..) | Tok::Heap(..) => 2,
                         Tok::Ref { .. } => 3,
                         _ => 4,
                     }] += 1;

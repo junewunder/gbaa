@@ -876,6 +876,29 @@ impl Types {
         }
     }
 
+    /// The typed globals that are arrays of structs (or of arrays of
+    /// them): each one's address and its struct's size, by address. A
+    /// pointer into one moves by whole structs, as C indexes it
+    /// (`readable/fnref-struct-fields`).
+    pub fn records(&self) -> BTreeMap<u32, u32> {
+        let mut out = BTreeMap::new();
+        for (&a, (ty, _)) in &self.globals {
+            let Ty::Array(mut e, _) = ty.clone() else {
+                continue;
+            };
+            while let Ty::Array(inner, _) = *e {
+                e = inner;
+            }
+            if matches!(*e, Ty::Named(_)) {
+                let n = self.size(&e);
+                if n > 0 {
+                    out.insert(a, n);
+                }
+            }
+        }
+        out
+    }
+
     /// The typed datum `x` lands on or in, as its address and type.
     pub fn global_at(&self, x: u32) -> Option<(u32, &Ty)> {
         let (&k, (ty, _)) = self.globals.range(..=x).next_back()?;
