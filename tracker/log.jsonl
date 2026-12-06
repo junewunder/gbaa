@@ -4764,3 +4764,4 @@
 {"at":"2026-12-06T02:17:45Z","actor":"loop","tag":"2c780536","host":"quack","cmd":"claim","id":"readable/fnref-struct-fields","text":"Function flow: an array of structs keeps its fields apart: claimed"}
 {"at":"2026-12-06T02:17:51Z","actor":"loop","tag":"8ab79407","host":"quack","cmd":"claim","id":"readable/lift-stack-args","text":"A callee's stack arguments pass as parameters: claimed"}
 {"at":"2026-12-06T02:50:07Z","actor":"loop","tag":"2c780536","host":"quack","cmd":"add-unit","id":"native/metroid-for-cast-pattern","text":"new unit: Metroid's lift builds: no for over a cast register"}
+{"at":"2026-12-06T03:30:37Z","actor":"loop","tag":"ada09fdd","host":"quack","cmd":"done","id":"readable/register-split","text":"A reused register prints as one variable per use: done"}
