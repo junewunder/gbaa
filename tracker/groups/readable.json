@@ -256,6 +256,17 @@
       "check": "independent",
       "needs": ["native/fnref-dense-keys-left"],
       "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "06a89879",
+        "session": "06a89879-89fd-4db6-99b6-d459f350342a",
+        "host": "quack",
+        "pid": 2348625,
+        "start": "37639667",
+        "at": "2026-12-06T04:28:27Z",
+        "branch": "unit/readable/fnref-struct-fields",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-06T04:28:21Z",
