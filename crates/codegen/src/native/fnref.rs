@@ -1693,7 +1693,8 @@ fn ram_ptr(o: u32, d: i64, exact: bool) -> Tok {
 fn indexed_ptr(c: u32, st: u32) -> Tok {
     let o = indexed_obj(c, st);
     let exact = rec_step(o).is_some_and(|s| st.is_multiple_of(s));
-    ram_ptr(o, c as i64 - o as i64, exact)
+    // (The field from the address without its mirror, as `o` is.)
+    ram_ptr(o, ram_canon(c) as i64 - o as i64, exact)
 }
 
 /// The cell of what was stored through a pointer to field `f` of a
@@ -1866,7 +1867,7 @@ impl Val {
                     self.toks.contains(&RAM_ANY)
                         || self.toks.contains(&ANYOBJ)
                         || self.toks.contains(&Tok::Ram(o))
-                        || self.toks.contains(&ram_ptr(o, (c - o) as i64, true))
+                        || self.toks.contains(&ram_ptr(o, (ram_canon(c) - o) as i64, true))
                 }
                 Tok::Ram(o) => {
                     o != 0 && self.toks.contains(&RAM_ANY) || o > 3 && self.toks.contains(&ANYOBJ)
@@ -1994,7 +1995,7 @@ impl Val {
             for c in cs {
                 let o = ram_obj(c).0;
                 // (Its field, in an array of records: [`Tok::RamRec`].)
-                let p = ram_ptr(o, (c - o) as i64, true);
+                let p = ram_ptr(o, (ram_canon(c) - o) as i64, true);
                 if any || rams > RAMS || self.toks.contains(&Tok::Ram(o)) || self.toks.contains(&p)
                 {
                     gone.push(Tok::Num(c));
