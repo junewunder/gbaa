@@ -551,6 +551,13 @@
       "needs": ["readable/index-fold-cross-block"],
       "uses": ["heavy"],
       "minMinutes": 180,
+      "notes": [
+        {
+          "at": "2026-12-06T10:39:01Z",
+          "by": "059b0244",
+          "text": "A GetReg no IR inst uses is invisible to live.rs (a read counts only if a kept inst takes it); one added at a block's head renumbers insts frames/sums key by index. Likelier: a register leaf in fields::Indexed (y unwritten before the access), its read put in dead_writes' live-in."
+        }
+      ],
       "round": "2026-12-06T10:36:50Z"
     },
     {
