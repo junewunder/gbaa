@@ -5407,15 +5407,22 @@
       "detail": "From {unit:native/mirror-agent-mod} (hurt 1): just lift-find on Kirby's xspeed lists 1139 writers and 547 readers (every enemy, boss and state); the walk's KirbyGroundAccel is one line among them. What found it was a Lua write watch on gKirbys[0].base.xspeed during frames 1655-1700 of the mirror route (8 s): pc 0x0805B382. Wanted: lift-find --route R --frames A-B (or a recipe) runs the play build along the route with a write watch on the field's address and lists only the functions that wrote it there, with the values. Check: on the mirror route, frames 1650-1700, xspeed names KirbyGroundAccel (and KirbyWalk); just check.",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "5c826d0d",
-        "session": "5c826d0d-9613-4ce8-a184-5939e72cadc5",
-        "host": "quack",
-        "pid": 2350082,
-        "start": "37640661",
-        "at": "2026-12-06T09:52:58Z",
+        "at": "2026-12-06T10:27:08Z",
+        "evidence": "At f5ef0520 (main merged: already up to date): just lift-find <Amazing Mirror> xspeed --name kirby-mirror --route units/kirby-mirror-native.toml --frames 1650-1700 prints 90 stores by 1 function: gKirbys[0].base.xspeed by KirbyGroundAccel (src/kirby.c:14485/14487, frames 1652-1700, wrote 32..364), lr in KirbyEnterWalk, KirbyWalk; 41 s (--route skips the print; full --find 6 min). just check passed (exit 0), new unit test find_route::names_writers_by_place_and_function.",
         "branch": "unit/native/lift-find-on-route",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T10:27:08Z",
+          "by": "5c826d0d",
+          "host": "quack",
+          "pid": 2350082,
+          "start": "37640661",
+          "beats": true,
+          "session": "5c826d0d-9613-4ce8-a184-5939e72cadc5",
+          "lane": "quack/3"
+        }
       },
       "round": "2026-12-06T09:52:58Z"
     },
