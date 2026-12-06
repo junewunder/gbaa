@@ -5965,6 +5965,29 @@ impl FnPrinter<'_, '_> {
         }
     }
 
+    /// The names the function's C declares only as integers (its DWARF
+    /// locals'), as the lift prints them ([`ref_binds::bind_in`]).
+    fn c_ints(&self) -> BTreeSet<String> {
+        let Some(map) = self.holes.dwarf.as_deref().or(self.holes.text.as_deref()) else {
+            return BTreeSet::new();
+        };
+        let Some(locals) = map.locals.get(&self.f.entry) else {
+            return BTreeSet::new();
+        };
+        let (mut ints, mut other) = (BTreeSet::new(), BTreeSet::new());
+        for l in locals {
+            let Some(id) = map.lift_local_ident(&l.name) else {
+                continue;
+            };
+            match l.ty.as_deref().is_some_and(ref_binds::c_integer) {
+                true => ints.insert(id),
+                false => other.insert(id),
+            };
+        }
+        ints.retain(|n| !other.contains(n));
+        ints
+    }
+
     /// The function's pointer variables declared as the `Ref<T>` their
     /// accesses make of them ([`ref_binds`]): last, after the names.
     fn bind_refs(&mut self, s: &mut String, head: usize) {
@@ -5996,7 +6019,8 @@ impl FnPrinter<'_, '_> {
                 track: (mid, b),
             }
         });
-        let (text, n, moved) = ref_binds::bind_in(&s[head..], after, keep);
+        let ints = self.c_ints();
+        let (text, n, moved) = ref_binds::bind_in(&s[head..], after, keep, &ints);
         if n == ref_binds::Bound::default() {
             return;
         }
