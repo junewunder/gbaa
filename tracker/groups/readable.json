@@ -637,7 +637,14 @@
       "check": "recorded",
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
-      "minMinutes": 180
+      "minMinutes": 180,
+      "notes": [
+        {
+          "at": "2026-12-06T19:02:37Z",
+          "by": "663e8587",
+          "text": "Not the same as {unit:readable/switch-case-names}: that one names an enum-typed switch's arms; this one names constants in compares, returns, assignments and flag masks, and arms only where the switched value has a #define set rather than an enum."
+        }
+      ]
     },
     {
       "id": "readable/fn-ptrs-by-name",
