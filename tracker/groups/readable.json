@@ -589,6 +589,7 @@
       "detail": "Found in {unit:readable/switch-case-names}: a jump table whose index is the value less its first case, taken in the compare's block (agbcc: subs r0, #3; cmp r0, #50; bhi; then the table in its own block), prints match r0 on the index, so its arms are offsets, not values, and take no names. table_cases only sees a Sub/Adc in the jump's own block. Emerald: HandleEndTurn_BattleWon (trainerClass - 3), AbilityBattleEffects (ability - 7), TryPutFrontierTVShowOnAir (facilityAndMode - 1). Done when those match on the value with named cases, Metroid loses none, both native route checks pass.",
       "needs": ["readable/switch-case-names"],
       "uses": ["heavy"],
+      "minMinutes": 60,
       "record": {
         "state": "claimed",
         "by": "14ab2075",
