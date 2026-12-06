@@ -110,9 +110,11 @@
 # lines_prelude raised 1328 -> 1337 (native/fnref-dense): call_fn and irq_entry
 # take a dense function's ID (`DENSE`, empty at --fn-ids rom). fn_keys_left
 # (native/fnref-dense): the function words and code constants a --fn-ids dense
-# build leaves as keys, at the values measured; 0 on the C programs but
-# c-list-agbcc and c-list-gcc (4 each: kActs' words, which the flow reads
-# back through a node's next, gPool's one object cell holding every field).
+# build leaves as keys, at the values measured; 0 on the C programs.
+# readable/fnref-struct-fields: c-list-agbcc and c-list-gcc 4 -> 0 each
+# (fn_words_not_proven and rom_static_fn_keys with them): kActs' words, which
+# the flow read back through a node's next while gPool's one object cell held
+# every field; an array of records now keeps each field's cell.
 # native/fnref-dense-keys-left: c-fnptr-gcc 4 -> 0 (an index from a global
 # too small for one step, remove_callback's gCallbacks[j - 1] from
 # gNumCallbacks, is in the object above), and on the agb programs the
@@ -4142,7 +4144,7 @@ libgcc_div_calls = 0
 rom_refs = 0
 sp_arith_exact = 0
 sp_irq_holders = 0
-rom_static_fn_keys = 4
+rom_static_fn_keys = 0
 lines = 584
 io_unnamed = 0
 texts_left = 0
@@ -4232,8 +4234,8 @@ call_fn_four_complete = 0
 jumps_by_value = 0
 branches_on_raw_flags = 0
 entry_lr_returns_call_fn = 0
-fn_words_not_proven = 4
-fn_keys_left = 4
+fn_words_not_proven = 0
+fn_keys_left = 0
 gap_targets = 0
 
 [program.c-list-gcc]
@@ -4254,7 +4256,7 @@ libgcc_div_calls = 0
 rom_refs = 0
 sp_arith_exact = 0
 sp_irq_holders = 0
-rom_static_fn_keys = 4
+rom_static_fn_keys = 0
 lines = 652
 io_unnamed = 0
 texts_left = 0
@@ -4344,8 +4346,8 @@ call_fn_four_complete = 0
 jumps_by_value = 0
 branches_on_raw_flags = 0
 entry_lr_returns_call_fn = 0
-fn_words_not_proven = 4
-fn_keys_left = 4
+fn_words_not_proven = 0
+fn_keys_left = 0
 gap_targets = 0
 
 [program.c-jump-agbcc]

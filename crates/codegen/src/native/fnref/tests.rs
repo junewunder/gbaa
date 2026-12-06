@@ -207,6 +207,7 @@ fn run_bounded(
     let allocs = ALLOCS.with(|c| c.borrow().clone());
     let live = LEAVES.with(|c| !c.borrow().is_empty());
     let named = NAMED.with(|c| c.borrow().clone());
+    let records = RECORDS.with(|c| c.borrow().clone());
     follow_live(
         &ins,
         img,
@@ -215,6 +216,7 @@ fn run_bounded(
         &allocs,
         live,
         &named,
+        &records,
     )
 }
 
@@ -236,6 +238,8 @@ fn run_live(fns: &[Built], leaves: &[(u32, u8, u8)]) -> Flow {
 thread_local! {
     /// The named globals (start, size) a test's run is given.
     static NAMED: std::cell::RefCell<BTreeMap<u32, u32>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+    /// The arrays of structs (start, struct size) a test's run is given.
+    static RECORDS: std::cell::RefCell<BTreeMap<u32, u32>> = const { std::cell::RefCell::new(BTreeMap::new()) };
 }
 
 thread_local! {
@@ -3563,9 +3567,9 @@ fn a_literal_inside_a_named_global_starts_no_object() {
         leaves: 0,
         reads: 0xf,
     }];
-    let parts = ram_parts(&ins, &BTreeMap::new());
+    let parts = ram_parts(&ins, &BTreeMap::new(), &BTreeMap::new()).0;
     assert!(parts.contains_key(&(A1 + 0x40)), "{parts:x?}");
-    let parts = ram_parts(&ins, &BTreeMap::from([(A1, 0x100)]));
+    let parts = ram_parts(&ins, &BTreeMap::from([(A1, 0x100)]), &BTreeMap::new()).0;
     assert_eq!(parts.get(&A1), Some(&(A1 + 0x100)), "{parts:x?}");
     assert!(!parts.contains_key(&(A1 + 0x40)), "{parts:x?}");
     RAM_ON.with(|c| c.set(false));
@@ -3653,10 +3657,68 @@ fn an_index_added_to_the_anchor_first_is_in_the_global_at_the_offset() {
 #[test]
 fn named_globals_that_overlap_are_one_object() {
     RAM_ON.with(|c| c.set(true));
-    let parts = ram_parts(&[], &BTreeMap::from([(A1, 8), (A1 + 4, 8), (A2, 0x7c00)]));
+    let parts = ram_parts(
+        &[],
+        &BTreeMap::from([(A1, 8), (A1 + 4, 8), (A2, 0x7c00)]),
+        &BTreeMap::new(),
+    )
+    .0;
     assert_eq!(parts.get(&A1), Some(&(A1 + 12)), "{parts:x?}");
     assert!(!parts.contains_key(&(A1 + 4)), "{parts:x?}");
     // One that ends at its RAM's end adds no object past it.
     assert!(!parts.contains_key(&0x0300_8000), "{parts:x?}");
     RAM_ON.with(|c| c.set(false));
+}
+
+/// `&A1[r0]`, A1 an array of 8-byte records, and its field `off`; an
+/// index of `1 << sh` bytes.
+fn rec_ptr(b: &mut B, lit_at: u32, off: u32, sh: u32) -> ValueId {
+    let lit = b.pool(lit_at, A1);
+    let r = b.get(0);
+    let x = b.shift(ShiftType::Lsl, r, sh);
+    let p = b.bin(BinOp::Add, lit, x);
+    if off == 0 {
+        return p;
+    }
+    let k = b.k(off);
+    b.bin(BinOp::Add, p, k)
+}
+
+/// One function stores F to field 4 of a record (`n->act = f`) and a
+/// pointer to a record to field 0 (`n->next = m`); another loads field
+/// `off` through a pointer to a record (`sh`: its index's shift) and
+/// calls it.
+fn node_fields(off: u32, sh: u32) -> [Built; 2] {
+    let e = 0x0800_1001;
+    let mut a = B::default();
+    let act = rec_ptr(&mut a, 0x0800_0410, 4, 3);
+    let f = a.pool(POOL, F);
+    a.st(Width::Word, act, f);
+    let next = rec_ptr(&mut a, 0x0800_0414, 0, 3);
+    let m = rec_ptr(&mut a, 0x0800_0418, 0, 3);
+    a.st(Width::Word, next, m);
+    let setter = (e, vec![(e, a.end(None, Edge::Return))]);
+    let mut b = B::default();
+    let p = rec_ptr(&mut b, 0x0800_041c, off, sh);
+    let t = b.ld(Width::Word, p);
+    [setter, calling(0x0800_2001, b, t)]
+}
+
+#[test]
+fn an_array_of_records_keeps_its_fields_apart() {
+    // readable/fnref-struct-fields: c/list's node pool. A1 is an array of
+    // 8-byte structs (the names files' type, and the code's index); a
+    // load of a node's next isn't its act, and one of its act is.
+    NAMED.with(|c| *c.borrow_mut() = BTreeMap::from([(A1, 64)]));
+    RECORDS.with(|c| *c.borrow_mut() = BTreeMap::from([(A1, 8)]));
+    let next = run_ram(&node_fields(0, 3));
+    let act = run_ram(&node_fields(4, 3));
+    // An index by half a record: every field (the records are 4 bytes,
+    // the steps' divisor, and both fields one).
+    let half = run_ram(&node_fields(0, 2));
+    RECORDS.with(|c| c.borrow_mut().clear());
+    NAMED.with(|c| c.borrow_mut().clear());
+    assert!(!site(&next).callees.contains(&F), "{next:?}");
+    assert_eq!(site(&act).callees, BTreeSet::from([F]), "{act:?}");
+    assert!(site(&half).callees.contains(&F), "{half:?}");
 }
