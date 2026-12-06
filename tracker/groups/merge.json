@@ -988,15 +988,22 @@
       "lane": "quack/1",
       "branch": "unit/native/lift-mod-run-ab",
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "f2e5342d",
-        "session": "f2e5342d-4834-47f0-aff3-5011c0489f4b",
-        "host": "quack",
-        "pid": 2348157,
-        "start": "37639136",
-        "at": "2026-12-06T11:21:09Z",
+        "at": "2026-12-06T11:28:23Z",
+        "evidence": "Merged origin/main into unit/native/lift-mod-run-ab at 90cef258; the one conflict (gbaa-lift usage string) kept both --set and --find --route forms; just check passed (exit 0) on the merged tree.",
         "branch": "unit/native/lift-mod-run-ab",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T11:28:23Z",
+          "by": "f2e5342d",
+          "host": "quack",
+          "pid": 2348157,
+          "start": "37639136",
+          "beats": true,
+          "session": "f2e5342d-4834-47f0-aff3-5011c0489f4b",
+          "lane": "quack/1"
+        }
       },
       "round": "2026-12-06T11:21:09Z"
     }
