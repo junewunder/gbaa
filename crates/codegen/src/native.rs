@@ -241,6 +241,7 @@ pub mod cut;
 pub mod field_base;
 pub mod fields;
 pub mod find_field;
+pub mod find_route;
 pub mod first_stop;
 pub mod fn_check_names;
 pub mod fnref;
@@ -263,6 +264,7 @@ pub mod proven_types;
 pub mod ref_binds;
 pub mod ref_params;
 pub mod ref_results;
+pub mod reg_facts;
 pub mod reg_split;
 pub mod rom_data;
 pub mod shape;
@@ -614,6 +616,9 @@ pub struct Holes {
     /// Record each RAM access the lift resolves ([`Lifted::touches`];
     /// `gbaa-lift --find FIELD`, [`find_field`]).
     pub find_touches: bool,
+    /// Build the functions and stop: [`Lifted::spans`] and nothing else
+    /// (`gbaa-lift --find FIELD --route`, which needs no print).
+    pub spans_only: bool,
     /// Where `Ram`'s globals are (`gbaa-lift --layout`): the guest's
     /// offsets, or the play layout's order ([`globals::Layout`]).
     pub layout: Layout,
@@ -1010,6 +1015,10 @@ pub struct Lifted {
     /// With [`Holes::find_touches`], each load and store of a printed
     /// function whose RAM place the lift knows ([`find_field`]).
     pub touches: Vec<find_field::Touch>,
+    /// With [`Holes::find_touches`], each block of each function built
+    /// (RAM copies' at their RAM addresses): `(first instruction, end,
+    /// function key)`, for [`find_route`] to name the function a pc is in.
+    pub spans: Vec<(u32, u32, u32)>,
     /// Where each block's `pc` was taken out of the modules
     /// ([`pc_marks`]): the crate's `pcs.txt`.
     pub pc_table: String,
@@ -1255,6 +1264,32 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             .collect();
         longjmp::rewrite_sets(&mut unwinds, &pairs(&ctxs, &built));
     }
+    let spans: Vec<(u32, u32, u32)> = match holes.find_touches {
+        true => built
+            .iter()
+            .flatten()
+            .flat_map(|f| {
+                f.blocks
+                    .values()
+                    .filter_map(|b| Some((b.insns.first()?.0, b.end, f.entry)))
+            })
+            .collect(),
+        false => Vec::new(),
+    };
+    if holes.spans_only {
+        return Lifted {
+            files: Vec::new(),
+            holes: Vec::new(),
+            report: String::new(),
+            metrics: Metrics::default(),
+            cut_texts: BTreeMap::new(),
+            dense_words: BTreeMap::new(),
+            touches: Vec::new(),
+            spans,
+            pc_table: String::new(),
+            clones: String::new(),
+        };
+    }
     // A RAM copy's functions a pointer may call: the ROM words that hold
     // a RAM address, but a constant jump's literal.
     let pointed = {
@@ -1346,7 +1381,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             for gb in f.blocks.values() {
                 let insts = &gb.block.insts;
                 let mut at = 0;
-                for inst in insts {
+                for (i, inst) in insts.iter().enumerate() {
                     if let Op::Insn(a) = inst.op {
                         at = a;
                     }
@@ -1356,7 +1391,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     if let Some((a, w)) = const_access(insts, &inst.op) {
                         ram.push((a, w));
                         konst.push((a, w));
-                    } else if let Some((lo, hi, w)) = computed_ram(&c.ctx, insts, &inst.op, at) {
+                    } else if let Some((lo, hi, w)) = computed_ram(&c.ctx, insts, i, at) {
                         if lo == hi {
                             ram.push((lo, w));
                         } else {
@@ -1416,9 +1451,11 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                         .filter(|(_, n)| n.1 > 0)
                         .map(|(a, n)| (*a, n.1))
                         .collect();
+                    let records = holes.types.as_ref().map(|t| t.records()).unwrap_or_default();
                     let known = fnref::Program {
                         allocs: &holes.allocators,
                         named: &named,
+                        records: &records,
                     };
                     fn_flow(rom, &disc, &overlays, &ins, &pools, &all, known)
                 };
@@ -1971,6 +2008,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             cut_texts: BTreeMap::new(),
             dense_words: BTreeMap::new(),
             touches: std::mem::take(&mut soft.touches),
+            spans,
             pc_table: String::new(),
             clones: String::new(),
         };
@@ -1992,15 +2030,28 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // Pointer parameters typed in their signatures (unit
     // `native/lift-pointer-signatures`): not a stand-in's or a checked
     // function's, nor one a mod's cut calls (by key or name: the cut's
-    // text is the mod's).
+    // text is the mod's). Nor one a function being cut calls (`--cut`):
+    // the cut is printed as the mod's build will call it
+    // (native/cut-callee-shapes).
+    let cutting: Vec<&str> = out
+        .iter()
+        .filter(|(k, _)| holes.cut_want.contains(k))
+        .map(|(_, t)| t.as_str())
+        .collect();
     let ref_skip: BTreeSet<u32> = forced
         .iter()
         .copied()
         .chain(out.iter().map(|o| o.0).filter(|k| {
             let name = holes.fn_names.get(k).map(|n| format!("{n}("));
-            holes.cuts.values().any(|c| {
-                c.contains(&format!("f_{k:08x}")) || name.as_ref().is_some_and(|n| c.contains(n))
-            })
+            holes
+                .cuts
+                .values()
+                .map(String::as_str)
+                .chain(cutting.iter().copied())
+                .any(|c| {
+                    c.contains(&format!("f_{k:08x}"))
+                        || name.as_ref().is_some_and(|n| c.contains(n))
+                })
         }))
         .collect();
     ref_params::lift(&mut out, &ref_skip);
@@ -3101,6 +3152,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             false => BTreeMap::new(),
         },
         touches: soft.touches,
+        spans,
         pc_table,
         clones,
     }
@@ -3749,6 +3801,17 @@ fn fn_check_texts(
         // behind an adapter from the check's call to its lifted signature.
         let want = |sh: Option<Shape>| 1 + sh.map_or(1, |sh| shape::regs(sh.params).count());
         let adapter = cut::Replacement::of(cut, k).and_then(|r| {
+            // A cut made when the lift had no shape for it (or one for a
+            // function it has none for now) is older than this lift: its
+            // calls are of other shapes too (native/cut-callee-shapes).
+            if r.four != shape.is_none() {
+                return Err(format!(
+                    "the cut of {} takes {}, but this lift's {}: --cut its directory again to merge",
+                    r.name,
+                    if r.four { "the four-register form" } else { "a shape" },
+                    if r.four { "has a shape" } else { "takes the four-register form" },
+                ));
+            }
             if r.params != want(shape) {
                 return Err(format!(
                     "the cut of {} takes {} parameters after g, but its function's shape {}",
@@ -5947,6 +6010,29 @@ impl FnPrinter<'_, '_> {
         }
     }
 
+    /// The names the function's C declares only as integers (its DWARF
+    /// locals'), as the lift prints them ([`ref_binds::bind_in`]).
+    fn c_ints(&self) -> BTreeSet<String> {
+        let Some(map) = self.holes.dwarf.as_deref().or(self.holes.text.as_deref()) else {
+            return BTreeSet::new();
+        };
+        let Some(locals) = map.locals.get(&self.f.entry) else {
+            return BTreeSet::new();
+        };
+        let (mut ints, mut other) = (BTreeSet::new(), BTreeSet::new());
+        for l in locals {
+            let Some(id) = map.lift_local_ident(&l.name) else {
+                continue;
+            };
+            match l.ty.as_deref().is_some_and(ref_binds::c_integer) {
+                true => ints.insert(id),
+                false => other.insert(id),
+            };
+        }
+        ints.retain(|n| !other.contains(n));
+        ints
+    }
+
     /// The function's pointer variables declared as the `Ref<T>` their
     /// accesses make of them ([`ref_binds`]): last, after the names.
     fn bind_refs(&mut self, s: &mut String, head: usize) {
@@ -5978,7 +6064,8 @@ impl FnPrinter<'_, '_> {
                 track: (mid, b),
             }
         });
-        let (text, n, moved) = ref_binds::bind_in(&s[head..], after, keep);
+        let ints = self.c_ints();
+        let (text, n, moved) = ref_binds::bind_in(&s[head..], after, keep, &ints);
         if n == ref_binds::Bound::default() {
             return;
         }
@@ -8570,14 +8657,15 @@ impl FnPrinter<'_, '_> {
         let mut pc = 0;
         let objs: Vec<Option<Obj>> = insts
             .iter()
-            .map(|inst| {
+            .enumerate()
+            .map(|(i, inst)| {
                 if let Op::Insn(a) = inst.op {
                     pc = a;
                 }
                 if const_access(insts, &inst.op).is_some() {
                     return None;
                 }
-                let (lo, hi, w) = computed_ram(self.ctx, insts, &inst.op, pc)?;
+                let (lo, hi, w) = computed_ram(self.ctx, insts, i, pc)?;
                 self.globals
                     .object(globals::guest(lo), globals::guest(hi), w)
             })
@@ -8775,7 +8863,7 @@ impl FnPrinter<'_, '_> {
                     w,
                     stride: w,
                 }
-            } else if let Some((lo, hi, w)) = computed_ram(self.ctx, insts, &inst.op, pc) {
+            } else if let Some((lo, hi, w)) = computed_ram(self.ctx, insts, i, pc) {
                 let stride = match &objs[i] {
                     Some(Obj::Index { elem, .. }) => (*elem).max(w),
                     _ => w,
@@ -9879,9 +9967,13 @@ impl FnPrinter<'_, '_> {
                 {
                     Some(m) => {
                         self.soft.field_bases += 1;
-                        (m, self.val(ix), true)
+                        (m, fields::index_text(x, &self.val(ix)), true)
                     }
-                    None => (self.val(x.base), self.val(ix), false),
+                    None => (
+                        self.val(x.base),
+                        fields::index_text(x, &self.val(ix)),
+                        false,
+                    ),
                 },
             };
             let j = x.j.map_or(String::new(), |(j, _)| self.val(j));
@@ -10402,7 +10494,7 @@ impl FnPrinter<'_, '_> {
             x,
             global,
             &self.val(x.base),
-            &self.val(x.i),
+            &fields::index_text(x, &self.val(x.i)),
             &j,
         )
     }
@@ -12743,20 +12835,48 @@ fn const_access(insts: &[Inst], op: &Op) -> Option<(u32, u32)> {
     Some((globals::ram_at(konst(insts, addr)? & !(w - 1))?, w))
 }
 
+/// How the value sets know the address of the load or store `insts[i]`,
+/// by the instruction at `at` (`analysis::vsa::func::Access`): its own
+/// transfer's, where the instruction makes several (an `ldm`'s or `stm`'s
+/// words, `Recovery::transfers`) and the block still has each of them,
+/// else the whole instruction's, which an `ldm`'s words share
+/// (readable/word-load-byte-fields: a struct copy's `stm` stores each
+/// word at one address, not anywhere in the struct).
+fn access_of(ctx: &Ctx, insts: &[Inst], i: usize, at: u32) -> Option<analysis::vsa::func::Access> {
+    let whole = ctx.disc.rec.accesses.get(&at).copied();
+    let Some(each) = ctx.disc.rec.transfers.get(&at).filter(|e| !e.is_empty()) else {
+        return whole;
+    };
+    let start = insts[..=i]
+        .iter()
+        .rposition(|x| x.op == Op::Insn(at))
+        .map_or(0, |s| s + 1);
+    let end = insts[start..]
+        .iter()
+        .position(|x| matches!(x.op, Op::Insn(_)))
+        .map_or(insts.len(), |e| start + e);
+    let mem: Vec<usize> = (start..end)
+        .filter(|&j| matches!(insts[j].op, Op::Load { .. } | Op::Store { .. }))
+        .collect();
+    match mem.iter().position(|&j| j == i) {
+        Some(k) if mem.len() == each.len() => Some(each[k]),
+        _ => whole,
+    }
+}
+
 /// A load or store whose address isn't a constant in its block but which
-/// the value sets bound to RAM (`analysis::vsa::func::Access`, by the
+/// the value sets bound to RAM ([`access_of`] `insts[i]`, by the
 /// instruction at `at`): the offsets in `Game::ram` of its lowest and
 /// highest address (aligned as the access aligns them, in one mirror) and
-/// its width in bytes. A whole instruction's accesses share a bound (an
-/// `ldm`'s words).
-fn computed_ram(ctx: &Ctx, insts: &[Inst], op: &Op, at: u32) -> Option<(u32, u32, u32)> {
-    let (Op::Load { width, addr } | Op::Store { width, addr, .. }) = *op else {
+/// its width in bytes.
+fn computed_ram(ctx: &Ctx, insts: &[Inst], i: usize, at: u32) -> Option<(u32, u32, u32)> {
+    let (Op::Load { width, addr } | Op::Store { width, addr, .. }) = insts[i].op else {
         return None;
     };
     if konst(insts, addr).is_some() {
         return None;
     }
-    let x = ctx.disc.rec.accesses.get(&at)?;
+    let x = access_of(ctx, insts, i, at)?;
     let (lo, hi) = x.hull.filter(|_| !x.sp && !x.top)?;
     if metrics::region_of(lo, hi) != Some(0) {
         return None;
@@ -12864,6 +12984,7 @@ pub fn callee_sets(
     let known = fnref::Program {
         allocs,
         named: &BTreeMap::new(),
+        records: &BTreeMap::new(),
     };
     let (flow, _) = fn_flow(rom, disc, &overlays, &ins, &pools, &all, known);
     let sets = complete_sets(&flow);
@@ -13424,6 +13545,15 @@ fn shapes_of(
             &c.sums,
             edges,
             |k| holes.standins.contains_key(&k),
+            // A checked function with no stand-in of the holes file's is
+            // replaced by its lift or a mod's cut (`synthetic`'s empty code).
+            |k| {
+                holes.fn_check.contains_key(&k)
+                    && holes
+                        .standins
+                        .get(&k)
+                        .is_some_and(|(code, _)| code.is_empty())
+            },
             |k| reach.contains(&k),
             proto,
             &holes.proto_forms,
