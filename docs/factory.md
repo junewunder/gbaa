@@ -73,7 +73,7 @@ evidence, for shared code, research and docs.
 states in `states/`); june's ROM folder, read only. Never june's own checkouts.
 **What it produces, and where:** code and tests in `crates/`, a
 route `units/<name>.toml` per ROM path (its checkpoints, one check;
-`crates/route-check/src/route.rs`), agb test programs in `agb/<name>/`
+`crates/route/src/lib.rs`), agb test programs in `agb/<name>/`
 (source only; builds go to `$GBAA_DATA/agb/`), docs in `docs/` (plan docs
 hold the plan: a unit's measured numbers go in its tracker evidence, never
 in a committed doc; the tool that measured them prints them again, and

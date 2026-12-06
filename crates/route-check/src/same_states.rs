@@ -12,8 +12,8 @@
 //! printed. A pair that differs is kept in `out/same-states/<route>/`;
 //! one that matches is deleted.
 
-use crate::route::{Route, Vars};
 use crate::{Stop, Stop::*, file, tail};
+use route::{Route, Vars};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
