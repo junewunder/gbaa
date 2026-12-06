@@ -29,7 +29,9 @@
 //! type: its own line out of the tuple (`let mut pData: Ref<T> =
 //! Ref::new(0u32);`), a parameter bound again as `mut`, and each plain
 //! assignment's right side wrapped, `pData = Ref::new(e);` (or as it is,
-//! a variable bound to the same type). A register that holds a number in
+//! a variable bound to the same type; or, a step of one by whole
+//! elements, C's `dest++`, by them: `dest = dest.add(1);`, where the
+//! type's size is known; readable/ref-step-prints-add). A register that holds a number in
 //! between holds it as a `Ref` too: the word is the same. One assigned
 //! with others (`(a, w) = …`) or by an operator (`w += 4`) isn't bound.
 //!
@@ -160,7 +162,7 @@ pub struct Keep {
 /// parameter's binding goes no earlier than byte `after` (the end of the
 /// entries the printer finds by their text).
 pub fn bind(text: &str, after: usize) -> (String, Bound) {
-    let (t, b, _) = bind_in(text, after, None, &BTreeSet::new());
+    let (t, b, _) = bind_in(text, after, None, &BTreeSet::new(), &|_| None);
     (t, b)
 }
 
@@ -170,11 +172,15 @@ pub fn bind(text: &str, after: usize) -> (String, Bound) {
 /// `ints`: the names the function's C declares integers (DWARF), which
 /// no copy types (a register's web named for an integer whose block
 /// copies it to make a pointer: the name is wrong, not the type).
+/// `size`: a bound type's size in the guest (`t::Sprite`, `u16`), where
+/// the lifted crate's `Guest` gives it one: a step of a pointer of that
+/// type prints by its element ([`step`]).
 pub fn bind_in(
     text: &str,
     after: usize,
     keep: Option<Keep>,
     ints: &BTreeSet<String>,
+    size: &dyn Fn(&str) -> Option<u32>,
 ) -> (String, Bound, Option<(usize, usize)>) {
     let mut bound = Bound::default();
     let unchanged = |b| (text.to_string(), b, keep.map(|k| k.track));
@@ -189,7 +195,16 @@ pub fn bind_in(
             && punct(&toks, i + 2) == Some(b'(')
         {
             let (n, b) = (edits.len(), bound);
-            if let Some(next) = one_fn(text, &toks, i + 2, after, ints, &mut edits, &mut bound) {
+            if let Some(next) = one_fn(
+                text,
+                &toks,
+                i + 2,
+                after,
+                ints,
+                size,
+                &mut edits,
+                &mut bound,
+            ) {
                 if let Some(k) = keep
                     && edits[n..].iter().any(|e| touches(e, k.frozen))
                 {
@@ -340,6 +355,7 @@ fn one_fn(
     lp: usize,
     after: usize,
     ints: &BTreeSet<String>,
+    size: &dyn Fn(&str) -> Option<u32>,
     edits: &mut Vec<(usize, usize, String)>,
     bound: &mut Bound,
 ) -> Option<usize> {
@@ -753,6 +769,23 @@ fn one_fn(
         same(ci, s, e).then_some(s)
     };
     let mut copies: Vec<usize> = plans.iter().filter_map(|&(ci, ..)| copy_of(ci)).collect();
+    // A right side that steps a variable bound to its type by whole
+    // elements (`dest = dest.wrapping_add(0x1)`, C's `dest++`): it prints
+    // `dest.add(1)`, not `Ref::new(dest.addr().wrapping_add(0x1))`. By
+    // its first token: the method and the literal's new text.
+    let mut steps: BTreeMap<usize, (&'static str, Option<String>)> = BTreeMap::new();
+    for (ci, _, assigns) in &plans {
+        let lett = cands[*ci].lett.filter(|_| copy_of(*ci).is_none());
+        for (s, e) in assigns.iter().copied().chain(lett.map(|l| (l.1, l.2))) {
+            let src = owner.get(&s).map(|&o| &types[o]);
+            if let (true, Some(t)) = (src == Some(&types[*ci]), types[*ci].as_deref())
+                && let Some(st) = step(text, toks, s, e, t, size)
+                && !owner.contains_key(&(s + 4))
+            {
+                steps.insert(s, st);
+            }
+        }
+    }
     for (ci, _, assigns) in &plans {
         copies.extend(assigns.iter().filter(|a| same(*ci, a.0, a.1)).map(|a| a.0));
     }
@@ -800,7 +833,9 @@ fn one_fn(
                     Some((s, e)) => edits.push((s, e, r.clone())),
                     // In a copy that folds too: its `let` goes.
                     None if copy_at.get(&k).is_some_and(|d| into.contains_key(d)) => {}
-                    None if copies.contains(&k) => edits.push((s, s + c.name.len(), r.clone())),
+                    None if copies.contains(&k) || steps.contains_key(&k) => {
+                        edits.push((s, s + c.name.len(), r.clone()))
+                    }
                     None => edits.push((s, s + c.name.len(), format!("{r}.addr()"))),
                 }
             }
@@ -824,7 +859,7 @@ fn one_fn(
         for &(k, around) in uses {
             match around {
                 Some((s, e)) => edits.push((s, e, c.name.clone())),
-                None if copies.contains(&k) => {}
+                None if copies.contains(&k) || steps.contains_key(&k) => {}
                 None => {
                     let s = toks[k].1;
                     edits.push((s, s + c.name.len(), format!("{}.addr()", c.name)));
@@ -832,7 +867,9 @@ fn one_fn(
             }
         }
         for &(s, e) in assigns {
-            if !same(*ci, s, e) {
+            if steps.contains_key(&s) {
+                step_edits(toks, s, &steps[&s], edits);
+            } else if !same(*ci, s, e) {
                 edits.push((toks[s].1, toks[s].1, "Ref::new(".into()));
                 let end = tok_end(toks, e - 1);
                 edits.push((end, end, ")".into()));
@@ -843,7 +880,9 @@ fn one_fn(
             (Some((u, s, e)), _) => {
                 let at = toks[u].1;
                 edits.push((at, at + 3, format!("Ref<{t}>")));
-                if copy_of(*ci).is_none() {
+                if let Some(st) = steps.get(&s) {
+                    step_edits(toks, s, st, edits);
+                } else if copy_of(*ci).is_none() {
                     edits.push((toks[s].1, toks[s].1, "Ref::new(".into()));
                     edits.push((toks[e].1, toks[e].1, ")".into()));
                 }
@@ -907,6 +946,57 @@ fn one_fn(
         ));
     }
     Some(close + 1)
+}
+
+/// Whether the right side `[s, e)` (its tokens) steps the pointer `w`
+/// by whole `T`s (`t`; `size` its size): `w.wrapping_add(k)` or
+/// `w.wrapping_sub(k)`, `k` a number of whole elements, or any one
+/// name where `T` is a byte. The method it prints (`add`, `sub`) and
+/// the number's new text (`k` over the size). The same address:
+/// `Ref::add(i)` is `wrapping_add(i * size)`.
+fn step(
+    text: &str,
+    toks: &[(Tok, usize)],
+    s: usize,
+    e: usize,
+    t: &str,
+    size: &dyn Fn(&str) -> Option<u32>,
+) -> Option<(&'static str, Option<String>)> {
+    let w = |i| word(text, toks, i);
+    let p = |i| punct(toks, i);
+    if e != s + 6 || p(s + 1) != Some(b'.') || p(s + 3) != Some(b'(') || p(s + 5) != Some(b')') {
+        return None;
+    }
+    let m = match w(s + 2)? {
+        "wrapping_add" => "add",
+        "wrapping_sub" => "sub",
+        _ => return None,
+    };
+    let (n, arg) = (size(t)?, w(s + 4)?);
+    if arg.starts_with(|c: char| c.is_ascii_digit()) {
+        let k = arg.trim_end_matches("u32");
+        let k = match k.strip_prefix("0x") {
+            Some(h) => u32::from_str_radix(h, 16).ok()?,
+            None => k.parse().ok()?,
+        };
+        (n > 0 && k > 0 && k % n == 0).then(|| (m, Some((k / n).to_string())))
+    } else {
+        (n == 1).then_some((m, None))
+    }
+}
+
+/// [`step`]'s edits at the right side from token `s`: `w` as it is (its
+/// use prints no `.addr()`), the method, the count.
+fn step_edits(
+    toks: &[(Tok, usize)],
+    s: usize,
+    (m, k): &(&'static str, Option<String>),
+    edits: &mut Vec<(usize, usize, String)>,
+) {
+    edits.push((toks[s + 2].1, tok_end(toks, s + 2), (*m).to_string()));
+    if let Some(k) = k {
+        edits.push((toks[s + 4].1, tok_end(toks, s + 4), k.clone()));
+    }
 }
 
 /// Where the use at token `k` is `Ref::<T>::new(k)`: that text's bytes
@@ -1051,6 +1141,41 @@ mod tests {
     }
 
     #[test]
+    fn a_step_prints_by_its_element() {
+        // C's `dest++` and `p = q + 2` of one type: `add`, `sub`, by
+        // elements; a step of a byte pointer by a name; not a part of an
+        // element, a step to another type, or one by a pointer.
+        let t = "fn f(g: &mut Game, r0: u32, r1: u32) {\n    let (mut dest, mut s, mut q) = (0u32, 0u32, 0u32);\n    dest = r0;\n    s = r1;\n    g.set(Ref::<u8>::new(dest), 1);\n    g.get(Ref::<t::S>::new(s).x());\n    dest = dest.wrapping_add(0x1);\n    dest = dest.wrapping_add(i);\n    s = s.wrapping_sub(0x10u32);\n    s = s.wrapping_add(6);\n    let p: u32 = s.wrapping_add(8);\n    g.get(Ref::<t::S>::new(p).x());\n    q = s.wrapping_add(8);\n    g.get(Ref::<u8>::new(q));\n    dest = dest.wrapping_add(dest);\n}\n";
+        let size = |t: &str| match t {
+            "u8" => Some(1),
+            "t::S" => Some(8),
+            _ => None,
+        };
+        let (o, b, _) = bind_in(t, 0, None, &BTreeSet::new(), &size);
+        assert_eq!((b.named, b.proven), (2, 2), "{o}");
+        assert!(
+            o.contains("dest = dest.add(1);\n    dest = dest.add(i);"),
+            "{o}"
+        );
+        assert!(
+            o.contains("s = s.sub(2);\n    s = Ref::new(s.addr().wrapping_add(6));"),
+            "{o}"
+        );
+        assert!(o.contains("let p: Ref<t::S> = s.add(1);"), "{o}");
+        assert!(o.contains("q = Ref::new(s.addr().wrapping_add(8));"), "{o}");
+        assert!(
+            o.contains("dest = Ref::new(dest.addr().wrapping_add(dest.addr()));"),
+            "{o}"
+        );
+        // No size known: as before.
+        let (o, _) = bind(t, 0);
+        assert!(
+            o.contains("dest = Ref::new(dest.addr().wrapping_add(0x1));"),
+            "{o}"
+        );
+    }
+
+    #[test]
     fn a_function_returning_an_array() {
         let t = "pub fn f(g: &mut Game, mut r13: u32, [mut r0, mut r1, mut r2, mut r3]: [u32; 4]) -> Result<[u32; 4], Exit> {\n    let n: u32 = r4;\n    g.get(Ref::<t::A>::new(n).x());\n    Ok([r0, r1, r2, r3])\n}\n";
         let (o, b) = bind(t, 0);
@@ -1136,7 +1261,7 @@ mod tests {
     fn an_integer_name_isnt_typed_through_a_copy() {
         let t = "fn f(g: &mut Game, r0: u32) {\n    let (mut windowId) = (0u32);\n    windowId = r0;\n    let w_copy: u32 = windowId;\n    g.get(Ref::<t::A>::new(w_copy).x());\n}\n";
         let ints: BTreeSet<String> = ["windowId".to_string()].into();
-        let (o, b, _) = bind_in(t, 0, None, &ints);
+        let (o, b, _) = bind_in(t, 0, None, &ints, &|_| None);
         assert_eq!(b.named, 1, "{o}");
         assert!(
             o.contains("let w_copy: Ref<t::A> = Ref::new(windowId);"),
@@ -1196,7 +1321,7 @@ mod tests {
             frozen: (0, line),
             track: (line, end),
         };
-        let (o, b, r) = bind_in(t, end, Some(keep), &BTreeSet::new());
+        let (o, b, r) = bind_in(t, end, Some(keep), &BTreeSet::new(), &|_| None);
         assert_eq!(b.named, 1);
         let (s, e) = r.unwrap();
         assert_eq!(&o[..s], &t[..line]);
@@ -1209,7 +1334,7 @@ mod tests {
             frozen: (at, line + 5),
             track: (line + 5, end),
         };
-        let (o, b, _) = bind_in(t, end, Some(keep), &BTreeSet::new());
+        let (o, b, _) = bind_in(t, end, Some(keep), &BTreeSet::new(), &|_| None);
         assert_eq!(b, Bound::default());
         assert_eq!(o, t);
     }
