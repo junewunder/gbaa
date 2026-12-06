@@ -499,13 +499,25 @@
       "id": "readable/word-load-byte-fields",
       "title": "A byte field read by a word load prints by its name",
       "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "8d330d70",
+        "session": "8d330d70-5c26-4397-9e07-641e8237fceb",
+        "host": "quack",
+        "pid": 2348625,
+        "start": "37639667",
+        "at": "2026-12-06T09:14:57Z",
+        "branch": "unit/readable/word-load-byte-fields",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-06T04:49:55Z",
           "by": "21a1973a",
           "text": "From {unit:readable/switch-case-names}: Emerald's switch(gMapHeader.mapType) (6 fns: ShouldDoWallyCall, BattleSetup_GetEnvironmentId…) prints g.ram.gMapHeader[5] >> 24 & 0xff, no field, so its cases can't take MAP_TYPE_* names. Bitfields (activity, optionsTextSpeed) likewise."
         }
-      ]
+      ],
+      "round": "2026-12-06T09:14:57Z"
     },
     {
       "id": "readable/index-fold-unread-register",
