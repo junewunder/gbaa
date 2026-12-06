@@ -9958,9 +9958,13 @@ impl FnPrinter<'_, '_> {
                 {
                     Some(m) => {
                         self.soft.field_bases += 1;
-                        (m, self.val(ix), true)
+                        (m, fields::index_text(x, &self.val(ix)), true)
                     }
-                    None => (self.val(x.base), self.val(ix), false),
+                    None => (
+                        self.val(x.base),
+                        fields::index_text(x, &self.val(ix)),
+                        false,
+                    ),
                 },
             };
             let j = x.j.map_or(String::new(), |(j, _)| self.val(j));
@@ -10481,7 +10485,7 @@ impl FnPrinter<'_, '_> {
             x,
             global,
             &self.val(x.base),
-            &self.val(x.i),
+            &fields::index_text(x, &self.val(x.i)),
             &j,
         )
     }
