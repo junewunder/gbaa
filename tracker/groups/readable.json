@@ -437,7 +437,8 @@
           "beats": true,
           "session": "3adc6a35-0739-490c-b605-8c3800f5fa9e",
           "lane": "quack/2"
-        }
+        },
+        "pushed": true
       },
       "notes": [
         {
