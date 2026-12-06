@@ -994,7 +994,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// `$GBAA_DATA`, default `~/.local/share/gbaa`; none without either.
 /// `--frames`' `A-B` (from frame A through B, from 1) or `B` (1-B).
 fn frame_span(s: &str) -> Option<(u64, u64)> {
     let (a, b) = match s.split_once('-') {
@@ -1055,6 +1054,7 @@ fn find_on_route(
     }
 }
 
+/// `$GBAA_DATA`, default `~/.local/share/gbaa`; none without either.
 fn data_dir() -> Option<PathBuf> {
     match std::env::var_os("GBAA_DATA") {
         Some(d) if !d.is_empty() => Some(PathBuf::from(d)),
