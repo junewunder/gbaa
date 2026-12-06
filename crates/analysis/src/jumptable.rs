@@ -45,6 +45,11 @@ pub struct Recovery {
     /// The loads and stores reached, by instruction address, joined over
     /// every root that reaches them (unknown, from a capped analysis).
     pub accesses: BTreeMap<u32, Access>,
+    /// An `ldm`'s or `stm`'s accesses one by one, as
+    /// [`FuncResult::transfers`](crate::vsa::func::FuncResult::transfers),
+    /// joined over every root that reaches them (none known from a capped
+    /// analysis: empty).
+    pub transfers: BTreeMap<u32, Vec<Access>>,
 }
 
 impl Recovery {
@@ -279,6 +284,13 @@ impl Engine {
                 };
                 let e = rec.accesses.entry(a).or_insert(x);
                 *e = e.join(x);
+            }
+            for (&a, xs) in &r.transfers {
+                if r.capped {
+                    rec.transfers.insert(a, Vec::new());
+                } else {
+                    crate::vsa::func::join_each(&mut rec.transfers, a, xs);
+                }
             }
             let jumps = if part.contains(&k) {
                 &mut parts
