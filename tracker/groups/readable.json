@@ -267,6 +267,13 @@
         "branch": "unit/readable/fnref-struct-fields",
         "beats": true
       },
+      "notes": [
+        {
+          "at": "2026-12-06T04:20:32Z",
+          "by": "2c780536",
+          "text": "Work done (6edf4402; main merged at e952c103, lift-metrics 0 over 0 under). Left: just check, lift-check, Metroid's route on e952c103, then a verifier. Metroid's lift doesn't build on main (for mut (r2 as u32)): route with --no-for-loops; {unit:native/metroid-for-cast-pattern}."
+        }
+      ],
       "round": "2026-12-06T02:17:45Z"
     },
     {
