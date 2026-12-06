@@ -677,7 +677,7 @@
     {
       "id": "readable/frame-bookkeeping",
       "title": "Register saves and stack bookkeeping leave the lift",
-      "detail": "The opening's register saves (AnimateSprites: five st32 of r4/r5/i/r7/r14 to r13 - K), the r13 = r13 +/- K lines at entry and exit, and bank_sp before stores are in nearly every function (sp_arith median 2, total 42314 on Emerald at a3acc104). Drop them where the frame doesn't escape; keep what a callee or a stack argument needs. june may want this one done through grove (her effect system for Rust) instead; ask before starting if that's still open. Metric: sp_arith. Done when that count falls on Emerald, Metroid (held out) does not rise, the lift builds and both native route checks pass. Found in the {unit:readable/pass} read of 2026-12-06 (ten functions at a3acc104).",
+      "detail": "The opening's register saves (AnimateSprites: five st32 of r4/r5/i/r7/r14 to r13 - K), the r13 = r13 +/- K lines at entry and exit, and bank_sp before stores are in nearly every function (sp_arith median 2, total 42314 on Emerald at a3acc104). Drop them where the frame doesn't escape; keep what a callee or a stack argument needs. june (2026-12-06): don't wait for grove, her effect system for Rust, which may later replace this more cleanly; a stopgap here is fine. Metric: sp_arith. Done when that count falls on Emerald, Metroid (held out) does not rise, the lift builds and both native route checks pass. Found in the {unit:readable/pass} read of 2026-12-06 (ten functions at a3acc104).",
       "check": "recorded",
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
