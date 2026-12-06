@@ -478,32 +478,34 @@
       "detail": "Emerald's lift keeps 61 functions' 'let mut r4 = 0u32; let r0: u32 = p.addr(); r4 = r0;' (CalcTimeDifference) with r4 never read. A pass dropping a register local only written pure values (and then its addr() let) was tried on the unread-sums unit's branch: it didn't fire, because those lines are the entries' text (Entries keep_x/no_x, both copies kept byte for byte), which drop_sums won't change. Done when the entries print without them: Emerald's native route and lift-check pass.",
       "check": "recorded",
       "uses": ["heavy"],
-      "record": {
-        "state": "done",
-        "by": "2b34b39d",
-        "at": "2026-12-06T09:48:28Z",
-        "evidence": "unread::drop_unread drops a let name only ever written pure values (CalcTimeDifference's let mut r4 = 0u32; r4 = r0;) then the addr() sum it read, editing the entries' shared end. At 0eff80d7 (main 3f6439ec, nothing newer to merge): Emerald lift lines 676834->675954 (baseline ffa5d993); native route 5400 frames, 0 differences, audio same; lift-check passed; just check passes.",
-        "branch": "unit/readable/lift-unread-entry-copies",
-        "host": "quack",
-        "landing": {
-          "at": "2026-12-06T09:48:28Z",
-          "by": "2b34b39d",
-          "host": "quack",
-          "pid": 2348157,
-          "start": "37639136",
-          "beats": true,
-          "session": "2b34b39d-c299-4f4e-bf23-766ff22c6409",
-          "lane": "quack/1"
-        },
-        "pushed": true
-      },
       "notes": [
+        {
+          "at": "2026-12-06T10:01:04Z",
+          "by": "manual",
+          "text": "The loop's review asked for fixes before landing (all on the card): - The Emerald checks the card requires were run before main was merged in, so they don't cover the code that would land. The card's Done when needs Emerald's native route and `just lift-check` to pass. The Evide…"
+        },
         {
           "at": "2026-12-06T09:48:34Z",
           "by": "2b34b39d",
           "text": "Left: a source-line comment whose statement went stays with nothing under it (CalcTimeDifference: // src/rtc.c:312 then // src/rtc.c:313). GBAA_UNREAD_COPIES=off turns the pass off to measure against."
         }
       ],
+      "review": {
+        "fixes": 1,
+        "at": "2026-12-06T10:01:04Z",
+        "findings": "- The Emerald checks the card requires were run before main was merged in, so they don't cover the code that would land. The card's Done when needs Emerald's native route and `just lift-check` to pass. The Evidence records them at 0eff80d7. The branch's reflog (.git/logs/refs/heads/unit/readable/lift-unread-entry-copies) shows that after that commit, origin/main was merged in as 628537eb. That merge brought in 249b2df0, 'A register local made a Ref only through its copies is typed' ({unit:readable/ref-through-copies}). That unit changes the same register-local copies (`r4 = r0` of a borrowed pointer) that this pass drops. It runs earlier in the same pipeline: bind_refs runs before drop_sums (crates/codegen/src/native.rs:6150-6200). After the merge it may type those locals, or rewrite the entries' shared end, so the pass may no longer fire, or may fire differently. The loop's `just check` doesn't run Emerald's route or lift-check. What to do: at the branch head (628537eb, or a fresh merge of main), run Emerald's lift (and compare its line count with GBAA_UNREAD_COPIES=off), the Emerald native route (5400 frames, 0 differences, audio the same) and `just lift-check`. Confirm that CalcTimeDifference's `let mut r4 = 0u32; … r4 = r0;` still prints without those lines. Then record the evidence again at that commit.",
+        "sent": {
+          "evidence": "unread::drop_unread drops a let name only ever written pure values (CalcTimeDifference's let mut r4 = 0u32; r4 = r0;) then the addr() sum it read, editing the entries' shared end. At 0eff80d7 (main 3f6439ec, nothing newer to merge): Emerald lift lines 676834->675954 (baseline ffa5d993); native route 5400 frames, 0 differences, audio same; lift-check passed; just check passes.",
+          "by": "2b34b39d",
+          "host": "quack",
+          "branch": "unit/readable/lift-unread-entry-copies",
+          "change": "342f92602e39957ecdab8a52c19321d09bf14d70"
+        },
+        "read": {
+          "commit": "628537eb2467456ab90d3459086740d33e14c314",
+          "evidence": "unread::drop_unread drops a let name only ever written pure values (CalcTimeDifference's let mut r4 = 0u32; r4 = r0;) then the addr() sum it read, editing the entries' shared end. At 0eff80d7 (main 3f6439ec, nothing newer to merge): Emerald lift lines 676834->675954 (baseline ffa5d993); native route 5400 frames, 0 differences, audio same; lift-check passed; just check passes."
+        }
+      },
       "round": "2026-12-06T08:14:06Z"
     },
     {
