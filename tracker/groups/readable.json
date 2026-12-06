@@ -466,7 +466,14 @@
     {
       "id": "readable/word-load-byte-fields",
       "title": "A byte field read by a word load prints by its name",
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "notes": [
+        {
+          "at": "2026-12-06T04:49:55Z",
+          "by": "21a1973a",
+          "text": "From {unit:readable/switch-case-names}: Emerald's switch(gMapHeader.mapType) (6 fns: ShouldDoWallyCall, BattleSetup_GetEnvironmentId…) prints g.ram.gMapHeader[5] >> 24 & 0xff, no field, so its cases can't take MAP_TYPE_* names. Bitfields (activity, optionsTextSpeed) likewise."
+        }
+      ]
     }
   ]
 }
