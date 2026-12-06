@@ -1867,7 +1867,9 @@ impl Val {
                     self.toks.contains(&RAM_ANY)
                         || self.toks.contains(&ANYOBJ)
                         || self.toks.contains(&Tok::Ram(o))
-                        || self.toks.contains(&ram_ptr(o, (ram_canon(c) - o) as i64, true))
+                        || self
+                            .toks
+                            .contains(&ram_ptr(o, (ram_canon(c) - o) as i64, true))
                 }
                 Tok::Ram(o) => {
                     o != 0 && self.toks.contains(&RAM_ANY) || o > 3 && self.toks.contains(&ANYOBJ)
