@@ -100,6 +100,17 @@
       "title": "A reused register prints as one variable per use",
       "detail": "Owner (2026-11-28) finish line (docs/factory.md, Goal). A register that holds a u8 in one part of a function and a pointer in another prints as one local with one type: in Emerald's GetEvolutionTargetSpecies, pret's u8 mode is declared Ref<[Evolution; 5]> because its register later holds the table pointer. Split each register's live ranges into their own locals, each typed by its own uses and named from DWARF where a range has a name. General rule: no game names in the lifter. Done when the leftover counts' register-named locals and wrong-typed locals fall on Emerald, Metroid (held out) doesn't rise, and both native route checks pass.",
       "needs": ["readable/leftover-counts"],
+      "record": {
+        "state": "claimed",
+        "by": "ada09fdd",
+        "session": "ada09fdd-cd3e-4b87-b355-7d08fb96449b",
+        "host": "quack",
+        "pid": 2348157,
+        "start": "37639136",
+        "at": "2026-12-06T02:17:39Z",
+        "branch": "unit/readable/register-split",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-11-29T11:47:12Z",
