@@ -4761,3 +4761,4 @@
 {"at":"2026-11-29T14:19:02Z","actor":"loop","tag":"manual","host":"sparkle","cmd":"lanes-stopped","text":"sparkle: the last lane stopped and tidied up; the machine may sleep now"}
 {"at":"2026-12-06T02:17:15Z","actor":"session","tag":"dc20a4a3","host":"quack","cmd":"overseer","text":"overseer 6ce76c on quack attached, replacing 2b88c7 on sparkle"}
 {"at":"2026-12-06T02:17:39Z","actor":"loop","tag":"ada09fdd","host":"quack","cmd":"claim","id":"readable/register-split","text":"A reused register prints as one variable per use: claimed"}
+{"at":"2026-12-06T02:17:45Z","actor":"loop","tag":"2c780536","host":"quack","cmd":"claim","id":"readable/fnref-struct-fields","text":"Function flow: an array of structs keeps its fields apart: claimed"}
