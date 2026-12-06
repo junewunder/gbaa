@@ -200,8 +200,7 @@ pub fn bind_in(
                 &toks,
                 i + 2,
                 after,
-                ints,
-                size,
+                (ints, size),
                 &mut edits,
                 &mut bound,
             ) {
@@ -241,6 +240,9 @@ pub fn bind_in(
     out.push_str(&text[at..]);
     (out, bound, track)
 }
+
+/// A bound type's size in the guest, where known ([`bind_in`]).
+type Size<'a> = dyn Fn(&str) -> Option<u32> + 'a;
 
 /// Whether edit `e` changes a byte of `r`, or inserts inside it.
 pub(super) fn touches(e: &(usize, usize, String), r: (usize, usize)) -> bool {
@@ -354,8 +356,7 @@ fn one_fn(
     toks: &[(Tok, usize)],
     lp: usize,
     after: usize,
-    ints: &BTreeSet<String>,
-    size: &dyn Fn(&str) -> Option<u32>,
+    (ints, size): (&BTreeSet<String>, &Size),
     edits: &mut Vec<(usize, usize, String)>,
     bound: &mut Bound,
 ) -> Option<usize> {
