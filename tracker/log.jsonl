@@ -4890,3 +4890,4 @@
 {"at":"2026-12-06T23:45:58Z","actor":"loop","tag":"14ab2075","host":"quack","cmd":"edit","id":"readable/table-offset-other-block","text":"A table indexed off the compare's block matches on the value: edited (min-minutes)"}
 {"at":"2026-12-06T23:46:00Z","actor":"loop","tag":"14ab2075","host":"quack","cmd":"unclaim","id":"readable/table-offset-other-block","text":"A table indexed off the compare's block matches on the value: handed back by its session, its work kept (3 commits on its branch); ready"}
 {"at":"2026-12-06T23:46:17Z","actor":"loop","tag":"9e5549fb","host":"quack","cmd":"claim","id":"native/rom-statics-metroid-keys","text":"Metroid's ROM statics hold no function keys: claimed"}
+{"at":"2026-12-06T23:58:15Z","actor":"loop","tag":"9ff0465a","host":"quack","cmd":"done","id":"readable/index-fold-unread-register","text":"An index from another block indexes where it isn't read: done"}
