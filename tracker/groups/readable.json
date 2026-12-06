@@ -634,7 +634,19 @@
       "id": "readable/ref-step-prints-add",
       "title": "A typed pointer's step prints as add, not Ref::new(p+k)",
       "detail": "Found by {unit:readable/ref-through-copies}: typing register locals from their copies turned C's pointer steps (dest++, currChar = p + 1) into p = Ref::new(p.wrapping_add(1)) / Ref::new(q.addr().wrapping_add(k)), which pret-score counts as built addresses (raw_addr Emerald +101, Metroid +78). Print a step of a typed pointer by its element (p.add(1), or a byte offset helper) so raw_addr falls on Emerald without untyped_ptrs or ptr_copies rising; Metroid doesn't rise; both native routes pass. A/B recipe: memory/lift-naming-ab.md.",
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "71e2638f",
+        "session": "71e2638f-1ae1-476e-b2b3-ef484b44d450",
+        "host": "quack",
+        "pid": 185731,
+        "start": "44188158",
+        "at": "2026-12-06T20:54:48Z",
+        "branch": "unit/readable/ref-step-prints-add",
+        "beats": true
+      },
+      "round": "2026-12-06T20:54:48Z"
     },
     {
       "id": "readable/switch-spilled-escaping-slot",
