@@ -491,15 +491,22 @@
       "check": "recorded",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "2b34b39d",
-        "session": "2b34b39d-c299-4f4e-bf23-766ff22c6409",
-        "host": "quack",
-        "pid": 2348157,
-        "start": "37639136",
-        "at": "2026-12-06T08:14:06Z",
+        "at": "2026-12-06T09:48:28Z",
+        "evidence": "unread::drop_unread drops a let name only ever written pure values (CalcTimeDifference's let mut r4 = 0u32; r4 = r0;) then the addr() sum it read, editing the entries' shared end. At 0eff80d7 (main 3f6439ec, nothing newer to merge): Emerald lift lines 676834->675954 (baseline ffa5d993); native route 5400 frames, 0 differences, audio same; lift-check passed; just check passes.",
         "branch": "unit/readable/lift-unread-entry-copies",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T09:48:28Z",
+          "by": "2b34b39d",
+          "host": "quack",
+          "pid": 2348157,
+          "start": "37639136",
+          "beats": true,
+          "session": "2b34b39d-c299-4f4e-bf23-766ff22c6409",
+          "lane": "quack/1"
+        }
       },
       "round": "2026-12-06T08:14:06Z"
     },
