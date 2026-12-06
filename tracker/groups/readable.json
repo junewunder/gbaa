@@ -6,15 +6,16 @@
   "ci": {
     "steps": ["pret-score"],
     "passed": {
-      "commit": "e102641e374f2af4dc6572b5b79855cb44bd436f",
-      "at": "2026-11-29T13:50:05Z",
-      "by": "cb5052f6",
-      "evidence": "pret-score: pret-score 512d322e: leftovers total/median: emerald (14536 fns) reg_locals 134342/6 sp_arith 42260/2 raw_addr 27153/0 labels 29971/0 code_matches 3/0 ptr_copies 31535/1 casts 68031/2; metroid (2546 fns) reg_locals 39502/11 sp_arith 5453/2 raw_addr 6300/0 labels 10538/0 code_matches 38/0 ptr_copies 9398/1 casts 27919/6",
+      "commit": "35b6574caee5f9c024737cd7d32f13dcd8064b5e",
+      "at": "2026-12-06T06:49:03Z",
+      "by": "a61c3187",
+      "evidence": "pret-score: pret-score a3acc104: leftovers total/median: emerald (14536 fns) reg_locals 141670/7 sp_arith 42314/2 raw_addr 23235/0 labels 29969/0 code_matches 3/0 ptr_copies 32151/1 casts 68078/2 wrong_types 26/0 untyped_ptrs 1032/0; metroid (2546 fns) reg_locals 39224/11 sp_arith 5433/2 raw_addr 5047/0 labels 10531/0 code_matches 38/0 ptr_copies 9163/1 casts 27913/6 wrong_types 15/0 untyped_ptrs 189/0",
       "steps": ["pret-score"],
       "done": [
         "readable/leftover-counts",
         "readable/jump-table-cases",
         "readable/index-fold",
+        "readable/register-split",
         "readable/lift-proto-two-forms",
         "readable/lift-clone-count",
         "readable/lift-pointer-returns",
@@ -22,32 +23,24 @@
         "readable/lift-unread-addr-sums",
         "readable/lift-signed-loads",
         "readable/lift-signed-registers",
-        "readable/lift-arm-let-values"
+        "readable/lift-arm-let-values",
+        "readable/lift-stack-args",
+        "readable/index-fold-cross-block"
       ],
       "open": [
-        "readable/register-split",
         "readable/lift-helper-auto",
         "readable/fnref-struct-fields",
-        "readable/lift-stack-args",
         "readable/switch-case-names",
-        "readable/index-fold-cross-block",
         "readable/ref-through-copies",
-        "readable/lift-unread-entry-copies"
+        "readable/lift-unread-entry-copies",
+        "readable/word-load-byte-fields",
+        "readable/index-fold-unread-register",
+        "readable/index-fold-narrowed"
       ],
       "cmds": {
         "pret-score": "9cd464e2b125"
       },
-      "secs": 1732
-    },
-    "running": {
-      "commit": "35b6574caee5f9c024737cd7d32f13dcd8064b5e",
-      "by": "a61c3187",
-      "session": "a61c3187-0663-42d9-8b4e-d4d8bc631406",
-      "host": "quack",
-      "pid": 2348625,
-      "start": "37639667",
-      "at": "2026-12-06T06:49:03Z",
-      "beats": true
+      "secs": 1431
     }
   },
   "units": [
