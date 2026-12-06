@@ -551,17 +551,6 @@
       "needs": ["readable/index-fold-cross-block"],
       "uses": ["heavy"],
       "minMinutes": 180,
-      "record": {
-        "state": "claimed",
-        "by": "059b0244",
-        "session": "059b0244-7450-4fdf-a36a-dfc98e0388ba",
-        "host": "quack",
-        "pid": 2350082,
-        "start": "37640661",
-        "at": "2026-12-06T10:36:50Z",
-        "branch": "unit/readable/index-fold-unread-register",
-        "beats": true
-      },
       "round": "2026-12-06T10:36:50Z"
     },
     {
