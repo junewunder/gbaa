@@ -9,6 +9,8 @@ publish = false
 # and the recompiled build, every checkpoint compared on the way.
 
 [dependencies]
+# The route file (units/NAME.toml).
+route = { path = "../route" }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 png = "0.18"

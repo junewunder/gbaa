@@ -392,10 +392,12 @@ dependencies = [
  "armv4t",
  "fn-diff",
  "native-record",
+ "netplay",
  "prettyplease",
  "proc-macro2",
  "quote",
  "regex",
+ "route",
  "runtime",
  "syn 2.0.119",
  "toml",
@@ -1799,6 +1801,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "route"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "route-check"
 version = "0.1.0"
 dependencies = [
@@ -1806,6 +1816,7 @@ dependencies = [
  "codegen",
  "native-record",
  "png",
+ "route",
  "serde",
  "toml",
 ]
