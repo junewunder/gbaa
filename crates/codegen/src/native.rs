@@ -258,6 +258,7 @@ pub mod proven_types;
 pub mod ref_binds;
 pub mod ref_params;
 pub mod ref_results;
+pub mod reg_facts;
 pub mod reg_split;
 pub mod rom_data;
 pub mod shape;
