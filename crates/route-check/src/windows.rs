@@ -7,9 +7,9 @@
 //! the last registers and the cartridge save match, and each checkpoint
 //! draws the route's hash. Outputs go in out/units/NAME-windows/.
 
-use crate::route::Route;
 use crate::{Run, Stop, build_recompiled, game_name, read, route_args, run_as, runner};
 use Stop::*;
+use route::Route;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;

@@ -924,7 +924,7 @@ lift rom out="" *flags:
     [ "$lifted" = 0 ] || exit "$lifted"
     exit "$first"
 
-# Lists the lifted functions that write and read FIELD (gbaa-lift --find; codegen::native::find_field). FLAGS go to gbaa-lift. Light.
+# Lists the lifted functions that write and read FIELD (gbaa-lift --find; codegen::native::find_field); with --route R --frames A-B, only those that stored to it on that stretch of the route (codegen::native::find_route). FLAGS go to gbaa-lift. Light.
 [positional-arguments]
 lift-find rom field *flags:
     #!/usr/bin/env bash

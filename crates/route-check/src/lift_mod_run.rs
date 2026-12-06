@@ -19,8 +19,8 @@
 //! program can't run.
 
 use crate::native::runner;
-use crate::route::{Route, Vars};
 use crate::{Stop, Stop::*};
+use route::{Route, Vars};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};

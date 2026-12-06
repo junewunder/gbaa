@@ -59,9 +59,9 @@
 //! Each binary may be followed by its own flags, space-separated, as
 //! `--same-states` takes them.
 
-use crate::route::{Route, Vars};
 use crate::{Stop, Stop::*, file, tail};
 use native_record::{Frame, Reader, Region};
+use route::{Route, Vars};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

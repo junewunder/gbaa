@@ -212,9 +212,14 @@
 //! then readers, by source line and path, then those whose address is
 //! one of several, the field's among them. Fails when nothing names it.
 //! A busy field outruns it: Amazing Mirror's `xspeed` listed 1,139
-//! writers, and a Lua write watch on the field over the route
-//! (`gbaa-desktop --headless --script`) found the one that mattered in
-//! 8 s.
+//! writers. `--route ROUTE [--frames [A-]B]` (unit
+//! `native/lift-find-on-route`; `codegen::native::find_route`) lists
+//! only those that stored to it while ROUTE's presses played in the
+//! interpreter from frame A through B (the route's end without
+//! `--frames`), by place, with their lines, frames, the values written
+//! and the function `lr` was in; it builds the functions and prints
+//! none, so it takes the interpreter's time more than the lift's. Fails
+//! when no store hit it.
 //!
 //! `--holes-only` finds the hard holes and writes nothing (OUT is
 //! ignored): no function-address flow, heap pointers or modules
@@ -239,7 +244,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
         eprintln!(
-            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [FLAGS]"
+            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
         );
         ExitCode::FAILURE
     };
@@ -279,6 +284,7 @@ fn main() -> ExitCode {
     let mut text_edit = None;
     let (mut cut_dir, mut cut_keys): (Option<PathBuf>, Vec<String>) = (None, Vec::new());
     let mut find: Option<String> = None;
+    let (mut find_route, mut find_frames): (Option<PathBuf>, Option<(u64, u64)>) = (None, None);
     let hex = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok();
     let mut it = rest.iter().peekable();
     while let Some(a) = it.next() {
@@ -437,6 +443,8 @@ fn main() -> ExitCode {
                 sets.push((n.to_string(), v.to_string()));
             }
             ("--find", Some(f)) => find = Some(f.clone()),
+            ("--route", Some(f)) => find_route = Some(PathBuf::from(f)),
+            ("--frames", Some(f)) if frame_span(f).is_some() => find_frames = frame_span(f),
             ("--text-edit", Some(f)) => text_edit = Some(PathBuf::from(f)),
             ("--seed", Some(n)) if n.parse::<u64>().is_ok() => seed = n.parse().ok(),
             ("--runs", Some(n)) if n.parse::<u32>().is_ok_and(|n| n > 0) => runs = n.parse().ok(),
@@ -448,6 +456,10 @@ fn main() -> ExitCode {
             }
             _ => return usage(),
         }
+    }
+    if find_route.is_some() && find.is_none() || find_frames.is_some() && find_route.is_none() {
+        eprintln!("gbaa-lift: --route goes with --find, --frames with --route");
+        return usage();
     }
     let bytes = match std::fs::read(rom) {
         Ok(b) => b,
@@ -603,6 +615,7 @@ fn main() -> ExitCode {
     }
     holes.holes_only = holes_only;
     holes.find_touches = find.is_some();
+    holes.spans_only = find_route.is_some();
     holes.holes_flow = holes_flow;
     // By default the mod view's maps (`$GBAA_DATA/names`, which apply only
     // by the ROM's sha1), with the repo's hand names over them.
@@ -825,6 +838,9 @@ fn main() -> ExitCode {
             );
             return ExitCode::FAILURE;
         }
+        if let Some(route) = &find_route {
+            return find_on_route(&bytes, field, route, find_frames, &names, &lifted.spans);
+        }
         let hits = find_field::find(&lifted.touches, field, &names);
         print!("{}", find_field::report(field, &hits));
         return if hits.is_empty() {
@@ -1008,6 +1024,66 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// `--frames`' `A-B` (from frame A through B, from 1) or `B` (1-B).
+fn frame_span(s: &str) -> Option<(u64, u64)> {
+    let (a, b) = match s.split_once('-') {
+        Some((a, b)) => (a.parse().ok()?, b.parse().ok()?),
+        None => (1, s.parse().ok()?),
+    };
+    (a >= 1 && a <= b).then_some((a, b))
+}
+
+/// `--find FIELD --route ROUTE [--frames A-B]`
+/// ([`codegen::native::find_route`]): the route's presses in the
+/// interpreter, and the functions that stored to the field from frame A
+/// through B (the route's last checkpoint without `--frames`). Fails when
+/// the field has no place in RAM to watch, or nothing stored to it.
+fn find_on_route(
+    rom: &[u8],
+    field: &str,
+    route: &Path,
+    frames: Option<(u64, u64)>,
+    names: &codegen::native::find_field::Names,
+    spans: &[(u32, u32, u32)],
+) -> ExitCode {
+    use codegen::native::{find_field, find_route};
+    let r = match route::Route::read(route, &route::Vars::from_env()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("gbaa-lift: --route: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (from, to) = frames.unwrap_or((1, r.frames()));
+    let places = find_field::places(field, names);
+    if places.is_empty() {
+        eprintln!(
+            "gbaa-lift: --find {field} --route: no global or datum holds it, so no place in RAM to watch"
+        );
+        return ExitCode::FAILURE;
+    }
+    let ranges: Vec<(u32, u32)> = places.iter().map(|&(lo, hi, _)| (lo, hi)).collect();
+    let rom: &'static [u8] = Box::leak(rom.to_vec().into_boxed_slice());
+    let stores = match find_route::watch(rom, &r.input, from, to, &ranges) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("gbaa-lift: --find {field} --route: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let at = format!("along {}, frames {from}-{to}", route.display());
+    let naming = find_route::Naming {
+        names,
+        spans,
+        places: &places,
+    };
+    print!("{}", find_route::report(field, &at, &stores, &naming));
+    match stores.is_empty() {
+        true => ExitCode::FAILURE,
+        false => ExitCode::SUCCESS,
     }
 }
 

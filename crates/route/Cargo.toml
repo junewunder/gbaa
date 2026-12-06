@@ -1,0 +1,12 @@
+[package]
+name = "route"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# A route file, units/<name>.toml (src/lib.rs): route-check's checks read
+# it, and the lifter's `--find --route` replays its presses.
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
