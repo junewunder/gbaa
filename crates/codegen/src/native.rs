@@ -12062,33 +12062,13 @@ impl FnPrinter<'_, '_> {
         // An index less its first case (`sub r0, #1`: agbcc's `adds` of
         // its negation, with carry in) switches on the value before it:
         // each case its index plus that.
-        let less = |is: &[Inst], v: ValueId| {
-            let op = |v: ValueId| is.get(v.index()).map(|i| i.op);
-            let cst = |v: ValueId| match op(v)? {
-                Op::Const(c) | Op::Pool(c) => Some(c),
-                _ => None,
-            };
-            let bit = |v: ValueId| match op(v)? {
-                Op::Bit(b) => Some(u32::from(b)),
-                Op::Const(c @ (0 | 1)) => Some(c),
-                _ => None,
-            };
-            match op(v)? {
-                Op::Bin(BinOp::Sub, y, k) if let Some(k) = cst(k) => Some((y, k.wrapping_neg())),
-                Op::Bin(BinOp::Add, y, k) if let Some(k) = cst(k) => Some((y, k)),
-                Op::Adc { a: y, b: k, c } if let (Some(k), Some(c)) = (cst(k), bit(c)) => {
-                    Some((y, k.wrapping_add(c)))
-                }
-                _ => None,
-            }
-        };
         // The index less its first case in the block before, the
         // compare's (agbcc: `subs r0, #3; cmp r0, #50; bhi`, the table in
         // a block of its own; readable/table-offset-other-block): the
         // match goes on the register plus it, its cases the value's.
-        let (y, add, from) = match less(insts, ix) {
+        let (y, add, from) = match index_less(insts, ix) {
             Some((y, add)) => (y, add, None),
-            None => match self.index_less_before(insts, ix, &less) {
+            None => match self.index_less_before(insts, ix) {
                 Some((p, y, add)) => (ix, add, Some((p, y))),
                 None => (ix, 0, None),
             },
@@ -12122,14 +12102,9 @@ impl FnPrinter<'_, '_> {
     /// before computed it, less a constant ([`FnPrinter::table_cases`]):
     /// `ix` reads a register nothing in its own block writes, the block
     /// has one way in, and that block's last write of the register before
-    /// its exit is `less`'s shape. That block, the value before the
+    /// its exit is [`index_less`]'s shape. That block, the value before the
     /// subtraction in it, and what was added (the negated first case).
-    fn index_less_before(
-        &self,
-        insts: &[Inst],
-        ix: ValueId,
-        less: &dyn Fn(&[Inst], ValueId) -> Option<(ValueId, u32)>,
-    ) -> Option<(u32, ValueId, u32)> {
+    fn index_less_before(&self, insts: &[Inst], ix: ValueId) -> Option<(u32, ValueId, u32)> {
         let Op::GetReg(r) = insts.get(ix.index())?.op else {
             return None;
         };
@@ -12176,7 +12151,7 @@ impl FnPrinter<'_, '_> {
         else {
             return None;
         };
-        let (y, add) = less(pi, v)?;
+        let (y, add) = index_less(pi, v)?;
         Some((p, y, add))
     }
 
@@ -13839,6 +13814,29 @@ impl Fam {
             (Fam::One(a), Fam::One(b)) if a == b => Fam::One(a),
             _ => Fam::None,
         }
+    }
+}
+
+/// Value `v` of `is` as a value less a constant (`sub r0, #1`: agbcc's
+/// `adds` of its negation, with carry in): that value, and what was added.
+fn index_less(is: &[Inst], v: ValueId) -> Option<(ValueId, u32)> {
+    let op = |v: ValueId| is.get(v.index()).map(|i| i.op);
+    let cst = |v: ValueId| match op(v)? {
+        Op::Const(c) | Op::Pool(c) => Some(c),
+        _ => None,
+    };
+    let bit = |v: ValueId| match op(v)? {
+        Op::Bit(b) => Some(u32::from(b)),
+        Op::Const(c @ (0 | 1)) => Some(c),
+        _ => None,
+    };
+    match op(v)? {
+        Op::Bin(BinOp::Sub, y, k) if let Some(k) = cst(k) => Some((y, k.wrapping_neg())),
+        Op::Bin(BinOp::Add, y, k) if let Some(k) = cst(k) => Some((y, k)),
+        Op::Adc { a: y, b: k, c } if let (Some(k), Some(c)) = (cst(k), bit(c)) => {
+            Some((y, k.wrapping_add(c)))
+        }
+        _ => None,
     }
 }
 
