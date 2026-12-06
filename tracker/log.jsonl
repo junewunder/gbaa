@@ -4785,3 +4785,4 @@
 {"at":"2026-12-06T05:47:24Z","actor":"loop","tag":"95ba603c","host":"quack","cmd":"claim","id":"native/cut-callee-shapes","text":"A cut's calls build in fn-check's lift too: claimed (picking up after eb1ac2ec)"}
 {"at":"2026-12-06T05:58:58Z","actor":"loop","tag":"e4936525","host":"quack","cmd":"done","id":"readable/index-fold-cross-block","text":"A scaled index from another block prints as .idx(): done"}
 {"at":"2026-12-06T05:59:03Z","actor":"loop","tag":"e4936525","host":"quack","cmd":"edit","id":"readable/index-fold-unread-register","text":"An index from another block indexes where it isn't read: edited (add-needs)"}
+{"at":"2026-12-06T06:10:03Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/index-fold-cross-block","text":"A scaled index from another block prints as .idx(): on main"}
