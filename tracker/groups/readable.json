@@ -593,6 +593,15 @@
       "check": "recorded",
       "uses": ["heavy"],
       "minMinutes": 180
+    },
+    {
+      "id": "readable/collapse-assign",
+      "title": "Declare-then-assign and needless copies collapse",
+      "detail": "let mut x = 0; x = r0; with nothing reading x between prints as let x = r0; a copy of a value never reassigned (let mon_copy: u32 = mon; before each call in CalculateMonStats, v9 -> v14 in TrySelectRibbonUp) folds into the original. Metric: decl_then_assign. Done when that count falls on Emerald, Metroid (held out) does not rise, the lift builds and both native route checks pass. Found in the {unit:readable/pass} read of 2026-12-06 (ten functions at a3acc104).",
+      "check": "recorded",
+      "needs": ["readable/score-new-kinds"],
+      "uses": ["heavy"],
+      "minMinutes": 180
     }
   ]
 }
