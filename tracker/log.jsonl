@@ -4822,3 +4822,4 @@
 {"at":"2026-12-06T10:27:08Z","actor":"loop","tag":"5c826d0d","host":"quack","cmd":"done","id":"native/lift-find-on-route","text":"lift-find narrows a field's writers to those a route ran: done"}
 {"at":"2026-12-06T10:29:27Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/word-load-byte-fields","text":"A byte field read by a word load prints by its name: on main"}
 {"at":"2026-12-06T10:29:32Z","actor":"loop","tag":"dcee06f0","host":"quack","cmd":"ci-start","text":"Emerald's lift reads like pret's C: CI started (pret-score)","group":"readable","steps":["pret-score"]}
+{"at":"2026-12-06T10:36:44Z","actor":"loop","tag":"manual","host":"quack","cmd":"reopen","id":"native/lift-find-on-route","text":"lift-find narrows a field's writers to those a route ran: back to ready: the loop's review asked for fixes","reason":"review-fix","round":1}

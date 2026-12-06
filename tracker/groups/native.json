@@ -5406,24 +5406,28 @@
       "title": "lift-find narrows a field's writers to those a route ran",
       "detail": "From {unit:native/mirror-agent-mod} (hurt 1): just lift-find on Kirby's xspeed lists 1139 writers and 547 readers (every enemy, boss and state); the walk's KirbyGroundAccel is one line among them. What found it was a Lua write watch on gKirbys[0].base.xspeed during frames 1655-1700 of the mirror route (8 s): pc 0x0805B382. Wanted: lift-find --route R --frames A-B (or a recipe) runs the play build along the route with a write watch on the field's address and lists only the functions that wrote it there, with the values. Check: on the mirror route, frames 1650-1700, xspeed names KirbyGroundAccel (and KirbyWalk); just check.",
       "uses": ["heavy"],
-      "record": {
-        "state": "done",
-        "by": "5c826d0d",
-        "at": "2026-12-06T10:27:08Z",
-        "evidence": "At f5ef0520 (main merged: already up to date): just lift-find <Amazing Mirror> xspeed --name kirby-mirror --route units/kirby-mirror-native.toml --frames 1650-1700 prints 90 stores by 1 function: gKirbys[0].base.xspeed by KirbyGroundAccel (src/kirby.c:14485/14487, frames 1652-1700, wrote 32..364), lr in KirbyEnterWalk, KirbyWalk; 41 s (--route skips the print; full --find 6 min). just check passed (exit 0), new unit test find_route::names_writers_by_place_and_function.",
-        "branch": "unit/native/lift-find-on-route",
-        "host": "quack",
-        "landing": {
-          "at": "2026-12-06T10:27:08Z",
+      "notes": [
+        {
+          "at": "2026-12-06T10:36:44Z",
+          "by": "manual",
+          "text": "The loop's review asked for fixes before landing (all on the card): - crates/codegen/src/bin/gbaa-lift.rs:997: the new `frame_span` and `find_on_route` functions were inserted between `data_dir`'s doc comment (\"`$GBAA_DATA`, default `~/.local/share/gbaa`; none without either.\") …"
+        }
+      ],
+      "review": {
+        "fixes": 1,
+        "at": "2026-12-06T10:36:44Z",
+        "findings": "- crates/codegen/src/bin/gbaa-lift.rs:997: the new `frame_span` and `find_on_route` functions were inserted between `data_dir`'s doc comment (\"`$GBAA_DATA`, default `~/.local/share/gbaa`; none without either.\") and `fn data_dir` (now at line 1058). As a result, `frame_span` has two doc lines and the first one describes data_dir, while `data_dir` has no doc at all. Fix: move that `$GBAA_DATA` doc line back so it sits directly above `fn data_dir()`, and leave `frame_span` with only its own doc line (\"`--frames`' `A-B` ...\").",
+        "sent": {
+          "evidence": "At f5ef0520 (main merged: already up to date): just lift-find <Amazing Mirror> xspeed --name kirby-mirror --route units/kirby-mirror-native.toml --frames 1650-1700 prints 90 stores by 1 function: gKirbys[0].base.xspeed by KirbyGroundAccel (src/kirby.c:14485/14487, frames 1652-1700, wrote 32..364), lr in KirbyEnterWalk, KirbyWalk; 41 s (--route skips the print; full --find 6 min). just check passed (exit 0), new unit test find_route::names_writers_by_place_and_function.",
           "by": "5c826d0d",
           "host": "quack",
-          "pid": 2350082,
-          "start": "37640661",
-          "beats": true,
-          "session": "5c826d0d-9613-4ce8-a184-5939e72cadc5",
-          "lane": "quack/3"
+          "branch": "unit/native/lift-find-on-route",
+          "change": "7ffc196802302532ca80dbd674189621794d1f7e"
         },
-        "pushed": true
+        "read": {
+          "commit": "24bd59526e89ff43e34f1cfeb5f0e4f6f1132631",
+          "evidence": "At f5ef0520 (main merged: already up to date): just lift-find <Amazing Mirror> xspeed --name kirby-mirror --route units/kirby-mirror-native.toml --frames 1650-1700 prints 90 stores by 1 function: gKirbys[0].base.xspeed by KirbyGroundAccel (src/kirby.c:14485/14487, frames 1652-1700, wrote 32..364), lr in KirbyEnterWalk, KirbyWalk; 41 s (--route skips the print; full --find 6 min). just check passed (exit 0), new unit test find_route::names_writers_by_place_and_function."
+        }
       },
       "round": "2026-12-06T09:52:58Z"
     },
