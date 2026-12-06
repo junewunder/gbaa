@@ -6,10 +6,10 @@
   "ci": {
     "steps": ["pret-score"],
     "passed": {
-      "commit": "230a688874981cef94fa9aea3a9b1da939fed92b",
-      "at": "2026-12-06T10:29:32Z",
-      "by": "dcee06f0",
-      "evidence": "pret-score: pret-score f96dc6a5: leftovers total/median: emerald (14536 fns) reg_locals 141631/7 sp_arith 42314/2 raw_addr 23336/0 labels 29969/0 code_matches 3/0 ptr_copies 28855/1 casts 68186/2 wrong_types 26/0 untyped_ptrs 942/0; metroid (2546 fns) reg_locals 39198/11 sp_arith 5433/2 raw_addr 5125/0 labels 10531/0 code_matches 38/0 ptr_copies 8541/1 casts 27913/6 wrong_types 15/0 untyped_ptrs 136/0",
+      "commit": "1ee03196ca1caac94c30f4dc1a2df68794eb6b6a",
+      "at": "2026-12-06T20:29:09Z",
+      "by": "e6b8fb7e",
+      "evidence": "pret-score: pret-score 63553d6b: leftovers total/median: emerald (14536 fns) reg_locals 141617/7 sp_arith 42314/2 raw_addr 23199/0 labels 29969/0 code_matches 3/0 ptr_copies 28889/1 casts 68408/2 wrong_types 26/0 untyped_ptrs 942/0; metroid (2546 fns) reg_locals 39197/11 sp_arith 5433/2 raw_addr 5113/0 labels 10531/0 code_matches 38/0 ptr_copies 8544/1 casts 27938/6 wrong_types 15/0 untyped_ptrs 136/0",
       "steps": ["pret-score"],
       "done": [
         "readable/leftover-counts",
@@ -28,32 +28,32 @@
         "readable/lift-stack-args",
         "readable/index-fold-cross-block",
         "readable/ref-through-copies",
-        "readable/word-load-byte-fields"
+        "readable/word-load-byte-fields",
+        "readable/index-fold-narrowed"
       ],
       "open": [
         "readable/lift-helper-auto",
         "readable/switch-case-names",
         "readable/lift-unread-entry-copies",
         "readable/index-fold-unread-register",
-        "readable/index-fold-narrowed",
         "readable/table-offset-other-block",
         "readable/ref-step-prints-add",
-        "readable/switch-spilled-escaping-slot"
+        "readable/switch-spilled-escaping-slot",
+        "readable/score-new-kinds",
+        "readable/collapse-assign",
+        "readable/c-params",
+        "readable/names-in-range",
+        "readable/stack-slot-locals",
+        "readable/constants-by-name",
+        "readable/fn-ptrs-by-name",
+        "readable/early-returns",
+        "readable/frame-bookkeeping",
+        "readable/rom-tables-static-structs"
       ],
       "cmds": {
         "pret-score": "9cd464e2b125"
       },
-      "secs": 1520
-    },
-    "running": {
-      "commit": "1ee03196ca1caac94c30f4dc1a2df68794eb6b6a",
-      "by": "e6b8fb7e",
-      "session": "e6b8fb7e-a79f-43d8-9889-a85bde9441a6",
-      "host": "quack",
-      "pid": 185731,
-      "start": "44188158",
-      "at": "2026-12-06T20:29:09Z",
-      "beats": true
+      "secs": 1478
     }
   },
   "units": [
