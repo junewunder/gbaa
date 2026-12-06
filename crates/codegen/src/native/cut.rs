@@ -448,9 +448,59 @@ pub fn stale(origs: &Origs, lifted: &BTreeMap<u32, String>) -> Vec<u32> {
         .collect()
 }
 
+/// `text` with every `const NAME: T = …;` (or `static`, `pub` or not, at
+/// any depth) set to `value`, and how many it set: `gbaa-lift --set
+/// NAME=VALUE` (unit `native/lift-mod-run-ab`), a mod's switch flipped
+/// without a copy of the mod.
+pub fn set_const(text: &str, name: &str, value: &str) -> (String, usize) {
+    let mut n = 0;
+    let mut out = String::with_capacity(text.len());
+    for l in text.split_inclusive('\n') {
+        let t = l.trim_start();
+        let item = t.strip_prefix("pub ").unwrap_or(t);
+        let rest = item
+            .strip_prefix("const ")
+            .or_else(|| item.strip_prefix("static "))
+            .and_then(|r| r.strip_prefix(name))
+            .filter(|r| r.trim_start().starts_with(':'));
+        let eq = rest.and_then(|r| r.find('=').map(|i| l.len() - r.len() + i));
+        let Some((eq, semi)) = eq.and_then(|e| l[e..].find(';').map(|s| (e, e + s))) else {
+            out += l;
+            continue;
+        };
+        out += &l[..=eq];
+        out += " ";
+        out += value;
+        out += &l[semi..];
+        n += 1;
+    }
+    (out, n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_const_flips_a_switch_at_any_depth() {
+        let text = "pub fn f(g: &mut Game) {\n    const ON: bool = false; // the switch\n    \
+                    const ONE: u32 = 1;\n    if ON {}\n}\npub const ON: bool = false;\n";
+        let (t, n) = set_const(text, "ON", "true");
+        assert_eq!(n, 2);
+        assert_eq!(
+            t,
+            "pub fn f(g: &mut Game) {\n    const ON: bool = true; // the switch\n    \
+             const ONE: u32 = 1;\n    if ON {}\n}\npub const ON: bool = true;\n"
+        );
+        assert_eq!(set_const(text, "OFF", "true").1, 0);
+        assert_eq!(
+            set_const(text, "ONE", "2")
+                .0
+                .matches("ONE: u32 = 2;")
+                .count(),
+            1
+        );
+    }
 
     const TALLY: &str = "pub fn x_080004fd(g: &mut Game, s: Regs) -> u32 { tally(g, s.r[13], s.r[0]) }\n\
                          pub fn tally(g: &mut Game, mut r13: u32, mut n: u32) -> u32 {\n    \
