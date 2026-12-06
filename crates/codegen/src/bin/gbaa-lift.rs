@@ -2,7 +2,7 @@
 //! [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT]
 //! [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY]
 //! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--copies N] [--holes-only [--flow]]
-//! [--fn-check KEY]... [--replace FILE] [--seed N] [--runs N] [--interp-every N]
+//! [--fn-check KEY]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N]
 //! [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...]`,
 //! or `gbaa-lift ROM --find FIELD [FLAGS]`:
 //! the stage-A lifter (`codegen::native`; docs/native-port-design.md,
@@ -199,6 +199,10 @@
 //! new print into it (`git merge-file`), and fails on a conflict. The
 //! crate is written as usual. A lift with `--replace` of a cut whose
 //! `orig/` isn't what it prints says so: re-cut to merge.
+//! `--set NAME=VALUE` (with `--replace`; unit `native/lift-mod-run-ab`)
+//! sets each `const NAME` in the cuts to VALUE for this lift, the files
+//! untouched: a mod's switch flipped (`just lift-mod-run --set`). A NAME
+//! no cut has fails.
 //!
 //! `--find FIELD` (unit `native/lift-find-field`; `just lift-find`;
 //! `codegen::native::find_field`) lifts and writes nothing (no OUT): it
@@ -240,7 +244,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
         eprintln!(
-            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
+            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
         );
         ExitCode::FAILURE
     };
@@ -274,6 +278,7 @@ fn main() -> ExitCode {
     let (mut fn_check, mut replace, mut seed, mut runs) = (Vec::new(), None, None, None);
     let (mut interp_every, mut plant_reference) = (8, false);
     let mut fn_check_cuts = false;
+    let mut sets: Vec<(String, String)> = Vec::new();
     let mut layout = codegen::native::globals::Layout::Guest;
     let mut fn_ids_dense = false;
     let mut text_edit = None;
@@ -429,6 +434,14 @@ fn main() -> ExitCode {
             ("--plant", Some(a)) if hex(a).is_some() => plant = hex(a),
             ("--fn-check", Some(k)) if hex(k).is_some() => fn_check.push(hex(k).unwrap()),
             ("--replace", Some(f)) => replace = Some(PathBuf::from(f)),
+            ("--set", Some(nv))
+                if nv
+                    .split_once('=')
+                    .is_some_and(|(n, v)| !n.is_empty() && !v.is_empty()) =>
+            {
+                let (n, v) = nv.split_once('=').unwrap();
+                sets.push((n.to_string(), v.to_string()));
+            }
             ("--find", Some(f)) => find = Some(f.clone()),
             ("--route", Some(f)) => find_route = Some(PathBuf::from(f)),
             ("--frames", Some(f)) if frame_span(f).is_some() => find_frames = frame_span(f),
@@ -498,7 +511,23 @@ fn main() -> ExitCode {
                     fn_check.extend(r.cut_files.keys().copied());
                 }
                 match codegen::native::cut::read_files(p, &r.cut_files) {
-                    Ok((cuts, origs)) => {
+                    Ok((mut cuts, origs)) => {
+                        // `--set NAME=VALUE`: each a const in the cuts, set.
+                        for (n, v) in &sets {
+                            let mut hits = 0;
+                            for t in cuts.values_mut() {
+                                let (u, k) = codegen::native::cut::set_const(t, n, v);
+                                *t = u;
+                                hits += k;
+                            }
+                            if hits == 0 {
+                                eprintln!(
+                                    "gbaa-lift: --set {n}={v}: no cut of {} has a const {n}",
+                                    p.display()
+                                );
+                                return ExitCode::FAILURE;
+                            }
+                        }
                         holes.cuts.extend(cuts);
                         cut_origs = origs;
                     }
@@ -513,6 +542,10 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+    }
+    if replace.is_none() && !sets.is_empty() {
+        eprintln!("gbaa-lift: --set sets a const in a mod's cuts: it needs --replace");
+        return ExitCode::FAILURE;
     }
     for k in fn_check {
         let mut c = holes.checks.get(&k).copied().unwrap_or_default();
