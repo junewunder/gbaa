@@ -1,36 +1,20 @@
 # An LLVM IR backend: what it would look like
 
-Written 2026-10-26 on quack, after june asked whether translating ARM
+Written 2026-10-26, after the owner asked whether translating ARM
 straight to LLVM IR might be better than emitting Rust. Research only:
 nothing was built, and decision 2 (emit Rust, LLVM IR as the fallback)
-still stands. june thinks there may be a better way than this; the spike
-at the end is on hold until she says.
+still stands. The owner thinks there may be a better way than this; the
+spike at the end is on hold until they say.
 
-**What june wants from it:** the interface (UI, PPU, sound, save states,
+**What the owner wants from it:** the interface (UI, PPU, sound, save states,
 netplay) built in Rust around an opaque, unsafe blob of compiled GBA code.
 
 ## How Rust and LLVM IR link
 
-Rust doesn't link to "LLVM". Both sides become ordinary object files and
-the linker joins them through C-ABI symbols: LLVM IR compiles (`llc`, or
-inkwell's `TargetMachine::write_to_file`) to a `.o` or `.a` like any
-other. Rust calls into the blob through `extern "C"` declarations, and the
-blob calls back into Rust through `#[no_mangle] extern "C" fn`. Both
-directions work.
-
-```
-gbaa-recompile ──> out/emerald/game.ll  (or .bc, via inkwell)
-                        │  llc / inkwell TargetMachine, per target triple
-                        ▼
-                   libemerald.a   exports: gbaa_code (dispatch table), f_0809d301, …
-                                  imports: gbaa_rt_tick_slow, gbaa_io_load, gbaa_swi, gbaa_interp_fallback …
-
-crates/runtime + desktop (Rust)
-   build.rs: cargo:rustc-link-lib=static=emerald
-   extern "C" { static gbaa_code: CodeTable; }
-   #[no_mangle] extern "C" fn gbaa_io_load(m: *mut Machine, addr: u32, w: u32) -> u32 { … }
-   safe wrapper: Game::run_frame(&mut Machine)
-```
+Rust doesn't link to "LLVM": the IR compiles (`llc`, or inkwell's
+`TargetMachine::write_to_file`) to an ordinary `.o` or `.a`, Rust calls
+into it through `extern "C"` declarations, and it calls back through
+`#[no_mangle] extern "C" fn`.
 
 This is already close to today's shape: each generated part crate reaches
 the main crate's table through `extern "Rust" { #[link_name = "gbaa_code"]

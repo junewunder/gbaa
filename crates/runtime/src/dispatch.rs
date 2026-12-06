@@ -65,13 +65,13 @@ pub struct Code<P: Platform + 'static> {
     /// which runs them as blocks too (empty in a build without extents).
     pub inner_extents: &'static [Extent],
     /// The block starts past the entry of the functions a mod replaces
-    /// (`gbaa-recompile --mod`, `docs/mod-view-design.md`, "A mod copy"),
+    /// (`gbaa-recompile --mod`, `codegen::modcopy`),
     /// sorted: a resume at one is counted in [`Stats::mod_resumes`].
     pub modded: &'static [u32],
     /// The ROM ranges (start, end) const-prop read loads from and folded
     /// into the code (`analysis::ir::constprop`), sorted and merged: a
     /// mod's patched ROM copy mustn't change these bytes, since the code
-    /// keeps the original's (docs/asset-extraction-design.md, "Overrides").
+    /// keeps the original's (docs/asset-extraction-design.md, "Overrides: served at the load").
     pub folded: &'static [(u32, u32)],
     /// [`rom_hash`] of the ROM it was recompiled from.
     pub rom_hash: u64,

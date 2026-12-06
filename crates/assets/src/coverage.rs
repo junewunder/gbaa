@@ -1,5 +1,4 @@
-//! `gbaa-assets coverage` (docs/asset-extraction-design.md, Graphics
-//! coverage): pret's Emerald image, palette and tilemap files as the
+//! `gbaa-assets coverage`: pret's Emerald image, palette and tilemap files as the
 //! denominator for june's ~90% target, and a fuzz or route output scored
 //! against them.
 //!

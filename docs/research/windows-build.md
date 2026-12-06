@@ -4,8 +4,8 @@ stretch/windows, 2026-10-24. Unlike macOS (docs/research/macos-build.md),
 Windows cross-compiles from Linux with nothing licensed to fetch:
 `just windows-exe ROM` builds `out/windows/<name>/gbaa-<name>.exe` on any
 factory machine, and `just windows-check NAME` runs it under Wine against
-the Linux build (docs/tools/commands.md). Playing it on real Windows, with
-a real pad, is june's.
+the Linux build. Playing it on real Windows, with
+a real pad, is the owner's.
 
 ## The toolchain
 
@@ -50,13 +50,6 @@ a real pad, is june's.
 
 ## Platform differences in the build
 
-- Config files (`gamepad.conf`, `settings.conf`) are in
-  `%APPDATA%\gbaa\`, not `~/.config/gbaa/`.
-- Double-clicking passes no arguments, so a game's binary started with no
-  ROM runs the ROM built into it (deck/embed-rom), as if it were
-  `NAME.gba` beside it (`gbaa-NAME[.exe]`; `desktop::embedded_path`), so
-  its `.sav` lands there. (Until 2026-10-30 the package carried the ROM
-  beside the .exe and the binary looked for it there.)
 - A console window opens with the game (the binary is a console program,
   so headless runs print to the terminal and errors show somewhere).
   Hiding it means `windows_subsystem = "windows"` in the generated
@@ -73,4 +66,4 @@ route's. That proves the .exe loads, runs the recompiled code and the
 interpreter fallback identically and reads and writes files. It can't
 prove the window, sound or pads on Windows: Wine's drivers aren't
 Windows', and the factory has no Windows machine or pad. Those are
-june's to try on real Windows.
+the owner's to try on real Windows.

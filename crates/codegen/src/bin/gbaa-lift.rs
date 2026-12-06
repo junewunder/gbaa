@@ -198,6 +198,10 @@
 //! layer's), writers
 //! then readers, by source line and path, then those whose address is
 //! one of several, the field's among them. Fails when nothing names it.
+//! A busy field outruns it: Amazing Mirror's `xspeed` listed 1,139
+//! writers, and a Lua write watch on the field over the route
+//! (`gbaa-desktop --headless --script`) found the one that mattered in
+//! 8 s.
 //!
 //! `--holes-only` finds the hard holes and writes nothing (OUT is
 //! ignored): no function-address flow, heap pointers or modules

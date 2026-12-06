@@ -1,6 +1,13 @@
 //! Which BIOS calls a ROM makes: every `swi` among the instructions
 //! discovery decoded (the ROM's code and the IWRAM copies it runs), not a
 //! byte scan, so a `0xDFxx` halfword in data isn't counted.
+//!
+//! Scanned sites (not `confirmed`) can still be data decoded as code:
+//! Emerald's swi 0x42, 0x54, 0x64, 0x73 and 0xb7, all ARM around
+//! 0x087f2250, are calls no BIOS has, and the ARM LZ77UnCompWram sites far
+//! into a ROM (Emerald 0x089a6724) are likely data too. A ROM whose code
+//! runs from an EWRAM copy (WarioWare) shows only what discovery reaches,
+//! so its list is a floor.
 
 use std::collections::BTreeMap;
 

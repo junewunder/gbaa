@@ -1,5 +1,5 @@
 //! Heap pointers as typed references (`native/ref-heap`;
-//! `docs/native-stage-b.md`, piece 5; `docs/native-port-design.md`,
+//! `docs/native-port-design.md`,
 //! section 1, "Pointers into state", form 3).
 //!
 //! A load or store whose address the value sets don't bound (a pointer

@@ -1,5 +1,4 @@
-//! How a block's insts become Rust expressions and statements
-//! (`docs/codegen-design.md`, "Printing a block"). Most of rustc's cost in
+//! How a block's insts become Rust expressions and statements. Most of rustc's cost in
 //! a generated crate is in its front end, which grows with the number of
 //! statements and locals, so the printer binds as few as it can:
 //!
@@ -231,7 +230,7 @@ pub struct Printer<'a> {
     args: Vec<Option<(Ident, Option<Ty>)>>,
 }
 
-/// How the readable form (`docs/mod-view-design.md`) prints a block,
+/// How the readable form prints a block,
 /// beyond the play view's plan: register and flag writes moved to the
 /// exits that sync them, accesses that carry their stall, and loads a
 /// macro binds.
@@ -267,8 +266,8 @@ pub struct Hints {
     pub index: Vec<Option<Index>>,
 }
 
-/// An access's address as an element of a typed array, plus a constant
-/// (`docs/mod-view-design.md`, gap 5): `((i << 2) + i) << 3` plus
+/// An access's address as an element of a typed array, plus a constant:
+/// `((i << 2) + i) << 3` plus
 /// `gTasks` is `gTasks.idx(i)`, as 40 is a `Task`'s size. Or, with no
 /// index, a typed datum's address plus a constant that is no IR constant
 /// (a register the block starts with it in).

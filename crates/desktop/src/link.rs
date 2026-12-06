@@ -1,6 +1,6 @@
 //! Linked play (`--link FILE`): two GBAs running the same ROM on one link
 //! cable ([`runtime::link`]), in one window, the two screens side by side
-//! (`docs/research/multiplayer.md`, "Plan of units", 4).
+//! (`docs/research/multiplayer.md`, "Recommended: the layers").
 //!
 //! Player 1 is the cable's parent, its save kept as `--save` keeps any
 //! game's; player 2 is the child, its save kept in `--link`'s file. The

@@ -1,5 +1,5 @@
 //! Labelled blocks printed as returns and as `if`/`else` arms (unit
-//! `native/lift-arm-values`; `docs/research/llm-pilot.md`, round two).
+//! `native/lift-arm-values`).
 //!
 //! A labelled block `'bL: { … }` is printed where a join isn't an `if`,
 //! a `match` or a loop's (native/lift-join-shape). Two of its shapes are

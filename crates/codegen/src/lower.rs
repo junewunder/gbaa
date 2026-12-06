@@ -1,4 +1,5 @@
-//! IR to Rust (`docs/codegen-design.md`, "IR to Rust" and "Exits"): one
+//! IR to Rust (why its exits are shaped as they are:
+//! `docs/codegen-design.md`): one
 //! Rust fn per guest function, `loop { match pc }` over its blocks, each
 //! block's IR printed by [`crate::print`].
 //!
@@ -963,8 +964,7 @@ fn lower_block_then(
     out
 }
 
-/// How the readable form (`docs/mod-view-design.md`, "What the
-/// readable-form units should become") prints one block: the guest
+/// How the readable form prints one block: the guest
 /// registers and flags stay in `Machine`, untouched until an exit, which
 /// writes what the block set in its sync block; the block's values are its
 /// locals; accesses carry their instruction's stall.
@@ -986,8 +986,7 @@ struct Readable {
 }
 
 /// A load of a byte, its bits `bits` replaced, and a store of it to the
-/// same address (`x.f = v;` of a bitfield `f`, `docs/mod-view-design.md`,
-/// "The readable form"): `m.set_bits(..)` where the store's address names
+/// same address (`x.f = v;` of a bitfield `f`): `m.set_bits(..)` where the store's address names
 /// that bitfield. Nothing that could see the order runs between the load
 /// and the store, so all of it prints at the store.
 struct BitWrite {
@@ -1653,7 +1652,7 @@ impl Multi {
 }
 
 /// The registers a readable structured function holds in Rust locals
-/// across its blocks (`docs/mod-view-design.md`, gap 4): a loop's variable
+/// across its blocks: a loop's variable
 /// that the guest keeps in a register over the back edge's tick. A block
 /// reads such a register as the local `rN`, which holds what `Machine` does
 /// at the block's start; each tick into a block that reads it (or passes it

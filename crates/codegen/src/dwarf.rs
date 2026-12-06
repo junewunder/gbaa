@@ -1,5 +1,4 @@
-//! DWARF names, lines and call values in the readable form
-//! (`docs/mod-view-design.md`, "The readable form" and "Naming locals"):
+//! DWARF names, lines and call values in the readable form:
 //! from the source map's `[locals]`, `[lines]` and prototypes, what one
 //! readable block prints besides its code.
 //!

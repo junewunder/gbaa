@@ -1,5 +1,5 @@
-//! Values compared signed declared `i32` (unit `native/lift-signed-values`;
-//! `docs/research/mirror-machine-count.md`, row 8). Stage A computes in
+//! Values compared signed declared `i32` (unit `native/lift-signed-values`).
+//! Stage A computes in
 //! `u32`, so a value C keeps in an `int` prints `(v as i32)` at each
 //! signed compare. Where declaring it `i32` saves more casts than it adds,
 //! this pass does: a pass over a function's printed text, after the names

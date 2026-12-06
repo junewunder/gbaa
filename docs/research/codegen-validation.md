@@ -2,7 +2,7 @@
 
 This is one of the four literature reviews behind the structured codegen design. It is
 unit `structured/lit-validation`, for `structured/design`, and part of phase 2 of the
-plan of 2026-10-21 in [open-decisions.md](../open-decisions.md). The
+plan of 2026-10-21 (structured codegen). The
 question: when we turn `loop { match pc }` into `if`s and loops, and later
 move guest registers into Rust locals, how do we know the output still
 matches the interpreter, by something finer and cheaper than a frame hash?
@@ -14,15 +14,15 @@ how other recompilers and emulators test their translators.
 Researched 2026-10-24 on quack. Papers were read in full text where they
 could be fetched (the exceptions are listed under "Sources"). Source trees
 were shallow-cloned at the commits listed there and read, never built or
-run. Every source is also in [references.md](../references.md). The two
+run. The two
 companion reviews this one leans on are
 [structured-control-flow.md](structured-control-flow.md) and
 [static-recompilers.md](static-recompilers.md).
 
 ## Summary
 
-- **Today the interpreter is not a lockstep state reference for compiled
-  code, and won't be without a block-timed mode.** Decision 11 ticks
+- **The interpreter is not a lockstep state reference for compiled code
+  without a block-timed mode.** Decision 11 ticks
   compiled code once per block and the interpreter once per instruction.
   So an I/O read mid-block sees a different clock, and IRQs land at
   different instructions. Measured on Emerald with the built binary
@@ -37,8 +37,8 @@ companion reviews this one leans on are
   its interpreter's at any cycle. Ours don't.
   - Consequence: **for structuring and registers-as-locals, the reference
     should be v1's own output** (today's `loop { match pc }` code), which
-    has the same tick points. A block-timed interpreter mode (below) would
-    make the interpreter one too. The interpreter stays the reference for the
+    has the same tick points. A block-timed interpreter mode (below, built
+    as `--interp-blocks`) makes the interpreter one too. The interpreter stays the reference for the
     instruction semantics (`sst`, `sst-ir`, `sst-gen`) and for frames. A
     structured function and its v1 function must agree on the full state
     and the ordered bus trace at every tick, not only at frame ends.
@@ -114,7 +114,8 @@ companion reviews this one leans on are
     compares each against the interpreter: registers and the ordered bus
     trace, 0 differ, 16 s. It doesn't see timing: the evaluator runs
     `Timing` ops as nothing and the interpreter side doesn't tick.
-  - `sst-gen` does single instructions through generated Rust.
+  - `sst-gen` runs single instructions through generated Rust (and,
+    since structured codegen, random blocks and short functions).
   - `call-<name>` binaries call one guest function compiled or
     interpreted.
   - What's missing is a corpus of real entry states. Csmith, EMI and
@@ -124,74 +125,22 @@ companion reviews this one leans on are
   - EMI's idea adapts well: at a function's entry, randomise everything
     liveness calls dead. The live outputs must not change. That tests the
     assumption flag liveness and register summaries rest on.
-- **Other emulators' practice, in one line each.**
-  - Box64 has a real per-opcode co-simulation, `BOX64_DYNAREC_TEST`. It
-    skips flags ("flags are volatile, so don't test them").
-  - FEX runs every test at 1-instruction and 500-instruction block sizes,
-    making block granularity a differential axis, and snapshots the
-    generated code for every guest instruction (InstructionCountCI).
-  - Dolphin bisects by hand with per-instruction-group JIT-off switches.
-  - DuckStation runs one hardware test suite under its interpreter, cached
-    interpreter and recompiler, storing results to RAM "because the
-    recompiler doesn't write registers back". That is the visibility
-    problem registers-as-locals will give us.
-  - gbarecomp hashes the full state on a cycle stride, with sub-hashes per
-    subsystem. Before trusting any A-vs-B result it runs four gates:
-    1. recomp vs recomp shows no divergence;
-    2. interp vs interp shows none;
-    3. an injected fault is found at the right checkpoint ("the ONLY gate
-       that catches a silently-blind coordinator");
-    4. a periodic byte compare is done even when the hashes match.
-  - remill runs each test under all 128 combinations of the x86 flags.
-- **What to take, in order of cost.** These are in "What our design should
-  take":
-  1. a static structure check;
-  2. v1-vs-structured co-simulation on full state at ticks, with the
-     gbarecomp gates;
-  3. per-function differential runs from recorded real entry states, plus
-     dead-state randomisation;
-  4. the register-equation checker when locals arrive;
-  5. SMT on blocks last, if at all.
-
 ## What we start from
 
 The code is in [codegen-design.md](../codegen-design.md); decisions 8, 10
-and 11 in [decisions.md](../decisions.md); flag liveness (open decision 9)
-in [open-decisions.md](../open-decisions.md) and, as built, in
-[sem-design.md](../sem-design.md). What matters here:
-
-- One Rust fn per guest function, `loop { match pc }` over its blocks. All
-  guest state lives in `Machine` at every block boundary. Every block start
-  is a key the dispatcher can enter.
-- Each block exit runs that edge's flag writes, adds its static cycles and
-  calls `rt::tick`. When the tick says yield, it does
-  `return Flow::Jump(pc)`. Emerald has 153,229 ticks.
-- Flag liveness (decision 9) drops flag writes no static edge of the
-  function reads. Every other exit keeps all four live.
-- Each guest instruction carries an `insn!(addr, "…")` marker in the
-  printed code: 814,601 in Emerald. A structure check can count these.
-- The IR (`analysis::ir`) is pure 32-bit and 1-bit operations, plus
-  effects that keep their order: `Load`, `Store`, `Timing`, register and
-  PSR writes, and exits. It has a reference evaluator,
-  `analysis::ir::eval::run`, that runs a block on the interpreter's own
-  `Cpu` and `Bus` (but evaluates `Timing` ops to nothing).
-
-### The checks we have
-
-| Check | Compares | Against | Granularity | Cost |
-|---|---|---|---|---|
-| `just sst` | registers, banks, PSRs, data bus transactions in order | SingleStepTests' after-state (NanoBoyAdvance) | one instruction | seconds |
-| `just sst-ir` | the same, IR builder + `optimize` | SST, and the interpreter on 1M random blocks of 2–6 SST opcodes from SST states | instruction; straight-line block | 16 s for both tests (run 2026-10-24: 997,643 blocks, 0 differ) |
-| `just sst-gen` | the same through generated Rust | the interpreter | one instruction per fn | 22,500 fns, 14 s build |
-| `call-<name>` | registers after one guest function | `--interp` | function | one build of the game's crate |
-| `recompile-check`, `first-frame`, `just unit` | last frame hash and registers (top four CPSR bits excused); route checkpoints add the compiled share | `--interp`, and mGBA for the interpreter | frame | a game's crate build (Emerald: minutes, several GB) |
-| `own-state-check`, `rewind-check` | frame hashes after a state round trip | the same build straight through | frame | as above |
+and 11 in [decisions.md](../decisions.md); flag liveness (decision 9) in
+[sem-design.md](../sem-design.md). v1 is one Rust fn per guest function,
+`loop { match pc }` over its blocks, all guest state in `Machine` at every
+block boundary; each block exit runs that edge's flag writes, adds its
+static cycles and calls `rt::tick`. The IR (`analysis::ir`) keeps its
+effects (`Load`, `Store`, `Timing`, register and PSR writes, exits) in
+order, and its reference evaluator evaluates `Timing` ops to nothing.
 
 SST itself doesn't record cycles reliably. Its README says "the correct
 number of cycles and transactions happening on the correct cycle are not
-recorded. The correct order is." So no check today tests that a
-transformation kept a tick's place or its cycle count, except through a
-frame hash many ticks later.
+recorded. The correct order is." So SST can't show that a transformation
+kept a tick's place or its cycle count; a check of our own has to compare
+the timing calls against `armv4t::cycles::cost`.
 
 ### What "exact" asks of a check
 
@@ -210,12 +159,10 @@ two outputs apart:
 ### Measured: interpreted and recompiled states at a frame boundary
 
 To see how far a full-state compare is from passing today, Emerald was run
-with the crate built on 2026-10-23
-(`gbaa-lane1/target/recompiled/release/gbaa-pokemon-emerald-version`).
+with the crate built on 2026-10-23.
 Each run went to frame N twice, once recompiled and once with `--interp`,
 saving our exact state (`runtime::snap`) after frame N. Then the two files
-were compared byte by byte (commands under "Reproducing"; the counts below
-leave out the header's payload CRC). The state is saved at the frame's end
+were compared byte by byte (the counts below leave out the header's payload CRC). The state is saved at the frame's end
 (`desktop/src/lib.rs`, `--state-out`), before the `settle` step that makes
 `--regs` comparable, so `pc` is where each run stopped: the interpreter
 after the instruction that crossed V-blank, compiled code at a block exit.
@@ -651,8 +598,8 @@ Linaro's server didn't answer) is the closest to what we lack:
   `cpsr & 0xF80F0000`, the flags only.
 - A trace mode records the master once, so later runs need no hardware.
 
-`sst-ir`'s random blocks are the same idea over our IR. What isn't done is
-sequences through generated Rust: `sst-gen` is one instruction per fn.
+`sst-ir`'s random blocks are the same idea over our IR, and `sst-gen`
+runs such sequences through generated Rust.
 
 **Exact for us?** Yes for semantics. Codegen transformations need longer
 sequences and real states, below.
@@ -672,7 +619,11 @@ sequences and real states, below.
     and I/O, PPU, audio, DMA, timers with their prescaler phase, the
     prefetch buffer and the clock, each as its own sub-hash. Host-only
     state is excluded.
-  - It runs the four gates listed in the summary.
+  - Before trusting any A-vs-B result it runs four gates: recomp vs
+    recomp shows no divergence; interp vs interp shows none; an injected
+    fault is found at the right checkpoint ("the ONLY gate that catches a
+    silently-blind coordinator"); and a periodic byte compare is done even
+    when the hashes match.
   - On a mismatch it dumps the sub-hashes and the last 8,192 checkpoints,
     and `--start-cycle` re-runs a window finely.
   - Bugs found: a dropped 3-cycle refill on `movs pc, lr`, the interpreter
@@ -747,7 +698,8 @@ bisection: over *which transformation* is on, not over time.
 
 ## What our design should take
 
-For `structured/design`:
+For `structured/design`, which cites these by number ("VA 4") and says
+what came of each: [structured-codegen-design.md](../structured-codegen-design.md).
 
 1. **Make v1's output the reference for codegen transformations**, and say
    so in the design. The interpreter isn't one at state level today
@@ -957,28 +909,3 @@ Differential testing, fuzzing and emulator practice:
   (`src/core-tests/psxdiag_tests.cpp`); mGBA, github.com/mgba-emu/mgba at
   `fd9dc5c` (`cinema/`, `src/platform/test/cinema-main.c`); remill,
   github.com/lifting-bits/remill at `56918a8` (`tests/X86/`).
-
-## Reproducing
-
-The state comparison (about 10 s; uses a built Emerald crate, here lane
-1's from 2026-10-23; any `gbaa-<game>` from `just build-recompiled` will
-do):
-
-```sh
-B=target/recompiled/release/gbaa-pokemon-emerald-version
-R="$HOME/ROMs/gba/Pokemon - Emerald Version.gba"
-cap=(systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0)
-for n in 300 600 1500; do
-  "${cap[@]}" $B "$R" --headless --frames $n --hash --state-out rec-$n.state --state-at $n
-  "${cap[@]}" $B "$R" --headless --frames $n --hash --state-out int-$n.state --state-at $n --interp
-  cmp -l rec-$n.state int-$n.state | wc -l   # minus up to 4: the header's payload CRC
-done
-```
-
-Payload offsets, from `runtime::snap`'s field order (header 24 bytes): r0–r14
-24–83, `pc` 84, `cpsr` 88, `banks` 92–259 (IRQ bank's r14 at 228),
-`spsr` 260–283, EWRAM from 284, IWRAM from 262,428, then palette, VRAM,
-OAM (ends 395,547), then the save memory, I/O, DMA, sound, BIOS state,
-PPU, scheduler and prefetch.
-
-`just sst-ir`, for the random-block numbers.

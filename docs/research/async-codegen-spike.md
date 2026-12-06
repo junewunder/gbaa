@@ -1,12 +1,12 @@
 # Async codegen and Rust coroutines: why not
 
-Two spikes run on 2026-10-24 on quack, while june decided how structured
+Two spikes run on 2026-10-24 on quack, while the owner decided how structured
 code handles resumes ([structured-codegen-design.md](../structured-codegen-design.md),
 steps 5–8). Both asked whether the guest's call chain could be *suspended*
 in place at an IRQ or the frame end, rather than unwound, by having rustc
 turn each guest function into a state machine. The answer was yes, but at
 costs the stackful alternative (the guest on its own stack, step 7)
-doesn't pay, so june chose that. This file keeps what was measured, so
+doesn't pay, so the owner chose that. This file keeps what was measured, so
 nobody has to measure it again. The spike code was deleted; it was
 throwaway.
 
@@ -101,7 +101,7 @@ doesn't support.
 
 ## Nightly coroutines with resume arguments
 
-june's idea, after JS generators: each guest function is a coroutine that
+The owner's idea, after JS generators: each guest function is a coroutine that
 `yield`s the `&mut Machine` out at a stop and gets one back on `resume`.
 Tested on nightly 1.101 (2026-10-21):
 

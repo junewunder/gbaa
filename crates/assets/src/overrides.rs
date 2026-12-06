@@ -1,4 +1,4 @@
-//! Asset overrides (docs/asset-extraction-design.md, "Overrides"): a mod
+//! Asset overrides (docs/asset-extraction-design.md, "Overrides: served at the load"): a mod
 //! folder's edited files encoded back to the bytes their blob unpacks to,
 //! the exporter's inverse, for the runtime to serve at the load.
 //!

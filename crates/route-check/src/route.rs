@@ -28,8 +28,7 @@
 //! # block_timed = [1]       frames after the checkpoint before and before
 //! # block_timed_why = "…"   this one where the recompiled build's picture
 //! #                         may differ from the interpreter's, since compiled
-//! #                         code ticks once per block (docs/codegen-design.md,
-//! #                         Timing), and why (both or neither)
+//! #                         code ticks once per block (decision 11), and why (both or neither)
 //! # regs_block_timed_why = "…"  why, when this is the route's last
 //! #                         checkpoint, the recompiled build may end with
 //! #                         other registers than the interpreter: the

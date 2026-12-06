@@ -1,5 +1,5 @@
 //! Function addresses followed to every use (`native/fnref-flow`;
-//! `docs/native-stage-b.md`, piece 3; `docs/native-port-design.md`,
+//! `docs/native-port-design.md`,
 //! section 4, "Function pointers").
 //!
 //! Dense `FnRef` IDs (`native/fnref-dense`) rewrite each word that holds a
@@ -248,8 +248,7 @@
 //! ([`G::heap_lower`]), read and written as that RAM is. On `c/heap`,
 //! with the registers' rules on too ([`live_env`]), it proves all 8
 //! function words on both compilers, where the RAM rules prove 2 and
-//! main 1; alone it narrows the callee sets and proves no more
-//! (`docs/research/fnref-held-words.md`, "The heap by allocation site").
+//! main 1; alone it narrows the callee sets and proves no more.
 //!
 //! **Registers at a call** (`native/fnref-live-registers`; [`live_env`]:
 //! on by default, `GBAA_FNREF_LIVE=0` turns it off). Without it a call
@@ -303,7 +302,7 @@
 //! each is the flow as it was before that piece, for measuring.
 //!
 //! Precision: the one pile is the limit (`docs/native-stage-b.md`, "Known
-//! gaps", the pile). agb keeps closures and trait objects on its heap, so a
+//! gaps", "The pile"). agb keeps closures and trait objects on its heap, so a
 //! load through any heap pointer may give every function address stored
 //! there, and one such load used as a number marks them all.
 

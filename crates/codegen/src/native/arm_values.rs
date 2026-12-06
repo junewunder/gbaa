@@ -1,7 +1,6 @@
 //! A value chosen in each arm of an `if` or a `match` printed as that
-//! statement's value (unit `readable/lift-arm-let-values`;
-//! `docs/research/llm-pilot.md`, round two). Where every arm ends by
-//! writing one variable,
+//! statement's value (unit `readable/lift-arm-let-values`).
+//! Where every arm ends by writing one variable,
 //!
 //! ```text
 //! if c {

@@ -34,4 +34,4 @@ hook: katam matches our ROM; gKirbys at 0x02020EE0; Lua keysRead drives Kirby on
 - Every Kirby is made in `sub_080332BC` (`code_080332BC.c:26`, key 0x080332bd): `CreateKirby` for
   all four, then `sub_0800ECAC` (the AI controller) for each from `numHumans` (1 in story) up.
   Bounding the first loop to `numHumans` and skipping the second leaves one Kirby, and the route
-  plays on (native/mirror-cpu-kirbys-off, `docs/research/mirror-cpu-kirbys-off.md`).
+  plays on (native/mirror-cpu-kirbys-off; what the cut leaves alone is in `mods/kirby-mirror/cpu-kirbys-off/NOTES.md`).

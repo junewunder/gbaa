@@ -1,6 +1,5 @@
 //! The game's text as strings an editor can change (unit
-//! `native/lift-text-editable`; docs/native-port-design.md, section 8,
-//! "Text"). Each string the code's constants lead to that the names
+//! `native/lift-text-editable`). Each string the code's constants lead to that the names
 //! files' text table decodes ([`crate::lower::word_texts`]: the string a
 //! constant points at, or each one a table of pointers at it leads to)
 //! becomes a `runtime::text::Text` in the crate's `src/text.rs`, its text a

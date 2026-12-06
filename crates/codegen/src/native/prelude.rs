@@ -24,7 +24,7 @@ pub const RET: u32 = 0xFFFF_FFF0;
 /// it, the BIOS stub's push.
 pub const IRQ_STACK: u32 = 0x0300_7FA0;
 
-/// The ROM, for its data (section 8: bytes where nothing is typed yet),
+/// The ROM, for its data (bytes where nothing is typed yet),
 /// word-aligned so that its typed statics ([`rom_at`]) can view it, with
 /// the game's text (`src/text.rs`) written in at build time
 /// (native/lift-text-editable): the cartridge's bytes till a text is edited.
@@ -758,8 +758,7 @@ pub fn st32(g: &mut Game, a: u32, v: u32) {
 }
 
 /// A pointer to a caller's stack local, lent to a callee that borrows it
-/// (native/lift-lent-print; docs/native-port-design.md, "Stack locals
-/// passed by address"): the local's bytes as cells, so two arguments may
+/// (native/lift-lent-print; `codegen::native::frame::lend`): the local's bytes as cells, so two arguments may
 /// be the same object beside `g: &mut Game`, and the offset in it. It is
 /// no number: nothing stores it, and only a null check compares it. An
 /// access past its end (an index's too) stops the program, naming the

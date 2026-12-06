@@ -1,5 +1,5 @@
 //! Bitfield accesses as their fields (unit `native/lift-bitfields`; the
-//! mod view's `set_bits`, `docs/mod-view-parity.md`).
+//! mod view's `set_bits`).
 //!
 //! C's `b->left = x` of a bitfield `left` compiles to a load of the
 //! bytes that hold it, its bits cleared and the new ones or-ed in, and a

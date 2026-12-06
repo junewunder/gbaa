@@ -1,5 +1,4 @@
-//! The named print's token check (`docs/mod-view-design.md`, "The check
-//! that proves it"): each function printed unnamed and named from the
+//! The named print's token check: each function printed unnamed and named from the
 //! same lowering, walked in lockstep. Where the named print has an
 //! identifier of the map's table, the unnamed one must have that key's
 //! unnamed form (`f_<key>`); where it has `addr!(X)` or `addr!(X + n)`,

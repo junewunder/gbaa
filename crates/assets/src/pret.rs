@@ -1,5 +1,4 @@
-//! `check-pret` for songs (docs/asset-extraction-design.md, "Checking
-//! against pret"): each exported `.mid` through pret's own mid2agb with
+//! `check-pret` for songs: each exported `.mid` through pret's own mid2agb with
 //! `midi.cfg`'s flags, assembled, against pret's built `.s` assembled.
 //!
 //! - **exact**: the bytes are equal (labels as offsets, the voicegroup by

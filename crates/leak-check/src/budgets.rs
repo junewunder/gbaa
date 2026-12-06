@@ -1,9 +1,10 @@
-//! Line budgets for docs (`docs/budgets.toml`): the repo's other text
+//! Size budgets for docs (`docs/budgets.toml`): the repo's other text
 //! check, beside the leak check. A plan doc that every factory session
 //! reads must stay a plan; when a unit appends its results to one, the
 //! doc grows into a log that each later session pays to read. Each listed
-//! doc has a maximum number of lines; over it, the check names the doc
-//! and says where results belong instead.
+//! doc has a maximum size in bytes, not lines: a line budget was met by
+//! packing a unit's results into one 4,800-character line. Over it, the
+//! check names the doc and says where results belong instead.
 
 use serde::Deserialize;
 use std::path::Path;
@@ -15,12 +16,12 @@ pub struct Budgets {
     pub doc: Vec<Budget>,
 }
 
-/// One doc's budget: its path from the repo root and its most lines.
+/// One doc's budget: its path from the repo root and its most bytes.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Budget {
     pub path: String,
-    pub max_lines: usize,
+    pub max_bytes: usize,
 }
 
 /// Parse a budgets file.
@@ -29,9 +30,9 @@ pub fn parse(text: &str) -> Result<Budgets, String> {
 }
 
 /// The message for a doc over its budget.
-pub fn over(path: &str, lines: usize, max: usize) -> String {
+pub fn over(path: &str, bytes: usize, max: usize) -> String {
     format!(
-        "{path}: {lines} lines, budget {max}: move results to the tracker, or raise the budget with a reason"
+        "{path}: {bytes} bytes, budget {max}: move results to the tracker, or raise the budget with a reason"
     )
 }
 
@@ -43,9 +44,8 @@ pub fn check(root: &Path, budgets: &Budgets) -> Vec<String> {
     for b in &budgets.doc {
         match std::fs::read_to_string(root.join(&b.path)) {
             Ok(t) => {
-                let n = t.lines().count();
-                if n > b.max_lines {
-                    problems.push(over(&b.path, n, b.max_lines));
+                if t.len() > b.max_bytes {
+                    problems.push(over(&b.path, t.len(), b.max_bytes));
                 }
             }
             Err(e) => problems.push(format!(
@@ -80,14 +80,14 @@ mod tests {
     fn a_doc_over_its_budget_is_named() {
         let d = dir(&[("docs/a.md", "1\n2\n3\n"), ("docs/b.md", "1\n2\n")]);
         let b = parse(
-            "[[doc]]\npath = \"docs/a.md\"\nmax_lines = 2\n\n\
-             [[doc]]\npath = \"docs/b.md\"\nmax_lines = 2\n",
+            "[[doc]]\npath = \"docs/a.md\"\nmax_bytes = 4\n\n\
+             [[doc]]\npath = \"docs/b.md\"\nmax_bytes = 4\n",
         )
         .unwrap();
         assert_eq!(
             check(&d, &b),
             vec![
-                "docs/a.md: 3 lines, budget 2: move results to the tracker, or raise the budget with a reason"
+                "docs/a.md: 6 bytes, budget 4: move results to the tracker, or raise the budget with a reason"
             ]
         );
         let _ = std::fs::remove_dir_all(&d);
@@ -96,7 +96,7 @@ mod tests {
     #[test]
     fn a_missing_doc_is_a_problem() {
         let d = dir(&[]);
-        let b = parse("[[doc]]\npath = \"docs/gone.md\"\nmax_lines = 10\n").unwrap();
+        let b = parse("[[doc]]\npath = \"docs/gone.md\"\nmax_bytes = 10\n").unwrap();
         let p = check(&d, &b);
         assert_eq!(p.len(), 1);
         assert!(p[0].starts_with("docs/gone.md: "), "{p:?}");

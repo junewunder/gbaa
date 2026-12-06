@@ -1,5 +1,4 @@
-//! Writing the generated crate (`docs/codegen-design.md`, "`just recompile`
-//! and running it"): `out/<name>/` with its own `[workspace]`, the code as a
+//! Writing the generated crate: `out/<name>/` with its own `[workspace]`, the code as a
 //! library, the dispatch table, a `main` (the desktop) and a report.
 //!
 //! Code the ROM copies into IWRAM is recompiled too (decision 7): each
@@ -341,8 +340,7 @@ fn extent(ctx: &Ctx, gb: &crate::func::GBlock) -> Extent {
     }
 }
 
-/// The readable form's prelude (`docs/mod-view-design.md`, "What the
-/// readable-form units should become"; the hand-written spike's, in
+/// The readable form's prelude (the hand-written spike's, in
 /// `mods/emerald/decomp-spike/prelude.rs`, moved here): typed guest
 /// addresses and the machine's accesses through them. In every generated
 /// crate's `prelude`; [`readable_impl`] implements [`Game`] for its `M`.
@@ -1786,7 +1784,7 @@ pub fn report(
             let _ = writeln!(s, "  in Machine 0x{e:08x}: {w}");
         }
     }
-    // The readable form (docs/mod-view-design.md): the listed functions,
+    // The readable form: the listed functions,
     // and those whose write-back check failed, printed with registers in
     // `Machine`.
     if let Some(list) = readable {

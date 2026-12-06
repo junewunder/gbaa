@@ -1,5 +1,4 @@
-//! The readable form's types (`docs/mod-view-design.md`, the spike's gaps
-//! 6 and 8): each typed datum of the source map as a `Ptr<T>` constant,
+//! The readable form's types: each typed datum of the source map as a `Ptr<T>` constant,
 //! each struct and union of its `[types]` as a marker type with one
 //! accessor per field, and the path an access at a constant offset into
 //! one names (`gTasks.idx(15).next()`).
@@ -1097,8 +1096,8 @@ impl Types {
         }
     }
 
-    /// The array an index scaled by `s` steps through at `off` into `ty`
-    /// (`docs/mod-view-design.md`, gap 5): the steps to it, its element
+    /// The array an index scaled by `s` steps through at `off` into `ty`:
+    /// the steps to it, its element
     /// type, the element `off` falls in and the offset into that element.
     /// On the way, arrays of other element sizes and fields are walked at
     /// `off`; the outermost array of `s`-byte elements is the one.
@@ -1253,8 +1252,7 @@ impl Types {
         let io = crate::io_regs::consts();
         quote! {
             /// The source map's typed data as `Ptr<T>`s and its structs and
-            /// unions as marker types, each field an accessor
-            /// (`docs/mod-view-design.md`, the spike's gap 6), and the
+            /// unions as marker types, each field an accessor, and the
             /// GBA's I/O registers ([`crate::io_regs`]).
             #[allow(non_upper_case_globals, non_camel_case_types, non_snake_case)]
             pub mod globals {

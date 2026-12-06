@@ -1,4 +1,4 @@
-//! RAM globals as typed fields (`docs/native-stage-b.md`, piece 5; unit
+//! RAM globals as typed fields (unit
 //! `native/ram-globals`): byte RAM carved into the globals the program's
 //! constant-address accesses find.
 //!
@@ -751,8 +751,8 @@ pub mod ram_t {
     }
 }
 
-/// Where `Ram`'s globals are (`gbaa-lift --layout`; docs/native-port-design.md,
-/// section 7, "The check build").
+/// Where `Ram`'s globals are (`gbaa-lift --layout`; the check build's
+/// layout is `route-check --native`'s, `crates/route-check/src/native.rs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Layout {
     /// At the guest's offsets, bytes between: the native check's layout.

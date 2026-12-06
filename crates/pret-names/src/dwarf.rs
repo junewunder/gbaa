@@ -3,7 +3,7 @@
 //! function's prototype and locals, the
 //! line table, the globals' types, and struct, union and enum layouts, for
 //! the source map's `proto`, `[locals]`, `[lines]` and `[types]`
-//! (`docs/mod-view-design.md`, "What it holds").
+//! (`codegen::names`).
 //!
 //! agbcc doesn't terminate its `.debug_abbrev` tables, so each runs on into
 //! the next object's, whose codes start again at 1: binutils and gimli

@@ -1,7 +1,6 @@
 //! The menu bar ([`super::tree`]) exported as `com.canonical.dbusmenu`,
 //! the protocol KDE's global menu reads a non-Qt window's menu with
-//! (`docs/research/native-menu-bar.md`, "KDE"). Grown from the spike in
-//! `docs/research/native-menu-bar/`.
+//! (`docs/research/native-menu-bar.md`, "KDE").
 //!
 //! zbus answers the menu on its own thread. A click goes to the frame loop
 //! through a channel, with a `wake` call so a loop waiting on SDL's events

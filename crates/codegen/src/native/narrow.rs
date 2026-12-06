@@ -1,7 +1,6 @@
 //! The compilers' narrowing idioms printed as casts
-//! (`native/lift-narrowing-casts`; `docs/research/llm-pilot.md`,
-//! "Narrowing idioms"). agbcc narrows a value to a `u8`, `s8`, `u16` or
-//! `s16` with a pair of shifts, `lsls #24; lsrs #24` (or `asrs`), or with
+//! (`native/lift-narrowing-casts`). agbcc narrows a value to a `u8`,
+//! `s8`, `u16` or `s16` with a pair of shifts, `lsls #24; lsrs #24` (or `asrs`), or with
 //! an `ands` by a register it loaded 0xff into, often before a loop. The
 //! shift pair is a bit identity within a block's IR; the mask needs the
 //! register's constant carried into the block, which [`starts`] finds

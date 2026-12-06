@@ -1,6 +1,5 @@
 //! The graphics export as a library call, for `gbaa-assets graphics` and
-//! the desktop's extract-while-playing (`gbaa-desktop --extract DIR`,
-//! docs/asset-extraction-design.md, Extract while playing): every route
+//! the desktop's extract-while-playing (`gbaa-desktop --extract DIR`): every route
 //! recorded under a folder, its tile sheets, palettes, tilemaps and
 //! sprites written there, and the manifest's sections for them merged in.
 

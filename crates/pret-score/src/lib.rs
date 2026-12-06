@@ -3,7 +3,7 @@
 //! printed source) beside what the pret names map it was lifted with
 //! offers (`[functions]`, `[lines]`, `[locals]`, `[values]`) and the
 //! decomp's C lines; one table, a row per measure, a column per game.
-//! `just pret-score`; docs/tools/commands.md.
+//! `just pret-score`.
 //!
 //! The rows, each the lift's number(s) / what the map offers:
 //! functions named (`report.txt`'s count) of the map's `[functions]`;

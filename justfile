@@ -10,7 +10,7 @@ cap := if env("FACTORY_CAPPED_IN", "") != "" { "env" } else if os() != "linux" {
 default:
     @just --list
 
-# Merge gate: format, lints, tests, the no_std builds of `runtime` and `armv4t`, and last the native check (`just native-check`: about a minute warm, several when runtime or codegen changed; native/native-check-in-gate, after it broke unseen for a week).
+# Merge gate: format, lints, tests, the no_std builds of `runtime` and `armv4t`, and last `just native-check` (about a minute warm, several when runtime or codegen changed; in the gate since it broke unseen for a week).
 check: check-nostd rebuildable
     cargo fmt --check
     {{lock}} cargo clippy --workspace --all-targets -- -D warnings
@@ -48,7 +48,7 @@ gba-tests:
     done
     exit $status
 
-# armwrestler: walks every page of both builds with scripted input, through the interpreter and the recompiled build (RUNNER = interp, recompiled or both), dumps each to out/armwrestler-pages/, and reads its OK/BAD lines. Fails on a BAD line, a short page, or a change in the original's known failure. The recompiled runs build generated crates (heavy: run-recompiled's RAM check). Needs `just fetch-tests`.
+# armwrestler's pages through the interpreter and/or the recompiled build (RUNNER: interp, recompiled, both), read back by aw-check; fails on a BAD line, a short page or a changed known failure. Heavy when recompiled. Needs `just fetch-tests`.
 armwrestler runner="both":
     #!/usr/bin/env bash
     set -u
@@ -168,7 +168,7 @@ disc-score file show="20" truth=disc_truth:
     {{lock}} cargo build -q -p disc-check
     target/debug/disc-check score {{quote(join(invocation_directory(), truth))}} {{quote(join(invocation_directory(), file))}} --show {{show}}
 
-# Jump-table check (decision 5c): truth tables from each pokeemerald ELF and its ROM, then the recovered tables scored against them; fails on a wrong target or a new subset. Needs `$GBAA_DATA/src/pokeemerald/pokeemerald{,_modern}.{elf,gba}`.
+# Jump-table check (decision 5c): recovered tables and far jumps scored against both pokeemerald ELFs' truth (jt-check's doc). Needs pret's two builds in $GBAA_DATA.
 jt-score:
     #!/usr/bin/env bash
     set -u
@@ -200,7 +200,7 @@ discover rom out="":
     {{lock}} cargo build -q --release -p disc-check
     target/release/disc-check discover "$rom" "$out"
 
-# Discovery on a pret build in $GBAA_DATA/src/pokeemerald (pokeemerald or pokeemerald_modern), scored: precision/recall against the ELF's truth, then the tables, far jumps and code discovery found, against the ELF. Emerald must beat the gbadisasm baseline.
+# Discovery on a pret build (pokeemerald or pokeemerald_modern) scored against its ELF; Emerald must beat the gbadisasm baseline. Needs `just fetch-pret`.
 disc-pret build="pokeemerald":
     #!/usr/bin/env bash
     set -eu
@@ -217,15 +217,15 @@ disc-pret build="pokeemerald":
     target/release/jt-check "$src/{{build}}.elf" --discover --show 5
     exit $status
 
-# Clones pret's pokeemerald and agbcc, pinned by commit, into $GBAA_DATA/src and builds pokeemerald.elf (never fetches a ROM; the build checks its SHA1). Idempotent.
+# Clones pret's pokeemerald, pokefirered and agbcc, pinned by commit, into $GBAA_DATA/src and builds pokeemerald{,_modern}.elf and pokefirered.elf (scripts/fetch-pret.sh; never fetches a ROM, the build checks its SHA1). Idempotent.
 fetch-pret:
     scripts/fetch-pret.sh
 
-# Clones Emerald Rogue's source (Pokabbie/pokeemerald-rogue, EX v2.2.1), pinned by commit, into $GBAA_DATA/src/pokeemerald-rogue and builds its release ROM and ELF with ARM's GCC 15.2: symbols to score xmatch's names for Rogue against. Needs `just fetch-pret`. Idempotent; about 2 min.
+# Clones and builds Emerald Rogue's source, pinned (scripts/fetch-rogue.sh): the truth for xmatch's names on Rogue. Needs `just fetch-pret`. About 2 min.
 fetch-rogue:
     scripts/fetch-rogue.sh
 
-# Clones the decomps of june's other games (zeldaret/tmc, metroidret/mzm, jiangzhengwenjz/katam), pinned by commit, into $GBAA_DATA/src and builds each byte-identical to june's ROM (copied in as baserom, checked by SHA1; mzm with DWARF 2 through scripts/agbcc-dwarf): their symbols name those games and are library references for the rest. Needs `just fetch-pret`. Idempotent; about 3 min the first time.
+# Clones and builds the tmc, mzm and katam decomps byte-identical to the owner's ROMs, pinned (scripts/fetch-decomps.sh). Needs `just fetch-pret`. About 3 min the first time.
 fetch-decomps:
     scripts/fetch-decomps.sh
 
@@ -246,45 +246,45 @@ rogue-names show="10":
     {{lock}} cargo build -q --release -p pret-names
     target/release/pret-names {{quote(gbaa_data / "src/pokeemerald-rogue/pokeemerald.elf")}} {{quote(gbaa_data / "src/pokeemerald-rogue/pokeemerald.gba")}} {{quote(gbaa_data / "names/pokeemerald-rogue.toml")}} {{show}}
 
-# Mod view names (decision 2): pret's symbols in a pokeemerald build (or pokefirered's, BUILD=pokefirered) matched to codegen's function entries and the data its pools point at; writes $GBAA_DATA/names/<elf name>.toml and prints the report. Needs `just fetch-pret`.
+# A pret build's source map (pret-names): $GBAA_DATA/names/<build>.toml, and the report. BUILD: pokeemerald, pokeemerald_modern or pokefirered. Needs `just fetch-pret`.
 pret-names build="pokeemerald" show="10":
     {{lock}} cargo build -q --release -p pret-names
     target/release/pret-names {{quote(gbaa_data / "src" / replace(build, "_modern", ""))}}/{{build}}.elf {{quote(gbaa_data / "src" / replace(build, "_modern", ""))}}/{{build}}.gba {{quote(gbaa_data / "names")}}/{{build}}.toml {{show}}
 
-# Emerald's songs to MIDI (docs/asset-extraction-design.md, Music): 300 frames in the interpreter logging the songs m4a starts (`--m4a-log`), then `gbaa-assets songs` finds the song table from the first and writes out/assets/emerald/songs/*.mid and manifest.toml. Needs `just fetch-pret` (its ROM and names: `just pret-names`).
+# Emerald's songs to MIDI (gbaa-assets songs): out/assets/emerald/songs/*.mid and manifest.toml. Needs `just fetch-pret` and `just pret-names`.
 assets-songs rom=(gbaa_data / "src/pokeemerald/pokeemerald.gba") out="out/assets/emerald":
     {{lock}} cargo build -q --release -p interp -p assets
     mkdir -p {{out}}
     target/release/gbaa-interp {{quote(rom)}} --frames 300 --m4a-log {{out}}/m4a.log > /dev/null
     target/release/gbaa-assets songs {{quote(rom)}} {{out}}/m4a.log {{out}} --names {{quote(gbaa_data / "names/pokeemerald.toml")}}
 
-# The songs against pret: each .mid through pret's mid2agb with midi.cfg's flags, assembled, against pret's built .s; writes out/assets/emerald/pret-check.txt and fails below 530 exact or 530 equal as events, of 530. Run `just assets-songs` first.
+# The songs against pret's mid2agb and built .s (gbaa-assets check-pret songs); fails below 530 of 530. Run `just assets-songs` first.
 assets-check-songs out="out/assets/emerald":
     {{lock}} cargo build -q --release -p assets
     target/release/gbaa-assets check-pret songs {{quote(gbaa_data / "src/pokeemerald/pokeemerald.gba")}} {{out}} {{quote(gbaa_data / "src/pokeemerald")}} --min-exact 530 --min-events 530
 
-# Emerald's tile sheets, palettes and BG tilemaps (assets/graphics-export, docs/asset-extraction-design.md, Graphics): from every route recorded under out/assets/emerald (`just assets-record NAME`), writes tiles/*.png (indexed, with the palette drawn with most; a sprite sheet a frame across or down, assets/sprites), palettes/*.pal (JASC), tilemaps/*.bin and a drawn .png, sprites/*.aseprite (each sheet OAM showed, its frames and animations, round-tripped through aseprite-io and asefile) and sprites.txt, manifest.toml's [tiles], [palettes], [tilemaps] and [sprites], and the source map layer of kind-based names for blobs pret's map doesn't name ($GBAA_DATA/names/pokeemerald-assets.toml).
+# Emerald's graphics export (gbaa-assets graphics) from the routes recorded under out/assets/emerald (`just assets-record NAME` first): tiles, palettes, tilemaps, sprites, the manifest and pokeemerald-assets.toml.
 assets-graphics rom=(gbaa_data / "src/pokeemerald/pokeemerald.gba") out="out/assets/emerald":
     {{lock}} cargo build -q --release -p assets
     rm -rf {{out}}/tiles {{out}}/palettes {{out}}/tilemaps {{out}}/sprites
     target/release/gbaa-assets graphics {{quote(rom)}} {{out}} --names {{quote(gbaa_data / "names/pokeemerald.toml")}} --names-out {{quote(gbaa_data / "names/pokeemerald-assets.toml")}}
 
-# The graphics against pret: each blob joined to pret's INCGFX file by symbol, checked at four levels (bytes, rebuilds, palette, image) with pret's gbagfx; writes out/assets/emerald/pret-check-graphics.txt and fails below 81 at bytes or 81 at rebuilds (the new-game route with sprite sheets joined, 2026-10-28). Run `just assets-graphics` first.
+# The graphics against pret's INCGFX files through gbagfx (gbaa-assets check-pret graphics); fails below 81 at bytes or rebuilds. Run `just assets-graphics` first.
 assets-check-graphics out="out/assets/emerald":
     {{lock}} cargo build -q --release -p assets
     target/release/gbaa-assets check-pret graphics {{quote(gbaa_data / "src/pokeemerald/pokeemerald.gba")}} {{out}} {{quote(gbaa_data / "src/pokeemerald")}} --names {{quote(gbaa_data / "names/pokeemerald.toml")}} --min-bytes 81 --min-rebuilds 81
 
-# The sprites against pret (assets/sprites, docs/asset-extraction-design.md, Sprites and animations): each sprite sheet's PNG and its Aseprite file's frames against pret's PNG cut into frames of the sprite's size; writes out/assets/emerald/pret-check-sprites.txt with the animations found, and fails below 3 object-event and Pokémon strips at the image level (the new-game route: Brendan walking, the moving box, Lotad; 2026-10-28). Run `just assets-graphics` first.
+# The sprite sheets against pret's PNGs (gbaa-assets check-pret sprites); fails below 3 strips. Run `just assets-graphics` first.
 assets-check-sprites out="out/assets/emerald":
     {{lock}} cargo build -q --release -p assets
     target/release/gbaa-assets check-pret sprites {{quote(gbaa_data / "src/pokeemerald/pokeemerald.gba")}} {{out}} {{quote(gbaa_data / "src/pokeemerald")}} --names {{quote(gbaa_data / "names/pokeemerald.toml")}} --min-strips 3
 
-# Emerald's samples, voicegroups and soundfonts (docs/asset-extraction-design.md, Samples and voicegroups): after `just assets-songs`, each song's voicegroup read to what its songs play, the cry tables found by shape, out/assets/emerald/samples/*.wav and *.pcm, voicegroups/*.toml, soundfonts/<voicegroup>.sf2, and the manifest's [samples] and [voicegroups].
+# Emerald's samples, voicegroups and soundfonts (gbaa-assets samples). Run `just assets-songs` first.
 assets-samples out="out/assets/emerald":
     {{lock}} cargo build -q --release -p assets
     target/release/gbaa-assets samples {{quote(gbaa_data / "src/pokeemerald/pokeemerald.gba")}} {{out}} --names {{quote(gbaa_data / "names/pokeemerald.toml")}}
 
-# The samples against pret: each .wav through pret's wav2agb (cries as pret builds them) against pret's .bin and the ROM's bytes, each .pcm against pret's; writes out/assets/emerald/pret-check-samples.txt and fails below 544 exact, of 544. Run `just assets-samples` first.
+# The samples against pret's wav2agb and the ROM (gbaa-assets check-pret samples); fails below 544 of 544. Run `just assets-samples` first.
 assets-check-samples out="out/assets/emerald":
     {{lock}} cargo build -q --release -p assets
     target/release/gbaa-assets check-pret samples {{quote(gbaa_data / "src/pokeemerald/pokeemerald.gba")}} {{out}} {{quote(gbaa_data / "src/pokeemerald")}} --min-exact 544
@@ -301,12 +301,12 @@ disc-all dir=roms:
     done
     exit $status
 
-# BIOS calls each ROM makes (every swi in discovered code, IWRAM copies included) and which the runtime doesn't implement; docs/research/bios-calls.md.
+# BIOS calls each ROM makes (every swi in discovered code, IWRAM copies included) and which the runtime doesn't implement; crates/disc-check/src/swis.rs.
 swis dir=roms:
     {{lock}} cargo build -q --release -p disc-check
     target/release/disc-check swis {{quote(dir)}}/*.gba
 
-# Builds the agb ROMs from their copies in $GBAA_DATA/src (never june's checkouts; copy them there first): the first-frame ROM (gba-cart1, agb 0.25), on the nightly its rust-toolchain.toml pins, release profile. Writes $GBAA_DATA/agb/<name>.elf and the ROM it loads, <name>.gba.
+# Builds the first-frame agb ROM (gba-cart1) from its copy in $GBAA_DATA/src (never june's checkouts) into $GBAA_DATA/agb/<name>.{elf,gba}.
 agb-build:
     #!/usr/bin/env bash
     set -eu
@@ -321,7 +321,7 @@ agb-build:
         "$disc" rom "$out/$1.elf" "$out/$1.gba"
     done
 
-# Builds the agb test programs in this repo's agb/ (source only: #54's iwram-rewrite, the template screen units copy) from copies synced to $GBAA_DATA/src/<name>, on the nightly each pins. Writes $GBAA_DATA/agb/<name>.elf and <name>.gba.
+# Builds this repo's agb/ test programs (source only) from copies synced to $GBAA_DATA/src/<name>, into $GBAA_DATA/agb/<name>.{elf,gba}.
 agb-tests:
     #!/usr/bin/env bash
     set -eu
@@ -340,7 +340,7 @@ agb-tests:
         echo "$out/$name.gba"
     done
 
-# Builds the C test programs in this repo's c/ (source only; c/README.md), each twice: with agbcc (GCC 2.95, jiangzhengwenjz's, $GBAA_DATA/src/agbcc-jzw) and with modern arm-none-eabi-gcc ($GBAA_DATA/toolchains/arm-gnu-toolchain-15.2.rel1), both from scripts/fetch-decomps.sh. Each links c/common's crt0.s and draw.c, and the folder's own .s files (c/jump's setjmp.s), with its compiler's libgcc.a. Writes $GBAA_DATA/c/c-<name>-agbcc.{elf,gba} and c-<name>-gcc.{elf,gba}; objects in $GBAA_DATA/c/build/. NAMES: only those folders (`just c-tests borrow`), else every one.
+# Builds c/'s test programs with agbcc and with modern GCC into $GBAA_DATA/c/c-<name>-{agbcc,gcc}.{elf,gba} (c/README.md). NAMES: only those. Needs scripts/fetch-decomps.sh.
 c-tests *names:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -394,7 +394,7 @@ c-tests *names:
         done
     done
 
-# Discovery on the agb (rustc/LLVM) ROMs, scored against their ELFs: the one from `just agb-build` and the LLVM jump-table sample. Prints precision/recall (failing below each ROM's bar), then the far jumps (failing on a false one) and code discovery found. The functions agb's crt0 copies to IWRAM/EWRAM aren't in ROM's truth: the BIOS copy lines show them.
+# Discovery on the agb ROM and the LLVM sample, scored against their ELFs; fails below each one's bar or on a false far jump. Needs `just agb-build`.
 disc-agb:
     #!/usr/bin/env bash
     set -u -o pipefail
@@ -421,7 +421,7 @@ disc-agb:
     done
     exit $status
 
-# Codegen (#31, docs/codegen-design.md): discovers ROM's code and writes it as a Rust crate to OUT (default out/<name>), with report.txt and a copy of ROM, rom.gba, that the built binary carries inside it and runs when given no ROM. The name is the game's, the key its saves are filed under, baked into the build: the ROM's file name, lowercase with each run of other characters one dash, or `--name NAME` (in FLAGS, or in place of OUT) in the same form. FLAGS go to gbaa-recompile (its usage lists them). With `--readable` or `--mod` and no `--names`, it's named from the maps in $GBAA_DATA/names that name ROM by sha1 (a library one from `just library-names` included); a plain recompile, the play build, stays unnamed.
+# Recompiles ROM into a crate at OUT (default out/<name>; gbaa-recompile's doc and usage list FLAGS). `--readable`/`--mod` prints are named from $GBAA_DATA/names.
 [positional-arguments]
 recompile rom out="" *flags:
     #!/usr/bin/env bash
@@ -435,7 +435,7 @@ recompile rom out="" *flags:
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
     {{cap}} MemoryMax=8G target/release/gbaa-recompile "$rom" "${out[@]}" "$@" --names-dir {{quote(gbaa_data / "names")}}
 
-# Per-function differential runs (structured/validation; "Validation" in docs/structured-codegen-design.md): picks up to FUNCS of ROM's functions entered in its first 600 interpreted frames, records their entry states, and builds out/fn-diff-<name>/ with them compiled in every configuration (the reference, each transformation off, the readable form of the picks, named and typed from the source maps in $GBAA_DATA/names/ that name ROM, and the reference with one byte of one function changed). Runs each state under 22 mutations in every form to the function's return or first yield; fails unless every configuration matches the reference (bus trace, ticks, full state) and the fault is caught. ARGS: --exact also counts the CPSR's flags at a yield. Heavy: builds a generated crate.
+# Per-function differential runs (codegen::fn_diff): up to FUNCS functions in every configuration against the reference; ARGS: --exact. Heavy.
 fn-diff rom funcs="200" *args:
     #!/usr/bin/env bash
     set -eu
@@ -448,7 +448,7 @@ fn-diff rom funcs="200" *args:
     systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0 \
         target/recompiled/release/gbaa-fn-diff-"$name" "$rom" {{args}}
 
-# Flag liveness's yield-path flags (structured/yield-flags; step 2 of docs/structured-codegen-design.md): recompiles ROM twice, as out/<game>-liveness and out/<game>-no-liveness (gbaa-recompile --no-flag-liveness), builds both and runs route-check --same-states with ARGS ([--every N] ROUTE…, units/*.toml on ROM), which saves each build's exact state at every checkpoint (and every Nth frame) and fails unless each pair is byte-identical. Heavy: builds two generated crates.
+# Flag liveness on against off: both builds' exact states compared along ROUTEs (route-check --same-states; ARGS: [--every N] ROUTE…). Heavy: two generated crates.
 liveness-states rom +args:
     #!/usr/bin/env bash
     set -eu
@@ -463,13 +463,13 @@ liveness-states rom +args:
     bin=target/recompiled/release/gbaa-"$name"
     GBAA_DATA={{quote(gbaa_data)}} {{cap}} MemoryMax=8G target/release/route-check --same-states "$bin"-liveness "$bin"-no-liveness {{args}}
 
-# The same function across a compiler change (mod/cross-compiler-match; docs/research/cross-compiler-matching.md): `score A.gba A.toml B.gba B.toml [SHOW]` matches every function of B to one of A's or none, names hidden, and scores the pairs against both source maps; `sweep` (same arguments) tries the bars side by side; `name [--frames N] A.gba A.toml [A2.gba A2.toml…] B.gba OUT.toml` names a ROM with no symbols from the references' maps (and lists what runs in its first N frames); `matrix ROM MAP…` scores every ROM on every other; `judge OUT ROM MAP… [--limit N]` asks claude -p to name the library functions `--library` leaves unnamed (spends model usage; mod/opus-library-judge); `--library` matches libraries only. Capped at 6 GB; about 1.5 min on Emerald against its modern build.
+# xmatch: match, name and score functions across ROMs (xmatch's doc: score, sweep, name, matrix, judge, library-names). `judge` spends model usage. Capped at 6 GB.
 [positional-arguments]
 xmatch +args:
     {{lock}} cargo build -q --release -p xmatch
     systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 target/release/xmatch "$@"
 
-# Library names by default (mod/default-library-names): for every ROM in ROMS that no full map in $GBAA_DATA/names names, `xmatch name --library` from all five references (Emerald, FireRed, Minish Cap, Metroid: Zero Mission, Kirby & the Amazing Mirror) into $GBAA_DATA/names/<rom>-library.toml, where the readable and mod-view prints find it by the ROM's sha1. Needs `just fetch-pret`, `just pret-names` (both builds), `just fetch-decomps` and `just decomp-names`. Capped at 6 GB.
+# Library names for every ROM in ROMS no full map names, from the five references (xmatch library-names). Needs the pret and decomp builds and their names. Capped at 6 GB.
 library-names roms=roms:
     {{lock}} cargo build -q --release -p xmatch
     systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 target/release/xmatch library-names {{quote(roms)}} {{quote(gbaa_data / "names")}} \
@@ -479,17 +479,17 @@ library-names roms=roms:
         {{quote(gbaa_data / "src/mzm/mzm_us.gba")}} {{quote(gbaa_data / "names/mzm.toml")}} \
         {{quote(gbaa_data / "src/katam/katam.gba")}} {{quote(gbaa_data / "names/katam.toml")}}
 
-# A mod copy's cut (mod/mod-copy; docs/mod-view-design.md, "A mod copy"): prints FUNCS (pret names or keys) readable and named from the source map NAMES (NAMES "": the maps in $GBAA_DATA/names that name ROM by sha1) into the mod at DIR (mods/<game>/<mod>/: mod.toml, src/<Name>.rs to edit, orig/<Name>.rs as cut); a re-cut three-way merges an edited src/ file. About 20 s on Emerald, not heavy.
+# Cuts FUNCS into a mod copy at DIR (gbaa-recompile --cut; codegen::modcopy). NAMES "": the maps in $GBAA_DATA/names. Light.
 mod-cut rom names dir +funcs:
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
     {{cap}} MemoryMax=8G target/release/gbaa-recompile {{quote(rom)}} {{ if names == "" { "--names-dir " + quote(gbaa_data / "names") } else { "--names " + quote(names) } }} --cut {{quote(dir)}} {{funcs}}
 
-# What to cut for a change to a struct field (mod/mod-find; docs/tools/commands.md): prints every function of ROM readable and named from the source map NAMES (NAMES "": the maps in $GBAA_DATA/names that name ROM by sha1) and lists those whose print reads or writes FIELD (e.g. optionsTextSpeed), writers and readers apart, by pret file:line. About 30 s on Emerald, not heavy.
+# Lists the functions that write and read FIELD (gbaa-recompile --find; codegen::find). NAMES "": the maps in $GBAA_DATA/names. Light.
 mod-find rom names field:
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
     {{cap}} MemoryMax=8G target/release/gbaa-recompile --find {{quote(rom)}} {{quote(field)}} {{ if names == "" { "--names-dir " + quote(gbaa_data / "names") } else { "--names " + quote(names) } }}
 
-# The block-timed interpreter as a full-state reference (structured/block-timed-interp; validation item 1 of docs/structured-codegen-design.md): recompiles ROM into out/<game>, builds it and runs route-check --same-states with the build and the same binary with --interp-blocks (the interpreter over the compiled blocks, ticking once at each block's exit as compiled code does) and ARGS ([--every N] ROUTE…, units/*.toml on ROM); fails unless their exact states are byte-identical at every checkpoint (and every Nth frame). Heavy: builds a generated crate.
+# The recompiled build against --interp-blocks, exact states along ROUTEs (route-check --same-states; ARGS: [--every N] ROUTE…). Heavy.
 block-timed-states rom +args:
     #!/usr/bin/env bash
     set -eu
@@ -501,7 +501,7 @@ block-timed-states rom +args:
     bin=target/recompiled/release/gbaa-"$name"
     GBAA_DATA={{quote(gbaa_data)}} {{cap}} MemoryMax=8G target/release/route-check --same-states "$bin" "$bin --interp-blocks" {{args}}
 
-# Asset overrides (assets/overrides, docs/asset-extraction-design.md, Overrides): after `just assets-graphics`, every exported file encoded back to its blob's bytes (`gbaa-assets check-overrides round-trip`, writing OUT/overrides/unedited/mod.toml with them all), and OUT/overrides/edited/, Brendan's walking sprite (Aseprite) and the truck's tileset (PNG) edited. Then per RUNNER (interp, recompiled or both) the new-game route three times, plain, with the unedited mod and with the edited one (`gbaa-desktop --assets-mod`), into OUT/overrides/runs/; fails unless the unedited run draws every frame as the plain one and the edited one differs at the naming screen and the truck (frames 3800 and 5400). The recompiled runner recompiles Emerald into RECOMPILED and builds it (heavy: build-recompiled's RAM check).
+# Asset overrides: exported files round-tripped, then the new-game route plain, with the unedited and the edited mod, per RUNNER (gbaa-assets check-overrides). Heavy when recompiled. Run `just assets-graphics` first.
 assets-check-overrides runner="both" out="out/assets/emerald" recompiled="out/pokemon-emerald-version":
     #!/usr/bin/env bash
     set -eu
@@ -536,7 +536,7 @@ assets-check-overrides runner="both" out="out/assets/emerald" recompiled="out/po
         target/release/gbaa-assets check-overrides frames "$runs/$runner-"{plain,unedited,edited}.hashes --differ 3800,5400
     done
 
-# Where palette, VRAM and OAM bytes came from along route NAME (units/NAME.toml; assets/provenance, docs/research/assets-provenance.md): builds gbaa-desktop with the provenance feature into target/prov and runs it headless on the route; at each checkpoint writes out/provenance/NAME/frame-N.prov.txt (bytes by source and transform) and frame-N.blobs.tsv (the ROM ranges and compressed blobs that reached them), and times.txt (each frame's run time).
+# Where palette, VRAM and OAM bytes came from along route NAME, in the provenance build (runtime::prov): out/provenance/NAME/.
 provenance name:
     #!/usr/bin/env bash
     set -eu
@@ -549,7 +549,7 @@ provenance name:
     target/prov/release/gbaa-desktop "${args[@]}" --headless --dump-dir "$out" --frame-times "$out/times.txt"
     ls "$out"/*.prov.txt
 
-# The load and use logs for asset export along route NAME (units/NAME.toml; assets/load-log, docs/asset-extraction-design.md, Recording): runs it headless in the provenance build (target/prov, as `just provenance`) with --assets-log, writing out/assets/GAME/NAME/loads.tsv (every BIOS decompression, CpuSet, CpuFastSet and DMA whose source traces to ROM, with its full length) and uses.tsv (each distinct BG and OBJ tile use: its blob and offset, palette bank and palette blob), and the spike's checkpoint reports (frame-N.png, .prov.txt, .blobs.tsv), then checks them with `gbaa-assets check-load-log` against what reached the screen (reached.tsv) and the last frame's tiles (shown.tsv), lengths against the source map NAMES: out/assets/GAME/NAME/check.txt. Fails if any blob, range or tile is missed.
+# The load and use logs along route NAME in the provenance build, checked by `gbaa-assets check-load-log`: out/assets/GAME/NAME/. Fails if a blob, range or tile is missed.
 assets-record name game="emerald" names=(gbaa_data / "names/pokeemerald.toml"):
     #!/usr/bin/env bash
     set -eu
@@ -563,7 +563,7 @@ assets-record name game="emerald" names=(gbaa_data / "names/pokeemerald.toml"):
     target/prov/release/gbaa-desktop "${args[@]}" --headless --dump-dir "$out" --assets-log "$out"
     target/release/gbaa-assets check-load-log "$rom" "$out" --names {{quote(names)}}
 
-# Play ROM in the window and extract what you see as you play (assets/play-extract, docs/asset-extraction-design.md, Extract while playing): gbaa-desktop --extract OUT in a provenance build, RUNNER interp (target/prov) or recompiled (the ROM's crate from `just recompile`, built with desktop/provenance into target/recompiled-prov: about 6 min on Emerald when the runtime changed). Each session's load, use and OAM logs go to OUT/play-YYYYMMDD-HHMMSS/; on F6 and on exit every session's and route's graphics under OUT are exported into it, keeping the names an earlier export gave. ARGS go to gbaa-desktop.
+# Play ROM in the window and extract what you see (gbaa-desktop --extract OUT, provenance build). RUNNER recompiled builds the ROM's crate (needs 7 GB available). ARGS go to gbaa-desktop.
 play-extract rom=(roms / "Pokemon - Emerald Version.gba") out="out/assets/emerald" runner="interp" *args:
     #!/usr/bin/env bash
     set -eu
@@ -591,7 +591,7 @@ play-extract rom=(roms / "Pokemon - Emerald Version.gba") out="out/assets/emeral
         *) echo "runner must be interp or recompiled" >&2; exit 2 ;;
     esac
 
-# The extract-while-playing check (assets/play-extract): a copy of Emerald's export (out/assets/emerald, after `just assets-record emerald-newgame` and `just assets-graphics`) in out/assets/play-check, then a short session headless with --extract into it (the new-game route's presses, then Start and the Bag in the truck, 6,800 frames, about 30 s), then `gbaa-assets check-extract`: fails if a tile or palette blob the session showed and loaded has no manifest entry with its files, if an earlier entry is lost or renamed, or if fewer than 5 entries are new (the Bag's: 10, 2026-10-29). Writes out/assets/play-check/play-*/extract-check.txt.
+# The extract-while-playing check (gbaa-assets check-extract) on a copy of out/assets/emerald. Needs `just assets-record emerald-newgame` and `just assets-graphics`.
 play-extract-check:
     #!/usr/bin/env bash
     set -eu
@@ -606,7 +606,7 @@ play-extract-check:
     session=$(ls -d "$out"/play-* | tail -1)
     target/release/gbaa-assets check-extract "$out" "$session" --before out/assets/emerald/manifest.toml --min-new 5
 
-# Kirby & the Amazing Mirror's player controller and sprites (research/kirby-controller-probe, docs/research/kirby-controller.md): from reset, menu presses to the first room, then scripts/kirby/moves.lua walks, runs, jumps, floats, puffs, crouches, slides and inhales, in the provenance build with --assets-log: OUT/moves/trace.txt (Kirby's state each frame), loads.tsv, uses.tsv, oam.tsv and frame PNGs; then `gbaa-assets graphics` (OUT/tiles, palettes, sprites), `gbaa-assets sprite-tables` (OUT/sprite-tables: whole frames of every plain-Kirby animation as Aseprite and PNG, anims.txt, every animation's hitboxes.tsv; research/kirby-sprite-tables) and the mod view's cut of the controller functions named in names/kirby-amazing-mirror.toml (OUT/controller/src). Fails unless every move's state shows in the trace. About 25 s once built.
+# Kirby & the Amazing Mirror's controller and sprites into OUT (docs/research/kirby-controller.md); fails unless every move's state shows in the trace. About 25 s once built.
 kirby-assets rom=(roms / "Kirby & The Amazing Mirror.gba") out="out/assets/kirby":
     #!/usr/bin/env bash
     set -eu
@@ -631,7 +631,7 @@ kirby-assets rom=(roms / "Kirby & The Amazing Mirror.gba") out="out/assets/kirby
     {{cap}} MemoryMax=8G target/release/gbaa-recompile "$rom" --names names/kirby-amazing-mirror.toml --cut "$out/controller" \
         KirbyTask KirbyReadInput KirbyGroundAccel KirbyGroundFriction KirbyWalk KirbyJumpRise KirbyFall KirbyFloatFlap KirbySlide SpawnSlideAttack SpawnAirPuff
 
-# Why GBA timing can't be baked in (research/why-timing-is-runtime, docs/research/why-timing-is-runtime.md): Kirby & the Amazing Mirror from reset along a fixed input (menu presses to the first room, then walks, runs, jumps, floats, puffs, slides and inhales; after frame 3000, floats over the cloud wall into ground the first 3000 frames never saw) in gbaa-desktop's timing-lab build (target/timing-lab). First TRAIN frames with every prefetch stall's real cost logged (OUT/train.tsv); then FRAMES frames, once logged (OUT/base.tsv, the real run) and once for each wrong timing: no-prefetch (the buffer never helps), zero (no stall: the data accesses free), baked (each site's most common cost in train.tsv) and table (train.tsv's most common cost per site, buffer lead and WAITCNT, without the address). Each run writes OUT/NAME.out (scripts/kirby/timing.lua: frame count, RNG, lag, Kirby's position), NAME.hashes, NAME.wav and NAME/frame-N.png; then `gbaa-timing-report` writes OUT/report.txt (and NAME/diff-N.png). About a minute and a half once built.
+# The timing lab on Kirby (docs/research/why-timing-is-runtime.md): the real timing against four wrong ones; OUT/report.txt. About 90 s once built.
 timing-lab rom=(roms / "Kirby & The Amazing Mirror.gba") out="out/timing-lab/kirby" train="3000" frames="4500":
     #!/usr/bin/env bash
     set -eu
@@ -658,7 +658,7 @@ timing-lab rom=(roms / "Kirby & The Amazing Mirror.gba") out="out/timing-lab/kir
     done
     target/timing-lab/release/gbaa-timing-report "$out" no-prefetch zero baked table | tee "$out/report.txt"
 
-# The fuzzing spike (assets/fuzz-coverage-spike, docs/research/fuzz-coverage.md): WORKERS processes of Emerald in the interpreter (crates/fuzz, the provenance build in target/prov) for MINUTES, each playing the new-game route, then random presses from kept states, mutated saves (the crafted alice.sav, `just emerald-saves`: party, map, flags, bag, Pokédex, vars) and RAM pokes, keeping states that reach new graphics (ROM bytes reaching palette, VRAM or OAM; ROM loads) or new ROM instructions. v2 (assets/fuzz-v2) adds sweeps (a battle against each species, normal and shiny, and each trainer; a boot of each map with the bag full) and a corpus the workers share in out/fuzz/NAME/shared/. assets/fuzz-dex-bag-sweeps adds, before fuzzing, each worker's share of the Pokédex's entry pages (footprints) and of four bag passes that scroll every item, and `table` rows (computed bytes' guessed ROM tables). assets/fuzz-move-sweep then uses each worker's share of the moves in a wild battle, one a battle, for its animation, then (assets/fuzz-move-sweep-foe-side) has the foe use each on the lead. STORY, a folder of story-point saves (`just emerald-story`; assets/fuzz-story-seeds), seeds every worker: kept for good, a share of the picks, and graphics found weigh more in picking. assets/fuzz-contest-frontier-sweeps adds, after the story seeds, each contest and each Battle Frontier challenge played from the last story save (w*/scenes.tsv). assets/fuzz-pc-box-sweep adds, after the bag passes, four PC passes: every species and Unown form in the 14 boxes, each box walked on its own wallpaper, then its menus, move items and Walda's wallpapers (rows pc-N in scenes.tsv). Writes out/fuzz/NAME/w*/ (events.tsv, kept.tsv, stats.tsv), then report.txt (route against fuzz: graphics, source map symbols, instructions, pret's functions against discovery's starts, screens) and curve.tsv.
+# Emerald's graphics by fuzzing (gbaa-fuzz, crates/fuzz; docs/research/fuzz-coverage.md): WORKERS for MINUTES, STORY seeding them; then `just fuzz-report`. Needs `just emerald-saves`.
 fuzz-coverage name="spike" workers="10" minutes="45" rom=(roms / "Pokemon - Emerald Version.gba") story="":
     #!/usr/bin/env bash
     set -eu
@@ -668,7 +668,7 @@ fuzz-coverage name="spike" workers="10" minutes="45" rom=(roms / "Pokemon - Emer
     target/prov/release/gbaa-fuzz run {{quote(rom)}} {{quote(gbaa_data / "saves/emerald/alice.sav")}} "$out" {{ if story == "" { "" } else { quote(story) } }} --workers {{workers}} --minutes {{minutes}}
     just fuzz-report {{name}}
 
-# Kirby & The Amazing Mirror's graphics by fuzzing (assets/kirby-fuzz, docs/research/fuzz-coverage.md, Kirby): `gbaa-fuzz`'s Kirby worker (crates/fuzz/src/kirby.rs) in WORKERS processes for MINUTES: the route to the first room and on, a door to each of the 983 rooms, each copy ability, 35 screens the rooms don't open (sub-games and their multiplayer screens, intro, endings, the 100% screen, menus and the menu's link states, the link screen, pause, the mirror's map, the collection room; some reached by RAM pokes or by putting a screen's task in a given state) and the pause help's 30 slots (each ability and three past the last), in each of the six languages, then random presses and RAM pokes from kept states. Then the static scan scores it, the only denominator with no decomp: `OUT/scan-curve.tsv` (blobs reached every 5 minutes) and `OUT/scan/` (the blobs it missed, greyscale). Into out/fuzz/NAME.
+# Kirby & the Amazing Mirror's graphics by fuzzing (crates/fuzz/src/kirby.rs; docs/research/fuzz-coverage.md), scored by the static scan into out/fuzz/NAME.
 kirby-fuzz name="kirby" workers="12" minutes="45" rom=(roms / "Kirby & The Amazing Mirror.gba"):
     {{lock}} cargo build -q --release -p fuzz --features provenance --target-dir target/prov
     {{lock}} cargo build -q --release -p assets
@@ -681,12 +681,12 @@ fuzz-report name="spike":
     {{lock}} cargo build -q --release -p fuzz --features provenance --target-dir target/prov
     target/prov/release/gbaa-fuzz report out/fuzz/{{name}} {{quote(gbaa_data / "names/pokeemerald.toml")}} {{quote(gbaa_data / "truth/pokeemerald.funcs.tsv")}} {{quote(gbaa_data / "disc/Pokemon - Emerald Version.starts")}}
 
-# Emerald graphics coverage against pret (assets/coverage-report, docs/asset-extraction-design.md, Graphics coverage): pret's image, palette and tilemap files (every INCGFX) joined to the ROM by the source map, the ones never used in play left out with the reason (built out, unreferenced, named unused or debug, cut content, tileset palette slots never loaded, battle-animation tags no script loads), and RUN (a `just fuzz-coverage` folder, scored as its route phase and whole, or a route's manifest.toml) scored against the rest by class and kind: found with palette, greyscale, unpaired, scan only (missed by RUN, found by the static scan, assets/static-scan), missing. Writes coverage.txt and coverage.tsv beside RUN, and for a fuzz run coverage-curve.tsv (its files found every 5 minutes). Needs `just fetch-pret` and `just pret-names`.
+# Emerald's graphics coverage against pret's files (gbaa-assets coverage, crates/assets/src/coverage.rs) for RUN, a fuzz folder or a route's manifest. Needs `just fetch-pret` and `just pret-names`.
 assets-coverage run="out/fuzz/spike":
     {{lock}} cargo build -q --release -p assets
     target/release/gbaa-assets coverage {{quote(gbaa_data / "src/pokeemerald/pokeemerald.gba")}} {{quote(gbaa_data / "src/pokeemerald")}} --names {{quote(gbaa_data / "names/pokeemerald.toml")}} --out "$(if [ -d {{quote(run)}} ]; then echo {{quote(run)}}; else dirname {{quote(run)}}; fi)" --scan $(if [ -d {{quote(run)}} ]; then echo --curve 300; fi) {{quote(run)}}
 
-# The static scan (assets/static-scan, docs/asset-extraction-design.md, Graphics coverage): every LZ77 blob in ROM by Nintenlord's rule, no pret needed; the ones no RUN reached (`just fuzz-coverage` folders or routes' manifest.toml) written as greyscale 4bpp sheets, OUT/scan/lz_<addr>.png and OUT/scan/scan.toml, marked found by scan with no palette or layout.
+# The static scan (gbaa-assets scan): every LZ77 blob in ROM; those no RUN reached written as greyscale sheets under OUT/scan/. No pret needed.
 assets-scan rom=(gbaa_data / "src/pokeemerald/pokeemerald.gba") out="out/assets/emerald" *runs:
     {{lock}} cargo build -q --release -p assets
     target/release/gbaa-assets scan {{quote(rom)}} {{quote(out)}} {{ if runs == "" { "" } else { "--run " + replace(runs, " ", " --run ") } }}
@@ -698,24 +698,24 @@ cfg-survey rom truth="":
     {{lock}} cargo build -q --release -p codegen --bin gbaa-cfg-survey
     target/release/gbaa-cfg-survey {{quote(join(invocation_directory(), rom))}} {{ if truth == "" { "" } else { quote(join(invocation_directory(), truth)) } }}
 
-# Disassembly (gbaa-dis, armv4t::text: objdump's UAL text): LEN bytes (hex, default 0x40) at ROM address ADDR (hex), one instruction a line, a Thumb bl pair joined; Thumb unless --arm (an odd ADDR is Thumb); --names FILE, a names map for the ROM ($GBAA_DATA/names/<game>.toml), labels named functions and the calls to them. Paths are from where it's run. Light.
+# Disassembles LEN bytes at ADDR (gbaa-dis's doc: --arm, --names FILE). Paths are from where it's run. Light.
 [no-cd]
 [positional-arguments]
 dis rom addr *args:
     @{{lock}} cargo build -q --release --manifest-path {{quote(justfile_directory() / "Cargo.toml")}} -p codegen --bin gbaa-dis
     @{{quote(justfile_directory() / "target/release/gbaa-dis")}} "$@"
 
-# Snapshots of structured codegen (structured/emit-structured; step 8 of docs/structured-codegen-design.md): for each shape the printer handles (calls, an if, a loop, nested loops, a jump table, an irreducible region), the smallest structured function of ROM, printed as the generated crate prints it, into FILE (default mods/emerald/snapshots/emerald.rs). Rerun after a printer change and commit the diff.
+# Rewrites FILE with the smallest structured function of each shape (gbaa-recompile --snapshots); rerun after a printer change and commit the diff.
 snapshots rom=(roms / "Pokemon - Emerald Version.gba") file="mods/emerald/snapshots/emerald.rs":
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
     {{cap}} MemoryMax=8G target/release/gbaa-recompile --snapshots {{quote(rom)}} {{quote(file)}}
 
-# The readable form's snapshot (mod/readable-print; docs/mod-view-design.md, "The check"): the functions LIST names (by pret name or key), printed readable and named from the source map NAMES, into FILE (default mods/emerald/snapshots/emerald-readable.rs). Rerun after a printer change and commit the diff.
+# Rewrites FILE with LIST's functions printed readable and named from NAMES (gbaa-recompile --snapshots --readable); rerun after a printer change and commit the diff.
 snapshots-readable rom=(roms / "Pokemon - Emerald Version.gba") names=(gbaa_data / "names/pokeemerald.toml") list="mods/emerald/snapshots/emerald-readable.list" file="mods/emerald/snapshots/emerald-readable.rs":
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
     {{cap}} MemoryMax=8G target/release/gbaa-recompile --snapshots {{quote(rom)}} {{quote(file)}} --names {{quote(names)}} --readable {{quote(list)}}
 
-# Builds a recompiled crate in release (heavy: refuses unless `free -g` shows NEED_GB + 3 available; GBAA_GEN_NEED_GB, default 4) into target/recompiled, capped at available - 3 GB with no swap. FEATURES: the crate's cargo features (a lift's `guest-pc`, each block's guest pc for a stop to name: `just lift`, `fn-check` and `lift-check` build with it).
+# Builds a generated crate in release into target/recompiled, capped at available - 3 GB (heavy: refuses below GBAA_GEN_NEED_GB, default 4, + 3 available). FEATURES: e.g. a lift's `guest-pc`.
 build-recompiled out features="":
     #!/usr/bin/env bash
     set -eu
@@ -740,7 +740,7 @@ run-recompiled out *args: (build-recompiled out)
     systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0 \
         target/recompiled/release/"$bin" "$@"
 
-# Steam Deck build of a hack (deck/deck-build): recompiles ROM, builds it, and puts in out/deck/<name>/ what june copies to the Deck: the binary stripped (the ROM built in), play.sh (what Steam runs: the game with --fullscreen) and README.txt (adding it in Game Mode). Fails if the binary links a library SteamOS lacks or needs a newer glibc. Heavy: builds the game's crate.
+# Steam Deck build of a game into out/deck/<name>/ (scripts/deck-package.sh); fails on a library SteamOS lacks or a newer glibc. Heavy.
 deck-build rom:
     #!/usr/bin/env bash
     set -eu
@@ -750,11 +750,11 @@ deck-build rom:
     just build-recompiled out/"$name"
     scripts/deck-package.sh out/deck/"$name" "$name" target/recompiled/release/gbaa-"$name"
 
-# The Deck build's check: runs out/deck/NAME (`deck-build`) through play.sh in a clean Arch Linux container (podman; SteamOS's base) on a 1280x800 Xvfb screen for SECONDS (30: at 10 Rogue is mid-fade, all black); fails on a missing library, a failed run, a window not covering the screen or a picture not centred between black bars. Writes out/deck/NAME-check/.
+# The Deck build's check in an Arch container on a 1280x800 Xvfb screen (scripts/deck-check.sh). SECONDS 30: at 10 Rogue is mid-fade, all black.
 deck-check name seconds="30":
     scripts/deck-check.sh out/deck/{{name}} {{seconds}}
 
-# macOS build of a game (stretch/macos), on a Mac only (docs/research/macos-build.md: why not cross-compiled): recompiles ROM, builds it for Apple silicon (macOS 11 and up) and puts gbaa-<name>.app (the ROM built in) and README.txt in out/macos/<name>/; ICON, a square PNG such as box art, becomes its icon; FLAGS go to gbaa-recompile. Needs Xcode's command line tools, cmake and rustup. Fails if the binary links a library outside macOS (one from Homebrew, say). The factory's machines have no Mac, so no build lock: run it where nothing else builds.
+# macOS app of a game into out/macos/<name>/, on a Mac only (docs/research/macos-build.md). ICON: a square PNG; FLAGS go to gbaa-recompile. No build lock: run it where nothing else builds.
 macos-app rom icon="" *flags:
     #!/usr/bin/env bash
     set -eu
@@ -775,7 +775,7 @@ macos-app rom icon="" *flags:
         target/recompiled/aarch64-apple-darwin/release/gbaa-"$name" "$rom" \
         {{quote(if icon == "" { "" } else { join(invocation_directory(), icon) })}}
 
-# Windows build of a game (stretch/windows), cross-compiled on Linux: recompiles ROM, builds it for x86_64-pc-windows-gnu with MinGW-w64 in a podman container (scripts/windows.Containerfile, built on first use) and puts gbaa-<name>.exe (the ROM built in: what it runs when double-clicked) and README.txt in out/windows/<name>/. Fails if the .exe imports a DLL that isn't part of Windows. Heavy: builds the game's crate (refuses unless `free -g` shows GBAA_GEN_NEED_GB, default 4, + 3 available). docs/research/windows-build.md.
+# Windows .exe of a game, cross-compiled in a podman container, into out/windows/<name>/ (docs/research/windows-build.md). Heavy.
 windows-exe rom:
     #!/usr/bin/env bash
     set -eu
@@ -802,7 +802,7 @@ windows-exe rom:
     scripts/windows-package.sh out/windows/"$name" "$name" \
         target/windows/x86_64-pc-windows-gnu/release/gbaa-"$name".exe
 
-# The Windows build's check (stretch/windows): runs out/windows/<game>/gbaa-<game>.exe (`windows-exe`) under Wine, headless, to the first checkpoint of units/NAME.toml (or THROUGH), and the Linux build (`build-recompiled`) beside it; fails unless every frame's hash, the checkpoint's PNG, the last registers and the .sav match, and the checkpoint draws the route's hash. Writes out/units/NAME-windows/.
+# The Windows build under Wine against the Linux build along units/NAME.toml (route-check --windows). Writes out/units/NAME-windows/.
 windows-check name through="":
     #!/usr/bin/env bash
     set -eu
@@ -815,7 +815,7 @@ windows-check name through="":
 windows-image:
     podman build -q -t gbaa-windows -f scripts/windows.Containerfile scripts > /dev/null
 
-# Recompiles ROM, builds it, and runs it headless for FRAMES frames both recompiled and with --interp, at TIMING (exact, mGBA's, or native, docs/native-port-design.md section 7); fails unless the last frame and the registers match. With PLAY, both runs play that ROM instead, a changed copy of ROM (a randomized one): the build interprets the functions it changed (docs/codegen-design.md, "A changed ROM") and recompiled.log says how many. Further ARGS go to both runs (`--input …`). Writes out/<name>/{recompiled,interp}.{txt,png}, and the recompiled run's stderr (the dispatcher's stats) to recompiled.log.
+# Recompiled build against --interp for FRAMES frames at TIMING; fails unless the last frame and registers match. PLAY: a changed copy of ROM to play. ARGS go to both runs. Heavy.
 [positional-arguments]
 recompile-check rom frames="60" timing="exact" play="" *args:
     #!/usr/bin/env bash
@@ -843,7 +843,7 @@ recompile-check rom frames="60" timing="exact" play="" *args:
         exit 1
     fi
 
-# The native spike's check (native/agb-spike; docs/research/native-agb-spike.md): agb/native-spike (`just agb-tests` builds it) recompiled at --timing exact and built, crates/native-spike's program built plain and with its one planted wrong store, then `native-spike-check` runs all three on crates/native-spike/check.toml's script; fails unless play and native write the same frame hashes on every frame and the planted build's differ. Writes out/native-spike/check/. Heavy: builds a generated crate.
+# The native spike's check (native-spike-check, docs/research/native-agb-spike.md): play and native frame hashes, and a planted store caught. Heavy. Needs `just agb-tests`.
 native-spike:
     #!/usr/bin/env bash
     set -eu
@@ -858,7 +858,7 @@ native-spike:
     target/release/native-spike-check crates/native-spike/check.toml out/native-spike/check \
         target/recompiled/release/gbaa-native-spike "$rom" target/release/native-spike target/release/native-spike-planted
 
-# The native check (native/oracle, native/hw-sound; docs/native-port-design.md section 7, docs/tools/commands.md): agb/native-spike, agb/psg-square and agb/direct-sound (`just agb-tests`) recompiled at --timing native and built, then route-check --native runs each with its native program (crates/native-spike, check layout) on units/native-spike.toml, units/psg-square.toml and units/direct-sound.toml and compares every frame's picture, RAM (outside the stack, code copies and crates/native-spike/check/*.replaced.toml), I/O (sound and timers too), display memories and audio samples (psg-square's FIFO A and PSG, direct-sound's two FIFOs and timer-IRQ buffer swaps, mixed by the play build's own sound path in runtime::hw); for the spike also its play layout's frame hashes and records (RAM as an image in the guest's layout) and a planted wrong store, and for psg-square a planted wrong sample, each of which must be caught. Writes out/native-check/. Heavy: builds three generated crates. The last step of `just check`, so it gates every merge.
+# The native check (route-check --native; docs/native-port-design.md section 7) on three agb programs, planted faults included. Heavy; the last step of `just check`. Needs `just agb-tests`.
 native-check:
     #!/usr/bin/env bash
     set -eu
@@ -891,7 +891,7 @@ native-check:
     {{cap}} MemoryMax=8G target/release/route-check --native target/release/native-direct-sound target/recompiled/release/gbaa-direct-sound \
         units/direct-sound.toml --replaced crates/native-spike/check/direct-sound.replaced.toml
 
-# The stage-A lifter (native/lift-stage-a; docs/native-port-design.md, "The stage-A lifter as built"; docs/tools/commands.md): gbaa-lift writes ROM whole as plain Rust over byte RAM and runtime::hw to OUT (default out/lift-<name>), with the stand-ins of holes/<name>.toml if there is one, else of mods/<name>/holes.toml (a commercial game's, game-derived and private) (<name> is --name NAME's if given, else the ROM's file name lowercased), held to mods/<name>/bars.toml's [program.<name>.bars] if there is one (a game's private bars, as lift-check.toml's; --bars FILE instead), then builds it into target/recompiled and runs it headless for 600 frames in a 3 GB scope (`just first-stop`: how far it got, or that it didn't build, goes in OUT's report.txt and metrics.toml; a stop doesn't fail the recipe). Names come from the maps in $GBAA_DATA/names that name ROM by sha1, the repo's names/ over them (native/lift-names-default; lift-check's lifts too). FLAGS go to gbaa-lift (--name, --holes, --bars, --names DIR in place of that default, --no-data-names to leave $GBAA_DATA/names out, --drop-standin, --plant). Fails, naming each, on a hard hole no stand-in covers. Heavy: builds a generated crate.
+# Lifts ROM to OUT (gbaa-lift's doc; FLAGS go to it), with its holes file (holes/<name>.toml or mods/<name>/holes.toml), builds it and records the first stop (`just first-stop`). Heavy.
 [positional-arguments]
 lift rom out="" *flags:
     #!/usr/bin/env bash
@@ -924,7 +924,7 @@ lift rom out="" *flags:
     [ "$lifted" = 0 ] || exit "$lifted"
     exit "$first"
 
-# Where a field is set, for a mod's cut (native/lift-find-field; codegen::native::find_field; docs/tools/commands.md): lifts ROM as `just lift` does (its holes file, names from $GBAA_DATA/names and names/) without writing it, and lists the lifted functions that write and read FIELD (a field of a struct the names files type, in any global or through a typed pointer, or a datum by name: maxEnergy, gEquipment), writers and readers apart, by `// file:line` and path (gEquipment.maxEnergy); then those that may (their address one of several). FLAGS go to gbaa-lift (--name NAME for a ROM file name that isn't the game's). Fails when nothing names it. About 60 s and 1.2 GB on Metroid, not heavy.
+# Lists the lifted functions that write and read FIELD (gbaa-lift --find; codegen::native::find_field). FLAGS go to gbaa-lift. Light.
 [positional-arguments]
 lift-find rom field *flags:
     #!/usr/bin/env bash
@@ -941,7 +941,7 @@ lift-find rom field *flags:
     {{lock}} cargo build -q --release -p codegen --bin gbaa-lift
     {{cap}} MemoryMax=4G target/release/gbaa-lift "$rom" --find "$field" "${holes[@]}" "$@"
 
-# The per-function check (native/fn-check-any, native/fn-check-interp; codegen::native's fn_check_texts and native/fn_check.rs; docs/tools/commands.md): lifts ROM with `gbaa-lift --fn-check KEY` for each KEY given (with the holes file as `just lift` finds it, and FLAGS: --replace FILE for replacements outside it, --seed N, --runs N, --plant AT for a planted wrong replacement of a function with no stand-in, --plant-reference to plant it in the lift too, --interp-every N), into out/fn-check-<name>, builds it and runs it headless (--input PRESSES: gbaa-desktop's presses, to reach code past the no-input run): each function's replacement against its lift from the program's own calls and their variants, until every budget is spent. Prints per function its runs, budget, time, seed and digest, and the first differences with the byte named; and the runs the interpreter also checked against the lift, untimed, every Nth (8; native/fn-check-interp), and whether it agreed. --frames N (default 18000) is where it gives up waiting for calls. Fails on a difference or a budget not spent. Heavy: builds a generated crate.
+# The per-function check (gbaa-lift --fn-check KEY…; its doc lists FLAGS): each replacement against its lift, from the program's own calls. Heavy.
 [positional-arguments]
 fn-check rom *flags:
     #!/usr/bin/env bash
@@ -970,7 +970,7 @@ fn-check rom *flags:
     just build-recompiled "$out" guest-pc
     {{cap}} MemoryMax=3G target/recompiled/release/gbaa-native-fn-check-"$name" --headless --frames "$frames" "${input[@]}"
 
-# A lift mod's frames beside the stock lift's (native/lift-mod-run; docs/tools/commands.md): lifts ROM as `just lift` does (its holes file, names from $GBAA_DATA/names and names/) twice, stock into out/lift-mod-run-<name>/stock and with the mod at DIR (a `gbaa-lift --cut` directory: DIR/replace.toml) into out/lift-mod-run-<name>/mod, builds both and runs both headless along ROUTE (route-check --lift-mod-run): lists the frames whose pictures differ, as runs, and writes out/lift-mod-run/<route>/side-N.png for up to 16 of them (FLAGS: --sides N): stock, the mod, stock dimmed with the differing pixels in red; and for each the differing pixels' bounding box, printed, and zoom-N.png: that box from stock and the mod, scaled up (native/lift-mod-run-zoom). The game's name (its holes file, its crates, OUT) is --name NAME's if given, else DIR's parent's for a mod in mods/<name>/ (native/lift-mod-run-name), else the ROM's file name lowercased; fn-check is given it too. Then the per-function check of each cut function (`just fn-check ROM --name NAME --replace DIR/replace.toml --fn-check-cuts`: the cut against its lift, from the program's own calls, a difference reported as the edit by field, `IWRAM 0x03001530 gEquipment.maxEnergy (u16): 99 lift, 45 cut`, and the program's own stop apart (native/lift-mod-run-edit-report); its report in out/lift-mod-run-<name>/fn-check.txt). Never fails on a difference, in the frames or a function, only when a lift, build or run can't. Heavy: builds three generated crates.
+# A lift mod's frames beside the stock lift's along ROUTE (route-check --lift-mod-run), then `just fn-check` of each cut. Fails only when something can't build or run. Heavy: three generated crates.
 [positional-arguments]
 lift-mod-run rom dir route *flags:
     #!/usr/bin/env bash
@@ -1015,36 +1015,36 @@ lift-mod-run rom dir route *flags:
     grep -E '^fn-check:|^ +[A-Za-z]' "$out/fn-check.txt" || true
     grep -q '^fn-check: [0-9]* functions' "$out/fn-check.txt" || { tail -20 "$out/fn-check.txt"; echo "fn-check didn't run: $out/fn-check.txt" >&2; exit 1; }
 
-# Where a built lift stops (native/native-first-stop; codegen::native::first_stop; docs/tools/commands.md): runs OUT's program (a lift `just lift` built into target/recompiled) headless for 600 frames in its own 3 GB scope and writes how far it got to OUT/metrics.toml ([run]: frames_run, stop, what, detail, functions) and the end of OUT/report.txt: every frame, or the stop's kind (an unmodelled I/O register by address and name, memory the program hasn't got, a call to no function, another panic, the time limit, killed) with the lifted functions on the stack. `just lift` ends with it. ARGS: --frames N, --time-limit SECONDS, --bin FILE, --not-built (the build failed). A lift with hard holes can't build, so its stop is not-built and nothing is run; a build that failed with none records no run (it may only have been refused or killed); a binary older than OUT's sources is refused. A stop isn't a failure: exits 0 once recorded.
+# Where a built lift stops (gbaa-first-stop's doc): into OUT's report.txt and metrics.toml. A stop isn't a failure. `just lift` ends with it.
 first-stop out *args:
     {{lock}} cargo build -q --release -p codegen --bin gbaa-first-stop
     target/release/gbaa-first-stop {{quote(out)}} {{args}}
 
-# The stage-A lifter's check (native/lift-stage-a, native/lift-bars; docs/native-stage-b.md, "How every piece is checked"): gbaa-lift-check runs the programs of crates/codegen/lift-check.toml (one table each: ROM under $GBAA_DATA, route, flags, bars; today agb/native-spike, agb/affine, agb/mosaic-modes, agb/native-fallthrough, agb/native-irq-hold, agb/native-frame-locals, agb/native-ime-release, agb/native-bios-calls, agb/native-bios-more, agb/native-tasks, agb/native-dma, agb/native-save, agb/native-bios-region, agb/native-bios-affine, agb/native-serial, agb/native-irq-wrapper, agb/native-takes, agb/native-ram-jump, agb/native-copy-takes, agb/native-gives, agb/native-entry-jump and agb/native-ime-i-set from `just agb-tests`, and the C programs c-fnptr, c-switch, c-chain, c-heap, c-bits, c-loops, c-list, c-jump, c-resume, c-lent, c-div, c-borrow and c-align, each built by agbcc and by modern GCC, from `just c-tests`). First each is lifted with `--bars`, failing on any metric over its bar, named with both numbers; then each lift and its play build (--timing native) are built and route-check --native compares them for the route's 600 frames (601 for native-irq-hold, native-ime-release, native-ime-i-set and native-bios-region) with no replaced-library list: pictures, RAM outside the stack and code copies, I/O, display memories. Controls from the file: the spike lifted with a planted wrong store (planted_store, the V-blank handler's frame count) must be caught, and with portable_atomic's interrupt::disable stand-in dropped (planted_hole) the lift and the crate's build must fail naming f_08002728's mrs, a critical section's (native-tasks likewise: task_fib's store made one more, and its yield's stand-in dropped, naming its stack switch; native-dma's dma_set DMAxCNT store made one more; native-save's an SRAM strb; native-serial's sio_set SIOCNT store; native-irq-wrapper's IE put back after its wrapper's handler call; each C program's store of a global counter); native-fallthrough, native-irq-hold, native-frame-locals, native-ime-release, native-takes, native-ram-jump, native-copy-takes, native-gives, native-entry-jump, native-ime-i-set, c-chain-gcc, c-div, c-borrow and c-align lifted with each of their planted_flags (--fall-as-tail-call: the old fall, jump or call's return into another function as a tail call; --irq-at-waits: the old IRQ at a wait inside a critical section, or at an IME store while I is set; --plant-slot=0x08000182: a store to a stack local, fl_keep's x + 7, made one more; --ime-at-waits: the old IRQ held past the store that sets IME again; --takes-zeroed: the old call of a function that takes r4-r11 from its callers, with them zeroed; --gives-kept: the old call of a function that gives r4-r11 back, the caller's left as they were; --plant-lent=0x080003b2, c-chain-agbcc's 0x080003d6: bounce's ctx->hits++ through its borrowed Lent made one more, c-borrow's cell_set store at an index likewise; --plant-div=AT: a call of libgcc's division printed as / or %, given one more; --plant-aligned=KEY: c-align's rd32 taken to be passed a word address, so its load drops the rotate, which the guest-pc build stops on) must be caught by the native check. A failing program doesn't stop the rest; the last lines group the failures by cause (the step and the first difference, each program's own name, frames, addresses and values taken out). Each program is also lifted at the play layout (--layout packed: globals in the lifter's order; native/lift-packed-layout), which route-check --packed holds to the guest layout's frames and records, and with dense function IDs (--fn-ids dense, native/fnref-dense), which route-check --dense holds to the same frames and records but RAM. ARGS: --only NAME. Writes out/lift-*. Heavy: builds about a hundred and twenty generated crates (each program's lift, packed lift, dense lift and play build, twenty-one planted lifts, and the two planted holes' builds that must fail; about 26 minutes: the nine programs besides native-spike, native-save, native-bios-region and native-bios-more took 17 on quack).
+# The lifter's check (gbaa-lift-check's doc) over crates/codegen/lift-check.toml: bars, the native check, planted controls, packed and dense layouts. ARGS: --only NAME. Heavy: many generated crates; about half an hour.
 lift-check *args:
     {{lock}} cargo build -q --release -p route-check
     {{lock}} cargo build -q --release -p codegen --bin gbaa-lift --bin gbaa-lift-check
     {{cap}} MemoryMax=8G target/release/gbaa-lift-check crates/codegen/lift-check.toml --data {{quote(gbaa_data)}} {{args}}
 
-# The lift's metrics against their bars (gbaa-lift-check --metrics-only; native/lift-bars): every program of crates/codegen/lift-check.toml lifted with its flags and --bars, nothing built, no route or planted control run; prints a table of metric by program, each bar beside its value (v<b under, v>b! over). ARGS: --only NAME (repeatable), --metric REGEX, --lower-bars (rewrites lift-check.toml with each bar shown that is over its metric lowered to it; never raises one). Fails on a metric over its bar. About 15 seconds (the lifts run at once).
+# The lift's metrics against their bars, nothing built (gbaa-lift-check --metrics-only). ARGS: --only NAME, --metric REGEX, --lower-bars. About 15 s.
 [positional-arguments]
 lift-metrics *args:
     {{lock}} cargo build -q --release -p codegen --bin gbaa-lift --bin gbaa-lift-check
     {{cap}} MemoryMax=4G target/release/gbaa-lift-check crates/codegen/lift-check.toml --data {{quote(gbaa_data)}} --metrics-only "$@"
 
-# The lift scored against pret (native/lift-pret-score, readable/leftover-counts; crates/pret-score; docs/tools/commands.md): for each game of crates/pret-score/games.toml (Emerald, Metroid), its lift as it is in out/lift-<name> (lift it first, or `just pret-score-ci`) beside what the pret names map it was lifted with offers, one table: functions named, lines against the decomp's C lines, line notes, locals, value names, named fields, texts, loops, fn words proven, results against the map's prototypes (void / one value), the median lines per source line per function and the worst 20; then the machine leftovers counted per function against pret's C for it (register-named locals, sp arithmetic, raw-address loads and stores, labels, matches on code addresses, pointer copies, casts): median, 90th percentile and total, and the worst 20 of each. Writes OUT/summary.toml. ARGS: --out DIR (default out/pret-score/<git short hash>[-dirty]), --against DIR2 (changes in brackets; default the last run's, the newest other out/pret-score/*), --from DIR (print DIR's summary), --only NAME, --lift [--roms DIR] (lift each game first, no build). About 15 s.
+# The lifts in out/lift-<name> scored against pret (pret-score's doc; crates/pret-score/games.toml). Lift them first, or use `just pret-score-ci`. About 15 s.
 [positional-arguments]
 pret-score *args:
     {{lock}} cargo build -q --release -p pret-score
     {{cap}} MemoryMax=4G target/release/pret-score --data {{quote(gbaa_data)}} "$@"
 
-# The readable group's CI (readable/leftover-counts; tracker/project.json's ci step `pret-score`): lifts Emerald and Metroid afresh with gbaa-lift (no build, at once, from ~/ROMs/gba), then `just pret-score` on them, against the last run (out/pret-score/<commit>/summary.toml keeps each). Its last line, the leftovers in one line, is the evidence: it fails only when a lift or the score does, and exits 79 (couldn't run here) when a ROM is missing. About 30 min (Emerald's lift), under 2 GB. ARGS go to pret-score.
+# The readable group's CI step: lifts Emerald and Metroid afresh, then `just pret-score` (pret-score --lift); exits 79 when a ROM is missing. About 30 min.
 [positional-arguments]
 pret-score-ci *args:
     {{lock}} cargo build -q --release -p pret-score -p codegen --bin pret-score --bin gbaa-lift
     {{cap}} MemoryMax=6G target/release/pret-score --data {{quote(gbaa_data)}} --lift "$@"
 
-# Milestone 2's pass check (#32): `recompile-check` (at TIMING, exact unless told), then the two frame dumps (out/<name>/{interp,recompiled}.png) must be byte-identical. Prints the guest-cycle split between recompiled code and the interpreter fallback (decision 1). Heavy: builds a generated crate.
+# `recompile-check`, then the two frame dumps must be byte-identical; prints the guest-cycle split. Heavy.
 first-frame rom frames="60" timing="exact":
     #!/usr/bin/env bash
     set -eu
@@ -1058,7 +1058,7 @@ first-frame rom frames="60" timing="exact":
         exit 1
     fi
 
-# DMA sound (#52, docs/sound-design.md): recompiles ROM, runs it headless for FRAMES frames recompiled and with --interp, and fails unless the FIFO dumps' hashes match, neither run dropped a sample, and every frame from 10 on has 280896/period samples (304 at 18157 Hz, 176 at 10512). Writes out/<name>/audio-{interp,recompiled}.{txt,err,fifo,log}. Heavy: builds a generated crate.
+# DMA sound, recompiled against --interp: FIFO hashes match, no dropped sample, 280896/period samples a frame from frame 10 (docs/sound-design.md). Heavy.
 audio-check rom frames="600":
     #!/usr/bin/env bash
     set -eu
@@ -1077,7 +1077,7 @@ audio-check rom frames="600":
     done
     python3 -I scripts/audio-check.py "$out"
 
-# The pacing harness (#53) on a real ROM's stream: `gbaa-desktop --audio-pace` plays FRAMES frames' worth of the interpreter's sound to a simulated 48 kHz device whose clock is 0.5% slow, exact, then 0.5% fast, each frame costing its real host time. Fails on an underrun after the first second or a queue outside 20-100 ms.
+# The audio pacing harness (gbaa-desktop --audio-pace) on a ROM's stream at -0.5%, 0 and +0.5% clock drift; fails on an underrun or a queue outside 20-100 ms.
 audio-pace rom frames="1200":
     #!/usr/bin/env bash
     set -eu
@@ -1088,7 +1088,7 @@ audio-pace rom frames="1200":
             target/release/gbaa-desktop "$rom" --headless --timing exact --frames {{frames}} --audio-pace "$drift"
     done
 
-# The window check (#53): ROM in a window for FRAMES frames with sound on, inside a private headless KWin session (`cu session`) whose sound goes to its `cu-silent` null sink, never the speakers. Fails unless it exits 0 and prints `audio: N samples delivered` with N above 0, so a run that found no device and went muted fails. Needs `cu`.
+# ROM in a window with sound, in a private `cu session` whose sound goes to its cu-silent sink, never the speakers; fails unless samples were delivered. Needs `cu`.
 audio-window rom frames="600":
     #!/usr/bin/env bash
     set -eu
@@ -1128,13 +1128,13 @@ audio-window rom frames="600":
     n=$(sed -n 's/^audio: \([0-9]*\) samples delivered.*/\1/p' <<< "$out")
     [ "${n:-0}" -gt 0 ] || { echo "no sound delivered" >&2; exit 1; }
 
-# SingleStepTests through generated Rust: PER_FILE cases from each file, one generated fn each, against the expected state and the interpreter; then SEQS random blocks (2 to 6 opcodes) and short functions with branches, against the interpreter: registers, bus accesses, timing calls and each tick's cycles (armv4t::cycles). ARGS: --readable prints each in the readable form (mod/readable-print). Needs `just fetch-tests`; builds a generated crate (heavy, same RAM check).
+# SingleStepTests and random sequences through generated Rust against the interpreter (gbaa-recompile --sst). ARGS: --readable. Heavy. Needs `just fetch-tests`.
 sst-gen per_file="500" seqs="4000" *args:
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
     {{cap}} MemoryMax=8G target/release/gbaa-recompile --sst out/sst-gen {{per_file}} {{seqs}} {{args}}
     just run-recompiled out/sst-gen
 
-# Milestone 3's oracle (#55): runs ROM for FRAMES frames in mGBA (`mgba-dump`) and in our interpreter, with optional --input presses, and fails unless the last frames' hashes match. On a mismatch writes mgba.png, ours.png and diff.png (differing pixels in red) to out/mgba-diff/<name>/ and prints the count. A ROM in crates/mgba-dump/known-mismatches.tsv passes on a mismatch while both frames keep the hashes listed there, and fails once it matches until its line is removed. Builds libmgba once (scripts/fetch-mgba.sh).
+# ROM against mGBA for FRAMES frames (mgba-dump); fails unless the last frames' hashes match, but for crates/mgba-dump/known-mismatches.tsv. Writes out/mgba-diff/<name>/ on a mismatch.
 mgba-diff rom frames input="":
     #!/usr/bin/env bash
     set -eu
@@ -1190,7 +1190,7 @@ mgba-oracle:
     done
     exit $status
 
-# The sound oracle (#63): runs ROM for FRAMES frames (from STATE, an mGBA save state, if given) in mGBA and our interpreter, and fails unless the sound FIFOs' records (--fifo-dump) and the PSG's samples (--psg-dump) are byte-identical. On a mismatch prints the first differing record, its offset from our nearest buffer swap, and mGBA's shift if its stream is ours delayed. From reset agb games mismatch by such a shift (no memory wait states in ours, so their boot runs fast); compare from a state. Writes out/mgba-audio-diff/<name>/{mgba,ours}.{fifo,psg,log}.
+# Sound against mGBA: the FIFO and PSG dumps must be byte-identical. Compare from STATE, an mGBA state: from reset agb's boot runs faster in ours.
 mgba-audio-diff rom frames state="":
     #!/usr/bin/env bash
     set -eu
@@ -1211,7 +1211,7 @@ mgba-audio-diff rom frames state="":
     echo -n "$name: "
     python3 -I scripts/audio-diff.py "$out"
 
-# How loud we are next to mGBA (volume/measure-level): runs ROM to frame TO in mGBA and our interpreter, with --input INPUT's presses, writes each one's sound as a WAV (mGBA's mixed output at its default 100% volume; ours as `--wav`) to out/audio-loudness/<name>/{mgba,ours}.wav, and prints the peak, RMS and LUFS of frames FROM to TO of each, and ours minus mGBA's. The numbers: "Playback" in docs/sound-design.md.
+# Loudness against mGBA over frames FROM-TO (`loudness`): peak, RMS, LUFS. WAVs in out/audio-loudness/<name>/.
 audio-loudness rom from to input="":
     #!/usr/bin/env bash
     set -eu
@@ -1229,7 +1229,7 @@ audio-loudness rom from to input="":
     target/release/gbaa-desktop "${args[@]}" --headless --timing exact --wav "$out/ours.wav" > "$out/ours.txt" 2> "$out/ours.err" || { cat "$out/ours.err"; exit 1; }
     target/release/loudness "$out/mgba.wav" "$out/ours.wav" --frames {{from}}..{{to}}
 
-# mgba-dump linked to BizHawk 2.9's mGBA (TASEmulators' fork at 645282a; `scripts/fetch-mgba.sh tas`), for replaying its movies (`--bk2`; assets/fuzz-tas-bios), built in target/mgba-tas so target/release keeps the oracle's 0.10.5. Runs it with ARGS (docs/tools/commands.md, TAS replay).
+# mgba-dump linked to BizHawk 2.9's mGBA, for replaying its movies (`--bk2`; mgba-dump's doc), built in target/mgba-tas.
 [positional-arguments]
 mgba-dump-tas *args:
     #!/usr/bin/env bash
@@ -1238,7 +1238,7 @@ mgba-dump-tas *args:
     GBAA_MGBA=mgba-tas {{lock}} cargo build -q --release -p mgba-dump --target-dir target/mgba-tas
     target/mgba-tas/release/mgba-dump "$@"
 
-# The PSG square channels' check (sound/psg-square): `mgba-audio-diff` on agb/psg-square (built by `just agb-tests`; its SOUND.md) for FRAMES frames from mGBA's state after frame 1, before any note. The last V-blank must lie in the first half of a 1024-cycle sampling period (119 does), or ours ends one PSG sample later (SOUND.md).
+# The PSG square channels' check: `mgba-audio-diff` on agb/psg-square from mGBA's state after frame 1. The last V-blank must lie in the first half of a 1024-cycle sampling period (119 does), or ours ends one PSG sample later.
 psg-square frames="119":
     #!/usr/bin/env bash
     set -eu
@@ -1250,7 +1250,7 @@ psg-square frames="119":
     target/release/mgba-dump "$rom" --frames 1 --save-state out/psg-square/frame1.ss
     just mgba-audio-diff "$rom" {{frames}} out/psg-square/frame1.ss
 
-# The PSG wave and noise channels' check (sound/psg-wave-noise): `mgba-audio-diff` on agb/psg-wave-noise (built by `just agb-tests`; its SOUND.md) for FRAMES frames from mGBA's state after frame 1, before any note. FRAMES as `just psg-square`'s.
+# The PSG wave and noise channels' check: as `just psg-square`, on agb/psg-wave-noise.
 psg-wave-noise frames="119":
     #!/usr/bin/env bash
     set -eu
@@ -1273,7 +1273,7 @@ rebuildable:
     [ -z "$untracked" ] || { echo "untracked (commit or ignore before landing):"; echo "$untracked"; }
     [ "$missing" -eq 0 ]
 
-# One factory unit's check (docs/factory.md): `route-check` (crates/route-check) on units/NAME.toml, a route: runs its ROM once each in mGBA, our interpreter and the recompiled build to its last checkpoint (or THROUGH, a checkpoint's name), from empty outputs in out/units/NAME/, and fails at the first checkpoint, by name, where mGBA doesn't draw its hash (or its known-wrong mgba_hash), our interpreter doesn't, or the recompiled build's frames, registers or compiled share part from the interpreter's. Exit 75: this machine couldn't run it. Heavy: builds a generated crate.
+# One unit's route check (route-check on units/NAME.toml, to THROUGH): mGBA, the interpreter and the recompiled build from empty outputs. Exit 75: couldn't run here. Heavy.
 unit name through="":
     #!/usr/bin/env bash
     set -eu
@@ -1283,7 +1283,7 @@ unit name through="":
     through=(); [ -z {{quote(through)}} ] || through=(--through {{quote(through)}})
     GBAA_DATA={{quote(gbaa_data)}} {{cap}} MemoryMax=8G target/release/route-check units/{{quote(name)}}.toml "${through[@]}"
 
-# Our own save states (runtime::snap): runs ROM N+K frames with INPUT (whose presses must end by frame N), saving our state after frame N, then K frames from that state; fails unless frames N+1..N+K hash the same both ways, in the interpreter and the recompiled build. FLAGS go to gbaa-recompile ("--readable mods/emerald/readable/all.list": every function readable, mod/readable-exact), building out/<game>-<flags>. Writes out/own-state-check/<game>[-<flags>]-<n>/. Heavy: builds the game's crate.
+# Our save states: K frames from a state saved at N must hash as straight through, interpreted and recompiled. FLAGS go to gbaa-recompile. Heavy.
 own-state-check rom n k input="" flags="":
     #!/usr/bin/env bash
     set -eu
@@ -1318,7 +1318,7 @@ own-state-check rom n k input="" flags="":
     cmp -s "$out/interp-want.txt" "$out/recompiled-want.txt" || echo "note: the interpreter and the recompiled build draw different frames (not this check's concern)"
     echo "own-state-check $game: pass (state at $n, $(stat -c %s "$out/recompiled-at-$n.state") bytes; $k frames from it hash as straight through)"
 
-# Rewind (desktop::rewind): runs ROM N+K frames with INPUT straight through, then again holding rewind for K frames after frame N (back to N-K) and running on to N+K; fails unless every frame the second run shows, the rewound ones included, hashes as that frame did straight through, in the interpreter and the recompiled build. Writes out/rewind-check/<game>-<n>/. Heavy: builds the game's crate.
+# Rewind: K frames rewound at N must show every frame as the straight run drew it, interpreted and recompiled. Heavy.
 rewind-check rom n k input="":
     #!/usr/bin/env bash
     set -eu
@@ -1348,7 +1348,7 @@ rewind-check rom n k input="":
     done
     echo "rewind-check $game: pass (rewound $k frames at $n, ran on to $((n + k)))"
 
-# Save-state loading (decision 16): saves ROM's state in mGBA at frame N, then fails unless K frames from it draw what N+K frames from reset do, in mGBA and in our interpreter (which must agree with mGBA at N+K), and the recompiled build from the state matches the interpreter's frame and registers. Writes out/savestate-check/<name>/. Heavy: builds the game's crate.
+# mGBA's save states: K frames from mGBA's state at N must draw what N+K from reset do, in mGBA, the interpreter and the recompiled build. Heavy.
 savestate-check rom n k:
     #!/usr/bin/env bash
     set -eu
@@ -1382,18 +1382,18 @@ savestate-check rom n k:
     cmp -s "$out/interp.png" "$out/recompiled.png" || fail "the recompiled PNG differs from the interpreter's"
     echo "savestate-check $game: pass (state at $n, then $k frames: hash $straight in mGBA, the interpreter and recompiled, as $((n + k)) from reset)"
 
-# The Lua host's check: the fixture in crates/script/fixtures/emerald/ and mGBA 0.10.5's res/scripts/pokemon.lua (the pinned checkout, scripts/fetch-mgba.sh) run headless on Emerald (USA) from power-on with no save; fails unless the scripts' console and buffers match the fixture's expected.txt (crates/desktop/tests/script_emerald.rs); and mGBA's res/scripts/socketserver.lua, headless on a looping test ROM, must accept a loopback client, log what it sends and send it the keys when A is pressed (crates/desktop/tests/script_sockets.rs, about 10 s); and crates/script/fixtures/breakpoints/ (breakpoints and watchpoints at their frames, crates/desktop/tests/script_breakpoints.rs), run by gbaa-desktop, or by BIN (a recompiled build, `just build-recompiled`) if given; and mGBA master's canvas demos text-demo.lua and logo-bounce.lua (fetched into $GBAA_DATA/tools/mgba-demos/) must draw their labels and a moving logo over Emerald in --dump-at's PNGs (crates/desktop/tests/script_canvas.rs, gbaa-desktop only).
+# The Lua host's checks (crates/desktop/tests/script_*.rs, run --ignored): the Emerald fixture and pokemon.lua, sockets, breakpoints (on BIN if given), canvas demos.
 script-check rom=(roms / "Pokemon - Emerald Version.gba") bin="":
     scripts/fetch-mgba.sh > /dev/null
     {{lock}} cargo test -q --release -p desktop --test script_emerald --test script_sockets --test script_breakpoints --test script_canvas --no-run
     GBAA_SCRIPT_ROM={{quote(rom)}} GBAA_SCRIPT_MGBA={{quote(gbaa_data / "tools/mgba/src")}} GBAA_SCRIPT_DEMOS={{quote(gbaa_data / "tools/mgba-demos")}} GBAA_SCRIPT_BIN={{quote(if bin == "" { "" } else { absolute_path(bin) })}} cargo test -q --release -p desktop --test script_emerald --test script_sockets --test script_breakpoints --test script_canvas -- --ignored
 
-# Two Emerald saves for link tests (multiplayer/cable-club-saves): runs ROM to the new game's truck in the interpreter, patches its save blocks into two trainers (ALICE: Mudkip, Wurmple; BOB: Torchic, Zigzagoon) standing below Oldale Town's cable club attendant, and writes $GBAA_DATA/saves/emerald/{alice,bob}.sav (crates/emerald-save). About 20 s; the same ROM gives the same files.
+# Writes the link tests' alice.sav and bob.sav into $GBAA_DATA/saves/emerald (crates/emerald-save). About 20 s.
 emerald-saves rom=(roms / "Pokemon - Emerald Version.gba"):
     {{lock}} cargo build -q --release -p emerald-save
     target/release/emerald-save {{quote(rom)}} {{quote(gbaa_data / "saves/emerald")}}
 
-# A Kaizo Ironmon Emerald (scripting/randomized-rom, docs/research/randomized-roms.md): downloads the Universal Pokemon Randomizer ZX 4.6.1 release into $GBAA_DATA/tools/upr-zx-4.6.1 if it isn't there, and runs its CLI twice on ROM, as the Emerald Kaizo rules (pastebin z3Q8hVa9) say: their 60% level boost, then their Kaizo settings string. Writes $GBAA_DATA/randomized/emerald-kaizo.gba and the randomizer's log beside it; each run is a new random seed (the log names it). Needs java; seconds. Then `just recompile-check ROM 3600 exact $GBAA_DATA/randomized/emerald-kaizo.gba --input …` plays it recompiled against --interp.
+# A Kaizo Ironmon Emerald via the Universal Pokemon Randomizer ZX (docs/research/randomized-roms.md): $GBAA_DATA/randomized/emerald-kaizo.gba. Needs java.
 randomize-emerald rom=(roms / "Pokemon - Emerald Version.gba"):
     #!/usr/bin/env bash
     set -eu
@@ -1415,12 +1415,12 @@ randomize-emerald rom=(roms / "Pokemon - Emerald Version.gba"):
     grep -m1 'Random Seed' "$out/emerald-kaizo.gba.log"
     sha1sum "$out/emerald-kaizo.gba"
 
-# Story-point saves for the fuzzer (assets/fuzz-story-seeds): alice.sav (`just emerald-saves`) moved along the main story by crates/emerald-save/story.toml's points (flags, vars, key items and HMs as pret's scripts leave them, the party's level, where the player stands), each point with every one before it applied; names resolved against pret's headers (`just fetch-pret`). Writes $GBAA_DATA/saves/emerald/story/NN-name.sav (crates/emerald-save/src/bin/emerald-story.rs). Seconds.
+# Story-point saves along Emerald's main story (crates/emerald-save/story.toml) into $GBAA_DATA/saves/emerald/story/. Needs `just emerald-saves` and `just fetch-pret`.
 emerald-story rom=(roms / "Pokemon - Emerald Version.gba"):
     {{lock}} cargo build -q --release -p emerald-save
     target/release/emerald-story {{quote(rom)}} {{quote(gbaa_data / "src/pokeemerald")}} crates/emerald-save/story.toml {{quote(gbaa_data / "saves/emerald/alice.sav")}} {{quote(gbaa_data / "saves/emerald/story")}}
 
-# A TAS's story states for the fuzzer (assets/fuzz-tas-bios): drkspace's glitchless living dex (TASVideos movie 6182, BizHawk 2.9), fetched once to $GBAA_DATA/tas/6182.zip and checked against its hash, replayed by `just mgba-dump-tas` (BizHawk's mGBA, on the official BIOS: $GBAA_DATA/bios/gba_bios.bin) with a state every EVERY frames into $GBAA_DATA/saves/emerald/story/state-N.ss, beside `just emerald-story`'s saves, then listed by `gbaa-fuzz story` (badges should only rise). That folder, as `just fuzz-coverage`'s STORY, seeds the workers with both. The whole movie (3,094,273 frames) takes about half an hour.
+# Story states from TASVideos movie 6182, replayed by `just mgba-dump-tas` on the owner's BIOS dump, a state every EVERY frames. About half an hour.
 emerald-tas every="100000" rom=(roms / "Pokemon - Emerald Version.gba"):
     #!/usr/bin/env bash
     set -eu
@@ -1442,47 +1442,47 @@ emerald-tas every="100000" rom=(roms / "Pokemon - Emerald Version.gba"):
     {{lock}} cargo build -q --release -p fuzz
     target/release/gbaa-fuzz story "$out"
 
-# The link hub's check (multiplayer/link-hub): the two saves (just emerald-saves) as two Emeralds on one cable (runtime::link), in the interpreter, through the cable club to the Trade Center; passes when both reach LINK_STATE_CONN_ESTABLISHED and the Trade Center, identically twice (crates/emerald-save/src/bin/emerald-link.rs). About a minute. ARGS: --frames, --input0/--input1, --dump DIR --dump-at N,N.
+# Two Emeralds on one cable to the Trade Center, twice (emerald-link's doc). Needs `just emerald-saves`. About a minute.
 emerald-link rom=(roms / "Pokemon - Emerald Version.gba") *args:
     {{lock}} cargo build -q --release -p emerald-save
     target/release/emerald-link {{quote(rom)}} {{quote(gbaa_data / "saves/emerald")}} {{args}}
 
-# The wireless adapter's check (multiplayer/wireless-adapter-local): the two saves (just emerald-saves) as two Emeralds, each with an emulated wireless adapter in one radio (runtime::link::rfu), in the interpreter, into Oldale's Union Room, where BOB registers his Torchic at the trading board and ALICE trades her Mudkip for it; passes when both were in the Union Room, the first Pokémon swapped, identically twice (crates/emerald-save/src/bin/emerald-wireless.rs). About 4 minutes. ARGS: --frames, --once, --input0/--input1, --dump DIR --dump-at N,N or FROM-TO/EVERY.
+# Two Emeralds with wireless adapters trade in the Union Room, twice (emerald-wireless's doc). Needs `just emerald-saves`. About 4 minutes.
 emerald-wireless rom=(roms / "Pokemon - Emerald Version.gba") *args:
     {{lock}} cargo build -q --release -p emerald-save
     target/release/emerald-wireless {{quote(rom)}} {{quote(gbaa_data / "saves/emerald")}} {{args}}
 
-# The radio on the server's check (multiplayer/wireless-radio-netplay): emerald-wireless's trade with each player's Emerald in a process of its own, in real time, with a networked wireless adapter whose radio (hosts, connections, packets) is a gbaa-server room's in this process (relay::radio, runtime::link::rfu::air), each path to it through the ping simulator's PROFILE (default calm; a name in crates/netplay/profiles/ or a file); passes when both were in the Union Room and the first Pokémon swapped. About 3 minutes. ARGS: emerald-wireless's, and --heard-ms N. `just emerald-wireless ROM --sim-ms N` is the same on simulated time in one process, N ms each way (the latency sweep's).
+# emerald-wireless's trade, each Emerald its own process, the radio a gbaa-server room's, through PROFILE (emerald-wireless --net). About 3 minutes.
 emerald-radio profile="calm" rom=(roms / "Pokemon - Emerald Version.gba") *args:
     {{lock}} cargo build -q --release -p emerald-save
     target/release/emerald-wireless {{quote(rom)}} {{quote(gbaa_data / "saves/emerald")}} --net {{profile}} {{args}}
 
-# The netplay session core's check (multiplayer/session-core): the two saves as two linked Emeralds walking into the Trade Center, straight and as a two-peer rollback session at no input delay over a simulated network (40 ms, +30 ms jitter, 10% loss); passes when both peers' hashes every 60 frames and at the end are the straight run's, with no desync (crates/emerald-save/src/bin/emerald-netplay.rs). About 90 s. ARGS: --delay, --latency, --jitter, --loss, --seed, --frames.
+# Two linked Emeralds into the Trade Center, straight and as a rollback session on a simulated network (emerald-netplay's doc). About 90 s.
 emerald-netplay rom=(roms / "Pokemon - Emerald Version.gba") *args:
     {{lock}} cargo build -q --release -p emerald-save
     target/release/emerald-netplay {{quote(rom)}} {{quote(gbaa_data / "saves/emerald")}} {{args}}
 
-# The variable-ping simulator (multiplayer/ping-sim): two peer processes play a rollback netplay session over UDP through a proxy that delays, loses, reorders and duplicates as a profile says (crates/netplay/profiles/NAME.toml: calm, wander, spiky, rough); passes when both peers' hashes every 60 frames and at the end are a straight run's (crates/netplay/src/bin/gbaa-pingsim.rs). Real time: 600 frames at 60 fps, about 15 s. ARGS: --console toy|gba|single-pak (single-pak: a homebrew sender gives its program by MultiBoot to a seat with no cartridge, multiplayer/single-pak-multiboot), --frames, --delay, --fps, --linger-ms.
+# Two rollback peers over UDP through a proxy following PROFILE (gbaa-pingsim run; its doc lists ARGS). About 15 s.
 ping-sim profile="rough" *args:
     {{lock}} cargo build -q --release -p netplay --bin gbaa-pingsim
     target/release/gbaa-pingsim run crates/netplay/profiles/{{profile}}.toml {{args}}
 
-# The server's check (multiplayer/relay-server): two peer processes play the toy game by rollback through gbaa-server's rooms (a local one, in-process), each peer's path to the server through a proxy following the profile (as ping-sim's), seat 0 making the room and seat 1 joining by its code; passes as ping-sim does. About 15 s. --server ADDR plays through that server instead (fly's: --server 37.16.3.41, after fly-up). ARGS as ping-sim's.
+# Peers play by rollback through gbaa-server's rooms, each via a PROFILE proxy (gbaa-pingsim room). --server ADDR uses that server. About 15 s.
 room-sim profile="calm" *args:
     {{lock}} cargo build -q --release -p netplay --bin gbaa-pingsim
     target/release/gbaa-pingsim room crates/netplay/profiles/{{profile}}.toml {{args}}
 
-# Rollback, felt (multiplayer/rollback-design): two gbaa-desktop netplay windows on ROM through a local server, the joiner's path through the profile's proxy (crates/netplay/profiles/NAME.toml: calm, wander, spiky, rough), so the profile is the whole trip between the players. The keyboard drives the window with focus; a gamepad drives both. Add --headless --paced --frames N --input1 S --input2 S for numbers instead (each peer's end line: rollbacks, frames run again, freezes, frame times, the longest stretch 10+ frames apart); --stop SEAT@SECS+DUR SIGSTOPs a player and fails unless all are level again within 10 s of its return. ARGS: --delay D (0 by default), --save1/--save2 F, --menu1/--menu2 SPANS (headless: when each seat's menu is open, as frame[+frames] or from-to/every+frames).
+# Two gbaa-desktop netplay windows on ROM through a local server and a PROFILE proxy, to feel it; --headless --paced for numbers (gbaa-pingsim desktop's doc lists ARGS).
 rollback-feel profile="wander" rom=(roms / "Kirby & The Amazing Mirror.gba") *args:
     {{lock}} cargo build -q --release -p netplay --bin gbaa-pingsim -p desktop --bin gbaa-desktop
     target/release/gbaa-pingsim desktop crates/netplay/profiles/{{profile}}.toml {{quote(rom)}} -- {{args}}
 
-# The feel sim (multiplayer/rollback-feel-sim; netplay::feel): every peer in one process, in simulated time, through the profile (crates/netplay/profiles/NAME.toml: calm, wifi, fly, wander, spiky, rough), each driven as gbaa-desktop's window drives it, and what each window shows: frames late, doubled, skipped, rollbacks and their depth, holds, the other player's jumps, how long after due a frame is on screen; for the window's loop before 2026-11-08's fixes and after. Turns cost what two recompiled Kirbys do on quack (a model), or with --rom ROM what ROM's own frames cost: it first runs ROM once on interpreted GBAs, straight, timing each frame, snapshot and restore on the thread's CPU clock (a feel::Trace; --trace-out F keeps it, --trace F reuses one instead of --rom), then plays the session on those costs (either times --scale K). Milliseconds modelled; about 90 s to trace 5400 Kirby frames. Its budgets are `cargo test -p netplay feel`, in just check. ARGS: --players N, --frames N, --pacing audio|muted|paced, --version before|after|both, --present-ms L, --scale K, --rom ROM, --trace F, --trace-out F, --input1..4 S.
+# The feel sim (gbaa-pingsim feel; netplay::feel): what each netplay window shows, in simulated time through PROFILE. Its budgets are `cargo test -p netplay feel`.
 rollback-feel-sim profile="fly" *args:
     {{lock}} cargo build -q --release -p netplay --bin gbaa-pingsim
     target/release/gbaa-pingsim feel crates/netplay/profiles/{{profile}}.toml {{args}}
 
-# gbaa-server on fly.io (multiplayer/play-gate; deploy/fly/): the app gbaa-server in ewr, one shared-cpu machine, its rooms on UDP 7374. It keeps no files, so no volume. fly-setup once (billed: a dedicated IPv4, which public UDP needs), then fly-deploy after any server change.
+# gbaa-server on fly.io (deploy/fly/): one machine, rooms on UDP 7374, no volume. fly-setup once (billed: the dedicated IPv4 public UDP needs), fly-deploy after any server change.
 fly-setup:
     fly ips list -a gbaa-server | grep -q 'v4.*dedicated' || fly ips allocate-v4 -a gbaa-server -y
 
@@ -1497,41 +1497,41 @@ fly-up:
 fly-down:
     fly machine list -a gbaa-server -q | xargs -r fly machine stop -a gbaa-server
 
-# Linked play's check (multiplayer/local-link-window): copies of the two saves as two linked Emeralds in gbaa-desktop --headless --link, through the cable club to a trade of their first Pokémon; passes when the saves the desktop wrote back hold the trade (crates/emerald-save/src/bin/emerald-trade.rs). About a minute. ARGS: --keep DIR.
+# Two linked Emeralds in gbaa-desktop --link trade their first Pokémon (emerald-trade's doc). About a minute.
 emerald-trade rom=(roms / "Pokemon - Emerald Version.gba") *args:
     {{lock}} cargo build -q --release -p emerald-save -p desktop
     target/release/emerald-trade target/release/gbaa-desktop {{quote(rom)}} {{quote(gbaa_data / "saves/emerald")}} {{args}}
 
-# Netplay's check (multiplayer/desktop-netplay): the same trade between two gbaa-desktop processes, Alice's hosting a room and Bob's joining it by code, by rollback at no input delay through a server's plain-UDP rooms started in-process, each path to it through the variable-ping simulator's PROFILE (crates/netplay/profiles/NAME.toml); passes when both saves hold the trade and both players' consoles end on the same hash, no desync (crates/emerald-save/src/bin/emerald-trade.rs --netplay). About two minutes with calm or rough. ARGS: --keep DIR.
+# The same trade between two gbaa-desktop netplay processes through PROFILE (emerald-trade --netplay). About two minutes.
 emerald-netplay-trade profile="calm" rom=(roms / "Pokemon - Emerald Version.gba") *args:
     {{lock}} cargo build -q --release -p emerald-save -p desktop
     target/release/emerald-trade target/release/gbaa-desktop {{quote(rom)}} {{quote(gbaa_data / "saves/emerald")}} --netplay --profile crates/netplay/profiles/{{profile}}.toml {{args}}
 
-# The hole report (`docs/research/native-holes.md`): what blocks a native build of ROM. The hard holes are the lifter's (`gbaa-lift --holes-only`, with --holes FILE as its holes file: give the game's mods/<game>/holes.toml); then discovery, a 5,400-frame interpreter run with the research press script, the function summaries, for what only a run shows; prints the ranking line and the holes by kind. One to four minutes a game; the run is capped at 3 GB of RAM and no swap.
+# What blocks a native build of ROM (gbaa-holes's doc lists ARGS; --holes FILE: the game's mods/<game>/holes.toml). One to four minutes a game; capped at 3 GB.
 [positional-arguments]
 holes rom *args:
     {{lock}} cargo build -q --release -p hole-report
     {{cap}} MemoryMax=3G target/release/gbaa-holes "$@"
 
-# libgcc's double multiply and divide against their stand-ins (runtime::softfloat; native/libgcc-df-standins): the ROM's own copies (analysis::softfloat::scan) run in the interpreter on an edge grid and random pairs (--cases N of each kind, default 50000); fails on any difference. --pins prints the test table's grid. About 2 s. Light.
+# libgcc's double multiply and divide in ROM against runtime::softfloat (gbaa-softfloat-check). About 2 s. Light.
 [positional-arguments]
 softfloat-check rom *args:
     {{lock}} cargo build -q --release -p hole-report --bin gbaa-softfloat-check
     target/release/gbaa-softfloat-check "$@"
 
-# The hole report over the corpus (holes/corpus.toml; crates/hole-report/src/corpus.rs): every game in turn, each report in OUT/<name>.txt, then one table of the ranking lines' numbers, saved as OUT/summary.toml. ARGS: --out DIR (default out/holes/<git short hash>[-dirty]), --against DIR2 (changes from DIR2's summary in brackets), --only NAME (repeatable), --cover (each game's coverage runs: hours), --from DIR (run nothing: render DIR's summary.toml), and any `just holes` flag for every game. About 30 minutes for the nine on quack (Imperium the longest, 9 minutes; 2026-11-20); run it with `just long`. The games run one at a time under one 3 GB cap, no swap.
+# The hole report over holes/corpus.toml, one table (gbaa-holes --corpus; corpus.rs). ARGS: --out, --against, --only, --cover, --from, and holes flags. Run it with `just long`.
 [positional-arguments]
 holes-all *args:
     {{lock}} cargo build -q --release -p hole-report
     {{cap}} MemoryMax=3G target/release/gbaa-holes --corpus holes/corpus.toml --roms {{quote(roms)}} "$@"
 
-# The nightly run over the corpus (native/nightly-corpus; holes/corpus.toml; crates/hole-report/src/nightly.rs; docs/tools/commands.md): each game in turn through the hole report, its play build (`just recompile --timing instant`, `just build-recompiled`) and its lift (`just lift` with the corpus's `lift` name: built, then run headless, `just first-stop`); a step that fails or passes --step-minutes (default 120) is recorded and the rest go on. Writes out/nightly/<date>/summary.toml, summary.txt and <game>/summary.txt (hard holes by kind, built or not, frames run and the stop, what changed against the run before), logs beside them; the crates in out/nightly/{play,lift}-<game>. Fails when a game got worse than the run before (hard holes up, a build lost, fewer frames). ARGS: --out DIR, --against DIR, --only NAME, --skip STEP (holes, play, lift), --step-minutes N. Hours: run it with `just long start nightly --mem 6G -- just nightly`. Heavy: builds generated crates.
+# Each corpus game through the hole report, its play build and its lift (gbaa-holes --nightly; nightly.rs); fails when a game got worse. Hours: `just long start nightly --mem 6G -- just nightly`.
 [positional-arguments]
 nightly *args:
     {{lock}} cargo build -q --release -p hole-report
     {{cap}} MemoryMax=6G target/release/gbaa-holes --nightly holes/corpus.toml --roms {{quote(roms)}} "$@"
 
-# Emerald's ten native functions against the play build (native/emerald-ten; scores in docs/native-port-design.md, "Emerald's ten"): the hand-lifted Rust in mods/emerald/native-ten/ run by crates/native-fn-diff from 600 no-input frames' entry states (borrowed for functions not entered) in 96 variants each, against the interpreter untimed; then one byte of Random's literal pool changed must be caught. Fails unless it prints `native 0 of 10 differ` and the fault is caught. ROM defaults to pret's build. About 30 s (the function summaries are most of it), capped at 3 GB of RAM and no swap. Private: mods/ isn't in the public mirror.
+# Emerald's ten hand-lifted functions (mods/emerald/native-ten/, private) against the interpreter (crates/native-fn-diff). About 30 s; capped at 3 GB.
 [positional-arguments]
 native-ten rom=(gbaa_data / "src/pokeemerald/pokeemerald.gba"):
     {{lock}} cargo build -q --release -p native-fn-diff --features emerald

@@ -1,5 +1,5 @@
 //! Lent stack locals of their DWARF type (`native/lift-stack-typed-locals`;
-//! `docs/native-port-design.md`, "Stack locals passed by address").
+//! `codegen::native::frame::lend`).
 //!
 //! A lent object ([`Lends::objects`]) is a local of bytes. Where the names
 //! files give the function a stack variable (`[locals]`, `slot = s`, a C

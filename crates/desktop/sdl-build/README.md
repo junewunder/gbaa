@@ -8,9 +8,10 @@ lack (quack does). This copy, from libXext 1.3.7 (MIT, its notice in the
 file), is found through `CPATH` and `CMAKE_INCLUDE_PATH` in
 `.cargo/config.toml`. SDL loads libXext.so.6 itself at run time.
 
-A machine's own copy, where it has one, does as well; the rest of what
-SDL's X11 and Wayland drivers need to build is listed in
-docs/tools/commands.md (gbaa-desktop).
+A machine's own copy, where it has one, does as well. The rest of what
+the build needs: cmake and a C compiler; for X11 the X11 headers
+(`libX11-devel`), the extensions whose headers are missing left out
+(`toolchain.cmake`); for Wayland `wayland-devel` and `libxkbcommon-devel`.
 
 `inputs.txt` lists what SDL's build reads from outside its sources (this
 directory, the machine's X11 and Wayland headers): a change to any of them

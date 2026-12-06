@@ -1,6 +1,6 @@
 # Kirby's controller and assets in Amazing Mirror
 
-research/kirby-controller-probe, 2026-10-28. june's pie-in-the-sky question: could Kirby & the
+research/kirby-controller-probe, 2026-10-28. The owner's pie-in-the-sky question: could Kirby & the
 Amazing Mirror's Kirby become a Rivals of Aether 2 Workshop character (rivals-forge, through the
 official RoA1 2D-character import)? This probe asks only whether an agent can find Kirby's
 controller code (the per-frame update, the state machine, and the slide, air puff, jump and float
@@ -18,26 +18,6 @@ tables", below).
 
 ROM: `Kirby & The Amazing Mirror.gba` (USA), sha1 `274b102b6d940f46861a92b4e65f89a51815c12c`, the
 same sha1 the katam decomp builds.
-
-## Rebuilding
-
-`just kirby-assets` (about 25 s once built) writes everything to `out/assets/kirby/` (gitignored):
-
-- `moves/trace.txt`: Kirby's state every frame while `scripts/kirby/moves.lua` presses the moves
-  (the line format is in the script's header), plus the provenance build's `loads.tsv`,
-  `uses.tsv`, `oam.tsv` and ten frame PNGs.
-- `tiles/`, `palettes/`, `sprites/` (Aseprite), `sprites.txt` and `manifest.toml`: `gbaa-assets
-  graphics` on that recording, the same exporter Emerald uses.
-- `sprite-tables/`: `gbaa-assets sprite-tables`, read from the ROM alone ("Sprite tables",
-  below). `anim_<id>[_<name>].aseprite` and `.png` for the 46 animations plain Kirby's
-  `AnimInfo` table (`0x0834C5D4`, 185 entries) uses, whole frames in the pink palette; names from
-  `scripts/kirby/anims.toml`. `anims.txt` lists the scripts of all 939 animations in the table,
-  `hitboxes.tsv` their `AnimCmd_6` boxes.
-- `controller/src/*.rs`: the mod view's cut (`gbaa-recompile --cut`) of 11 controller functions,
-  named from `names/kirby-amazing-mirror.toml`.
-
-The recipe fails unless all 12 move states show up in the trace. Two runs give identical traces
-and tiles.
 
 ## How it was found
 

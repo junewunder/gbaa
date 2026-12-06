@@ -1,70 +1,17 @@
 # Spike: an agb program as a native Rust program
 
-Unit `native/agb-spike`, 2026-10-31/11-01 on quack. The first native port,
+Unit `native/agb-spike`, 2026-10-31/11-01. The first native port,
 by hand, at the smallest scale: `agb/native-spike` (a program of ours
 written for it) lifted to `crates/native-spike`, a Rust program with no
 `Machine`, no registers and no GBA addresses, per
 docs/native-port-design.md (sections 1-3 and 7). Its hardware is a
 throwaway adapter; the real library is `native/hw-library`.
 
-## What was built
-
-- **`agb/native-spike`** (agb 0.25, about 330 lines, `SCENE.md`): a 16x16
-  sprite the D-pad moves (B doubles the speed, A steps its palette bank,
-  it flips when it last moved left) over a 32x32-tile background that a
-  dead-zone camera scrolls, in a 1024-pixel world with clamped edges. A
-  V-blank handler (agb's `add_interrupt_handler`) counts frames in a
-  global, and the count blinks the sprite's centre. Set-up writes VRAM,
-  palette and OAM by halfword stores to fixed addresses, then the loop is
-  wait for V-blank, read `KEYINPUT`, update, commit (scroll, OAM entry 0,
-  one palette colour, `DISPCNT`).
-- **`crates/native-spike`**:
-  - `src/game.rs`, the lift (about 270 lines with the ROM's tables):
-    `Game { ram: Ram, hw: Hw }`; `Ram` holds the one global
-    (`frames`); `main(g) -> Result<Infallible, Exit>` keeps the
-    program's own loop with `hw::wait_vblank(g)?` as its wait; the
-    handler is `fn vblank(g: &mut Game)`, installed with
-    `g.hw.irq.on_vblank(vblank)`; stores are fields
-    (`v.bg[0].scroll_x = cx`, `v.oam[0].attr1 = ..`,
-    `v.obj_palette[i] = ..`) and the set-up loops are slice copies
-    (`v.screen_block(31).copy_from_slice(&MAP)`).
-  - `src/hw.rs`, the adapter: `Hw { video, keys, irq }` with
-    `Video { dispcnt, bg: [Bg; 4], bg_palette, obj_palette, vram, oam:
-    [Obj; 128] }`. At each `wait_vblank` it copies `Video` into a
-    `runtime::bus::Bus` (one, kept) at its addresses, draws the 160 lines with the
-    runtime's own `Ppu::render_line`, hands the frame to a `Host`,
-    latches the keys, then runs the V-blank handler. `Host::present`
-    returning `false` makes the wait return `Err(Exit)`, which `?`
-    carries out of `main`: the design's `Reset` shape, used for stopping.
-  - `src/main.rs`, the program: gbaa-desktop's headless flags
-    (`--headless --frames N --input PRESSES --frame-hashes F`, plus
-    `--dump`), parsed and hashed with the desktop's own `Script` and
-    `frame_hash`, and the keys indexed as the desktop's
-    (`script.keys(shown - 1)` after each present).
-  - `src/bin/check.rs` (`native-spike-check`) and `check.toml`: the check.
-- **`just native-spike`**: recompiles the ROM at `--timing exact`, builds
-  it, builds the native program plain and with `--features plant` (one
-  wrong store: OAM entry 0's x one pixel off while facing left), and runs
-  all three on `check.toml`'s 600-frame script.
-
-## The check, measured (quack, 2026-11-01)
-
-```
-native = play: 600 frames identical (510 distinct pictures), hashes file 5539f4ec2af9bb48, last frame 600 hash e40446740c70e154
-planted wrong store caught: play "frame 212 hash f6dee7bb5c6ee4b7", planted "frame 212 hash f60d58b8ffc489bf"
-```
-
-The script holds a D-pad key in every 60-frame window (the checker
-checks), walks out of the camera's dead zone right and down, into the world's
-left and top edges (the sprite's and the camera's clamps both act on
-each), presses B and A. The right and bottom edges, 800 pixels away,
-aren't reached. Frame 212 is the first frame
-drawn after the first Left (pressed from frame 210, latched at frame 211's
-V-blank). Before the full check, the native program also matched the
-interpreter's hashes over 200 frames of a shorter script.
-
-Both take about 0.2 s for 600 frames headless; drawing dominates both
-(the play build's game code ran 854,624 cycles in all, 1.4 k a frame).
+The program (`agb/native-spike`, `SCENE.md`) moves a sprite over a
+scrolled background with a V-blank handler counting frames; the port's
+check (`just native-spike`) matched the play build's frame hashes over a
+600-frame script and caught a planted wrong store (2026-11-01). What
+follows is what that took that the code doesn't say.
 
 ## What was hard
 
@@ -80,10 +27,8 @@ Both take about 0.2 s for 600 frames headless; drawing dominates both
   commit), so frame 1 is black whatever set-up costs. A real game's
   boot will cross V-blanks (Emerald's does), and its frame count from
   power-on depends on how long its code took: the exact play build
-  cannot be the oracle there. `--timing native`
-  (`q/may-native-port-s-check`) would make the play build show it at
-  frame 2 too, since its code takes no time either. Evidence for that
-  question.
+  cannot be the oracle there. A play build at `--timing native` shows it
+  at frame 2 too, since its code takes no time either.
 - **The frame boundary.** Matching hashes needed the native program's
   frame N to be exactly the play build's: frame N is what the beam drew
   before the Nth V-blank, the keys latched after it are the script's
@@ -133,32 +78,3 @@ rustc) and the handler's closure. Everything else is agb, `core` and
 7. **The frame loop keeps its shape.** `loop { wait; read; update;
    commit }` printed as is, the wait a call returning `Result` so the
    host can stop it, needed nothing special.
-
-## What the hardware library should take from the adapter
-
-- `wait_vblank` as a free function over `&mut Game`, since the handler
-  needs all of `g`: right, as the design said.
-- A `Host` (the design's `Platform`) whose `present` can stop the program
-  is enough for headless runs; `Exit` through `?` works and costs the
-  lifted code nothing but a `?` at each wait.
-- VRAM as halfwords with views (`tiles4(cb, t)`, `screen_block(n)`) read
-  well for 4bpp text backgrounds; OAM as `[Obj; 128]` with the affine
-  halfword kept in each entry, palettes as two `[u16; 256]`.
-- Copying `Video` into a `Bus` every frame (96 KB of VRAM) is fine for a
-  spike and is what `native/hw-library`'s split removes.
-
-## What the next units should know
-
-- **`native/hw-library`**: the adapter's API is a starting point, not a
-  design. A line-by-line `wait_vblank` from the beam's position, H-blank
-  and V-count handlers, and `io.write16` by offset are untested here.
-- **`native/timing-native`** and the timing question
-  (`q/may-native-port-s-check`): the spike's first version is a
-  worked example of why exact timing fails as the native oracle (a boot
-  that takes over a frame), worth putting to june with the question.
-- **The lifter** (`native/lift-stage-a`): its first target, this ROM,
-  is 98% agb library by function count; without recognising agb, the
-  output is mostly allocator and critical sections. Library recognition
-  for agb comes before or with stage A for agb programs.
-- No window yet: `crates/native-spike` is headless only. A window wants
-  the desktop's `Platform` behind `Host`, which the real library gives.

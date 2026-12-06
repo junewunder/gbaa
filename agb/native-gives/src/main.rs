@@ -1,5 +1,5 @@
-//! gbaa test ROM for the stage-A lifter (native/lift-gives;
-//! docs/native-stage-b.md): hand-written functions that share their
+//! gbaa test ROM for the stage-A lifter (native/lift-gives):
+//! hand-written functions that share their
 //! caller's registers and leave one changed for it, so the lift's direct
 //! call takes back the r4-r11 its callee gives
 //! (`crate::saves::Summary::gives`). The Pokémon games' m4a mixer does

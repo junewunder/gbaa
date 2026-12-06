@@ -1,17 +1,15 @@
 # Could compiled code stop depending on ROM addresses?
 
-research/code-without-rom-addresses, 2026-10-31. For june, who read
-moonbeam's mod view (instant timing, all readable) and wants the ROM
+research/code-without-rom-addresses, 2026-10-31. The owner read
+moonbeam's mod view (instant timing, all readable) and wanted the ROM
 addresses gone from lines like
 
 ```rust
 call!(m, pc, f_08002065 @ 0x0800_2065 -> 0x0800_bc3f, 6, { regs!(m; 0 = 0x815_5728, 14 = 0x800_bc3f); });
 ```
 
-Research only. Redone from scratch the same day: an earlier session's
-draft was set aside, and everything below was read, run or measured for
-this version. Its census tool (`crates/interp/examples/returns.rs`) is
-still in the tree; this doc rests on a different experiment (below).
+Research only. An earlier census tool (`crates/interp/examples/returns.rs`)
+is still in the tree; this doc rests on a different experiment (below).
 
 ## Summary
 
@@ -45,10 +43,7 @@ still in the tree; this doc rests on a different experiment (below).
   noise).
 - **Recommendation:** keep real addresses in guest state; take the
   numbers out of the text by naming them, the way an assembler's labels
-  do. The two units already filed (`call!` writes lr and takes the
-  callee's key itself; a mod's own calls need no address) are the first
-  steps, and a `#[gba]` proc macro for mods (june's other thread) fits on
-  top of them.
+  do.
 
 ## What the addresses in a line of code are
 
@@ -100,7 +95,7 @@ Two facts about the runtime decide the rest:
 
 `cargo run --release -p interp --example lr_numbers -- ROM --frames N
 --press KEY@F-G/E… [--skip ADDR]… [--self-test]`
-(`crates/interp/examples/lr_numbers.rs`) simulates the scheme june asked
+(`crates/interp/examples/lr_numbers.rs`) simulates the scheme the owner asked
 about. Two machines run the ROM in lockstep, one instruction at a time,
 with instant timing. In the second, every call (an instruction that
 leaves lr at the instruction after it: `bl`, or a jump with lr set) gets
@@ -262,34 +257,13 @@ nothing. Not worth a second call protocol.
 
 ## What to do instead: names in the text
 
-The state keeps addresses; the text can refer to them by name, with one
-generated table binding names to addresses.
-
-1. **`call!` writes lr itself and takes the callee's key from the callee**
-   (filed: `mod/call-writes-lr`). `f_08002065 @ 0x0800_2065 -> 0x0800_bc3f`
-   becomes `f_08002065 -> 0x0800_bc3f`, and `14 = …` goes from `regs!`.
-   Done 2026-10-31: the key comes from the prelude's `keys` module
-   (`codegen::emit::keys_module`).
-2. **Calls a mod adds get no address** (filed: `mod/mod-call-form`): lr
-   gets a reserved key outside the GBA map that `call!` accepts as "came
-   back"; a restore that has to resume there is counted and reported like
-   a mod resume.
-   Done 2026-10-31: `call!(m, pc, f)`; a record in guest RAM below the
-   callee's stack lets a restore inside the call go on where the call's
-   block began (`docs/mod-view-design.md`, "A call a mod adds").
-3. **Return sites and resume keys named**, so `-> 0x0800_bc3f` reads
-   `-> after_sprite_update_2` and `tick!(m, pc = loop_top, …)`, bound to
-   addresses in the generated table. Byte-identical state. Its cost is
-   names: thousands of sites a game, which need to be ones a reader can
-   follow. Not filed; june decides whether 1 and 2 are enough.
-4. **A `#[gba]` proc macro for mod code** (june's thread "Rust proc
-   macros for GBA guest calls"): mod code written as plain Rust calls,
-   rewritten to `call!`. It works on top of 1 and 2: a proc macro sees
-   only syntax, so it needs the callee's key from a const (1) and a
-   return key that isn't a ROM address (2). Making a mod function
-   resumable after a restore mid-call is a state machine (what `async`
-   compiles to), a much bigger project; the reserved key reports that
-   case instead.
+The state keeps addresses; the text refers to them by name, with one
+generated table binding names to addresses, the way an assembler's labels
+do. `call!` writes lr itself and takes the callee's key from the prelude's
+`keys` module, and a call a mod adds gets a reserved return key outside
+the GBA map instead of an address (`runtime::dispatch::modcall`). A proc
+macro over mod code sees only syntax, so it needs exactly those two: the
+callee's key from a const, and a return key that isn't a ROM address.
 
 ## What would change this
 

@@ -1,5 +1,4 @@
-//! The `#define` families a struct field takes (mod/value-names;
-//! `docs/mod-view-design.md`, "Value names"): pret's constants headers
+//! The `#define` families a struct field takes (mod/value-names): pret's constants headers
 //! read for `#define NAME <number>` lines, and each scalar field of the
 //! DWARF's types matched to the family its name spells in pret's style
 //! (`optionsTextSpeed` takes `OPTIONS_TEXT_SPEED_*`) where pret's source

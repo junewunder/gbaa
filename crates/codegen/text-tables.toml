@@ -1,5 +1,5 @@
 # Character tables for games whose source map has no pret [text] (unit
-# mod/text-tables; docs/mod-view-design.md, "Other games' tables"). The
+# mod/text-tables). The
 # readable print (codegen::text) decodes a ROM's text with the table its
 # sha1 names here, in place of any [text] its maps carry. Tables live
 # outside the repo like the ROMs: `table` is a path under $GBAA_DATA

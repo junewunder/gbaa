@@ -2757,7 +2757,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         n(codes[1..].iter().map(|c| c.funcs.len()).sum::<usize>()),
     );
     m.push("functions_lifted", n(n_funcs - soft.standins));
-    // Library recognition (docs/native-stage-b.md, piece 2) is parked:
+    // Library recognition (docs/native-stage-b.md, "Recognising the agb library") is parked:
     // nothing is recognised yet, and nothing replaced but the stand-ins.
     m.push("functions_recognised", 0);
     m.push("functions_unrecognised", n(n_funcs));
@@ -10139,8 +10139,8 @@ impl FnPrinter<'_, '_> {
     }
 
     /// A chain of `&` with constants, or of `|`, as one mask
-    /// (native/lift-mask-fold; `docs/research/llm-pilot.md`, "Mask
-    /// chains"): clearing flags bit by bit compiles to one `and` each, and
+    /// (native/lift-mask-fold): clearing flags bit by bit compiles to one
+    /// `and` each, and
     /// `((x & 0xfffffffd) & 0xffffef8f)` prints as `x & !0x1072u32`.
     /// Inst `i`, `x op c` with `c` a constant within the block and `x`
     /// not, is a link (recorded in [`FnPrinter::links`]); where `x` is a

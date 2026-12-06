@@ -1,6 +1,5 @@
 //! Stack frames and which of their slots escape (`native/frame-escape`;
-//! `docs/native-stage-b.md`, piece 4; `docs/native-port-design.md`, "The
-//! stack is gone").
+//! `docs/native-port-design.md`, section 1).
 //!
 //! Per function, an abstract run of its IR from its entry, tracking which
 //! values are the entry sp plus a constant (sp moves included: a push, a
