@@ -4864,3 +4864,4 @@
 {"at":"2026-12-06T20:29:29Z","actor":"loop","tag":"10043640","host":"quack","cmd":"claim","id":"readable/index-fold-unread-register","text":"An index from another block indexes where it isn't read: claimed"}
 {"at":"2026-12-06T20:53:50Z","actor":"loop","tag":"e6b8fb7e","host":"quack","cmd":"ci-pass","text":"Emerald's lift reads like pret's C: CI passed (pret-score)","group":"readable","steps":["pret-score"]}
 {"at":"2026-12-06T20:53:56Z","actor":"loop","tag":"b8693606","host":"quack","cmd":"claim","id":"readable/table-offset-other-block","text":"A table indexed off the compare's block matches on the value: claimed"}
+{"at":"2026-12-06T20:54:32Z","actor":"loop","tag":"b8693606","host":"quack","cmd":"edit","id":"readable/table-offset-other-block","text":"A table indexed off the compare's block matches on the value: edited (add-needs)"}
