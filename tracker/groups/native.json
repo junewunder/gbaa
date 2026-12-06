@@ -5382,16 +5382,17 @@
       "uses": ["heavy"],
       "record": {
         "state": "claimed",
-        "by": "eb1ac2ec",
-        "session": "eb1ac2ec-72c9-4521-a198-ae93712d927d",
+        "by": "95ba603c",
+        "session": "95ba603c-4394-41af-8f57-a09c9e68c4ea",
         "host": "quack",
-        "pid": 1074758,
-        "start": "1756111",
-        "at": "2026-11-28T04:43:55Z",
+        "pid": 2348157,
+        "start": "37639136",
+        "at": "2026-12-06T05:47:24Z",
         "branch": "unit/native/cut-callee-shapes",
-        "beats": true,
+        "resumed": "eb1ac2ec",
+        "prevSession": "eb1ac2ec-72c9-4521-a198-ae93712d927d",
         "pushed": true,
-        "ended": "2026-11-28T05:38:01Z"
+        "beats": true
       },
       "notes": [
         {
