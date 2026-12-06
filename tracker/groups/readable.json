@@ -665,6 +665,15 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 180
+    },
+    {
+      "id": "readable/rom-tables-static-structs",
+      "title": "ROM tables and file-local structs print by name",
+      "detail": "Two typing gaps: (a) a named const array in ROM read through a blob, ROM_082DB9D4[rix((r5 << 2) + 0x832a328, ...)] in CountAliveMonsInBattle and HandleInputChooseMove, prints as gBitTable[i]; (b) a static array of a struct local to one C file (tileset_anims.c's sTilesetDMA3TransferBuffer, typed [[u8; 12]; 20]) gets its struct from DWARF, so AppendTilesetAnimToBuffer's three stores print as .src/.dest/.size instead of ix(...), st32 and st16 on built addresses. Metric: raw_addr (with the two raw_addr holes {unit:readable/score-new-kinds} closes). Done when that count falls on Emerald, Metroid (held out) does not rise, the lift builds and both native route checks pass. Found in the {unit:readable/pass} read of 2026-12-06 (ten functions at a3acc104).",
+      "check": "recorded",
+      "needs": ["readable/score-new-kinds"],
+      "uses": ["heavy"],
+      "minMinutes": 180
     }
   ]
 }

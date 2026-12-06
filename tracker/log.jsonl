@@ -4852,3 +4852,4 @@
 {"at":"2026-12-06T19:02:22Z","actor":"session","tag":"663e8587","host":"quack","cmd":"add-unit","id":"readable/fn-ptrs-by-name","text":"new unit: Function pointers print by name"}
 {"at":"2026-12-06T19:02:25Z","actor":"session","tag":"663e8587","host":"quack","cmd":"add-unit","id":"readable/early-returns","text":"new unit: Early returns, if-chains and loops keep C's shape"}
 {"at":"2026-12-06T19:02:27Z","actor":"session","tag":"663e8587","host":"quack","cmd":"add-unit","id":"readable/frame-bookkeeping","text":"new unit: Register saves and stack bookkeeping leave the lift"}
+{"at":"2026-12-06T19:02:30Z","actor":"session","tag":"663e8587","host":"quack","cmd":"add-unit","id":"readable/rom-tables-static-structs","text":"new unit: ROM tables and file-local structs print by name"}
