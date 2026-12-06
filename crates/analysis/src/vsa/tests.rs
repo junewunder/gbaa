@@ -315,3 +315,41 @@ fn an_access_keeps_the_stride_its_addresses_step_by() {
     let set = Dom::from_vals(vec![0x0800_0010, 0x0800_0018, 0x0800_0030]);
     assert_eq!(Access::of(false, &set).stride, 8);
 }
+
+#[test]
+fn an_stm_keeps_each_words_address() {
+    // movs r4, #2; lsls r4, r4, #24; stmia r4!, {r0, r1, r2}; bx lr: a
+    // struct copy into 0x02000000.
+    let p = thumb(&[movs_imm(4, 2), lsls(4, 4, 24), 0xc407, 0x4770]);
+    let r = super::func::analyze(&p, ROM_BASE, true, &mut |_, _| Bl::Call);
+    let at = ROM_BASE + 4;
+    assert_eq!(r.accesses[&at].hull, Some((0x0200_0000, 0x0200_0008)));
+    let each: Vec<_> = r.transfers[&at].iter().map(|a| a.hull).collect();
+    assert_eq!(
+        each,
+        [
+            Some((0x0200_0000, 0x0200_0000)),
+            Some((0x0200_0004, 0x0200_0004)),
+            Some((0x0200_0008, 0x0200_0008)),
+        ]
+    );
+    // One access an instruction has none.
+    assert!(r.transfers.len() == 1);
+}
+
+#[test]
+fn transfers_join_one_by_one_or_not_at_all() {
+    use super::func::{Access, join_each};
+    use std::collections::BTreeMap;
+    let k = |x| Access::of(false, &Dom::Const(x));
+    let mut m = BTreeMap::new();
+    join_each(&mut m, 1, &[k(0x10), k(0x14)]);
+    join_each(&mut m, 1, &[k(0x20), k(0x24)]);
+    assert_eq!(m[&1][0].hull, Some((0x10, 0x20)));
+    assert_eq!(m[&1][1].hull, Some((0x14, 0x24)));
+    // A visit that made another number of accesses: none known.
+    join_each(&mut m, 1, &[k(0x10)]);
+    assert!(m[&1].is_empty());
+    join_each(&mut m, 1, &[k(0x10), k(0x14)]);
+    assert!(m[&1].is_empty());
+}

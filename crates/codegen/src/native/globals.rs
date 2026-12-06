@@ -35,7 +35,9 @@
 //! every access to it lands in one scalar field or covers whole ones,
 //! which it then reads or writes each in turn, and no computed access
 //! indexes it as an array of its elements. Else it keeps its element
-//! type.
+//! type. A struct copy's `stm` isn't such an index: the value sets bound
+//! each of its words on its own, each one address (readable/word-load-
+//! byte-fields: `gMapHeader = *header` left `gMapHeader` words).
 //!
 //! Its bitfields (unit `native/lift-global-bitfields`) are one storage
 //! field for those sharing bytes (`left_up_speed_hue: u8`), so an access
