@@ -29,7 +29,11 @@
 //!   not on `p`. A register the sum reads that an earlier block set to a
 //!   constant, or to a multiple of another register this block reads
 //!   (`r6 = species << 2` before a loop), counts as that
-//!   ([`super::reg_facts`]; readable/index-fold-cross-block). agbcc's
+//!   ([`super::reg_facts`]; readable/index-fold-cross-block); where the
+//!   block doesn't read the other register, a load's or store's index is
+//!   that register's local ([`Leaf::Reg`]; `r1 = i * 68` in a loop's
+//!   first block, `gSprites[i]` after an `if`;
+//!   readable/index-fold-unread-register). agbcc's
 //!   narrowing and scaling of a `u8` in one pair of shifts,
 //!   `(i << 24) >> 22`, is `(i as u8) * 4`: the index prints
 //!   `u32::from(i as u8)` ([`Indexed::narrow`];
@@ -97,7 +101,7 @@ pub struct Indexed {
     pub base: ValueId,
     pub at: At,
     /// The index, and the bytes one step of it is.
-    pub i: ValueId,
+    pub i: Leaf,
     pub s: u32,
     /// The constants added, in the scaled sum or after, less those taken
     /// off (two's complement): where the element is, with the base.
@@ -105,12 +109,37 @@ pub struct Indexed {
     /// A second index into an array inside the first's element, and the
     /// bytes one step of it is (`base + i * s + j * s2 + c`,
     /// `gEvolutionTable[species][i]`; readable/index-fold).
-    pub j: Option<(ValueId, u32)>,
+    pub j: Option<(Leaf, u32)>,
     /// The index is `i`'s low 8 or 16 bits, not the whole of it: agbcc
     /// narrows and scales a `u8` in one pair of shifts, `(i << 24) >> 22`
     /// for `(i as u8) * 4` (readable/index-fold-narrowed). Printed
     /// `u32::from(i as u8)` ([`index_text`]), one term: the same word.
     pub narrow: Option<u32>,
+}
+
+/// An index of an [`Indexed`]: a value of its block's, or a register's
+/// value coming into the block where no value of the block's reads it
+/// before the access (readable/index-fold-unread-register): `r1 = r2 *
+/// 68` in a loop's first block, `gSprites[r2]` blocks later. The printer
+/// names the register's local (`r2`), which holds that value there:
+/// [`flow_stepped`] takes only a register live into the block (so every
+/// write reaching it prints as the local's own), unwritten in it before
+/// the access, and only for a load's or store's address (which print
+/// where they are, so the read can't move past a write).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Leaf {
+    Val(ValueId),
+    Reg(u8),
+}
+
+impl Leaf {
+    /// The value, where it is one.
+    pub fn val(self) -> Option<ValueId> {
+        match self {
+            Leaf::Val(v) => Some(v),
+            Leaf::Reg(_) => None,
+        }
+    }
 }
 
 /// `i` (the printed [`Indexed::i`], an operand) as the index it is:
@@ -165,12 +194,16 @@ pub fn flow(
     out: impl Fn(usize, usize) -> Vec<(usize, After)>,
     slot: impl Fn(usize, usize) -> Option<i32>,
 ) -> Flow {
-    flow_stepped(maps, entry, blocks, out, slot, &Steps::default())
+    flow_stepped(maps, entry, blocks, out, slot, &Steps::default(), &[])
 }
 
 /// [`flow`], with the pointers `steps` names stepped beside a `for`'s
 /// variable: each read of one is an element ([`Flow::stepped`]), and an
 /// access through it, or it plus a constant, indexes that element.
+/// `named[b]` (bit `n` for rN; none past its end) are the registers
+/// whose local holds their value at block `b`'s start, as printed: an
+/// access's index may be one of them where the block doesn't read it
+/// before ([`Leaf::Reg`]; readable/index-fold-unread-register).
 pub fn flow_stepped(
     maps: &Maps,
     entry: u32,
@@ -178,6 +211,7 @@ pub fn flow_stepped(
     out: impl Fn(usize, usize) -> Vec<(usize, After)>,
     slot: impl Fn(usize, usize) -> Option<i32>,
     steps: &Steps,
+    named: &[u16],
 ) -> Flow {
     let t = &maps.types;
     let locals = maps.locals.get(&entry).map_or(&[][..], Vec::as_slice);
@@ -235,6 +269,8 @@ pub fn flow_stepped(
             };
             let insts = blocks[b];
             let known = Known::of(insts, facts[b]);
+            // The registers an access's index may name unread.
+            let unread = named.get(b).copied().unwrap_or(0);
             let mut vt: Vec<Option<At>> = vec![None; insts.len()];
             let mut pc = 0u32;
             let konst = |x: ValueId| match insts[x.index()].op {
@@ -261,7 +297,7 @@ pub fn flow_stepped(
                                 Indexed {
                                     base: v,
                                     at: at.clone(),
-                                    i: v,
+                                    i: Leaf::Val(v),
                                     s,
                                     c: 0,
                                     j: None,
@@ -283,7 +319,7 @@ pub fn flow_stepped(
                             _ => None,
                         };
                         if op == BinOp::Add
-                            && let Some(x) = index_of(insts, &vt, &known, ValueId(i as u32))
+                            && let Some(x) = index_of(insts, &vt, &known, ValueId(i as u32), 0, i)
                         {
                             value.insert((b, i), x);
                         }
@@ -323,7 +359,7 @@ pub fn flow_stepped(
                             },
                             _ => None,
                         };
-                        if let Some(x) = index_of(insts, &vt, &known, ValueId(i as u32)) {
+                        if let Some(x) = index_of(insts, &vt, &known, ValueId(i as u32), 0, i) {
                             value.insert((b, i), x);
                         }
                     }
@@ -333,7 +369,7 @@ pub fn flow_stepped(
                         } else if let Some(p) = &vt[addr.index()] {
                             access.insert((b, i), p.clone());
                             if let Some(x) = stepped_at(insts, &stepped, b, addr)
-                                .or_else(|| index_of(insts, &vt, &known, addr))
+                                .or_else(|| index_of(insts, &vt, &known, addr, unread, i))
                             {
                                 index.insert((b, i), x);
                             }
@@ -359,7 +395,7 @@ pub fn flow_stepped(
                         } else if let Some(p) = &vt[addr.index()] {
                             access.insert((b, i), p.clone());
                             if let Some(x) = stepped_at(insts, &stepped, b, addr)
-                                .or_else(|| index_of(insts, &vt, &known, addr))
+                                .or_else(|| index_of(insts, &vt, &known, addr, unread, i))
                             {
                                 index.insert((b, i), x);
                             }
@@ -513,7 +549,7 @@ fn indexed_at(insts: &[Inst], vt: &[Option<At>], addr: ValueId) -> Option<Indexe
     Some(Indexed {
         base,
         at: vt[base.index()].clone()?,
-        i,
+        i: Leaf::Val(i),
         s,
         c: c.wrapping_add(k).wrapping_sub(less),
         j: None,
@@ -525,9 +561,17 @@ fn indexed_at(insts: &[Inst], vt: &[Option<At>], addr: ValueId) -> Option<Indexe
 /// the sum further (`(i * 5 + j) * 8` is two indices, `(i * 4 - i) * 4`
 /// one step of 12; readable/index-fold); else [`indexed_at`]'s, whose
 /// index may be a sum of two (`(i + j) * 8`), its base peeled of the
-/// constants added to a typed pointer ([`peel`]).
-fn index_of(insts: &[Inst], vt: &[Option<At>], known: &Known, addr: ValueId) -> Option<Indexed> {
-    indexed_sum(insts, vt, known, addr)
+/// constants added to a typed pointer ([`peel`]). `regs` as
+/// [`affine`]'s, for the access at inst `at`.
+fn index_of(
+    insts: &[Inst],
+    vt: &[Option<At>],
+    known: &Known,
+    addr: ValueId,
+    regs: u16,
+    at: usize,
+) -> Option<Indexed> {
+    indexed_sum(insts, vt, known, addr, regs, at)
         .or_else(|| indexed_at(insts, vt, addr).map(|x| peel(insts, vt, x)))
 }
 
@@ -582,7 +626,10 @@ fn plus_const(insts: &[Inst], vt: &[Option<At>], v: ValueId) -> Option<(ValueId,
 /// down to the pointer. An untyped register read the block knows on the
 /// way in ([`reg_facts::Known`]; readable/index-fold-cross-block) is its
 /// constant, or its multiple of another register the block reads before
-/// `x` (`r6 = species << 2` in an earlier block: `species * 4`); a plain
+/// `x` (`r6 = species << 2` in an earlier block: `species * 4`), or of
+/// one of `regs` (bit `n` for rN) the block doesn't read before `x` nor
+/// write before inst `at`, the access: that register's value coming in
+/// ([`Leaf::Reg`]; readable/index-fold-unread-register). A plain
 /// copy or offset stays the register it is. A logical shift right of a
 /// shift left by 24 or 16 by less is a narrowed leaf scaled up
 /// (`(i << 24) >> 22` is `(i as u8) * 4`; readable/index-fold-narrowed):
@@ -595,7 +642,9 @@ fn affine(
     known: &Known,
     x: ValueId,
     depth: u32,
-) -> Option<reg_facts::Sum<(ValueId, u32)>> {
+    regs: u16,
+    at: usize,
+) -> Option<reg_facts::Sum<(Leaf, u32)>> {
     use armv4t::sem::ShiftType;
     let fact = |y: ValueId| known.fact(insts, y).filter(|_| vt[y.index()].is_none());
     let plain = |y: ValueId| match insts[y.index()].op {
@@ -603,12 +652,24 @@ fn affine(
         _ => None,
     };
     let pre = |y: ValueId| match insts[y.index()].op {
-        Op::Const(_) | Op::Pool(_) if vt[y.index()].is_some() => Some((0, vec![((y, 32), 1)])),
+        Op::Const(_) | Op::Pool(_) if vt[y.index()].is_some() => {
+            Some((0, vec![((Leaf::Val(y), 32), 1)]))
+        }
         Op::GetReg(_) => match fact(y)? {
             Fact::Const(k) => Some((k, Vec::new())),
             Fact::Lin { y: r, s, c } if s > 1 => {
-                let g = known.gets[usize::from(r)].filter(|g| g.index() < x.index())?;
-                Some((c, vec![((g, 32), s)]))
+                let leaf = match known.gets[usize::from(r)].filter(|g| g.index() < x.index()) {
+                    Some(g) => Leaf::Val(g),
+                    None if regs & 1 << r != 0
+                        && !insts[..at].iter().any(
+                            |i| matches!(i.op, Op::SetReg(q, _) if q.index() == usize::from(r)),
+                        ) =>
+                    {
+                        Leaf::Reg(r)
+                    }
+                    None => return None,
+                };
+                Some((c, vec![((leaf, 32), s)]))
             }
             Fact::Lin { .. } => None,
         },
@@ -639,7 +700,7 @@ fn affine(
                         && matches!(insts[h.index()].op, Op::Shift { kind: ShiftType::Lsl, v, amount }
                             if v == z && plain(amount) == Some(m)))
             });
-            let leaf = had.map_or((z, 32 - m), |w| (w, 32));
+            let leaf = had.map_or((Leaf::Val(z), 32 - m), |w| (Leaf::Val(w), 32));
             Some((0, vec![(leaf, 1 << (m - n))]))
         }
         _ => None,
@@ -656,7 +717,7 @@ fn affine(
         x,
         depth,
         &pre,
-        &|y| Some((0, vec![((y, 32), 1)])),
+        &|y| Some((0, vec![((Leaf::Val(y), 32), 1)])),
         &konst,
     )
 }
@@ -666,21 +727,30 @@ fn affine(
 /// values scaled up (by more than nothing, less than half the space),
 /// constants (readable/index-fold). [`element`] finds whether an array
 /// of such elements, and one inside it, is there.
-fn indexed_sum(insts: &[Inst], vt: &[Option<At>], known: &Known, addr: ValueId) -> Option<Indexed> {
-    let (c, terms) = affine(insts, vt, known, addr, 10)?;
+fn indexed_sum(
+    insts: &[Inst],
+    vt: &[Option<At>],
+    known: &Known,
+    addr: ValueId,
+    regs: u16,
+    at: usize,
+) -> Option<Indexed> {
+    let (c, terms) = affine(insts, vt, known, addr, 10, regs, at)?;
     let mut base = None;
     let mut idx = Vec::new();
-    for ((v, bits), s) in terms {
-        if vt[v.index()].is_some() && bits == 32 {
-            if s != 1 || base.is_some() {
+    for ((l, bits), s) in terms {
+        match l {
+            Leaf::Val(v) if vt[v.index()].is_some() && bits == 32 => {
+                if s != 1 || base.is_some() {
+                    return None;
+                }
+                base = Some(v);
+            }
+            Leaf::Val(v) if matches!(insts[v.index()].op, Op::Const(_) | Op::Pool(_)) => {
                 return None;
             }
-            base = Some(v);
-        } else {
-            if matches!(insts[v.index()].op, Op::Const(_) | Op::Pool(_)) || s as i32 <= 0 {
-                return None;
-            }
-            idx.push((v, bits, s));
+            _ if s as i32 <= 0 => return None,
+            _ => idx.push((l, bits, s)),
         }
     }
     let base = base?;
@@ -1333,7 +1403,7 @@ fields = [
         let f = flow(&m, 0x0800_0001, &[&b], |_, _| Vec::new(), |_, _| None);
         let p = |i: usize, w: u32| {
             let x = &f.index[&(0, i)];
-            assert_eq!(x.i, ValueId(1));
+            assert_eq!(x.i, Leaf::Val(ValueId(1)));
             pointer_indexed(&m.types, x, w, "p", "i", "").map(|(e, named)| {
                 assert!(named);
                 e
@@ -1390,7 +1460,7 @@ fields = [
         let f = flow(&m, 0x0800_0001, &[&b], |_, _| Vec::new(), |_, _| None);
         let a = |i: usize, global: bool| {
             let x = &f.value[&(0, i)];
-            assert_eq!(x.i, ValueId(1));
+            assert_eq!(x.i, Leaf::Val(ValueId(1)));
             address_indexed(&m.types, x, global, "p", "i", "")
         };
         assert_eq!(
@@ -1536,6 +1606,7 @@ fields = [
             |_, _| Vec::new(),
             |_, _| None,
             &steps,
+            &[],
         );
         let x = &f.stepped[&(0, 10)];
         assert_eq!(
@@ -1543,7 +1614,7 @@ fields = [
             Some("Ref::<t::Kirby>::new(r1).add(i).addr()")
         );
         let y = &f.index[&(0, 13)];
-        assert_eq!((y.base, y.i, y.c), (ValueId(10), ValueId(10), 2));
+        assert_eq!((y.base, y.i, y.c), (ValueId(10), Leaf::Val(ValueId(10)), 2));
         assert_eq!(
             pointer_indexed(&m.types, y, 2, "r1", "i", "")
                 .map(|(e, _)| e)
@@ -1660,19 +1731,28 @@ fields = [
             })
         };
         let x = &f.index[&(0, 14)];
-        assert_eq!((x.i, x.s, x.j), (ValueId(1), 40, Some((ValueId(2), 8))));
+        assert_eq!(
+            (x.i, x.s, x.j),
+            (Leaf::Val(ValueId(1)), 40, Some((Leaf::Val(ValueId(2)), 8)))
+        );
         assert_eq!(
             p(14, 2).as_deref(),
             Some("Ref::<[[t::Evo; 5]; 4]>::new(p).idx(i).idx(j).target()")
         );
-        assert_eq!((f.index[&(0, 19)].i, f.index[&(0, 19)].s), (ValueId(1), 12));
+        assert_eq!(
+            (f.index[&(0, 19)].i, f.index[&(0, 19)].s),
+            (Leaf::Val(ValueId(1)), 12)
+        );
         assert_eq!(
             p(19, 2).as_deref(),
             Some("Ref::<[t::Mon; 3]>::to(p, 0x2).idx(i).hp()")
         );
         // The base is the parameter, not its sum with 0x10.
         let x = &f.index[&(0, 24)];
-        assert_eq!((x.base, x.i, x.s, x.c), (ValueId(20), ValueId(2), 1, 0x10));
+        assert_eq!(
+            (x.base, x.i, x.s, x.c),
+            (ValueId(20), Leaf::Val(ValueId(2)), 1, 0x10)
+        );
         assert_eq!(
             p(24, 1).as_deref(),
             Some("Ref::<t::Blender>::new(p).name().idx(i)")
@@ -1681,6 +1761,66 @@ fields = [
         let mut x = f.index[&(0, 24)].clone();
         x.c = 0;
         assert_eq!(pointer_indexed(&m.types, &x, 4, "p", "i", ""), None);
+    }
+
+    #[test]
+    fn an_index_the_block_does_not_read_is_its_register() {
+        let m = table_maps();
+        // Block 0: r6 = r1 * 12, before the loop.
+        let b0 = [
+            inst(Op::Insn(0x0800_0000)),
+            inst(Op::GetReg(Reg(1))),
+            inst(Op::Const(12)),
+            inst(Op::Bin(BinOp::Mul, ValueId(1), ValueId(2))),
+            inst(Op::SetReg(Reg(6), ValueId(3))),
+            inst(Op::Exit(Exit::Jump(ValueId(1)))),
+        ];
+        // Block 1: gMons[r1].hp as r6 + gMons + 2; r1 itself unread.
+        let b1 = [
+            inst(Op::Insn(0x0800_0010)),
+            inst(Op::GetReg(Reg(6))),
+            inst(Op::Const(0x0300_0202)),
+            inst(Op::Bin(BinOp::Add, ValueId(1), ValueId(2))),
+            inst(Op::Load {
+                width: Width::Half,
+                addr: ValueId(3),
+            }),
+            inst(Op::Exit(Exit::Jump(ValueId(1)))),
+        ];
+        let out = |b: usize, _| match b {
+            0 => vec![(1, After::Jump)],
+            _ => Vec::new(),
+        };
+        let run = |b1: &[Inst], named: &[u16]| {
+            flow_stepped(
+                &m,
+                0x0800_0001,
+                &[&b0, b1],
+                out,
+                |_, _| None,
+                &Steps::default(),
+                named,
+            )
+        };
+        // r1 named at block 1's start: the index is its value coming in.
+        let f = run(&b1, &[0, 1 << 1]);
+        let x = &f.index[&(1, 4)];
+        assert_eq!((x.i, x.s), (Leaf::Reg(1), 12));
+        assert_eq!(
+            pointer_indexed(&m.types, x, 2, "p", "r1", "")
+                .map(|e| e.0)
+                .as_deref(),
+            Some("Ref::<[t::Mon; 3]>::to(p, 0x2).idx(r1).hp()")
+        );
+        // Not named (not live there): no index by it.
+        let f = run(&b1, &[0, 0]);
+        assert!(f.index.get(&(1, 4)).is_none_or(|x| x.s != 12));
+        // Written in the block before the access: its local no longer
+        // holds what came in.
+        let mut w = b1.to_vec();
+        w.insert(4, inst(Op::SetReg(Reg(1), ValueId(2))));
+        let f = run(&w, &[0, 1 << 1]);
+        assert!(f.index.get(&(1, 5)).is_none_or(|x| x.s != 12));
     }
 
     #[test]
@@ -1729,7 +1869,10 @@ fields = [
         };
         let f = flow(&m, 0x0800_0001, &[&b0, &b1], out, |_, _| None);
         let x = &f.index[&(1, 11)];
-        assert_eq!((x.i, x.s, x.j), (ValueId(2), 40, Some((ValueId(3), 8))));
+        assert_eq!(
+            (x.i, x.s, x.j),
+            (Leaf::Val(ValueId(2)), 40, Some((Leaf::Val(ValueId(3)), 8)))
+        );
         assert_eq!(
             pointer_indexed(&m.types, x, 2, "p", "i", "j")
                 .map(|e| e.0)
@@ -1787,7 +1930,7 @@ fields = [
         ];
         let f = flow(&m, 0x0800_0001, &[&b], |_, _| Vec::new(), |_, _| None);
         let x = &f.index[&(0, 10)];
-        assert_eq!((x.i, x.s, x.narrow), (ValueId(1), 12, Some(8)));
+        assert_eq!((x.i, x.s, x.narrow), (Leaf::Val(ValueId(1)), 12, Some(8)));
         let i = index_text(x, "r1");
         assert_eq!(i, "u32::from(r1 as u8)");
         assert_eq!(
@@ -1822,6 +1965,6 @@ fields = [
         ];
         let f = flow(&m, 0x0800_0001, &[&b2], |_, _| Vec::new(), |_, _| None);
         let x = &f.index[&(0, 13)];
-        assert_eq!((x.i, x.s, x.narrow), (ValueId(4), 12, None));
+        assert_eq!((x.i, x.s, x.narrow), (Leaf::Val(ValueId(4)), 12, None));
     }
 }
