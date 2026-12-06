@@ -4841,3 +4841,4 @@
 {"at":"2026-12-06T11:34:16Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"merge/quack-lane1-native-lift-mod-run-ab","text":"Merge main on quack lane 1: on main"}
 {"at":"2026-12-06T11:34:16Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"native/lift-mod-run-ab","text":"lift-mod-run compares a mod with its switch flipped: on main"}
 {"at":"2026-12-06T11:45:52Z","actor":"loop","tag":"c74ecb57","host":"quack","cmd":"done","id":"readable/index-fold-narrowed","text":"A u8 index narrowed and scaled at once prints as .idx(): done"}
+{"at":"2026-12-06T11:52:27Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/index-fold-narrowed","text":"A u8 index narrowed and scaled at once prints as .idx(): on main"}
