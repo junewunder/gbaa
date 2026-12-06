@@ -383,15 +383,22 @@
       "check": "recorded",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "8ab79407",
-        "session": "8ab79407-e393-434b-b631-938bdbf5c11c",
-        "host": "quack",
-        "pid": 2350082,
-        "start": "37640661",
-        "at": "2026-12-06T02:17:51Z",
+        "at": "2026-12-06T04:22:50Z",
+        "evidence": "All on merged head 7e69858c (main 532eea67 in): just lift-check passed, 48/48 programs 0 differences, every planted fault (94) and planted hard hole (2) caught; c-chain-gcc sp_accesses_escaping_slot 4->0, bank_sp_calls 4->3 (frame_, move_body, draw_body frameless), sp_accesses_callers_frame 0 on every C row, bars lowered (c-chain-agbcc sp_arith_exact raised 0->1: AgbMain is sp-exact); lift-metrics 0 over/0 under. Metroid: just lift builds, route-check --native units/metroid-native.toml pass, 2700 frames 0 differences, 20 fns take saN. just check exit 0.",
         "branch": "unit/readable/lift-stack-args",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T04:22:50Z",
+          "by": "8ab79407",
+          "host": "quack",
+          "pid": 2350082,
+          "start": "37640661",
+          "beats": true,
+          "session": "8ab79407-e393-434b-b631-938bdbf5c11c",
+          "lane": "quack/3"
+        }
       },
       "round": "2026-12-06T02:17:51Z"
     },
