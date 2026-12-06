@@ -647,6 +647,15 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 180
+    },
+    {
+      "id": "readable/early-returns",
+      "title": "Early returns, if-chains and loops keep C's shape",
+      "detail": "A break 'b to a block that only stores and returns prints as a return in place (TrySelectRibbonUp: three labelled blocks for two early returns; HandleInputChooseMove: 22 labels); an if-chain stays an if-chain, not a range match (TrySelectRibbonUp's match on 0x19..=0xffffffff / 0..=8 / _); a bottom-tested 'l: loop with one exit prints as while or for, without the redundant continue/break tail (ResetConditionSparkleSprites, Task_AnimateCardFlipUp, CountAliveMonsInBattle's for with a continue/break). Metrics: labels and compiler_shapes. Done when that count falls on Emerald, Metroid (held out) does not rise, the lift builds and both native route checks pass. Found in the {unit:readable/pass} read of 2026-12-06 (ten functions at a3acc104).",
+      "check": "recorded",
+      "needs": ["readable/score-new-kinds"],
+      "uses": ["heavy"],
+      "minMinutes": 180
     }
   ]
 }
