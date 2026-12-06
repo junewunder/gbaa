@@ -5385,19 +5385,8 @@
         "by": "95ba603c",
         "at": "2026-12-06T08:05:36Z",
         "evidence": "Merged head ce9ca36e (main merged; lifter changed, so rerun there). just check: pass. lift-mod-run Mirror walk-speed: pass (1337 of 3000 frames differ), fn-check ran: KirbyGroundAccel differs from its lift (the edit), xspeed 332 lift, 664 cut. Metroid energy: pass (895 of 2700), fn-check: SamusInit maxEnergy 99 lift, 45 cut. Both cuts re-cut (stale vs today's lift; mods repo 1f8aa95, 7f85a9f). Fixes: fn-check keeps callees' lift shapes, cut carries file items, --cut leaves callees' Ref params untyped as the mod build does, four-register cut named. No separate review subagent (loop reviews).",
-        "branch": "unit/native/cut-callee-shapes",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-06T08:05:36Z",
-          "by": "95ba603c",
-          "host": "quack",
-          "pid": 2348157,
-          "start": "37639136",
-          "beats": true,
-          "session": "95ba603c-4394-41af-8f57-a09c9e68c4ea",
-          "lane": "quack/1"
-        },
-        "pushed": true
+        "landed": "2026-12-06T08:14:00Z"
       },
       "notes": [
         {
@@ -5410,8 +5399,7 @@
           "by": "d88dc2ac",
           "text": "Mirror's cpu-kirbys-off cut (sub_080332BC) hits this 7 times. Also: Replacement::of copies only the fn, so a file-level const in the cut is 'not found' in fn-check (the mod build sees it). Carry the file's other items along (docs/research/mirror-cpu-kirbys-off.md, hurt 3)."
         }
-      ],
-      "round": "2026-11-28T04:43:55Z"
+      ]
     },
     {
       "id": "native/lift-find-on-route",
