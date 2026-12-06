@@ -55,6 +55,16 @@ struct Param {
 /// `[from, to)` of `t` split at its top-level commas: each piece's bytes,
 /// as written (spaces kept).
 pub(super) fn split_top(t: &str, from: usize, to: usize) -> Vec<(usize, usize)> {
+    split(t, from, to, false)
+}
+
+/// [`split_top`] of a signature's parameter list, whose `<…>` are a
+/// type's (`ctx: Lent<'_, t::Ctx>` is one parameter).
+fn split_params(t: &str, from: usize, to: usize) -> Vec<(usize, usize)> {
+    split(t, from, to, true)
+}
+
+fn split(t: &str, from: usize, to: usize, angles: bool) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut d = 0i32;
     let mut s = from;
@@ -62,6 +72,8 @@ pub(super) fn split_top(t: &str, from: usize, to: usize) -> Vec<(usize, usize)> 
         match c {
             b'(' | b'[' | b'{' => d += 1,
             b')' | b']' | b'}' => d -= 1,
+            b'<' if angles => d += 1,
+            b'>' if angles && (i == 0 || t.as_bytes()[from + i - 1] != b'-') => d -= 1,
             b',' if d == 0 => {
                 out.push((s, from + i));
                 s = from + i + 1;
@@ -225,7 +237,7 @@ pub fn lift(out: &mut [(u32, String)], skip: &BTreeSet<u32>) -> Typed {
         let Some((list, body)) = definition(t, *k) else {
             continue;
         };
-        let items = split_top(t, list.0, list.1);
+        let items = split_params(t, list.0, list.1);
         // Each `u32` parameter by name.
         let mut by_name: BTreeMap<&str, (usize, bool, (usize, usize))> = BTreeMap::new();
         for (i, &(s, e)) in items.iter().enumerate() {
@@ -310,7 +322,7 @@ pub fn lift(out: &mut [(u32, String)], skip: &BTreeSet<u32>) -> Typed {
             continue;
         }
         let want = definition(&out[p.text].1, p.key)
-            .map(|(l, _)| split_top(&out[p.text].1, l.0, l.1).len());
+            .map(|(l, _)| split_params(&out[p.text].1, l.0, l.1).len());
         let mut plan = Some(Vec::new());
         for (ti, k, args) in &calls {
             if *k != p.key {
@@ -422,7 +434,7 @@ pub fn rebound(t: &str) -> u64 {
             if let Some(open) = rest.find('(')
                 && let Some(close) = close_paren(rest, open)
             {
-                for (s, e) in split_top(rest, open + 1, close) {
+                for (s, e) in split_params(rest, open + 1, close) {
                     if let Some((p, _)) = u32_param(&rest[s..e]) {
                         params.push(p);
                     }
@@ -541,6 +553,26 @@ mod tests {
             o[1],
             "pub fn f_00000020(g: &mut Game) -> () {\n    let node: Ref<t::Node> = Ref::new(4);\n    f_00000010(g, 0, node);\n}\n"
         );
+        assert_eq!(rebound(&o[0]), 0);
+    }
+
+    #[test]
+    fn a_lent_parameter_is_one_parameter() {
+        // `Lent<'_, t::Ctx>`'s comma splits no parameter.
+        let callee = "pub fn f_00000010(g: &mut Game, _: u32, ctx: Lent<'_, t::Ctx>, b: u32) -> () {\n    let b: Ref<t::Ball> = Ref::new(b);\n    g.set_bits(b.left(), 1);\n}\n";
+        let caller = "pub fn f_00000020(g: &mut Game, ctx: Lent<'_, t::Ctx>) -> () {\n    f_00000010(g, 0, ctx, 4);\n}\n";
+        let (o, t) = run(&[(0x10, callee), (0x20, caller)]);
+        assert_eq!(t.params, 1);
+        assert_eq!(
+            o[0],
+            "pub fn f_00000010(g: &mut Game, _: u32, ctx: Lent<'_, t::Ctx>, b: Ref<t::Ball>) -> () {\n    g.set_bits(b.left(), 1);\n}\n"
+        );
+        assert!(
+            o[1].contains("f_00000010(g, 0, ctx, Ref::new(4));"),
+            "{}",
+            o[1]
+        );
+        assert_eq!(rebound(callee), 1);
         assert_eq!(rebound(&o[0]), 0);
     }
 
