@@ -456,13 +456,25 @@
       "detail": "Found by {unit:readable/register-split}: once a register's webs are named from DWARF, a C pointer such as buffer prints as a u32 register local while its per-block copies (let buffer_copy: Ref<u8> = Ref::new(buffer)) carry the type; ref_binds counts no Ref made through a copy. pret-score's untyped_ptrs rose on Emerald 964 to 1031 (Metroid 162 to 185) and ptr_copies 32142 to 32584. Type the register local from its copies' Refs (one type), so the copies fold. Done when untyped_ptrs and ptr_copies fall on Emerald, Metroid doesn't rise, both native routes pass.",
       "needs": ["readable/register-split"],
       "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "2b588567",
+        "session": "2b588567-2e7e-4aff-9e77-0f0179afafa7",
+        "host": "quack",
+        "pid": 2350082,
+        "start": "37640661",
+        "at": "2026-12-06T07:48:27Z",
+        "branch": "unit/readable/ref-through-copies",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-06T03:30:42Z",
           "by": "ada09fdd",
           "text": "From register-split (927c5450): splitting webs raised pret-score's integers-where-C-has-a-pointer (Emerald 964->1032, Metroid 166->189) and pointer copies (+445): split webs that copy a Ref stay u32. A/B recipe: memory/lift-naming-ab.md."
         }
-      ]
+      ],
+      "round": "2026-12-06T07:48:27Z"
     },
     {
       "id": "readable/lift-unread-entry-copies",
