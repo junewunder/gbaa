@@ -442,15 +442,22 @@
       "needs": ["readable/index-fold"],
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "e4936525",
-        "session": "e4936525-e45c-4474-ba52-d8421054b613",
-        "host": "quack",
-        "pid": 2350082,
-        "start": "37640661",
-        "at": "2026-12-06T04:33:59Z",
+        "at": "2026-12-06T05:58:58Z",
+        "evidence": "At 35b6574c (main e0e647dd merged, unchanged since): pret-score on fresh lifts vs main's lifts, same counter: raw/built-address loads/stores Emerald 23738 -> 23235, Metroid (held out) 5087 -> 5047; ptr_copies rose +150/+17 (let task_id = r8: a register read now used by several .idx()). route-check --native on those lifts passes: Emerald 5400 frames, Metroid 2700, 0 differences. New tests a_scaled_register_is_known_in_the_next_block, a_scale_set_in_an_earlier_block_indexes; just check passes. Rest split: {unit:readable/index-fold-unread-register} (index register unread in the using block, the bulk), {unit:readable/index-fold-narrowed}.",
         "branch": "unit/readable/index-fold-cross-block",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T05:58:58Z",
+          "by": "e4936525",
+          "host": "quack",
+          "pid": 2350082,
+          "start": "37640661",
+          "beats": true,
+          "session": "e4936525-e45c-4474-ba52-d8421054b613",
+          "lane": "quack/3"
+        }
       },
       "round": "2026-12-06T04:33:59Z"
     },

@@ -4783,3 +4783,4 @@
 {"at":"2026-12-06T05:40:33Z","actor":"loop","tag":"21a1973a","host":"quack","cmd":"done","id":"readable/switch-case-names","text":"Switch arms name their cases by the value's enum: done"}
 {"at":"2026-12-06T05:47:18Z","actor":"loop","tag":"manual","host":"quack","cmd":"reopen","id":"readable/switch-case-names","text":"Switch arms name their cases by the value's enum: back to ready: the loop's review asked for fixes","reason":"review-fix","round":1}
 {"at":"2026-12-06T05:47:24Z","actor":"loop","tag":"95ba603c","host":"quack","cmd":"claim","id":"native/cut-callee-shapes","text":"A cut's calls build in fn-check's lift too: claimed (picking up after eb1ac2ec)"}
+{"at":"2026-12-06T05:58:58Z","actor":"loop","tag":"e4936525","host":"quack","cmd":"done","id":"readable/index-fold-cross-block","text":"A scaled index from another block prints as .idx(): done"}
