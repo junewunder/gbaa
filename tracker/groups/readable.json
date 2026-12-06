@@ -276,6 +276,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-06T06:37:28Z",
+          "by": "06a89879",
+          "text": "Tip 33a8818b merges main a3acc104 (lifter change) after all checks passed at c33ae441/5a5f8697. Only the reruns on the tip are left. mods/metroid/lift-bars.toml is stale vs main itself (10 metrics over on main too): compare Metroid's metrics.toml with main's lift, not the bars."
+        },
+        {
           "at": "2026-12-06T04:28:21Z",
           "by": "manual",
           "text": "The loop's review asked for fixes before landing (all on the card): - The card's 'Done when' checks were not run on the branch as it stands. The Evidence says `just lift-check` and Metroid's `route-check --native --dense` on units/metroid-native.toml passed only at 6edf4402. Tha…"
