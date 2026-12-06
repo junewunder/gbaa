@@ -550,6 +550,7 @@
       "check": "recorded",
       "needs": ["readable/index-fold-cross-block"],
       "uses": ["heavy"],
+      "minMinutes": 180,
       "record": {
         "state": "claimed",
         "by": "059b0244",
