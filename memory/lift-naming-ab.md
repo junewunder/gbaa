@@ -26,3 +26,6 @@ What readable/register-split learned (quack, 2026-11-29).
 - Both native route checks in one job (`bash script` under `just long start NAME --mem 14G`): Metroid's
   lift, build, play build and route 4 min, Emerald's build 7 min and route 2 min on quack, given a fresh
   Emerald lift.
+- **agbcc's register copy is `adds rD, rS, #0`**: in the IR an `Adc { b: Const(0), c: Bit(false) }`, not a
+  bare `GetReg`. A pass following a value back through registers must see through it (readable/switch-case-names
+  missed every enum parameter until it did); `lsl #24; lsr/asr #24` is its byte narrowing.
