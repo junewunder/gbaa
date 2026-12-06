@@ -611,6 +611,15 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 180
+    },
+    {
+      "id": "readable/names-in-range",
+      "title": "A debug-info name sits only on the value it names",
+      "detail": "A DWARF name covers a register only over its location range; the lift keeps it after the register is reused, so names lie: Task_AnimateCardFlipUp's cardTop = v23 >> 16 is C's var, r9 is cardBottom then sData, l8 = cardTop before cardTop is set; CalculateMonStats' let hp_ev = r4 passes the attack stat's address, hpIV = species << 3. Give a name only to the values in its range; outside, a vN or the name of what the value is. A wrong name is worse than none (june, 2026-12-06). Metric: names_off_line. Done when that count falls on Emerald, Metroid (held out) does not rise, the lift builds and both native route checks pass. Found in the {unit:readable/pass} read of 2026-12-06 (ten functions at a3acc104).",
+      "check": "recorded",
+      "needs": ["readable/score-new-kinds"],
+      "uses": ["heavy"],
+      "minMinutes": 180
     }
   ]
 }
