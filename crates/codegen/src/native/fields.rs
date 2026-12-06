@@ -26,7 +26,10 @@
 //!   too (`.idx(i).idx(j)`, C's `gEvolutionTable[species][i]`;
 //!   readable/index-fold). The sum is followed through subtracts as well
 //!   (`(i << 3) - i`) and the constants added to `p` print in the path,
-//!   not on `p`.
+//!   not on `p`. A register the sum reads that an earlier block set to a
+//!   constant, or to a multiple of another register this block reads
+//!   (`r6 = species << 2` before a loop), counts as that
+//!   ([`super::reg_facts`]; readable/index-fold-cross-block).
 //!   A word a frame's local slot holds ([`super::frame`]) is what every
 //!   store to the slot stored.
 //! - **Joins.** Over the function's blocks, forwards: a register is
@@ -49,6 +52,7 @@ use std::collections::BTreeMap;
 use analysis::ir::{BinOp, Inst, Op, ValueId};
 use armv4t::sem::Width;
 
+use super::reg_facts::{self, Fact, Known};
 use crate::names::{Home, Local};
 use crate::types::{Step, Ty, Types};
 
@@ -197,6 +201,9 @@ pub fn flow_stepped(
     let mut index = BTreeMap::new();
     let mut value = BTreeMap::new();
     let mut stepped = BTreeMap::new();
+    // What each block's registers hold on the way in, as sums of each
+    // other (readable/index-fold-cross-block).
+    let facts = reg_facts::flow(blocks, &out, &steps.skip);
     for round in 0.. {
         let mut changed = false;
         access.clear();
@@ -208,6 +215,7 @@ pub fn flow_stepped(
                 continue;
             };
             let insts = blocks[b];
+            let known = Known::of(insts, facts[b]);
             let mut vt: Vec<Option<At>> = vec![None; insts.len()];
             let mut pc = 0u32;
             let konst = |x: ValueId| match insts[x.index()].op {
@@ -255,7 +263,7 @@ pub fn flow_stepped(
                             _ => None,
                         };
                         if op == BinOp::Add
-                            && let Some(x) = index_of(insts, &vt, ValueId(i as u32))
+                            && let Some(x) = index_of(insts, &vt, &known, ValueId(i as u32))
                         {
                             value.insert((b, i), x);
                         }
@@ -295,7 +303,7 @@ pub fn flow_stepped(
                             },
                             _ => None,
                         };
-                        if let Some(x) = index_of(insts, &vt, ValueId(i as u32)) {
+                        if let Some(x) = index_of(insts, &vt, &known, ValueId(i as u32)) {
                             value.insert((b, i), x);
                         }
                     }
@@ -305,7 +313,7 @@ pub fn flow_stepped(
                         } else if let Some(p) = &vt[addr.index()] {
                             access.insert((b, i), p.clone());
                             if let Some(x) = stepped_at(insts, &stepped, b, addr)
-                                .or_else(|| index_of(insts, &vt, addr))
+                                .or_else(|| index_of(insts, &vt, &known, addr))
                             {
                                 index.insert((b, i), x);
                             }
@@ -331,7 +339,7 @@ pub fn flow_stepped(
                         } else if let Some(p) = &vt[addr.index()] {
                             access.insert((b, i), p.clone());
                             if let Some(x) = stepped_at(insts, &stepped, b, addr)
-                                .or_else(|| index_of(insts, &vt, addr))
+                                .or_else(|| index_of(insts, &vt, &known, addr))
                             {
                                 index.insert((b, i), x);
                             }
@@ -497,8 +505,9 @@ fn indexed_at(insts: &[Inst], vt: &[Option<At>], addr: ValueId) -> Option<Indexe
 /// one step of 12; readable/index-fold); else [`indexed_at`]'s, whose
 /// index may be a sum of two (`(i + j) * 8`), its base peeled of the
 /// constants added to a typed pointer ([`peel`]).
-fn index_of(insts: &[Inst], vt: &[Option<At>], addr: ValueId) -> Option<Indexed> {
-    indexed_sum(insts, vt, addr).or_else(|| indexed_at(insts, vt, addr).map(|x| peel(insts, vt, x)))
+fn index_of(insts: &[Inst], vt: &[Option<At>], known: &Known, addr: ValueId) -> Option<Indexed> {
+    indexed_sum(insts, vt, known, addr)
+        .or_else(|| indexed_at(insts, vt, addr).map(|x| peel(insts, vt, x)))
 }
 
 /// `x` with its base the typed pointer the base adds constants to (`p`
@@ -547,71 +556,42 @@ fn plus_const(insts: &[Inst], vt: &[Option<At>], v: ValueId) -> Option<(ValueId,
 /// `x` as a constant plus values scaled by constants, `(c, [(leaf,
 /// s)…])`, through adds, subtracts (Thumb's `a + !b + 1` too), shifts
 /// left and multiplies by constants, `depth` deep: `((i << 3) - i) << 2`
-/// is `i * 28`. A typed constant is a leaf, not a number; a typed
-/// pointer's sums are followed like any other's, down to the pointer.
-/// The same leaf's scales are summed; `None` past four leaves.
+/// is `i * 28` ([`reg_facts::affine_by`]). A typed constant is a leaf,
+/// not a number; a typed pointer's sums are followed like any other's,
+/// down to the pointer. An untyped register read the block knows on the
+/// way in ([`reg_facts::Known`]; readable/index-fold-cross-block) is its
+/// constant, or its multiple of another register the block reads before
+/// `x` (`r6 = species << 2` in an earlier block: `species * 4`); a plain
+/// copy or offset stays the register it is. The same leaf's scales are
+/// summed; `None` past four leaves.
 fn affine(
     insts: &[Inst],
     vt: &[Option<At>],
+    known: &Known,
     x: ValueId,
     depth: u32,
 ) -> Option<(u32, Vec<(ValueId, u32)>)> {
-    let leaf = Some((0, vec![(x, 1)]));
-    if depth == 0 {
-        return leaf;
-    }
-    let lin = |y: ValueId| affine(insts, vt, y, depth - 1);
-    let konst = |y: ValueId| match insts[y.index()].op {
-        Op::Const(c) | Op::Pool(c) => Some(c),
+    let fact = |y: ValueId| known.fact(insts, y).filter(|_| vt[y.index()].is_none());
+    let pre = |y: ValueId| match insts[y.index()].op {
+        Op::Const(_) | Op::Pool(_) if vt[y.index()].is_some() => Some((0, vec![(y, 1)])),
+        Op::GetReg(_) => match fact(y)? {
+            Fact::Const(k) => Some((k, Vec::new())),
+            Fact::Lin { y: r, s, c } if s > 1 => {
+                let g = known.gets[usize::from(r)].filter(|g| g.index() < x.index())?;
+                Some((c, vec![(g, s)]))
+            }
+            Fact::Lin { .. } => None,
+        },
         _ => None,
     };
-    let sum = |a: ValueId, b: ValueId, neg: bool| {
-        let (ca, mut ta) = lin(a)?;
-        let (cb, tb) = lin(b)?;
-        let m = if neg { u32::MAX } else { 1 };
-        for (l, s) in tb {
-            match ta.iter_mut().find(|(k, _)| *k == l) {
-                Some((_, t)) => *t = t.wrapping_add(s.wrapping_mul(m)),
-                None => ta.push((l, s.wrapping_mul(m))),
-            }
-        }
-        ta.retain(|&(_, s)| s != 0);
-        (ta.len() <= 4).then_some((ca.wrapping_add(cb.wrapping_mul(m)), ta))
+    let konst = |y: ValueId| match insts[y.index()].op {
+        Op::Const(c) | Op::Pool(c) => Some(c),
+        _ => match fact(y)? {
+            Fact::Const(k) => Some(k),
+            Fact::Lin { .. } => None,
+        },
     };
-    let scale = |y: ValueId, k: u32| {
-        let (c, t) = lin(y)?;
-        let t: Vec<_> = t
-            .into_iter()
-            .map(|(l, s)| (l, s.wrapping_mul(k)))
-            .filter(|&(_, s)| s != 0)
-            .collect();
-        Some((c.wrapping_mul(k), t))
-    };
-    match insts[x.index()].op {
-        Op::Const(_) | Op::Pool(_) if vt[x.index()].is_some() => leaf,
-        Op::Const(c) | Op::Pool(c) => Some((c, Vec::new())),
-        Op::Bin(BinOp::Add, a, b) => sum(a, b, false),
-        Op::Bin(BinOp::Sub, a, b) => sum(a, b, true),
-        Op::Adc { a, b, c } => match (&insts[c.index()].op, &insts[b.index()].op) {
-            (Op::Bit(false), _) => sum(a, b, false),
-            (Op::Bit(true), &Op::Not(z)) => sum(a, z, true),
-            _ => leaf,
-        },
-        Op::Shift {
-            kind: armv4t::sem::ShiftType::Lsl,
-            v,
-            amount,
-        } => match konst(amount) {
-            Some(n) if n & 0xff < 32 => scale(v, 1 << (n & 0xff)),
-            _ => leaf,
-        },
-        Op::Bin(BinOp::Mul, a, b) => match (konst(a), konst(b)) {
-            (_, Some(k)) => scale(a, k),
-            (Some(k), _) => scale(b, k),
-            _ => leaf,
-        },
-        _ => leaf,
-    }
+    reg_facts::affine_by(insts, x, depth, &pre, &|y| Some((0, vec![(y, 1)])), &konst)
 }
 
 /// `addr` as `base + i * s + c`, or `base + i * s + j * s2 + c` (`s >
@@ -619,8 +599,8 @@ fn affine(
 /// values scaled up (by more than nothing, less than half the space),
 /// constants (readable/index-fold). [`element`] finds whether an array
 /// of such elements, and one inside it, is there.
-fn indexed_sum(insts: &[Inst], vt: &[Option<At>], addr: ValueId) -> Option<Indexed> {
-    let (c, terms) = affine(insts, vt, addr, 10)?;
+fn indexed_sum(insts: &[Inst], vt: &[Option<At>], known: &Known, addr: ValueId) -> Option<Indexed> {
+    let (c, terms) = affine(insts, vt, known, addr, 10)?;
     let mut base = None;
     let mut idx = Vec::new();
     for (v, s) in terms {
@@ -1631,5 +1611,69 @@ fields = [
         let mut x = f.index[&(0, 24)].clone();
         x.c = 0;
         assert_eq!(pointer_indexed(&m.types, &x, 4, "p", "i", ""), None);
+    }
+
+    #[test]
+    fn a_scale_set_in_an_earlier_block_indexes() {
+        let m = table_maps();
+        let lsl = |v: u32, n: u32| {
+            inst(Op::Shift {
+                kind: armv4t::sem::ShiftType::Lsl,
+                v: ValueId(v),
+                amount: ValueId(n),
+            })
+        };
+        let add = |a: u32, b: u32| inst(Op::Bin(BinOp::Add, ValueId(a), ValueId(b)));
+        // Block 0: r6 = r1 << 2, before the loop.
+        let b0 = [
+            inst(Op::Insn(0x0800_0000)),
+            inst(Op::GetReg(Reg(1))),
+            inst(Op::Const(2)),
+            lsl(1, 2),
+            inst(Op::SetReg(Reg(6), ValueId(3))),
+            inst(Op::Exit(Exit::Jump(ValueId(1)))),
+        ];
+        // Block 1: gEvos[r1][r2].target as (r2 << 3) + ((r6 + r1) << 3)
+        // + gEvos + 4; r6 alone has no index it is a multiple of here.
+        let b1 = [
+            inst(Op::Insn(0x0800_0010)),
+            inst(Op::GetReg(Reg(6))),
+            inst(Op::GetReg(Reg(1))),
+            inst(Op::GetReg(Reg(2))),
+            add(1, 2),
+            inst(Op::Const(3)),
+            lsl(4, 5),
+            lsl(3, 5),
+            add(7, 6),
+            inst(Op::Const(0x0300_0104)),
+            add(8, 9),
+            inst(Op::Load {
+                width: Width::Half,
+                addr: ValueId(10),
+            }),
+            inst(Op::Exit(Exit::Jump(ValueId(1)))),
+        ];
+        let out = |b: usize, _| match b {
+            0 => vec![(1, After::Jump)],
+            _ => Vec::new(),
+        };
+        let f = flow(&m, 0x0800_0001, &[&b0, &b1], out, |_, _| None);
+        let x = &f.index[&(1, 11)];
+        assert_eq!((x.i, x.s, x.j), (ValueId(2), 40, Some((ValueId(3), 8))));
+        assert_eq!(
+            pointer_indexed(&m.types, x, 2, "p", "i", "j")
+                .map(|e| e.0)
+                .as_deref(),
+            Some("Ref::<[[t::Evo; 5]; 4]>::to(p, 0x4).idx(i).idx(j).target()")
+        );
+        // A loop back that changes r1 ends what r6 is.
+        let out = |_, _| vec![(1, After::Jump)];
+        let b1_loop = {
+            let mut b = b1.to_vec();
+            b.insert(11 + 1, inst(Op::SetReg(Reg(1), ValueId(3))));
+            b
+        };
+        let f = flow(&m, 0x0800_0001, &[&b0, &b1_loop], out, |_, _| None);
+        assert!(f.index.get(&(1, 11)).is_none_or(|x| x.s != 40));
     }
 }
