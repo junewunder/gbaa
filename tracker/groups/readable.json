@@ -257,15 +257,22 @@
       "needs": ["native/fnref-dense-keys-left"],
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "review",
         "by": "06a89879",
-        "session": "06a89879-89fd-4db6-99b6-d459f350342a",
-        "host": "quack",
-        "pid": 2348625,
-        "start": "37639667",
-        "at": "2026-12-06T04:28:27Z",
+        "at": "2026-12-06T06:37:26Z",
+        "evidence": "At c33ae441 (main e0e647dd merged + verifier's mirror fix: field from ram_canon) just lift-check passed (c-list-agbcc/gcc fn_keys_left, fn_words_not_proven, rom_static_fn_keys 4->0; no other bar changed); just check passed at 5a5f8697 (rustfmt). Metroid at c33ae441: guest-pc + dense lifts, route-check --native --dense units/metroid-native.toml pass 2700 frames 0 diffs; metrics.toml byte-identical to main e0e647dd's (fn_keys_left 152): no higher. Verifier subagent ae21d5f9: PASS. NOT YET rerun: main a3acc104 (index-fold-cross-block, lifter) merged at 33a8818b; session hit its 2h limit. Rerun lift-check, just check, Metroid dense route (memory/metroid-native-route-run.md) on the tip.",
         "branch": "unit/readable/fnref-struct-fields",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T06:37:26Z",
+          "by": "06a89879",
+          "host": "quack",
+          "pid": 2348625,
+          "start": "37639667",
+          "beats": true,
+          "session": "06a89879-89fd-4db6-99b6-d459f350342a",
+          "lane": "quack/2"
+        }
       },
       "notes": [
         {

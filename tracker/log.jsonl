@@ -4787,3 +4787,4 @@
 {"at":"2026-12-06T05:59:03Z","actor":"loop","tag":"e4936525","host":"quack","cmd":"edit","id":"readable/index-fold-unread-register","text":"An index from another block indexes where it isn't read: edited (add-needs)"}
 {"at":"2026-12-06T06:10:03Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/index-fold-cross-block","text":"A scaled index from another block prints as .idx(): on main"}
 {"at":"2026-12-06T06:10:08Z","actor":"loop","tag":"d682ec6c","host":"quack","cmd":"claim","id":"native/metroid-for-cast-pattern","text":"Metroid's lift builds: no for over a cast register: claimed"}
+{"at":"2026-12-06T06:37:26Z","actor":"loop","tag":"06a89879","host":"quack","cmd":"review","id":"readable/fnref-struct-fields","text":"Function flow: an array of structs keeps its fields apart: waiting for a second check"}
