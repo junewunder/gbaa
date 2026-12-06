@@ -632,6 +632,13 @@
         "branch": "unit/readable/table-offset-other-block",
         "beats": true
       },
+      "notes": [
+        {
+          "at": "2026-12-06T20:54:34Z",
+          "by": "b8693606",
+          "text": "Needs {unit:readable/switch-case-names} landed first: the same-block index-less-first-case code and the table arms' value_family naming this unit extends (table_cases, exit_code in native.rs) exist only on its unmerged branch (44479e7b), in progress elsewhere."
+        }
+      ],
       "round": "2026-12-06T20:53:56Z"
     },
     {
