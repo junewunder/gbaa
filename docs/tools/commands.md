@@ -54,6 +54,14 @@ the edit's side, as `git merge-file --ours` would, and re-indent that, or
 put `orig/`'s text back in `src/`, re-cut, and make the edit again. A
 game's mod goes in `mods/<game>/<mod>/`.
 
+A cut calls its callees as the mod's build has them
+(native/cut-callee-shapes): a function a cut calls keeps untyped pointer
+parameters, in the cut's own print as in the mod's build, and fn-check's
+lift keeps the lift's shapes for a checked function's callees, so the cut
+builds in both. A cut older than the lift's print (`gbaa-lift: the cut of
+… isn't what this lift prints`) may not build: re-cut it; fn-check names
+one in the four-register form where the lift now has a shape.
+
 ## Saves and settings
 
 Work on copies of saves. The cable club saves the game, so the link and
