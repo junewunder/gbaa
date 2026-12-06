@@ -4857,3 +4857,4 @@
 {"at":"2026-12-06T19:02:39Z","actor":"session","tag":"663e8587","host":"quack","cmd":"edit","id":"readable/pass","text":"june reads ten Emerald functions beside pret's C and passes: edited (add-needs)"}
 {"at":"2026-12-06T19:12:49Z","actor":"session","tag":"663e8587","host":"quack","cmd":"edit","id":"readable/frame-bookkeeping","text":"Register saves and stack bookkeeping leave the lift: edited (detail)"}
 {"at":"2026-12-06T19:14:30Z","actor":"owner","tag":"663e8587","host":"quack","cmd":"answer","text":"the owner answered \"Is switch case naming done, with what's left in its own units?\": Done; the rest in their units","q":"q/switch-case-naming-done-s","d":"d/switch-case-naming-done-s","via":"663e8587"}
+{"at":"2026-12-06T20:28:50Z","actor":"session","tag":"795f69f1","host":"quack","cmd":"overseer","text":"overseer 68c754 on quack attached, replacing 6ce76c on quack"}
