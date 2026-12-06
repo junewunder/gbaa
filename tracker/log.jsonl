@@ -4816,3 +4816,4 @@
 {"at":"2026-12-06T09:52:53Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/ref-through-copies","text":"A register local made a Ref only through its copies is typed: on main"}
 {"at":"2026-12-06T09:52:58Z","actor":"loop","tag":"5c826d0d","host":"quack","cmd":"claim","id":"native/lift-find-on-route","text":"lift-find narrows a field's writers to those a route ran: claimed"}
 {"at":"2026-12-06T10:01:04Z","actor":"loop","tag":"manual","host":"quack","cmd":"reopen","id":"readable/lift-unread-entry-copies","text":"Entry copies of a borrowed pointer nothing reads leave: back to ready: the loop's review asked for fixes","reason":"review-fix","round":1}
+{"at":"2026-12-06T10:01:11Z","actor":"loop","tag":"8171a3d4","host":"quack","cmd":"claim","id":"native/lift-mod-run-ab","text":"lift-mod-run compares a mod with its switch flipped: claimed"}
