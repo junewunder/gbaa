@@ -15,6 +15,10 @@
 //! - A parameter register the prototype names takes that name where its
 //!   local is never written: it is the argument throughout. A plain
 //!   entry's `aN` argument (a body behind `Regs::call`) takes it too.
+//! - A register reused for unrelated values is first split into its
+//!   webs ([`super::reg_split`], unit `readable/register-split`), each
+//!   named by [`split`] where that names a web the whole register's name
+//!   doesn't fit or the whole has none; [`plan`] leaves those registers.
 //! - Any other variable in a register the function touches gets a
 //!   comment where its range starts, after its block's `pc`:
 //!   `// dwarf r0: fixedPersonality`. Comments, so `lines` leaves them out
@@ -65,7 +69,11 @@ pub struct Facts<'a> {
 #[derive(Default)]
 struct Uses {
     at: Vec<u32>,
+    /// The block key of each of `at`.
+    at_block: Vec<u32>,
     live_into: Vec<(u32, bool)>,
+    /// The block key of each of `live_into`.
+    live_keys: Vec<u32>,
     /// The value rN has at entry may be read but by a `push`: something
     /// in the entry block reads it before writing rN, or nothing there
     /// writes rN (it goes on into another block).
@@ -81,6 +89,7 @@ fn uses(facts: &Facts, r: usize) -> Uses {
         let insts = &gb.block.insts;
         if facts.live_in.get(&k).is_some_and(|l| l & bit != 0) {
             u.live_into.push((k & !1, k == facts.f.entry));
+            u.live_keys.push(k);
         }
         // An `ldm`'s or `stm`'s accesses (a `push`, a `pop`).
         let mut multiple = vec![false; insts.len()];
@@ -123,13 +132,17 @@ fn uses(facts: &Facts, r: usize) -> Uses {
         for (i, inst) in insts.iter().enumerate() {
             match inst.op {
                 Op::Insn(a) => cur = a,
-                Op::GetReg(q) if q.index() == r && (used[i] || !stored[i]) => u.at.push(cur),
+                Op::GetReg(q) if q.index() == r && (used[i] || !stored[i]) => {
+                    u.at.push(cur);
+                    u.at_block.push(k);
+                }
                 Op::SetReg(q, v) if q.index() == r => {
                     // A `pop`'s restore of the caller's value.
                     let restore =
                         multiple[v.index()] && matches!(insts[v.index()].op, Op::Load { .. });
                     if !restore {
                         u.at.push(cur);
+                        u.at_block.push(k);
                     }
                     let dead = facts.dead.get(&k).and_then(|d| d.get(i).copied());
                     let local = facts.local.get(&k).and_then(|l| l.get(i)).cloned();
@@ -142,6 +155,40 @@ fn uses(facts: &Facts, r: usize) -> Uses {
         }
     }
     u
+}
+
+impl Uses {
+    /// The accesses in blocks `pcs` only: one web's
+    /// ([`super::reg_split`]), which holds the entry's value or not.
+    fn within(&self, pcs: &BTreeSet<u32>, entry: bool) -> Uses {
+        let at = |v: &[u32], keys: &[u32]| -> Vec<u32> {
+            v.iter()
+                .zip(keys)
+                .filter(|(_, k)| pcs.contains(k))
+                .map(|(&a, _)| a)
+                .collect()
+        };
+        let keep = |k: &u32| pcs.contains(k);
+        Uses {
+            at: at(&self.at, &self.at_block),
+            at_block: self.at_block.iter().copied().filter(keep).collect(),
+            live_into: self
+                .live_into
+                .iter()
+                .zip(&self.live_keys)
+                .filter(|(_, k)| pcs.contains(k))
+                .map(|(&l, _)| l)
+                .collect(),
+            live_keys: self.live_keys.iter().copied().filter(keep).collect(),
+            entry_read: entry && self.entry_read,
+            writes: self
+                .writes
+                .iter()
+                .copied()
+                .filter(|(k, _)| pcs.contains(k))
+                .collect(),
+        }
+    }
 }
 
 /// Whether `w` is one of the printer's own names: `r4`, `v12`, `l8`,
@@ -182,13 +229,14 @@ pub fn words_of(text: &str) -> BTreeSet<String> {
 }
 
 /// The names for function `f`'s text. `words`: every word of its printed
-/// text (entries included); `written`: the words it assigns. `params`:
-/// its argument registers (bit `n` for rN).
+/// text (entries included); `written`: the words it assigns; `skip`: the
+/// registers [`split`] named web by web, left as they are.
 pub fn plan(
     names: &SourceMap,
     facts: &Facts,
     words: &BTreeSet<String>,
     written: &BTreeSet<String>,
+    skip: &BTreeSet<u8>,
 ) -> Naming {
     let f = facts.f;
     let mut out = Naming::default();
@@ -249,51 +297,12 @@ pub fn plan(
             continue;
         }
         let holds = |n: usize, a: u32| locals[n].from <= a && a < locals[n].to;
-        // The variables of rN at its accesses, by name.
-        let mut at_names: BTreeSet<&str> = BTreeSet::new();
-        let mut outside = false;
-        for &a in &u.at {
-            let here: Vec<usize> = vars.iter().copied().filter(|&n| holds(n, a)).collect();
-            if here.is_empty() {
-                outside = true;
-            }
-            at_names.extend(here.iter().map(|&n| locals[n].name.as_str()));
-        }
-        let mut chosen = None;
-        if let (false, [name]) = (outside, &at_names.iter().copied().collect::<Vec<_>>()[..]) {
-            let mine: Vec<usize> = vars
-                .iter()
-                .copied()
-                .filter(|&n| locals[n].name == *name)
-                .collect();
-            let param = mine.iter().any(|&n| locals[n].param);
-            // The value rN comes in with is the variable's only for a
-            // parameter in an argument register; else only a `push`
-            // may read it (it saves the caller's value).
-            let entry_ok = !u.entry_read || (param && r < 4);
-            let live_ok = entry_ok
-                && u.live_into
-                    .iter()
-                    .all(|&(a, _)| mine.iter().any(|&n| holds(n, a)));
-            let ty = locals[mine[0]].ty.as_deref();
-            let types_ok = u.writes.iter().all(|&(k, i)| {
-                let insts = &f.blocks[&k].block.insts;
-                let Op::SetReg(_, v) = insts[i].op else {
-                    return true;
-                };
-                let address = insts.iter().any(
-                    |x| matches!(x.op, Op::Load { addr, .. } | Op::Store { addr, .. } if addr == v),
-                );
-                crate::dwarf::fits(ty, insts, v.index(), address)
-            });
-            if live_ok
-                && types_ok
-                && words.contains(&reg)
-                && let Some(id) = names.lift_local_ident(name)
-                && ok(&id, &taken)
-            {
-                chosen = Some(id);
-            }
+        let chosen = var_of(f, locals, &vars, r, &u)
+            .filter(|_| words.contains(&reg) && !skip.contains(&r))
+            .and_then(|name| names.lift_local_ident(name))
+            .filter(|id| ok(id, &taken));
+        if skip.contains(&r) {
+            continue;
         }
         match chosen {
             Some(id) => {
@@ -352,6 +361,292 @@ pub fn plan(
         }
     }
     out
+}
+
+/// What naming a function's register locals web by web gives
+/// ([`split`]; unit `readable/register-split`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Split {
+    /// Each renamed token's bytes in the body, and its name.
+    pub edits: Vec<((usize, usize), String)>,
+    /// The entries' registers renamed: their declaration now a web's.
+    pub entry_renames: BTreeMap<String, String>,
+    /// Locals declared at the body's start (`let mut x: u32 = 0;`): a web
+    /// that doesn't hold the entry's value reads no first value.
+    pub decls: Vec<String>,
+    /// The registers split, which [`plan`] then leaves.
+    pub regs: BTreeSet<u8>,
+    /// Variables named.
+    pub named: usize,
+    /// Webs named for the type of the `Ref` they hold.
+    pub typed: usize,
+    /// Locals a split added (webs of a register, less one each).
+    pub added: usize,
+}
+
+/// The register locals of `body` (the function's text after its
+/// entries) apart by their webs ([`super::reg_split::webs`]), where that
+/// names a web DWARF can't name with the rest: each web takes the DWARF
+/// variable of its register at its own accesses (the blocks it is printed
+/// in, [`Uses::within`]), as [`plan`] names a whole register, and webs of
+/// one variable are one local. Where the whole register takes no name, a
+/// variable names only a web it alone fits (agbcc's ranges are a
+/// variable's whole scope, where the register's temporaries fit too). A web an integer's name would fit but that
+/// holds a pointer ([`super::reg_split::pointer_of`]) takes no name: the
+/// register reused for a temporary; one a `Ref` is made of or given is
+/// named for its type. The webs no name fits stay one local, the
+/// register's. A web of r0-r3 a call wrote takes no new name: the
+/// callee's value. A register is split only where its webs' names differ
+/// from what [`plan`] gives it whole: a web named where the whole register
+/// isn't, or a web left out of the whole's name.
+pub fn split(
+    names: &SourceMap,
+    facts: &Facts,
+    webs: &BTreeMap<String, Vec<super::reg_split::Web>>,
+    body: &str,
+    words: &BTreeSet<String>,
+) -> Split {
+    let f = facts.f;
+    let mut out = Split::default();
+    let locals = names.locals.get(&f.entry).map_or(&[][..], Vec::as_slice);
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    let ok = |id: &str, taken: &BTreeSet<String>| {
+        !words.contains(id)
+            && !taken.contains(id)
+            && !printers(id)
+            && syn::parse_str::<syn::Ident>(id).is_ok()
+    };
+    for (reg, ws) in webs {
+        let Some(r) = reg.strip_prefix('r').and_then(|d| d.parse::<u8>().ok()) else {
+            continue;
+        };
+        if r > 12 {
+            continue;
+        }
+        let vars: Vec<usize> = (0..locals.len())
+            .filter(|&n| locals[n].home == Home::Reg(r))
+            .collect();
+        let u = uses(facts, usize::from(r));
+        let whole = (!vars.is_empty())
+            .then(|| var_of(f, locals, &vars, r, &u))
+            .flatten();
+        let whole_id = whole
+            .and_then(|v| names.lift_local_ident(v))
+            .filter(|id| ok(id, &taken));
+        let ty_of = |name: &str| {
+            vars.iter()
+                .find(|&&n| locals[n].name == name)
+                .and_then(|&n| locals[n].ty.as_deref())
+        };
+        let ptrs: Vec<super::reg_split::Pointer> = ws
+            .iter()
+            .map(|w| super::reg_split::pointer_of(body, w))
+            .collect();
+        // Each web's DWARF variable. Where the whole register has one,
+        // each web takes it but one a `Ref` is made of or given, which
+        // an integer's name doesn't fit (the whole one's type wrong).
+        // Else a web takes the variable of its own accesses
+        // ([`Uses::within`]) but one holding a pointer an integer's name
+        // doesn't fit, or, in r0-r3, a call's result (the callee's
+        // value); and a variable names a web only where it fits one web
+        // alone: agbcc's ranges are the variable's whole scope, so a
+        // register's temporaries there fit its name as well as the
+        // variable's own value does. A web nothing reads goes with the
+        // register's declaration.
+        let pointer_var = |v: &str| ty_of(v).is_some_and(|t| t.contains('*') || t.contains('['));
+        let web_vars: Vec<Option<&str>> = match whole {
+            Some(v) => ptrs
+                .iter()
+                .map(|p| (pointer_var(v) || !p.typed).then_some(v))
+                .collect(),
+            None => {
+                let each: Vec<Option<&str>> = ws
+                    .iter()
+                    .zip(&ptrs)
+                    .map(|(w, p)| {
+                        if vars.is_empty() || w.reads == 0 {
+                            return None;
+                        }
+                        let v = var_of_web(f, locals, &vars, r, &u.within(&w.pcs, w.entry))?;
+                        let veto = !pointer_var(v) && p.any;
+                        let callee = r < 4 && super::reg_split::callee_value(body, w);
+                        (!veto && !callee).then_some(v)
+                    })
+                    .collect();
+                each.iter()
+                    .map(|v| v.filter(|v| each.iter().filter(|x| *x == &Some(*v)).count() == 1))
+                    .collect()
+            }
+        };
+        // Each variable's identifier; one taken already leaves its webs
+        // unnamed.
+        let mut ids: BTreeMap<&str, String> = BTreeMap::new();
+        for v in web_vars.iter().flatten() {
+            if ids.contains_key(v) {
+                continue;
+            }
+            if let Some(id) = names.lift_local_ident(v)
+                && ok(&id, &taken)
+            {
+                ids.insert(v, id);
+            }
+        }
+        let mut id_of: Vec<Option<String>> = web_vars
+            .iter()
+            .map(|v| v.and_then(|v| ids.get(v).cloned()))
+            .collect();
+        // A web no variable names that a `Ref` is made of or given takes
+        // its type's name (`object_event`, as a `let` does,
+        // [`super::value_names`]): one name a type, webs of one type one
+        // local.
+        let mut by_type: BTreeMap<String, String> = BTreeMap::new();
+        let mut typed = 0;
+        for (i, p) in ptrs.iter().enumerate() {
+            if id_of[i].is_some() || !p.typed || ws[i].reads == 0 {
+                continue;
+            }
+            let Some(base) = &p.name else {
+                continue;
+            };
+            if let Some(n) = by_type.get(base) {
+                id_of[i] = Some(n.clone());
+                continue;
+            }
+            let free = (1..10)
+                .map(|k| match k {
+                    1 => base.clone(),
+                    _ => format!("{base}{k}"),
+                })
+                .find(|n| ok(n, &taken) && !ids.values().any(|x| x == n));
+            if let Some(n) = free {
+                by_type.insert(base.clone(), n.clone());
+                id_of[i] = Some(n);
+                typed += 1;
+            }
+        }
+        // As the whole register prints: nothing to split. A dead web
+        // takes no part.
+        let live = |i: &usize| ws[*i].reads > 0;
+        let same = whole_id.is_some() && (0..ws.len()).filter(live).all(|i| id_of[i] == whole_id);
+        if same || (0..ws.len()).filter(live).all(|i| id_of[i].is_none()) {
+            continue;
+        }
+        // The local that keeps the entries' declaration: the entry's web,
+        // else one the register's name stays with, else the first named.
+        let entry = ws.iter().position(|w| w.entry);
+        let keeper: Option<String> = match entry {
+            Some(e) if ws[e].reads > 0 => id_of[e].clone(),
+            _ if (0..ws.len()).filter(live).any(|i| id_of[i].is_none()) => None,
+            _ => (0..ws.len()).filter(live).find_map(|i| id_of[i].clone()),
+        };
+        if let Some(k) = &keeper {
+            out.entry_renames.insert(reg.clone(), k.clone());
+        }
+        let mut declared: BTreeSet<String> = BTreeSet::new();
+        for (w, id) in ws.iter().zip(&id_of) {
+            let name = match (w.reads, &keeper) {
+                (0, Some(k)) => k.clone(),
+                (0, None) => reg.clone(),
+                _ => id.clone().unwrap_or_else(|| reg.clone()),
+            };
+            let kept = match &keeper {
+                Some(k) => *k == name,
+                None => name == *reg,
+            };
+            if !kept && declared.insert(name.clone()) {
+                out.decls.push(name.clone());
+            }
+            if name != *reg {
+                out.edits.extend(w.at.iter().map(|&a| (a, name.clone())));
+            }
+        }
+        out.named += ids.len();
+        out.typed += typed;
+        out.added += declared.len();
+        taken.extend(ids.into_values());
+        taken.extend(by_type.into_values());
+        out.regs.insert(r);
+    }
+    out
+}
+
+/// The DWARF variable of rN at all of `u`'s accesses (its `vars`, of
+/// `locals`), where liveness and the values written agree: rN's only
+/// variable there, live into each block it is live into, and every value
+/// written fitting its type ([`crate::dwarf::fits`]).
+fn var_of<'a>(
+    f: &Func,
+    locals: &'a [crate::names::Local],
+    vars: &[usize],
+    r: u8,
+    u: &Uses,
+) -> Option<&'a str> {
+    if u.at.is_empty() {
+        return None;
+    }
+    let holds = |n: usize, a: u32| locals[n].from <= a && a < locals[n].to;
+    let mut at_names: BTreeSet<&str> = BTreeSet::new();
+    for &a in &u.at {
+        let here: Vec<usize> = vars.iter().copied().filter(|&n| holds(n, a)).collect();
+        if here.is_empty() {
+            return None;
+        }
+        at_names.extend(here.iter().map(|&n| locals[n].name.as_str()));
+    }
+    let [name] = at_names.iter().copied().collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let mine: Vec<usize> = vars
+        .iter()
+        .copied()
+        .filter(|&n| locals[n].name == name)
+        .collect();
+    let param = mine.iter().any(|&n| locals[n].param);
+    // The value rN comes in with is the variable's only for a parameter
+    // in an argument register; else only a `push` may read it (it saves
+    // the caller's value).
+    let entry_ok = !u.entry_read || (param && r < 4);
+    let live_ok = entry_ok
+        && u.live_into
+            .iter()
+            .all(|&(a, _)| mine.iter().any(|&n| holds(n, a)));
+    let ty = locals[mine[0]].ty.as_deref();
+    let types_ok = u.writes.iter().all(|&(k, i)| {
+        let insts = &f.blocks[&k].block.insts;
+        let Op::SetReg(_, v) = insts[i].op else {
+            return true;
+        };
+        let address = insts
+            .iter()
+            .any(|x| matches!(x.op, Op::Load { addr, .. } | Op::Store { addr, .. } if addr == v));
+        crate::dwarf::fits(ty, insts, v.index(), address)
+    });
+    (live_ok && types_ok).then_some(name)
+}
+
+/// [`var_of`] for one web: where its blocks have no access of rN (a
+/// call reading or writing it unseen), the points it is live into them
+/// stand for its accesses.
+fn var_of_web<'a>(
+    f: &Func,
+    locals: &'a [crate::names::Local],
+    vars: &[usize],
+    r: u8,
+    u: &Uses,
+) -> Option<&'a str> {
+    if !u.at.is_empty() {
+        return var_of(f, locals, vars, r, u);
+    }
+    let mut v = Uses {
+        at: u.live_into.iter().map(|&(a, _)| a).collect(),
+        at_block: u.live_keys.clone(),
+        live_into: u.live_into.clone(),
+        live_keys: u.live_keys.clone(),
+        entry_read: u.entry_read,
+        writes: u.writes.clone(),
+    };
+    v.at.dedup();
+    var_of(f, locals, vars, r, &v)
 }
 
 /// The block where a range `[from, to)` starts: the one holding `from`,
