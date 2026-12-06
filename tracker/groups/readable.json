@@ -625,6 +625,13 @@
         "branch": "unit/readable/ref-step-prints-add",
         "beats": true
       },
+      "notes": [
+        {
+          "at": "2026-12-06T23:00:29Z",
+          "by": "71e2638f",
+          "text": "Code done on branch (5d3b8b56, 26e407a9; just check passes at merged 30c8d91e). Pre-merge A/B at 5d3b8b56: raw_addr Emerald 23199->23017, Metroid 5113->5022, rest unchanged; both native routes pass. Merge brought switch-case names: rerun A/B+routes there, then done."
+        }
+      ],
       "round": "2026-12-06T20:54:48Z"
     },
     {
