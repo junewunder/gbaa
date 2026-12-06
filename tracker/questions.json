@@ -2305,6 +2305,32 @@
         "at": "2026-11-27T05:50:30Z",
         "decision": "d/getmondata-narrow-calls"
       }
+    },
+    {
+      "id": "q/switch-case-naming-done-s",
+      "title": "Is switch case naming done, with what's left in its own units?",
+      "context": "{unit:readable/switch-case-names} names a switch's cases by the switched value's enum. Of pret's 59 Emerald switches on a parameter or field whose type is in the names map, 42 print named cases (commit 44479e7b; a spilled parameter's reload is now followed, and Metroid's lift is unchanged). The 17 left are other shapes: 10 read a byte field through a word load or a bitfield (gMapHeader.mapType in 7 functions, optionsTextSpeed, activity, questionId), so the field isn't typed and has no enum; 3 are jump tables whose index offset is taken in the compare's block (match on the offset, not the value); 1 is a spilled parameter whose stack slot still counts as escaping; 3 are odd ones (a u16 field read as u8, an if-chain, a function not lifted alone). The loop's review wants your OK before the byte-field part moves out.",
+      "options": [
+        {
+          "key": "a",
+          "label": "Done; the rest in their units",
+          "changes": "The byte fields go to {unit:readable/word-load-byte-fields}, the offset tables to {unit:readable/table-offset-other-block}, the spill to {unit:readable/switch-spilled-escaping-slot}. This unit lands after a main merge and its route checks."
+        },
+        {
+          "key": "b",
+          "label": "Done only when all are named",
+          "changes": "This unit stays open and waits on those three units, landing after them; its finish line is all 59 named, not 42."
+        }
+      ],
+      "default": "a",
+      "blocks": ["readable/switch-case-names"],
+      "asked": {
+        "at": "2026-12-06T09:14:36Z",
+        "by": "ac6ef04a",
+        "host": "quack",
+        "unit": "readable/switch-case-names"
+      },
+      "answer": null
     }
   ]
 }

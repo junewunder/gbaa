@@ -4807,3 +4807,4 @@
 {"at":"2026-12-06T08:49:42Z","actor":"loop","tag":"ac6ef04a","host":"quack","cmd":"add-unit","id":"readable/table-offset-other-block","text":"new unit: A table indexed off the compare's block matches on the value"}
 {"at":"2026-12-06T09:11:33Z","actor":"loop","tag":"2b588567","host":"quack","cmd":"add-unit","id":"readable/ref-step-prints-add","text":"new unit: A typed pointer's step prints as add, not Ref::new(p+k)"}
 {"at":"2026-12-06T09:14:10Z","actor":"loop","tag":"ac6ef04a","host":"quack","cmd":"add-unit","id":"readable/switch-spilled-escaping-slot","text":"new unit: A spilled enum parameter in an escaping slot names its cases"}
+{"at":"2026-12-06T09:14:36Z","actor":"loop","tag":"ac6ef04a","host":"quack","cmd":"ask","text":"asked the owner: Is switch case naming done, with what's left in its own units?","q":"q/switch-case-naming-done-s"}
