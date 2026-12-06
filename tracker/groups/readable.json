@@ -481,7 +481,19 @@
       "title": "Entry copies of a borrowed pointer nothing reads leave",
       "detail": "Emerald's lift keeps 61 functions' 'let mut r4 = 0u32; let r0: u32 = p.addr(); r4 = r0;' (CalcTimeDifference) with r4 never read. A pass dropping a register local only written pure values (and then its addr() let) was tried on the unread-sums unit's branch: it didn't fire, because those lines are the entries' text (Entries keep_x/no_x, both copies kept byte for byte), which drop_sums won't change. Done when the entries print without them: Emerald's native route and lift-check pass.",
       "check": "recorded",
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "2b34b39d",
+        "session": "2b34b39d-c299-4f4e-bf23-766ff22c6409",
+        "host": "quack",
+        "pid": 2348157,
+        "start": "37639136",
+        "at": "2026-12-06T08:14:06Z",
+        "branch": "unit/readable/lift-unread-entry-copies",
+        "beats": true
+      },
+      "round": "2026-12-06T08:14:06Z"
     },
     {
       "id": "readable/word-load-byte-fields",
