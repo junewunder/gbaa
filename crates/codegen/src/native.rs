@@ -11786,8 +11786,9 @@ impl FnPrinter<'_, '_> {
     /// `insts` takes, which a `match` on it names its cases by
     /// (readable/switch-case-names): a load of a field or global that
     /// takes one ([`FnPrinter::access_values`]), or a register that holds
-    /// one where the block starts, on every way in ([`Fam`]); its
-    /// narrowing to a byte or halfword is the same value.
+    /// one where the block starts, on every way in ([`Fam`]); its copy
+    /// (`adds rD, rS, #0`) or its narrowing to a byte or halfword is the
+    /// same value.
     fn value_family(
         &mut self,
         b: u32,
@@ -11817,12 +11818,23 @@ impl FnPrinter<'_, '_> {
             Some(Op::Const(c)) => Some(c),
             _ => None,
         };
+        let zero = |v: ValueId| {
+            matches!(
+                insts.get(v.index()).map(|i| i.op),
+                Some(Op::Const(0) | Op::Bit(false))
+            )
+        };
         match inst.op {
             Op::Bin(BinOp::And, y, m) if matches!(cst(m), Some(0xff | 0xffff)) => {
                 self.family_of(b, insts, y, seen)
             }
+            // A copy: agbcc's `adds rD, rS, #0`.
+            Op::Bin(BinOp::Add | BinOp::Sub | BinOp::Or, y, k) if zero(k) => {
+                self.family_of(b, insts, y, seen)
+            }
+            Op::Adc { a: y, b: k, c } if zero(k) && zero(c) => self.family_of(b, insts, y, seen),
             Op::Shift {
-                kind: ShiftType::Lsr,
+                kind: ShiftType::Lsr | ShiftType::Asr,
                 v,
                 amount,
             } if matches!(cst(amount), Some(16 | 24)) => match insts.get(v.index()).map(|i| i.op) {
