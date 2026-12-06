@@ -5514,21 +5514,9 @@
         "by": "8171a3d4",
         "at": "2026-12-06T11:20:45Z",
         "evidence": "At merged head 88e1fe64 (main merged after 5915ddec, lifter changed, rerun there): just lift-mod-run out/rom-links/kirby-mirror.gba mods/kirby-mirror/cpu-kirbys-off units/kirby-mirror-native.toml --set CPU_KIRBYS=true printed 'mod against stock: 1667 of 3000 frames differ: 1334-3000' and 'set against stock: no frame differs, of 3000', PNGs in out/lift-mod-run/cpu-kirbys-off/. New: gbaa-lift --set NAME=VALUE, --ref DIR2, route-check compares N programs with one reference. just check passed at 88e1fe64. The mod was re-cut (stale; mods b78ff30). The recipe's trailing fn-check step still fails, a separate fn-check bug filed as {unit:native/fn-check-cut-stack-params}.",
-        "branch": "unit/native/lift-mod-run-ab",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-06T11:20:45Z",
-          "by": "8171a3d4",
-          "host": "quack",
-          "pid": 2348157,
-          "start": "37639136",
-          "beats": true,
-          "session": "8171a3d4-4125-42d1-9cc4-04fba7ce3729",
-          "lane": "quack/1"
-        },
-        "pushed": true
-      },
-      "round": "2026-12-06T10:01:11Z"
+        "landed": "2026-12-06T11:34:16Z"
+      }
     },
     {
       "id": "native/rom-statics-metroid-keys",
