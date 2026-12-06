@@ -527,6 +527,12 @@
       "title": "A table indexed off the compare's block matches on the value",
       "detail": "Found in {unit:readable/switch-case-names}: a jump table whose index is the value less its first case, taken in the compare's block (agbcc: subs r0, #3; cmp r0, #50; bhi; then the table in its own block), prints match r0 on the index, so its arms are offsets, not values, and take no names. table_cases only sees a Sub/Adc in the jump's own block. Emerald: HandleEndTurn_BattleWon (trainerClass - 3), AbilityBattleEffects (ability - 7), TryPutFrontierTVShowOnAir (facilityAndMode - 1). Done when those match on the value with named cases, Metroid loses none, both native route checks pass.",
       "uses": ["heavy"]
+    },
+    {
+      "id": "readable/ref-step-prints-add",
+      "title": "A typed pointer's step prints as add, not Ref::new(p+k)",
+      "detail": "Found by {unit:readable/ref-through-copies}: typing register locals from their copies turned C's pointer steps (dest++, currChar = p + 1) into p = Ref::new(p.wrapping_add(1)) / Ref::new(q.addr().wrapping_add(k)), which pret-score counts as built addresses (raw_addr Emerald +101, Metroid +78). Print a step of a typed pointer by its element (p.add(1), or a byte offset helper) so raw_addr falls on Emerald without untyped_ptrs or ptr_copies rising; Metroid doesn't rise; both native routes pass. A/B recipe: memory/lift-naming-ab.md.",
+      "uses": ["heavy"]
     }
   ]
 }
