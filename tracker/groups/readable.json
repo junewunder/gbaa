@@ -577,7 +577,8 @@
         "start": "44190404",
         "at": "2026-12-06T20:29:29Z",
         "branch": "unit/readable/index-fold-unread-register",
-        "beats": true
+        "beats": true,
+        "handedBack": "2026-12-06T22:38:20Z"
       },
       "notes": [
         {
