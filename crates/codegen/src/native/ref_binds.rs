@@ -9,7 +9,10 @@
 //!
 //! - a `let w: u32 = e;` becomes `let w: Ref<T> = Ref::new(e);`, or
 //!   `let w: Ref<T> = v;` where `e` is a variable bound here to the same
-//!   type (`let n_copy: Ref<t::Node> = n;`);
+//!   type (`let n_copy: Ref<t::Node> = n;`); such a copy folds (its `let`
+//!   goes and its uses print `n`) where `n` isn't assigned or bound again
+//!   in the copy's scope and isn't a printer's name like `r1`
+//!   (readable/ref-through-copies);
 //! - a parameter `w: u32` keeps its type in the signature (callers and
 //!   adapters pass the guest's word) and is bound again as the body's
 //!   first line, `let w: Ref<T> = Ref::new(w);`, after the `{` line the
@@ -31,9 +34,14 @@
 //! with others (`(a, w) = …`) or by an operator (`w += 4`) isn't bound.
 //!
 //! Otherwise only a variable declared once in its scope (no shadowing,
-//! no pattern) and made a `Ref` of one type at least once is bound; a
-//! `Ref::<T>::to(w, k)` (an object `w` is a field of) is an other use. **A type changes no byte read**: `Ref::new` and `addr` are
-//! the same word, so the accesses are the ones the untyped text made.
+//! no pattern) and made a `Ref` of one type at least once is bound, or,
+//! made none itself and named (not `r1`), whose `let` copies are all
+//! bound to one type (a register's DWARF web `sprite` whose block copies
+//! `let sprite_copy: u32 = sprite;` make the `Ref`s; not a name C
+//! declares an integer; readable/ref-through-copies); a
+//! `Ref::<T>::to(w, k)` (an object `w` is a field of) is an other use.
+//! **A type changes no byte read**: `Ref::new` and `addr` are the same
+//! word, so the accesses are the ones the untyped text made.
 //!
 //! What it counts, apart by where the type came from: `named` (a type of
 //! the names files, `t::…`; [`super::fields`]) and `proven` (a heap run's
@@ -42,7 +50,7 @@
 //! [`to_at_use`] the `::to(…)` alone (`ref_to_at_use`, barred;
 //! [`super::field_base`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::value_names::{Tok, tokens};
 
@@ -90,6 +98,17 @@ fn made(text: &str, ends: &[&str]) -> u64 {
     n
 }
 
+/// Whether C type `ty` (a names map's local's, `u8`, `volatile unsigned
+/// int`) is an integer: no pointer, array, struct or function.
+pub(super) fn c_integer(ty: &str) -> bool {
+    const WORDS: [&str; 21] = [
+        "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64", "vu8", "vu16", "vu32", "bool8",
+        "bool16", "bool32", "int", "char", "short", "long", "unsigned", "signed", "volatile",
+    ];
+    let mut words = ty.split_whitespace().filter(|w| *w != "const").peekable();
+    words.peek().is_some() && words.all(|w| WORDS.contains(&w))
+}
+
 /// A use of a variable: its token, and the bytes of the
 /// `Ref::<T>::new(w)` around it if it is made a `Ref` there.
 type Use = (usize, Option<(usize, usize)>);
@@ -125,6 +144,10 @@ struct TupleLet {
 /// first token and the token after its last.
 type Assign = (usize, usize);
 
+/// A candidate followed through its function: the type its own `Ref`s
+/// make, if any, its uses and its plain assignments.
+type Found = (Option<String>, Vec<Use>, Vec<Assign>);
+
 /// The bytes that stay as they are, `frozen` (an edit there drops the
 /// function's), and the bytes [`bind_in`] says where they went, `track`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -137,17 +160,21 @@ pub struct Keep {
 /// parameter's binding goes no earlier than byte `after` (the end of the
 /// entries the printer finds by their text).
 pub fn bind(text: &str, after: usize) -> (String, Bound) {
-    let (t, b, _) = bind_in(text, after, None);
+    let (t, b, _) = bind_in(text, after, None, &BTreeSet::new());
     (t, b)
 }
 
 /// [`bind`], leaving `keep.frozen` as it is and giving where
 /// `keep.track` went: the entries' bytes, of which the printer keeps two
 /// copies ([`super::Entries`]) and only their common end may change.
+/// `ints`: the names the function's C declares integers (DWARF), which
+/// no copy types (a register's web named for an integer whose block
+/// copies it to make a pointer: the name is wrong, not the type).
 pub fn bind_in(
     text: &str,
     after: usize,
     keep: Option<Keep>,
+    ints: &BTreeSet<String>,
 ) -> (String, Bound, Option<(usize, usize)>) {
     let mut bound = Bound::default();
     let unchanged = |b| (text.to_string(), b, keep.map(|k| k.track));
@@ -162,7 +189,7 @@ pub fn bind_in(
             && punct(&toks, i + 2) == Some(b'(')
         {
             let (n, b) = (edits.len(), bound);
-            if let Some(next) = one_fn(text, &toks, i + 2, after, &mut edits, &mut bound) {
+            if let Some(next) = one_fn(text, &toks, i + 2, after, ints, &mut edits, &mut bound) {
                 if let Some(k) = keep
                     && edits[n..].iter().any(|e| touches(e, k.frozen))
                 {
@@ -312,6 +339,7 @@ fn one_fn(
     toks: &[(Tok, usize)],
     lp: usize,
     after: usize,
+    ints: &BTreeSet<String>,
     edits: &mut Vec<(usize, usize, String)>,
     bound: &mut Bound,
 ) -> Option<usize> {
@@ -539,6 +567,7 @@ fn one_fn(
     let mut types: Vec<Option<String>> = vec![None; cands.len()];
     let mut owner: BTreeMap<usize, usize> = BTreeMap::new();
     let mut plans: Vec<(usize, Vec<Use>, Vec<Assign>)> = Vec::new();
+    let mut found: Vec<Option<Found>> = (0..cands.len()).map(|_| None).collect();
     for (ci, c) in cands.iter().enumerate() {
         if body.contains(&format!("{{{}}}", c.name)) || body.contains(&format!("{{{}:", c.name)) {
             continue;
@@ -649,7 +678,67 @@ fn one_fn(
                 None => uses.push((k, None)),
             }
         }
-        if let (true, Some(t)) = (ok, ty) {
+        if ok {
+            found[ci] = Some((ty, uses, assigns));
+        }
+    }
+    // A variable made no `Ref` itself takes the one type its copies are
+    // bound to (`let task_copy: u32 = task;` then
+    // `Ref::<t::Task>::new(task_copy)`; readable/ref-through-copies):
+    // the `let` copies' types, a copy's own or one it took so, all agree.
+    // Not a printer's name (`r1`): its copy's (`body`) says more.
+    // (A plain assignment `w = v` types `v` from `w` no more than before.)
+    let mut copy_at: BTreeMap<usize, usize> = BTreeMap::new();
+    for (ci, f) in found.iter().enumerate() {
+        if f.is_some()
+            && let Some((_, s, e)) = cands[ci].lett
+            && e == s + 1
+        {
+            copy_at.insert(s, ci);
+        }
+    }
+    let mut ty: Vec<Option<String>> = found
+        .iter()
+        .map(|f| f.as_ref().and_then(|f| f.0.clone()))
+        .collect();
+    for _ in 0..8 {
+        let mut changed = false;
+        for (wi, f) in found.iter().enumerate() {
+            let Some((None, uses, _)) = f else { continue };
+            let n = &cands[wi].name;
+            if super::local_names::printers(n)
+                || ints.contains(n.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_'))
+            {
+                continue;
+            }
+            let mut seen: Option<Option<&String>> = None;
+            for &(k, _) in uses {
+                let Some(t) = copy_at
+                    .get(&k)
+                    .filter(|&&c| c != wi)
+                    .map(|&c| ty[c].as_ref())
+                else {
+                    continue;
+                };
+                let Some(t) = t else { continue };
+                seen = match seen {
+                    None => Some(Some(t)),
+                    Some(Some(x)) if x == t => Some(Some(x)),
+                    _ => Some(None),
+                };
+            }
+            let new = seen.flatten().cloned();
+            if new != ty[wi] {
+                ty[wi] = new;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (ci, f) in found.into_iter().enumerate() {
+        if let (Some((_, uses, assigns)), Some(t)) = (f, ty[ci].take()) {
             types[ci] = Some(t);
             owner.extend(uses.iter().map(|u| (u.0, ci)));
             plans.push((ci, uses, assigns));
@@ -667,10 +756,66 @@ fn one_fn(
     for (ci, _, assigns) in &plans {
         copies.extend(assigns.iter().filter(|a| same(*ci, a.0, a.1)).map(|a| a.0));
     }
+    // A copy `let c: Ref<T> = w;` whose source isn't assigned or bound
+    // again in the copy's scope folds: its `let` goes, and its uses print
+    // `w` (a copy of a copy, the first's source).
+    let plan_of: BTreeMap<usize, usize> = plans.iter().enumerate().map(|(i, p)| (p.0, i)).collect();
+    let mut into: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut order: Vec<usize> = plans.iter().map(|p| p.0).collect();
+    order.sort_by_key(|&ci| cands[ci].decl);
+    for ci in order {
+        let c = &cands[ci];
+        let (Some(src), Some((_, _, semi)), false, false) = (copy_of(ci), c.lett, c.reg, c.param)
+        else {
+            continue;
+        };
+        let src = owner[&src];
+        let root = into.get(&src).copied().unwrap_or(src);
+        let end = lets[&c.decl].1;
+        let r = &cands[root];
+        if super::local_names::printers(&r.name) {
+            // `let body: … = r1;`: the copy's name is the better one.
+            continue;
+        }
+        let assigned = plans[plan_of[&root]]
+            .2
+            .iter()
+            .any(|a| a.0 - 2 > semi && a.0 - 2 < end);
+        let again = decls
+            .get(r.name.as_str())
+            .is_some_and(|v| v.iter().any(|&d| d > c.decl && d < end));
+        if !assigned && !again {
+            into.insert(ci, root);
+        }
+    }
     let mut in_tuples: BTreeMap<usize, Vec<(usize, String)>> = BTreeMap::new();
     for (ci, uses, assigns) in &plans {
         let c = &cands[*ci];
         let t = types[*ci].as_deref().unwrap_or_default();
+        if let Some(&root) = into.get(ci) {
+            let r = &cands[root].name;
+            for &(k, around) in uses {
+                let s = toks[k].1;
+                match around {
+                    Some((s, e)) => edits.push((s, e, r.clone())),
+                    // In a copy that folds too: its `let` goes.
+                    None if copy_at.get(&k).is_some_and(|d| into.contains_key(d)) => {}
+                    None if copies.contains(&k) => edits.push((s, s + c.name.len(), r.clone())),
+                    None => edits.push((s, s + c.name.len(), format!("{r}.addr()"))),
+                }
+            }
+            // Its `let … ;`, and the line if that is all it holds.
+            let (l, semi) = (toks[c.decl - 1].1, tok_end(toks, c.lett.map_or(0, |x| x.2)));
+            let ls = text[..l].rfind('\n').map_or(0, |n| n + 1);
+            let le = text[semi..].find('\n').map_or(text.len(), |n| semi + n + 1);
+            if text[ls..l].trim().is_empty() && text[semi..le].trim().is_empty() {
+                edits.push((ls, le, String::new()));
+            } else {
+                let sp = usize::from(text[semi..].starts_with(' '));
+                edits.push((l, semi + sp, String::new()));
+            }
+            continue;
+        }
         if t.starts_with("t::") || t.starts_with("[t::") {
             bound.named += 1;
         } else {
@@ -737,7 +882,9 @@ fn one_fn(
             .collect();
         let mut lines: Vec<String> = match &rest[..] {
             [] => Vec::new(),
-            [(n, v)] => vec![format!("let {n} = {v};")],
+            // Typed, as [`super::signed`] reads a `let` (the entries'
+            // values are all `u32`).
+            [(n, v)] => vec![format!("let {n}: u32 = {v};")],
             ns => vec![format!(
                 "let ({}) = ({});",
                 ns.iter()
@@ -810,16 +957,17 @@ mod tests {
     fn binds_a_parameter_and_its_copy() {
         let t = "pub fn act(g: &mut Game, r13: u32, n: u32) -> () {\n    let n_copy: u32 = n;\n    let x: u32 = g.get(Ref::<t::Node>::new(n_copy).x());\n    g.set(Ref::<t::Node>::new(n).dx(), x);\n    if n == 0 { return; }\n    g.set(Ref::<t::Node>::new(n_copy).x(), x);\n}\n";
         let (o, b) = bind(t, 0);
+        // The copy folds into `n`, which is never assigned.
         assert_eq!(
             b,
             Bound {
-                named: 2,
+                named: 1,
                 proven: 0
             }
         );
         assert_eq!(
             o,
-            "pub fn act(g: &mut Game, r13: u32, n: u32) -> () {\n    let n: Ref<t::Node> = Ref::new(n);\n    let n_copy: Ref<t::Node> = n;\n    let x: u32 = g.get(n_copy.x());\n    g.set(n.dx(), x);\n    if n.addr() == 0 { return; }\n    g.set(n_copy.x(), x);\n}\n"
+            "pub fn act(g: &mut Game, r13: u32, n: u32) -> () {\n    let n: Ref<t::Node> = Ref::new(n);\n    let x: u32 = g.get(n.x());\n    g.set(n.dx(), x);\n    if n.addr() == 0 { return; }\n    g.set(n.x(), x);\n}\n"
         );
         assert_eq!(at_use(t), 3);
         assert_eq!(at_use(&o), 0);
@@ -972,6 +1120,58 @@ mod tests {
     }
 
     #[test]
+    fn a_register_local_typed_through_its_copies() {
+        // `sprite` makes no `Ref`; its copy does: it takes the copy's
+        // type, and the copy folds into it.
+        let t = "fn f(g: &mut Game, r0: u32) -> u32 {\n    let (mut x, mut sprite) = (0u32, 0u32);\n    sprite = r0;\n    x = 4;\n    if c {\n        let sprite_copy: u32 = sprite;\n        bank_sp(g, r13); g.set(Ref::<t::Sprite>::new(sprite_copy).x(), x);\n        let s2: u32 = sprite_copy;\n        g.set(Ref::<t::Sprite>::new(s2).y(), x);\n        call(g, sprite_copy);\n    }\n    return x;\n}\n";
+        let (o, b) = bind(t, 0);
+        assert_eq!(b.named, 1, "{o}");
+        assert_eq!(
+            o,
+            "fn f(g: &mut Game, r0: u32) -> u32 {\n    let mut x: u32 = 0u32;\n    let mut sprite: Ref<t::Sprite> = Ref::new(0u32);\n    sprite = Ref::new(r0);\n    x = 4;\n    if c {\n        bank_sp(g, r13); g.set(sprite.x(), x);\n        g.set(sprite.y(), x);\n        call(g, sprite.addr());\n    }\n    return x;\n}\n"
+        );
+    }
+
+    #[test]
+    fn an_integer_name_isnt_typed_through_a_copy() {
+        let t = "fn f(g: &mut Game, r0: u32) {\n    let (mut windowId) = (0u32);\n    windowId = r0;\n    let w_copy: u32 = windowId;\n    g.get(Ref::<t::A>::new(w_copy).x());\n}\n";
+        let ints: BTreeSet<String> = ["windowId".to_string()].into();
+        let (o, b, _) = bind_in(t, 0, None, &ints);
+        assert_eq!(b.named, 1, "{o}");
+        assert!(
+            o.contains("let w_copy: Ref<t::A> = Ref::new(windowId);"),
+            "{o}"
+        );
+        assert!(
+            c_integer("u8") && c_integer("volatile short unsigned int") && c_integer("const u16")
+        );
+        assert!(
+            !c_integer("u8 *")
+                && !c_integer("u8 [4]")
+                && !c_integer("struct Sprite")
+                && !c_integer("TVShow *")
+        );
+    }
+
+    #[test]
+    fn a_copy_stays_where_its_source_changes() {
+        // Assigned in the copy's scope: the copy keeps the old value.
+        let t = "fn f(g: &mut Game, r0: u32) {\n    let (mut p) = (0u32);\n    p = r0;\n    let p_copy: u32 = p;\n    p = r1;\n    g.get(Ref::<t::A>::new(p_copy).x());\n}\n";
+        let (o, b) = bind(t, 0);
+        assert_eq!(b.named, 2, "{o}");
+        assert!(
+            o.contains("let p_copy: Ref<t::A> = p;\n    p = Ref::new(r1);\n    g.get(p_copy.x());"),
+            "{o}"
+        );
+        // Two copies of two types: the source isn't typed.
+        let t = "fn f(g: &mut Game, r0: u32) {\n    let a: u32 = r0;\n    let a_copy: u32 = a;\n    g.get(Ref::<t::A>::new(a_copy).x());\n    let a_copy2: u32 = a;\n    g.get(Ref::<t::B>::new(a_copy2).x());\n}\n";
+        let (o, b) = bind(t, 0);
+        assert_eq!(b.named, 2, "{o}");
+        assert!(o.contains("let a: u32 = r0;"), "{o}");
+        assert!(o.contains("let a_copy: Ref<t::A> = Ref::new(a);"), "{o}");
+    }
+
+    #[test]
     fn a_range_bound_is_a_use() {
         let t = "fn f(g: &mut Game) {\n    let (mut n) = (0u32);\n    g.get(Ref::<u8>::new(n));\n    for i in 0..n { }\n}\n";
         let (o, _) = bind(t, 0);
@@ -996,20 +1196,20 @@ mod tests {
             frozen: (0, line),
             track: (line, end),
         };
-        let (o, b, r) = bind_in(t, end, Some(keep));
+        let (o, b, r) = bind_in(t, end, Some(keep), &BTreeSet::new());
         assert_eq!(b.named, 1);
         let (s, e) = r.unwrap();
         assert_eq!(&o[..s], &t[..line]);
         assert_eq!(
             &o[s..e],
-            "    let mut q = 0u32;\n    let mut p: Ref<t::A> = Ref::new(0u32);\n"
+            "    let mut q: u32 = 0u32;\n    let mut p: Ref<t::A> = Ref::new(0u32);\n"
         );
         // An edit in the frozen part leaves that function as it was.
         let keep = Keep {
             frozen: (at, line + 5),
             track: (line + 5, end),
         };
-        let (o, b, _) = bind_in(t, end, Some(keep));
+        let (o, b, _) = bind_in(t, end, Some(keep), &BTreeSet::new());
         assert_eq!(b, Bound::default());
         assert_eq!(o, t);
     }
