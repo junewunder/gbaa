@@ -336,6 +336,7 @@ pub fn sign_in(text: &str, keep: Option<Keep>) -> Option<Signed> {
             (punct(k, b'>') && punct(k + 1, b'>')) || (punct(k, b'<') && punct(k + 1, b'<'))
         };
         if (i > 0 && word(i - 1) == Some("for"))
+            || (i > 1 && word(i - 1) == Some("mut") && word(i - 2) == Some("for"))
             || (i > 0 && punct(i - 1, b'|') && (punct(i + 1, b'|') || punct(i + 1, b',')))
             || (i > 1 && word(i - 1) == Some("mut") && punct(i - 2, b'&'))
             || (op(i + 1) && assign(i + 2))
@@ -1103,6 +1104,13 @@ mod tests {
             ),
             "fn f() {\n    let v1: i32 = ld16(g, a) as i16 as i32;\n    h(g, v1 as u32);\n    let c: bool = v1 <= 3;\n    let d: bool = v1 > 7;\n}\n"
         );
+    }
+
+    #[test]
+    fn for_mut_binding_stays_u32() {
+        // A `for` binds the name again; `for mut` too (not `for mut (r2 as u32)`).
+        let t = "fn f() {\n    let (mut r4, mut r2) = (0u32, 0u32);\n    r2 = 63;\n    for mut r2 in 0_u32..3 {\n        let c: bool = (r2 as i32) < 0;\n        let d: bool = (r2 as i32) > 9;\n        r2 = r2.wrapping_sub(1);\n    }\n}\n";
+        assert_eq!(s(t), t);
     }
 
     #[test]
