@@ -1,6 +1,5 @@
 //! A lifted game's text as strings an editor can change (unit
-//! `native/lift-text-editable`; docs/native-port-design.md, section 8,
-//! "Text"). The lifter writes each string the code reaches whose bytes
+//! `native/lift-text-editable`). The lifter writes each string the code reaches whose bytes
 //! its game's table decodes as a [`Text`] in the crate's `src/text.rs`:
 //! where it lies, its slot (the bytes it had, its end included), the ROM
 //! words that point at it, and the string as a literal. The crate's ROM is

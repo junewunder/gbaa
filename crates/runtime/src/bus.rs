@@ -113,7 +113,7 @@ pub struct Bus {
     /// it was for (so a new `rom` is hashed afresh).
     rom_crc: Option<(usize, usize, u32)>,
     /// A mod's replacements for compressed blobs (docs/asset-extraction-design.md,
-    /// "Overrides"): (ROM address of the blob's header, its unpacked bytes),
+    /// "Overrides: served at the load"): (ROM address of the blob's header, its unpacked bytes),
     /// sorted by address. The HLE LZ77 and RL calls write these instead of
     /// what they decode. Empty, the play view, unless the front end sets it.
     pub asset_overrides: &'static [(u32, &'static [u8])],

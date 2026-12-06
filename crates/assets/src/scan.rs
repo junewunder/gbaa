@@ -1,5 +1,4 @@
-//! `gbaa-assets scan` (docs/asset-extraction-design.md, Graphics coverage,
-//! option c): every LZ77 blob in a ROM found statically, with no run and
+//! `gbaa-assets scan`: every LZ77 blob in a ROM found statically, with no run and
 //! no pret, for the graphics fuzzing and routes didn't reach.
 //!
 //! - **The rule** (Nintenlord's, as NLZ-GBA Advance and its kin scan): a
@@ -113,7 +112,7 @@ pub fn write(rom: &[u8], blobs: &[Blob], dir: &Path) -> Result<String, String> {
     std::fs::create_dir_all(&sub).map_err(|e| format!("{}: {e}", sub.display()))?;
     let mut toml = format!(
         "# gbaa-assets scan: LZ77 blobs no run reached, {MARK}\n\
-         # (docs/asset-extraction-design.md, Graphics coverage)\n"
+         # (crates/assets/src/scan.rs)\n"
     );
     let grey = graphics::grey(4);
     for b in blobs {

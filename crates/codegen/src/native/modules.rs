@@ -1,5 +1,5 @@
-//! The lifted crate's files (unit `native/lift-modules`;
-//! docs/native-stage-b.md, "The first game"). A literal lift of a real game
+//! The lifted crate's files (unit `native/lift-modules`).
+//! A literal lift of a real game
 //! is about a million lines, and rustc gives one module one codegen unit:
 //! a lift in one `main.rs` builds on one core, and a game's on one core
 //! with its whole LLVM module in memory at once. So the functions go in

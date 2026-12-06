@@ -1,6 +1,5 @@
 //! Loads the lift proves aligned print without their rotate (unit
-//! `native/lift-aligned-loads`; `docs/research/mirror-machine-count.md`,
-//! row 5). The IR gives a misaligned `ldr` or `ldrh` the CPU's rotate,
+//! `native/lift-aligned-loads`). The IR gives a misaligned `ldr` or `ldrh` the CPU's rotate,
 //! `ror v, (a & 3) << 3` after the load from `a & !3`, and `ldrsh` its
 //! shift, `asr sext(v), (a & 1) << 3`: a shift by an amount that is 0
 //! whenever `a` is aligned. Such a shift prints as the value it shifts

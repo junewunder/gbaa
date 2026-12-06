@@ -1,5 +1,5 @@
-//! Function shapes from the summaries (`docs/native-stage-b.md`, piece 3;
-//! unit `native/lift-params`): which of r0-r3 each lifted function takes
+//! Function shapes from the summaries (unit
+//! `native/lift-params`): which of r0-r3 each lifted function takes
 //! as parameters and gives back as results, or that it keeps stage A's
 //! four-register form, `fn(g, sp, [u32; 4]) -> [u32; 4]`.
 //!

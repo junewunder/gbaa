@@ -9,7 +9,7 @@ publish = false
 # and pass their datagrams on, knowing nothing about the game or the
 # console, except the wireless adapter's radio (relay::radio,
 # multiplayer/wireless-radio-netplay). docs/research/multiplayer.md,
-# "Relay server".
+# "Relay prototype".
 
 [[bin]]
 name = "gbaa-server"

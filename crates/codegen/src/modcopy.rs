@@ -1,4 +1,4 @@
-//! A mod copy (`docs/mod-view-design.md`, "A mod copy"): functions cut out
+//! A mod copy: functions cut out
 //! of the generator into `mods/<game>/<mod>/` as ordinary Rust, and the
 //! `modded` part crate a build with `gbaa-recompile --mod` compiles them in.
 //!
@@ -32,12 +32,11 @@ pub struct Mod {
 }
 
 /// The first lines of every file a cut writes: what the numbers an editor
-/// meets are, and what to do with them (`docs/mod-view-design.md`,
-/// "Editing a cut", says why).
-const HEAD: &str = "// Cut by `gbaa-recompile --cut` (docs/mod-view-design.md, \"A mod copy\"):\n\
+/// meets are, and what to do with them.
+const HEAD: &str = "// Cut by `gbaa-recompile --cut` (codegen::modcopy):\n\
 // edit freely. orig/ keeps the print as cut, for a re-cut's merge.\n\
 //\n\
-// The numbers in it (\"Editing a cut\" there says why):\n\
+// The numbers in it:\n\
 // - `m.get(at, ..)`, `m.set(at, ..)`, `m.get_via(pat, lit, at, ..)`: `at` is\n\
 //   the guest instruction's address, which prices the prefetch stall after\n\
 //   the access; `lit` is the pool word that holds the address. An access you\n\
@@ -104,7 +103,7 @@ impl Mod {
 
     fn text(&self) -> String {
         let mut t = String::from(
-            "# A mod copy (docs/mod-view-design.md, \"A mod copy\"). Written by\n\
+            "# A mod copy (codegen::modcopy). Written by\n\
              # `gbaa-recompile --cut`; build it with `gbaa-recompile ROM OUT --mod DIR`.\n\n[mod]\n",
         );
         let q = |s: &str| toml::Value::String(s.into()).to_string();

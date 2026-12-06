@@ -18,7 +18,7 @@
 //! fast build that's a fraction of a millisecond of display lag, and on a
 //! slow one the frames are still even. [`sim`] measures all three on a
 //! game's own costs (`gbaa-desktop --headless --frame-times`), in
-//! simulated time; `gbaa-present-sim` prints them (docs/tools/commands.md).
+//! simulated time; `gbaa-present-sim` prints them.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};

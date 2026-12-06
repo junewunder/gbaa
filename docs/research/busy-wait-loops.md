@@ -133,75 +133,15 @@ timing is untouched.
 | (g) V-blank from a host timer or thread | **no** | poor (shared `g`) | yes | yes | yes | N64Recomp's way; breaks byte identity |
 | **(a′) scoped, sticky spin budget** (below) | yes | good: one call per call-loop | yes | yes | yes | needs calibration of N |
 
-## Recommendation: (a′), a spin budget limited to loops that call
+## Chosen: (a′), a spin budget limited to loops that call
 
-Build on june's option (a), with three changes. Count only the loops that
-can be this kind of wait. Count per loop. Once a loop is over budget, it
-stays idle until time passes some other way.
-
-**Spin edge** (bytes only, like `is_idle_edge`, so the interpreter, codegen
-and lifter agree with no list passed between them; add it as
-`armv4t::idle::is_spin_edge`, listed by `analysis::idle::spin_edges`): a
-backward branch without link, not an idle edge, whose straight range
-[target, branch] is at most 64 instructions and contains a call (`bl`, or
-a write of `lr` followed by `bx`/`mov pc`). ROM code only. Optional
-refinement, to reduce noise: leave out loops whose exit compares a register
-that the range only increments by a constant against an immediate (a
-counted `for`).
-
-**Behaviour under `--timing native`**, as `Sched` state:
-
-1. Keep a small map from spin-edge address to `passes`. Clear it at every
-   point where time passes other than through rule 3 (BIOS waits, idle
-   edges, beam/timer reads synced, DMA and BIOS costs), and whenever the
-   beam crosses line 160 (frame end), wherever that happens.
-2. On each taken spin edge: `passes += 1`.
-3. If `passes > N`, the edge is stuck. Do what `idle_edge` does: run the
-   clock to the next event (a half line), then the loop tests again. A
-   stuck edge stays stuck until rule 1 clears the map.
-
-States are saved at a frame end, where the map is empty, so it never needs
-saving (the same argument as `Sched::window`). Compiled and interpreted
-builds see the same branch instructions, so they take every IRQ at the same
-instruction. A wait for V-blank costs N passes plus about 456 half-line
-idles a frame. Ordinary loops with calls under N passes still take no
-time.
-
-**Native output.** The lifter prints `hw::spin(g)` as the last statement of
-each such loop:
-`while !load_map_in_steps_local(g, state, false) { hw::spin(g); }`.
-`spin` is `#[track_caller]`, so the call site is the key and no ID is
-printed. The unmodded lift keeps loops one to one with spin edges, so its
-counts match the play build's. A modded build stays deterministic within
-itself.
-
-**N.** Start at 2,048, then calibrate it. Add a counter to the hole report
-for the longest streak of each spin edge that ended on its own (no stuck
-pass) on the eight games' routes, and set N to 4× the largest. The longest
-known wait streak is Rogue's, at 186 a frame. Expansion-based species loops
-(about 1,500 calls) are the non-wait loops most likely to come near N.
-
-**Safety nets.**
-
-- The hole report checks that each of its `busy_loops` addresses is a spin
-  edge. A wait outside the straight-range shape is reported, and goes into
-  a per-game TOML list of extra spin edges: option (c) as a fallback, not
-  as the rule.
-- `--interp` debug runs add mGBA's check (d) when an edge sticks: compare
-  the registers with the previous pass. Report stuck loops that were still
-  making progress, which are N misfires.
-
-## What it costs
-
-- Code: one new `Idle::Spin` kind beside `Edge`/`Exit` in
-  `codegen::func`/`lower.rs`, `rt::spin_edge` in `runtime::dispatch`, the
-  map in `Sched`, the byte test and its list, `hw::spin` in the native
-  library, and the hole-report calibration counter.
-- Readability: one `hw::spin(g)` in each unbounded loop that calls. The
-  count is not measured yet; `spin_edges` per game should print it.
-- Timing: a legitimate loop with more than N calls between time points gets
-  half-lines added (about 1 frame per 450 extra passes). Real hardware
-  takes time there too. Native timing is its own model and only has to
-  match itself.
-- Exact timing (the default play build) is unchanged; all of this runs only
-  under `--timing native`.
+Option (a) with three changes: count only the loops that can be this kind
+of wait (a short backward branch whose range contains a call, recognised
+from the bytes alone so the interpreter, codegen and lifter agree with no
+list between them), count per loop, and once a loop is over budget keep
+it idle until time passes some other way. Decision 11 (`docs/decisions.md`)
+records it; `armv4t::idle::is_spin_edge` and `runtime::sched` hold the
+rule, and `crates/runtime/spins.toml` is option (c) as a fallback for
+waits the shape misses. A legitimate loop with more than the budget's
+calls between time points gets time added; real hardware takes time there
+too, and native timing only has to match itself.

@@ -6,7 +6,7 @@ The mod view prints generated code with names from a source-map sidecar,
 in a readable form, mostly for agents to read, on Emerald first. The
 questions: where can names come from (the decomps, matching against named
 code, learned models and LLM agents), what each needs as input, how each
-is scored and how accurate it is, and which of them fit us.
+is scored and how accurate it is.
 
 Researched 2026-10-26 on quack. The pret material was read and measured
 locally (below). The tools were read in their source, shallow-cloned at
@@ -59,19 +59,13 @@ and why recovered types are presentation only).
   - None of these models runs on our code as it is, and training one
     isn't worth it. What carries over is their method: give each function
     its callees' names, name bottom-up, iterate, and vote across uses.
-- **An agent naming Emerald is mostly remembering.** pokeemerald is
-  public, so any LLM has likely read it. The naming-sample score on Emerald
-  is an upper bound, not a forecast for an unnamed game. The design should
-  measure that leak, not assume it away.
+- **An agent naming Emerald might be remembering:** pokeemerald is
+  public, so any LLM has likely read it. The naming sample measured that
+  leak and found it small (naming-sample.md).
 - **Score with more than exact match.** Pret's own decomps share only
   28–53% of Emerald's function names, so string equality calls good names
   wrong. Use subtoken precision and recall, as NERO, SymLM and GenNm do,
   and keep exact match beside it. An LLM judge can be a third number.
-- **Names change no behaviour, so the printer has a free hand.** Names,
-  comments, the source file and line, the C prototype, and pret's types
-  can all go in the readable form. The check that this is safe is
-  mechanical: map every identifier back to its address key, and the token
-  stream must equal the unnamed print.
 
 ## Names from the decomps
 
@@ -499,7 +493,7 @@ matter in every result:
   - no study covers Thumb or a GCC 2.x compiler.
 - **Context helps.** NERO, XFL, SymLM and GenNm each gain from giving a
   function its callers' and callees' names. That is the bottom-up order the
-  naming-sample unit already plans.
+  naming sample used (naming-sample.md).
 - **None of the trained models fits our input.** They read Hex-Rays or
   Ghidra C from x86-64. Ours is Rust from Thumb, which those models have
   never seen. Retraining one would mean building a corpus of agbcc
@@ -528,107 +522,8 @@ matter in every result:
   functions, globals, ROM data and locals. Within functions, split leaves,
   wrappers and functions under four instructions, which naming studies
   and FID alike treat as their own case.
-- **Leakage**: see below.
-
-## What fits us
-
-### Emerald: names are a lookup
-
-pret's ELF is exact for every function, global and data object, and
-DWARF is near-exact for locals. So for Emerald the mod view's source map
-is a **translation of pret's symbols, keyed by address and pinned to a
-pret commit**, with no recovery at all. The pret matching unit
-(`mod/pret-names`) builds that; this review adds:
-
-- Take names from the **ELF, not the `.sym`**: types, the Thumb bit and
-  sizes are needed to tell a function from a branch label.
-- Take **locals and parameters from DWARF through gdb**. Name a register
-  local only over the address ranges where our own liveness agrees with
-  DWARF, because agbcc's DWARF gives one location for the whole scope. The
-  same holds for stack slots: DWARF names `sp`+offset after the prologue.
-- **Qualify the 225 colliding static names**, best with a Rust module per
-  source file, using the line table for each function's file.
-- **Asm labels** (scripts, maps, songs) go in the same map, for the
-  asset and script work later.
-- A **pret commit** pins the map. The symbols branch's history gives the
-  diff when pret renames: 42 names in a year.
-
-### Other ROMs: match first, then name
-
-For Emerald in other languages, Ruby/Sapphire, FireRed/LeafGreen, and any
-agbcc game that links the SDK libraries, matching is the step that
-carries names. The literature points to one design, which is a unit of
-its own if the owner wants other games named:
-
-- **Hash each function** over our own decoded instructions. Mask `bl`
-  offsets (`0x07ff07ff`) and literal-pool words, and keep mnemonics,
-  registers and small immediates. This is Ghidra FID's specific hash, done
-  the ds-decomp way.
-- **Take a name** only on a unique match, or when a FID-style score passes
-  about 15 code units. Short functions need a matching parent or child.
-- **Pass names on** through `bl` targets and pool pointers to callees and
-  data (FLIRT 2.0, decomp-toolkit, ds-decomp). Most of a game's globals
-  are reached through a pool word in a named function, so this names data,
-  which no learned model does well. Debin is the only one that names
-  globals at all.
-- **Near matches**: objdiff's penalty diff (it already decodes Thumb with
-  `unarm`) ranks candidates for functions that changed. A human or an
-  agent confirms them.
-- **Score it** on the ROMs where pret has truth: Emerald against FireRed,
-  and Emerald against Ruby where Ruby's name isn't `sub_`.
-
-### The naming loop: agents, scored against pret
-
-The naming-sample unit hides pret's names and has an agent name a capped
-sample. What the literature says for it:
-
-- **Give it context bottom-up.** Each prompt carries the function's
-  generated code, the names its callees and globals already have (pret's,
-  or the agent's from earlier rounds), and its callers. Re-run once
-  callers are named. Where several functions use one global, vote across
-  their guesses (GenNm's consistency vote, ReSym's aggregation).
-- **Measure the leak.** pokeemerald has been public for years, and the
-  agent will often *recall* `Task_HandleChooseMonInput` rather than infer
-  it. Three controls, each cheap:
-  - score the same sample with all context hidden (no callee or global
-    names), so a high score then is memory;
-  - ask the agent whether it recognises the game, and score functions
-    whose name it can give with no code at all;
-  - include a slice of FireRed or Ruby code, where names partly differ,
-    and see whether the agent answers with Emerald's names.
-  - The score on Emerald is then reported as an upper bound for an
-    unnamed game. REBENCH's leak-free numbers, about 0.1–0.4 F1, are the
-    lower reference.
-- **Score as above.** Subtoken precision and recall as the main number,
-  exact match beside it, an LLM judge third. Report per kind and per size
-  class, with tokens and seconds per function.
-- **Locals are the hard part.** Learned results are lowest for locals and
-  struct fields (ReSym: 16% on fields), and DWARF is truth for only 70%
-  of them, the ones in registers. Leave locals to a second round.
-
-### Printing: names change no behaviour
-
-A name, a comment or a layout choice never reaches the emulated machine,
-so the readable form can print anything that helps an agent read the
-code:
-
-- pret's name, the C prototype and types from DWARF (`struct Pokemon *mon`
-  as a comment on `r0`);
-- the source `file:line` for each block, from the line table, and the
-  local names over their ranges;
-- the global's type at each pool load.
-
-Two limits:
-
-- **Legality.** Decision 2 keeps names and addresses in the map. Printing
-  pret's own C source lines as comments would put pret's text in our
-  output: allowed by pret's licence, but a choice for the design to make
-  explicitly.
-- **The check.** It must be mechanical. Print with and without the map,
-  map each identifier in the named print back to its address key through
-  the map's inverse, and drop comments; the two token streams must be
-  equal. Frame hashes on the new-game route are the end-to-end check the
-  source-map unit already names.
+- **Leakage.** On Emerald, a score can be memory of pokeemerald; the
+  naming sample's controls (naming-sample.md) measure it.
 
 ## Sources
 

@@ -1,5 +1,5 @@
 //! gbaa test ROM for the stage-A lifter (native/entry-jump-test-program;
-//! docs/native-stage-b.md, piece 1, "Falls and calls into an entry"): the
+//! docs/native-stage-b.md, "Falls and calls into an entry"): the
 //! two ways into another function's entry besides a fall
 //! (agb/native-fallthrough's), each with registers and flags the entered
 //! function reads as they arrive:

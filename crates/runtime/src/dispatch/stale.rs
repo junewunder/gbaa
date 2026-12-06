@@ -1,5 +1,5 @@
 //! Which compiled functions a changed ROM leaves stale
-//! (`docs/research/randomized-roms.md`, option a): each compiled function
+//! (`docs/research/randomized-roms.md`): each compiled function
 //! records the ROM bytes it was compiled from ([`FnBytes`]): its
 //! instructions, the `bx rN` stubs it calls through, and every ROM load
 //! const-prop baked into it. A ROM whose bytes there differ makes it

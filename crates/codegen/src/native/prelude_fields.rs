@@ -166,7 +166,7 @@ impl Game {
 }
 
 /// A stack local of a C type, lent to callees (native/lift-stack-typed-locals;
-/// docs/native-port-design.md, "Stack locals passed by address"): its `N`
+/// `codegen::native::frame::lend`): its `N`
 /// bytes as cells, so a `Lent` of it and its own accesses share them, each
 /// access one field (`s.get(|s| s.mark())`).
 pub struct Local<T, const N: usize>([std::cell::Cell<u8>; N], std::marker::PhantomData<T>);

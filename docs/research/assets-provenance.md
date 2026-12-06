@@ -1,57 +1,19 @@
 # Provenance spike: where Emerald's VRAM, palette and OAM bytes come from
 
-Unit `assets/provenance` (decision 2, "Two views of a ROM", june
-2026-10-26), with [asset-extraction.md](asset-extraction.md) as its
-literature review. The question: if the interpreter tags every byte
+Unit `assets/provenance`, with [asset-extraction.md](asset-extraction.md)
+as its literature review. The question: if the interpreter tags every byte
 written to VRAM, palette RAM, OAM and the sound FIFOs with where it came
-from (a ROM address and the transforms on the way), how much of what
-Emerald shows traces back to ROM, through what, from how many blobs, and
-what stays unexplained. Run 2026-10-27 on quack, Emerald's new-game route
-(`units/emerald-newgame.toml`, reset to the truck, 5400 frames).
-
-Rerun it with `just provenance emerald-newgame`
-([commands.md](../tools/commands.md)); the reports land in
-`out/provenance/emerald-newgame/`.
-
-## How it tags
-
-`runtime::prov` (`crates/runtime/src/prov.rs`), behind the runtime's
-`provenance` feature, which only `just provenance` turns on (as
-`desktop/provenance`, built into `target/prov`). Every normal build
-compiles none of it.
-
-- A shadow `u32` per byte of EWRAM, IWRAM, palette, VRAM and OAM: a
-  25-bit ROM offset (or "no ROM") and 7 bits for the steps taken: `cpu`,
-  `cpuset`, `fastset`, `dma`, `lz77`, `unpack` (RL, Huffman, BitUnPack,
-  diff), `derived` (computed).
-- **DMA, `CpuSet`, `CpuFastSet`** copy each unit's tags from the read
-  before the write: exact.
-- **BIOS LZ77 / RL** (our HLE, decision 12) tag every byte written with
-  the compressed blob's first byte: the origin is the blob's address.
-- **CPU stores** have no register taint (the interpreter's registers
-  carry no tags). Instead the last 8 CPU loads are remembered, and a
-  store whose width and value equal one of them takes its tags (a copy:
-  `memcpy`, `ldm`/`stm`, struct copies). Any other store is `derived`. As
-  a guess at the table it was built from, a derived byte keeps the origin
-  of the newest remembered load that traces to ROM and isn't a word that
-  looks like a pointer (a literal pool's).
-- Counted as they happen: every byte stored to VRAM, palette, OAM and the
-  FIFOs by class; and bitmaps of the ROM bytes that reached the first
-  three, as copied bytes, compressed blobs' first bytes, and guessed
-  tables.
+from (a ROM address and the transforms on the way; `runtime::prov`), how
+much of what Emerald shows traces back to ROM, through what, from how many
+blobs, and what stays unexplained. Run 2026-10-27 on Emerald's new-game
+route (`units/emerald-newgame.toml`, reset to the truck, 5400 frames);
+`just provenance emerald-newgame` reruns it and prints the counts.
 
 ## Results
 
-Non-zero bytes at each checkpoint. "From ROM" is copied or decompressed
-from a ROM address, never computed; "computed" is `derived` anywhere on
-the way.
-
-| checkpoint (frame) | VRAM non-zero | from ROM | computed | palette from ROM | palette equal to a ROM copy | OAM from ROM |
-|---|---|---|---|---|---|---|
-| main menu (1000) | 4,036 | 6.4% | 93.6% | 0% | 98.5% | 46.0% |
-| Birch's speech (2000) | 23,485 | 20.2% | 79.8% | 9.6% | 90.1% | 46.1% |
-| naming screen (3800) | 19,723 | 25.9% | 74.1% | 0% | 99.7% | 44.4% |
-| truck (5400) | 21,190 | **90.3%** | 9.7% | 0% | **100%** | 46.0% |
+Counted over non-zero bytes at checkpoints along the route. "From ROM" is
+copied or decompressed from a ROM address, never computed; "computed" is
+`derived` anywhere on the way.
 
 - **VRAM in the overworld is 90% traced.** At the truck: 62.1% LZ77 then
   DMA (`gTilesetTiles_General`, `gTilesetTiles_InsideOfTruck`), 14.5%
@@ -81,16 +43,9 @@ the way.
   Music has to be found where the sound driver reads (song headers, the
   voice table), not where it writes.
 
-**Transforms, over the whole route** (every byte stored, not just what
-stays): VRAM 4.57 MB stored, 3.7% copied or decompressed from ROM (LZ77
-1.8% straight, plus via `CpuSet` or DMA), the rest computed text tiles
-and buffer refreshes. Palette 5.5 MB, almost all the per-frame DMA of the
-faded buffer.
-
 **Source blobs**, every ROM byte that reached VRAM, palette or OAM by
-copy or decompression along the route: **37 compressed blobs** (all LZ77)
-and **58 copied ranges** (19,859 bytes; ranges within 16 bytes joined).
-Matched against `pokeemerald.elf`'s symbols (`nm`, by hand):
+copy or decompression along the route (37 compressed blobs, all LZ77, and
+58 copied ranges), matched against `pokeemerald.elf`'s symbols by hand:
 
 - All 37 compressed blobs start exactly at a pret graphics symbol: title
   screen (`gTitleScreenPokemonLogoGfx`, `sTitleScreenRayquazaGfx`), intro
@@ -114,12 +69,9 @@ Nothing in VRAM came from a never-tagged source except computed bytes.
 
 ## Cost
 
-Emerald's route, 5400 frames, interpreter, `--frame-times` on quack with
-the other lane busy: 3.75 to 3.96 ms a frame untagged, 3.91 to 4.26 ms
-tagged (two runs each): about 5%, within run-to-run noise. Memory: 1.5 MB
-of shadow and 12 MB of bitmaps (statics, touched pages only). Both builds
-draw the truck checkpoint's hash (`26c2f9d4009c5696`), so tagging
-doesn't change the run.
+Tagging cost about 5% a frame in the interpreter, within run-to-run noise,
+and 1.5 MB of shadow plus 12 MB of bitmaps; the tagged and untagged builds
+draw the same truck checkpoint hash, so tagging doesn't change the run.
 
 ## What it means for asset extraction
 

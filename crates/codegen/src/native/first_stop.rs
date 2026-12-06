@@ -79,7 +79,7 @@ pub struct Run {
     /// bit 0 set for Thumb), `None` when the stop line has none (no
     /// lifted block ran, a hand-written program, no stop line).
     pub pc: Option<u32>,
-    /// The commit the run was made at (`analysis::numbers_doc::commit`),
+    /// The commit the run was made at (`analysis::stamp::commit`),
     /// empty when not known: what tells a reader an old run from a new one.
     pub commit: String,
 }

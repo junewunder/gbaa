@@ -1,4 +1,4 @@
-//! The source map (`docs/mod-view-design.md`, "The source map"): names for
+//! The source map: names for
 //! a ROM's functions and data, keyed by address, loaded from TOML files
 //! and layered, and the identifier table every named print uses.
 //!
@@ -792,8 +792,8 @@ impl SourceMap {
         self.reserved = reserved;
     }
 
-    /// A DWARF local's name as a Rust local of the readable form
-    /// (`docs/mod-view-design.md`, "Naming locals"): `name_` where the
+    /// A DWARF local's name as a Rust local of the readable form:
+    /// `name_` where the
     /// name is reserved, a flag's key in `regs!`, a printer's numbered
     /// name, a function's or datum's identifier or a value's name (a call
     /// names its callee bare, and `base::globals::*` brings each typed
@@ -941,8 +941,7 @@ pub fn files_for(dir: &Path, rom_sha1: &str) -> std::io::Result<Vec<std::path::P
     Ok(out)
 }
 
-/// The readable list (`gbaa-recompile --readable FILE`,
-/// `docs/mod-view-design.md`, "The readable form"): one function a line,
+/// The readable list (`gbaa-recompile --readable FILE`): one function a line,
 /// by key (`0x0806e415`, `f_0806e415`) or by its identifier in `names`;
 /// `#` starts a comment; a line `*` lists every function in `all`. The
 /// keys, or the first line naming no function.

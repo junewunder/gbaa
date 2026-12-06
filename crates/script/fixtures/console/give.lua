@@ -1,5 +1,5 @@
--- For the script console's check (docs/tools/commands.md, gbaa-desktop's
--- script console): defines `give(level)`, to type at the console's prompt
+-- For the script console's check (gbaa-desktop's script console,
+-- `desktop::console`): defines `give(level)`, to type at the console's prompt
 -- as Ironmon's commands are typed, which puts a Torchic named LUA at
 -- `level` in Emerald's party for mGBA's pokemon.lua to show. As
 -- ../emerald/main.lua does: personality and OT ID 0, so the substructures

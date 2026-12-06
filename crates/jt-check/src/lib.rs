@@ -397,11 +397,11 @@ impl Score {
     }
 }
 
-/// The far-jump truth, as the research measured it (`farjump.py` in
-/// `docs/research/jump-tables.md`): a Thumb `bl` in the code map whose
-/// target is at no symbol (it lands mid-function) is a far jump, unless the
-/// target is a lone `bx rN` with rN not lr, which is GCC's local
-/// call-via-register stub: an indirect call.
+/// The far-jump truth, as the research measured it
+/// (`docs/research/jump-tables.md`, "The far-jump `bl`"): a Thumb `bl`
+/// in the code map whose target is at no symbol (it lands mid-function)
+/// is a far jump, unless the target is a lone `bx rN` with rN not lr,
+/// which is GCC's local call-via-register stub: an indirect call.
 #[derive(Debug, Default)]
 pub struct FarTruth {
     /// Every Thumb `bl` in the code map: (address, target).

@@ -1,7 +1,7 @@
 //! Assembly text for decoded instructions, in UAL syntax as
 //! `arm-none-eabi-objdump` prints it: `lsls r0, r0, #17`,
 //! `ldr r0, [pc, #36]`, `bl 0x080a6a54`. The readable form of the mod view
-//! prints it in each `insn!` marker (`docs/mod-view-design.md`).
+//! prints it in each `insn!` marker.
 //!
 //! An [`Instr`] doesn't say whether it was ARM or Thumb, and a few forms are
 //! printed differently in each (Thumb's two-operand ALU forms, `negs`,

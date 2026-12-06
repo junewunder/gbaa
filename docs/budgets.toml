@@ -1,81 +1,34 @@
-# Line budgets for the docs every session reads (crates/leak-check,
-# src/budgets.rs; `just check` fails a doc over its budget). A plan doc
-# keeps the plan: a unit's measured numbers go in the doc's generated
-# numbers file (`*.numbers.md`) or the unit's tracker evidence, not the
-# doc. Raising a budget is fine with a reason: say it in a comment here.
+# Size budgets, in bytes, for the docs every session reads
+# (crates/leak-check, src/budgets.rs; `just check` fails a doc over its
+# budget). Bytes, not lines: a line budget was met by packing results
+# into one very long line. A doc earns a line only if nothing else holds
+# that information (the code, a module doc, `--help`, the tracker's
+# evidence); a unit's measured numbers go in its evidence. Raising a
+# budget is fine with a reason: say it in a comment here.
 #   path       from the repo root
-#   max_lines  the most lines it may have
+#   max_bytes  the most bytes it may have
 
-# The stage-B plan, cut from 810 lines to a plan on 2026-11-06; 410 after
-# native/mirror-lifts (its card asks for its lift's numbers here, as each
-# game's lift unit's); 416 after native/lift-typed-access (its piece's
-# line, six lines); 421 after native/mod-view-parity (the link to its
-# table, mod-view-parity.md); 422 after native/lift-signature-holes (piece
-# 3's line for shapes from the prototypes).
+# Cut to the plan's checking rule and known gaps on 2026-12-05 (8.5 KB).
 [[doc]]
 path = "docs/native-stage-b.md"
-max_lines = 422
+max_bytes = 9500
 
-# The hole report's method and findings, cut from 667 lines on 2026-11-06;
-# 390 after native/nightmare-cpu-state added Nightmare's task switcher
-# (31 lines: what each of its three CPU-state holes is, the card asked);
-# 420 after native/modern-gcc-jumps added Imperium's and Rogue's
-# unresolved jumps sorted by kind (30 lines: the card asks for them here);
-# 470 after native/entry-read-masking listed the corpus's entry reads of
-# r4-r11 by kind (48 lines: the card asks for the fully masked ones);
-# 525 after discovery/gcc-far-jump-bl added modern GCC's cold blocks and
-# `sbcs rN, rN` (55 lines: the card asks for the pattern and its
-# recogniser's rule here; the measured numbers are in its evidence);
-# 550 after native/lift-undefined-insns sorted the lifts' undefined
-# instructions by kind (25 lines: the card asks for each kind's cause here);
-# 600 after native/holes-match-lift made the report's hard holes the lift's
-# (50 lines: two tables of what counts, and the card asks for each
-# remaining difference from the lift, and why, here); 640 after
-# native/entry-readers-moonbeam-rogue (40 lines: its card asks for each
-# entry reader's cause in this doc; its numbers in the tracker's evidence).
+# Cut to findings, at normal line widths, on 2026-12-05 (21.6 KB).
 [[doc]]
 path = "docs/research/native-holes.md"
-max_lines = 640
+max_bytes = 23000
 
-# 1962 after multiplayer/rollback-feel-sim added the feel sim's entry
-# (12 lines, its other options left to the justfile's comment); 1971 after
-# multiplayer/wireless-radio-netplay's emerald-radio entry (8 lines, its
-# numbers in docs/research/multiplayer.md); 1978 after
-# multiplayer/desktop-wireless-radio's --wireless entry (7 lines, its
-# check's numbers in the tracker's evidence); 1981 after
-# multiplayer/menu-wireless-room's Link row (3 lines, its check in the
-# tracker's evidence); 1991 after native/nightly-corpus's `just nightly`
-# (10 lines, the rest in its module's docs); 1995 after
-# native/c-test-programs' `just c-tests` (4 lines, the rest in c/README.md);
-# 2006 after native/fn-check-any's `just fn-check` (11 lines, its numbers in
-# the tracker's evidence); 2011 after native/fn-check-interp's interpreter
-# in that entry (4 lines, and 1 from the two branches' merge); 2021 after
-# native/lift-pret-score's `just pret-score` (10 lines, the measures in
-# its crate's module doc); 2023 after native/fnref-dense's `--fn-ids` and
-# `--dense` (2 lines).
+# Cut to the conventions no recipe or binary states on 2026-12-05 (2.9 KB).
 [[doc]]
 path = "docs/tools/commands.md"
-max_lines = 2023
+max_bytes = 4000
 
-# 1254 after native/hw-serial-registers added the serial registers' entry
-# to section 7's as-built list (4 lines: what the library keeps and that
-# nothing answers; the rest is in runtime::hw's docs and the route file);
-# 1280 after native/fn-check-any's section on the per-function check (26
-# lines: how both sides run and what is compared; its numbers in the
-# tracker's evidence); 1287 after native/fn-check-interp's paragraph on the
-# interpreter as the check's second reference (6 lines; 1 more from main's merge);
-# 1308 after native/indirect-call-args-emerald (21 lines: its card asks
-# for Emerald's counts with callee sets and what keeps sets incomplete in
-# section 5's paragraph, two short tables); 1314 after
-# native/lift-text-editable's bullet on text as literals (6 lines); 1350
-# after native/lift-stack-arrays' design section (36 lines: its card asks
-# for what a pointer to a host local is, before the work); 1482 after
-# native/llm-helpers-signatures-design's section (132 lines: its card asks
-# for the whole design, five parts and the owner's questions, here).
+# Cut to the port's reasons and the LLM-helpers spec on 2026-12-05 (18.4 KB).
 [[doc]]
 path = "docs/native-port-design.md"
-max_lines = 1482
+max_bytes = 20000
 
+# Every session reads it whole (4.5 KB).
 [[doc]]
 path = "AGENTS.md"
-max_lines = 85
+max_bytes = 5000

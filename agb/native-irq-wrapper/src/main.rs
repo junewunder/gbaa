@@ -1,5 +1,5 @@
 //! gbaa test ROM for the stage-A lifter (native/lift-irq-wrapper-tail;
-//! `docs/native-port-design.md`, "The stage-A lifter as built"): an IRQ
+//! `codegen::native`): an IRQ
 //! wrapper whose `msr` and `mrs` the lifter prints, run every frame. No
 //! other program of the lifter's check runs a printed PSR statement: they
 //! keep a stand-in for agb's wrapper.

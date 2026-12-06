@@ -1,5 +1,4 @@
-//! The load-log check (assets/load-log, docs/asset-extraction-design.md,
-//! Recording): a recording run's `loads.tsv` against what reached the
+//! The load-log check (assets/load-log): a recording run's `loads.tsv` against what reached the
 //! screen's memory along it (`reached.tsv`, the provenance spike's blobs),
 //! and its `uses.tsv` against every tile shown on its last frame
 //! (`shown.tsv`). All four are `gbaa-desktop --assets-log`'s.

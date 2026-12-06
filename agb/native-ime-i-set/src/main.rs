@@ -1,6 +1,5 @@
 //! gbaa test ROM for the stage-A lifter and the play build at `--timing
-//! native` (native/ime-i-set-test-program; docs/native-stage-b.md, piece
-//! 1): an IRQ held by both `IME` and the CPSR's I bit, where `IME` is set
+//! native` (native/ime-i-set-test-program): an IRQ held by both `IME` and the CPSR's I bit, where `IME` is set
 //! again first, while I is still set, and an `msr` then clears I. The
 //! hardware takes it at the `msr`, as `agb/native-irq-hold` does when only
 //! I held it; `agb/native-ime-release` is the case with `IME` alone.

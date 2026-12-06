@@ -1,5 +1,5 @@
 //! The flash save library's stack routines as library calls
-//! (docs/native-port-design.md, section 2, "Saves are the library's").
+//! (unit `native/flash-stack-standin`).
 //!
 //! Nintendo's `AgbFlash` copies three tiny routines onto the stack and
 //! calls them there, because the cartridge bus can't fetch code from ROM

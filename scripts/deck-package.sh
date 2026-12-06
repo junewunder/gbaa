@@ -48,7 +48,7 @@ gbaa-$name: $name recompiled for the Steam Deck (SteamOS, x86_64).
 
 The game is inside gbaa-$name: no ROM to copy beside it.
 Copy this whole folder to the Deck, e.g. to /home/deck/Games/$name/
-(in Desktop Mode, or with scp to deck@steamdeck). Nothing to install.
+(in Desktop Mode, or with scp over SSH). Nothing to install.
 With LocalSend, send $name.tar instead and unpack it in /home/deck/Games/
 (tar -xf $name.tar, or Dolphin's Extract Here): it makes $name/.
 

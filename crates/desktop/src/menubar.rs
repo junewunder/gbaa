@@ -1,7 +1,7 @@
 //! The native menu bar's items and what choosing one does, shared by the
 //! macOS menu (muda) and KDE's global menu (dbusmenu), which only draw
 //! [`tree`] and hand back the [`Action`] of the row clicked
-//! (`docs/research/native-menu-bar.md`, "The plan"). Nothing here needs a
+//! (`docs/research/native-menu-bar.md`). Nothing here needs a
 //! window.
 //!
 //! Each row does what a hotkey already does, so the frame loop

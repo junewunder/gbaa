@@ -102,7 +102,7 @@ pub enum Role {
 }
 
 /// The server the menu's Netplay page offers until another is set: fly's
-/// (`docs/tools/commands.md`, the server on fly.io).
+/// (`deploy/fly/`, `just fly-up`).
 pub const DEFAULT_SERVER: &str = "37.16.3.41";
 
 /// A session the menu asked for: the server, the seat, the seats in the

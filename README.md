@@ -133,10 +133,10 @@ just gba-tests     # the test ROMs
 
 - [docs/in-depth.md](docs/in-depth.md): what is checked, how the recompiler
   works, and the decompiler (native ports), in detail.
-- [docs/tools/commands.md](docs/tools/commands.md): every command.
+- [docs/tools/commands.md](docs/tools/commands.md): the conventions the
+  commands share (each one's reference is `just --list` and its `--help`).
 - [docs/decisions.md](docs/decisions.md): each design decision, its
   alternatives and its cost.
-- [docs/risks.md](docs/risks.md): what could force a design change.
 - [docs/credits.md](docs/credits.md): the projects this is built on.
 - [LICENSE](LICENSE): MIT.
 

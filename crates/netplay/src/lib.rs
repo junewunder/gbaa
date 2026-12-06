@@ -47,7 +47,7 @@ pub use session::{Config, Error, Status};
 /// that makes two builds step differently) or changes the wire (these
 /// messages, [`udp`]'s datagrams, the rooms server's); then raise
 /// `--min-version` in deploy/fly/Dockerfile to match and redeploy, once
-/// the new build is out. docs/research/multiplayer.md, "Versions".
+/// the new build is out.
 pub const VERSION: u32 = 1;
 
 /// One seat's input for one frame: a button bitmask or a pad's whole

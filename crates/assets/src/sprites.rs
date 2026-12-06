@@ -1,5 +1,4 @@
-//! Sprites and animations (docs/asset-extraction-design.md, Sprites and
-//! animations): sprites assembled from what OAM showed along a route
+//! Sprites and animations: sprites assembled from what OAM showed along a route
 //! (`oam.tsv`, a line each time an entry changes), the frames of each
 //! sheet, each entry's sequence of frames and how long each stayed, and an
 //! Aseprite file a sheet: indexed, its paired palette, one layer, the

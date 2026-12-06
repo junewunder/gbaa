@@ -2,8 +2,8 @@
 
 gbaa is built on other people's work, and most of it was done for free.
 This is what we used, roughly in order of how much we leaned on it. The
-full reading list is in [docs/references.md](references.md), and what we took from each is in
-the notes under [docs/research/](research/).
+full reading list and what we took from each are in the notes under
+[docs/research/](research/) ([docs/references.md](references.md) says which).
 
 ## What we check against
 
@@ -38,7 +38,7 @@ the notes under [docs/research/](research/).
   **[pokeemerald](https://github.com/pret/pokeemerald)**. Its symbols are
   the ground truth that code discovery and jump-table recovery are scored
   against, its m4a sources taught us the sound engine, and its names are
-  the ones the readable output uses. Also
+  the ones the native lift uses. Also
   [pokefirered](https://github.com/pret/pokefirered),
   [agbcc](https://github.com/pret/agbcc) (the compiler the games were built
   with, which we build them with again), and camthesaxman's

@@ -98,8 +98,7 @@ usage: gbaa-desktop ROM [options]
                    and export the graphics of every session and route
                    under DIR into it (tiles, palettes, tilemaps, sprites,
                    manifest.toml) on F6 and on exit, keeping the names an
-                   export there gave (docs/asset-extraction-design.md,
-                   Extract while playing)
+                   export there gave
   --frame-hashes F write each frame's hash (as --hash prints it) to F;
                    frames shown while rewinding are written too
   --frame-times F  headless: write each frame's run time to F, as
@@ -310,7 +309,7 @@ usage: gbaa-desktop ROM [options]
                    it, so the other player may be on mGBA with Rogue
                    Assistant. Pick Host or Join in the game's own menu
   --script FILE    run an mGBA Lua script (repeatable; mGBA 0.10.5's API,
-                   docs/tools/commands.md); headless prints its console
+                   docs/research/lua-scripting.md); headless prints its console
                    and text buffers on exit, the window its console to
                    stderr as it goes and shows them in its script console
                    (F9; the menu's Scripts page loads more, from
@@ -1142,7 +1141,7 @@ pub fn dump_at_path(dir: &std::path::Path, n: u64) -> PathBuf {
 
 /// `--extract`'s export: the graphics of every session and route recorded
 /// under `dir` for `rom`, named as the export already there named them
-/// (docs/asset-extraction-design.md, Extract while playing).
+/// (`assets::export`).
 #[cfg(feature = "provenance")]
 fn extract(rom: &[u8], dir: &Path) -> Result<String, String> {
     let (named, sizes) = assets::export::manifest_names(dir);
@@ -1316,7 +1315,7 @@ pub fn back_up_save(sav: &Path) {
 }
 
 /// Run `f` on the game's own thread. Guest calls become host calls in
-/// recompiled code, so it gets a big stack (docs/codegen-design.md).
+/// recompiled code, so it gets a big stack (decision 8).
 pub fn game_thread<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> std::thread::JoinHandle<T> {
@@ -1459,7 +1458,7 @@ fn state_bench(m: &mut DesktopMachine, n: u32) -> Result<String, String> {
 }
 
 /// What the bus takes for `--assets-mod DIR` (docs/asset-extraction-design.md,
-/// "Overrides"): the ROM, patched with the raw blobs' overrides (same
+/// "Overrides: served at the load"): the ROM, patched with the raw blobs' overrides (same
 /// length) when there are any, with the original's CRC to keep; and the
 /// compressed blobs' unpacked overrides, sorted, for the BIOS calls. A
 /// recompiled build refuses a patch over bytes its code folded in

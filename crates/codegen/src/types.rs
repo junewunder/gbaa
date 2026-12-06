@@ -1,5 +1,4 @@
-//! The readable form's types (`docs/mod-view-design.md`, the spike's gaps
-//! 6 and 8): each typed datum of the source map as a `Ptr<T>` constant,
+//! The readable form's types: each typed datum of the source map as a `Ptr<T>` constant,
 //! each struct and union of its `[types]` as a marker type with one
 //! accessor per field, and the path an access at a constant offset into
 //! one names (`gTasks.idx(15).next()`).
@@ -511,6 +510,25 @@ impl Types {
         let (steps, leaf) = self.walk(ty, off, w, None)?;
         let scalar = leaf.scalar();
         (scalar && self.size(&leaf) == w && self.bits_at(ty, off, w).is_empty()).then_some(steps)
+    }
+
+    /// The run of whole scalar fields an access of `w` bytes at `off`
+    /// into `ty` covers exactly, two or more with no bytes between (modern
+    /// GCC's one `str` of a struct's two `s16`s; readable/names-stack-pieces):
+    /// each one's offset from `off`, width and steps. `None` where the
+    /// bytes are one field ([`Types::scalar_at`]) or not such a run.
+    pub fn scalars_at(&self, ty: &Ty, off: u32, w: u32) -> Option<Vec<(u32, u32, Vec<Step>)>> {
+        let mut v = Vec::new();
+        let mut at = 0;
+        while at < w {
+            let (n, steps) = [1, 2, 4]
+                .into_iter()
+                .filter(|n| at + n <= w && *n < w)
+                .find_map(|n| Some((n, self.scalar_at(ty, off + at, n)?)))?;
+            v.push((at, n, steps));
+            at += n;
+        }
+        (v.len() > 1).then_some(v)
     }
 
     /// Whether an access of `w` bytes at `off` into `ty` is a whole
@@ -1078,8 +1096,8 @@ impl Types {
         }
     }
 
-    /// The array an index scaled by `s` steps through at `off` into `ty`
-    /// (`docs/mod-view-design.md`, gap 5): the steps to it, its element
+    /// The array an index scaled by `s` steps through at `off` into `ty`:
+    /// the steps to it, its element
     /// type, the element `off` falls in and the offset into that element.
     /// On the way, arrays of other element sizes and fields are walked at
     /// `off`; the outermost array of `s`-byte elements is the one.
@@ -1234,8 +1252,7 @@ impl Types {
         let io = crate::io_regs::consts();
         quote! {
             /// The source map's typed data as `Ptr<T>`s and its structs and
-            /// unions as marker types, each field an accessor
-            /// (`docs/mod-view-design.md`, the spike's gap 6), and the
+            /// unions as marker types, each field an accessor, and the
             /// GBA's I/O registers ([`crate::io_regs`]).
             #[allow(non_upper_case_globals, non_camel_case_types, non_snake_case)]
             pub mod globals {
@@ -1406,6 +1423,25 @@ fields = [
         assert_eq!(t.objects_at(&task, 8), vec![s16x16.clone(), Ty::I16]);
         assert_eq!(t.objects_at(&task, 0), vec![task.clone(), Ty::U32]);
         assert_eq!(t.objects_at(&task, 9), Vec::<Ty>::new());
+    }
+
+    #[test]
+    fn a_merged_access_covers_a_run_of_whole_fields() {
+        let t = Types::new(&map());
+        let task = t.of_c("struct Task").unwrap();
+        let d = |i| vec![Step::Field("data".into()), Step::Idx(i)];
+        // One word over data[2] and data[3]: both, in order.
+        assert_eq!(
+            t.scalars_at(&task, 12, 4),
+            Some(vec![(0, 2, d(2)), (2, 2, d(3))])
+        );
+        // One field is no run; next's byte and the padding after it, none.
+        assert_eq!(t.scalars_at(&task, 8, 2), None);
+        assert_eq!(t.scalars_at(&task, 6, 2), None);
+        assert_eq!(t.scalars_at(&task, 4, 4), None);
+        // Bitfields' bytes are no field.
+        let obj = t.of_c("struct Obj").unwrap();
+        assert_eq!(t.scalars_at(&obj, 0, 4), None);
     }
 
     #[test]

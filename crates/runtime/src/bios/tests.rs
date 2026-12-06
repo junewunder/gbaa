@@ -484,7 +484,7 @@ fn rl() {
     }
 }
 
-/// A mod's override (docs/asset-extraction-design.md, "Overrides"): LZ77
+/// A mod's override (docs/asset-extraction-design.md, "Overrides: served at the load"): LZ77
 /// and RL write its bytes instead of what they decode, keyed by the
 /// blob's address, and leave registers and time as without it; another
 /// blob decodes as before.

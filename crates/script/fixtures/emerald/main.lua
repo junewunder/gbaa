@@ -1,4 +1,4 @@
--- The Lua host's fixture (docs/tools/commands.md, `just script-check`):
+-- The Lua host's fixture (`just script-check`):
 -- mGBA 0.10.5's API on Emerald (USA), headless from power-on with no save.
 -- It presses through the intro and title into a new game and, in Birch's
 -- speech, writes a party of one into RAM for mGBA's pokemon.lua, run beside

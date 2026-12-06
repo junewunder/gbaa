@@ -1,5 +1,5 @@
 //! Which functions read or write a struct field, by their readable print
-//! (`just mod-find`; `docs/research/agent-first-mod.md`, item 5): what to
+//! (`just mod-find`): what to
 //! cut for a change to that field.
 //!
 //! A field is accessed where the print names it, `….field()`. The access

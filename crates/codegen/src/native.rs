@@ -224,6 +224,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 pub mod aligned;
+pub mod arm_values;
 pub mod banks;
 pub mod bitfields;
 pub mod bounds;
@@ -356,7 +357,8 @@ use analysis::holes::NATIVE_BIOS as BIOS;
 #[derive(Clone, Debug, Default)]
 pub struct Holes {
     /// By function key: the Rust that replaces it (a `pub fn f_<key>` of
-    /// the lifted signature), and why.
+    /// the lifted signature), and why. The lift reads it with the names
+    /// files' names it uses as keys and addresses ([`named::resolve`]).
     pub standins: BTreeMap<u32, (String, String)>,
     /// The stand-ins that read their caller's return address (`lr =
     /// true`): each call sets `Game::lr` to it (the `bl`'s `r14`) first,
@@ -1290,6 +1292,20 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         }
         h
     };
+    // A stand-in's names for the lift's functions and data, as the lift's
+    // keys and addresses (native/standin-lift-names): so the reach, the
+    // r4-r11 takers' check and the names pass see them as they see a
+    // stand-in written by key.
+    let holes = &{
+        let mut h = holes.clone();
+        if !(h.fn_names.is_empty() && h.names.is_empty()) {
+            let own = named::code_word_set(&prelude(holes.layout));
+            for (code, _) in h.standins.values_mut() {
+                *code = named::resolve(code, &holes.fn_names, &holes.names, &own);
+            }
+        }
+        h
+    };
     // Every function, by key, over all contexts.
     let mut all: BTreeSet<u32> = BTreeSet::new();
     for c in &codes {
@@ -1651,6 +1667,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         codes.iter().map(|c| (&c.ctx, &c.funcs[..], &c.frames)),
         holes,
         psr_fns.wrappers.iter().copied(),
+        settled.map_or(&no_sites, |(f, _, _)| &f.sites),
     );
     // Each function's text by key, in print order: the modules' contents.
     let mut out: Vec<(u32, String)> = Vec::new();
@@ -2747,7 +2764,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         n(codes[1..].iter().map(|c| c.funcs.len()).sum::<usize>()),
     );
     m.push("functions_lifted", n(n_funcs - soft.standins));
-    // Library recognition (docs/native-stage-b.md, piece 2) is parked:
+    // Library recognition (docs/native-stage-b.md, "Recognising the agb library") is parked:
     // nothing is recognised yet, and nothing replaced but the stand-ins.
     m.push("functions_recognised", 0);
     m.push("functions_unrecognised", n(n_funcs));
@@ -2931,6 +2948,11 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // rise), and those left, by why (no bar: labelled_blocks is theirs).
     m.push("joins_to_return", soft.joins_to_return);
     m.push("joins_to_else", soft.joins_to_else);
+    // A value chosen in each arm printed as the `if`'s or `match`'s
+    // (readable/lift-arm-let-values): those printed (no bar: it should
+    // rise) and those a check left (barred).
+    m.push("arm_values", soft.arm_values.done);
+    m.push("arm_values_left", soft.arm_values.left);
     for w in joins::Left::ALL {
         m.push(w.metric(), soft.joins_left.get(&w).copied().unwrap_or(0));
     }
@@ -5035,6 +5057,9 @@ struct Soft {
     joins_to_return: u64,
     joins_to_else: u64,
     joins_left: BTreeMap<joins::Left, u64>,
+    /// `if`s and `match`es printed as their arms' value, and those a
+    /// check left (readable/lift-arm-let-values).
+    arm_values: arm_values::Count,
 }
 
 /// The facts `rN == rM + k` of one function ([`field_base::facts`]), by
@@ -5613,6 +5638,7 @@ impl FnPrinter<'_, '_> {
             self.bind_refs(&mut s, head);
             self.sign_values(&mut s, head);
             self.drop_sums(&mut s, head);
+            self.arm_values(&mut s, head);
             return s;
         }
         self.soft.fns_match += 1;
@@ -5660,7 +5686,21 @@ impl FnPrinter<'_, '_> {
         self.bind_refs(&mut s, head);
         self.sign_values(&mut s, head);
         self.drop_sums(&mut s, head);
+        self.arm_values(&mut s, head);
         s
+    }
+
+    /// Each `if` and `match` whose arms all end writing one name printed
+    /// as that write of its value ([`arm_values`]): last, over every
+    /// other pass's text (theirs match `x = v;` lines). `GBAA_ARM_VALUES=off` leaves them, to measure
+    /// against.
+    fn arm_values(&mut self, s: &mut String, head: usize) {
+        if std::env::var_os("GBAA_ARM_VALUES").is_some_and(|v| v == "off") {
+            return;
+        }
+        let t = arm_values::apply(&s[head..], &mut self.soft.arm_values);
+        s.truncate(head);
+        s.push_str(&t);
     }
 
     /// Whether a store that may reach I/O, a wait or a halt banks sp first
@@ -5894,35 +5934,100 @@ impl FnPrinter<'_, '_> {
     }
 
     /// The function's values that save casts as `i32` declared so
-    /// ([`signed`]): last, after the `Ref` bindings. The entries' text
-    /// (both copies, [`Entries`]) is left as it is, but for the marks of
-    /// signed loads, which every text loses here ([`signed::unmark`]).
+    /// ([`signed`]): last, after the `Ref` bindings. Of the entries' text
+    /// (both copies, [`Entries`]) only the end they share may change (the
+    /// register locals' tuple, as [`Self::bind_refs`] keeps it), and the
+    /// marks of signed loads, which every text loses here
+    /// ([`signed::unmark`]).
     fn sign_values(&mut self, s: &mut String, head: usize) {
-        let signed = signed::sign(&s[head..]);
+        let k = self.f.entry;
+        let (keep, shared) = self.entries_keep(&s[head..]);
+        // A mark in the shared end: the entries stay as they are.
+        let keep =
+            keep.map(
+                |kp| match s[head + kp.track.0..head + kp.track.1].contains(signed::MARK) {
+                    true => ref_binds::Keep {
+                        frozen: (kp.frozen.0, kp.track.1),
+                        track: (kp.track.1, kp.track.1),
+                    },
+                    false => kp,
+                },
+            );
+        let signed = signed::sign_in(&s[head..], keep);
         // Its marked loads are plain ones wherever this pass leaves them.
         if s[head..].contains(signed::MARK) {
             let plain = signed::unmark(&s[head..]);
             s.replace_range(head.., &plain);
-            if let Some(e) = self.soft.entries.get_mut(&self.f.entry) {
+            if let Some(e) = self.soft.entries.get_mut(&k) {
                 for t in [&mut e.adapter, &mut e.keep_x, &mut e.no_x] {
                     *t = signed::unmark(t);
                 }
             }
         }
-        let Some((text, n)) = signed else {
+        let Some((text, n, track)) = signed else {
             return;
         };
         if n == 0 {
             return;
         }
-        let kept = self.soft.entries.get(&self.f.entry).is_none_or(|e| {
-            let all = e.all();
-            !s[head..].contains(&all) || text.contains(&all)
-        });
+        // The entries as they are now: each copy's own start, then the
+        // common end as signed.
+        let mut new_all = None;
+        if let (Some(e), Some(kp), Some((a, b))) = (self.soft.entries.get(&k), keep, track) {
+            let old = (kp.track.1 - kp.track.0).min(shared);
+            let end = &text[a..b];
+            let ne = Entries {
+                adapter: e.adapter.clone(),
+                keep_x: format!("{}{end}", &e.keep_x[..e.keep_x.len() - old]),
+                no_x: format!("{}{end}", &e.no_x[..e.no_x.len() - old]),
+                taker: e.taker,
+            };
+            if !text.contains(&ne.all()) {
+                return;
+            }
+            new_all = Some(ne);
+        }
+        let kept = match &new_all {
+            Some(_) => true,
+            None => self.soft.entries.get(&k).is_none_or(|e| {
+                let all = e.all();
+                !s[head..].contains(&all) || text.contains(&all)
+            }),
+        };
         if kept {
+            if let (Some(ne), Some(e)) = (new_all, self.soft.entries.get_mut(&k)) {
+                *e = ne;
+            }
             s.replace_range(head.., &text);
             self.soft.lets_signed += n;
         }
+    }
+
+    /// Where the function's entries are in `text` (one function's printed
+    /// text, [`Entries::all`]): their bytes but the end the two copies
+    /// share frozen, that end tracked; and the shared end's length.
+    fn entries_keep(&self, text: &str) -> (Option<ref_binds::Keep>, usize) {
+        let k = self.f.entry;
+        let all = self.soft.entries.get(&k).map(Entries::all);
+        let at = all
+            .as_ref()
+            .and_then(|e| text.find(e.as_str()).map(|i| (i, i + e.len())));
+        let shared = self.soft.entries.get(&k).map_or(0, |e| {
+            let (a, b) = (e.keep_x.as_bytes(), e.no_x.as_bytes());
+            a.iter()
+                .rev()
+                .zip(b.iter().rev())
+                .take_while(|(x, y)| x == y)
+                .count()
+        });
+        let keep = at.map(|(a, b)| {
+            let mid = b - shared.min(b - a);
+            ref_binds::Keep {
+                frozen: (a, mid),
+                track: (mid, b),
+            }
+        });
+        (keep, shared)
     }
 
     /// The function's `let`s of a pure sum nothing reads left out
@@ -7601,8 +7706,15 @@ impl FnPrinter<'_, '_> {
                     Plan::Call { target, .. } => c |= 0xf | u16::from(self.gives(target)) << 4,
                     Plan::Swi { .. } => c |= 0xf,
                     Plan::Dynamic { ret: None, .. } => {}
+                    // One whose callee set is complete writes what a direct
+                    // call of each would (unit
+                    // `native/lift-for-ram-bounds-games`).
                     Plan::Dynamic { ret: Some(_), .. } | Plan::CallVia { .. } if on => {
-                        return Err("a pointer call".into());
+                        let cs = self.ram_writes.via.get(&x.at).ok_or("a pointer call")?;
+                        c |= 0xf;
+                        for &t in cs {
+                            c |= u16::from(self.gives(t)) << 4;
+                        }
                     }
                     Plan::Dynamic { ret: Some(_), .. } | Plan::CallVia { .. } => c = u16::MAX,
                 }
@@ -7632,8 +7744,37 @@ impl FnPrinter<'_, '_> {
         if !matches!(px.plan, Plan::Static(_) | Plan::Rekey(_)) {
             return Err("way in not a jump".into());
         }
+        // The block before the way in, by a plain jump its one way in (not
+        // the entry, which its caller enters too): its guards and loads
+        // hold at the way in ([`bounds::Before`]).
+        let before = (p != self.f.entry)
+            .then(|| {
+                let mut ins = Vec::new();
+                for (&k, b) in &self.f.blocks {
+                    for x in exits(self.ctx, b) {
+                        if self.jumps(&b.block.insts[x.index].op, &x).contains(&p) {
+                            ins.push((k, x));
+                        }
+                    }
+                }
+                match ins[..] {
+                    [(k, ref x)]
+                        if k != p && matches!(x.plan, Plan::Static(_) | Plan::Rekey(_)) =>
+                    {
+                        Some(bounds::Before {
+                            insts: &self.f.blocks[&k].block.insts,
+                            exit: x.index,
+                        })
+                    }
+                    _ => None,
+                }
+            })
+            .flatten();
         let mut why = String::new();
         let kept = 0x1fff & !(written | by_calls);
+        // sp too, where no block of the round sets it (a call gives it
+        // back): a bound in a stack slot ([`FnPrinter::loaded_bound`]).
+        let kept_sp = kept | u16::from(written & 1 << 13 == 0) << 13;
         for r in 0..13 {
             let bit = live::reg(r);
             let set = |i: &Inst| matches!(i.op, Op::SetReg(q, _) if q.index() == r);
@@ -7687,9 +7828,10 @@ impl FnPrinter<'_, '_> {
                     back: back.index,
                     way_in: &self.f.blocks[&p].block.insts,
                     enter: px.index,
-                    kept: kept & !(1 << r),
+                    kept: kept_sp & !(1 << r),
                     test: t,
                     via: &via,
+                    before,
                 });
                 if proven.is_ok() {
                     by = Some(t);
@@ -7705,7 +7847,7 @@ impl FnPrinter<'_, '_> {
             };
             let range = match &proven.load {
                 None => proven.range,
-                Some((li, a)) => match self.loaded_bound(latch, *li, a, &round) {
+                Some((li, a)) => match self.loaded_bound(l, *li, a, &round) {
                     Ok(t) => proven.range.replace(bounds::BOUND, &t),
                     Err(w) => {
                         why += &format!("r{r}: {w}; ");
@@ -7744,18 +7886,43 @@ impl FnPrinter<'_, '_> {
     /// [`writes`]) stores to its bytes: a global's in RAM, kept off them;
     /// one through a pointer, with nothing in RAM stored to, but for the
     /// callees' own frames, the BIOS's words at IWRAM's top and, if none
-    /// of its slots escape, this function's frame.
+    /// of its slots escape, this function's frame. One in a stack local
+    /// the frame prints as a Rust local (none lent, so only this
+    /// function's stores reach it), where no block of the round stores to
+    /// it: the local.
     fn loaded_bound(
         &self,
-        latch: &[Inst],
+        lk: u32,
         li: usize,
         a: &bounds::Sym,
         round: &[u32],
     ) -> Result<String, &'static str> {
+        let latch = &self.f.blocks[&lk].block.insts;
         let Op::Load { width, .. } = latch[li].op else {
             return Err("bound not a load");
         };
         let n = bytes(width);
+        let local = self.frame.and_then(|fr| fr.local_at(&self.locals, lk, li));
+        if a.base == Some(13) || local.is_some() {
+            let fr = self.frame.ok_or("bound in the frame's bytes")?;
+            let (lo, d, ln) = local.ok_or("bound in the frame's bytes")?;
+            if lo.lent || self.holes.shadow_locals {
+                return Err("bound in a lent local");
+            }
+            for k in round {
+                let insts = &self.f.blocks[k].block.insts;
+                for (i, inst) in insts.iter().enumerate() {
+                    if matches!(inst.op, Op::Store { .. })
+                        && fr
+                            .local_at(&self.locals, *k, i)
+                            .is_some_and(|(o, _, _)| o.lo == lo.lo)
+                    {
+                        return Err("bound's local stored to in a round");
+                    }
+                }
+            }
+            return Ok(self.local_read(&lo, d, ln));
+        }
         let mut w = self.ram_writes.irq.clone();
         for k in round {
             match self.ram_writes.by_block.get(&(self.f.entry, *k)) {
@@ -7765,6 +7932,15 @@ impl FnPrinter<'_, '_> {
             for x in exits(self.ctx, &self.f.blocks[k]) {
                 match x.plan {
                     Plan::Call { target, .. } => w.join(&self.ram_writes.call(target)),
+                    // A call through a pointer: its callees' where the set
+                    // is complete (else its block's `any`; unit
+                    // `native/lift-for-ram-bounds-games`).
+                    Plan::CallVia { .. } | Plan::Dynamic { ret: Some(_), .. } => {
+                        match self.ram_writes.via.get(&x.at) {
+                            Some(cs) => cs.iter().for_each(|&c| w.join(&self.ram_writes.call(c))),
+                            None => w = writes::Writes::any(),
+                        }
+                    }
                     Plan::Static(t) | Plan::Rekey(t) if !self.f.blocks.contains_key(&t) => {
                         w.join(&self.ram_writes.call(t))
                     }
@@ -10019,8 +10195,8 @@ impl FnPrinter<'_, '_> {
     }
 
     /// A chain of `&` with constants, or of `|`, as one mask
-    /// (native/lift-mask-fold; `docs/research/llm-pilot.md`, "Mask
-    /// chains"): clearing flags bit by bit compiles to one `and` each, and
+    /// (native/lift-mask-fold): clearing flags bit by bit compiles to one
+    /// `and` each, and
     /// `((x & 0xfffffffd) & 0xffffef8f)` prints as `x & !0x1072u32`.
     /// Inst `i`, `x op c` with `c` a constant within the block and `x`
     /// not, is a link (recorded in [`FnPrinter::links`]); where `x` is a
@@ -10955,31 +11131,76 @@ impl FnPrinter<'_, '_> {
         }
     }
 
+    /// The accessors of the run of whole fields the `n` bytes at `d` of
+    /// `ty` cover ([`crate::types::Types::scalars_at`]): each one's
+    /// offset from `d`, width and `|s| s.bounds().y()`.
+    fn fields_fn(&self, ty: &crate::types::Ty, d: u32, n: u8) -> Option<Vec<(u32, u32, String)>> {
+        let m = self.holes.fields.as_deref()?;
+        let run = m.types.scalars_at(ty, d, u32::from(n))?;
+        Some(
+            run.into_iter()
+                .map(|(o, w, steps)| (o, w, format!("|s| s{}", lent_types::path(&steps))))
+                .collect(),
+        )
+    }
+
     /// A load of `n` bytes at byte `d` of stack local `l`: a typed one's
-    /// field ([`local_read`] else).
+    /// field, or the fields it covers joined (a merged load), [`local_read`]
+    /// else.
     fn local_read(&self, l: &Local, d: u32, n: u8) -> String {
-        match self.typed_local(l) {
-            Some(x) => {
-                let f = self
-                    .field_fn(&x.ty, d, n)
-                    .expect("a typed local's access fits a field");
-                format!("{}.get({f})", l.name())
-            }
-            None => local_read(l, d, n),
+        let Some(x) = self.typed_local(l) else {
+            return local_read(l, d, n);
+        };
+        if let Some(f) = self.field_fn(&x.ty, d, n) {
+            return format!("{}.get({f})", l.name());
         }
+        let run = self
+            .fields_fn(&x.ty, d, n)
+            .expect("a typed local's access fits a field or a run of them");
+        let parts: Vec<String> = run
+            .iter()
+            .map(|(o, _, f)| match o {
+                0 => format!("{}.get({f})", l.name()),
+                _ => format!("{}.get({f}) << {}", l.name(), o * 8),
+            })
+            .collect();
+        format!("({})", parts.join(" | "))
     }
 
     /// A store of `val`'s low `n` bytes at byte `d` of stack local `l`: a
-    /// typed one's field ([`local_write`] else).
+    /// typed one's field, or each field of the run it covers its part (a
+    /// merged store: a constant split, else the value shifted down), else
+    /// [`local_write`].
     fn local_write(&self, l: &Local, d: u32, n: u8, val: &str) -> String {
-        match self.typed_local(l) {
-            Some(x) => {
-                let f = self
-                    .field_fn(&x.ty, d, n)
-                    .expect("a typed local's access fits a field");
-                format!("{}.set({f}, {val});", l.name())
+        let Some(x) = self.typed_local(l) else {
+            return local_write(l, d, n, val);
+        };
+        if let Some(f) = self.field_fn(&x.ty, d, n) {
+            return format!("{}.set({f}, {val});", l.name());
+        }
+        let run = self
+            .fields_fn(&x.ty, d, n)
+            .expect("a typed local's access fits a field or a run of them");
+        let name = l.name();
+        match const_text(val) {
+            Some(c) => run
+                .iter()
+                .map(|(o, w, f)| {
+                    let part = (u64::from(c) >> (o * 8)) & ((1u64 << (w * 8)) - 1);
+                    format!("{name}.set({f}, {part:#x}u32);")
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => {
+                let sets: Vec<String> = run
+                    .iter()
+                    .map(|(o, _, f)| match o {
+                        0 => format!("{name}.set({f}, v);"),
+                        _ => format!("{name}.set({f}, v >> {});", o * 8),
+                    })
+                    .collect();
+                format!("{{ let v: u32 = {val}; {} }}", sets.join(" "))
             }
-            None => local_write(l, d, n, val),
         }
     }
 
@@ -13868,6 +14089,59 @@ mod tests {
         let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
         let reset = &text[text.find("pub fn f_08000000(").expect("the reset")..];
         (reset[..reset.find("\n}\n").unwrap()].to_string(), l.metrics)
+    }
+
+    /// A reset passing `f` (0x08000010) a pointer to 0x08000080, which
+    /// loops `for (i = 0; i < gCount; i++) cb(store)` (`gCount` the byte
+    /// at 0x03000070) calling it each round; 0x08000080 stores a byte to
+    /// `store`. `f`'s text.
+    fn calls_through_a_pointer_in_a_round(store: u32) -> String {
+        let mut words = [0xE1A0_0000u32; 0x28];
+        words[0] = 0xE59F_0004; // ldr r0, [pc, #4]: the word at 0x0c
+        words[1] = 0xEB00_0001; // bl 0x08000010
+        words[2] = 0xEAFF_FFFE; // b .
+        words[3] = 0x0800_0080;
+        words[4] = 0xE92D_4070; // push {r4, r5, r6, lr}
+        words[5] = 0xE1A0_6000; // mov r6, r0
+        words[6] = 0xE59F_5030; // ldr r5, [pc, #0x30]: the word at 0x50
+        words[7] = 0xE5D5_1000; // ldrb r1, [r5]
+        words[8] = 0xE351_0000; // cmp r1, #0
+        words[9] = 0xDA00_0006; // ble 0x08000044
+        words[10] = 0xE3A0_4000; // mov r4, #0
+        words[11] = 0xE1A0_E00F; // mov lr, pc
+        words[12] = 0xE12F_FF16; // bx r6
+        words[13] = 0xE284_4001; // add r4, r4, #1
+        words[14] = 0xE5D5_1000; // ldrb r1, [r5]
+        words[15] = 0xE154_0001; // cmp r4, r1
+        words[16] = 0xBAFF_FFF9; // blt 0x0800002c
+        words[17] = 0xE8BD_8070; // pop {r4, r5, r6, pc}
+        words[20] = 0x0300_0070;
+        words[32] = 0xE59F_1008; // ldr r1, [pc, #8]: the word at 0x90
+        words[33] = 0xE5C1_0000; // strb r0, [r1]
+        words[34] = 0xE12F_FF1E; // bx lr
+        words[36] = store;
+        let rom: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let l = lift(&rom, "t", &Holes::parse("").unwrap());
+        let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
+        let f = text
+            .find("pub fn x_08000010(")
+            .or_else(|| text.find("pub fn f_08000010("))
+            .map(|i| &text[i..])
+            .expect("f");
+        f[..f.find("\n}\n").unwrap()].to_string()
+    }
+
+    /// A round's call through a pointer whose callee set is complete
+    /// stores what its callees do (unit
+    /// `native/lift-for-ram-bounds-games`): to the bound's byte, the loop
+    /// stays a `loop`; elsewhere, a `for` to the loaded bound.
+    #[test]
+    fn a_round_calling_through_a_pointer_stores_its_callees_writes() {
+        let other = calls_through_a_pointer_in_a_round(0x0300_0080);
+        assert!(other.contains(": for r4 in "), "{other}");
+        let bound = calls_through_a_pointer_in_a_round(0x0300_0070);
+        assert!(!bound.contains(": for "), "{bound}");
+        assert!(bound.contains(": loop {"), "{bound}");
     }
 
     /// A reset that counts r0 down from 10 in a loop and then spins

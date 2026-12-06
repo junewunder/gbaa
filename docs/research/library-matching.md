@@ -15,7 +15,7 @@ functions.
 
 ```
 scripts/libmatch-poc.py $GBAA_DATA/names/pokeemerald.toml \
-    "$HOME/ROMs/gba/Pokemon - Emerald Version.gba" ROM...
+    EMERALD.gba ROM...
 ```
 
 | ROM | library (of 223) | game (of 1,332) | library found |
@@ -43,6 +43,4 @@ Matches aren't checked for uniqueness, so a few may be false.
 - **Library code is about 2% of a game, but it's the leaves** (sound,
   saving, division, the link cable), which a bottom-up namer most needs.
 
-Follow-up: `cross-compiler-matching.md` matches on structure instead (IR
-fingerprints spread through the call graph): 97.1% precision and 70.5%
-recall from agbcc Emerald to the modern-GCC build, and 48% of Rogue named.
+Matching on structure instead: `cross-compiler-matching.md`.

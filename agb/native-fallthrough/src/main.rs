@@ -1,5 +1,5 @@
-//! gbaa test ROM for the stage-A lifter (native/lift-fallthrough;
-//! docs/native-stage-b.md, piece 1): a function that falls into another
+//! gbaa test ROM for the stage-A lifter (native/lift-fallthrough):
+//! a function that falls into another
 //! function's entry with registers and flags the second one reads.
 //!
 //! Three Thumb functions in `global_asm!`, in this order in ROM:

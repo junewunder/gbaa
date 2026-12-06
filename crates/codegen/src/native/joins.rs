@@ -1,5 +1,5 @@
 //! Labelled blocks printed as returns and as `if`/`else` arms (unit
-//! `native/lift-arm-values`; `docs/research/llm-pilot.md`, round two).
+//! `native/lift-arm-values`).
 //!
 //! A labelled block `'bL: { … }` is printed where a join isn't an `if`,
 //! a `match` or a loop's (native/lift-join-shape). Two of its shapes are
@@ -26,7 +26,7 @@
 /// The brace depth change of one printed line: `{` and `}` outside
 /// string literals and line comments. A `'` starts no char literal (the
 /// lift prints labels, not chars).
-fn delta(line: &str) -> i32 {
+pub(super) fn delta(line: &str) -> i32 {
     let mut d = 0;
     let mut in_str = false;
     let mut esc = false;
@@ -56,12 +56,12 @@ fn delta(line: &str) -> i32 {
     d
 }
 
-fn is_comment(t: &str) -> bool {
+pub(super) fn is_comment(t: &str) -> bool {
     t.starts_with("//")
 }
 
 /// A `pc(0x…);` marker line ([`super::pc_marks`]).
-fn is_pc(t: &str) -> bool {
+pub(super) fn is_pc(t: &str) -> bool {
     t.strip_prefix("pc(0x")
         .and_then(|h| h.strip_suffix(");"))
         .is_some_and(|h| h.len() == 8 && h.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -69,7 +69,7 @@ fn is_pc(t: &str) -> bool {
 
 /// The names `t` reads: identifiers not after `.` or `::` and not
 /// before `(` or `!`.
-fn names(t: &str) -> Vec<&str> {
+pub(super) fn names(t: &str) -> Vec<&str> {
     let b = t.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -97,7 +97,7 @@ fn names(t: &str) -> Vec<&str> {
 
 /// Whether `body` binds `name` anywhere (a `let`, a `for`, a pattern's
 /// `mut`), so that a use of it copied into `body` might read that one.
-fn binds(body: &str, name: &str) -> bool {
+pub(super) fn binds(body: &str, name: &str) -> bool {
     [
         "let ", "let mut ", "for ", "for mut ", "(mut ", ", mut ", "(", ", ",
     ]

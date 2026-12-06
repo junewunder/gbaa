@@ -1,6 +1,5 @@
 //! Stack slots lent to callees, and the parameters that borrow them
-//! (`native/lift-stack-arrays`; `docs/native-port-design.md`, "Stack
-//! locals passed by address").
+//! (`native/lift-stack-arrays`).
 //!
 //! A **borrowed parameter** is one of a direct callee's r0-r3 whose value
 //! the callee only adds constants to, loads and stores through at a

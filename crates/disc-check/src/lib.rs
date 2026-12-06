@@ -1,5 +1,5 @@
 //! The discovery-accuracy check specified in
-//! `docs/research/discovery-prior-art.md` ("Proposed discovery-accuracy
+//! `docs/research/discovery-prior-art.md` ("The discovery-accuracy
 //! check"): a truth file of function starts generated from an ELF, and a
 //! scorer that prints precision and recall of a discovered-starts file
 //! against it.

@@ -1,5 +1,4 @@
-//! `check-pret graphics` (docs/asset-extraction-design.md, Checking against
-//! pret): each exported blob joined to pret's file by the source map's
+//! `check-pret graphics`: each exported blob joined to pret's file by the source map's
 //! symbol (pret's ELF) and the `INCGFX` that defines it, then checked at
 //! four levels:
 //!

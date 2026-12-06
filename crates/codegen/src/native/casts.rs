@@ -1,5 +1,5 @@
-//! Values printed in the width they have (`native/lift-cast-types`;
-//! `docs/research/mirror-machine-count.md`, row 8). Stage A computes in
+//! Values printed in the width they have (`native/lift-cast-types`).
+//! Stage A computes in
 //! `u32`, so a value the lift already printed at a width (a narrowing
 //! `x as u16 as u32`, a field's `g.ram.f as u32`) went back through `u32`
 //! wherever it was compared, narrowed or shifted: `((x as i16 as u32) as
@@ -23,8 +23,7 @@
 /// How many integer casts `text` holds: ` as ` and an integer type, a
 /// whole word, and each `prim::sext(` (a sign extension from a width that
 /// isn't a Rust type, or of a load whose alignment isn't proven: a cast
-/// all the same; native/lift-signed-values) (the `casts` metric;
-/// `mirror-machine-count.md` row 8's count).
+/// all the same; native/lift-signed-values) (the `casts` metric).
 pub fn count(text: &str) -> usize {
     text.matches("prim::sext(").count()
         + text
@@ -134,7 +133,7 @@ pub fn is_i32(e: &str) -> bool {
 
 /// What [`cast`] casts: `e`, or what its outer casts to a type at least
 /// as wide as `ty` apply to, as an operand of `as`.
-fn source<'a>(mut e: &'a str, ty: &str) -> &'a str {
+pub fn source<'a>(mut e: &'a str, ty: &str) -> &'a str {
     let (w, _) = int(ty).expect("an integer type");
     while let Some((a, t)) = top_cast(e) {
         match int(t) {

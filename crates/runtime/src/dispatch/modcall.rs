@@ -1,4 +1,4 @@
-//! Calls a mod adds (`docs/mod-view-design.md`, "A call a mod adds"):
+//! Calls a mod adds:
 //! `call!(m, pc, f, { … })` in a mod's code, a call with no ROM return
 //! site. Its lr is a reserved key outside the GBA map ([`call_key`], one
 //! per site), which the macro takes as "came back", putting back every

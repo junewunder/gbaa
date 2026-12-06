@@ -4,7 +4,7 @@ Research for issue #6 (decision 5, code discovery, and "Prior art we will
 use" in [decisions.md](../decisions.md)). What gbadisasm, Ghidra and IDA do
 to find ARM/Thumb code, what we borrow, whether our Emerald ROM matches
 pret's build, how to get pokeemerald's symbols without committing them, and
-a proposed accuracy check against those symbols.
+the accuracy check against those symbols.
 
 Researched 2026-10-19 on quack. Every `file:line` pointer names a repo and
 commit:
@@ -22,8 +22,8 @@ commit:
 
 ## Summary
 
-- **The ROM matches.** `~/ROMs/gba/Pokemon - Emerald Version.gba` has the
-  SHA1 pret expects, and a local pokeemerald build is byte-identical to it.
+- **The ROM matches.** Our Emerald ROM has the SHA1 pret expects
+  (`f3ae0881…`, pokeemerald's `rom.sha1` at `731ad5bf`), and a local pokeemerald build is byte-identical to it.
   The decomp's symbols are ground truth for this ROM.
 - **Ground truth needs the ELF, not the published `.sym`.** pret's `symbols`
   branch strips the function flag and the Thumb bit. Building pokeemerald
@@ -50,7 +50,6 @@ pret's decomps were bootstrapped with gbadisasm. It is not under the pret
 org: `github.com/pret/gbadisasm` does not exist (404 on 2026-10-19); the tool
 lives at `github.com/camthesaxman/gbadisasm`. Its last commit is from
 2020-01-06. The whole analyser is one 940-line file on Capstone 3.0.5-rc2.
-`references.md` still has the pret URL (see "Corrections" below).
 
 ### How it works
 
@@ -108,8 +107,8 @@ backticks, such as `504-510`, is in the same file as the pointer before it.
 
 ### What happened on Emerald
 
-Built at `~/.local/share/gbaa/src/gbadisasm` (`make`, a few seconds) and run
-against the ROM; results scored with the check proposed below.
+Built at `$GBAA_DATA/src/gbadisasm` (`make`, a few seconds) and run
+against the ROM; results scored with the check below.
 
 | Run | Starts found | Precision | Recall | Time |
 |---|---|---|---|---|
@@ -379,27 +378,6 @@ a function name is known, that's said.
   and pin library functions; mostly useful for hand-written asm (m4a) that
   breaks heuristics.
 
-## Emerald ROM hash
-
-Command, run on quack:
-
-```
-$ sha1sum ~/ROMs/gba/"Pokemon - Emerald Version.gba"
-f3ae088181bf583e55daf962a92bb46f4f1d07b7  ~/ROMs/gba/Pokemon - Emerald Version.gba
-```
-
-pret's expected hash, from
-<https://github.com/pret/pokeemerald/blob/master/rom.sha1> (at
-`731ad5bf`):
-
-```
-f3ae088181bf583e55daf962a92bb46f4f1d07b7  pokeemerald.gba
-```
-
-**They match.** The local build below is also byte-identical to the ROM
-(`cmp` reports no difference), so the build's ELF describes exactly the bytes
-our recompiler will read.
-
 ## Getting the symbol map without committing it
 
 Everything lives under `$GBAA_DATA` (default `~/.local/share/gbaa/`), never in
@@ -414,26 +392,12 @@ labels in it. It is fine for naming addresses, not for scoring discovery.
 Fetch with `git -C pokeemerald fetch origin symbols && git show
 origin/symbols:pokeemerald.sym`.
 
-**Build it instead.** On quack, 2026-10-19, no sudo needed:
-
-1. Toolchain: ARM's prebuilt GNU toolchain 15.2.rel1
-   (`https://developer.arm.com/-/media/Files/downloads/gnu/15.2.rel1/binrel/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi.tar.xz`,
-   155 MB) unpacked to `$GBAA_DATA/toolchains/`. Only binutils are used; agbcc
-   is the compiler.
-2. `git clone https://github.com/pret/agbcc` and
-   `https://github.com/pret/pokeemerald` into `$GBAA_DATA/src/`.
-3. In `agbcc/`: `./build.sh && ./install.sh ../pokeemerald` with the
-   toolchain's `bin/` on `PATH`. **30 s.**
-4. In `pokeemerald/`: `make -j16` with the toolchain on `PATH` and libpng
-   from Homebrew (`PKG_CONFIG_PATH=/home/linuxbrew/.linuxbrew/lib/pkgconfig
-   CPATH=/home/linuxbrew/.linuxbrew/include
-   LIBRARY_PATH=/home/linuxbrew/.linuxbrew/lib`; quack has no
-   `libpng-devel`). **23 s** (memory not measured; 14 GB was available).
-
-Outputs, all in `$GBAA_DATA/src/pokeemerald/`: `pokeemerald.gba` (SHA1
-`f3ae0881…`, identical to the ROM), `pokeemerald.elf` (56 MB, full symbol
-table), `pokeemerald.map` (2.9 MB linker map). `just fetch-pret`
-(`scripts/fetch-pret.sh`) is steps 1–4, pinned to these commits.
+**Build it instead.** `just fetch-pret` (`scripts/fetch-pret.sh`) builds
+pokeemerald with agbcc and ARM's binutils, pinned to the commits above,
+in about a minute (agbcc 30 s, pokeemerald 23 s on quack, 2026-10-19). Its
+`pokeemerald.gba` is byte-identical to our ROM, so the ELF (56 MB, full
+symbol table) and the linker map describe exactly the bytes the
+recompiler reads.
 
 **What the ELF says about Emerald's code** (`arm-none-eabi-readelf -sW`):
 
@@ -457,91 +421,21 @@ table), `pokeemerald.map` (2.9 MB linker map). `just fetch-pret`
   (`pokeemerald@731ad5bf:src/m4a_1.s:88-96`), and later switches back to
   Thumb the same way (`117-118`): one symbol, both modes.
 
-## Proposed discovery-accuracy check
+## The discovery-accuracy check
 
-A later issue implements this as a binary (or `just` recipe) in the repo; the
-truth file stays in `$GBAA_DATA`.
-
-**Truth file** (`$GBAA_DATA/truth/pokeemerald.funcs.tsv`), generated from
-the ELF: tab-separated, one line per function start, sorted numerically by
-the first column, for example `0x080003a5<TAB>288<TAB>AgbMain`.
-
-Columns: interworking address as `0x` + 8 lowercase hex digits (bit 0 set
-means Thumb, clear means ARM), size in bytes from the symbol (0 for the
-untyped crt0 labels and a few asm symbols), name. Rows:
-
-1. every `STT_FUNC` symbol whose address, with bit 0 cleared, is in ROM
-   (`0x08000000 ≤ a < 0x0A000000`);
-2. every `GLOBAL NOTYPE` symbol in an executable section that sits on a `$a`
-   or `$t` mapping symbol, with the mode taken from the mapping symbol (picks
-   up `Start`, `Init`, `IntrMain`);
-3. aliases (two names, one address) collapse to one row, keeping the first
-   name in `readelf -sW` order.
-
-Emerald gives 15,859 rows (15,844 Thumb, 15 ARM). Rule 2 adds exactly three
-rows (`Start`, `Init`, `IntrMain`); the generator should print the names it
-adds under rule 2, since on another decomp it could pick up a global asm
-label that isn't a function.
-
-**Discovered file**: our discovery's output, one start per line, same
-interworking convention, hex with or without `0x`, case-insensitive; `#`
-starts a comment; blank lines ignored; duplicates collapse. Starts outside ROM (IWRAM overlay
-entries) are counted and printed but not scored, since the ELF has no truth
+Specified here and built as `crates/disc-check` (`just disc-pret`; its
+module docs give the truth file's rules and the scorer's output): a
+truth file of function starts generated from a pret ELF, scored exactly.
+A discovered start matches a truth row only at the same address **and**
+in the same mode; a start a few bytes off, or right but in the wrong
+mode, is a false start and a miss. A misaligned ARM start means the
+discovery is broken, so nothing is scored. Starts outside ROM (IWRAM
+overlay entries) are counted but not scored, since the ELF has no truth
 for them.
 
-**Matching rule.** A discovered start matches a truth row iff the 32-bit
-values are equal: same address **and** same mode. Before matching, check
-alignment: an ARM start (bit 0 clear) must be 4-aligned; a Thumb start is
-2-aligned once bit 0 is cleared (always true). A misaligned ARM start means
-the discovery is broken, so the check exits non-zero and scores nothing. A start at
-the right address in the wrong mode is a false start and a miss, not a match.
-Nothing fuzzy: a start a few bytes off is wrong.
-
-**The two numbers:**
-
-- **precision** = matched / discovered starts in ROM
-- **recall** = matched / truth rows
-
-printed as `precision 0.9987 (14827/14846)` and `recall 0.9349
-(14827/15859)`. Under them, as diagnostics only: false starts split into
-wrong mode / inside a true function (`start < a < start + max(size, 1)`,
-so size-0 rows never contain anything) / elsewhere,
-the count ignored as outside ROM, and the first N misses and false starts
-with names.
-
-**Baselines to beat** (from the runs above): precision 99.87%, recall 93.49%
-(gbadisasm descent seeded by a `push`-validated pointer scan). Recall can
-never quite reach 100% from static analysis plus pointer scan: ~600
-functions are dead (no pointer, no call from live code). Missing those costs
-nothing at run time; a gap-sweep for prologues in undiscovered regions is
-what would find them, if we ever want to.
-
-The throwaway prototypes that produced the numbers above (`truth.py`,
-`score.py`, `scan.py`, ~100 lines of Python) were in `/tmp/gbaa-disc/` and
-are not committed; the spec above is the part to keep.
-
-## Corrections and effects on decisions
-
-Not edited in `decisions.md`; for whoever owns it:
-
-- **gbadisasm is not pret's repo.** `decisions.md` ("Prior art we will use")
-  and `references.md` say "pret's gbadisasm" with URL
-  `github.com/pret/gbadisasm`, which 404s. It is
-  `github.com/camthesaxman/gbadisasm`, used by pret.
-- **Decision 5d's validation ("prologue-like") needs to be looser than
-  `push {lr}`.** 414 address-taken Emerald functions (2.6%) have no
-  `push {…, lr}` prologue: leaf functions that start with `bx lr`, a load, or
-  a branch. Validate a scanned candidate by decoding it cleanly to a return
-  without hitting a known pool or overlapping confirmed code, and use the
-  prologue only to rank candidates.
-- **Decision 5a needs a far-jump `bl` rule.** Some rule is not optional for
-  codegen; the one proposed above is tested only with the ELF's extents.
-- **Open decision 7 (IWRAM overlays, in `open-decisions.md`) gets a lead:**
-  in pret builds, RAM-run code is a ROM function
-  plus a copy call, so overlays can be found statically from `CpuCopy`/DMA
-  sources rather than only by hashing at run time.
-- **This contradicts the text of 5d**, which lists "prologue-like" as a
-  validation criterion; the proposal above demotes it to a ranking signal.
-  Otherwise the measurements support decisions 5 and 6 (recursive descent
-  plus a validated pointer scan reaches 93.5% recall before const-prop or
-  runtime seeds).
+**Baselines to beat** (from the runs above): precision 99.87%, recall
+93.49% (gbadisasm descent seeded by a `push`-validated pointer scan).
+Recall can never quite reach 100% from static analysis plus pointer scan:
+~600 functions are dead (no pointer, no call from live code). Missing
+those costs nothing at run time; a gap-sweep for prologues in
+undiscovered regions is what would find them.

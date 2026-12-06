@@ -1,10 +1,10 @@
-//! Every doc in `docs/budgets.toml` is within its line budget
+//! Every doc in `docs/budgets.toml` is within its size budget
 //! (src/budgets.rs says why).
 
 use std::path::Path;
 
 #[test]
-fn docs_are_within_their_line_budgets() {
+fn docs_are_within_their_size_budgets() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = std::fs::read_to_string(root.join("docs/budgets.toml")).unwrap();
     let budgets = leak_check::budgets::parse(&text).unwrap();

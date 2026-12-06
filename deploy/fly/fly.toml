@@ -1,5 +1,5 @@
-# gbaa-server, the netplay server, on fly.io: `just fly-deploy` (docs/tools/
-# commands.md). Public UDP on fly needs a dedicated IPv4 (`fly ips allocate-v4`)
+# gbaa-server, the netplay server, on fly.io: `just fly-deploy`
+# (the justfile's fly recipes). Public UDP on fly needs a dedicated IPv4 (`fly ips allocate-v4`)
 # and the server bound to fly-global-services. It keeps no files: no volume.
 app = "gbaa-server"
 primary_region = "ewr"

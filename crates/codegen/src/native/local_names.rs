@@ -1,6 +1,5 @@
 //! DWARF names for a lifted function's register locals and parameters
-//! (unit `native/lift-local-names`; `docs/mod-view-design.md`, "Naming
-//! locals: only where liveness agrees"), from the names files' `[locals]`
+//! (unit `native/lift-local-names`), only where liveness agrees, from the names files' `[locals]`
 //! and prototypes.
 //!
 //! - A register's local `rN` takes a variable's name when the variable

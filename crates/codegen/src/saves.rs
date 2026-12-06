@@ -1,5 +1,4 @@
-//! Callee-saved registers proven per callee (`docs/mod-view-design.md`,
-//! "How close exact Rust gets to pret's C", gap 2): a function *keeps*
+//! Callee-saved registers proven per callee: a function *keeps*
 //! r4–r11 and sp if every way it returns leaves them as it found them, and
 //! every function it calls or jumps to keeps them too. agbcc's push/pop
 //! pairs make that a pattern over the function's IR: the registers it
