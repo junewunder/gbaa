@@ -533,6 +533,12 @@
       "title": "A typed pointer's step prints as add, not Ref::new(p+k)",
       "detail": "Found by {unit:readable/ref-through-copies}: typing register locals from their copies turned C's pointer steps (dest++, currChar = p + 1) into p = Ref::new(p.wrapping_add(1)) / Ref::new(q.addr().wrapping_add(k)), which pret-score counts as built addresses (raw_addr Emerald +101, Metroid +78). Print a step of a typed pointer by its element (p.add(1), or a byte offset helper) so raw_addr falls on Emerald without untyped_ptrs or ptr_copies rising; Metroid doesn't rise; both native routes pass. A/B recipe: memory/lift-naming-ab.md.",
       "uses": ["heavy"]
+    },
+    {
+      "id": "readable/switch-spilled-escaping-slot",
+      "title": "A spilled enum parameter in an escaping slot names its cases",
+      "detail": "Left by {unit:readable/switch-case-names} (44479e7b): slot_family follows a reload of a frame slot to its stores, but only where slot_kept says no callee reaches it. Emerald's RenderTextHandleBold (switch(fontId), spilled to [sp,#4] above the lent colorBackup) still prints 0..=8 | 0xa.. : its slot escapes some other way (a Regs call's stack args? passed_else?). Trace it with an eprintln keyed on entry 0x08006141 (memory/lift-naming-ab.md), widen slot_kept only as far as sound. Done when it prints FONT_* cases, Metroid's lift unchanged, both native route checks pass.",
+      "uses": ["heavy"]
     }
   ]
 }
