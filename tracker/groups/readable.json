@@ -585,6 +585,14 @@
       "title": "A spilled enum parameter in an escaping slot names its cases",
       "detail": "Left by {unit:readable/switch-case-names} (44479e7b): slot_family follows a reload of a frame slot to its stores, but only where slot_kept says no callee reaches it. Emerald's RenderTextHandleBold (switch(fontId), spilled to [sp,#4] above the lent colorBackup) still prints 0..=8 | 0xa.. : its slot escapes some other way (a Regs call's stack args? passed_else?). Trace it with an eprintln keyed on entry 0x08006141 (memory/lift-naming-ab.md), widen slot_kept only as far as sound. Done when it prints FONT_* cases, Metroid's lift unchanged, both native route checks pass.",
       "uses": ["heavy"]
+    },
+    {
+      "id": "readable/score-new-kinds",
+      "title": "pret-score counts the new kinds of leftover",
+      "detail": "From june's read for {unit:readable/pass} (2026-12-06): add per-function kinds to crates/pret-score's leftovers, lift less C as now, in summary.toml and the table. (1) decl_then_assign: let mut x = 0; then x = ... before any read; plus value copies of a never-reassigned local (mon_copy before each call, v9 -> v14). (2) reg_params: signature parameters named r0-r3 or _ where C names one, and results with more values than C returns ((u32, u32) tuples). (3) stack_slots: loads/stores at r13 + K, split out of raw_addr. (4) names_off_line: a local named after a C variable, assigned under a // src/F:N line note whose C line N never mentions that name (catches Task_AnimateCardFlipUp's cardTop holding var, CalculateMonStats' hp_ev holding an address). (5) unnamed_numbers: literals other than 0/1 in compares, match arms, call arguments and returns, less C's. (6) code_addr_values: ROM code addresses as values (stored fn pointers, r14 = return address), beyond code_matches. (7) compiler_shapes: bottom-tested loop where C has for/while, range-match arms where C has if. Also close two holes in raw_addr: ROM_XXXXXXXX[rix(...)] blob indexing (gBitTable), and a struct read through Ref::<[u8; N]>. Done when the kinds print for both games, each has a unit test on a small Rust/C pair, and a first measurement is recorded in the evidence.",
+      "check": "recorded",
+      "uses": ["heavy"],
+      "minMinutes": 180
     }
   ]
 }
