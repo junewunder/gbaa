@@ -617,17 +617,17 @@
       "minMinutes": 90,
       "record": {
         "state": "claimed",
-        "by": "71e2638f",
-        "session": "71e2638f-1ae1-476e-b2b3-ef484b44d450",
+        "by": "2abc58ae",
+        "session": "2abc58ae-7862-47c1-8e63-6d75241f2877",
         "host": "quack",
         "pid": 185731,
         "start": "44188158",
-        "at": "2026-12-06T20:54:48Z",
+        "at": "2026-12-06T23:00:56Z",
         "branch": "unit/readable/ref-step-prints-add",
-        "beats": true,
-        "handedBack": "2026-12-06T23:00:37Z",
+        "resumed": "71e2638f",
+        "prevSession": "71e2638f-1ae1-476e-b2b3-ef484b44d450",
         "pushed": true,
-        "ended": "2026-12-06T23:00:50Z"
+        "beats": true
       },
       "notes": [
         {
