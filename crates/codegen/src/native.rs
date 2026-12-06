@@ -11960,9 +11960,11 @@ impl FnPrinter<'_, '_> {
     /// `insts` takes, which a `match` on it names its cases by
     /// (readable/switch-case-names): a load of a field or global that
     /// takes one ([`FnPrinter::access_values`]), or a register that holds
-    /// one where the block starts, on every way in ([`Fam`]); its copy
-    /// (`adds rD, rS, #0`) or its narrowing to a byte or halfword is the
-    /// same value.
+    /// one where the block starts, on every way in ([`Fam`]), or a reload
+    /// of a frame slot every store into which holds one
+    /// ([`FnPrinter::slot_family`]: an enum parameter spilled); its copy
+    /// (`adds rD, rS, #0`), its narrowing to a byte or halfword, or an
+    /// `ldr`'s rotate of it by the address's low bits is the same value.
     fn value_family(
         &mut self,
         b: u32,
@@ -12007,6 +12009,22 @@ impl FnPrinter<'_, '_> {
                 self.family_of(b, insts, y, seen)
             }
             Op::Adc { a: y, b: k, c } if zero(k) && zero(c) => self.family_of(b, insts, y, seen),
+            // An `ldr`'s rotate by its address's low bits: none, a word's
+            // aligned (as [`FnPrinter::table_cases`] reads it).
+            Op::Shift {
+                kind: ShiftType::Ror,
+                v,
+                ..
+            } if matches!(
+                insts.get(v.index()).map(|i| i.op),
+                Some(Op::Load {
+                    width: Width::Word,
+                    ..
+                })
+            ) =>
+            {
+                self.family_of(b, insts, v, seen)
+            }
             Op::Shift {
                 kind: ShiftType::Lsr | ShiftType::Asr,
                 v,
@@ -12020,6 +12038,9 @@ impl FnPrinter<'_, '_> {
                 _ => Fam::None,
             },
             Op::Load { .. } => {
+                if let Some(fam) = self.slot_family(b, x.index(), seen) {
+                    return fam;
+                }
                 let cur = std::mem::replace(&mut self.cur, b);
                 let (typed, _, refs) = self.accesses(insts);
                 let vs = self.access_values(insts, x.index(), &typed, &refs);
@@ -12048,6 +12069,89 @@ impl FnPrinter<'_, '_> {
             }
             _ => Fam::None,
         }
+    }
+
+    /// The family a reload of a frame slot takes (an enum parameter
+    /// spilled to the stack and read back at the switch): the load at inst
+    /// `i` of block `b` reaches its own frame's slot exactly, a slot no
+    /// callee reaches ([`FnPrinter::slot_kept`]), and every store into the
+    /// function's frame
+    /// that touches those bytes writes them from the same offset, as wide
+    /// or wider; their values' families met. `None`: not such a load
+    /// (ask its access instead).
+    fn slot_family(&mut self, b: u32, i: usize, seen: &mut BTreeSet<(u32, u8)>) -> Option<Fam> {
+        let fr = self.frame?;
+        let frame::Place::Exact(o, n) = *fr.places.get(&(b, i))? else {
+            return None;
+        };
+        if o + i32::from(n) > 0 || !self.slot_kept(fr, o, n)? {
+            return None;
+        }
+        // A slot's way in, kept apart from the registers' (r is 0-15).
+        if !seen.insert((o as u32, SLOT_WAY)) {
+            return Some(Fam::Open);
+        }
+        let f = self.f;
+        let mut stores = Vec::new();
+        for (&(sb, si), p) in &fr.places {
+            let Some(inst) = f.blocks.get(&sb).and_then(|gb| gb.block.insts.get(si)) else {
+                continue;
+            };
+            let Op::Store { value, .. } = inst.op else {
+                continue;
+            };
+            match *p {
+                frame::Place::Exact(so, sn)
+                    if so + i32::from(sn) <= o || o + i32::from(n) <= so => {}
+                frame::Place::Exact(so, sn) if so == o && sn >= n && inst.guard.is_none() => {
+                    stores.push((sb, value));
+                }
+                frame::Place::Elsewhere => {}
+                _ => return Some(Fam::None),
+            }
+        }
+        let mut fam = if stores.is_empty() {
+            Fam::None
+        } else {
+            Fam::Open
+        };
+        for (sb, v) in stores {
+            if matches!(fam, Fam::None) {
+                break;
+            }
+            let insts = &f.blocks[&sb].block.insts;
+            fam = fam.meet(self.family_of(sb, insts, v, seen));
+        }
+        Some(fam)
+    }
+
+    /// Whether no callee reaches bytes `o..o + n` of `fr`, a frame slot
+    /// (`None`: no slot holds them): it doesn't escape, or it escapes only
+    /// by [`Kind::Call`] from addresses at or below it each of which lies
+    /// in a lent object (`self.locals`) that ends below it, whose borrowers
+    /// reach only its bytes ([`frame::lend`]).
+    fn slot_kept(&self, fr: &Frame, o: i32, n: u8) -> Option<bool> {
+        let s = fr.slots.iter().find(|s| s.lo <= o && o < s.hi)?;
+        if o + i32::from(n) > s.hi {
+            return Some(false);
+        }
+        if !s.escapes() {
+            return Some(true);
+        }
+        if s.escapes != Kind::Call as u8 || fr.passed_else.iter().any(|&k| k < s.hi) {
+            return Some(false);
+        }
+        let lent_below = |k: i32| {
+            self.locals
+                .iter()
+                .any(|l| l.lent && l.holds(k) && l.lo + l.len as i32 <= s.lo)
+        };
+        Some(
+            fr.lends
+                .values()
+                .flatten()
+                .all(|&(_, k)| k >= s.hi || lent_below(k)),
+        )
     }
 
     /// The family register `r` holds where block `b` starts: the one each
@@ -13433,6 +13537,10 @@ fn rom_table_callees(
     out.dedup();
     Some(out)
 }
+
+/// The register number [`FnPrinter::slot_family`] marks a frame slot's
+/// way in by, in the `seen` set of (block, register) ways.
+const SLOT_WAY: u8 = 0xff;
 
 /// What the ways into a value say of the family of named values it
 /// takes ([`FnPrinter::value_family`]).
