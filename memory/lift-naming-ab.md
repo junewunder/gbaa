@@ -1,0 +1,28 @@
+---
+title: Measuring a lifter naming or typing change: A/B lifts and the fast loop
+hook: same binary twice (one with --no-…), pret-score on each via a games file; C programs lift in seconds with GBAA_UNCAPPED=1; agbcc's DWARF ranges are whole scopes (2026-11-29)
+---
+
+What readable/register-split learned (quack, 2026-11-29).
+
+- **A/B on one binary.** Lift the game twice with the same `target/release/gbaa-lift`, once with the
+  pass's off switch (`--no-reg-split`, `--no-ref-binds`, …), into `out/lift-emerald` and
+  `out/lift-emerald-base`; Emerald's lift took 20 min under `--mem 4G`, two at once fine. Score the base
+  with a copy of `crates/pret-score/games.toml` whose `lift` lines point at the base folders
+  (`pret-score --games /tmp/games-base.toml --out …`); 15 s each.
+- **Per-function diffs.** The summary keeps only the worst 20 of each kind. To see which functions rose,
+  print each row in `leftovers::score` behind an env var for the session (don't commit it) and `join`
+  the two runs' rows; then diff the two lifts' text of a function.
+- **Fast loop: the C programs.** `GBAA_UNCAPPED=1 target/release/gbaa-lift $GBAA_DATA/c/c-chain-agbcc.gba
+  /tmp/x --name c-chain-agbcc` takes seconds and has DWARF names (`names/c-*.toml`); add `--bars
+  crates/codegen/lift-check.toml` to see bar moves. `just lift-metrics [--lower-bars]` checks all bars
+  (15 s) after a merge.
+- **agbcc's DWARF ranges are a variable's whole scope**: a register's temporaries (call results in r0,
+  table pointers in a reused register) sit inside the variable's range, so "the access is in the range"
+  names them wrongly. Evidence that worked: only one web of the register fits the variable; not a call's
+  result in r0-r3; no pointer use for an integer's name.
+- **A call reads and writes registers the IR doesn't show** (arguments, results): a web's blocks can
+  have no IR access of its register at all; use its live-in points instead.
+- Both native route checks in one job (`bash script` under `just long start NAME --mem 14G`): Metroid's
+  lift, build, play build and route 4 min, Emerald's build 7 min and route 2 min on quack, given a fresh
+  Emerald lift.

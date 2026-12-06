@@ -28,12 +28,18 @@
 //! - `casts`: `as` casts; in C, `(type)` casts (a primitive or a
 //!   `struct`/`union`/`enum` type, or any name with a `*`), `sizeof`'s
 //!   left out.
+//! - `wrong_types` (readable/register-split): distinct locals the lift
+//!   declares under a name the C function's body declares too, as a
+//!   pointer (a `Ref`) where C's is an integer ([`wrong_types`]; the C
+//!   side 0).
+//! - `untyped_ptrs`: the other way round, an integer where C's is a
+//!   pointer: a pointer's type the lift didn't recover.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The kinds counted, in the order printed.
-pub const KINDS: [&str; 7] = [
+pub const KINDS: [&str; 9] = [
     "reg_locals",
     "sp_arith",
     "raw_addr",
@@ -41,10 +47,12 @@ pub const KINDS: [&str; 7] = [
     "code_matches",
     "ptr_copies",
     "casts",
+    "wrong_types",
+    "untyped_ptrs",
 ];
 
 /// What each kind is, for the table.
-pub const KIND_LABELS: [&str; 7] = [
+pub const KIND_LABELS: [&str; 9] = [
     "register-named locals",
     "sp arithmetic, bank_sp",
     "loads/stores by raw/built address",
@@ -52,6 +60,8 @@ pub const KIND_LABELS: [&str; 7] = [
     "matches on code addresses",
     "pointer copies",
     "casts",
+    "pointers where C's is an integer",
+    "integers where C's is a pointer",
 ];
 
 /// The lift's loads and stores by address (the prelude's `ld32(g, a)`,
@@ -59,7 +69,7 @@ pub const KIND_LABELS: [&str; 7] = [
 pub const MEM_CALLS: [&str; 6] = ["ld8", "ld16", "ld32", "st8", "st16", "st32"];
 
 /// One kind's counts, both sides.
-pub type Counts = [u64; 7];
+pub type Counts = [u64; 9];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tok {
@@ -196,7 +206,7 @@ const C_TYPES: [&str; 23] = [
 /// The counts of one function's body, Rust (`rust`) or C.
 pub fn count(body: &str, rust: bool) -> Counts {
     let t = tokens(body, rust);
-    let mut c = [0u64; 7];
+    let mut c = [0u64; 9];
     let mut regs = std::collections::BTreeSet::new();
     for (i, tok) in t.iter().enumerate() {
         let prev = i.checked_sub(1).and_then(|p| t.get(p));
@@ -331,6 +341,157 @@ pub fn count(body: &str, rust: bool) -> Counts {
     }
     c[0] = regs.len() as u64;
     c
+}
+
+/// Whether each local a body declares is a pointer, by name: Rust's
+/// `let [mut] x: T` (a `Ref`, `Local` or `Lent`, or an array, a pointer;
+/// another type not) and the names of a tuple's `let (mut a, b) =
+/// (s.r[0], …)` (the entries' register words, not); C's declarations
+/// starting a statement, `T [*…] x` followed by `;`, `=`, `,` or `[`
+/// (a `*` or a `[`, a pointer), the first declarator only. A name
+/// declared both ways is in both sets.
+fn declared(body: &str, rust: bool) -> BTreeMap<String, (bool, bool)> {
+    let t = tokens(body, rust);
+    let mut out: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+    let mut put = |n: &str, ptr: bool| {
+        let e = out.entry(n.to_string()).or_insert((false, false));
+        if ptr {
+            e.0 = true;
+        } else {
+            e.1 = true;
+        }
+    };
+    for i in 0..t.len() {
+        if rust {
+            if !is_ident(t.get(i), "let") {
+                continue;
+            }
+            let mut j = i + 1;
+            if is_ident(t.get(j), "mut") {
+                j += 1;
+            }
+            match t.get(j) {
+                Some(Tok::Ident(n)) if is_punct(t.get(j + 1), ":") => {
+                    let ptr = match t.get(j + 2) {
+                        Some(Tok::Ident(ty)) => ["Ref", "Local", "Lent"].contains(&ty.as_str()),
+                        Some(Tok::Punct("[")) => true,
+                        _ => continue,
+                    };
+                    put(n, ptr);
+                }
+                Some(Tok::Punct("(")) => {
+                    // The entries' tuple of register words.
+                    let mut k = j + 1;
+                    let mut names = Vec::new();
+                    while let Some(x) = t.get(k) {
+                        match x {
+                            Tok::Ident(m) if m == "mut" => {}
+                            Tok::Ident(n) => names.push(n.clone()),
+                            Tok::Punct(",") => {}
+                            Tok::Punct(")") => break,
+                            _ => {
+                                names.clear();
+                                break;
+                            }
+                        }
+                        k += 1;
+                    }
+                    let words = is_punct(t.get(k + 1), "=")
+                        && is_punct(t.get(k + 2), "(")
+                        && matches!(t.get(k + 3), Some(Tok::Ident(s)) if s == "s")
+                            | matches!(t.get(k + 3), Some(Tok::Num(_)));
+                    if words {
+                        for n in names {
+                            put(&n, false);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            let start = i == 0
+                || is_punct(t.get(i - 1), ";")
+                || is_punct(t.get(i - 1), "{")
+                || is_punct(t.get(i - 1), "}");
+            if !start {
+                continue;
+            }
+            let mut j = i;
+            let mut typed = false;
+            let mut idents = 0usize;
+            while let Some(Tok::Ident(n)) = t.get(j) {
+                match n.as_str() {
+                    "const" | "volatile" | "static" | "register" | "unsigned" | "signed" => {}
+                    "struct" | "union" | "enum" => typed = true,
+                    "return" | "goto" | "case" | "else" | "do" | "sizeof" => {
+                        idents = 0;
+                        break;
+                    }
+                    n if C_TYPES.contains(&n) => {
+                        typed = true;
+                        idents += 1;
+                    }
+                    _ => idents += 1,
+                }
+                j += 1;
+            }
+            // Type names, then the declarator's name: at least two words,
+            // or one and `*`s.
+            if idents == 0 {
+                continue;
+            }
+            let mut stars = 0;
+            while is_punct(t.get(j), "*") {
+                stars += 1;
+                j += 1;
+            }
+            let (name_at, ty_words) = if stars > 0 {
+                (j, idents)
+            } else {
+                (j - 1, idents.saturating_sub(1))
+            };
+            if ty_words == 0 && !typed {
+                continue;
+            }
+            if stars > 0 && !matches!(t.get(j), Some(Tok::Ident(_))) {
+                continue;
+            }
+            let Some(Tok::Ident(n)) = t.get(name_at) else {
+                continue;
+            };
+            let after = name_at + 1;
+            let arr = is_punct(t.get(after), "[");
+            let ends = is_punct(t.get(after), ";")
+                || is_punct(t.get(after), "=")
+                || is_punct(t.get(after), ",")
+                || arr;
+            if ends && !C_TYPES.contains(&n.as_str()) {
+                put(n, stars > 0 || arr);
+            }
+        }
+    }
+    out
+}
+
+/// The locals lift body `rust` declares as a pointer where C body `c`
+/// declares the same name as an integer, and those it declares an
+/// integer where C's is a pointer ([`declared`]). A name C declares both
+/// ways is left out.
+pub fn wrong_types(rust: &str, c: &str) -> (u64, u64) {
+    let r = declared(rust, true);
+    let c = declared(c, false);
+    let mut out = (0, 0);
+    for (n, &(rp, ri)) in &r {
+        let Some(&(cp, ci)) = c.get(n) else {
+            continue;
+        };
+        if cp == ci {
+            continue;
+        }
+        out.0 += u64::from(ci && rp);
+        out.1 += u64::from(cp && ri);
+    }
+    out
 }
 
 /// Whether the `Ref` at `t[i]` is made from address arithmetic:
@@ -561,7 +722,9 @@ pub fn score(lift: &[(String, String)], c: &[(String, String)]) -> Leftovers {
         if !seen.insert(n.as_str()) {
             continue;
         }
-        rows.push((n.clone(), count(b, true), count(cb, false)));
+        let mut l = count(b, true);
+        (l[7], l[8]) = wrong_types(b, cb);
+        rows.push((n.clone(), l, count(cb, false)));
     }
     let mut out = Leftovers {
         functions: rows.len() as u64,

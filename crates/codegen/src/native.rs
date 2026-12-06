@@ -258,6 +258,7 @@ pub mod proven_types;
 pub mod ref_binds;
 pub mod ref_params;
 pub mod ref_results;
+pub mod reg_split;
 pub mod rom_data;
 pub mod shape;
 pub mod signed;
@@ -458,6 +459,9 @@ pub struct Holes {
     /// Every pointer variable `u32` (`gbaa-lift --no-ref-binds`), none
     /// declared the `Ref<T>` its accesses make ([`ref_binds`]).
     pub no_ref_binds: bool,
+    /// Register locals stay whole, one local for all their values
+    /// (`--no-reg-split`; readable/register-split).
+    pub no_reg_split: bool,
     /// Stage A's old IRQs (`gbaa-lift --irq-at-waits`): `Game::cpsr` as
     /// bookkeeping only, so an IRQ due at a wait inside a critical section
     /// runs there, where the hardware holds it until the I bit clears. The
@@ -2738,6 +2742,9 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // Only where the names files give DWARF variables or prototypes.
     if holes.dwarf.is_some() {
         m.push("locals_named", n(soft.locals_named));
+        m.push("regs_split", n(soft.regs_split));
+        m.push("reg_webs_added", n(soft.reg_webs_added));
+        m.push("reg_webs_typed", n(soft.reg_webs_typed));
         m.push("locals_noted", n(soft.locals_noted));
     }
     m.push("io_named", soft.io_named);
@@ -5008,6 +5015,12 @@ struct Soft {
     /// took the variable's name, and the variables left a comment
     /// ([`local_names`]).
     locals_named: usize,
+    /// Register locals split into their webs (readable/register-split).
+    regs_split: usize,
+    /// Locals those splits added.
+    reg_webs_added: usize,
+    /// Webs of them named for the type of the `Ref` they hold.
+    reg_webs_typed: usize,
     locals_noted: usize,
     /// The `let vN` values named for what they hold ([`value_names`]).
     lets_named: usize,
@@ -6055,14 +6068,57 @@ impl FnPrinter<'_, '_> {
         }
         let mut words = local_names::words_of(&s[start..]);
         words.extend(local_names::words_of(&e.no_x));
-        let written = written_words(&s[head + e_len..]);
         let facts = local_names::Facts {
             f: self.f,
             dead: &self.dead,
             local: &self.local,
             live_in: &self.live_in,
         };
-        let n = local_names::plan(&names, &facts, &words, &written);
+        // A register's webs apart where that names them
+        // ([`reg_split`], [`local_names::split`]; readable/register-split).
+        let split = if self.holes.no_reg_split {
+            local_names::Split::default()
+        } else {
+            let body_at = head + e_len;
+            let cands: Vec<String> = (0..13)
+                .map(|r| format!("r{r}"))
+                .filter(|r| rust_words(&e.no_x).contains(r))
+                .collect();
+            reg_split::webs(&s[body_at..], &cands)
+                .map(|ws| local_names::split(&names, &facts, &ws, &s[body_at..], &words))
+                .unwrap_or_default()
+        };
+        let mut e_len = e_len;
+        if !split.regs.is_empty() {
+            let body_at = head + e_len;
+            let body = reg_split::apply(&s[body_at..], split.edits.clone());
+            let decls: String = split
+                .decls
+                .iter()
+                .map(|n| format!("    let mut {n}: u32 = 0;\n"))
+                .collect();
+            s.truncate(body_at);
+            s.push_str(&decls);
+            s.push_str(&body);
+            let entries = local_names::rename(&s[start..body_at], &split.entry_renames);
+            s.replace_range(start..body_at, &entries);
+            e_len = start + entries.len() - head;
+            if let Some(e) = self.soft.entries.get_mut(&k) {
+                e.keep_x = local_names::rename(&e.keep_x, &split.entry_renames);
+                e.no_x = local_names::rename(&e.no_x, &split.entry_renames);
+            }
+            self.soft.locals_named += split.named;
+            self.soft.regs_split += split.regs.len();
+            self.soft.reg_webs_added += split.added;
+            self.soft.reg_webs_typed += split.typed;
+        }
+        let Some(e) = self.soft.entries.get(&k) else {
+            return;
+        };
+        let mut words = local_names::words_of(&s[start..]);
+        words.extend(local_names::words_of(&e.no_x));
+        let written = written_words(&s[head + e_len..]);
+        let n = local_names::plan(&names, &facts, &words, &written, &split.regs);
         if n.renames.is_empty() && n.notes.is_empty() {
             return;
         }
