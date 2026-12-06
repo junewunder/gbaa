@@ -144,6 +144,10 @@ struct TupleLet {
 /// first token and the token after its last.
 type Assign = (usize, usize);
 
+/// A candidate followed through its function: the type its own `Ref`s
+/// make, if any, its uses and its plain assignments.
+type Found = (Option<String>, Vec<Use>, Vec<Assign>);
+
 /// The bytes that stay as they are, `frozen` (an edit there drops the
 /// function's), and the bytes [`bind_in`] says where they went, `track`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -563,8 +567,7 @@ fn one_fn(
     let mut types: Vec<Option<String>> = vec![None; cands.len()];
     let mut owner: BTreeMap<usize, usize> = BTreeMap::new();
     let mut plans: Vec<(usize, Vec<Use>, Vec<Assign>)> = Vec::new();
-    let mut found: Vec<Option<(Option<String>, Vec<Use>, Vec<Assign>)>> =
-        (0..cands.len()).map(|_| None).collect();
+    let mut found: Vec<Option<Found>> = (0..cands.len()).map(|_| None).collect();
     for (ci, c) in cands.iter().enumerate() {
         if body.contains(&format!("{{{}}}", c.name)) || body.contains(&format!("{{{}:", c.name)) {
             continue;

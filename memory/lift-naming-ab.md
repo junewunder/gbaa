@@ -1,6 +1,6 @@
 ---
 title: Measuring a lifter naming or typing change: A/B lifts and the fast loop
-hook: same binary twice (one with --no-…), pret-score on each via a games file; C programs lift in seconds with GBAA_UNCAPPED=1; agbcc's DWARF ranges are whole scopes (2026-11-29)
+hook: same binary twice (one with --no-… or a temporary env switch), pret-score on each via a games file; C programs lift in seconds with GBAA_UNCAPPED=1; agbcc's DWARF ranges are whole scopes (2026-11-29)
 ---
 
 What readable/register-split learned (quack, 2026-11-29).
@@ -10,6 +10,12 @@ What readable/register-split learned (quack, 2026-11-29).
   `out/lift-emerald-base`; Emerald's lift took 20 min under `--mem 4G`, two at once fine. Score the base
   with a copy of `crates/pret-score/games.toml` whose `lift` lines point at the base folders
   (`pret-score --games /tmp/games-base.toml --out …`); 15 s each.
+- **No off switch?** A temporary `std::env::var_os("GBAA_AB_OFF")` check in the pass (removed before
+  commit) gives the base from the same binary; gate every side fix in it too, or the base isn't main's.
+  Copy the binary into /tmp at the job's start, and restart the job after any rebuild
+  (readable/ref-through-copies, 2026-12-06).
+- **A DWARF local's C type is in the names map** (`Local::ty`, `"u8"`, `"struct Sprite *"`): a web named
+  for an integer (`windowId`) shouldn't be typed a pointer; pret-score's `wrong_types` counts those.
 - **Per-function diffs.** The summary keeps only the worst 20 of each kind. To see which functions rose,
   print each row in `leftovers::score` behind an env var for the session (don't commit it) and `join`
   the two runs' rows; then diff the two lifts' text of a function.
