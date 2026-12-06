@@ -4796,3 +4796,4 @@
 {"at":"2026-12-06T06:53:59Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"native/metroid-for-cast-pattern","text":"Metroid's lift builds: no for over a cast register: on main"}
 {"at":"2026-12-06T06:54:03Z","actor":"loop","tag":"e278d578","host":"quack","cmd":"claim","id":"readable/fnref-struct-fields","text":"Function flow: an array of structs keeps its fields apart: claimed"}
 {"at":"2026-12-06T07:12:57Z","actor":"loop","tag":"a61c3187","host":"quack","cmd":"ci-pass","text":"Emerald's lift reads like pret's C: CI passed (pret-score)","group":"readable","steps":["pret-score"]}
+{"at":"2026-12-06T07:13:03Z","actor":"loop","tag":"ac6ef04a","host":"quack","cmd":"claim","id":"readable/switch-case-names","text":"Switch arms name their cases by the value's enum: claimed"}
