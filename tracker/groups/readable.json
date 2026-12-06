@@ -581,6 +581,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-06T22:38:17Z",
+          "by": "10043640",
+          "text": "Code at 8837d7d4. Left: merge main, just check, Emerald lift+pret-score vs base out/lift-emerald-base (23199; Metroid base 5113, new 5109, route passes), Emerald route (work/lane4-uir/routes.sh). Fix that mattered: reg_facts' join kept round 1's r1=0 in loops."
+        },
+        {
           "at": "2026-12-06T10:39:01Z",
           "by": "059b0244",
           "text": "A GetReg no IR inst uses is invisible to live.rs (a read counts only if a kept inst takes it); one added at a block's head renumbers insts frames/sums key by index. Likelier: a register leaf in fields::Indexed (y unwritten before the access), its read put in dead_writes' live-in."
