@@ -474,6 +474,14 @@
           "text": "From {unit:readable/switch-case-names}: Emerald's switch(gMapHeader.mapType) (6 fns: ShouldDoWallyCall, BattleSetup_GetEnvironmentId…) prints g.ram.gMapHeader[5] >> 24 & 0xff, no field, so its cases can't take MAP_TYPE_* names. Bitfields (activity, optionsTextSpeed) likewise."
         }
       ]
+    },
+    {
+      "id": "readable/index-fold-unread-register",
+      "title": "An index from another block indexes where it isn't read",
+      "detail": "After {unit:readable/index-fold-cross-block} (native/reg_facts.rs), most of Emerald's ~23200 raw/built loads and stores left read a register an earlier block scaled (r1 = r2 * 68 in a loop's first block) in a block that never reads r2 itself: no ValueId names the index, so fields.rs's affine can't use the fact. E.g. Ref::<t::Sprite>::new(r1.wrapping_add(0x2020630)) where pret has gSprites[i]. Likely route: before the printer, add a GetReg(r2) to such blocks (reg_facts gives where), so every analysis (liveness, register split, inlining) sees the read; or a printer leaf naming the register. Done when raw/built falls again on Emerald, Metroid (held out) doesn't rise, both native route checks pass.",
+      "check": "recorded",
+      "needs": ["readable/index-fold-cross-block"],
+      "uses": ["heavy"]
     }
   ]
 }
