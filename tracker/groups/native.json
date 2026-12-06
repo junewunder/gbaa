@@ -6332,7 +6332,14 @@
     {
       "id": "native/fn-check-cut-stack-params",
       "title": "fn-check's cut adapter passes a cut's stack parameters",
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "notes": [
+        {
+          "at": "2026-12-06T10:50:05Z",
+          "by": "8171a3d4",
+          "text": "native.rs ~3760: fn-check's cut adapter counts only shape::regs params, so Mirror's re-cut sub_080332BC (r13,r0,r1,arg1,r3,sa0) is a hard hole: 'takes 6 parameters after g, but its function's shape 5'. Load stack params from sp as the x_ entry does."
+        }
+      ]
     }
   ]
 }
