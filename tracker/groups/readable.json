@@ -492,15 +492,22 @@
       "check": "recorded",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "fba37c14",
-        "session": "fba37c14-be08-4a33-89ba-70ac93522b15",
-        "host": "quack",
-        "pid": 186699,
-        "start": "44189178",
-        "at": "2026-12-06T20:29:20Z",
+        "at": "2026-12-06T22:34:29Z",
+        "evidence": "Measured at branch head ad728c08 (origin/main 63553d6b merged in, which includes ref-through-copies 249b2df0). Emerald lift A/B, same binary: GBAA_UNREAD_COPIES=off 904514 lines, on 903458 (-1056); CalcTimeDifference (src/rtc.c) no longer prints 'let mut r4 = 0u32; let r0: u32 = result.addr(); r4 = r0;'. Emerald native route (route-check --native, units/emerald-native.toml): pass, 5400 frames, 0 differences, audio the same. just lift-check: passed. just check: exit 0. origin/main gained switch-case-names (7a68ec4f) after these runs; not merged (session at its 2 h limit), the loop's merge brings it in.",
         "branch": "unit/readable/lift-unread-entry-copies",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T22:34:29Z",
+          "by": "fba37c14",
+          "host": "quack",
+          "pid": 186699,
+          "start": "44189178",
+          "beats": true,
+          "session": "fba37c14-be08-4a33-89ba-70ac93522b15",
+          "lane": "quack/3"
+        }
       },
       "notes": [
         {

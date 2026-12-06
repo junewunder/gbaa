@@ -4872,3 +4872,4 @@
 {"at":"2026-12-06T21:30:56Z","actor":"loop","tag":"3adc6a35","host":"quack","cmd":"done","id":"readable/switch-case-names","text":"Switch arms name their cases by the value's enum: done"}
 {"at":"2026-12-06T21:40:54Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/switch-case-names","text":"Switch arms name their cases by the value's enum: on main"}
 {"at":"2026-12-06T21:40:59Z","actor":"loop","tag":"14ab2075","host":"quack","cmd":"claim","id":"readable/table-offset-other-block","text":"A table indexed off the compare's block matches on the value: claimed"}
+{"at":"2026-12-06T22:34:29Z","actor":"loop","tag":"fba37c14","host":"quack","cmd":"done","id":"readable/lift-unread-entry-copies","text":"Entry copies of a borrowed pointer nothing reads leave: done"}
