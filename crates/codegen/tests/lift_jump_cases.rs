@@ -1,7 +1,7 @@
 //! Jump-table switches match on their cases (readable/jump-table-cases):
 //! `gbaa-lift` on c-switch (both builds: script_run's and pen_update's
 //! switches compile to jump tables), and pen_update's prints as a `match`
-//! on `state` whose arms are its eight cases in order. agbcc's build
+//! on `state` whose arms are its eight cases in order, by name. agbcc's build
 //! matches every closed table so (the report's `tables_by_case` is its
 //! `closed_tables`) and has no arm on a code address; GCC's script_run
 //! keeps its table's base in a register from before its loop, which the
@@ -86,7 +86,8 @@ fn jump_tables_match_on_their_cases() {
             assert!(bad.is_empty(), "{rom}: arms on code addresses: {bad:?}");
         }
         // pen_update's switch on p->state: its arms (those a level in),
-        // cases 0 to 7 in order, then the `_` a table's bounds rule out.
+        // cases 0 to 7 in order, then the `_` a table's bounds rule out,
+        // each by its PenState name (readable/switch-case-names).
         let lines: Vec<&str> = text.lines().collect();
         let at = lines
             .iter()
@@ -100,7 +101,17 @@ fn jump_tables_match_on_their_cases() {
             .filter(|l| depth(l) == d + 4)
             .filter_map(|l| l.trim_start().split_once(" => ").map(|(p, _)| p))
             .collect();
-        let want = ["0", "1", "2", "3", "4", "5", "6", "7", "_"];
+        let want = [
+            "PEN_IDLE",
+            "PEN_RIGHT",
+            "PEN_DOWN",
+            "PEN_LEFT",
+            "PEN_UP",
+            "PEN_ZIGZAG",
+            "PEN_SPIRAL",
+            "PEN_HOLD",
+            "_",
+        ];
         assert_eq!(arms, want, "{rom}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
