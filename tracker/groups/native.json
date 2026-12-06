@@ -6271,6 +6271,13 @@
           "text": "Metroid's ending oamLength and link playerCount loops load their bound through a pointer that a round's store or call may change: needs alias proof that no round's store or callee writes the pointee (from {unit:native/lift-for-ram-bounds-games})."
         }
       ]
+    },
+    {
+      "id": "native/metroid-for-cast-pattern",
+      "title": "Metroid's lift builds: no for over a cast register",
+      "detail": "Main at b736d3e3 lifts Metroid to Rust that doesn't compile: game_over.rs prints 'l2: for mut (r2 as u32) in (0_u32..=63).rev()' and save_file_1.rs 'for mut (i as u32) in 0_u32..3' (E0: not a pattern). Likely from {unit:native/lift-for-ram-bounds-games} (512d322e), which prints a loop over a register local typed narrower as for. Found by {unit:readable/fnref-struct-fields}, whose Metroid route-check could not run. Done when: Metroid's lift builds (just lift on Metroid, guest-pc), its native route passes route-check --native (and --dense) on units/metroid-native.toml, just lift-check and just check pass.",
+      "uses": ["heavy"],
+      "priority": 1
     }
   ]
 }
