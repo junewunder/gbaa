@@ -406,6 +406,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-06T09:14:41Z",
+          "by": "ac6ef04a",
+          "text": "44479e7b: reload of a spilled slot + Thumb ldr's Ror carry the family. Emerald 42 of 59 typed switches named (counter /tmp/scn, lost; method in the ask). Not done: merge of main, just check, both route checks on the tip. Metroid lift byte-identical to 2ae1636d's."
+        },
+        {
           "at": "2026-12-06T05:47:18Z",
           "by": "manual",
           "text": "The loop's review asked for fixes before landing (all on the card): - The card's Done-when check is only partly met. The card says it's done when \"Emerald's switches on an enum-typed value print named cases\". The Evidence says only 37 of pret's 52 Emerald switches on a field or …"
