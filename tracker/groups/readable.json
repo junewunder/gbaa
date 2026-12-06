@@ -629,6 +629,15 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 180
+    },
+    {
+      "id": "readable/constants-by-name",
+      "title": "Compares, returns and arms name their constants",
+      "detail": "Call arguments already print names-map constants (MON_DATA_MAX_HP, BATTLE_ALIVE_EXCEPT_ACTIVE). Extend that to compares, returns, assignments and match arms on a value whose constant set is known: species != 0x12f is SPECIES_SHEDINJA, v24 != 174 is MOVE_CURSE, == 7 is TYPE_GHOST, GetGender's 0xfe/0 returns are MON_FEMALE/MON_MALE, TrySelectRibbonUp's 0x19/9/0x1b; flag masks print as an OR of names (moveTarget & 0x12 is MOVE_TARGET_USER | MOVE_TARGET_USER_OR_SELECTED). Metric: unnamed_numbers. Done when that count falls on Emerald, Metroid (held out) does not rise, the lift builds and both native route checks pass. Found in the {unit:readable/pass} read of 2026-12-06 (ten functions at a3acc104).",
+      "check": "recorded",
+      "needs": ["readable/score-new-kinds"],
+      "uses": ["heavy"],
+      "minMinutes": 180
     }
   ]
 }
