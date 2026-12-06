@@ -752,6 +752,11 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 180
+    },
+    {
+      "id": "readable/lift-empty-source-comments",
+      "title": "A source-line comment with no statement under it goes",
+      "uses": ["heavy"]
     }
   ]
 }
