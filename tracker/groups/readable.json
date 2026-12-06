@@ -461,19 +461,8 @@
         "by": "2b588567",
         "at": "2026-12-06T09:42:19Z",
         "evidence": "pret-score on lifts made at merged head 8d98ed63 (61d0ab57 adds only a type alias): Emerald untyped_ptrs 1032->942, ptr_copies 32151->28842; Metroid untyped_ptrs 189->136, ptr_copies 9163->8541 (base: same binary, change switched off, = main 5b3bd766). wrong_types and casts unchanged (26/15, 68078/27913); reg_locals -27/-10; raw_addr +101/+78 (pointer steps now typed: filed {unit:readable/ref-step-prints-add}). Native routes on the merged lifts: metroid-native pass 2700 frames 0 differences, emerald-native pass 5400 frames 0 differences, audio same. just check passes at 61d0ab57; C bars only lowered (lines).",
-        "branch": "unit/readable/ref-through-copies",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-06T09:42:19Z",
-          "by": "2b588567",
-          "host": "quack",
-          "pid": 2350082,
-          "start": "37640661",
-          "beats": true,
-          "session": "2b588567-2e7e-4aff-9e77-0f0179afafa7",
-          "lane": "quack/3"
-        },
-        "pushed": true
+        "landed": "2026-12-06T09:52:53Z"
       },
       "notes": [
         {
@@ -481,8 +470,7 @@
           "by": "ada09fdd",
           "text": "From register-split (927c5450): splitting webs raised pret-score's integers-where-C-has-a-pointer (Emerald 964->1032, Metroid 166->189) and pointer copies (+445): split webs that copy a Ref stay u32. A/B recipe: memory/lift-naming-ab.md."
         }
-      ],
-      "round": "2026-12-06T07:48:27Z"
+      ]
     },
     {
       "id": "readable/lift-unread-entry-copies",
