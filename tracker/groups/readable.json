@@ -406,6 +406,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-06T10:23:28Z",
+          "by": "8d330d70",
+          "text": "gMapHeader is now its struct ({unit:readable/word-load-byte-fields}): ShouldDoWallyCall prints match g.ram.gMapHeader.mapType as u32 with arms 0 | 4..=5 | 7..=0xffffffff, still numbers though the field has MAP_TYPE_* values."
+        },
+        {
           "at": "2026-12-06T09:14:41Z",
           "by": "ac6ef04a",
           "text": "44479e7b: reload of a spilled slot + Thumb ldr's Ror carry the family. Emerald 42 of 59 typed switches named (counter /tmp/scn, lost; method in the ask). Not done: merge of main, just check, both route checks on the tip. Metroid lift byte-identical to 2ae1636d's."
