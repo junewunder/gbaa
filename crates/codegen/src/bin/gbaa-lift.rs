@@ -1,7 +1,7 @@
 //! `gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE]
 //! [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT]
 //! [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY]
-//! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--copies N] [--holes-only [--flow]]
+//! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--copies N] [--holes-only [--flow]]
 //! [--fn-check KEY]... [--replace FILE] [--seed N] [--runs N] [--interp-every N]
 //! [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...]`,
 //! or `gbaa-lift ROM --find FIELD [FLAGS]`:
@@ -129,6 +129,11 @@
 //! and a constant, inside its use (unit `native/lift-inline-temps`). The
 //! report and `value_lets` count the `let`s. A measure by hand too.
 //!
+//! `--no-stack-params` keeps every callee's stack arguments in its
+//! caller's frame's bytes, as before unit `readable/lift-stack-args`; the
+//! lift passes a direct callee that only loads them each as a parameter
+//! (`saN`, N its offset from the callee's entry sp).
+//!
 //! `--no-for-loops` prints every structured loop as a `loop`, as stage A
 //! first did; the lift prints a counted loop as a `for` over its range: of
 //! one block from a constant start (unit `native/lift-for-loops`), or of
@@ -230,7 +235,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
         eprintln!(
-            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [FLAGS]"
+            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [FLAGS]"
         );
         ExitCode::FAILURE
     };
@@ -251,6 +256,7 @@ fn main() -> ExitCode {
     let mut no_local_names = false;
     let mut no_data_names = false;
     let mut no_for_loops = false;
+    let mut no_stack_params = false;
     let mut no_let_names = false;
     let mut no_ref_binds = false;
     let mut no_reg_split = false;
@@ -325,6 +331,10 @@ fn main() -> ExitCode {
         }
         if a == "--no-prototype-shapes" {
             no_proto_shapes = true;
+            continue;
+        }
+        if a == "--no-stack-params" {
+            no_stack_params = true;
             continue;
         }
         if a == "--no-for-loops" {
@@ -525,6 +535,7 @@ fn main() -> ExitCode {
     holes.keep_dead_writes = keep_dead;
     holes.keep_temps = keep_temps;
     holes.no_for_loops = no_for_loops;
+    holes.no_stack_params = no_stack_params;
     holes.no_let_names = no_let_names;
     holes.no_ref_binds = no_ref_binds;
     holes.no_reg_split = no_reg_split;
