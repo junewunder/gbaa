@@ -599,7 +599,8 @@
         "start": "44188676",
         "at": "2026-12-06T21:40:59Z",
         "branch": "unit/readable/table-offset-other-block",
-        "beats": true
+        "beats": true,
+        "handedBack": "2026-12-06T23:46:00Z"
       },
       "notes": [
         {
