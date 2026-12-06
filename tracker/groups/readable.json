@@ -508,6 +508,13 @@
           "lane": "quack/1"
         }
       },
+      "notes": [
+        {
+          "at": "2026-12-06T09:48:34Z",
+          "by": "2b34b39d",
+          "text": "Left: a source-line comment whose statement went stays with nothing under it (CalcTimeDifference: // src/rtc.c:312 then // src/rtc.c:313). GBAA_UNREAD_COPIES=off turns the pass off to measure against."
+        }
+      ],
       "round": "2026-12-06T08:14:06Z"
     },
     {
