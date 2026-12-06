@@ -511,6 +511,17 @@
       "detail": "Emerald's lift keeps 61 functions' 'let mut r4 = 0u32; let r0: u32 = p.addr(); r4 = r0;' (CalcTimeDifference) with r4 never read. A pass dropping a register local only written pure values (and then its addr() let) was tried on the unread-sums unit's branch: it didn't fire, because those lines are the entries' text (Entries keep_x/no_x, both copies kept byte for byte), which drop_sums won't change. Done when the entries print without them: Emerald's native route and lift-check pass.",
       "check": "recorded",
       "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "fba37c14",
+        "session": "fba37c14-be08-4a33-89ba-70ac93522b15",
+        "host": "quack",
+        "pid": 186699,
+        "start": "44189178",
+        "at": "2026-12-06T20:29:20Z",
+        "branch": "unit/readable/lift-unread-entry-copies",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-06T10:01:04Z",

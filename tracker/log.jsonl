@@ -4860,3 +4860,4 @@
 {"at":"2026-12-06T20:28:50Z","actor":"session","tag":"795f69f1","host":"quack","cmd":"overseer","text":"overseer 68c754 on quack attached, replacing 6ce76c on quack"}
 {"at":"2026-12-06T20:29:09Z","actor":"loop","tag":"e6b8fb7e","host":"quack","cmd":"ci-start","text":"Emerald's lift reads like pret's C: CI started (pret-score)","group":"readable","steps":["pret-score"]}
 {"at":"2026-12-06T20:29:15Z","actor":"loop","tag":"3adc6a35","host":"quack","cmd":"claim","id":"readable/switch-case-names","text":"Switch arms name their cases by the value's enum: claimed"}
+{"at":"2026-12-06T20:29:20Z","actor":"loop","tag":"fba37c14","host":"quack","cmd":"claim","id":"readable/lift-unread-entry-copies","text":"Entry copies of a borrowed pointer nothing reads leave: claimed"}
