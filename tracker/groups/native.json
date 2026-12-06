@@ -6328,6 +6328,11 @@
           "text": "Main at 532eea67 ({unit:readable/register-split} merged: a for mut binding stays u32) lifts Metroid to Rust that builds: no 'for mut (x as u32)' left; its native route passed 2700 frames, 0 differences, on {unit:readable/lift-stack-args}'s merge 7e69858c. Likely done already."
         }
       ]
+    },
+    {
+      "id": "native/fn-check-cut-stack-params",
+      "title": "fn-check's cut adapter passes a cut's stack parameters",
+      "uses": ["heavy"]
     }
   ]
 }
