@@ -560,15 +560,22 @@
       "check": "recorded",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "c74ecb57",
-        "session": "c74ecb57-5b1a-4578-a7f2-e89b1c93eead",
-        "host": "quack",
-        "pid": 2350082,
-        "start": "37640661",
-        "at": "2026-12-06T10:39:11Z",
+        "at": "2026-12-06T11:45:52Z",
+        "evidence": "fields.rs affine reads (i << 24|16) >> n (n < the left shift) as a narrowed leaf scaled up: the block's own (i << 24) >> 24 if it has one before, else u32::from(i as u8) (ff89bdbc; new test a_u8_index_narrowed_and_scaled_at_once_prints_narrowed). A/B lifts, same binary with/without (temp env switch, removed), at ff89bdbc's code on f96dc6a5: pret-score raw_addr Emerald 23336 -> 23199 (-137), Metroid (held out) 5125 -> 5113 (-12, no rise); reg_locals E -14 M -1; ptr_copies E +34 M +3; casts E +222 M +25 (each u32::from(x as u8) is one cast). Both native route checks on those lifts pass: metroid-native 2700 frames, emerald-native 5400 frames, 0 differences, audio same. Merge of main (15e160dc) changed codegen only in gbaa-lift --find mode (spans_only/find_route) and moved route-check's route module to a crate: no change to a normal lift's output, so lifts/scores stand. just check passes on 15e160dc.",
         "branch": "unit/readable/index-fold-narrowed",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T11:45:52Z",
+          "by": "c74ecb57",
+          "host": "quack",
+          "pid": 2350082,
+          "start": "37640661",
+          "beats": true,
+          "session": "c74ecb57-5b1a-4578-a7f2-e89b1c93eead",
+          "lane": "quack/3"
+        }
       },
       "round": "2026-12-06T10:39:11Z"
     },
