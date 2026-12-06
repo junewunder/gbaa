@@ -986,7 +986,19 @@
       "detail": "Branch `unit/native/lift-mod-run-ab` holds {unit:native/lift-mod-run-ab}, finished but not on main: merging main conflicts in crates/codegen/src/bin/gbaa-lift.rs. Merge origin/main into that branch, settle the conflicts keeping both sides' intent, run `just check`, commit on the branch, then record this unit done. The loop merges the branch into main after you.",
       "check": "recorded",
       "lane": "quack/1",
-      "branch": "unit/native/lift-mod-run-ab"
+      "branch": "unit/native/lift-mod-run-ab",
+      "record": {
+        "state": "claimed",
+        "by": "f2e5342d",
+        "session": "f2e5342d-4834-47f0-aff3-5011c0489f4b",
+        "host": "quack",
+        "pid": 2348157,
+        "start": "37639136",
+        "at": "2026-12-06T11:21:09Z",
+        "branch": "unit/native/lift-mod-run-ab",
+        "beats": true
+      },
+      "round": "2026-12-06T11:21:09Z"
     }
   ]
 }
