@@ -638,6 +638,15 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 180
+    },
+    {
+      "id": "readable/fn-ptrs-by-name",
+      "title": "Function pointers print by name",
+      "detail": "A code address used as a value prints as the function's name: HandleInputChooseMove's st32((b << 2) + 0x3005d60, 0x8057825) is gBattlerControllerFuncs[gActiveBattler] = HandleInputChooseTarget, and its sprite callback 0x8039ad9 is a SpriteCB name. Return-address writes (r14 = 0x80069e7 in AnimateSprites) leave the printed code. Metric: code_addr_values. Done when that count falls on Emerald, Metroid (held out) does not rise, the lift builds and both native route checks pass. Found in the {unit:readable/pass} read of 2026-12-06 (ten functions at a3acc104).",
+      "check": "recorded",
+      "needs": ["readable/score-new-kinds"],
+      "uses": ["heavy"],
+      "minMinutes": 180
     }
   ]
 }
