@@ -549,7 +549,19 @@
       "detail": "After {unit:readable/index-fold-cross-block} (native/reg_facts.rs), most of Emerald's ~23200 raw/built loads and stores left read a register an earlier block scaled (r1 = r2 * 68 in a loop's first block) in a block that never reads r2 itself: no ValueId names the index, so fields.rs's affine can't use the fact. E.g. Ref::<t::Sprite>::new(r1.wrapping_add(0x2020630)) where pret has gSprites[i]. Likely route: before the printer, add a GetReg(r2) to such blocks (reg_facts gives where), so every analysis (liveness, register split, inlining) sees the read; or a printer leaf naming the register. Done when raw/built falls again on Emerald, Metroid (held out) doesn't rise, both native route checks pass.",
       "check": "recorded",
       "needs": ["readable/index-fold-cross-block"],
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "059b0244",
+        "session": "059b0244-7450-4fdf-a36a-dfc98e0388ba",
+        "host": "quack",
+        "pid": 2350082,
+        "start": "37640661",
+        "at": "2026-12-06T10:36:50Z",
+        "branch": "unit/readable/index-fold-unread-register",
+        "beats": true
+      },
+      "round": "2026-12-06T10:36:50Z"
     },
     {
       "id": "readable/index-fold-narrowed",
