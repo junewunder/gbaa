@@ -5381,18 +5381,22 @@
       "detail": "From {unit:native/mirror-agent-mod} (docs/research/mirror-agent-mod.md, hurt 2): a cut prints its callees' return shapes as its lift had them (KirbyGroundAccel: r3 = KirbyGroundFriction(...), a u32). fn-check's lift (--fn-check-cuts) checks the cut behind an adapter that reads r0-r3, so the callee's shape widens to (r1, r2, r3) and the cut no longer compiles; lift-mod-run exits 1, fn-check never runs. Fix: the cut's call sites adapt to whatever shape the build gives (or fn-check keeps the lift's shapes). Check: lift-mod-run on mods/kirby-mirror/walk-speed reaches fn-check and reports KirbyGroundAccel; Metroid's energy mod still does; just check.",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "95ba603c",
-        "session": "95ba603c-4394-41af-8f57-a09c9e68c4ea",
-        "host": "quack",
-        "pid": 2348157,
-        "start": "37639136",
-        "at": "2026-12-06T05:47:24Z",
+        "at": "2026-12-06T08:05:36Z",
+        "evidence": "Merged head ce9ca36e (main merged; lifter changed, so rerun there). just check: pass. lift-mod-run Mirror walk-speed: pass (1337 of 3000 frames differ), fn-check ran: KirbyGroundAccel differs from its lift (the edit), xspeed 332 lift, 664 cut. Metroid energy: pass (895 of 2700), fn-check: SamusInit maxEnergy 99 lift, 45 cut. Both cuts re-cut (stale vs today's lift; mods repo 1f8aa95, 7f85a9f). Fixes: fn-check keeps callees' lift shapes, cut carries file items, --cut leaves callees' Ref params untyped as the mod build does, four-register cut named. No separate review subagent (loop reviews).",
         "branch": "unit/native/cut-callee-shapes",
-        "resumed": "eb1ac2ec",
-        "prevSession": "eb1ac2ec-72c9-4521-a198-ae93712d927d",
-        "pushed": true,
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T08:05:36Z",
+          "by": "95ba603c",
+          "host": "quack",
+          "pid": 2348157,
+          "start": "37639136",
+          "beats": true,
+          "session": "95ba603c-4394-41af-8f57-a09c9e68c4ea",
+          "lane": "quack/1"
+        }
       },
       "notes": [
         {
