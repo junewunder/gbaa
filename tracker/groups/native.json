@@ -5411,19 +5411,8 @@
         "by": "7c13e054",
         "at": "2026-12-06T11:04:37Z",
         "evidence": "At 9020c5eb (review fix: data_dir's doc line back above fn data_dir; origin/main merged, already up to date): just lift-find katam xspeed --route units/kirby-mirror-native.toml --frames 1650-1700 lists only gKirbys[0].base.xspeed: KirbyGroundAccel (0x0805b2fd), 90 stores frames 1652-1700, 32..364, lr in KirbyEnterWalk, KirbyWalk. just check passed (exit 0) at 9020c5eb.",
-        "branch": "unit/native/lift-find-on-route",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-06T11:04:37Z",
-          "by": "7c13e054",
-          "host": "quack",
-          "pid": 2348625,
-          "start": "37639667",
-          "beats": true,
-          "session": "7c13e054-60af-4687-b9c6-7be5bab31896",
-          "lane": "quack/2"
-        },
-        "pushed": true
+        "landed": "2026-12-06T11:10:38Z"
       },
       "notes": [
         {
@@ -5431,24 +5420,7 @@
           "by": "manual",
           "text": "The loop's review asked for fixes before landing (all on the card): - crates/codegen/src/bin/gbaa-lift.rs:997: the new `frame_span` and `find_on_route` functions were inserted between `data_dir`'s doc comment (\"`$GBAA_DATA`, default `~/.local/share/gbaa`; none without either.\") …"
         }
-      ],
-      "review": {
-        "fixes": 1,
-        "at": "2026-12-06T10:36:44Z",
-        "findings": "- crates/codegen/src/bin/gbaa-lift.rs:997: the new `frame_span` and `find_on_route` functions were inserted between `data_dir`'s doc comment (\"`$GBAA_DATA`, default `~/.local/share/gbaa`; none without either.\") and `fn data_dir` (now at line 1058). As a result, `frame_span` has two doc lines and the first one describes data_dir, while `data_dir` has no doc at all. Fix: move that `$GBAA_DATA` doc line back so it sits directly above `fn data_dir()`, and leave `frame_span` with only its own doc line (\"`--frames`' `A-B` ...\").",
-        "sent": {
-          "evidence": "At f5ef0520 (main merged: already up to date): just lift-find <Amazing Mirror> xspeed --name kirby-mirror --route units/kirby-mirror-native.toml --frames 1650-1700 prints 90 stores by 1 function: gKirbys[0].base.xspeed by KirbyGroundAccel (src/kirby.c:14485/14487, frames 1652-1700, wrote 32..364), lr in KirbyEnterWalk, KirbyWalk; 41 s (--route skips the print; full --find 6 min). just check passed (exit 0), new unit test find_route::names_writers_by_place_and_function.",
-          "by": "5c826d0d",
-          "host": "quack",
-          "branch": "unit/native/lift-find-on-route",
-          "change": "7ffc196802302532ca80dbd674189621794d1f7e"
-        },
-        "read": {
-          "commit": "24bd59526e89ff43e34f1cfeb5f0e4f6f1132631",
-          "evidence": "At f5ef0520 (main merged: already up to date): just lift-find <Amazing Mirror> xspeed --name kirby-mirror --route units/kirby-mirror-native.toml --frames 1650-1700 prints 90 stores by 1 function: gKirbys[0].base.xspeed by KirbyGroundAccel (src/kirby.c:14485/14487, frames 1652-1700, wrote 32..364), lr in KirbyEnterWalk, KirbyWalk; 41 s (--route skips the print; full --find 6 min). just check passed (exit 0), new unit test find_route::names_writers_by_place_and_function."
-        }
-      },
-      "round": "2026-12-06T09:52:58Z"
+      ]
     },
     {
       "id": "native/names-keep-source-lines",
