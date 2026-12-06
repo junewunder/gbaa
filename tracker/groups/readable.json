@@ -426,19 +426,8 @@
         "by": "3adc6a35",
         "at": "2026-12-06T21:30:56Z",
         "evidence": "All on merged tip 2e38fe14 (main 63553d6b merged in, clean; tip unchanged since): just check passed; native route checks pass, Metroid 2700 frames and Emerald 5400, 0 differences, audio same. Emerald: 49 of pret's 59 enum-typed switches print named cases (42 at 44479e7b, incl. the spilled-parameter reload the review asked for; the 7 gMapHeader.mapType switches now name MAP_TYPE_* after the merge of {unit:readable/word-load-byte-fields}). The owner chose (switch-case-naming-done-s, option a) to land with the rest in their units: 3 offset tables in {unit:readable/table-offset-other-block}, 1 escaping spill in {unit:readable/switch-spilled-escaping-slot}, 3 #define bitfields (optionsTextSpeed, questionId, activity) noted on {unit:readable/constants-by-name}, 3 odd shapes. Metroid held out: main's gbaa-lift (63553d6b) vs this tip, named arm values 0 vs 277, none of main's lost.",
-        "branch": "unit/readable/switch-case-names",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-06T21:30:56Z",
-          "by": "3adc6a35",
-          "host": "quack",
-          "pid": 186198,
-          "start": "44188676",
-          "beats": true,
-          "session": "3adc6a35-0739-490c-b605-8c3800f5fa9e",
-          "lane": "quack/2"
-        },
-        "pushed": true
+        "landed": "2026-12-06T21:40:54Z"
       },
       "notes": [
         {
@@ -456,24 +445,7 @@
           "by": "manual",
           "text": "The loop's review asked for fixes before landing (all on the card): - The card's Done-when check is only partly met. The card says it's done when \"Emerald's switches on an enum-typed value print named cases\". The Evidence says only 37 of pret's 52 Emerald switches on a field or …"
         }
-      ],
-      "review": {
-        "fixes": 1,
-        "at": "2026-12-06T05:47:18Z",
-        "findings": "- The card's Done-when check is only partly met. The card says it's done when \"Emerald's switches on an enum-typed value print named cases\". The Evidence says only 37 of pret's 52 Emerald switches on a field or parameter whose type is in the names map print named cases. It puts the other 15 down to two causes. (a) An untyped load: a byte field read by a word load. That part was split off into a new unit, 'A byte field read by a word load prints by its name' ({unit:readable/word-load-byte-fields}), which the card didn't ask for. (b) A spilled parameter. That part isn't filed anywhere and isn't fixed. The spilled-parameter case is this unit's own job: following an enum parameter through its registers to the switch, here through its stack slot. In crates/codegen/src/native.rs, FnPrinter::family_of's `Op::Load` arm only asks access_values, so a load of the parameter's stack slot ends as Fam::None. Fix: make family_of follow a reload from a stack slot back to the store into that slot, and from there to the register it was stored from (family_in then names it by the entry's values_of_arg). Then measure the 52 again and give the new count in the Evidence. Whatever is still unnamed after that (the word-load byte fields) should either be named here, or the owner should agree that it belongs to {unit:readable/word-load-byte-fields}. Say which in the Evidence: 'Emerald's switches print named cases' isn't shown while 15 of 52 don't, and part of the gap has no unit at all.",
-        "sent": {
-          "evidence": "Measured on merged head ffa5d993 (main e0e647dd merged; it changed the lifter, so both route checks rerun there): route-check --native passes, Emerald 5400 frames, Metroid 2700, 0 differences. Matches with named arms (fresh lifts vs 532eea67-era base): Emerald 0 -> 85 matches, 294 arms (PEN_HOLD-style); Metroid (held out) 0 -> 53 matches, 256 arms, none lost. Of pret's 52 Emerald switches on a map-typed field/param that lift to a match, 37 print named; the rest read an untyped load (filed {unit:readable/word-load-byte-fields}) or a spilled param. pret-score leftovers unchanged but reg_locals -21/-17. c-switch agbcc/gcc: pen_update prints PEN_IDLE..PEN_HOLD (test lift_jump_cases), lift-check passes; just lift-metrics 0 over bars; just check passes on ffa5d993.",
-          "by": "21a1973a",
-          "host": "quack",
-          "branch": "unit/readable/switch-case-names",
-          "change": "fe704a5eac7438cb7e3b2d3eafff15d3805dcb9d"
-        },
-        "read": {
-          "commit": "2ae1636d2b156232efde0ba10bc56b34394ca8ab",
-          "evidence": "Measured on merged head ffa5d993 (main e0e647dd merged; it changed the lifter, so both route checks rerun there): route-check --native passes, Emerald 5400 frames, Metroid 2700, 0 differences. Matches with named arms (fresh lifts vs 532eea67-era base): Emerald 0 -> 85 matches, 294 arms (PEN_HOLD-style); Metroid (held out) 0 -> 53 matches, 256 arms, none lost. Of pret's 52 Emerald switches on a map-typed field/param that lift to a match, 37 print named; the rest read an untyped load (filed {unit:readable/word-load-byte-fields}) or a spilled param. pret-score leftovers unchanged but reg_locals -21/-17. c-switch agbcc/gcc: pen_update prints PEN_IDLE..PEN_HOLD (test lift_jump_cases), lift-check passes; just lift-metrics 0 over bars; just check passes on ffa5d993."
-        }
-      },
-      "round": "2026-12-06T03:36:49Z"
+      ]
     },
     {
       "id": "readable/index-fold-cross-block",
