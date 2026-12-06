@@ -1412,9 +1412,11 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                         .filter(|(_, n)| n.1 > 0)
                         .map(|(a, n)| (*a, n.1))
                         .collect();
+                    let records = holes.types.as_ref().map(|t| t.records()).unwrap_or_default();
                     let known = fnref::Program {
                         allocs: &holes.allocators,
                         named: &named,
+                        records: &records,
                     };
                     fn_flow(rom, &disc, &overlays, &ins, &pools, &all, known)
                 };
@@ -12567,6 +12569,7 @@ pub fn callee_sets(
     let known = fnref::Program {
         allocs,
         named: &BTreeMap::new(),
+        records: &BTreeMap::new(),
     };
     let (flow, _) = fn_flow(rom, disc, &overlays, &ins, &pools, &all, known);
     let sets = complete_sets(&flow);
