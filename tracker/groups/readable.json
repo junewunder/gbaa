@@ -257,15 +257,22 @@
       "needs": ["native/fnref-dense-keys-left"],
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "review",
         "by": "2c780536",
-        "session": "2c780536-04e9-43d2-a459-6e1ccff0da61",
-        "host": "quack",
-        "pid": 2348625,
-        "start": "37639667",
-        "at": "2026-12-06T02:17:45Z",
+        "at": "2026-12-06T04:20:42Z",
+        "evidence": "At 6edf4402: lift-metrics c-list-agbcc and c-list-gcc fn_keys_left, fn_words_not_proven, rom_static_fn_keys 4 -> 0 each (bars lowered), no other metric moved; just check passed; just lift-check passed (both c-list 600 frames, dense build same). Metroid: plain and dense lift output byte-identical to main b736d3e3's (159 metrics equal, fn_keys_left 152, not_proven 125); route-check --native --dense on units/metroid-native.toml passed 2700 frames, lifted with --no-for-loops since main's own Metroid lift does not compile (filed {unit:native/metroid-for-cast-pattern}). After merging main at e952c103 (register-split, lifter changed): lift-metrics 0 over 0 under; just check, lift-check and Metroid's route NOT rerun there (session stopped at 2 h): the verifier must run them. Unit test an_array_of_records_keeps_its_fields_apart.",
         "branch": "unit/readable/fnref-struct-fields",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T04:20:42Z",
+          "by": "2c780536",
+          "host": "quack",
+          "pid": 2348625,
+          "start": "37639667",
+          "beats": true,
+          "session": "2c780536-04e9-43d2-a459-6e1ccff0da61",
+          "lane": "quack/2"
+        }
       },
       "notes": [
         {
