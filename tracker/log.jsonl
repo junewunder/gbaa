@@ -4774,3 +4774,4 @@
 {"at":"2026-12-06T04:22:50Z","actor":"loop","tag":"8ab79407","host":"quack","cmd":"done","id":"readable/lift-stack-args","text":"A callee's stack arguments pass as parameters: done"}
 {"at":"2026-12-06T04:28:21Z","actor":"loop","tag":"manual","host":"quack","cmd":"reopen","id":"readable/fnref-struct-fields","text":"Function flow: an array of structs keeps its fields apart: back to ready: the loop's review asked for fixes","reason":"review-fix","round":1}
 {"at":"2026-12-06T04:28:27Z","actor":"loop","tag":"06a89879","host":"quack","cmd":"claim","id":"readable/fnref-struct-fields","text":"Function flow: an array of structs keeps its fields apart: claimed"}
+{"at":"2026-12-06T04:33:54Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/lift-stack-args","text":"A callee's stack arguments pass as parameters: on main"}
