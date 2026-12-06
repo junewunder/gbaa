@@ -6284,19 +6284,8 @@
         "by": "d682ec6c",
         "at": "2026-12-06T06:53:46Z",
         "evidence": "Measured at a3acc104 (= origin/main, no diff on branch). Fresh gbaa-lift of Metroid (plain and --fn-ids dense, mods/metroid/holes.toml): no 'for mut (' left; both build with guest-pc. route-check --native --name metroid on units/metroid-native.toml with --dense: pass, 2700 frames, 0 differences in pictures, RAM, I/O, palette, VRAM, OAM, audio; dense build same records but RAM. just check and just lift-check: passed. Fixed already by the register-split merge (532eea67); no code change needed.",
-        "branch": "unit/native/metroid-for-cast-pattern",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-06T06:53:46Z",
-          "by": "d682ec6c",
-          "host": "quack",
-          "pid": 2350082,
-          "start": "37640661",
-          "beats": true,
-          "session": "d682ec6c-d319-4189-ba25-5b45a0939027",
-          "lane": "quack/3"
-        },
-        "pushed": true
+        "landed": "2026-12-06T06:53:59Z"
       },
       "notes": [
         {
@@ -6304,8 +6293,7 @@
           "by": "8ab79407",
           "text": "Main at 532eea67 ({unit:readable/register-split} merged: a for mut binding stays u32) lifts Metroid to Rust that builds: no 'for mut (x as u32)' left; its native route passed 2700 frames, 0 differences, on {unit:readable/lift-stack-args}'s merge 7e69858c. Likely done already."
         }
-      ],
-      "round": "2026-12-06T06:10:08Z"
+      ]
     }
   ]
 }
