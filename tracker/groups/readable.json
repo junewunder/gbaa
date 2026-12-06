@@ -756,7 +756,14 @@
     {
       "id": "readable/lift-empty-source-comments",
       "title": "A source-line comment with no statement under it goes",
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "notes": [
+        {
+          "at": "2026-12-06T22:34:40Z",
+          "by": "fba37c14",
+          "text": "From {unit:readable/lift-unread-entry-copies}: once its pass drops a line, the comment above stays bare (CalcTimeDifference: // src/rtc.c:312 then // src/rtc.c:313). Drop or merge such comments. A/B with GBAA_UNREAD_COPIES=off."
+        }
+      ]
     }
   ]
 }
