@@ -98,7 +98,17 @@
         "readable/leftover-counts",
         "readable/register-split",
         "readable/jump-table-cases",
-        "readable/index-fold"
+        "readable/index-fold",
+        "readable/score-new-kinds",
+        "readable/collapse-assign",
+        "readable/c-params",
+        "readable/names-in-range",
+        "readable/stack-slot-locals",
+        "readable/constants-by-name",
+        "readable/fn-ptrs-by-name",
+        "readable/early-returns",
+        "readable/frame-bookkeeping",
+        "readable/rom-tables-static-structs"
       ]
     },
     {
