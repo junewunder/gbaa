@@ -133,7 +133,9 @@
 //!   later blocks print nothing in the arms (else they print once, as a
 //!   `match` of their own). A jump through a closed table of the
 //!   cartridge ROM matches on its index (the value before it, where the
-//!   index is that less its first case), each arm's pattern the cases
+//!   index is that less its first case; the register plus that case,
+//!   `match r0.wrapping_add(0x3)`, where the compare's block took it
+//!   off, readable/table-offset-other-block), each arm's pattern the cases
 //!   whose entries hold its target, in case order
 //!   ([`FnPrinter::table_cases`], readable/jump-table-cases), as a C
 //!   `switch` reads; another indirect jump on its target's key. A
@@ -11933,8 +11935,11 @@ impl FnPrinter<'_, '_> {
     /// then goes on `x` with each target's indices, as a C `switch`
     /// reads, not on the code address the entry holds; on the value `x`
     /// is less a constant (its first case), with the indices plus it,
-    /// where it is one (readable/switch-case-names). `None` for any
-    /// other jump, which matches on its target's key.
+    /// where it is one (readable/switch-case-names); on the index plus
+    /// that constant where the block before (the compare's) took it off
+    /// ([`FnPrinter::index_less_before`],
+    /// readable/table-offset-other-block). `None` for any other jump,
+    /// which matches on its target's key.
     fn table_cases(&self, insts: &[Inst], x: &ExitInfo) -> Option<TableCases> {
         let Plan::Dynamic { ret: None, .. } = x.plan else {
             return None;
@@ -12024,28 +12029,122 @@ impl FnPrinter<'_, '_> {
         // An index less its first case (`sub r0, #1`: agbcc's `adds` of
         // its negation, with carry in) switches on the value before it:
         // each case its index plus that.
-        let bit = |v: ValueId| match op(v)? {
-            Op::Bit(b) => Some(u32::from(b)),
-            Op::Const(c @ (0 | 1)) => Some(c),
-            _ => None,
-        };
-        let (y, add) = match op(ix)? {
-            Op::Bin(BinOp::Sub, y, k) if let Some(k) = cst(k) => (y, k.wrapping_neg()),
-            Op::Bin(BinOp::Add, y, k) if let Some(k) = cst(k) => (y, k),
-            Op::Adc { a: y, b: k, c } if let (Some(k), Some(c)) = (cst(k), bit(c)) => {
-                (y, k.wrapping_add(c))
+        let less = |is: &[Inst], v: ValueId| {
+            let op = |v: ValueId| is.get(v.index()).map(|i| i.op);
+            let cst = |v: ValueId| match op(v)? {
+                Op::Const(c) | Op::Pool(c) => Some(c),
+                _ => None,
+            };
+            let bit = |v: ValueId| match op(v)? {
+                Op::Bit(b) => Some(u32::from(b)),
+                Op::Const(c @ (0 | 1)) => Some(c),
+                _ => None,
+            };
+            match op(v)? {
+                Op::Bin(BinOp::Sub, y, k) if let Some(k) = cst(k) => Some((y, k.wrapping_neg())),
+                Op::Bin(BinOp::Add, y, k) if let Some(k) = cst(k) => Some((y, k)),
+                Op::Adc { a: y, b: k, c } if let (Some(k), Some(c)) = (cst(k), bit(c)) => {
+                    Some((y, k.wrapping_add(c)))
+                }
+                _ => None,
             }
-            _ => (ix, 0),
+        };
+        // The index less its first case in the block before, the
+        // compare's (agbcc: `subs r0, #3; cmp r0, #50; bhi`, the table in
+        // a block of its own; readable/table-offset-other-block): the
+        // match goes on the register plus it, its cases the value's.
+        let (y, add, from) = match less(insts, ix) {
+            Some((y, add)) => (y, add, None),
+            None => match self.index_less_before(insts, ix, &less) {
+                Some((p, y, add)) => (ix, add, Some((p, y))),
+                None => (ix, 0, None),
+            },
         };
         let (lo, n) = (keys.first()?.0.wrapping_sub(add), keys.len() as u32);
-        if add != 0 && lo.checked_add(n - 1).is_none() {
-            return Some(TableCases { x: ix, keys });
+        if add == 0 || lo.checked_add(n - 1).is_none() {
+            return Some(TableCases {
+                x: ix,
+                keys,
+                plus: 0,
+                from: None,
+            });
         }
         let keys = keys
             .into_iter()
             .map(|(n, k)| (n.wrapping_sub(add), k))
             .collect();
-        Some(TableCases { x: y, keys })
+        Some(TableCases {
+            x: y,
+            keys,
+            plus: if from.is_some() {
+                add.wrapping_neg()
+            } else {
+                0
+            },
+            from,
+        })
+    }
+
+    /// The index `ix` of the table jump ending `insts` as the block
+    /// before computed it, less a constant ([`FnPrinter::table_cases`]):
+    /// `ix` reads a register nothing in its own block writes, the block
+    /// has one way in, and that block's last write of the register before
+    /// its exit is `less`'s shape. That block, the value before the
+    /// subtraction in it, and what was added (the negated first case).
+    fn index_less_before(
+        &self,
+        insts: &[Inst],
+        ix: ValueId,
+        less: &dyn Fn(&[Inst], ValueId) -> Option<(ValueId, u32)>,
+    ) -> Option<(u32, ValueId, u32)> {
+        let Op::GetReg(r) = insts.get(ix.index())?.op else {
+            return None;
+        };
+        if insts[..ix.index()]
+            .iter()
+            .any(|i| matches!(i.op, Op::SetReg(w, _) if w == r))
+        {
+            return None;
+        }
+        let f = self.f;
+        let (&b, _) = f
+            .blocks
+            .iter()
+            .find(|(_, gb)| std::ptr::eq(gb.block.insts.as_slice(), insts))?;
+        if b == f.entry {
+            return None;
+        }
+        let mut ins = f.blocks.iter().flat_map(|(&k, gb)| {
+            exits(self.ctx, gb)
+                .into_iter()
+                .filter(move |x| successors(self.ctx, x).contains(&b))
+                .map(move |x| (k, x))
+        });
+        let (p, x) = ins.next()?;
+        if ins.next().is_some() {
+            return None;
+        }
+        // The way in neither a call's return nor a SWI's.
+        if x.ret == Some(b)
+            || matches!(x.plan, Plan::Call { ret, .. } | Plan::CallVia { ret, .. } if ret == b)
+            || matches!(x.plan, Plan::Swi { next } if next == b)
+        {
+            return None;
+        }
+        let pi = &f.blocks[&p].block.insts;
+        let w = pi[..x.index.min(pi.len())]
+            .iter()
+            .rposition(|i| matches!(i.op, Op::SetReg(w, _) if w == r))?;
+        let Inst {
+            op: Op::SetReg(_, v),
+            guard: None,
+            ..
+        } = pi[w]
+        else {
+            return None;
+        };
+        let (y, add) = less(pi, v)?;
+        Some((p, y, add))
     }
 
     /// The family of named values (`[values]`) value `x` of block `b`'s
@@ -12506,7 +12605,18 @@ impl FnPrinter<'_, '_> {
                 // (readable/switch-case-names), its exit the current block's.
                 let f = self.f;
                 let here = f.blocks.get(&self.cur).map(|gb| gb.block.insts.as_slice());
+                // (Or the block before's value, where it took the first
+                // case off.)
                 let fam = match (&cases, here) {
+                    (
+                        Some(TableCases {
+                            from: Some((p, y)), ..
+                        }),
+                        _,
+                    ) => match f.blocks.get(p).map(|gb| gb.block.insts.as_slice()) {
+                        Some(pi) => self.value_family(*p, pi, *y),
+                        None => None,
+                    },
                     (Some(c), Some(is))
                         if self.exit_insts(x).is_some_and(|e| std::ptr::eq(e, is)) =>
                     {
@@ -12521,7 +12631,11 @@ impl FnPrinter<'_, '_> {
                     match &cases {
                         Some(c) => {
                             self.soft.tables_by_case += 1;
-                            writeln!(s, "{ind}match {} {{", self.whole(c.x)).unwrap();
+                            let on = match c.plus {
+                                0 => self.whole(c.x),
+                                k => format!("{}.wrapping_add({k:#x})", self.val(c.x)),
+                            };
+                            writeln!(s, "{ind}match {on} {{").unwrap();
                         }
                         None => writeln!(s, "{ind}match {k} {{").unwrap(),
                     }
@@ -13702,6 +13816,12 @@ impl Fam {
 struct TableCases {
     x: ValueId,
     keys: Vec<(u32, u32)>,
+    /// Added to `x` where the match prints it: the first case, where the
+    /// block before took it off ([`FnPrinter::index_less_before`]).
+    plus: u32,
+    /// That block, and the value before it took the first case off, whose
+    /// family names the cases.
+    from: Option<(u32, ValueId)>,
 }
 
 /// Whether the indirect jump at `at` goes only to the targets
