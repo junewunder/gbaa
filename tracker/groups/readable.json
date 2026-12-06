@@ -482,6 +482,13 @@
       "check": "recorded",
       "needs": ["readable/index-fold-cross-block"],
       "uses": ["heavy"]
+    },
+    {
+      "id": "readable/index-fold-narrowed",
+      "title": "A u8 index narrowed and scaled at once prints as .idx()",
+      "detail": "agbcc narrows and scales a u8 index in one pair of shifts: (r0 << 24) >> 22 is (r0 & 0xff) * 4, e.g. Ref::<T>::new(((r1 << 24) >> 23).wrapping_add(K)) in Emerald's lift (about 15 such Refs on 2026-12-06). fields.rs's affine stops at the right shift. The printed index must be the narrowed value ((x as u8) or a narrowing value the block has), so the address stays the same word. Done when raw/built falls on Emerald, Metroid (held out) doesn't rise, both native route checks pass.",
+      "check": "recorded",
+      "uses": ["heavy"]
     }
   ]
 }
