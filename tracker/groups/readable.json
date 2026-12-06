@@ -410,15 +410,22 @@
       "detail": "Found in {unit:readable/jump-table-cases}: a switch's match (jump table or compare tree) prints its cases as numbers (match r1 { 0 => … 0xa => … }) where pret's C names them (case CMD_END:, case PEN_HOLD:); the compare before it already prints PEN_HOLD. Print each arm's values by the switched value's enum constants where the names map gives the value's type. Done when Emerald's switches on an enum-typed value print named cases, Metroid (held out) doesn't lose any, and both native route checks pass.",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "21a1973a",
-        "session": "21a1973a-2e8c-45a4-a513-82c81e447a48",
-        "host": "quack",
-        "pid": 2348157,
-        "start": "37639136",
-        "at": "2026-12-06T03:36:49Z",
+        "at": "2026-12-06T05:40:33Z",
+        "evidence": "Measured on merged head ffa5d993 (main e0e647dd merged; it changed the lifter, so both route checks rerun there): route-check --native passes, Emerald 5400 frames, Metroid 2700, 0 differences. Matches with named arms (fresh lifts vs 532eea67-era base): Emerald 0 -> 85 matches, 294 arms (PEN_HOLD-style); Metroid (held out) 0 -> 53 matches, 256 arms, none lost. Of pret's 52 Emerald switches on a map-typed field/param that lift to a match, 37 print named; the rest read an untyped load (filed {unit:readable/word-load-byte-fields}) or a spilled param. pret-score leftovers unchanged but reg_locals -21/-17. c-switch agbcc/gcc: pen_update prints PEN_IDLE..PEN_HOLD (test lift_jump_cases), lift-check passes; just lift-metrics 0 over bars; just check passes on ffa5d993.",
         "branch": "unit/readable/switch-case-names",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T05:40:33Z",
+          "by": "21a1973a",
+          "host": "quack",
+          "pid": 2348157,
+          "start": "37639136",
+          "beats": true,
+          "session": "21a1973a-2e8c-45a4-a513-82c81e447a48",
+          "lane": "quack/1"
+        }
       },
       "round": "2026-12-06T03:36:49Z"
     },
