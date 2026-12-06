@@ -452,6 +452,10 @@ pub struct Holes {
     /// Stage A's old counted loops (`gbaa-lift --no-for-loops`): every
     /// loop a `loop`, none a `for` (`native/lift-for-loops`).
     pub no_for_loops: bool,
+    /// Every stack argument in the caller's frame's bytes (`gbaa-lift
+    /// --no-stack-params`): no callee takes them as parameters
+    /// ([`frame::stack_params`]; readable/lift-stack-args).
+    pub no_stack_params: bool,
     /// Every `let` of a value `vN` (`gbaa-lift --no-let-names`), none
     /// named for what it holds ([`value_names`]).
     pub no_let_names: bool,
@@ -1649,6 +1653,31 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         .collect();
     let takers: BTreeSet<u32> = passed_by.keys().copied().collect();
     let lr_ret = lr_entries(&codes, &all, holes);
+    // The callees that take their stack arguments as parameters
+    // (readable/lift-stack-args; [`frame::stack_params`]): shaped ones
+    // that borrow by name ([`borrow_skips`]) and no pointer reaches.
+    // Their callers' frames again, those slots now locals.
+    let mut stack_params = frame::StackParams::new();
+    if !holes.no_stack_params {
+        let skips = borrow_skips(&codes, holes, &shapes.shaped);
+        for (c, skip) in codes.iter_mut().zip(skips) {
+            // Its body in its plain entry, which takes them: r4-r11 and
+            // lr as they came unused ([`FnPrinter::entries`]).
+            let ps = frame::stack_params(c.ctx.rom, &c.frames, |k| {
+                !skip.contains(&k)
+                    && !reach.contains(&k)
+                    && lr_ret.contains(&k)
+                    && shapes
+                        .shaped
+                        .get(&k)
+                        .is_some_and(|sh| unused_high(c.sums.get(k), sh.results))
+            });
+            if !ps.is_empty() {
+                c.frames = frame::of_code_with(&c.ctx, &c.funcs, &c.sums, &named_sites, &ps);
+                stack_params.extend(ps);
+            }
+        }
+    }
     let lends = code_lends(&codes, holes, &shapes.shaped);
     // Lent objects of their DWARF variable's type (native/lift-stack-typed-locals).
     let lent_types: Vec<lent_types::LentTypes> = codes
@@ -1731,6 +1760,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                         .map(|fr| fr.locals(&lent_types.spans(lends, f.entry, field_types)))
                         .unwrap_or_default(),
                     lends,
+                    stack_params: &stack_params,
                     lent_types,
                     exit_i: None,
                     cur: f.entry,
@@ -4433,6 +4463,37 @@ fn code_lends(
     holes: &Holes,
     shaped: &BTreeMap<u32, Shape>,
 ) -> Vec<frame::lend::Lends> {
+    codes
+        .iter()
+        .zip(borrow_skips(codes, holes, shaped))
+        .map(|(c, skip)| {
+            let l = frame::lend::of_code(&c.ctx, &c.funcs, &c.sums, shaped, &c.frames, &skip);
+            // `GBAA_LEND_DEBUG=1`: what this skip takes out of the run's own.
+            if std::env::var_os("GBAA_LEND_DEBUG").is_some() {
+                let none = BTreeSet::new();
+                let all = frame::lend::of_code(&c.ctx, &c.funcs, &c.sums, shaped, &c.frames, &none);
+                for (k, m) in all.borrowed.iter().filter(|(k, _)| !l.borrowed.contains_key(k)) {
+                    let s = c.sums.get(*k);
+                    eprintln!(
+                        "lend {k:#x}: borrows {m:#x} but skipped: standin {} checked {} shaped {} foreign {} passed {:#x} echoes {} ip {}",
+                        holes.standins.contains_key(k),
+                        holes.fn_check.contains_key(k),
+                        shaped.contains_key(k),
+                        foreign_of(codes).contains(k),
+                        s.map_or(0, |s| s.passed()),
+                        s.is_some_and(|s| echoed(s, shaped.get(k)) != 0),
+                        s.is_some_and(|s| s.ip.is_some()),
+                    );
+                }
+            }
+            l
+        })
+        .collect()
+}
+
+/// The functions each context's run can't see every call of: those
+/// another context calls or jumps to by address.
+fn foreign_of(codes: &[Code]) -> BTreeSet<u32> {
     let mut foreign: BTreeSet<u32> = BTreeSet::new();
     for c in codes {
         let own: BTreeSet<u32> = c.funcs.iter().map(|f| f.entry).collect();
@@ -4450,11 +4511,23 @@ fn code_lends(
             }
         }
     }
+    foreign
+}
+
+/// Per context, the functions that take nothing from their callers but
+/// in registers by name ([`code_lends`]'s, and [`frame::stack_params`]'s):
+/// a stand-in, a checked one, a four-register one, one a call reaches by
+/// its `x_` entry, or one another context reaches ([`foreign_of`]).
+fn borrow_skips(
+    codes: &[Code],
+    holes: &Holes,
+    shaped: &BTreeMap<u32, Shape>,
+) -> Vec<BTreeSet<u32>> {
+    let foreign = foreign_of(codes);
     codes
         .iter()
         .map(|c| {
-            let skip: BTreeSet<u32> = c
-                .funcs
+            c.funcs
                 .iter()
                 .map(|f| f.entry)
                 .filter(|k| {
@@ -4471,29 +4544,19 @@ fn code_lends(
                         || foreign.contains(k)
                         || by_regs
                 })
-                .collect();
-            let l = frame::lend::of_code(&c.ctx, &c.funcs, &c.sums, shaped, &c.frames, &skip);
-            // `GBAA_LEND_DEBUG=1`: what this skip takes out of the run's own.
-            if std::env::var_os("GBAA_LEND_DEBUG").is_some() {
-                let none = BTreeSet::new();
-                let all = frame::lend::of_code(&c.ctx, &c.funcs, &c.sums, shaped, &c.frames, &none);
-                for (k, m) in all.borrowed.iter().filter(|(k, _)| !l.borrowed.contains_key(k)) {
-                    let s = c.sums.get(*k);
-                    eprintln!(
-                        "lend {k:#x}: borrows {m:#x} but skipped: standin {} checked {} shaped {} foreign {} passed {:#x} echoes {} ip {}",
-                        holes.standins.contains_key(k),
-                        holes.fn_check.contains_key(k),
-                        shaped.contains_key(k),
-                        foreign.contains(k),
-                        s.map_or(0, |s| s.passed()),
-                        s.is_some_and(|s| echoed(s, shaped.get(k)) != 0),
-                        s.is_some_and(|s| s.ip.is_some()),
-                    );
-                }
-            }
-            l
+                .collect()
         })
         .collect()
+}
+
+/// Whether a function's r4-r11 as they came reach no use, and come back
+/// in none of the `returned` registers' results ([`FnPrinter::entries`]).
+fn unused_high(sum: Option<&Summary>, returned: u8) -> bool {
+    sum.is_some_and(|s| {
+        s.takes == 0
+            && s.echoes.keys().all(|&r| returned & 1 << r == 0)
+            && s.entry_returns.keys().all(|&r| returned & 1 << r == 0)
+    })
 }
 
 /// One context's functions, summaries and frames. `named`: the indirect
@@ -5155,6 +5218,9 @@ struct FnPrinter<'a, 'b> {
     /// `Lent`'s, and what it lends or passes on to a borrowed parameter
     /// as a `Lent`.
     lends: &'a frame::lend::Lends,
+    /// The callees taking their stack arguments as parameters, over
+    /// every context ([`frame::stack_params`]; readable/lift-stack-args).
+    stack_params: &'a frame::StackParams,
     /// Its context's lent objects and borrowed parameters of a C type
     /// ([`lent_types`]; native/lift-stack-typed-locals): such an object
     /// is a `Local<T, N>`, such a parameter a `Lent<'_, T>`, and their
@@ -6176,11 +6242,7 @@ impl FnPrinter<'_, '_> {
         // a shaped function doesn't return unless r3 is a result): `x_`'s
         // and `Regs::call`'s zeroes alike.
         let returned = self.me.map_or(0xf, |sh| sh.results);
-        let unused_high = self.sums.get(k).is_some_and(|s| {
-            s.takes == 0
-                && s.echoes.keys().all(|&r| returned & 1 << r == 0)
-                && s.entry_returns.keys().all(|&r| returned & 1 << r == 0)
-        });
+        let unused_high = unused_high(self.sums.get(k), returned);
         let in_f = !taker
             && taken.iter().all(|&(i, _, _)| {
                 i == 13
@@ -6202,11 +6264,41 @@ impl FnPrinter<'_, '_> {
         // that reaches only the `Lent`'s accesses and passes, which print
         // over it.
         let borrowed = self.lends.borrowed.get(&k).copied().unwrap_or(0);
+        // Its stack parameters (readable/lift-stack-args): `, saN: u32`
+        // each, and an entry by registers or by `a_` loads them from the
+        // frame's bytes there.
+        let stack = self.my_stack_params().to_vec();
+        let stack_sig: String = stack
+            .iter()
+            .map(|&(lo, _)| format!(", {}: u32", stack_param_name(lo)))
+            .collect();
+        // (`let stkN: u32 = ldN(g, sp + N); ` each, `, stkN` each): bound
+        // before the call, which borrows `g` too.
+        let stack_loads = |sp: &str| -> (String, String) {
+            stack
+                .iter()
+                .map(|&(lo, len)| {
+                    (
+                        format!("let stk{lo}: u32 = {}; ", stack_load(sp, lo, len)),
+                        format!(", stk{lo}"),
+                    )
+                })
+                .unzip()
+        };
+        let (x_lets, x_args) = stack_loads("s.r[13]");
+        let (a_lets, a_args) = stack_loads("sp");
         let lent_lets: String = taken
             .iter()
             .filter(|&&(i, _, _)| i < 4 && borrowed & 1 << i != 0)
             .map(|&(i, m, ref name)| format!("    let {m}{name}: u32 = p{i}.addr();\n"))
             .collect();
+        if !in_f && !stack_sig.is_empty() {
+            self.hole(
+                k & !1,
+                HoleKind::Summary,
+                "a function taking its stack arguments as parameters (readable/lift-stack-args) whose body needs its extended entry (its lr, r4-r11, r12 or flags as they came): its frame::stack_params check missed what FnPrinter::entries found",
+            );
+        }
         if in_f {
             self.soft.body_in_plain += 1;
             // Its arguments by name; `_` for one the body doesn't take.
@@ -6222,28 +6314,34 @@ impl FnPrinter<'_, '_> {
                     arg(13),
                     (0..4).map(arg).collect::<Vec<_>>().join(", ")
                 ),
-                Some(sh) => std::iter::once(13)
-                    .chain(shape::regs(sh.params))
-                    .map(|r| match r < 4 && borrowed & 1 << r != 0 {
-                        true => format!("p{r}: {}", self.lent_param_ty(r as u8)),
-                        false => format!("{}: u32", arg(r)),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                Some(sh) => {
+                    std::iter::once(13)
+                        .chain(shape::regs(sh.params))
+                        .map(|r| match r < 4 && borrowed & 1 << r != 0 {
+                            true => format!("p{r}: {}", self.lent_param_ty(r as u8)),
+                            false => format!("{}: u32", arg(r)),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                        + &stack_sig
+                }
             };
             let call = match self.me {
                 None => "s.r[13], [s.r[0], s.r[1], s.r[2], s.r[3]]".to_string(),
-                Some(sh) => std::iter::once(13)
-                    .chain(shape::regs(sh.params))
-                    .map(|r| format!("s.r[{r}]"))
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                Some(sh) => {
+                    std::iter::once(13)
+                        .chain(shape::regs(sh.params))
+                        .map(|r| format!("s.r[{r}]"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                        + &x_args
+                }
             };
             if let Some(sh) = self.me {
                 e.adapter = format!(
-                    "pub fn a_{k:08x}(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> {{ let [mut r0, mut r1, mut r2, mut r3] = a; {}f_{k:08x}(g, sp{})?; Ok([r0, r1, r2, r3]) }}\n",
+                    "pub fn a_{k:08x}(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> {{ let [mut r0, mut r1, mut r2, mut r3] = a; {a_lets}{}f_{k:08x}(g, sp{}{a_args})?; Ok([r0, r1, r2, r3]) }}\n",
                     lhs(sh.results),
-                    args(sh.params)
+                    args(sh.params),
                 );
             }
             // The entry lr, proven `RET`, r0-r3 past its parameters and
@@ -6276,7 +6374,7 @@ impl FnPrinter<'_, '_> {
                 )
             } else {
                 format!(
-                    "pub fn x_{k:08x}(g: &mut Game, s: Regs) -> Result<{ty}, Exit> {{ f_{k:08x}(g, {call}) }}\n{}",
+                    "pub fn x_{k:08x}(g: &mut Game, s: Regs) -> Result<{ty}, Exit> {{ {x_lets}f_{k:08x}(g, {call}) }}\n{}",
                     e.no_x
                 )
             };
@@ -6320,6 +6418,7 @@ impl FnPrinter<'_, '_> {
                         true => format!(", p{r}: {}", self.lent_param_ty(r as u8)),
                         false => format!(", a{r}: u32"),
                     })
+                    .chain(std::iter::once(stack_sig.clone()))
                     .collect();
                 let a: Vec<String> = (0..4)
                     .map(|r| {
@@ -6334,9 +6433,9 @@ impl FnPrinter<'_, '_> {
                     .collect();
                 let call_regs = format!("[{}]", a.join(", "));
                 e.adapter = format!(
-                    "pub fn a_{k:08x}(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> {{ let [mut r0, mut r1, mut r2, mut r3] = a; {}f_{k:08x}(g, sp{})?; Ok([r0, r1, r2, r3]) }}\n",
+                    "pub fn a_{k:08x}(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> {{ let [mut r0, mut r1, mut r2, mut r3] = a; {a_lets}{}f_{k:08x}(g, sp{}{a_args})?; Ok([r0, r1, r2, r3]) }}\n",
                     lhs(sh.results),
-                    args(sh.params)
+                    args(sh.params),
                 );
                 (
                     format!(
@@ -9213,6 +9312,7 @@ impl FnPrinter<'_, '_> {
                         false => mem,
                     };
                     let e = match (self.local(i), self.lent_at(i)) {
+                        _ if let Some(x) = self.stack_param_load(i) => x,
                         (_, Some((r, k, n))) => {
                             self.soft.lent_accesses += 1;
                             let x = match self
@@ -10601,6 +10701,72 @@ impl FnPrinter<'_, '_> {
         out
     }
 
+    /// This function's stack parameters ([`frame::stack_params`]):
+    /// (offset from its entry sp, bytes).
+    fn my_stack_params(&self) -> &[(i32, u8)] {
+        self.stack_params
+            .get(&self.f.entry)
+            .map_or(&[], |v| v.as_slice())
+    }
+
+    /// The load at inst `i` of the current block of a stack parameter
+    /// ([`frame::stack_params`]; readable/lift-stack-args), as its value:
+    /// `saN`, or the bytes of it the load reads.
+    fn stack_param_load(&self, i: usize) -> Option<String> {
+        let ps = self.my_stack_params();
+        let (lo, d, n) = self.frame?.stack_param_at(ps, self.cur, i)?;
+        let len = ps.iter().find(|p| p.0 == lo)?.1;
+        Some(part_of(&stack_param_name(lo), d, n, len))
+    }
+
+    /// What the call at the exit printing passes callee `k` for its stack
+    /// parameters ([`frame::stack_params`]): `, value` each, the bytes at
+    /// the call's sp plus its offset: a stack local's, or else the
+    /// frame's (from `r13`, sp at the call), loaded before the call
+    /// (which borrows `g`) by the `let stkN` of the first string.
+    fn stack_args(&self, k: u32) -> (String, String) {
+        let Some(ps) = self.stack_params.get(&k) else {
+            return (String::new(), String::new());
+        };
+        let mut lets = String::new();
+        let at = self.exit_i.map(|i| (self.cur, i));
+        let sp = self
+            .frame
+            .zip(at)
+            .and_then(|(f, at)| f.calls.get(&at))
+            .and_then(|c| c.0);
+        let args = ps
+            .iter()
+            .map(|&(lo, len)| {
+                let local = sp.and_then(|sp| {
+                    let o = sp + lo;
+                    let l = self
+                        .locals
+                        .iter()
+                        .find(|l| l.holds(o) && o + i32::from(len) <= l.lo + l.len as i32)?;
+                    let d = (o - l.lo) as u32;
+                    Some(match l.word {
+                        true => part_of(&l.name(), d as u8, len, 4),
+                        false => self.local_read(l, d, len),
+                    })
+                });
+                let v = local.unwrap_or_else(|| {
+                    let ld = match self.frameless {
+                        // Nothing of the frame is in memory: its bytes at
+                        // the call's sp, as the guest's (sp from the
+                        // entry's).
+                        true => stack_load("r13", sp.unwrap_or(0) + lo, len),
+                        false => stack_load("r13", lo, len),
+                    };
+                    write!(lets, "let stk{lo}: u32 = {ld}; ").unwrap();
+                    format!("stk{lo}")
+                });
+                format!(", {v}")
+            })
+            .collect::<String>();
+        (lets, args)
+    }
+
     /// In a frameless function, the offset from its entry sp of the
     /// access at inst `i` of the current block, if it is into the
     /// caller's frame ([`Frame::callers_only`]): printed from `r13`, the
@@ -10642,12 +10808,14 @@ impl FnPrinter<'_, '_> {
     }
 
     /// Whether the access at inst `i` of the current block is a host
-    /// local's: a stack local's ([`Frame::local_at`]) or through a
-    /// borrowed parameter ([`FnPrinter::lent_at`]).
+    /// local's: a stack local's ([`Frame::local_at`]), through a
+    /// borrowed parameter ([`FnPrinter::lent_at`]), or a stack
+    /// parameter's ([`FnPrinter::stack_param_load`]).
     fn in_local(&self, i: usize) -> bool {
         self.frame
             .is_some_and(|f| f.local_at(&self.locals, self.cur, i).is_some())
             || self.lent_at(i).is_some()
+            || self.stack_param_load(i).is_some()
     }
 
     /// The stack local the access at inst `i` of the current block lands
@@ -10920,10 +11088,12 @@ impl FnPrinter<'_, '_> {
                         None => format!(", {}", self.arg_reg(k, r)),
                     })
                     .collect();
-                let call = format!("f_{k:08x}(g, r13{args})");
-                let call = match q {
-                    Some(q) => format!("{{ let q = {q}; {call} }}"),
-                    None => call,
+                let (lets, st) = self.stack_args(k);
+                let call = format!("f_{k:08x}(g, r13{args}{st})");
+                let call = match (q, lets.is_empty()) {
+                    (Some(q), _) => format!("{{ let q = {q}; {lets}{call} }}"),
+                    (None, false) => format!("{{ {lets}{call} }}"),
+                    (None, true) => call,
                 };
                 (lhs(c.results), call)
             }
@@ -11318,7 +11488,11 @@ impl FnPrinter<'_, '_> {
             Some(i) if c.results.count_ones() > 1 => format!(".{i}"),
             _ => String::new(),
         };
-        let call = format!("f_{k:08x}(g, r13{args})?{pick}");
+        let (lets, st) = self.stack_args(k);
+        let call = match lets.is_empty() {
+            true => format!("f_{k:08x}(g, r13{args}{st})?{pick}"),
+            false => format!("{{ {lets}f_{k:08x}(g, r13{args}{st})?{pick} }}"),
+        };
         Some(match dc {
             Some(0) => format!("r{w} = {call};"),
             Some(_) => format!("r{w} = {e};"),
@@ -13294,6 +13468,36 @@ fn callers_addr(o: i32) -> String {
     } else {
         format!("r13.wrapping_add({o:#x})")
     }
+}
+
+/// A stack parameter's name: `sa<its offset from the callee's entry sp>`
+/// (readable/lift-stack-args).
+fn stack_param_name(lo: i32) -> String {
+    format!("sa{lo}")
+}
+
+/// Bytes `d..d + n` of `len` held zero-extended in the `u32` `name`, as a
+/// `u32`.
+fn part_of(name: &str, d: u8, n: u8, len: u8) -> String {
+    let x = match d {
+        0 => name.to_string(),
+        d => format!("({name} >> {})", 8 * u32::from(d)),
+    };
+    if d + n >= len {
+        x
+    } else {
+        format!("{x} & {:#x}", (1u64 << (8 * u32::from(n))) - 1)
+    }
+}
+
+/// A load of `len` bytes at `sp` plus `lo` (a stack argument, from the
+/// frame's bytes).
+fn stack_load(sp: &str, lo: i32, len: u8) -> String {
+    let a = match lo {
+        0 => sp.to_string(),
+        o => format!("{sp}.wrapping_add({})", off_text(o)),
+    };
+    format!("ld{}(g, {a})", 8 * u32::from(len))
 }
 
 /// A signed offset as the printer writes it: `0x4`, `-0x4`.

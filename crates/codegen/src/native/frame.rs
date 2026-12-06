@@ -51,6 +51,11 @@
 //! caller's). `gbaa-lift --shadow-locals` checks a lift against both at
 //! run time.
 //!
+//! A callee that only loads its stack arguments, called only directly,
+//! takes each as a parameter ([`stack_params`], readable/lift-stack-args):
+//! at a call to it, the slots its arguments lie in don't escape by
+//! [`Kind::Args`], so they can be locals, whose values the call passes.
+//!
 //! Which escaping slots only lend their address to callees that borrow it
 //! ([`lend`], `native/lift-stack-arrays`) uses each direct call's exact
 //! frame addresses in r0-r3 ([`Frame::lends`]) and every other pass
@@ -186,6 +191,12 @@ pub struct Frame {
     /// arithmetic the run didn't follow, in r4-r11, to a pointer call, a
     /// tail call or a BIOS call. A slot one of these reaches isn't lent.
     pub passed_else: BTreeSet<i32>,
+    /// Each call, by its exit's (block, inst index): its sp, if known,
+    /// its callee, if known, and whether it is a tail call (or a fall, or
+    /// a call returning into another function's entry).
+    pub calls: BTreeMap<(u32, usize), Call>,
+    /// A store reaches the caller's frame: bytes at or above the entry sp.
+    pub writes_callers: bool,
 }
 
 impl Frame {
@@ -526,7 +537,7 @@ impl State {
 /// One call: its sp (if known), its callee (if known), and whether it is
 /// a tail call or a fall (or a call that returns into another function's
 /// entry, which the frame is handed on to).
-type Call = (Option<i32>, Option<u32>, bool);
+pub type Call = (Option<i32>, Option<u32>, bool);
 
 /// What one function's run found, before the program's other functions
 /// are known.
@@ -556,6 +567,8 @@ struct Raw {
     lends: BTreeMap<(u32, usize), BTreeSet<(u8, i32)>>,
     /// [`Frame::passed_else`].
     passed_else: BTreeSet<i32>,
+    /// [`Frame::writes_callers`].
+    writes_up: bool,
 }
 
 struct Run<'a, 'e> {
@@ -693,6 +706,7 @@ impl Run<'_, '_> {
                     match val(addr) {
                         V::Sp(o) => {
                             self.raw.places.insert((key, i), Place::Exact(o, n));
+                            self.raw.writes_up |= o + n as i32 > 0;
                             let saved = n == 4 && matches!(x, V::Entry(_));
                             *self.raw.saves.entry(o).or_insert(true) &= saved;
                             let b = x.bases();
@@ -946,7 +960,12 @@ impl Reads {
 /// The frames of a program's functions, from their runs: `reads` gives
 /// what each callee reads of its caller's frame (what any function does,
 /// for a callee not known).
-fn resolve(raw: Raw, reads: &dyn Fn(Option<u32>) -> Reads, env: &dyn Env) -> Frame {
+fn resolve(
+    raw: Raw,
+    reads: &dyn Fn(Option<u32>) -> Reads,
+    env: &dyn Env,
+    params: &StackParams,
+) -> Frame {
     // The slots: accessed ranges, overlaps merged.
     let mut ranges: Vec<(i32, i32)> = raw
         .places
@@ -1008,7 +1027,21 @@ fn resolve(raw: Raw, reads: &dyn Fn(Option<u32>) -> Reads, env: &dyn Env) -> Fra
     let mut ups = Vec::new();
     let mut flush = BTreeSet::new();
     for (&at, &(sp, callee, tail)) in &raw.calls {
-        if let Some(sp) = sp {
+        // A callee taking its stack arguments as parameters
+        // ([`stack_params`]), each wholly in one slot here: the call
+        // passes the slots' values, their addresses don't escape.
+        let passed = |sp: i32| {
+            let ps = callee.and_then(|c| params.get(&c))?;
+            ps.iter()
+                .all(|&(lo, n)| {
+                    let (a, b) = (sp + lo, sp + lo + i32::from(n));
+                    slots.iter().any(|s| s.lo <= a && b <= s.hi)
+                })
+                .then_some(())
+        };
+        if let Some(sp) = sp
+            && (tail || passed(sp).is_none())
+        {
             let r = reads(callee);
             let n = r.args as i32;
             for s in &mut slots {
@@ -1074,6 +1107,8 @@ fn resolve(raw: Raw, reads: &dyn Fn(Option<u32>) -> Reads, env: &dyn Env) -> Fra
     }
     Frame {
         args: raw.args(),
+        calls: raw.calls,
+        writes_callers: raw.writes_up,
         slots,
         lost: raw.lost,
         places: raw.places,
@@ -1092,6 +1127,16 @@ pub fn frames<'a>(
     funcs: &[(u32, BTreeMap<u32, FBlock<'a>>)],
     env: &dyn Env,
 ) -> BTreeMap<u32, Frame> {
+    frames_with(funcs, env, &StackParams::new())
+}
+
+/// [`frames`], where the callees of `params` take their stack arguments
+/// as parameters ([`stack_params`]).
+pub fn frames_with<'a>(
+    funcs: &[(u32, BTreeMap<u32, FBlock<'a>>)],
+    env: &dyn Env,
+    params: &StackParams,
+) -> BTreeMap<u32, Frame> {
     let entries: BTreeSet<u32> = funcs.iter().map(|(e, _)| *e).collect();
     let raws: Vec<(u32, Raw)> = funcs
         .iter()
@@ -1101,7 +1146,7 @@ pub fn frames<'a>(
     let most = Reads::most(&by, |f| env.taken(f));
     let reads = |c: Option<u32>| c.and_then(|c| by.get(&c).copied()).unwrap_or(most);
     raws.into_iter()
-        .map(|(e, r)| (e, resolve(r, &reads, env)))
+        .map(|(e, r)| (e, resolve(r, &reads, env, params)))
         .collect()
 }
 
@@ -1240,6 +1285,18 @@ pub fn of_code(
     sums: &Summaries,
     named: &BTreeSet<u32>,
 ) -> BTreeMap<u32, Frame> {
+    of_code_with(ctx, funcs, sums, named, &StackParams::new())
+}
+
+/// [`of_code`], where the callees of `params` take their stack arguments
+/// as parameters ([`stack_params`]).
+pub fn of_code_with(
+    ctx: &Ctx,
+    funcs: &[Func],
+    sums: &Summaries,
+    named: &BTreeSet<u32>,
+    params: &StackParams,
+) -> BTreeMap<u32, Frame> {
     let all: BTreeSet<u32> = funcs.iter().map(|f| f.entry).collect();
     let fs: Vec<(u32, BTreeMap<u32, FBlock>)> = funcs
         .iter()
@@ -1250,7 +1307,81 @@ pub fn of_code(
         taken: taken(&all, ctx.rom),
         named,
     };
-    frames(&fs, &env)
+    frames_with(&fs, &env, params)
+}
+
+/// The stack arguments each callee takes as parameters
+/// (readable/lift-stack-args), by its entry: each a slot of its caller's
+/// frame, (offset from its entry sp, bytes), the lift passing its value
+/// as a `u32` (`saN`) where it passed the frame's bytes.
+pub type StackParams = BTreeMap<u32, Vec<(i32, u8)>>;
+
+/// The functions of one context, with their `frames`, that take their
+/// stack arguments as parameters ([`StackParams`]): each `ok` gives (the
+/// printer can pass them), whose address isn't a word of the context's
+/// bytes (only direct calls reach it), every call to which is a direct
+/// call that returns to it with sp known (no tail call, no fall: they
+/// hand on a frame whose bytes the lift doesn't hold), and that only
+/// loads from its caller's frame: no store there, sp never lost, each
+/// slot at or above its entry sp one of 1, 2 or 4 bytes at an offset
+/// they divide, that doesn't escape (no address of it passed on, no
+/// callee reaching up into it), each access within it at an offset its
+/// width divides. Its callers' slots there then count as locals
+/// ([`Frame::in_locals`]); its loads read the parameters.
+/// `bytes`: the context's (a word of them a function's address is taken).
+pub fn stack_params(
+    bytes: &[u8],
+    frames: &BTreeMap<u32, Frame>,
+    ok: impl Fn(u32) -> bool,
+) -> StackParams {
+    let all: BTreeSet<u32> = frames.keys().copied().collect();
+    let taken = taken(&all, bytes);
+    let mut bad: BTreeSet<u32> = taken;
+    for fr in frames.values() {
+        for &(sp, callee, tail) in fr.calls.values() {
+            if let Some(c) = callee
+                && (tail || sp.is_none() || fr.lost)
+            {
+                bad.insert(c);
+            }
+        }
+    }
+    let mut out = StackParams::new();
+    for (&k, fr) in frames {
+        if bad.contains(&k) || fr.lost || fr.writes_callers || !ok(k) {
+            continue;
+        }
+        let up: Vec<&Slot> = fr.slots.iter().filter(|s| s.hi > 0 || s.lo >= 0).collect();
+        let slots_ok = up.iter().all(|s| {
+            let n = s.hi - s.lo;
+            s.lo >= 0 && !s.escapes() && matches!(n, 1 | 2 | 4) && s.lo % n == 0
+        });
+        let places_ok = fr.places.values().all(|p| match p {
+            Place::Exact(o, n) => *o < 0 || o % i32::from(*n) == 0,
+            Place::Through(b) => b.iter().all(|&b| b < 0),
+            Place::Elsewhere => true,
+        });
+        if up.is_empty() || !slots_ok || !places_ok {
+            continue;
+        }
+        out.insert(k, up.iter().map(|s| (s.lo, (s.hi - s.lo) as u8)).collect());
+    }
+    out
+}
+
+impl Frame {
+    /// The stack parameter (`params`, this function's [`StackParams`])
+    /// the load at inst `i` of block `b` reads: its offset, and the
+    /// load's byte in it and width.
+    pub fn stack_param_at(&self, params: &[(i32, u8)], b: u32, i: usize) -> Option<(i32, u8, u8)> {
+        match self.places.get(&(b, i))? {
+            Place::Exact(o, n) => params
+                .iter()
+                .find(|&&(lo, len)| lo <= *o && o + i32::from(*n) <= lo + i32::from(len))
+                .map(|&(lo, _)| (lo, (o - lo) as u8, *n)),
+            _ => None,
+        }
+    }
 }
 
 pub mod lend;
