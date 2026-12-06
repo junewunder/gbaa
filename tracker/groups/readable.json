@@ -422,15 +422,22 @@
       "detail": "Found in {unit:readable/jump-table-cases}: a switch's match (jump table or compare tree) prints its cases as numbers (match r1 { 0 => … 0xa => … }) where pret's C names them (case CMD_END:, case PEN_HOLD:); the compare before it already prints PEN_HOLD. Print each arm's values by the switched value's enum constants where the names map gives the value's type. Done when Emerald's switches on an enum-typed value print named cases, Metroid (held out) doesn't lose any, and both native route checks pass.",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "3adc6a35",
-        "session": "3adc6a35-0739-490c-b605-8c3800f5fa9e",
-        "host": "quack",
-        "pid": 186198,
-        "start": "44188676",
-        "at": "2026-12-06T20:29:15Z",
+        "at": "2026-12-06T21:30:56Z",
+        "evidence": "All on merged tip 2e38fe14 (main 63553d6b merged in, clean; tip unchanged since): just check passed; native route checks pass, Metroid 2700 frames and Emerald 5400, 0 differences, audio same. Emerald: 49 of pret's 59 enum-typed switches print named cases (42 at 44479e7b, incl. the spilled-parameter reload the review asked for; the 7 gMapHeader.mapType switches now name MAP_TYPE_* after the merge of {unit:readable/word-load-byte-fields}). The owner chose (switch-case-naming-done-s, option a) to land with the rest in their units: 3 offset tables in {unit:readable/table-offset-other-block}, 1 escaping spill in {unit:readable/switch-spilled-escaping-slot}, 3 #define bitfields (optionsTextSpeed, questionId, activity) noted on {unit:readable/constants-by-name}, 3 odd shapes. Metroid held out: main's gbaa-lift (63553d6b) vs this tip, named arm values 0 vs 277, none of main's lost.",
         "branch": "unit/readable/switch-case-names",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-06T21:30:56Z",
+          "by": "3adc6a35",
+          "host": "quack",
+          "pid": 186198,
+          "start": "44188676",
+          "beats": true,
+          "session": "3adc6a35-0739-490c-b605-8c3800f5fa9e",
+          "lane": "quack/2"
+        }
       },
       "notes": [
         {
