@@ -266,13 +266,12 @@
       "check": "independent",
       "needs": ["native/fnref-dense-keys-left"],
       "uses": ["heavy"],
-      "record": {
-        "state": "blocked",
-        "why": "the loop's review asked for fixes a second time, so it waits for the overseer rather than going round again: - The card's Done-when checks haven't been run on the branch as it stands (tip 33a8818b). The Evidence says `just lift-check`, `just check` and Metroid's dense `route-check --native --dense` on units/metroid-native.toml passed only at c33ae441/5a5f8697. Main's a3acc104 (index-fold-cross-block, a li…",
-        "by": "manual",
-        "at": "2026-12-06T06:48:58Z"
-      },
       "notes": [
+        {
+          "at": "2026-12-06T06:49:17Z",
+          "by": "dc20a4a3",
+          "text": "Review holds: the tip wasn't rerun. Code is done; only reruns left. Merge main once, then on that tip run just lift-check, just check and Metroid's dense route-check; put each with its commit in Evidence, verifier, done. No new code unless a rerun fails."
+        },
         {
           "at": "2026-12-06T06:37:28Z",
           "by": "06a89879",
@@ -282,24 +281,12 @@
           "at": "2026-12-06T04:28:21Z",
           "by": "manual",
           "text": "The loop's review asked for fixes before landing (all on the card): - The card's 'Done when' checks were not run on the branch as it stands. The Evidence says `just lift-check` and Metroid's `route-check --native --dense` on units/metroid-native.toml passed only at 6edf4402. Tha…"
-        },
-        {
-          "at": "2026-12-06T04:20:32Z",
-          "by": "2c780536",
-          "text": "Work done (6edf4402; main merged at e952c103, lift-metrics 0 over 0 under). Left: just check, lift-check, Metroid's route on e952c103, then a verifier. Metroid's lift doesn't build on main (for mut (r2 as u32)): route with --no-for-loops; {unit:native/metroid-for-cast-pattern}."
         }
       ],
       "review": {
-        "fixes": 2,
+        "fixes": 0,
         "at": "2026-12-06T06:48:58Z",
         "findings": "- The card's Done-when checks haven't been run on the branch as it stands (tip 33a8818b). The Evidence says `just lift-check`, `just check` and Metroid's dense `route-check --native --dense` on units/metroid-native.toml passed only at c33ae441/5a5f8697. Main's a3acc104 (index-fold-cross-block, a lifter change) was merged after that, and the Evidence itself says 'NOT YET rerun'. Nothing under work/ records a rerun. The loop's previous review asked for exactly these reruns after a main merge, so that request is still open. What to do at 33a8818b (or the new tip): (1) run `just lift-check` and confirm c-list-agbcc and c-list-gcc still have fn_keys_left, fn_words_not_proven and rom_static_fn_keys at 0, and that no other program's bars rise; (2) run `just check`; (3) lift Metroid guest-pc and dense, still with --no-for-loops if 'Metroid's lift builds: no for over a cast register' ({unit:native/metroid-for-cast-pattern}) hasn't landed, and run `route-check --native --dense` on units/metroid-native.toml (see memory/metroid-native-route-run.md); (4) compare Metroid's metrics.toml against main's own lift at a3acc104, not against the stale mods/metroid/lift-bars.toml, and confirm fn_keys_left and fn_words_not_proven are no higher. Put all four results, with the commit they were run at, in the Evidence.",
-        "sent": {
-          "evidence": "At c33ae441 (main e0e647dd merged + verifier's mirror fix: field from ram_canon) just lift-check passed (c-list-agbcc/gcc fn_keys_left, fn_words_not_proven, rom_static_fn_keys 4->0; no other bar changed); just check passed at 5a5f8697 (rustfmt). Metroid at c33ae441: guest-pc + dense lifts, route-check --native --dense units/metroid-native.toml pass 2700 frames 0 diffs; metrics.toml byte-identical to main e0e647dd's (fn_keys_left 152): no higher. Verifier subagent ae21d5f9: PASS. NOT YET rerun: main a3acc104 (index-fold-cross-block, lifter) merged at 33a8818b; session hit its 2h limit. Rerun lift-check, just check, Metroid dense route (memory/metroid-native-route-run.md) on the tip.",
-          "by": "06a89879",
-          "host": "quack",
-          "branch": "unit/readable/fnref-struct-fields",
-          "change": "208ab8b6fb4e13baa51e8218ef3f5ab618cbe509"
-        },
         "read": {
           "commit": "33a8818b702f639f3550ae829af4f55ac410f023",
           "evidence": "At c33ae441 (main e0e647dd merged + verifier's mirror fix: field from ram_canon) just lift-check passed (c-list-agbcc/gcc fn_keys_left, fn_words_not_proven, rom_static_fn_keys 4->0; no other bar changed); just check passed at 5a5f8697 (rustfmt). Metroid at c33ae441: guest-pc + dense lifts, route-check --native --dense units/metroid-native.toml pass 2700 frames 0 diffs; metrics.toml byte-identical to main e0e647dd's (fn_keys_left 152): no higher. Verifier subagent ae21d5f9: PASS. NOT YET rerun: main a3acc104 (index-fold-cross-block, lifter) merged at 33a8818b; session hit its 2h limit. Rerun lift-check, just check, Metroid dense route (memory/metroid-native-route-run.md) on the tip."
