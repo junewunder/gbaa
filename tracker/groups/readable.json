@@ -384,7 +384,19 @@
       "id": "readable/switch-case-names",
       "title": "Switch arms name their cases by the value's enum",
       "detail": "Found in {unit:readable/jump-table-cases}: a switch's match (jump table or compare tree) prints its cases as numbers (match r1 { 0 => … 0xa => … }) where pret's C names them (case CMD_END:, case PEN_HOLD:); the compare before it already prints PEN_HOLD. Print each arm's values by the switched value's enum constants where the names map gives the value's type. Done when Emerald's switches on an enum-typed value print named cases, Metroid (held out) doesn't lose any, and both native route checks pass.",
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "21a1973a",
+        "session": "21a1973a-2e8c-45a4-a513-82c81e447a48",
+        "host": "quack",
+        "pid": 2348157,
+        "start": "37639136",
+        "at": "2026-12-06T03:36:49Z",
+        "branch": "unit/readable/switch-case-names",
+        "beats": true
+      },
+      "round": "2026-12-06T03:36:49Z"
     },
     {
       "id": "readable/index-fold-cross-block",
