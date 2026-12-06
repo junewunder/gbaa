@@ -1,5 +1,5 @@
 //! The GBA's hardware as a library for native programs
-//! (docs/native-port-design.md, sections 2, 3 and 8): a game lifted to
+//! (docs/native-port-design.md, sections 2 and 3): a game lifted to
 //! plain Rust keeps its state in its own struct and talks to [`Hw`]
 //! through typed fields and calls, not addresses.
 //!
@@ -313,7 +313,7 @@ impl<G> Clone for HblankDma<G> {
     }
 }
 
-/// The DMA channels' repeating kinds (section 8), as typed calls.
+/// The DMA channels' repeating kinds, as typed calls.
 /// Immediate copies are plain copies into [`Video`]
 /// ([`Video::copy_vram16`] and friends). A program that sets channels up
 /// by address gets [`dma_regs`]'s channels, kept here too.

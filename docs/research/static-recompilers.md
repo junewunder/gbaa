@@ -2,7 +2,7 @@
 
 This is one of the four literature reviews behind the structured codegen design. It is
 unit `structured/lit-recompilers`, for `structured/design`, and part of phase 2 of the
-plan of 2026-10-21 in [open-decisions.md](../open-decisions.md). The
+plan of 2026-10-21 (structured codegen). The
 question: what do other static recompilers, binary lifters and dynamic
 translators do about indirect jumps, self-modifying code, interrupts, cycle
 timing and condition flags? And which of their techniques can we take while
@@ -11,8 +11,7 @@ the frame hash still matches the interpreter?
 Researched 2026-10-24 on quack. Sources were read in their primary form: the
 tools' source trees at the commits under "Sources" (shallow clones, never
 built or run), and the papers and the authors' own posts. Claims about
-Rosetta 2 are marked Apple-stated or reverse-engineered. Every source is
-also in [references.md](../references.md). Control-flow structuring itself
+Rosetta 2 are marked Apple-stated or reverse-engineered. Control-flow structuring itself
 (Relooper, Ramsey, decompilers' structurers) is the companion review's
 topic, [structured-control-flow.md](structured-control-flow.md). This one
 cites it where the two meet.
@@ -139,54 +138,16 @@ cites it where the two meet.
 
   Structuring must not grow the code, and two bodies per function would.
 
-## What we start from
+## What we compare with
 
-The code is described in [codegen-design.md](../codegen-design.md) and, for
-structuring, in the companion review's "What we start from". In short:
-
-- one Rust fn per guest function, `loop { match pc }` over its blocks
-  (decision 8);
-- all guest state in `Machine` at every block boundary;
-- a tick at every block exit with that edge's static cycle count
-  (decision 11);
-- flags computed only where flag liveness over the function's static edges
-  says they are live (decision 9);
-- every block start enterable;
-- IRQs, halts and frame ends unwind the whole host stack to the
-  dispatcher, which takes them;
-- IWRAM overlays checked against their bytes in each block's arm
-  (decision 7).
-
-### What "exact" asks, for these techniques
-
-The unit's six concerns, with the rule each technique below is judged by:
-
-| Concern | Exact if |
-|---|---|
-| Every flag a later instruction may read | A flag write is dropped only when no path to a reader exists before a point where all flags are live. The yield return of a tick is such a point, since an IRQ handler may save the SPSR (below). |
-| Cycle counts and tick points | Each CFG edge's cost is added by the same `rt::tick` at the same place. A tick that moves changes what `VCOUNT`, timer and DMA state the next I/O read sees, and when IRQs land. |
-| I/O order | Each bus access runs once, in program order. Nothing reads an I/O register twice or moves an access past a tick. |
-| IRQs | An IRQ is taken at the tick where it is now, with `cpu.pc` the next block's key. How the host gets there (unwinding or a nested call) doesn't matter if the guest state is the same. |
-| Self-patching RAM code | Every run of compiled RAM code is guarded by a check of the bytes it was compiled from, at least once per block, since a block can patch the next one. |
-| The interpreter fallback | Any key compiled code doesn't own goes to the dispatcher, which runs the interpreter. Nothing is fatal. |
-
-### Our numbers, for comparison
-
-From `out/pokemon-emerald-version` (generated 2026-10-22, after the lean
-printer and the timing ops; counts by `grep -o` over `src/` and `parts/`):
-
-| | Emerald |
-|---|---|
-| Guest instructions in blocks | 814,601 (in 112,843 blocks, 15,158 functions) |
-| Generated Rust | 286 MiB (299,865,140 bytes), 6,675,381 lines in 42 part crates |
-| Per guest instruction | 368 bytes, 8.2 lines |
-| `rt::tick` calls (one per CFG edge) | 153,229, plus 194 `rt::tick_ram` |
-| `rt::yielding` checks after calls | 54,075 |
-| `return Flow::Jump` (yields and leaving the function) | 222,740 |
-| Dynamic exits (`rt::exit`) | 16,410 |
-| Packed CPSR writes, `m.cpu.cpsr = …` | 75,892, plus 30,008 single `set_flag`s |
-| Overlay guards | 97 |
-| Build | 7 min 19 s under an 8 GB cap, largest process 2.3 GB (`shared/emerald-crate-build`, before the lean printer); peak 7.2 GB with 6 jobs (open-decisions.md) |
+The "exact for us?" judgments below are against v1 codegen
+([codegen-design.md](../codegen-design.md)) and the rule decision 9
+states: every CFG edge keeps its flag writes, cycles, tick and yield
+return, and nothing merges ticks, re-tests a condition or copies a block.
+The comparisons with our output are with Emerald's v1 build of
+2026-10-22 (before the lean printer): 814,601 guest instructions printed
+as 286 MiB of Rust in 42 part crates (368 bytes an instruction), with
+75,892 packed CPSR writes, built in 7 min 19 s under an 8 GB cap.
 
 ## The tools
 
@@ -391,7 +352,7 @@ ports of Minish Cap, Emerald, Mother 3 and others.
 
 *Exact for us?* Its design is close to our v1 in Rust-free form. The rustc
 warning is what our phase 1 ran into: rustc's front end needs ~55 KB per
-instruction (open-decisions.md). It argues against any structuring that
+instruction. It argues against any structuring that
 duplicates code.
 
 **Asphaltian/GBARecomp** (→ C#):
@@ -740,7 +701,6 @@ cost.
 
 | Tool | Input | Output | Build |
 |---|---|---|---|
-| **gbaa** (2026-10-22) | Emerald, 815k instructions | 286 MiB Rust, 42 part crates | 7 min 19 s under 8 GB (before the lean printer) |
 | gbarecomp | Minish Cap, 44,584 functions | 201.7 MiB C++ | 56 s, 16 Clang shards; 10–22 min as one GCC unit (i9-9900K) |
 | JRickey gba-recomp | — | "can exceed the source image by two orders of magnitude" | rustc: ">30 min/>32 GB RAM on single generated files", hence C |
 | XenonRecomp | Sonic Unleashed | 20 MB smaller with registers as locals | none |
@@ -868,13 +828,3 @@ Not found: any primary source on UltraHLE's CPU core, on Neil Bradley's
 "Orion" translator, or on Rosetta 2's handling of self-modifying code.
 Dolphin, NanoBoyAdvance and mGBA's old dynarec were not read. The
 pokeemerald IRQ handler is `src/crt0.s` in `$GBAA_DATA/src/pokeemerald`.
-
-## Reproducing
-
-The counts in "Our numbers" are `grep -rhoF '<pattern>' src parts
---include=*.rs | wc -l` in a generated `out/pokemon-emerald-version`, for
-the patterns `insn!(`, `rt::tick(`, `rt::tick_ram(`, `rt::yielding(`,
-`return Flow::Jump`, `rt::exit(`, `m.cpu.cpsr = `, `set_flag` and
-`rt::overlay_valid(`. The size is `find . -name '*.rs' | xargs cat | wc
--lc` there. Each takes seconds. The tools' claims can be checked in their
-trees at the commits above, by the file and line given.

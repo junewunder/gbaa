@@ -15,7 +15,7 @@
 //! `--asm-comments` as a `// 0x0805_9810 push {r4, lr}` comment instead
 //! (`Config::insn`); a readable function prints none without one. Each `--names FILE` layers a source map
 //! ([`codegen::names`]) over the ones before: the crate is the named
-//! print, the mod view (`docs/mod-view-design.md`). `--readable FILE`
+//! print, the mod view. `--readable FILE`
 //! prints the functions FILE lists (by key or name, `*` for every one, `#`
 //! comments; [`codegen::names::readable_list`]) in the readable form, the rest as
 //! the flags say ([`codegen::func::Ctx::cfg_for`]). `--mod DIR` builds a
@@ -33,7 +33,7 @@
 //!
 //! `gbaa-recompile ROM --names FILE... --cut DIR FUNC...`: cut FUNC (keys
 //! or names) into the mod copy at DIR, printed readable and named
-//! (`docs/mod-view-design.md`, "A mod copy"). `--names-dir DIR` in place
+//! ([`codegen::modcopy`]). `--names-dir DIR` in place
 //! of `--names` too, here and below.
 //!
 //! `gbaa-recompile --find ROM FIELD --names FILE...`: the functions whose

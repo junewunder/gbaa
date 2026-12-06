@@ -1,13 +1,14 @@
 //! `gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE]
 //! [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT]
 //! [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY]
-//! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--copies N] [--holes-only [--flow]]
+//! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--copies N] [--holes-only [--flow]]
 //! [--fn-check KEY]... [--replace FILE] [--seed N] [--runs N] [--interp-every N]
 //! [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...]`,
 //! or `gbaa-lift ROM --find FIELD [FLAGS]`:
 //! the stage-A lifter (`codegen::native`; docs/native-port-design.md,
 //! stage A). Writes the whole program as a Rust crate to OUT (`Cargo.toml`,
-//! `src/`, a copy of the ROM for its data, `report.txt`, and its metrics
+//! `src/`, a copy of the ROM for its data, `report.txt`, its repeated pure
+//! regions, `clones.txt` (`codegen::native::clones`), and its metrics
 //! as TOML, `metrics.toml`), with the
 //! stand-ins and jump targets the holes file gives. Fails, naming each, if
 //! a hard hole is left: the crate then has a `compile_error!` for each and
@@ -40,7 +41,11 @@
 //! `native/lift-let-names`); `--no-let-names` leaves them `vN`. A pointer
 //! variable is declared the `Ref<T>` its accesses make of it
 //! (`codegen::native::ref_binds`, unit `native/lift-pointer-types`);
-//! `--no-ref-binds` leaves it `u32`, each access making its `Ref`. `--layout guest` (the
+//! `--no-ref-binds` leaves it `u32`, each access making its `Ref`. A
+//! register local reused for unrelated values is one local per web, each
+//! named from DWARF where its own accesses have a name
+//! (`codegen::native::reg_split`, unit `readable/register-split`);
+//! `--no-reg-split` keeps each register one local. `--layout guest` (the
 //! default) puts them at the guest's offsets, the native check's layout;
 //! `--layout packed` makes them fields in the lifter's order, the rest of
 //! RAM bytes, the play layout, which must draw the same frames (unit
@@ -124,6 +129,11 @@
 //! and a constant, inside its use (unit `native/lift-inline-temps`). The
 //! report and `value_lets` count the `let`s. A measure by hand too.
 //!
+//! `--no-stack-params` keeps every callee's stack arguments in its
+//! caller's frame's bytes, as before unit `readable/lift-stack-args`; the
+//! lift passes a direct callee that only loads them each as a parameter
+//! (`saN`, N its offset from the callee's entry sp).
+//!
 //! `--no-for-loops` prints every structured loop as a `loop`, as stage A
 //! first did; the lift prints a counted loop as a `for` over its range: of
 //! one block from a constant start (unit `native/lift-for-loops`), or of
@@ -131,10 +141,14 @@
 //! of (unit `native/lift-for-bounds`), or tested at its start, which may
 //! leave before the first round (unit `native/lift-for-top-tested`); the
 //! bound may be loaded from RAM each round where nothing in a round stores
-//! to it (unit `native/lift-for-ram-bounds`). The report counts both
+//! to it (unit `native/lift-for-ram-bounds`), or from a stack local, its
+//! range shown by a guard in the block before the way in too (unit
+//! `native/lift-for-ram-bounds-games`). The report counts both
 //! (`loops_for`, `loops_not_for`). A measure by hand too. `GBAA_FOR_WHY=1`
 //! prints to stderr why each loop of several blocks stays a `loop`, and
-//! each one's range that doesn't.
+//! each one's range that doesn't, and (`for-why irq:`) what makes the IRQ
+//! handlers store anywhere: the functions they reach whose own blocks may,
+//! by block.
 //!
 //! `src/` is `main.rs` (the prelude, RAM, `ENTRY`), `fns.rs` (`FNS`) and
 //! the functions in modules of about 4,000 lines (`codegen::native::modules`,
@@ -193,6 +207,10 @@
 //! layer's), writers
 //! then readers, by source line and path, then those whose address is
 //! one of several, the field's among them. Fails when nothing names it.
+//! A busy field outruns it: Amazing Mirror's `xspeed` listed 1,139
+//! writers, and a Lua write watch on the field over the route
+//! (`gbaa-desktop --headless --script`) found the one that mattered in
+//! 8 s.
 //!
 //! `--holes-only` finds the hard holes and writes nothing (OUT is
 //! ignored): no function-address flow, heap pointers or modules
@@ -217,7 +235,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
         eprintln!(
-            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [FLAGS]"
+            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [FLAGS]"
         );
         ExitCode::FAILURE
     };
@@ -238,8 +256,10 @@ fn main() -> ExitCode {
     let mut no_local_names = false;
     let mut no_data_names = false;
     let mut no_for_loops = false;
+    let mut no_stack_params = false;
     let mut no_let_names = false;
     let mut no_ref_binds = false;
+    let mut no_reg_split = false;
     let (mut no_proto_shapes, mut plant_proto) = (false, None);
     let (mut holes_only, mut holes_flow) = (false, false);
     let (mut plant_slot, mut shadow, mut copies) = (None, false, 1);
@@ -297,6 +317,10 @@ fn main() -> ExitCode {
             no_local_names = true;
             continue;
         }
+        if a == "--no-reg-split" {
+            no_reg_split = true;
+            continue;
+        }
         if a == "--no-ref-binds" {
             no_ref_binds = true;
             continue;
@@ -307,6 +331,10 @@ fn main() -> ExitCode {
         }
         if a == "--no-prototype-shapes" {
             no_proto_shapes = true;
+            continue;
+        }
+        if a == "--no-stack-params" {
+            no_stack_params = true;
             continue;
         }
         if a == "--no-for-loops" {
@@ -507,8 +535,10 @@ fn main() -> ExitCode {
     holes.keep_dead_writes = keep_dead;
     holes.keep_temps = keep_temps;
     holes.no_for_loops = no_for_loops;
+    holes.no_stack_params = no_stack_params;
     holes.no_let_names = no_let_names;
     holes.no_ref_binds = no_ref_binds;
+    holes.no_reg_split = no_reg_split;
     holes.plant_slot = plant_slot;
     holes.plant_lent = plant_lent;
     holes.plant_div = plant_div;
@@ -618,6 +648,26 @@ fn main() -> ExitCode {
                         let (params, results) =
                             codegen::saves::proto_regs(&map, item.proto.as_deref()?, &item.name)?;
                         Some((k, (params, results as u8 & 0xf)))
+                    })
+                    .collect();
+                // A prototype's other forms (pret's two-parameter
+                // GetMonData2 beside GetMonData3): what every form
+                // passes, where one passes fewer (readable/lift-proto-two-forms).
+                holes.proto_forms = map
+                    .functions
+                    .iter()
+                    .filter_map(|(&k, item)| {
+                        let params = |p: &str| {
+                            let name = codegen::saves::proto_name(p)?;
+                            Some(codegen::saves::proto_regs(&map, p, name)?.0)
+                        };
+                        let all = item
+                            .proto
+                            .iter()
+                            .chain(&item.forms)
+                            .filter_map(|p| params(p));
+                        let (every, any) = all.fold((0xf, 0), |(e, a), p| (e & p, a | p));
+                        (!item.forms.is_empty() && every != any).then_some((k, every))
                     })
                     .collect();
             }
@@ -836,6 +886,7 @@ fn main() -> ExitCode {
             )
         })
         .and_then(|_| write(&out.join("report.txt"), lifted.report.as_bytes()))
+        .and_then(|_| write(&out.join("clones.txt"), lifted.clones.as_bytes()))
         .and_then(|_| {
             write(
                 &out.join("metrics.toml"),

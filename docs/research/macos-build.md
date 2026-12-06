@@ -2,9 +2,9 @@
 
 stretch/macos, 2026-10-24. The question: build the macOS `.app` (Apple
 silicon first) by cross-compiling from the factory's Linux machines, or on
-a Mac. Answer: **on a Mac** (`just macos-app ROM`, docs/tools/commands.md).
-Running it needs a Mac either way, and that Mac is **june's**: the factory
-has none (docs/machines.md) and no CI.
+a Mac. Answer: **on a Mac** (`just macos-app ROM`).
+Running it needs a Mac either way, and that Mac is **the owner's**: the
+factory has none (docs/machines.md) and no CI.
 
 ## What a macOS build needs
 
@@ -46,12 +46,11 @@ Against it:
 
 ## Which Mac
 
-- **june's Mac** (the choice): `just macos-app ROM` there, then play it.
+- **The owner's Mac** (the choice): `just macos-app ROM` there, then play it.
   The bundle is signed ad hoc, which is enough on the Mac that built it.
 - **A CI Mac** (GitHub Actions' `macos-14`/`macos-15` runners are Apple
-  silicon): would build every merge, but this repo is private, where
-  macOS minutes are billed at several times Linux's, and someone would
-  still have to play it. Worth it only if builds for other people's Macs
+  silicon): would build every merge, and the repo is public, so the
+  runners cost nothing; someone would still have to play it. Worth it only if builds for other people's Macs
   matter; signing for them (a Developer ID and notarisation, `rcodesign`
   can do both) is the same point.
 
@@ -59,21 +58,17 @@ Against it:
 
 `gbaa-<name>.app/Contents/`: `Info.plist` (bundle id `dev.gbaa.<name>`,
 macOS 11 and up, high-resolution) and `MacOS/gbaa-<name>`, the game with
-its ROM built in (deck/embed-rom, 2026-10-30; before, a shell launcher ran
-`MacOS/gbaa-<name>-bin` on a copy of `Resources/<name>.gba`). Run from a
+its ROM built in (deck/embed-rom). Run from a
 bundle with no ROM given, the game takes its ROM to be
 `~/Library/Application Support/gbaa/<name>/<name>.gba`
 (`desktop::embedded_path`, which makes the folder), so the `.sav`, its
-backups and the save states, which it writes beside its ROM, land there,
-as they did with the launcher: a bundle can
+backups and the save states, which it writes beside its ROM, land there:
+a bundle can
 be read-only (run from a disk image, or translocated by Gatekeeper) and
 writing into it would void its signature. `gamepad.conf` and
 `settings.conf` stay in `~/.config/gbaa/` as on Linux. Cmd+Q quits, as
 Ctrl+Q does.
 
-First built on a Mac on 2026-10-26 (an M1 Pro, macOS 15.7, Xcode's command
-line tools, rustup, Homebrew's cmake): `just macos-app` on Kirby - Nightmare
-in Dream Land, with its box art as `ICON`, made a 69 MB bundle whose binary
-links only macOS's own frameworks and passes `codesign --verify --strict`.
-Its binary ran 600 frames headless to the game-select menu in 1.4 s.
-Opening the window, sound and pads on a Mac are still the play gate's.
+First built on a Mac on 2026-10-26 (macOS 15.7, Xcode's command line
+tools, rustup, Homebrew's cmake): the bundle links only macOS's own
+frameworks and passes `codesign --verify --strict`.

@@ -1,5 +1,6 @@
 //! Songs to MIDI the way pret's mid2agb reads them back (its `midi.cpp`
-//! and `agb.cpp`; docs/asset-extraction-design.md, "Songs to MIDI"):
+//! and `agb.cpp`; docs/asset-extraction-design.md, "Songs: what mid2agb
+//! needs to rebuild the ROM"):
 //! format 1 at 24 ticks a beat, a conductor track with the tempo and the
 //! loop markers, then one track a m4a track on its own channel.
 

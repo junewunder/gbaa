@@ -1,5 +1,5 @@
 //! Lent stack locals of their DWARF type (`native/lift-stack-typed-locals`;
-//! `docs/native-port-design.md`, "Stack locals passed by address").
+//! `codegen::native::frame::lend`).
 //!
 //! A lent object ([`Lends::objects`]) is a local of bytes. Where the names
 //! files give the function a stack variable (`[locals]`, `slot = s`, a C
@@ -8,7 +8,10 @@
 //! variable's (the object widened to them, any slot of the frame inside
 //! them taken in), and its accesses its fields. **Fits**: each access's
 //! offset and width is one scalar field of the type, whole
-//! ([`Types::scalar_at`]): the frame's own accesses to those bytes, and
+//! ([`Types::scalar_at`]), or (the frame's own) a run of whole fields
+//! with no bytes between, a merged access printed field by field
+//! ([`Types::scalars_at`]; modern GCC's one `str` of two `s16`s,
+//! readable/names-stack-pieces): the frame's own accesses to those bytes, and
 //! every load and store through a borrowed parameter it is lent to, on
 //! through the parameters those pass it on to. A borrowed parameter takes
 //! a type where every address its callers pass it points at one object of
@@ -387,7 +390,10 @@ fn frame_fits(
             if end <= lo || hi <= *o {
                 return true;
             }
-            *o >= lo && end <= hi && t.scalar_at(&x.ty, (o - lo) as u32, u32::from(*n)).is_some()
+            let (d, n) = ((o - lo) as u32, u32::from(*n));
+            *o >= lo
+                && end <= hi
+                && (t.scalar_at(&x.ty, d, n).is_some() || t.scalars_at(&x.ty, d, n).is_some())
         }
         Place::Through(ks) => !ks.iter().any(|&k| lo <= k && k < hi),
         Place::Elsewhere => true,

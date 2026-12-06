@@ -1,5 +1,5 @@
-//! gbaa test ROM for the stage-A lifter (native/taker-test-program;
-//! docs/native-stage-b.md): two functions that read r8 and r9 as their
+//! gbaa test ROM for the stage-A lifter (native/taker-test-program):
+//! two functions that read r8 and r9 as their
 //! caller left them, one called by `bl` and one through a function
 //! pointer, so the lift passes a caller's r4-r11 to what takes them
 //! (`crate::saves::Summary::takes`, unit `native/metroid-entry-reads`).

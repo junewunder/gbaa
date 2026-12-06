@@ -1,8 +1,8 @@
 # GBA asset formats and rippers
 
-The literature review behind asset extraction (decision 2, "Two views of
-a ROM", june 2026-10-26). It is unit `assets/lit-formats`, for
-`assets/design`, alongside the provenance spike (`assets/provenance`).
+The literature review behind asset extraction (unit `assets/lit-formats`;
+the design it fed is `docs/asset-extraction-design.md`, and the provenance
+spike is `assets-provenance.md`).
 The goal: get graphics and music out of a ROM without reading its code by
 hand, by watching where the game's data goes at run time. Emerald comes
 first, and pret's pokeemerald (graphics as PNG, music as MIDI) is the
@@ -11,7 +11,7 @@ are and how they're built, how existing rippers find assets, what earlier
 work tracked data's origin inside an emulator, how emulators key asset
 replacements, and what we'd write the files with.
 
-Researched 2026-10-26 on quack. pokeemerald was read and measured in the
+Researched 2026-10-26. pokeemerald was read and measured in the
 local clone and build (`$GBAA_DATA/src/pokeemerald`, commit `731ad5bf`,
 set up by [discovery-prior-art.md](discovery-prior-art.md)). The tools
 were read in their source, shallow-cloned at the commits in "Sources".
@@ -28,17 +28,15 @@ aseprite-io's writer, PPSSPP's `[indexed]` section and `png` in our
 
 - **Emerald needs only LZ77, RL and plain copies.** pokeemerald's 7,608
   `INCGFX` calls produce `.lz` outputs (4,329), `.rl` (12) and
-  uncompressed tiles and palettes. None produce Huffman or Diff output,
-  the two calls our HLE BIOS doesn't have (decision 12).
+  uncompressed tiles and palettes; none produce Huffman or Diff output.
 - **Our BIOS is ours, so its decompressors are the natural hook.** A
-  BIOS `LZ77UnComp` or `RLUnComp` call in `runtime::bios::decomp`
-  (`crates/runtime/src/bios/decomp.rs:169`, `:249`) knows the ROM source,
+  BIOS `LZ77UnComp` or `RLUnComp` call in `runtime::bios::decomp` knows
+  the ROM source,
   the header (type and size) and the destination range. That is a
   provenance record for free, with no per-byte taint. mGBA, by contrast,
-  loses this hook when a real BIOS image is loaded. DMA
-  (`crates/runtime/src/dma.rs`) and `CpuSet`/`CpuFastSet` (`decomp.rs:42`,
-  `:94`) are the same shape: a source range copied to a destination
-  range. Only bytes the CPU writes itself need per-byte tags.
+  loses this hook when a real BIOS image is loaded. DMA and
+  `CpuSet`/`CpuFastSet` are the same shape: a source range copied to a
+  destination range. Only bytes the CPU writes itself need per-byte tags.
 - **pret's graphics are indexed PNGs, and the build is byte-exact.**
   3,524 of 3,850 PNGs are 4-bit indexed with a 16-colour palette. No
   `.lz`, `.4bpp` or `.gbapal` is committed, yet `make compare` matches the
@@ -100,66 +98,19 @@ aseprite-io's writer, PPSSPP's `[indexed]` section and `png` in our
 - **Write Aseprite natively, in Rust.** `aseprite-io` 0.2.0 (MIT/Apache)
   reads and writes indexed files with frames, durations, tags and user
   data, and round-trips bytes. It is young (created 2026-03). Aseprite's
-  own CLI isn't installed and its licence forbids redistribution, so
-  nothing can depend on it. `png` (already in `Cargo.lock`) writes
+  licence forbids redistribution, so nothing can depend on it. `png` (already in `Cargo.lock`) writes
   4-bit indexed PNGs. `midly` and `hound` write MIDI and WAV; neither
   is in the lock file yet.
 
-## The hardware's formats
+## Formats
 
-From GBATEK's LCD sections, cross-checked against mGBA's
-`include/mgba/internal/gba/video.h` and `src/gba/renderers/`. Our PPU
-(`crates/runtime/src/ppu.rs`) draws all of these.
-
-- **Tiles** ("LCD VRAM Character Data"): 8×8. 4bpp is 32 bytes, rows top
-  down, low nibble the left pixel; 8bpp is 64 bytes, a byte a pixel.
-- **Palette RAM** ("LCD Color Palettes"): BG at 0x05000000, OBJ at
-  0x05000200, each 16 banks of 16 colours or one of 256. BGR555 (red in
-  bits 0–4). Colour 0 of each bank is transparent; BG colour 0 is the
-  backdrop.
-- **Backgrounds** ("LCD I/O BG Control", "LCD VRAM BG Screen Data
-  Format"): `BGxCNT` gives the character base (bits 2–3, 16 KB units),
-  8bpp (bit 7), screen base (bits 8–12, 2 KB units) and size (14–15).
-  - A text map entry is 16 bits: tile 0–9, H-flip 10, V-flip 11, palette
-    bank 12–15. Maps larger than 32×32 are 32×32 blocks of 0x800 bytes.
-  - An affine map entry is 8 bits, tile 0–255, always 8bpp, no flips.
-  - Modes: 0 is four text BGs; 1 is two text and BG2 affine; 2 is BG2
-    and BG3 affine; 3–5 are bitmaps on BG2 (mode 3 240×160×16 bits,
-    mode 4 240×160×8 bits with two frames at 0x06000000 and 0x0600A000,
-    mode 5 160×128×16 bits, two frames).
-- **Sprites** ("LCD OBJ - OAM Attributes"): 128 entries of 8 bytes.
-  - attr0: Y, affine, double-size or disable, mode, mosaic, 8bpp, shape.
-    attr1: X, affine index or H/V flip, size. attr2: tile, priority,
-    palette bank. PA–PD are each entry's fourth halfword (32 groups).
-  - Shape × size gives 8×8 to 64×64 (`GBAVideoObjSizes`,
-    `src/gba/video.c:40`).
-  - OBJ tiles start at 0x06010000; in modes 3–5 only 0x06014000 up (tile
-    numbers 512 up) are shown.
-  - `DISPCNT` bit 6 picks 1D mapping (a sprite's tiles in a row) or 2D
-    (a 32-tile stride, `software-obj.c:168–212`). An exporter assembling
-    a sprite from OAM has to follow it.
-
-## BIOS compression
-
-GBATEK "BIOS Decompression Functions" and "BIOS Memory Copy"; mGBA's HLE
-in `src/gba/bios.c`.
-
-- **Header word:** type in bits 4–7 (1 LZ77, 2 Huffman, 3 RL, 8 Diff),
-  size in bits 8–31. Huffman's bits 0–3 are bits a symbol (4 or 8);
-  Diff's are the unit (1 or 2 bytes).
-- **LZ77** (`0x11` WRAM, `0x12` VRAM): a flag byte, MSB first, before each
-  8 blocks; a set bit is a 2-byte back-reference copying N+3 bytes from
-  `dest − disp − 1`. The VRAM call writes halfwords, so it can't use
-  `disp` 0. mGBA: `_unLz77` (`bios.c:628`).
-- **Huffman** (`0x13`, `_unHuffman`, `:721`), **RL** (`0x14`/`0x15`,
-  `_unRl`, `:793`), **Diff** (`0x16`–`0x18`, `_unFilter`, `:869`),
-  **BitUnPack** (`0x10`, `_unBitPack`, `:914`). mGBA's HLE versions tag
-  their writes `mACCESS_DECOMPRESS`. `CpuSet`/`CpuFastSet` run as ARM
-  code in mGBA's `hle-bios.s` (`:199`, `:252`), not in C.
-- **Ours:** decision 12's HLE has LZ77, RL, BitUnPack, `CpuSet` and
-  `CpuFastSet`, but not Huffman or Diff. Emerald doesn't need them
-  (above). Another game might, and its first call faults with the
-  number, as decision 12 says.
+The hardware's formats (tiles, palettes, BG maps, OAM, the BIOS
+decompressors' headers) are GBATEK's "LCD" and "BIOS Decompression
+Functions" sections, and our PPU (`crates/runtime/src/ppu.rs`) and BIOS
+(`runtime::bios`) implement them. Two details an exporter trips on: the
+VRAM LZ77 call writes halfwords, so it can't use a back-reference distance
+of 0; and `DISPCNT` bit 6 picks 1D or 2D sprite tile mapping (a 32-tile
+stride), which assembling a sprite from OAM has to follow.
 
 ## pokeemerald's graphics: the oracle
 
@@ -215,43 +166,10 @@ Nintendo's MusicPlayer2000 ("Sappy" to rippers). pret's source:
 `src/m4a.c`, `src/m4a_1.s`, `include/gba/m4a_internal.h`,
 `constants/m4a_constants.inc`.
 
-### Structures
-
-- **`Song`** (`m4a_internal.h:360`): `header*`, `u16 ms`, `u16 me`
-  (player numbers), 8 bytes. `gSongTable` is at 0x086B49F0, right after
-  `gMPlayTable` (0x086B49C0: 4 players × 12 bytes; BGM 10 tracks, SE1 3,
-  SE2 9, SE3 1).
-- **`SongHeader`** (`:223`): `trackCount, blockCount, priority, reverb,
-  tone*` (the voicegroup), then a pointer to each track's bytecode.
-- **`ToneData`** (`:57`, 12 bytes): `type, key, length, pan_sweep, wav*,
-  attack, decay, sustain, release`. Types (`asm/macros/music_voice.inc`):
-  direct sound 0x00 (with `no_resample` 0x08, `reverse` 0x10,
-  `compressed` 0x20); square 1/2, wave, noise 1–4 (+8 for the alt
-  forms); keysplit 0x40 (a voicegroup and a key table); drum set 0x80
-  (a voicegroup indexed by key).
-- **`WaveData`** (`:39`): `u16 type` (0 PCM, 1 DPCM, used by Pokémon
-  cries), `u16 status` (0x4000 loops), `freq` (pitch × 1024),
-  `loopStart`, `size`, then signed 8-bit samples.
-- **`MusicPlayerInfo`** (0x40 bytes, offsets from `m4a_constants.inc`):
-  `songHeader` +0x00, `status` +0x04 (low 16 bits the active tracks, bit
-  31 paused), `trackCount` +0x08, `tracks` +0x2C, `tone` +0x30,
-  `ident` +0x34, `musicPlayerNext` +0x3C. A `MusicPlayerTrack` is 0x50
-  bytes, with `cmdPtr` at +0x40.
-- **`SoundInfo`**: `ident` +0x00, `MPlayMainHead` +0x20,
-  `musicPlayerHead` +0x24. Emerald's is `gSoundInfo` at 0x03006380.
-
-### Bytecode
-
-`sound/MPlayDef.s`, decoded by `MPlayMain` (`m4a_1.s:1232–1260`):
-
-- 0x00–0x7F are arguments, with running status (latched only for
-  commands 0xBD up).
-- 0x80–0xB0 wait (W00–W96, through `gClockTable`).
-- 0xB1–0xCE are commands through `SoundInfo->MPlayJumpTable`: FINE B1,
-  GOTO B2, PATT B3, PEND B4, REPT B5, MEMACC B9, PRIO BA, TEMPO BB (BPM
-  ÷ 2), KEYSH BC, VOICE BD, VOL BE, PAN BF, BEND C0, BENDR C1, LFOS C2,
-  LFODL C3, MOD C4, MODT C5, TUNE C8, XCMD CD, EOT CE.
-- 0xCF is TIE and 0xD0–0xFF are notes N01–N96.
+Its structures and bytecode are pret's `include/gba/m4a_internal.h`,
+`constants/m4a_constants.inc` and `sound/MPlayDef.s`; `crates/assets`
+decodes them. In Emerald, `gSongTable` is at 0x086B49F0 (right after
+`gMPlayTable`) and `gSoundInfo` at 0x03006380.
 
 ### Finding it at run time
 
@@ -430,42 +348,7 @@ map can label. It just isn't what the runtime matches on.
 
 - **Aseprite itself** isn't installed. Its EULA allows building it only
   for personal use and forbids redistribution, so the pipeline writes
-  the files itself and june opens them.
-
-## What we take
-
-For the provenance spike (`assets/provenance`):
-
-- Hook the range operations first: BIOS LZ77, RL, BitUnPack, `CpuSet`
-  and `CpuFastSet`, and DMA. Each records source, transform and
-  destination range, and stamps a shadow of VRAM, palette and OAM. CPU
-  stores into those regions get a "computed" tag, or the source of the
-  value if registers carry tags; whether that's worth it is what the
-  spike measures.
-- Bytes often reach VRAM in two steps: decompressed into EWRAM, then
-  DMA'd or copied to VRAM. So the shadow should cover EWRAM too, or the
-  second copy loses the source.
-- For music, read m4a's state from 0x03007FF0 each frame rather than
-  tagging the sound FIFOs. The FIFOs carry mixed samples, and their
-  source is the mixer.
-
-For the design (`assets/design`):
-
-- **Graphics check:** re-encode a recovered tile blob with gbagfx (the
-  `INCGFX` flags pret uses for that address, from the ELF symbols) and
-  compare with the ROM bytes at its source. Then compare its pixels with
-  pret's PNG after pret's re-tiling. Count exact matches per pret file.
-- **Music check:** our MIDI through pret's mid2agb with `midi.cfg`'s flags,
-  compared with the ROM's song bytes; flattened event streams where
-  pattern factoring differs. VGMusicStudio's `SaveAsMIDI` is the model
-  for the controller mapping, and its gaps (REPT, nested PATT) are ours
-  to close.
-- **Formats:** indexed PNG (`png`), Aseprite (`aseprite-io`, or our own
-  small writer if it proves unreliable; the format is simple), MIDI
-  (`midly`), WAV (`hound`). Provenance goes in each file's user data and
-  in the manifest.
-- **Overrides:** match by content hash of the tile bytes, palette apart
-  and optional, images kept indexed (Dolphin, PPSSPP, Mesen).
+  the files itself.
 
 ## Sources
 

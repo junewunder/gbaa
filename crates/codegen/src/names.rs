@@ -1,4 +1,4 @@
-//! The source map (`docs/mod-view-design.md`, "The source map"): names for
+//! The source map: names for
 //! a ROM's functions and data, keyed by address, loaded from TOML files
 //! and layered, and the identifier table every named print uses.
 //!
@@ -48,6 +48,11 @@ pub struct Item {
     /// file's `katam` or `aka` (the decomp's name), which `--cut` and
     /// `--find` take too (native/names-keep-source-lines).
     pub aka: Vec<String>,
+    /// A function's other prototypes, at its one address (`forms`: pret's
+    /// two-parameter `GetMonData2` beside `proto`'s `GetMonData3`): a
+    /// register a form doesn't pass, a call may leave as it is
+    /// (readable/lift-proto-two-forms).
+    pub forms: Vec<String>,
 }
 
 /// Where a local lives (`[locals]`).
@@ -374,6 +379,13 @@ fn item(v: &toml::Value, at: &str) -> Result<Item, String> {
         proto: s("proto").or_else(|| s("type")),
         src: s("src"),
         aka,
+        forms: t
+            .get("forms")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
     })
 }
 
@@ -386,6 +398,9 @@ fn over(mut new: Item, old: &Item, kind: Kind) -> Item {
     new.size = new.size.or(old.size);
     new.file = new.file.or_else(|| old.file.clone());
     new.src = new.src.or_else(|| old.src.clone());
+    if new.forms.is_empty() {
+        new.forms = old.forms.clone();
+    }
     if new.proto.is_none() {
         new.proto = old.proto.as_ref().map(|p| match kind {
             Kind::Func if old.name != new.name => {
@@ -777,8 +792,8 @@ impl SourceMap {
         self.reserved = reserved;
     }
 
-    /// A DWARF local's name as a Rust local of the readable form
-    /// (`docs/mod-view-design.md`, "Naming locals"): `name_` where the
+    /// A DWARF local's name as a Rust local of the readable form:
+    /// `name_` where the
     /// name is reserved, a flag's key in `regs!`, a printer's numbered
     /// name, a function's or datum's identifier or a value's name (a call
     /// names its callee bare, and `base::globals::*` brings each typed
@@ -926,8 +941,7 @@ pub fn files_for(dir: &Path, rom_sha1: &str) -> std::io::Result<Vec<std::path::P
     Ok(out)
 }
 
-/// The readable list (`gbaa-recompile --readable FILE`,
-/// `docs/mod-view-design.md`, "The readable form"): one function a line,
+/// The readable list (`gbaa-recompile --readable FILE`): one function a line,
 /// by key (`0x0806e415`, `f_0806e415`) or by its identifier in `names`;
 /// `#` starts a comment; a line `*` lists every function in `all`. The
 /// keys, or the first line naming no function.

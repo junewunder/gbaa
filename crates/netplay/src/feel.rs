@@ -863,8 +863,9 @@ mod tests {
     }
 
     /// The most a minute of play may show on any seat
-    /// (docs/research/multiplayer.md, "Feel": the numbers these were set
-    /// over, after the 2026-11-08 fixes, and before).
+    /// (docs/research/multiplayer.md, "Feel"): about 1.3 times what the
+    /// loop showed after the 2026-11-08 fixes; the loop before them breaks
+    /// them on fly.
     struct Budget {
         profile: &'static str,
         players: usize,

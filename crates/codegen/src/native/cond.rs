@@ -1,6 +1,5 @@
 //! Branch conditions as comparisons and bit tests
-//! (`native/lift-branch-conditions`; `docs/research/llm-pilot.md`, "Branch
-//! conditions").
+//! (`native/lift-branch-conditions`).
 //!
 //! Stage A computes N, Z, C and V at every flag-setting instruction and a
 //! condition from them, so `cmp r1, #128; bgt` printed as

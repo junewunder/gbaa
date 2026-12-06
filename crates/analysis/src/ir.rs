@@ -89,7 +89,7 @@ pub enum Op {
     /// A constant const-prop read from a word load at a constant ROM
     /// address: in compiled code, a literal-pool word. Its value is the
     /// same as a `Const`'s; only a named print tells them apart (it may
-    /// name the word as a data address, `docs/mod-view-design.md`).
+    /// name the word as a data address).
     Pool(u32),
     Bin(BinOp, ValueId, ValueId),
     Not(ValueId),

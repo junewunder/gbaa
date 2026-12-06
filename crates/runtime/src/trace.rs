@@ -1,6 +1,6 @@
 //! Order-sensitive digests of the bus accesses and ticks a run makes, for
 //! the per-function differential runs (`docs/structured-codegen-design.md`,
-//! "Validation"; `fn-diff` in `docs/tools/commands.md`). Two runs whose
+//! "Validation"; `just fn-diff`). Two runs whose
 //! digests match made the same accesses and ticks in the same order.
 //!
 //! The digests are always here; only the `trace` feature feeds them, so a

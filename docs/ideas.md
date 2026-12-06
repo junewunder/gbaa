@@ -7,7 +7,7 @@ off this list.
 
 ## Kirby & the Amazing Mirror, on its decomp
 
-From june's Kirby netplay playtest with Athena (2026-10-29). The decomp is
+From june's Kirby netplay playtest with a friend (2026-10-29). The decomp is
 katam (jiangzhengwenjz/katam, pinned in `scripts/fetch-decomps.sh`): it
 rebuilds june's ROM byte-identical here, it's mostly C (about 177k lines of
 C to 61k of assembly), and its names are mostly placeholders
@@ -21,11 +21,8 @@ C to 61k of assembly), and its names are mostly placeholders
   with nobody in it, where players join and leave as they like, and the CPU
   Kirbys are turned off so they aren't wandering about on their own. The
   CPU Kirbys off is a lift mod now, checked on the first room
-  (`docs/research/mirror-cpu-kirbys-off.md`).
+  (native/mirror-cpu-kirbys-off).
 - **Typing the room code in the game**, instead of in gbaa's menu.
-- **Pausing for one player only.** The game's own pause stops every
-  player, and only the one who paused can unpause. A per-game mod could
-  make it pause just yours.
 - **Kirby in Rivals of Aether 2.** A Workshop character built from Kirby's
   controller code and sprites (Fighter Kirby, say), through rivals-forge.
   The probe in `docs/research/kirby-controller.md` found the code and
@@ -34,7 +31,7 @@ C to 61k of assembly), and its names are mostly placeholders
 
 ## Other games
 
-- **Squeak Squad with multiplayer** (Athena's wish). That's a DS game with
+- **Squeak Squad with multiplayer** (a friend's wish). That's a DS game with
   no multiplayer built in, so it's far outside what gbaa does today.
 
 ## Native lifts
@@ -48,13 +45,3 @@ C to 61k of assembly), and its names are mostly placeholders
   it would turn the LLM pilot's "passed its tests" into "proved" for the
   functions it covers. june (2026-11-13): park it until the pilot shows how
   often tests miss.
-- **A rewrite loop that grows the printer.** By hand, apart from the
-  factory: pick about 20 lifted functions of different shapes, have an
-  agent rewrite each toward the decomp's C (still Rust against the lift's
-  own types), check each rewrite against its lift (`just fn-check`), then
-  sort the edits by kind. A kind that recurs becomes a unit for a printing
-  transform; one-offs are dropped. It is for the gaps with no known
-  printed form yet (stack arrays, locals that are only a comment, calls
-  returning `(r0, r2, r3)`). The score is the pret table
-  (`native/lift-pret-score`). It needs a lift that builds: Metroid now,
-  Emerald after `native/emerald-builds`. june (2026-11-20).

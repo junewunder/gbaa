@@ -1,5 +1,4 @@
-//! Which blocks each recompiled function has (`docs/codegen-design.md`,
-//! "Which blocks a function has"), and what each block exit does.
+//! Which blocks each recompiled function has, and what each block exit does.
 //!
 //! Every function in discovery's output (and every continuation root) gets
 //! its own set of superblocks, built with [`ir::build::Builder`] from its
@@ -49,7 +48,7 @@ pub struct Ctx<'a> {
     /// readable function, a constant one of them holds outlasts the call.
     pub kept: BTreeSet<u32>,
     /// The functions printed in the readable form (`gbaa-recompile
-    /// --readable`, `docs/mod-view-design.md`): [`Ctx::cfg_for`] turns on
+    /// --readable`): [`Ctx::cfg_for`] turns on
     /// their registers in locals and assembly text. `None`: none.
     pub readable: Option<&'a BTreeSet<u32>>,
     /// The cartridge addresses the code's literal pools hold, made on
@@ -115,14 +114,13 @@ pub struct Config {
     /// Off: on Emerald it cost far more build than it won (the design's
     /// step 9, "The spike").
     pub locals: bool,
-    /// How each instruction's `insn!` marker prints (`docs/mod-view-design.md`,
-    /// "Quiet instruction text").
+    /// How each instruction's `insn!` marker prints.
     pub insn: Insn,
     /// With `locals`: after a call to a function proven to keep r4-r11 and
     /// sp ([`crate::saves`], [`Ctx::prove_saves`]), reload only the other
-    /// registers and the flags (`docs/mod-view-design.md`, gap 2).
+    /// registers and the flags.
     pub callee_saves: bool,
-    /// The readable form (`docs/mod-view-design.md`): each block's
+    /// The readable form: each block's
     /// register and flag writes moved into its exits' sync blocks, its
     /// accesses as `m.get`/`m.set`, its exits as the prelude's macros.
     /// [`Ctx::cfg_for`] turns it on for the readable list.

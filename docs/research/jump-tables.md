@@ -4,18 +4,19 @@ Research for issue #5 (decision 5c in [decisions.md](../decisions.md)): how
 do we recover jump tables, the indexed branches a `switch` compiles to? Two
 approaches were built and run on every ROM on quack: per-compiler pattern
 matchers, and a value-set analysis that knows no compiler. Researched
-2026-10-19 on quack.
+2026-10-19 on quack; june adopted value-set analysis (decision 5c), now
+`analysis::vsa` and `analysis::jumptable`, scored by `just jt-score`.
 
 ## Summary
 
-- **Recommendation: value-set analysis (V), no per-compiler matchers.**
-  Accuracy barely separates the two: they tie on agbcc, and V is ahead by
-  3 tables out of 617 on modern GCC. Cost separates them. Both approaches
-  need V's machinery anyway, for the far-jump `bl` rule below. V needs no
-  per-compiler code, and it is `Sem<V = AbsVal>` from decision 3, which
-  becomes required rather than "later, optionally". Adding the matchers on
-  top as a fallback would buy 17 more modern-GCC tables (2.8%); that is the
-  option not taken (see "Recommendation").
+- **Value-set analysis (V), no per-compiler matchers.** Accuracy barely
+  separates the two: they tie on agbcc, and V is ahead by 3 tables out of
+  617 on modern GCC. Cost separates them. Both approaches need V's
+  machinery anyway, for the far-jump `bl` rule below. V needs no
+  per-compiler code, and it is `Sem<V = AbsVal>` from decision 3. Adding
+  the matchers on top as a fallback would have bought 17 more modern-GCC
+  tables (2.8%), at about 280 lines per family of compilers and a second
+  way to get a table wrong; a missed table only costs speed.
 - **Checked against ground truth** (ELF symbols plus the ROM bytes), tables
   resolved exactly:
   - pokeemerald (agbcc), 676 tables: gbadisasm's matcher 675, our matchers
@@ -35,15 +36,8 @@ matchers, and a value-set analysis that knows no compiler. Researched
   sometimes a far jump.** It is the default branch of most big switches.
   #6 proposed a rule based on function extents. A semantic rule measured
   better: probe the target, and if every return reached pops the caller's
-  frame, the `bl` is a jump. It finds 547 of 548 far-jump `bl`s on Emerald
-  and 721 of 732 on the modern build, with no false ones. This changes what
-  decision 5a should say (see "Effects on decisions").
-- **Cost.** The V prototype is ~730 non-blank lines of Rust. In gbaa about
-  250 of them would come from `Sem`, so the estimated cost is the abstract
-  domain, a per-function fixpoint driver and the far-jump probe: ~500
-  lines (an estimate, not measured). It analyses a whole 32 MB ROM in
-  2–4 s, plus 12–51 s for the far-jump rounds (unoptimised). The matchers are ~280 lines for six idioms; every new
-  compiler or idiom means more.
+  frame, the `bl` is a jump. It found 547 of 548 far-jump `bl`s on Emerald
+  and 721 of 732 on the modern build, with no false ones (decision 5a).
 - **Review changed the numbers.** The first draft overstated V. Its
   prototype kept results from early visits that the final, joined state
   couldn't support, widened right after bounds checks, and re-probed far
@@ -52,8 +46,8 @@ matchers, and a value-set analysis that knows no compiler. Researched
 
 ## ROMs and their compilers
 
-Every ROM in `~/ROMs/gba/`, plus two local builds. "Idiom counts" come from
-`idioms.py` (see "Reproducing"): a byte scan for each compiler's switch
+Every ROM on quack, plus two local builds. "Idiom counts" come from
+a throwaway script (`idioms.py`, not kept): a byte scan for each compiler's switch
 dispatch, so data can add a few stray hits.
 
 | ROM | Compiler | Evidence |
@@ -250,7 +244,7 @@ The length comes from the bounds check: the nearest `cmp rG, #N` (or
 `cmp rG, rK` with rK a constant built in the window) before a
 `bhi`/`bls`/`bcs`/`bcc`, where rG is the index or a plain copy of it.
 
-**V, value-set analysis** (`vsa.rs`). It runs forward over each function
+**V, value-set analysis** (the prototype of `analysis::vsa`). It runs forward over each function
 from its entry. Each register and stack slot holds one of:
 
 - an unknown with an identity;
@@ -259,48 +253,18 @@ from its entry. Each register and stack slot holds one of:
 - a strided interval;
 - a stack offset.
 
-Its rules:
+Its rules, as the prototype had them (`analysis::vsa`'s docs have the
+ones built since):
 
 - After `cmp rX, #k`, a conditional branch refines rX on each edge, and
   also every register holding the same unknown.
 - A load from a bounded set of ROM addresses reads them all.
 - A small leaf callee runs inline with lr known. This is how the
   `__gnu_thumb1_case` helpers resolve, with no knowledge of them.
-- Values are widened after six visits, only at loop heads (targets of
-  backward edges), so a value bounded by a check is never widened before
-  its use. The visits are counted per backward edge, and only a set the
-  join grows is widened (since 2026-11-27, native/gcc-switch-recovery:
-  modern GCC's state-machine switches come back to the jump from a dozen
-  cases, each with a constant index, and a loop counter settles while
-  another register still grows). Calls clobber r0–r3, r12 and lr, except those of r0–r3 and
-  r12 a short callee with no calls of its own never writes (read from its
-  code, up to 64 instructions, following its branches; since 2026-11-06).
-- A jump to lr's entry value, unchanged, is a return wherever it is held:
-  m4a's `ply_*` routines do `mov r12, lr; bl ld_r3_tp_adr_i; ...; bx r12`
-  (native/recovery-saved-lr-return). With the two rules jt-score's
-  unresolved jumps went 38 to 22 (pokeemerald) and 53 to 37 (modern), and
-  nothing else it scores moved.
-- A value computed from another by a shift, a multiply or an extension
-  remembers it, plus a constant added after (`r9 = table + r7 * 4`, made
-  before the loop that bounds r7), and a join keeps that where both sides
-  are made the same way, from loads that differ or a constant (an `ldrsh`
-  index on each path, bounded through its zero-extended copy). A shift
-  right by less than a shift left before it is the narrower shift's
-  value scaled (`lsrs r3, r2, #24` bounded, `lsrs r3, r2, #22` the index).
-- A frame address escapes, so that a call or a store through an unknown
-  pointer may write the frame from it up, when it is stored, passed to a
-  call in r0-r3, joined with another value, or lost in arithmetic; a copy
-  in another register doesn't, and a frame address plus an index escapes
-  at the address plus the index's least value (GCC's `buf - 33` indexed
-  from 33). Since 2026-11-27: a table base spilled below such locals
-  survives the calls.
+- Values are widened only at loop heads (targets of backward edges), so
+  a value bounded by a check is never widened before its use.
 - A jump resolves when its target value at the fixpoint is a finite set
-  inside ROM. When a jump is reached from several function entries, it
-  counts as resolved only if every one of them resolves it; but an entry
-  some analysis takes a `bl` to as a far jump, and that the analysis of a
-  whole function runs through, is part of that function, and its own
-  result yields to the function's (a continuation entry or cold block
-  starts without the base the function spilled; since 2026-11-27).
+  inside ROM.
 
 There is no compiler-specific code anywhere in V.
 
@@ -311,19 +275,15 @@ differs from V by at most one table on every ROM.
 
 ## Results
 
-**Checked against ground truth.** Tables resolved exactly, out of the truth
-total:
+**Checked against ground truth** (2026-10-19): on Emerald's ELF code map
+every approach resolved 675 of 676 tables; on the modern build's, P0 0,
+P 580, V 584, V-alone 583, P or V-alone 600 of 617; no approach gave a
+wrong target. The descent code maps resolved fewer (below).
 
-| Build, code map | Truth tables | P0 (gbadisasm) | P | V | V-alone | P or V-alone | Wrong targets (any approach) |
-|---|---|---|---|---|---|---|---|
-| Emerald (agbcc), ELF | 676 | 675 | 675 | 675 | 675 | 675 | 0 |
-| Emerald (agbcc), descent | 676 | 661 | 661 | 661 | 661 | 661 | 0 |
-| modern build (GCC 15.2), ELF | 617 | 0 | 580 | 584 | 583 | 600 | 0 |
-| modern build, descent | 617 | 0 | 379 | 386 | 385 | 394 | 0 |
-
-- **The one Emerald table everything misses** is `BerryFix_SetScene`. It
+- **The one Emerald table all three missed** is `BerryFix_SetScene`. It
   computes `r4 = r6 * 4` before checking `cmp r6, #5`, so the bound is on
-  one register and the index on another.
+  one register and the index on another (`analysis::jumptable` resolves
+  it now; `just jt-score`).
 - **The descent rows** miss tables in code that descent never reached.
   Emerald's 15 misses are 14 tables in unreached code plus BerryFix; the
   modern build misses 223–238. That is a discovery-recall problem, not a
@@ -355,20 +315,10 @@ total:
   so at run time only real arms are taken. The cost is garbage decoded as
   code during discovery.
 
-**ROMs without symbols (only internally consistent).** Indexed branches
-resolved:
-
-| ROM (compiler) | Instructions reached | Candidates | Indexed | P0 | P | V-alone | P or V-alone | Same targets | Different | P only | V only | Neither |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Super Mariomon (agbcc) | 887,823 | 1,186 | 752 | 751 | 749 | 751 | 751 | 749 | 0 | 0 | 2 | 1 |
-| WarioWare (GCC 2.9x) | 410,181 | 216 | 208 | 204 | 204 | 207 | 207 | 204 | 0 | 0 | 3 | 1 |
-| Emerald Rogue (modern GCC) | 720,770 | 620 | 466 | 0 | 433 | 449 | 457 | 425 | 0 | 8 | 24 | 9 |
-| Emerald Imperium (modern GCC) | 735,550 | 692 | 519 | 0 | 483 | 497 | 508 | 472 | 0 | 11 | 25 | 11 |
-| moonbeam (modern GCC) | 107,461 | 125 | 38 | 0 | 28 | 30 | 32 | 26 | 0 | 2 | 4 | 6 |
-| llvm.gba sample (LLVM), checked against its bytes | 89 | 10 | 2 | 0 | 2 | 2 | 2 | 2 | 0 | 0 | 0 | 0 |
-
-"Same targets" means both approaches resolve the branch with identical
-target sets. On Super Mariomon, gbadisasm's matcher (P0) resolves both
+**ROMs without symbols (only internally consistent).** Wherever P and
+V-alone both resolve a branch they give the same targets, on every ROM;
+V-alone resolves more on every non-agbcc ROM (summary).
+On Super Mariomon, gbadisasm's matcher (P0) resolves both
 V-only branches (with V's targets), which our P misses: its length rule
 doesn't need the bounds check. Super Mariomon's V also resolves 415
 non-indexed candidates to a single constant: ARM `ldr ip, [pc]; bx ip`
@@ -403,12 +353,16 @@ as `func+0x…` is a far jump. The one exception is a target that is a lone
 `bx rN`: GCC's local call-via-register stub, which makes an indirect call,
 not a jump. The modern build has 713 of those and agbcc has none.
 
-| Rule | Emerald (548 far jumps of 56,316 `bl`s): found / false / missed | modern build (732 of 57,044): found / false / missed |
-|---|---|---|
-| target isn't `push {…, lr}` and lies forward | 539 / 4,071 / 9 | 161 / 17,703 / 571 |
-| a `b<cond>` right before skips exactly the `bl`, and the target isn't `push` | 282 / 31 / 266 | 385 / 82 / 347 |
-| #6's extent rule (target inside the caller's ELF extent) | exact by construction, but needs extents that descent doesn't know | same |
-| **sp balance**: probe from the target; far jump iff every return reached has sp above its entry value (it pops the caller's frame) | **547 / 0 / 1** | **721 / 0 / 11** |
+- "The target isn't `push {…, lr}` and lies forward" finds 539 of
+  Emerald's 548 far jumps but takes 4,071 calls for jumps, and on the
+  modern build finds only 161 of 732.
+- "A `b<cond>` right before skips exactly the `bl`, and the target isn't
+  `push`" misses about half on both builds.
+- #6's extent rule (the target inside the caller's ELF extent) is exact
+  by construction, but needs extents that descent doesn't know.
+- **sp balance**: probe from the target; a far jump iff every return
+  reached has sp above its entry value (it pops the caller's frame).
+  547 of 548 on Emerald and 721 of 732 on the modern build, none false.
 
 The sp-balance probe uses V's stack tracking and needs nothing about the
 caller. Probes nest, because a default block can loop back through another
@@ -416,126 +370,7 @@ far jump. They are computed in rounds: each round uses the previous round's
 answers until nothing changes. Emerald, Super Mariomon, WarioWare and
 Rogue settle in 2–3 rounds. The modern build, Imperium and moonbeam stopped
 at the prototype's cap of 8 rounds without settling (the counts above are
-from round 8). A real
-implementation should compute this as a proper fixpoint over the call
-graph.
-
-## Cost
-
-- **V.** ~730 non-blank lines in the prototype (`vsa.rs`), in four parts:
-  - the abstract domain and join/widen, ~200 lines;
-  - per-instruction transfer functions, ~250 lines, which in gbaa are
-    `Sem<V = AbsVal>` (decision 3) and so mostly free;
-  - the fixpoint driver with refinement on branches and inline leaf calls,
-    ~200 lines;
-  - the far-jump probe, ~40 lines.
-
-  Run time, single-threaded per ROM, measured with all 11 runs sharing
-  quack's 24 threads (from the logs):
-  - Emerald with ELF code map: 2.2 s for the V-alone pass, 16.4 s
-    including the far-jump rounds;
-  - 32 MB hacks: 2.0–3.4 s for the V-alone pass, and 15–53 s in total;
-  - memory: 22–98 MB.
-
-  Both parallelise per function. Estimated cost in gbaa: ~500 new lines
-  plus the `AbsVal` interpretation of `Sem`.
-- **P.** ~280 lines for six shapes (gbadisasm's alone is 59), plus the
-  helper signatures. Each new compiler, compiler version or idiom (hoisted
-  bases, narrowed indices, guards built from constants) needs more, and it
-  fails silently on an unknown compiler: P0 resolves 0 of 617 on modern
-  GCC. Run time is negligible.
-- **Unresolved jumps cost speed, not correctness**, since they become
-  dynamic exits under decisions 5b and 6.
-- **What can go wrong is a resolved table:**
-  - A *too-short* target list breaks the program unless codegen has a
-    fallback. V can produce one: it isn't fully sound, since it ignores
-    stores through unknown pointers. So codegen keeps a fallback arm to the
-    dispatcher on every resolved table, and a missed case becomes a slow
-    path.
-  - A *too-long* list (an over-read; both approaches produced one) keeps
-    every real target, so it runs correctly, but it decodes data as code.
-    Cheap guards: every target must decode, and must land inside the
-    function's discovered extent.
-
-## Recommendation
-
-Use value-set analysis (`Sem<V = AbsVal>`) for jump tables, with no
-per-compiler matchers.
-
-- Codegen keeps a dispatcher fallback arm on each resolved table, and
-  discovery rejects tables with targets that don't decode or that leave
-  the function.
-- Add the sp-balance far-jump probe to discovery, computed as a real
-  fixpoint.
-- If profiling later shows modern-GCC games spending time in unresolved
-  switches, add backward refinement through the IR's definitions, as
-  Ghidra's switch analysis does. That recovers the narrowed-index idiom
-  (28 of V's 34 modern-GCC misses) and the index-computed-before-the-check
-  form, without matching register names.
-
-Why not matchers too: on the one modern-GCC build with ground truth they
-would add 17 tables (583 → 600 of 617). That costs ~280 lines per family of
-compilers, plus upkeep, and a failure mode (silent mis-tracing of registers)
-that the bug in this study showed. A miss only costs speed.
-
-On accuracy the evidence is close, and the call rests on cost. Nothing
-built later depends on this choice yet: matchers can be added behind V
-without changing the design. So work can go ahead on V, with the question
-at the end of this doc left open for june.
-
-## Effects on decisions
-
-`decisions.md` is unchanged. Proposed changes:
-
-- **5c:** settle on value-set analysis as above, rather than leaving both
-  candidates open.
-- **3:** `Sem<V = AbsVal>` moves from "later, optionally" to required for
-  discovery, since jump tables and the far-jump rule both use it.
-- **5a:** discovery needs the far-jump `bl` rule. Use sp balance rather
-  than #6's extent rule: 547/548 on agbcc and 721/732 on modern GCC, no
-  false ones, and it needs no function extents. #6's rule was exact only
-  with ELF extents, which descent doesn't have. Also, GCC's `bl` to a local
-  `bx rN` stub is an indirect call: the call's target is in rN, not the
-  stub.
-- **5d:** #6's pointer scan requires a `push {…, lr}` target. That holds for
-  93% of agbcc functions but only 61% of modern-GCC functions, so descent
-  reached 71% of the modern build's code against 96% of Emerald's. The 5d
-  validation needs another test for leaf functions on modern GCC.
-- **Codegen (decision 8, open):** every resolved table keeps a fallback arm
-  to the dispatcher, and discovery sanity-checks table targets.
-
-## Reproducing
-
-Nothing here is committed. Tools live in
-`~/.local/share/gbaa/tools/jumptables/`; outputs and logs in
-`~/.local/share/gbaa/jt/<rom>/`.
-
-- `jt` (Rust, `src/main.rs`, `src/vsa.rs`). It depends on
-  `crates/armv4t` in the main checkout (`~/Documents/homelab/gbaa`, at
-  `a40b03f`). It writes `cands.tsv`, with one row per candidate and each
-  approach's table and targets, and prints the counts. Build:
-  `cargo build --release`. Run: `target/release/jt ROM [--elf DIR] --out DIR`.
-- `run-all.sh` runs `jt` on every ROM above in parallel, including the
-  LLVM sample, which it builds first. It writes `$GBAA_DATA/jt/<name>/` and
-  `<name>.log`.
-- `truth.py ELF ROM OUTDIR` writes `code.tsv`, `funcs.tsv` and
-  `tables.tsv`: the code map and truth tables. Used on
-  `src/pokeemerald/pokeemerald.elf` (→ `jt/emerald`) and
-  `pokeemerald_modern.elf` (→ `jt/modern`). Run with `python3 -I`.
-- `score.py DIR` scores `cands.tsv` against `tables.tsv`: the "checked"
-  table, including the "P or V-alone" column. Run with `python3 -I`.
-- `compare.py DIR...` gives the symbol-less table: P vs V-alone per
-  branch. Run with `python3 -I`.
-- `farjump.py ELF ROM JTDIR` gives the far-jump rule table and the
-  `push {…, lr}` percentages. JTDIR is `jt/emerald` or `jt/modern`, which
-  supply `farjumps.txt` and `funcs.tsv`. Run with `python3 -I`.
-- `idioms.py ROM...` gives the idiom counts in the compiler table. Run
-  with `python3 -I`.
-- `llvm-sample/build.sh` builds `llvm.gba` from `sw.rs` and `start.s`.
-- The modern build, in `$GBAA_DATA/src/pokeemerald` at `731ad5bf`, with the
-  same environment as #6's build and the toolchain on PATH:
-  `PATH=$GBAA_DATA/toolchains/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi/bin:$PATH make modern -j8`.
-  It took 12 s and wrote `pokeemerald_modern.{gba,elf,map}`.
+from round 8); discovery computes it as a fixpoint (decision 5a).
 
 ## Limits
 
@@ -545,9 +380,6 @@ Nothing here is committed. Tools live in
 - **The modern build isn't a shipped ROM.** It is pokeemerald's C under GCC
   15.2. Rogue and Imperium were built with whatever devkitARM their authors
   had.
-- **V is a prototype.** It is non-relational, ignores stores through
-  unknown pointers, and caps sets at 1,024 values. Its far-jump rounds don't
-  converge within 8 on three of the ROMs.
 - **The extra rules came after looking at the data.** The far-jump rule,
   widening at loop heads, and two bugs in P were all found while measuring
   these same ROMs. The agbcc numbers are on the data that shaped the
@@ -555,16 +387,3 @@ Nothing here is committed. Tools live in
   call-via-stub correction.
 - **The truth rule finds word tables only.** Byte and halfword tables would
   need their own rule. No ELF used here has any.
-
-## Question for june
-
-Jump tables by value-set analysis alone, or with per-compiler matchers as
-a fallback? The accuracy evidence is close (see "Recommendation"), so this
-is yours to overrule. Work proceeds on the pick in the meantime.
-
-- **V alone (pick).** No compiler-specific code. On the modern-GCC build it
-  misses 34 of 617 tables, which run through the dispatcher (slower, still
-  correct) until backward refinement is added.
-- **V plus matchers.** 17 more modern-GCC tables now (600 of 617). Costs
-  ~280 lines for the compilers seen here, more for each new compiler or
-  idiom, and a second way to get a table wrong.

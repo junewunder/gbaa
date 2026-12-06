@@ -91,7 +91,10 @@
 //! they should rise); `joins_left_*` count those still printed, by where
 //! the first break left is (`in_if`, `in_match`, `in_loop`,
 //! `in_labelled`, `other`, `marked`: no bars, `labelled_blocks` is their
-//! sum's).
+//! sum's). `arm_values` counts the `if`s and `match`es whose arms each
+//! end writing one name printed as that write of their value
+//! (readable/lift-arm-let-values, `super::arm_values`; no bar), and
+//! `arm_values_left` those a check left as they were (barred).
 //!
 //! Casts (`super::casts`, native/lift-cast-types): `casts`, the integer
 //! casts (` as u8` to ` as i64`, and each `prim::sext(`: native/lift-signed-values)
@@ -127,7 +130,10 @@
 //! `Regs::call` for the extended one (barred). `closed_tables`, the jumps
 //! by value through a table Recovery bounded, printed with neither a
 //! return nor a `call_fn` arm (no bar: it should rise), so that the
-//! r0-r3 such an arm would pass aren't live at entry.
+//! r0-r3 such an arm would pass aren't live at entry; `tables_by_case`,
+//! those of them matched on their index with each case's values
+//! (readable/jump-table-cases; no bar: it should rise), not on the code
+//! address the entry holds.
 //!
 //! Results (native/lift-returns-read): `results_several`, the shaped
 //! functions giving back more than one of r0-r3, and `tuple_calls`, the
@@ -166,11 +172,17 @@
 //! name (no bar: it should rise), and `locals_noted`, the variables left a
 //! `// dwarf rN: name` comment instead (barred; `lines` leaves them out).
 //! Both only where the names files give `[locals]` or prototypes.
+//! Register splits (`readable/register-split`, [`super::reg_split`]):
+//! `regs_split`, the register locals printed as a local per web where
+//! that names a web; `reg_webs_added`, the locals those splits added;
+//! `reg_webs_typed`, webs named for the `Ref` type they hold (no bars:
+//! measures).
 //! `lets_named` (`native/lift-let-names`): the values printed as their
 //! own `let` that took a name from what they hold, not `vN` (no bar: it
 //! should rise; [`super::value_names`]); `lets_signed`
 //! (`native/lift-signed-values`), the `let`s declared `i32` where that
-//! saves casts (no bar; [`super::signed`]).
+//! saves casts, and the register locals and parameters
+//! (`readable/lift-signed-registers`) (no bar; [`super::signed`]).
 //! Pointer variables (`native/lift-pointer-types`, [`super::ref_binds`]):
 //! `refs_bound_named` and `refs_bound_proven`, the parameters and `let`s
 //! declared the `Ref<T>` their accesses make of them, by where `T` came
@@ -180,7 +192,9 @@
 //! (`native/lift-pointer-signatures`, [`super::ref_params`]): the `u32`
 //! parameters still bound again in their body (`let n: Ref<T> =
 //! Ref::new(n);`), not typed in the signature (barred, at 0 on the C
-//! programs).
+//! programs). `returns_addr` (`readable/lift-pointer-returns`,
+//! [`super::ref_results`]): the `return p.addr();` lines left, a named
+//! `Ref<T>` returned as its word (barred).
 //! Lent locals (`native/lift-stack-typed-locals`, [`super::lent_types`]):
 //! `lent_locals_typed`, the stack objects lent to callees printed as
 //! their DWARF variable's type, `Local<t::Ctx, N>`, their accesses and
@@ -435,12 +449,16 @@ pub const UNBARRED: &[&str] = &[
     "masks_folded",
     "plain_entry_bodies",
     "closed_tables",
+    "tables_by_case",
     "text_notes",
     "line_notes",
     "text_statics",
     "io_named",
     "values_named",
     "locals_named",
+    "regs_split",
+    "reg_webs_added",
+    "reg_webs_typed",
     "lets_named",
     "lets_signed",
     "refs_bound_named",
@@ -452,6 +470,7 @@ pub const UNBARRED: &[&str] = &[
     "libgcc_divisions",
     "joins_to_return",
     "joins_to_else",
+    "arm_values",
     "joins_left_in_if",
     "joins_left_in_match",
     "joins_left_in_loop",

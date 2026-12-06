@@ -1,5 +1,5 @@
 //! Tile sheets, palettes and BG tilemaps out of a ROM
-//! (docs/asset-extraction-design.md, Graphics), from what recording runs
+//! from what recording runs
 //! logged (`loads.tsv`, `uses.tsv`, the load-log unit's
 //! `gbaa-desktop --assets-log`).
 //!
@@ -923,7 +923,7 @@ fn draw_tilemap(
 }
 
 /// The source map layer of kind-based names for blobs the map doesn't
-/// name (docs/asset-extraction-design.md, The manifest).
+/// name.
 pub fn names_layer(found: &Found, named: &BTreeMap<u32, String>, rom_sha1: &str) -> String {
     let mut s = format!(
         "# Names for asset blobs no other layer names, by kind and ROM address.\n# Written by `gbaa-assets graphics` (crates/assets). Don't edit; a name\n# given in a later layer wins.\n\n[map]\nrom_sha1 = \"{rom_sha1}\"\nsource = \"gbaa-assets\"\nformat = 1\n\n[data]\n"

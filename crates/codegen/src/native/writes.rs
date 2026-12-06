@@ -7,7 +7,8 @@
 //! stores and those Recovery's value sets bound reach, or `any`: a store
 //! it can't place, a call through a pointer, a BIOS call that writes
 //! memory (all but the arithmetic ones), an I/O store that may start a
-//! DMA. Its callees' (direct calls, tail jumps and falls into another
+//! DMA. A call through a pointer whose callee set the function flow
+//! gives complete calls those (unit `native/lift-for-ram-bounds-games`). Its callees' (direct calls, tail jumps and falls into another
 //! function) are joined in, to a fixed point; a stand-in's or one outside
 //! the context is `any`. Not counted:
 //! - a store to its own stack frame (sp-relative, below its entry sp):
@@ -288,17 +289,25 @@ fn swi_quiet(comment: u32, thumb: bool) -> bool {
     )
 }
 
+/// Calls through a pointer whose callee set is complete: their callees, by
+/// site ([`RamWrites::via`]).
+type Via = BTreeMap<u32, Vec<u32>>;
+
 /// The stores of each of a function's own blocks (a call's, a pointer
-/// call's or a BIOS call's `any` among them, a direct callee's not), and
-/// the functions it runs ([`Writes`]).
+/// call's or a BIOS call's `any` among them, a direct callee's not), the
+/// functions it runs ([`Writes`]), and the callees of each of its calls
+/// through a pointer whose set is complete, by site (not in its block's
+/// `any`).
 fn local(
     ctx: &Ctx,
     holes: &Holes,
     f: &Func,
     frame: Option<&super::Frame>,
-) -> (BTreeMap<u32, Writes>, Vec<u32>) {
+    sites: &BTreeMap<u32, super::fnref::Site>,
+) -> (BTreeMap<u32, Writes>, Vec<u32>, Via) {
     let mut by_block = BTreeMap::new();
     let mut callees = Vec::new();
+    let mut via = Via::new();
     // Each block's registers' provenance at its start, to a fixed point.
     let mut at_start: BTreeMap<u32, [Prov; 16]> = BTreeMap::new();
     at_start.insert(f.entry, [Prov::Any; 16]);
@@ -439,7 +448,18 @@ fn local(
                     }
                     w.any = true;
                 }
-                Plan::CallVia { .. } | Plan::Dynamic { ret: Some(_), .. } => w.any = true,
+                // A call through a pointer: its callees where the function
+                // flow's set is complete (unit
+                // `native/lift-for-ram-bounds-games`), else anywhere.
+                Plan::CallVia { .. } | Plan::Dynamic { ret: Some(_), .. } => {
+                    match sites.get(&x.at) {
+                        Some(s) if s.complete && !s.tail => {
+                            callees.extend(s.callees.iter().copied());
+                            via.insert(x.at, s.callees.iter().copied().collect());
+                        }
+                        _ => w.any = true,
+                    }
+                }
                 Plan::Dynamic {
                     ret: None, target, ..
                 } => {
@@ -452,7 +472,7 @@ fn local(
             }
         }
     }
-    (by_block, callees)
+    (by_block, callees, via)
 }
 
 /// What [`ram_writes`] finds.
@@ -463,6 +483,10 @@ pub struct RamWrites {
     pub by_fn: BTreeMap<u32, Writes>,
     /// Each block's own, by function and block.
     pub by_block: BTreeMap<(u32, u32), Writes>,
+    /// The callees of each call through a pointer whose set the function
+    /// flow gives complete (not a tail call), by site: their stores are in
+    /// neither the block's `by_block` entry nor (as `any`) marked there.
+    pub via: Via,
     /// The IRQ handlers', joined.
     pub irq: Writes,
 }
@@ -475,17 +499,22 @@ impl RamWrites {
 }
 
 /// [`RamWrites`] over every code context (`codes`: each one's functions
-/// and frames), the IRQ handlers' `irq` entries.
+/// and frames), the IRQ handlers' `irq` entries; `sites` the settled
+/// function flow's callee sets of the calls through a pointer
+/// ([`super::fnref::Flow::sites`]), none where it didn't run or settle.
 pub fn ram_writes<'a>(
     codes: impl IntoIterator<Item = (&'a Ctx<'a>, &'a [Func], &'a BTreeMap<u32, super::Frame>)>,
     holes: &Holes,
     irq: impl IntoIterator<Item = u32>,
+    sites: &BTreeMap<u32, super::fnref::Site>,
 ) -> RamWrites {
     let mut by_block = BTreeMap::new();
+    let mut via = BTreeMap::new();
     let mut own: BTreeMap<u32, (Writes, Vec<u32>)> = BTreeMap::new();
     for (ctx, funcs, frames) in codes {
         for f in funcs {
-            let (bs, cs) = local(ctx, holes, f, frames.get(&f.entry));
+            let (bs, cs, vs) = local(ctx, holes, f, frames.get(&f.entry), sites);
+            via.extend(vs);
             let mut w = Writes::default();
             for (k, b) in bs {
                 w.join(&b);
@@ -518,6 +547,10 @@ pub fn ram_writes<'a>(
             break;
         }
     }
+    let irq: Vec<u32> = irq.into_iter().collect();
+    if std::env::var_os("GBAA_FOR_WHY").is_some() {
+        irq_why(&irq, &own, &all, &by_block);
+    }
     let mut on_irq = Writes::default();
     for k in irq {
         match all.get(&k) {
@@ -528,7 +561,50 @@ pub fn ram_writes<'a>(
     RamWrites {
         by_fn: all,
         by_block,
+        via,
         irq: on_irq,
+    }
+}
+
+/// Why the IRQ handlers may store anywhere (`GBAA_FOR_WHY`): each
+/// function they reach whose own blocks may (by block), or a callee no
+/// context has, to stderr.
+fn irq_why(
+    irq: &[u32],
+    own: &BTreeMap<u32, (Writes, Vec<u32>)>,
+    all: &BTreeMap<u32, Writes>,
+    by_block: &BTreeMap<(u32, u32), Writes>,
+) {
+    let mut seen: Vec<u32> = irq.to_vec();
+    let mut todo = seen.clone();
+    while let Some(k) = todo.pop() {
+        let Some((w, cs)) = own.get(&k) else {
+            eprintln!("for-why irq: {k:#010x} in no context: anywhere");
+            continue;
+        };
+        if w.any {
+            let blocks: Vec<String> = by_block
+                .range((k, 0)..=(k, u32::MAX))
+                .filter(|(_, b)| b.any)
+                .map(|((_, b), _)| format!("{b:#010x}"))
+                .collect();
+            eprintln!(
+                "for-why irq: {k:#010x} may store anywhere, at {}",
+                if blocks.is_empty() {
+                    "a stand-in".to_string()
+                } else {
+                    blocks.join(" ")
+                }
+            );
+        }
+        for c in cs {
+            if all.get(c).is_some_and(|w| w.any) && !seen.contains(c) {
+                seen.push(*c);
+                todo.push(*c);
+            } else if all.get(c).is_none() {
+                eprintln!("for-why irq: {k:#010x} calls {c:#010x}, in no context: anywhere");
+            }
+        }
     }
 }
 

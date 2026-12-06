@@ -1,6 +1,5 @@
 //! gbaa test ROM for the stage-A lifter and the hardware library's DMA by
-//! its registers (native/hw-dma-registers; docs/native-stage-b.md, "The
-//! first game"): each of DMA's four starts set up by address, as agbcc
+//! its registers (native/hw-dma-registers): each of DMA's four starts set up by address, as agbcc
 //! games (m4a's `SoundInit`, their copy and fill macros) set them up.
 //!
 //! Every channel is set up through `dma_set(regs, src, dst, cnt)`, Thumb

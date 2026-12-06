@@ -1,12 +1,13 @@
-//! The readable form's types (`docs/mod-view-design.md`, the spike's gaps
-//! 6 and 8): each typed datum of the source map as a `Ptr<T>` constant,
+//! The readable form's types: each typed datum of the source map as a `Ptr<T>` constant,
 //! each struct and union of its `[types]` as a marker type with one
 //! accessor per field, and the path an access at a constant offset into
 //! one names (`gTasks.idx(15).next()`).
 //!
 //! Types are C's as the map writes them, read only as far as layout goes:
-//! every scalar is `u8`, `u16` or `u32` by its size (values stay
-//! register-wide; signedness shows in the code's own shifts), a pointer is
+//! every scalar is `u8`, `u16` or `u32` by its size, or `i8`, `i16` or
+//! `i32` where C's is signed (values stay register-wide; signedness shows
+//! in the code's own shifts, and where a let of a signed field's load is
+//! declared `i32`, [`crate::native::signed`]), a pointer is
 //! `Ptr<T>`, an array `[T; N]`, a struct or union its marker, and anything
 //! else bytes, `[u8; N]`. The width an access prints is always its
 //! instruction's: a path names a field only where the field's width is the
@@ -31,12 +32,33 @@ pub enum Ty {
     U8,
     U16,
     U32,
+    /// The signed scalars (`s8`, `s16`, `s32`, `int`): laid out as the
+    /// unsigned ones of their size, and loaded as C reads them where the
+    /// lift prints that ([`crate::native::signed`]).
+    I8,
+    I16,
+    I32,
     Ptr(Box<Ty>),
     Array(Box<Ty>, u32),
     /// A struct or union of `[types]`, by its C name.
     Named(String),
     /// Bytes of no type the map gives.
     Bytes(u32),
+}
+
+impl Ty {
+    /// An integer or a pointer: loaded and stored whole.
+    pub fn scalar(&self) -> bool {
+        matches!(
+            self,
+            Ty::U8 | Ty::U16 | Ty::U32 | Ty::I8 | Ty::I16 | Ty::I32 | Ty::Ptr(_)
+        )
+    }
+
+    /// A signed integer.
+    pub fn signed(&self) -> bool {
+        matches!(self, Ty::I8 | Ty::I16 | Ty::I32)
+    }
 }
 
 /// One step of a path into an object: a field's accessor or an element.
@@ -379,7 +401,7 @@ impl Types {
                 }
                 matches!(
                     self.read(&ty, enums),
-                    Some(Ty::Ptr(_) | Ty::U8 | Ty::U16 | Ty::U32)
+                    Some(Ty::Ptr(_) | Ty::U8 | Ty::U16 | Ty::U32 | Ty::I8 | Ty::I16 | Ty::I32)
                 )
             })
             .count()
@@ -444,7 +466,7 @@ impl Types {
             };
             let ty = match ty {
                 Some(Ty::Ptr(to)) => Some(*to),
-                Some(Ty::U8 | Ty::U16 | Ty::U32) => None,
+                Some(Ty::U8 | Ty::U16 | Ty::U32 | Ty::I8 | Ty::I16 | Ty::I32) => None,
                 _ => break,
             };
             args.push(n.as_deref().and_then(|n| m.local_ident(n)).map(|n| (n, ty)));
@@ -486,8 +508,35 @@ impl Types {
     /// (native/lift-stack-typed-locals).
     pub fn scalar_at(&self, ty: &Ty, off: u32, w: u32) -> Option<Vec<Step>> {
         let (steps, leaf) = self.walk(ty, off, w, None)?;
-        let scalar = matches!(leaf, Ty::U8 | Ty::U16 | Ty::U32 | Ty::Ptr(_));
+        let scalar = leaf.scalar();
         (scalar && self.size(&leaf) == w && self.bits_at(ty, off, w).is_empty()).then_some(steps)
+    }
+
+    /// The run of whole scalar fields an access of `w` bytes at `off`
+    /// into `ty` covers exactly, two or more with no bytes between (modern
+    /// GCC's one `str` of a struct's two `s16`s; readable/names-stack-pieces):
+    /// each one's offset from `off`, width and steps. `None` where the
+    /// bytes are one field ([`Types::scalar_at`]) or not such a run.
+    pub fn scalars_at(&self, ty: &Ty, off: u32, w: u32) -> Option<Vec<(u32, u32, Vec<Step>)>> {
+        let mut v = Vec::new();
+        let mut at = 0;
+        while at < w {
+            let (n, steps) = [1, 2, 4]
+                .into_iter()
+                .filter(|n| at + n <= w && *n < w)
+                .find_map(|n| Some((n, self.scalar_at(ty, off + at, n)?)))?;
+            v.push((at, n, steps));
+            at += n;
+        }
+        (v.len() > 1).then_some(v)
+    }
+
+    /// Whether an access of `w` bytes at `off` into `ty` is a whole
+    /// signed integer ([`Ty::signed`]), as [`Types::scalar_at`] finds one.
+    pub fn signed_at(&self, ty: &Ty, off: u32, w: u32) -> bool {
+        self.walk(ty, off, w, None)
+            .is_some_and(|(_, leaf)| leaf.signed() && self.size(&leaf) == w)
+            && self.bits_at(ty, off, w).is_empty()
     }
 
     /// The objects of `ty` that start `off` bytes in, outermost first:
@@ -586,13 +635,15 @@ impl Types {
             return Some(Ty::Ptr(Box::new(to)));
         }
         let scalar = match t {
-            "u8" | "s8" | "bool8" | "vu8" | "vs8" | "char" | "unsigned char" | "signed char"
-            | "_Bool" | "void" => Some(Ty::U8),
-            "u16" | "s16" | "bool16" | "vu16" | "vs16" | "short" | "short int"
-            | "short unsigned int" | "unsigned short" | "short signed int" => Some(Ty::U16),
-            "u32" | "s32" | "bool32" | "vu32" | "vs32" | "int" | "unsigned int" | "unsigned"
-            | "signed int" | "long" | "long int" | "long unsigned int" | "unsigned long"
-            | "long signed int" | "float" => Some(Ty::U32),
+            "u8" | "bool8" | "vu8" | "char" | "unsigned char" | "_Bool" | "void" => Some(Ty::U8),
+            "s8" | "vs8" | "signed char" => Some(Ty::I8),
+            "u16" | "bool16" | "vu16" | "short unsigned int" | "unsigned short" => Some(Ty::U16),
+            "s16" | "vs16" | "short" | "short int" | "short signed int" => Some(Ty::I16),
+            "u32" | "bool32" | "vu32" | "unsigned int" | "unsigned" | "long unsigned int"
+            | "unsigned long" | "float" => Some(Ty::U32),
+            "s32" | "vs32" | "int" | "signed int" | "long" | "long int" | "long signed int" => {
+                Some(Ty::I32)
+            }
             _ => None,
         };
         if scalar.is_some() {
@@ -613,9 +664,9 @@ impl Types {
     /// `ty`'s size in bytes.
     pub fn size(&self, ty: &Ty) -> u32 {
         match ty {
-            Ty::U8 => 1,
-            Ty::U16 => 2,
-            Ty::U32 | Ty::Ptr(_) => 4,
+            Ty::U8 | Ty::I8 => 1,
+            Ty::U16 | Ty::I16 => 2,
+            Ty::U32 | Ty::I32 | Ty::Ptr(_) => 4,
             Ty::Array(e, n) => self.size(e).saturating_mul(*n),
             Ty::Named(n) => self.defs.get(n).map_or(0, |d| d.size),
             Ty::Bytes(n) => *n,
@@ -843,7 +894,7 @@ impl Types {
         bits: Option<(u32, u32)>,
     ) -> Option<(Vec<Step>, Ty)> {
         match ty {
-            Ty::U8 | Ty::U16 | Ty::U32 | Ty::Ptr(_) => {
+            Ty::U8 | Ty::U16 | Ty::U32 | Ty::I8 | Ty::I16 | Ty::I32 | Ty::Ptr(_) => {
                 (off == 0 && w == self.size(ty)).then(|| (Vec::new(), ty.clone()))
             }
             Ty::Bytes(_) => None,
@@ -1045,8 +1096,8 @@ impl Types {
         }
     }
 
-    /// The array an index scaled by `s` steps through at `off` into `ty`
-    /// (`docs/mod-view-design.md`, gap 5): the steps to it, its element
+    /// The array an index scaled by `s` steps through at `off` into `ty`:
+    /// the steps to it, its element
     /// type, the element `off` falls in and the offset into that element.
     /// On the way, arrays of other element sizes and fields are walked at
     /// `off`; the outermost array of `s`-byte elements is the one.
@@ -1145,6 +1196,9 @@ impl Types {
             Ty::U8 => quote!(u8),
             Ty::U16 => quote!(u16),
             Ty::U32 => quote!(u32),
+            Ty::I8 => quote!(i8),
+            Ty::I16 => quote!(i16),
+            Ty::I32 => quote!(i32),
             Ty::Ptr(t) => {
                 let t = self.rust(t);
                 quote!(Ptr<#t>)
@@ -1198,8 +1252,7 @@ impl Types {
         let io = crate::io_regs::consts();
         quote! {
             /// The source map's typed data as `Ptr<T>`s and its structs and
-            /// unions as marker types, each field an accessor
-            /// (`docs/mod-view-design.md`, the spike's gap 6), and the
+            /// unions as marker types, each field an accessor, and the
             /// GBA's I/O registers ([`crate::io_regs`]).
             #[allow(non_upper_case_globals, non_camel_case_types, non_snake_case)]
             pub mod globals {
@@ -1366,10 +1419,29 @@ fields = [
     fn the_objects_at_an_offset_run_outermost_first() {
         let t = Types::new(&map());
         let task = t.of_c("struct Task").unwrap();
-        let s16x16 = Ty::Array(Box::new(Ty::U16), 16);
-        assert_eq!(t.objects_at(&task, 8), vec![s16x16.clone(), Ty::U16]);
+        let s16x16 = Ty::Array(Box::new(Ty::I16), 16);
+        assert_eq!(t.objects_at(&task, 8), vec![s16x16.clone(), Ty::I16]);
         assert_eq!(t.objects_at(&task, 0), vec![task.clone(), Ty::U32]);
         assert_eq!(t.objects_at(&task, 9), Vec::<Ty>::new());
+    }
+
+    #[test]
+    fn a_merged_access_covers_a_run_of_whole_fields() {
+        let t = Types::new(&map());
+        let task = t.of_c("struct Task").unwrap();
+        let d = |i| vec![Step::Field("data".into()), Step::Idx(i)];
+        // One word over data[2] and data[3]: both, in order.
+        assert_eq!(
+            t.scalars_at(&task, 12, 4),
+            Some(vec![(0, 2, d(2)), (2, 2, d(3))])
+        );
+        // One field is no run; next's byte and the padding after it, none.
+        assert_eq!(t.scalars_at(&task, 8, 2), None);
+        assert_eq!(t.scalars_at(&task, 6, 2), None);
+        assert_eq!(t.scalars_at(&task, 4, 4), None);
+        // Bitfields' bytes are no field.
+        let obj = t.of_c("struct Obj").unwrap();
+        assert_eq!(t.scalars_at(&obj, 0, 4), None);
     }
 
     #[test]
@@ -1518,7 +1590,7 @@ fields = [
             t.array_at(&tasks, 48, 2),
             Some((
                 vec![Step::Idx(1), Step::Field("data".into())],
-                Ty::U16,
+                Ty::I16,
                 0,
                 0
             ))
@@ -1617,7 +1689,7 @@ fields = [
             "pub const gSavePtr : Ptr < Ptr < Save > >",
             "pub enum Task { }",
             "const SIZE : u32 = 40 ;",
-            "pub const fn data (self) -> Ptr < [u16 ; 16] > { self . field (8) }",
+            "pub const fn data (self) -> Ptr < [i16 ; 16] > { self . field (8) }",
             "pub const fn dir (self) -> Ptr < Bits < u8 , 0 , 4 > > { self . field (0) }",
             "pub const fn type_ (self) -> Ptr < u8 > { self . field (3) }",
         ] {

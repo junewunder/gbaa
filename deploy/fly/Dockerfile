@@ -1,5 +1,5 @@
-# gbaa-server on fly.io (deploy/fly/fly.toml; docs/tools/commands.md,
-# "fly-deploy"). Built from the repo root: only the relay crate compiles
+# gbaa-server on fly.io (deploy/fly/fly.toml; the justfile's
+# fly-deploy). Built from the repo root: only the relay crate compiles
 # (and runtime, for the wireless radio's relay::radio), but cargo needs
 # the whole workspace's manifests.
 FROM rust:1-bookworm AS build

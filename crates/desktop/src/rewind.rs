@@ -16,7 +16,7 @@ use crate::DesktopMachine;
 use std::collections::VecDeque;
 
 /// The default cap on what rewind keeps, in MB: a few minutes of most
-/// games (docs/tools/commands.md has the measured rates), and a small
+/// games (headless `--rewind` prints the rate: `rewind: … MB a minute`), and a small
 /// share of the Steam Deck's 16 GB.
 pub const DEFAULT_MB: usize = 256;
 

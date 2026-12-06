@@ -44,7 +44,7 @@ impl Speaker for Ear {
     }
 }
 
-/// The menu presses of docs/research/multiplayer.md's Kirby runs (both
+/// The menu presses of the netplay Kirby runs (both
 /// pick a file, Start Game, Multi Player; seat 0, the parent, starts the
 /// game), then seat 1 jumps (A for 10 frames every 60) or not.
 fn keys(seat: usize, f: u32, jump: bool) -> u16 {

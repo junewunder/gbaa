@@ -1,6 +1,6 @@
 //! Breakpoints and watchpoints, in the interpreter only: compiled code has
 //! no instruction boundary to stop at, and its stores go straight to the
-//! [`Bus`] (docs/research/lua-scripting.md, "Can't, or costs"). A front end
+//! [`Bus`] (docs/research/lua-scripting.md, "What can't map onto a recompiled build"). A front end
 //! that has a point set runs frames with [`Machine::run_frame_debug`]
 //! instead, as mGBA's debugger does: a [`Debugger`] sees each instruction
 //! before it runs and, while it is [`Debugger::watching`], every load and

@@ -28,8 +28,7 @@ tracked may hold:
 (`$GBAA_DATA/leak-words.txt`, not in git). It only knows what it's told:
 when a new private name appears, add it there.
 
-Design lives in `docs/`: `decisions.md` (settled), `open-decisions.md`
-(still open), `risks.md`, `references.md`, `ideas.md` (wishes not yet planned). Never commit ROMs or test ROM
+Design lives in `docs/`: `decisions.md` (settled), `references.md`, `ideas.md` (wishes not yet planned). Never commit ROMs or test ROM
 binaries; link them from outside the repo.
 
 ## Layout and commands
@@ -61,8 +60,10 @@ are game-derived: `mods/<game>/holes.toml`). Generated code goes in
 - Everything else (the scored checks `sst`, `sst-ir`, `gba-tests`,
   `armwrestler`, `disc-*`, `jt-score`; agb builds; `gbaa-desktop`; codegen,
   `recompile*` and `first-frame`; sound and `audio-*`; `mgba-diff` and
-  `mgba-oracle`) is in `docs/tools/commands.md`. Read the entry before
-  running or changing one.
+  `mgba-oracle`): each recipe's justfile comment (`just --list`) and its
+  binary's `--help` or module doc are the reference; read them before
+  running or changing one. `docs/tools/commands.md` holds the conventions
+  they share.
 - Comparing across games or programs: `just holes-all`, `just lift-metrics`.
 
 ## Factory

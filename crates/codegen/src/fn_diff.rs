@@ -9,6 +9,12 @@
 //! transformation switched from its default, then the readable form of the
 //! picks, then the reference with one byte of one function's code changed, which the runs must catch
 //! (gbarecomp's injected-fault gate, `docs/research/codegen-validation.md`).
+//! A new transformation adds a `Config` field and a line to [`configs`].
+//!
+//! Every form dispatches at the reference's keys only: v1 with every block
+//! start a key ran compiled where the reference resumes in the
+//! interpreter, which ticks per instruction, so the two differed in ticks
+//! alone (191 runs apart, 2026-10-25).
 
 use crate::emit::{GENERATED, PACKAGE, build_all, lib_head, pretty, write_if_changed};
 use crate::func::{Clock, Config, Ctx, Func, build_func};
@@ -29,14 +35,14 @@ pub struct Opts {
     /// Functions a pick may need compiled with it (itself and every
     /// function it calls, directly or not), at most.
     pub max_closure: usize,
-    /// Hand-written forms of some functions (the readable-form spike,
-    /// `docs/mod-view-design.md`): a file of `f_<key>` fns, and their keys.
+    /// Hand-written forms of some functions (the readable-form spike):
+    /// a file of `f_<key>` fns, and their keys.
     /// Then only these are picked, and a `hand` form compiles the file in
     /// place of their generated code. One never entered in the run
     /// borrows the first recorded state, its entry changed.
     pub hand: Option<(std::path::PathBuf, BTreeSet<u32>)>,
-    /// The source map the readable form is printed named and typed from
-    /// (`docs/mod-view-design.md`), if any.
+    /// The source map the readable form is printed named and typed from,
+    /// if any.
     pub names: Option<crate::names::SourceMap>,
 }
 
@@ -340,7 +346,7 @@ pub fn write(
         }
         forms.push((n.to_string(), module(&c, None)));
     }
-    // The readable form (`docs/mod-view-design.md`): the picks on the
+    // The readable form: the picks on the
     // readable list, their callees as the reference prints them.
     let picked: BTreeSet<u32> = picks.keys().copied().collect();
     let mut c = Ctx::new(rom, disc);

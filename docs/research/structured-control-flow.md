@@ -2,13 +2,12 @@
 
 One of the four literature reviews behind the structured codegen design (unit
 `structured/lit-control-flow`, for `structured/design`; phase 2 of the plan
-of 2026-10-21 in [open-decisions.md](../open-decisions.md)). The question is
+of 2026-10-21). The question is
 how to turn each guest function's CFG into Rust `if`, `loop`, labeled blocks
 and `match`, with no goto, while the frame hash still matches the
 interpreter exactly. Researched 2026-10-24 on quack. The sources were read in
 their primary form: the papers' PDFs and the tools' source trees at the
-commits given under "Sources". Every source is also listed in
-[references.md](../references.md).
+commits given under "Sources".
 
 ## Summary
 
@@ -48,15 +47,10 @@ commits given under "Sources". Every source is also listed in
   any block after an IRQ, a frame end or an indirect call unwinds the host
   stack. Every algorithm reviewed assumes one entry. Put a virtual entry
   above all those block starts and nearly every loop becomes irreducible, so
-  a structurer degenerates back to v1. The workable design:
-  - the structured body runs when the function is called at its entry key;
-  - any other key runs v1's `loop { match }` body, kept as the resume path;
-  - fewer unwinds mean fewer resumes, so the slow path gets rarer. Candidate
-    changes: indirect calls and tail calls through `dispatch::call`, and IRQs
-    taken without unwinding.
-
-  This doubles the code until something else shrinks it, so it is the main
-  cost `structured/design` has to weigh.
+  a structurer degenerates back to v1. So the structured body runs only
+  from the function's entry, and decision 9 makes resumes rare enough to
+  run in the interpreter: tail and indirect calls settle at the call site,
+  and IRQs run inside the tick without unwinding.
 - **Loops with several exits cost nothing in Rust.** 17–36% of loops have
   exits to two or more blocks. Labeled `break` reaches any enclosing block,
   so Ramsey handles them with no flag variable. Phoenix, Cifuentes and DREAM
@@ -77,68 +71,10 @@ commits given under "Sources". Every source is also listed in
   directly (rust-lang/rust #132306), but it is nightly-only and marked
   incomplete, and we build on stable.
 
-## What we start from
+## Does LLVM already do it?
 
-### The code
-
-`crates/codegen` emits one Rust fn per guest function, `fn(&mut M, pc: u32)
--> Flow`, whose body is `loop { match pc { … _ => return Flow::Jump(pc) } }`
-([codegen-design.md](../codegen-design.md), decision 8). What a structurer
-has to keep:
-
-- **The invariant: all guest state is in `Machine` at every block
-  boundary.** Registers are in `cpu.r[]`, flags in the CPSR. A Rust frame
-  holds nothing but `pc`. So *which Rust code runs the next block doesn't
-  matter*, only that the right block runs next. Structuring changes which
-  Rust code that is, and nothing else. This review assumes registers stay in
-  `Machine`; locals are the registers review's topic (`structured/lit-registers`).
-- **Blocks are superblocks with side exits.** A guarded exit mid-block is
-  `if g { …; pc = K; if rt::tick(m, n) { return Flow::Jump(pc) } continue; }`
-  (the generated `f_0800dd1d` above, in `out/pokemon-emerald-version`). `g`
-  is a `bool` local computed once, before the branch, from the flags the IR
-  just set. Every edge has its own tick with its own static cycle count,
-  plus `rt::fetch` for the region's wait states.
-- **The CFG's edges** come from `func::successors`:
-  - static targets;
-  - a call's return site (a call is an edge to the block after it);
-  - a resolved jump table's targets;
-  - a `swi`'s continuation.
-
-  Everything else (returns, tail calls, unresolved or foreign jumps) returns
-  `Flow::Jump`, which is already structured: `return` leaves every loop.
-- **Every block start is enterable.**
-  - Return sites are re-entered by the dispatcher after an unwind.
-  - Table targets are dispatch keys.
-  - When `tick` reports a yield, the whole host stack unwinds with `pc` at
-    the next block. So *any* block can be where a function is re-entered,
-    after an IRQ, a halt or a frame end. Each caller up the guest stack is
-    then re-entered at its return site.
-  - Indirect calls and tail calls unwind the same way (v1's defaults).
-- **IWRAM overlays** check their guard (`rt::overlay_valid`) in each block's
-  arm, and a block may have patched variants (decision 7). Emerald has 97
-  overlays (block versions) in 9 functions.
-
-### What "exact" asks of a structurer
-
-The unit's list, item by item. A technique stays exact if it does what the
-"Holds if" column says:
-
-| Concern | Holds if |
-|---|---|
-| Every flag a later instruction may read | Block bodies are untouched. Flag liveness already runs over the function's static edges (decision 9), and structuring adds no edge and removes none. |
-| Cycle counts and tick points | Every CFG edge keeps its own `rt::tick(m, n)` and its yield `return`. Nothing merges two edges' ticks, and no new tick is added. |
-| I/O order | Each block's code runs once per visit, in order. No condition is evaluated again: a guard is a `bool` local, so a re-test reads the local, never the bus or the CPSR. |
-| IRQs | A yield returns the next block's key, as now. Re-entry at that key must reach the right block (the multiple-entries problem below). |
-| Self-patching RAM code | Overlay functions keep v1's form, with a guard in each arm. Structuring them would need a guard at each structured block, which is possible but buys little for about a hundred blocks. |
-| The interpreter fallback | Any key a function doesn't own still returns `Flow::Jump`. A jump table keeps its `_` arm. |
-
-Most techniques below are exact by this table or easily made so. Two
-things separate them: whether they re-evaluate conditions or duplicate code
-(both are exact only with care, and duplication costs build memory, the
-thing phase 1 fought), and how they treat multiple entries.
-
-### Does LLVM already do it?
-
+v1 codegen ([codegen-design.md](../codegen-design.md), decision 8) emits
+one Rust fn per guest function whose body is `loop { match pc { … } }`.
 If LLVM's jump threading turned every `pc = CONST; continue` into a direct
 branch, structuring would buy only compile-time effects. It doesn't, at
 least not reliably. I checked the Emerald binary built on 2026-10-22
@@ -233,17 +169,12 @@ More from the same runs:
     These numbers are upper bounds: case targets only the switch reaches go
     inline in their arms and nest nothing.
   - p99 is 8–18 on every ROM, which is no problem for rustc.
-- **One known gap:** one function each in pokeemerald_modern, Rogue and
-  Imperium has a block that codegen built but that `successors` doesn't
-  reach from the entry. In pokeemerald_modern it is Anim_FourPetal's
-  `0x0816135f`. The survey leaves that block out and lists it. It is for
-  `structured/cfg-stats` to explain, since an unreachable block can't be
-  placed in a structured body (it would stay resume-only).
-
 ## The techniques
 
 Each entry says what the technique does, whether it can stay exact for us
-(the table above), and what it would cost.
+(decision 9's rule: every edge keeps v1's flag writes, cycles, tick and
+yield; nothing re-evaluates a condition against guest state), and what it
+would cost.
 
 ### Relooper (Zakai 2011; Binaryen)
 
@@ -515,37 +446,22 @@ any block. The two options they would suggest both fail:
 - **Splitting per resume point** (rooting a copy of the function at each
   one) multiplies the code by the number of return sites.
 
-What works is to serve the two kinds of entry with two bodies:
-
-- **Called at its entry key** (every Rust call from another function, and a
-  dispatcher call of a function's entry): the structured body.
-- **Any other key** (a resume after an unwind, a jump-table target reached
-  through the dispatcher): v1's `loop { match }` body, unchanged.
-
-A resumed call finishes its current invocation in the v1 body, then returns
-as usual. The next call of that function is structured again. By the
-invariant, both bodies are correct from any block boundary, so a function
-may even move from one to the other. One case doesn't end: a function that
-never returns, such as a main loop resumed after every frame, stays in v1
-for good. What decides how much code runs in the slow body is how often we
-unwind. Today that is every IRQ, halt and frame end, every indirect call and
-every tail call (codegen-design.md, "Defaults taken"). Each of those can be
-made not to unwind without changing guest-visible state, because the same
-blocks run with the same ticks:
+So the two kinds of entry are served apart: called at its entry key
+(every Rust call from another function, and a dispatcher call of a
+function's entry), a function runs its structured body; any other key (a
+resume after an unwind, a jump-table target reached through the
+dispatcher) runs elsewhere. Decision 9 sends those to the interpreter
+until the next entry; the alternative was a second, v1 body per
+function, about twice the code and so twice the rustc memory. Either
+way, how much runs off the structured body depends on how often we
+unwind, and each unwind can be avoided without changing guest-visible
+state, because the same blocks run with the same ticks:
 
 - an indirect call through `dispatch::call`, as stub calls already are;
 - a tail call returned to the caller's own trampoline rather than to the
   dispatcher;
 - an IRQ taken by a nested dispatcher inside `tick`;
 - a frame end that parks the run thread rather than unwinding it.
-
-All of those are `structured/design`'s to weigh, with dispatcher counts from
-a real run. The cost of two bodies is about twice the code, so twice the
-rustc memory, which phase 1 just halved. Possible mitigations: emit the
-resume body only for functions that have a non-entry key in the dispatch
-table *and* are seen resumed in a recompile-time run (as `variants.rs`
-runs the ROM), and let the rest resume through the interpreter until
-their next call.
 
 ### Loops with several exits
 
@@ -558,9 +474,8 @@ They cost nothing, need no variable, and re-evaluate nothing.
 
 ### Switches from jump tables
 
-Recovery is settled: value-set analysis resolves 675 of 676 agbcc tables
-and 583 of 617 modern-GCC ones exactly, with no wrong target (decision 5c,
-[jump-tables.md](jump-tables.md)). Cifuentes and Van Emmerik's normal forms
+Recovery is settled: value-set analysis resolves the tables (decision 5c,
+[jump-tables.md](jump-tables.md); `just jt-score` prints how many). Cifuentes and Van Emmerik's normal forms
 and Ghidra's `jumptable.cc` are the same idea by slicing. What structuring
 adds is the emission:
 
@@ -598,7 +513,8 @@ For `structured/design`:
    calls, IRQs and frame ends that don't unwind would make resumes rare
    enough to emit the resume body lazily or let the interpreter take them.
    This is the one place where the design has a real choice to make; the
-   rest follows from the sources.
+   rest follows from the sources. (Decision 9 chose one body, with
+   resumes in the interpreter.)
 4. **No technique that re-evaluates a condition or duplicates a block**
    (DREAM's repeated conditions and exit cascades, SAILR's
    deoptimizations, rev.ng's combing). The first is exact only with a
@@ -687,7 +603,7 @@ is the only measurement for our ROMs.
 ## Reproducing
 
 ```text
-just cfg-survey "$HOME/ROMs/gba/Pokemon - Emerald Version.gba" "$GBAA_DATA/truth/pokeemerald.funcs.tsv"
+just cfg-survey EMERALD.gba "$GBAA_DATA/truth/pokeemerald.funcs.tsv"
 just cfg-survey "$GBAA_DATA/src/pokeemerald/pokeemerald_modern.gba" "$GBAA_DATA/truth/pokeemerald_modern.funcs.tsv"
 just cfg-survey ROM            # any other ROM, unnamed
 ```

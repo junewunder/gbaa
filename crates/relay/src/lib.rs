@@ -2,7 +2,7 @@
 //! code that seat the players and pass their datagrams on, knowing nothing
 //! about the game. Build IDs are opaque bytes the server compares; frames,
 //! inputs, states and hashes are the clients' business, inside the
-//! payloads. See docs/research/multiplayer.md, "Relay server". The one
+//! payloads. See docs/research/multiplayer.md, "Relay prototype". The one
 //! exception is the wireless adapter's [`radio`]: a room's radio is on the
 //! server, so each player runs only their own console.
 

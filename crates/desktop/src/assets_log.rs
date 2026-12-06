@@ -1,8 +1,6 @@
-//! The load and use logs (assets/load-log, docs/asset-extraction-design.md,
-//! Recording): `--assets-log DIR` in a `provenance` build writes, along a
+//! The load and use logs (assets/load-log): `--assets-log DIR` in a `provenance` build writes, along a
 //! headless run (and `--extract DIR`, windowed or not, into a session
-//! folder under DIR, docs/asset-extraction-design.md, Extract while
-//! playing),
+//! folder under DIR),
 //!
 //! - `loads.tsv`: each load [`runtime::prov`] logged (a BIOS decompression,
 //!   `CpuSet`, `CpuFastSet` or DMA whose source traces to ROM), with its

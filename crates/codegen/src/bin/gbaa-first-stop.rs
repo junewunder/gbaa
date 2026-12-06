@@ -245,7 +245,7 @@ fn first_stop(a: &Args) -> Result<(), String> {
         }
         Run::of(a.frames, &run(&bin, a, &a.out.join("first-stop.log"))?)
     };
-    r.commit = analysis::numbers_doc::commit();
+    r.commit = analysis::stamp::commit();
     let with_run = r.write_metrics(&metrics).map_err(bad_metrics)?;
     write(&metrics_path, with_run)?;
     write(&report_path, r.write_report(&report))?;

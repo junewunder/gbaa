@@ -1,5 +1,5 @@
 //! m4a's instruments (docs/asset-extraction-design.md, "Samples and
-//! voicegroups"): voicegroups (tables of 12-byte `ToneData`), the
+//! soundfonts"): voicegroups (tables of 12-byte `ToneData`), the
 //! direct-sound `WaveData` they play (to WAV, DPCM decoded), programmable
 //! waves (to `.pcm`), and a soundfont of each voicegroup.
 //!

@@ -1,5 +1,5 @@
-//! gbaa test ROM for the stage-A lifter (native/lift-bios-region;
-//! docs/native-stage-b.md, "The first game"): loads from the BIOS region
+//! gbaa test ROM for the stage-A lifter (native/lift-bios-region):
+//! loads from the BIOS region
 //! read its protection latch, the last opcode fetched from the BIOS, and
 //! stores there go nowhere. m4a's `SoundInit` starts a DMA from address 0,
 //! which reads it; the play build moves the latch as its BIOS runs

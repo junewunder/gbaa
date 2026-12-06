@@ -1,7 +1,6 @@
-//! Compare trees printed as a `match` (unit `native/lift-switch-match`;
-//! `docs/research/llm-pilot.md`'s pattern list). agbcc compiles a small
-//! switch as a binary search of `cmp`/`beq`/`bgt` on one register: in the
-//! IR, a run of guarded exits at a block's end, each taken on the flags of
+//! Compare trees printed as a `match` (unit `native/lift-switch-match`).
+//! agbcc compiles a small switch as a binary search of `cmp`/`beq`/`bgt`
+//! on one register: in the IR, a run of guarded exits at a block's end, each taken on the flags of
 //! one compare of the same value against a constant, and the block a
 //! branch leads to may go on comparing it. [`run`] finds such a run in a
 //! block; [`arms`] gives each leaf of a tree of runs the values of the

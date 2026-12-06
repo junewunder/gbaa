@@ -4,8 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-# fn-diff for native functions (docs/native-port-design.md, "The check
-# build"; unit native/emerald-ten): hand-lifted native Rust run from the
+# fn-diff for native functions (unit native/emerald-ten): hand-lifted native Rust run from the
 # play build's recorded entry states, its RAM, I/O and result compared
 # with the play build's run of the same function. The library is the
 # harness and knows no game; a game's functions are a binary that gives

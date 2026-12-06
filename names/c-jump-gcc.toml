@@ -1,9 +1,9 @@
-# Names for c-jump-gcc.gba, from pret's symbols in c-jump-gcc.elf.
-# Written by `just pret-names` (crates/pret-names). Don't edit.
+# Names for c-jump-gcc.gba (c/jump/, built by `just c-tests`), from its ELF's symbols and DWARF.
+# Written by `just c-names` (crates/pret-names). Don't edit.
 
 [map]
 rom_sha1 = "086af4b64aab88f2d60cf8c9375fe91bd0965fdd"
-source = "c-jump-gcc.elf"
+source = "gbaa c/jump/ (c-jump-gcc.elf, just c-tests)"
 format = 1
 #
 # Keys are codegen's function keys (bit 0 set = Thumb; an IWRAM copy's
@@ -276,4 +276,5 @@ format = 1
 # #define families of pret's include/constants/ that a field takes, by
 # the prefix its name spells (`optionsTextSpeed`: OPTIONS_TEXT_SPEED_*),
 # and enums a field or global takes by its type (`GameMode`):
-# each value's one name, the fields, as `type.field`, and the globals.
+# each value's one name, the fields, as `type.field`, the globals,
+# and the parameters pret's calls pass them to, as `function:index`.

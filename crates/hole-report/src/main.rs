@@ -1405,7 +1405,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: gbaa-holes ROM [--holes FILE] [--flow] [--frames N] [--press KEY@F | KEY@F-G/E]... [--cover FILE [--update]] [--no-summaries] [--no-run-roots] [--show N] [--line FILE]\n       gbaa-holes --corpus FILE --roms DIR [--out DIR] [--against DIR] [--only NAME]... [--cover] [--write-doc FILE] [flags above...]\n       gbaa-holes --corpus FILE --from DIR [--write-doc FILE]\n       gbaa-holes --nightly FILE --roms DIR [--out DIR] [--against DIR] [--only NAME]... [--skip STEP]... [--step-minutes N]"
+        "usage: gbaa-holes ROM [--holes FILE] [--flow] [--frames N] [--press KEY@F | KEY@F-G/E]... [--cover FILE [--update]] [--no-summaries] [--no-run-roots] [--show N] [--line FILE]\n       gbaa-holes --corpus FILE --roms DIR [--out DIR] [--against DIR] [--only NAME]... [--cover] [flags above...]\n       gbaa-holes --corpus FILE --from DIR\n       gbaa-holes --nightly FILE --roms DIR [--out DIR] [--against DIR] [--only NAME]... [--skip STEP]... [--step-minutes N]"
     );
     ExitCode::from(2)
 }

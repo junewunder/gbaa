@@ -1,5 +1,5 @@
-//! What a session's peers share (`docs/research/multiplayer.md`, "A
-//! session"): seat 0's settings, the errors, what a turn did, and how
+//! What a session's peers share (`docs/research/multiplayer.md`,
+//! "Recommended: the layers"): seat 0's settings, the errors, what a turn did, and how
 //! often the consoles are hashed. The session itself is [`crate::Rollback`].
 //!
 //! **Start.** Every peer holds the whole [`crate::Console`] but has only

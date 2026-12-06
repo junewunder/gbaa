@@ -1,6 +1,6 @@
 # Metroid: Zero Mission (USA): reset, Start through the intro and the title, a new game in file A on
 # Normal, the opening text, and the first room of Brinstar: run right, jump, run left, shoot. The native
-# check's first game (native/metroid-native-check, docs/native-stage-b.md, "The first game"): the stage-A
+# check's first game (native/metroid-native-check): the stage-A
 # lift (`just lift … --name metroid`) against the play build at --timing native, by route-check --native.
 # Each checkpoint's hash is what mGBA 0.10.5 draws (mgba-dump, 2026-11-08) and our exact interpreter too;
 # checked by eye.

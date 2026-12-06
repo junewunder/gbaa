@@ -1,5 +1,4 @@
-//! The `#define` families a struct field takes (mod/value-names;
-//! `docs/mod-view-design.md`, "Value names"): pret's constants headers
+//! The `#define` families a struct field takes (mod/value-names): pret's constants headers
 //! read for `#define NAME <number>` lines, and each scalar field of the
 //! DWARF's types matched to the family its name spells in pret's style
 //! (`optionsTextSpeed` takes `OPTIONS_TEXT_SPEED_*`) where pret's source
@@ -556,6 +555,17 @@ pub fn dwarf_enums(types: &BTreeMap<String, Layout>) -> Vec<Enum> {
 /// name, where no DWARF gives it (mzm's `extern GameMode gMainGameMode;`).
 pub fn read_externs(src: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
+    for text in headers(src) {
+        for (n, t) in externs_in(&text) {
+            out.entry(n).or_insert(t);
+        }
+    }
+    out
+}
+
+/// The text of each `.h` file of `src`'s `include/`, at any depth.
+fn headers(src: &Path) -> Vec<String> {
+    let mut out = Vec::new();
     let mut dirs = vec![src.join("include")];
     while let Some(d) = dirs.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else {
@@ -569,11 +579,65 @@ pub fn read_externs(src: &Path) -> BTreeMap<String, String> {
             } else if p.extension().is_some_and(|x| x == "h")
                 && let Ok(text) = std::fs::read_to_string(&p)
             {
-                for (n, t) in externs_in(&text) {
-                    out.entry(n).or_insert(t);
-                }
+                out.push(text);
             }
         }
+    }
+    out
+}
+
+/// Each function prototype `src`'s `include/` headers declare, by name
+/// (the first header's, at any depth): pret's `u32 GetMonData2(struct
+/// Pokemon *mon, s32 field);`, the form of `GetMonData` its two-argument
+/// calls take (readable/lift-proto-two-forms).
+pub fn read_protos(src: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for text in headers(src) {
+        for (n, p) in protos_in(&text) {
+            out.entry(n).or_insert(p);
+        }
+    }
+    out
+}
+
+/// [`read_protos`] of one header's `text`: one-line declarations
+/// `<type words> name(<params>);` (an `extern` dropped), the prototype
+/// without its `;`, by name. A function pointer, a macro and a call aren't
+/// one.
+pub fn protos_in(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for l in uncommented(text).lines() {
+        let l = l.trim();
+        let l = l.strip_prefix("extern ").unwrap_or(l).trim();
+        let Some(decl) = l.strip_suffix(';').map(str::trim) else {
+            continue;
+        };
+        let (Some(open), true) = (decl.find('('), decl.ends_with(')')) else {
+            continue;
+        };
+        if decl.starts_with('#') || decl[open..].matches('(').count() != 1 {
+            continue;
+        }
+        let words: Vec<&str> = decl[..open].split_whitespace().collect();
+        let ident = |w: &str| {
+            let w = w.trim_start_matches('*');
+            !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let keyword = |w: &str| matches!(w, "return" | "typedef" | "else" | "case" | "goto");
+        if words.len() < 2 || !words.iter().all(|w| ident(w) || *w == "*") {
+            continue;
+        }
+        if words.iter().any(|w| keyword(w)) {
+            continue;
+        }
+        let name = words.last().unwrap().trim_start_matches('*');
+        if name.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        out.push((
+            name.to_string(),
+            decl.split_whitespace().collect::<Vec<_>>().join(" "),
+        ));
     }
     out
 }

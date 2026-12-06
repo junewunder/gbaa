@@ -447,7 +447,7 @@ pub fn main(args: &[String]) -> ExitCode {
         games.retain(|g| only.contains(&g.name));
     }
     let root = PathBuf::from("out/nightly");
-    let date = analysis::numbers_doc::date(std::time::SystemTime::now());
+    let date = analysis::stamp::date(std::time::SystemTime::now());
     let out = out.unwrap_or_else(|| default_out(&root, &date));
     let against = against.or_else(|| {
         runs(&root)
@@ -474,7 +474,7 @@ pub fn main(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     let mut night = Night {
-        commit: analysis::numbers_doc::commit(),
+        commit: analysis::stamp::commit(),
         date,
         against: against
             .as_ref()

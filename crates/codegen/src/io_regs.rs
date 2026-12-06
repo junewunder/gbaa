@@ -1,5 +1,4 @@
-//! The GBA's I/O registers by name, for the readable form
-//! (`docs/mod-view-design.md`, "The readable form"): an access at a
+//! The GBA's I/O registers by name, for the readable form: an access at a
 //! constant address in I/O space prints as pret's `REG_*` name of its
 //! width (`REG_TM1CNT_L`, a `Ptr<u16>`), not `Ptr::<u16>::at(0x400_0104)`.
 //!

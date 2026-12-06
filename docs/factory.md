@@ -1,51 +1,51 @@
 # gbaa: the factory
 
 The standing spec. `tracker/` holds state, questions and decisions (through
-the tracker CLI), and this file holds what doesn't change from unit to unit. Replace
-every fill-in placeholder before the first unattended run (`just loop` refuses
-until then), and keep it short: rules here, each with a pointer; how a tool
-works goes in `docs/tools/<tool>.md` (`just lint` caps this file at 4,000
-words). A loop session gets "The loop" below in its prompt (keep that
-heading), with any section whose heading ends "(every session)", and looks
-up the rest when its unit needs a rule.
+the tracker CLI), and this file holds what doesn't change from unit to unit:
+rules, each with a pointer (`just lint` caps it at 4,000 words). A loop
+session gets "The loop" below in its prompt (keep that heading), with any
+section whose heading ends "(every session)", and looks up the rest when its
+unit needs a rule.
 
 ## Goal
 
 gbaa recompiles Game Boy Advance ROMs to Rust and runs them on its own
 runtime. The goal is **every GBA game**: each ROM recompiles, and the
 recompiled build draws and plays what mGBA does at the game's checkpoints,
-with almost all guest time in compiled code. Pokémon Emerald is the
-turning point where the factory ramps up, not the end. june supplies the
-ROMs (`~/ROMs/gba/`, read only); agents never download ROMs.
-Settled design: `docs/decisions.md`; what's still open takes its listed
-default (`docs/open-decisions.md`).
+with almost all guest time in compiled code. june supplies the ROMs (her ROM
+folder, `$GBAA_ROMS`, read only); agents never download ROMs.
+Settled design: `docs/decisions.md`.
 
 **The far line:** every GBA game recompiles and plays as mGBA does, from
 ROMs june supplies. The direction, not the finish.
-**The satisfied line** (june, 2026-10-21): june plays Pokémon Emerald
-romhacks (Emerald Rogue, Emerald Imperium) natively on a Steam Deck: a
-controller works, the game saves in-game and to save states, fast-forward
-and, if it can be done, rewind work, and it never feels like a janky
-emulation layer (steady frame pacing, clean audio, almost all time in
-compiled code). This is "done" for now; the far line is where it goes
-after.
-**Stretch, past the satisfied line** (june, 2026-10-21): builds for macOS
-and Windows too, with controller support on all three and remapping, global
-or per ROM. Choices made now (input library, config format) shouldn't rule
-these out. Both lines are provisional: each change goes here with what showed it.
-**Next, past the satisfied line** (june, 2026-10-21; met 2026-10-24 on quack):
-the three phases in `docs/open-decisions.md` ("Plan (2026-10-21, with
-june)"): lean codegen (done), then structured codegen that still matches
-exactly (the `structured` group, ending at june's gate), and only then more
-ROMs than Emerald. Don't start other games before that gate passes.
+
+**Current finish line** (june, 2026-11-28; the `readable` group):
+Emerald's native lift reads like pret's C, from general lifter rules.
+pret's names, types and prototypes are given; the lift's printing is what's
+judged. The goal is not a hand-made Rust Emerald: no Emerald-only rules,
+and Emerald stand-ins don't count as progress. The yardstick is
+`just pret-score`'s per-function count of machine leftovers against pret's
+C (register-named locals, sp arithmetic, raw-address loads and stores,
+labelled blocks, matches on code addresses, pointer copies, casts the C
+lacks), with no LLM judge for now. Rules are designed looking at Emerald
+only; Metroid is held out, scored but never read while designing a rule,
+and a rule that helps Emerald but not Metroid is overfitting. Both games'
+native route checks keep passing. Done when june passes the gate
+`readable/pass`: ten Emerald functions read beside pret's C, half of them
+picked at random. The bars for the counts are set with her from the first
+measurements (2026-11-29; `just pret-score` prints them, and the group's
+CI, `just pret-score-ci`, measures again each night).
+**After it:** names and types recovered from the lift alone, for games
+with no decomp, scored against pret with its names hidden. It's defined
+with june when `readable/pass` passes, not before: this line shows how to
+measure readability, and the next one's oracle depends on that.
 
 **Worth the tokens because:** the work is many similar, separately checkable steps (one screen feature,
 one test ROM, one game checkpoint), and mGBA judges each without june.
 
 ## The unit
 
-20–35 minutes of wall-clock, fixed cost at most half
-(`docs/factory-units.md` has the measurements). Four kinds:
+20–35 minutes of wall-clock, fixed cost at most half. Four kinds:
 - **two related screen features** with one test program covering both
   (windows + blending, affine backgrounds + affine sprites, mosaic + modes);
 - **one test ROM**, its result channel named in the unit;
@@ -53,6 +53,11 @@ one test ROM, one game checkpoint), and mGBA judges each without june.
   script, or from a save state) matches mGBA, recompiled equal to
   interpreted;
 - **the BIOS calls a target needs**, batched by target.
+Why that size: in the first trial units (2026-10-20), one PPU feature's
+fixed cost (orient, PR, check fixes, review, log) took 7–9 of its 10–13
+minutes, and one BIOS call alone is smaller still. The fresh-subagent
+review is the largest fixed cost and the one that earns it: it found a real
+bug or a false pass in 3 of the 4 trial PRs.
 Shared code several units need is a unit of its own that they need. A unit's
 detail names its display mode and result channel, the units it needs, the
 hook point it plugs into, and bus rules its tests will meet (byte writes to
@@ -65,22 +70,21 @@ evidence, for shared code, research and docs.
 
 **Inputs it may read:** the repo; `$GBAA_DATA` (default
 `~/.local/share/gbaa/`: test suites, mGBA's build, source copies, save
-states in `states/`); `~/ROMs/gba/` read only. Never june's own checkouts.
+states in `states/`); june's ROM folder, read only. Never june's own checkouts.
 **What it produces, and where:** code and tests in `crates/`, a
 route `units/<name>.toml` per ROM path (its checkpoints, one check;
-`docs/tools/commands.md`), agb test programs in `agb/<name>/`
+`crates/route-check/src/route.rs`), agb test programs in `agb/<name>/`
 (source only; builds go to `$GBAA_DATA/agb/`), docs in `docs/` (plan docs
-hold the plan: a unit's measured numbers go in the tracker or a generated
-`*.numbers.md`, and `docs/budgets.toml` caps their lines). Outputs go
+hold the plan: a unit's measured numbers go in its tracker evidence, never
+in a committed doc; the tool that measured them prints them again, and
+`docs/budgets.toml` caps the docs' lines). Outputs go
 in `out/units/<name>/`, generated crates in `out/<game>/`.
 
 ## The oracle
 
-What decides a unit is right. `just check` is the mechanical part and must pass
-before anything is marked `done`.
+What decides a unit is right. `just check` (AGENTS.md) is the mechanical
+part, the merge gate, and must pass before anything is marked `done`.
 
-- **`just check` runs:** fmt, clippy `-D warnings`, the workspace tests,
-  `check-nostd`, `rebuildable` and `native-check` (AGENTS.md). The merge gate.
 - **Beyond `just check`:** **mGBA is the oracle.** A checkpoint's
   expected hash is what mGBA draws (`just mgba-diff`), never one set by eye;
   `just unit <name>` clears the unit's outputs, then needs mGBA = our
@@ -89,6 +93,9 @@ before anything is marked `done`.
   `disc-pret` (both builds), `disc-agb` for `armv4t`/`analysis`;
   `first-frame`, `gba-tests`, `armwrestler`, `mgba-oracle` for `runtime`/
   `codegen`. Evidence cites the hashes, counts or pass lines they printed.
+- **A check starts from empty outputs** and decides by frame hash,
+  registers or counts: stale dumps read as results gave two false passes
+  in the trial units.
 - **Known noise:** none: runs are deterministic. A difference is a bug or a
   known mismatch, never noise; never rerun to make it go away.
 - **Lanes share `work/`:** `just check` never looks at `work/`: outputs
@@ -124,7 +131,7 @@ without judgement calls, it belongs in git.
 - **Written, so in git:** code, recipes, `units/*.toml`, `agb/<name>/` sources
   and their `SCENE.md`, docs, decisions, known-mismatch lines, committed
   seeds (decision 6).
-- **Inputs outside git, never rebuilt:** `~/ROMs/gba/` (june's, read only)
+- **Inputs outside git, never rebuilt:** june's ROM folder (read only)
   and save states in `$GBAA_DATA/states/` (made by playing or by cheats in
   mGBA; each is named in the `units/*.toml` that uses it and worth backing
   up).
@@ -145,9 +152,8 @@ without judgement calls, it belongs in git.
 
 ## Done and stopping
 
-- **The factory is done when:** june passes the Steam Deck gate
-  (`deck/play-gate`): the satisfied line, above. Every ROM june supplies is
-  the far line, for after.
+- **The factory is done when:** june passes `readable/pass`, the current
+  finish line, above. Every ROM june supplies is the far line, for after.
 - **Stop and report to the owner when:** a unit still going at ~3 hours stops,
   writes what it learned (`just note`) and is split into smaller units or
   asked about. Up to an hour or so is normal, not a sign of trouble (june,
@@ -161,10 +167,8 @@ without judgement calls, it belongs in git.
 - **Gates:** a unit of kind gate (`just tracker add-unit <id> --gate --title
   "Playtest Marth"`) holds back the units that need it, and what needs those,
   until the owner passes it (`just pass <id>`). Work that doesn't need it goes on.
-  Here: june looks (a) when Emerald's title screen runs recompiled in the
-  window, before gameplay checkpoints; (b) before any change to a settled
-  decision; (c) before a discovery or jump-table bar is lowered. (b) and (c)
-  go through `just ask`.
+  Here: june looks (a) before any change to a settled decision; (b) before
+  a discovery or jump-table bar is lowered. Both go through `just ask`.
 
 ## The loop
 
@@ -246,31 +250,38 @@ moves on to the next workable unit. Don't guess.
   queue for something that barely uses the CPU.
 - **Machines:** which machines run the factory, their lanes, accounts and
   what each can do are in `docs/machines.md`, and only there.
-- **Shared resources are locks.** Something only one unit may use at a time
-  on a machine (an editor, a device, the screen) is a resource in
-  `tracker/project.json`, and units that need it say so (`--uses <name>`).
-  A resource's `named_by` lists the words (regexes) that mean a unit needs
-  it, such as an editor's `["\\bPIE\\b", "just look"]`: a unit naming one in its
-  title, detail or probe without `--uses` gets a warning when it's filed and
-  from `just lint` (a warning only: it never fails a check).
-  A lane holds the resource for its session's life; the machine's other
-  lanes take other units meanwhile. This project has none yet.
-- **Display, devices, shared state:** headless runs need no display; the build lock
-  is shared by every lane: the recipes take it themselves
-  (`CARGO_BUILD_JOBS=6 scripts/build-lock`, the justfile's `lock`: three at once),
-  around the compile only. Never wrap `just` in it (a recipe taking it under
-  a caller holding it deadlocks); a bare `cargo build/test/clippy` takes it
-  the same way; generated or new harness binaries under `systemd-run --user
+- **Shared resources are locks:** something only one unit may use at a time
+  on a machine (an editor, a device, the screen) is a tracker resource that
+  units name with `--uses <name>`. This project has none yet.
+- **Generated and new harness binaries** run under `systemd-run --user
   --scope -q -p MemoryMax=3G -p MemorySwapMax=0` (6G known-heavy), with
-  `$$VAR` for systemd-run's own expansion; before a generated-crate build,
-  `free -g` available ≥ 4 + 3 GB (`build-recompiled` checks it). Local
-  experiments go in a scratch copy and scratch output folder
-  (`docs/factory-units.md`, "Resource rules").
+  `$$VAR` for systemd-run's own expansion; prove memory is small and flat on
+  a tiny input first (`/usr/bin/time -v`). Compiles take the build lock
+  (AGENTS.md). Local experiments (a stub, a sabotage run) go in a scratch
+  copy and a scratch output folder, never the worktree or the `out/` a
+  reviewer reads.
 - **GUI:** `--headless` wherever it suffices. A check that needs a real window
   (resize, fullscreen, menus, a pad) runs it in a private headless KWin through
   the `cu` CLI (`cu session`, the linux-computer-use skill), or in a container
   with its own X server; never on june's screen. Anything june must see or
   hear is a gate.
+- **Tools on the machines:**
+  - Looking at an image: `just view-image <path>`, then Read the copy it
+    prints. Never Read a full-size screenshot or frame dump.
+  - Comparing or measuring images: ImageMagick (`magick`, `compare`).
+    Pillow isn't installed system-wide: `uv run --no-project --with pillow
+    python3 script.py`. A check that stays in the repo goes in Rust
+    (`aw-check` and `route-check` read PNGs). Video and audio: `ffmpeg`,
+    `sox`. Containers: `podman`.
+  - A dependency's source: the cargo registry has two index folders, so a
+    `cd` into a glob is refused. Resolve the path first, then use it:
+    `d=$(ls -d ~/.cargo/registry/src/index.crates.io-*/sdl3-0.20* | tail -1); grep -n … "$d"/src`.
+  - Profiling: `perf` on quack (`perf record -g -- <cmd>`, then `perf
+    report --stdio`). It profiles your own processes without root
+    (`kernel.perf_event_paranoid` is 2), so no kernel symbols. Run it on a
+    release build under `just capped`.
+  - `gh issue view N --comments` prints nothing on an issue with no
+    comments: read issues with `--json`.
 - **Lists every unit adds to clash.** When each unit adds an entry somewhere
   (a registry, an import list, a table), prefer one file per entry, found by
   name (a folder the code scans), over one shared list: two branches adding

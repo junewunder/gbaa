@@ -337,6 +337,95 @@ fn a_callees_stack_arguments_escape() {
     assert!(!at(&fs[&1], -12).escapes());
 }
 
+/// A caller (1) writing a word at its sp and calling 9 (`edge` of its
+/// call), and 9 reading its entry sp by `callee` (a load, or with
+/// `store`, a store too).
+fn stack_arg_pair(edge: Edge, store: bool) -> Fns {
+    let mut b = B::default();
+    b.prologue();
+    let a = b.sp(0);
+    let x = b.k(5);
+    b.st(a, x);
+    let caller = func(1, vec![(1, b, edge)]);
+    let mut c = B::default();
+    let a = c.sp(0);
+    let v = c.ld(a);
+    if store {
+        c.st(a, v);
+    }
+    vec![caller, func(9, vec![(9, c, Edge::Return)])]
+}
+
+fn call9() -> Edge {
+    Edge::Call {
+        target: Some(9),
+        ret: 2,
+    }
+}
+
+/// [`frames_of`] with [`stack_params`] taken first.
+fn frames_params(fns: &Fns) -> (StackParams, BTreeMap<u32, Frame>) {
+    let fs: Vec<(u32, BTreeMap<u32, FBlock>)> = fns
+        .iter()
+        .map(|(e, bs)| {
+            let m = bs
+                .iter()
+                .map(|(k, insts, edge)| {
+                    (
+                        *k,
+                        FBlock {
+                            insts,
+                            edges: BTreeMap::from([(insts.len() - 1, edge.clone())]),
+                        },
+                    )
+                })
+                .collect();
+            (*e, m)
+        })
+        .collect();
+    let ps = stack_params(&[], &frames(&fs, &AllFour), |_| true);
+    let again = frames_with(&fs, &AllFour, &ps);
+    (ps, again)
+}
+
+#[test]
+fn a_callee_only_loading_its_stack_argument_takes_it_as_a_parameter() {
+    let (ps, fs) = frames_params(&stack_arg_pair(call9(), false));
+    assert_eq!(ps, StackParams::from([(9, vec![(0, 4)])]));
+    // The caller's slot is a local now: nothing of its frame escapes.
+    assert!(!at(&fs[&1], -16).escapes());
+    assert!(fs[&1].locals(&[]).iter().any(|l| l.lo == -16));
+    // The callee's load reads the parameter.
+    let ld = fs[&9]
+        .places
+        .keys()
+        .copied()
+        .next()
+        .expect("the callee's load");
+    assert_eq!(fs[&9].stack_param_at(&ps[&9], ld.0, ld.1), Some((0, 0, 4)));
+}
+
+#[test]
+fn a_callee_storing_to_its_callers_frame_takes_no_parameter() {
+    let (ps, fs) = frames_params(&stack_arg_pair(call9(), true));
+    assert!(ps.is_empty());
+    assert_eq!(kinds(&fs[&1], -16), vec![Kind::Args]);
+}
+
+#[test]
+fn a_tail_called_callee_takes_no_parameter() {
+    let (ps, _) = frames_params(&stack_arg_pair(Edge::Tail(Some(9)), false));
+    assert!(ps.is_empty());
+}
+
+#[test]
+fn a_callee_whose_address_is_taken_takes_no_parameter() {
+    let fns = stack_arg_pair(call9(), false);
+    let fs = frames_of(&fns);
+    assert!(stack_params(&9u32.to_le_bytes(), &fs, |_| true).is_empty());
+    assert!(stack_params(&[], &fs, |k| k != 9).is_empty());
+}
+
 #[test]
 fn an_address_passed_as_a_stack_argument_escapes() {
     // `f(1, 2, 3, 4, &x)`: the argument word at sp (-16) holds &x (-12),

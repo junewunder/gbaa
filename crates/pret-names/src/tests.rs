@@ -630,3 +630,55 @@ fn a_bitfield_straddling_its_unit_is_placed_from_lower() {
     // Not a bitfield.
     assert_eq!(place_bits(4, 2, None, None, None), (4, 2, None));
 }
+
+#[test]
+fn a_headers_declarations_are_read_as_prototypes() {
+    use values::protos_in;
+    let h = "u32 GetMonData3(struct Pokemon *mon, s32 field, u8 *data);\n\
+             u32 GetMonData2(struct Pokemon *mon, s32 field); // two\n\
+             extern const u8 *GetName(u16 id);\n\
+             void (*sCallback)(void);\n\
+             #define F(x) G(x);\n\
+             typedef void (*TaskFunc)(u8 taskId);\n\
+             return Foo(x);\n\
+             x = Bar(y);\n";
+    let ps = protos_in(h);
+    assert_eq!(
+        ps,
+        [
+            (
+                "GetMonData3".to_string(),
+                "u32 GetMonData3(struct Pokemon *mon, s32 field, u8 *data)".to_string()
+            ),
+            (
+                "GetMonData2".to_string(),
+                "u32 GetMonData2(struct Pokemon *mon, s32 field)".to_string()
+            ),
+            (
+                "GetName".to_string(),
+                "const u8 *GetName(u16 id)".to_string()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn pieces_give_a_slot_where_they_agree() {
+    use dwarf::{Home, home};
+    // c-chain-gcc frame()'s ctx: piece 12; fbreg -32; piece 2; reg4;
+    // piece 2; fbreg -28; piece 4. Its start: fbreg -44, so 12 with a
+    // frame base 56 above sp.
+    let ctx = [
+        0x93, 12, 0x91, 0x60, 0x93, 2, 0x54, 0x93, 2, 0x91, 0x64, 0x93, 4,
+    ];
+    assert_eq!(home(&ctx, Some(56)), Some(Home::Slot(12)));
+    assert_eq!(home(&ctx, None), None);
+    // Disagreeing pieces (fbreg -28 where -32 + 4 = -28 would agree).
+    let bad = [0x93, 12, 0x91, 0x60, 0x93, 2, 0x91, 0x60, 0x93, 4];
+    assert_eq!(home(&bad, Some(56)), None);
+    // Registers alone, and a bit piece: no slot.
+    assert_eq!(home(&[0x93, 14, 0x54, 0x93, 2, 0x93, 4], Some(56)), None);
+    assert_eq!(home(&[0x91, 0x60, 0x9d, 8, 0], Some(56)), None);
+    // A plain slot is still one.
+    assert_eq!(home(&[0x91, 0x60], Some(56)), Some(Home::Slot(24)));
+}

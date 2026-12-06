@@ -4,7 +4,8 @@
 //! turns each bar equal to an earlier one into a PATT of it (`midi.cpp`).
 //! The song export runs it on its own MIDI to find bars the ROM keeps
 //! apart that mid2agb would make one pattern
-//! (docs/asset-extraction-design.md, "Songs to MIDI").
+//! (docs/asset-extraction-design.md, "Songs: what mid2agb needs to rebuild
+//! the ROM").
 
 use crate::midi::{self, Smf};
 

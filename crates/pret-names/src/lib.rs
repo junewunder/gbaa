@@ -583,7 +583,7 @@ impl Names {
     }
 
     /// The names file: `header` lines as comments at the top, then the
-    /// `[map]` header (`docs/mod-view-design.md`) pinning it to the ROM
+    /// `[map]` header (`codegen::names`) pinning it to the ROM
     /// whose sha1 is `rom_sha1`, its names from `source`.
     /// With `dbg`, its DWARF: `src` and `proto` on functions, `type` on
     /// data, and `[locals]`, `[lines]` and `[types]` at the end.

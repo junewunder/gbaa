@@ -1,4 +1,4 @@
--- The breakpoints fixture (docs/tools/commands.md, `just script-check`):
+-- The breakpoints fixture (`just script-check`):
 -- mGBA 0.11-dev's setBreakpoint, setWatchpoint, setRangeWatchpoint and
 -- clearBreakpoint on Emerald (USA), headless from power-on with no save.
 -- Each point's frames are checked against what a once-a-frame look at the

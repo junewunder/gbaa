@@ -2,8 +2,7 @@
 
 This is one of the four literature reviews behind the structured codegen
 design. It is unit `structured/lit-registers`, for `structured/design`, and
-part of phase 2 of the plan of 2026-10-21 in
-[open-decisions.md](../open-decisions.md). The question: can guest
+part of phase 2 of the plan of 2026-10-21 (structured codegen). The question: can guest
 registers, flags and stack slots move out of `Machine` into Rust locals,
 and can we recover functions' signatures and types, while the frame hash
 still matches the interpreter? What would each technique cost, and what
@@ -12,8 +11,7 @@ would it buy in run time or compile time?
 Researched 2026-10-24 on quack. Sources were read in their primary form:
 the papers, and the tools' source trees at the commits under "Sources"
 (shallow or sparse clones, never built or run). Hex-Rays is closed, so its
-claims come from Hex-Rays' own documentation and talks. Every source is
-also in [references.md](../references.md). The companion reviews are
+claims come from Hex-Rays' own documentation and talks. The companion reviews are
 [structured-control-flow.md](structured-control-flow.md) (structuring) and
 [static-recompilers.md](static-recompilers.md) (what other recompilers do
 about flags, interrupts and timing); this one cites them where they meet.
@@ -51,12 +49,13 @@ about flags, interrupts and timing); this one cites them where they meet.
   use is the cold write-back, which LLVM can sink there. If the flags are
   locals too, the yield path writes the exact CPSR. That closes the
   `IntrMain` gap the recompilers review found, with no extra code per edge.
-- **Something exact can ship now, before any locals:** 307,395 of
-  Emerald's 687,497 register writes (45%) are overwritten later in the same
-  block with nothing in between that can read `cpu.r`. Dropping them is a
-  builder change in safe mode. LLVM already deletes some of them where the
-  bus's fast path inlines (seen in the Emerald binary), so the gain is
-  mostly rustc's front end: about 8% of the statements.
+- **Something exact could ship before any locals:** 307,395 of Emerald's
+  687,497 register writes (45%) were overwritten later in the same block
+  with nothing in between that can read `cpu.r`. Dropping them is a
+  builder change, and the default since structured codegen's step 1
+  (`docs/structured-codegen-design.md`). LLVM already deleted some of them
+  where the bus's fast path inlines, so the gain is mostly rustc's front
+  end.
 - **Decision 10's summaries buy much less than it assumed.** With
   registers in locals, a summary only saves the write-back of registers a
   callee never touches and the reload of registers it provably preserves:
@@ -97,55 +96,23 @@ about flags, interrupts and timing); this one cites them where they meet.
   - What does buy speed is a *region* fact (Lasagne's "stack address, no
     fence"), and our bus already takes the guarded version: EWRAM and
     IWRAM inline on `addr >> 24`. A proved region saves one compare.
-- **What nobody has measured: what this does to our compile time.**
-  Locals replace memory traffic, which LLVM's MemorySSA, GVN and DSE work
-  hard on, with φs at v1's loop head, one per held register and block
-  exit. Instrew's register convention cost 12% more compile time for 14%
-  less run time. The design's first spike should generate one part crate
-  three ways and measure.
+- **Compile time decided it.** Locals replace memory traffic, which
+  LLVM's MemorySSA, GVN and DSE work hard on, with φs at every merge
+  point, and every tick's yield path is one. Instrew's register convention
+  cost 12% more compile time for 14% less run time. Ours, measured on one
+  part crate (2026-10-25, `docs/structured-codegen-design.md` step 9),
+  cost 58% more rustc time and 87% more memory for no measurable frame
+  time, so locals are built but off by default (`--locals`).
 
 ## What we start from
 
-The code is described in [codegen-design.md](../codegen-design.md). For
-this review, what matters is its one invariant: **all guest state lives in
-`Machine` at every block boundary.** Registers are `m.cpu.r[i]`, a
-`[u32; 15]` of the current mode's r0–r14 (`armv4t::interp::Cpu`, with the
-banked r8–r14 in `cpu.banks`). Flags are bits of `m.cpu.cpsr`. A generated
-frame holds only `pc`. Within a block the IR builder forwards register
-values (a read after a write reuses the written value), but "every write
-is still emitted as an effect, in order" (`analysis/src/ir/build.rs:14-17`).
-So every block starts by loading what it reads from `m.cpu.r` and every
-register write is a store.
-
-Decision 10 planned the next step: summaries of what each function reads,
-clobbers and preserves, inferred where every caller is a known `bl` and
-checked against AAPCS at open edges, with failures kept in "safe mode".
-`docs/sem-design.md` ("Sync points inside a block") expects a `Sync` inst
-where locals must be written back.
-
-What a generated function looks like today, the first block of Emerald's
-`CreateTask` (`f_080a8fb1`, in `out/pokemon-emerald-version/parts/p14`),
-trimmed:
-
-```rust
-let v2: u32 = m.cpu.r[13];
-let v4: u32 = v2.wrapping_add(0xffff_ffec);
-m.bus.store(Width::Word, v4 & !3, m.cpu.r[4]);   // push {r4-r7, lr}
-// ...
-m.cpu.r[13] = v2.wrapping_add(0xffff_ffec);
-m.cpu.r[2] = prim::add_with_carry(m.cpu.r[0], 0, false).0;
-let v33: u32 = m.cpu.r[1] << 24;
-m.cpu.r[1] = v33;                                 // lsl r1, r1, #24: dead
-m.cpu.r[1] = v33 >> 24;                           // lsr r1, r1, #24
-m.cpu.set_flag(Flag::C, (v33 >> 23) & 1 != 0);
-m.cpu.r[6] = 0;
-// ...
-pc = 0x080a_8fbd;
-if rt::tick(m, cycles) {
-    return Flow::Jump(pc);
-}
-continue;
-```
+The code this review was written against is v1's (`docs/codegen-design.md`),
+with one invariant: **all guest state lives in `Machine` at every block
+boundary.** Registers are `m.cpu.r[i]`, a `[u32; 15]` of the current mode's
+r0–r14, with the banked r8–r14 in `cpu.banks`; flags are bits of
+`m.cpu.cpsr`. Within a block the IR builder forwards register values, but
+every write is still emitted as a store, and every block starts by loading
+what it reads from `m.cpu.r`.
 
 ### What "exact" asks of registers in locals
 
@@ -163,23 +130,13 @@ The unit's concerns, as they apply to this topic:
 
 ## Measured
 
-From `out/pokemon-emerald-version` (generated 2026-10-22, the same tree
-as the companion reviews), counted by the one-off script in
-"Reproducing":
-
-| | Emerald |
-|---|---|
-| Functions, blocks (module files) | 15,167, 112,940 |
-| Register writes `m.cpu.r[i] = ` | 687,497 (6.1 per block) |
-| Register reads `m.cpu.r[i]` | 196,705 (1.7 per block), 196,185 of them before the block writes that register |
-| Writes overwritten later in the same block, with nothing between that could read `m.cpu` | 307,395 (45% of all writes) |
-| Of those, r0 / r1 / r14 / r13 | 140,695 / 54,485 / 54,552 / 19,101 |
-| Direct calls to generated functions | 53,500 sites |
-| Functions with no direct caller (reached only through the dispatcher, a pointer or a table) | 7,031 (46%) |
-| Functions with exactly one calling function | 4,544 |
-| Stack instructions: push/pop (`Block` on sp), `str`/`ldr` sp-relative | 41,965; 8,919 / 4,053 |
-| Literal-pool loads (`ldr rN, [pc, #k]`) | 57,657 (their values already folded, decision 9) |
-| Mode switches in compiled code (`msr cpsr`, `msr spsr`, user-bank ops, `mrs spsr`) | 5, 1, 17, 2 |
+From a generated `out/pokemon-emerald-version` (2026-10-22), by a one-off
+text scan: 687,497 register writes and 196,705 reads in 112,940 blocks of
+15,167 functions; 307,395 of the writes (45%) overwritten later in the same
+block with nothing between that could read `m.cpu`; 53,500 direct call
+sites; 7,031 functions (46%) with no direct caller; 41,965 pushes and pops,
+8,919 sp-relative stores and 4,053 sp-relative loads; 25 mode-switching
+instructions in compiled code.
 
 And from pokeemerald's own link map (`pokeemerald.map`), where Emerald's
 code comes from: 1,975,172 bytes of `.text` from agbcc-compiled C,
@@ -203,7 +160,7 @@ because the slow paths of `tick` and of the bus are calls that may read
 ### A spike: one local array, written back on the way out
 
 To see what LLVM does with the obvious lowering, a 70-line model of our
-shape (its source is in "Reproducing"): a
+shape: a
 `Machine` with `cpu.r: [u32; 15]`, a `tick` whose slow path is an
 `#[inline(never)]` call taking `&mut M`, an opaque I/O store, and a
 two-block `loop { match pc }`. Once as today, once with
@@ -228,9 +185,8 @@ What codegen must supply is the write-back at every point in the next
 section, and nothing that takes a local's address or indexes the array
 with a non-constant.
 
-There is no run-time profile of compiled Emerald on quack (`perf` isn't
-installed), so the share of time that register traffic costs is not
-known. The desktop already runs 70× faster than real time
+The share of run time that register traffic costs wasn't measured. The
+desktop already runs 70× faster than real time
 (sound-design.md), so on the desktop the payoff of this work is compile
 time and the ESP32, not frames per second.
 
@@ -854,7 +810,8 @@ readable-output direction".
 
 ## What our design should take
 
-For `structured/design`:
+For `structured/design`, which cites these by number ("RT 2") and says
+what came of each: [structured-codegen-design.md](../structured-codegen-design.md).
 
 1. **Drop in-block overwritten register writes now, in safe mode.** It is
    exact (nothing between the two writes reads `cpu.r`), it needs no
@@ -1010,152 +967,3 @@ commit introducing the stack analysis, revamb `a5af286`, 2017). Our own
 code: `crates/codegen`, `crates/analysis/src/ir/`,
 `crates/runtime/src/{dispatch,sched,bus}.rs`, and pokeemerald
 (`$GBAA_DATA/src/pokeemerald`: `pokeemerald.map`, `src/crt0.s`).
-
-## Reproducing
-
-The counts in "Measured" come from a one-off scan of a generated
-`out/pokemon-emerald-version` (about 20 s, `python3 -I scan.py
-out/pokemon-emerald-version`). For each match arm it counts
-`m.cpu.r[i] = ` (writes) and other `m.cpu.r[i]` (reads). It calls a write
-dead when a later write to the same register sits at the arm's top level
-with no read of that register, no `return`, `continue`, `rt::exit`,
-`rt::swi`, `rt::rekey`, call or other `m.cpu.` method between, and no
-nested `pc =`. Calls are `f_X(m, ` sites. A function has no direct caller
-when no other function's text calls it. It is a text heuristic, checked by
-hand on a sample (the example in "What we start from" is one), not a
-proof:
-
-```python
-# One-off count over generated Emerald: register traffic, calls, dead in-block writes.
-import re, sys, os, collections
-root = sys.argv[1]
-files = []
-for d in ("src", "parts"):
-    for dp, _, fs in os.walk(os.path.join(root, d)):
-        files += [os.path.join(dp, f) for f in fs if f.endswith(".rs") and f != "lib.rs"]
-fn_re = re.compile(r"^pub fn (f_[0-9a-f]+)\(")
-arm_re = re.compile(r"^ {12}0x[0-9a-f_]+ => \{")
-w_re = re.compile(r"m\.cpu\.r\[(\d+)\] = ")
-r_re = re.compile(r"m\.cpu\.r\[(\d+)\](?! = )")
-call_re = re.compile(r"\b(f_[0-9a-f]+)\(m, ")
-barrier = re.compile(r"return |continue|rt::exit|rt::swi|rt::rekey|rt::call|\bcall\(m|m\.cpu\.(?!r\[|set_flag|cpsr =|cpsr &|flag\()")
-S = collections.Counter()
-reads = collections.Counter(); writes = collections.Counter()
-callers = collections.defaultdict(set); fns = set()
-arm_reads_first = collections.Counter()  # reads of a reg in a block before any write to it there
-for path in files:
-    cur = None; pending = {}; written = set()
-    for line in open(path):
-        m = fn_re.match(line)
-        if m:
-            cur = m.group(1); fns.add(cur); S["fns"] += 1; continue
-        if arm_re.match(line):
-            S["blocks"] += 1; pending = {}; written = set(); continue
-        ind = len(line) - len(line.lstrip(" "))
-        for c in call_re.findall(line):
-            callers[c].add(cur); S["call_sites"] += 1
-        rs = r_re.findall(line); ws = w_re.findall(line)
-        for r in rs:
-            reads[int(r)] += 1; pending.pop(r, None)
-            if r not in written: arm_reads_first[int(r)] += 1
-        if barrier.search(line) or (ind > 16 and ("pc =" in line)):
-            pending = {}
-        for r in ws:
-            writes[int(r)] += 1; written.add(r)
-            if ind == 16:
-                if r in pending: S["dead_inblock_writes"] += 1
-                pending[r] = True
-            else:
-                pending.pop(r, None)
-S["reads"] = sum(reads.values()); S["writes"] = sum(writes.values())
-S["block_entry_reads"] = sum(arm_reads_first.values())
-nocall = [f for f in fns if not callers.get(f)]
-S["fns_no_direct_caller"] = len(nocall)
-S["fns_one_caller_fn"] = sum(1 for f in fns if len(callers.get(f, ())) == 1)
-for k, v in S.items(): print(f"{k:24} {v}")
-print("reads by reg ", [reads[i] for i in range(15)])
-print("writes by reg", [writes[i] for i in range(15)])
-```
-
-The stack and literal counts are `grep -rhoE` over the `insn!` strings
-(`"Block \{[^"]*rn: Sp`, `"(Load|Store) \{[^"]*rn: (Sp|Pc)`); the
-mode-switch counts are `grep -rhoF` of `m.cpu.msr_cpsr`, `m.cpu.msr_spsr`,
-`m.cpu.user_reg`, `m.cpu.set_user_reg` and `m.cpu.spsr()`. The pokeemerald
-split is the map's `.text` sections, by whether the object has a `.s` or
-`.c` source in the decomp tree. The LLVM observation is
-`objdump -d --disassemble=gbaa_f_080a8fb1` on the built binary.
-
-The spike is `rustc --edition 2021 -O --crate-type=lib --emit=asm
-spike.rs`, then reading `today` and `locals` in `spike.s`:
-
-```rust
-// Spike: guest registers in a local array, written back only where control
-// leaves. Does LLVM keep them in host registers across opaque calls?
-pub struct Cpu { pub r: [u32; 15], pub cpsr: u32 }
-pub struct Bus { pub ram: [u32; 64], pub clock: u64, pub next: u64 }
-pub struct M { pub cpu: Cpu, pub bus: Bus }
-
-#[inline(never)]
-pub fn sync(m: &mut M) -> bool { m.bus.clock & 1 != 0 }
-#[inline(never)]
-pub fn io_store(m: &mut Bus, a: u32, v: u32) { m.ram[(a as usize) & 63] = v; }
-
-#[inline(always)]
-fn tick(m: &mut M, c: u32) -> bool {
-    m.bus.clock += c as u64;
-    if m.bus.clock < m.bus.next { return false; }
-    sync(m)
-}
-
-// Today's shape: registers in m.cpu.r.
-pub fn today(m: &mut M, mut pc: u32) -> u32 {
-    loop {
-        match pc {
-            1 => {
-                m.cpu.r[0] = m.cpu.r[1].wrapping_add(m.cpu.r[2]);
-                io_store(&mut m.bus, m.cpu.r[3], m.cpu.r[0]);
-                m.cpu.r[1] = m.cpu.r[0] << 2;
-                pc = 2;
-                if tick(m, 3) { return pc; }
-                continue;
-            }
-            2 => {
-                m.cpu.r[2] = m.cpu.r[1] ^ m.cpu.r[0];
-                m.cpu.r[3] = m.cpu.r[3].wrapping_sub(1);
-                pc = if m.cpu.r[3] != 0 { 1 } else { 3 };
-                if tick(m, 2) { return pc; }
-                continue;
-            }
-            _ => return pc,
-        }
-    }
-}
-
-// Locals: load at entry, write back on every way out.
-pub fn locals(m: &mut M, mut pc: u32) -> u32 {
-    let mut r = m.cpu.r;
-    loop {
-        match pc {
-            1 => {
-                r[0] = r[1].wrapping_add(r[2]);
-                io_store(&mut m.bus, r[3], r[0]);
-                r[1] = r[0] << 2;
-                pc = 2;
-                if tick(m, 3) { m.cpu.r = r; return pc; }
-                continue;
-            }
-            2 => {
-                r[2] = r[1] ^ r[0];
-                r[3] = r[3].wrapping_sub(1);
-                pc = if r[3] != 0 { 1 } else { 3 };
-                if tick(m, 2) { m.cpu.r = r; return pc; }
-                continue;
-            }
-            _ => { m.cpu.r = r; return pc; }
-        }
-    }
-}
-```
-
-The tools' claims can be checked in their trees at the commits under
-"Sources", by the file and line given.

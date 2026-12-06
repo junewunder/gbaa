@@ -1,5 +1,5 @@
-//! gbaa test ROM for the native lifter's stack locals (native/frame-locals;
-//! docs/native-stage-b.md, piece 4): stack slots whose address never
+//! gbaa test ROM for the native lifter's stack locals (native/frame-locals):
+//! stack slots whose address never
 //! escapes, which the lift prints as Rust locals, with values that reach a
 //! global; and one slot whose address does, which stays in the frame's
 //! bytes.

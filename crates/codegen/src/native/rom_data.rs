@@ -1,6 +1,5 @@
 //! ROM data read at computed addresses as typed statics (unit
-//! `native/rom-data-statics`; docs/native-stage-b.md, piece 5;
-//! docs/native-port-design.md, section 8, "ROM data").
+//! `native/rom-data-statics`).
 //!
 //! A load whose address isn't a constant in its block but which the value
 //! sets bound to ROM (`analysis::vsa::func::Access`) reads an object: a
@@ -24,8 +23,8 @@
 //! ID (an `FnRef`, `native/fnref-dense`), else its key; the lift counts
 //! the function words the flow read in a static that a dense build leaves
 //! as keys (`rom_static_fn_keys`, `native/rom-statics`). A word that is a
-//! pointer into ROM data stays a guest address (a `RomRef` in the design,
-//! docs/native-port-design.md, section 8): the soft hole `rom_refs`
+//! pointer into ROM data stays a guest address (a `RomRef` in stage B's
+//! design, docs/native-stage-b.md): the soft hole `rom_refs`
 //! counts the loads from a word static that holds one ([`RomObj::ptrs`]).
 //!
 //! Left as bytes (`ld*`): extents in the EEPROM's window (`0D`), across a
@@ -46,7 +45,7 @@ pub struct RomObj {
     pub n: u32,
     /// A static of words some of which hold an address in ROM data (not
     /// a function's key): a word loaded from it may be a pointer into ROM,
-    /// a `RomRef` in the design (docs/native-port-design.md, section 8)
+    /// a `RomRef` in stage B's design (docs/native-stage-b.md)
     /// and a guest address here (`native/rom-statics`).
     pub ptrs: bool,
 }

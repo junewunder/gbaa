@@ -1,5 +1,5 @@
-//! gbaa test ROM for the stage-A lifter (native/lift-irq-hold;
-//! docs/native-stage-b.md, piece 1): an IRQ that comes due inside a
+//! gbaa test ROM for the stage-A lifter (native/lift-irq-hold): an
+//! IRQ that comes due inside a
 //! critical section (the CPSR's I bit set) is held until the section
 //! ends, as the hardware holds it.
 //!

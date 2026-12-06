@@ -1,5 +1,4 @@
-//! fn-diff for native functions (`docs/native-port-design.md`, "The check
-//! build", last paragraph): a function lifted to native Rust, run from
+//! fn-diff for native functions (unit `native/emerald-ten`): a function lifted to native Rust, run from
 //! the play build's recorded entry states, must leave the RAM, the I/O
 //! registers and the result the play build's run of the same function
 //! leaves.

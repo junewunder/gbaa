@@ -1362,7 +1362,7 @@ pub fn run<T: Send + 'static>(
 }
 
 /// The gaps between frames presented, to 0.1 ms, for a summary at the end
-/// (pacing and hitching: docs/tools/commands.md, gbaa-desktop).
+/// (pacing and hitching: the window's `presents:` line on stderr).
 struct Gaps {
     last: Option<Instant>,
     /// Counts by gap in tenths of a millisecond; the last holds the rest.

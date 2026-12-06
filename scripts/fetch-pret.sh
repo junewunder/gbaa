@@ -3,11 +3,10 @@
 # (default ~/.local/share/gbaa), pinned by commit, and build pokeemerald.elf,
 # pokeemerald_modern.elf and pokefirered.elf with ARM's GNU toolchain in
 # $GBAA_DATA/toolchains. The builds make the ROMs from source (no ROM is
-# fetched) and must match Emerald's and FireRed (U) 1.0's SHA1s. The steps
-# are docs/research/discovery-prior-art.md's ("Build it instead");
-# jump-tables.md has the modern build. Reruns are no-ops; to move a repo
+# fetched) and must match Emerald's and FireRed (U) 1.0's SHA1s. Reruns
+# are no-ops; to move a repo
 # forward, change its commit here. FireRed is the naming loop's sibling
-# control (docs/mod-view-design.md, "Measuring the leak").
+# control (docs/research/naming-sample.md).
 set -euo pipefail
 
 data="${GBAA_DATA:-$HOME/.local/share/gbaa}"

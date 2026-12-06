@@ -1,5 +1,4 @@
-//! A game's text, decoded for the readable form's comments
-//! (`docs/mod-view-design.md`, "Text"): the source map's `[text]`, a
+//! A game's text, decoded for the readable form's comments: the source map's `[text]`, a
 //! pret character table (`charmap.txt`, which `just pret-names` reads as
 //! data), turns the bytes a pool word points at into
 //! `// gText_MainMenuNewGame: "NEW GAME"`. A map with no table gets the
@@ -568,8 +567,8 @@ fn pointers(rom: &[u8], x: u32, max: usize) -> Option<Vec<u32>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// One game's table from `crates/codegen/text-tables.toml`
-/// (`docs/mod-view-design.md`, "Other games' tables"): where it is under
+/// One game's table from `crates/codegen/text-tables.toml`:
+/// where it is under
 /// `$GBAA_DATA`, its syntax, and its [`Encoding`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
@@ -1095,8 +1094,7 @@ pub fn parse_tbl(text: &str, unit: usize) -> Result<Vec<(Vec<u8>, Entry)>, Strin
     Ok(out)
 }
 
-/// The byte previews' settings, from `crates/codegen/data-preview.toml`
-/// (`docs/mod-view-design.md`, "Bytes where no table is known").
+/// The byte previews' settings, from `crates/codegen/data-preview.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preview {
     /// The most bytes one preview shows.

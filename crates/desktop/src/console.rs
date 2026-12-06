@@ -1,7 +1,6 @@
-//! The script console (docs/research/lua-scripting.md, Recommended
-//! design): the Lua scripts' console and text buffers, and a line to type
-//! Lua into, as mGBA's scripting window has. A side panel to the right of
-//! the frame in a window (the window widens to make room for it); over the
+//! The script console: the Lua scripts' console and text buffers, and a
+//! line to type Lua into, as mGBA's scripting window has. A side panel to
+//! the right of the frame in a window (the window widens to make room for it); over the
 //! frame, at its right, when fullscreen, as on the Steam Deck. The
 //! console button (F9; on a pad only if `console` is bound) or the
 //! menu's Scripts page shows and hides it; that page also loads and

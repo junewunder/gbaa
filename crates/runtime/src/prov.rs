@@ -27,8 +27,7 @@
 //! ([`offset_at`]), so a tile knows where in its blob it sits; every other
 //! byte's is 0.
 //!
-//! **The load log** (assets/load-log, docs/asset-extraction-design.md,
-//! Recording): each BIOS decompression, `CpuSet`, `CpuFastSet` and DMA whose
+//! **The load log** (assets/load-log): each BIOS decompression, `CpuSet`, `CpuFastSet` and DMA whose
 //! source is ROM, or RAM with bytes copied from ROM, is a [`Load`], taken by
 //! the host with [`take_loads`].
 //! Process-wide state, for one machine a process (the headless runner's

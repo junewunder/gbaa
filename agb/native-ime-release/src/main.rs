@@ -1,5 +1,5 @@
 //! gbaa test ROM for the stage-A lifter and the play build at `--timing
-//! native` (native/ime-release; docs/native-stage-b.md, piece 1): an IRQ
+//! native` (native/ime-release): an IRQ
 //! that comes due while `IME` is clear is taken the moment `IME` is
 //! written back to 1, as the hardware takes it. agbcc games' critical
 //! sections mask this way, by `IME` rather than the CPSR's I bit (agb

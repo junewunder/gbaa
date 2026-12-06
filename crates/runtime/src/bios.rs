@@ -377,8 +377,7 @@ pub fn swi<P: Platform>(m: &mut Machine<P>, comment: u32) -> Result<(), Unimplem
     };
     if m.timing == crate::Timing::Native {
         // Native timing: the call's work (the copies' and LZ77's stall)
-        // takes its time, the rest none (docs/native-port-design.md,
-        // section 7).
+        // takes its time, the rest none (decision 11, "Native timing").
         if at_once > 0 {
             m.spend(at_once);
             // The tick after the `swi` says what the sync found.
