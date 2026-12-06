@@ -522,19 +522,8 @@
         "by": "8d330d70",
         "at": "2026-12-06T10:23:21Z",
         "evidence": "Root cause: a struct copy's stm had one value-set bound per instruction, so gMapHeader stayed [u32;7]. Now each ldm/stm word keeps its own bound (7423634a). Fresh Emerald lift on merged head 230a6888 (merge changed ref_binds/ref_params, so relifted): gMapHeader and gMultiuseSpriteTemplate are their structs; mapType prints g.ram.gMapHeader.mapType (21 reads), 0 gMapHeader[i] left; the new lift passes cargo check. pret-score at 3f6439ec, with vs without the change: Emerald values_named +14, reg locals -12, casts +108; Metroid (held out) reg locals -16, rest unchanged. just check passes before and after the merge. New analysis tests: an_stm_keeps_each_words_address, transfers_join_one_by_one_or_not_at_all.",
-        "branch": "unit/readable/word-load-byte-fields",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-06T10:23:21Z",
-          "by": "8d330d70",
-          "host": "quack",
-          "pid": 2348625,
-          "start": "37639667",
-          "beats": true,
-          "session": "8d330d70-5c26-4397-9e07-641e8237fceb",
-          "lane": "quack/2"
-        },
-        "pushed": true
+        "landed": "2026-12-06T10:29:27Z"
       },
       "notes": [
         {
@@ -542,8 +531,7 @@
           "by": "21a1973a",
           "text": "From {unit:readable/switch-case-names}: Emerald's switch(gMapHeader.mapType) (6 fns: ShouldDoWallyCall, BattleSetup_GetEnvironmentId…) prints g.ram.gMapHeader[5] >> 24 & 0xff, no field, so its cases can't take MAP_TYPE_* names. Bitfields (activity, optionsTextSpeed) likewise."
         }
-      ],
-      "round": "2026-12-06T09:14:57Z"
+      ]
     },
     {
       "id": "readable/index-fold-unread-register",
