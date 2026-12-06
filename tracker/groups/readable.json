@@ -105,19 +105,8 @@
         "by": "ada09fdd",
         "at": "2026-12-06T03:30:37Z",
         "evidence": "All at 927c5450 (main b736d3e3 merged; main unchanged since). pret-score, same gbaa-lift with --no-reg-split as base -> split: Emerald register-named locals 143298->143017, wrong-typed (ptr where C int) 74->25; Metroid 39502->39469, 30->15 (neither rises). Native routes pass: metroid-native 2700 frames 0 differences, emerald-native 5400 frames 0 differences, audio same. just check passes; lift-metrics 0 over/under. Side effects: untyped_ptrs Emerald 964->1032, ptr_copies +445. Also fixed signed.rs: for mut r2 was retyped to (r2 as u32), breaking Metroid's native build on main. Review's commands.md fix moot: main's docs rewrite dropped that entry; gbaa-lift.rs doc has the clause.",
-        "branch": "unit/readable/register-split",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-06T03:30:37Z",
-          "by": "ada09fdd",
-          "host": "quack",
-          "pid": 2348157,
-          "start": "37639136",
-          "beats": true,
-          "session": "ada09fdd-cd3e-4b87-b355-7d08fb96449b",
-          "lane": "quack/1"
-        },
-        "pushed": true
+        "landed": "2026-12-06T03:36:44Z"
       },
       "notes": [
         {
@@ -135,20 +124,7 @@
           "by": "22efc9b5",
           "text": "Emerald still has ~45 return r0.addr() lines: a parameter register typed Ref<T> then reused for a flag/index result (IsEggPending, QuitBerryCrush). ref_results rightly keeps them u32; splitting the register should clear them."
         }
-      ],
-      "review": {
-        "fixes": 1,
-        "at": "2026-11-29T10:52:45Z",
-        "findings": "- docs/tools/commands.md:1233 (the long `gbaa-lift` entry): the new register-split clause (\"a register local the function reuses for unrelated values is one local per web … off with `--no-reg-split`;\") was inserted between the ref_binds clause (\"… off with `--no-ref-binds`;\") and the clause that follows it, \"such a parameter takes the type in its signature, `n: Ref<t::Node>` … {unit:native/lift-pointer-signatures}\". \"Such a parameter\" used to mean ref_binds' `Ref<T>` parameter. It now reads as if it meant a register web, which makes the pointer-signatures description wrong. Fix: move the register-split clause after the ref_params/ref_results clauses (for example after \"…`GBAA_REF_RESULTS_WHY=1` printing why each such function keeps `u32`);\"), or put it before the ref_binds clause, so that \"such a parameter\" follows the ref_binds text directly again.",
-        "sent": {
-          "evidence": "pret-score (out/pret-score/split-final against split-base3, same gbaa-lift binary lifted with and without --no-reg-split): Emerald register-named locals 143486 -> 143209, wrong-typed (a Ref where pret's C declares an integer: the new wrong_types kind) 73 -> 24; Metroid (held out, scored only) 39444 -> 39412 and 30 -> 15. Both native route checks pass on split lifts: Metroid 2700 frames, Emerald 5400 frames, 0 differences, audio the same. just check passed on the merge with main (2bf5e556); codegen tests rerun after the bar commits. Left, filed as {unit:readable/ref-through-copies}: untyped_ptrs (an integer where C's is a pointer) 964 -> 1031 on Emerald, 162 -> 185 on Metroid, and ptr_copies 32142 -> 32584. C programs' lines bars rise 1-6 (decision recorded), locals_noted bars lowered.",
-          "by": "902a005e",
-          "host": "quack",
-          "branch": "unit/readable/register-split",
-          "change": "ce0192c00ed965439e2d51d64bbe3a71198d365e"
-        }
-      },
-      "round": "2026-11-29T06:02:12Z"
+      ]
     },
     {
       "id": "readable/lift-proto-two-forms",
