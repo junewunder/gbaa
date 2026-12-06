@@ -194,13 +194,15 @@ pub fn name_of(text: &str, key: u32) -> String {
 /// `cut_<name>`, followed by the file's other items (a `const`, a helper
 /// `fn`: native/cut-callee-shapes), with what its signature says: that name, how many
 /// parameters it takes after `g` (`sp`, then the shape's registers), and
-/// whether it returns a `Result`.
+/// whether it returns a `Result`; and whether it takes the four-register
+/// form (`[u32; 4]`, a function the lift had no shape for when it was cut).
 #[derive(Debug, PartialEq)]
 pub struct Replacement {
     pub name: String,
     pub text: String,
     pub params: usize,
     pub result: bool,
+    pub four: bool,
 }
 
 impl Replacement {
@@ -272,11 +274,13 @@ impl Replacement {
             .trim_start()
             .strip_prefix("->")
             .is_some_and(|r| r.trim_start().starts_with("Result<"));
+        let four = sig[open..close].contains("[u32; 4]");
         Ok(Replacement {
             name: format!("cut_{name}"),
             text: body.join("\n") + "\n",
             params,
             result,
+            four,
         })
     }
 }
@@ -498,12 +502,12 @@ mod tests {
             r.text,
             "pub fn cut_tally(g: &mut Game, _: u32, mut n: u32) -> () {\n    n += 1;\n}\n"
         );
-        assert_eq!((r.params, r.result), (2, false));
+        assert_eq!((r.params, r.result, r.four), (2, false, false));
         let text = "pub fn f_08000100(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> {\n}\n";
         let r = super::Replacement::of(text, 0x0800_0100).unwrap();
         assert_eq!(
-            (r.name.as_str(), r.params, r.result),
-            ("cut_f_08000100", 2, true)
+            (r.name.as_str(), r.params, r.result, r.four),
+            ("cut_f_08000100", 2, true, true)
         );
         assert!(super::Replacement::of("pub fn tally(g: &mut Game) -> () {\n", 1).is_err());
     }

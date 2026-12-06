@@ -1917,15 +1917,28 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // Pointer parameters typed in their signatures (unit
     // `native/lift-pointer-signatures`): not a stand-in's or a checked
     // function's, nor one a mod's cut calls (by key or name: the cut's
-    // text is the mod's).
+    // text is the mod's). Nor one a function being cut calls (`--cut`):
+    // the cut is printed as the mod's build will call it
+    // (native/cut-callee-shapes).
+    let cutting: Vec<&str> = out
+        .iter()
+        .filter(|(k, _)| holes.cut_want.contains(k))
+        .map(|(_, t)| t.as_str())
+        .collect();
     let ref_skip: BTreeSet<u32> = forced
         .iter()
         .copied()
         .chain(out.iter().map(|o| o.0).filter(|k| {
             let name = holes.fn_names.get(k).map(|n| format!("{n}("));
-            holes.cuts.values().any(|c| {
-                c.contains(&format!("f_{k:08x}")) || name.as_ref().is_some_and(|n| c.contains(n))
-            })
+            holes
+                .cuts
+                .values()
+                .map(String::as_str)
+                .chain(cutting.iter().copied())
+                .any(|c| {
+                    c.contains(&format!("f_{k:08x}"))
+                        || name.as_ref().is_some_and(|n| c.contains(n))
+                })
         }))
         .collect();
     ref_params::lift(&mut out, &ref_skip);
@@ -3657,6 +3670,17 @@ fn fn_check_texts(
         // behind an adapter from the check's call to its lifted signature.
         let want = |sh: Option<Shape>| 1 + sh.map_or(1, |sh| shape::regs(sh.params).count());
         let adapter = cut::Replacement::of(cut, k).and_then(|r| {
+            // A cut made when the lift had no shape for it (or one for a
+            // function it has none for now) is older than this lift: its
+            // calls are of other shapes too (native/cut-callee-shapes).
+            if r.four != shape.is_none() {
+                return Err(format!(
+                    "the cut of {} takes {}, but this lift's {}: --cut its directory again to merge",
+                    r.name,
+                    if r.four { "the four-register form" } else { "a shape" },
+                    if r.four { "has a shape" } else { "takes the four-register form" },
+                ));
+            }
             if r.params != want(shape) {
                 return Err(format!(
                     "the cut of {} takes {} parameters after g, but its function's shape {}",
