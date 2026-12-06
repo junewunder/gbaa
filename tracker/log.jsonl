@@ -4834,3 +4834,4 @@
 {"at":"2026-12-06T10:55:02Z","actor":"loop","tag":"7c13e054","host":"quack","cmd":"claim","id":"native/lift-find-on-route","text":"lift-find narrows a field's writers to those a route ran: claimed"}
 {"at":"2026-12-06T11:04:37Z","actor":"loop","tag":"7c13e054","host":"quack","cmd":"done","id":"native/lift-find-on-route","text":"lift-find narrows a field's writers to those a route ran: done"}
 {"at":"2026-12-06T11:10:38Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"native/lift-find-on-route","text":"lift-find narrows a field's writers to those a route ran: on main"}
+{"at":"2026-12-06T11:20:45Z","actor":"loop","tag":"8171a3d4","host":"quack","cmd":"done","id":"native/lift-mod-run-ab","text":"lift-mod-run compares a mod with its switch flipped: done"}
