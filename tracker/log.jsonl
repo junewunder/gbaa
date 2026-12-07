@@ -4927,3 +4927,4 @@
 {"at":"2026-12-07T02:44:45Z","actor":"loop","tag":"5a0b0de1","host":"quack","cmd":"claim","id":"readable/c-params","text":"Parameters take C's names; results are what C returns: claimed"}
 {"at":"2026-12-07T02:51:47Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"native/lift-patched-iwram-loops","text":"The native lift runs IWRAM code the game patches: on main"}
 {"at":"2026-12-07T02:51:54Z","actor":"loop","tag":"32744727","host":"quack","cmd":"claim","id":"readable/names-in-range","text":"A debug-info name sits only on the value it names: claimed"}
+{"at":"2026-12-07T04:29:38Z","actor":"loop","tag":"32744727","host":"quack","cmd":"done","id":"readable/names-in-range","text":"A debug-info name sits only on the value it names: done"}
