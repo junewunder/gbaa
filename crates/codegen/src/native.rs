@@ -722,6 +722,12 @@ pub struct Holes {
     /// Make every helper's body wrong (`gbaa-lift --plant-helper`), which
     /// the native check must catch.
     pub plant_helper: bool,
+    /// The helpers whose own body is checked (`gbaa-lift --fn-check-helper
+    /// NAME`, native/fn-check-helper), each with its seed and budget: at
+    /// each call the region (`ref_h_<name>`) and the helpers file's body
+    /// run from the same state ([`helpers::module`]), in the per-function
+    /// check's build. One with no body of its own is a hard hole.
+    pub fn_check_helpers: BTreeMap<String, FnCheck>,
     /// The bar past which a repeated region prints as a generated helper
     /// (readable/lift-helper-auto; [`helpers::generate`]): `gbaa-lift`
     /// reads it from lift-check.toml's `[generated_helpers]`. None makes
@@ -1959,6 +1965,31 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         let made = helpers::generate(blocks, bar, &helper_pats);
         helper_pats.extend(made);
     }
+    // A helper checked (`--fn-check-helper`) must be one with a body of
+    // its own: else there is nothing to check it against.
+    for name in holes.fn_check_helpers.keys() {
+        let what = match helper_pats.iter().find(|p| &p.spec.name == name) {
+            Some(p) if p.spec.body.is_some() => continue,
+            Some(p) => (
+                p.spec.like,
+                format!(
+                    "--fn-check-helper {name}: the helper has no body of its own, so its body is the region and there is nothing to check"
+                ),
+            ),
+            None => (
+                0,
+                format!(
+                    "--fn-check-helper {name}: no helper of that name was resolved (see the helpers file and the refusals above)"
+                ),
+            ),
+        };
+        hard.push(Hole {
+            func: what.0,
+            at: what.0,
+            kind: HoleKind::HolesFile,
+            what: what.1,
+        });
+    }
     let mut helper_texts = HelperTexts::default();
     for (n, p) in helper_pats.iter().enumerate() {
         helper_texts.exact.insert(p.text.clone(), n);
@@ -2331,8 +2362,15 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             pre = pre.replace(&set, &format!("pub const {flag}: bool = false;"));
         }
     }
-    if !holes.fn_check.is_empty() {
-        pre = fn_check_main(&pre, holes.fn_check.keys(), holes.fn_check_interp);
+    // The per-function check's build: functions checked, or helpers.
+    let checking = !holes.fn_check.is_empty() || !holes.fn_check_helpers.is_empty();
+    if checking {
+        pre = fn_check_main(
+            &pre,
+            holes.fn_check.keys(),
+            holes.fn_check_helpers.keys(),
+            holes.fn_check_interp,
+        );
     }
     main.push_str(&pre);
     main.push('\n');
@@ -2397,7 +2435,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         });
     // The per-function check's RAM names (native/lift-mod-run-edit-report):
     // after the names pass, which would take its strings for words in use.
-    if !holes.fn_check.is_empty() {
+    if checking {
         main.push_str(&fn_check_names::table(&holes.names, holes.types.as_deref()));
     }
     // Each statement at its block's depth (native/lift-indent): the
@@ -2459,7 +2497,12 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         .iter()
         .any(|p| p.generated.is_none() || soft.helpers.calls.contains_key(&p.spec.name))
     {
-        let text = helpers::module(&helper_pats, &soft.helpers, holes.plant_helper);
+        let text = helpers::module(
+            &helper_pats,
+            &soft.helpers,
+            holes.plant_helper,
+            &holes.fn_check_helpers,
+        );
         files.files[0].1.push_str("mod helpers;\nuse helpers::*;\n");
         files.wiring += 2 + 6;
         files.files.push(("helpers.rs".into(), text));
@@ -2477,7 +2520,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     files.files[0].1.push_str("mod text;\n");
     files.wiring += 1;
     files.files.push(("text.rs".into(), text_module));
-    if !holes.fn_check.is_empty() {
+    if checking {
         files
             .files
             .push(("fn_check.rs".into(), FN_CHECK_DRIVER.into()));
@@ -3980,7 +4023,12 @@ fn fn_ins<'a>(
 /// The prelude of a checked lift (`--fn-check`): its RAM accesses noted
 /// (the prelude's `FN_CHECK`), the driver's module, the checks' list, and
 /// `main` the driver's, over the program's own (`play`).
-fn fn_check_main<'a>(pre: &str, keys: impl Iterator<Item = &'a u32>, interp: u32) -> String {
+fn fn_check_main<'a>(
+    pre: &str,
+    keys: impl Iterator<Item = &'a u32>,
+    helpers: impl Iterator<Item = &'a String>,
+    interp: u32,
+) -> String {
     let on = "pub const FN_CHECK: bool = false;";
     let main = "fn main() -> std::process::ExitCode {\n    native_host::main(";
     assert!(
@@ -3994,6 +4042,10 @@ fn fn_check_main<'a>(pre: &str, keys: impl Iterator<Item = &'a u32>, interp: u32
     pre.push_str("\n// The per-function check (gbaa-lift --fn-check): the functions it runs.\nmod fn_check;\npub static FN_CHECKS: &[&fn_check::Spec] = &[");
     for k in keys {
         write!(pre, "&CHECK_{k:08x}, ").unwrap();
+    }
+    pre.push_str("];\n/// The helpers whose own body it checks (gbaa-lift --fn-check-helper).\npub static FN_CHECK_HELPERS: &[&fn_check::Helper] = &[");
+    for h in helpers {
+        write!(pre, "&HCHECK_{h}, ").unwrap();
     }
     write!(
         pre,

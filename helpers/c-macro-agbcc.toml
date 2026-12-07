@@ -2,6 +2,12 @@
 # (gbaa-lift --helpers; native/lift-helper-match). ITEM_OF, a task's item
 # by its slot, is a macro the compiler inlines at five sites; ITEM_OF_LOW,
 # at one more, differs only in its mask: a near miss the report lists.
+#
+# Its body is written as an LLM would write one (native/fn-check-helper):
+# the halfword load without the region's rotate, the address as C's. It
+# prints in the region's place; `just fn-check c/c-macro-agbcc.gba
+# --fn-check-helper item_of` tests it against the region at each call
+# (and catches `--plant-helper`'s wrong one).
 
 [[helper]]
 name = "item_of"
@@ -9,3 +15,7 @@ like = 0x08000270
 params = ["task"]
 returns = "u32"
 why = "c/macro's ITEM_OF(t): &gItems[t->slot & 0x3f]."
+body = """
+let slot = ld16(g, task.wrapping_add(2)) & 0x3f;
+0x0300_0000u32.wrapping_add(slot * 8)
+"""
