@@ -970,7 +970,7 @@ fn-check rom *flags:
     just build-recompiled "$out" guest-pc
     {{cap}} MemoryMax=3G target/recompiled/release/gbaa-native-fn-check-"$name" --headless --frames "$frames" "${input[@]}"
 
-# A lift mod's frames beside the stock lift's along ROUTE (route-check --lift-mod-run), then `just fn-check` of each cut. FLAGS: --set NAME=VALUE (repeatable) also runs the mod with each const NAME set, against the same reference (a switch flipped: on should match stock); --ref DIR2, another mod as the reference in stock's place; --name NAME; the rest go to route-check. PNGs in out/lift-mod-run/<mod>/<route>/. Fails only when something can't build or run. Heavy: three or four generated crates.
+# A lift mod's frames beside the stock lift's along ROUTE, and the first RAM field it changes with both values (route-check --lift-mod-run), then `just fn-check` of each cut. FLAGS: --set NAME=VALUE (repeatable) also runs the mod with each const NAME set, against the same reference (a switch flipped: on should match stock); --ref DIR2, another mod as the reference in stock's place; --name NAME; the rest go to route-check. PNGs in out/lift-mod-run/<mod>/<route>/. Fails only when something can't build or run. Heavy: three or four generated crates.
 [positional-arguments]
 lift-mod-run rom dir route *flags:
     #!/usr/bin/env bash

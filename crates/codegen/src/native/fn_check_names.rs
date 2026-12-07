@@ -19,27 +19,7 @@ use crate::types::{Ty, Types};
 /// `data`: each datum's identifier and size (0: not known) by guest
 /// address; `types`: the names files' types, if any.
 pub fn table(data: &BTreeMap<u32, (String, u32)>, types: Option<&Types>) -> String {
-    // Every RAM datum: by name, typed where the types say.
-    let mut ram: BTreeMap<u32, (String, Option<&Ty>, u32)> = BTreeMap::new();
-    for (&a, (n, size)) in data {
-        if globals::ram_at(a).is_some() {
-            ram.insert(a, (n.clone(), None, (*size).max(1)));
-        }
-    }
-    if let Some(t) = types {
-        for (a, ty) in t.globals() {
-            if globals::ram_at(a).is_none() {
-                continue;
-            }
-            let size = t.size(ty).max(1);
-            ram.entry(a)
-                .and_modify(|e| {
-                    e.1 = Some(ty);
-                    e.2 = size;
-                })
-                .or_insert_with(|| (format!("d_{a:08x}"), Some(ty), size));
-        }
-    }
+    let ram = ram_data(data, types);
     let mut w = Writer {
         types,
         structs: BTreeMap::new(),
@@ -62,6 +42,139 @@ pub fn table(data: &BTreeMap<u32, (String, u32)>, types: Option<&Types>) -> Stri
     s.push_str("];\n");
     s.push_str(&w.out);
     s
+}
+
+/// Every RAM datum by guest address: its name, its type where the types
+/// say, and its size (at least 1).
+type RamData<'a> = BTreeMap<u32, (String, Option<&'a Ty>, u32)>;
+
+fn ram_data<'a>(data: &BTreeMap<u32, (String, u32)>, types: Option<&'a Types>) -> RamData<'a> {
+    let mut ram: RamData<'a> = BTreeMap::new();
+    for (&a, (n, size)) in data {
+        if globals::ram_at(a).is_some() {
+            ram.insert(a, (n.clone(), None, (*size).max(1)));
+        }
+    }
+    if let Some(t) = types {
+        for (a, ty) in t.globals() {
+            if globals::ram_at(a).is_none() {
+                continue;
+            }
+            let size = t.size(ty).max(1);
+            ram.entry(a)
+                .and_modify(|e| {
+                    e.1 = Some(ty);
+                    e.2 = size;
+                })
+                .or_insert_with(|| (format!("d_{a:08x}"), Some(ty), size));
+        }
+    }
+    ram
+}
+
+/// The place holding one RAM byte, as [`RamNames::name`] gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// The path to the deepest field or element holding the byte:
+    /// `gEquipment.maxEnergy`, `gSprites[3].pose`, `gBuf+0x12`.
+    pub path: String,
+    /// The address the place starts at.
+    pub start: u32,
+    /// Its size when it is an integer or pointer, else 0.
+    pub size: u32,
+    /// A signed integer (`s16`, `int`).
+    pub signed: bool,
+}
+
+/// The RAM names on the host side (unit `native/lift-mod-run-ram-field`:
+/// `route-check --lift-mod-run` names the first RAM field a mod changes):
+/// the data and walk `FN_CHECK_RAM` and `fn_check.rs`'s `ram_name` give a
+/// checked lift, over the names files' own types.
+pub struct RamNames<'a> {
+    ram: RamData<'a>,
+    types: Option<&'a Types>,
+}
+
+impl<'a> RamNames<'a> {
+    /// `data` and `types` as [`table`] takes them.
+    pub fn new(data: &BTreeMap<u32, (String, u32)>, types: Option<&'a Types>) -> RamNames<'a> {
+        RamNames {
+            ram: ram_data(data, types),
+            types,
+        }
+    }
+
+    /// Whether it names nothing.
+    pub fn is_empty(&self) -> bool {
+        self.ram.is_empty()
+    }
+
+    /// The named place holding byte `a`, if a datum holds it.
+    pub fn name(&self, a: u32) -> Option<Place> {
+        let (&lo, (name, ty, size)) = self.ram.range(..=a).next_back()?;
+        let mut off = a - lo;
+        if off >= *size {
+            return None;
+        }
+        let mut path = name.clone();
+        let bytes = |mut path: String, off: u32| {
+            if off > 0 {
+                path += &format!("+{off:#x}");
+            }
+            Some(Place {
+                path,
+                start: a,
+                size: 0,
+                signed: false,
+            })
+        };
+        let (Some(t), Some(mut ty)) = (self.types, *ty) else {
+            return bytes(path, off);
+        };
+        // A struct in itself at offset 0 (which C can't) would walk for
+        // ever; the table writes it as bytes.
+        for _ in 0..64 {
+            match ty {
+                Ty::U8 | Ty::U16 | Ty::U32 | Ty::I8 | Ty::I16 | Ty::I32 | Ty::Ptr(_) => {
+                    return Some(Place {
+                        path,
+                        start: a - off,
+                        size: t.size(ty),
+                        signed: ty.signed(),
+                    });
+                }
+                Ty::Bytes(_) => return bytes(path, off),
+                Ty::Array(e, n) => {
+                    let es = t.size(e).max(1);
+                    let i = off / es;
+                    if i >= *n {
+                        return bytes(path, 0);
+                    }
+                    path += &format!("[{i}]");
+                    off -= i * es;
+                    ty = e;
+                }
+                Ty::Named(name) => {
+                    let Some((_, mut fs)) = t.fields_of(name) else {
+                        return bytes(path, off);
+                    };
+                    // A plain field before a bitfield on its bytes, as
+                    // the table orders them.
+                    fs.sort_by_key(|f| f.3);
+                    let Some(&(ident, foff, fty, _)) = fs
+                        .iter()
+                        .find(|f| f.1 <= off && off < f.1 + t.size(f.2).max(1))
+                    else {
+                        return bytes(path, off);
+                    };
+                    path += &format!(".{ident}");
+                    off -= foff;
+                    ty = fty;
+                }
+            }
+        }
+        bytes(path, off)
+    }
 }
 
 struct Writer<'a> {
@@ -194,5 +307,44 @@ fields = [
             t.contains("static FCA_0: fn_check::Ty = fn_check::Ty::Array(&FCT_0, 2, 4);"),
             "{t}"
         );
+    }
+
+    #[test]
+    fn the_host_names_a_byte_as_the_table_does() {
+        let text = format!(
+            r#"[map]
+rom_sha1 = "{SHA}"
+[data]
+0x03001530 = {{ name = "gEquipment", size = 4, type = "struct Equipment" }}
+0x03001600 = {{ name = "gPair", size = 8, type = "struct Equipment [2]" }}
+0x03001700 = {{ name = "gUntyped", size = 4 }}
+[types."struct Equipment"]
+kind = "struct"
+size = 4
+fields = [
+  {{ name = "flags", off = 0, size = 2, type = "u16", bits = [0, 4] }},
+  {{ name = "maxEnergy", off = 0, size = 2, type = "u16" }},
+  {{ name = "energy", off = 2, size = 2, type = "s16" }},
+]
+"#
+        );
+        let m = SourceMap::from_texts(SHA, &[&text]).unwrap();
+        let n = RamNames::new(&m.data_sizes(), Some(&m.typed));
+        let at = |a| n.name(a).map(|p| (p.path, p.start, p.size, p.signed));
+        // The plain field over the bitfield sharing its bytes.
+        assert_eq!(
+            at(0x0300_1531),
+            Some(("gEquipment.maxEnergy".into(), 0x0300_1530, 2, false))
+        );
+        assert_eq!(
+            at(0x0300_1607),
+            Some(("gPair[1].energy".into(), 0x0300_1606, 2, true))
+        );
+        assert_eq!(
+            at(0x0300_1702),
+            Some(("gUntyped+0x2".into(), 0x0300_1702, 0, false))
+        );
+        assert_eq!(at(0x0300_1704), None);
+        assert_eq!(at(0x0300_1520), None);
     }
 }

@@ -878,6 +878,28 @@ impl SourceMap {
         })
     }
 
+    /// Each datum's identifier and size in bytes (0: not known), by
+    /// address: what a lift names its data by (`Holes::names`). A label
+    /// (size 0: a global the linker script places, as katam's RAM) is as
+    /// big as its type, if typed.
+    pub fn data_sizes(&self) -> BTreeMap<u32, (String, u32)> {
+        self.data
+            .iter()
+            .filter_map(|(&a, item)| {
+                let id = self.ident(Kind::Data, a)?;
+                let size = match item.size.unwrap_or(0) as u32 {
+                    0 => self
+                        .typed
+                        .global_at(a)
+                        .filter(|&(k, _)| k == a)
+                        .map_or(0, |(_, ty)| self.typed.size(ty)),
+                    n => n,
+                };
+                Some((a, (id.to_string(), size)))
+            })
+            .collect()
+    }
+
     /// The data `x` lands on or in, as its identifier and `x`'s offset:
     /// the entry at or before `x`, if `x` is inside its size (an entry
     /// with no size holds only its own address).
