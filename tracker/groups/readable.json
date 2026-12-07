@@ -905,6 +905,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-07T13:48:19Z",
+          "by": "2ac190a9",
+          "text": "On by default, alias fix, casts bar: 4a0d0c3f, main merged a2e1f2ea. Pre-merge: Em reg_params 9214->3422, Mz 1106->612, both build, both native routes pass. On a2e1f2ea Mz builds+routes; left: just check, Emerald lift+route there, then done."
+        },
+        {
           "at": "2026-12-07T04:53:25Z",
           "by": "5a0b0de1",
           "text": "Run: lift each ROM with GBAA_PARAM_COPIES=on into out/lift-<g> (--holes mods/<g>/holes.toml), just build-recompiled out/lift-<g> guest-pc, play builds per units/<g>-native.toml header, route-check --native. Check each build's exit: a route 'pass' can run an old binary."
