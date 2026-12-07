@@ -829,18 +829,22 @@
       "uses": ["heavy"],
       "minMinutes": 100,
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "caf676a2",
-        "session": "caf676a2-e622-4a2d-b3bf-6b6c7ea55022",
-        "host": "quack",
-        "pid": 186198,
-        "start": "44188676",
-        "at": "2026-12-07T09:59:24Z",
+        "at": "2026-12-07T10:52:12Z",
+        "evidence": "Measured on merged head 8c99de16 vs main d41fa8e9 (main's lifter in its own worktree, same names maps), pret-score: unnamed_numbers Emerald 34878->34604, Metroid (held out) 22159->22037; casts +46/+82. Both native routes pass on the head lift: Metroid 2700 frames and Emerald 5400 frames, 0 differences, audio same. just check passes at 8c99de16.",
         "branch": "unit/readable/constants-by-name",
-        "resumed": "d0e1aa66",
-        "prevSession": "d0e1aa66-dc62-488a-906d-dd8ade56e3ca",
-        "pushed": true,
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T10:52:12Z",
+          "by": "caf676a2",
+          "host": "quack",
+          "pid": 186198,
+          "start": "44188676",
+          "beats": true,
+          "session": "caf676a2-e622-4a2d-b3bf-6b6c7ea55022",
+          "lane": "quack/2"
+        }
       },
       "notes": [
         {
