@@ -299,11 +299,9 @@ is one function in, one out, in the same shape.
   `helpers.rs`, which is exact by construction. An optional `body` written
   by the LLM is tested (below). Built so far for expression trees (pure
   ops and loads with no store before the value), `kind = "fn"`, and
-  diamonds `like` names (`codegen::native::fold`): folded into the head
-  first, the arms' writes a `Select` on the guard. Both arms run, so only
-  arms entered from the head alone, loading what the head or other arm
-  loads (no constant I/O address), leaving no register read anew. Other diamonds
-  are refused, as below, and so is `kind = "macro"`.
+  diamonds `like` names, folded into the head as a `Select` on the guard
+  where running both arms is exact (`native::fold` says when). Other
+  diamonds are refused, as below, and so is `kind = "macro"`.
   The name and the choice are read against the names files and the
   source (`TaskGetStructPtr` is a katam macro, with no symbol). No rule
   tells a concept the authors had from a compiler idiom or chance.
