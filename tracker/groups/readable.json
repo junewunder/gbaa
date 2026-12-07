@@ -1003,7 +1003,14 @@
     {
       "id": "readable/family-shared-values",
       "title": "A names family keeps a value two of its defines share",
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "notes": [
+        {
+          "at": "2026-12-07T12:18:18Z",
+          "by": "1ad9e5ac",
+          "text": "pret-names values.rs family() drops a value two defines share: MON_MALE and MON_GIVEN_TO_PARTY are both 0 in pokemon.h, so GetGenderFromSpeciesAndPersonality returns MON_FEMALE but a bare 0 for male. Pick by the define's block in the header, or per ret function."
+        }
+      ]
     }
   ]
 }
