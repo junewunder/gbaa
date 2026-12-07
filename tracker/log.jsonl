@@ -4903,3 +4903,4 @@
 {"at":"2026-12-07T00:09:41Z","actor":"loop","tag":"6aac8425","host":"quack","cmd":"claim","id":"native/warioware-stop-80f0669","text":"WarioWare's lift: the call to 0x080f0669 (frame 130): claimed"}
 {"at":"2026-12-07T00:54:42Z","actor":"loop","tag":"ca423001","host":"quack","cmd":"done","id":"readable/switch-spilled-escaping-slot","text":"A spilled enum parameter in an escaping slot names its cases: done"}
 {"at":"2026-12-07T01:19:19Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/switch-spilled-escaping-slot","text":"A spilled enum parameter in an escaping slot names its cases: on main"}
+{"at":"2026-12-07T01:19:22Z","actor":"loop","tag":"462073f3","host":"quack","cmd":"ci-start","text":"Emerald's lift reads like pret's C: CI started (pret-score)","group":"readable","steps":["pret-score"]}
