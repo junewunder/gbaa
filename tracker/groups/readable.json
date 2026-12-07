@@ -648,21 +648,9 @@
         "by": "ca423001",
         "at": "2026-12-07T00:54:42Z",
         "evidence": "At merged head c6658980 (main merged; b4693f0c after adds only a memory line): Emerald's RenderTextHandleBold prints 'match v8 { FONT_SMALL..=FONT_SMALL_NARROW | 0xa..=0xffffffff' (out/lift-emerald). A/B, same binary pre-merge: Emerald's lift differs in that one line only; Metroid's lift byte-identical (src/ and report but a timing). Native routes on c6658980: metroid-native pass 2700 frames 0 differences, emerald-native pass 5400 frames 0 differences, audio same. just check passed at c6658980. Cause: not an escape (trace: slot kept); the font-change store fontId=str[i] broke the meet; fix uses the DWARF param home.",
-        "branch": "unit/readable/switch-spilled-escaping-slot",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T00:54:42Z",
-          "by": "ca423001",
-          "host": "quack",
-          "pid": 186699,
-          "start": "44189178",
-          "beats": true,
-          "session": "ca423001-5beb-4202-a7bf-4a51fb7d44b7",
-          "lane": "quack/3"
-        },
-        "pushed": true
-      },
-      "round": "2026-12-06T22:48:37Z"
+        "landed": "2026-12-07T01:19:19Z"
+      }
     },
     {
       "id": "readable/score-new-kinds",
