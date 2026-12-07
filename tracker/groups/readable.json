@@ -634,19 +634,8 @@
         "by": "2abc58ae",
         "at": "2026-12-06T23:35:38Z",
         "evidence": "A/B at merged head 7c04a7a7 (main incl. lift-unread-entry-copies), same binary, GBAA_AB_OFF base: raw_addr Emerald 23199->23017 (-182), Metroid 5113->5022 (-91); untyped_ptrs (935/132), ptr_copies (28898/8548) and every other leftover unchanged. Native routes at 7c04a7a7: metroid-native pass 2700 frames 0 diffs, emerald-native pass 5400 frames 0 diffs, audio same. just check passes at 7c04a7a7.",
-        "branch": "unit/readable/ref-step-prints-add",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-06T23:35:38Z",
-          "by": "2abc58ae",
-          "host": "quack",
-          "pid": 185731,
-          "start": "44188158",
-          "beats": true,
-          "session": "2abc58ae-7862-47c1-8e63-6d75241f2877",
-          "lane": "quack/1"
-        },
-        "pushed": true
+        "landed": "2026-12-07T00:01:52Z"
       },
       "notes": [
         {
@@ -659,8 +648,7 @@
           "by": "71e2638f",
           "text": "Code done on branch (5d3b8b56, 26e407a9; just check passes at merged 30c8d91e). Pre-merge A/B at 5d3b8b56: raw_addr Emerald 23199->23017, Metroid 5113->5022, rest unchanged; both native routes pass. Merge brought switch-case names: rerun A/B+routes there, then done."
         }
-      ],
-      "round": "2026-12-06T20:54:48Z"
+      ]
     },
     {
       "id": "readable/switch-spilled-escaping-slot",
