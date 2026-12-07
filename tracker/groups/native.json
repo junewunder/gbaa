@@ -5335,6 +5335,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-07T10:31:22Z",
+          "by": "850704d2",
+          "text": "Fold = codegen::native::fold, run before code() only for declared helpers' diamonds. 36 IWRAM-arm sites left are diamonds the fold refuses (other shapes). Nightmare's engine may share the macro: declare it in mods/kirby-nightmare/helpers.toml the same way."
+        },
+        {
           "at": "2026-12-07T05:23:19Z",
           "by": "a3b69e17",
           "text": "The matcher ({unit:native/lift-helper-match}, codegen::native::helpers) takes expression trees only: TaskGetStructPtr is a diamond (an if writing one register), which resolve refuses as kind=fn. This unit needs the matcher extended to diamonds (call at the head, arms gone) first."
@@ -5343,11 +5348,6 @@
           "at": "2026-11-27T05:47:58Z",
           "by": "1c8e564b",
           "text": "Released by {unit:readable/lift-clone-count}'s question, answered a: this becomes Mirror's first [[helper]] declaration, written by an LLM from the clone list (docs/native-port-design.md)"
-        },
-        {
-          "at": "2026-11-25T06:21:43Z",
-          "by": "485d4a85",
-          "text": "Design: docs/native-port-design.md, 'LLM rewrites that add helpers and change signatures'. Under q/llm-shared-helpers a this becomes Mirror's one [[helper]] declaration (by example), needing {unit:native/lift-helper-match}; under b it drops."
         }
       ],
       "round": "2026-12-07T08:27:34Z"
