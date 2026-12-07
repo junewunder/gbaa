@@ -6116,19 +6116,8 @@
         "by": "5b4dc16f",
         "at": "2026-12-07T02:40:11Z",
         "evidence": "At merged head 2076bbaf: just lift-check --only native-patched-loop passed (new agb/native-patched-loop: IWRAM loop and callee slots patched by ldm/stm as m4a does; bars within; native check 600 frames 0 differences; planted --patches-ignored caught at frame 1); just check exit 0. Unit tests: patched slot built as each version with a named stop, exit-changing patch refused. Corpus run: only Rogue and Imperium patch (50 slots each, all mergeable); Imperium holes-only 179 s. Imperium frame-436 check split to {unit:native/imperium-stops-302} per the loop's 2-hour stop. Review: the loop's.",
-        "branch": "unit/native/lift-patched-iwram-loops",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T02:40:11Z",
-          "by": "5b4dc16f",
-          "host": "quack",
-          "pid": 186198,
-          "start": "44188676",
-          "beats": true,
-          "session": "5b4dc16f-1854-459f-88a6-1dbaa81b1580",
-          "lane": "quack/2"
-        },
-        "pushed": true
+        "landed": "2026-12-07T02:51:47Z"
       },
       "notes": [
         {
@@ -6136,8 +6125,7 @@
           "by": "5b4dc16f",
           "text": "Imperium OOMs (5G, 9G) were this branch's: eu-stack showed clones::Norm::text writing a DAG as a tree, exponential over the patched slots' selects. Capped at 4096 values a region (606e44b0); holes-only then 179 s, 0.5G. WarioWare's OOM on main has no patched code: another cause."
         }
-      ],
-      "round": "2026-12-07T00:03:37Z"
+      ]
     },
     {
       "id": "native/emerald-lent-local-stop",
