@@ -5034,3 +5034,4 @@
 {"at":"2026-12-07T12:21:57Z","actor":"loop","tag":"f9f1f8cf","host":"quack","cmd":"unclaim","id":"readable/lend-any-pointer","text":"Calls taking a local's address pass it as &local: given back unstarted","unstarted":true}
 {"at":"2026-12-07T12:22:10Z","actor":"loop","tag":"3f5bd9a6","host":"quack","cmd":"claim","id":"readable/family-shared-values","text":"A names family keeps a value two of its defines share: claimed"}
 {"at":"2026-12-07T12:52:31Z","actor":"loop","tag":"1ad9e5ac","host":"quack","cmd":"done","id":"readable/constants-by-name","text":"Compares, returns and arms name their constants: done"}
+{"at":"2026-12-07T13:01:10Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/constants-by-name","text":"Compares, returns and arms name their constants: on main"}
