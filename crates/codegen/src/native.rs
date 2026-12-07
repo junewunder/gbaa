@@ -237,6 +237,7 @@ pub mod bitfields;
 pub mod bounds;
 pub mod casts;
 pub mod clones;
+pub mod collapse;
 pub mod cond;
 pub mod counted;
 pub mod cut;
@@ -3489,6 +3490,8 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // rise) and those a check left (barred).
     m.push("arm_values", soft.arm_values.done);
     m.push("arm_values_left", soft.arm_values.left);
+    m.push("collapsed_decls", soft.collapse.decls);
+    m.push("collapsed_copies", soft.collapse.copies);
     for w in joins::Left::ALL {
         m.push(w.metric(), soft.joins_left.get(&w).copied().unwrap_or(0));
     }
@@ -5713,6 +5716,9 @@ struct Soft {
     /// `if`s and `match`es printed as their arms' value, and those a
     /// check left (readable/lift-arm-let-values).
     arm_values: arm_values::Count,
+    /// Declarations moved to their first write and copies folded
+    /// (readable/collapse-assign).
+    collapse: collapse::Count,
 }
 
 /// The facts `rN == rM + k` of one function ([`field_base::facts`]), by
@@ -6322,6 +6328,7 @@ impl FnPrinter<'_, '_> {
             self.sign_values(&mut s, head);
             self.drop_sums(&mut s, head);
             self.arm_values(&mut s, head);
+            self.collapse(&mut s, head);
             return s;
         }
         self.soft.fns_match += 1;
@@ -6370,13 +6377,14 @@ impl FnPrinter<'_, '_> {
         self.sign_values(&mut s, head);
         self.drop_sums(&mut s, head);
         self.arm_values(&mut s, head);
+        self.collapse(&mut s, head);
         s
     }
 
     /// Each `if` and `match` whose arms all end writing one name printed
-    /// as that write of its value ([`arm_values`]): last, over every
-    /// other pass's text (theirs match `x = v;` lines). `GBAA_ARM_VALUES=off` leaves them, to measure
-    /// against.
+    /// as that write of its value ([`arm_values`]): over every other
+    /// pass's text (theirs match `x = v;` lines) but [`Self::collapse`]'s.
+    /// `GBAA_ARM_VALUES=off` leaves them, to measure against.
     fn arm_values(&mut self, s: &mut String, head: usize) {
         if std::env::var_os("GBAA_ARM_VALUES").is_some_and(|v| v == "off") {
             return;
@@ -6751,17 +6759,56 @@ impl FnPrinter<'_, '_> {
     /// [`Self::sign_values`] keeps it. `GBAA_UNREAD_COPIES=off` leaves
     /// the locals, to measure against.
     fn drop_sums(&mut self, s: &mut String, head: usize) {
-        let k = self.f.entry;
         let copies = std::env::var_os("GBAA_UNREAD_COPIES").is_none_or(|v| v != "off");
+        self.edit_kept(s, head, |t, frozen| {
+            let (text, n, end) = unread::drop_unread(t, frozen, copies);
+            (n > 0).then_some((text, end))
+        });
+    }
+
+    /// The function's declarations moved to their first write and its
+    /// copies folded into what they copy ([`collapse`];
+    /// readable/collapse-assign): last, over every other pass's text, as
+    /// [`Self::arm_values`] makes writes of a whole `if`. Of the entries
+    /// only the end they share changes, as [`Self::drop_sums`] keeps it.
+    /// `GBAA_COLLAPSE=off` leaves them, to measure against.
+    fn collapse(&mut self, s: &mut String, head: usize) {
+        if std::env::var_os("GBAA_COLLAPSE").is_some_and(|v| v == "off") {
+            return;
+        }
+        let mut n = collapse::Count::default();
+        let replaced = self.edit_kept(s, head, |t, frozen| {
+            let (text, c, end) = collapse::apply(t, frozen);
+            n = c;
+            (c != collapse::Count::default()).then_some((text, end))
+        });
+        // Counted only when the text reached the lift.
+        if replaced {
+            self.soft.collapse.decls += n.decls;
+            self.soft.collapse.copies += n.copies;
+        }
+    }
+
+    /// The function's text from `head` as `edit` gives it (`None`: as it
+    /// is), the entries' text but the end both copies share
+    /// ([`Entries`]) frozen and that end tracked: the new text and where
+    /// the end is now. Kept only where the entries still read as they did;
+    /// true when it was (the text replaced).
+    fn edit_kept(
+        &mut self,
+        s: &mut String,
+        head: usize,
+        edit: impl FnOnce(&str, Option<unread::Frozen>) -> Option<(String, Option<usize>)>,
+    ) -> bool {
+        let k = self.f.entry;
         let (keep, shared) = self.entries_keep(&s[head..]);
         let frozen = keep.map(|kp| unread::Frozen {
             frozen: kp.frozen,
             end: kp.track.1,
         });
-        let (text, n, end) = unread::drop_unread(&s[head..], frozen, copies);
-        if n == 0 {
-            return;
-        }
+        let Some((text, end)) = edit(&s[head..], frozen) else {
+            return false;
+        };
         // The entries as they are now: each copy's own start, then the
         // common end as left.
         let mut new_e = None;
@@ -6775,7 +6822,7 @@ impl FnPrinter<'_, '_> {
                 taker: e.taker,
             };
             if !text.contains(&ne.all()) {
-                return;
+                return false;
             }
             new_e = Some(ne);
         }
@@ -6790,6 +6837,7 @@ impl FnPrinter<'_, '_> {
             }
             s.replace_range(head.., &text);
         }
+        kept
     }
 
     /// The function's register locals and parameters by their DWARF
@@ -15950,11 +15998,11 @@ mod tests {
         let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
         let reset = &text[text.find("pub fn f_08000000(").expect("the reset")..];
         let reset = &reset[..reset.find("\n}\n").unwrap()];
-        assert!(reset.contains("(v1 & !0x1072u32)"), "{reset}");
-        assert!(reset.contains("(v1 | 0x5u32)"), "{reset}");
-        assert!(reset.contains("((v1 & 0xf0u32) | 0x1u32)"), "{reset}");
+        assert!(reset.contains("(r1 & !0x1072u32)"), "{reset}");
+        assert!(reset.contains("(r1 | 0x5u32)"), "{reset}");
+        assert!(reset.contains("((r1 & 0xf0u32) | 0x1u32)"), "{reset}");
         assert!(reset.contains("(v37 & 0x30u32)"), "{reset}");
-        assert!(reset.contains("(v1 & 0x30u32)"), "{reset}");
+        assert!(reset.contains("(r1 & 0x30u32)"), "{reset}");
         assert_eq!(l.metrics.get("masks_folded"), Some(4));
         assert_eq!(l.metrics.get("mask_chains"), Some(0));
         assert!(
