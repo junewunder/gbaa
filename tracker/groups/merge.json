@@ -1002,7 +1002,19 @@
       "detail": "Branch `unit/native/imperium-stops-302` holds {unit:native/imperium-stops-302}, finished but not on main: merging main conflicts in crates/codegen/lift-check.toml. Merge origin/main into that branch, settle the conflicts keeping both sides' intent, run `just check`, commit on the branch, then record this unit done. The loop merges the branch into main after you.",
       "check": "recorded",
       "lane": "quack/2",
-      "branch": "unit/native/imperium-stops-302"
+      "branch": "unit/native/imperium-stops-302",
+      "record": {
+        "state": "claimed",
+        "by": "9b485cd4",
+        "session": "9b485cd4-7f90-4c68-a809-1ce0d16bd1af",
+        "host": "quack",
+        "pid": 186198,
+        "start": "44188676",
+        "at": "2026-12-07T07:03:37Z",
+        "branch": "unit/native/imperium-stops-302",
+        "beats": true
+      },
+      "round": "2026-12-07T07:03:37Z"
     }
   ]
 }
