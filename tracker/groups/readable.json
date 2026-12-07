@@ -785,6 +785,17 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 50,
+      "record": {
+        "state": "claimed",
+        "by": "53e29c3f",
+        "session": "53e29c3f-b0e5-415c-a8fa-895a86af0480",
+        "host": "quack",
+        "pid": 188122,
+        "start": "44190404",
+        "at": "2026-12-07T11:07:57Z",
+        "branch": "unit/readable/stack-slot-locals",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-07T10:49:44Z",
