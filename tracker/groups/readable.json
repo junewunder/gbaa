@@ -586,17 +586,17 @@
       "minMinutes": 60,
       "record": {
         "state": "claimed",
-        "by": "14ab2075",
-        "session": "14ab2075-284a-42c3-9cbd-8f99986c37bd",
+        "by": "7129892d",
+        "session": "7129892d-7337-4015-b9eb-8e0c37c73bcd",
         "host": "quack",
-        "pid": 186198,
-        "start": "44188676",
-        "at": "2026-12-06T21:40:59Z",
+        "pid": 186699,
+        "start": "44189178",
+        "at": "2026-12-07T01:45:08Z",
         "branch": "unit/readable/table-offset-other-block",
-        "beats": true,
-        "handedBack": "2026-12-06T23:46:00Z",
+        "resumed": "14ab2075",
+        "prevSession": "14ab2075-284a-42c3-9cbd-8f99986c37bd",
         "pushed": true,
-        "ended": "2026-12-06T23:46:11Z"
+        "beats": true
       },
       "notes": [
         {
