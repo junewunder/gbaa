@@ -1,0 +1,25 @@
+# A stand-in in its prototype's shape (native/lift-proto-overrides) for
+# the per-function check on c-chain-agbcc (c/chain): overlaps written as
+# C has it, two pointers in and an s32 out, not stage A's four registers.
+# fn-check's wrapper enters it in that shape; as a holes file's stand-in
+# its callers would call it so.
+#
+#   just fn-check $GBAA_DATA/c/c-chain-agbcc.gba --name c-chain-agbcc \
+#     --replace holes/fn-check/c-chain-agbcc-overlaps.toml --fn-check 0x08000271
+
+[[standin]]
+entry = 0x08000271
+why = "overlaps(a, b) as c/chain/main.c has it, in its prototype's shape (proto = true)"
+proto = true
+check = { seed = 1, runs = 2000 }
+code = '''
+pub fn overlaps(g: &mut Game, _sp: u32, a: u32, b: u32) -> Result<u32, Exit> {
+    // A struct Rect's s16 field at offset o.
+    fn field(g: &mut Game, r: u32, o: u32) -> i32 {
+        ld16(g, r.wrapping_add(o)) as u16 as i16 as i32
+    }
+    let (ax, ay, aw, ah) = (field(g, a, 0), field(g, a, 2), field(g, a, 4), field(g, a, 6));
+    let (bx, by, bw, bh) = (field(g, b, 0), field(g, b, 2), field(g, b, 4), field(g, b, 6));
+    Ok((ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah) as u32)
+}
+'''

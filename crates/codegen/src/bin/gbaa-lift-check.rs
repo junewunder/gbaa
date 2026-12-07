@@ -84,8 +84,9 @@ fn just(args: &[&str]) -> Command {
     c
 }
 
-/// `gbaa-lift ROM OUT` with the program's holes file and helpers file
-/// (`helpers/<name>.toml`, native/lift-helper-match), if it has them.
+/// `gbaa-lift ROM OUT` with the program's holes file, helpers file
+/// (`helpers/<name>.toml`, native/lift-helper-match) and protos file
+/// (`protos/<name>.toml`, native/lift-proto-overrides), if it has them.
 fn lift(rom: &Path, name: &str, out: &str) -> Command {
     let mut c = Command::new(LIFT);
     c.arg(rom).arg(out);
@@ -96,6 +97,11 @@ fn lift(rom: &Path, name: &str, out: &str) -> Command {
     let helpers = format!("helpers/{name}.toml");
     if Path::new(&helpers).exists() {
         c.args(["--helpers", &helpers]);
+    }
+    // Its own prototypes, over the names files' (native/lift-proto-overrides).
+    let protos = format!("protos/{name}.toml");
+    if Path::new(&protos).exists() {
+        c.args(["--protos", &protos]);
     }
     c
 }
