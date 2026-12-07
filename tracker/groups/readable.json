@@ -971,7 +971,14 @@
       "id": "readable/constants-assigned-by-name",
       "title": "A constant assigned to a named-family slot prints its name",
       "needs": ["readable/constants-by-name"],
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "notes": [
+        {
+          "at": "2026-12-07T11:20:56Z",
+          "by": "1ad9e5ac",
+          "text": "Split from {unit:readable/constants-by-name} (review): a constant stored to a frame slot or written to a register whose family is known (family_in/value_family) should print by name, as compares, field stores and returns (ret_writes) do. Metric unnamed_numbers on Emerald."
+        }
+      ]
     }
   ]
 }
