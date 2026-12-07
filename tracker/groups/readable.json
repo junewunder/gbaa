@@ -717,19 +717,8 @@
         "by": "32744727",
         "at": "2026-12-07T04:29:38Z",
         "evidence": "Measured on 730700ae's code (main 2719a053 unchanged since; merge a no-op; later commits are doc/memory only, clippy fix a closure->fn ref). A/B lifts, one binary, rule on vs a temporary off switch (removed before commit), pret-score: names_off_line Emerald 9310 -> 8097, Metroid (held out) 1972 -> 1725. Costs: reg_locals 131319 -> 132750, decl_then_assign +1036 (unnamed webs print as rN); wrong_types 24 -> 14. Task_AnimateCardFlipUp: l8 = r7, r7 = v23 >> 16, r4 = (s16)cardBottom, var = r7 (cardTop/cardHeight kept on their own values); CalculateMonStats: hpEV named on its value, hp_ev on the stat addresses gone (v34), hpIV = species<<3 now r6. Both lifts built (just build-recompiled guest-pc); route-check --native: metroid pass 2700 frames 0 differences, emerald pass 5400 frames 0 differences, audio same. just check passed; lift-metrics 0 over bars (c-div-agbcc lines bar 726 -> 727: its k on call results is now r0 + a decl).",
-        "branch": "unit/readable/names-in-range",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T04:29:38Z",
-          "by": "32744727",
-          "host": "quack",
-          "pid": 186198,
-          "start": "44188676",
-          "beats": true,
-          "session": "32744727-f1f3-414f-85fd-f8a983dd6210",
-          "lane": "quack/2"
-        },
-        "pushed": true
+        "landed": "2026-12-07T04:37:05Z"
       },
       "notes": [
         {
@@ -737,8 +726,7 @@
           "by": "32744727",
           "text": "agbcc's DWARF has one location per variable over its whole scope, so 'in range' can't be the test; the rule is local_names::strays (caller's value, dead write, one-line temporary, copy into another var's register). Remaining names_off_line need other evidence."
         }
-      ],
-      "round": "2026-12-07T02:51:54Z"
+      ]
     },
     {
       "id": "readable/stack-slot-locals",
