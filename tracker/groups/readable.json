@@ -959,17 +959,6 @@
       "check": "recorded",
       "uses": ["heavy"],
       "minMinutes": 240,
-      "record": {
-        "state": "claimed",
-        "by": "f9f1f8cf",
-        "session": "f9f1f8cf-33e1-4d7e-add7-9f6a4d7f4142",
-        "host": "quack",
-        "pid": 186699,
-        "start": "44189178",
-        "at": "2026-12-07T12:21:10Z",
-        "branch": "unit/readable/lend-any-pointer",
-        "beats": true
-      },
       "notes": [
         {
           "at": "2026-12-07T12:21:52Z",
