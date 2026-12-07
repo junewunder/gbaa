@@ -26,6 +26,11 @@ pub struct Define {
     pub value: u32,
     /// The header, from the source tree's root (`include/constants/global.h`).
     pub file: String,
+    /// Its block of the header, the run of lines between two blank lines
+    /// it is in, as the count of blank lines before it. pret groups a family's defines in one
+    /// (`MON_MALE` … `MON_GENDERLESS`), apart from another family of the
+    /// same prefix (`MON_GIVEN_TO_PARTY` …).
+    pub block: u32,
 }
 
 /// A family of defines and the fields that take it.
@@ -117,7 +122,12 @@ fn flat(src: &Path, exts: &[&str]) -> Vec<std::path::PathBuf> {
 /// name, then one number and nothing but a comment after it.
 pub fn defines_in(text: &str, file: &str) -> Vec<Define> {
     let mut out = Vec::new();
+    let mut block = 0;
     for l in text.lines() {
+        if l.trim().is_empty() {
+            block += 1;
+            continue;
+        }
         let Some(rest) = l.trim_start().strip_prefix('#') else {
             continue;
         };
@@ -149,6 +159,7 @@ pub fn defines_in(text: &str, file: &str) -> Vec<Define> {
                 name: name.to_string(),
                 value,
                 file: file.to_string(),
+                block,
             });
         }
     }
@@ -250,7 +261,9 @@ pub fn upper_snake(name: &str) -> String {
 /// The family each scalar field of `types` takes, by its prefix: the
 /// defines named `<FIELD>_…` (in [`upper_snake`]) in the one header that
 /// has the most of them, less the bounds (`…_COUNT`, `…_MAX`) and any
-/// value two of them share. A field takes a family only if it has two
+/// value two of them share; where a name the field is set with is one
+/// of those, only the blocks of the header its names are in
+/// ([`by_blocks`]). A field takes a family only if it has two
 /// values left, every one fits the field (its bits, for a bitfield) and
 /// `uses` (from [`read_uses`]) has a field of its name set or compared
 /// with one of them and with no define of another header.
@@ -278,17 +291,26 @@ pub fn families(
                 continue;
             }
             let prefix = upper_snake(&f.name);
-            let fam = tried
+            let whole = tried
                 .entry(prefix.clone())
                 .or_insert_with(|| family(defines, &prefix));
-            let Some(fam) = fam else { continue };
+            let Some(whole) = whole else { continue };
+            let named: BTreeSet<&str> = uses
+                .range((f.name.clone(), String::new())..)
+                .take_while(|(x, _)| *x == f.name)
+                .map(|(_, n)| n.as_str())
+                .collect();
+            // A name it is set with that shares its value narrows the
+            // family to its block.
+            let narrowed = by_blocks(defines, &prefix, whole, &named);
+            let (key, fam) = match &narrowed {
+                Some((k, fam)) => (k.clone(), fam),
+                None => (prefix.clone(), &*whole),
+            };
             // Set or compared with one of its names, and with no define
             // of another header: a name two structs give two meanings
             // (`effect`, a move's and a contest move's) takes none.
-            let mut with = uses
-                .range((f.name.clone(), String::new())..)
-                .take_while(|(x, _)| *x == f.name)
-                .filter_map(|(_, n)| file_of.get(n.as_str()));
+            let mut with = named.iter().filter_map(|n| file_of.get(n));
             let used = fam
                 .names
                 .iter()
@@ -301,7 +323,7 @@ pub fn families(
             if bits < 32 && max >> bits != 0 {
                 continue;
             }
-            out.entry(prefix)
+            out.entry(key)
                 .or_insert_with(|| fam.clone())
                 .fields
                 .push(format!("{tname}.{}", f.name));
@@ -338,6 +360,63 @@ fn family(defines: &[Define], prefix: &str) -> Option<Family> {
         file: file.to_string(),
         names,
         ..Family::default()
+    })
+}
+
+/// The family of `prefix` narrowed to the header blocks ([`Define::block`])
+/// `named` are in, keyed `PREFIX:FIRST` by its first name, where one of
+/// `named` is a define of `whole` that it left out for sharing its value:
+/// pokemon.h's `MON_MALE` and `MON_GIVEN_TO_PARTY` are both 0, so `MON`
+/// names neither, but `MON_MALE`'s block (`MON_FEMALE`, `MON_GENDERLESS`)
+/// does. `None` where none was left out, or the blocks hold fewer than
+/// two values of their own.
+fn by_blocks(
+    defines: &[Define],
+    prefix: &str,
+    whole: &Family,
+    named: &BTreeSet<&str>,
+) -> Option<(String, Family)> {
+    let p = format!("{prefix}_");
+    let ours = |d: &&Define| {
+        d.file == whole.file
+            && d.name
+                .strip_prefix(&p)
+                .is_some_and(|r| !r.is_empty() && !BOUNDS.contains(&r))
+    };
+    let picked: Vec<&Define> = defines
+        .iter()
+        .filter(ours)
+        .filter(|d| named.contains(d.name.as_str()))
+        .collect();
+    if picked
+        .iter()
+        .all(|d| whole.names.iter().any(|(n, _)| *n == d.name))
+    {
+        return None;
+    }
+    let blocks: BTreeSet<u32> = picked.iter().map(|d| d.block).collect();
+    let ds: Vec<&Define> = defines
+        .iter()
+        .filter(ours)
+        .filter(|d| blocks.contains(&d.block))
+        .collect();
+    let mut count: BTreeMap<u32, usize> = BTreeMap::new();
+    for d in &ds {
+        *count.entry(d.value).or_default() += 1;
+    }
+    let names: Vec<(String, u32)> = ds
+        .iter()
+        .filter(|d| count[&d.value] == 1)
+        .map(|d| (d.name.clone(), d.value))
+        .collect();
+    (names.len() >= 2).then(|| {
+        let key = format!("{prefix}:{}", names[0].0);
+        let fam = Family {
+            file: whole.file.clone(),
+            names,
+            ..Family::default()
+        };
+        (key, fam)
     })
 }
 
@@ -1577,7 +1656,8 @@ pub fn ret_families(
 
 /// The define family every one of `names` is in, by key: the longest
 /// prefix of whole words they share (short of one name whole) whose
-/// family is their header's and holds each of them by its prefix.
+/// family is their header's and holds each of them by its prefix,
+/// narrowed to their blocks where one shares its value ([`by_blocks`]).
 fn define_family(
     defines: &[Define],
     def: &BTreeMap<&str, &Define>,
@@ -1602,7 +1682,7 @@ fn define_family(
         if let Some(fam) = fam
             && &fam.file == file
         {
-            return Some((prefix, fam.clone()));
+            return Some(by_blocks(defines, &prefix, fam, names).unwrap_or((prefix, fam.clone())));
         }
     }
     None
