@@ -237,6 +237,7 @@ pub mod bitfields;
 pub mod bounds;
 pub mod casts;
 pub mod clones;
+pub mod collapse;
 pub mod cond;
 pub mod counted;
 pub mod cut;
@@ -2193,6 +2194,8 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     ram_writes: &ram_writes,
                     load_values: BTreeMap::new(),
                     arg_sums: BTreeMap::new(),
+                    ret_writes: BTreeSet::new(),
+                    to_ret: BTreeMap::new(),
                     ways_in: None,
                     printed: BTreeSet::new(),
                     fall: None,
@@ -3489,6 +3492,8 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // rise) and those a check left (barred).
     m.push("arm_values", soft.arm_values.done);
     m.push("arm_values_left", soft.arm_values.left);
+    m.push("collapsed_decls", soft.collapse.decls);
+    m.push("collapsed_copies", soft.collapse.copies);
     for w in joins::Left::ALL {
         m.push(w.metric(), soft.joins_left.get(&w).copied().unwrap_or(0));
     }
@@ -5715,6 +5720,9 @@ struct Soft {
     /// `if`s and `match`es printed as their arms' value, and those a
     /// check left (readable/lift-arm-let-values).
     arm_values: arm_values::Count,
+    /// Declarations moved to their first write and copies folded
+    /// (readable/collapse-assign).
+    collapse: collapse::Count,
 }
 
 /// The facts `rN == rM + k` of one function ([`field_base::facts`]), by
@@ -5957,14 +5965,23 @@ struct FnPrinter<'a, 'b> {
     /// its sp arithmetic stays.
     sp_exact: bool,
     /// The current block's loads of a field or global that takes a family
-    /// of named values (`[values]`; native/lift-value-names), by inst: the
-    /// names by value, which a compare of the load with one prints.
+    /// of named values (`[values]`; native/lift-value-names), and the other
+    /// values its compares test that have one
+    /// ([`FnPrinter::compare_values`]), by inst: the names by value, which
+    /// a compare of the value with one prints.
     load_values: BTreeMap<usize, BTreeMap<u32, String>>,
     /// The current block's last write, by inst, of each argument register
     /// its call (its exit's) passes to a parameter that takes a family of
     /// named values: the names by value, which a sum's constant there
     /// prints as (`j.wrapping_add(MON_DATA_MOVE1)`; native/lift-value-args).
     arg_sums: BTreeMap<usize, BTreeMap<u32, String>>,
+    /// The current block's writes of r0 whose value this function returns
+    /// ([`FnPrinter::ret_writes`]): a constant there is a name of its
+    /// result's family (readable/constants-by-name).
+    ret_writes: BTreeSet<usize>,
+    /// Whether r0 where each block starts reaches a return of this
+    /// function untouched ([`FnPrinter::reaches_ret`]), as it is asked.
+    to_ret: BTreeMap<u32, bool>,
     /// Each block's ways in: the block and exit each comes from
     /// ([`FnPrinter::family_in`]). Made the first time it is asked.
     ways_in: Option<BTreeMap<u32, Vec<(u32, ExitInfo)>>>,
@@ -6316,6 +6333,7 @@ impl FnPrinter<'_, '_> {
             self.sign_values(&mut s, head);
             self.drop_sums(&mut s, head);
             self.arm_values(&mut s, head);
+            self.collapse(&mut s, head);
             return s;
         }
         self.soft.fns_match += 1;
@@ -6365,13 +6383,14 @@ impl FnPrinter<'_, '_> {
         self.sign_values(&mut s, head);
         self.drop_sums(&mut s, head);
         self.arm_values(&mut s, head);
+        self.collapse(&mut s, head);
         s
     }
 
     /// Each `if` and `match` whose arms all end writing one name printed
-    /// as that write of its value ([`arm_values`]): last, over every
-    /// other pass's text (theirs match `x = v;` lines). `GBAA_ARM_VALUES=off` leaves them, to measure
-    /// against.
+    /// as that write of its value ([`arm_values`]): over every other
+    /// pass's text (theirs match `x = v;` lines) but [`Self::collapse`]'s.
+    /// `GBAA_ARM_VALUES=off` leaves them, to measure against.
     fn arm_values(&mut self, s: &mut String, head: usize) {
         if std::env::var_os("GBAA_ARM_VALUES").is_some_and(|v| v == "off") {
             return;
@@ -6746,17 +6765,56 @@ impl FnPrinter<'_, '_> {
     /// [`Self::sign_values`] keeps it. `GBAA_UNREAD_COPIES=off` leaves
     /// the locals, to measure against.
     fn drop_sums(&mut self, s: &mut String, head: usize) {
-        let k = self.f.entry;
         let copies = std::env::var_os("GBAA_UNREAD_COPIES").is_none_or(|v| v != "off");
+        self.edit_kept(s, head, |t, frozen| {
+            let (text, n, end) = unread::drop_unread(t, frozen, copies);
+            (n > 0).then_some((text, end))
+        });
+    }
+
+    /// The function's declarations moved to their first write and its
+    /// copies folded into what they copy ([`collapse`];
+    /// readable/collapse-assign): last, over every other pass's text, as
+    /// [`Self::arm_values`] makes writes of a whole `if`. Of the entries
+    /// only the end they share changes, as [`Self::drop_sums`] keeps it.
+    /// `GBAA_COLLAPSE=off` leaves them, to measure against.
+    fn collapse(&mut self, s: &mut String, head: usize) {
+        if std::env::var_os("GBAA_COLLAPSE").is_some_and(|v| v == "off") {
+            return;
+        }
+        let mut n = collapse::Count::default();
+        let replaced = self.edit_kept(s, head, |t, frozen| {
+            let (text, c, end) = collapse::apply(t, frozen);
+            n = c;
+            (c != collapse::Count::default()).then_some((text, end))
+        });
+        // Counted only when the text reached the lift.
+        if replaced {
+            self.soft.collapse.decls += n.decls;
+            self.soft.collapse.copies += n.copies;
+        }
+    }
+
+    /// The function's text from `head` as `edit` gives it (`None`: as it
+    /// is), the entries' text but the end both copies share
+    /// ([`Entries`]) frozen and that end tracked: the new text and where
+    /// the end is now. Kept only where the entries still read as they did;
+    /// true when it was (the text replaced).
+    fn edit_kept(
+        &mut self,
+        s: &mut String,
+        head: usize,
+        edit: impl FnOnce(&str, Option<unread::Frozen>) -> Option<(String, Option<usize>)>,
+    ) -> bool {
+        let k = self.f.entry;
         let (keep, shared) = self.entries_keep(&s[head..]);
         let frozen = keep.map(|kp| unread::Frozen {
             frozen: kp.frozen,
             end: kp.track.1,
         });
-        let (text, n, end) = unread::drop_unread(&s[head..], frozen, copies);
-        if n == 0 {
-            return;
-        }
+        let Some((text, end)) = edit(&s[head..], frozen) else {
+            return false;
+        };
         // The entries as they are now: each copy's own start, then the
         // common end as left.
         let mut new_e = None;
@@ -6770,7 +6828,7 @@ impl FnPrinter<'_, '_> {
                 taker: e.taker,
             };
             if !text.contains(&ne.all()) {
-                return;
+                return false;
             }
             new_e = Some(ne);
         }
@@ -6785,6 +6843,7 @@ impl FnPrinter<'_, '_> {
             }
             s.replace_range(head.., &text);
         }
+        kept
     }
 
     /// The function's register locals and parameters by their DWARF
@@ -9622,6 +9681,7 @@ impl FnPrinter<'_, '_> {
             .filter_map(|i| Some((i, self.access_values(insts, i, &typed, &refs)?)))
             .collect();
         self.arg_sums = self.arg_sums(insts, xs);
+        self.ret_writes = self.ret_writes(insts, xs);
         let banks = self.store_banks(insts, &typed, &objs, &refs);
         let banked = match self.banked.get(&self.cur) {
             Some(r) if r.len() == insts.len() => r.clone(),
@@ -9634,6 +9694,11 @@ impl FnPrinter<'_, '_> {
         // Conditions as comparisons and bit tests (native/lift-branch-conditions).
         let conds = cond::forms(insts);
         self.soft.raw_flag_branches += cond::raw(insts, &conds);
+        // A compare of any value with a family of named values (a register
+        // holding an enum parameter or a call's named result, a spilled
+        // one's reload; [`FnPrinter::value_family`]) names its constant
+        // too (readable/constants-by-name).
+        self.compare_values(insts, &conds);
         // The writes of registers and flags nothing reads after them
         // (`dead_writes`), left out but with `--keep-dead-writes`.
         let unread: Vec<bool> = match self.dead.get(&self.cur) {
@@ -9992,8 +10057,8 @@ impl FnPrinter<'_, '_> {
                 Op::Timing(_) | Op::YieldFlag(..) => {}
                 Op::SetReg(r, x) if local[i] => {
                     // Its own `let`, or (a name or a constant) none.
-                    let e = self.arg_sum(i, self.whole(x));
-                    let b = if plain_value(&e) {
+                    let (e, named) = self.ret_named(i, self.arg_sum(i, self.whole(x)));
+                    let b = if named || plain_value(&e) {
                         e
                     } else {
                         writeln!(s, "{ind}let {}: u32 = {e};", v(id)).unwrap();
@@ -10007,7 +10072,7 @@ impl FnPrinter<'_, '_> {
                         *b = None;
                         self.soft.reg_writes += 1;
                     }
-                    let e = self.arg_sum(i, self.whole(x));
+                    let (e, _) = self.ret_named(i, self.arg_sum(i, self.whole(x)));
                     stmt(&mut s, format!("r{} = {e};", r.index()))
                 }
                 Op::SetFlag(fl, x) => stmt(&mut s, format!("{} = {};", flag(fl), self.whole(x))),
@@ -10396,9 +10461,11 @@ impl FnPrinter<'_, '_> {
                         (Some(_), Some(t)) if t.trim().is_empty() => {
                             let g = inst.guard.expect("a guarded exit");
                             let not = match (&self.inl[g.index()], &conds[g.index()]) {
-                                (Some(_), Some(c)) if c.takes_inlined() => c
-                                    .not()
-                                    .text_named(&|x| self.val(x), &|x, k| self.load_value(x, k)),
+                                (Some(_), Some(c)) if c.takes_inlined() => {
+                                    c.not().text_named(&|x| self.val(x), &|x, k, bit| {
+                                        self.load_value(x, k, bit)
+                                    })
+                                }
                                 _ => format!("!{}", self.val(g)),
                             };
                             writeln!(s, "{ind}if {not} {{").unwrap();
@@ -10557,6 +10624,115 @@ impl FnPrinter<'_, '_> {
         out
     }
 
+    /// [`FnPrinter::ret_writes`] of a block: where this function's
+    /// result in r0 takes a family of named values
+    /// ([`crate::types::Types::values_of_ret`]), the block's last writes
+    /// of r0 (an unguarded one and the guarded ones after it) that
+    /// nothing in the block reads, where every way out of the block
+    /// reaches a return with r0 untouched ([`FnPrinter::reaches_ret`]):
+    /// `GetGenderFromSpeciesAndPersonality`'s `0xfe` is `MON_FEMALE`.
+    fn ret_writes(&mut self, insts: &[Inst], xs: &[ExitInfo]) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        let named = self
+            .holes
+            .values
+            .as_deref()
+            .is_some_and(|t| t.values_of_ret(self.f.entry).is_some());
+        if !named || !self.me.is_some_and(|m| m.results & 1 != 0) {
+            return out;
+        }
+        for (i, inst) in insts.iter().enumerate().rev() {
+            match inst.op {
+                Op::GetReg(r) if r.index() == 0 => break,
+                Op::SetReg(r, _) if r.index() == 0 => {
+                    out.insert(i);
+                    if inst.guard.is_none() {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !out.is_empty() && !self.exits_to_ret(xs) {
+            out.clear();
+        }
+        out
+    }
+
+    /// Whether every exit of `xs` is a plain return of this function or
+    /// goes on to a block whose r0 reaches one ([`FnPrinter::reaches_ret`]).
+    fn exits_to_ret(&mut self, xs: &[ExitInfo]) -> bool {
+        let entry = self.f.entry;
+        for x in xs {
+            let ret = matches!(
+                x.plan,
+                Plan::Dynamic {
+                    ret: None,
+                    local: false,
+                    ..
+                }
+            ) && self.lr_ret
+                && self
+                    .sums
+                    .get(entry)
+                    .is_some_and(|s| s.lr_returns.contains(&x.at));
+            if ret {
+                continue;
+            }
+            if !matches!(x.plan, Plan::Static(_)) {
+                return false;
+            }
+            for t in successors(self.ctx, x) {
+                if !self.reaches_ret(t) {
+                    return false;
+                }
+            }
+        }
+        !xs.is_empty()
+    }
+
+    /// Whether r0 where block `b` starts reaches a return of this function
+    /// with nothing reading or writing it on the way (a loop back, no).
+    fn reaches_ret(&mut self, b: u32) -> bool {
+        if let Some(&k) = self.to_ret.get(&b) {
+            return k;
+        }
+        self.to_ret.insert(b, false);
+        let f = self.f;
+        let Some(gb) = f.blocks.get(&b) else {
+            return false;
+        };
+        let touches = gb
+            .block
+            .insts
+            .iter()
+            .any(|i| matches!(i.op, Op::GetReg(r) | Op::SetReg(r, _) if r.index() == 0));
+        if touches {
+            return false;
+        }
+        let xs = exits(self.ctx, gb);
+        let k = self.exits_to_ret(&xs);
+        self.to_ret.insert(b, k);
+        k
+    }
+
+    /// `e`, the value inst `i` writes to a register, by its name where it
+    /// is a constant this function returns ([`FnPrinter::ret_writes`]),
+    /// and whether it is one.
+    fn ret_named(&self, i: usize, e: String) -> (String, bool) {
+        if !self.ret_writes.contains(&i) {
+            return (e, false);
+        }
+        let named = const_text(&e).and_then(|c| {
+            let vs = self.holes.values.as_deref()?.values_of_ret(self.f.entry)?;
+            self.value_name(vs, c)
+        });
+        match named {
+            Some(n) => (n, true),
+            None => (e, false),
+        }
+    }
+
     /// `e`, the value inst `i` writes to an argument register
     /// ([`FnPrinter::arg_sums`]), with a sum's constant that is one of the
     /// parameter's named values by that name: `j.wrapping_add(0xd)` is
@@ -10587,10 +10763,37 @@ impl FnPrinter<'_, '_> {
         }
     }
 
-    /// `k` by its name where `x` is the current block's load of a field
-    /// that takes it ([`FnPrinter::load_values`]): a compare's constant.
-    fn load_value(&self, x: ValueId, k: u32) -> Option<String> {
+    /// [`FnPrinter::load_values`] for each value a compare of the block's
+    /// sets beside a constant or tests by a mask
+    /// ([`cond::Form::named_values`]), where it isn't a load already
+    /// there: its family by [`FnPrinter::value_family`].
+    fn compare_values(&mut self, insts: &[Inst], conds: &[Option<cond::Form>]) {
+        if self.holes.values.is_none() {
+            return;
+        }
+        let mut xs = BTreeSet::new();
+        for c in conds.iter().flatten() {
+            for x in c.named_values() {
+                if !self.load_values.contains_key(&x.index()) {
+                    xs.insert(x);
+                }
+            }
+        }
+        for x in xs {
+            if let Some(vs) = self.value_family(self.cur, insts, x) {
+                self.load_values.insert(x.index(), vs);
+            }
+        }
+    }
+
+    /// `k` by its name where `x` is a value of the current block whose
+    /// family [`FnPrinter::load_values`] holds: a compare's constant, or
+    /// (`bit`) a mask's bit, where the family is flags ([`is_flags`]).
+    fn load_value(&self, x: ValueId, k: u32, bit: bool) -> Option<String> {
         let vs = self.load_values.get(&x.index())?;
+        if bit && !is_flags(vs) {
+            return None;
+        }
         self.value_name(vs, k)
     }
 
@@ -11160,7 +11363,7 @@ impl FnPrinter<'_, '_> {
         form: Option<(ValueId, narrow::Form)>,
     ) -> String {
         if let Some(c) = cond {
-            return c.text_named(&|x| self.val(x), &|x, k| self.load_value(x, k));
+            return c.text_named(&|x| self.val(x), &|x, k, bit| self.load_value(x, k, bit));
         }
         match form {
             // A copy is the whole value, not an operand (no parentheses).
@@ -13278,6 +13481,29 @@ impl FnPrinter<'_, '_> {
             let returns = x.ret == Some(b)
                 || matches!(x.plan, Plan::Call { ret, .. } | Plan::CallVia { ret, .. } if ret == b)
                 || matches!(x.plan, Plan::Swi { next } if next == b);
+            // A direct call's result in r0 takes its callee's family, or
+            // the one a constant it is passed keys ([`keyed_family`];
+            // readable/constants-by-name); what else a call returns in,
+            // none.
+            if returns && r == 0 {
+                let target = match x.plan {
+                    Plan::Call { target, ret, .. } if ret == b => Some(target),
+                    _ => None,
+                };
+                let pi = &f.blocks[&p].block.insts;
+                let vs = target.and_then(|k| {
+                    let t = self.holes.values.as_deref()?;
+                    t.values_of_ret(k)
+                        .or_else(|| keyed_family(t, k, pi, x.index))
+                });
+                match vs {
+                    Some(vs) => {
+                        fam = fam.meet(Fam::One(vs.clone()));
+                        continue;
+                    }
+                    None => return Fam::None,
+                }
+            }
             if returns && matches!(r, 0..=3 | 12 | 14) {
                 return Fam::None;
             }
@@ -14715,6 +14941,49 @@ impl Fam {
     }
 }
 
+/// The family callee `k`'s result takes by the constant an argument
+/// register holds at the call, the exit at inst `at` of `insts`
+/// ([`crate::types::Types::values_of_keyed`]: `GetMonData2(mon,
+/// MON_DATA_SPECIES)` gives a species): the register's last write before
+/// it in the block, unguarded.
+fn keyed_family<'t>(
+    t: &'t crate::types::Types,
+    k: u32,
+    insts: &[Inst],
+    at: usize,
+) -> Option<&'t BTreeMap<u32, String>> {
+    let mut found = None;
+    for r in t.keyed_regs(k) {
+        let w = insts[..at.min(insts.len())]
+            .iter()
+            .rposition(|i| matches!(i.op, Op::SetReg(w, _) if w.index() == r));
+        let Some(Inst {
+            op: Op::SetReg(_, v),
+            guard: None,
+            ..
+        }) = w.map(|w| &insts[w])
+        else {
+            continue;
+        };
+        let Some(c) = konst(insts, *v) else { continue };
+        match (found, t.values_of_keyed(k, r, c)) {
+            (_, None) => {}
+            (None, Some(vs)) => found = Some(vs),
+            (Some(a), Some(b)) if a == b => {}
+            // Two registers key two families: none.
+            (Some(_), Some(_)) => return None,
+        }
+    }
+    found
+}
+
+/// Whether a family's names are flags: three or more, each a single bit
+/// (or 0, none set), so a mask of its values is their `|`
+/// (readable/constants-by-name).
+fn is_flags(vs: &BTreeMap<u32, String>) -> bool {
+    vs.keys().filter(|&&k| k != 0).count() >= 3 && vs.keys().all(|k| k.count_ones() <= 1)
+}
+
 /// Value `v` of `is` as a value less a constant (`sub r0, #1`: agbcc's
 /// `adds` of its negation, with carry in): that value, and what was added.
 fn index_less(is: &[Inst], v: ValueId) -> Option<(ValueId, u32)> {
@@ -15777,11 +16046,11 @@ mod tests {
         let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
         let reset = &text[text.find("pub fn f_08000000(").expect("the reset")..];
         let reset = &reset[..reset.find("\n}\n").unwrap()];
-        assert!(reset.contains("(v1 & !0x1072u32)"), "{reset}");
-        assert!(reset.contains("(v1 | 0x5u32)"), "{reset}");
-        assert!(reset.contains("((v1 & 0xf0u32) | 0x1u32)"), "{reset}");
+        assert!(reset.contains("(r1 & !0x1072u32)"), "{reset}");
+        assert!(reset.contains("(r1 | 0x5u32)"), "{reset}");
+        assert!(reset.contains("((r1 & 0xf0u32) | 0x1u32)"), "{reset}");
         assert!(reset.contains("(v37 & 0x30u32)"), "{reset}");
-        assert!(reset.contains("(v1 & 0x30u32)"), "{reset}");
+        assert!(reset.contains("(r1 & 0x30u32)"), "{reset}");
         assert_eq!(l.metrics.get("masks_folded"), Some(4));
         assert_eq!(l.metrics.get("mask_chains"), Some(0));
         assert!(

@@ -7,8 +7,11 @@
 //! `cool` to `COOL_RIBBON_*`, which it never holds. And the enums a
 //! field or global takes by its C type (native/lift-value-names: mzm's
 //! `GameMode gMainGameMode`, c/switch's `PenState state`), from the
-//! headers or the DWARF ([`enum_families`]). The names file gets the
-//! names and values only, never pret's text.
+//! headers or the DWARF ([`enum_families`]). The parameters pret's calls
+//! pass a family's names to ([`arg_families`]) and the functions whose
+//! `return`s give them ([`ret_families`]) take it too, and a call's
+//! result compared with them by a constant argument ([`keyed_families`]). The names file gets
+//! the names and values only, never pret's text.
 
 use crate::dwarf::Layout;
 use crate::quoted;
@@ -44,6 +47,12 @@ pub struct Family {
     /// Those of `args` some call passes a sum one of its names is the
     /// base of (`MON_DATA_MOVE1 + j`).
     pub sums: Vec<String>,
+    /// Functions whose `return`s give its names, by the names file's
+    /// function name (`GetGender`; [`ret_families`]).
+    pub rets: Vec<String>,
+    /// Calls' results that take it by a constant argument, as
+    /// `function:index:value` (`GetMonData2:1:11`; [`keyed_families`]).
+    pub keyed: Vec<String>,
 }
 
 /// Names that mark a family's bounds rather than one of its values.
@@ -339,7 +348,9 @@ pub fn toml(fams: &BTreeMap<String, Family>) -> String {
          # the prefix its name spells (`optionsTextSpeed`: OPTIONS_TEXT_SPEED_*),\n\
          # and enums a field or global takes by its type (`GameMode`):\n\
          # each value's one name, the fields, as `type.field`, the globals,\n\
-         # and the parameters pret's calls pass them to, as `function:index`.\n",
+         # the parameters pret's calls pass them to, as `function:index`,\n\
+         # the functions whose `return`s give them, and the calls whose\n\
+         # result does by a constant argument, as `function:index:value`.\n",
     );
     for (prefix, f) in fams {
         writeln!(o, "\n[values.{}]", quoted(prefix)).unwrap();
@@ -357,6 +368,14 @@ pub fn toml(fams: &BTreeMap<String, Family>) -> String {
         if !f.sums.is_empty() {
             let xs: Vec<String> = f.sums.iter().map(|s| quoted(s)).collect();
             writeln!(o, "sums = [{}]", xs.join(", ")).unwrap();
+        }
+        if !f.rets.is_empty() {
+            let xs: Vec<String> = f.rets.iter().map(|s| quoted(s)).collect();
+            writeln!(o, "rets = [{}]", xs.join(", ")).unwrap();
+        }
+        if !f.keyed.is_empty() {
+            let xs: Vec<String> = f.keyed.iter().map(|s| quoted(s)).collect();
+            writeln!(o, "keyed = [{}]", xs.join(", ")).unwrap();
         }
         o.push_str("names = [\n");
         for (n, v) in &f.names {
@@ -978,25 +997,16 @@ pub fn arg_families(
             }
         }
     }
-    let def: BTreeMap<&str, &Define> = defines.iter().map(|d| (d.name.as_str(), d)).collect();
-    let mut enum_of: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (i, e) in enums.iter().enumerate() {
-        for (n, _) in &e.values {
-            enum_of.entry(n.as_str()).or_default().push(i);
-        }
-    }
+    let def = define_index(defines);
+    let enum_of = enum_index(enums);
     let mut tried: BTreeMap<String, Option<Family>> = BTreeMap::new();
     for ((f, index), names) in at {
         let taker = format!("{f}:{index}");
         let sum = sums.contains(&(f.clone(), index));
-        let pick = if names.iter().all(|n| def.contains_key(n)) {
-            define_family(defines, &def, &names, &mut tried)
-        } else if names.iter().all(|n| enum_of.contains_key(n)) {
-            enum_arg_family(enums, &enum_of, &names)
-        } else {
-            None
+        let Some((key, fam)) = names_family(defines, &def, enums, &enum_of, &names, &mut tried)
+        else {
+            continue;
         };
-        let Some((key, fam)) = pick else { continue };
         match fams.get_mut(&key) {
             // The same family, from a field's or global's tie.
             Some(have) if have.file == fam.file && have.names == fam.names => {
@@ -1012,6 +1022,553 @@ pub fn arg_families(
                     fam.sums.push(taker.clone());
                 }
                 fam.args.push(taker);
+                fams.insert(key, fam);
+            }
+        }
+    }
+}
+
+/// `defines` by name.
+fn define_index(defines: &[Define]) -> BTreeMap<&str, &Define> {
+    defines.iter().map(|d| (d.name.as_str(), d)).collect()
+}
+
+/// The enums each enumerator name is in, by index into `enums`.
+fn enum_index(enums: &[Enum]) -> BTreeMap<&str, Vec<usize>> {
+    let mut enum_of: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, e) in enums.iter().enumerate() {
+        for (n, _) in &e.values {
+            enum_of.entry(n.as_str()).or_default().push(i);
+        }
+    }
+    enum_of
+}
+
+/// The one family every one of `names` is in: a define family
+/// ([`define_family`]) where each is a define, else an enum
+/// ([`enum_arg_family`]) where each is an enumerator; else none.
+fn names_family(
+    defines: &[Define],
+    def: &BTreeMap<&str, &Define>,
+    enums: &[Enum],
+    enum_of: &BTreeMap<&str, Vec<usize>>,
+    names: &BTreeSet<&str>,
+    tried: &mut BTreeMap<String, Option<Family>>,
+) -> Option<(String, Family)> {
+    if names.iter().all(|n| def.contains_key(n)) {
+        define_family(defines, def, names, tried)
+    } else if names.iter().all(|n| enum_of.contains_key(n)) {
+        enum_arg_family(enums, enum_of, names)
+    } else {
+        None
+    }
+}
+
+/// One `return NAME;` of a function in pret's C (readable/constants-by-
+/// name): `GetGender` returns `MON_FEMALE`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Return {
+    /// The function whose body holds it, as its definition names it.
+    pub func: String,
+    pub name: String,
+}
+
+/// The [`Return`]s of `src/`'s `.c` files, at any depth; a flat tree's
+/// own `.c` files where there is no `src/`.
+pub fn read_returns(src: &Path) -> Vec<Return> {
+    let mut out = Vec::new();
+    for text in c_texts(src) {
+        out.extend(returns_in(&text));
+    }
+    out.sort();
+    out
+}
+
+/// The text of each of `src/`'s `.c` files at any depth (a flat tree's
+/// own where there is no `src/`).
+fn c_texts(src: &Path) -> Vec<String> {
+    let mut paths = Vec::new();
+    if !src.join("src").is_dir() {
+        paths = files_in(src, &["c"]);
+    } else {
+        let mut dirs = vec![src.join("src")];
+        while let Some(d) = dirs.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "c") {
+                    paths.push(p);
+                }
+            }
+        }
+    }
+    paths.sort();
+    paths
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect()
+}
+
+/// [`read_returns`] of one file's `text`: in each function definition's
+/// body (a `{` at the top level after a parameter list's `)`), each
+/// `return NAME;` whose value is a constant's name alone (an upper-case
+/// word, in parentheses or not). Preprocessor lines are skipped (a
+/// macro's body is no function's).
+pub fn returns_in(text: &str) -> Vec<Return> {
+    let t = unpreprocessed(&uncommented(text));
+    let b = t.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut func: Option<String> = None;
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => {
+                i = literal_end(b, i);
+                continue;
+            }
+            b'{' => {
+                if depth == 0 {
+                    func = def_name(&t[..i]);
+                }
+                depth += 1;
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    func = None;
+                }
+            }
+            c if word(c) && (i == 0 || !word(b[i - 1])) => {
+                let start = i;
+                while i < b.len() && word(b[i]) {
+                    i += 1;
+                }
+                if &t[start..i] == "return"
+                    && let Some(f) = &func
+                    && let Some(end) = t[i..].find([';', '{', '}'])
+                    && b[i + end] == b';'
+                {
+                    let mut e = t[i..i + end].trim();
+                    while let Some(inner) = e.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+                        e = inner.trim();
+                    }
+                    if let Some((name, false)) = const_base(e) {
+                        out.push(Return {
+                            func: f.clone(),
+                            name: name.to_string(),
+                        });
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `text` with its preprocessor lines (and their `\` continuations)
+/// blanked.
+fn unpreprocessed(text: &str) -> String {
+    let mut o = String::with_capacity(text.len());
+    let mut cont = false;
+    for l in text.split_inclusive('\n') {
+        let pre = cont || l.trim_start().starts_with('#');
+        cont = pre && l.trim_end_matches(['\n', '\r']).ends_with('\\');
+        if pre {
+            o.push('\n');
+        } else {
+            o.push_str(l);
+        }
+    }
+    o
+}
+
+/// The function a top-level `{` at the end of `before` opens the body
+/// of: the word before the `(` matching the `)` the brace follows.
+fn def_name(before: &str) -> Option<String> {
+    let s = before.trim_end();
+    let b = s.as_bytes();
+    if b.last() != Some(&b')') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut k = b.len();
+    while k > 0 {
+        k -= 1;
+        match b[k] {
+            b')' => depth += 1,
+            b'(' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let head = s[..k].trim_end();
+    let name: String = head
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    (!name.is_empty()
+        && !name.as_bytes()[0].is_ascii_digit()
+        && !NOT_CALLS.contains(&name.as_str()))
+    .then_some(name)
+}
+
+/// A call's result pret's C compares with a constant's name, by the
+/// constant one of its arguments is (readable/constants-by-name):
+/// `species = GetMonData(mon, MON_DATA_SPECIES)` then `species ==
+/// SPECIES_SHEDINJA` keys `GetMonData`'s result, passed `MON_DATA_SPECIES`
+/// as argument 1 of 2, to `SPECIES_SHEDINJA`'s family.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Keyed {
+    /// The callee as the call writes it.
+    pub func: String,
+    pub nargs: usize,
+    pub index: usize,
+    /// The constant argument.
+    pub key: String,
+    /// The name the result is compared with.
+    pub name: String,
+}
+
+/// The [`Keyed`]s of `src/`'s `.c` files (a flat tree's own).
+pub fn read_keyed(src: &Path) -> Vec<Keyed> {
+    let mut out = Vec::new();
+    for text in c_texts(src) {
+        out.extend(keyed_in(&text));
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The bodies of `t`'s function definitions: each one's name and the
+/// byte range inside its braces.
+fn bodies(t: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    let b = t.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut open: Option<(String, usize)> = None;
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => {
+                i = literal_end(b, i);
+                continue;
+            }
+            b'{' => {
+                if depth == 0 {
+                    open = def_name(&t[..i]).map(|n| (n, i + 1));
+                }
+                depth += 1;
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && let Some((n, from)) = open.take()
+                {
+                    out.push((n, from..i));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// [`read_keyed`] of one file's `text`: in each function's body, each
+/// call with a constant's name alone as an argument whose result is
+/// compared (`==`, `!=`) with a constant's name, there (`F(…) == NAME`)
+/// or through the plain variable it is assigned to (`x = F(…);` and
+/// anywhere in the body `x == NAME` or `NAME != x`).
+pub fn keyed_in(text: &str) -> Vec<Keyed> {
+    let t = unpreprocessed(&uncommented(text));
+    let mut out = Vec::new();
+    for (_, r) in bodies(&t) {
+        let body = &t[r];
+        let compares = compared_names(body);
+        let b = body.as_bytes();
+        let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'"' || b[i] == b'\'' {
+                i = literal_end(b, i);
+                continue;
+            }
+            if !word(b[i]) || (i > 0 && word(b[i - 1])) {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < b.len() && word(b[i]) {
+                i += 1;
+            }
+            let func = &body[start..i];
+            if func.as_bytes()[0].is_ascii_digit() || NOT_CALLS.contains(&func) {
+                continue;
+            }
+            let mut k = i;
+            while k < b.len() && b[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if b.get(k) != Some(&b'(') {
+                continue;
+            }
+            let Some(args) = split_args(body, k) else {
+                continue;
+            };
+            let keys: Vec<(usize, &str)> = args
+                .iter()
+                .enumerate()
+                .filter_map(|(n, a)| match const_base(a) {
+                    Some((name, false)) => Some((n, name)),
+                    _ => None,
+                })
+                .collect();
+            if keys.is_empty() {
+                continue;
+            }
+            let mut names: Vec<&str> = Vec::new();
+            // `F(…) == NAME` right after the call.
+            if let Some(close) = close_of(body, k)
+                && let Some(n) = compared_after(&body[close + 1..])
+            {
+                names.push(n);
+            }
+            // `x = F(…)`: x's compares in the body.
+            if let Some(x) = assigned_to(&body[..start]) {
+                names.extend(compares.iter().filter(|(v, _)| *v == x).map(|(_, n)| *n));
+            }
+            for (index, key) in keys {
+                for n in &names {
+                    out.push(Keyed {
+                        func: func.to_string(),
+                        nargs: args.len(),
+                        index,
+                        key: key.to_string(),
+                        name: n.to_string(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The index of the `)` closing the `(` at `open`.
+fn close_of(t: &str, open: usize) -> Option<usize> {
+    let b = t.as_bytes();
+    let mut depth = 0usize;
+    let mut j = open;
+    while j < b.len() {
+        match b[j] {
+            b'"' | b'\'' => {
+                j = literal_end(b, j);
+                continue;
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    None
+}
+
+/// The constant's name `rest` compares with first (`== NAME`, `!= NAME`).
+fn compared_after(rest: &str) -> Option<&str> {
+    let r = rest.trim_start();
+    let r = r.strip_prefix("==").or_else(|| r.strip_prefix("!="))?;
+    let r = r.trim_start();
+    let end = r
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(r.len());
+    const_base(&r[..end]).map(|(n, _)| n)
+}
+
+/// The plain variable `before` (the text up to a call) assigns the call
+/// to: `x = ` or `u16 x = `, not `==`, `<=`, a compound assignment or a
+/// member.
+fn assigned_to(before: &str) -> Option<&str> {
+    let s = before.trim_end();
+    let s = s.strip_suffix('=')?;
+    if s.ends_with(['=', '!', '<', '>', '+', '-', '*', '/', '%', '&', '|', '^']) {
+        return None;
+    }
+    let s = s.trim_end();
+    let start = s
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(0, |p| p + 1);
+    let x = &s[start..];
+    let before_x = s[..start].trim_end();
+    let member = before_x.ends_with('.') || before_x.ends_with("->") || before_x.ends_with(']');
+    (!x.is_empty() && !x.as_bytes()[0].is_ascii_digit() && !member).then_some(x)
+}
+
+/// Each `x == NAME`, `x != NAME`, `NAME == x` and `NAME != x` of `body`,
+/// as (x, NAME), x a plain variable.
+fn compared_names(body: &str) -> Vec<(&str, &str)> {
+    let b = body.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if !((b[i] == b'=' || b[i] == b'!') && b[i + 1] == b'=')
+            || (i > 0 && matches!(b[i - 1], b'=' | b'!' | b'<' | b'>'))
+            || b.get(i + 2) == Some(&b'=')
+        {
+            i += 1;
+            continue;
+        }
+        let l = body[..i].trim_end();
+        let ls = l.rfind(|c: char| !word(c as u8)).map_or(0, |p| p + 1);
+        let r = body[i + 2..].trim_start();
+        let re = r.find(|c: char| !word(c as u8)).unwrap_or(r.len());
+        let (lw, rw) = (&l[ls..], &r[..re]);
+        let lmember = {
+            let p = l[..ls].trim_end();
+            p.ends_with('.') || p.ends_with("->") || p.ends_with(']') || p.ends_with(')')
+        };
+        let rmember = r[re..].trim_start().starts_with(['.', '[', '('])
+            || r[re..].trim_start().starts_with("->");
+        let is_const = |w: &str| matches!(const_base(w), Some((_, false)));
+        let is_var = |w: &str| !w.is_empty() && !w.as_bytes()[0].is_ascii_digit() && !is_const(w);
+        if is_const(rw) && is_var(lw) && !lmember {
+            out.push((lw, rw));
+        } else if is_const(lw) && is_var(rw) && !rmember && !lmember {
+            out.push((rw, lw));
+        }
+        i += 2;
+    }
+    out
+}
+
+/// The families pret's calls' results take by a constant argument
+/// (readable/constants-by-name), added to `fams` with each `function:
+/// index:value` in its `keyed` (`GetMonData2:1:11`): where every name a
+/// call's result with that constant there is compared with is one
+/// family's ([`names_family`]), not one a bound word keys (`MAX_LEVEL`'s
+/// `MAX`: maxima of many things). `resolve` is [`arg_families`]'; the key's
+/// value is its define's or enumerator's (one of an enum's names).
+pub fn keyed_families(
+    defines: &[Define],
+    enums: &[Enum],
+    keyed: &[Keyed],
+    resolve: impl Fn(&str, usize) -> Option<String>,
+    fams: &mut BTreeMap<String, Family>,
+) {
+    let def = define_index(defines);
+    let enum_of = enum_index(enums);
+    let value_of = |n: &str| -> Option<u32> {
+        if let Some(d) = def.get(n) {
+            return Some(d.value);
+        }
+        let es = enum_of.get(n)?;
+        let mut vs = es.iter().filter_map(|&e| {
+            enums[e]
+                .values
+                .iter()
+                .find(|(m, _)| m == n)
+                .map(|(_, v)| *v)
+        });
+        let v = vs.next()?;
+        vs.all(|w| w == v).then_some(v)
+    };
+    let mut at: BTreeMap<(String, usize, u32), BTreeSet<&str>> = BTreeMap::new();
+    let mut resolved: BTreeMap<(&str, usize), Option<String>> = BTreeMap::new();
+    for c in keyed {
+        if c.index >= 4 {
+            continue;
+        }
+        let f = resolved
+            .entry((&c.func, c.nargs))
+            .or_insert_with(|| resolve(&c.func, c.nargs));
+        if let (Some(f), Some(v)) = (f, value_of(&c.key)) {
+            at.entry((f.clone(), c.index, v))
+                .or_default()
+                .insert(&c.name);
+        }
+    }
+    let mut tried: BTreeMap<String, Option<Family>> = BTreeMap::new();
+    for ((f, index, v), names) in at {
+        let Some((key, fam)) = names_family(defines, &def, enums, &enum_of, &names, &mut tried)
+            .filter(|(k, _)| !BOUNDS.contains(&k.as_str()))
+        else {
+            continue;
+        };
+        let taker = format!("{f}:{index}:{v}");
+        match fams.get_mut(&key) {
+            Some(have) if have.file == fam.file && have.names == fam.names => {
+                have.keyed.push(taker)
+            }
+            Some(_) => {}
+            None => {
+                let mut fam = fam;
+                fam.keyed.push(taker);
+                fams.insert(key, fam);
+            }
+        }
+    }
+}
+
+/// The families pret's functions return (readable/constants-by-name),
+/// added to `fams` with each function in its `rets`: where every
+/// constant name a function's `return`s give is one family's, as
+/// [`arg_families`] ties a parameter, but not one a bound word keys
+/// (`MAX`). `resolve` gives the names file's
+/// function a definition's name is, or `None`.
+pub fn ret_families(
+    defines: &[Define],
+    enums: &[Enum],
+    rets: &[Return],
+    resolve: impl Fn(&str) -> Option<String>,
+    fams: &mut BTreeMap<String, Family>,
+) {
+    let mut at: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for r in rets {
+        if let Some(f) = resolve(&r.func) {
+            at.entry(f).or_default().insert(&r.name);
+        }
+    }
+    let def = define_index(defines);
+    let enum_of = enum_index(enums);
+    let mut tried: BTreeMap<String, Option<Family>> = BTreeMap::new();
+    for (f, names) in at {
+        let Some((key, fam)) = names_family(defines, &def, enums, &enum_of, &names, &mut tried)
+            .filter(|(k, _)| !BOUNDS.contains(&k.as_str()))
+        else {
+            continue;
+        };
+        match fams.get_mut(&key) {
+            Some(have) if have.file == fam.file && have.names == fam.names => have.rets.push(f),
+            Some(_) => {}
+            None => {
+                let mut fam = fam;
+                fam.rets.push(f);
                 fams.insert(key, fam);
             }
         }
