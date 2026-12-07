@@ -6,10 +6,10 @@
   "ci": {
     "steps": ["pret-score"],
     "passed": {
-      "commit": "17a777ab826a41a17346f992328fa8eb9cd02eb6",
-      "at": "2026-12-07T05:00:11Z",
-      "by": "519418c8",
-      "evidence": "pret-score: 9/0 unnamed_numbers 35544/0 code_addr_values 8032/0 compiler_shapes 3506/0; metroid (2546 fns) reg_locals 39293/11 sp_arith 5433/2 raw_addr 6991/0 labels 10531/0 code_matches 38/0 ptr_copies 8559/1 casts 27931/6 wrong_types 11/0 untyped_ptrs 119/0 decl_then_assign 13550/4 reg_params 1106/0 stack_slots 934/0 names_off_line 1711/0 unnamed_numbers 22430/2 code_addr_values 529/0 compiler_shapes 1557/0",
+      "commit": "eaaf1951d23bdbc0d2b843a144f235abbe37211f",
+      "at": "2026-12-07T09:34:47Z",
+      "by": "fc42ec5c",
+      "evidence": "pret-score: 6/0 unnamed_numbers 34878/0 code_addr_values 8024/0 compiler_shapes 3506/0; metroid (2546 fns) reg_locals 39172/11 sp_arith 5429/2 raw_addr 6874/0 labels 10531/0 code_matches 38/0 ptr_copies 8605/1 casts 27163/6 wrong_types 10/0 untyped_ptrs 127/0 decl_then_assign 13577/4 reg_params 1106/0 stack_slots 934/0 names_off_line 1716/0 unnamed_numbers 22159/2 code_addr_values 529/0 compiler_shapes 1557/0",
       "steps": ["pret-score"],
       "done": [
         "readable/leftover-counts",
@@ -18,6 +18,7 @@
         "readable/register-split",
         "readable/lift-proto-two-forms",
         "readable/lift-clone-count",
+        "readable/lift-helper-auto",
         "readable/lift-pointer-returns",
         "readable/names-stack-pieces",
         "readable/fnref-struct-fields",
@@ -41,7 +42,6 @@
         "readable/lift-empty-source-comments"
       ],
       "open": [
-        "readable/lift-helper-auto",
         "readable/collapse-assign",
         "readable/stack-slot-locals",
         "readable/constants-by-name",
@@ -49,22 +49,13 @@
         "readable/early-returns",
         "readable/frame-bookkeeping",
         "readable/rom-tables-static-structs",
-        "readable/c-params-on"
+        "readable/c-params-on",
+        "readable/lend-any-pointer"
       ],
       "cmds": {
         "pret-score": "9cd464e2b125"
       },
-      "secs": 1497
-    },
-    "running": {
-      "commit": "eaaf1951d23bdbc0d2b843a144f235abbe37211f",
-      "by": "fc42ec5c",
-      "session": "fc42ec5c-6718-4d50-baf9-5aeba7754e2e",
-      "host": "quack",
-      "pid": 186198,
-      "start": "44188676",
-      "at": "2026-12-07T09:34:47Z",
-      "beats": true
+      "secs": 1465
     }
   },
   "units": [
