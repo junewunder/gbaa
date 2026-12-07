@@ -891,7 +891,7 @@
       "title": "Parameter-copy folding on: both games build and route",
       "detail": "From {unit:readable/c-params}: native/param_copies.rs (GBAA_PARAM_COPIES=on) folds a parameter's entry copy into the prototype's name (task = r0; gone, sig task: u32, r0 declared at its next write). Landed off. Its first run broke both games' builds (C name type, a keyword; an alias vN bound again in another block, so a bool took the name); both fixed with unit tests, not re-run. Do: lift Emerald and Metroid with it on (and Metroid off, GBAA_PARAM_COPIES unset), just build-recompiled each guest-pc, play builds, both route-check --native (script in the note); fix any further build error with a unit test; then make it the default (fold_param_copies' env check), raise c-loops-agbcc casts 76->77 in lift-check.toml (first_long's n: C s32, a parameter the signed pass leaves u32), just lift-metrics. Done when: reg_params falls on Emerald (9214 with it off on quack's refreshed map), Metroid's doesn't rise (1101 off, 599 on at first run), both lifts build and both native route checks pass. Side effects seen: Metroid ptr_copies +92 (rN declared at a first write that copies, let r0: u32 = v71;) and casts +37.",
       "uses": ["heavy"],
-      "minMinutes": 90,
+      "minMinutes": 60,
       "record": {
         "state": "claimed",
         "by": "2ac190a9",
