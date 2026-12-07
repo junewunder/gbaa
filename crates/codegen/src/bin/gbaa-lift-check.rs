@@ -84,13 +84,18 @@ fn just(args: &[&str]) -> Command {
     c
 }
 
-/// `gbaa-lift ROM OUT` with the program's holes file, if it has one.
+/// `gbaa-lift ROM OUT` with the program's holes file and helpers file
+/// (`helpers/<name>.toml`, native/lift-helper-match), if it has them.
 fn lift(rom: &Path, name: &str, out: &str) -> Command {
     let mut c = Command::new(LIFT);
     c.arg(rom).arg(out);
     let holes = format!("holes/{name}.toml");
     if Path::new(&holes).exists() {
         c.args(["--holes", &holes]);
+    }
+    let helpers = format!("helpers/{name}.toml");
+    if Path::new(&helpers).exists() {
+        c.args(["--helpers", &helpers]);
     }
     c
 }

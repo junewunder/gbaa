@@ -1,0 +1,11 @@
+# c/macro built by agbcc (c/macro/main.c): its helper declared by example
+# (gbaa-lift --helpers; native/lift-helper-match). ITEM_OF, a task's item
+# by its slot, is a macro the compiler inlines at five sites; ITEM_OF_LOW,
+# at one more, differs only in its mask: a near miss the report lists.
+
+[[helper]]
+name = "item_of"
+like = 0x08000270
+params = ["task"]
+returns = "u32"
+why = "c/macro's ITEM_OF(t): &gItems[t->slot & 0x3f]."
