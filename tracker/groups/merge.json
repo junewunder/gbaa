@@ -1018,7 +1018,19 @@
       "detail": "Branch `unit/native/lift-task-struct` holds {unit:native/lift-task-struct}, finished but not on main: `just check` fails on the branch with main merged in (error: recipe `check` failed on line 18 with exit code 101). Merge origin/main into that branch, settle the conflicts keeping both sides' intent, run `just check`, commit on the branch, then record this unit done. The loop merges the branch into main after you.",
       "check": "recorded",
       "lane": "quack/1",
-      "branch": "unit/native/lift-task-struct"
+      "branch": "unit/native/lift-task-struct",
+      "record": {
+        "state": "claimed",
+        "by": "eb6c60f1",
+        "session": "eb6c60f1-02c8-4b8a-a7bc-28f04d17b48a",
+        "host": "quack",
+        "pid": 185731,
+        "start": "44188158",
+        "at": "2026-12-07T11:01:57Z",
+        "branch": "unit/native/lift-task-struct",
+        "beats": true
+      },
+      "round": "2026-12-07T11:01:57Z"
     }
   ]
 }

@@ -5013,3 +5013,4 @@
 {"at":"2026-12-07T10:49:50Z","actor":"loop","tag":"8300267d","host":"quack","cmd":"claim","id":"readable/collapse-assign","text":"Declare-then-assign and needless copies collapse: claimed"}
 {"at":"2026-12-07T10:52:12Z","actor":"loop","tag":"caf676a2","host":"quack","cmd":"done","id":"readable/constants-by-name","text":"Compares, returns and arms name their constants: done"}
 {"at":"2026-12-07T11:01:48Z","actor":"session","tag":"manual","host":"quack","cmd":"add-unit","id":"merge/quack-lane1-native-lift-task-struct","text":"new unit: Merge main on quack lane 1"}
+{"at":"2026-12-07T11:01:57Z","actor":"loop","tag":"eb6c60f1","host":"quack","cmd":"claim","id":"merge/quack-lane1-native-lift-task-struct","text":"Merge main on quack lane 1: claimed"}
