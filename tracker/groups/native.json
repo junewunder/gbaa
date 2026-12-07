@@ -6475,7 +6475,14 @@
       "detail": "After {unit:native/warioware-stop-80f0669} (lift returns through a RAM routine's own lr word, gives r4-r11 back across code contexts, [[open_bus]] past the BIOS): the lift still stops in frame 130. Routine 3 (0x03006c28, entered at 0x03006d10 from 0x080efe85 by bl 0x080f0210, the veneer into 0x080efe6d's jump) reads r12 as it came (its step: 0x080efe85 sets r12 = word 24 << 10 | r5), but the lift passes 0 into another context, so its loop never steps and overruns, writing 0x030035b4 over the IRQ dispatcher's literal 0x03003710: the stop is then a pointer outside d_030035f0 at pc 0x030036f4. Passing r12 into a foreign jump (Passing::foreign_ip, tried and taken out on that branch) gives 0x080efe6d every target's r12 read, so 0x080f0225 (pointer-reachable, r0 = 0: routine 0 only) becomes a hard hole. Needs the jump's target per call (r0 is a constant at each veneer call), or a holes-file way to say which. Done when: just lift on WarioWare has 0 hard holes, builds, its first stop past frame 130 (filed if not 600 of 600); route-check --native on units/warioware-native.toml matches the play build to the new stop (frames 1-129 matched on 2026-12-07; for a run that stops, a copy of the route with its checkpoint at the frame before the stop), or the first difference is filed; just check passes. Lift under just long start --mem 6G (about 12 min).",
       "check": "recorded",
       "needs": ["native/warioware-stop-80f0669"],
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "notes": [
+        {
+          "at": "2026-12-07T08:20:48Z",
+          "by": "7d954e80",
+          "text": "Mods repo commit d22ba98 (warioware [[open_bus]] 0x03006be0) is local on quack's shared mods/, not pushed by this session. Debug recipe: memory/native-stop-in-frame.md. A foreign_ip try (r12 into another context) is in branch history fb9c07f3's parent b0fc5e75."
+        }
+      ]
     }
   ]
 }
