@@ -979,15 +979,22 @@
       "title": "A names family keeps a value two of its defines share",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "3f5bd9a6",
-        "session": "3f5bd9a6-617d-4de7-a5bb-3cd7fbcaec0f",
-        "host": "quack",
-        "pid": 186699,
-        "start": "44189178",
-        "at": "2026-12-07T12:22:10Z",
+        "at": "2026-12-07T13:38:54Z",
+        "evidence": "Measured at c45ffc9f (main merged, incl. constants-by-name), unchanged since. pret-names on Emerald into /tmp (not the shared map): MON_MALE, CHAR_SPACE, B_ANIM_LVL_UP and 3 more shared-0 names now kept, families narrowed to their header block (MON:MON_MALE takes NameHasGenderSymbol:1 and GetGender's returns). Emerald gbaa-lift with that map (exit 0): 17 call args print those names where 0 printed before (trade_2 NameHasGenderSymbol(.., MON_MALE)). New test a_family_keeps_a_value_two_of_its_blocks_share; just check passes at c45ffc9f. GetGender's else-arm 0 stays bare: the printer's, noted on {unit:readable/constants-assigned-by-name}.",
         "branch": "unit/readable/family-shared-values",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T13:38:54Z",
+          "by": "3f5bd9a6",
+          "host": "quack",
+          "pid": 186699,
+          "start": "44189178",
+          "beats": true,
+          "session": "3f5bd9a6-617d-4de7-a5bb-3cd7fbcaec0f",
+          "lane": "quack/3"
+        }
       },
       "notes": [
         {
