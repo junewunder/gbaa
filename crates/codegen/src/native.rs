@@ -361,6 +361,12 @@ pub fn prelude(layout: Layout) -> String {
 /// by.
 use analysis::holes::NATIVE_BIOS as BIOS;
 
+/// The printed test of an `[[open_bus]]` load's address `a` ([`Holes::open_bus`]):
+/// unmapped, at or above 0x10000000 or between the BIOS's 16 KiB and EWRAM
+/// (WarioWare's sound driver mixing a voice whose sample pointer is
+/// garbage; unit native/warioware-stop-80f0669).
+const OPEN_BUS: &str = "a >> 28 != 0 || (0x4000..0x0200_0000).contains(&a)";
+
 /// What the game's holes file (`holes/<game>.toml`) gives: hand-written
 /// stand-ins for functions, and targets for unresolved jumps.
 #[derive(Clone, Debug, Default)]
@@ -426,7 +432,8 @@ pub struct Holes {
     /// why = "…"`, by the load's instruction address): a lookup through a
     /// table entry that isn't a pointer, which the hardware answers with
     /// open bus, the last prefetched opcode. Each prints 0 where the
-    /// address is at or above 0x10000000, the plain load elsewhere: the
+    /// address is unmapped ([`OPEN_BUS`]: at or above 0x10000000, or past
+    /// the BIOS below EWRAM), the plain load elsewhere: the
     /// play build's open bus at `--timing native`, the native check's
     /// reference, whose interpreter keeps it only at the other timings and
     /// whose compiled code never sets it. One that names no load is a hard
@@ -1607,7 +1614,15 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // jumps' or named calls' targets take more than its summaries saw is
     // summarized again, until none does (each pass only adds takers: a
     // few at most).
+    // So does what such a jump's target changes of r4-r11 and what its
+    // jumper needs it to give back (`Passing::foreign_changes`,
+    // `Passing::foreign_gives`; unit native/warioware-stop-80f0669).
     passing.foreign = foreign_takes(&codes, &passing.sites);
+    (
+        passing.foreign_changes,
+        passing.foreign_gives,
+        passing.foreign_ip,
+    ) = foreign_gives(&codes);
     let jumps_take = codes.iter().any(|c| {
         c.sums.by_entry.values().any(|s| {
             s.foreign
@@ -1615,28 +1630,50 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                 .any(|(k, &m)| passing.foreign.get(k).is_some_and(|t| t & m != 0))
         })
     });
-    if !sets.is_empty() || !passing.named.is_empty() || replaced_takes || jumps_take {
+    let jumps_change = passing.foreign_changes.values().any(|&m| m & 0x0ff0 != 0)
+        || !passing.foreign_ip.is_empty();
+    if !sets.is_empty() || !passing.named.is_empty() || replaced_takes || jumps_take || jumps_change
+    {
         for c in &mut codes {
             c.sums = summarize_passing(&c.ctx, &c.funcs, Assume::default(), &sets, &passing);
         }
     }
     for _ in 0..8 {
         let now = foreign_takes(&codes, &passing.sites);
+        let (changes, gives, ip) = foreign_gives(&codes);
         let changed: BTreeSet<u32> = now
             .iter()
             .filter(|&(k, t)| passing.foreign.get(k) != Some(t))
             .map(|(&k, _)| k)
+            .chain(
+                changes
+                    .iter()
+                    .filter(|&(k, m)| passing.foreign_changes.get(k) != Some(m))
+                    .map(|(&k, _)| k),
+            )
+            .chain(ip.symmetric_difference(&passing.foreign_ip).copied())
             .collect();
-        if changed.is_empty() {
+        let gave: BTreeSet<u32> = gives
+            .iter()
+            .filter(|&(k, m)| passing.foreign_gives.get(k) != Some(m))
+            .map(|(&k, _)| k)
+            .collect();
+        if changed.is_empty() && gave.is_empty() {
             break;
         }
         passing.foreign = now;
+        (
+            passing.foreign_changes,
+            passing.foreign_gives,
+            passing.foreign_ip,
+        ) = (changes, gives, ip);
         for c in &mut codes {
             let jumps = c
                 .sums
                 .by_entry
                 .values()
-                .any(|s| reaches_changed(s, &passing.sites, &changed));
+                .any(|s| reaches_changed(s, &passing.sites, &changed))
+                || gave.iter().any(|&k| c.sums.get(k).is_some());
             if jumps {
                 c.sums = summarize_passing(&c.ctx, &c.funcs, Assume::default(), &sets, &passing);
             }
@@ -1707,6 +1744,14 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         .map(|(&k, s)| (k, s.passed()))
         .collect();
     let takers: BTreeSet<u32> = passed_by.keys().copied().collect();
+    // What every context's functions may change of r4-r11 and give back:
+    // a jump into another context's takes what it gives
+    // ([`FnPrinter::gives`]).
+    let gives_by: BTreeMap<u32, (u16, u8)> = codes
+        .iter()
+        .flat_map(|c| c.sums.by_entry.iter())
+        .map(|(&k, s)| (k, (s.changes, s.gives)))
+        .collect();
     let lr_ret = lr_entries(&codes, &all, holes);
     // The callees that take their stack arguments as parameters
     // (readable/lift-stack-args; [`frame::stack_params`]): shaped ones
@@ -1788,6 +1833,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     sums: &c.sums,
                     takers: &takers,
                     passed_by: &passed_by,
+                    gives_by: &gives_by,
                     jumps: &jumps,
                     shapes: &shapes.shaped,
                     me: shapes
@@ -4471,6 +4517,39 @@ fn foreign_takes(codes: &[Code], sites: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeM
     out
 }
 
+/// What each function of every context that another context jumps into
+/// ([`Summary::foreign`]) may change of r4-r11 ([`Summary::changes`]),
+/// and what the jumpers need each to give back ([`Summary::gives_foreign`]),
+/// and those that read r12 as it came ([`Summary::ip`]):
+/// [`Passing::foreign_changes`], [`Passing::foreign_gives`] and
+/// [`Passing::foreign_ip`].
+fn foreign_gives(codes: &[Code]) -> (BTreeMap<u32, u16>, BTreeMap<u32, u8>, BTreeSet<u32>) {
+    let mut changes = BTreeMap::new();
+    let mut gives: BTreeMap<u32, u8> = BTreeMap::new();
+    let mut ip = BTreeSet::new();
+    for (i, c) in codes.iter().enumerate() {
+        for s in c.sums.by_entry.values() {
+            for &k in s.foreign.keys() {
+                let t = codes
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, _)| j != i)
+                    .find_map(|(_, o)| o.sums.get(k));
+                if let Some(t) = t {
+                    changes.insert(k, t.changes);
+                    if t.ip.is_some() {
+                        ip.insert(k);
+                    }
+                }
+            }
+            for (&k, &m) in &s.gives_foreign {
+                *gives.entry(k).or_default() |= m;
+            }
+        }
+    }
+    (changes, gives, ip)
+}
+
 /// Whether `s` jumps into, calls, or calls through a named site
 /// ([`Passing::sites`]), one of `changed`: another context's functions
 /// whose [`Passing::foreign`] changed.
@@ -5234,6 +5313,9 @@ struct FnPrinter<'a, 'b> {
     /// What each of them takes ([`Summary::passed`]): a call into
     /// another context's passes it so ([`FnPrinter::passed`]).
     passed_by: &'a BTreeMap<u32, u8>,
+    /// Every context's functions: what each may change of r4-r11
+    /// ([`Summary::changes`]) and gives back ([`Summary::gives`]).
+    gives_by: &'a BTreeMap<u32, (u16, u8)>,
     /// The program's context saves and restores ([`longjmp`]).
     jumps: &'a longjmp::Jumps,
     /// Every shaped function's parameters and results.
@@ -9517,10 +9599,10 @@ impl FnPrinter<'_, '_> {
                                 .filter(|_| matches!(refs[i], Some(r) if r.named));
                             match named {
                                 Some(p) => format!(
-                                    "{{ let a: u32 = {p}.addr(); if a >> 28 != 0 {{ 0 }} else {{ g.get({p}) }} }}"
+                                    "{{ let a: u32 = {p}.addr(); if {OPEN_BUS} {{ 0 }} else {{ g.get({p}) }} }}"
                                 ),
                                 None => format!(
-                                    "{{ let a: u32 = {}{m}; if a >> 28 != 0 {{ 0 }} else {{ {f}(g, a) }} }}",
+                                    "{{ let a: u32 = {}{m}; if {OPEN_BUS} {{ 0 }} else {{ {f}(g, a) }} }}",
                                     self.val(addr)
                                 ),
                             }
@@ -11228,13 +11310,17 @@ impl FnPrinter<'_, '_> {
             .map_or(0, |s| echoed(s, self.shape(k).as_ref()))
     }
 
-    /// What `k` gives back of r4-r11 to a direct call (bit `n - 4` for
-    /// rN, [`Summary::gives`]): 0 for a stand-in.
+    /// What `k` gives back of r4-r11 to a direct call or a jump (bit
+    /// `n - 4` for rN, [`Summary::gives`]), whatever its context: 0 for a
+    /// stand-in.
     fn gives(&self, k: u32) -> u8 {
         if self.holes.standins.contains_key(&k) {
             return 0;
         }
-        self.sums.get(k).map_or(0, |s| s.gives)
+        match self.sums.get(k) {
+            Some(s) => s.gives,
+            None => self.gives_by.get(&k).map_or(0, |&(_, g)| g),
+        }
     }
 
     /// After a direct call of `k`: this function's locals take what `k`
@@ -11832,9 +11918,12 @@ impl FnPrinter<'_, '_> {
         }
         let given = match k {
             Some(k) => {
-                // (No summary here: another code context's function,
-                // which may change any of them.)
-                let changes = self.sums.get(k).map_or(0xff, |s| (s.changes >> 4) as u8);
+                // (No summary: a stand-in, which may change any of
+                // them; another code context's has its own.)
+                let changes = match self.sums.get(k) {
+                    Some(s) => (s.changes >> 4) as u8,
+                    None => self.gives_by.get(&k).map_or(0xff, |&(c, _)| (c >> 4) as u8),
+                };
                 if mine & changes & !self.gives(k) != 0 {
                     self.hole(
                         self.f.entry & !1,
