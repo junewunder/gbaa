@@ -6318,6 +6318,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-07T13:01:55Z",
+          "by": "b409c384",
+          "text": "Where: saves/summary.rs's merge of 'used' (~l.1650) drops a caller's reads of another context's callee (sums.get_mut None); carry them out per callee like gives_foreign, then in shape.rs (~l.295) OR them into that callee's demand, not 0xf. blind stays 0xf."
+        },
+        {
           "at": "2026-11-27T07:13:42Z",
           "by": "4569bc3e",
           "text": "Left by {unit:native/lift-returns-past-holes}: shape::shapes still gives 0xf to a callee of a caller in another code context (ROM vs IWRAM copy) or one whose run was cut short (blind). Measure results_several, tuple_calls on Metroid, Emerald; judged as that unit."
