@@ -6288,6 +6288,13 @@
           "lane": "quack/4"
         }
       },
+      "notes": [
+        {
+          "at": "2026-12-07T10:47:03Z",
+          "by": "b22a7c64",
+          "text": "Every truly wrong register shape tried on the agbcc C programs (a result or one parameter dropped) is refused by the summaries, so the planted control forces it unchecked (--plant-protos=FILE). Overrides only count registers: reordering params isn't seen."
+        }
+      ],
       "round": "2026-12-07T08:40:13Z"
     },
     {
