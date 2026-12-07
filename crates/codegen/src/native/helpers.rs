@@ -46,7 +46,7 @@
 use super::clones::{inside, positions};
 use crate::func::GBlock;
 use analysis::ir::{BinOp, Inst, Op, ValueId};
-use armv4t::sem::Width;
+use armv4t::sem::{ShiftType, Width};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
@@ -144,6 +144,11 @@ pub struct Region {
     pub interior: Vec<usize>,
     /// Its ops: the `let`s of its body.
     pub ops: usize,
+    /// Its size, near as the clone count measures it
+    /// ([`super::clones::Form`]): its ops but the three of each load's
+    /// rotate by its address's low bits (`ror(ldN(a), lsl(and(a, 3),
+    /// 3))`, one load; a signed half's `asr` too).
+    pub size: usize,
     /// Its constants, by inst.
     pub consts: Vec<usize>,
     /// Whether its value is a bit.
@@ -413,6 +418,42 @@ impl Walk<'_> {
     }
 }
 
+/// If inst `i` is the IR's rotate of a load by its address's low bits,
+/// `ror(ldN(a), lsl(and(a, m), 3))` (or a signed half's,
+/// `asr(sext16(ld16(a)), lsl(and(a, 1), 3))`): the load (its sign
+/// extension), the shift and the and.
+fn rotated_load(insts: &[Inst], i: usize) -> Option<[usize; 3]> {
+    let Op::Shift {
+        kind: ShiftType::Ror | ShiftType::Asr,
+        v,
+        amount,
+    } = insts[i].op
+    else {
+        return None;
+    };
+    let addr = match insts[v.index()].op {
+        Op::Load { addr, .. } => addr,
+        Op::Sext { v: l, .. } => match insts[l.index()].op {
+            Op::Load { addr, .. } => addr,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let Op::Shift {
+        kind: ShiftType::Lsl,
+        v: low,
+        amount: three,
+    } = insts[amount.index()].op
+    else {
+        return None;
+    };
+    let Op::Bin(BinOp::And, a, _) = insts[low.index()].op else {
+        return None;
+    };
+    let three = matches!(insts[three.index()].op, Op::Const(3) | Op::Pool(3));
+    (a == addr && three).then_some([v.index(), amount.index(), low.index()])
+}
+
 /// The region rooted at inst `root` of `insts` (whose barrier epochs and
 /// guest addresses `positions` gave): `None` unless `root` is an op a
 /// region takes, not a constant, and the region has two ops or more.
@@ -445,6 +486,13 @@ pub fn region(insts: &[Inst], epochs: &[u32], ats: &[u32], root: usize) -> Optio
         .iter()
         .map(|&i| crate::print::is_bit(&insts[i].op))
         .collect();
+    // A load's rotate by its address's low bits is one load's worth.
+    let own: BTreeSet<usize> = w.own.iter().copied().collect();
+    let rotates = w
+        .own
+        .iter()
+        .filter(|&&i| rotated_load(insts, i).is_some_and(|ps| ps.iter().all(|p| own.contains(p))))
+        .count();
     let mut body = String::new();
     for l in &w.lets {
         writeln!(body, "{l}").unwrap();
@@ -456,6 +504,7 @@ pub fn region(insts: &[Inst], epochs: &[u32], ats: &[u32], root: usize) -> Optio
         inputs: w.inputs,
         input_bits,
         ops: w.lets.len(),
+        size: w.lets.len() - 3 * rotates,
         interior: w.interior,
         consts: w.consts,
         ret_bit: crate::print::is_bit(&op),
@@ -484,6 +533,9 @@ pub struct Pattern {
     pub ret_bit: bool,
     pub loads: bool,
     pub ops: usize,
+    /// Generated from the clone count ([`generate`]), not declared: the
+    /// sites it was counted at.
+    pub generated: Option<usize>,
 }
 
 impl Pattern {
@@ -661,10 +713,261 @@ pub fn resolve<'b>(
                 ret_bit: r.ret_bit,
                 loads: r.loads(insts),
                 ops: r.ops(),
+                generated: None,
             });
         }
     }
     Err(format!("{me}: no lifted block has an instruction there"))
+}
+
+/// The bar a repeated region passes to print as a generated helper
+/// (readable/lift-helper-auto): `[generated_helpers]` in
+/// `crates/codegen/lift-check.toml`, `min_ops` ops or more at `min_sites`
+/// sites or more in `min_functions` functions or more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bar {
+    pub min_ops: usize,
+    pub min_sites: usize,
+    pub min_functions: usize,
+}
+
+impl Bar {
+    /// The `[generated_helpers]` table of a lift-check file, if it has one.
+    pub fn parse(text: &str) -> Result<Option<Bar>, String> {
+        let t: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
+        let Some(g) = t.get("generated_helpers") else {
+            return Ok(None);
+        };
+        let g = g.as_table().ok_or("generated_helpers: not a table")?;
+        if let Some(k) = g
+            .keys()
+            .find(|k| !matches!(k.as_str(), "min_ops" | "min_sites" | "min_functions"))
+        {
+            return Err(format!(
+                "generated_helpers.{k}: not min_ops, min_sites or min_functions"
+            ));
+        }
+        let n = |k: &str| -> Result<usize, String> {
+            g.get(k)
+                .and_then(|v| v.as_integer())
+                .and_then(|i| usize::try_from(i).ok())
+                .filter(|&i| i >= 1)
+                .ok_or(format!(
+                    "generated_helpers.{k}: missing, or not a whole number of 1 or more"
+                ))
+        };
+        let bar = Bar {
+            min_ops: n("min_ops")?,
+            min_sites: n("min_sites")?,
+            min_functions: n("min_functions")?,
+        };
+        if bar.min_ops < 2 || bar.min_sites < 2 {
+            return Err(
+                "generated_helpers: a helper is two ops or more at two sites or more".into(),
+            );
+        }
+        Ok(Some(bar))
+    }
+}
+
+/// A generated helper's name: `h_` and its text's hash (FNV-1a, 32 bits),
+/// `salt` mixed in where two texts hash alike.
+fn hash_name(text: &str, salt: u32) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in text
+        .bytes()
+        .chain(salt.to_le_bytes().into_iter().filter(|_| salt != 0))
+    {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("h_{h:08x}")
+}
+
+/// One site of a candidate: its block (in the walk's order), function,
+/// first instruction and the insts it takes the place of (its root
+/// among them).
+struct CandSite {
+    block: usize,
+    func: u32,
+    first: u32,
+    interior: Vec<usize>,
+}
+
+/// A text that may pass the bar: its pattern, size and sites.
+struct Cand {
+    pat: Pattern,
+    size: usize,
+    sites: Vec<CandSite>,
+}
+
+/// What [`generate`] does with each region past the size bar: the
+/// block's index, the function, the block's insts, the region.
+type Visit<'v> = dyn FnMut(usize, u32, &[Inst], Region) + 'v;
+
+/// The helpers the clone count makes (readable/lift-helper-auto): every
+/// clone-count region (rooted at a value something outside every region
+/// uses: [`super::clones`]' trees) of `bar.min_ops` ops or more (its
+/// [`Region::size`], as the clone count measures it) whose
+/// text repeats at `bar.min_sites` sites or more prints once as a helper
+/// named by its shape ([`hash_name`]), its body the pattern itself, as a
+/// declared helper's is (in `bar.min_functions` functions or more: shared);
+/// the printer then calls it at every exact match,
+/// inside larger regions too. A condition (a region giving a bit) isn't
+/// made one: the printer gives a compare its closed form
+/// ([`super::cond`]), plainer than a call. Regions are taken by sites times ops, the
+/// most first; a site overlapping one taken already (or one of a
+/// `declared` pattern, which names it instead) doesn't count, so no two
+/// helpers are made for one stretch of code. `blocks` is walked twice:
+/// once to count each text's sites by hash, once to keep the texts that
+/// may pass.
+pub fn generate<'b, I>(blocks: I, bar: Bar, declared: &[Pattern]) -> Vec<Pattern>
+where
+    I: Iterator<Item = (u32, &'b BTreeMap<u32, GBlock>)> + Clone,
+{
+    use std::hash::{Hash, Hasher};
+    let hash = |t: &str| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        t.hash(&mut h);
+        h.finish()
+    };
+    // Each block's regions past the size bar, with the block's index.
+    let each = |f: &mut Visit| {
+        let mut n = 0;
+        for (k, fblocks) in blocks.clone() {
+            for b in fblocks.values() {
+                let insts = &b.block.insts;
+                let (epochs, ats) = positions(insts);
+                // The clone count's roots: values something outside every
+                // region uses.
+                let used_out: BTreeSet<usize> = insts
+                    .iter()
+                    .filter(|i| !inside(i))
+                    .flat_map(|i| i.op.operands().into_iter().chain(i.guard))
+                    .map(|v| v.index())
+                    .collect();
+                for &i in &used_out {
+                    if let Some(r) = region(insts, &epochs, &ats, i)
+                        && r.size >= bar.min_ops
+                        && !r.ret_bit
+                    {
+                        f(n, k, insts, r);
+                    }
+                }
+                n += 1;
+            }
+        }
+    };
+    // Pass 1: sites by text hash (a site counted twice only keeps a text
+    // for pass 2, which counts exactly).
+    let mut counts: HashMap<u64, (usize, (u32, u32))> = HashMap::new();
+    each(&mut |_, k, _, r| {
+        let e = counts.entry(hash(&r.text())).or_insert((0, (0, 0)));
+        if e.1 != (k, r.first) {
+            e.0 += 1;
+            e.1 = (k, r.first);
+        }
+    });
+    // Pass 2: the texts that may pass, each with its sites and the first
+    // region seen as its example.
+    let mut cands: HashMap<String, Cand> = HashMap::new();
+    each(&mut |n, k, insts, r| {
+        let text = r.text();
+        if counts.get(&hash(&text)).is_none_or(|c| c.0 < bar.min_sites) {
+            return;
+        }
+        let e = cands.entry(text.clone()).or_insert_with(|| {
+            let params: Vec<String> = (0..r.inputs.len()).map(|i| format!("a{i}")).collect();
+            let p = Pattern {
+                spec: Spec {
+                    name: String::new(),
+                    like: r.first,
+                    ops: Some(r.ops),
+                    params,
+                    returns: if r.ret_bit { "bool" } else { "u32" }.into(),
+                    kind: "fn".into(),
+                    why: String::new(),
+                },
+                masked: masked(&text),
+                text: text.clone(),
+                body: r.body.clone(),
+                input_bits: r.input_bits.clone(),
+                ret_bit: r.ret_bit,
+                loads: r.loads(insts),
+                ops: r.ops,
+                generated: Some(0),
+            };
+            Cand {
+                pat: p,
+                size: r.size,
+                sites: Vec::new(),
+            }
+        });
+        e.sites.push(CandSite {
+            block: n,
+            func: k,
+            first: r.first,
+            interior: r.interior,
+        });
+    });
+    drop(counts);
+    let distinct = |s: &[CandSite]| {
+        s.iter()
+            .map(|c| (c.func, c.first))
+            .collect::<BTreeSet<_>>()
+            .len()
+    };
+    let mut order: Vec<(String, Cand)> = cands.into_iter().collect();
+    order.sort_by(|a, b| {
+        let score = |x: &Cand| distinct(&x.sites) * x.size;
+        score(&b.1).cmp(&score(&a.1)).then_with(|| a.0.cmp(&b.0))
+    });
+    let declared_texts: BTreeSet<&str> = declared.iter().map(|p| p.text.as_str()).collect();
+    let mut covered: std::collections::HashSet<(usize, usize)> = Default::default();
+    let mut names: BTreeSet<String> = declared.iter().map(|p| p.spec.name.clone()).collect();
+    let mut out = Vec::new();
+    for (text, c) in order {
+        let Cand {
+            pat: mut p,
+            size,
+            sites,
+        } = c;
+        let live: Vec<&CandSite> = sites
+            .iter()
+            .filter(|c| !c.interior.iter().any(|&j| covered.contains(&(c.block, j))))
+            .collect();
+        let n = live
+            .iter()
+            .map(|c| (c.func, c.first))
+            .collect::<BTreeSet<_>>()
+            .len();
+        let funcs = live.iter().map(|c| c.func).collect::<BTreeSet<_>>().len();
+        let mine = declared_texts.contains(text.as_str());
+        if (n < bar.min_sites || funcs < bar.min_functions) && !mine {
+            continue;
+        }
+        for c in &live {
+            covered.extend(c.interior.iter().map(|&j| (c.block, j)));
+        }
+        if mine {
+            continue;
+        }
+        let mut salt = 0;
+        let mut name = hash_name(&text, salt);
+        while names.contains(&name) {
+            salt += 1;
+            name = hash_name(&text, salt);
+        }
+        names.insert(name.clone());
+        p.spec.like = live.iter().map(|c| c.first).min().unwrap_or(p.spec.like);
+        p.spec.name = name;
+        p.spec.why = format!(
+            "A region of {size} ops repeated at {n} sites, made by the clone count (readable/lift-helper-auto)."
+        );
+        p.generated = Some(n);
+        out.push(p);
+    }
+    out
 }
 
 /// What the printer did with the patterns: each one's calls, the near
@@ -684,8 +987,9 @@ pub struct Tally {
 /// negated, which the native check must catch.
 pub fn module(pats: &[Pattern], tally: &Tally, plant: bool) -> String {
     let mut s = String::from(
-        "// Helpers declared by example (native/lift-helper-match): each body is the\n\
-         // region at its `like` site, printed once; every exact match calls it.\n\
+        "// Helpers declared by example (native/lift-helper-match) or generated from\n\
+         // the clone count (readable/lift-helper-auto): each body is the region at\n\
+         // its `like` site, printed once; every exact match calls it.\n\
          use crate::*;\n\
          use armv4t::sem::ShiftType;\n\
          use armv4t::sem::prim;\n\
@@ -693,6 +997,11 @@ pub fn module(pats: &[Pattern], tally: &Tally, plant: bool) -> String {
     );
     for p in pats {
         let calls = tally.calls.get(&p.spec.name).map_or(0, |c| c.len());
+        // A generated helper no site calls (each matched one left) isn't
+        // printed.
+        if p.generated.is_some() && calls == 0 {
+            continue;
+        }
         let mut params: Vec<String> = Vec::new();
         if p.loads {
             params.push("g: &mut Game".into());
@@ -766,25 +1075,49 @@ pub fn report(pats: &[Pattern], tally: &Tally, names: &BTreeMap<u32, String>) ->
         Some(n) => format!("f_{k:08x} {n}"),
         None => format!("f_{k:08x}"),
     };
-    writeln!(
-        s,
-        "helpers declared by example (native/lift-helper-match): {}",
-        pats.len()
-    )
-    .unwrap();
-    for p in pats {
+    let declared = pats.iter().filter(|p| p.generated.is_none()).count();
+    let made: Vec<&Pattern> = pats
+        .iter()
+        .filter(|p| p.generated.is_some() && tally.calls.contains_key(&p.spec.name))
+        .collect();
+    for (n, p) in pats.iter().enumerate() {
+        if p.generated.is_some() && !made.iter().any(|q| std::ptr::eq(*q, p)) {
+            continue;
+        }
+        if n == 0 && p.generated.is_none() {
+            writeln!(
+                s,
+                "helpers declared by example (native/lift-helper-match): {declared}"
+            )
+            .unwrap();
+        }
+        if p.generated.is_some() && std::ptr::eq(made[0], p) {
+            let calls: usize = made.iter().map(|q| tally.calls[&q.spec.name].len()).sum();
+            writeln!(
+                s,
+                "helpers generated from the clone count (readable/lift-helper-auto): {}, {calls} calls",
+                made.len()
+            )
+            .unwrap();
+        }
         let none = BTreeSet::new();
         let calls = tally.calls.get(&p.spec.name).unwrap_or(&none);
         let funcs: BTreeSet<u32> = calls.iter().map(|c| c.0).collect();
+        let counted = p
+            .generated
+            .map_or(String::new(), |n| format!(" (counted at {n})"));
         writeln!(
             s,
-            "  {}: {} ops, called at {} sites in {} functions",
+            "  {}: {} ops, called at {} sites{counted} in {} functions",
             p.spec.name,
             p.ops,
             calls.len(),
             funcs.len()
         )
         .unwrap();
+        if p.generated.is_some() {
+            writeln!(s, "    {}", p.text.replace('\n', " ")).unwrap();
+        }
         for &(k, at) in calls {
             writeln!(s, "    call at {at:#010x} in {}", f(k)).unwrap();
         }
@@ -1001,6 +1334,118 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("writes a live local"), "{e}");
+    }
+
+    /// One function of one block: `item_of` with mask `mask`.
+    fn func_of(mask: u32) -> BTreeMap<u32, GBlock> {
+        let mut insts = item_of(1, 0, mask);
+        insts.push(i(Op::Exit(analysis::ir::Exit::Fallthrough(0x102))));
+        [(0x101, gb(0x100, insts))].into_iter().collect()
+    }
+
+    #[test]
+    fn a_region_repeated_past_the_bar_is_generated_once() {
+        let fs: Vec<(u32, BTreeMap<u32, GBlock>)> = vec![
+            (0x1001, func_of(0x3f)),
+            (0x2001, func_of(0x3f)),
+            (0x3001, func_of(0x3f)),
+            (0x4001, func_of(0x1f)),
+        ];
+        let blocks = || fs.iter().map(|(k, b)| (*k, b));
+        let bar = Bar {
+            min_ops: 5,
+            min_sites: 3,
+            min_functions: 2,
+        };
+        let made = generate(blocks(), bar, &[]);
+        assert_eq!(made.len(), 1, "{made:?}");
+        let p = &made[0];
+        assert!(p.spec.name.starts_with("h_") && p.spec.name.len() == 10);
+        assert_eq!(p.generated, Some(3));
+        assert_eq!(p.spec.params, vec!["a0".to_string()]);
+        assert_eq!(
+            p.text,
+            regions(&item_of(1, 0, 0x3f))
+                .iter()
+                .find(|r| r.root == 10)
+                .unwrap()
+                .text()
+        );
+        assert!(p.loads && !p.ret_bit);
+        // The name is the shape's: another lift of it names it alike.
+        assert_eq!(generate(blocks(), bar, &[])[0].spec.name, p.spec.name);
+        // Past the bar: a fourth site, a sixth op, three functions.
+        for b in [
+            Bar {
+                min_sites: 4,
+                ..bar
+            },
+            Bar { min_ops: 6, ..bar },
+            Bar {
+                min_functions: 4,
+                ..bar
+            },
+        ] {
+            assert!(generate(blocks(), b, &[]).is_empty(), "{b:?}");
+        }
+        // A declared helper of the same region names it instead.
+        let mut declared = p.clone();
+        declared.generated = None;
+        declared.spec.name = "item_of".into();
+        assert!(generate(blocks(), bar, &[declared]).is_empty());
+    }
+
+    #[test]
+    fn the_bar_parses_from_a_lift_check_file() {
+        let t = "[generated_helpers]\nmin_ops = 5\nmin_sites = 3\nmin_functions = 2\n[program.x]\nrom = \"a\"\n";
+        assert_eq!(
+            Bar::parse(t).unwrap(),
+            Some(Bar {
+                min_ops: 5,
+                min_sites: 3,
+                min_functions: 2
+            })
+        );
+        assert_eq!(Bar::parse("[program.x]\nrom = \"a\"\n").unwrap(), None);
+        let e = Bar::parse(
+            "[generated_helpers]\nmin_ops = 5\nmin_sites = 3\nmin_functions = 2\nmax = 1\n",
+        )
+        .unwrap_err();
+        assert!(e.contains("max"), "{e}");
+        let e = Bar::parse("[generated_helpers]\nmin_ops = 1\nmin_sites = 3\nmin_functions = 2\n")
+            .unwrap_err();
+        assert!(e.contains("two ops"), "{e}");
+    }
+
+    #[test]
+    fn a_loads_rotate_is_no_size() {
+        // ror(ld32(a), lsl(and(a, 3), 3)) + 4: two ops' size in five lets.
+        let insts = vec![
+            i(Op::Insn(0x100)),
+            i(Op::GetReg(Reg(1))),
+            i(Op::Load {
+                width: Width::Word,
+                addr: v(1),
+            }),
+            i(Op::Const(3)),
+            i(Op::Bin(BinOp::And, v(1), v(3))),
+            i(Op::Shift {
+                kind: ShiftType::Lsl,
+                v: v(4),
+                amount: v(3),
+            }),
+            i(Op::Shift {
+                kind: ShiftType::Ror,
+                v: v(2),
+                amount: v(5),
+            }),
+            i(Op::Const(4)),
+            i(Op::Bin(BinOp::Add, v(6), v(7))),
+            i(Op::SetReg(Reg(0), v(8))),
+        ];
+        let r = regions(&insts);
+        let top = r.iter().find(|r| r.root == 8).unwrap();
+        assert_eq!((top.ops, top.size), (5, 2));
     }
 
     #[test]

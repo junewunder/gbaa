@@ -275,7 +275,10 @@ is one function in, one out, in the same shape.
   repeated pure regions by occurrences × size.
 - *Made by the lifter, named by an LLM.* Every repeat past a size and
   count bar prints once as a helper named by its shape (`h_<hash>`), with
-  a call at every exact match and no LLM step (`readable/lift-helper-auto`).
+  a call at every exact match and no LLM step (`readable/lift-helper-auto`;
+  the bar is lift-check.toml's `[generated_helpers]`: ops, sites and
+  functions, a load's rotate not counted; conditions excluded, as their
+  compares print plainer). A region nested in one taken isn't made too.
   An LLM's `[[helper]]` entry then names one and may give it a body
   (`native/lift-helper-match`). In `mods/<game>/helpers.toml` (private;
   a test program's `helpers/<name>.toml`, passed by `just lift` and
@@ -322,7 +325,7 @@ the old shape by name fails at rustc and is fixed at the call.
 - *A helper with the pattern as its body:* exact if the matcher is right.
   lift-check tests the matcher: a C program with one macro inlined at many
   sites and a near miss (c/macro: five calls and one near miss in each
-  compiler's build), and a planted wrong derived body that the native
+  compiler's build; agbcc's declared `item_of`, gcc's generated), and a planted wrong derived body that the native
   check must catch (`gbaa-lift --plant-helper`, its planted flag).
 - *A helper with the LLM's body* (`native/fn-check-helper`): the pattern's
   expansion (`ref_h_<name>`) and the body run from the same state at each
