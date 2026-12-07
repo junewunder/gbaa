@@ -6213,13 +6213,25 @@
       "detail": "After {unit:native/warioware-stop-80f0669} (0x080f0669 is now a root and in FNS; 0x080f0a8d a stand-in calling the mixer 0x03006eb8 directly): the lift stops at frame 130 of 600 again, a byte load at 0x0003fd20 at pc 0x03006be0 in routine 2 (0x03006b04, the sound driver's ARM routine from ROM 0x080f06ec) under f_080efe6d < f_080f0669 < f_080f1239. Likely an r4-r11 that 0x080f0669 sets before its bl 0x080f0810 (the veneer into 0x080efe6d's jump) not reaching routine 2, or 0x080f0669's call_fn entry passing zeros: compare its x_ call in out/lift-warioware. Done when: just lift on WarioWare has 0 hard holes, builds, and its first stop is past frame 130 (filed as a unit if not 600 of 600); route-check --native on units/warioware-native.toml (its header has the commands) matches the play build to the new stop, frames 1-129 included (the earlier unit's stand-in and roots weren't route-checked), or the first difference is filed; just check passes. Lift under just long start --mem 6G (it peaks well under that since the clone-count bound).",
       "check": "recorded",
       "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "d1af001b",
+        "session": "d1af001b-f377-4eb6-aaa8-b054b2015040",
+        "host": "quack",
+        "pid": 186699,
+        "start": "44189178",
+        "at": "2026-12-07T04:44:14Z",
+        "branch": "unit/native/warioware-stop-3006b04",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-07T02:35:55Z",
           "by": "6aac8425",
           "text": "Lift peaks were 8G+/11G+ before the clone-count bound (92f517b4); now holes-only 236 MB. holes-only skips the fnref flow: 0x080efe6d's takes is needed only in the full lift. Routine 5 (0x03006eb8) reads only r4-r6 of r4-r11."
         }
-      ]
+      ],
+      "round": "2026-12-07T04:44:14Z"
     },
     {
       "id": "native/lift-helper-match",
