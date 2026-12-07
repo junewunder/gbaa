@@ -316,6 +316,7 @@ fn locals_typed_unlike_c() {
     let mut mode: Ref<[t::Evolution; 5]> = Ref::new(s.r[5]);
     let sprite: u32 = r0;
     let mut buf: Local<[u8; 4], 4> = Local::new();
+    let rect: Local<t::Bitmap, 8> = Local::new();
     let i: u32 = 0;
     let n = 3;
 }";
@@ -325,11 +326,12 @@ fn locals_typed_unlike_c() {
     struct Pokemon *mon = &gPlayerParty[0];
     struct Sprite *sprite;
     u8 buf[4];
+    struct Bitmap rect;
     int i, j;
     return;
 }";
-    // mode a Ref, C's u8; mon and sprite u32, C's pointers; species, buf
-    // and i agree.
+    // mode a Ref, C's u8; mon and sprite u32, C's pointers; species, buf,
+    // rect (a stack object either way) and i agree.
     assert_eq!(leftovers::wrong_types(rust, c), (1, 2));
 }
 

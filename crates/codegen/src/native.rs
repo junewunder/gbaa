@@ -1539,7 +1539,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     let mut codes: Vec<Code> = ctxs
         .into_iter()
         .zip(built)
-        .map(|((ctx, _), funcs)| code(ctx, funcs, &named_sites, &first))
+        .map(|((ctx, _), funcs)| code(ctx, funcs, &named_sites, &first, holes.fields.as_deref()))
         .collect();
     let holes = &library_standins(holes, &codes);
     // A function checked with no stand-in (`--fn-check`) is its own
@@ -1980,7 +1980,8 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                         .is_some_and(|sh| unused_high(c.sums.get(k), sh.results))
             });
             if !ps.is_empty() {
-                c.frames = frame::of_code_with(&c.ctx, &c.funcs, &c.sums, &named_sites, &ps);
+                let vars = frame::vars_of(&c.funcs, holes.fields.as_deref());
+                c.frames = frame::of_code_with(&c.ctx, &c.funcs, &c.sums, &named_sites, &ps, &vars);
                 stack_params.extend(ps);
             }
         }
@@ -5147,9 +5148,18 @@ fn unused_high(sum: Option<&Summary>, returned: u8) -> bool {
 /// One context's functions, summaries and frames. `named`: the indirect
 /// calls a holes file's `[[takes]]` names, where a stack address in a
 /// register the callees take escapes.
-fn code<'a>(ctx: Ctx<'a>, funcs: Vec<Func>, named: &BTreeSet<u32>, passing: &Passing) -> Code<'a> {
+fn code<'a>(
+    ctx: Ctx<'a>,
+    funcs: Vec<Func>,
+    named: &BTreeSet<u32>,
+    passing: &Passing,
+    maps: Option<&fields::Maps>,
+) -> Code<'a> {
     let sums = summarize_passing(&ctx, &funcs, Assume::default(), &Sets::new(), passing);
-    let frames = frame::of_code(&ctx, &funcs, &sums, named);
+    // The C variables in each frame bound what an escaping address
+    // reaches (readable/stack-slot-locals).
+    let vars = frame::vars_of(&funcs, maps);
+    let frames = frame::of_code(&ctx, &funcs, &sums, named, &vars);
     Code {
         ctx,
         funcs,
@@ -6911,7 +6921,29 @@ impl FnPrinter<'_, '_> {
         let mut words = local_names::words_of(&s[start..]);
         words.extend(local_names::words_of(&e.no_x));
         let written = written_words(&s[head + e_len..]);
-        let n = local_names::plan(&names, &facts, &words, &written, &split.regs);
+        let mut n = local_names::plan(&names, &facts, &words, &written, &split.regs);
+        // Its frame locals by their variables' names too
+        // (readable/stack-slot-locals).
+        if let Some(base) = self
+            .f
+            .blocks
+            .get(&k)
+            .and_then(|b| crate::dwarf::prologue_sp(&b.block.insts))
+        {
+            // A local of bytes: not a word, nor a lent object of a type.
+            let ls: Vec<(String, i32, i32, bool)> = self
+                .locals
+                .iter()
+                .map(|l| {
+                    let bytes = !l.word && self.typed_local(l).is_none();
+                    (l.name(), l.lo, l.lo + l.len as i32, bytes)
+                })
+                .collect();
+            let taken: BTreeSet<String> = n.renames.values().cloned().collect();
+            let fr = local_names::frame_names(&names, k, base, &ls, &words, &taken);
+            n.named += fr.len();
+            n.renames.extend(fr);
+        }
         if n.renames.is_empty() && n.notes.is_empty() {
             return split.doubt;
         }
@@ -14162,7 +14194,7 @@ pub fn callee_sets(
     allocs: &BTreeSet<u32>,
 ) -> (fnref::Flow, Sets) {
     let none = BTreeSet::new();
-    let frames = frame::of_code(ctx, funcs, sums, &none);
+    let frames = frame::of_code(ctx, funcs, sums, &none, &frame::Vars::new());
     let all: BTreeSet<u32> = funcs.iter().map(|f| f.entry).collect();
     let overlays = discovery::overlays(rom, disc);
     let ins = [FlowIn {
