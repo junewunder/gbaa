@@ -6,10 +6,10 @@
   "ci": {
     "steps": ["pret-score"],
     "passed": {
-      "commit": "1ee03196ca1caac94c30f4dc1a2df68794eb6b6a",
-      "at": "2026-12-06T20:29:09Z",
-      "by": "e6b8fb7e",
-      "evidence": "pret-score: pret-score 63553d6b: leftovers total/median: emerald (14536 fns) reg_locals 141617/7 sp_arith 42314/2 raw_addr 23199/0 labels 29969/0 code_matches 3/0 ptr_copies 28889/1 casts 68408/2 wrong_types 26/0 untyped_ptrs 942/0; metroid (2546 fns) reg_locals 39197/11 sp_arith 5433/2 raw_addr 5113/0 labels 10531/0 code_matches 38/0 ptr_copies 8544/1 casts 27938/6 wrong_types 15/0 untyped_ptrs 136/0",
+      "commit": "b4693f0c016c6d41eea261bf6c4f3dc89af69ba4",
+      "at": "2026-12-07T01:19:22Z",
+      "by": "462073f3",
+      "evidence": "pret-score: pret-score 43817f36: leftovers total/median: emerald (14536 fns) reg_locals 140726/7 sp_arith 42301/2 raw_addr 22853/0 labels 29969/0 code_matches 3/0 ptr_copies 28894/1 casts 68408/2 wrong_types 25/0 untyped_ptrs 936/0; metroid (2546 fns) reg_locals 39076/11 sp_arith 5433/2 raw_addr 5018/0 labels 10531/0 code_matches 38/0 ptr_copies 8550/1 casts 27938/6 wrong_types 15/0 untyped_ptrs 132/0",
       "steps": ["pret-score"],
       "done": [
         "readable/leftover-counts",
@@ -26,19 +26,19 @@
         "readable/lift-signed-registers",
         "readable/lift-arm-let-values",
         "readable/lift-stack-args",
+        "readable/switch-case-names",
         "readable/index-fold-cross-block",
         "readable/ref-through-copies",
+        "readable/lift-unread-entry-copies",
         "readable/word-load-byte-fields",
-        "readable/index-fold-narrowed"
+        "readable/index-fold-unread-register",
+        "readable/index-fold-narrowed",
+        "readable/ref-step-prints-add",
+        "readable/switch-spilled-escaping-slot"
       ],
       "open": [
         "readable/lift-helper-auto",
-        "readable/switch-case-names",
-        "readable/lift-unread-entry-copies",
-        "readable/index-fold-unread-register",
         "readable/table-offset-other-block",
-        "readable/ref-step-prints-add",
-        "readable/switch-spilled-escaping-slot",
         "readable/score-new-kinds",
         "readable/collapse-assign",
         "readable/c-params",
@@ -48,22 +48,13 @@
         "readable/fn-ptrs-by-name",
         "readable/early-returns",
         "readable/frame-bookkeeping",
-        "readable/rom-tables-static-structs"
+        "readable/rom-tables-static-structs",
+        "readable/lift-empty-source-comments"
       ],
       "cmds": {
         "pret-score": "9cd464e2b125"
       },
-      "secs": 1478
-    },
-    "running": {
-      "commit": "b4693f0c016c6d41eea261bf6c4f3dc89af69ba4",
-      "by": "462073f3",
-      "session": "462073f3-32ad-4858-871e-bdfdb7cbd847",
-      "host": "quack",
-      "pid": 186699,
-      "start": "44189178",
-      "at": "2026-12-07T01:19:22Z",
-      "beats": true
+      "secs": 1538
     }
   },
   "units": [
