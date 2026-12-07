@@ -150,9 +150,7 @@ impl<'a> Toks<'a> {
     fn local_at(&self, i: usize) -> bool {
         let colons = |a: usize, b: usize| self.punct(a, b':') && self.punct(b, b':');
         let field = i > 0 && self.punct(i - 1, b'.') && !(i > 1 && self.punct(i - 2, b'.'));
-        !field
-            && !(i > 1 && colons(i - 2, i - 1))
-            && !colons(i + 1, i + 2)
+        !field && !(i > 1 && colons(i - 2, i - 1)) && !colons(i + 1, i + 2)
     }
 
     /// Whether the name at `i` is used some way these edits don't read:
@@ -196,9 +194,7 @@ impl<'a> Toks<'a> {
         if eq(i + 1) {
             return true;
         }
-        let op = |k: usize| {
-            matches!(self.toks.get(k), Some((Tok::Punct(p), _)) if b"+-*/%&|^".contains(p))
-        };
+        let op = |k: usize| matches!(self.toks.get(k), Some((Tok::Punct(p), _)) if b"+-*/%&|^".contains(p));
         if op(i + 1) && eq(i + 2) {
             return true;
         }
@@ -260,8 +256,7 @@ impl<'a> Toks<'a> {
 
     /// Whether token `i` starts a statement: after a `;`, `{` or `}`.
     fn starts_stmt(&self, i: usize) -> bool {
-        i > 0
-            && (self.punct(i - 1, b';') || self.punct(i - 1, b'{') || self.punct(i - 1, b'}'))
+        i > 0 && (self.punct(i - 1, b';') || self.punct(i - 1, b'{') || self.punct(i - 1, b'}'))
     }
 
     /// The line holding byte `at`: its start and end (past its `\n`).
@@ -300,7 +295,8 @@ fn let_at(t: &Toks, i: usize) -> Option<Let> {
     }
     let mutable = t.word(i + 1) == Some("mut");
     let name = i + 1 + usize::from(mutable);
-    t.word(name).filter(|w| !w.starts_with(|c: char| c.is_ascii_digit()))?;
+    t.word(name)
+        .filter(|w| !w.starts_with(|c: char| c.is_ascii_digit()))?;
     let (eq, ty) = if t.punct(name + 1, b'=') {
         (name + 1, None)
     } else if t.punct(name + 1, b':') && !t.punct(name + 2, b':') {
@@ -342,9 +338,11 @@ fn const_type(t: &Toks, l: &Let) -> Option<Option<String>> {
     match words.as_slice() {
         [Some(w)] if w.starts_with(|c: char| c.is_ascii_digit()) => {
             let digits = w.trim_start_matches("0x");
-            let suffix = ["u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"]
-                .into_iter()
-                .find(|s| digits.ends_with(s) && !digits.starts_with(s));
+            let suffix = [
+                "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize",
+            ]
+            .into_iter()
+            .find(|s| digits.ends_with(s) && !digits.starts_with(s));
             Some(suffix.map(str::to_string))
         }
         [Some("false" | "true")] => Some(Some("bool".to_string())),
@@ -355,7 +353,9 @@ fn const_type(t: &Toks, l: &Let) -> Option<Option<String>> {
                 && t.punct(v[4], b'(')
                 && t.punct(v[6], b')')
                 && n.starts_with('0')
-                && n.trim_start_matches('0').trim_start_matches("u32").is_empty() =>
+                && n.trim_start_matches('0')
+                    .trim_start_matches("u32")
+                    .is_empty() =>
         {
             Some(None)
         }
@@ -529,12 +529,18 @@ fn binding_types(t: &Toks, b: &str) -> Option<Vec<Option<String>>> {
             let from = t.word(k + 2).filter(|_| t.word(k + 1) == Some("in"));
             let ty = from.and_then(|w| {
                 let w = w.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
-                ["u8", "u16", "u32", "usize", "i32"].contains(&w).then(|| w.to_string())
+                ["u8", "u16", "u32", "usize", "i32"]
+                    .contains(&w)
+                    .then(|| w.to_string())
             });
             out.push(ty);
             continue;
         }
-        let k0 = if k > 0 && t.word(k - 1) == Some("mut") { k - 1 } else { k };
+        let k0 = if k > 0 && t.word(k - 1) == Some("mut") {
+            k - 1
+        } else {
+            k
+        };
         if k0 > 0 && t.word(k0 - 1) == Some("let") {
             let l = let_at(t, k0 - 1)?;
             let ty = match &l.ty {
@@ -576,7 +582,9 @@ fn binding_types(t: &Toks, b: &str) -> Option<Vec<Option<String>>> {
                 }
                 j += 1;
             }
-            out.push(Some(t.text[t.span(k + 1).1..t.toks[j].1].trim().to_string()));
+            out.push(Some(
+                t.text[t.span(k + 1).1..t.toks[j].1].trim().to_string(),
+            ));
             continue;
         }
         // One of a tuple `let`'s names: its value an entry register's,
@@ -692,9 +700,10 @@ fn copy_edit(t: &Toks, l: &Let, frozen: &dyn Fn(usize, usize) -> bool) -> Option
     // `b`'s bindings each give its type, the copy's if it has one.
     let types = binding_types(t, b)?;
     if types.is_empty()
-        || types
-            .iter()
-            .any(|ty| ty.as_ref().is_none_or(|ty| l.ty.as_ref().is_some_and(|c| c != ty && ty != "?")))
+        || types.iter().any(|ty| {
+            ty.as_ref()
+                .is_none_or(|ty| l.ty.as_ref().is_some_and(|c| c != ty && ty != "?"))
+        })
     {
         return None;
     }
@@ -753,7 +762,13 @@ mod tests {
             s,
             "fn f(g: &mut Game, r0: u32) -> u32 {\n    // src/a.c:3\n    let n: u32 = r0;\n    let mut k: u32 = n.wrapping_add(1);\n    k = k ^ 3;\n    return k;\n}\n"
         );
-        assert_eq!(c, Count { decls: 2, copies: 0 });
+        assert_eq!(
+            c,
+            Count {
+                decls: 2,
+                copies: 0
+            }
+        );
     }
 
     #[test]
@@ -767,14 +782,23 @@ mod tests {
             "fn f(g: &mut Game, t: u32) -> Result<u32, Stop> {\n    let mut r0: u32 = t;\n    [r0, r1, r2, r3] = call_fn(g, r1, r13, [r0, r1, r2, r3])?;\n    a[t] = 1;\n    h(t);\n    Ok(r0)\n}\n"
         );
         // `i`, then a copy of `t`, folds into it.
-        assert_eq!(c, Count { decls: 2, copies: 1 });
+        assert_eq!(
+            c,
+            Count {
+                decls: 2,
+                copies: 1
+            }
+        );
     }
 
     #[test]
     fn a_declaration_moves_into_the_block_of_its_uses() {
         let f = "fn f(r0: u32) {\n    let mut x: u32 = 0;\n    'b1: {\n        if c {\n            x = r0;\n            h(x);\n        }\n    }\n}\n";
         let (s, _) = run(f);
-        assert!(s.contains("            let x: u32 = r0;\n            h(x);"), "{s}");
+        assert!(
+            s.contains("            let x: u32 = r0;\n            h(x);"),
+            "{s}"
+        );
         assert!(!s.contains("let mut x"), "{s}");
     }
 
@@ -794,7 +818,11 @@ mod tests {
         assert_eq!(run(f).0, f);
         // Each run of the loop writes it first: it moves in.
         let f = "fn f(r0: u32) {\n    let mut x: u32 = 0;\n    'l: loop {\n        x = r0;\n        h(x);\n    }\n}\n";
-        assert!(run(f).0.contains("    'l: loop {\n        let x: u32 = r0;\n        h(x);"));
+        assert!(
+            run(f)
+                .0
+                .contains("    'l: loop {\n        let x: u32 = r0;\n        h(x);")
+        );
     }
 
     #[test]
@@ -805,7 +833,13 @@ mod tests {
             s,
             "fn f(g: &mut Game, sp: u32) {\n    let (mut r0, mut mon) = (s.r[0], s.r[5]);\n    mon = r0;\n    (r0, r2) = h(g, mon, 0x1u32)?;\n    h(g, mon, 0x2u32)?;\n    let num: u32 = g.get(p.num());\n    if num == 0 { return; }\n    r0 = num.wrapping_sub(0x1);\n}\n"
         );
-        assert_eq!(c, Count { decls: 0, copies: 4 });
+        assert_eq!(
+            c,
+            Count {
+                decls: 0,
+                copies: 4
+            }
+        );
     }
 
     #[test]
@@ -844,7 +878,13 @@ mod tests {
         let (s, c) = run(f);
         assert!(s.contains("for i in 0..n {"), "{s}");
         assert!(!s.contains("count"), "{s}");
-        assert_eq!(c, Count { decls: 1, copies: 1 });
+        assert_eq!(
+            c,
+            Count {
+                decls: 1,
+                copies: 1
+            }
+        );
     }
 
     #[test]
