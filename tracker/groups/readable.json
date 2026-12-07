@@ -696,19 +696,8 @@
         "by": "8300267d",
         "at": "2026-12-07T12:02:12Z",
         "evidence": "All at 8e96ec39 (merged origin/main d41fa8e9; review fix: collapsed_* counted only when edit_kept keeps the text, 02f35445). pret-score decl_then_assign, GBAA_COLLAPSE=off A/B with the same binary: Emerald 53160->33251, Metroid 13577->9148 (held out, falls). Both lifts build and run 600/600 frames. Native routes: metroid-native pass, 2700 frames 0 differences, audio same; emerald-native pass, 5400 frames 0 differences, audio same. just check pass; lift-metrics 0 over bars. Main gained e077230f (lift-proto-overrides) after this merge; not measured with it.",
-        "branch": "unit/readable/collapse-assign",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T12:02:12Z",
-          "by": "8300267d",
-          "host": "quack",
-          "pid": 186699,
-          "start": "44189178",
-          "beats": true,
-          "session": "8300267d-3f60-4a33-a04c-2dbbbc8de2a2",
-          "lane": "quack/3"
-        },
-        "pushed": true
+        "landed": "2026-12-07T12:21:04Z"
       },
       "notes": [
         {
@@ -726,24 +715,7 @@
           "by": "359829ae",
           "text": "Code on branch (b17a72cd). Metroid there: native route pass, 2700 frames 0 diffs; decl_then_assign 13391->9046 (A/B, same binary, GBAA_COLLAPSE=off). Emerald base 51319. Left: Emerald lift+build+native route (~50 min, --mem 8G), pret-score, merge main, just check."
         }
-      ],
-      "review": {
-        "fixes": 1,
-        "at": "2026-12-07T08:40:08Z",
-        "findings": "- crates/codegen/src/native.rs:6563-6574 (`FnPrinter::collapse`) adds the closure's count to `self.soft.collapse.decls`/`.copies` every time `collapse::apply` makes an edit. But `edit_kept` (native.rs:6608-6623) can still throw the new text away: when `!text.contains(&ne.all())` it returns early, and when `kept` is false it never calls `replace_range`. In both cases the `collapsed_decls` and `collapsed_copies` metrics count edits that never reached the lift. Fix: have `edit_kept` return whether it replaced the text (e.g. `-> bool`, true only after `s.replace_range(head.., &text)`), and in `collapse` add `n` to `self.soft.collapse` only when it returns true. `drop_sums` can ignore the return value.",
-        "sent": {
-          "evidence": "Measured on the merged head b669b9f6 (main at 7993d214 merged; 269c4761 after it changes only lift-check.toml's lines bars). decl_then_assign by pret-score, A/B with GBAA_COLLAPSE=off on the same binary: Emerald 53160->33251, Metroid (held out) 13577->9148. Fresh lifts: Emerald builds, 600/600 frames no stop, native route pass 5400 frames 0 differences (audio too); Metroid native route pass 2700 frames 0 differences. lift-metrics 0 over bars; just check pass on 269c4761's tree.",
-          "by": "2e3a526f",
-          "host": "quack",
-          "branch": "unit/readable/collapse-assign",
-          "change": "6e85923bad182c5f5d05bbbb0f7fa4a9b86c7b3d"
-        },
-        "read": {
-          "commit": "b3306d5c2750a6ac2e7d44e5f8ffa9da70fca91a",
-          "evidence": "Measured on the merged head b669b9f6 (main at 7993d214 merged; 269c4761 after it changes only lift-check.toml's lines bars). decl_then_assign by pret-score, A/B with GBAA_COLLAPSE=off on the same binary: Emerald 53160->33251, Metroid (held out) 13577->9148. Fresh lifts: Emerald builds, 600/600 frames no stop, native route pass 5400 frames 0 differences (audio too); Metroid native route pass 2700 frames 0 differences. lift-metrics 0 over bars; just check pass on 269c4761's tree."
-        }
-      },
-      "round": "2026-12-07T02:37:50Z"
+      ]
     },
     {
       "id": "readable/c-params",
