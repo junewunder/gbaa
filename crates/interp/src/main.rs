@@ -2,7 +2,7 @@
 //! headless in the interpreter for N frames (default 60), then prints where it
 //! stopped and the registers. Once a frame it checks for an idle loop (`b .`)
 //! and stops there. `--peek ADDR` (hex) also prints the word at ADDR.
-//! `--trace ADDR` (hex) prints the frame, line, cycle in the line and r0-r3
+//! `--trace ADDR` (hex) prints the frame, line, cycle in the line, r0-r3, sp and lr
 //! each time an instruction at ADDR is about to run.
 //!
 //! `--m4a-log FILE` writes, once a frame, every m4a music player whose song
@@ -123,7 +123,7 @@ fn run_frame_traced(m: &mut Machine<Headless>, frame: u32, traces: &[u32]) {
         if traces.contains(&(m.cpu.pc & !1)) {
             let r = &m.cpu.r;
             println!(
-                "trace {:08x} frame {frame} line {} cycle {} r0 {:08x} r1 {:08x} r2 {:08x} r3 {:08x} lr {:08x}",
+                "trace {:08x} frame {frame} line {} cycle {} r0 {:08x} r1 {:08x} r2 {:08x} r3 {:08x} sp {:08x} lr {:08x}",
                 m.cpu.pc,
                 m.bus.io.vcount(),
                 m.now() % 1232,
@@ -131,6 +131,7 @@ fn run_frame_traced(m: &mut Machine<Headless>, frame: u32, traces: &[u32]) {
                 r[1],
                 r[2],
                 r[3],
+                r[13],
                 r[14]
             );
         }

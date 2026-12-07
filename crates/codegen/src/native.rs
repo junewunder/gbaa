@@ -245,6 +245,7 @@ pub mod fields;
 pub mod find_field;
 pub mod find_route;
 pub mod first_stop;
+pub mod flag_gives;
 pub mod fn_check_names;
 pub mod fnref;
 pub mod frame;
@@ -1774,6 +1775,9 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         .map(|(&k, s)| (k, s.passed()))
         .collect();
     let takers: BTreeSet<u32> = passed_by.keys().copied().collect();
+    // The flags each callee gives back to its direct callers
+    // ([`flag_gives`]).
+    let flag_gives = flag_gives::givers(&codes, |k| holes.standins.contains_key(&k));
     let lr_ret = lr_entries(&codes, &all, holes);
     // The callees that take their stack arguments as parameters
     // (readable/lift-stack-args; [`frame::stack_params`]): shaped ones
@@ -1855,6 +1859,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     sums: &c.sums,
                     takers: &takers,
                     passed_by: &passed_by,
+                    flag_gives: &flag_gives,
                     jumps: &jumps,
                     shapes: &shapes.shaped,
                     me: shapes
@@ -2682,6 +2687,23 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             .collect::<Vec<_>>()
             .concat(),
         soft.gives_taken,
+    )
+    .unwrap();
+    writeln!(
+        report,
+        "flags given back (native/imperium-stops-302): {} functions give a caller the flags it reads after the call{}",
+        flag_gives.len(),
+        flag_gives
+            .iter()
+            .map(|(&k, &m)| {
+                let fl: String = Flag::ALL
+                    .into_iter()
+                    .filter(|fl| m & 1 << fl.index() != 0)
+                    .map(|fl| &flag(fl)[..1])
+                    .collect();
+                format!(" f_{k:08x} {}", fl.to_uppercase())
+            })
+            .collect::<String>(),
     )
     .unwrap();
     writeln!(
@@ -5315,6 +5337,8 @@ struct FnPrinter<'a, 'b> {
     /// What each of them takes ([`Summary::passed`]): a call into
     /// another context's passes it so ([`FnPrinter::passed`]).
     passed_by: &'a BTreeMap<u32, u8>,
+    /// The flags each callee gives back ([`flag_gives`]).
+    flag_gives: &'a BTreeMap<u32, u8>,
     /// The program's context saves and restores ([`longjmp`]).
     jumps: &'a longjmp::Jumps,
     /// Every shaped function's parameters and results.
@@ -7001,7 +7025,12 @@ impl FnPrinter<'_, '_> {
             .map(|gb| &gb.block.insts[..])
             .collect();
         // (What it gives back of r4-r11, its returns read too.)
-        let results = live::low(self.returned()) | live::high(self.gives(self.f.entry));
+        // (And the flags it gives back: [`flag_gives`].)
+        let results = live::low(self.returned())
+            | live::high(self.gives(self.f.entry))
+            | self
+                .flags_given(self.f.entry)
+                .fold(0, |l, fl| l | live::flag(fl));
         // What a direct call of `k` passes of r4-r11, and what it sets of
         // them after (given back: live before it too, so never a block's
         // own `let`).
@@ -11325,14 +11354,29 @@ impl FnPrinter<'_, '_> {
     /// After a direct call of `k`: this function's locals take what `k`
     /// gives back (`Game::gave`, set by `k`'s returns: [`FnPrinter::ret`]).
     /// Nothing with `--gives-kept` ([`Holes::gives_kept`]).
+    /// And the flags `k` gives back ([`flag_gives`]), from
+    /// `Game::gave_f`.
     fn take_given(&self, k: u32) -> String {
+        let flags: String = self
+            .flags_given(k)
+            .map(|fl| format!(" {} = g.gave_f[{}];", flag(fl), fl.index()))
+            .collect();
         if self.holes.gives_kept {
-            return String::new();
+            return flags;
         }
         (4..12)
             .filter(|r| self.gives(k) & 1 << (r - 4) != 0)
             .map(|r| format!(" r{r} = g.gave[{}];", r - 4))
-            .collect()
+            .collect::<String>()
+            + &flags
+    }
+
+    /// The flags `k` gives back to a direct call ([`flag_gives`]).
+    fn flags_given(&self, k: u32) -> impl Iterator<Item = Flag> + use<> {
+        let m = self.flag_gives.get(&k).copied().unwrap_or(0);
+        Flag::ALL
+            .into_iter()
+            .filter(move |fl| m & 1 << fl.index() != 0)
     }
 
     /// Before a return of this function's: what it gives back, into
@@ -11341,6 +11385,10 @@ impl FnPrinter<'_, '_> {
         (4..12)
             .filter(|r| self.gives(self.f.entry) & 1 << (r - 4) != 0)
             .map(|r| format!("g.gave[{}] = {}; ", r - 4, self.reg(r)))
+            .chain(
+                self.flags_given(self.f.entry)
+                    .map(|fl| format!("g.gave_f[{}] = {}; ", fl.index(), flag(fl))),
+            )
             .collect()
     }
 
