@@ -6326,24 +6326,28 @@
       "detail": "Found by {unit:native/lift-libgcc-div}. The summaries take a guarded write as maybe: modern GCC's __udivsi3 (ARM) sets r3 by moveq r3,#8 then movne r3,#1, then lslcc r3,r3,#4 reads it, so r3 counts as read as it came (report: 'read at 0x0800046c, in 0x08000434' in c-div-gcc). Every __aeabi_* division then passes r3 and returns it, the prototypes of c-div-gcc's sdiv, smod, udiv, umod and consts are refused, and 3 of its 9 division calls stay calls (libgcc_div_calls 3). Two adjacent writes of one register under opposite conditions of the same flags, nothing setting flags between, write it on every path. Done when: c-div-gcc's libgcc_div_calls falls to 0 and its proto_shapes_refused falls, lift-check passes, Mirror's and Metroid's native routes 0 differences.",
       "check": "recorded",
       "uses": ["heavy"],
-      "record": {
-        "state": "done",
-        "by": "84e53f7d",
-        "at": "2026-12-07T13:45:24Z",
-        "evidence": "At 957ff338 (main merged, nothing new): c-div-gcc libgcc_div_calls 3->0, proto_shapes_refused 5->0 (bars lowered; casts 25->31, the signed / and % casts). lift-metrics all rows: 0 over bars, only c-div-gcc moved vs 8d2b6d04. lift-check --only c-div-gcc passed (route 600 frames 0 diffs, planted caught); the full lift-check was stopped at the lane's stop time after its rows so far passed. Native routes: Metroid 2700 frames and Mirror 3000 frames, 0 differences. just check passed. New unit test of the pair, an unrelated guard and a tst between.",
-        "branch": "unit/native/summary-paired-guards",
-        "host": "quack",
-        "landing": {
-          "at": "2026-12-07T13:45:24Z",
+      "notes": [
+        {
+          "at": "2026-12-07T13:58:45Z",
+          "by": "manual",
+          "text": "The loop's review asked for fixes before landing (all on the card): - The card's Done when needs a full lift-check pass, and that hasn't happened. The Evidence says only `just lift-check --only c-div-gcc` passed, and the full `just lift-check` \"was stopped at the lane's stop tim…"
+        }
+      ],
+      "review": {
+        "fixes": 1,
+        "at": "2026-12-07T13:58:45Z",
+        "findings": "- The card's Done when needs a full lift-check pass, and that hasn't happened. The Evidence says only `just lift-check --only c-div-gcc` passed, and the full `just lift-check` \"was stopped at the lane's stop time after its rows so far passed\". The change is in `crates/codegen/src/saves.rs:799-816` (the paired-guard SetReg merge) and `saves.rs:1209` (`needed` now treats a select's second arm as needed only under the negated condition). Both affect the summaries of every program and game, not just c-div-gcc. lift-metrics showing no other row moved is a proxy, not the route check the card asks for. What to do: run the full `just lift-check` to completion at the branch head, with main merged. If any row fails, fix it. Then record the result (rows passed, 0 differences) in the evidence.",
+        "sent": {
+          "evidence": "At 957ff338 (main merged, nothing new): c-div-gcc libgcc_div_calls 3->0, proto_shapes_refused 5->0 (bars lowered; casts 25->31, the signed / and % casts). lift-metrics all rows: 0 over bars, only c-div-gcc moved vs 8d2b6d04. lift-check --only c-div-gcc passed (route 600 frames 0 diffs, planted caught); the full lift-check was stopped at the lane's stop time after its rows so far passed. Native routes: Metroid 2700 frames and Mirror 3000 frames, 0 differences. just check passed. New unit test of the pair, an unrelated guard and a tst between.",
           "by": "84e53f7d",
           "host": "quack",
-          "pid": 186198,
-          "start": "44188676",
-          "beats": true,
-          "session": "84e53f7d-18fe-4f00-9a31-44747b5964c2",
-          "lane": "quack/2"
+          "branch": "unit/native/summary-paired-guards",
+          "change": "bd0176089e40ee2994457a64e4dd210b151ce34f"
         },
-        "pushed": true
+        "read": {
+          "commit": "18c1277f41df71dfbb2da10109ebaf0d6b192535",
+          "evidence": "At 957ff338 (main merged, nothing new): c-div-gcc libgcc_div_calls 3->0, proto_shapes_refused 5->0 (bars lowered; casts 25->31, the signed / and % casts). lift-metrics all rows: 0 over bars, only c-div-gcc moved vs 8d2b6d04. lift-check --only c-div-gcc passed (route 600 frames 0 diffs, planted caught); the full lift-check was stopped at the lane's stop time after its rows so far passed. Native routes: Metroid 2700 frames and Mirror 3000 frames, 0 differences. just check passed. New unit test of the pair, an unrelated guard and a tst between."
+        }
       },
       "round": "2026-12-07T13:02:13Z"
     },

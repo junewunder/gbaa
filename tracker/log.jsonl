@@ -5051,3 +5051,4 @@
 {"at":"2026-12-07T13:48:24Z","actor":"loop","tag":"2ac190a9","host":"quack","cmd":"unclaim","id":"readable/c-params-on","text":"Parameter-copy folding on: both games build and route: handed back by its session, its work kept (3 commits on its branch); ready"}
 {"at":"2026-12-07T13:51:54Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/family-shared-values","text":"A names family keeps a value two of its defines share: on main"}
 {"at":"2026-12-07T13:51:59Z","actor":"loop","tag":"d559d0c4","host":"quack","cmd":"ci-start","text":"Emerald's lift reads like pret's C: CI started (pret-score)","group":"readable","steps":["pret-score"]}
+{"at":"2026-12-07T13:58:45Z","actor":"loop","tag":"manual","host":"quack","cmd":"reopen","id":"native/summary-paired-guards","text":"A guarded write and its opposite write on every path: back to ready: the loop's review asked for fixes","reason":"review-fix","round":1}
