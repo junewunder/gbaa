@@ -4991,3 +4991,4 @@
 {"at":"2026-12-07T08:40:13Z","actor":"loop","tag":"b22a7c64","host":"quack","cmd":"claim","id":"native/lift-proto-overrides","text":"A game's own prototype file; stand-ins in its shape: claimed"}
 {"at":"2026-12-07T08:59:56Z","actor":"loop","tag":"4c4d9f21","host":"quack","cmd":"done","id":"native/fn-check-helper","text":"fn-check tests an LLM-written helper body at its sites: done"}
 {"at":"2026-12-07T09:11:16Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"native/fn-check-helper","text":"fn-check tests an LLM-written helper body at its sites: on main"}
+{"at":"2026-12-07T09:11:22Z","actor":"loop","tag":"87cd392c","host":"quack","cmd":"claim","id":"native/minish-stop-eeprom-wait","text":"Minish Cap's lift: past its EEPROM ready wait (frame 4): claimed"}

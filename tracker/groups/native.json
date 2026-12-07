@@ -6291,7 +6291,19 @@
     {
       "id": "native/minish-stop-eeprom-wait",
       "title": "Minish Cap's lift: past its EEPROM ready wait (frame 4)",
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "87cd392c",
+        "session": "87cd392c-ad16-4081-b426-db22ba3ef043",
+        "host": "quack",
+        "pid": 186699,
+        "start": "44189178",
+        "at": "2026-12-07T09:11:22Z",
+        "branch": "unit/native/minish-stop-eeprom-wait",
+        "beats": true
+      },
+      "round": "2026-12-07T09:11:22Z"
     },
     {
       "id": "native/lift-returns-cross-context",
