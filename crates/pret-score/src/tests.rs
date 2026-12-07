@@ -264,9 +264,13 @@ const LEFT_RUST: &str = "\
 fn leftovers_count_in_the_lift() {
     use leftovers::count;
     // reg_locals r4 v12; sp: bank_sp, wrapping_sub, `r13 -`; raw: ld32,
-    // st16, l.st8; labels: 'b:, break 'b, continue 'b; code: two arms;
-    // copies: r4 (of a0), p, q; casts: two.
-    assert_eq!(count(LEFT_RUST, true), [2, 3, 3, 3, 2, 3, 2, 0, 0]);
+    // l.st8 (st16 at `r13 - 4` a stack slot); labels: 'b:, break 'b,
+    // continue 'b; code: two arms; copies: r4 (of a0), p, q; casts: two;
+    // copies of a local set once: p, q; the number: the arm's 3.
+    assert_eq!(
+        count(LEFT_RUST, true),
+        [2, 3, 2, 3, 2, 3, 2, 0, 0, 2, 0, 1, 0, 1, 0, 0]
+    );
 }
 
 const LEFT_C: &str = "\
@@ -297,8 +301,12 @@ done:
 fn leftovers_count_in_c() {
     use leftovers::count;
     // raw: (u16 *)0x06000000, (vu16 *)BG_PLTT; labels: goto, done:;
-    // copies: other; casts: four ((u16 *), (u8), (vu16 *), (struct Sprite *)).
-    assert_eq!(count(LEFT_C, false), [0, 0, 2, 2, 0, 1, 4, 0, 0]);
+    // copies: other; casts: four ((u16 *), (u8), (vu16 *), (struct Sprite *));
+    // other copies sprite, set once.
+    assert_eq!(
+        count(LEFT_C, false),
+        [0, 0, 2, 2, 0, 1, 4, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+    );
 }
 
 #[test]
@@ -361,7 +369,7 @@ void Baz(void) {
 
 #[test]
 fn leftovers_score_against_c() {
-    let l = |n: &str, b: &str| (n.to_string(), b.to_string());
+    let l = leftovers::Func::body;
     let lift = [
         l("A", "let r0 = 1; let r1 = 2; let x = a as u8;"),
         l("B", "let r0 = 1;"),
@@ -375,7 +383,7 @@ fn leftovers_score_against_c() {
         l("Twice", "{ }"),
         l("Twice", "{ }"),
     ];
-    let s = leftovers::score(&lift, &c);
+    let s = leftovers::score(&lift, &c, &Default::default());
     assert_eq!(s.functions, 2);
     let r = &s.kinds["reg_locals"];
     assert_eq!((r.total, r.fns_with, r.median, r.p90), (3, 2, 1.5, 2.0));
@@ -388,9 +396,13 @@ fn leftovers_score_against_c() {
 
 #[test]
 fn leftovers_in_one_line() {
-    let l = |n: &str, b: &str| (n.to_string(), b.to_string());
+    let l = leftovers::Func::body;
     let mut g = score(10, 1.0);
-    g.leftovers = leftovers::score(&[l("A", "let r0 = 1; let r1 = 2;")], &[l("A", "{ }")]);
+    g.leftovers = leftovers::score(
+        &[l("A", "let r0 = 1; let r1 = 2;")],
+        &[l("A", "{ }")],
+        &Default::default(),
+    );
     let s = Summary {
         commit: "abc".into(),
         game: vec![g],
@@ -403,7 +415,7 @@ fn leftovers_in_one_line() {
         "{line}"
     );
     assert!(
-        line.ends_with("casts 0/0 wrong_types 0/0 untyped_ptrs 0/0\n"),
+        line.ends_with("untyped_ptrs 0/0 decl_then_assign 0/0 reg_params 0/0 stack_slots 0/0 names_off_line 0/0 unnamed_numbers 0/0 code_addr_values 0/0 compiler_shapes 0/0\n"),
         "{line}"
     );
 }
@@ -421,4 +433,217 @@ let e: u32 = g.get(Ref::<t::Task>::to(p, f(x.wrapping_add(1))).func());
     // a and d are built by hand; b names its elements, c's sum is a
     // constant's name, e's arithmetic is in the offset.
     assert_eq!(count(body, true)[2], 2);
+}
+
+/// One kind's count, lift less C, of a small Rust/C pair.
+fn left(kind: &str, rust: &str, c: &str) -> (u64, u64) {
+    let k = leftovers::KINDS.iter().position(|k| *k == kind).unwrap();
+    (
+        leftovers::count(rust, true)[k],
+        leftovers::count(c, false)[k],
+    )
+}
+
+#[test]
+fn raw_addr_counts_rom_blobs_and_byte_views() {
+    let rust = "\
+let a: u32 = ROM_082FA8CC[rix(r7.wrapping_add(0x8611370), 0x82fa8cc, 4, 32)];
+let b: u32 = g.get(Ref::<[u8; 512]>::to(mon, 0x3).idx(26));
+let c: u32 = g.get(Ref::<[u8; 4]>::new(gBattlerSpriteIds).idx(26));
+let d: u32 = g.get(Ref::<[u8; 4]>::new(gBattlerSpriteIds).idx(battler));
+";
+    let c = "{ a = gBitTable[i]; b = mon->level; c = gBattlerSpriteIds[2]; d = gBattlerSpriteIds[battler]; }";
+    // The blob, the cast to bytes and the byte read at a fixed index; d
+    // indexes a byte array as C does.
+    assert_eq!(left("raw_addr", rust, c), (3, 0));
+}
+
+#[test]
+fn decl_then_assign_counts_dead_starts_and_copies() {
+    let rust = "\
+let (mut r0, mut cardTop, mut cardHeight) = (s.r[0], 0u32, 0u32);
+let mut n: u32 = 0;
+let mut species_info: Ref<t::SpeciesInfo> = Ref::new(0);
+let mut k: u32 = 0;
+n = r0;
+species_info = Ref::new(r0);
+k = k.wrapping_add(n);
+cardHeight = 3;
+l8 = cardTop;
+mon = r0;
+let mon_copy: u32 = mon;
+let v14: u32 = v9;
+let v9: u32 = r0;
+let w: u32 = n;
+";
+    let c = "{
+    u8 i = 0;
+    u8 j = 0;
+    struct Pokemon *other = mon;
+    i = 3;
+    j += i;
+    n = 2;
+    n = 3;
+    w = n;
+}";
+    // Rust: n, species_info and cardHeight are set before they're read
+    // (k is read, cardTop too); mon_copy, v14 and v9 copy a local set
+    // once (r0 only by the entry's tuple; w copies n, set twice). C: i
+    // (`j += i` reads j).
+    assert_eq!(left("decl_then_assign", rust, c), (6, 1));
+}
+
+#[test]
+fn reg_params_counts_register_names_and_extra_results() {
+    use leftovers::{Func, score};
+    let f = |name: &str, head: &str| Func {
+        name: name.into(),
+        head: head.into(),
+        body: "{ }".into(),
+        file: String::new(),
+    };
+    let lift = [
+        f(
+            "A",
+            "pub fn A(g: &mut Game, mut r13: u32, mut r0: u32, _: u32, count: u32) -> (u32, u32) {",
+        ),
+        f(
+            "B",
+            "pub fn B(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> { x_08000101(g, Regs::call(sp, a)) }",
+        ),
+        f("C", "pub fn C(g: &mut Game, _: u32, r0: u32) -> u32 {"),
+    ];
+    let c = [
+        f("A", "static void A(struct Task *task, u8 id, u8 count)"),
+        f("B", "u16 B(u8 windowId, void (*callback)(u8))"),
+        f("C", "u32 C(u8)"),
+    ];
+    let s = score(&lift, &c, &Default::default());
+    let got: Vec<(String, u64)> = s.kinds["reg_params"]
+        .worst
+        .iter()
+        .map(|w| (w.name.clone(), w.left()))
+        .collect();
+    // A: r0 and _ where C names task and id, two results where C's is
+    // void; B: the array of four for C's two, four results for one; C:
+    // C's parameter has no name.
+    assert_eq!(got, [("B".to_string(), 5), ("A".to_string(), 4)]);
+}
+
+#[test]
+fn stack_slots_split_from_raw_addr() {
+    let rust = "\
+st32(g, r13.wrapping_add(0x1cu32) & !3, r0);
+let v12: u32 = ld32(g, r13);
+let v7: u32 = r13.wrapping_add(0x4);
+let v10: u32 = ld8(g, v7);
+let v7: u32 = r4;
+let v11: u32 = ld8(g, v7);
+";
+    // Three at r13 + K (v7 its alias until set again); the last is raw.
+    assert_eq!(left("stack_slots", rust, "{ }"), (3, 0));
+    assert_eq!(left("raw_addr", rust, "{ }"), (1, 0));
+}
+
+#[test]
+fn names_off_line_counts_names_held_past_their_line() {
+    let src: leftovers::Func = leftovers::Func {
+        name: "F".into(),
+        head: "static bool8 F(struct Task *task)".into(),
+        body: "{\n    u32 cardTop, cardBottom;\n    s16 i;\n}".into(),
+        file: "src/card.c".into(),
+    };
+    let lines = "\
+    cardTop = task->tCardTop;
+    for (; i < (s16)cardBottom;
+         i++)
+    {
+";
+    let mut sources = kinds::Sources::new();
+    sources.insert(
+        "src/card.c".into(),
+        lines.lines().map(str::to_string).collect(),
+    );
+    let body = "\
+    task = r0;
+    // src/card.c:1
+    cardTop = v12;
+    // src/card.c:2
+    let card_bottom: u32 = r9;
+    i = 0;
+    cardTop = v23 >> 16;
+    r5 = 3;
+";
+    let lift = leftovers::Func {
+        name: "F".into(),
+        body: body.into(),
+        ..Default::default()
+    };
+    let s = leftovers::score(&[lift], &[src], &sources);
+    // Only cardTop under line 2 (whose statement runs on to line 3, so
+    // i and cardBottom are on it); task is moved in from r0, r5 a
+    // register.
+    assert_eq!(s.kinds["names_off_line"].total, 1);
+}
+
+#[test]
+fn unnamed_numbers_count_compares_arms_args_returns() {
+    let rust = "\
+let v1: bool = (v0 as i32) > 5;
+let v2: bool = v0 == 1;
+match v3 { 7 => {} 2 | 3 => {} _ => {} }
+Foo(g, r13, 0x10u32, 0x0u32, 0x08001235u32);
+g.set(x, 9);
+let v4: u32 = prim::sext(v0, 16);
+return Ok(4);
+";
+    let c = "{ if (x > 5) Foo(16, 0); switch (y) { case 7: break; } return TRUE; }";
+    // Rust: 5, the arms' 7, 2 and 3, the argument 0x10, the return's 4 (a
+    // method's 9, sext's 16 and a code address left out). C: 5, 16, 7.
+    assert_eq!(left("unnamed_numbers", rust, c), (6, 3));
+}
+
+#[test]
+fn code_addr_values_count_thumb_addresses_and_r14() {
+    let rust = "\
+CreateTask(g, r13, 0x80fcc89u32, 0x0u32);
+let v57: bool = callback == 0x8007429;
+r14 = 0x08001000;
+let a: u32 = ROM_082FA8CC[rix(r7, 0x82fa8cc, 4, 32)];
+match pc { 0x08001235 => {} _ => {} }
+";
+    // Two Thumb addresses and the return address; the blob's base is
+    // data, the arm is code_matches'.
+    assert_eq!(left("code_addr_values", rust, "{ }"), (3, 0));
+}
+
+#[test]
+fn compiler_shapes_count_bottom_tests_and_ranges() {
+    let rust = "\
+'l6: loop {
+    i = i + 1;
+    if v51 {
+        continue 'l6;
+    }
+    break 'l6;
+}
+loop {
+    x = 1;
+    if !c {
+        break;
+    }
+}
+loop {
+    if !c {
+        break;
+    }
+    x = 1;
+}
+match v { 1..=7 | 9..=0xff => {} _ => {} }
+for r0 in (0_u32..=0x300).step_by(16) {}
+";
+    let c = "{ do { x++; } while (x < 3); switch (y) { case 1 ... 7: break; } for (i = 0; i < 3; i++) {} }";
+    // Two loops tested at the bottom (the third at the top) and two
+    // ranges; C: a do and a range.
+    assert_eq!(left("compiler_shapes", rust, c), (4, 2));
 }

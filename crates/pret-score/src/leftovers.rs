@@ -12,11 +12,13 @@
 //! - `sp_arith`: `r13` and `sp` read in arithmetic (next to `+`, `-` or a
 //!   `wrapping_add`/`wrapping_sub`), and `bank_sp` calls.
 //! - `raw_addr`: loads and stores by raw or hand-built address: every
-//!   memory call ([`MEM_CALLS`]), where C names a field or an element,
-//!   and every typed `Ref` made from address arithmetic
+//!   memory call ([`MEM_CALLS`]) but a stack slot's, where C names a
+//!   field or an element; every typed `Ref` made from address arithmetic
 //!   (`Ref::<t::Sprite>::new(r5.wrapping_add(0x2020638))`, [`hand_built`];
-//!   readable/index-fold), where C indexes; in C, a cast of a number or
-//!   an all-capitals name to a pointer (`*(vu16 *)BG_PLTT`).
+//!   readable/index-fold), where C indexes; a struct read as bytes
+//!   ([`byte_view`]); and a ROM blob indexed (`ROM_082FA8CC[rix(…)]`,
+//!   where C names the table); in C, a cast of a number or an
+//!   all-capitals name to a pointer (`*(vu16 *)BG_PLTT`).
 //! - `labels`: labelled blocks and loops (`'a: {`) and `break 'a` /
 //!   `continue 'a`; in C, labels and `goto`s.
 //! - `code_matches`: match arms on code addresses, a number in ROM
@@ -34,12 +36,39 @@
 //!   side 0).
 //! - `untyped_ptrs`: the other way round, an integer where C's is a
 //!   pointer: a pointer's type the lift didn't recover.
+//!
+//! And the kinds june's read of ten Emerald functions asked for
+//! (readable/score-new-kinds; [`crate::kinds`]):
+//! - `decl_then_assign`: a local declared with a constant (`let mut n:
+//!   u32 = 0;`, `Ref::new(0)`, an entry tuple's `0u32`) and written
+//!   again before it's read; and a copy `let a = b;` of a local set at
+//!   most once (`mon_copy`, `v14 = v9`; `ptr_copies` counts these too).
+//!   C the same, `T x = 0;`.
+//! - `reg_params` (C 0): parameters named `r0`-`r3`, `a0`-`a3` or `_`
+//!   where C names one (a wrapper's `a: [u32; 4]`, each of C's), and
+//!   results beyond C's (`(u32, u32)` for `void`: two).
+//! - `stack_slots` (C 0): memory calls at `r13`/`sp` or a local holding
+//!   it plus a number, taken out of `raw_addr`.
+//! - `names_off_line` (C 0): assignments to a local named after a C
+//!   variable (case and `_` aside: `hp_ev` is `hpEV`) under a `//
+//!   file:N` note whose C statement at N never names it.
+//! - `unnamed_numbers`: numbers but 0 and 1 (and code addresses) in
+//!   compares, match arms (C's `case`), a free function's arguments and
+//!   `return`s.
+//! - `code_addr_values` (C 0): Thumb code addresses as values (not arms:
+//!   those are `code_matches`'), and ROM numbers put in `r14`.
+//! - `compiler_shapes`: `loop`s tested at the bottom and range arms; in
+//!   C, `do` loops and `case A ... B`.
 
+use crate::kinds;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// How many kinds are counted.
+pub const N: usize = 16;
+
 /// The kinds counted, in the order printed.
-pub const KINDS: [&str; 9] = [
+pub const KINDS: [&str; N] = [
     "reg_locals",
     "sp_arith",
     "raw_addr",
@@ -49,10 +78,17 @@ pub const KINDS: [&str; 9] = [
     "casts",
     "wrong_types",
     "untyped_ptrs",
+    "decl_then_assign",
+    "reg_params",
+    "stack_slots",
+    "names_off_line",
+    "unnamed_numbers",
+    "code_addr_values",
+    "compiler_shapes",
 ];
 
 /// What each kind is, for the table.
-pub const KIND_LABELS: [&str; 9] = [
+pub const KIND_LABELS: [&str; N] = [
     "register-named locals",
     "sp arithmetic, bank_sp",
     "loads/stores by raw/built address",
@@ -62,6 +98,13 @@ pub const KIND_LABELS: [&str; 9] = [
     "casts",
     "pointers where C's is an integer",
     "integers where C's is a pointer",
+    "set before read, copies of a fixed local",
+    "register-named params, extra results",
+    "loads/stores at r13 + K",
+    "C names held off their C lines",
+    "unnamed numbers",
+    "code addresses as values",
+    "bottom-tested loops, range arms",
 ];
 
 /// The lift's loads and stores by address (the prelude's `ld32(g, a)`,
@@ -69,7 +112,7 @@ pub const KIND_LABELS: [&str; 9] = [
 pub const MEM_CALLS: [&str; 6] = ["ld8", "ld16", "ld32", "st8", "st16", "st32"];
 
 /// One kind's counts, both sides.
-pub type Counts = [u64; 9];
+pub type Counts = [u64; N];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tok {
@@ -158,11 +201,11 @@ pub fn tokens(src: &str, rust: bool) -> Vec<Tok> {
     out
 }
 
-fn is_ident(t: Option<&Tok>, s: &str) -> bool {
+pub(crate) fn is_ident(t: Option<&Tok>, s: &str) -> bool {
     matches!(t, Some(Tok::Ident(i)) if i == s)
 }
 
-fn is_punct(t: Option<&Tok>, s: &str) -> bool {
+pub(crate) fn is_punct(t: Option<&Tok>, s: &str) -> bool {
     matches!(t, Some(Tok::Punct(p)) if *p == s)
 }
 
@@ -179,7 +222,7 @@ pub fn is_reg_name(s: &str) -> bool {
         .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn num_value(s: &str) -> Option<u64> {
+pub(crate) fn num_value(s: &str) -> Option<u64> {
     let s = s.replace('_', "");
     let s =
         s.trim_end_matches(|c: char| c.is_ascii_alphabetic() && c != 'x' && !c.is_ascii_hexdigit());
@@ -194,11 +237,11 @@ fn num_value(s: &str) -> Option<u64> {
     }
 }
 
-fn is_code_addr(s: &str) -> bool {
+pub(crate) fn is_code_addr(s: &str) -> bool {
     num_value(s).is_some_and(|v| (0x0800_0000..0x0a00_0000).contains(&v))
 }
 
-const C_TYPES: [&str; 23] = [
+pub(crate) const C_TYPES: [&str; 23] = [
     "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64", "vu8", "vu16", "vu32", "vs8", "vs16",
     "vs32", "bool8", "bool16", "bool32", "int", "char", "short", "long", "unsigned", "void",
 ];
@@ -206,8 +249,13 @@ const C_TYPES: [&str; 23] = [
 /// The counts of one function's body, Rust (`rust`) or C.
 pub fn count(body: &str, rust: bool) -> Counts {
     let t = tokens(body, rust);
-    let mut c = [0u64; 9];
+    let mut c = [0u64; N];
     let mut regs = std::collections::BTreeSet::new();
+    let stack = if rust {
+        kinds::stack_calls(&t)
+    } else {
+        Default::default()
+    };
     for (i, tok) in t.iter().enumerate() {
         let prev = i.checked_sub(1).and_then(|p| t.get(p));
         let next = t.get(i + 1);
@@ -232,10 +280,15 @@ pub fn count(body: &str, rust: bool) -> Counts {
                         c[1] += 1;
                     }
                 }
-                if rust && MEM_CALLS.contains(&s.as_str()) && is_punct(next, "(") {
+                if stack.contains(&i) {
+                    c[11] += 1;
+                } else if rust && MEM_CALLS.contains(&s.as_str()) && is_punct(next, "(") {
                     c[2] += 1;
                 }
-                if rust && s == "Ref" && hand_built(&t, i) {
+                if rust && s == "Ref" && (hand_built(&t, i) || byte_view(&t, i)) {
+                    c[2] += 1;
+                }
+                if rust && is_rom_blob(s) && is_punct(next, "[") {
                     c[2] += 1;
                 }
                 if !rust && s == "goto" {
@@ -340,7 +393,70 @@ pub fn count(body: &str, rust: bool) -> Counts {
         }
     }
     c[0] = regs.len() as u64;
+    c[9] = kinds::decl_then_assign(&t, rust);
+    c[13] = kinds::unnamed_numbers(&t, rust);
+    if rust {
+        c[14] = kinds::code_addr_values(&t);
+    }
+    c[15] = kinds::compiler_shapes(&t, rust);
     c
+}
+
+/// A ROM blob's name, `ROM_` and eight hex digits: indexed
+/// (`ROM_082FA8CC[rix(…)]`), a table C names (`gBitTable`).
+fn is_rom_blob(s: &str) -> bool {
+    s.strip_prefix("ROM_")
+        .is_some_and(|h| h.len() == 8 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Whether the `Ref` at `t[i]` reads a struct as bytes:
+/// `Ref::<[u8; N]>::to(…)` (an address cast to a byte array), or
+/// `Ref::<[u8; N]>::new(…)` indexed by a number (`.idx(26)`, a field's
+/// offset). A byte array C indexes by a variable isn't.
+pub fn byte_view(t: &[Tok], i: usize) -> bool {
+    let head = [
+        Tok::Ident("Ref".into()),
+        Tok::Punct("::"),
+        Tok::Punct("<"),
+        Tok::Punct("["),
+        Tok::Ident("u8".into()),
+        Tok::Punct(";"),
+    ];
+    if t.len() < i + 12 || t[i..i + 6] != head || !matches!(t[i + 6], Tok::Num(_)) {
+        return false;
+    }
+    if !(is_punct(t.get(i + 7), "]")
+        && is_punct(t.get(i + 8), ">")
+        && is_punct(t.get(i + 9), "::")
+        && is_punct(t.get(i + 11), "("))
+    {
+        return false;
+    }
+    if is_ident(t.get(i + 10), "to") {
+        return true;
+    }
+    if !is_ident(t.get(i + 10), "new") {
+        return false;
+    }
+    // The `)` closing `new(`, then `.idx(<number>)`.
+    let mut depth = 0;
+    for k in i + 11..t.len() {
+        match &t[k] {
+            Tok::Punct("(") => depth += 1,
+            Tok::Punct(")") => {
+                depth -= 1;
+                if depth == 0 {
+                    return is_punct(t.get(k + 1), ".")
+                        && is_ident(t.get(k + 2), "idx")
+                        && is_punct(t.get(k + 3), "(")
+                        && matches!(t.get(k + 4), Some(Tok::Num(_)))
+                        && is_punct(t.get(k + 5), ")");
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether each local a body declares is a pointer, by name: Rust's
@@ -600,6 +716,37 @@ fn c_cast(t: &[Tok], i: usize) -> Option<(usize, bool)> {
 /// `}` closing it at column 0). A definition starts at column 0 with a
 /// line holding the name and its `(`, not ending in `;`.
 pub fn c_functions(src: &str) -> Vec<(String, String)> {
+    c_definitions(src, "")
+        .into_iter()
+        .map(|f| (f.name, f.body))
+        .collect()
+}
+
+/// One function, either side: its name, its head (the lift's `fn` line;
+/// C's lines before its `{`), its body, and (C's) the file it's in as the
+/// lift's line notes give it (`src/pokemon.c`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Func {
+    pub name: String,
+    pub head: String,
+    pub body: String,
+    pub file: String,
+}
+
+impl Func {
+    /// A function with no head and no file.
+    pub fn body(name: &str, body: &str) -> Func {
+        Func {
+            name: name.into(),
+            body: body.into(),
+            ..Func::default()
+        }
+    }
+}
+
+/// The functions defined in C file `file`'s text `src`, as
+/// [`c_functions`] finds them, with their heads.
+pub fn c_definitions(src: &str, file: &str) -> Vec<Func> {
     let lines: Vec<&str> = src.lines().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -643,7 +790,16 @@ pub fn c_functions(src: &str) -> Vec<(String, String)> {
             break;
         };
         if !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) {
-            out.push((name.to_string(), lines[o..=close].join("\n")));
+            out.push(Func {
+                name: name.to_string(),
+                head: if o == i {
+                    l.to_string()
+                } else {
+                    lines[i..o].join("\n")
+                },
+                body: lines[o..=close].join("\n"),
+                file: file.to_string(),
+            });
         }
         i = close + 1;
     }
@@ -704,27 +860,31 @@ fn median(v: &[u64]) -> f64 {
     }
 }
 
-/// The leftovers of the lift's functions (`lift`: name and body) against
-/// the decomp's (`c`, a name defined twice left out of both).
-pub fn score(lift: &[(String, String)], c: &[(String, String)]) -> Leftovers {
-    let mut cmap: BTreeMap<&str, Option<&str>> = BTreeMap::new();
-    for (n, b) in c {
-        cmap.entry(n.as_str())
+/// The leftovers of the lift's functions against the decomp's (`c`, a
+/// name defined twice left out of both), with the C files' lines `src`
+/// for `names_off_line`.
+pub fn score(lift: &[Func], c: &[Func], src: &kinds::Sources) -> Leftovers {
+    let mut cmap: BTreeMap<&str, Option<&Func>> = BTreeMap::new();
+    for f in c {
+        cmap.entry(f.name.as_str())
             .and_modify(|v| *v = None)
-            .or_insert(Some(b.as_str()));
+            .or_insert(Some(f));
     }
     let mut seen = std::collections::BTreeSet::new();
     let mut rows: Vec<(String, Counts, Counts)> = Vec::new();
-    for (n, b) in lift {
-        let Some(Some(cb)) = cmap.get(n.as_str()) else {
+    for f in lift {
+        let Some(Some(cf)) = cmap.get(f.name.as_str()) else {
             continue;
         };
-        if !seen.insert(n.as_str()) {
+        if !seen.insert(f.name.as_str()) {
             continue;
         }
+        let (b, cb) = (&f.body, &cf.body);
         let mut l = count(b, true);
         (l[7], l[8]) = wrong_types(b, cb);
-        rows.push((n.clone(), l, count(cb, false)));
+        l[10] = kinds::reg_params(&f.head, &cf.head);
+        l[12] = kinds::names_off_line(b, &kinds::c_names(&cf.head, cb), src);
+        rows.push((f.name.clone(), l, count(cb, false)));
     }
     let mut out = Leftovers {
         functions: rows.len() as u64,

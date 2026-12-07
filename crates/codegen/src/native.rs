@@ -527,6 +527,12 @@ pub struct Holes {
     /// (`native/taker-test-program`): the native check must catch it on
     /// `agb/native-takes`.
     pub takes_zeroed: bool,
+    /// The old lift of a RAM copy the code patches
+    /// (`gbaa-lift --patches-ignored`): no run sees the patches
+    /// ([`crate::patches`]), so each copy runs as its ROM bytes. The
+    /// planted control of native/lift-patched-iwram-loops: the native
+    /// check must catch it on `agb/native-patched-loop`.
+    pub patches_ignored: bool,
     /// Stage A's old call of a function that gives r4-r11 back to its
     /// callers (`gbaa-lift --gives-kept`): the caller keeps its own, as
     /// every call did. The planted control of `native/lift-gives`: the
@@ -1244,6 +1250,53 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         });
     }
     let overlays = overlays;
+    // The instructions of the copies a run saw the code patch
+    // ([`crate::patches`]): each built as every version seen, by copy;
+    // one that may leave its block is a hard hole, once its function is
+    // known. `--patches-ignored` runs the copies' own bytes, as before.
+    let mut patched: Vec<BTreeMap<u32, Vec<u32>>> = vec![BTreeMap::new(); overlays.len()];
+    let mut unpatchable: Vec<(u32, String)> = Vec::new();
+    if !holes.patches_ignored {
+        for (at, (thumb, words)) in crate::patches::seen(rom, &overlays, crate::patches::FRAMES) {
+            let Some(i) = overlays
+                .iter()
+                .position(|o| (o.dst..o.dst + o.len).contains(&at))
+            else {
+                continue;
+            };
+            let words: Vec<u32> = words.into_iter().collect();
+            let o = &overlays[i];
+            let n = if thumb { 2 } else { 4 };
+            let off = (o.src - 0x0800_0000 + (at - o.dst)) as usize;
+            let ours = rom[off..off + n]
+                .iter()
+                .rev()
+                .fold(0u32, |x, &y| x << 8 | y as u32);
+            let all: Vec<u32> = std::iter::once(ours).chain(words.iter().copied()).collect();
+            match crate::patches::mergeable(at, thumb, &all) {
+                Ok(()) => {
+                    patched[i].insert(at, words);
+                }
+                Err(why) => {
+                    let seen: Vec<String> = words.iter().map(|w| format!("{w:#x}")).collect();
+                    let why = format!(
+                        "IWRAM held {} here, the copy {ours:#x}; {why}",
+                        seen.join(", ")
+                    );
+                    unpatchable.push((at, why))
+                }
+            }
+        }
+    }
+    let patch_count = (
+        patched.iter().map(BTreeMap::len).sum::<usize>(),
+        patched
+            .iter()
+            .flat_map(|p| p.values())
+            .map(Vec::len)
+            .sum::<usize>(),
+        unpatchable.len(),
+    );
     // The indirect calls the holes file's `[[takes]]` names: they pass
     // their callees the caller's r4-r11.
     let named_sites: BTreeSet<u32> = holes
@@ -1258,13 +1311,14 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             .with_jumps(given()),
         0x0800_0000,
     )];
-    for o in &overlays {
+    for (o, p) in overlays.iter().zip(patched) {
         let o_rom = &rom[(o.src - 0x0800_0000) as usize..][..o.len as usize];
         ctxs.push((
             Ctx::at(o.dst, o_rom, &o.disc)
                 .with_library()
                 .with_idle_exits()
-                .with_jumps(given()),
+                .with_jumps(given())
+                .with_patches(p),
             o.src,
         ));
     }
@@ -1298,6 +1352,26 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             .map(|(ctx, _)| ctx.entries.iter().map(|&e| build_func(ctx, e)).collect())
             .collect();
         longjmp::rewrite_sets(&mut unwinds, &pairs(&ctxs, &built));
+    }
+    // A patched instruction the lift runs as its copy's bytes alone: a
+    // hard hole in each function whose blocks have it.
+    for (at, why) in unpatchable {
+        for f in built.iter().flatten() {
+            let has = f
+                .blocks
+                .values()
+                .any(|b| b.insns.iter().any(|&(a, _)| a == at));
+            if has {
+                bad_copies.push(Hole {
+                    func: f.entry,
+                    at,
+                    kind: HoleKind::Undefined,
+                    what: format!(
+                        "a patched instruction: {why}, so the lift can't run its versions"
+                    ),
+                });
+            }
+        }
     }
     let spans: Vec<(u32, u32, u32)> = match holes.find_touches {
         true => built
@@ -2301,6 +2375,20 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         writeln!(report, "  {h}").unwrap();
     }
     writeln!(report, "{}", texts.report()).unwrap();
+    writeln!(
+        report,
+        "instructions of RAM copies the code patches (a run of {} frames; native/lift-patched-iwram-loops): {}, run as the {} versions seen besides their own; {} that may leave their block, not run so{}",
+        crate::patches::FRAMES,
+        patch_count.0,
+        patch_count.1,
+        patch_count.2,
+        if holes.patches_ignored {
+            " (--patches-ignored: no run, each copy run as its ROM bytes)"
+        } else {
+            ""
+        }
+    )
+    .unwrap();
     writeln!(
         report,
         "falls and jumps into another function's entry, run on with the caller's registers and flags: {}{}",
@@ -12939,6 +13027,13 @@ impl FnPrinter<'_, '_> {
             }
             // A compiler's trap: the game stops there, as `call_fn` does
             // on a call to no function.
+            // An instruction the code patches holding bytes no run saw
+            // ([`crate::patches`]): the game stops there.
+            Plan::Undefined { trap: true } if self.ctx.patched.contains_key(&at) => writeln!(
+                s,
+                "{ind}panic!(\"{at:#010x}: the code patched this instruction to bytes the lift has no version of\");"
+            )
+            .unwrap(),
             Plan::Undefined { trap: true } => {
                 self.soft.traps.push(at);
                 writeln!(
@@ -14952,6 +15047,9 @@ mod tests {
         )
         .unwrap();
         holes.holes_only = true;
+        // The ROM never makes its copy, which the patch run would take
+        // for code patched to IWRAM's zeroes ([`crate::patches`]).
+        holes.patches_ignored = true;
         lift(&rom, "t", &holes).holes
     }
 
@@ -15465,6 +15563,9 @@ mod tests {
         )
         .unwrap();
         holes.holes_only = true;
+        // The ROM never makes its copy, which the patch run would take
+        // for code patched to IWRAM's zeroes ([`crate::patches`]).
+        holes.patches_ignored = true;
         lift(&rom, "t", &holes)
             .holes
             .iter()
@@ -15523,7 +15624,12 @@ mod tests {
         if takes {
             file.push_str("[[takes]]\nentry = 0x08000030\nsites = [0x0300000c]\nwhy = \"t\"\n");
         }
-        let l = lift(&rom, "t", &Holes::parse(&file).unwrap());
+        // The ROM never makes its copy ([`jump_into_a_copy`]).
+        let holes = Holes {
+            patches_ignored: true,
+            ..Holes::parse(&file).unwrap()
+        };
+        let l = lift(&rom, "t", &holes);
         let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
         let copy = text
             .find("pub fn x_03000000(")
