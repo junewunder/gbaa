@@ -827,6 +827,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-07T09:34:16Z",
+          "by": "d0e1aa66",
+          "text": "Code done, committed (fdff8f75, main merged 15b0c98f). Pre-merge vs 7993d214: unnamed_numbers Emerald 35544->35270, Metroid 22430->22308; casts +45/+82 (named narrow/signed compares). Left: pret-score main vs head, both native routes, just check, on the merged head."
+        },
+        {
           "at": "2026-12-06T21:11:22Z",
           "by": "3adc6a35",
           "text": "From {unit:readable/switch-case-names}: 3 Emerald switches on #define-valued bitfields still print numbers: SetNamesAndTextSpeed (optionsTextSpeed:3, OPTIONS_TEXT_SPEED_*), ApprenticeGetQuestion (questionId:2), union_room's activity. The bitfield read is untyped (v15)."
