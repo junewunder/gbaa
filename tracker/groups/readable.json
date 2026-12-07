@@ -692,15 +692,22 @@
       "uses": ["heavy"],
       "minMinutes": 60,
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "8300267d",
-        "session": "8300267d-3f60-4a33-a04c-2dbbbc8de2a2",
-        "host": "quack",
-        "pid": 186699,
-        "start": "44189178",
-        "at": "2026-12-07T10:49:50Z",
+        "at": "2026-12-07T12:02:12Z",
+        "evidence": "All at 8e96ec39 (merged origin/main d41fa8e9; review fix: collapsed_* counted only when edit_kept keeps the text, 02f35445). pret-score decl_then_assign, GBAA_COLLAPSE=off A/B with the same binary: Emerald 53160->33251, Metroid 13577->9148 (held out, falls). Both lifts build and run 600/600 frames. Native routes: metroid-native pass, 2700 frames 0 differences, audio same; emerald-native pass, 5400 frames 0 differences, audio same. just check pass; lift-metrics 0 over bars. Main gained e077230f (lift-proto-overrides) after this merge; not measured with it.",
         "branch": "unit/readable/collapse-assign",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T12:02:12Z",
+          "by": "8300267d",
+          "host": "quack",
+          "pid": 186699,
+          "start": "44189178",
+          "beats": true,
+          "session": "8300267d-3f60-4a33-a04c-2dbbbc8de2a2",
+          "lane": "quack/3"
+        }
       },
       "notes": [
         {
