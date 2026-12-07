@@ -218,15 +218,22 @@
       "detail": "From the owner, 2026-11-27 (q/helpers-shared-by-many-functions, a and b). With the matcher from {unit:native/lift-helper-match}, every repeated pure region in the clone count ({unit:readable/lift-clone-count}) past a size and count bar prints once as a helper with a name made from its shape (h_<hash>) and a call at every exact match, with no declaration and no LLM step; the body is the pattern itself, exact. A [[helper]] entry for the same pattern renames it. The bar lives in lift-check.toml. Done when: lift-check has a C program with one shape inlined at many sites and a near miss, its lift prints one generated helper, Mirror's lift prints the generated helpers (count in the report), its native route still matches, and just check passes.",
       "needs": ["readable/lift-clone-count", "native/lift-helper-match"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "2c4a9dad",
-        "session": "2c4a9dad-5114-4ae8-b98b-46a0974d37cd",
-        "host": "quack",
-        "pid": 186699,
-        "start": "44189178",
-        "at": "2026-12-07T05:35:03Z",
+        "at": "2026-12-07T06:21:10Z",
+        "evidence": "At 435f9b4d (main merged: nothing new; amended to 3c only in message): codegen::native::helpers::generate makes a helper h_<hash> of every clone-count tree past lift-check.toml's [generated_helpers] bar (5 ops, rotates not counted; 3 sites; 2 functions; no conditions); a [[helper]] of the same text renames it. c-macro-gcc (no helpers file now): one generated helper, ITEM_OF, 5 calls, item_mark's near miss listed; agbcc's declared item_of renames it. lift-check --only c-macro-gcc/agbcc, c-chain-agbcc/gcc, native-spike/dma/patched-loop: pass, planted wrong generated body caught. Mirror: 660 generated helpers, 8,847 calls (report); route-check --native units/kirby-mirror-native.toml 3000 frames, 0 differences, audio same. lines bars raised 1-22 on 27 rows (helper bodies; listed in lift-check.toml); lift-metrics 0 over. just check passes. Unit tests for generate, bar, rotate size.",
         "branch": "unit/readable/lift-helper-auto",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T06:21:10Z",
+          "by": "2c4a9dad",
+          "host": "quack",
+          "pid": 186699,
+          "start": "44189178",
+          "beats": true,
+          "session": "2c4a9dad-5114-4ae8-b98b-46a0974d37cd",
+          "lane": "quack/3"
+        }
       },
       "notes": [
         {

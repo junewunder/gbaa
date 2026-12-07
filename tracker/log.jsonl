@@ -4955,3 +4955,4 @@
 {"at":"2026-12-07T05:25:17Z","actor":"loop","tag":"f201b24c","host":"quack","cmd":"claim","id":"readable/collapse-assign","text":"Declare-then-assign and needless copies collapse: claimed (picking up after 359829ae)"}
 {"at":"2026-12-07T05:34:58Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"native/lift-helper-match","text":"Helpers declared once by example print at every match: on main"}
 {"at":"2026-12-07T05:35:03Z","actor":"loop","tag":"2c4a9dad","host":"quack","cmd":"claim","id":"readable/lift-helper-auto","text":"Repeats past a bar print as generated helpers: claimed"}
+{"at":"2026-12-07T06:21:10Z","actor":"loop","tag":"2c4a9dad","host":"quack","cmd":"done","id":"readable/lift-helper-auto","text":"Repeats past a bar print as generated helpers: done"}
