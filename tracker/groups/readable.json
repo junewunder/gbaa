@@ -827,6 +827,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-07T09:34:25Z",
+          "by": "d0e1aa66",
+          "text": "The lift reads new [values] keys rets and keyed: GBAA_DATA names maps must come from this branch pret-names (quack: pokeemerald, mzm done 04:00). Check is one ~75 min long job: lift main and head (pret-score --lift, games file), then units/*-native.toml route-check lines."
+        },
+        {
           "at": "2026-12-07T09:34:16Z",
           "by": "d0e1aa66",
           "text": "Code done, committed (fdff8f75, main merged 15b0c98f). Pre-merge vs 7993d214: unnamed_numbers Emerald 35544->35270, Metroid 22430->22308; casts +45/+82 (named narrow/signed compares). Left: pret-score main vs head, both native routes, just check, on the merged head."
@@ -835,11 +840,6 @@
           "at": "2026-12-06T21:11:22Z",
           "by": "3adc6a35",
           "text": "From {unit:readable/switch-case-names}: 3 Emerald switches on #define-valued bitfields still print numbers: SetNamesAndTextSpeed (optionsTextSpeed:3, OPTIONS_TEXT_SPEED_*), ApprenticeGetQuestion (questionId:2), union_room's activity. The bitfield read is untyped (v15)."
-        },
-        {
-          "at": "2026-12-06T19:02:37Z",
-          "by": "663e8587",
-          "text": "Not the same as {unit:readable/switch-case-names}: that one names an enum-typed switch's arms; this one names constants in compares, returns, assignments and flag masks, and arms only where the switched value has a #define set rather than an enum."
         }
       ],
       "round": "2026-12-07T07:27:53Z"
