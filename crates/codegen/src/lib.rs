@@ -33,6 +33,7 @@ pub mod lower;
 pub mod modcopy;
 pub mod names;
 pub mod native;
+pub mod patches;
 pub mod plan;
 pub mod print;
 pub mod saves;

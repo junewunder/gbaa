@@ -468,6 +468,7 @@ pub fn check_rom(
             library: plain.library.clone(),
             given_jumps: plain.given_jumps.clone(),
             unwinds: plain.unwinds.clone(),
+            patched: plain.patched.clone(),
         };
         for f in funcs {
             rep.funcs += 1;
