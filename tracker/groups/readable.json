@@ -820,15 +820,22 @@
       "uses": ["heavy"],
       "minMinutes": 100,
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "1ad9e5ac",
-        "session": "1ad9e5ac-2db8-43e2-b0cd-6095e17083c3",
-        "host": "quack",
-        "pid": 186198,
-        "start": "44188676",
-        "at": "2026-12-07T11:17:49Z",
+        "at": "2026-12-07T12:52:31Z",
+        "evidence": "Measured at merged head 1dd0f9b0 (main incl. native/fold.rs merged, lift rerun after it) vs origin/main's lifter (A/B, /tmp/l2-cbn.sh): unnamed_numbers Emerald 34878->34599, Metroid 22159->22037 (held out, no rise). Both lifts build; route-check --native metroid-native pass 2700 frames, emerald-native pass 5400 frames, 0 differences. just check passes at 1dd0f9b0. Review fix: a constant reaching the function's return takes its result family (ret_writes): GetGenderFromSpeciesAndPersonality returns MON_FEMALE; MON_MALE stays 0 because pret-names drops 0 shared with MON_GIVEN_TO_PARTY, filed {unit:readable/family-shared-values}. Constants assigned to slots/registers split to {unit:readable/constants-assigned-by-name}.",
         "branch": "unit/readable/constants-by-name",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T12:52:31Z",
+          "by": "1ad9e5ac",
+          "host": "quack",
+          "pid": 186198,
+          "start": "44188676",
+          "beats": true,
+          "session": "1ad9e5ac-2db8-43e2-b0cd-6095e17083c3",
+          "lane": "quack/2"
+        }
       },
       "notes": [
         {
