@@ -197,8 +197,6 @@ impl Uses {
     }
 }
 
-/// Whether `w` is one of the printer's own names: `r4`, `v12`, `l8`,
-/// `a0`, `f_08000101` and the like, `g` and `sp`.
 /// DWARF names for a function's frame locals (`lN`, [`super::frame::Local`];
 /// readable/stack-slot-locals): a local takes a variable's name when the
 /// names files home it at the local's first byte (`slot = s`, from sp
@@ -262,6 +260,8 @@ pub fn frame_names(
     out
 }
 
+/// Whether `w` is one of the printer's own names: `r4`, `v12`, `l8`,
+/// `a0`, `f_08000101` and the like, `g` and `sp`.
 pub(crate) fn printers(w: &str) -> bool {
     let b = w.as_bytes();
     let digits = |r: &[u8]| !r.is_empty() && r.iter().all(u8::is_ascii_digit);
