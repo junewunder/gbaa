@@ -1,7 +1,7 @@
 //! `gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE]
 //! [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT]
 //! [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--patches-ignored] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY]
-//! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]]
+//! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--protos FILE] [--plant-protos=FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]]
 //! [--fn-check KEY]... [--fn-check-helper NAME]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N]
 //! [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...]`,
 //! or `gbaa-lift ROM --find FIELD [FLAGS]`:
@@ -114,6 +114,13 @@
 //! `--no-prototype-shapes` prints the summaries' shapes alone.
 //! `--plant-proto=KEY` takes function KEY's prototype to return nothing,
 //! unchecked: a planted wrong prototype the native check must catch.
+//! `--protos FILE` reads a protos file's `[[proto]] fn, proto, why`
+//! (`codegen::native::protos`, unit `native/lift-proto-overrides`): each
+//! a function's prototype over the names files', whose refusal by the
+//! summaries is a hard hole naming the read (`just lift` passes
+//! `protos/<name>.toml` or `mods/<name>/protos.toml`).
+//! `--plant-protos=FILE` reads another, whose prototypes are taken
+//! unchecked: a planted wrong override the native check must catch.
 //!
 //! `--shadow-locals` keeps every stack local in the frame's bytes as well
 //! and prints a `shadow local:` line to stderr wherever a load from a
@@ -273,7 +280,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
         eprintln!(
-            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--fn-check-helper NAME]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
+            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--protos FILE] [--plant-protos=FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--fn-check-helper NAME]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
         );
         ExitCode::FAILURE
     };
@@ -297,6 +304,7 @@ fn main() -> ExitCode {
     let mut no_for_loops = false;
     let mut no_stack_params = false;
     let (mut helpers_file, mut plant_helper): (Option<PathBuf>, bool) = (None, false);
+    let (mut protos_file, mut plant_protos): (Option<PathBuf>, Option<PathBuf>) = (None, None);
     let mut no_generated_helpers = false;
     let mut no_let_names = false;
     let mut no_ref_binds = false;
@@ -428,6 +436,10 @@ fn main() -> ExitCode {
             continue;
         }
         // One word, so the lift check's `planted_flags` can name it.
+        if let Some(f) = a.strip_prefix("--plant-protos=") {
+            plant_protos = Some(PathBuf::from(f));
+            continue;
+        }
         if let Some(k) = a.strip_prefix("--plant-proto=") {
             match hex(k) {
                 Some(k) => plant_proto = Some(k),
@@ -467,6 +479,7 @@ fn main() -> ExitCode {
             ("--name", Some(n)) => name = Some(n.clone()),
             ("--holes", Some(f)) => holes = Some(PathBuf::from(f)),
             ("--helpers", Some(f)) => helpers_file = Some(PathBuf::from(f)),
+            ("--protos", Some(f)) => protos_file = Some(PathBuf::from(f)),
             ("--bars", Some(f)) => bars = Some(PathBuf::from(f)),
             ("--names", Some(d)) => names.push(PathBuf::from(d)),
             ("--layout", Some(l)) if l == "guest" => {
@@ -546,6 +559,7 @@ fn main() -> ExitCode {
                 holes.standins.extend(r.standins);
                 holes.checks.extend(r.checks);
                 holes.lr.extend(r.lr);
+                holes.standin_protos.extend(r.standin_protos);
                 let sha = codegen::names::sha1_hex(&bytes);
                 if let Some(c) = r.cut_rom.filter(|c| !c.eq_ignore_ascii_case(&sha)) {
                     eprintln!(
@@ -718,8 +732,64 @@ fn main() -> ExitCode {
     });
     // The map, for `--cut` and `--find` to take a name any layer gave.
     let src_map;
+    // A protos file's prototypes (native/lift-proto-overrides): read as
+    // the names files', over theirs.
+    // `--plant-protos=FILE`'s are taken unchecked: a planted wrong one
+    // the native check must catch.
+    let mut overrides = Vec::new();
+    for (p, planted) in [(&protos_file, false), (&plant_protos, true)] {
+        let Some(p) = p else { continue };
+        match std::fs::read_to_string(p)
+            .map_err(|e| e.to_string())
+            .and_then(|t| codegen::native::protos::parse(&t))
+        {
+            Ok(o) => overrides.extend(o.into_iter().map(|o| (o, planted, p.clone()))),
+            Err(e) => {
+                eprintln!("gbaa-lift: {}: {e}", p.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     match files.and_then(|fs| codegen::names::SourceMap::load(&sha, &fs)) {
-        Ok(map) => {
+        Ok(mut map) => {
+            for (o, planted, file) in &overrides {
+                let k = match &o.func {
+                    codegen::native::protos::FnRef::Key(k) => *k,
+                    codegen::native::protos::FnRef::Name(n) => match map.resolve(n) {
+                        Some((codegen::names::Kind::Func, k)) => k,
+                        _ => {
+                            eprintln!(
+                                "gbaa-lift: {}: {n}: no names file names a function so",
+                                file.display()
+                            );
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                };
+                let name = codegen::saves::proto_name(&o.proto).expect("parse checked it");
+                let item = map
+                    .functions
+                    .entry(k)
+                    .or_insert_with(|| codegen::names::Item {
+                        name: name.to_string(),
+                        ..Default::default()
+                    });
+                item.proto = Some(o.proto.clone());
+                item.forms.clear();
+                holes.proto_overrides.insert(k, o.why.clone());
+                if *planted {
+                    holes.plant_protos.insert(k);
+                }
+                let name = map.functions[&k].name.clone();
+                if codegen::saves::proto_regs(&map, &o.proto, &name).is_none() {
+                    eprintln!(
+                        "gbaa-lift: {}: {}: can't read its parameters' sizes (a struct the names files don't give, or a name that isn't the function's: {name})",
+                        file.display(),
+                        o.proto
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
             holes.names = map.data_sizes();
             holes.fn_srcs = map
                 .functions
