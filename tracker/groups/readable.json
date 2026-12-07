@@ -669,7 +669,19 @@
       "check": "recorded",
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
-      "minMinutes": 180
+      "minMinutes": 180,
+      "record": {
+        "state": "claimed",
+        "by": "359829ae",
+        "session": "359829ae-c9df-429f-9d0d-cd376d32ef8b",
+        "host": "quack",
+        "pid": 185731,
+        "start": "44188158",
+        "at": "2026-12-07T02:37:50Z",
+        "branch": "unit/readable/collapse-assign",
+        "beats": true
+      },
+      "round": "2026-12-07T02:37:50Z"
     },
     {
       "id": "readable/c-params",
