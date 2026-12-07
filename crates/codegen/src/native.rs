@@ -1738,11 +1738,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // jumper needs it to give back (`Passing::foreign_changes`,
     // `Passing::foreign_gives`; unit native/warioware-stop-80f0669).
     passing.foreign = foreign_takes(&codes, &passing.sites);
-    (
-        passing.foreign_changes,
-        passing.foreign_gives,
-        passing.foreign_ip,
-    ) = foreign_gives(&codes);
+    (passing.foreign_changes, passing.foreign_gives) = foreign_gives(&codes);
     let jumps_take = codes.iter().any(|c| {
         c.sums.by_entry.values().any(|s| {
             s.foreign
@@ -1750,8 +1746,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                 .any(|(k, &m)| passing.foreign.get(k).is_some_and(|t| t & m != 0))
         })
     });
-    let jumps_change = passing.foreign_changes.values().any(|&m| m & 0x0ff0 != 0)
-        || !passing.foreign_ip.is_empty();
+    let jumps_change = passing.foreign_changes.values().any(|&m| m & 0x0ff0 != 0);
     if !sets.is_empty() || !passing.named.is_empty() || replaced_takes || jumps_take || jumps_change
     {
         for c in &mut codes {
@@ -1760,7 +1755,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     }
     for _ in 0..8 {
         let now = foreign_takes(&codes, &passing.sites);
-        let (changes, gives, ip) = foreign_gives(&codes);
+        let (changes, gives) = foreign_gives(&codes);
         let changed: BTreeSet<u32> = now
             .iter()
             .filter(|&(k, t)| passing.foreign.get(k) != Some(t))
@@ -1771,7 +1766,6 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     .filter(|&(k, m)| passing.foreign_changes.get(k) != Some(m))
                     .map(|(&k, _)| k),
             )
-            .chain(ip.symmetric_difference(&passing.foreign_ip).copied())
             .collect();
         let gave: BTreeSet<u32> = gives
             .iter()
@@ -1782,11 +1776,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             break;
         }
         passing.foreign = now;
-        (
-            passing.foreign_changes,
-            passing.foreign_gives,
-            passing.foreign_ip,
-        ) = (changes, gives, ip);
+        (passing.foreign_changes, passing.foreign_gives) = (changes, gives);
         for c in &mut codes {
             let jumps = c
                 .sums
@@ -4728,14 +4718,11 @@ fn foreign_takes(codes: &[Code], sites: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeM
 
 /// What each function of every context that another context jumps into
 /// ([`Summary::foreign`]) may change of r4-r11 ([`Summary::changes`]),
-/// and what the jumpers need each to give back ([`Summary::gives_foreign`]),
-/// and those that read r12 as it came ([`Summary::ip`]):
-/// [`Passing::foreign_changes`], [`Passing::foreign_gives`] and
-/// [`Passing::foreign_ip`].
-fn foreign_gives(codes: &[Code]) -> (BTreeMap<u32, u16>, BTreeMap<u32, u8>, BTreeSet<u32>) {
+/// and what the jumpers need each to give back ([`Summary::gives_foreign`]):
+/// [`Passing::foreign_changes`] and [`Passing::foreign_gives`].
+fn foreign_gives(codes: &[Code]) -> (BTreeMap<u32, u16>, BTreeMap<u32, u8>) {
     let mut changes = BTreeMap::new();
     let mut gives: BTreeMap<u32, u8> = BTreeMap::new();
-    let mut ip = BTreeSet::new();
     for (i, c) in codes.iter().enumerate() {
         for s in c.sums.by_entry.values() {
             for &k in s.foreign.keys() {
@@ -4746,9 +4733,6 @@ fn foreign_gives(codes: &[Code]) -> (BTreeMap<u32, u16>, BTreeMap<u32, u8>, BTre
                     .find_map(|(_, o)| o.sums.get(k));
                 if let Some(t) = t {
                     changes.insert(k, t.changes);
-                    if t.ip.is_some() {
-                        ip.insert(k);
-                    }
                 }
             }
             for (&k, &m) in &s.gives_foreign {
@@ -4756,7 +4740,7 @@ fn foreign_gives(codes: &[Code]) -> (BTreeMap<u32, u16>, BTreeMap<u32, u8>, BTre
             }
         }
     }
-    (changes, gives, ip)
+    (changes, gives)
 }
 
 /// Whether `s` jumps into, calls, or calls through a named site

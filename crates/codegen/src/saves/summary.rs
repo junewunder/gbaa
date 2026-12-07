@@ -347,11 +347,6 @@ pub struct Passing {
     /// a register of r4–r11 through ([`Summary::gives_foreign`]), by key:
     /// they give it back too ([`Summary::gives`]).
     pub foreign_gives: BTreeMap<u32, u8>,
-    /// Another code context's functions a jump of this one's runs into
-    /// that read r12 as it came ([`Summary::ip`]): the jumper reads it
-    /// too (WarioWare's sound driver's routine 3, whose step its Thumb
-    /// caller sets in r12; unit native/warioware-stop-80f0669).
-    pub foreign_ip: BTreeSet<u32>,
 }
 
 fn defines(params: u8, exit: &[Bits; 5]) -> u16 {
@@ -968,11 +963,6 @@ impl<'a> Sum<'a> {
     /// so what `to` takes ([`Passing::foreign`]) is this function's own
     /// read, as for a tail call ([`Sum::call`]).
     pub(super) fn jump_out(&mut self, s: &State, at: u32, to: u32) {
-        if self.passing.foreign_ip.contains(&to) {
-            let cause = Cause::Callee { callee: to, at };
-            self.read(s, 12, cause);
-            self.read_ip(s, cause);
-        }
         let takes = self.passing.foreign.get(&to).copied().unwrap_or(0);
         for n in entry_regs(takes) {
             if let Some((regs, _)) = s.regs[n as usize].taint() {
