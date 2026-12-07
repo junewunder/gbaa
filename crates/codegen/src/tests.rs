@@ -1102,6 +1102,35 @@ fn a_summary_of_a_function_that_clobbers_r4_fails_its_proof() {
 }
 
 #[test]
+fn opposite_guarded_writes_write_a_register_on_every_path() {
+    // `tst r1, r2; moveq r3, #8; movne r3, #1; add r0, r0, r3; bx lr`
+    // (modern GCC's `__udivsi3`): r3 is written on every path, not read
+    // as it came (native/summary-paired-guards). Under an unrelated guard,
+    // or with the flags set again between, it may be.
+    for (second, between, reads_r3) in [
+        (0x13A0_3001, 0xE1A0_0000, false), // movne r3, #1; nop
+        (0x23A0_3001, 0xE1A0_0000, true),  // movcs r3, #1; nop
+        (0x13A0_3001, 0xE311_0001, true),  // movne r3, #1; tst r1, #1
+    ] {
+        let words = [
+            0xE111_0002, // 0x00 tst r1, r2
+            0x03A0_3008, // 0x04 moveq r3, #8
+            between,     // 0x08
+            second,      // 0x0c
+            0xE080_0003, // 0x10 add r0, r0, r3
+            0xE12F_FF1E, // 0x14 bx lr
+        ];
+        let (rom, d) = program(&words, &[ROM_BASE]);
+        let ctx = Ctx::new(&rom, &d);
+        let sums = crate::saves::summarize(&ctx, &build_all(&ctx).funcs);
+        let params = sums.by_entry[&ROM_BASE].params;
+        let want = if reads_r3 { 0b1111 } else { 0b0111 };
+        let causes = &sums.by_entry[&ROM_BASE].causes;
+        assert_eq!(params, want, "{second:#x} after {between:#x}: {causes:?}");
+    }
+}
+
+#[test]
 fn a_register_given_back_through_a_caller_is_given_by_both() {
     // `d: push {lr}; bl c; ldr r0, [r5, #0]; pop {r1}; bx r1`, `c: push
     // {lr}; bl k; pop {r1}; bx r1`, `k: movs r5, #1; bx lr`: d reads the

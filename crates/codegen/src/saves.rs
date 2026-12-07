@@ -656,6 +656,10 @@ impl Walk<'_> {
         let insts = &gb.block.insts;
         let mut s = self.ins[&k].clone();
         let mut cond: Vec<(ValueId, State, State)> = Vec::new();
+        // Each register's last write, where it was guarded: its guard and
+        // value. A write under the opposite guard next writes it on every
+        // path (`moveq r3, #8; movne r3, #1`).
+        let mut half: Vec<(usize, ValueId, V)> = Vec::new();
         // The guards known false here (after an exit under each).
         let mut falses: Vec<ValueId> = Vec::new();
         let mut vals = vec![V::Other; insts.len()];
@@ -692,7 +696,8 @@ impl Walk<'_> {
             if let Some(sum) = &mut self.sum
                 && (inst.op.is_root() || used.contains(&ValueId(i as u32)))
             {
-                for v in inst.op.operands() {
+                // A select's arm it never takes isn't needed ([`needed`]).
+                for v in inst.op.operands().into_iter().filter(|v| used.contains(v)) {
                     let V::Entry(q @ 0..=3) = val(v) else {
                         continue;
                     };
@@ -792,9 +797,23 @@ impl Walk<'_> {
                     V::Other
                 }
                 Op::SetReg(r, x) => {
-                    let certain = sure[x.index()];
-                    let (r, x) = (r.index(), val(x));
-                    let guarded = guard.is_some();
+                    let mut certain = sure[x.index()];
+                    let (r, mut x) = (r.index(), val(x));
+                    let before = half.iter().position(|h| h.0 == r).map(|j| half.remove(j));
+                    let mut guarded = guard.is_some();
+                    match (guard, before) {
+                        // One of r0-r3 as it came on one path stays "maybe".
+                        (Some(g), Some((_, h, y)))
+                            if opposite(insts, h, g)
+                                && (x == y
+                                    || ![x, y].iter().any(|v| matches!(v, V::Entry(0..=3)))) =>
+                        {
+                            (guarded, certain) = (false, false);
+                            x = y.join(x);
+                        }
+                        (Some(g), _) => half.push((r, g, x)),
+                        (None, _) => {}
+                    }
                     if let Some(sum) = &mut self.sum {
                         sum.frame_record(&s, r, x);
                         sum.set(&mut s, r, x, guarded);
@@ -1131,6 +1150,16 @@ fn under(insts: &[Inst], g: ValueId, e: Exit) -> Option<ValueId> {
     Some(t)
 }
 
+/// A value of `insts` that is bit `s` negated, if the block has one.
+fn negation(insts: &[Inst], s: ValueId) -> Option<ValueId> {
+    match insts[s.index()].op {
+        Op::BNot(n) if insts[s.index()].guard.is_none() => Some(n),
+        _ => (0..insts.len())
+            .map(|k| ValueId(k as u32))
+            .find(|&k| opposite(insts, k, s)),
+    }
+}
+
 /// The values of `insts` something needs: the operands of its effects,
 /// exits and loads, and of the values they need; with `stored` false, not
 /// a store's value (nor what only it needs). A guarded write of a register
@@ -1139,7 +1168,10 @@ fn under(insts: &[Inst], g: ValueId, e: Exit) -> Option<ValueId> {
 /// libgcc's `rsble r12, r2, #32; …; orrle r1, r1, r0, lsr r12` doesn't
 /// read r12 as it came (native/imperium-first-stops). A select's first
 /// arm is needed under its condition (the `orrle`'s operands, under `le`,
-/// though its forwarded value is used in every case).
+/// though its forwarded value is used in every case), and its second
+/// where its condition doesn't hold, so the pair `moveq r3, #8; movne r3,
+/// #1`, forwarded as `select ne, 1, select eq, 8, old`, doesn't read r3
+/// as it came (native/summary-paired-guards).
 fn needed(insts: &[Inst], stored: bool) -> BTreeSet<ValueId> {
     // Per value, not needed (`None`), or needed under one guard
     // (`Some(Some(g))`) or under any (`Some(None)`).
@@ -1174,7 +1206,7 @@ fn needed(insts: &[Inst], stored: bool) -> BTreeSet<ValueId> {
                 let under = c.is_some_and(|g| same(insts, g, s));
                 join(&mut need, a, if under || c.is_none() { Some(s) } else { c });
                 if !under {
-                    join(&mut need, b, c);
+                    join(&mut need, b, c.or_else(|| negation(insts, s)));
                 }
             }
             op => {
@@ -1189,6 +1221,14 @@ fn needed(insts: &[Inst], stored: bool) -> BTreeSet<ValueId> {
         .filter(|(_, n)| n.is_some())
         .map(|(i, _)| ValueId(i as u32))
         .collect()
+}
+
+/// Whether bits `a` and `b` are opposite conditions: one is the other's
+/// [`same`] condition negated (`moveq` and `movne` after one `tst`). A
+/// flag set between the two reads it anew, so they aren't.
+fn opposite(insts: &[Inst], a: ValueId, b: ValueId) -> bool {
+    let not = |x: ValueId, y: ValueId| matches!(insts[x.index()].op, Op::BNot(n) if insts[x.index()].guard.is_none() && same(insts, n, y));
+    not(a, b) || not(b, a)
 }
 
 /// Whether bits `a` and `b` are the same condition: one value, or the

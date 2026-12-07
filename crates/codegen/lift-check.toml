@@ -5267,22 +5267,27 @@ route = "units/c-div-gcc-600.toml"
 # control makes consts' c / 7, `__aeabi_idiv`'s call through its Thumb veneer (`bl` at 0x080002c0) one more.
 planted_store = 0x080003e0
 planted_flags = ["--plant-div=0x080002c2"]
+# Re-based (native/summary-paired-guards): __udivsi3's moveq r3 / movne r3
+# writes r3 on every path, so no __aeabi_* division passes or returns r3;
+# all 9 calls print as / or % (libgcc_div_calls 3 -> 0, its 5 refused
+# prototypes 0, the tuple calls and lets with them) and casts 25 -> 31 (the
+# signed ones' `as i32`).
 
 [program.c-div-gcc.bars]
-results_several = 12
-tuple_calls = 15
-libgcc_div_calls = 3
+results_several = 2
+tuple_calls = 4
+libgcc_div_calls = 0
 locals_noted = 14
 data_constants_unnamed = 0
 io_unnamed = 0
-lines = 720
+lines = 715
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
 returns_addr = 0
 lent_locals_untyped = 0
 ref_to_at_use = 0
-casts = 25
+casts = 31
 texts_left = 0
 functions = 21
 functions_iwram = 0
@@ -5305,11 +5310,11 @@ dead_flag_writes = 0
 shift_pairs_left = 0
 mask_chains = 0
 load_rotates_left = 0
-value_lets = 203
+value_lets = 201
 reg_local_writes = 109
 unpacked_unread = 0
 regs_call_entries = 7
-proto_shapes_refused = 5
+proto_shapes_refused = 0
 unread_lets = 0
 adc_sums = 0
 bank_sp_calls = 3
