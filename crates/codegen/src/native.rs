@@ -264,6 +264,7 @@ pub mod modules;
 pub mod named;
 pub mod narrow;
 pub mod pc_marks;
+pub mod protos;
 pub mod proven_types;
 pub mod ref_binds;
 pub mod ref_params;
@@ -565,6 +566,19 @@ pub struct Holes {
     /// function's prototype, taken unchecked, returns nothing. The native
     /// check must catch it where a caller uses the value.
     pub plant_proto: Option<u32>,
+    /// The prototypes a protos file gives (`gbaa-lift --protos`,
+    /// [`protos`]; native/lift-proto-overrides), by key, with why: in
+    /// [`Holes::protos`] over the names files', and a refusal of one is
+    /// a hard hole naming the read.
+    pub proto_overrides: BTreeMap<u32, String>,
+    /// Those of them taken unchecked (`gbaa-lift --plant-protos=FILE`):
+    /// a planted wrong override the native check must catch.
+    pub plant_protos: BTreeSet<u32>,
+    /// The stand-ins written in their prototype's shape (`[[standin]]
+    /// proto = true`): their callers take it ([`shape::Node::standin_shaped`]).
+    /// Not under the per-function check, whose wrapper keeps four
+    /// registers and enters the stand-in in its shape.
+    pub standin_protos: BTreeSet<u32>,
     /// The stack-locals check's planted control (`gbaa-lift --plant-slot
     /// AT`, `native/frame-locals`): the store of the instruction at this
     /// address, which must be to a slot printed as a Rust local, stores
@@ -758,7 +772,8 @@ impl Default for FnCheck {
 
 impl Holes {
     /// Parse a holes file: `[[standin]] entry = 0x…, why = "…", code =
-    /// '''…'''` (and `lr = true` for [`Holes::lr`], `sp_to = [0x…]` for
+    /// '''…'''` (and `lr = true` for [`Holes::lr`], `proto = true` for
+    /// [`Holes::standin_protos`], `sp_to = [0x…]` for
     /// [`Holes::sp_to`], `check = { seed, runs,
     /// digest }` for [`Holes::checks`]), `[[jump]] at = 0x…, targets = [0x…], why = "…"`,
     /// `[[takes]]` ([`Holes::takes`]), `[[roots]]` ([`Holes::roots`]), `[[copy]]` ([`Holes::copies_seen`]),
@@ -853,6 +868,16 @@ impl Holes {
                                 }
                                 Some(false) => {}
                                 None => return Err("standin: lr: not a bool".into()),
+                            },
+                        }
+                        match e.get("proto") {
+                            None => {}
+                            Some(v) => match v.as_bool() {
+                                Some(true) => {
+                                    h.standin_protos.insert(entry);
+                                }
+                                Some(false) => {}
+                                None => return Err("standin: proto: not a bool".into()),
                             },
                         }
                     }
@@ -1841,6 +1866,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         let mut h = holes.clone();
         h.protos.clear();
         h.plant_proto = None;
+        h.plant_protos.clear();
         shapes_of(&codes, &all, &h, &reach, &jumps)
     });
     // A checked function's shape as if it weren't replaced: what its
@@ -1885,6 +1911,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             // lr as they came unused ([`FnPrinter::entries`]).
             let ps = frame::stack_params(c.ctx.rom, &c.frames, |k| {
                 !skip.contains(&k)
+                    && !holes.standins.contains_key(&k)
                     && !reach.contains(&k)
                     && lr_ret.contains(&k)
                     && shapes
@@ -2012,6 +2039,11 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                 t.push_str(code);
                 if !t.ends_with('\n') {
                     t.push('\n');
+                }
+                // One in its prototype's shape (`proto = true`): the
+                // adapter `FNS` and pointer calls take.
+                if let Some(sh) = shapes.shaped.get(&f.entry) {
+                    t.push_str(&shaped_adapter("a_", f.entry, *sh, "f_"));
                 }
                 t.push('\n');
                 out.push((f.entry, t));
@@ -2153,6 +2185,44 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                 hard.extend(found);
             }
         }
+    }
+    // The protos file's prototypes and the stand-ins in their
+    // prototype's shape (native/lift-proto-overrides): asked for, so a
+    // refusal fails the lift.
+    for (&k, why) in &shapes.refused {
+        let what = if holes.proto_overrides.contains_key(&k) {
+            "the protos file's prototype"
+        } else if holes.standin_protos.contains(&k) && holes.standins.contains_key(&k) {
+            "the stand-in's prototype (proto = true)"
+        } else {
+            continue;
+        };
+        hard.push(Hole {
+            func: k,
+            at: k,
+            kind: HoleKind::HolesFile,
+            what: format!("{what} is refused, where the summaries prove it wrong: {why}"),
+        });
+    }
+    for &k in holes.proto_overrides.keys().filter(|k| !all.contains(k)) {
+        hard.push(Hole {
+            func: k,
+            at: k,
+            kind: HoleKind::HolesFile,
+            what: "the protos file's prototype matches no function".into(),
+        });
+    }
+    for &k in holes
+        .standin_protos
+        .iter()
+        .filter(|k| holes.standins.contains_key(k) && !holes.protos.contains_key(k))
+    {
+        hard.push(Hole {
+            func: k,
+            at: k,
+            kind: HoleKind::HolesFile,
+            what: "the stand-in says proto = true, but no names file or protos file gives its function a prototype".into(),
+        });
     }
     for k in holes.standins.keys().filter(|k| !all.contains(k)) {
         hard.push(Hole {
@@ -2674,7 +2744,11 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         match holes.plant_proto {
             Some(k) => format!("; --plant-proto: f_{k:08x} taken to return nothing"),
             None => String::new(),
-        }
+        } + &holes
+            .plant_protos
+            .iter()
+            .map(|k| format!("; --plant-protos: f_{k:08x}'s taken unchecked"))
+            .collect::<String>()
     )
     .unwrap();
     for (f, why) in &shapes.refused {
@@ -4199,14 +4273,30 @@ fn fn_check_texts(
     } else {
         let (code, why) = &holes.standins[&k];
         writeln!(t, "// The replacement: the stand-in: {why}").unwrap();
-        t.push_str(&code.replace(
-            &format!("pub fn f_{k:08x}("),
-            &format!("pub fn new_f_{k:08x}("),
-        ));
+        // One in its prototype's shape (`proto = true`,
+        // native/lift-proto-overrides) is entered in that shape, behind
+        // an adapter from the check's four registers.
+        let shaped = holes
+            .standin_protos
+            .contains(&k)
+            .then(|| holes.protos.get(&k))
+            .flatten()
+            .map(|&(params, results)| Shape { params, results });
+        let name = match shaped {
+            Some(_) => format!("pub fn new_s_f_{k:08x}("),
+            None => format!("pub fn new_f_{k:08x}("),
+        };
+        t.push_str(&code.replace(&format!("pub fn f_{k:08x}("), &name));
         if !t.ends_with('\n') {
             t.push('\n');
         }
-        "the holes file's stand-in".to_string()
+        match shaped {
+            Some(sh) => {
+                t.push_str(&shaped_adapter("new_f_", k, sh, "new_s_f_"));
+                "the holes file's stand-in, in its prototype's shape".to_string()
+            }
+            None => "the holes file's stand-in".to_string(),
+        }
     };
     let cut = holes.cuts.contains_key(&k);
     let regs = |m: u8| -> String {
@@ -11853,9 +11943,10 @@ impl FnPrinter<'_, '_> {
         }
     }
 
-    /// `k`'s shape, `None` for a four-register function or a stand-in.
+    /// `k`'s shape, `None` for a four-register function or a stand-in
+    /// (but one in its prototype's shape, `proto = true`).
     fn shape(&self, k: u32) -> Option<Shape> {
-        if self.holes.standins.contains_key(&k) {
+        if self.holes.standins.contains_key(&k) && !self.holes.standin_protos.contains(&k) {
             return None;
         }
         self.shapes.get(&k).copied()
@@ -11865,6 +11956,9 @@ impl FnPrinter<'_, '_> {
     /// back (native/lift-returns-read): no caller reads them after it, so
     /// the caller's copy is dead across the call.
     fn clobbers(&self, k: u32) -> u8 {
+        if self.holes.standins.contains_key(&k) {
+            return 0;
+        }
         match (self.shape(k), self.sums.get(k)) {
             (Some(c), Some(s)) if s.returns => shape::changed(s) & !c.results,
             _ => 0,
@@ -14331,7 +14425,7 @@ fn shapes_of(
             let &(params, results) = holes.protos.get(&k)?;
             Some(match holes.plant_proto == Some(k) {
                 true => (Shape { params, results: 0 }, true),
-                false => (Shape { params, results }, false),
+                false => (Shape { params, results }, holes.plant_protos.contains(&k)),
             })
         };
         nodes.extend(shape::nodes_of(
@@ -14353,6 +14447,12 @@ fn shapes_of(
             proto,
             &holes.proto_forms,
         ));
+    }
+    // A stand-in in its prototype's shape (native/lift-proto-overrides);
+    // a checked one keeps the check's four-register wrapper.
+    for (k, n) in nodes.iter_mut() {
+        n.standin_shaped =
+            n.standin && holes.standin_protos.contains(k) && !holes.fn_check.contains_key(k);
     }
     shape::shapes(&nodes)
 }
@@ -14679,6 +14779,17 @@ fn fill_ctx_regs(s: &str) -> String {
         .replace(CTX_REGS, &format!("[{}]", kept.join(", ")))
         .replace(CTX_BACK, &back);
     format!("{head}{rest}")
+}
+
+/// A four-register entry `<from><key>` calling `<to><key>`, a function
+/// of shape `sh` (a stand-in in its prototype's shape,
+/// native/lift-proto-overrides): r0-r3 in, its results over them out.
+fn shaped_adapter(from: &str, k: u32, sh: Shape, to: &str) -> String {
+    format!(
+        "pub fn {from}{k:08x}(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> {{ let [mut r0, mut r1, mut r2, mut r3] = a; {}{to}{k:08x}(g, sp{})?; Ok([r0, r1, r2, r3]) }}\n",
+        lhs(sh.results),
+        args(sh.params),
+    )
 }
 
 /// A function's return type: all of r0-r3 (`None`), or its results.
@@ -16338,6 +16449,18 @@ mod tests {
         assert_eq!(p.place(0x0300_0c7c), Some(PsrPlace::Wrapper));
         // A critical section's elsewhere stays a hole.
         assert_eq!(p.place(0x0800_2728), None);
+    }
+
+    #[test]
+    fn holes_file_parses_a_standins_proto() {
+        let t = "[[standin]]\nentry = 0x0800017d\nwhy = \"w\"\ncode = \"\"\nproto = true\n";
+        assert!(
+            Holes::parse(t)
+                .unwrap()
+                .standin_protos
+                .contains(&0x0800_017d)
+        );
+        assert!(Holes::parse(&t.replace("true", "1")).is_err());
     }
 
     #[test]

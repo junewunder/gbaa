@@ -4501,6 +4501,10 @@ route = "units/c-jump-agbcc-600.toml"
 # newlib's ARM pair behind Thumb entries), each catch drawing what it caught
 # and a value kept across the setjmp. The planted store is AgbMain's gFrame++.
 planted_store = 0x080004ae
+# The planted wrong override (native/lift-proto-overrides): a protos file
+# taking guarded to return nothing, unchecked, so frame stores its own r0
+# as gSum.
+planted_flags = ["--plant-protos=protos/plant-c-jump-guarded.toml"]
 
 [program.c-jump-agbcc.bars]
 results_several = 0
