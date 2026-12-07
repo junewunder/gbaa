@@ -6293,15 +6293,22 @@
       "title": "Minish Cap's lift: past its EEPROM ready wait (frame 4)",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "87cd392c",
-        "session": "87cd392c-ad16-4081-b426-db22ba3ef043",
-        "host": "quack",
-        "pid": 186699,
-        "start": "44189178",
-        "at": "2026-12-07T09:11:22Z",
+        "at": "2026-12-07T09:30:53Z",
+        "evidence": "Cause: EEPROMWrite's wait (0x080b1768-0x080b17f6) counts VCOUNT lines in stack locals, so it stores and calls nothing and neither idle nor spin rule let time pass. Listed both back edges in crates/runtime/spins.toml (commit 83739f87). just lift on Minish Cap at 83739f87: hard_holes 0, builds, first stop: 600 of 600 frames, no stop (was 4 of 600 at 0x080b1769); frame 600 is the title screen. just check passes at 83739f87. Merge of origin/main: already up to date (main = 6171ae78, the branch's base), so nothing the check depends on changed.",
         "branch": "unit/native/minish-stop-eeprom-wait",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T09:30:53Z",
+          "by": "87cd392c",
+          "host": "quack",
+          "pid": 186699,
+          "start": "44189178",
+          "beats": true,
+          "session": "87cd392c-ad16-4081-b426-db22ba3ef043",
+          "lane": "quack/3"
+        }
       },
       "round": "2026-12-07T09:11:22Z"
     },
