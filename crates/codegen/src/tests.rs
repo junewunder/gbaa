@@ -1473,6 +1473,33 @@ fn a_call_passes_the_register_its_callee_returns_as_it_came() {
 }
 
 #[test]
+fn a_callee_gives_back_the_flags_its_caller_tests() {
+    // Reset: `mov r1, #0x40; bl f; strbeq r1, [r0]; ldr r2, [r0]; b .`,
+    // `f: subs r1, r1, #0x40; bx lr`: hand-written code testing the Z its
+    // callee left (the Pokémon hacks' m4a mixer after its buffer clear).
+    // f gives Z back and the call takes it, so the store runs as the
+    // machine's does.
+    let rom: Vec<u8> = [
+        0xE3A0_1040u32, // 0x00 mov r1, #0x40
+        0xEB00_0003,    // 0x04 bl 0x18
+        0x05C0_1000,    // 0x08 strbeq r1, [r0]
+        0xE590_2000,    // 0x0c ldr r2, [r0]
+        0xEAFF_FFFE,    // 0x10 b .
+        0xE1A0_0000,    // 0x14 nop
+        0xE251_1040,    // 0x18 subs r1, r1, #0x40
+        0xE12F_FF1E,    // 0x1c bx lr
+    ]
+    .iter()
+    .flat_map(|w| w.to_le_bytes())
+    .collect();
+    let lifted = crate::native::lift(&rom, "t", &crate::native::Holes::default());
+    let text: String = lifted.files.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(text.contains("g.gave_f[1] = zf;"), "{text}");
+    assert!(text.contains("zf = g.gave_f[1];"), "{text}");
+    assert!(!text.contains("g.gave_f[2]"), "{text}");
+}
+
+#[test]
 fn a_call_passes_r12_to_a_callee_reading_it_as_it_came() {
     // Reset: `mov r12, #5; bl f; ldr r1, [r0]; b .`, `f: add r0, r0, r12;
     // bx lr`: hand-written code sharing its caller's r12 (the Pokémon
