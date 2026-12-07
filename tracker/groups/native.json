@@ -4265,6 +4265,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-07T00:03:15Z",
+          "by": "9e5549fb",
+          "text": "2026-12-06: this is also what holds Metroid's 38 ROM-static keys ({unit:native/rom-statics-metroid-keys}, now needing this): callback globals at 0x08000a9a-0x08000c00 read the pile, their callee set takes in f_030016c5, whose ldr [r0] at 0x030016ca holes the IRQ table words."
+        },
+        {
           "at": "2026-11-21T08:26:00Z",
           "by": "ad83b7bb",
           "text": "2026-11-21, switches on: the 34 at 0x08000b06 are never stored to the pile themselves. The pile holds Refs to every cell and object stored narrow (bytewise copies through unplaced pointers), so the global's load reads its own word as Hi/Lo/Part and cmp #0 holes them."
