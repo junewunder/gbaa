@@ -780,7 +780,8 @@
         "start": "44189178",
         "at": "2026-12-07T06:29:21Z",
         "branch": "unit/readable/stack-slot-locals",
-        "beats": true
+        "beats": true,
+        "handedBack": "2026-12-07T08:34:11Z"
       },
       "notes": [
         {
