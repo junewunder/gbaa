@@ -28,3 +28,13 @@ edges = [0x082e_2b6a]
 [games."1d20091c4d936f5eb122db8780554dd0829ffb63"]
 name = "Emerald Imperium"
 edges = [0x0800_4d90]
+
+# The Legend of Zelda: The Minish Cap (US). Nintendo's EEPROM library's
+# write (EEPROMWrite, from boot's save probe at frame 4): after the DMA it
+# waits for the ready bit, then for VCOUNT to move 136 lines, counting the
+# lines in stack locals, so the loop stores each pass and calls nothing
+# (native/minish-stop-eeprom-wait). Both back edges: the line wait's and
+# the busy wait's.
+[games."b4bd50e4131b027c334547b4524e2dbbd4227130"]
+name = "Legend of Zelda, The - The Minish Cap"
+edges = [0x080b_17e8, 0x080b_17f6]
