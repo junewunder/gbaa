@@ -785,17 +785,17 @@
       "minMinutes": 50,
       "record": {
         "state": "claimed",
-        "by": "1b87c540",
-        "session": "1b87c540-8853-41f9-8a2f-0c7ac863cb6a",
+        "by": "85ace728",
+        "session": "85ace728-9a37-45c1-bd89-7c34884f2112",
         "host": "quack",
         "pid": 186699,
         "start": "44189178",
-        "at": "2026-12-07T06:29:21Z",
+        "at": "2026-12-07T09:37:26Z",
         "branch": "unit/readable/stack-slot-locals",
-        "beats": true,
-        "handedBack": "2026-12-07T08:34:11Z",
+        "resumed": "1b87c540",
+        "prevSession": "1b87c540-8853-41f9-8a2f-0c7ac863cb6a",
         "pushed": true,
-        "ended": "2026-12-07T08:34:23Z"
+        "beats": true
       },
       "notes": [
         {
