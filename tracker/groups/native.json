@@ -6094,19 +6094,8 @@
         "by": "914c1cab",
         "at": "2026-12-07T07:03:15Z",
         "evidence": "Cause of the frame-436 stop: m4a's mixer tests the Z its buffer clear (0x03002724) leaves (strbeq after the bl) to stop a finished channel; the lifted call kept the caller's Z, so native cleared every frame (interp: once in 440) until IntrMain's literal was wiped. New rule codegen::native::flag_gives: a callee gives back flags a direct call's return site reads (Game::gave_f); Imperium has one giver (f_03002724 Z), Metroid none; unit test added. just lift Imperium (long job, 8G): 600 of 600 frames, no stop, at d18c954f and again at merged head e700cfd7. just check exit 0 at d18c954f and at e700cfd7. lines_prelude bar 1521 -> 1524 (gave_f). The loop's review stands in for a subagent review.",
-        "branch": "unit/native/imperium-stops-302",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T07:03:15Z",
-          "by": "914c1cab",
-          "host": "quack",
-          "pid": 186198,
-          "start": "44188676",
-          "beats": true,
-          "session": "914c1cab-d3f5-4c0d-92b5-de2a1efc7ffc",
-          "lane": "quack/2"
-        },
-        "pushed": true
+        "landed": "2026-12-07T07:27:46Z"
       },
       "notes": [
         {
@@ -6114,8 +6103,7 @@
           "by": "5b4dc16f",
           "text": "From the patched-code unit: the lift now runs m4a's 50 patched mixer slots (codegen::patches; holes-only 3 min, 0.5G). Check first that the stop at 436 is gone. A whole just lift ran 35+ min under 7G unfinished: give it --mem 8G. Only forward decoder stores seen in 1800 frames."
         }
-      ],
-      "round": "2026-12-07T04:37:11Z"
+      ]
     },
     {
       "id": "native/llm-helpers-signatures-design",

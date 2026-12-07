@@ -1008,21 +1008,9 @@
         "by": "9b485cd4",
         "at": "2026-12-07T07:19:59Z",
         "evidence": "Merged origin/main into the branch at 41fb9f88. lift-check.toml's 25 conflicts were all lines/lines_prelude bars: took the larger side (bars are maxima); main's new c-macro-agbcc/gcc got lines_prelude 1524 for the branch's 3 prelude lines. At 41fb9f88: just lift-metrics 0 over bars; just check exit 0 (native-check all pass).",
-        "branch": "unit/native/imperium-stops-302",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T07:19:59Z",
-          "by": "9b485cd4",
-          "host": "quack",
-          "pid": 186198,
-          "start": "44188676",
-          "beats": true,
-          "session": "9b485cd4-7f90-4c68-a809-1ce0d16bd1af",
-          "lane": "quack/2"
-        },
-        "pushed": true
-      },
-      "round": "2026-12-07T07:03:37Z"
+        "landed": "2026-12-07T07:27:46Z"
+      }
     }
   ]
 }
