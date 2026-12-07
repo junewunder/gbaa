@@ -6233,7 +6233,19 @@
       "title": "Helpers declared once by example print at every match",
       "detail": "docs/native-port-design.md, 'LLM rewrites that add helpers and change signatures', section 2: mods/<game>/helpers.toml [[helper]] name, like (one site), params, returns, kind; the lifter takes that site's normal form as the pattern, prints the pattern once as the helper's body in helpers.rs and a call at every exact match, lists near-misses, refuses a function whose region exits or writes live locals. Check: a C program with an inlined macro at many sites and one near-miss; a planted wrong derived body caught by the native check; lift-check; just check.",
       "needs": ["readable/lift-clone-count"],
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "a3b69e17",
+        "session": "a3b69e17-8004-447f-b4cd-b695729d8af3",
+        "host": "quack",
+        "pid": 186699,
+        "start": "44189178",
+        "at": "2026-12-07T04:44:57Z",
+        "branch": "unit/native/lift-helper-match",
+        "beats": true
+      },
+      "round": "2026-12-07T04:44:57Z"
     },
     {
       "id": "native/fn-check-helper",
