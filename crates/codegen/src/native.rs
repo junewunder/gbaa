@@ -2133,6 +2133,8 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     ram_writes: &ram_writes,
                     load_values: BTreeMap::new(),
                     arg_sums: BTreeMap::new(),
+                    ret_writes: BTreeSet::new(),
+                    to_ret: BTreeMap::new(),
                     ways_in: None,
                     printed: BTreeSet::new(),
                     fall: None,
@@ -5904,6 +5906,13 @@ struct FnPrinter<'a, 'b> {
     /// named values: the names by value, which a sum's constant there
     /// prints as (`j.wrapping_add(MON_DATA_MOVE1)`; native/lift-value-args).
     arg_sums: BTreeMap<usize, BTreeMap<u32, String>>,
+    /// The current block's writes of r0 whose value this function returns
+    /// ([`FnPrinter::ret_writes`]): a constant there is a name of its
+    /// result's family (readable/constants-by-name).
+    ret_writes: BTreeSet<usize>,
+    /// Whether r0 where each block starts reaches a return of this
+    /// function untouched ([`FnPrinter::reaches_ret`]), as it is asked.
+    to_ret: BTreeMap<u32, bool>,
     /// Each block's ways in: the block and exit each comes from
     /// ([`FnPrinter::family_in`]). Made the first time it is asked.
     ways_in: Option<BTreeMap<u32, Vec<(u32, ExitInfo)>>>,
@@ -9517,6 +9526,7 @@ impl FnPrinter<'_, '_> {
             .filter_map(|i| Some((i, self.access_values(insts, i, &typed, &refs)?)))
             .collect();
         self.arg_sums = self.arg_sums(insts, xs);
+        self.ret_writes = self.ret_writes(insts, xs);
         let banks = self.store_banks(insts, &typed, &objs, &refs);
         let banked = match self.banked.get(&self.cur) {
             Some(r) if r.len() == insts.len() => r.clone(),
@@ -9892,8 +9902,8 @@ impl FnPrinter<'_, '_> {
                 Op::Timing(_) | Op::YieldFlag(..) => {}
                 Op::SetReg(r, x) if local[i] => {
                     // Its own `let`, or (a name or a constant) none.
-                    let e = self.arg_sum(i, self.whole(x));
-                    let b = if plain_value(&e) {
+                    let (e, named) = self.ret_named(i, self.arg_sum(i, self.whole(x)));
+                    let b = if named || plain_value(&e) {
                         e
                     } else {
                         writeln!(s, "{ind}let {}: u32 = {e};", v(id)).unwrap();
@@ -9907,7 +9917,7 @@ impl FnPrinter<'_, '_> {
                         *b = None;
                         self.soft.reg_writes += 1;
                     }
-                    let e = self.arg_sum(i, self.whole(x));
+                    let (e, _) = self.ret_named(i, self.arg_sum(i, self.whole(x)));
                     stmt(&mut s, format!("r{} = {e};", r.index()))
                 }
                 Op::SetFlag(fl, x) => stmt(&mut s, format!("{} = {};", flag(fl), self.whole(x))),
@@ -10457,6 +10467,115 @@ impl FnPrinter<'_, '_> {
             }
         }
         out
+    }
+
+    /// [`FnPrinter::ret_writes`] of a block: where this function's
+    /// result in r0 takes a family of named values
+    /// ([`crate::types::Types::values_of_ret`]), the block's last writes
+    /// of r0 (an unguarded one and the guarded ones after it) that
+    /// nothing in the block reads, where every way out of the block
+    /// reaches a return with r0 untouched ([`FnPrinter::reaches_ret`]):
+    /// `GetGenderFromSpeciesAndPersonality`'s `0xfe` is `MON_FEMALE`.
+    fn ret_writes(&mut self, insts: &[Inst], xs: &[ExitInfo]) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        let named = self
+            .holes
+            .values
+            .as_deref()
+            .is_some_and(|t| t.values_of_ret(self.f.entry).is_some());
+        if !named || !self.me.is_some_and(|m| m.results & 1 != 0) {
+            return out;
+        }
+        for (i, inst) in insts.iter().enumerate().rev() {
+            match inst.op {
+                Op::GetReg(r) if r.index() == 0 => break,
+                Op::SetReg(r, _) if r.index() == 0 => {
+                    out.insert(i);
+                    if inst.guard.is_none() {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !out.is_empty() && !self.exits_to_ret(xs) {
+            out.clear();
+        }
+        out
+    }
+
+    /// Whether every exit of `xs` is a plain return of this function or
+    /// goes on to a block whose r0 reaches one ([`FnPrinter::reaches_ret`]).
+    fn exits_to_ret(&mut self, xs: &[ExitInfo]) -> bool {
+        let entry = self.f.entry;
+        for x in xs {
+            let ret = matches!(
+                x.plan,
+                Plan::Dynamic {
+                    ret: None,
+                    local: false,
+                    ..
+                }
+            ) && self.lr_ret
+                && self
+                    .sums
+                    .get(entry)
+                    .is_some_and(|s| s.lr_returns.contains(&x.at));
+            if ret {
+                continue;
+            }
+            if !matches!(x.plan, Plan::Static(_)) {
+                return false;
+            }
+            for t in successors(self.ctx, x) {
+                if !self.reaches_ret(t) {
+                    return false;
+                }
+            }
+        }
+        !xs.is_empty()
+    }
+
+    /// Whether r0 where block `b` starts reaches a return of this function
+    /// with nothing reading or writing it on the way (a loop back, no).
+    fn reaches_ret(&mut self, b: u32) -> bool {
+        if let Some(&k) = self.to_ret.get(&b) {
+            return k;
+        }
+        self.to_ret.insert(b, false);
+        let f = self.f;
+        let Some(gb) = f.blocks.get(&b) else {
+            return false;
+        };
+        let touches = gb
+            .block
+            .insts
+            .iter()
+            .any(|i| matches!(i.op, Op::GetReg(r) | Op::SetReg(r, _) if r.index() == 0));
+        if touches {
+            return false;
+        }
+        let xs = exits(self.ctx, gb);
+        let k = self.exits_to_ret(&xs);
+        self.to_ret.insert(b, k);
+        k
+    }
+
+    /// `e`, the value inst `i` writes to a register, by its name where it
+    /// is a constant this function returns ([`FnPrinter::ret_writes`]),
+    /// and whether it is one.
+    fn ret_named(&self, i: usize, e: String) -> (String, bool) {
+        if !self.ret_writes.contains(&i) {
+            return (e, false);
+        }
+        let named = const_text(&e).and_then(|c| {
+            let vs = self.holes.values.as_deref()?.values_of_ret(self.f.entry)?;
+            self.value_name(vs, c)
+        });
+        match named {
+            Some(n) => (n, true),
+            None => (e, false),
+        }
     }
 
     /// `e`, the value inst `i` writes to an argument register
