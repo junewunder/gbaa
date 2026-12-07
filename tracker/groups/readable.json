@@ -711,7 +711,19 @@
       "check": "recorded",
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
-      "minMinutes": 180
+      "minMinutes": 180,
+      "record": {
+        "state": "claimed",
+        "by": "32744727",
+        "session": "32744727-f1f3-414f-85fd-f8a983dd6210",
+        "host": "quack",
+        "pid": 186198,
+        "start": "44188676",
+        "at": "2026-12-07T02:51:54Z",
+        "branch": "unit/readable/names-in-range",
+        "beats": true
+      },
+      "round": "2026-12-07T02:51:54Z"
     },
     {
       "id": "readable/stack-slot-locals",

@@ -4926,3 +4926,4 @@
 {"at":"2026-12-07T02:44:39Z","actor":"loop","tag":"manual","host":"quack","cmd":"reopen","id":"native/warioware-stop-80f0669","text":"WarioWare's lift: the call to 0x080f0669 (frame 130): back to ready: the loop's review asked for fixes","reason":"review-fix","round":1}
 {"at":"2026-12-07T02:44:45Z","actor":"loop","tag":"5a0b0de1","host":"quack","cmd":"claim","id":"readable/c-params","text":"Parameters take C's names; results are what C returns: claimed"}
 {"at":"2026-12-07T02:51:47Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"native/lift-patched-iwram-loops","text":"The native lift runs IWRAM code the game patches: on main"}
+{"at":"2026-12-07T02:51:54Z","actor":"loop","tag":"32744727","host":"quack","cmd":"claim","id":"readable/names-in-range","text":"A debug-info name sits only on the value it names: claimed"}
