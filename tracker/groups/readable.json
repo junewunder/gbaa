@@ -813,19 +813,8 @@
         "by": "419e3024",
         "at": "2026-12-07T04:30:35Z",
         "evidence": "drop_bare_notes (crates/codegen/src/native.rs) drops a // file:line note whose next line is another note or a block's }. Emerald A/B at e168d3fa, same binary and names map (GBAA_BARE_NOTES=off vs on): line_notes 179951 -> 171607, all other metrics equal, non-comment code identical as a line multiset (only pokemon_storage_system splits 6 modules not 7); bare notes left 0 (were 2041 note-then-note, 6306 note-then-}); CalcTimeDifference now starts at // src/rtc.c:313. Unit test a_source_line_comment_with_no_statement_under_it_goes. After merging origin/main (ccc54224, brings lifter changes: func.rs, native.rs, patches.rs) just check passed (exit 0); the Emerald A/B re-run on the merged head was stopped at the session's 2 h limit, not finished.",
-        "branch": "unit/readable/lift-empty-source-comments",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T04:30:35Z",
-          "by": "419e3024",
-          "host": "quack",
-          "pid": 186699,
-          "start": "44189178",
-          "beats": true,
-          "session": "419e3024-1733-414c-a864-e7526e04cdaa",
-          "lane": "quack/3"
-        },
-        "pushed": true
+        "landed": "2026-12-07T04:44:10Z"
       },
       "notes": [
         {
@@ -838,8 +827,7 @@
           "by": "fba37c14",
           "text": "From {unit:readable/lift-unread-entry-copies}: once its pass drops a line, the comment above stays bare (CalcTimeDifference: // src/rtc.c:312 then // src/rtc.c:313). Drop or merge such comments. A/B with GBAA_UNREAD_COPIES=off."
         }
-      ],
-      "round": "2026-12-07T02:30:18Z"
+      ]
     }
   ]
 }

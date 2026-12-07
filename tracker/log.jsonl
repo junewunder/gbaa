@@ -4937,3 +4937,4 @@
 {"at":"2026-12-07T04:38:38Z","actor":"loop","tag":"359829ae","host":"quack","cmd":"edit","id":"readable/collapse-assign","text":"Declare-then-assign and needless copies collapse: edited (min-minutes)"}
 {"at":"2026-12-07T04:38:41Z","actor":"loop","tag":"359829ae","host":"quack","cmd":"unclaim","id":"readable/collapse-assign","text":"Declare-then-assign and needless copies collapse: handed back by its session, its work kept (2 commits on its branch); ready"}
 {"at":"2026-12-07T04:38:59Z","actor":"loop","tag":"7d954e80","host":"quack","cmd":"claim","id":"native/warioware-stop-80f0669","text":"WarioWare's lift: the call to 0x080f0669 (frame 130): claimed"}
+{"at":"2026-12-07T04:44:10Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/lift-empty-source-comments","text":"A source-line comment with no statement under it goes: on main"}
