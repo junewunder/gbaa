@@ -817,17 +817,17 @@
       "minMinutes": 100,
       "record": {
         "state": "claimed",
-        "by": "d0e1aa66",
-        "session": "d0e1aa66-dc62-488a-906d-dd8ade56e3ca",
+        "by": "caf676a2",
+        "session": "caf676a2-e622-4a2d-b3bf-6b6c7ea55022",
         "host": "quack",
         "pid": 186198,
         "start": "44188676",
-        "at": "2026-12-07T07:27:53Z",
+        "at": "2026-12-07T09:59:24Z",
         "branch": "unit/readable/constants-by-name",
-        "beats": true,
-        "handedBack": "2026-12-07T09:34:31Z",
+        "resumed": "d0e1aa66",
+        "prevSession": "d0e1aa66-dc62-488a-906d-dd8ade56e3ca",
         "pushed": true,
-        "ended": "2026-12-07T09:34:41Z"
+        "beats": true
       },
       "notes": [
         {
