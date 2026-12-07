@@ -131,124 +131,164 @@ fn rebanks(op: &Op) -> bool {
 /// by an index into `blocks` (`blocks[0]` the entry). `out` as
 /// [`super::fields::flow`]'s; the `SetReg`s in `skip` (a `for`'s steps
 /// the printer leaves out) are writes of nothing known.
+///
+/// Each round a block's facts are what all its ways in say now, not
+/// what they said before too: a loop's first way in (`i = 0`, so `r1 =
+/// i * 68` is the constant 0) gives way to the fact every way says
+/// (`r1 = i * 68`) once the loop's back edge is reached. A flow that
+/// doesn't settle knows nothing.
 pub fn flow(
     blocks: &[&[Inst]],
     out: &dyn Fn(usize, usize) -> Vec<(usize, After)>,
     skip: &BTreeSet<(usize, usize)>,
 ) -> Vec<Option<Facts>> {
-    let mut ins: Vec<Option<Facts>> = vec![None; blocks.len()];
-    if let Some(e) = ins.first_mut() {
-        *e = Some([None; 16]);
-    }
-    for round in 0.. {
-        let mut changed = false;
-        for b in 0..blocks.len() {
-            let Some(entry) = ins[b] else {
-                continue;
-            };
-            let insts = blocks[b];
-            // Each register's value now: unwritten (the one coming in),
-            // a value, or unsure.
-            let mut cur: [Option<ValueId>; 16] = [None; 16];
-            let mut written = 0u16;
-            let mut unsure = 0u16;
-            let mut wild = false;
-            let pre = |x: ValueId| match insts[x.index()].op {
-                Op::GetReg(r) => Some(entry_sum(&entry, r.index())),
-                _ => None,
-            };
-            let konst = |x: ValueId| match insts[x.index()].op {
-                Op::Const(c) | Op::Pool(c) => Some(c),
-                Op::GetReg(r) => match entry[r.index()] {
-                    Some(Fact::Const(k)) => Some(k),
-                    _ => None,
-                },
-                _ => None,
-            };
-            for (i, inst) in insts.iter().enumerate() {
-                match inst.op {
-                    ref op if rebanks(op) => wild = true,
-                    Op::SetReg(r, v) => {
-                        let bit = 1 << r.index();
-                        written |= bit;
-                        if inst.guard.is_some() || skip.contains(&(b, i)) {
-                            unsure |= bit;
-                        } else {
-                            unsure &= !bit;
-                            cur[r.index()] = Some(v);
-                        }
-                    }
-                    Op::Exit(_) => {
-                        let mut now: Facts = [None; 16];
-                        if !wild {
-                            for (r, f) in now.iter_mut().enumerate().take(15) {
-                                let bit = 1 << r;
-                                let sum = if unsure & bit != 0 {
-                                    None
-                                } else if written & bit != 0 {
-                                    let v = cur[r].expect("an unguarded write");
-                                    affine_by(insts, v, 10, &pre, &|_| None, &konst)
-                                } else {
-                                    Some(entry_sum(&entry, r))
-                                };
-                                *f = match sum {
-                                    Some((k, t)) if t.is_empty() => Some(Fact::Const(k)),
-                                    Some((c, t)) => match t[..] {
-                                        [(y, s)]
-                                            if written & (1 << y) == 0
-                                                && (usize::from(y), s, c) != (r, 1, 0) =>
-                                        {
-                                            Some(Fact::Lin { y, s, c })
-                                        }
-                                        _ => None,
-                                    },
-                                    None => None,
-                                };
-                            }
-                        }
-                        for (s, after) in out(b, i) {
-                            let mut next = now;
-                            if let After::Call(_) = after {
-                                let gone = |r: usize| matches!(r, 0..=3 | 12 | 14);
-                                for (r, f) in next.iter_mut().enumerate() {
-                                    let lost = match f {
-                                        Some(Fact::Lin { y, .. }) => gone(usize::from(*y)),
-                                        _ => false,
-                                    };
-                                    if gone(r) || lost {
-                                        *f = None;
-                                    }
-                                }
-                            }
-                            let joined = match &ins[s] {
-                                None => next,
-                                Some(old) => {
-                                    let mut j = *old;
-                                    for r in 0..16 {
-                                        if j[r] != next[r] {
-                                            j[r] = None;
-                                        }
-                                    }
-                                    j
-                                }
-                            };
-                            if ins[s] != Some(joined) {
-                                ins[s] = Some(joined);
-                                changed = true;
-                            }
-                        }
-                    }
-                    _ => {}
+    let n = blocks.len();
+    // Each block's ways in: the blocks they are from.
+    let mut preds: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    for (b, insts) in blocks.iter().enumerate() {
+        for (i, inst) in insts.iter().enumerate() {
+            if let Op::Exit(_) = inst.op {
+                for (s, _) in out(b, i) {
+                    preds[s].insert(b);
                 }
             }
         }
-        // Every state only loses facts after its first, so this ends;
-        // the cap is for a mistake.
-        if !changed || round > 64 {
-            break;
+    }
+    // Each block's facts on each way out, as last worked out (`None`:
+    // not reached yet).
+    let mut outs: Vec<Option<Vec<(usize, Facts)>>> = vec![None; n];
+    let mut ins: Vec<Option<Facts>> = vec![None; n];
+    for _ in 0..256 {
+        let mut changed = false;
+        for b in 0..n {
+            let entry = if b == 0 {
+                Some([None; 16])
+            } else {
+                let mut met: Option<Facts> = None;
+                for &p in &preds[b] {
+                    for (_, f) in outs[p].iter().flatten().filter(|(s, _)| *s == b) {
+                        met = Some(match met {
+                            None => *f,
+                            Some(mut m) => {
+                                for r in 0..16 {
+                                    if m[r] != f[r] {
+                                        m[r] = None;
+                                    }
+                                }
+                                m
+                            }
+                        });
+                    }
+                }
+                met
+            };
+            ins[b] = entry;
+            let Some(entry) = entry else {
+                continue;
+            };
+            let now = Some(block_outs(blocks[b], b, &entry, out, skip));
+            if outs[b] != now {
+                outs[b] = now;
+                changed = true;
+            }
+        }
+        if !changed {
+            return ins;
         }
     }
-    ins
+    vec![None; n]
+}
+
+/// The facts on each way out of block `b` (`insts`), with `entry` on
+/// the way in ([`flow`]).
+fn block_outs(
+    insts: &[Inst],
+    b: usize,
+    entry: &Facts,
+    out: &dyn Fn(usize, usize) -> Vec<(usize, After)>,
+    skip: &BTreeSet<(usize, usize)>,
+) -> Vec<(usize, Facts)> {
+    let mut outs = Vec::new();
+    // Each register's value now: unwritten (the one coming in), a value,
+    // or unsure.
+    let mut cur: [Option<ValueId>; 16] = [None; 16];
+    let mut written = 0u16;
+    let mut unsure = 0u16;
+    let mut wild = false;
+    let pre = |x: ValueId| match insts[x.index()].op {
+        Op::GetReg(r) => Some(entry_sum(entry, r.index())),
+        _ => None,
+    };
+    let konst = |x: ValueId| match insts[x.index()].op {
+        Op::Const(c) | Op::Pool(c) => Some(c),
+        Op::GetReg(r) => match entry[r.index()] {
+            Some(Fact::Const(k)) => Some(k),
+            _ => None,
+        },
+        _ => None,
+    };
+    for (i, inst) in insts.iter().enumerate() {
+        match inst.op {
+            ref op if rebanks(op) => wild = true,
+            Op::SetReg(r, v) => {
+                let bit = 1 << r.index();
+                written |= bit;
+                if inst.guard.is_some() || skip.contains(&(b, i)) {
+                    unsure |= bit;
+                } else {
+                    unsure &= !bit;
+                    cur[r.index()] = Some(v);
+                }
+            }
+            Op::Exit(_) => {
+                let mut now: Facts = [None; 16];
+                if !wild {
+                    for (r, f) in now.iter_mut().enumerate().take(15) {
+                        let bit = 1 << r;
+                        let sum = if unsure & bit != 0 {
+                            None
+                        } else if written & bit != 0 {
+                            let v = cur[r].expect("an unguarded write");
+                            affine_by(insts, v, 10, &pre, &|_| None, &konst)
+                        } else {
+                            Some(entry_sum(entry, r))
+                        };
+                        *f = match sum {
+                            Some((k, t)) if t.is_empty() => Some(Fact::Const(k)),
+                            Some((c, t)) => match t[..] {
+                                [(y, s)]
+                                    if written & (1 << y) == 0
+                                        && (usize::from(y), s, c) != (r, 1, 0) =>
+                                {
+                                    Some(Fact::Lin { y, s, c })
+                                }
+                                _ => None,
+                            },
+                            None => None,
+                        };
+                    }
+                }
+                for (s, after) in out(b, i) {
+                    let mut next = now;
+                    if let After::Call(_) = after {
+                        let gone = |r: usize| matches!(r, 0..=3 | 12 | 14);
+                        for (r, f) in next.iter_mut().enumerate() {
+                            let lost = match f {
+                                Some(Fact::Lin { y, .. }) => gone(usize::from(*y)),
+                                _ => false,
+                            };
+                            if gone(r) || lost {
+                                *f = None;
+                            }
+                        }
+                    }
+                    outs.push((s, next));
+                }
+            }
+            _ => {}
+        }
+    }
+    outs
 }
 
 /// What a block's reads know, for [`super::fields`]' sums: its facts on
@@ -297,6 +337,48 @@ mod tests {
 
     fn inst(op: Op) -> Inst {
         Inst { op, guard: None }
+    }
+
+    #[test]
+    fn a_loop_s_first_way_in_gives_way_to_what_every_way_says() {
+        let r = Reg;
+        // Block 0: r2 = 0, into the loop.
+        let b0 = [
+            inst(Op::Const(0)),
+            inst(Op::SetReg(r(2), ValueId(0))),
+            inst(Op::Exit(Exit::Jump(ValueId(0)))),
+        ];
+        // Block 1, the loop's first: r1 = r2 * 68.
+        let b1 = [
+            inst(Op::GetReg(r(2))),
+            inst(Op::Const(68)),
+            inst(Op::Bin(BinOp::Mul, ValueId(0), ValueId(1))),
+            inst(Op::SetReg(r(1), ValueId(2))),
+            inst(Op::Exit(Exit::Jump(ValueId(1)))),
+        ];
+        // Block 2 uses r1; block 3, the latch: r2 = r2 + 1, back to 1.
+        let b2 = [inst(Op::Const(0)), inst(Op::Exit(Exit::Jump(ValueId(0))))];
+        let b3 = [
+            inst(Op::GetReg(r(2))),
+            inst(Op::Const(1)),
+            inst(Op::Bin(BinOp::Add, ValueId(0), ValueId(1))),
+            inst(Op::SetReg(r(2), ValueId(2))),
+            inst(Op::Exit(Exit::Jump(ValueId(1)))),
+        ];
+        let blocks: [&[Inst]; 4] = [&b0, &b1, &b2, &b3];
+        let out = |b: usize, _| match b {
+            0 => vec![(1, After::Jump)],
+            1 => vec![(2, After::Jump)],
+            2 => vec![(3, After::Jump)],
+            _ => vec![(1, After::Jump)],
+        };
+        let ins = flow(&blocks, &out, &BTreeSet::new());
+        // Not the first round's r1 = 0: r1 = r2 * 68 on every way.
+        assert_eq!(
+            ins[2].expect("reached")[1],
+            Some(Fact::Lin { y: 2, s: 68, c: 0 })
+        );
+        assert_eq!(ins[1].expect("reached")[2], None);
     }
 
     #[test]

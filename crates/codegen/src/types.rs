@@ -678,6 +678,25 @@ impl Types {
         self.globals.is_empty()
     }
 
+    /// The size of a type as the lift prints it bound (`t::Sprite`, `u16`;
+    /// [`crate::native::ref_binds`]), where its `Guest` gives it one: a
+    /// marker's, or a C integer's.
+    pub fn printed_size(&self, ty: &str) -> Option<u32> {
+        match ty {
+            "u8" | "i8" => Some(1),
+            "u16" | "i16" => Some(2),
+            "u32" | "i32" => Some(4),
+            _ => {
+                let id = ty.strip_prefix("t::")?;
+                self.defs
+                    .values()
+                    .find(|d| d.ident == id)
+                    .map(|d| d.size)
+                    .filter(|&n| n > 0)
+            }
+        }
+    }
+
     /// The marker type's identifier of the struct or union `name`.
     pub fn marker(&self, name: &str) -> Option<&str> {
         self.defs.get(name).map(|d| d.ident.as_str())
