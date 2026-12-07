@@ -219,8 +219,8 @@ impl<'a> Toks<'a> {
                     }
                     let close = if open == b'(' { b')' } else { b']' };
                     let mut l = 0usize;
-                    for j in k + 1..self.toks.len() {
-                        match self.toks[j].0 {
+                    for (j, tok) in self.toks.iter().enumerate().skip(k + 1) {
+                        match tok.0 {
                             Tok::Punct(c) if c == open => l += 1,
                             Tok::Punct(c) if c == close && l == 0 => return eq(j + 1),
                             Tok::Punct(c) if c == close => l -= 1,
