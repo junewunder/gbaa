@@ -6885,10 +6885,10 @@ impl FnPrinter<'_, '_> {
     /// A parameter its body only copies into the prototype's name for it
     /// takes that name ([`param_copies`]; readable/c-params): over `s`
     /// from `head` and the entries' copies alike ([`Entries`]).
-    /// Off until it is checked on the games (readable/c-params' split):
-    /// `GBAA_PARAM_COPIES=on` makes it.
+    /// On by default since both games' lifts built and routed with it
+    /// (readable/c-params-on); `GBAA_PARAM_COPIES=off` leaves it out (an A/B).
     fn fold_param_copies(&mut self, s: &mut String, head: usize) {
-        if std::env::var_os("GBAA_PARAM_COPIES").is_none_or(|v| v != "on") {
+        if std::env::var_os("GBAA_PARAM_COPIES").is_some_and(|v| v == "off") {
             return;
         }
         let Some(names) = self.holes.dwarf.clone() else {

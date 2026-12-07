@@ -33,10 +33,9 @@
 //! reader past its next write, and the alias is the entry value while
 //! neither is written, up to a `let` binding its name again.
 //!
-//! Off by default: `GBAA_PARAM_COPIES=on` makes it (metric
-//! `params_folded`). Emerald's and Metroid's lifts with it on didn't build
-//! before the alias's rebinding was seen (2026-12-06); turning it on waits
-//! on a lift, build and route check of both.
+//! On by default (metric `params_folded`); `GBAA_PARAM_COPIES=off` leaves
+//! it out, for an A/B. Turned on once Emerald's and Metroid's lifts with it
+//! built and passed their native route checks (readable/c-params-on).
 
 use super::joins::delta;
 use std::collections::BTreeSet;
@@ -407,15 +406,39 @@ pub fn plan(text: &str, protos: &[Option<String>; 4]) -> Vec<Fold> {
         let (mut alias_reads, mut keep_alias) = (Vec::new(), false);
         if let Some((a, x)) = &alias {
             // A `let` binding the alias's name again (the printer reuses
-            // `vN` in another block) ends it.
-            let gone = (a + 1..n)
-                .find(|&i| super::joins::binds(&codes[i], x))
-                .unwrap_or(n);
-            let end = w.unwrap_or(n).min(gone);
-            alias_reads = (a + 1..end)
-                .filter(|&i| Some(i) != copy && has_word(&codes[i], x))
+            // `vN` in another block) is another value up to the end of the
+            // block holding it; past that block the alias is read again.
+            let rebinds: Vec<usize> = (a + 1..n)
+                .filter(|&i| super::joins::binds(&codes[i], x))
                 .collect();
-            keep_alias = (end..gone).any(|i| Some(i) != w && has_word(&codes[i], x));
+            let shadowed = |i: usize| {
+                rebinds
+                    .iter()
+                    .any(|&b| b < i && st[b].last().is_some_and(|o| st[i].contains(o)))
+            };
+            let end = w.unwrap_or(n);
+            // A rebinding reads the alias in its value alone.
+            let of_alias = |i: usize| {
+                if rebinds.contains(&i) {
+                    !shadowed(i)
+                        && codes[i]
+                            .split_once(" = ")
+                            .is_some_and(|(_, v)| has_word(v, x))
+                } else {
+                    has_word(&codes[i], x) && !shadowed(i)
+                }
+            };
+            alias_reads = (a + 1..end)
+                .filter(|&i| Some(i) != copy && of_alias(i))
+                .collect();
+            keep_alias = (end..n).any(|i| Some(i) != w && of_alias(i));
+            // The write's value reads the alias's name as another value.
+            if let Some(j) = w
+                && shadowed(j)
+                && assignment(codes[j].trim()).is_some_and(|(_, rhs)| has_word(rhs, x))
+            {
+                continue;
+            }
             if let Some(j) = w
                 && let Some((_, rhs)) = assignment(codes[j].trim())
                 && has_word(rhs, x)
@@ -779,6 +802,17 @@ mod tests {
         assert_eq!(
             apply(t, &p, true),
             "pub fn f(g: &mut Game, r13: u32, sprite: u32) -> () {\n    h(sprite);\n    if c {\n        let v24: bool = k(g) == 0;\n        if v24 {\n            h(sprite);\n        }\n    }\n}\n"
+        );
+    }
+
+    #[test]
+    fn an_alias_read_past_the_block_rebinding_it_is_the_name() {
+        // The `else` reads the first `v16`, not the `if`'s.
+        let t = "pub fn f(g: &mut Game, r13: u32, r1: u32) -> () {\n    let mut p = 0u32;\n    let v16: u32 = r1;\n    p = v16;\n    if c {\n        let v16: u32 = k(g, p);\n        h(v16);\n    } else {\n        h(v16);\n    }\n}\n";
+        let p = plan(t, &protos(&["a", "p"]));
+        assert_eq!(
+            apply(t, &p, true),
+            "pub fn f(g: &mut Game, r13: u32, p: u32) -> () {\n    if c {\n        let v16: u32 = k(g, p);\n        h(v16);\n    } else {\n        h(p);\n    }\n}\n"
         );
     }
 
