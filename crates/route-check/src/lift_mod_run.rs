@@ -15,11 +15,21 @@
 //! (native/lift-mod-run-zoom; a 4-digit HUD edit is a few dozen pixels).
 //! DIR is `out/lift-mod-run/<route>` unless `--out` says. Several PROGs
 //! show a mod and its switch flipped against stock in one run
-//! (native/lift-mod-run-ab). A view, not a check: it fails only when a
-//! program can't run.
+//! (native/lift-mod-run-ab). Each run also records its RAM
+//! (`--native-record`); for each PROG it names the first RAM field to
+//! differ from REF's, the frame, and both values
+//! (`frame 1661: IWRAM 0x03002ab4 gKirbys[0].base.xspeed: 332 stock, 352
+//! mod`, unit `native/lift-mod-run-ram-field`), by the names files a lift
+//! of the route's ROM takes by default (`$GBAA_DATA/names` and the repo's
+//! `names/`, walked as the per-function check's `ram_name` walks them),
+//! and the first differing byte before it if no name holds that one (the
+//! stack). A view, not a check: it fails only when a program can't run.
 
 use crate::native::runner;
 use crate::{Stop, Stop::*};
+use codegen::names::{SourceMap, files_for, sha1_hex};
+use codegen::native::fn_check_names::{Place, RamNames};
+use native_record::{Reader, Region};
 use route::{Route, Vars};
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -97,16 +107,221 @@ pub fn run(
         std::fs::remove_dir_all(&out).map_err(|e| Unrun(format!("{}: {e}", out.display())))?;
     }
     std::fs::create_dir_all(&out).map_err(|e| Unrun(format!("{}: {e}", out.display())))?;
-    runner(&out, rl, rc, &r, &[], false)?;
+    let map = names(&r.rom, &vars.data);
+    let data = map.as_ref().map(SourceMap::data_sizes).unwrap_or_default();
+    let ram_names = RamNames::new(&data, map.as_ref().map(|m| &m.typed));
+    runner(&out, rl, rc, &r, &[], true)?;
     let hr = hashes(&out.join(format!("{rl}-hashes.txt")))?;
     let mut lines = Vec::new();
     for (l, c) in rest {
-        let says = compare(&out, (rl, rc, &hr), (l, c), sides, &r)?;
+        let mut says = compare(&out, (rl, rc, &hr), (l, c), sides, &r)?;
+        let rec = |l: &str| out.join(format!("{l}.rec"));
+        let ram = first_ram(&rec(rl), &rec(l), (rl, l), &ram_names)?;
+        for m in &ram.lines {
+            println!("{l}: {m}");
+        }
+        says += &format!("; {}", ram.summary);
+        // A record is the RAM of every frame: hundreds of MB on a long route.
+        let _ = std::fs::remove_file(rec(l));
         let line = format!("{l} against {rl}: {says}");
         println!("{name}: {line}");
         lines.push(line);
     }
+    let _ = std::fs::remove_file(out.join(format!("{rl}.rec")));
     Ok(lines.join("; "))
+}
+
+/// The names files a lift of `rom` takes by default (gbaa-lift's
+/// `--names`: `DATA/names`, then the repo's `names/` over it). None, with
+/// a line saying why, when they can't be read: the RAM goes unnamed.
+fn names(rom: &Path, data: &str) -> Option<SourceMap> {
+    let load = || -> Result<SourceMap, String> {
+        let bytes = std::fs::read(rom).map_err(|e| format!("{}: {e}", rom.display()))?;
+        let sha = sha1_hex(&bytes);
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../names");
+        let mut files = Vec::new();
+        for d in [Path::new(data).join("names"), repo] {
+            files.extend(files_for(&d, &sha).map_err(|e| format!("{}: {e}", d.display()))?);
+        }
+        SourceMap::load(&sha, &files)
+    };
+    load()
+        .inspect_err(|e| println!("RAM unnamed: the names files: {e}"))
+        .ok()
+}
+
+/// What [`first_ram`] found: lines to print and a summary for the result.
+struct RamDiff {
+    lines: Vec<String>,
+    summary: String,
+}
+
+/// How many more named places differing in the first named frame to list.
+const ALSO: usize = 8;
+
+/// The first RAM (EWRAM, IWRAM) to differ between two records, frame by
+/// frame: the first differing byte, and the first a name holds with both
+/// sides' values and the other named places that frame changes.
+fn first_ram(
+    a: &Path,
+    b: &Path,
+    (la, lb): (&str, &str),
+    names: &RamNames,
+) -> Result<RamDiff, Stop> {
+    let open = |p: &Path| Reader::open(p).map_err(|e| Unrun(format!("{}: {e}", p.display())));
+    let (mut ra, mut rb) = (open(a)?, open(b)?);
+    let read_err = |p: &Path, e: std::io::Error| Unrun(format!("{}: {e}", p.display()));
+    let mut lines = Vec::new();
+    let mut first_byte = None;
+    loop {
+        let fa = ra.read_frame().map_err(|e| read_err(a, e))?;
+        let fb = rb.read_frame().map_err(|e| read_err(b, e))?;
+        let (Some(fa), Some(fb)) = (fa, fb) else {
+            break;
+        };
+        let f = fa.frame;
+        let differ = ram_differ(fa, fb);
+        if differ.is_empty() {
+            continue;
+        }
+        let bytes = |r: &native_record::Frame, p: &Place| -> Vec<u8> {
+            let (reg, o) = region_of(p.start);
+            let n = p.size.max(1) as usize;
+            r.region(reg).get(o..o + n).unwrap_or(&[0; 4][..n]).to_vec()
+        };
+        // Each named place differing this frame, once, by address.
+        let mut places: Vec<Place> = Vec::new();
+        for &x in &differ {
+            if let Some(p) = names.name(x)
+                && places
+                    .last()
+                    .is_none_or(|q| q.start != p.start || q.path != p.path)
+            {
+                places.push(p);
+            }
+        }
+        if first_byte.is_none() {
+            let x = differ[0];
+            let (reg, o) = region_of(x);
+            let (va, vb) = (fa.region(reg)[o], fb.region(reg)[o]);
+            let say = format!(
+                "RAM first differs at frame {f}: {} {x:#010x}{}: {va:#04x} {la}, {vb:#04x} {lb}",
+                region_name(reg),
+                names
+                    .name(x)
+                    .map_or(" (no name holds it)".into(), |p| format!(" in {}", p.path))
+            );
+            lines.push(say);
+            first_byte = Some((f, x));
+        }
+        let Some(p) = places.first() else {
+            continue;
+        };
+        let (reg, _) = region_of(p.start);
+        let (va, vb) = (value(&bytes(fa, p), p), value(&bytes(fb, p), p));
+        let head = format!(
+            "{} {:#010x} {}: {va} {la}, {vb} {lb}",
+            region_name(reg),
+            p.start,
+            p.path
+        );
+        lines.push(format!("first RAM field to differ: frame {f}: {head}"));
+        if places.len() > 1 {
+            let more: Vec<String> = places[1..]
+                .iter()
+                .take(ALSO)
+                .map(|p| {
+                    format!(
+                        "{} ({} {la}, {} {lb})",
+                        p.path,
+                        value(&bytes(fa, p), p),
+                        value(&bytes(fb, p), p)
+                    )
+                })
+                .collect();
+            let rest = places.len() - 1 - more.len();
+            lines.push(format!(
+                "frame {f} also changes {}{}",
+                more.join(", "),
+                if rest > 0 {
+                    format!(" and {rest} more named places")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        return Ok(RamDiff {
+            lines,
+            summary: format!("first RAM field to differ: frame {f}: {head}"),
+        });
+    }
+    let summary = match first_byte {
+        None => "RAM never differs".to_string(),
+        Some((f, x)) => {
+            format!("RAM first differs at frame {f} ({x:#010x}), where no name holds a byte")
+        }
+    };
+    if first_byte.is_some() {
+        lines.push(summary.clone());
+    }
+    Ok(RamDiff { lines, summary })
+}
+
+/// The RAM addresses whose bytes differ between two frames' records, in
+/// order (EWRAM, then IWRAM).
+fn ram_differ(a: &native_record::Frame, b: &native_record::Frame) -> Vec<u32> {
+    let mut out = Vec::new();
+    for reg in [Region::Ewram, Region::Iwram] {
+        let (x, y) = (a.region(reg), b.region(reg));
+        if x == y {
+            continue;
+        }
+        out.extend(
+            x.iter()
+                .zip(y)
+                .enumerate()
+                .filter(|(_, (p, q))| p != q)
+                .map(|(i, _)| reg.base() + i as u32),
+        );
+    }
+    out
+}
+
+/// The RAM region holding address `x` and its offset in it.
+fn region_of(x: u32) -> (Region, usize) {
+    let reg = if x >= Region::Iwram.base() {
+        Region::Iwram
+    } else {
+        Region::Ewram
+    };
+    (reg, (x - reg.base()) as usize % reg.size())
+}
+
+fn region_name(r: Region) -> &'static str {
+    match r {
+        Region::Ewram => "EWRAM",
+        _ => "IWRAM",
+    }
+}
+
+/// A place's value in its bytes: an integer in decimal (signed if its
+/// type is), else the byte in hex.
+fn value(bytes: &[u8], p: &Place) -> String {
+    match (p.size, p.signed) {
+        (1, false) => bytes[0].to_string(),
+        (1, true) => (bytes[0] as i8).to_string(),
+        (2, false) => u16::from_le_bytes([bytes[0], bytes[1]]).to_string(),
+        (2, true) => i16::from_le_bytes([bytes[0], bytes[1]]).to_string(),
+        (4, s) => {
+            let w = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            if s {
+                (w as i32).to_string()
+            } else {
+                w.to_string()
+            }
+        }
+        _ => format!("{:#04x}", bytes[0]),
+    }
 }
 
 /// One program's frames against the reference's (its label, command and
@@ -119,7 +334,7 @@ fn compare(
     r: &Route,
 ) -> Result<String, Stop> {
     let name = l;
-    runner(out, l, c, r, &[], false)?;
+    runner(out, l, c, r, &[], true)?;
     let hm = hashes(&out.join(format!("{l}-hashes.txt")))?;
     let frames = r.frames();
     let differ: Vec<u64> = (1..=frames)
@@ -377,7 +592,93 @@ fn write(path: &Path, w: u32, h: u32, px: &[u8]) -> Result<(), Stop> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GAP, GAP_GREY, MARGIN, bbox, labelled, picks, ranges, side_by_side, zoom};
+    use super::{
+        GAP, GAP_GREY, MARGIN, RamNames, bbox, first_ram, labelled, picks, ranges, side_by_side,
+        zoom,
+    };
+    use native_record::{Frame, Region, Writer};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn the_first_named_ram_field_to_differ_with_both_values() {
+        let text = r#"[map]
+rom_sha1 = "0000000000000000000000000000000000000000"
+[data]
+0x03001000 = { name = "gKirbys", size = 8, type = "struct Kirby [2]" }
+[types."struct Kirby"]
+kind = "struct"
+size = 4
+fields = [
+  { name = "hp", off = 0, size = 2, type = "u16" },
+  { name = "xspeed", off = 2, size = 2, type = "s16" },
+]
+"#;
+        let m = codegen::names::SourceMap::from_texts(
+            "0000000000000000000000000000000000000000",
+            &[text],
+        )
+        .unwrap();
+        let data = m.data_sizes();
+        let names = RamNames::new(&data, Some(&m.typed));
+        let dir = std::env::temp_dir().join(format!("lift-mod-run-ram-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Frame 1 the same; frame 2 the stack (unnamed) differs; frame 3
+        // gKirbys[1].xspeed (332 against -20) and gKirbys[0].hp too.
+        let write = |p: &std::path::Path, speed: i16, hp: u16| {
+            let mut w = Writer::create(p).unwrap();
+            let mut f = Frame::new();
+            for n in 1..=3u64 {
+                f.frame = n;
+                if n >= 2 {
+                    f.region_mut(Region::Iwram)[0x7f00] = speed as u8;
+                }
+                if n == 3 {
+                    let i = f.region_mut(Region::Iwram);
+                    i[0x1006..0x1008].copy_from_slice(&speed.to_le_bytes());
+                    i[0x1000..0x1002].copy_from_slice(&hp.to_le_bytes());
+                }
+                w.write(&f).unwrap();
+            }
+            w.flush().unwrap();
+        };
+        let (a, b) = (dir.join("stock.rec"), dir.join("mod.rec"));
+        write(&a, 332, 5);
+        write(&b, -20, 6);
+        let got = first_ram(&a, &b, ("stock", "mod"), &names)
+            .ok()
+            .expect("records read");
+        assert_eq!(
+            got.summary,
+            "first RAM field to differ: frame 3: IWRAM 0x03001000 gKirbys[0].hp: 5 stock, 6 mod"
+        );
+        assert_eq!(
+            got.lines,
+            [
+                "RAM first differs at frame 2: IWRAM 0x03007f00 (no name holds it): 0x4c stock, 0xec mod",
+                "first RAM field to differ: frame 3: IWRAM 0x03001000 gKirbys[0].hp: 5 stock, 6 mod",
+                "frame 3 also changes gKirbys[1].xspeed (332 stock, -20 mod)",
+            ]
+        );
+        // No names: the first byte alone.
+        let none = BTreeMap::new();
+        let bare = RamNames::new(&none, None);
+        write(&a, 1, 1);
+        write(&b, 1, 1);
+        let same = first_ram(&a, &b, ("stock", "mod"), &bare)
+            .ok()
+            .expect("records read");
+        assert_eq!(same.summary, "RAM never differs");
+        assert!(same.lines.is_empty());
+        write(&b, 2, 1);
+        let got = first_ram(&a, &b, ("stock", "mod"), &bare)
+            .ok()
+            .expect("records read");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            got.summary,
+            "RAM first differs at frame 2 (0x03007f00), where no name holds a byte"
+        );
+    }
 
     #[test]
     fn programs_take_a_label_or_one_by_place() {
