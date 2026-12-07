@@ -999,6 +999,11 @@
           "text": "Split from {unit:readable/constants-by-name} (review): a constant stored to a frame slot or written to a register whose family is known (family_in/value_family) should print by name, as compares, field stores and returns (ret_writes) do. Metric unnamed_numbers on Emerald."
         }
       ]
+    },
+    {
+      "id": "readable/family-shared-values",
+      "title": "A names family keeps a value two of its defines share",
+      "uses": ["heavy"]
     }
   ]
 }

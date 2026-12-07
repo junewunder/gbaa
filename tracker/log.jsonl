@@ -5025,3 +5025,4 @@
 {"at":"2026-12-07T12:07:36Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"merge/quack-lane1-native-lift-task-struct","text":"Merge main on quack lane 1: on main"}
 {"at":"2026-12-07T12:07:36Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"native/lift-task-struct","text":"Mirror's task struct lookups print as one helper: on main"}
 {"at":"2026-12-07T12:07:43Z","actor":"loop","tag":"2ac190a9","host":"quack","cmd":"claim","id":"readable/c-params-on","text":"Parameter-copy folding on: both games build and route: claimed"}
+{"at":"2026-12-07T12:18:13Z","actor":"loop","tag":"1ad9e5ac","host":"quack","cmd":"add-unit","id":"readable/family-shared-values","text":"new unit: A names family keeps a value two of its defines share"}
