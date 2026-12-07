@@ -6565,25 +6565,29 @@ impl FnPrinter<'_, '_> {
             return;
         }
         let mut n = collapse::Count::default();
-        self.edit_kept(s, head, |t, frozen| {
+        let replaced = self.edit_kept(s, head, |t, frozen| {
             let (text, c, end) = collapse::apply(t, frozen);
             n = c;
             (c != collapse::Count::default()).then_some((text, end))
         });
-        self.soft.collapse.decls += n.decls;
-        self.soft.collapse.copies += n.copies;
+        // Counted only when the text reached the lift.
+        if replaced {
+            self.soft.collapse.decls += n.decls;
+            self.soft.collapse.copies += n.copies;
+        }
     }
 
     /// The function's text from `head` as `edit` gives it (`None`: as it
     /// is), the entries' text but the end both copies share
     /// ([`Entries`]) frozen and that end tracked: the new text and where
-    /// the end is now. Kept only where the entries still read as they did.
+    /// the end is now. Kept only where the entries still read as they did;
+    /// true when it was (the text replaced).
     fn edit_kept(
         &mut self,
         s: &mut String,
         head: usize,
         edit: impl FnOnce(&str, Option<unread::Frozen>) -> Option<(String, Option<usize>)>,
-    ) {
+    ) -> bool {
         let k = self.f.entry;
         let (keep, shared) = self.entries_keep(&s[head..]);
         let frozen = keep.map(|kp| unread::Frozen {
@@ -6591,7 +6595,7 @@ impl FnPrinter<'_, '_> {
             end: kp.track.1,
         });
         let Some((text, end)) = edit(&s[head..], frozen) else {
-            return;
+            return false;
         };
         // The entries as they are now: each copy's own start, then the
         // common end as left.
@@ -6606,7 +6610,7 @@ impl FnPrinter<'_, '_> {
                 taker: e.taker,
             };
             if !text.contains(&ne.all()) {
-                return;
+                return false;
             }
             new_e = Some(ne);
         }
@@ -6621,6 +6625,7 @@ impl FnPrinter<'_, '_> {
             }
             s.replace_range(head.., &text);
         }
+        kept
     }
 
     /// The function's register locals and parameters by their DWARF
