@@ -460,7 +460,8 @@ pub fn byte_view(t: &[Tok], i: usize) -> bool {
 }
 
 /// Whether each local a body declares is a pointer, by name: Rust's
-/// `let [mut] x: T` (a `Ref`, `Local` or `Lent`, or an array, a pointer;
+/// `let [mut] x: T` (a `Ref` or `Lent`, or an array, a pointer; a
+/// `Local`, a stack object as C's `struct Bitmap rect;` is, left out;
 /// another type not) and the names of a tuple's `let (mut a, b) =
 /// (s.r[0], …)` (the entries' register words, not); C's declarations
 /// starting a statement, `T [*…] x` followed by `;`, `=`, `,` or `[`
@@ -489,7 +490,10 @@ fn declared(body: &str, rust: bool) -> BTreeMap<String, (bool, bool)> {
             match t.get(j) {
                 Some(Tok::Ident(n)) if is_punct(t.get(j + 1), ":") => {
                     let ptr = match t.get(j + 2) {
-                        Some(Tok::Ident(ty)) => ["Ref", "Local", "Lent"].contains(&ty.as_str()),
+                        // A stack object: C's struct or array itself,
+                        // neither (readable/stack-slot-locals).
+                        Some(Tok::Ident(ty)) if ty == "Local" => continue,
+                        Some(Tok::Ident(ty)) => ["Ref", "Lent"].contains(&ty.as_str()),
                         Some(Tok::Punct("[")) => true,
                         _ => continue,
                     };
