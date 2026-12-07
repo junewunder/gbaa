@@ -177,6 +177,23 @@
 # (0 -> 1) and mosaic-modes (1 -> 2), the new for's body scaling its counter;
 # lines, value_lets and reg_local_writes lowered to the values measured.
 
+# lines raised 2026-12-07 (readable/lift-helper-auto, generated helpers): on
+# every agb row 2-18 (one helper, agb's three-byte UTF-8 decode shared by two
+# functions: its body's lets in helpers.rs, beside the calls), c-chain-agbcc
+# 564 -> 586 and c-chain-gcc 598 -> 610 (two and one helpers: sums of two
+# signed fields), c-macro both +1 (helpers.rs's header, a line longer).
+# Generated helpers (readable/lift-helper-auto; gbaa-lift reads this table
+# from here for every lift): a pure region of min_ops ops or more (a load's
+# rotate by its address's low bits not counted) repeated at min_sites sites
+# or more in min_functions functions or more prints once as a helper named
+# by its shape, h_<hash>, and a call at every exact match
+# (codegen::native::helpers::generate). A condition is never one: its
+# compare prints plainer.
+[generated_helpers]
+min_ops = 5
+min_sites = 3
+min_functions = 2
+
 [program.affine]
 rom = "agb/affine.gba"
 route = "units/affine-600.toml"
@@ -186,7 +203,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
 io_unnamed = 19
-lines = 18394
+lines = 18397
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -289,7 +306,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
 io_unnamed = 19
-lines = 13378
+lines = 13392
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -397,7 +414,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
 io_unnamed = 19
-lines = 19462
+lines = 19476
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -501,7 +518,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
 io_unnamed = 19
-lines = 17963
+lines = 17966
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -606,7 +623,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
 io_unnamed = 19
-lines = 18153
+lines = 18156
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -713,7 +730,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
 io_unnamed = 19
-lines = 17937
+lines = 17940
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -817,7 +834,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
 io_unnamed = 19
-lines = 18113
+lines = 18116
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -925,7 +942,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 15
 io_unnamed = 19
-lines = 18305
+lines = 18308
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -1033,7 +1050,7 @@ libgcc_div_calls = 0
 results_several = 11
 tuple_calls = 19
 io_unnamed = 19
-lines = 19906
+lines = 19922
 lines_prelude = 1524
 ref_new_at_use = 1
 params_rebound = 0
@@ -1146,7 +1163,7 @@ libgcc_div_calls = 0
 results_several = 5
 tuple_calls = 10
 io_unnamed = 19
-lines = 18310
+lines = 18313
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -1264,7 +1281,7 @@ libgcc_div_calls = 0
 results_several = 9
 tuple_calls = 16
 io_unnamed = 19
-lines = 13155
+lines = 13169
 lines_prelude = 1524
 ref_new_at_use = 2
 params_rebound = 0
@@ -1373,7 +1390,7 @@ libgcc_div_calls = 0
 results_several = 9
 tuple_calls = 16
 io_unnamed = 19
-lines = 18156
+lines = 18159
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -1478,7 +1495,7 @@ libgcc_div_calls = 0
 results_several = 9
 tuple_calls = 16
 io_unnamed = 19
-lines = 18083
+lines = 18086
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -1584,7 +1601,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
 io_unnamed = 19
-lines = 18379
+lines = 18385
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -1692,7 +1709,7 @@ libgcc_div_calls = 0
 results_several = 9
 tuple_calls = 16
 io_unnamed = 19
-lines = 18734
+lines = 18736
 lines_prelude = 1524
 ref_new_at_use = 1
 params_rebound = 0
@@ -1802,7 +1819,7 @@ libgcc_div_calls = 0
 results_several = 10
 tuple_calls = 16
 io_unnamed = 19
-lines = 18377
+lines = 18380
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -1909,7 +1926,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
 io_unnamed = 19
-lines = 17963
+lines = 17966
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -2015,7 +2032,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
 io_unnamed = 19
-lines = 17946
+lines = 17949
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -2123,7 +2140,7 @@ libgcc_div_calls = 0
 results_several = 9
 tuple_calls = 15
 io_unnamed = 19
-lines = 18039
+lines = 18057
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -2229,7 +2246,7 @@ io_unnamed = 19
 libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
-lines = 17959
+lines = 17962
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -2334,7 +2351,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
 io_unnamed = 19
-lines = 17947
+lines = 17950
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -2897,7 +2914,7 @@ io_unnamed = 0
 computed_unknown_unnamed = 1
 bitfield_arith = 0
 bitfield_joined = 0
-lines = 564
+lines = 586
 lines_prelude = 1524
 ref_new_at_use = 2
 params_rebound = 0
@@ -3011,7 +3028,7 @@ io_unnamed = 0
 computed_unknown_unnamed = 6
 bitfield_arith = 0
 bitfield_joined = 0
-lines = 598
+lines = 610
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -4700,7 +4717,7 @@ libgcc_div_calls = 0
 results_several = 8
 tuple_calls = 14
 io_unnamed = 19
-lines = 18051
+lines = 18054
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -4812,7 +4829,7 @@ sp_arith_exact = 33
 sp_irq_holders = 6
 rom_static_fn_keys = 3
 io_unnamed = 19
-lines = 18156
+lines = 18158
 lines_prelude = 1524
 ref_new_at_use = 0
 params_rebound = 0
@@ -5593,8 +5610,8 @@ libgcc_div_calls = 0
 locals_noted = 8
 data_constants_unnamed = 0
 io_unnamed = 0
-lines = 321
-lines_prelude = 1521
+lines = 322
+lines_prelude = 1524
 ref_new_at_use = 1
 params_rebound = 0
 returns_addr = 0
@@ -5690,8 +5707,9 @@ route = "units/c-macro-gcc-600.toml"
 # A C program (native/lift-helper-match; c/README.md, c/macro/SCENE.md), built
 # by modern arm-none-eabi-gcc with `just c-tests`: one macro, ITEM_OF, inlined at five
 # sites and a near miss of it (ITEM_OF_LOW, another mask) at one. Its
-# helpers file, helpers/c-macro-gcc.toml, declares item_of by one site; the
-# lift prints its body once (helpers.rs) and a call at the five. The planted
+# lift has no helpers file: it makes ITEM_OF a generated helper from its
+# clone count (readable/lift-helper-auto, [generated_helpers] above), h_<hash>,
+# its body printed once (helpers.rs) and a call at the five. The planted
 # store is item_move's it->x += it->dx; the planted control makes item_of's
 # body wrong (--plant-helper), which the native check must catch.
 planted_store = 0x080002d4
@@ -5708,8 +5726,8 @@ libgcc_div_calls = 0
 locals_noted = 19
 data_constants_unnamed = 0
 io_unnamed = 0
-lines = 382
-lines_prelude = 1521
+lines = 383
+lines_prelude = 1524
 ref_new_at_use = 2
 params_rebound = 0
 returns_addr = 0

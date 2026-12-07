@@ -714,6 +714,11 @@ pub struct Holes {
     /// Make every helper's body wrong (`gbaa-lift --plant-helper`), which
     /// the native check must catch.
     pub plant_helper: bool,
+    /// The bar past which a repeated region prints as a generated helper
+    /// (readable/lift-helper-auto; [`helpers::generate`]): `gbaa-lift`
+    /// reads it from lift-check.toml's `[generated_helpers]`. None makes
+    /// none.
+    pub generated_helpers: Option<helpers::Bar>,
 }
 
 /// A checked function's budget (`[[standin]] check = { seed = …, runs =
@@ -1902,6 +1907,16 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             what,
         });
     }
+    // The clone count's repeated regions past the bar, each a helper
+    // named by its shape (readable/lift-helper-auto); a declared one of
+    // the same text names it instead.
+    if let Some(bar) = holes.generated_helpers.filter(|_| !holes.fn_ids_dense) {
+        let blocks = codes
+            .iter()
+            .flat_map(|c| c.funcs.iter().map(|f| (f.entry, &f.blocks)));
+        let made = helpers::generate(blocks, bar, &helper_pats);
+        helper_pats.extend(made);
+    }
     let mut helper_texts = HelperTexts::default();
     for (n, p) in helper_pats.iter().enumerate() {
         helper_texts.exact.insert(p.text.clone(), n);
@@ -2397,7 +2412,10 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     let mut files = modules::split(main, table, &plains, &out, &holes.fn_srcs, holes.copies);
     // The helpers' bodies (native/lift-helper-match), a module of their
     // own the root takes in whole.
-    if !helper_pats.is_empty() {
+    if helper_pats
+        .iter()
+        .any(|p| p.generated.is_none() || soft.helpers.calls.contains_key(&p.spec.name))
+    {
         let text = helpers::module(&helper_pats, &soft.helpers, holes.plant_helper);
         files.files[0].1.push_str("mod helpers;\nuse helpers::*;\n");
         files.wiring += 2 + 6;
