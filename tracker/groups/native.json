@@ -5590,19 +5590,8 @@
         "by": "051f8ba8",
         "at": "2026-12-07T01:47:21Z",
         "evidence": "route-check --lift-mod-run now records both runs' RAM and names the first field a mod changes, with both values. just lift-mod-run on mods/kirby-mirror/walk-speed along units/kirby-mirror-native.toml at merged head 0d3e62e0 (also before the merge, at b5417dbc: same lines): frame 1661: EWRAM 0x02020f20 gKirbys[0].base.x: 24588 stock, 24608 mod; frame 1661 also changes gKirbys[0].base.xspeed (332 stock, 352 mod), the note's values; pictures differ from 1664; fn-check still runs. The morning's cpu-kirbys-off builds: first field gKirbys[1].base.flags at 1325 (2816 stock, 0 mod), set-switch copy: RAM never differs. Also fixed: main's Amazing Mirror lift no longer compiled (Ref::sub clashed with SpriteAttributes' field sub; sub added to the names an accessor can't take). just check passes at 0d3e62e0. New unit tests: RamNames, first_ram.",
-        "branch": "unit/native/lift-mod-run-ram-field",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T01:47:21Z",
-          "by": "051f8ba8",
-          "host": "quack",
-          "pid": 185731,
-          "start": "44188158",
-          "beats": true,
-          "session": "051f8ba8-9c99-48d2-b205-0ad3dde4dab9",
-          "lane": "quack/1"
-        },
-        "pushed": true
+        "landed": "2026-12-07T01:59:48Z"
       },
       "notes": [
         {
@@ -5610,8 +5599,7 @@
           "by": "f17b6716",
           "text": "From the Amazing Mirror mod note: route-check --lift-mod-run could name the first RAM field to differ per frame (gKirbys[0].base.xspeed at 1661: 332 stock, 352 mod). Reuse codegen::native::fn_check_names' table (FN_CHECK_RAM) and fn_check.rs's ram_name walk."
         }
-      ],
-      "round": "2026-12-07T00:01:58Z"
+      ]
     },
     {
       "id": "native/lift-frame-exact-irq-reach",
