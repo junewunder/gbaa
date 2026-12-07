@@ -730,6 +730,13 @@
           "lane": "quack/2"
         }
       },
+      "notes": [
+        {
+          "at": "2026-12-07T04:29:41Z",
+          "by": "32744727",
+          "text": "agbcc's DWARF has one location per variable over its whole scope, so 'in range' can't be the test; the rule is local_names::strays (caller's value, dead write, one-line temporary, copy into another var's register). Remaining names_off_line need other evidence."
+        }
+      ],
       "round": "2026-12-07T02:51:54Z"
     },
     {
