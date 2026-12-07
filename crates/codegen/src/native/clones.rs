@@ -231,7 +231,18 @@ struct Norm<'a> {
     /// Values taken as inputs though they could be part of it.
     cut: HashSet<usize>,
     first: u32,
+    /// The values written out so far ([`MAX_STEPS`]).
+    steps: usize,
 }
+
+/// The most values one region's text writes out, a value used twice
+/// written twice: past it, each further value is an input. A tree is a
+/// DAG printed as a tree, so one whose values each feed two others
+/// doubles at each step: a block of patched instructions
+/// ([`crate::patches`]) chains a `select` per version of each, and
+/// Imperium's mixer ran out of memory writing one
+/// (native/lift-patched-iwram-loops). No clone is that big.
+const MAX_STEPS: usize = 4096;
 
 impl<'a> Norm<'a> {
     fn new(insts: &'a [Inst], epochs: &'a [u32], ats: &'a [u32], epoch: u32) -> Self {
@@ -247,6 +258,7 @@ impl<'a> Norm<'a> {
             seen: BTreeSet::new(),
             cut: HashSet::new(),
             first: u32::MAX,
+            steps: 0,
         }
     }
 
@@ -364,7 +376,8 @@ impl<'a> Norm<'a> {
 
     fn text(&mut self, v: ValueId) -> String {
         let i = v.index();
-        if !self.joins(i) {
+        self.steps += 1;
+        if !self.joins(i) || self.steps > MAX_STEPS {
             return self.input(i);
         }
         let op = self.insts[i].op;
