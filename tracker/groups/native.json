@@ -6154,15 +6154,22 @@
       "check": "recorded",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "6aac8425",
-        "session": "6aac8425-ee93-4b80-860f-b4ef513e47ec",
-        "host": "quack",
-        "pid": 188122,
-        "start": "44190404",
-        "at": "2026-12-07T00:09:41Z",
+        "at": "2026-12-07T02:35:53Z",
+        "evidence": "Split at 2 h (the loop's order). The call to 0x080f0669 is fixed: just lift on WarioWare at 92f517b4 (mods 8809137): 0 hard holes, builds, 0x080f0669 runs (now a [[roots]] key, and roots join FNS: the flow missed its stack-slot | 1). The first stop is still frame 130, a new cause (routine 2's byte load at 0x0003fd20), filed with the route-check as {unit:native/warioware-stop-3006b04}. Also fixed: gbaa-lift's 2^32 growth in the clone count (MAX_VISITS; holes-only 3G+ to 236 MB). just check passes at 92f517b4 and on the main merge 1a0046fc; the merge touched codegen (names, fn-check, gbaa-lift flags), lift not rerun after it.",
         "branch": "unit/native/warioware-stop-80f0669",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T02:35:53Z",
+          "by": "6aac8425",
+          "host": "quack",
+          "pid": 188122,
+          "start": "44190404",
+          "beats": true,
+          "session": "6aac8425-ee93-4b80-860f-b4ef513e47ec",
+          "lane": "quack/4"
+        }
       },
       "notes": [
         {
