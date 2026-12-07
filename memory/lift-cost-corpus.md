@@ -48,3 +48,10 @@ holes files applied (`mods/<game>/holes.toml`), one job each:
   runs; Imperium 9 min, Rogue 5). Its first-stop
   column reads the lifts when it runs: `--from DIR` keeps DIR's saved stops,
   so lift first, then run it.
+- 2026-12-06: WarioWare's lift (and likely Imperium's) grew past 8-11 GB,
+  holes-only past 3 GB: `clones::Norm::text` printed an unrolled
+  division's DAG as a tree (2^32). Bounded on main by `clones::MAX_STEPS`
+  (native/lift-patched-iwram-loops; the same fix as native/warioware-stop-80f0669's,
+  which merged into it); holes-only back to 236 MB, 39 s. A lift
+  that suddenly grows: `eu-stack -p <pid>` on its holes-only run names
+  the pass in a minute.
