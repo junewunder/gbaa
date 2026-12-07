@@ -770,19 +770,8 @@
         "by": "53e29c3f",
         "at": "2026-12-07T13:26:02Z",
         "evidence": "Review fix made (printers' doc back above printers, 1a78a820). On merged head 29f58565 (main 5905690d in): just lift Emerald and Metroid build; route-check --native pass both (emerald 5400 frames, metroid 2700, 0 differences, audio same); pret-score stack_slots Emerald 6668 -> 5072, Metroid 934 -> 900 (baseline: main 6171ae78's summary); just check exit 0. Same numbers at earlier merges 1a78a820 and 66d1b31d.",
-        "branch": "unit/readable/stack-slot-locals",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T13:26:02Z",
-          "by": "53e29c3f",
-          "host": "quack",
-          "pid": 188122,
-          "start": "44190404",
-          "beats": true,
-          "session": "53e29c3f-b0e5-415c-a8fa-895a86af0480",
-          "lane": "quack/4"
-        },
-        "pushed": true
+        "landed": "2026-12-07T13:39:35Z"
       },
       "notes": [
         {
@@ -800,24 +789,7 @@
           "by": "1b87c540",
           "text": "Not done here, filed as {unit:readable/lend-any-pointer}: the slots whose address goes to SetMonData (level, newMaxHP, each stat's n) stay st32(g, r13+K); a Lent can't hold SetMonData's other callers' guest pointers."
         }
-      ],
-      "review": {
-        "fixes": 1,
-        "at": "2026-12-07T10:49:44Z",
-        "findings": "- crates/codegen/src/native/local_names.rs:200-265: the new `frame_names` was inserted between `printers`'s doc comment and `printers` itself. So the two lines \"Whether `w` is one of the printer's own names: `r4`, `v12`, `l8`, `a0`, `f_08000101` and the like, `g` and `sp`.\" now open `frame_names`'s doc, and `printers` (line 265) has no doc at all. Move those two lines down so they sit directly above `pub(crate) fn printers`, and start `frame_names`'s doc at \"DWARF names for a function's frame locals…\".",
-        "sent": {
-          "evidence": "Measured on the merged head 0c103b71 (main merged after 23ae964a; lifter changed, so all re-run there): pret-score stack_slots Emerald 6668->5072, Metroid 934->900 (held out, fell); both lifts build and run 600 of 600 frames; route-check --native emerald-native pass (5400 frames, 0 differences, audio same) and metroid-native pass (2700 frames, 0 differences); just check passes at 0c103b71.",
-          "by": "85ace728",
-          "host": "quack",
-          "branch": "unit/readable/stack-slot-locals",
-          "change": "d00ff138a8a8c2bac58ef1090e5e6cf2085cfe42"
-        },
-        "read": {
-          "commit": "0c103b71d06049932f9f77e1de4a60eb0ed49d7b",
-          "evidence": "Measured on the merged head 0c103b71 (main merged after 23ae964a; lifter changed, so all re-run there): pret-score stack_slots Emerald 6668->5072, Metroid 934->900 (held out, fell); both lifts build and run 600 of 600 frames; route-check --native emerald-native pass (5400 frames, 0 differences, audio same) and metroid-native pass (2700 frames, 0 differences); just check passes at 0c103b71."
-        }
-      },
-      "round": "2026-12-07T06:29:21Z"
+      ]
     },
     {
       "id": "readable/constants-by-name",
