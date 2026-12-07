@@ -259,6 +259,24 @@ fn run(args: &[String]) -> Result<(), String> {
             resolve,
             &mut fams,
         );
+        // The functions whose `return`s give a family's names
+        // (readable/constants-by-name): a definition reaches the names
+        // file's function at its symbol's address.
+        keyed_families(
+            &read_defines(src),
+            &all_enums,
+            &read_keyed(src),
+            resolve,
+            &mut fams,
+        );
+        let defined = |f: &str| by_addr.get(funcs.get(f)?).map(|s| s.to_string());
+        ret_families(
+            &read_defines(src),
+            &all_enums,
+            &read_returns(src),
+            defined,
+            &mut fams,
+        );
         fams
     };
     text.push_str(&pret_names::values::toml(&fams));
@@ -288,11 +306,13 @@ fn run(args: &[String]) -> Result<(), String> {
     print!("{}", dwarf_report(&names, &dbg));
     println!("text: {} charmap.txt entries", chars.len());
     println!(
-        "values: {} families of #define names and enums, taken by {} fields, {} globals and {} parameters",
+        "values: {} families of #define names and enums, taken by {} fields, {} globals, {} parameters, {} functions' returns and {} calls' keyed results",
         fams.len(),
         fams.values().map(|f| f.fields.len()).sum::<usize>(),
         fams.values().map(|f| f.globals.len()).sum::<usize>(),
-        fams.values().map(|f| f.args.len()).sum::<usize>()
+        fams.values().map(|f| f.args.len()).sum::<usize>(),
+        fams.values().map(|f| f.rets.len()).sum::<usize>(),
+        fams.values().map(|f| f.keyed.len()).sum::<usize>()
     );
     loads(out, &sha)
 }

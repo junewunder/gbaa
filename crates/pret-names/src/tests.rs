@@ -757,3 +757,117 @@ fn a_family_keeps_a_value_two_of_its_blocks_share() {
     let m = codegen::names::SourceMap::from_texts("00", &[&text]).unwrap();
     assert_eq!(m.values["MON:MON_GIVEN_TO_PARTY"].names[0].1, 0);
 }
+
+#[test]
+fn a_function_whose_returns_name_one_family_takes_it() {
+    use values::*;
+    let c = "#define RET(x) { return MON_FEMALE; }\n\
+             static const u8 sTable[] = { MON_MALE };\n\
+             u8 GetGender(struct Pokemon *mon)\n{\n    if (Random() & 1) // return MON_X;\n        return MON_FEMALE;\n    \
+             else\n        return (MON_MALE);\n}\n\
+             u8 Mixed(void) { if (a) return MON_MALE; return TRUE; }\n\
+             u8 Count(void) { return x + 1; }\n\
+             void Str(void) { Print(\"return MON_FEMALE;\"); }\n";
+    let rets = returns_in(c);
+    assert_eq!(
+        rets,
+        [
+            Return {
+                func: "GetGender".into(),
+                name: "MON_FEMALE".into()
+            },
+            Return {
+                func: "GetGender".into(),
+                name: "MON_MALE".into()
+            },
+            Return {
+                func: "Mixed".into(),
+                name: "MON_MALE".into()
+            },
+            Return {
+                func: "Mixed".into(),
+                name: "TRUE".into()
+            },
+        ]
+    );
+    let defs = defines_in(
+        "#define MON_MALE 0x00\n#define MON_FEMALE 0xFE\n#define MON_GENDERLESS 0xFF\n",
+        "include/constants/pokemon.h",
+    );
+    let mut fams = std::collections::BTreeMap::new();
+    ret_families(&defs, &[], &rets, |f| Some(f.to_string()), &mut fams);
+    // TRUE is no family's: Mixed takes none.
+    assert_eq!(fams["MON"].rets, ["GetGender"]);
+    let text = format!(
+        "[map]\nrom_sha1 = \"00\"\n[functions]\n0x08000101 = {{ name = \"GetGender\", proto = \"u8 GetGender(struct Pokemon *mon)\" }}\n{}",
+        toml(&fams)
+    );
+    let m = codegen::names::SourceMap::from_texts("00", &[&text]).unwrap();
+    assert_eq!(m.values["MON"].rets, ["GetGender"]);
+    assert_eq!(
+        m.typed.values_of_ret(0x0800_0101).unwrap()[&0xfe],
+        "MON_FEMALE"
+    );
+    assert!(m.typed.has_values());
+}
+
+#[test]
+fn a_calls_result_compared_with_a_family_takes_it_by_its_constant_argument() {
+    use values::*;
+    let c = "void F(struct Pokemon *mon)\n{\n    u16 species = GetMonData(mon, MON_DATA_SPECIES);\n    \
+             u8 lvl;\n    lvl = GetMonData(mon, MON_DATA_LEVEL);\n    if (species != SPECIES_SHEDINJA && lvl == MAX_LEVEL)\n        \
+             return;\n    if (GetMonData(mon, MON_DATA_HELD_ITEM) == ITEM_NONE)\n        return;\n    \
+             s->x = GetMonData(mon, MON_DATA_SPECIES);\n    if (s->x == ITEM_NONE) return;\n}\n";
+    let k = keyed_in(c);
+    let got: Vec<(&str, usize, &str, &str)> = k
+        .iter()
+        .map(|k| (k.func.as_str(), k.index, k.key.as_str(), k.name.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("GetMonData", 1, "MON_DATA_SPECIES", "SPECIES_SHEDINJA"),
+            ("GetMonData", 1, "MON_DATA_LEVEL", "MAX_LEVEL"),
+            ("GetMonData", 1, "MON_DATA_HELD_ITEM", "ITEM_NONE"),
+        ]
+    );
+    let defs = defines_in(
+        "#define MON_DATA_SPECIES 11\n#define MON_DATA_HELD_ITEM 12\n#define MON_DATA_LEVEL 56\n\
+         #define SPECIES_NONE 0\n#define SPECIES_SHEDINJA 303\n#define ITEM_NONE 0\n#define ITEM_POTION 13\n\
+         #define MAX_LEVEL 100\n#define MAX_MON_MOVES 4\n",
+        "include/constants/x.h",
+    );
+    let mut fams = std::collections::BTreeMap::new();
+    let resolve = |f: &str, _: usize| Some(format!("{f}2"));
+    keyed_families(&defs, &[], &k, resolve, &mut fams);
+    assert_eq!(fams["SPECIES"].keyed, ["GetMonData2:1:11"]);
+    assert_eq!(fams["ITEM"].keyed, ["GetMonData2:1:12"]);
+    // MAX_LEVEL's MAX is a bound word: maxima of many things, no family.
+    assert!(!fams.contains_key("MAX"));
+    let text = format!(
+        "[map]\nrom_sha1 = \"00\"\n[functions]\n0x08000101 = {{ name = \"GetMonData2\", proto = \"u32 GetMonData3(struct Pokemon *mon, s32 field, u8 *data)\" }}\n{}",
+        toml(&fams)
+    );
+    let m = codegen::names::SourceMap::from_texts("00", &[&text]).unwrap();
+    assert_eq!(
+        m.values["SPECIES"].keyed,
+        [("GetMonData2".to_string(), 1, 11)]
+    );
+    assert_eq!(
+        m.typed.values_of_keyed(0x0800_0101, 1, 11).unwrap()[&303],
+        "SPECIES_SHEDINJA"
+    );
+    assert!(
+        m.typed
+            .values_of_keyed(0x0800_0101, 1, 12)
+            .unwrap()
+            .contains_key(&13)
+    );
+    assert_eq!(
+        m.typed
+            .keyed_regs(0x0800_0101)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [1]
+    );
+}
