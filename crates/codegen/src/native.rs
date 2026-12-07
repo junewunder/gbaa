@@ -6065,7 +6065,9 @@ impl FnPrinter<'_, '_> {
             }
         });
         let ints = self.c_ints();
-        let (text, n, moved) = ref_binds::bind_in(&s[head..], after, keep, &ints);
+        let types = self.holes.fields.as_deref().map(|m| &m.types);
+        let size = |t: &str| types?.printed_size(t);
+        let (text, n, moved) = ref_binds::bind_in(&s[head..], after, keep, &ints, &size);
         if n == ref_binds::Bound::default() {
             return;
         }
