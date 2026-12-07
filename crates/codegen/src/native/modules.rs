@@ -97,7 +97,7 @@ pub fn rename(text: &str, i: usize) -> String {
 /// The files of `src/` that aren't modules of lifted functions: the root,
 /// `FNS`, the game's text and the per-function check's driver. A source
 /// file's module never takes one of these names ([`module_names`]).
-pub const NOT_MODULES: [&str; 4] = ["main", "fns", "text", "fn_check"];
+pub const NOT_MODULES: [&str; 5] = ["main", "fns", "text", "fn_check", "helpers"];
 
 /// Whether `f` (a name under src/) is a module of lifted functions.
 pub fn is_module(f: &str) -> bool {
@@ -108,7 +108,7 @@ pub fn is_module(f: &str) -> bool {
 /// Names a source module can't take besides [`NOT_MODULES`]: Rust's
 /// keywords, the crates and paths the code names, and `lib` (Cargo takes
 /// `src/lib.rs` for a library's root).
-const RESERVED: &[&str] = &[
+pub(crate) const RESERVED: &[&str] = &[
     "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
     "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
     "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use",

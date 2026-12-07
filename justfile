@@ -908,6 +908,9 @@ lift rom out="" *flags:
     # A game's holes file is game-derived, so it lives in the private mods/<name>/.
     if [ -f "holes/$name.toml" ]; then holes=(--holes "holes/$name.toml")
     elif [ -f "mods/$name/holes.toml" ]; then holes=(--holes "mods/$name/holes.toml"); fi
+    # Its helpers declared by example (native/lift-helper-match); a game's are private too.
+    if [ -f "helpers/$name.toml" ]; then holes+=(--helpers "helpers/$name.toml")
+    elif [ -f "mods/$name/helpers.toml" ]; then holes+=(--helpers "mods/$name/helpers.toml"); fi
     # A commercial game's bars (its lift-check table's, private too): mods/<name>/bars.toml.
     bars=()
     if [ -f "mods/$name/bars.toml" ] && [[ " $* " != *" --bars "* ]]; then bars=(--bars "mods/$name/bars.toml"); fi
@@ -938,6 +941,9 @@ lift-find rom field *flags:
     holes=()
     if [ -f "holes/$name.toml" ]; then holes=(--holes "holes/$name.toml")
     elif [ -f "mods/$name/holes.toml" ]; then holes=(--holes "mods/$name/holes.toml"); fi
+    # Its helpers declared by example (native/lift-helper-match); a game's are private too.
+    if [ -f "helpers/$name.toml" ]; then holes+=(--helpers "helpers/$name.toml")
+    elif [ -f "mods/$name/helpers.toml" ]; then holes+=(--helpers "mods/$name/helpers.toml"); fi
     {{lock}} cargo build -q --release -p codegen --bin gbaa-lift
     {{cap}} MemoryMax=4G target/release/gbaa-lift "$rom" --find "$field" "${holes[@]}" "$@"
 
@@ -964,6 +970,9 @@ fn-check rom *flags:
     holes=()
     if [ -f "holes/$name.toml" ]; then holes=(--holes "holes/$name.toml")
     elif [ -f "mods/$name/holes.toml" ]; then holes=(--holes "mods/$name/holes.toml"); fi
+    # Its helpers declared by example (native/lift-helper-match); a game's are private too.
+    if [ -f "helpers/$name.toml" ]; then holes+=(--helpers "helpers/$name.toml")
+    elif [ -f "mods/$name/helpers.toml" ]; then holes+=(--helpers "mods/$name/helpers.toml"); fi
     {{lock}} cargo build -q --release -p codegen --bin gbaa-lift
     mkdir -p "$out"
     {{cap}} MemoryMax=4G target/release/gbaa-lift "$rom" "$out" --name "fn-check-$name" "${holes[@]}" "${args[@]}" > "$out.lift.txt" || { tail -5 "$out.lift.txt"; exit 1; }
@@ -1004,6 +1013,9 @@ lift-mod-run rom dir route *flags:
     holes=()
     if [ -f "holes/$name.toml" ]; then holes=(--holes "holes/$name.toml")
     elif [ -f "mods/$name/holes.toml" ]; then holes=(--holes "mods/$name/holes.toml"); fi
+    # Its helpers declared by example (native/lift-helper-match); a game's are private too.
+    if [ -f "helpers/$name.toml" ]; then holes+=(--helpers "helpers/$name.toml")
+    elif [ -f "mods/$name/helpers.toml" ]; then holes+=(--helpers "mods/$name/helpers.toml"); fi
     out=out/lift-mod-run-$name
     mkdir -p "$out"
     {{lock}} cargo build -q --release -p codegen --bin gbaa-lift

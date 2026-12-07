@@ -1,7 +1,7 @@
 //! `gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE]
 //! [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT]
-//! [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY]
-//! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--copies N] [--holes-only [--flow]]
+//! [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--patches-ignored] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY]
+//! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]]
 //! [--fn-check KEY]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N]
 //! [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...]`,
 //! or `gbaa-lift ROM --find FIELD [FLAGS]`:
@@ -87,7 +87,11 @@
 //! `agb/native-takes` (unit `native/taker-test-program`); `--gives-kept`
 //! leaves a caller's r4-r11 as they were after a call of a function that
 //! gives them back, as stage A first did, which the native check must
-//! catch on `agb/native-gives` (unit `native/lift-gives`); `--plant-slot=AT`
+//! catch on `agb/native-gives` (unit `native/lift-gives`);
+//! `--patches-ignored` runs a RAM copy the code patches as its ROM bytes,
+//! with no run to see the patches (`codegen::patches`), as stage A first
+//! did, which the native check must catch on `agb/native-patched-loop`
+//! (unit `native/lift-patched-iwram-loops`); `--plant-slot=AT`
 //! makes the store of the instruction at AT, which must be to a stack slot
 //! printed as a Rust local, store its value plus one, which the native
 //! check must catch on `agb/native-frame-locals` (unit
@@ -133,6 +137,24 @@
 //! caller's frame's bytes, as before unit `readable/lift-stack-args`; the
 //! lift passes a direct callee that only loads them each as a parameter
 //! (`saN`, N its offset from the callee's entry sp).
+//!
+//! `--helpers FILE` reads the helpers declared by example in FILE's
+//! `[[helper]]`s (`codegen::native::helpers`; native/lift-helper-match):
+//! each prints once in `helpers.rs`, its body the region at its `like`
+//! site, and every region alike it prints as its call; the report lists
+//! the calls, the near misses and the matches left. A helper refused (its
+//! name, its params, a region that isn't a function) is a hard hole. `just
+//! lift` and lift-check pass `helpers/<name>.toml` (a game's
+//! `mods/<name>/helpers.toml`) where there is one. `--plant-helper` makes
+//! each body wrong, which the native check must catch.
+//!
+//! Generated helpers (readable/lift-helper-auto): every pure region
+//! repeated past the bar of `crates/codegen/lift-check.toml`'s
+//! `[generated_helpers]` (`min_ops`, `min_sites`; read from the working
+//! directory, the repo root) prints once as a helper named by its shape,
+//! `h_<hash>`, and a call at every exact match, as a declared one does; a
+//! `[[helper]]` of the same region names it instead.
+//! `--no-generated-helpers` makes none.
 //!
 //! `--no-for-loops` prints every structured loop as a `loop`, as stage A
 //! first did; the lift prints a counted loop as a `for` over its range: of
@@ -244,7 +266,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
         eprintln!(
-            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
+            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
         );
         ExitCode::FAILURE
     };
@@ -260,12 +282,15 @@ fn main() -> ExitCode {
     let (mut drop, mut plant, mut tail, mut irq_at_waits) = (None, None, false, false);
     let (mut ime_at_waits, mut takes_zeroed, mut keep_dead) = (false, false, false);
     let mut gives_kept = false;
+    let mut patches_ignored = false;
     let mut keep_temps = false;
     let mut no_field_types = false;
     let mut no_local_names = false;
     let mut no_data_names = false;
     let mut no_for_loops = false;
     let mut no_stack_params = false;
+    let (mut helpers_file, mut plant_helper): (Option<PathBuf>, bool) = (None, false);
+    let mut no_generated_helpers = false;
     let mut no_let_names = false;
     let mut no_ref_binds = false;
     let mut no_reg_split = false;
@@ -302,6 +327,10 @@ fn main() -> ExitCode {
         }
         if a == "--takes-zeroed" {
             takes_zeroed = true;
+            continue;
+        }
+        if a == "--patches-ignored" {
+            patches_ignored = true;
             continue;
         }
         if a == "--gives-kept" {
@@ -342,6 +371,14 @@ fn main() -> ExitCode {
         }
         if a == "--no-prototype-shapes" {
             no_proto_shapes = true;
+            continue;
+        }
+        if a == "--plant-helper" {
+            plant_helper = true;
+            continue;
+        }
+        if a == "--no-generated-helpers" {
+            no_generated_helpers = true;
             continue;
         }
         if a == "--no-stack-params" {
@@ -421,6 +458,7 @@ fn main() -> ExitCode {
         match (a.as_str(), it.next()) {
             ("--name", Some(n)) => name = Some(n.clone()),
             ("--holes", Some(f)) => holes = Some(PathBuf::from(f)),
+            ("--helpers", Some(f)) => helpers_file = Some(PathBuf::from(f)),
             ("--bars", Some(f)) => bars = Some(PathBuf::from(f)),
             ("--names", Some(d)) => names.push(PathBuf::from(d)),
             ("--layout", Some(l)) if l == "guest" => {
@@ -563,6 +601,34 @@ fn main() -> ExitCode {
         eprintln!("gbaa-lift: --drop-standin {k:#010x}: the holes file has no stand-in for it");
         return ExitCode::FAILURE;
     }
+    if let Some(p) = &helpers_file {
+        match std::fs::read_to_string(p)
+            .map_err(|e| e.to_string())
+            .and_then(|t| codegen::native::helpers::parse(&t))
+        {
+            Ok(h) => holes.helpers = h,
+            Err(e) => {
+                eprintln!("gbaa-lift: {}: {e}", p.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    holes.plant_helper = plant_helper;
+    // The generated helpers' bar (readable/lift-helper-auto), from the
+    // lift check's file: a lift outside the repo makes none.
+    let bar_file = Path::new(codegen::native::lift_check::FILE);
+    if !no_generated_helpers && bar_file.exists() {
+        match std::fs::read_to_string(bar_file)
+            .map_err(|e| e.to_string())
+            .and_then(|t| codegen::native::helpers::Bar::parse(&t))
+        {
+            Ok(b) => holes.generated_helpers = b,
+            Err(e) => {
+                eprintln!("gbaa-lift: {}: {e}", bar_file.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     holes.plant = plant;
     holes.plant_reference = plant_reference;
     // A packed layout's RAM isn't the guest's bytes, nor is a dense
@@ -576,6 +642,7 @@ fn main() -> ExitCode {
     holes.irq_at_waits = irq_at_waits;
     holes.ime_at_waits = ime_at_waits;
     holes.takes_zeroed = takes_zeroed;
+    holes.patches_ignored = patches_ignored;
     holes.gives_kept = gives_kept;
     holes.keep_dead_writes = keep_dead;
     holes.keep_temps = keep_temps;

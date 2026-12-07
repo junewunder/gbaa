@@ -47,13 +47,6 @@ use std::fmt::Write;
 /// Regions smaller than this many ops aren't counted: one op is no helper.
 pub const MIN_SIZE: usize = 2;
 
-/// The most values a region's text visits (a value used twice is visited
-/// twice: the text is a tree) before the region is left out. A DAG of
-/// values each used twice, as an unrolled division's 32 rounds of
-/// `adcs`/`adc` are, would otherwise print as 2^32 nodes; a region this
-/// big is no helper candidate.
-pub const MAX_VISITS: usize = 4096;
-
 /// A region's normal form and its size.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Form {
@@ -158,7 +151,7 @@ impl Count {
 }
 
 /// Whether `op` may be inside a region: a pure op, or an unguarded load.
-fn inside(i: &Inst) -> bool {
+pub(crate) fn inside(i: &Inst) -> bool {
     match i.op {
         Op::Load { .. } => i.guard.is_none(),
         op => matches!(
@@ -200,7 +193,7 @@ fn barrier(op: &Op) -> bool {
 
 /// Each inst's barrier epoch and the guest address of the instruction it
 /// belongs to (the last `Insn` at or before it; 0 before the first).
-fn positions(insts: &[Inst]) -> (Vec<u32>, Vec<u32>) {
+pub(crate) fn positions(insts: &[Inst]) -> (Vec<u32>, Vec<u32>) {
     let (mut epoch, mut at) = (0, 0);
     let mut epochs = Vec::with_capacity(insts.len());
     let mut ats = Vec::with_capacity(insts.len());
@@ -238,12 +231,18 @@ struct Norm<'a> {
     /// Values taken as inputs though they could be part of it.
     cut: HashSet<usize>,
     first: u32,
-    /// The values visited so far ([`MAX_VISITS`]).
-    visits: usize,
-    /// Whether it went past [`MAX_VISITS`]: its text is cut short and the
-    /// region isn't counted.
-    over: bool,
+    /// The values written out so far ([`MAX_STEPS`]).
+    steps: usize,
 }
+
+/// The most values one region's text writes out, a value used twice
+/// written twice: past it, each further value is an input. A tree is a
+/// DAG printed as a tree, so one whose values each feed two others
+/// doubles at each step: a block of patched instructions
+/// ([`crate::patches`]) chains a `select` per version of each, and
+/// Imperium's mixer ran out of memory writing one
+/// (native/lift-patched-iwram-loops). No clone is that big.
+const MAX_STEPS: usize = 4096;
 
 impl<'a> Norm<'a> {
     fn new(insts: &'a [Inst], epochs: &'a [u32], ats: &'a [u32], epoch: u32) -> Self {
@@ -259,8 +258,7 @@ impl<'a> Norm<'a> {
             seen: BTreeSet::new(),
             cut: HashSet::new(),
             first: u32::MAX,
-            visits: 0,
-            over: false,
+            steps: 0,
         }
     }
 
@@ -377,15 +375,9 @@ impl<'a> Norm<'a> {
     }
 
     fn text(&mut self, v: ValueId) -> String {
-        self.visits += 1;
-        if self.visits > MAX_VISITS {
-            self.over = true;
-        }
-        if self.over {
-            return String::new();
-        }
         let i = v.index();
-        if !self.joins(i) {
+        self.steps += 1;
+        if !self.joins(i) || self.steps > MAX_STEPS {
             return self.input(i);
         }
         let op = self.insts[i].op;
@@ -579,7 +571,7 @@ pub fn trees(insts: &[Inst], dead: &[bool]) -> Vec<(Form, u32)> {
     for (i, epoch) in roots {
         let mut n = Norm::new(insts, &epochs, &ats, epoch);
         let text = n.text(ValueId(i as u32));
-        if !n.ops.is_empty() && !n.over {
+        if !n.ops.is_empty() {
             out.push((n.form(text), n.first));
         }
     }
@@ -720,9 +712,7 @@ where
             fall: fall.map(|fa| (fa, ev)),
             inline: ev,
         };
-        let Some((form, at, parts)) = d.form(&HashSet::new()) else {
-            continue;
-        };
+        let (form, at, parts) = d.form(&HashSet::new());
         out.push((form.clone(), at));
         // Its core: what two of its parts (the condition and the arms)
         // share of the head, as inputs. Katam's lookup of `gCurTask`'s
@@ -738,11 +728,11 @@ where
             .filter(|&(_, c)| c >= 2)
             .map(|(i, _)| i)
             .collect();
-        if !cut.is_empty()
-            && let Some((core, _, _)) = d.form(&cut)
-            && core != form
-        {
-            out.push((core, at));
+        if !cut.is_empty() {
+            let (core, _, _) = d.form(&cut);
+            if core != form {
+                out.push((core, at));
+            }
         }
     }
     out
@@ -765,49 +755,41 @@ struct Diamond<'a> {
 impl Diamond<'_> {
     /// Its form with the head's values `cut` taken as inputs, its first
     /// guest address, and the head's values each part (the condition,
-    /// the taken arm, the else arm) reads. None if a part's text went past
-    /// [`MAX_VISITS`].
-    fn form(&self, cut: &HashSet<usize>) -> Option<(Form, u32, [BTreeSet<usize>; 3])> {
+    /// the taken arm, the else arm) reads.
+    fn form(&self, cut: &HashSet<usize>) -> (Form, u32, [BTreeSet<usize>; 3]) {
         let (epochs, ats) = positions(self.insts);
         let mut n = Norm::new(self.insts, &epochs, &ats, epochs[self.side]);
         n.cut = cut.clone();
         let cond = n.text(self.g);
         let cond_seen = std::mem::take(&mut n.seen);
-        let (then, ts) = self.arm(self.taken.0, self.taken.1, &mut n, self.side)?;
+        let (then, ts) = self.arm(self.taken.0, self.taken.1, &mut n, self.side);
         let then_seen = std::mem::take(&mut n.seen);
         let (els, es) = match self.fall {
             // The rest of the head is counted in its own ops.
             None => (n.text(self.inline), 0),
-            Some((fa, ev)) => self.arm(fa, ev, &mut n, self.end)?,
+            Some((fa, ev)) => self.arm(fa, ev, &mut n, self.end),
         };
         let else_seen = std::mem::take(&mut n.seen);
-        if n.over {
-            return None;
-        }
-        Some((
+        (
             Form {
                 text: format!("if({cond}, {then}, {els})"),
                 size: n.ops.len() + ts + es + 1,
             },
             n.first.min(ats[self.side]),
             [cond_seen, then_seen, else_seen],
-        ))
+        )
     }
 
     /// An arm in a block of its own, `a`, writing `v`: its text and ops,
     /// with each register it reads the head's value of it at inst `at`,
-    /// rendered by `n`, the head's. None if its text went past
-    /// [`MAX_VISITS`].
-    fn arm(&self, a: &GBlock, v: ValueId, n: &mut Norm, at: usize) -> Option<(String, usize)> {
+    /// rendered by `n`, the head's.
+    fn arm(&self, a: &GBlock, v: ValueId, n: &mut Norm, at: usize) -> (String, usize) {
         let insts = &a.block.insts;
         let (e, s) = positions(insts);
         let epoch = *e.last().unwrap_or(&0);
         // First which registers it reads, then the head's values of them.
         let mut probe = Norm::new(insts, &e, &s, epoch);
         probe.text(v);
-        if probe.over {
-            return None;
-        }
         let mut read: Vec<(usize, Reg)> = probe
             .inputs
             .iter()
@@ -828,7 +810,7 @@ impl Diamond<'_> {
         m.next_input = n.next_input;
         let t = m.text(v);
         n.next_input = m.next_input;
-        (!m.over).then_some((t, m.ops.len()))
+        (t, m.ops.len())
     }
 }
 
@@ -941,19 +923,6 @@ mod tests {
         assert_eq!(a[0].0.text, "add(lsl(ld16(add(a0, 0x6)), 0x2), 0x2000000)");
         assert_eq!(a[0].0.size, 4);
         assert_eq!(a[0].1, 0x100);
-    }
-
-    #[test]
-    fn a_tree_past_the_visit_bound_is_left_out() {
-        // x1 = x0 ^ x0, x2 = x1 ^ x1, … 40 times, as an unrolled division's
-        // rounds use each value twice: 2^40 nodes as a tree. It must end
-        // at once and count nothing.
-        let mut insts = vec![i(Op::Insn(0x100)), i(Op::GetReg(Reg(0)))];
-        for k in 1..=40 {
-            insts.push(i(Op::Bin(BinOp::Xor, v(k), v(k))));
-        }
-        insts.push(i(Op::SetReg(Reg(1), v(41))));
-        assert!(trees(&insts, &[]).is_empty());
     }
 
     #[test]
