@@ -237,6 +237,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-07T06:21:16Z",
+          "by": "2c4a9dad",
+          "text": "Measured at 435f9b4d; ec4517f6 is the same tree (message amended). Left: diamonds aren't generated (trees only); bodies print loads' rotates verbatim, so small programs' lines rise; lift-check ran on 7 rows, not all (every agb row shares one helper)."
+        },
+        {
           "at": "2026-12-07T05:23:21Z",
           "by": "a3b69e17",
           "text": "Reuse codegen::native::helpers: region() gives each value's exact normal form; Pattern/HelperTexts + FnPrinter::helper_sites print calls. Generated helpers can feed Pattern without a Spec's like. Trees only; diamonds not matched yet."
