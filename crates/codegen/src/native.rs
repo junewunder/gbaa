@@ -12232,7 +12232,9 @@ impl FnPrinter<'_, '_> {
 
     /// The family a reload of a frame slot takes (an enum parameter
     /// spilled to the stack and read back at the switch): the load at inst
-    /// `i` of block `b` reaches its own frame's slot exactly, a slot no
+    /// `i` of block `b` reaches its own frame's slot exactly, and those
+    /// bytes are a parameter's home by the DWARF
+    /// ([`FnPrinter::param_home_family`]); or the slot is one no
     /// callee reaches ([`FnPrinter::slot_kept`]), and every store into the
     /// function's frame
     /// that touches those bytes writes them from the same offset, as wide
@@ -12243,6 +12245,9 @@ impl FnPrinter<'_, '_> {
         let frame::Place::Exact(o, n) = *fr.places.get(&(b, i))? else {
             return None;
         };
+        if let Some(fam) = self.param_home_family(b, o, n) {
+            return Some(fam);
+        }
         if o + i32::from(n) > 0 || !self.slot_kept(fr, o, n)? {
             return None;
         }
@@ -12282,6 +12287,51 @@ impl FnPrinter<'_, '_> {
             fam = fam.meet(self.family_of(sb, insts, v, seen));
         }
         Some(fam)
+    }
+
+    /// The family of the parameter whose stack home, the DWARF says,
+    /// starts frame bytes `o..o + n` and fits in them where block `b`
+    /// reads them (agbcc spills a `u8` parameter it reads after calls as
+    /// a word, `str r1, [sp, #4]`): its argument register's
+    /// ([`crate::types::Types::values_of_arg`]), whatever else is stored
+    /// there (`fontId = str[i]` in a font change) or however its slot
+    /// escapes. The bytes are that C variable, so its cases are its
+    /// type's names. `None`: no such parameter, or another variable
+    /// shares the bytes.
+    fn param_home_family(&self, b: u32, o: i32, n: u8) -> Option<Fam> {
+        let map = self.holes.dwarf.as_deref()?;
+        let vars = map.locals.get(&self.f.entry)?;
+        let entry = self.f.blocks.get(&self.f.entry)?;
+        let base = crate::dwarf::prologue_sp(&entry.block.insts)?;
+        let types = self.holes.types.as_deref().or(self.holes.values.as_deref());
+        let size = |c: Option<&str>| {
+            c.and_then(|c| Some(types?.size(&types?.of_c(c)?) as i32))
+                .filter(|&z| z > 0)
+                .unwrap_or(4)
+        };
+        let (lo, hi) = (o, o + i32::from(n));
+        let mut home = None;
+        for l in vars {
+            let crate::names::Home::Slot(k) = l.home else {
+                continue;
+            };
+            let (a, z) = (base + k, base + k + size(l.ty.as_deref()));
+            if z <= lo || hi <= a || !(l.from <= b && b < l.to) {
+                continue;
+            }
+            if home.is_some() || !l.param || a != lo || z > hi {
+                return None;
+            }
+            home = Some(l);
+        }
+        let ident = map.local_ident(&home?.name)?;
+        let values = self.holes.values.as_deref()?;
+        let r = values
+            .proto_of(self.f.entry)?
+            .args
+            .iter()
+            .position(|a| a.as_ref().is_some_and(|(id, _)| *id == ident))?;
+        values.values_of_arg(self.f.entry, r).cloned().map(Fam::One)
     }
 
     /// Whether no callee reaches bytes `o..o + n` of `fr`, a frame slot

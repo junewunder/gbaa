@@ -45,3 +45,6 @@ What readable/register-split learned (quack, 2026-11-29).
   frame.rs's rule (an address passed below it makes every slot above escape): check the lent objects too.
 - **No single-function lift**: an Emerald lift (20 min, `--mem 6G`) is the debug loop; a throwaway
   `eprintln!` keyed on an env var and the function's entry (`self.f.entry | 1`) saves a second guess.
+- **A spilled parameter's DWARF home** (`slot = k` in `[locals]`, plus `dwarf::prologue_sp` for the frame offset)
+  names a slot's family outright (readable/switch-spilled-escaping-slot): a meet over its stores fails on any
+  reassignment (`fontId = str[i]`), and agbcc spills a `u8` as a word, so the variable fits *inside* the access.
