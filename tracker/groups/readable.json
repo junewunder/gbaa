@@ -839,26 +839,12 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 100,
-      "record": {
-        "state": "done",
-        "by": "caf676a2",
-        "at": "2026-12-07T10:52:12Z",
-        "evidence": "Measured on merged head 8c99de16 vs main d41fa8e9 (main's lifter in its own worktree, same names maps), pret-score: unnamed_numbers Emerald 34878->34604, Metroid (held out) 22159->22037; casts +46/+82. Both native routes pass on the head lift: Metroid 2700 frames and Emerald 5400 frames, 0 differences, audio same. just check passes at 8c99de16.",
-        "branch": "unit/readable/constants-by-name",
-        "host": "quack",
-        "landing": {
-          "at": "2026-12-07T10:52:12Z",
-          "by": "caf676a2",
-          "host": "quack",
-          "pid": 186198,
-          "start": "44188676",
-          "beats": true,
-          "session": "caf676a2-e622-4a2d-b3bf-6b6c7ea55022",
-          "lane": "quack/2"
-        },
-        "pushed": true
-      },
       "notes": [
+        {
+          "at": "2026-12-07T11:17:43Z",
+          "by": "manual",
+          "text": "The loop's review asked for fixes before landing (all on the card): - crates/codegen/src/native.rs:13196 (and types.rs:354/396): the card asks for compares, returns, assignments and match arms to print named constants, and gives the examples \"GetGender's 0xfe/0 returns are MON_F…"
+        },
         {
           "at": "2026-12-07T09:34:25Z",
           "by": "d0e1aa66",
@@ -868,13 +854,24 @@
           "at": "2026-12-07T09:34:16Z",
           "by": "d0e1aa66",
           "text": "Code done, committed (fdff8f75, main merged 15b0c98f). Pre-merge vs 7993d214: unnamed_numbers Emerald 35544->35270, Metroid 22430->22308; casts +45/+82 (named narrow/signed compares). Left: pret-score main vs head, both native routes, just check, on the merged head."
-        },
-        {
-          "at": "2026-12-06T21:11:22Z",
-          "by": "3adc6a35",
-          "text": "From {unit:readable/switch-case-names}: 3 Emerald switches on #define-valued bitfields still print numbers: SetNamesAndTextSpeed (optionsTextSpeed:3, OPTIONS_TEXT_SPEED_*), ApprenticeGetQuestion (questionId:2), union_room's activity. The bitfield read is untyped (v15)."
         }
       ],
+      "review": {
+        "fixes": 1,
+        "at": "2026-12-07T11:17:43Z",
+        "findings": "- crates/codegen/src/native.rs:13196 (and types.rs:354/396): the card asks for compares, returns, assignments and match arms to print named constants, and gives the examples \"GetGender's 0xfe/0 returns are MON_FEMALE/MON_MALE\" and \"TrySelectRibbonUp's 0x19/9/0x1b\". The new `rets`/`ret_values` data is only read in `family_in`, so it only names constants where a caller compares that call's result. The function's own `return` still prints a number: nothing in the printer looks up `values_of_ret(self.f.entry)` when it prints the constant left in r0 at a return. Assignments of a constant to a value with a known family (other than the existing field/global stores) aren't covered either. Fix: when the printer prints a function's return value and r0 holds a constant, name it from `values_of_ret(self.f.entry)` through `value_name`, as `arg_reg` does for arguments. Name a constant stored to a frame slot or register whose family is known in the same way. Check that GetGender's lift prints `MON_FEMALE`/`MON_MALE` in its `return`s. Then re-measure `unnamed_numbers` on Emerald and Metroid, and re-run both native routes. If returns were left out on purpose, the card should say so, or that part should be split into its own unit, rather than recording the unit as done.",
+        "sent": {
+          "evidence": "Measured on merged head 8c99de16 vs main d41fa8e9 (main's lifter in its own worktree, same names maps), pret-score: unnamed_numbers Emerald 34878->34604, Metroid (held out) 22159->22037; casts +46/+82. Both native routes pass on the head lift: Metroid 2700 frames and Emerald 5400 frames, 0 differences, audio same. just check passes at 8c99de16.",
+          "by": "caf676a2",
+          "host": "quack",
+          "branch": "unit/readable/constants-by-name",
+          "change": "d556229ebb68e0c4cb7517b5240fccd3d987bd06"
+        },
+        "read": {
+          "commit": "10d4d216c96a769851222d6695075723c0216a55",
+          "evidence": "Measured on merged head 8c99de16 vs main d41fa8e9 (main's lifter in its own worktree, same names maps), pret-score: unnamed_numbers Emerald 34878->34604, Metroid (held out) 22159->22037; casts +46/+82. Both native routes pass on the head lift: Metroid 2700 frames and Emerald 5400 frames, 0 differences, audio same. just check passes at 8c99de16."
+        }
+      },
       "round": "2026-12-07T07:27:53Z"
     },
     {
