@@ -81,6 +81,8 @@ pub struct Game {
     /// them (hand-written code sharing its caller's registers): its
     /// returns set it, the direct call takes them (`native/lift-gives`).
     pub gave: [u32; 8],
+    /// N, Z, C and V as a function that gives them back left them (`native::flag_gives`).
+    pub gave_f: [bool; 4],
     /// The tasks a game's task switcher runs ([`task_resume`]).
     pub tasks: Tasks,
     /// Where a `SoftReset` restarts the program ([`soft_reset`]), while
@@ -187,6 +189,7 @@ impl Game {
             spsr: 0,
             lr: RET,
             gave: [0; 8],
+            gave_f: [false; 4],
             tasks: Tasks::default(),
             reset: None,
             bios_latch: runtime::bus::BIOS_LATCH_AFTER_BOOT,
