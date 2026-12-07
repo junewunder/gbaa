@@ -585,18 +585,22 @@
       "uses": ["heavy"],
       "minMinutes": 60,
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "7129892d",
-        "session": "7129892d-7337-4015-b9eb-8e0c37c73bcd",
-        "host": "quack",
-        "pid": 186699,
-        "start": "44189178",
-        "at": "2026-12-07T01:45:08Z",
+        "at": "2026-12-07T02:22:31Z",
+        "evidence": "At merged tip 4d9e82fb (main 43817f36 merged): just check passes; native route checks pass, Metroid 2700 frames and Emerald 5400 frames, 0 differences. Emerald lift: HandleEndTurn_BattleWon matches r0.wrapping_add(0x3) with TRAINER_CLASS_* arms, AbilityBattleEffects wrapping_add(0x7) with ABILITY_LIMBER etc., TryPutFrontierTVShowOnAir wrapping_add(0x1) with FRONTIER_SHOW_*. Metroid named arms: main's lifter (worktree at 43817f36) 243, branch 302; no source file has fewer.",
         "branch": "unit/readable/table-offset-other-block",
-        "resumed": "14ab2075",
-        "prevSession": "14ab2075-284a-42c3-9cbd-8f99986c37bd",
-        "pushed": true,
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T02:22:31Z",
+          "by": "7129892d",
+          "host": "quack",
+          "pid": 186699,
+          "start": "44189178",
+          "beats": true,
+          "session": "7129892d-7337-4015-b9eb-8e0c37c73bcd",
+          "lane": "quack/3"
+        }
       },
       "notes": [
         {
