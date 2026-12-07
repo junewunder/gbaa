@@ -4912,3 +4912,4 @@
 {"at":"2026-12-07T01:59:48Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"native/lift-mod-run-ram-field","text":"lift-mod-run names the first RAM field the mod changes: on main"}
 {"at":"2026-12-07T01:59:54Z","actor":"loop","tag":"8080b096","host":"quack","cmd":"claim","id":"readable/score-new-kinds","text":"pret-score counts the new kinds of leftover: claimed"}
 {"at":"2026-12-07T02:22:31Z","actor":"loop","tag":"7129892d","host":"quack","cmd":"done","id":"readable/table-offset-other-block","text":"A table indexed off the compare's block matches on the value: done"}
+{"at":"2026-12-07T02:23:19Z","actor":"loop","tag":"8080b096","host":"quack","cmd":"done","id":"readable/score-new-kinds","text":"pret-score counts the new kinds of leftover: done"}

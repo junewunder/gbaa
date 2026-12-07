@@ -666,15 +666,22 @@
       "uses": ["heavy"],
       "minMinutes": 180,
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "8080b096",
-        "session": "8080b096-720f-40cf-ad86-c37edfbc9f46",
-        "host": "quack",
-        "pid": 185731,
-        "start": "44188158",
-        "at": "2026-12-07T01:59:54Z",
+        "at": "2026-12-07T02:23:19Z",
+        "evidence": "At 683b47cd (origin/main merged: already up to date, nothing changed), on the lifts in out/lift-{emerald,metroid}: pret-score prints 7 new kinds for both games, lift-C totals Emerald (14536 fns) / Metroid (2546): decl_then_assign 55858/13390, reg_params 10617/1101, stack_slots 9437/934 (split out of raw_addr, now 15577/6987 with ROM_ blob indexing and Ref::<[u8;N]> byte views added), names_off_line 9325/1972, unnamed_numbers 34071/22451, code_addr_values 8072/529, compiler_shapes 3528/1563; summary.toml and table carry them. A unit test per kind on a small Rust/C pair (22 pret-score tests pass). Spot checks on Emerald: CalculateMonStats names_off_line flags hp_ev and hpIV off their lines, reg_params 3 (a0 + (u32,u32) for void); Task_AnimateCardFlipUp flags cardTop/cardHeight at trainer_card.c:1771. Rules were read on Emerald only. just check passes at 683b47cd.",
         "branch": "unit/readable/score-new-kinds",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T02:23:19Z",
+          "by": "8080b096",
+          "host": "quack",
+          "pid": 185731,
+          "start": "44188158",
+          "beats": true,
+          "session": "8080b096-720f-40cf-ad86-c37edfbc9f46",
+          "lane": "quack/1"
+        }
       },
       "round": "2026-12-07T01:59:54Z"
     },
