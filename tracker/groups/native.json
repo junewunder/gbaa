@@ -6127,6 +6127,13 @@
         "branch": "unit/native/lift-patched-iwram-loops",
         "beats": true
       },
+      "notes": [
+        {
+          "at": "2026-12-07T01:53:46Z",
+          "by": "5b4dc16f",
+          "text": "Imperium OOMs (5G, 9G) were this branch's: eu-stack showed clones::Norm::text writing a DAG as a tree, exponential over the patched slots' selects. Capped at 4096 values a region (606e44b0); holes-only then 179 s, 0.5G. WarioWare's OOM on main has no patched code: another cause."
+        }
+      ],
       "round": "2026-12-07T00:03:37Z"
     },
     {
