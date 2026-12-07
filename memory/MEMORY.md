@@ -20,6 +20,7 @@ Made from each file's frontmatter (`title`, `hook`, `open: true`) by `just memor
 - [mGBA's blending quirks (windows and sprites)](mgba-blend-quirks.md) — with the OBJ window on, mGBA brightens non-target sprites; semi sprites ignore the window's effect bit
 - [pokeemerald's DWARF (locals, types, lines) through gdb](pokeemerald-dwarf.md) — binutils 15.2 rejects agbcc's .debug_abbrev; Fedora gdb reads it (info scope, ptype, info line) (2026-10-26)
 - [RAM code the game patches, in the native lift](native-patched-code.md) — only Rogue and Imperium patch (50 slots each); eu-stack a lift that grows; GBAA_PATCH_SURVEY-style early exit to list sites (2026-12-06)
+- [Rewriting a function's IR before the lift's analyses see it](lift-ir-rewrites.md) — a fold that reads a block's entry register makes the summaries refuse its caller's prototype; check a game's metrics diff, not only its route
 - [Running Emerald's native route against a lift](emerald-native-route-run.md) — lift with forms ~60 min, play build ~15 min, route 2 min on sparkle; sparkle's mods lacked the [[garbage]] (2026-11-28)
 - [Running Metroid's native route against a lift variant](metroid-native-route-run.md) — lift, three builds and route-check --native in one long job: 6 min on quack (both games: 48 min on sparkle), so check a lifter change on a game
 - [SDL3's static build, and testing a window under gamescope](sdl-build-and-gamescope.md) — spotting SDL's X11 driver; gamescope in a lane needs WAYLAND_DISPLAY unset; cu type can overtake cu key

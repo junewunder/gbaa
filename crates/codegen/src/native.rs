@@ -248,6 +248,7 @@ pub mod first_stop;
 pub mod flag_gives;
 pub mod fn_check_names;
 pub mod fnref;
+pub mod fold;
 pub mod frame;
 pub mod globals;
 pub mod heap;
@@ -1121,6 +1122,58 @@ pub struct Lifted {
     pub clones: String,
 }
 
+/// Fold the diamonds whose select has a declared helper's text
+/// ([`fold`]; native/lift-task-struct): a `[[helper]]`'s `like` names a
+/// folded select's region (its whole tree or its core,
+/// [`helpers::regions_at`]) by its first instruction, and every diamond
+/// whose fold has one of those texts is folded. The rest stay as they
+/// are.
+fn fold_helper_diamonds(ctxs: &[(Ctx, u32)], built: &mut [Vec<Func>], specs: &[helpers::Spec]) {
+    let mut all: Vec<(usize, usize, Vec<fold::Fold>)> = Vec::new();
+    for (ci, ((ctx, _), funcs)) in ctxs.iter().zip(built.iter()).enumerate() {
+        for (fi, f) in funcs.iter().enumerate() {
+            let fs = fold::folds(ctx, f);
+            if !fs.is_empty() {
+                all.push((ci, fi, fs));
+            }
+        }
+    }
+    let texts_of = |d: &fold::Fold| -> Vec<(u32, usize, usize, String)> {
+        let insts = &d.block.block.insts;
+        let (epochs, ats) = clones::positions(insts);
+        d.selects
+            .iter()
+            .flat_map(|&s| helpers::regions_at(insts, &epochs, &ats, s))
+            .map(|r| (r.first, r.inputs.len(), r.ops(), r.text()))
+            .collect()
+    };
+    let mut texts: BTreeSet<String> = BTreeSet::new();
+    for spec in specs.iter().filter(|s| s.kind == "fn") {
+        for (_, _, fs) in &all {
+            for d in fs {
+                for (first, n, ops, t) in texts_of(d) {
+                    if first == spec.like
+                        && n == spec.params.len()
+                        && spec.ops.is_none_or(|o| o == ops)
+                    {
+                        texts.insert(t);
+                    }
+                }
+            }
+        }
+    }
+    if texts.is_empty() {
+        return;
+    }
+    for (ci, fi, fs) in all {
+        let keep: Vec<fold::Fold> = fs
+            .into_iter()
+            .filter(|d| texts_of(d).iter().any(|(_, _, _, t)| texts.contains(t)))
+            .collect();
+        fold::apply(&mut built[ci][fi], keep);
+    }
+}
+
 /// The literals of `funcs`' constant jumps (not calls) to a RAM
 /// address, by their address in `ctx`: a pc-relative load of the target
 /// in the jump's block, which no store there writes anywhere. Such a word
@@ -1472,6 +1525,12 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             .map(|(_, w)| w)
             .collect()
     };
+    // The diamonds a declared helper names, each folded into its head
+    // (native/lift-task-struct; [`fold`]): its region is then a tree the
+    // helpers' matcher takes.
+    if !holes.fn_ids_dense && !holes.helpers.is_empty() {
+        fold_helper_diamonds(&ctxs, &mut built, &holes.helpers);
+    }
     let first = Passing {
         pointed: Some(pointed),
         ..Passing::default()
@@ -10714,9 +10773,27 @@ impl FnPrinter<'_, '_> {
             if skip[i] || dead[i] {
                 continue;
             }
-            let Some(r) = helpers::region(insts, &epochs, &ats, i) else {
+            // A select's core (a folded diamond's, [`helpers::core_cut`])
+            // where the whole region isn't a helper's.
+            let all = helpers::regions_at(insts, &epochs, &ats, i);
+            let Some(mut r) = all.first().cloned() else {
                 continue;
             };
+            // A declared helper's (whole or core) before one made from the
+            // clone count (whole only).
+            let named = |c: &&helpers::Region, declared: bool| {
+                self.helper_texts
+                    .exact
+                    .get(&c.text())
+                    .is_some_and(|&n| self.helpers[n].generated.is_none() == declared)
+            };
+            if let Some(c) = all
+                .iter()
+                .find(|c| named(c, true))
+                .or_else(|| all.first().filter(|c| named(c, false)))
+            {
+                r = c.clone();
+            }
             let text = r.text();
             let Some(&n) = self.helper_texts.exact.get(&text) else {
                 if let Some(ns) = self.helper_texts.masked.get(&helpers::masked(&text)) {

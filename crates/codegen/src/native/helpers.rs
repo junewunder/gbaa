@@ -36,10 +36,18 @@
 //! loads with no store, PSR or user-bank write between them and the
 //! region's value (so the call, printed where the value is, reads what
 //! they read). It writes nothing and leaves nothing, so it is a function:
-//! `kind = "fn"`. A diamond (an if whose arms write one register,
-//! [`super::clones::diamonds`]) leaves its block and writes a register
-//! that lives on: `like` at one is refused, as is `kind = "macro"`, which
-//! no helper prints as yet.
+//! `kind = "fn"`. A diamond (an if whose arms only load and compute,
+//! [`super::clones::diamonds`]) leaves its block, so it is folded first
+//! where `like` names one ([`super::fold`], native/lift-task-struct):
+//! its arms join its head, each register they write a `Select` on the
+//! guard, and the select's region is a tree like any other, with the
+//! values its condition and an arm share taken as inputs too
+//! ([`core_cut`]), so katam's `TaskGetStructPtr` of `gCurTask` loaded in
+//! place is the same helper on the task. Every diamond whose fold has
+//! that text is folded; `ops` picks the select of the register the
+//! helper gives where the arms write several. A diamond the fold doesn't
+//! take is refused, as is `kind = "macro"`, which no helper prints as
+//! yet.
 //!
 //! A `body` of the helper's own prints in the region's place, unproven:
 //! `gbaa-lift --fn-check-helper NAME` tests it against the region at each
@@ -264,12 +272,15 @@ struct Walk<'a> {
     /// The insts printed as a `let` of their own (not one another's
     /// value, an add of 0).
     own: Vec<usize>,
+    /// Values taken as inputs though they could join ([`core_cut`]).
+    cut: &'a BTreeSet<usize>,
 }
 
 impl Walk<'_> {
     fn joins(&self, i: usize) -> bool {
         let inst = &self.insts[i];
         inside(inst)
+            && !self.cut.contains(&i)
             && (!matches!(inst.op, Op::Load { .. }) || self.epochs[i] == self.epoch)
             && (self.lets.len() < MAX_OPS
                 || matches!(inst.op, Op::Const(_) | Op::Pool(_) | Op::Bit(_)))
@@ -482,6 +493,69 @@ fn rotated_load(insts: &[Inst], i: usize) -> Option<[usize; 3]> {
 /// guest addresses `positions` gave): `None` unless `root` is an op a
 /// region takes, not a constant, and the region has two ops or more.
 pub fn region(insts: &[Inst], epochs: &[u32], ats: &[u32], root: usize) -> Option<Region> {
+    region_cut(insts, epochs, ats, root, &BTreeSet::new())
+}
+
+/// A select's core cut (a folded diamond's, [`super::fold`]): the values
+/// its condition and an arm both read, constants left out and those only
+/// another of them reads, as the clone count's diamond core takes them
+/// ([`super::clones::diamonds`]). Katam's lookup of `gCurTask`'s struct
+/// and of a task passed in are then one helper on the task. Empty for
+/// any other op.
+pub fn core_cut(insts: &[Inst], root: usize) -> BTreeSet<usize> {
+    let Op::Select { c, a, b } = insts[root].op else {
+        return BTreeSet::new();
+    };
+    let reach = |v: ValueId| {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![v.index()];
+        while let Some(i) = todo.pop() {
+            if inside(&insts[i]) && seen.insert(i) {
+                todo.extend(insts[i].op.operands().iter().map(|x| x.index()));
+            }
+        }
+        seen
+    };
+    let konst = |i: &usize| matches!(insts[*i].op, Op::Const(_) | Op::Pool(_) | Op::Bit(_));
+    let (rc, ra, rb) = (reach(c), reach(a), reach(b));
+    let shared: BTreeSet<usize> = rc
+        .iter()
+        .filter(|i| (ra.contains(i) || rb.contains(i)) && !konst(i))
+        .copied()
+        .collect();
+    let below = |y: usize| -> BTreeSet<usize> {
+        insts[y]
+            .op
+            .operands()
+            .into_iter()
+            .flat_map(&reach)
+            .collect()
+    };
+    let under: BTreeSet<usize> = shared.iter().flat_map(|&y| below(y)).collect();
+    shared.into_iter().filter(|i| !under.contains(i)).collect()
+}
+
+/// The regions rooted at inst `i`: [`region`], and a select's with its
+/// [`core_cut`] taken as inputs where that differs.
+pub fn regions_at(insts: &[Inst], epochs: &[u32], ats: &[u32], i: usize) -> Vec<Region> {
+    let mut out: Vec<Region> = region(insts, epochs, ats, i).into_iter().collect();
+    let cut = core_cut(insts, i);
+    if !cut.is_empty()
+        && let Some(r) = region_cut(insts, epochs, ats, i, &cut)
+    {
+        out.push(r);
+    }
+    out
+}
+
+/// [`region`] with the values `cut` taken as inputs.
+pub fn region_cut(
+    insts: &[Inst],
+    epochs: &[u32],
+    ats: &[u32],
+    root: usize,
+    cut: &BTreeSet<usize>,
+) -> Option<Region> {
     let op = insts[root].op;
     if !inside(&insts[root]) || matches!(op, Op::Const(_) | Op::Pool(_) | Op::Bit(_)) {
         return None;
@@ -498,6 +572,7 @@ pub fn region(insts: &[Inst], epochs: &[u32], ats: &[u32], root: usize) -> Optio
         consts: Vec::new(),
         first: u32::MAX,
         own: Vec::new(),
+        cut,
     };
     let last = w.name(ValueId(root as u32));
     // Two ops or more, the root's value one of them: not another value
@@ -632,7 +707,7 @@ pub fn resolve<'b>(
             }
             let (epochs, ats) = positions(insts);
             let here: Vec<Region> = (0..insts.len())
-                .filter_map(|i| region(insts, &epochs, &ats, i))
+                .flat_map(|i| regions_at(insts, &epochs, &ats, i))
                 .filter(|r| r.first == at)
                 .collect();
             // A diamond starting there (an if whose arms write one
@@ -645,7 +720,7 @@ pub fn resolve<'b>(
                     .any(|(_, a)| *a == at)
             };
             let refused = format!(
-                "{me}: the region there is an if whose arms write a register the function reads on: it leaves its block and writes a live local, so kind = \"fn\" is refused"
+                "{me}: the region there is an if whose arms write a register the function reads on, and the fold (codegen::native::fold) doesn't take it: it leaves its block and writes a live local, so kind = \"fn\" is refused"
             );
             if here.is_empty() {
                 if diamond() {
@@ -871,6 +946,15 @@ where
                     .map(|v| v.index())
                     .collect();
                 for &i in &used_out {
+                    // A select whose core a declared pattern has: that
+                    // one names it.
+                    let cut = core_cut(insts, i);
+                    if !cut.is_empty()
+                        && region_cut(insts, &epochs, &ats, i, &cut)
+                            .is_some_and(|c| declared.iter().any(|d| d.text == c.text()))
+                    {
+                        continue;
+                    }
                     if let Some(r) = region(insts, &epochs, &ats, i)
                         && r.size >= bar.min_ops
                         && !r.ret_bit
