@@ -343,10 +343,12 @@ taken to return nothing), which the native check must catch.
   sites and a near miss (c/macro: five calls and one near miss in each
   compiler's build; agbcc's declared `item_of`, gcc's generated), and a planted wrong derived body that the native
   check must catch (`gbaa-lift --plant-helper`, its planted flag).
-- *A helper with the LLM's body* (`native/fn-check-helper`): the pattern's
-  expansion (`ref_h_<name>`) and the body run from the same state at each
-  call on the run, with variants of the inputs and the RAM loaded. The
-  route covers the sites it reaches.
+- *A helper with the LLM's body* (`native/fn-check-helper`; a
+  `[[helper]]`'s `body`): `gbaa-lift --fn-check-helper NAME` runs the
+  pattern's expansion (`ref_h_<name>`) and the body from the same state
+  at each call on the run, with variants of the inputs and the RAM
+  loaded, comparing values and state. The route covers the sites it
+  reaches.
 - *An override:* the function's own fn-check, the wrapper entering each
   side in its own shape. It doesn't see the callers; the native route and
   a planted wrong override on a C program do.
