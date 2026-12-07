@@ -28,9 +28,11 @@
 //! slot accessed at an offset its width doesn't divide isn't lent (the
 //! hardware's rounding picks its bytes). An address passed to a borrower
 //! with an access at an index reaches up to the saved registers (or the
-//! entry sp), as one passed any other way. The lift prints each function's
-//! lent objects ([`Lends::objects`]) as host locals and its borrowed
-//! parameters as `Lent`s (`native/lift-lent-print`).
+//! entry sp), as one passed any other way; or, inside a C variable the
+//! names files place in the frame, to its end ([`Frame::object_end`]).
+//! The lift prints each function's lent objects ([`Lends::objects`]) as
+//! host locals and its borrowed parameters as `Lent`s
+//! (`native/lift-lent-print`).
 //!
 //! Each function's run tracks, through registers only, which values are a
 //! parameter (or the entry sp) plus a constant; a parameter spilled to the
@@ -641,8 +643,9 @@ fn lent_slots(fr: &Frame, reach: &dyn Fn(&At, u8) -> Option<Span>) -> FrameLends
             return Vec::new();
         };
         let mut v = vec![first];
+        let var = fr.object_end(k);
         for (j, s) in fr.slots.iter().enumerate().skip(first + 1) {
-            if s.saved || (k < 0 && s.lo >= 0) {
+            if s.saved || (k < 0 && s.lo >= 0) || var.is_some_and(|e| s.lo >= e) {
                 break;
             }
             v.push(j);
@@ -666,10 +669,12 @@ fn lent_slots(fr: &Frame, reach: &dyn Fn(&At, u8) -> Option<Span>) -> FrameLends
     // an indexed borrower's reach ends ([`OPEN`]).
     let end = |k: i32| {
         let first = *object(k).first()?;
-        fr.slots[first..]
+        let top = fr.slots[first..]
             .iter()
             .find(|s| s.saved || (k < 0 && s.lo >= 0))
-            .map(|s| s.lo)
+            .map(|s| s.lo)?;
+        // Or the end of the C variable holding it ([`Frame::object_end`]).
+        Some(fr.object_end(k).map_or(top, |e| e.min(top)))
     };
     for (at, ps) in &fr.lends {
         for &(reg, k) in ps {

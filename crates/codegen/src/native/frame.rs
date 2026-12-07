@@ -20,6 +20,12 @@
 //! it a word holding r4-r11 or lr as they came) or the entry sp, whichever
 //! comes first. Locals sit below the saved registers in every frame
 //! compiled from C or Rust, so that is as far as the object can reach.
+//! Where the names files place a C variable at `k` (`[locals]`, `slot =
+//! s`; [`Frame::vars`], readable/stack-slot-locals), the object is that
+//! variable and reaches its end, no further: C's pointer to `level`
+//! (`SetMonData(mon, MON_DATA_LEVEL, &level)`) reaches `level` alone,
+//! and the slots above stay locals. Not for an address a callee reaches
+//! up from its stack arguments ([`Kind::Args`]), which C doesn't see.
 //!
 //! A callee may also reach up into its caller's frame from an address at
 //! or above its own entry sp that escapes from it (a pointer to a stack
@@ -197,9 +203,22 @@ pub struct Frame {
     pub calls: BTreeMap<(u32, usize), Call>,
     /// A store reaches the caller's frame: bytes at or above the entry sp.
     pub writes_callers: bool,
+    /// The C variables the names files place in the frame (`[locals]`,
+    /// `slot = s`, of a type they size; readable/stack-slot-locals):
+    /// bytes `lo..hi` from the entry sp. An address escaping inside one
+    /// reaches no further than its end ([`Frame::object_end`]).
+    pub vars: Vec<(i32, i32)>,
 }
 
 impl Frame {
+    /// Where the object an address at `k` escaping points into ends, if a
+    /// C variable of [`Frame::vars`] holds `k`: that variable's end (the
+    /// largest, where scopes share the bytes). C reaches no further from a
+    /// pointer to it, so the slots above stay the frame's own.
+    pub fn object_end(&self, k: i32) -> Option<i32> {
+        object_end(&self.vars, k)
+    }
+
     /// Whether the access at inst `i` of block `b` reaches a slot that
     /// escapes: `None` if the run didn't reach it or it isn't into the
     /// frame.
@@ -410,6 +429,12 @@ pub trait Env {
     fn returns(&self, _target: Option<u32>) -> bool {
         true
     }
+
+    /// Function `f`'s C variables in its frame ([`Frame::vars`]). None,
+    /// unless told otherwise.
+    fn vars(&self, _f: u32) -> Vec<(i32, i32)> {
+        Vec::new()
+    }
 }
 
 /// Every register r0-r3, for a callee nothing is known of.
@@ -419,6 +444,14 @@ impl Env for AllFour {
     fn params(&self, _: Option<u32>, _: u32) -> u16 {
         0xf
     }
+}
+
+/// [`Frame::object_end`] over `vars`.
+fn object_end(vars: &[(i32, i32)], k: i32) -> Option<i32> {
+    vars.iter()
+        .filter(|&&(lo, hi)| lo <= k && k < hi)
+        .map(|&(_, hi)| hi)
+        .max()
 }
 
 /// What a value is, in terms of the function's entry.
@@ -965,6 +998,7 @@ fn resolve(
     reads: &dyn Fn(Option<u32>) -> Reads,
     env: &dyn Env,
     params: &StackParams,
+    vars: Vec<(i32, i32)>,
 ) -> Frame {
     // The slots: accessed ranges, overlaps merged.
     let mut ranges: Vec<(i32, i32)> = raw
@@ -1086,8 +1120,14 @@ fn resolve(
         let Some(first) = slots.iter().position(|s| s.holds(b)) else {
             continue;
         };
+        // A C variable holding `b` bounds the object; not for a callee
+        // reaching up from its stack arguments, which C doesn't see.
+        let end = match k {
+            Kind::Args => None,
+            _ => object_end(&vars, b),
+        };
         for (j, s) in slots.iter_mut().enumerate().skip(first) {
-            if j > first && (s.saved || (b < 0 && s.lo >= 0)) {
+            if j > first && (s.saved || (b < 0 && s.lo >= 0) || end.is_some_and(|e| s.lo >= e)) {
                 break;
             }
             s.escapes |= k as u8;
@@ -1118,6 +1158,7 @@ fn resolve(
         apart: raw.apart,
         lends: raw.lends,
         passed_else: raw.passed_else,
+        vars,
     }
 }
 
@@ -1146,7 +1187,7 @@ pub fn frames_with<'a>(
     let most = Reads::most(&by, |f| env.taken(f));
     let reads = |c: Option<u32>| c.and_then(|c| by.get(&c).copied()).unwrap_or(most);
     raws.into_iter()
-        .map(|(e, r)| (e, resolve(r, &reads, env, params)))
+        .map(|(e, r)| (e, resolve(r, &reads, env, params, env.vars(e))))
         .collect()
 }
 
@@ -1160,6 +1201,8 @@ pub struct FromSummaries<'a> {
     pub taken: BTreeSet<u32>,
     /// The indirect calls a holes file's `[[takes]]` names, by address.
     pub named: &'a BTreeSet<u32>,
+    /// Each function's C variables in its frame.
+    pub vars: &'a Vars,
 }
 
 impl Env for FromSummaries<'_> {
@@ -1184,6 +1227,10 @@ impl Env for FromSummaries<'_> {
         target
             .and_then(|t| self.sums.get(t))
             .is_none_or(|s| s.returns)
+    }
+
+    fn vars(&self, f: u32) -> Vec<(i32, i32)> {
+        self.vars.get(&f).cloned().unwrap_or_default()
     }
 }
 
@@ -1284,8 +1331,9 @@ pub fn of_code(
     funcs: &[Func],
     sums: &Summaries,
     named: &BTreeSet<u32>,
+    vars: &Vars,
 ) -> BTreeMap<u32, Frame> {
-    of_code_with(ctx, funcs, sums, named, &StackParams::new())
+    of_code_with(ctx, funcs, sums, named, &StackParams::new(), vars)
 }
 
 /// [`of_code`], where the callees of `params` take their stack arguments
@@ -1296,6 +1344,7 @@ pub fn of_code_with(
     sums: &Summaries,
     named: &BTreeSet<u32>,
     params: &StackParams,
+    vars: &Vars,
 ) -> BTreeMap<u32, Frame> {
     let all: BTreeSet<u32> = funcs.iter().map(|f| f.entry).collect();
     let fs: Vec<(u32, BTreeMap<u32, FBlock>)> = funcs
@@ -1306,8 +1355,54 @@ pub fn of_code_with(
         sums,
         taken: taken(&all, ctx.rom),
         named,
+        vars,
     };
     frames_with(&fs, &env, params)
+}
+
+/// Each function's C variables in its frame ([`Frame::vars`]), by its
+/// entry: bytes `lo..hi` from the entry sp.
+pub type Vars = BTreeMap<u32, Vec<(i32, i32)>>;
+
+/// The [`Vars`] of `funcs` the names files give (`maps`): each
+/// `[locals]` variable with a stack slot (`slot = s`, from sp after the
+/// prologue, [`crate::dwarf::prologue_sp`]) and a C type they size.
+pub fn vars_of(funcs: &[Func], maps: Option<&super::fields::Maps>) -> Vars {
+    let Some(maps) = maps else {
+        return Vars::new();
+    };
+    let mut out = Vars::new();
+    for f in funcs {
+        let Some(vs) = maps.locals.get(&f.entry) else {
+            continue;
+        };
+        let Some(base) = f
+            .blocks
+            .get(&f.entry)
+            .and_then(|b| crate::dwarf::prologue_sp(&b.block.insts))
+        else {
+            continue;
+        };
+        let mut v: Vec<(i32, i32)> = vs
+            .iter()
+            .filter_map(|v| {
+                let crate::names::Home::Slot(s) = v.home else {
+                    return None;
+                };
+                let ty = maps.types.of_c(v.ty.as_deref()?)?;
+                let n = i32::try_from(maps.types.size(&ty))
+                    .ok()
+                    .filter(|&n| n > 0)?;
+                Some((base + s, base + s + n))
+            })
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        if !v.is_empty() {
+            out.insert(f.entry, v);
+        }
+    }
+    out
 }
 
 /// The stack arguments each callee takes as parameters

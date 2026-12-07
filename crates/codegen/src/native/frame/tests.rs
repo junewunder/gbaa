@@ -202,6 +202,69 @@ fn an_address_passed_to_a_callee_escapes_with_what_is_above_it() {
     assert_eq!(f.escaping(), 2);
 }
 
+/// [`frames_of`] where function 1's frame holds C variables `vars`.
+fn frames_vars(fns: &Fns, vars: Vec<(i32, i32)>) -> BTreeMap<u32, Frame> {
+    struct WithVars(Vec<(i32, i32)>);
+    impl Env for WithVars {
+        fn params(&self, _: Option<u32>, _: u32) -> u16 {
+            0xf
+        }
+        fn vars(&self, f: u32) -> Vec<(i32, i32)> {
+            if f == 1 { self.0.clone() } else { Vec::new() }
+        }
+    }
+    let fs: Vec<(u32, BTreeMap<u32, FBlock>)> = fns
+        .iter()
+        .map(|(e, bs)| {
+            let m = bs
+                .iter()
+                .map(|(k, insts, edge)| {
+                    (
+                        *k,
+                        FBlock {
+                            insts,
+                            edges: BTreeMap::from([(insts.len() - 1, edge.clone())]),
+                        },
+                    )
+                })
+                .collect();
+            (*e, m)
+        })
+        .collect();
+    frames(&fs, &WithVars(vars))
+}
+
+#[test]
+fn an_address_passed_inside_a_c_variable_reaches_its_end_only() {
+    // As above, `f(&x)` with `x` the C variable at -16..-12: the local at
+    // -12 is another variable's, and stays the frame's own.
+    let make = || {
+        let mut b = B::default();
+        b.prologue();
+        let a = b.sp(4);
+        let x = b.k(7);
+        b.st(a, x);
+        let p = b.sp(0);
+        b.set(0, p);
+        let call = Edge::Call {
+            target: Some(9),
+            ret: 2,
+        };
+        vec![func(1, vec![(1, b, call)])]
+    };
+    let f = frames_vars(&make(), vec![(-16, -12)]).remove(&1).unwrap();
+    assert_eq!(kinds(&f, -16), vec![Kind::Call]);
+    assert!(!at(&f, -12).escapes(), "{:?}", f.slots);
+    assert_eq!(f.escaping(), 1);
+    assert_eq!(f.object_end(-16), Some(-12));
+    // A variable of 8 bytes there (an array) takes -12 in.
+    let f = frames_vars(&make(), vec![(-16, -8)]).remove(&1).unwrap();
+    assert_eq!(kinds(&f, -12), vec![Kind::Call]);
+    // One that doesn't hold the address bounds nothing.
+    let f = frames_vars(&make(), vec![(-12, -8)]).remove(&1).unwrap();
+    assert_eq!(kinds(&f, -12), vec![Kind::Call]);
+}
+
 #[test]
 fn an_address_stored_to_memory_escapes() {
     let mut b = B::default();
@@ -818,6 +881,7 @@ fn one_named(b: B, named: &BTreeSet<u32>) -> Frame {
         sums: &sums,
         taken: BTreeSet::new(),
         named,
+        vars: &Vars::new(),
     };
     frames(&fs, &env).remove(&1).unwrap()
 }
