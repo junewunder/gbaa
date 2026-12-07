@@ -6500,7 +6500,14 @@
     {
       "id": "native/c-macro-diamond",
       "title": "c/macro's diamond macro checks the helper fold",
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "notes": [
+        {
+          "at": "2026-12-07T10:31:11Z",
+          "by": "850704d2",
+          "text": "From {unit:native/lift-task-struct}: the fold (codegen::native::fold) is checked only on Mirror. Add a TaskGetStructPtr-like ternary macro (arms load one field) to c/macro, declared in helpers/c-macro-agbcc.toml; ROMs in GBAA_DATA are shared by lanes: new functions after item_*."
+        }
+      ]
     }
   ]
 }
