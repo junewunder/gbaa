@@ -1734,6 +1734,15 @@
       "at": "2026-12-06T19:14:30Z",
       "question": "q/switch-case-naming-done-s",
       "via": "663e8587"
+    },
+    {
+      "id": "d/agb-rows-callee-saves-unproven-bars-4-for",
+      "title": "agb rows' callee_saves_unproven bars +4 for returning veneers",
+      "why": "From {unit:native/warioware-stop-80f0669}: a jump with the entry lr into another code context's function is now a tail call (the jumper returns what the target leaves of r4-r11). agb's four interworking veneers into IWRAM (bx pc; ldr pc, =0x03...) count as returning but unproven where they counted as never returning: callee_saves_unproven +4 on every agb row (+5 native-ram-jump), counts moved between categories. Native check green (just check at 693d8eaa).",
+      "by": "7d954e80",
+      "at": "2026-12-07T08:20:34Z",
+      "scope": ["group:native"],
+      "until": "2026-12-07T14:00:01Z"
     }
   ]
 }
