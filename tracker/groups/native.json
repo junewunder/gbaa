@@ -6305,6 +6305,7 @@
       "title": "Results read by callers in another code context or cut short",
       "needs": ["native/lift-returns-past-holes"],
       "uses": ["heavy"],
+      "minMinutes": 180,
       "record": {
         "state": "claimed",
         "by": "b409c384",
