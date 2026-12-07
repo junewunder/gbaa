@@ -782,7 +782,8 @@
         "branch": "unit/readable/stack-slot-locals",
         "beats": true,
         "handedBack": "2026-12-07T08:34:11Z",
-        "pushed": true
+        "pushed": true,
+        "ended": "2026-12-07T08:34:23Z"
       },
       "notes": [
         {
