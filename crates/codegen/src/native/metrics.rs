@@ -173,7 +173,8 @@
 //!
 //! Names (`native/lift-local-names`): `locals_named`, the DWARF register
 //! variables and prototype parameters whose local or argument took the
-//! name (no bar: it should rise), and `locals_noted`, the variables left a
+//! name, and the stack variables whose frame local did
+//! (readable/stack-slot-locals) (no bar: it should rise), and `locals_noted`, the variables left a
 //! `// dwarf rN: name` comment instead (barred; `lines` leaves them out).
 //! Both only where the names files give `[locals]` or prototypes.
 //! Register splits (`readable/register-split`, [`super::reg_split`]):

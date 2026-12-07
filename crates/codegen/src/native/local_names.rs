@@ -197,6 +197,69 @@ impl Uses {
     }
 }
 
+/// DWARF names for a function's frame locals (`lN`, [`super::frame::Local`];
+/// readable/stack-slot-locals): a local takes a variable's name when the
+/// names files home it at the local's first byte (`slot = s`, from sp
+/// after the prologue, `base` bytes from the entry sp) in no more bytes
+/// than the local has (agbcc spills a `u8` as a word), and every variable
+/// they home in the local's bytes is that one (C scopes sharing a slot
+/// leave it `lN`). A local printed as bytes (`[u8; N]`, a lent object
+/// of no type) takes only an array's or a struct's name: `mapGroup[0]`
+/// would read a C scalar as an array. `locals`: each local's name, bytes
+/// `lo..hi` from the entry sp, and whether it prints as bytes. As
+/// [`plan`]'s, a name is only one the function's `words`
+/// don't have, nor `taken` (other renames' names).
+pub fn frame_names(
+    names: &SourceMap,
+    entry: u32,
+    base: i32,
+    locals: &[(String, i32, i32, bool)],
+    words: &BTreeSet<String>,
+    taken: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    let vars = names.locals.get(&entry).map_or(&[][..], Vec::as_slice);
+    let t = &names.typed;
+    // Each variable's name, bytes, and whether it is an aggregate.
+    let homes: Vec<(&str, i32, i32, bool)> = vars
+        .iter()
+        .filter_map(|v| {
+            let Home::Slot(k) = v.home else { return None };
+            let ty = t.of_c(v.ty.as_deref()?)?;
+            let n = t.size(&ty) as i32;
+            let agg = matches!(ty, crate::types::Ty::Array(..) | crate::types::Ty::Named(_));
+            (n > 0).then_some((v.name.as_str(), base + k, base + k + n, agg))
+        })
+        .collect();
+    let mut out = BTreeMap::new();
+    let mut used: BTreeSet<String> = taken.clone();
+    for (l, lo, hi, bytes) in locals {
+        if !words.contains(l) {
+            continue;
+        }
+        let over: Vec<&(&str, i32, i32, bool)> =
+            homes.iter().filter(|h| h.1 < *hi && *lo < h.2).collect();
+        let Some(&&(name, a, z, agg)) = over.first() else {
+            continue;
+        };
+        if a != *lo || z > *hi || over.iter().any(|h| h.0 != name) || (*bytes && !agg) {
+            continue;
+        }
+        let Some(id) = names.lift_local_ident(name) else {
+            continue;
+        };
+        if words.contains(&id)
+            || used.contains(&id)
+            || printers(&id)
+            || syn::parse_str::<syn::Ident>(&id).is_err()
+        {
+            continue;
+        }
+        used.insert(id.clone());
+        out.insert(l.clone(), id);
+    }
+    out
+}
+
 /// Whether `w` is one of the printer's own names: `r4`, `v12`, `l8`,
 /// `a0`, `f_08000101` and the like, `g` and `sp`.
 pub(crate) fn printers(w: &str) -> bool {
@@ -921,6 +984,62 @@ mod tests {
         for w in ["p", "row", "rx", "value", "x"] {
             assert!(!printers(w), "{w}");
         }
+    }
+
+    #[test]
+    fn frame_locals_take_the_variable_homed_at_their_start() {
+        let slot = |name: &str, k: i32, ty: &str| crate::names::Local {
+            name: name.into(),
+            home: Home::Slot(k),
+            from: 0x0800_0100,
+            to: 0x0800_0200,
+            ty: Some(ty.into()),
+            param: false,
+        };
+        let mut m = SourceMap::default();
+        // sp after the prologue is the entry's -0x20: `level` (a u8 agbcc
+        // spills as a word) at -0x20, `hp` at -0x1c, two scopes' `a` and
+        // `b` sharing -0x18, `words` already a word of the text at -0x14.
+        m.locals.insert(
+            0x0800_0101,
+            vec![
+                slot("level", 0, "u8"),
+                slot("hp", 4, "u32"),
+                slot("a", 8, "u32"),
+                slot("b", 8, "u16"),
+                slot("words", 12, "u32"),
+                slot("count", 16, "u16"),
+                slot("buf", 20, "u8[4]"),
+                slot("move", 24, "u32"),
+            ],
+        );
+        let ls: Vec<(String, i32, i32, bool)> = [
+            (-0x20, -0x1c, false),
+            (-0x1c, -0x18, false),
+            (-0x18, -0x14, false),
+            (-0x14, -0x10, false),
+            (-0x10, -0xc, true),
+            (-0xc, -0x8, true),
+            (-0x8, -0x4, false),
+        ]
+        .iter()
+        .map(|&(lo, hi, b)| (format!("l{}", -lo), lo, hi, b))
+        .collect();
+        let words: BTreeSet<String> = ["l32", "l28", "l24", "l20", "l16", "l12", "l8", "words"]
+            .map(String::from)
+            .into();
+        let taken: BTreeSet<String> = ["hp".to_string()].into();
+        let r = frame_names(&m, 0x0800_0101, -0x20, &ls, &words, &taken);
+        // `hp` is another rename's; `count`, a scalar, isn't a local of
+        // bytes' name; `buf`, an array, is; `move` is a keyword.
+        assert_eq!(
+            r,
+            [
+                ("l32".to_string(), "level".to_string()),
+                ("l12".to_string(), "buf".to_string())
+            ]
+            .into()
+        );
     }
 
     fn local(name: &str, reg: u8, param: bool) -> crate::names::Local {
