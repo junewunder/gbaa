@@ -222,19 +222,8 @@
         "by": "2c4a9dad",
         "at": "2026-12-07T06:21:10Z",
         "evidence": "At 435f9b4d (main merged: nothing new; amended to 3c only in message): codegen::native::helpers::generate makes a helper h_<hash> of every clone-count tree past lift-check.toml's [generated_helpers] bar (5 ops, rotates not counted; 3 sites; 2 functions; no conditions); a [[helper]] of the same text renames it. c-macro-gcc (no helpers file now): one generated helper, ITEM_OF, 5 calls, item_mark's near miss listed; agbcc's declared item_of renames it. lift-check --only c-macro-gcc/agbcc, c-chain-agbcc/gcc, native-spike/dma/patched-loop: pass, planted wrong generated body caught. Mirror: 660 generated helpers, 8,847 calls (report); route-check --native units/kirby-mirror-native.toml 3000 frames, 0 differences, audio same. lines bars raised 1-22 on 27 rows (helper bodies; listed in lift-check.toml); lift-metrics 0 over. just check passes. Unit tests for generate, bar, rotate size.",
-        "branch": "unit/readable/lift-helper-auto",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T06:21:10Z",
-          "by": "2c4a9dad",
-          "host": "quack",
-          "pid": 186699,
-          "start": "44189178",
-          "beats": true,
-          "session": "2c4a9dad-5114-4ae8-b98b-46a0974d37cd",
-          "lane": "quack/3"
-        },
-        "pushed": true
+        "landed": "2026-12-07T06:29:14Z"
       },
       "notes": [
         {
@@ -247,8 +236,7 @@
           "by": "a3b69e17",
           "text": "Reuse codegen::native::helpers: region() gives each value's exact normal form; Pattern/HelperTexts + FnPrinter::helper_sites print calls. Generated helpers can feed Pattern without a Spec's like. Trees only; diamonds not matched yet."
         }
-      ],
-      "round": "2026-12-07T05:35:03Z"
+      ]
     },
     {
       "id": "readable/lift-pointer-returns",
