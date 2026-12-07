@@ -6327,15 +6327,22 @@
       "check": "recorded",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "84e53f7d",
-        "session": "84e53f7d-18fe-4f00-9a31-44747b5964c2",
-        "host": "quack",
-        "pid": 186198,
-        "start": "44188676",
-        "at": "2026-12-07T13:02:13Z",
+        "at": "2026-12-07T13:45:24Z",
+        "evidence": "At 957ff338 (main merged, nothing new): c-div-gcc libgcc_div_calls 3->0, proto_shapes_refused 5->0 (bars lowered; casts 25->31, the signed / and % casts). lift-metrics all rows: 0 over bars, only c-div-gcc moved vs 8d2b6d04. lift-check --only c-div-gcc passed (route 600 frames 0 diffs, planted caught); the full lift-check was stopped at the lane's stop time after its rows so far passed. Native routes: Metroid 2700 frames and Mirror 3000 frames, 0 differences. just check passed. New unit test of the pair, an unrelated guard and a tst between.",
         "branch": "unit/native/summary-paired-guards",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T13:45:24Z",
+          "by": "84e53f7d",
+          "host": "quack",
+          "pid": 186198,
+          "start": "44188676",
+          "beats": true,
+          "session": "84e53f7d-18fe-4f00-9a31-44747b5964c2",
+          "lane": "quack/2"
+        }
       },
       "round": "2026-12-07T13:02:13Z"
     },

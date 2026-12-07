@@ -5045,3 +5045,4 @@
 {"at":"2026-12-07T13:38:54Z","actor":"loop","tag":"3f5bd9a6","host":"quack","cmd":"done","id":"readable/family-shared-values","text":"A names family keeps a value two of its defines share: done"}
 {"at":"2026-12-07T13:39:02Z","actor":"loop","tag":"3f5bd9a6","host":"quack","cmd":"note","id":"readable/family-shared-values","text":"A names family keeps a value two of its defines share: note: Lifts see this only once $GBAA_DATA/names/pokeemerald.toml (and mzm's) are rebuilt with this pret-names (just pret-names); left unbuilt here, since the branch was not on main yet."}
 {"at":"2026-12-07T13:39:35Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/stack-slot-locals","text":"Stack slots print as named locals: on main"}
+{"at":"2026-12-07T13:45:24Z","actor":"loop","tag":"84e53f7d","host":"quack","cmd":"done","id":"native/summary-paired-guards","text":"A guarded write and its opposite write on every path: done"}
