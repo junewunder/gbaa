@@ -839,6 +839,17 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 100,
+      "record": {
+        "state": "claimed",
+        "by": "1ad9e5ac",
+        "session": "1ad9e5ac-2db8-43e2-b0cd-6095e17083c3",
+        "host": "quack",
+        "pid": 186198,
+        "start": "44188676",
+        "at": "2026-12-07T11:17:49Z",
+        "branch": "unit/readable/constants-by-name",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-07T11:17:43Z",

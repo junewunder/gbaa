@@ -5017,3 +5017,4 @@
 {"at":"2026-12-07T11:07:51Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"native/lift-proto-overrides","text":"A game's own prototype file; stand-ins in its shape: on main"}
 {"at":"2026-12-07T11:07:57Z","actor":"loop","tag":"53e29c3f","host":"quack","cmd":"claim","id":"readable/stack-slot-locals","text":"Stack slots print as named locals: claimed"}
 {"at":"2026-12-07T11:17:43Z","actor":"loop","tag":"manual","host":"quack","cmd":"reopen","id":"readable/constants-by-name","text":"Compares, returns and arms name their constants: back to ready: the loop's review asked for fixes","reason":"review-fix","round":1}
+{"at":"2026-12-07T11:17:49Z","actor":"loop","tag":"1ad9e5ac","host":"quack","cmd":"claim","id":"readable/constants-by-name","text":"Compares, returns and arms name their constants: claimed"}
