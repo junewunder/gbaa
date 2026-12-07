@@ -5536,6 +5536,13 @@
         "branch": "unit/native/rom-statics-metroid-keys",
         "beats": true
       },
+      "notes": [
+        {
+          "at": "2026-12-07T00:03:06Z",
+          "by": "9e5549fb",
+          "text": "Also: the IWRAM IRQ dispatcher (0x03000c7c) reads its pool word from RAM, and the code copy's CpuSet went to the pile, so its handler set is the lump too. Other roads: byte loads at 0x0300019f, 0x08062502, 0x08067f72 read a Full word's Part back via the pile."
+        }
+      ],
       "round": "2026-12-06T23:46:17Z"
     },
     {
