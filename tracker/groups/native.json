@@ -6112,15 +6112,22 @@
       "detail": "The native lift (gbaa-lift) lifts an IWRAM copy only as its ROM bytes; the recompiler's codegen::variants (versions of blocks seen patched, run by which bytes IWRAM holds) has no native counterpart. RHH-style m4a (Emerald Imperium, Emerald Rogue) stamps instructions into its IWRAM mixer: the compressed-sample decoder's two strb at 0x03001e78 and the interpolation loop's mov r0, r0 slots from 0x03002100. The lift runs the nops: the fraction r7 never advances, a sample's end is missed, and the decoder's stack buffer clear zeroes IntrMain's literal at 0x030047e8, a stop at frame 436. Do: give the native lift the patched versions (seen by a run, as codegen::variants does, or the patch sites' bytes read at run time), with a test program that patches an IWRAM loop (agb, lift-check), and a hard hole for a patched copy left as is. Done when: the test program passes lift-check with a planted control; just check passes. Split 2026-12-06 (the session's two hours; Imperium's lift alone runs over 35 min): Imperium's lift passing frame 436 is the first step of {unit:native/imperium-stops-302}, which needs this.",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "5b4dc16f",
-        "session": "5b4dc16f-1854-459f-88a6-1dbaa81b1580",
-        "host": "quack",
-        "pid": 186198,
-        "start": "44188676",
-        "at": "2026-12-07T00:03:37Z",
+        "at": "2026-12-07T02:40:11Z",
+        "evidence": "At merged head 2076bbaf: just lift-check --only native-patched-loop passed (new agb/native-patched-loop: IWRAM loop and callee slots patched by ldm/stm as m4a does; bars within; native check 600 frames 0 differences; planted --patches-ignored caught at frame 1); just check exit 0. Unit tests: patched slot built as each version with a named stop, exit-changing patch refused. Corpus run: only Rogue and Imperium patch (50 slots each, all mergeable); Imperium holes-only 179 s. Imperium frame-436 check split to {unit:native/imperium-stops-302} per the loop's 2-hour stop. Review: the loop's.",
         "branch": "unit/native/lift-patched-iwram-loops",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T02:40:11Z",
+          "by": "5b4dc16f",
+          "host": "quack",
+          "pid": 186198,
+          "start": "44188676",
+          "beats": true,
+          "session": "5b4dc16f-1854-459f-88a6-1dbaa81b1580",
+          "lane": "quack/2"
+        }
       },
       "notes": [
         {
