@@ -682,3 +682,78 @@ fn pieces_give_a_slot_where_they_agree() {
     // A plain slot is still one.
     assert_eq!(home(&[0x91, 0x60], Some(56)), Some(Home::Slot(24)));
 }
+
+#[test]
+fn a_family_keeps_a_value_two_of_its_blocks_share() {
+    use dwarf::{Field, Layout};
+    use values::*;
+    // pokemon.h's MON_MALE and MON_GIVEN_TO_PARTY are both 0, in two
+    // blocks of one header.
+    let h = "#define MON_GIVEN_TO_PARTY 0\n\
+             #define MON_GIVEN_TO_PC 1\n\
+             #define MON_CANT_GIVE 2\n\
+             \n\
+             #define MON_HAS_MAX_MOVES 0xFFFF\n\
+             \n\
+             #define MON_MALE 0x00\n\
+             #define MON_FEMALE 0xFE\n\
+             #define MON_GENDERLESS 0xFF\n";
+    let defs = defines_in(h, "include/constants/pokemon.h");
+    assert_eq!(defs[0].block, defs[2].block);
+    assert_ne!(defs[2].block, defs[5].block);
+    let call = |func: &str, name: &str| CallArg {
+        func: func.into(),
+        nargs: 2,
+        index: 1,
+        name: name.into(),
+        sum: false,
+    };
+    let calls = [
+        call("NameHasGenderSymbol", "MON_MALE"),
+        call("NameHasGenderSymbol", "MON_FEMALE"),
+        call("Give", "MON_GIVEN_TO_PC"),
+        call("Give", "MON_HAS_MAX_MOVES"),
+    ];
+    let mut fams = BTreeMap::new();
+    arg_families(&defs, &[], &calls, |f, _| Some(f.to_string()), &mut fams);
+    // The gender block, 0 named.
+    let g = &fams["MON:MON_MALE"];
+    assert_eq!(g.args, ["NameHasGenderSymbol:1"]);
+    assert_eq!(
+        g.names,
+        [
+            ("MON_MALE".to_string(), 0),
+            ("MON_FEMALE".to_string(), 0xfe),
+            ("MON_GENDERLESS".to_string(), 0xff)
+        ]
+    );
+    // Names the whole family holds keep it, 0 left out.
+    let w = &fams["MON"];
+    assert_eq!(w.args, ["Give:1"]);
+    assert!(!w.names.iter().any(|&(_, v)| v == 0));
+    // A field set with a shared name narrows the same way.
+    let uses = uses_in("p->mon = MON_GIVEN_TO_PARTY;")
+        .into_iter()
+        .collect();
+    let types = BTreeMap::from([(
+        "struct X".to_string(),
+        Layout::Struct {
+            size: 4,
+            fields: vec![Field {
+                name: "mon".into(),
+                off: 0,
+                size: 1,
+                ty: "u8".into(),
+                bits: None,
+            }],
+        },
+    )]);
+    let fams = families(&defs, &uses, &types);
+    let p = &fams["MON:MON_GIVEN_TO_PARTY"];
+    assert_eq!(p.fields, ["struct X.mon"]);
+    assert_eq!(p.names.len(), 3);
+    // Codegen loads the narrowed key and names 0 there.
+    let text = format!("[map]\nrom_sha1 = \"00\"\n{}", toml(&fams));
+    let m = codegen::names::SourceMap::from_texts("00", &[&text]).unwrap();
+    assert_eq!(m.values["MON:MON_GIVEN_TO_PARTY"].names[0].1, 0);
+}
