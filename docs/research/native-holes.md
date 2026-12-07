@@ -32,7 +32,9 @@ that moved them has its before and after in its tracker evidence
 - **The flash library's stack routines are hardware-library calls, not
   holes** (`analysis::flash`, `native/flash-stack-standin`). Five games
   ran code from RAM that changes; only Emerald Rogue's mixer, stamping
-  templates into its loop, still does (`codegen::variants`).
+  templates into its loop, still does (`codegen::variants`; the native
+  lift's `codegen::patches`, native/lift-patched-iwram-loops, as
+  Imperium's does).
 - **The controls hold:** WarioWare's IWRAM helper (0x3000468, `sub lr,
   lr, #24`) and its twin (0x3000474, site - 20), copied from ROM
   0x080007e4, are the only return-address arithmetic not resolved; one

@@ -168,7 +168,8 @@
 //! Source lines (`native/lift-line-comments`): `line_notes`, the
 //! `// file:line` comments above the statement each source line's first
 //! instruction starts, where the names files have a line table (no bar:
-//! it should rise; `lines` leaves them out).
+//! it should rise; `lines` leaves them out); not one with no statement
+//! under it, which goes (readable/lift-empty-source-comments).
 //!
 //! Names (`native/lift-local-names`): `locals_named`, the DWARF register
 //! variables and prototype parameters whose local or argument took the

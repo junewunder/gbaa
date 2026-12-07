@@ -334,6 +334,21 @@ word between overlays doesn't; the old bytes make it valid again), and
 at frame 20 and restores it at frame 40: interpreted and recompiled
 frames and registers match, with one invalidation.
 
+**The native lift** (native/lift-patched-iwram-loops) has no guards or
+fallback: it lifts each copy once, from its ROM bytes. Its own run of the
+same 1800 frames (`codegen::patches`) notes each instruction of a copy
+that runs with other bytes, and the lift builds that instruction as every
+version seen, the one IWRAM holds at that moment running (a load of the
+word and a guarded version each, `func::patched_insn`); other bytes stop
+the game, as a compiler's trap does. Per instruction rather than per
+block, so a slot patched in the middle of its own function (RHH's m4a
+mixer: the interpolation loop's templates) or by the caller of its
+function (the sample decoder's stores) runs as patched, and the block's
+control flow is never in question. A version that may leave its block (a
+branch, a write of pc, a BIOS call, an `msr`) is a hard hole.
+`agb/native-patched-loop` is its test (`--patches-ignored`, the old lift,
+its planted control).
+
 **Still open:** a copy made only after the recompile run's 1800 frames
 with no input runs in the fallback, and so do versions of patched code
 that run doesn't see. Copies into EWRAM (no ROM we have runs code there),
