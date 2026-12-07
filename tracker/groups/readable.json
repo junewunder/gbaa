@@ -998,6 +998,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-07T13:39:02Z",
+          "by": "3f5bd9a6",
+          "text": "Lifts see this only once $GBAA_DATA/names/pokeemerald.toml (and mzm's) are rebuilt with this pret-names (just pret-names); left unbuilt here, since the branch was not on main yet."
+        },
+        {
           "at": "2026-12-07T12:18:18Z",
           "by": "1ad9e5ac",
           "text": "pret-names values.rs family() drops a value two defines share: MON_MALE and MON_GIVEN_TO_PARTY are both 0 in pokemon.h, so GetGenderFromSpeciesAndPersonality returns MON_FEMALE but a bare 0 for male. Pick by the define's block in the header, or per ret function."
