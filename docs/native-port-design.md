@@ -309,16 +309,18 @@ is one function in, one out, in the same shape.
   function or loop, assigns caller locals that live on, or takes a place.
   Then it is a macro, and the lifter refuses `kind = "fn"`, naming why.
 
-**Signatures** (`native/lift-proto-overrides`). Callers print from the
+**Signatures** (`native/lift-proto-overrides`, built). Callers print from the
 callee's shape, and a names-file prototype sets that shape, refused only
 on a proven read. A changed signature is a prototype in
-`mods/<game>/protos.toml` (`[[proto]] fn, proto, why`), written by the
-LLM and winning over the names files. The next lift prints every direct
-caller in the new shape, and pointer calls keep the adapter (`a_`). A
-refused override fails the lift and names the read, because someone asked
-for that shape. A `[[standin]]` with `proto = true` prints in that shape,
-and only then can a rewrite drop parameters. A hand-written caller using
-the old shape by name fails at rustc and is fixed at the call.
+`mods/<game>/protos.toml` (a test program's `protos/<name>.toml`;
+`gbaa-lift --protos`, `codegen::native::protos`: `[[proto]] fn, proto,
+why`), written by the LLM and winning over the names files. Every direct
+caller prints in the new shape; pointer calls keep the adapter (`a_`). A
+refused override is a hard hole naming the read. A `[[standin]]` with
+`proto = true` prints in that shape, refused only on a caller's proven
+read after it; only then can a rewrite drop parameters. fn-check's
+four-register wrapper enters it in its shape. Planted control:
+`--plant-protos=FILE`, taken unchecked (lift-check's c-jump-agbcc).
 
 **The checks.**
 
