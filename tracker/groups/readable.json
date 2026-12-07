@@ -691,18 +691,22 @@
       "uses": ["heavy"],
       "minMinutes": 60,
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "2e3a526f",
-        "session": "2e3a526f-415e-4880-ae2f-ed7d4a23c21a",
-        "host": "quack",
-        "pid": 188122,
-        "start": "44190404",
-        "at": "2026-12-07T07:34:27Z",
+        "at": "2026-12-07T08:23:15Z",
+        "evidence": "Measured on the merged head b669b9f6 (main at 7993d214 merged; 269c4761 after it changes only lift-check.toml's lines bars). decl_then_assign by pret-score, A/B with GBAA_COLLAPSE=off on the same binary: Emerald 53160->33251, Metroid (held out) 13577->9148. Fresh lifts: Emerald builds, 600/600 frames no stop, native route pass 5400 frames 0 differences (audio too); Metroid native route pass 2700 frames 0 differences. lift-metrics 0 over bars; just check pass on 269c4761's tree.",
         "branch": "unit/readable/collapse-assign",
-        "resumed": "f201b24c",
-        "prevSession": "f201b24c-3d45-4837-9f76-e8d46680dba8",
-        "pushed": true,
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T08:23:15Z",
+          "by": "2e3a526f",
+          "host": "quack",
+          "pid": 188122,
+          "start": "44190404",
+          "beats": true,
+          "session": "2e3a526f-415e-4880-ae2f-ed7d4a23c21a",
+          "lane": "quack/4"
+        }
       },
       "notes": [
         {
