@@ -249,7 +249,11 @@ pub fn frame_names(
         let Some(id) = names.lift_local_ident(name) else {
             continue;
         };
-        if words.contains(&id) || used.contains(&id) || printers(&id) {
+        if words.contains(&id)
+            || used.contains(&id)
+            || printers(&id)
+            || syn::parse_str::<syn::Ident>(&id).is_err()
+        {
             continue;
         }
         used.insert(id.clone());
@@ -1006,6 +1010,7 @@ mod tests {
                 slot("words", 12, "u32"),
                 slot("count", 16, "u16"),
                 slot("buf", 20, "u8[4]"),
+                slot("move", 24, "u32"),
             ],
         );
         let ls: Vec<(String, i32, i32, bool)> = [
@@ -1015,17 +1020,18 @@ mod tests {
             (-0x14, -0x10, false),
             (-0x10, -0xc, true),
             (-0xc, -0x8, true),
+            (-0x8, -0x4, false),
         ]
         .iter()
         .map(|&(lo, hi, b)| (format!("l{}", -lo), lo, hi, b))
         .collect();
-        let words: BTreeSet<String> = ["l32", "l28", "l24", "l20", "l16", "l12", "words"]
+        let words: BTreeSet<String> = ["l32", "l28", "l24", "l20", "l16", "l12", "l8", "words"]
             .map(String::from)
             .into();
         let taken: BTreeSet<String> = ["hp".to_string()].into();
         let r = frame_names(&m, 0x0800_0101, -0x20, &ls, &words, &taken);
         // `hp` is another rename's; `count`, a scalar, isn't a local of
-        // bytes' name; `buf`, an array, is.
+        // bytes' name; `buf`, an array, is; `move` is a keyword.
         assert_eq!(
             r,
             [
