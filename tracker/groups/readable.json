@@ -600,7 +600,8 @@
           "beats": true,
           "session": "7129892d-7337-4015-b9eb-8e0c37c73bcd",
           "lane": "quack/3"
-        }
+        },
+        "pushed": true
       },
       "notes": [
         {
