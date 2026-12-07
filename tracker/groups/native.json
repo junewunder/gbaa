@@ -6305,13 +6305,25 @@
       "title": "Results read by callers in another code context or cut short",
       "needs": ["native/lift-returns-past-holes"],
       "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "b409c384",
+        "session": "b409c384-3c0b-4774-9d7b-293e1ca18ef4",
+        "host": "quack",
+        "pid": 186198,
+        "start": "44188676",
+        "at": "2026-12-07T13:01:16Z",
+        "branch": "unit/native/lift-returns-cross-context",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-11-27T07:13:42Z",
           "by": "4569bc3e",
           "text": "Left by {unit:native/lift-returns-past-holes}: shape::shapes still gives 0xf to a callee of a caller in another code context (ROM vs IWRAM copy) or one whose run was cut short (blind). Measure results_several, tuple_calls on Metroid, Emerald; judged as that unit."
         }
-      ]
+      ],
+      "round": "2026-12-07T13:01:16Z"
     },
     {
       "id": "native/summary-paired-guards",
