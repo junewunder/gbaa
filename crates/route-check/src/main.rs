@@ -18,8 +18,8 @@
 //! `route-check --lift-mod-run [--out DIR] [--sides N] REF PROG... units/NAME.toml`: a
 //! lift mod's frames beside the stock lift's (or another reference's),
 //! native programs all: for each PROG, the frames that differ from REF's listed, side-by-side PNGs of up to N of them and a
-//! zoom on each one's differing pixels (`just lift-mod-run`,
-//! [`lift_mod_run`]).
+//! zoom on each one's differing pixels, and the first RAM field it
+//! changes with both values (`just lift-mod-run`, [`lift_mod_run`]).
 //!
 //! `route-check --args units/NAME.toml`: the arguments every runner is
 //! given for the route (ROM, frames, presses, state, dump frames), then

@@ -6890,6 +6890,24 @@ impl FnPrinter<'_, '_> {
             }
             steps.skip.insert((index[&c.latch], c.step));
         }
+        // The registers an access's index may name where its block
+        // doesn't read them (readable/index-fold-unread-register): r0-r12
+        // live into the block, so every write that reaches it prints as
+        // the register's local (none left out as dead, no block's own
+        // `let`), but a pointer stepped beside a `for`, whose local keeps
+        // its value from before the loop. None where [`field_base`]'s
+        // printing is off (a catch point's, a restore's, variants').
+        let stepped: u32 = self.ptr_cands.iter().fold(0, |m, c| m | live::reg(c.reg));
+        let named: Vec<u16> = match self.field_in.off {
+            true => Vec::new(),
+            false => keys
+                .iter()
+                .map(|k| {
+                    let l = self.live_in.get(k).copied().unwrap_or(0);
+                    (l & 0x1fff & !stepped) as u16
+                })
+                .collect(),
+        };
         let at = fields::flow_stepped(
             maps,
             self.f.entry,
@@ -6897,6 +6915,7 @@ impl FnPrinter<'_, '_> {
             |b, i| self.flow_succs(&keys, &index, &xs, b, i),
             |b, i| self.flow_slot(&keys, b, i),
             &steps,
+            &named,
         );
         let key = |(b, i): (usize, usize)| (keys[b], i);
         (
@@ -10062,7 +10081,7 @@ impl FnPrinter<'_, '_> {
             let (p, ix, start) = match self.ptr_reads.get(&(self.cur, x.base.index())) {
                 // A stepped pointer: what it pointed into before the loop
                 // ([`FnPrinter::stepped_base`]).
-                Some((_, p, ix)) if x.base == x.i => {
+                Some((_, p, ix)) if x.i == fields::Leaf::Val(x.base) => {
                     let (reg, round) = &self.ptr_rounds[&(self.cur, x.base.index())];
                     match self
                         .stepped_base(*reg, round, x.at.off)
@@ -10083,16 +10102,16 @@ impl FnPrinter<'_, '_> {
                 {
                     Some(m) => {
                         self.soft.field_bases += 1;
-                        (m, fields::index_text(x, &self.val(ix)), true)
+                        (m, fields::index_text(x, &self.leaf(ix)), true)
                     }
                     None => (
                         self.val(x.base),
-                        fields::index_text(x, &self.val(ix)),
+                        fields::index_text(x, &self.leaf(ix)),
                         false,
                     ),
                 },
             };
-            let j = x.j.map_or(String::new(), |(j, _)| self.val(j));
+            let j = x.j.map_or(String::new(), |(j, _)| self.leaf(j));
             let (e, whole) =
                 fields::pointer_indexed_at(&maps.types, x, r.f.width as u32, &p, &ix, &j, start)
                     .expect("checked when the access was found");
@@ -10281,8 +10300,9 @@ impl FnPrinter<'_, '_> {
         let field = typed[i].is_some();
         let callers = self.callers_off(i).is_some();
         let base = refs[i].and_then(|r| r.base).map(|(b, _)| b);
-        let idx = refs[i].and_then(|r| r.idx);
-        let idx2 = refs[i].and_then(|r| r.idx2);
+        // (A register's value coming in is no value of the block's.)
+        let idx = refs[i].and_then(|r| r.idx).and_then(fields::Leaf::val);
+        let idx2 = refs[i].and_then(|r| r.idx2).and_then(fields::Leaf::val);
         let fold = refs[i].and_then(|r| r.fold);
         // A holes file's `[[open_bus]]` load prints over its address
         // alone, whatever else would name it.
@@ -10328,9 +10348,10 @@ impl FnPrinter<'_, '_> {
             _ if let Some(f) = &conds[i] => f.uses.clone(),
             // An element's address by name: its pointer and index, over
             // a narrowing form's sum.
-            _ if let Some(x) = self.elem_addr.get(&(self.cur, i)) => [x.base, x.i]
+            _ if let Some(x) = self.elem_addr.get(&(self.cur, i)) => [Some(x.base), x.i.val()]
                 .into_iter()
-                .chain(x.j.map(|(j, _)| j))
+                .flatten()
+                .chain(x.j.and_then(|(j, _)| j.val()))
                 .collect(),
             _ if let Some((x, f)) = forms[i] => [x].into_iter().chain(f.others()).collect(),
             Op::Exit(_) if let Some(Some(r)) = self.blind.get(i) => r.clone(),
@@ -10582,7 +10603,8 @@ impl FnPrinter<'_, '_> {
     /// stepped beside a `for`'s variable ([`FnPrinter::stepped_ptrs`]).
     fn stepped_access(&self, i: usize) -> bool {
         self.field_idx.get(&(self.cur, i)).is_some_and(|x| {
-            x.base == x.i && self.ptr_reads.contains_key(&(self.cur, x.base.index()))
+            x.i == fields::Leaf::Val(x.base)
+                && self.ptr_reads.contains_key(&(self.cur, x.base.index()))
         })
     }
 
@@ -10604,15 +10626,25 @@ impl FnPrinter<'_, '_> {
         let x = self.elem_addr.get(&(self.cur, i))?;
         let maps = self.holes.fields.as_deref()?;
         let global = konst(&self.f.blocks[&self.cur].block.insts, x.base).is_some();
-        let j = x.j.map_or(String::new(), |(j, _)| self.val(j));
+        let j = x.j.map_or(String::new(), |(j, _)| self.leaf(j));
         fields::address_indexed(
             &maps.types,
             x,
             global,
             &self.val(x.base),
-            &fields::index_text(x, &self.val(x.i)),
+            &fields::index_text(x, &self.leaf(x.i)),
             &j,
         )
+    }
+
+    /// An index ([`fields::Leaf`]) where an operand goes: a value
+    /// ([`FnPrinter::val`]), or the local of a register whose value
+    /// coming into the block it is (readable/index-fold-unread-register).
+    fn leaf(&self, l: fields::Leaf) -> String {
+        match l {
+            fields::Leaf::Val(x) => self.val(x),
+            fields::Leaf::Reg(r) => format!("r{r}"),
+        }
     }
 
     /// Value `x` where an operand goes: its name, or its inlined
@@ -12281,7 +12313,9 @@ impl FnPrinter<'_, '_> {
 
     /// The family a reload of a frame slot takes (an enum parameter
     /// spilled to the stack and read back at the switch): the load at inst
-    /// `i` of block `b` reaches its own frame's slot exactly, a slot no
+    /// `i` of block `b` reaches its own frame's slot exactly, and those
+    /// bytes are a parameter's home by the DWARF
+    /// ([`FnPrinter::param_home_family`]); or the slot is one no
     /// callee reaches ([`FnPrinter::slot_kept`]), and every store into the
     /// function's frame
     /// that touches those bytes writes them from the same offset, as wide
@@ -12292,6 +12326,9 @@ impl FnPrinter<'_, '_> {
         let frame::Place::Exact(o, n) = *fr.places.get(&(b, i))? else {
             return None;
         };
+        if let Some(fam) = self.param_home_family(b, o, n) {
+            return Some(fam);
+        }
         if o + i32::from(n) > 0 || !self.slot_kept(fr, o, n)? {
             return None;
         }
@@ -12331,6 +12368,51 @@ impl FnPrinter<'_, '_> {
             fam = fam.meet(self.family_of(sb, insts, v, seen));
         }
         Some(fam)
+    }
+
+    /// The family of the parameter whose stack home, the DWARF says,
+    /// starts frame bytes `o..o + n` and fits in them where block `b`
+    /// reads them (agbcc spills a `u8` parameter it reads after calls as
+    /// a word, `str r1, [sp, #4]`): its argument register's
+    /// ([`crate::types::Types::values_of_arg`]), whatever else is stored
+    /// there (`fontId = str[i]` in a font change) or however its slot
+    /// escapes. The bytes are that C variable, so its cases are its
+    /// type's names. `None`: no such parameter, or another variable
+    /// shares the bytes.
+    fn param_home_family(&self, b: u32, o: i32, n: u8) -> Option<Fam> {
+        let map = self.holes.dwarf.as_deref()?;
+        let vars = map.locals.get(&self.f.entry)?;
+        let entry = self.f.blocks.get(&self.f.entry)?;
+        let base = crate::dwarf::prologue_sp(&entry.block.insts)?;
+        let types = self.holes.types.as_deref().or(self.holes.values.as_deref());
+        let size = |c: Option<&str>| {
+            c.and_then(|c| Some(types?.size(&types?.of_c(c)?) as i32))
+                .filter(|&z| z > 0)
+                .unwrap_or(4)
+        };
+        let (lo, hi) = (o, o + i32::from(n));
+        let mut home = None;
+        for l in vars {
+            let crate::names::Home::Slot(k) = l.home else {
+                continue;
+            };
+            let (a, z) = (base + k, base + k + size(l.ty.as_deref()));
+            if z <= lo || hi <= a || !(l.from <= b && b < l.to) {
+                continue;
+            }
+            if home.is_some() || !l.param || a != lo || z > hi {
+                return None;
+            }
+            home = Some(l);
+        }
+        let ident = map.local_ident(&home?.name)?;
+        let values = self.holes.values.as_deref()?;
+        let r = values
+            .proto_of(self.f.entry)?
+            .args
+            .iter()
+            .position(|a| a.as_ref().is_some_and(|(id, _)| *id == ident))?;
+        values.values_of_arg(self.f.entry, r).cloned().map(Fam::One)
     }
 
     /// Whether no callee reaches bytes `o..o + n` of `fr`, a frame slot
@@ -12926,10 +13008,10 @@ struct HeapRef {
     base: Option<(ValueId, u32)>,
     /// A named access's index, the base then the typed pointer it is
     /// added to scaled ([`fields::Indexed`]; native/lift-index-names).
-    idx: Option<ValueId>,
+    idx: Option<fields::Leaf>,
     /// Its second index, into an array in the first's element
     /// ([`fields::Indexed::j`]; readable/index-fold).
-    idx2: Option<ValueId>,
+    idx2: Option<fields::Leaf>,
     /// A named access's bitfield, by its bits ([`bitfields`]).
     bits: Option<(u32, u32)>,
     /// A named store printed as `g.set_bits(..)` with its load.

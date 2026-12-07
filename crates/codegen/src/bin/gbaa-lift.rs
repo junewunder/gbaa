@@ -646,24 +646,7 @@ fn main() -> ExitCode {
     let src_map;
     match files.and_then(|fs| codegen::names::SourceMap::load(&sha, &fs)) {
         Ok(map) => {
-            holes.names = map
-                .data
-                .iter()
-                .filter_map(|(&a, item)| {
-                    let id = map.ident(codegen::names::Kind::Data, a)?;
-                    // A label (size 0: a global the linker script places,
-                    // as katam's RAM) is as big as its type, if typed.
-                    let size = match item.size.unwrap_or(0) as u32 {
-                        0 => map
-                            .typed
-                            .global_at(a)
-                            .filter(|&(k, _)| k == a)
-                            .map_or(0, |(_, ty)| map.typed.size(ty)),
-                        n => n,
-                    };
-                    Some((a, (id.to_string(), size)))
-                })
-                .collect();
+            holes.names = map.data_sizes();
             holes.fn_srcs = map
                 .functions
                 .iter()
