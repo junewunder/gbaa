@@ -784,6 +784,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-07T08:34:03Z",
+          "by": "1b87c540",
+          "text": "Run: just lift ROM out/lift-G --name G, then route-check --native target/recompiled/release/gbaa-native-G (play: gbaa-emerald-play, gbaa-metroid) units/G-native.toml --name G, then pret-score. Side effects: Emerald ptr_copies +543, decl_then_assign +496, names_off_line +151."
+        },
+        {
           "at": "2026-12-07T08:33:59Z",
           "by": "1b87c540",
           "text": "Not done here, filed as {unit:readable/lend-any-pointer}: the slots whose address goes to SetMonData (level, newMaxHP, each stat's n) stay st32(g, r13+K); a Lent can't hold SetMonData's other callers' guest pointers."
