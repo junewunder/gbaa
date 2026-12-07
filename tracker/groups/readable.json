@@ -766,15 +766,22 @@
       "uses": ["heavy"],
       "minMinutes": 50,
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "53e29c3f",
-        "session": "53e29c3f-b0e5-415c-a8fa-895a86af0480",
-        "host": "quack",
-        "pid": 188122,
-        "start": "44190404",
-        "at": "2026-12-07T11:07:57Z",
+        "at": "2026-12-07T13:26:02Z",
+        "evidence": "Review fix made (printers' doc back above printers, 1a78a820). On merged head 29f58565 (main 5905690d in): just lift Emerald and Metroid build; route-check --native pass both (emerald 5400 frames, metroid 2700, 0 differences, audio same); pret-score stack_slots Emerald 6668 -> 5072, Metroid 934 -> 900 (baseline: main 6171ae78's summary); just check exit 0. Same numbers at earlier merges 1a78a820 and 66d1b31d.",
         "branch": "unit/readable/stack-slot-locals",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T13:26:02Z",
+          "by": "53e29c3f",
+          "host": "quack",
+          "pid": 188122,
+          "start": "44190404",
+          "beats": true,
+          "session": "53e29c3f-b0e5-415c-a8fa-895a86af0480",
+          "lane": "quack/4"
+        }
       },
       "notes": [
         {
