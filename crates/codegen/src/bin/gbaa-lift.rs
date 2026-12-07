@@ -2,7 +2,7 @@
 //! [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT]
 //! [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--patches-ignored] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY]
 //! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]]
-//! [--fn-check KEY]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N]
+//! [--fn-check KEY]... [--fn-check-helper NAME]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N]
 //! [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...]`,
 //! or `gbaa-lift ROM --find FIELD [FLAGS]`:
 //! the stage-A lifter (`codegen::native`; docs/native-port-design.md,
@@ -146,7 +146,14 @@
 //! name, its params, a region that isn't a function) is a hard hole. `just
 //! lift` and lift-check pass `helpers/<name>.toml` (a game's
 //! `mods/<name>/helpers.toml`) where there is one. `--plant-helper` makes
-//! each body wrong, which the native check must catch.
+//! each body wrong, which the native check must catch. A `[[helper]]`'s
+//! own `body` (an LLM's) prints in the region's place;
+//! `--fn-check-helper NAME` (repeatable; native/fn-check-helper) checks
+//! it in the per-function check's build: at each call, while its budget
+//! lasts (`--seed`, `--runs`; 1 and 2000 unless given), the region
+//! (`ref_h_NAME`) and the body run from the same state, then variants of
+//! its inputs and the RAM bytes the region loaded, their values and ends
+//! compared; `--plant-helper` there makes only the body wrong.
 //!
 //! Generated helpers (readable/lift-helper-auto): every pure region
 //! repeated past the bar of `crates/codegen/lift-check.toml`'s
@@ -266,7 +273,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
         eprintln!(
-            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
+            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--fn-check-helper NAME]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
         );
         ExitCode::FAILURE
     };
@@ -301,6 +308,7 @@ fn main() -> ExitCode {
     let mut plant_div = None;
     let mut plant_aligned = None;
     let (mut fn_check, mut replace, mut seed, mut runs) = (Vec::new(), None, None, None);
+    let mut fn_check_helpers: Vec<String> = Vec::new();
     let (mut interp_every, mut plant_reference) = (8, false);
     let mut fn_check_cuts = false;
     let mut sets: Vec<(String, String)> = Vec::new();
@@ -471,6 +479,7 @@ fn main() -> ExitCode {
             ("--drop-standin", Some(k)) if hex(k).is_some() => drop = hex(k),
             ("--plant", Some(a)) if hex(a).is_some() => plant = hex(a),
             ("--fn-check", Some(k)) if hex(k).is_some() => fn_check.push(hex(k).unwrap()),
+            ("--fn-check-helper", Some(n)) => fn_check_helpers.push(n.clone()),
             ("--replace", Some(f)) => replace = Some(PathBuf::from(f)),
             ("--set", Some(nv))
                 if nv
@@ -614,6 +623,14 @@ fn main() -> ExitCode {
         }
     }
     holes.plant_helper = plant_helper;
+    for n in fn_check_helpers {
+        let c = codegen::native::FnCheck {
+            seed: seed.unwrap_or(1),
+            runs: runs.unwrap_or(2000),
+            digest: None,
+        };
+        holes.fn_check_helpers.insert(n, c);
+    }
     // The generated helpers' bar (readable/lift-helper-auto), from the
     // lift check's file: a lift outside the repo makes none.
     let bar_file = Path::new(codegen::native::lift_check::FILE);
