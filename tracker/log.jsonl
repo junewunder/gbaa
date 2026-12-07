@@ -4901,3 +4901,4 @@
 {"at":"2026-12-07T00:03:37Z","actor":"loop","tag":"5b4dc16f","host":"quack","cmd":"claim","id":"native/lift-patched-iwram-loops","text":"The native lift runs IWRAM code the game patches: claimed"}
 {"at":"2026-12-07T00:09:35Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/index-fold-unread-register","text":"An index from another block indexes where it isn't read: on main"}
 {"at":"2026-12-07T00:09:41Z","actor":"loop","tag":"6aac8425","host":"quack","cmd":"claim","id":"native/warioware-stop-80f0669","text":"WarioWare's lift: the call to 0x080f0669 (frame 130): claimed"}
+{"at":"2026-12-07T00:54:42Z","actor":"loop","tag":"ca423001","host":"quack","cmd":"done","id":"readable/switch-spilled-escaping-slot","text":"A spilled enum parameter in an escaping slot names its cases: done"}
