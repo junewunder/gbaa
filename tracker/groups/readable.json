@@ -782,6 +782,13 @@
         "branch": "unit/readable/stack-slot-locals",
         "beats": true
       },
+      "notes": [
+        {
+          "at": "2026-12-07T08:33:55Z",
+          "by": "1b87c540",
+          "text": "Done at 23ae964a, all passed: Emerald stack_slots 6668->5072, Metroid 934->900; both lifts build (600 frames), both route-check --native pass, just check passes. Merged main at 6a0290d3 (lifter's saves changed): only re-run those on HEAD and record."
+        }
+      ],
       "round": "2026-12-07T06:29:21Z"
     },
     {
