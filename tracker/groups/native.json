@@ -6167,19 +6167,8 @@
         "by": "7d954e80",
         "at": "2026-12-07T08:20:45Z",
         "evidence": "Stopped and split by the loop's order at 2 h (factory message 01:39 this session: unit too big, split what's left); Done when's 'past frame 130' is not met and moves to {unit:native/warioware-stop-routine3-r12}. Measured at 71ef96f6 (merge of main; 693d8eaa adds only memory/): just lift WarioWare 0 hard holes, builds, first stop frame 130 of 600, now the IRQ dispatcher (pointer 0x030038cc, pc 0x030036f4) after routine 3, given r12=0, overran onto its literal 0x03003710. route-check --native on units/warioware-native.toml with the checkpoint moved to frame 129 (/tmp copy; the full route fails at once on a stop): pass, 129 frames, 0 differences in pictures, RAM, I/O, palette, VRAM, OAM, audio. just check passes at 693d8eaa. Folded in {unit:native/warioware-stop-3006b04} (dropped): RAM routines returning through their own lr literal, r4-r11 given back across code contexts (0x080f0669 takes routine 2's r7), [[open_bus]] past the BIOS (mods d22ba98). Bars: callee_saves_unproven +4 on agb rows (+5 native-ram-jump), IWRAM veneers now return. No separate reviewer spawned (the loop reviews).",
-        "branch": "unit/native/warioware-stop-80f0669",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T08:20:45Z",
-          "by": "7d954e80",
-          "host": "quack",
-          "pid": 185731,
-          "start": "44188158",
-          "beats": true,
-          "session": "7d954e80-3e1f-42f1-9e69-5784a9d89816",
-          "lane": "quack/1"
-        },
-        "pushed": true
+        "landed": "2026-12-07T08:27:27Z"
       },
       "notes": [
         {
@@ -6197,24 +6186,7 @@
           "by": "dd60d8a9",
           "text": "The copier stand-in's resume path (busy byte 0x03004880 set) never ran in frames 1-129: 5 calls, each finishing. Past 130, if route-check differs after a call with busy set, look there first (mods/warioware/holes.toml, f_030003a8)."
         }
-      ],
-      "review": {
-        "fixes": 1,
-        "at": "2026-12-07T02:44:39Z",
-        "findings": "- Card's Done when not met (no file: card/Evidence): Done when needs WarioWare's first stop to be past frame 130 (and filed as a unit only if it isn't 600 of 600). The Evidence says the first stop is still frame 130, now with a new cause (routine 2's byte load at 0x0003fd20). That was split off into WarioWare's lift: routine 2's load at 0x3fd20 (frame 130) ({unit:native/warioware-stop-3006b04}) at 2 h. docs/factory.md:157 sets the stop-and-split point at ~3 hours, and the card's decisions say the same (the owner). The card didn't ask for a split before the stop moves. What to do: keep working on this branch until `just lift` on WarioWare stops past frame 130, folding in the 0x3fd20 load. Or, if the time really ran out, record why the 2 h split applies (which order, from whom) so the owner can accept it.\n- Route-check not shown (no file: card/Evidence): the card asks for `route-check --native` on units/warioware-native.toml to match the play build up to the new stop, or for the first difference to be filed. The Evidence only says the new cause was 'filed with the route-check'. It gives no result: no match/differ line and no frame reached. I found no route-check output under work/. What to do: run route-check --native with the commands in the header of units/warioware-native.toml at the branch head, and put its result (where it matches up to, or the first difference) in the evidence.\n- Lift not rerun at the branch head (no file: Evidence): the Evidence says `just lift` was last run at 92f517b4, and 'lift not rerun after' the main merge 1a0046fc, which touched codegen (names, fn-check, gbaa-lift flags). The branch has since merged main again (2f4460e9). The 0 hard holes / builds / first-stop claims are therefore unverified for the code that would land. What to do: rerun `just lift` on WarioWare (with the mods holes file) and `just check` at the current head, and record the commit and its results in the evidence.",
-        "sent": {
-          "evidence": "Split at 2 h (the loop's order). The call to 0x080f0669 is fixed: just lift on WarioWare at 92f517b4 (mods 8809137): 0 hard holes, builds, 0x080f0669 runs (now a [[roots]] key, and roots join FNS: the flow missed its stack-slot | 1). The first stop is still frame 130, a new cause (routine 2's byte load at 0x0003fd20), filed with the route-check as {unit:native/warioware-stop-3006b04}. Also fixed: gbaa-lift's 2^32 growth in the clone count (MAX_VISITS; holes-only 3G+ to 236 MB). just check passes at 92f517b4 and on the main merge 1a0046fc; the merge touched codegen (names, fn-check, gbaa-lift flags), lift not rerun after it.",
-          "by": "6aac8425",
-          "host": "quack",
-          "branch": "unit/native/warioware-stop-80f0669",
-          "change": "da77ff2dede64754a7774961715bd3c46871f787"
-        },
-        "read": {
-          "commit": "2f4460e93c2913ea8abfc09b91817148e6a4ad0f",
-          "evidence": "Split at 2 h (the loop's order). The call to 0x080f0669 is fixed: just lift on WarioWare at 92f517b4 (mods 8809137): 0 hard holes, builds, 0x080f0669 runs (now a [[roots]] key, and roots join FNS: the flow missed its stack-slot | 1). The first stop is still frame 130, a new cause (routine 2's byte load at 0x0003fd20), filed with the route-check as {unit:native/warioware-stop-3006b04}. Also fixed: gbaa-lift's 2^32 growth in the clone count (MAX_VISITS; holes-only 3G+ to 236 MB). just check passes at 92f517b4 and on the main merge 1a0046fc; the merge touched codegen (names, fn-check, gbaa-lift flags), lift not rerun after it."
-        }
-      },
-      "round": "2026-12-07T00:09:41Z"
+      ]
     },
     {
       "id": "native/warioware-stop-3006b04",
