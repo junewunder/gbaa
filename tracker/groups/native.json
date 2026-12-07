@@ -6240,15 +6240,22 @@
       "needs": ["readable/lift-clone-count"],
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "a3b69e17",
-        "session": "a3b69e17-8004-447f-b4cd-b695729d8af3",
-        "host": "quack",
-        "pid": 186699,
-        "start": "44189178",
-        "at": "2026-12-07T04:44:57Z",
+        "at": "2026-12-07T05:23:28Z",
+        "evidence": "At c2d0d91f (main merged, nothing new): c/macro (ITEM_OF inlined at 5 sites, ITEM_OF_LOW a near miss) with helpers/c-macro-{agbcc,gcc}.toml lifts item_of once in helpers.rs, called at 5 sites in 5 functions on both builds; report lists item_mark's near miss (0x1f for 0x3f). lift-check --only c-macro-gcc and c-macro-agbcc: pass, 600 frames 0 differences (packed and dense layouts the same), planted store caught, planted wrong body (--plant-helper) caught (native stop, frame 1). Diamond site and kind=macro refused (unit tests). just check passes; just lift-metrics: 0 over bars on every program. Unit card's review: the loop's.",
         "branch": "unit/native/lift-helper-match",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T05:23:28Z",
+          "by": "a3b69e17",
+          "host": "quack",
+          "pid": 186699,
+          "start": "44189178",
+          "beats": true,
+          "session": "a3b69e17-8004-447f-b4cd-b695729d8af3",
+          "lane": "quack/3"
+        }
       },
       "round": "2026-12-07T04:44:57Z"
     },
