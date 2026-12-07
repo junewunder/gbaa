@@ -5530,17 +5530,6 @@
       "check": "independent",
       "needs": ["native/fnref-dense-keys-left", "native/fnref-pile-const-loads"],
       "uses": ["heavy"],
-      "record": {
-        "state": "claimed",
-        "by": "9e5549fb",
-        "session": "9e5549fb-0f99-4362-a143-48072005bba7",
-        "host": "quack",
-        "pid": 186198,
-        "start": "44188676",
-        "at": "2026-12-06T23:46:17Z",
-        "branch": "unit/native/rom-statics-metroid-keys",
-        "beats": true
-      },
       "notes": [
         {
           "at": "2026-12-07T00:03:12Z",
