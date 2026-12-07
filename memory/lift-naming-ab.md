@@ -14,6 +14,10 @@ What readable/register-split learned (quack, 2026-11-29).
   commit) gives the base from the same binary; gate every side fix in it too, or the base isn't main's.
   Copy the binary into /tmp at the job's start, and restart the job after any rebuild
   (readable/ref-through-copies, 2026-12-06).
+- **Base from main's lifter in a worktree: give it its own `CARGO_TARGET_DIR`** and keep the worktree until
+  its lifts end (gbaa-lift finds `crates/` from its build path, and panics once the worktree is gone). Sharing
+  this checkout's `target/` makes cargo call the lane's own build fresh afterwards: both binaries were main's.
+  `cmp` the two binaries before lifting (readable/index-fold-unread-register, 2026-12-06).
 - **A DWARF local's C type is in the names map** (`Local::ty`, `"u8"`, `"struct Sprite *"`): a web named
   for an integer (`windowId`) shouldn't be typed a pointer; pret-score's `wrong_types` counts those.
 - **Per-function diffs.** The summary keeps only the worst 20 of each kind. To see which functions rose,
