@@ -9,7 +9,9 @@
 //! - the register it copies: a named local's (`let task_copy: u32 =
 //!   task;`), or an `rN`'s DWARF variable where it holds rN at its block's
 //!   start (`pc(0x…)`), which is where a register read's value comes from
-//!   (not r0-r3 or r12 at a call's return site: the callee's);
+//!   (not r0-r3 or r12 at a call's return site: the callee's; nor a
+//!   register some web of which holds another value,
+//!   [`super::local_names::Split::doubt`]);
 //! - else what it feeds: a global or a typed field it is stored to, or the
 //!   type a typed pointer is made of it (`Ref::<t::Task>::new(v4)`: `task`).
 //!
@@ -37,6 +39,10 @@ pub struct Ctx<'a> {
     /// The return sites of its calls (bit 0 clear): a block starting at
     /// one has the callee's r0-r3 and r12, whatever DWARF says.
     pub returns: BTreeSet<u32>,
+    /// Registers a read of which may hold another value than their DWARF
+    /// variable's ([`super::local_names::Split::doubt`]): no copy of
+    /// them takes its name.
+    pub doubt: BTreeSet<u8>,
 }
 
 /// One `let vN`.
@@ -380,7 +386,7 @@ fn from_rhs(rhs: &str, b: &Binding, ctx: &Ctx) -> Option<String> {
         .filter(|_| e.len() <= 3);
     if let Some(r) = reg {
         let (map, pc) = (ctx.map?, b.pc? & !1);
-        if (r < 4 || r == 12) && ctx.returns.contains(&pc) {
+        if (r < 4 || r == 12) && ctx.returns.contains(&pc) || ctx.doubt.contains(&r) {
             return None;
         }
         let locals = map.locals.get(&ctx.entry)?;
@@ -545,6 +551,7 @@ mod tests {
                 values: None,
                 entry: 0,
                 returns: BTreeSet::new(),
+                doubt: BTreeSet::new(),
             },
         )
         .0
@@ -702,6 +709,7 @@ mod tests {
             values: None,
             entry: 0x0800_0100,
             returns: BTreeSet::new(),
+            doubt: BTreeSet::new(),
         };
         let n = name(t, &ctx).0;
         assert!(

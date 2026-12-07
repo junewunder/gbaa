@@ -5861,8 +5861,8 @@ impl FnPrinter<'_, '_> {
             self.frame_gone(&mut s, head, sum);
             let e = self.entries(&s[head..], &ty);
             s.insert_str(head, &e);
-            self.name_locals(&mut s, head, e.len());
-            self.name_values(&mut s, head);
+            let doubt = self.name_locals(&mut s, head, e.len());
+            self.name_values(&mut s, head, doubt);
             self.bind_refs(&mut s, head);
             self.sign_values(&mut s, head);
             self.drop_sums(&mut s, head);
@@ -5909,8 +5909,8 @@ impl FnPrinter<'_, '_> {
         self.frame_gone(&mut s, head, sum);
         let e = self.entries(&s[head..], &ty);
         s.insert_str(head, &e);
-        self.name_locals(&mut s, head, e.len());
-        self.name_values(&mut s, head);
+        let doubt = self.name_locals(&mut s, head, e.len());
+        self.name_values(&mut s, head, doubt);
         self.bind_refs(&mut s, head);
         self.sign_values(&mut s, head);
         self.drop_sums(&mut s, head);
@@ -6068,7 +6068,7 @@ impl FnPrinter<'_, '_> {
     /// The `let vN` values of the function's text from `head` named for
     /// what they hold ([`value_names`]): last, over every other pass's
     /// text.
-    fn name_values(&mut self, s: &mut String, head: usize) {
+    fn name_values(&mut self, s: &mut String, head: usize, doubt: BTreeSet<u8>) {
         if self.holes.no_let_names {
             return;
         }
@@ -6092,6 +6092,7 @@ impl FnPrinter<'_, '_> {
             values: self.holes.values.as_deref(),
             entry: self.f.entry,
             returns,
+            doubt,
         };
         let (text, n) = value_names::name(&s[head..], &ctx);
         if n > 0 {
@@ -6340,18 +6341,20 @@ impl FnPrinter<'_, '_> {
     /// names, where liveness agrees, else a comment where each variable's
     /// range starts ([`local_names`]): over `s` from `head`, whose
     /// entries (`e_len` bytes, the adapter's first, which keeps its
-    /// registers) the printer keeps too ([`Entries`]).
-    fn name_locals(&mut self, s: &mut String, head: usize, e_len: usize) {
+    /// registers) the printer keeps too ([`Entries`]). Gives the
+    /// registers whose reads may hold another value than their DWARF
+    /// variable's ([`local_names::Split::doubt`]).
+    fn name_locals(&mut self, s: &mut String, head: usize, e_len: usize) -> BTreeSet<u8> {
         let Some(names) = self.holes.dwarf.clone() else {
-            return;
+            return BTreeSet::new();
         };
         let k = self.f.entry;
         let Some(e) = self.soft.entries.get(&k) else {
-            return;
+            return BTreeSet::new();
         };
         let start = head + e.adapter.len();
         if !s[head..].starts_with(&e.adapter) {
-            return;
+            return BTreeSet::new();
         }
         let mut words = local_names::words_of(&s[start..]);
         words.extend(local_names::words_of(&e.no_x));
@@ -6400,14 +6403,14 @@ impl FnPrinter<'_, '_> {
             self.soft.reg_webs_typed += split.typed;
         }
         let Some(e) = self.soft.entries.get(&k) else {
-            return;
+            return split.doubt;
         };
         let mut words = local_names::words_of(&s[start..]);
         words.extend(local_names::words_of(&e.no_x));
         let written = written_words(&s[head + e_len..]);
         let n = local_names::plan(&names, &facts, &words, &written, &split.regs);
         if n.renames.is_empty() && n.notes.is_empty() {
-            return;
+            return split.doubt;
         }
         // A `for` variable's first value, kept beside it
         // ([`FnPrinter::first_lets`]), takes its name too.
@@ -6426,6 +6429,7 @@ impl FnPrinter<'_, '_> {
         }
         self.soft.locals_named += n.named;
         self.soft.locals_noted += noted;
+        split.doubt
     }
 
     /// The function's entries and the start of its body
