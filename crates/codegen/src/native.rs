@@ -300,6 +300,39 @@ pub fn is_line_note(l: &str) -> bool {
         })
 }
 
+/// `text` (a function's, indented) without its source lines' comments
+/// that have no statement under them (readable/lift-empty-source-comments):
+/// one whose next line is another such comment (the printer keeps the
+/// last of several before one statement, and a later pass may drop the
+/// statement one stood above: an unread copy, a frame save) or closes a
+/// block (`}`, `} else {`), a branch printing as the block's shape. A
+/// block marker (`pc(0x…);`, out of the text later) is no statement.
+/// `GBAA_BARE_NOTES=off` keeps them, to measure against.
+pub fn drop_bare_notes(text: &str) -> String {
+    if std::env::var_os("GBAA_BARE_NOTES").is_some_and(|v| v == "off") {
+        return text.to_string();
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let marker = |l: &str| {
+        let t = l.trim();
+        t.starts_with("pc(0x") && t.ends_with(");") && !t.contains(' ')
+    };
+    let mut out = String::with_capacity(text.len());
+    for (i, l) in lines.iter().enumerate() {
+        if is_line_note(l.trim_end_matches('\n')) {
+            let next = lines[i + 1..]
+                .iter()
+                .map(|n| n.trim())
+                .find(|n| !n.is_empty() && !marker(n));
+            if next.is_some_and(|n| n.starts_with('}') || is_line_note(n)) {
+                continue;
+            }
+        }
+        out.push_str(l);
+    }
+    out
+}
+
 /// The `[lines]` rows of `map` that start a source line, as `file:line`
 /// by address ([`Holes::lines`]): a row whose text is its predecessor's
 /// (the same line again, as GCC's row per instruction) is left out. A row
@@ -2256,8 +2289,13 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // pieces above carry fixed indents. Before the cut's base text is kept,
     // so a cut and its re-cut see the same text; a cut itself is left as
     // written.
-    for (_, t) in out.iter_mut() {
+    // And a source line's comment with nothing under it goes
+    // ([`drop_bare_notes`]): last, over every pass's text.
+    for (k, t) in out.iter_mut() {
         *t = indent::reindent(t);
+        if !forced.contains(k) {
+            *t = drop_bare_notes(t);
+        }
     }
     // A mod's cut (unit `native/lift-mod-cut`): the function's text as
     // lifted kept for `gbaa-lift --cut`, then the cut's in its place.
@@ -15395,6 +15433,22 @@ mod tests {
         assert_eq!(pm.get("line_notes"), Some(0));
         assert_eq!(m.get("lines"), pm.get("lines"));
         assert!(!is_line_note("// sp+8: x") && !is_line_note("// r4: keyInput"));
+    }
+
+    /// A source line's comment with nothing under it goes
+    /// (readable/lift-empty-source-comments): the earlier of two in a row,
+    /// one above a block's `}` (a block marker between is nothing); one
+    /// above a statement, or a text note, stays.
+    #[test]
+    fn a_source_line_comment_with_no_statement_under_it_goes() {
+        let t = "fn f() {\n    // c/t.c:3\n    // c/t.c:4\n    let a = 1;\n    if a {\n        \
+                 // c/t.c:5\n        g(a);\n        // c/t.c:6\n    } else {\n        \
+                 // c/t.c:8\n        pc(0x08000010);\n    }\n    // c/t.c:9\n    \
+                 // text: x: \"y\"\n    h(x);\n}\n";
+        let want = "fn f() {\n    // c/t.c:4\n    let a = 1;\n    if a {\n        \
+                    // c/t.c:5\n        g(a);\n    } else {\n        pc(0x08000010);\n    }\n    \
+                    // c/t.c:9\n    // text: x: \"y\"\n    h(x);\n}\n";
+        assert_eq!(drop_bare_notes(t), want);
     }
 
     /// A countdown whose register a block after the loop reads stays a
