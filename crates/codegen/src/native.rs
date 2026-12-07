@@ -5122,6 +5122,11 @@ fn one_entry(
     extra
 }
 
+/// A region printed as a helper's call ([`FnPrinter::helper_at`]): the
+/// pattern's index, the inputs, the site's first instruction, and
+/// whether an earlier call's value (its one input) stands for it.
+type HelperCall = (usize, Vec<ValueId>, u32, bool);
+
 /// The helpers' patterns by their texts ([`helpers::Pattern`]): exact,
 /// and masked (a near miss's).
 #[derive(Default)]
@@ -5525,7 +5530,7 @@ struct FnPrinter<'a, 'b> {
     /// ([`FnPrinter::helper_sites`]).
     /// A root whose value an earlier call gave is that call's value (its
     /// one input), marked `true`.
-    helper_at: BTreeMap<(u32, usize), (usize, Vec<ValueId>, u32, bool)>,
+    helper_at: BTreeMap<(u32, usize), HelperCall>,
     /// RAM's typed globals.
     globals: &'a Globals,
     /// ROM's objects read at computed addresses, as typed statics.
