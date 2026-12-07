@@ -690,26 +690,12 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 60,
-      "record": {
-        "state": "done",
-        "by": "2e3a526f",
-        "at": "2026-12-07T08:23:15Z",
-        "evidence": "Measured on the merged head b669b9f6 (main at 7993d214 merged; 269c4761 after it changes only lift-check.toml's lines bars). decl_then_assign by pret-score, A/B with GBAA_COLLAPSE=off on the same binary: Emerald 53160->33251, Metroid (held out) 13577->9148. Fresh lifts: Emerald builds, 600/600 frames no stop, native route pass 5400 frames 0 differences (audio too); Metroid native route pass 2700 frames 0 differences. lift-metrics 0 over bars; just check pass on 269c4761's tree.",
-        "branch": "unit/readable/collapse-assign",
-        "host": "quack",
-        "landing": {
-          "at": "2026-12-07T08:23:15Z",
-          "by": "2e3a526f",
-          "host": "quack",
-          "pid": 188122,
-          "start": "44190404",
-          "beats": true,
-          "session": "2e3a526f-415e-4880-ae2f-ed7d4a23c21a",
-          "lane": "quack/4"
-        },
-        "pushed": true
-      },
       "notes": [
+        {
+          "at": "2026-12-07T08:40:08Z",
+          "by": "manual",
+          "text": "The loop's review asked for fixes before landing (all on the card): - crates/codegen/src/native.rs:6563-6574 (`FnPrinter::collapse`) adds the closure's count to `self.soft.collapse.decls`/`.copies` every time `collapse::apply` makes an edit. But `edit_kept` (native.rs:6608-6623)…"
+        },
         {
           "at": "2026-12-07T07:34:06Z",
           "by": "f201b24c",
@@ -721,6 +707,22 @@
           "text": "Code on branch (b17a72cd). Metroid there: native route pass, 2700 frames 0 diffs; decl_then_assign 13391->9046 (A/B, same binary, GBAA_COLLAPSE=off). Emerald base 51319. Left: Emerald lift+build+native route (~50 min, --mem 8G), pret-score, merge main, just check."
         }
       ],
+      "review": {
+        "fixes": 1,
+        "at": "2026-12-07T08:40:08Z",
+        "findings": "- crates/codegen/src/native.rs:6563-6574 (`FnPrinter::collapse`) adds the closure's count to `self.soft.collapse.decls`/`.copies` every time `collapse::apply` makes an edit. But `edit_kept` (native.rs:6608-6623) can still throw the new text away: when `!text.contains(&ne.all())` it returns early, and when `kept` is false it never calls `replace_range`. In both cases the `collapsed_decls` and `collapsed_copies` metrics count edits that never reached the lift. Fix: have `edit_kept` return whether it replaced the text (e.g. `-> bool`, true only after `s.replace_range(head.., &text)`), and in `collapse` add `n` to `self.soft.collapse` only when it returns true. `drop_sums` can ignore the return value.",
+        "sent": {
+          "evidence": "Measured on the merged head b669b9f6 (main at 7993d214 merged; 269c4761 after it changes only lift-check.toml's lines bars). decl_then_assign by pret-score, A/B with GBAA_COLLAPSE=off on the same binary: Emerald 53160->33251, Metroid (held out) 13577->9148. Fresh lifts: Emerald builds, 600/600 frames no stop, native route pass 5400 frames 0 differences (audio too); Metroid native route pass 2700 frames 0 differences. lift-metrics 0 over bars; just check pass on 269c4761's tree.",
+          "by": "2e3a526f",
+          "host": "quack",
+          "branch": "unit/readable/collapse-assign",
+          "change": "6e85923bad182c5f5d05bbbb0f7fa4a9b86c7b3d"
+        },
+        "read": {
+          "commit": "b3306d5c2750a6ac2e7d44e5f8ffa9da70fca91a",
+          "evidence": "Measured on the merged head b669b9f6 (main at 7993d214 merged; 269c4761 after it changes only lift-check.toml's lines bars). decl_then_assign by pret-score, A/B with GBAA_COLLAPSE=off on the same binary: Emerald 53160->33251, Metroid (held out) 13577->9148. Fresh lifts: Emerald builds, 600/600 frames no stop, native route pass 5400 frames 0 differences (audio too); Metroid native route pass 2700 frames 0 differences. lift-metrics 0 over bars; just check pass on 269c4761's tree."
+        }
+      },
       "round": "2026-12-07T02:37:50Z"
     },
     {

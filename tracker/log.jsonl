@@ -4987,3 +4987,4 @@
 {"at":"2026-12-07T08:34:08Z","actor":"loop","tag":"1b87c540","host":"quack","cmd":"edit","id":"readable/stack-slot-locals","text":"Stack slots print as named locals: edited (min-minutes)"}
 {"at":"2026-12-07T08:34:11Z","actor":"loop","tag":"1b87c540","host":"quack","cmd":"unclaim","id":"readable/stack-slot-locals","text":"Stack slots print as named locals: handed back by its session, its work kept (3 commits on its branch); ready"}
 {"at":"2026-12-07T08:34:29Z","actor":"loop","tag":"4c4d9f21","host":"quack","cmd":"claim","id":"native/fn-check-helper","text":"fn-check tests an LLM-written helper body at its sites: claimed"}
+{"at":"2026-12-07T08:40:08Z","actor":"loop","tag":"manual","host":"quack","cmd":"reopen","id":"readable/collapse-assign","text":"Declare-then-assign and needless copies collapse: back to ready: the loop's review asked for fixes","reason":"review-fix","round":1}
