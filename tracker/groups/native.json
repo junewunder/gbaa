@@ -5320,19 +5320,8 @@
         "by": "850704d2",
         "at": "2026-12-07T10:31:20Z",
         "evidence": "Merged head d88af0d4 (a04d27b2 adds only memory/). Mirror lift with mods/kirby-mirror/helpers.toml (TaskGetStructPtr, like 0x0800049a, ops 16): 1,056 calls in 1,049 functions, no near misses or refused sites; IWRAM arm prints (wrapping_add(0x3000000)) 1,092 to 36, EWRAM gEwramHeap idx 620 to 18, lines 493,926 to 476,476 (base: same lift without helpers file). Mirror native route (units/kirby-mirror-native.toml, route-check --native): pass, 3000 frames, 0 differences, audio same, on d88af0d4. just lift-check: passed on d88af0d4 (C programs unchanged: no C helper names a diamond; a C diamond check is filed, {unit:native/c-macro-diamond}). Unit tests 604 pass, clippy and fmt clean. just check itself was not run (queued behind other lanes when the 2-hour stop came); the loop runs it at landing.",
-        "branch": "unit/native/lift-task-struct",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T10:31:20Z",
-          "by": "850704d2",
-          "host": "quack",
-          "pid": 185731,
-          "start": "44188158",
-          "beats": true,
-          "session": "850704d2-b8b1-40a1-ace0-d33fe99096ed",
-          "lane": "quack/1"
-        },
-        "pushed": true
+        "landed": "2026-12-07T12:07:36Z"
       },
       "notes": [
         {
@@ -5350,8 +5339,7 @@
           "by": "1c8e564b",
           "text": "Released by {unit:readable/lift-clone-count}'s question, answered a: this becomes Mirror's first [[helper]] declaration, written by an LLM from the clone list (docs/native-port-design.md)"
         }
-      ],
-      "round": "2026-12-07T08:27:34Z"
+      ]
     },
     {
       "id": "native/lift-libgcc-div",

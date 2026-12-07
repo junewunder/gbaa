@@ -1024,21 +1024,9 @@
         "by": "eb6c60f1",
         "at": "2026-12-07T11:29:45Z",
         "evidence": "Merged origin/main (554aaa53) into the branch; check failed only on the leak-check doc budget (native-port-design.md 20116 > 20000 bytes). Tightened the branch's diamond-fold paragraph to point at native::fold's module doc (19969 bytes). just check passed (exit 0) on 90d3c4bb plus that doc-only edit, committed as 2e2d9a7a; main unchanged since.",
-        "branch": "unit/native/lift-task-struct",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T11:29:45Z",
-          "by": "eb6c60f1",
-          "host": "quack",
-          "pid": 185731,
-          "start": "44188158",
-          "beats": true,
-          "session": "eb6c60f1-02c8-4b8a-a7bc-28f04d17b48a",
-          "lane": "quack/1"
-        },
-        "pushed": true
-      },
-      "round": "2026-12-07T11:01:57Z"
+        "landed": "2026-12-07T12:07:36Z"
+      }
     }
   ]
 }
