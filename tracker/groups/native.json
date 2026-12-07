@@ -5315,6 +5315,17 @@
       "detail": "docs/research/llm-pilot.md, round two. Every Mirror task function starts with katam's TaskGetStructPtr: the current task's structOffset as IWRAM bytes (off + 0x03000000) or, with flags & 0x10, EWRAM words ((off << 2) + 0x02000000). The lift prints the two arms each time: 1,070 '<< 2).wrapping_add(0x2000000)' in Mirror's src/m_*.rs on 4ff1b2c1; in 4 of the 20 pilot rewrites. Recognising the expression is exact; its name has to come from the names files (a macro has no symbol), so the shape is likely a names-file declaration of an inlined helper the lift matches (Nightmare's engine may share it). Done when: the count falls, lift-check passes, the C programs and a game judged (decision).",
       "needs": ["native/lift-helper-match", "readable/lift-helper-auto"],
       "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "850704d2",
+        "session": "850704d2-b8b1-40a1-ace0-d33fe99096ed",
+        "host": "quack",
+        "pid": 185731,
+        "start": "44188158",
+        "at": "2026-12-07T08:27:34Z",
+        "branch": "unit/native/lift-task-struct",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-07T05:23:19Z",
@@ -5331,7 +5342,8 @@
           "by": "485d4a85",
           "text": "Design: docs/native-port-design.md, 'LLM rewrites that add helpers and change signatures'. Under q/llm-shared-helpers a this becomes Mirror's one [[helper]] declaration (by example), needing {unit:native/lift-helper-match}; under b it drops."
         }
-      ]
+      ],
+      "round": "2026-12-07T08:27:34Z"
     },
     {
       "id": "native/lift-libgcc-div",
