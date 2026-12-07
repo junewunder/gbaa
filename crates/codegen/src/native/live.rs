@@ -7,8 +7,10 @@
 //! function's blocks it may go on at, and the registers and flags read
 //! after it besides theirs. As the lift prints them: a return reads its
 //! results only (callers keep r4-r11 in their own locals, and get no
-//! flags); a direct call reads its parameters and the r4-r11 its callee
-//! takes, and leaves the caller's flags as they were; a fall or jump into
+//! flags but those it gives back); a direct call reads its parameters and the r4-r11 its callee
+//! takes, and leaves the caller's flags as they were (those its callee
+//! gives back, [`super::flag_gives`], it sets after, which this leaves
+//! live before it too); a fall or jump into
 //! another function's extended entry reads everything. r13-r15 are never
 //! left out: sp and lr reach the printed code by name (`bank_sp`, calls).
 //!
