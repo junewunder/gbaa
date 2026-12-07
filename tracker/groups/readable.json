@@ -782,6 +782,17 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 180,
+      "record": {
+        "state": "claimed",
+        "by": "d0e1aa66",
+        "session": "d0e1aa66-dc62-488a-906d-dd8ade56e3ca",
+        "host": "quack",
+        "pid": 186198,
+        "start": "44188676",
+        "at": "2026-12-07T07:27:53Z",
+        "branch": "unit/readable/constants-by-name",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-06T21:11:22Z",
@@ -793,7 +804,8 @@
           "by": "663e8587",
           "text": "Not the same as {unit:readable/switch-case-names}: that one names an enum-typed switch's arms; this one names constants in compares, returns, assignments and flag masks, and arms only where the switched value has a #define set rather than an enum."
         }
-      ]
+      ],
+      "round": "2026-12-07T07:27:53Z"
     },
     {
       "id": "readable/fn-ptrs-by-name",

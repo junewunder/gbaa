@@ -4969,3 +4969,4 @@
 {"at":"2026-12-07T07:19:59Z","actor":"loop","tag":"9b485cd4","host":"quack","cmd":"done","id":"merge/quack-lane2-native-imperium-stops-302","text":"Merge main on quack lane 2: done"}
 {"at":"2026-12-07T07:27:46Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"merge/quack-lane2-native-imperium-stops-302","text":"Merge main on quack lane 2: on main"}
 {"at":"2026-12-07T07:27:46Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"native/imperium-stops-302","text":"Imperium's lift runs 600 frames: past frame 436: on main"}
+{"at":"2026-12-07T07:27:53Z","actor":"loop","tag":"d0e1aa66","host":"quack","cmd":"claim","id":"readable/constants-by-name","text":"Compares, returns and arms name their constants: claimed"}
