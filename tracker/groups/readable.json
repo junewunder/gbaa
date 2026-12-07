@@ -690,7 +690,19 @@
       "check": "recorded",
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
-      "minMinutes": 180
+      "minMinutes": 180,
+      "record": {
+        "state": "claimed",
+        "by": "5a0b0de1",
+        "session": "5a0b0de1-a6b3-4e76-b98f-377148fae1be",
+        "host": "quack",
+        "pid": 188122,
+        "start": "44190404",
+        "at": "2026-12-07T02:44:45Z",
+        "branch": "unit/readable/c-params",
+        "beats": true
+      },
+      "round": "2026-12-07T02:44:45Z"
     },
     {
       "id": "readable/names-in-range",

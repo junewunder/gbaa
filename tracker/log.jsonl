@@ -4924,3 +4924,4 @@
 {"at":"2026-12-07T02:37:50Z","actor":"loop","tag":"359829ae","host":"quack","cmd":"claim","id":"readable/collapse-assign","text":"Declare-then-assign and needless copies collapse: claimed"}
 {"at":"2026-12-07T02:40:11Z","actor":"loop","tag":"5b4dc16f","host":"quack","cmd":"done","id":"native/lift-patched-iwram-loops","text":"The native lift runs IWRAM code the game patches: done"}
 {"at":"2026-12-07T02:44:39Z","actor":"loop","tag":"manual","host":"quack","cmd":"reopen","id":"native/warioware-stop-80f0669","text":"WarioWare's lift: the call to 0x080f0669 (frame 130): back to ready: the loop's review asked for fixes","reason":"review-fix","round":1}
+{"at":"2026-12-07T02:44:45Z","actor":"loop","tag":"5a0b0de1","host":"quack","cmd":"claim","id":"readable/c-params","text":"Parameters take C's names; results are what C returns: claimed"}
