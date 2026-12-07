@@ -869,6 +869,13 @@
           "text": "Run: lift each ROM with GBAA_PARAM_COPIES=on into out/lift-<g> (--holes mods/<g>/holes.toml), just build-recompiled out/lift-<g> guest-pc, play builds per units/<g>-native.toml header, route-check --native. Check each build's exit: a route 'pass' can run an old binary."
         }
       ]
+    },
+    {
+      "id": "readable/lend-any-pointer",
+      "title": "Calls taking a local's address pass it as &local",
+      "detail": "Left by {unit:readable/stack-slot-locals}: a slot whose address goes to SetMonData (level, newMaxHP, currentHP, each CALC_STAT's n in CalculateMonStats) stays st32/ld32(g, r13 + K), and the call passes r13. frame::lend only lends to a borrowed parameter, and every caller must pass a frame address (GBAA_LEND_DEBUG: 'lend 0x806acad: r2 unborrowed: callers false passes on true'): SetMonData's other callers pass guest pointers, which a Lent can't hold. Needs a parameter type that is a host local or a guest address (a Lent with a guest fallback, or the local's bytes written to the frame around the call) so the caller prints SetMonData(mon, MON_DATA_LEVEL, &level). Metric: stack_slots on Emerald (5072 after stack-slot-locals); Metroid held out must not rise; both lifts build and both native route checks pass.",
+      "check": "recorded",
+      "uses": ["heavy"]
     }
   ]
 }
