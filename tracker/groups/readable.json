@@ -770,7 +770,7 @@
       "check": "recorded",
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
-      "minMinutes": 180,
+      "minMinutes": 50,
       "record": {
         "state": "claimed",
         "by": "1b87c540",
