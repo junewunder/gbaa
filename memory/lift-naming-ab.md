@@ -51,3 +51,9 @@ What readable/register-split learned (quack, 2026-11-29).
 - **A spilled parameter's DWARF home** (`slot = k` in `[locals]`, plus `dwarf::prologue_sp` for the frame offset)
   names a slot's family outright (readable/switch-spilled-escaping-slot): a meet over its stores fails on any
   reassignment (`fontId = str[i]`), and agbcc spills a `u8` as a word, so the variable fits *inside* the access.
+- **`native::is_line_note` refuses a line with its `\n`** (it rejects any whitespace after `// `): trim the
+  end of a `split_inclusive('\n')` line first. It left readable/names-in-range's one-line rule dead for a
+  whole A/B lift, silently (2026-12-06).
+- **Which webs a DWARF name may take** (readable/names-in-range): `local_names::strays` (caller's value,
+  dead write, one line note's temporary, a copy into another variable's register) and `Split::doubt` for
+  value_names' register copies; the remaining `names_off_line` (Emerald 8097) is mostly webs these rules can't see.
