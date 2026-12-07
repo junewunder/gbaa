@@ -6275,19 +6275,8 @@
         "by": "b22a7c64",
         "at": "2026-12-07T10:47:00Z",
         "evidence": "Built gbaa-lift --protos (protos/<name>.toml, mods/<game>/protos.toml; refusal = hard hole naming the read, e.g. step_world 'reads r2 ... read at 0x080004a4'), [[standin]] proto = true, fn-check's shaped adapter, --plant-protos. Planted wrong override (protos/plant-c-jump-guarded.toml, guarded void) caught by the native check on c-jump-agbcc, frame 11, at 0f3d512b. Shaped stand-in holes/fn-check/c-chain-agbcc-overlaps.toml: fn-check 2000 runs same at a86d997d, the merge (0f3d512b after it changes one doc only; a wrong body: 4 DIFFER); as a plain stand-in, callers in its shape, c-chain native route 600 frames 0 differences (e077230f). lift-check: 51/51 at e077230f; after merging main (fn_check.rs, helpers.rs changed), 45 programs passed before the loop's 2-hour stop, and c-jump/c-chain passed in full at 0f3d512b. just check passed at 0f3d512b.",
-        "branch": "unit/native/lift-proto-overrides",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T10:47:00Z",
-          "by": "b22a7c64",
-          "host": "quack",
-          "pid": 188122,
-          "start": "44190404",
-          "beats": true,
-          "session": "b22a7c64-498d-408b-97cb-07875334dc9c",
-          "lane": "quack/4"
-        },
-        "pushed": true
+        "landed": "2026-12-07T11:07:51Z"
       },
       "notes": [
         {
@@ -6295,8 +6284,7 @@
           "by": "b22a7c64",
           "text": "Every truly wrong register shape tried on the agbcc C programs (a result or one parameter dropped) is refused by the summaries, so the planted control forces it unchecked (--plant-protos=FILE). Overrides only count registers: reordering params isn't seen."
         }
-      ],
-      "round": "2026-12-07T08:40:13Z"
+      ]
     },
     {
       "id": "native/lift-call-forms",
