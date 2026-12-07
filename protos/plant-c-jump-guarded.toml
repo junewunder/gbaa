@@ -1,0 +1,9 @@
+# A planted wrong override (native/lift-proto-overrides), passed by
+# lift-check as `--plant-protos=protos/plant-c-jump-guarded.toml` on
+# c-jump-agbcc: guarded taken to return nothing, unchecked (the summaries
+# refuse it: frame reads r0 after it), so frame's gSum = guarded(…) stores
+# its own r0. The native check must catch it.
+[[proto]]
+fn = "guarded"
+proto = "void guarded(u32 limit, u32 seed)"
+why = "planted: guarded's value dropped"
