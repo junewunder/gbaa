@@ -1289,6 +1289,52 @@ fn a_pop_of_the_entry_lr_is_a_return_and_falls_say_what_lr_they_pass() {
     assert_eq!(s(0x0800_0001).lr_into.get(&0x0800_0007), Some(&false));
 }
 
+/// A hand-written ARM routine copied to IWRAM that saves its entry lr in
+/// its own literal and loads it back to return (WarioWare's sound driver,
+/// unit native/warioware-stop-80f0669): `h: str lr, [pc, #8]; mov r7,
+/// #1; ldr lr, [pc]; bx lr` returns, changing r7. `k` does the same around
+/// a `bl h`, and a call between forgets the word (the callee may run `k`
+/// again), so `k`'s `bx lr` stays a jump by value.
+#[test]
+fn a_routine_in_ram_returns_through_the_lr_it_saved_in_its_own_literal() {
+    let words: [u32; 10] = [
+        0xE58F_E008, // 0x03000000 h: str lr, [pc, #8] (0x03000010)
+        0xE3A0_7001, // 0x03000004 mov r7, #1
+        0xE59F_E000, // 0x03000008 ldr lr, [pc] (0x03000010)
+        0xE12F_FF1E, // 0x0300000C bx lr
+        0,           // 0x03000010 the saved lr
+        0xE58F_E00C, // 0x03000014 k: str lr, [pc, #12] (0x03000028)
+        0xEBFF_FFF8, // 0x03000018 bl h
+        0xE59F_E004, // 0x0300001C ldr lr, [pc, #4] (0x03000028)
+        0xE12F_FF1E, // 0x03000020 bx lr
+        0,           // 0x03000024
+    ];
+    let mut image: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    image.extend([0u8; 4]); // 0x03000028 k's saved lr
+    let mut d = Discovery::default();
+    for a in [0x0, 0x4, 0x8, 0xC, 0x14, 0x18, 0x1C, 0x20] {
+        let code = Code {
+            size: 4,
+            thumb: false,
+            evidence: Evidence::Confirmed,
+        };
+        d.code.insert(0x0300_0000 + a, code);
+    }
+    d.funcs.insert(0x0300_0000, Evidence::Confirmed);
+    d.funcs.insert(0x0300_0014, Evidence::Confirmed);
+    let ctx = Ctx::at(0x0300_0000, &image, &d);
+    let sums = crate::saves::summarize(&ctx, &build_all(&ctx).funcs);
+    let h = &sums.by_entry[&0x0300_0000];
+    assert_eq!(
+        h.lr_returns,
+        std::collections::BTreeSet::from([0x0300_000C])
+    );
+    assert_eq!(h.changes & 1 << 7, 1 << 7);
+    // A call between the save and the load: the word may hold the lr of
+    // the callee's own run of k, so k's return is a jump by value.
+    assert!(sums.by_entry[&0x0300_0014].lr_returns.is_empty());
+}
+
 /// The summary holes of the function at 0x08000001 of a Thumb program of
 /// one-halfword instructions, with a pointer to it in the ROM (so its
 /// callers are unknown, and enter it with r4-r11 zeroed).
