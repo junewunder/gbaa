@@ -6,10 +6,10 @@
   "ci": {
     "steps": ["pret-score"],
     "passed": {
-      "commit": "eaaf1951d23bdbc0d2b843a144f235abbe37211f",
-      "at": "2026-12-07T09:34:47Z",
-      "by": "fc42ec5c",
-      "evidence": "pret-score: 6/0 unnamed_numbers 34878/0 code_addr_values 8024/0 compiler_shapes 3506/0; metroid (2546 fns) reg_locals 39172/11 sp_arith 5429/2 raw_addr 6874/0 labels 10531/0 code_matches 38/0 ptr_copies 8605/1 casts 27163/6 wrong_types 10/0 untyped_ptrs 127/0 decl_then_assign 13577/4 reg_params 1106/0 stack_slots 934/0 names_off_line 1716/0 unnamed_numbers 22159/2 code_addr_values 529/0 compiler_shapes 1557/0",
+      "commit": "33b52a3abea5b94fb14e47066dd050279a9145ae",
+      "at": "2026-12-07T13:51:59Z",
+      "by": "d559d0c4",
+      "evidence": "pret-score: 87/0 unnamed_numbers 34626/0 code_addr_values 8057/0 compiler_shapes 3473/0; metroid (2546 fns) reg_locals 36570/10 sp_arith 5534/2 raw_addr 6868/0 labels 10531/0 code_matches 38/0 ptr_copies 2200/0 casts 27245/6 wrong_types 10/0 untyped_ptrs 133/0 decl_then_assign 9153/3 reg_params 1106/0 stack_slots 900/0 names_off_line 1669/0 unnamed_numbers 22037/2 code_addr_values 534/0 compiler_shapes 1555/0",
       "steps": ["pret-score"],
       "done": [
         "readable/leftover-counts",
@@ -38,34 +38,26 @@
         "readable/ref-step-prints-add",
         "readable/switch-spilled-escaping-slot",
         "readable/score-new-kinds",
-        "readable/names-in-range",
-        "readable/lift-empty-source-comments"
-      ],
-      "open": [
         "readable/collapse-assign",
+        "readable/names-in-range",
         "readable/stack-slot-locals",
         "readable/constants-by-name",
+        "readable/lift-empty-source-comments",
+        "readable/family-shared-values"
+      ],
+      "open": [
         "readable/fn-ptrs-by-name",
         "readable/early-returns",
         "readable/frame-bookkeeping",
         "readable/rom-tables-static-structs",
         "readable/c-params-on",
-        "readable/lend-any-pointer"
+        "readable/lend-any-pointer",
+        "readable/constants-assigned-by-name"
       ],
       "cmds": {
         "pret-score": "9cd464e2b125"
       },
-      "secs": 1465
-    },
-    "running": {
-      "commit": "33b52a3abea5b94fb14e47066dd050279a9145ae",
-      "by": "d559d0c4",
-      "session": "d559d0c4-98ee-4948-8b31-d1cc8a1eba15",
-      "host": "quack",
-      "pid": 186699,
-      "start": "44189178",
-      "at": "2026-12-07T13:51:59Z",
-      "beats": true
+      "secs": 1029
     }
   },
   "units": [
