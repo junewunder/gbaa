@@ -5002,3 +5002,4 @@
 {"at":"2026-12-07T09:37:26Z","actor":"loop","tag":"85ace728","host":"quack","cmd":"claim","id":"readable/stack-slot-locals","text":"Stack slots print as named locals: claimed (picking up after 1b87c540)"}
 {"at":"2026-12-07T09:59:16Z","actor":"loop","tag":"fc42ec5c","host":"quack","cmd":"ci-pass","text":"Emerald's lift reads like pret's C: CI passed (pret-score)","group":"readable","steps":["pret-score"]}
 {"at":"2026-12-07T09:59:24Z","actor":"loop","tag":"caf676a2","host":"quack","cmd":"claim","id":"readable/constants-by-name","text":"Compares, returns and arms name their constants: claimed (picking up after d0e1aa66)"}
+{"at":"2026-12-07T10:21:46Z","actor":"loop","tag":"85ace728","host":"quack","cmd":"done","id":"readable/stack-slot-locals","text":"Stack slots print as named locals: done"}
