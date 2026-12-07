@@ -6306,17 +6306,6 @@
       "needs": ["native/lift-returns-past-holes"],
       "uses": ["heavy"],
       "minMinutes": 180,
-      "record": {
-        "state": "claimed",
-        "by": "b409c384",
-        "session": "b409c384-3c0b-4774-9d7b-293e1ca18ef4",
-        "host": "quack",
-        "pid": 186198,
-        "start": "44188676",
-        "at": "2026-12-07T13:01:16Z",
-        "branch": "unit/native/lift-returns-cross-context",
-        "beats": true
-      },
       "notes": [
         {
           "at": "2026-12-07T13:01:55Z",
