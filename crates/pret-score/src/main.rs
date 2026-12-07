@@ -64,15 +64,31 @@ fn score(g: &pret_score::Game, data: &Path) -> Result<Score, String> {
     }
     let results = pret_score::results(&map, files.iter().map(String::as_str))?;
     let fns = fn_lines(files.iter().map(String::as_str));
-    let lifted: Vec<(String, String)> = lift_functions(files.iter().map(String::as_str))
+    let heads = pret_score::lift_heads(files.iter().map(String::as_str));
+    let lifted: Vec<leftovers::Func> = lift_functions(files.iter().map(String::as_str))
         .into_iter()
-        .map(|(n, b)| (n, b.join("\n")))
+        .map(|(n, b)| leftovers::Func {
+            head: heads.get(&n).cloned().unwrap_or_default(),
+            name: n,
+            body: b.join("\n"),
+            file: String::new(),
+        })
         .collect();
     let mut c = Vec::new();
-    for f in c_files(&data.join(&g.decomp).join("src"))? {
-        c.extend(leftovers::c_functions(&read(&f)?));
+    let mut sources = pret_score::kinds::Sources::new();
+    let root = data.join(&g.decomp);
+    for f in c_files(&root.join("src"))? {
+        let text = read(&f)?;
+        // The path the line notes give: from the decomp's root.
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap_or(&f)
+            .to_string_lossy()
+            .into_owned();
+        c.extend(leftovers::c_definitions(&text, &rel));
+        sources.insert(rel, text.lines().map(str::to_string).collect());
     }
-    let leftovers = leftovers::score(&lifted, &c);
+    let leftovers = leftovers::score(&lifted, &c, &sources);
     let noted = fns.len() as u64;
     let (median, worst) = pret_score::worst(fns);
     Ok(Score {

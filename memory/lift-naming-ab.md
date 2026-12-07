@@ -20,6 +20,9 @@ What readable/register-split learned (quack, 2026-11-29).
   `cmp` the two binaries before lifting (readable/index-fold-unread-register, 2026-12-06).
 - **A DWARF local's C type is in the names map** (`Local::ty`, `"u8"`, `"struct Sprite *"`): a web named
   for an integer (`windowId`) shouldn't be typed a pointer; pret-score's `wrong_types` counts those.
+- **Comparing with a summary older than readable/score-new-kinds (2026-12-06):** `raw_addr` then held
+  the stack slots (now `stack_slots`, Emerald 9437) and lacked ROM blobs and byte views; compare
+  `raw_addr + stack_slots` across that line, or rescore the old lift with today's pret-score.
 - **Per-function diffs.** The summary keeps only the worst 20 of each kind. To see which functions rose,
   print each row in `leftovers::score` behind an env var for the session (don't commit it) and `join`
   the two runs' rows; then diff the two lifts' text of a function.
