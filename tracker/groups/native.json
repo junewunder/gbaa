@@ -6271,15 +6271,22 @@
       "detail": "docs/native-port-design.md, 'LLM rewrites that add helpers and change signatures', section 3: mods/<game>/protos.toml [[proto]] fn, proto, why, read as the names files' prototypes and winning over them; a refusal of an override fails the lift naming the read; [[standin]] proto = true prints in the prototype's shape and its callers take it; fn-check's wrapper enters reference and replacement each in its own shape. Check: a C program's planted wrong override caught by the native check; a shaped stand-in passes fn-check; lift-check; just check.",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "b22a7c64",
-        "session": "b22a7c64-498d-408b-97cb-07875334dc9c",
-        "host": "quack",
-        "pid": 188122,
-        "start": "44190404",
-        "at": "2026-12-07T08:40:13Z",
+        "at": "2026-12-07T10:47:00Z",
+        "evidence": "Built gbaa-lift --protos (protos/<name>.toml, mods/<game>/protos.toml; refusal = hard hole naming the read, e.g. step_world 'reads r2 ... read at 0x080004a4'), [[standin]] proto = true, fn-check's shaped adapter, --plant-protos. Planted wrong override (protos/plant-c-jump-guarded.toml, guarded void) caught by the native check on c-jump-agbcc, frame 11, at 0f3d512b. Shaped stand-in holes/fn-check/c-chain-agbcc-overlaps.toml: fn-check 2000 runs same at a86d997d, the merge (0f3d512b after it changes one doc only; a wrong body: 4 DIFFER); as a plain stand-in, callers in its shape, c-chain native route 600 frames 0 differences (e077230f). lift-check: 51/51 at e077230f; after merging main (fn_check.rs, helpers.rs changed), 45 programs passed before the loop's 2-hour stop, and c-jump/c-chain passed in full at 0f3d512b. just check passed at 0f3d512b.",
         "branch": "unit/native/lift-proto-overrides",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T10:47:00Z",
+          "by": "b22a7c64",
+          "host": "quack",
+          "pid": 188122,
+          "start": "44190404",
+          "beats": true,
+          "session": "b22a7c64-498d-408b-97cb-07875334dc9c",
+          "lane": "quack/4"
+        }
       },
       "round": "2026-12-07T08:40:13Z"
     },
