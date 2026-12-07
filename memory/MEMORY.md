@@ -10,6 +10,7 @@ Made from each file's frontmatter (`title`, `hook`, `open: true`) by `just memor
 - [Emerald Rogue and Imperium against mGBA](emerald-hacks.md) — timelines, menus that A doesn't leave, where ours differed, and Rogue's main loop (2026-10-23)
 - [Emerald's function-address flow settles: what stopped it](fnref-flow-emerald-memory.md) — three kinds of junk value dripped tokens; GBAA_FNREF_GAINS shows them; keep Metroid byte-same
 - [Emerald's function-address flow: the memory fix (Ref tokens) and speed-ups](fnref-flow-emerald-history.md) — a large read is one Ref token; five slow spots; don't absorb to the object end
+- [Finding what a native lift does wrong inside the frame it stops in](native-stop-in-frame.md) — route-check to the frame before; then an eprintln or a store watch in a copy of the crate, built into target/recompiled
 - [Finding where a native program and its play build part in time](native-check-divergence.md) — diff the records frame by frame in Python, then trace each sync's clock in both builds
 - [Finding why Recovery leaves a ROM's jump unresolved](recovery-unresolved-jump-debugging.md) — jt-check --rom ROM --trace ADDR; widening and frame escapes are the usual causes
 - [Generated-crate builds that hang or outlive their job](generated-crate-gotchas.md) — a name error can look like a 30-minute build; `just long stop` leaves rustc holding the lock; SLP crash on p37
