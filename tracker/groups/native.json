@@ -6156,6 +6156,11 @@
       },
       "notes": [
         {
+          "at": "2026-12-07T01:32:39Z",
+          "by": "6aac8425",
+          "text": "gbaa-lift's growth: codegen::native::clones Norm::text prints a DAG as a tree (2^32 for an unrolled division's adcs/adc rounds; from {unit:readable/lift-clone-count}). Fixed on this branch: MAX_VISITS bound. WarioWare holes-only 3G+ -> 236 MB, 39 s. Imperium likely the same."
+        },
+        {
           "at": "2026-11-25T05:37:51Z",
           "by": "dd60d8a9",
           "text": "The copier stand-in's resume path (busy byte 0x03004880 set) never ran in frames 1-129: 5 calls, each finishing. Past 130, if route-check differs after a call with busy set, look there first (mods/warioware/holes.toml, f_030003a8)."
