@@ -958,6 +958,7 @@
       "detail": "Left by {unit:readable/stack-slot-locals}: a slot whose address goes to SetMonData (level, newMaxHP, currentHP, each CALC_STAT's n in CalculateMonStats) stays st32/ld32(g, r13 + K), and the call passes r13. frame::lend only lends to a borrowed parameter, and every caller must pass a frame address (GBAA_LEND_DEBUG: 'lend 0x806acad: r2 unborrowed: callers false passes on true'): SetMonData's other callers pass guest pointers, which a Lent can't hold. Needs a parameter type that is a host local or a guest address (a Lent with a guest fallback, or the local's bytes written to the frame around the call) so the caller prints SetMonData(mon, MON_DATA_LEVEL, &level). Metric: stack_slots on Emerald (5072 after stack-slot-locals); Metroid held out must not rise; both lifts build and both native route checks pass.",
       "check": "recorded",
       "uses": ["heavy"],
+      "minMinutes": 240,
       "record": {
         "state": "claimed",
         "by": "f9f1f8cf",
