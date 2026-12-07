@@ -1,6 +1,6 @@
 # c/macro built by modern GCC (`just c-tests`) for 600 frames with no input: a C
 # program of the stage-A lifter's check (native/lift-helper-match; `just
-# lift-check`), its lift (gbaa-lift, with helpers/c-macro-gcc.toml) against
+# lift-check`), its lift (gbaa-lift; its helper generated, readable/lift-helper-auto) against
 # the play build at --timing native by route-check --native. What it draws:
 # c/macro/SCENE.md.
 rom = "$GBAA_DATA/c/c-macro-gcc.gba"

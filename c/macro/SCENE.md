@@ -10,7 +10,9 @@ and our interpreter (`just mgba-diff`, 2026-12-07).
 
 What it is for: `ITEM_OF`, a macro (a task's item by its slot), inlined
 by both compilers at five sites, and `ITEM_OF_LOW`, the same with another
-mask, at one. `helpers/c-macro-<cc>.toml` declares `item_of` by one site
+mask, at one. `helpers/c-macro-agbcc.toml` declares `item_of` by one site
 (native/lift-helper-match): the lift prints its body once in `helpers.rs`
 and calls it at the five sites, and its report lists `item_mark`'s as a
-near miss.
+near miss. The gcc build has no helpers file: the lift makes the same
+helper from its clone count (readable/lift-helper-auto), named by its
+shape (`h_<hash>`), with the same calls and near miss.
