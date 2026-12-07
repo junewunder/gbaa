@@ -64,6 +64,13 @@ impl<T: Guest> Ref<T> {
     pub fn add(self, i: u32) -> Ref<T> {
         Ref(self.0.wrapping_add(i.wrapping_mul(T::SIZE)), std::marker::PhantomData)
     }
+
+    /// `p - i`: the `i`th `T` back from this one.
+    #[inline(always)]
+    #[allow(clippy::should_implement_trait)]
+    pub fn sub(self, i: u32) -> Ref<T> {
+        Ref(self.0.wrapping_sub(i.wrapping_mul(T::SIZE)), std::marker::PhantomData)
+    }
 }
 
 /// A value loaded or stored whole: its bytes.
