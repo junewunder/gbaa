@@ -164,6 +164,25 @@ impl Form {
         Some((o(l)?, *rel, o(r)?, *signed))
     }
 
+    /// The values whose constants it may print by name
+    /// ([`Form::text_named`]): one compared with a constant, or tested by
+    /// a constant mask.
+    pub fn named_values(&self) -> Vec<ValueId> {
+        let F::Cmp { l, r, .. } = &self.f else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if let (&Side::Val(x), Side::Const(_)) = (l, r) {
+            out.push(x);
+        }
+        if let Side::And(a, b) = l
+            && let (&Side::Val(x), Side::Const(_)) = (a.as_ref(), b.as_ref())
+        {
+            out.push(x);
+        }
+        out
+    }
+
     fn new(f: F, uses: Vec<ValueId>) -> Form {
         Form { f, uses }.normal()
     }
@@ -284,25 +303,31 @@ impl Form {
     /// The Rust expression, value `x` printed as `val(x)` (its name, or
     /// its inlined expression in parentheses) where the form allows.
     pub fn text_with(&self, val: &dyn Fn(ValueId) -> String) -> String {
-        self.text_named(val, &|_, _| None)
+        self.text_named(val, &|_, _, _| None)
     }
 
     /// [`Form::text_with`], a compare of a value with a constant `name`
     /// gives a name for (one of a field's named values) printing that
-    /// name.
+    /// name, and a mask's bits each by the name `name` gives it as a
+    /// bit (its third argument `true`; [`named_mask`]).
     pub fn text_named(
         &self,
         val: &dyn Fn(ValueId) -> String,
-        name: &dyn Fn(ValueId, u32) -> Option<String>,
+        name: &dyn Fn(ValueId, u32, bool) -> Option<String>,
     ) -> String {
         match &self.f {
             F::Cmp { l, rel, r, signed } => {
                 if let Some(t) = narrow_side(l, *rel, r, *signed, val, name) {
                     return t;
                 }
+                let left = match (named_mask(l, val, name), signed) {
+                    (Some(m), false) => m,
+                    (Some(m), true) => format!("({m} as i32)"),
+                    (None, _) => side(l, *signed, true, val),
+                };
                 format!(
                     "{} {} {}",
-                    side(l, *signed, true, val),
+                    left,
                     rel.text(),
                     named_side(l, r, *signed, name).unwrap_or_else(|| side(r, *signed, false, val))
                 )
@@ -319,13 +344,42 @@ fn named_side(
     l: &Side,
     r: &Side,
     signed: bool,
-    name: &dyn Fn(ValueId, u32) -> Option<String>,
+    name: &dyn Fn(ValueId, u32, bool) -> Option<String>,
 ) -> Option<String> {
     let (&Side::Val(x), &Side::Const(k)) = (l, r) else {
         return None;
     };
-    let n = name(x, k)?;
+    let n = name(x, k, false)?;
     Some(if signed { format!("({n} as i32)") } else { n })
+}
+
+/// A test of a value's bits by a mask, `(x & m)`, with the mask as the
+/// `|` of the names `name` gives each of its bits, where it gives one for
+/// every bit (`moveTarget & (MOVE_TARGET_USER | MOVE_TARGET_FOES)`;
+/// readable/constants-by-name). A mask of one bit is that name alone.
+fn named_mask(
+    l: &Side,
+    val: &dyn Fn(ValueId) -> String,
+    name: &dyn Fn(ValueId, u32, bool) -> Option<String>,
+) -> Option<String> {
+    let Side::And(a, b) = l else {
+        return None;
+    };
+    let (&Side::Val(x), &Side::Const(m)) = (a.as_ref(), b.as_ref()) else {
+        return None;
+    };
+    if m == 0 {
+        return None;
+    }
+    let mut names = Vec::new();
+    for bit in (0..32).filter(|n| m >> n & 1 == 1) {
+        names.push(name(x, 1 << bit, true)?);
+    }
+    let x = val(x);
+    Some(match names.len() {
+        1 => format!("({x} & {})", names[0]),
+        _ => format!("({x} & ({}))", names.join(" | ")),
+    })
 }
 
 /// A compare of a value extended from a narrower type (`x as u8 as u32`,
@@ -338,14 +392,14 @@ fn narrow_side(
     r: &Side,
     signed: bool,
     val: &dyn Fn(ValueId) -> String,
-    name: &dyn Fn(ValueId, u32) -> Option<String>,
+    name: &dyn Fn(ValueId, u32, bool) -> Option<String>,
 ) -> Option<String> {
     let &Side::Val(x) = l else {
         return None;
     };
     let rt;
     let r = match *r {
-        Side::Const(k) if name(x, k).is_none() => Ok(k),
+        Side::Const(k) if name(x, k, false).is_none() => Ok(k),
         Side::Val(y) => {
             rt = val(y);
             Err(rt.as_str())
@@ -884,5 +938,39 @@ mod tests {
             forms[g.index()].as_ref().unwrap().text(),
             "(v1 as i32) > 128"
         );
+    }
+
+    #[test]
+    fn a_mask_prints_as_its_bits_names_where_each_has_one() {
+        // (v3 & 0x12) != 0, v3's bits 2 and 0x10 named as bits.
+        let x = ValueId(3);
+        let f = Form::cmp(
+            Side::And(Box::new(Side::Val(x)), Box::new(Side::Const(0x12))),
+            Rel::Ne,
+            Side::Const(0),
+            false,
+        );
+        assert_eq!(f.named_values(), [x]);
+        let name = |_: ValueId, k: u32, bit: bool| match (k, bit) {
+            (2, true) => Some("T_USER_OR_SELECTED".to_string()),
+            (0x10, true) => Some("T_USER".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            f.text_named(&|x| v(x), &name),
+            "(v3 & (T_USER_OR_SELECTED | T_USER)) != 0"
+        );
+        // One bit without a name: the mask stays a number.
+        let g = Form::cmp(
+            Side::And(Box::new(Side::Val(x)), Box::new(Side::Const(0x13))),
+            Rel::Eq,
+            Side::Const(0),
+            false,
+        );
+        assert_eq!(g.text_named(&|x| v(x), &name), "(v3 & 0x13) == 0");
+        // A compare with a constant is named as a value, not a bit.
+        let h = Form::cmp(Side::Val(x), Rel::Eq, Side::Const(2), false);
+        assert_eq!(h.named_values(), [x]);
+        assert_eq!(h.text_named(&|x| v(x), &name), "v3 == 2");
     }
 }

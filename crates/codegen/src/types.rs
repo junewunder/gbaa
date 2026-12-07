@@ -123,6 +123,14 @@ pub struct Types {
     /// family's names (`[values]`' `sums`): a sum's constant there takes
     /// its name.
     arg_sums: BTreeSet<(u32, usize)>,
+    /// The family each function's result in r0 takes, by key: its C
+    /// return type's (an enum family's), or the one the decomp's
+    /// `return`s name (`[values]`' `rets`; readable/constants-by-name).
+    ret_values: BTreeMap<u32, String>,
+    /// The family a function's result in r0 takes where argument register
+    /// `r` holds a constant (`[values]`' `keyed`), by key, register and
+    /// constant.
+    keyed_values: BTreeMap<(u32, usize, u32), String>,
 }
 
 /// A struct as `Ram`'s `ram_t` lays it out ([`Types::layout`]).
@@ -343,6 +351,20 @@ impl Types {
                         }
                     }
                 }
+                // So does a result whose type does.
+                if p.returns
+                    && let Some((ret, _)) = item
+                        .proto
+                        .as_deref()
+                        .and_then(|c| crate::dwarf::proto_params(c, &item.name))
+                {
+                    let ret = normal(&ret);
+                    let ret = ret.strip_prefix("enum ").unwrap_or(&ret);
+                    let fam = ret.strip_suffix('_').unwrap_or(ret);
+                    if t.values.contains_key(fam) {
+                        t.ret_values.insert(k, fam.to_string());
+                    }
+                }
                 t.protos.insert(k, p);
             }
         }
@@ -354,6 +376,29 @@ impl Types {
         for (fam, v) in &m.values {
             if !t.values.contains_key(fam) {
                 continue;
+            }
+            for (f, i, c) in &v.keyed {
+                for (&k, item) in &m.functions {
+                    if &item.name != f {
+                        continue;
+                    }
+                    let regs = item
+                        .proto
+                        .as_deref()
+                        .map_or(0, |c| t.one_register_params(c, &enums));
+                    if *i < regs {
+                        t.keyed_values
+                            .entry((k, *i, *c))
+                            .or_insert_with(|| fam.clone());
+                    }
+                }
+            }
+            for f in &v.rets {
+                for (&k, item) in &m.functions {
+                    if &item.name == f && t.protos.get(&k).is_none_or(|p| p.returns) {
+                        t.ret_values.entry(k).or_insert_with(|| fam.clone());
+                    }
+                }
             }
             for (f, i) in &v.args {
                 for (&k, item) in &m.functions {
@@ -422,6 +467,27 @@ impl Types {
             return None;
         }
         self.values_of_arg(key, r)
+    }
+
+    /// The names of the values function `key`'s result in r0 takes, by
+    /// value ([`Types::ret_values`]).
+    pub fn values_of_ret(&self, key: u32) -> Option<&BTreeMap<u32, String>> {
+        self.values.get(self.ret_values.get(&key)?)
+    }
+
+    /// The names of the values function `key`'s result in r0 takes where
+    /// its argument register `r` holds `c` ([`Types::keyed_values`]).
+    pub fn values_of_keyed(&self, key: u32, r: usize, c: u32) -> Option<&BTreeMap<u32, String>> {
+        self.values.get(self.keyed_values.get(&(key, r, c))?)
+    }
+
+    /// The argument registers some constant in which keys function
+    /// `key`'s result ([`Types::values_of_keyed`]).
+    pub fn keyed_regs(&self, key: u32) -> BTreeSet<usize> {
+        self.keyed_values
+            .range((key, 0, 0)..=(key, usize::MAX, u32::MAX))
+            .map(|(&(_, r, _), _)| r)
+            .collect()
     }
 
     /// Whether the map gives any function's prototype.
@@ -1213,6 +1279,8 @@ impl Types {
     pub fn has_values(&self) -> bool {
         !self.global_values.is_empty()
             || !self.arg_values.is_empty()
+            || !self.ret_values.is_empty()
+            || !self.keyed_values.is_empty()
             || self
                 .defs
                 .values()

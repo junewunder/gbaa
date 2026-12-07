@@ -10,8 +10,9 @@
 //! address range), `[lines]` (address → line) and `[types]` (struct,
 //! union and enum layouts by C name, which [`crate::types`] makes the
 //! readable form's `Ptr<T>`s) and `[values]` (pret's `#define` families
-//! a field takes, by name and value, which the readable form prints
-//! stored and compared values with). Other tables (pret-names' report:
+//! a field, a global, a parameter or a function's result takes, by name
+//! and value, which the readable form prints stored and compared values
+//! with). Other tables (pret-names' report:
 //! `[inside]`, `[unnamed]`, `[missed]`) are ignored.
 //!
 //! Files load in order and a later one wins per key, keeping what it
@@ -124,6 +125,13 @@ pub struct Values {
     /// Those of `args` a call passes a sum one of its names is the base
     /// of (`MON_DATA_MOVE1 + j`): a sum's constant there may take a name.
     pub sums: Vec<(String, usize)>,
+    /// The functions whose `return`s the decomp writes its names in
+    /// (`GetGender`; readable/constants-by-name).
+    pub rets: Vec<String>,
+    /// Calls whose result takes it by the constant one argument is, as
+    /// (function's name, parameter index, value) (`GetMonData2`, 1, 11:
+    /// `MON_DATA_SPECIES`; readable/constants-by-name).
+    pub keyed: Vec<(String, usize, u32)>,
 }
 
 /// Every map file, layered, and the identifier of each named key.
@@ -515,6 +523,13 @@ fn values(v: &toml::Value, at: &str) -> Result<Values, String> {
     };
     let args = takers("args")?;
     let sums = takers("sums")?;
+    let mut rets = Vec::new();
+    for f in arr("rets") {
+        let f = f
+            .as_str()
+            .ok_or_else(|| format!("{at}: a rets entry is a function's name"))?;
+        rets.push(f.to_string());
+    }
     let mut names = Vec::new();
     for n in arr("names") {
         let n = n
@@ -528,6 +543,15 @@ fn values(v: &toml::Value, at: &str) -> Result<Values, String> {
         let value = u32::try_from(value).map_err(|_| format!("{at}: {name} isn't a u32"))?;
         names.push((name.to_string(), value));
     }
+    let mut keyed = Vec::new();
+    for k in arr("keyed") {
+        let mut it = k.as_str().map(|k| k.rsplitn(3, ':')).into_iter().flatten();
+        let (v, i, f) = (it.next(), it.next(), it.next());
+        let parsed = (|| Some((f?.to_string(), i?.parse().ok()?, v?.parse().ok()?)))();
+        keyed.push(
+            parsed.ok_or_else(|| format!("{at}: a keyed entry is \"function:index:value\""))?,
+        );
+    }
     Ok(Values {
         file: t
             .get("file")
@@ -539,6 +563,8 @@ fn values(v: &toml::Value, at: &str) -> Result<Values, String> {
         globals,
         args,
         sums,
+        rets,
+        keyed,
     })
 }
 
