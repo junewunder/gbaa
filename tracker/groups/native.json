@@ -6084,13 +6084,25 @@
       "needs": ["native/lift-patched-iwram-loops"],
       "uses": ["heavy"],
       "minMinutes": 90,
+      "record": {
+        "state": "claimed",
+        "by": "914c1cab",
+        "session": "914c1cab-d3f5-4c0d-92b5-de2a1efc7ffc",
+        "host": "quack",
+        "pid": 186198,
+        "start": "44188676",
+        "at": "2026-12-07T04:37:11Z",
+        "branch": "unit/native/imperium-stops-302",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-07T02:26:15Z",
           "by": "5b4dc16f",
           "text": "From the patched-code unit: the lift now runs m4a's 50 patched mixer slots (codegen::patches; holes-only 3 min, 0.5G). Check first that the stop at 436 is gone. A whole just lift ran 35+ min under 7G unfinished: give it --mem 8G. Only forward decoder stores seen in 1800 frames."
         }
-      ]
+      ],
+      "round": "2026-12-07T04:37:11Z"
     },
     {
       "id": "native/llm-helpers-signatures-design",
