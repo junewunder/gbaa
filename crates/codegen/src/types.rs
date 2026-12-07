@@ -1347,13 +1347,19 @@ impl Types {
                 format_ident!("{n}"),
                 proc_macro2::Literal::u32_unsuffixed(*x),
             );
-            // A `#define` family is keyed by its prefix, an enum by its
-            // type name (native/lift-value-names).
+            // A `#define` family is keyed by its prefix (one narrowed to
+            // its header blocks, `MON:MON_MALE`: by the prefix and its
+            // first name), an enum by its type name (native/lift-value-names).
             let doc = match (
                 fam.contains(|c: char| c.is_ascii_lowercase()),
                 file.as_str(),
             ) {
-                (false, _) => format!(" One of `{fam}_*`, pret's `{file}`."),
+                (false, _) => match fam.split_once(':') {
+                    Some((p, first)) => {
+                        format!(" One of `{p}_*` from `{first}`'s block, pret's `{file}`.")
+                    }
+                    None => format!(" One of `{fam}_*`, pret's `{file}`."),
+                },
                 (true, "") => format!(" One of enum `{fam}`'s values."),
                 (true, f) => format!(" One of enum `{fam}`'s values, `{f}`."),
             };
