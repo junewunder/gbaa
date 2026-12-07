@@ -1743,6 +1743,14 @@
       "at": "2026-12-07T08:20:34Z",
       "scope": ["group:native"],
       "until": "2026-12-07T14:00:01Z"
+    },
+    {
+      "id": "d/an-open-bus-load-also-reads-0-past-the-bios",
+      "title": "An [[open_bus]] load also reads 0 past the BIOS below EWRAM",
+      "why": "From {unit:native/warioware-stop-80f0669}: WarioWare's sound driver mixes a voice it hasn't set up (frame 130), loading 0x0003fd20, unmapped between the BIOS's 16 KiB and EWRAM. The play build at --timing native reads 0 there as above 0x10000000 (its open-bus value is never set: runtime bus open_bus_lane), so a holes file's [[open_bus]] load prints 0 for both ranges (codegen OPEN_BUS). Still only loads the game is seen to make.",
+      "by": "7d954e80",
+      "at": "2026-12-07T08:20:36Z",
+      "scope": ["native/*"]
     }
   ]
 }

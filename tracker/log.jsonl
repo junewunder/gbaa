@@ -4975,3 +4975,4 @@
 {"at":"2026-12-07T07:34:11Z","actor":"loop","tag":"f201b24c","host":"quack","cmd":"unclaim","id":"readable/collapse-assign","text":"Declare-then-assign and needless copies collapse: handed back by its session, its work kept (7 commits on its branch); ready"}
 {"at":"2026-12-07T07:34:27Z","actor":"loop","tag":"2e3a526f","host":"quack","cmd":"claim","id":"readable/collapse-assign","text":"Declare-then-assign and needless copies collapse: claimed (picking up after f201b24c)"}
 {"at":"2026-12-07T08:20:34Z","actor":"loop","tag":"7d954e80","host":"quack","cmd":"decide","text":"decided: agb rows' callee_saves_unproven bars +4 for returning veneers","d":"d/agb-rows-callee-saves-unproven-bars-4-for"}
+{"at":"2026-12-07T08:20:36Z","actor":"loop","tag":"7d954e80","host":"quack","cmd":"decide","text":"decided: An [[open_bus]] load also reads 0 past the BIOS below EWRAM","d":"d/an-open-bus-load-also-reads-0-past-the-bios"}
