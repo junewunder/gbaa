@@ -41,6 +41,17 @@
 // where its reference returned is a difference. What's kept is a seed, a count and a digest (of the
 // reference's ends), not the states: the same seed and budget give the
 // same digest while the lift and the program's path don't change.
+//
+// A helper's own body (unit native/fn-check-helper; `gbaa-lift
+// --fn-check-helper NAME`) is checked the same way at a region's grain:
+// its name is a wrapper ([`helper`], [`helper_pure`] for one that loads
+// nothing) which, at each call while its budget lasts, runs the region
+// (`ref_h_<name>`, the pattern's expansion, exact by construction) and
+// then from the same state the helpers file's body, the first variant on
+// the inputs as they came and the rest with some inputs and some RAM
+// bytes the region loaded changed. Their values are compared and the
+// state after (a helper writes nothing; a body that writes is caught),
+// and the region's value is the call's.
 // Generated: don't edit; rerun `just fn-check`.
 
 use crate::*;
@@ -99,6 +110,27 @@ pub struct Spec {
 }
 
 type F = fn(&mut Game, u32, [u32; 4]) -> Result<[u32; 4], Exit>;
+
+/// A helper under check, as `gbaa-lift --fn-check-helper` prints it (in
+/// `helpers.rs`).
+pub struct Helper {
+    pub name: &'static str,
+    /// Its `like` site: the region's first instruction.
+    pub like: u32,
+    /// Its inputs' names, in the pattern's order.
+    pub params: &'static [&'static str],
+    /// The inputs that are bits (bit N: input N).
+    pub bools: u64,
+    pub ret_bool: bool,
+    pub seed: u64,
+    /// The budget: runs compared.
+    pub runs: u32,
+}
+
+/// One side of a helper's check: the inputs as words, the value as one.
+type H = fn(&mut Game, &[u32]) -> u32;
+/// The same for a helper that loads nothing (no `g`).
+type HP = fn(&[u32]) -> u32;
 
 /// A RAM datum's type as the names files give it (the lift's
 /// `FN_CHECK_RAM`, by crates/codegen/src/native/fn_check_names.rs): what a
@@ -222,10 +254,13 @@ fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
 }
 
 static TALLIES: Mutex<Vec<(u32, Tally)>> = Mutex::new(Vec::new());
+/// The helpers' tallies, by name.
+static HTALLIES: Mutex<Vec<(&'static str, Tally)>> = Mutex::new(Vec::new());
 static START: Mutex<Option<Instant>> = Mutex::new(None);
 /// The frame by which every budget was spent, once it was
 /// (`GBAA_FN_CHECK_RUN_ON` runs on past it).
-static SPENT_AT: Mutex<Option<u64>> = Mutex::new(None);
+/// (Its frames where the call that spent it knew them.)
+static SPENT_AT: Mutex<Option<Option<u64>>> = Mutex::new(None);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
@@ -402,7 +437,7 @@ fn compare(
 
 /// Change the inputs of a variant: some parameters, and some RAM bytes
 /// the first run loaded (`loads`, offsets).
-fn vary(g: &mut Game, rng: &mut Rng, args: &mut [u32; 4], params: u8, loads: &[u32]) {
+fn vary(g: &mut Game, rng: &mut Rng, args: &mut [u32], params: u64, loads: &[u32]) {
     for (n, a) in args.iter_mut().enumerate() {
         if params & 1 << n == 0 || rng.below(2) == 0 {
             continue;
@@ -464,6 +499,16 @@ fn run(
     a: [u32; 4],
     window: (u32, u32),
 ) -> (Result<Result<[u32; 4], Exit>, String>, Accesses) {
+    run_on(g, side, window, |g| f(g, sp, a))
+}
+
+/// [`run`] of any `f` on the program's state.
+fn run_on<R>(
+    g: &mut Game,
+    side: Side,
+    window: (u32, u32),
+    f: impl FnOnce(&mut Game) -> R,
+) -> (Result<R, String>, Accesses) {
     ACCESSES.with_borrow_mut(|x| {
         *x = Some(Accesses {
             loads: Vec::new(),
@@ -480,18 +525,20 @@ fn run(
     let host = std::mem::replace(&mut g.hw.host, quiet);
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(g, sp, a)));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(g)));
     std::panic::set_hook(hook);
     g.hw.host = host;
     SIDE.set(Side::Off);
     let acc = ACCESSES.with_borrow_mut(|x| x.take()).unwrap_or_default();
-    let r = r.map_err(|p| {
-        p.downcast_ref::<String>()
-            .cloned()
-            .or(p.downcast_ref::<&str>().map(|s| s.to_string()))
-            .unwrap_or_else(|| "?".into())
-    });
-    (r, acc)
+    (r.map_err(panic_text), acc)
+}
+
+/// A caught panic's message.
+fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
+    p.downcast_ref::<String>()
+        .cloned()
+        .or(p.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_else(|| "?".into())
 }
 
 /// The interpreter, the second reference.
@@ -712,7 +759,7 @@ pub fn call(
                 break;
             }
             let mut rng = Rng::new(s.seed ^ (s.key as u64) << 32 ^ (entry as u64) << 8 ^ v as u64);
-            vary(g, &mut rng, &mut args, s.params, &loads);
+            vary(g, &mut rng, &mut args, s.params as u64, &loads);
         }
         let input = Snap::take(g);
         let (r, acc) = run(
@@ -836,7 +883,7 @@ pub fn call(
         }
     }
     base.put(g);
-    let all_spent = {
+    {
         let mut ts = TALLIES.lock().unwrap();
         let t = tally(&mut ts, s.key);
         t.entries += 1;
@@ -858,19 +905,244 @@ pub fn call(
             .extend(local.interp_shown.into_iter().take(room));
         t.digest = fnv(t.digest ^ FNV, &local.digest.to_le_bytes());
         t.time += t0.elapsed();
+    }
+    end_if_spent(Some(g.hw.frames()));
+    reference(g, sp, a)
+}
+
+/// Every function's and helper's budget spent: the report and its exit,
+/// unless `GBAA_FN_CHECK_RUN_ON=1` runs on to the program's end (its
+/// frames or its stop), to compare where it ends with
+/// `GBAA_FN_CHECK_OFF`'s. `frames`: the frames presented, where the
+/// caller knows them.
+fn end_if_spent(frames: Option<u64>) {
+    let all = {
+        let ts = TALLIES.lock().unwrap();
+        let hs = HTALLIES.lock().unwrap();
         FN_CHECKS
             .iter()
             .all(|c| ts.iter().any(|t| t.0 == c.key && t.1.runs >= c.runs))
+            && crate::FN_CHECK_HELPERS
+                .iter()
+                .all(|h| hs.iter().any(|t| t.0 == h.name && t.1.runs >= h.runs))
     };
-    // `GBAA_FN_CHECK_RUN_ON=1`: on to the program's end (its frames or
-    // its stop), to compare where it ends with `GBAA_FN_CHECK_OFF`'s.
-    if all_spent {
-        let frames = *SPENT_AT.lock().unwrap().get_or_insert(g.hw.frames());
+    if all {
+        let mut at = SPENT_AT.lock().unwrap();
+        if at.is_none() {
+            *at = Some(frames);
+        }
+        let at = *at;
         if std::env::var_os("GBAA_FN_CHECK_RUN_ON").is_none() {
-            std::process::exit(report(Ok(frames)));
+            std::process::exit(report(Ok(at.flatten())));
         }
     }
-    reference(g, sp, a)
+}
+
+/// A checked helper's wrapper (unit native/fn-check-helper): at the
+/// program's calls while its budget lasts, the region (`reference`) and
+/// the helpers file's body (`replacement`) run from the same state, then
+/// variants; the region's value is the call's.
+pub fn helper(g: &mut Game, a: &[u32], h: &'static Helper, reference: H, replacement: H) -> u32 {
+    // Inside another check's run, or the checks off: the region alone.
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if SIDE.get() != Side::Off
+        || *OFF.get_or_init(|| std::env::var_os("GBAA_FN_CHECK_OFF").is_some())
+    {
+        return reference(g, a);
+    }
+    let Some((entry, mut left)) = helper_start(h) else {
+        return reference(g, a);
+    };
+    let t0 = Instant::now();
+    let base = Snap::take(g);
+    let mut loads: Vec<u32> = Vec::new();
+    let mut local = Tally::default();
+    for v in 0..VARIANTS {
+        if left == 0 {
+            break;
+        }
+        base.put(g);
+        let mut args = a.to_vec();
+        if v > 0 {
+            if args.is_empty() && loads.is_empty() {
+                break;
+            }
+            let mut rng = helper_rng(h, entry, v);
+            vary_bits(&mut rng, &mut args, h.bools);
+            vary(g, &mut rng, &mut args, !h.bools, &loads);
+        }
+        let input = Snap::take(g);
+        let (r, acc) = run_on(g, Side::Reference, (0, 0), |g| reference(g, &args));
+        if v == 0 {
+            loads = acc.loads;
+            loads.sort_unstable();
+            loads.dedup();
+        }
+        let out = match r {
+            Err(p) if p.starts_with(CAPPED) => {
+                local.ref_capped += 1;
+                continue;
+            }
+            Err(_) => {
+                local.ref_panics += 1;
+                continue;
+            }
+            Ok(out) => out,
+        };
+        let mut after = Snap::take(g);
+        after.regs[8] = g.hw.frames() as u32;
+        input.put(g);
+        let (n, _) = run_on(g, Side::Replacement, (0, 0), |g| replacement(g, &args));
+        local.runs += 1;
+        left -= 1;
+        local.digest = fnv(local.digest ^ FNV, &out.to_le_bytes());
+        let what = match n {
+            Err(p) => Some(format!("the body panicked: {p}")),
+            Ok(new) if new != out => Some(helper_values(h, out, new)),
+            Ok(_) => compare(&after, [0; 4], g, [0; 4], 0, (0, 0), false),
+        };
+        helper_shown(&mut local, h, entry, v, &args, what);
+    }
+    base.put(g);
+    helper_end(h, local, t0);
+    end_if_spent(Some(g.hw.frames()));
+    reference(g, a)
+}
+
+/// [`helper`] for a helper that loads nothing: a function of its inputs
+/// alone, so only they vary and only the values are compared.
+pub fn helper_pure(a: &[u32], h: &'static Helper, reference: HP, replacement: HP) -> u32 {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if SIDE.get() != Side::Off
+        || *OFF.get_or_init(|| std::env::var_os("GBAA_FN_CHECK_OFF").is_some())
+    {
+        return reference(a);
+    }
+    let Some((entry, mut left)) = helper_start(h) else {
+        return reference(a);
+    };
+    let t0 = Instant::now();
+    let mut local = Tally::default();
+    let quiet = |f: HP, args: &[u32]| {
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let r = std::panic::catch_unwind(|| f(args));
+        std::panic::set_hook(hook);
+        r.map_err(panic_text)
+    };
+    for v in 0..VARIANTS {
+        if left == 0 || v > 0 && a.is_empty() {
+            break;
+        }
+        let mut args = a.to_vec();
+        if v > 0 {
+            let mut rng = helper_rng(h, entry, v);
+            vary_bits(&mut rng, &mut args, h.bools);
+            for (n, w) in args.iter_mut().enumerate() {
+                if h.bools & 1 << n == 0 && rng.below(2) == 1 {
+                    *w = match rng.below(4) {
+                        0 => 0,
+                        1 => rng.below(256),
+                        2 => *w ^ 1 << rng.below(32),
+                        _ => rng.next(),
+                    };
+                }
+            }
+        }
+        let Ok(out) = quiet(reference, &args) else {
+            local.ref_panics += 1;
+            continue;
+        };
+        local.runs += 1;
+        left -= 1;
+        local.digest = fnv(local.digest ^ FNV, &out.to_le_bytes());
+        let what = match quiet(replacement, &args) {
+            Err(p) => Some(format!("the body panicked: {p}")),
+            Ok(new) if new != out => Some(helper_values(h, out, new)),
+            Ok(_) => None,
+        };
+        helper_shown(&mut local, h, entry, v, &args, what);
+    }
+    helper_end(h, local, t0);
+    end_if_spent(None);
+    reference(a)
+}
+
+/// A helper's call counted: its entry's number and the runs its budget
+/// has left, or None when it has none.
+fn helper_start(h: &'static Helper) -> Option<(u32, u32)> {
+    let mut hs = HTALLIES.lock().unwrap();
+    let t = htally(&mut hs, h.name);
+    t.calls += 1;
+    if t.runs >= h.runs {
+        return None;
+    }
+    START.lock().unwrap().get_or_insert(Instant::now());
+    Some((t.entries, h.runs - t.runs))
+}
+
+fn helper_rng(h: &Helper, entry: u32, v: u32) -> Rng {
+    Rng::new(h.seed ^ (h.like as u64) << 32 ^ (entry as u64) << 8 ^ v as u64)
+}
+
+/// Flip some of the bit inputs.
+fn vary_bits(rng: &mut Rng, args: &mut [u32], bools: u64) {
+    for (n, w) in args.iter_mut().enumerate() {
+        if bools & 1 << n != 0 && rng.below(2) == 1 {
+            *w ^= 1;
+        }
+    }
+}
+
+/// The values' difference, as the helper gives them.
+fn helper_values(h: &Helper, out: u32, new: u32) -> String {
+    if h.ret_bool {
+        format!("value: {} region, {} body", out != 0, new != 0)
+    } else {
+        format!("value: {out:#010x} region, {new:#010x} body")
+    }
+}
+
+/// A run's difference, if any, into the tally (the first three shown).
+fn helper_shown(t: &mut Tally, h: &Helper, entry: u32, v: u32, args: &[u32], what: Option<String>) {
+    let Some(w) = what else { return };
+    t.differ += 1;
+    if t.shown.len() < 3 {
+        let args: Vec<String> = h
+            .params
+            .iter()
+            .zip(args)
+            .map(|(n, a)| format!("{n}={a:#x}"))
+            .collect();
+        t.shown
+            .push(format!("call {entry} variant {v} ({}): {w}", args.join(" ")));
+    }
+}
+
+/// A helper's call's runs into its tally.
+fn helper_end(h: &'static Helper, local: Tally, t0: Instant) {
+    let mut hs = HTALLIES.lock().unwrap();
+    let t = htally(&mut hs, h.name);
+    t.entries += 1;
+    t.runs += local.runs;
+    t.differ += local.differ;
+    t.ref_panics += local.ref_panics;
+    t.ref_capped += local.ref_capped;
+    let room = 3usize.saturating_sub(t.shown.len());
+    t.shown.extend(local.shown.into_iter().take(room));
+    t.digest = fnv(t.digest ^ FNV, &local.digest.to_le_bytes());
+    t.time += t0.elapsed();
+}
+
+fn htally<'a>(hs: &'a mut Vec<(&'static str, Tally)>, name: &'static str) -> &'a mut Tally {
+    let i = match hs.iter().position(|t| t.0 == name) {
+        Some(i) => i,
+        None => {
+            hs.push((name, Tally::default()));
+            hs.len() - 1
+        }
+    };
+    &mut hs[i].1
 }
 
 fn tally(ts: &mut Vec<(u32, Tally)>, key: u32) -> &mut Tally {
@@ -887,16 +1159,23 @@ fn tally(ts: &mut Vec<(u32, Tally)>, key: u32) -> &mut Tally {
 /// Print each function's line and the verdict; the exit code. `end`:
 /// the frame by which every budget was spent, or how the program ended
 /// short of them (its stop's message, if it stopped on a panic).
-fn report(end: Result<u64, Option<String>>) -> i32 {
+fn report(end: Result<Option<u64>, Option<String>>) -> i32 {
     let ts = TALLIES.lock().unwrap();
+    let hs = HTALLIES.lock().unwrap();
     let mut ok = true;
+    let helpers = match crate::FN_CHECK_HELPERS.len() {
+        0 => String::new(),
+        1 => ", 1 helper".to_string(),
+        n => format!(", {n} helpers"),
+    };
     match &end {
         Ok(n) => println!(
-            "fn-check: {} functions, every budget spent in {n} frames",
-            FN_CHECKS.len()
+            "fn-check: {} functions{helpers}, every budget spent{}",
+            FN_CHECKS.len(),
+            n.map_or(String::new(), |n| format!(" in {n} frames"))
         ),
         Err(_) => println!(
-            "fn-check: {} functions; the program stopped",
+            "fn-check: {} functions{helpers}; the program stopped",
             FN_CHECKS.len()
         ),
     }
@@ -974,6 +1253,40 @@ fn report(end: Result<u64, Option<String>>) -> i32 {
             }
         }
     }
+    // Each helper's own body against its region (native/fn-check-helper).
+    for h in crate::FN_CHECK_HELPERS {
+        let none = Tally::default();
+        let t = hs.iter().find(|t| t.0 == h.name).map_or(&none, |t| &t.1);
+        let verdict = if t.differ > 0 {
+            ok = false;
+            format!("{} DIFFER", t.differ)
+        } else if t.runs == 0 {
+            ok = false;
+            "NOT RUN (never called, or every run's region panicked)".to_string()
+        } else if t.runs < h.runs {
+            ok = false;
+            format!("short of its budget ({} runs)", t.runs)
+        } else {
+            "same".to_string()
+        };
+        println!(
+            "  helper {} (like {:#010x}): {} runs of budget {} from {} of {} calls in {:.2?}: {verdict}; seed {} digest {:016x}",
+            h.name, h.like, t.runs, h.runs, t.entries, t.calls, t.time, h.seed, t.digest
+        );
+        println!(
+            "      replacement: the helpers file's body; reference: the region at {:#010x} (ref_h_{})",
+            h.like, h.name
+        );
+        if t.ref_panics + t.ref_capped > 0 {
+            println!(
+                "      skipped: {} runs whose region panicked, {} capped (past {RUN_FRAMES_MAX} frames)",
+                t.ref_panics, t.ref_capped
+            );
+        }
+        for w in &t.shown {
+            println!("      {w}");
+        }
+    }
     let wall = START.lock().unwrap().map(|t| t.elapsed());
     let wall = wall.map_or(String::new(), |w| format!(" ({w:.2?} since the first check)"));
     // The program's own stop, apart from the checks: what the lift can't
@@ -985,7 +1298,7 @@ fn report(end: Result<u64, Option<String>>) -> i32 {
         );
     }
     let cuts = FN_CHECKS.iter().filter(|s| s.cut).count();
-    if ok && cuts == FN_CHECKS.len() {
+    if ok && !FN_CHECKS.is_empty() && cuts == FN_CHECKS.len() && crate::FN_CHECK_HELPERS.is_empty() {
         // Every function a mod's cut (lift-mod-run): the edit is the news.
         println!(
             "fn-check: {edits} of {cuts} cuts differ from their lifts (the edit){wall}"

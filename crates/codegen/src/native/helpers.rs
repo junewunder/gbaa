@@ -15,6 +15,10 @@
 //! returns = "u32"           # or "bool"
 //! kind = "fn"               # the only kind lifted yet
 //! why = "katam's TaskGetStructPtr, a macro"
+//! body = """                # optional: an LLM's own body, its value last
+//! let slot = ld16(g, task.wrapping_add(2)) & 0x3f;
+//! 0x0300_0000u32.wrapping_add(slot * 8)
+//! """
 //! ```
 //!
 //! The lifter takes the region at `like` ([`region`]) in its normal form
@@ -45,6 +49,10 @@
 //! take is refused, as is `kind = "macro"`, which no helper prints as
 //! yet.
 //!
+//! A `body` of the helper's own prints in the region's place, unproven:
+//! `gbaa-lift --fn-check-helper NAME` tests it against the region at each
+//! call on the run ([`module`]; native/fn-check-helper).
+//!
 //! A matched site isn't called, and is listed as such, where its loads
 //! read a frame the lift keeps in Rust locals (a stack local, a lent or
 //! caller's slot, a stack parameter) or an `[[open_bus]]` address, or its
@@ -71,6 +79,11 @@ pub struct Spec {
     pub returns: String,
     pub kind: String,
     pub why: String,
+    /// The LLM's own body (`body = """…"""`), Rust over `params` (and `g`
+    /// where the pattern loads), its value last: printed in the pattern's
+    /// place, and tested against it by `gbaa-lift --fn-check-helper NAME`
+    /// (native/fn-check-helper). None: the body is the pattern.
+    pub body: Option<String>,
 }
 
 /// Parse a helpers file: its `[[helper]]` tables.
@@ -122,6 +135,16 @@ pub fn parse(text: &str) -> Result<Vec<Spec>, String> {
                 .unwrap_or("fn")
                 .to_string();
             let why = s("why")?;
+            let body = match e.get("body") {
+                None => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .filter(|b| !b.trim().is_empty())
+                        .ok_or(format!("helper {name}: body: not Rust text"))?
+                        .trim()
+                        .to_string(),
+                ),
+            };
             out.push(Spec {
                 name,
                 like,
@@ -130,6 +153,7 @@ pub fn parse(text: &str) -> Result<Vec<Spec>, String> {
                 returns,
                 kind,
                 why,
+                body,
             });
         }
     }
@@ -971,6 +995,7 @@ where
                     returns: if r.ret_bit { "bool" } else { "u32" }.into(),
                     kind: "fn".into(),
                     why: String::new(),
+                    body: None,
                 },
                 masked: masked(&text),
                 text: text.clone(),
@@ -1068,8 +1093,19 @@ pub struct Tally {
 
 /// `helpers.rs`: each pattern's body, a function. `plant` makes every
 /// body wrong (`gbaa-lift --plant-helper`): its value plus one, or a bit
-/// negated, which the native check must catch.
-pub fn module(pats: &[Pattern], tally: &Tally, plant: bool) -> String {
+/// negated, which the native check must catch. A helper with the LLM's
+/// own [`Spec::body`] prints that in the pattern's place; one of those
+/// named in `checked` (`gbaa-lift --fn-check-helper NAME`, with its seed
+/// and budget; native/fn-check-helper) prints the pattern as
+/// `ref_h_<name>`, the LLM's body as `new_h_<name>` (which `plant` makes
+/// wrong, not the reference) and the name as the check's wrapper
+/// (`fn_check::helper`), which runs both at each call.
+pub fn module(
+    pats: &[Pattern],
+    tally: &Tally,
+    plant: bool,
+    checked: &BTreeMap<String, super::FnCheck>,
+) -> String {
     let mut s = String::from(
         "// Helpers declared by example (native/lift-helper-match) or generated from\n\
          // the clone count (readable/lift-helper-auto): each body is the region at\n\
@@ -1087,34 +1123,155 @@ pub fn module(pats: &[Pattern], tally: &Tally, plant: bool) -> String {
             continue;
         }
         let mut params: Vec<String> = Vec::new();
+        let mut args: Vec<String> = Vec::new();
         if p.loads {
             params.push("g: &mut Game".into());
+            args.push("g".into());
         }
         for (n, b) in p.spec.params.iter().zip(&p.input_bits) {
             params.push(format!("{n}: {}", if *b { "bool" } else { "u32" }));
+            args.push(n.clone());
         }
+        let params = params.join(", ");
         let ret = if p.ret_bit { "bool" } else { "u32" };
-        let body = fill(&p.body, &p.spec.params);
-        let (lets, last) = body.rsplit_once('\n').unwrap_or(("", &body));
-        let last = match (plant, p.ret_bit) {
-            (false, _) => last.to_string(),
-            (true, false) => format!("{last}.wrapping_add(1)"),
-            (true, true) => format!("!{last}"),
+        let wrong = |v: &str| match p.ret_bit {
+            false => format!("{v}.wrapping_add(1)"),
+            true => format!("!{v}"),
         };
-        write!(
-            s,
-            "\n/// {}\n/// The region at {:#010x}; {calls} call{}.\n#[allow(dead_code, unused_parens)]\npub fn {}({}) -> {ret} {{\n",
-            p.spec.why,
-            p.spec.like,
-            if calls == 1 { "" } else { "s" },
-            p.spec.name,
-            params.join(", ")
-        )
-        .unwrap();
-        for l in lets.lines() {
-            writeln!(s, "    {l}").unwrap();
+        // The pattern's lines, planted or not.
+        let pattern = |plant: bool| {
+            let body = fill(&p.body, &p.spec.params);
+            let (lets, last) = body.rsplit_once('\n').unwrap_or(("", &body));
+            let mut t = String::new();
+            for l in lets.lines() {
+                writeln!(t, "    {l}").unwrap();
+            }
+            let last = if plant { wrong(last) } else { last.to_string() };
+            writeln!(t, "    {last}").unwrap();
+            t
+        };
+        // The LLM's lines; planted, inside a function of their own whose
+        // value is made wrong (a `return` in them returns from it).
+        let own = |body: &str, plant: bool| {
+            let mut t = String::new();
+            let pad = if plant { "        " } else { "    " };
+            if plant {
+                writeln!(t, "    fn own({params}) -> {ret} {{").unwrap();
+            }
+            for l in body.lines() {
+                writeln!(t, "{pad}{l}").unwrap();
+            }
+            if plant {
+                writeln!(
+                    t,
+                    "    }}\n    {}",
+                    wrong(&format!("own({})", args.join(", ")))
+                )
+                .unwrap();
+            }
+            t
+        };
+        let head = |prefix: &str| {
+            format!(
+                "#[allow(dead_code, unused_parens)]\npub fn {prefix}{}({params}) -> {ret} {{\n",
+                p.spec.name
+            )
+        };
+        let plural = if calls == 1 { "" } else { "s" };
+        let (name, like) = (&p.spec.name, p.spec.like);
+        write!(s, "\n/// {}\n", p.spec.why).unwrap();
+        match (&p.spec.body, checked.get(name)) {
+            (None, _) => {
+                writeln!(s, "/// The region at {like:#010x}; {calls} call{plural}.").unwrap();
+                s.push_str(&head(""));
+                s.push_str(&pattern(plant));
+            }
+            (Some(b), None) => {
+                writeln!(
+                    s,
+                    "/// The helpers file's body, for the region at {like:#010x}; {calls} call{plural}.\n/// Tested against the region by `gbaa-lift --fn-check-helper {name}`."
+                )
+                .unwrap();
+                s.push_str(&head(""));
+                s.push_str(&own(b, plant));
+            }
+            (Some(b), Some(c)) => {
+                // The reference, the replacement, the wrapper.
+                writeln!(s, "/// The reference: the region at {like:#010x}.").unwrap();
+                s.push_str(&head("ref_h_"));
+                s.push_str(&pattern(false));
+                writeln!(
+                    s,
+                    "}}\n\n/// The replacement: the helpers file's body for {name}."
+                )
+                .unwrap();
+                s.push_str(&head("new_h_"));
+                s.push_str(&own(b, plant));
+                let bools = p
+                    .input_bits
+                    .iter()
+                    .enumerate()
+                    .fold(0u64, |m, (i, b)| m | (*b as u64) << i);
+                let names: Vec<String> = p.spec.params.iter().map(|n| format!("{n:?}")).collect();
+                writeln!(
+                    s,
+                    "}}\n\npub static HCHECK_{name}: crate::fn_check::Helper = crate::fn_check::Helper {{ name: {name:?}, like: {like:#010x}, params: &[{}], bools: {bools:#x}, ret_bool: {}, seed: {}, runs: {} }};",
+                    names.join(", "),
+                    p.ret_bit,
+                    c.seed,
+                    c.runs
+                )
+                .unwrap();
+                // Each side on the inputs as words, its value as a word.
+                let ins: Vec<String> = p
+                    .input_bits
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| {
+                        if *b {
+                            format!("a[{i}] != 0")
+                        } else {
+                            format!("a[{i}]")
+                        }
+                    })
+                    .collect();
+                let side = |prefix: &str| {
+                    let mut a = ins.clone();
+                    if p.loads {
+                        a.insert(0, "g".into());
+                    }
+                    let g = if p.loads { "g, " } else { "" };
+                    format!("|{g}a: &[u32]| {prefix}{name}({}) as u32", a.join(", "))
+                };
+                let words: Vec<String> = p
+                    .spec
+                    .params
+                    .iter()
+                    .map(|n| format!("{n} as u32"))
+                    .collect();
+                let (driver, g) = if p.loads {
+                    ("helper", "g, ")
+                } else {
+                    ("helper_pure", "")
+                };
+                let back = if p.ret_bit { " != 0" } else { "" };
+                writeln!(
+                    s,
+                    "/// {calls} call{plural}, each checked while its budget lasts (native/fn-check-helper).",
+                )
+                .unwrap();
+                s.push_str(&head(""));
+                writeln!(
+                    s,
+                    "    crate::fn_check::{driver}({g}&[{}], &HCHECK_{name}, {}, {}){back}",
+                    words.join(", "),
+                    side("ref_h_"),
+                    side("new_h_")
+                )
+                .unwrap();
+            }
         }
-        writeln!(s, "    {last}\n}}").unwrap();
+        s.push_str("}\n");
     }
     s
 }
@@ -1344,6 +1501,7 @@ mod tests {
             returns: "u32".into(),
             kind: kind.into(),
             why: "a macro".into(),
+            body: None,
         }
     }
 
@@ -1546,5 +1704,49 @@ mod tests {
             differs("a & 0x3fu32 + 0x20u32", "a & 0x1fu32 + 0x20u32"),
             "0x1f for 0x3f"
         );
+        assert_eq!(s[0].body, None);
+        let s = parse(
+            "[[helper]]\nname = \"item_of\"\nlike = 0x100\nparams = [\"t\"]\nreturns = \"u32\"\nwhy = \"a macro\"\nbody = \"\"\"\nld16(g, t)\n\"\"\"\n",
+        )
+        .unwrap();
+        assert_eq!(s[0].body.as_deref(), Some("ld16(g, t)"));
+        let e = parse("[[helper]]\nname = \"x\"\nlike = 1\nparams = []\nreturns = \"u32\"\nwhy = \"w\"\nbody = 3\n")
+            .unwrap_err();
+        assert!(e.contains("body"), "{e}");
+    }
+
+    /// A helper's own body prints in the region's place; checked, the
+    /// region is `ref_h_`, the body `new_h_` (the one `plant` makes
+    /// wrong) and the name the check's wrapper (native/fn-check-helper).
+    #[test]
+    fn a_helpers_own_body_prints_and_is_checked() {
+        let mut insts = item_of(1, 0, 0x3f);
+        insts.push(i(Op::Exit(analysis::ir::Exit::Fallthrough(0x102))));
+        let f: BTreeMap<u32, GBlock> = [(0x101, gb(0x100, insts))].into_iter().collect();
+        let names = BTreeMap::new();
+        let mut sp = spec(0x100, &["t"], "fn");
+        sp.body = Some("let s = ld16(g, t);\ns & 0x3f".into());
+        let p = resolve(&sp, std::iter::once((0x101u32, &f)), &names).unwrap();
+        let tally = Tally::default();
+        let none = BTreeMap::new();
+        let plain = module(std::slice::from_ref(&p), &tally, false, &none);
+        assert!(plain.contains("pub fn item_of(g: &mut Game, t: u32) -> u32 {\n    let s = ld16(g, t);\n    s & 0x3f\n}"), "{plain}");
+        assert!(!plain.contains("ref_h_"), "{plain}");
+        let checked: BTreeMap<String, super::super::FnCheck> =
+            [("item_of".to_string(), Default::default())]
+                .into_iter()
+                .collect();
+        let c = module(std::slice::from_ref(&p), &tally, true, &checked);
+        let region = fill(&p.body, &p.spec.params);
+        let last = region.lines().last().unwrap();
+        // The reference is the region, never planted; the body is.
+        assert!(
+            c.contains("pub fn ref_h_item_of(g: &mut Game, t: u32) -> u32 {"),
+            "{c}"
+        );
+        assert!(c.contains(&format!("    {last}\n}}")), "{c}");
+        assert!(c.contains("own(g, t).wrapping_add(1)"), "{c}");
+        assert!(c.contains("HCHECK_item_of: crate::fn_check::Helper = crate::fn_check::Helper { name: \"item_of\", like: 0x00000100, params: &[\"t\"], bools: 0x0, ret_bool: false, seed: 1, runs: 2000 }"), "{c}");
+        assert!(c.contains("crate::fn_check::helper(g, &[t as u32], &HCHECK_item_of, |g, a: &[u32]| ref_h_item_of(g, a[0]) as u32, |g, a: &[u32]| new_h_item_of(g, a[0]) as u32)"), "{c}");
     }
 }
