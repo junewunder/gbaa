@@ -6253,21 +6253,9 @@
         "by": "4c4d9f21",
         "at": "2026-12-07T08:59:56Z",
         "evidence": "At eaaf1951 (merge of origin/main a no-op: main unchanged since branch point). just fn-check c-macro-agbcc.gba --fn-check-helper item_of (helpers file's derived body): 2000 runs of 2000 from 250 calls, same, pass. --plant-helper: 2000 DIFFER, FAIL. A 0x1f-mask body (same on the route's values) caught by the RAM variants: 306 DIFFER. With --fn-check 080002a5 beside it both pass (interpreter agreed). just lift-check --only c-macro-agbcc passed (bars unchanged, planted caught). just check green. Codegen unit test a_helpers_own_body_prints_and_is_checked.",
-        "branch": "unit/native/fn-check-helper",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-07T08:59:56Z",
-          "by": "4c4d9f21",
-          "host": "quack",
-          "pid": 186699,
-          "start": "44189178",
-          "beats": true,
-          "session": "4c4d9f21-0bbe-432b-8113-9647467a688f",
-          "lane": "quack/3"
-        },
-        "pushed": true
-      },
-      "round": "2026-12-07T08:34:29Z"
+        "landed": "2026-12-07T09:11:16Z"
+      }
     },
     {
       "id": "native/lift-proto-overrides",
