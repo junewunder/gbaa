@@ -6265,7 +6265,19 @@
       "id": "native/lift-proto-overrides",
       "title": "A game's own prototype file; stand-ins in its shape",
       "detail": "docs/native-port-design.md, 'LLM rewrites that add helpers and change signatures', section 3: mods/<game>/protos.toml [[proto]] fn, proto, why, read as the names files' prototypes and winning over them; a refusal of an override fails the lift naming the read; [[standin]] proto = true prints in the prototype's shape and its callers take it; fn-check's wrapper enters reference and replacement each in its own shape. Check: a C program's planted wrong override caught by the native check; a shaped stand-in passes fn-check; lift-check; just check.",
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "b22a7c64",
+        "session": "b22a7c64-498d-408b-97cb-07875334dc9c",
+        "host": "quack",
+        "pid": 188122,
+        "start": "44190404",
+        "at": "2026-12-07T08:40:13Z",
+        "branch": "unit/native/lift-proto-overrides",
+        "beats": true
+      },
+      "round": "2026-12-07T08:40:13Z"
     },
     {
       "id": "native/lift-call-forms",
