@@ -217,13 +217,25 @@
       "title": "Repeats past a bar print as generated helpers",
       "detail": "From the owner, 2026-11-27 (q/helpers-shared-by-many-functions, a and b). With the matcher from {unit:native/lift-helper-match}, every repeated pure region in the clone count ({unit:readable/lift-clone-count}) past a size and count bar prints once as a helper with a name made from its shape (h_<hash>) and a call at every exact match, with no declaration and no LLM step; the body is the pattern itself, exact. A [[helper]] entry for the same pattern renames it. The bar lives in lift-check.toml. Done when: lift-check has a C program with one shape inlined at many sites and a near miss, its lift prints one generated helper, Mirror's lift prints the generated helpers (count in the report), its native route still matches, and just check passes.",
       "needs": ["readable/lift-clone-count", "native/lift-helper-match"],
+      "record": {
+        "state": "claimed",
+        "by": "2c4a9dad",
+        "session": "2c4a9dad-5114-4ae8-b98b-46a0974d37cd",
+        "host": "quack",
+        "pid": 186699,
+        "start": "44189178",
+        "at": "2026-12-07T05:35:03Z",
+        "branch": "unit/readable/lift-helper-auto",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-07T05:23:21Z",
           "by": "a3b69e17",
           "text": "Reuse codegen::native::helpers: region() gives each value's exact normal form; Pattern/HelperTexts + FnPrinter::helper_sites print calls. Generated helpers can feed Pattern without a Spec's like. Trees only; diamonds not matched yet."
         }
-      ]
+      ],
+      "round": "2026-12-07T05:35:03Z"
     },
     {
       "id": "readable/lift-pointer-returns",
