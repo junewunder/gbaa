@@ -267,7 +267,9 @@ value or change a caller. A second item in its text is private to it, and
 no lifted code calls it. A cut (`[[cut]]`) keeps the lifted signature,
 and its calls print in its lift's shapes. fn-check enters both sides
 through one four-register wrapper and compares what callers read. So it
-is one function in, one out, in the same shape.
+is one function in, one out, in the same shape. (Before
+`native/lift-proto-overrides`; a stand-in may now take its prototype's
+shape, below.)
 
 **Shared helpers.**
 
@@ -309,16 +311,30 @@ is one function in, one out, in the same shape.
   function or loop, assigns caller locals that live on, or takes a place.
   Then it is a macro, and the lifter refuses `kind = "fn"`, naming why.
 
-**Signatures** (`native/lift-proto-overrides`). Callers print from the
+**Signatures** (`native/lift-proto-overrides`, built). Callers print from the
 callee's shape, and a names-file prototype sets that shape, refused only
 on a proven read. A changed signature is a prototype in
-`mods/<game>/protos.toml` (`[[proto]] fn, proto, why`), written by the
-LLM and winning over the names files. The next lift prints every direct
+`mods/<game>/protos.toml` (a test program's `protos/<name>.toml`, passed
+by `just lift` and lift-check as `gbaa-lift --protos`; `[[proto]] fn,
+proto, why`, `fn` a name or a key; `codegen::native::protos`), written by the
+LLM and winning over the names files (and their other forms). The next lift prints every direct
 caller in the new shape, and pointer calls keep the adapter (`a_`). A
-refused override fails the lift and names the read, because someone asked
-for that shape. A `[[standin]]` with `proto = true` prints in that shape,
+refused override fails the lift as a hard hole naming the read, because someone asked
+for that shape. Only the registers count: an override dropping a
+parameter the function never uses (c-chain's `frame(void)`: its count
+goes into a field nothing reads) is taken. A `[[standin]]` with `proto = true` prints in that shape
+(its callers call it so; `FNS` and pointer calls take an adapter printed
+beside it), refused only where a caller is proven to read a register
+after it that the prototype doesn't return, since its code is its own;
 and only then can a rewrite drop parameters. A hand-written caller using
-the old shape by name fails at rustc and is fixed at the call.
+the old shape by name fails at rustc and is fixed at the call. Under
+fn-check a checked stand-in keeps the four-register wrapper, which
+enters the reference as the lift prints it and the stand-in in its
+prototype's shape behind an adapter (`new_f_` to `new_s_f_`;
+holes/fn-check/c-chain-agbcc-overlaps.toml). The planted control:
+`gbaa-lift --plant-protos=FILE` takes a protos file unchecked
+(lift-check's c-jump-agbcc, `protos/plant-c-jump-guarded.toml`: guarded
+taken to return nothing), which the native check must catch.
 
 **The checks.**
 

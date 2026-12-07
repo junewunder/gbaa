@@ -76,7 +76,14 @@
 //! prove (a read past a hole, a caller's past its own) the prototype
 //! settles: the native check and fn-check are what catch a wrong one, and
 //! `gbaa-lift --plant-proto=KEY` ([`Node::forced`]) plants one the check
-//! must catch. A stand-in keeps four registers.
+//! must catch. A stand-in keeps four registers, unless its holes file
+//! entry says `proto = true` ([`Node::standin_shaped`],
+//! native/lift-proto-overrides): then it is written in its prototype's
+//! shape, which its callers take, refused only where a caller is proven
+//! to read a register after it that the prototype doesn't return. A
+//! game's protos file (`mods/<game>/protos.toml`, [`super::protos`])
+//! gives prototypes that win over the names files'; the lift fails on a
+//! refusal of one ([`super::Holes::proto_overrides`]).
 
 use crate::func::{Ctx, Func, Plan, exits};
 use crate::saves::{Cause, Summaries, Summary};
@@ -206,6 +213,11 @@ pub struct Node<'a> {
     pub proto: Option<Shape>,
     /// The prototype is taken unchecked (the planted wrong prototype).
     pub forced: bool,
+    /// The stand-in prints in its prototype's shape (`[[standin]] proto =
+    /// true`, native/lift-proto-overrides): its callers take that shape,
+    /// unless one is proven to read a register after it the prototype
+    /// doesn't return.
+    pub standin_shaped: bool,
     /// Its parameters past what the prototype could leave out: the
     /// registers the summary's causes prove read ([`proven_params`]).
     pub proven_params: u8,
@@ -416,6 +428,21 @@ pub fn shapes(nodes: &BTreeMap<u32, Node>) -> Shapes {
     };
     for (&k, n) in nodes {
         if n.standin {
+            // A stand-in's code is its own: only its callers' reads
+            // after it can prove its prototype wrong.
+            if n.standin_shaped
+                && let Some(p) = n.proto
+            {
+                match refusal_after(n, p, proven[&k]) {
+                    Some(why) => {
+                        out.refused.insert(k, why);
+                    }
+                    None => {
+                        out.shaped.insert(k, p);
+                        out.from_proto.insert(k);
+                    }
+                }
+            }
             continue;
         }
         if let Some(p) = n.proto {
@@ -467,13 +494,8 @@ fn refusal(n: &Node, p: Shape, proven: u8) -> Option<String> {
             at(extra, false)
         ));
     }
-    let extra = proven & 0xf & !p.results;
-    if extra != 0 {
-        return Some(format!(
-            "a caller reads {} after it, which its prototype doesn't return{}",
-            list(extra),
-            at(extra, true)
-        ));
+    if let Some(why) = refusal_after(n, p, proven) {
+        return Some(why);
     }
     let s = n.sum?;
     let entry = (0..4)
@@ -499,6 +521,25 @@ fn refusal(n: &Node, p: Shape, proven: u8) -> Option<String> {
         return Some("gives r4-r11 back to its callers".into());
     }
     None
+}
+
+/// Why prototype shape `p` is wrong for `n` by its callers' reads after
+/// it, if it is: `proven` is what they are proven to read.
+fn refusal_after(n: &Node, p: Shape, proven: u8) -> Option<String> {
+    let extra = proven & 0xf & !p.results;
+    (extra != 0).then(|| {
+        let first = regs(extra).next().expect("a register");
+        format!(
+            "a caller reads {} after it, which its prototype doesn't return{}",
+            regs(extra)
+                .map(|r| format!("r{r}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            n.proofs
+                .get(&(first as u8 + 4))
+                .map_or(String::new(), |w| format!(" ({w})"))
+        )
+    })
 }
 
 /// Where [`proven_params`] and [`proven_after`] found each register (by
@@ -683,6 +724,7 @@ pub fn nodes_of<'a>(
                     addressed: addressed(f.entry),
                     proto: proto(f.entry).map(|(p, _)| p),
                     forced: proto(f.entry).is_some_and(|(_, f)| f),
+                    standin_shaped: false,
                     proven_params: proven_params(sums, f.entry, forms),
                     proven_after: proven_after(sums, f.entry, forms),
                     proofs: proofs(sums, f.entry, forms),
@@ -735,6 +777,7 @@ mod tests {
             addressed: true,
             proto: None,
             forced: false,
+            standin_shaped: false,
             proven_params: 0,
             proven_after: s.read_after as u8 & 0xf,
             proofs: BTreeMap::new(),
@@ -995,6 +1038,37 @@ mod tests {
         n.standin = true;
         let s = shapes(&BTreeMap::from([(1, n)]));
         assert!(s.shaped.is_empty());
+    }
+
+    #[test]
+    fn a_stand_in_with_proto_takes_its_prototypes_shape() {
+        // The guest reads r0-r2; the stand-in's code is its own, so only
+        // a caller's read after it refuses the prototype.
+        let f = sum(0b0111, 0b0001, [DEF; 4]);
+        let mut n = node(&f, &[], &[]);
+        n.proven_params = 0b0111;
+        proto(&mut n, 0b0011, 0b0001);
+        n.standin = true;
+        n.standin_shaped = true;
+        let s = shapes(&BTreeMap::from([(1, n)]));
+        assert!(s.refused.is_empty());
+        assert_eq!(
+            s.shaped[&1],
+            Shape {
+                params: 0b0011,
+                results: 0b0001
+            }
+        );
+        // A caller proven to read r1 after it: refused, naming it.
+        let f = sum(0b0001, 0b0011, [DEF; 4]);
+        let mut n = node(&f, &[], &[]);
+        n.proven_after = 0b0011;
+        proto(&mut n, 0b0001, 0b0001);
+        n.standin = true;
+        n.standin_shaped = true;
+        let s = shapes(&BTreeMap::from([(1, n)]));
+        assert!(s.shaped.is_empty());
+        assert!(s.refused[&1].contains("reads r1 after it"));
     }
 
     #[test]

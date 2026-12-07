@@ -42,7 +42,8 @@ C test programs (agbcc and modern GCC builds of each) live in `c/` (`just c-test
 `codegen`'s `gbaa-lift` is the stage-A lifter (`just lift`, `just
 lift-check`; `just lift` ends by running the build and recording where it stops, `just first-stop`); `holes/<game>.toml` are its stand-ins (a commercial game's
 are game-derived: `mods/<game>/holes.toml`), `helpers/<game>.toml` its helpers
-declared by example (a game's: `mods/<game>/helpers.toml`). Generated code goes in
+declared by example (a game's: `mods/<game>/helpers.toml`), `protos/<game>.toml`
+its own prototypes over the names files' (a game's: `mods/<game>/protos.toml`). Generated code goes in
 `out/<game>/` (gitignored).
 
 - `just check`: fmt, clippy `-D warnings`, tests, `check-nostd`, `rebuildable` and
