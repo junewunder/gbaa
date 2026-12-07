@@ -4966,3 +4966,4 @@
 {"at":"2026-12-07T07:03:31Z","actor":"session","tag":"manual","host":"quack","cmd":"add-unit","id":"merge/quack-lane2-native-imperium-stops-302","text":"new unit: Merge main on quack lane 2"}
 {"at":"2026-12-07T07:03:37Z","actor":"loop","tag":"9b485cd4","host":"quack","cmd":"claim","id":"merge/quack-lane2-native-imperium-stops-302","text":"Merge main on quack lane 2: claimed"}
 {"at":"2026-12-07T07:19:55Z","actor":"loop","tag":"1b87c540","host":"quack","cmd":"add-unit","id":"readable/lend-any-pointer","text":"new unit: Calls taking a local's address pass it as &local"}
+{"at":"2026-12-07T07:19:59Z","actor":"loop","tag":"9b485cd4","host":"quack","cmd":"done","id":"merge/quack-lane2-native-imperium-stops-302","text":"Merge main on quack lane 2: done"}
