@@ -228,6 +228,10 @@ pub struct Summary {
     /// those [`Passing::foreign`] says it takes are this function's reads,
     /// which it takes in turn.
     pub foreign: BTreeMap<u32, u8>,
+    /// Another context's functions it jumps into that must give back
+    /// registers of r4–r11 (bit `n - 4` for rN) it gives or reads after:
+    /// [`Passing::foreign_gives`] for their own context.
+    pub gives_foreign: BTreeMap<u32, u8>,
     pub undefined_reads: BTreeMap<(u32, u8), Option<u32>>,
     /// The holes of entry values of r4–r11 returned in r0–r3, by the
     /// register they're in: holes where a caller's own instruction reads
@@ -333,6 +337,16 @@ pub struct Passing {
     /// loop's pointer call to its ROM NPC updater; unit
     /// `native/lift-takes-across-copies`).
     pub foreign: BTreeMap<u32, u8>,
+    /// Another code context's functions a jump of this one's runs into,
+    /// by key: what each may change of r4–r11 ([`Summary::changes`]).
+    /// Such a jump with the entry lr is a tail call: the jumper returns
+    /// what the target left (WarioWare's sound driver's routines, which
+    /// advance r7 for their caller; unit native/warioware-stop-80f0669).
+    pub foreign_changes: BTreeMap<u32, u16>,
+    /// This context's functions that another context's jumpers give back
+    /// a register of r4–r11 through ([`Summary::gives_foreign`]), by key:
+    /// they give it back too ([`Summary::gives`]).
+    pub foreign_gives: BTreeMap<u32, u8>,
 }
 
 fn defines(params: u8, exit: &[Bits; 5]) -> u16 {
@@ -410,7 +424,7 @@ pub(super) struct Sum<'a> {
     assume: Assume,
     /// The indirect calls whose callee sets are complete.
     sets: &'a Sets,
-    passing: &'a Passing,
+    pub(super) passing: &'a Passing,
     /// The program's context saves, by address ([`context_saves`]).
     saves: &'a BTreeSet<u32>,
     /// The functions proven to keep r4–r11 and sp ([`super::Proof`]).
@@ -1394,6 +1408,12 @@ pub fn summarize_passing(
     for &k in lib.routines.keys() {
         sums.insert(k, library_summary(k));
     }
+    // What another context's jumpers into one need it to give back.
+    for (&k, &m) in &passing.foreign_gives {
+        if let Some(s) = sums.get_mut(&k) {
+            s.gives |= m;
+        }
+    }
     let mut used: BTreeMap<u32, BTreeMap<(u32, u8), Cause>> = BTreeMap::new();
     let mut hidden: BTreeMap<u32, BTreeSet<(u32, u8)>> = BTreeMap::new();
     // Each function's `bl` callees (a tail call's site is its callee).
@@ -1525,6 +1545,10 @@ pub fn summarize_passing(
                 .map(|(&a, _)| a)
                 .collect(),
             foreign: sum.foreign.clone(),
+            gives_foreign: sums
+                .get(&k)
+                .map(|s| s.gives_foreign.clone())
+                .unwrap_or_default(),
             undefined_reads: sum.undefined.clone(),
             entry_returns: returned,
             // (A run cut short may have returns it didn't see.)
@@ -1606,13 +1630,18 @@ pub fn summarize_passing(
                 .map(|&j| (j, mine & (sums.get(&j).map_or(0, |s| s.changes) >> 4) as u8)),
         );
         for (c, m) in more.collect::<Vec<_>>() {
-            if let Some(s) = sums.get_mut(&c)
-                && m & !s.gives != 0
-            {
-                s.gives |= m;
-                if queued.insert(c) {
-                    work.push_back(c);
+            if let Some(s) = sums.get_mut(&c) {
+                if m & !s.gives != 0 {
+                    s.gives |= m;
+                    if queued.insert(c) {
+                        work.push_back(c);
+                    }
                 }
+            } else if passing.foreign_changes.contains_key(&c) {
+                // Another context's, jumped into: its own context's
+                // summaries give it back ([`Passing::foreign_gives`]).
+                let s = sums.get_mut(&k).expect("this run's summary");
+                *s.gives_foreign.entry(c).or_default() |= m;
             }
         }
     }
@@ -1680,10 +1709,15 @@ pub fn summarize_passing(
     }
     // A function that changes r4–r11 and may be called through a pointer:
     // its callers aren't all known, so none can be trusted not to read
-    // them. A pointer is the key as a word anywhere in the ROM.
+    // them. A pointer is the key as a word anywhere in the ROM, but for
+    // one a `[[takes]]` names with no call site: the holes file says no
+    // pointer call reaches it, and its plain entry stops the program
+    // (WarioWare's sound driver's routine 0, whose key two ROM words that
+    // aren't pointers hold; unit native/warioware-stop-80f0669).
+    let at_sites: BTreeSet<u32> = passing.sites.values().flatten().copied().collect();
     let words: BTreeSet<u32> = sums
         .iter()
-        .filter(|(_, s)| s.changes != 0)
+        .filter(|(k, s)| s.changes != 0 && !(passing.named.contains(k) && !at_sites.contains(k)))
         .map(|(&k, _)| k)
         .collect();
     if !words.is_empty() {

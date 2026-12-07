@@ -127,6 +127,15 @@ struct State {
     regs: [V; 16],
     /// Words on the stack, by offset from the entry sp.
     slots: BTreeMap<i32, V>,
+    /// Words of the function's own code in RAM, by address: a hand-written
+    /// routine copied to IWRAM that saves its entry lr in its own literal
+    /// (`str lr, [pc, #o]`) and returns by loading it back (`ldr lr,
+    /// [pc]; bx lr`: WarioWare's sound driver). A pointer the game
+    /// computes doesn't point into a function's literal, so only a store
+    /// to the word's constant address changes it, and a call (which may
+    /// run the function again) or a BIOS call forgets them all
+    /// ([`Walk::own_word`]).
+    code: BTreeMap<u32, V>,
     /// Where r0-r3 and r12 came from ([`summary`]); empty in the proof.
     org: Vec<Org>,
     /// For each of r4–r11, a callee that may have changed it
@@ -200,6 +209,7 @@ impl State {
         State {
             regs,
             slots: BTreeMap::new(),
+            code: BTreeMap::new(),
             org: Vec::new(),
             chg: [0; 8],
             flags: [V::Other; 4],
@@ -220,6 +230,12 @@ impl State {
             .filter(|&(k, v)| o.slots.get(k) == Some(v))
             .map(|(&k, &v)| (k, v))
             .collect();
+        let code = self
+            .code
+            .iter()
+            .filter(|&(k, v)| o.code.get(k) == Some(v))
+            .map(|(&k, &v)| (k, v))
+            .collect();
         let org = self
             .org
             .iter()
@@ -229,6 +245,7 @@ impl State {
         State {
             regs,
             slots,
+            code,
             org,
             chg: std::array::from_fn(|i| {
                 if self.chg[i] != 0 {
@@ -315,6 +332,7 @@ impl State {
     /// constant in one stays certain ([`State::sure`]).
     fn called(&mut self, kept: bool) {
         self.lend();
+        self.code.clear();
         for i in [0, 1, 2, 3, 12, 14] {
             self.regs[i] = V::Other;
         }
@@ -441,6 +459,11 @@ fn walk<'a>(
         callees: BTreeSet::new(),
         sum,
         irq: ctx.disc.irq_handlers.contains(&f.entry),
+        span: (
+            f.blocks.values().map(|b| b.block.start).min(),
+            f.blocks.values().map(|b| b.end).max(),
+        ),
+        own: f.blocks.values().map(|b| (b.block.start, b.end)).collect(),
     };
     if f.overlay.is_some() {
         w.fail("runs from IWRAM".into())?;
@@ -482,9 +505,27 @@ struct Walk<'a> {
     /// goes on past an unguarded `msr` into a mode it can name, banking sp
     /// and lr ([`State::switch`]).
     irq: bool,
+    /// The function's own blocks' first start and last end, and each
+    /// block's span ([`Walk::own_word`]).
+    span: (Option<u32>, Option<u32>),
+    own: Vec<(u32, u32)>,
 }
 
 impl Walk<'_> {
+    /// Whether the word at `a` is one of this function's own in RAM
+    /// ([`State::code`]): in the function's code as it runs from RAM,
+    /// from its first block to 4 KiB past its last (an ARM literal's
+    /// reach), and not an instruction of its blocks.
+    fn own_word(&self, a: u32) -> bool {
+        let (Some(lo), Some(hi)) = (self.span.0, self.span.1) else {
+            return false;
+        };
+        a & 3 == 0
+            && (0x0200_0000..0x0400_0000).contains(&a)
+            && (lo..hi.saturating_add(0x1000)).contains(&a)
+            && !self.own.iter().any(|&(s, e)| (s..e).contains(&a))
+    }
+
     /// What the proof fails on: an error in the proof, a hole in a
     /// summary's run (which goes on).
     fn fail(&mut self, why: String) -> Result<(), String> {
@@ -570,6 +611,18 @@ impl Walk<'_> {
                         *sum.foreign.entry(to).or_default() |= m;
                         *sum.lr_into.entry(to).or_insert(true) &= s.regs[14] == V::Entry(14);
                         sum.jump_out(s, at, to);
+                        // With the entry lr, a tail call: this function
+                        // returns what the target leaves of r4-r11.
+                        let changes = sum.passing.foreign_changes.get(&to).copied();
+                        if let Some(changes) = changes.filter(|_| s.regs[14] == V::Entry(14)) {
+                            let mut after = s.clone();
+                            for r in (4..12).filter(|r| changes & 1 << r != 0) {
+                                after.regs[r] = V::Other;
+                                after.chg[r - 4] = to;
+                            }
+                            after.called(false);
+                            sum.ret(&after, at);
+                        }
                     }
                     return self.stop(
                         format!("jumps to 0x{to:08x}, which has no code here"),
@@ -705,6 +758,7 @@ impl Walk<'_> {
                         }
                         got
                     }
+                    V::Const(a) if self.own_word(a) => s.code.get(&a).copied().unwrap_or(V::Other),
                     _ => V::Other,
                 },
                 // A byte or halfword of a stack word holding bits of
@@ -725,13 +779,14 @@ impl Walk<'_> {
                 },
                 Op::Store { width, addr, value } => {
                     let (addr, value) = (val(addr), val(value));
-                    store(&mut s, width, addr, value, guard.is_some());
+                    let own = matches!(addr, V::Const(a) if self.own_word(a & !3));
+                    store(&mut s, width, addr, value, guard.is_some(), own);
                     for (c, yes, no) in &mut cond {
                         let this = guard.is_some_and(|g| same(insts, *c, g));
                         let maybe = guard.is_some() && !this;
-                        store(yes, width, addr, value, maybe);
+                        store(yes, width, addr, value, maybe, own);
                         if !this {
-                            store(no, width, addr, value, maybe);
+                            store(no, width, addr, value, maybe, own);
                         }
                     }
                     V::Other
@@ -938,6 +993,7 @@ impl Walk<'_> {
                 }
                 let mut after = s.clone();
                 after.lend();
+                after.code.clear();
                 if let Some(sum) = &mut self.sum {
                     sum.swi(&mut after, n, at);
                 }
@@ -1159,9 +1215,19 @@ fn same(insts: &[Inst], a: ValueId, b: ValueId) -> bool {
 }
 
 /// A store of `value` at `addr`, in every case or (`maybe`) only maybe.
-fn store(s: &mut State, width: Width, addr: V, value: V, maybe: bool) {
+fn store(s: &mut State, width: Width, addr: V, value: V, maybe: bool, own: bool) {
     if matches!(value, V::Sp(_)) {
         s.lent = true;
+    }
+    if let (V::Const(a), true) = (addr, own) {
+        let old = s.code.remove(&(a & !3));
+        let new = match (width, a & 3, maybe, old) {
+            (Width::Word, 0, false, _) => Some(value),
+            (Width::Word, 0, true, Some(old)) => Some(old.join(value)),
+            _ => None,
+        };
+        s.code.extend(new.map(|v| (a, v)));
+        return;
     }
     let V::Sp(o) = addr else {
         // It may be a stack word, through a pointer the run lost.
