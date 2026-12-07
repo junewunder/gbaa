@@ -151,7 +151,7 @@ impl Count {
 }
 
 /// Whether `op` may be inside a region: a pure op, or an unguarded load.
-fn inside(i: &Inst) -> bool {
+pub(crate) fn inside(i: &Inst) -> bool {
     match i.op {
         Op::Load { .. } => i.guard.is_none(),
         op => matches!(
@@ -193,7 +193,7 @@ fn barrier(op: &Op) -> bool {
 
 /// Each inst's barrier epoch and the guest address of the instruction it
 /// belongs to (the last `Insn` at or before it; 0 before the first).
-fn positions(insts: &[Inst]) -> (Vec<u32>, Vec<u32>) {
+pub(crate) fn positions(insts: &[Inst]) -> (Vec<u32>, Vec<u32>) {
     let (mut epoch, mut at) = (0, 0);
     let mut epochs = Vec::with_capacity(insts.len());
     let mut ats = Vec::with_capacity(insts.len());

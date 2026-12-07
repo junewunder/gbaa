@@ -277,14 +277,26 @@ is one function in, one out, in the same shape.
   count bar prints once as a helper named by its shape (`h_<hash>`), with
   a call at every exact match and no LLM step (`readable/lift-helper-auto`).
   An LLM's `[[helper]]` entry then names one and may give it a body
-  (`native/lift-helper-match`). In `mods/<game>/helpers.toml` (private),
-  a `[[helper]]` gives `name`, `like` (one site's first instruction),
-  `params`, `returns`, `kind` and `why`. The lifter takes that site's
-  normal form as the pattern, so the LLM writes no pattern language and
-  can't write one that differs from the code. It prints a call at every
-  exact match and lists the near misses. By default the helper's body is
-  the pattern itself, printed once in `helpers.rs`, which is exact by
-  construction. An optional `body` written by the LLM is tested (below).
+  (`native/lift-helper-match`). In `mods/<game>/helpers.toml` (private;
+  a test program's `helpers/<name>.toml`, passed by `just lift` and
+  lift-check as `gbaa-lift --helpers`), a `[[helper]]` gives `name`,
+  `like` (one site's first instruction), `params`, `returns`, `kind` and
+  `why`, and `ops` where regions of one signature start at one site. The
+  lifter takes that site's normal form as the pattern
+  (`codegen::native::helpers`), so the LLM writes no pattern language and
+  can't write one that differs from the code. The normal form is the IR's
+  own ops, each a `let` as the lift prints an op, on inputs numbered in
+  the order the region first reads them, with the IR's several spellings
+  of one shape folded exactly (an add of a constant, a chain of them, a
+  subtract, a commutative op's constant on its right). It prints a call at
+  every exact match, a later match on the same inputs with no store
+  between reusing the first call, and the report lists the calls and the
+  near misses (alike but for constants, by the constants that differ). By
+  default the helper's body is the pattern itself, printed once in
+  `helpers.rs`, which is exact by construction. An optional `body` written
+  by the LLM is tested (below). Built so far for expression trees (pure
+  ops and loads with no store before the value), `kind = "fn"`; a
+  diamond's site is refused, as below, and so is `kind = "macro"`.
   The name and the choice are read against the names files and the
   source (`TaskGetStructPtr` is a katam macro, with no symbol). No rule
   tells a concept the authors had from a compiler idiom or chance.
@@ -309,8 +321,9 @@ the old shape by name fails at rustc and is fixed at the call.
 
 - *A helper with the pattern as its body:* exact if the matcher is right.
   lift-check tests the matcher: a C program with one macro inlined at many
-  sites and a near miss, and a planted wrong derived body that the native
-  check must catch.
+  sites and a near miss (c/macro: five calls and one near miss in each
+  compiler's build), and a planted wrong derived body that the native
+  check must catch (`gbaa-lift --plant-helper`, its planted flag).
 - *A helper with the LLM's body* (`native/fn-check-helper`): the pattern's
   expansion (`ref_h_<name>`) and the body run from the same state at each
   call on the run, with variants of the inputs and the RAM loaded. The
