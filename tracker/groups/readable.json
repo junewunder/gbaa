@@ -760,7 +760,19 @@
       "check": "recorded",
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
-      "minMinutes": 180
+      "minMinutes": 180,
+      "record": {
+        "state": "claimed",
+        "by": "1b87c540",
+        "session": "1b87c540-8853-41f9-8a2f-0c7ac863cb6a",
+        "host": "quack",
+        "pid": 186699,
+        "start": "44189178",
+        "at": "2026-12-07T06:29:21Z",
+        "branch": "unit/readable/stack-slot-locals",
+        "beats": true
+      },
+      "round": "2026-12-07T06:29:21Z"
     },
     {
       "id": "readable/constants-by-name",
