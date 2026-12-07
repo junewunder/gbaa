@@ -6247,7 +6247,19 @@
       "title": "fn-check tests an LLM-written helper body at its sites",
       "detail": "docs/native-port-design.md, 'LLM rewrites that add helpers and change signatures', section 4: a [[helper]] with a body of its own is checked at each call on the run against the pattern's expansion (ref_h_NAME) from the same state, the variants changing its inputs and the RAM it loaded; the fn-check driver at a region's grain. Check: a planted wrong body on the C program is caught, the derived body passes; just check.",
       "needs": ["native/lift-helper-match"],
-      "uses": ["heavy"]
+      "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "4c4d9f21",
+        "session": "4c4d9f21-0bbe-432b-8113-9647467a688f",
+        "host": "quack",
+        "pid": 186699,
+        "start": "44189178",
+        "at": "2026-12-07T08:34:29Z",
+        "branch": "unit/native/fn-check-helper",
+        "beats": true
+      },
+      "round": "2026-12-07T08:34:29Z"
     },
     {
       "id": "native/lift-proto-overrides",
