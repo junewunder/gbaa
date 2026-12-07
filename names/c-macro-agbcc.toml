@@ -1,0 +1,204 @@
+# Names for c-macro-agbcc.gba (c/macro/, built by `just c-tests`), from its ELF's symbols and DWARF.
+# Written by `just c-names` (crates/pret-names). Don't edit.
+
+[map]
+rom_sha1 = "d706b0f834c51befe6d728c88b839b7714439919"
+source = "gbaa c/macro/ (c-macro-agbcc.elf, just c-tests)"
+format = 1
+#
+# Keys are codegen's function keys (bit 0 set = Thumb; an IWRAM copy's
+# run address, with `rom` its source) or data addresses.
+
+# Our entries with a pret function symbol (`label`: an asm label) here.
+[functions]
+0x08000000 = { name = "_start", size = 0, file = "crt0.o" }
+0x08000160 = { name = "irq_handler", size = 0, file = "crt0.o" }
+0x0800018d = { name = "VBlankIntrWait", size = 0, file = "crt0.o" }
+0x08000191 = { name = "fill_rect", size = 102, file = "common-draw.o", src = "c/common/draw.c", proto = "void fill_rect(s32 x, s32 y, s32 w, s32 h, u16 color)" }
+0x080001f9 = { name = "plot", size = 42, file = "common-draw.o", src = "c/common/draw.c", proto = "void plot(s32 x, s32 y, u16 color)" }
+0x08000271 = { name = "item_init", size = 52, file = "macro-main.o", src = "c/macro/main.c", proto = "void item_init(Task *t, s32 i)" }
+0x080002a5 = { name = "item_move", size = 36, file = "macro-main.o", src = "c/macro/main.c", proto = "void item_move(Task *t)" }
+0x080002c9 = { name = "item_bounce", size = 60, file = "macro-main.o", src = "c/macro/main.c", proto = "void item_bounce(Task *t)" }
+0x08000305 = { name = "item_erase", size = 48, file = "macro-main.o", src = "c/macro/main.c", proto = "void item_erase(Task *t)" }
+0x08000335 = { name = "item_draw", size = 48, file = "macro-main.o", src = "c/macro/main.c", proto = "void item_draw(Task *t, u16 color)" }
+0x08000365 = { name = "item_mark", size = 44, file = "macro-main.o", src = "c/macro/main.c", proto = "void item_mark(Task *t)" }
+0x08000391 = { name = "AgbMain", size = 184, file = "macro-main.o", src = "c/macro/main.c", proto = "void AgbMain(void)" }
+
+# Our entries pret has no symbol for, inside one of its functions.
+[inside]
+
+# Our entries with no function name: a pret function in the other mode,
+# pret data (discovery took it for code), or nothing.
+[unnamed]
+
+# pret functions that aren't our entries, and why.
+[missed]
+0x08000225 = { name = "memcpy", size = 40, why = "unreached; no ROM word points at it" }
+0x0800024d = { name = "memset", size = 34, why = "unreached; no ROM word points at it" }
+
+# Code copied out of ROM to run in RAM (BIOS copies discovery found), by
+# destination: the pret functions in it, keyed by run address.
+[copies]
+
+# pret's data: variables, tables and buffers in RAM and ROM.
+[data]
+0x02000000 = { name = "__ewram_start", size = 0, aliases = ["__ewram_end"] }
+0x03000000 = { name = "gItems", size = 512, aliases = ["__data_end", "__bss_start", "__data_start"], type = "Item [64]" }
+0x03000200 = { name = "gFrame", size = 4, type = "u32" }
+0x03000210 = { name = "gTasks", size = 24, type = "Task [6]" }
+0x03000228 = { name = "__bss_end", size = 0 }
+
+# Each function's parameters and variables from DWARF: a register (`reg`)
+# or a stack slot (`slot`, an offset from sp after the prologue), over
+# [from, to). Variables agbcc gave no location are left out.
+[locals]
+0x08000191 = [
+  { name = "x", reg = 6, from = 0x08000190, to = 0x080001f6, type = "s32", param = true },
+  { name = "y", reg = 5, from = 0x08000190, to = 0x080001f6, type = "s32", param = true },
+  { name = "w", reg = 4, from = 0x08000190, to = 0x080001f6, type = "s32", param = true },
+  { name = "h", reg = 3, from = 0x08000190, to = 0x080001f6, type = "s32", param = true },
+  { name = "color", reg = 7, from = 0x08000190, to = 0x080001f6, type = "u16", param = true },
+  { name = "i", reg = 1, from = 0x08000190, to = 0x080001f6, type = "s32" },
+  { name = "j", reg = 2, from = 0x08000190, to = 0x080001f6, type = "s32" },
+  { name = "row", reg = 0, from = 0x08000190, to = 0x080001f6, type = "volatile u16 *" },
+]
+0x080001f9 = [
+  { name = "x", reg = 3, from = 0x080001f8, to = 0x08000222, type = "s32", param = true },
+  { name = "y", reg = 1, from = 0x080001f8, to = 0x08000222, type = "s32", param = true },
+]
+0x08000271 = [
+  { name = "t", reg = 0, from = 0x08000270, to = 0x080002a4, type = "Task *", param = true },
+  { name = "i", reg = 1, from = 0x08000270, to = 0x080002a4, type = "s32", param = true },
+  { name = "it", reg = 2, from = 0x08000270, to = 0x080002a4, type = "Item *" },
+]
+0x080002a5 = [
+  { name = "t", reg = 0, from = 0x080002a4, to = 0x080002c8, type = "Task *", param = true },
+  { name = "it", reg = 1, from = 0x080002a4, to = 0x080002c8, type = "Item *" },
+]
+0x080002c9 = [
+  { name = "t", reg = 0, from = 0x080002c8, to = 0x08000304, type = "Task *", param = true },
+  { name = "it", reg = 1, from = 0x080002c8, to = 0x08000304, type = "Item *" },
+]
+0x08000305 = [
+  { name = "t", reg = 0, from = 0x08000304, to = 0x08000334, type = "Task *", param = true },
+  { name = "it", reg = 1, from = 0x08000304, to = 0x08000334, type = "Item *" },
+]
+0x08000335 = [
+  { name = "t", reg = 0, from = 0x08000334, to = 0x08000364, type = "Task *", param = true },
+  { name = "it", reg = 1, from = 0x08000334, to = 0x08000364, type = "Item *" },
+]
+0x08000365 = [
+  { name = "t", reg = 0, from = 0x08000364, to = 0x08000390, type = "Task *", param = true },
+  { name = "it", reg = 1, from = 0x08000364, to = 0x08000390, type = "Item *" },
+]
+0x08000391 = [
+  { name = "i", reg = 6, from = 0x08000390, to = 0x08000448, type = "s32" },
+]
+
+# The line table: each row's address and its line, in the `src` of the
+# function holding it, else "file:line".
+[lines]
+0x08000190 = 7
+0x0800019e = 11
+0x080001a6 = 12
+0x080001ae = 13
+0x080001b8 = 14
+0x080001c2 = 15
+0x080001d0 = 16
+0x080001da = 17
+0x080001e2 = 18
+0x080001e4 = 17
+0x080001ec = 15
+0x080001f0 = 20
+0x080001f8 = 23
+0x08000200 = 24
+0x0800020c = 25
+0x0800021e = 26
+0x08000224 = 8
+0x08000228 = 9
+0x0800022a = 12
+0x08000236 = 13
+0x08000244 = 14
+0x08000246 = 15
+0x0800024c = 18
+0x08000250 = 19
+0x08000252 = 21
+0x0800025c = 22
+0x08000266 = 23
+0x08000268 = 24
+0x08000270 = 32
+0x0800027c = 33
+0x08000286 = 34
+0x0800028e = 35
+0x08000296 = 36
+0x0800029c = 37
+0x080002a4 = 41
+0x080002b0 = 42
+0x080002b8 = 43
+0x080002c0 = 44
+0x080002c8 = 47
+0x080002ca = 48
+0x080002d6 = 49
+0x080002e2 = 50
+0x080002e8 = 51
+0x080002f4 = 52
+0x080002fa = 53
+0x08000304 = 56
+0x08000308 = 57
+0x08000314 = 58
+0x08000328 = 59
+0x08000334 = 62
+0x0800033c = 63
+0x08000348 = 64
+0x0800035a = 65
+0x08000364 = 69
+0x08000366 = 70
+0x08000372 = 71
+0x08000384 = 72
+0x08000390 = 75
+0x08000398 = 78
+0x080003b2 = 79
+0x080003b8 = 80
+0x080003ba = 81
+0x080003c2 = 79
+0x080003cc = 83
+0x080003d0 = 84
+0x080003d4 = 85
+0x080003d8 = 86
+0x080003de = 85
+0x080003e6 = 87
+0x080003f2 = 88
+0x080003fa = 89
+0x08000400 = 90
+0x08000416 = 91
+0x0800041c = 87
+0x0800042c = 93
+0x08000434 = 83
+0x08000448 = "c/macro/main.c:95"
+
+# Structs, unions and enums by C name (a typedef's for an anonymous one):
+# fields with byte offset, size, type and bitfield bits [lowest, width].
+
+[types."Item"]
+kind = "struct"
+size = 8
+fields = [
+  { name = "x", off = 0, size = 2, type = "s16" },
+  { name = "y", off = 2, size = 2, type = "s16" },
+  { name = "dx", off = 4, size = 2, type = "s16" },
+  { name = "dy", off = 6, size = 2, type = "s16" },
+]
+
+[types."Task"]
+kind = "struct"
+size = 4
+fields = [
+  { name = "flags", off = 0, size = 2, type = "u16" },
+  { name = "slot", off = 2, size = 2, type = "u16" },
+]
+
+# #define families of pret's include/constants/ that a field takes, by
+# the prefix its name spells (`optionsTextSpeed`: OPTIONS_TEXT_SPEED_*),
+# and enums a field or global takes by its type (`GameMode`):
+# each value's one name, the fields, as `type.field`, the globals,
+# and the parameters pret's calls pass them to, as `function:index`.

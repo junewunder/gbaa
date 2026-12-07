@@ -251,6 +251,7 @@ pub mod fnref;
 pub mod frame;
 pub mod globals;
 pub mod heap;
+pub mod helpers;
 pub mod indent;
 pub mod joins;
 pub mod lent_types;
@@ -299,6 +300,39 @@ pub fn is_line_note(l: &str) -> bool {
         .is_some_and(|(f, n)| {
             !f.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
         })
+}
+
+/// `text` (a function's, indented) without its source lines' comments
+/// that have no statement under them (readable/lift-empty-source-comments):
+/// one whose next line is another such comment (the printer keeps the
+/// last of several before one statement, and a later pass may drop the
+/// statement one stood above: an unread copy, a frame save) or closes a
+/// block (`}`, `} else {`), a branch printing as the block's shape. A
+/// block marker (`pc(0x…);`, out of the text later) is no statement.
+/// `GBAA_BARE_NOTES=off` keeps them, to measure against.
+pub fn drop_bare_notes(text: &str) -> String {
+    if std::env::var_os("GBAA_BARE_NOTES").is_some_and(|v| v == "off") {
+        return text.to_string();
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let marker = |l: &str| {
+        let t = l.trim();
+        t.starts_with("pc(0x") && t.ends_with(");") && !t.contains(' ')
+    };
+    let mut out = String::with_capacity(text.len());
+    for (i, l) in lines.iter().enumerate() {
+        if is_line_note(l.trim_end_matches('\n')) {
+            let next = lines[i + 1..]
+                .iter()
+                .map(|n| n.trim())
+                .find(|n| !n.is_empty() && !marker(n));
+            if next.is_some_and(|n| n.starts_with('}') || is_line_note(n)) {
+                continue;
+            }
+        }
+        out.push_str(l);
+    }
+    out
 }
 
 /// The `[lines]` rows of `map` that start a source line, as `file:line`
@@ -673,6 +707,13 @@ pub struct Holes {
     /// (`--flow`): the whole lift's holes exactly, at the flow's cost (up
     /// to about 20 minutes a game).
     pub holes_flow: bool,
+    /// The helpers file's `[[helper]]`s (`gbaa-lift --helpers FILE`;
+    /// [`helpers`], native/lift-helper-match): each region alike the one
+    /// at its `like` site prints as a call of it.
+    pub helpers: Vec<helpers::Spec>,
+    /// Make every helper's body wrong (`gbaa-lift --plant-helper`), which
+    /// the native check must catch.
+    pub plant_helper: bool,
 }
 
 /// A checked function's budget (`[[standin]] check = { seed = …, runs =
@@ -1829,6 +1870,47 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         irq_rule: sp_exact.irq,
         ..Soft::default()
     };
+    // The helpers file's patterns, each the region at its `like` site
+    // (native/lift-helper-match); one refused is a hard hole naming why.
+    // Function IDs as dense IDs would print the regions' constants and
+    // ROM pointers otherwise: no helper is matched there.
+    let mut helper_pats: Vec<helpers::Pattern> = Vec::new();
+    for spec in holes.helpers.iter().filter(|_| !holes.fn_ids_dense) {
+        let blocks = codes
+            .iter()
+            .flat_map(|c| c.funcs.iter().map(|f| (f.entry, &f.blocks)));
+        let what = match helpers::resolve(spec, blocks, &holes.fn_names) {
+            Ok(p) => match helper_pats
+                .iter()
+                .find(|q| q.text == p.text || q.spec.name == p.spec.name)
+            {
+                Some(q) => format!(
+                    "helper {} (like {:#010x}): the same name or region as helper {}",
+                    spec.name, spec.like, q.spec.name
+                ),
+                None => {
+                    helper_pats.push(p);
+                    continue;
+                }
+            },
+            Err(why) => why,
+        };
+        hard.push(Hole {
+            func: spec.like,
+            at: spec.like,
+            kind: HoleKind::HolesFile,
+            what,
+        });
+    }
+    let mut helper_texts = HelperTexts::default();
+    for (n, p) in helper_pats.iter().enumerate() {
+        helper_texts.exact.insert(p.text.clone(), n);
+        helper_texts
+            .masked
+            .entry(p.masked.clone())
+            .or_default()
+            .push(n);
+    }
     let mut fns = Vec::new();
     let entry = key(0x0800_0000, false);
     for (ci, ((c, lends), lent_types)) in codes.iter().zip(&lends).zip(&lent_types).enumerate() {
@@ -1940,6 +2022,9 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     mark: None,
                     open_mark: None,
                     restoring: false,
+                    helpers: &helper_pats,
+                    helper_texts: &helper_texts,
+                    helper_at: BTreeMap::new(),
                 };
                 let text = p.print(c.sums.get(f.entry));
                 // Its pure regions, as printed: a dead write uses nothing.
@@ -2261,8 +2346,13 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // pieces above carry fixed indents. Before the cut's base text is kept,
     // so a cut and its re-cut see the same text; a cut itself is left as
     // written.
-    for (_, t) in out.iter_mut() {
+    // And a source line's comment with nothing under it goes
+    // ([`drop_bare_notes`]): last, over every pass's text.
+    for (k, t) in out.iter_mut() {
         *t = indent::reindent(t);
+        if !forced.contains(k) {
+            *t = drop_bare_notes(t);
+        }
     }
     // A mod's cut (unit `native/lift-mod-cut`): the function's text as
     // lifted kept for `gbaa-lift --cut`, then the cut's in its place.
@@ -2305,6 +2395,14 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     }
     let plains: Vec<String> = fns_reached.iter().map(|&k| plain(k)).collect();
     let mut files = modules::split(main, table, &plains, &out, &holes.fn_srcs, holes.copies);
+    // The helpers' bodies (native/lift-helper-match), a module of their
+    // own the root takes in whole.
+    if !helper_pats.is_empty() {
+        let text = helpers::module(&helper_pats, &soft.helpers, holes.plant_helper);
+        files.files[0].1.push_str("mod helpers;\nuse helpers::*;\n");
+        files.wiring += 2 + 6;
+        files.files.push(("helpers.rs".into(), text));
+    }
     // The block markers out of the text, into `pcs.txt` (native/lift-pc-markers).
     let pc_table = pc_marks::strip_modules(&mut files.files);
     if dense_fns.is_empty() {
@@ -3246,6 +3344,11 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // of them in clones.txt.
     let clone_list = std::mem::take(&mut soft.clones).finish();
     report.push_str(&clones::report(&clone_list, &holes.fn_names, 20, 6));
+    report.push_str(&helpers::report(
+        &helper_pats,
+        &soft.helpers,
+        &holes.fn_names,
+    ));
     let clones = clones::list(&clone_list, &holes.fn_names);
     writeln!(
         report,
@@ -5041,12 +5144,27 @@ fn one_entry(
     extra
 }
 
+/// A region printed as a helper's call ([`FnPrinter::helper_at`]): the
+/// pattern's index, the inputs, the site's first instruction, and
+/// whether an earlier call's value (its one input) stands for it.
+type HelperCall = (usize, Vec<ValueId>, u32, bool);
+
+/// The helpers' patterns by their texts ([`helpers::Pattern`]): exact,
+/// and masked (a near miss's).
+#[derive(Default)]
+struct HelperTexts {
+    exact: BTreeMap<String, usize>,
+    masked: BTreeMap<String, Vec<usize>>,
+}
+
 #[derive(Default)]
 struct Soft {
     /// Each resolved RAM access, with [`Holes::find_touches`].
     touches: Vec<find_field::Touch>,
     /// The printed functions' pure regions (readable/lift-clone-count).
     clones: clones::Count,
+    /// The helpers' calls, near misses and matches left ([`helpers`]).
+    helpers: helpers::Tally,
     /// Each printed function's entries ([`one_entry`]).
     entries: BTreeMap<u32, Entries>,
     /// Loads (false) and stores (true) by where their address is.
@@ -5427,6 +5545,16 @@ struct FnPrinter<'a, 'b> {
     exit_i: Option<usize>,
     /// The block being printed.
     cur: u32,
+    /// The helpers' patterns ([`helpers`]), and their texts' and masked
+    /// texts' index in it.
+    helpers: &'a [helpers::Pattern],
+    helper_texts: &'a HelperTexts,
+    /// The regions printed as a helper's call, by (block, root inst):
+    /// the pattern's index, the inputs and the site's first instruction
+    /// ([`FnPrinter::helper_sites`]).
+    /// A root whose value an earlier call gave is that call's value (its
+    /// one input), marked `true`.
+    helper_at: BTreeMap<(u32, usize), HelperCall>,
     /// RAM's typed globals.
     globals: &'a Globals,
     /// ROM's objects read at computed addresses, as typed statics.
@@ -9299,6 +9427,19 @@ impl FnPrinter<'_, '_> {
         self.blind = self.blind_exits(insts, xs);
         let quiet = self.quiet_loads(insts, &typed, &objs, &refs);
         self.quiet = quiet.clone();
+        // The regions printed as a helper's call ([`helpers`]): their
+        // roots read the inputs, and what only they read is left out.
+        let whole_block = from == 0 && tree.is_none() && step.is_none();
+        self.helper_sites(
+            insts,
+            &typed,
+            &refs,
+            &conds,
+            &forms,
+            &mut skip,
+            &dead,
+            whole_block,
+        );
         let uses = self.uses(insts, &typed, &refs, &skip, &dead, &conds, &forms);
         let used: Vec<bool> = uses.iter().map(|&n| n > 0).collect();
         // The values printed inside their use, not as `let`s (unit
@@ -9324,6 +9465,11 @@ impl FnPrinter<'_, '_> {
         }
         if let Some(x) = scrutinee {
             inline[x.index()] = false;
+        }
+        for &(b, i) in self.helper_at.keys() {
+            if b == self.cur {
+                inline[i] = false;
+            }
         }
         self.unguard = Vec::new();
         self.blind = Vec::new();
@@ -9406,6 +9552,25 @@ impl FnPrinter<'_, '_> {
                 && let Some(Some(b)) = self.bound.get(r.index())
             {
                 self.inl[i] = Some(b.clone());
+                continue;
+            }
+            // A helper's call ([`FnPrinter::helper_sites`]).
+            if let Some((n, ins, first, again)) = self.helper_at.get(&(self.cur, i)).cloned() {
+                if again {
+                    self.inl[i] = Some(v(ins[0]));
+                } else if used[i] {
+                    flush(&mut s, &mut pending, &mut line);
+                    let p = &self.helpers[n];
+                    let args: Vec<String> = ins.iter().map(|&x| self.whole(x)).collect();
+                    let ty = if p.ret_bit { "bool" } else { "u32" };
+                    writeln!(s, "{ind}let {}: {ty} = {};", v(id), p.call(&args)).unwrap();
+                    self.soft
+                        .helpers
+                        .calls
+                        .entry(p.spec.name.clone())
+                        .or_default()
+                        .insert((self.f.entry, first));
+                }
                 continue;
             }
             // A narrowing idiom counts printed inline or as a `let`; so
@@ -10285,6 +10450,129 @@ impl FnPrinter<'_, '_> {
         }
     }
 
+    /// The block's regions that print as a helper's call
+    /// (native/lift-helper-match): each region with a pattern's text
+    /// ([`helpers::region`]) whose loads read guest memory, in a block
+    /// printed whole (`whole_block`; not a compare tree's, a `for`'s or
+    /// the rest of one printed in pieces), into
+    /// [`FnPrinter::helper_at`]; and in `skip`, the values only those
+    /// calls read. A region alike but for its constants is a near miss.
+    #[allow(clippy::too_many_arguments)]
+    fn helper_sites(
+        &mut self,
+        insts: &[Inst],
+        typed: &[Option<Place>],
+        refs: &[Option<HeapRef>],
+        conds: &[Option<cond::Form>],
+        forms: &[Option<(ValueId, narrow::Form)>],
+        skip: &mut [bool],
+        dead: &[bool],
+        whole_block: bool,
+    ) {
+        let cur = self.cur;
+        self.helper_at.retain(|&(b, _), _| b != cur);
+        if self.helpers.is_empty() {
+            return;
+        }
+        let (epochs, ats) = clones::positions(insts);
+        let entry = self.f.entry;
+        let mut found: Vec<(usize, helpers::Region)> = Vec::new();
+        for i in 0..insts.len() {
+            if skip[i] || dead[i] {
+                continue;
+            }
+            let Some(r) = helpers::region(insts, &epochs, &ats, i) else {
+                continue;
+            };
+            let text = r.text();
+            let Some(&n) = self.helper_texts.exact.get(&text) else {
+                if let Some(ns) = self.helper_texts.masked.get(&helpers::masked(&text)) {
+                    for &n in ns {
+                        self.soft
+                            .helpers
+                            .near
+                            .entry(self.helpers[n].spec.name.clone())
+                            .or_default()
+                            .insert((entry, r.first, text.replace('\n', " ")));
+                    }
+                }
+                continue;
+            };
+            let why = if !whole_block {
+                Some("its block prints in pieces (a compare tree's, a for's)")
+            } else if r.interior.iter().any(|&j| {
+                matches!(insts[j].op, Op::Load { .. })
+                    && (self.in_local(j)
+                        || self.lent_at(j).is_some()
+                        || self.callers_off(j).is_some()
+                        || self.stack_param_load(j).is_some()
+                        || self.holes.open_bus.contains_key(&ats[j]))
+            }) {
+                Some("a load of it reads a frame slot the lift keeps in a Rust local")
+            } else if r.interior.iter().any(|&j| skip[j]) {
+                Some("a value of it prints another way (a for's step, a bitfield's fold)")
+            } else if r.inputs.iter().any(|&j| skip[j] || dead[j]) {
+                Some("an input of it isn't printed")
+            } else {
+                None
+            };
+            match why {
+                Some(w) => {
+                    self.soft
+                        .helpers
+                        .left
+                        .entry(self.helpers[n].spec.name.clone())
+                        .or_default()
+                        .insert((entry, r.first, w.to_string()));
+                }
+                None => found.push((n, r)),
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        let roots: BTreeSet<usize> = found.iter().map(|(_, r)| r.root).collect();
+        // A second call of one helper on the same inputs with no store
+        // between is the first's value: its one input is that call.
+        let mut firsts: BTreeMap<(usize, Vec<usize>, u32), usize> = BTreeMap::new();
+        for (n, r) in &found {
+            let first = *firsts
+                .entry((*n, r.inputs.clone(), epochs[r.root]))
+                .or_insert(r.root);
+            let ins = match first == r.root {
+                true => r.inputs.iter().map(|&j| ValueId(j as u32)).collect(),
+                false => vec![ValueId(first as u32)],
+            };
+            self.helper_at
+                .insert((cur, r.root), (*n, ins, r.first, first != r.root));
+        }
+        // What the calls take the place of: their values but those
+        // something else printed reads, as [`FnPrinter::uses`] counts
+        // with the rest left out (and what those read, to a fixed point).
+        let mut gone: BTreeSet<usize> = found
+            .iter()
+            .flat_map(|(_, r)| r.interior.iter().copied())
+            .filter(|j| !roots.contains(j))
+            .collect();
+        loop {
+            let mut left = skip.to_vec();
+            for &j in &gone {
+                left[j] = true;
+            }
+            let uses = self.uses(insts, typed, refs, &left, dead, conds, forms);
+            let kept: Vec<usize> = gone.iter().copied().filter(|&j| uses[j] > 0).collect();
+            if kept.is_empty() {
+                break;
+            }
+            for j in kept {
+                gone.remove(&j);
+            }
+        }
+        for j in gone {
+            skip[j] = true;
+        }
+    }
+
     /// How many times something printed uses each of a block's values.
     /// An access printed as a stack local's (unless `--shadow-locals`
     /// reads the frame's bytes too) or a typed global's (`typed`) doesn't
@@ -10338,6 +10626,10 @@ impl FnPrinter<'_, '_> {
         conds: &[Option<cond::Form>],
         forms: &[Option<(ValueId, narrow::Form)>],
     ) -> Vec<ValueId> {
+        // A helper's call reads its inputs ([`FnPrinter::helper_sites`]).
+        if let Some((_, ins, _, _)) = self.helper_at.get(&(self.cur, i)) {
+            return ins.clone();
+        }
         let local = !self.holes.shadow_locals && self.in_local(i);
         let field = typed[i].is_some();
         let callers = self.callers_off(i).is_some();
@@ -15443,6 +15735,22 @@ mod tests {
         assert_eq!(pm.get("line_notes"), Some(0));
         assert_eq!(m.get("lines"), pm.get("lines"));
         assert!(!is_line_note("// sp+8: x") && !is_line_note("// r4: keyInput"));
+    }
+
+    /// A source line's comment with nothing under it goes
+    /// (readable/lift-empty-source-comments): the earlier of two in a row,
+    /// one above a block's `}` (a block marker between is nothing); one
+    /// above a statement, or a text note, stays.
+    #[test]
+    fn a_source_line_comment_with_no_statement_under_it_goes() {
+        let t = "fn f() {\n    // c/t.c:3\n    // c/t.c:4\n    let a = 1;\n    if a {\n        \
+                 // c/t.c:5\n        g(a);\n        // c/t.c:6\n    } else {\n        \
+                 // c/t.c:8\n        pc(0x08000010);\n    }\n    // c/t.c:9\n    \
+                 // text: x: \"y\"\n    h(x);\n}\n";
+        let want = "fn f() {\n    // c/t.c:4\n    let a = 1;\n    if a {\n        \
+                    // c/t.c:5\n        g(a);\n    } else {\n        pc(0x08000010);\n    }\n    \
+                    // c/t.c:9\n    // text: x: \"y\"\n    h(x);\n}\n";
+        assert_eq!(drop_bare_notes(t), want);
     }
 
     /// A countdown whose register a block after the loop reads stays a

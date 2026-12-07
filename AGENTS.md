@@ -41,7 +41,8 @@ build), and the `disc-check`, `jt-check`, `aw-check` and `mgba-dump` tools; `gba
 C test programs (agbcc and modern GCC builds of each) live in `c/` (`just c-tests`, `c/README.md`).
 `codegen`'s `gbaa-lift` is the stage-A lifter (`just lift`, `just
 lift-check`; `just lift` ends by running the build and recording where it stops, `just first-stop`); `holes/<game>.toml` are its stand-ins (a commercial game's
-are game-derived: `mods/<game>/holes.toml`). Generated code goes in
+are game-derived: `mods/<game>/holes.toml`), `helpers/<game>.toml` its helpers
+declared by example (a game's: `mods/<game>/helpers.toml`). Generated code goes in
 `out/<game>/` (gitignored).
 
 - `just check`: fmt, clippy `-D warnings`, tests, `check-nostd`, `rebuildable` and
