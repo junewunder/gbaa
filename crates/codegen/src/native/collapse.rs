@@ -189,7 +189,8 @@ impl<'a> Toks<'a> {
     }
 
     /// Whether the name at `i` is written there: `x = `, `x op= `, one of
-    /// a tuple's names assigned (`(a, x) = …`), or lent `&mut x`.
+    /// a tuple's or an array's names assigned (`(a, x) = …`, `[a, x] = …`),
+    /// or lent `&mut x`.
     fn written(&self, i: usize) -> bool {
         let eq = |k: usize| self.punct(k, b'=') && !self.punct(k + 1, b'=');
         if eq(i + 1) {
@@ -208,26 +209,31 @@ impl<'a> Toks<'a> {
         if i > 1 && self.word(i - 1) == Some("mut") && self.punct(i - 2, b'&') {
             return true;
         }
-        // Inside parentheses whose close is followed by a lone `=`.
+        // Inside parentheses whose close is followed by a lone `=`, or a
+        // statement's brackets (`[r0, r1, r2, r3] = call_fn(…)?;`).
         let mut k = i;
         let mut level = 0usize;
         while k > 0 {
             k -= 1;
             match self.toks[k].0 {
-                Tok::Punct(b')') => level += 1,
-                Tok::Punct(b'(') if level == 0 => {
+                Tok::Punct(b')' | b']') => level += 1,
+                Tok::Punct(open @ (b'(' | b'[')) if level == 0 => {
+                    if open == b'[' && !self.starts_stmt(k) {
+                        return false;
+                    }
+                    let close = if open == b'(' { b')' } else { b']' };
                     let mut l = 0usize;
                     for j in k + 1..self.toks.len() {
                         match self.toks[j].0 {
-                            Tok::Punct(b'(') => l += 1,
-                            Tok::Punct(b')') if l == 0 => return eq(j + 1),
-                            Tok::Punct(b')') => l -= 1,
+                            Tok::Punct(c) if c == open => l += 1,
+                            Tok::Punct(c) if c == close && l == 0 => return eq(j + 1),
+                            Tok::Punct(c) if c == close => l -= 1,
                             _ => {}
                         }
                     }
                     return false;
                 }
-                Tok::Punct(b'(') => level -= 1,
+                Tok::Punct(b'(' | b'[') => level -= 1,
                 Tok::Punct(b';' | b'{' | b'}') => return false,
                 _ => {}
             }
@@ -748,6 +754,20 @@ mod tests {
             "fn f(g: &mut Game, r0: u32) -> u32 {\n    // src/a.c:3\n    let n: u32 = r0;\n    let mut k: u32 = n.wrapping_add(1);\n    k = k ^ 3;\n    return k;\n}\n"
         );
         assert_eq!(c, Count { decls: 2, copies: 0 });
+    }
+
+    #[test]
+    fn an_array_assigned_after_the_write_keeps_it_mutable() {
+        // Emerald's calls through a pointer write r0 back as one of an
+        // array's names; an index's array isn't a write of the index.
+        let f = "fn f(g: &mut Game, t: u32) -> Result<u32, Stop> {\n    let mut r0: u32 = 0;\n    r0 = t;\n    [r0, r1, r2, r3] = call_fn(g, r1, r13, [r0, r1, r2, r3])?;\n    let mut i: u32 = 0;\n    i = t;\n    a[i] = 1;\n    h(i);\n    Ok(r0)\n}\n";
+        let (s, c) = run(f);
+        assert_eq!(
+            s,
+            "fn f(g: &mut Game, t: u32) -> Result<u32, Stop> {\n    let mut r0: u32 = t;\n    [r0, r1, r2, r3] = call_fn(g, r1, r13, [r0, r1, r2, r3])?;\n    a[t] = 1;\n    h(t);\n    Ok(r0)\n}\n"
+        );
+        // `i`, then a copy of `t`, folds into it.
+        assert_eq!(c, Count { decls: 2, copies: 1 });
     }
 
     #[test]
