@@ -376,6 +376,26 @@ pub fn lift_functions<'a>(
     out
 }
 
+/// The `fn` lines of the printed functions, by the name
+/// [`lift_functions`] gives them: a function named by its one-line
+/// wrapper has the wrapper's (the signature a caller sees).
+pub fn lift_heads<'a>(files: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for t in files {
+        for l in t.lines() {
+            let Some(n) = fn_start(l) else { continue };
+            if is_entry(n) {
+                continue;
+            }
+            let wrapper = !l.trim_end().ends_with('{');
+            if wrapper || !out.contains_key(n) {
+                out.insert(n.to_string(), l.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// The printed functions of a lift's source files, named as
 /// [`lift_functions`] names them, with their printed lines and the source
 /// lines their notes name; those with no note left out.
@@ -758,6 +778,7 @@ fn get(s: &Score, k: &str) -> u64 {
     s.lift.get(k).copied().unwrap_or(0)
 }
 
+pub mod kinds;
 pub mod leftovers;
 
 #[cfg(test)]
