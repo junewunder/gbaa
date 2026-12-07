@@ -5317,6 +5317,11 @@
       "uses": ["heavy"],
       "notes": [
         {
+          "at": "2026-12-07T05:23:19Z",
+          "by": "a3b69e17",
+          "text": "The matcher ({unit:native/lift-helper-match}, codegen::native::helpers) takes expression trees only: TaskGetStructPtr is a diamond (an if writing one register), which resolve refuses as kind=fn. This unit needs the matcher extended to diamonds (call at the head, arms gone) first."
+        },
+        {
           "at": "2026-11-27T05:47:58Z",
           "by": "1c8e564b",
           "text": "Released by {unit:readable/lift-clone-count}'s question, answered a: this becomes Mirror's first [[helper]] declaration, written by an LLM from the clone list (docs/native-port-design.md)"
