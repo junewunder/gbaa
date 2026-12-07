@@ -385,7 +385,8 @@ pub struct Holes {
     /// discovery lacked. By key (interworking form, in ROM), and why. They
     /// join discovery's first descent ([`discovery::discover_with`]), so
     /// the lift has them as functions where the play build would hand them
-    /// to its interpreter.
+    /// to its interpreter, and `FNS` has them: a pointer reaches each,
+    /// though the function-address flow may miss how the code makes it.
     pub roots: BTreeMap<u32, String>,
     /// By function key: the indirect calls (their addresses) that reach a
     /// function reading one of r4-r11 as it came, and why (`[[takes]]
@@ -1644,8 +1645,9 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // code makes as a constant or reads from ROM (its closed world: no
     // other value is a function's address), and every ROM word that holds
     // one, the program's entry, the IWRAM copies' functions, the holes
-    // file's `[[takes]]` and any key a stand-in's text names. Without one
-    // (skipped, unsettled, or `--copies`), every function.
+    // file's `[[takes]]` and `[[roots]]` and any key a stand-in's text
+    // names. Without one (skipped, unsettled, or `--copies`), every
+    // function.
     let reach: BTreeSet<u32> = match &taken {
         Some(taken) if holes.copies <= 1 => {
             let mut r = taken.clone();
@@ -1659,6 +1661,11 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             );
             r.extend(all.iter().filter(|&&k| k >> 24 != 0x08));
             r.extend(holes.takes.keys());
+            // A `[[roots]]` key is one only data reaches: a pointer, by
+            // definition, though the flow may miss how the code makes it
+            // (WarioWare's sound driver keeps a literal in a stack slot
+            // and ORs the Thumb bit in after loading it back).
+            r.extend(holes.roots.keys().filter(|k| all.contains(k)));
             for (code, _) in holes.standins.values() {
                 r.extend(all.iter().filter(|k| code.contains(&format!("{k:#010x}"))));
             }
