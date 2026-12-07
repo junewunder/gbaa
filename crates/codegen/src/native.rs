@@ -1242,7 +1242,14 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                 Ok(()) => {
                     patched[i].insert(at, words);
                 }
-                Err(why) => unpatchable.push((at, why)),
+                Err(why) => {
+                    let seen: Vec<String> = words.iter().map(|w| format!("{w:#x}")).collect();
+                    let why = format!(
+                        "IWRAM held {} here, the copy {ours:#x}; {why}",
+                        seen.join(", ")
+                    );
+                    unpatchable.push((at, why))
+                }
             }
         }
     }
@@ -1325,7 +1332,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     at,
                     kind: HoleKind::Undefined,
                     what: format!(
-                        "the code patches this instruction to {why}, which the lift can't run beside its others"
+                        "a patched instruction: {why}, so the lift can't run its versions"
                     ),
                 });
             }
@@ -14884,6 +14891,9 @@ mod tests {
         )
         .unwrap();
         holes.holes_only = true;
+        // The ROM never makes its copy, which the patch run would take
+        // for code patched to IWRAM's zeroes ([`crate::patches`]).
+        holes.patches_ignored = true;
         lift(&rom, "t", &holes).holes
     }
 
@@ -15381,6 +15391,9 @@ mod tests {
         )
         .unwrap();
         holes.holes_only = true;
+        // The ROM never makes its copy, which the patch run would take
+        // for code patched to IWRAM's zeroes ([`crate::patches`]).
+        holes.patches_ignored = true;
         lift(&rom, "t", &holes)
             .holes
             .iter()
@@ -15439,7 +15452,12 @@ mod tests {
         if takes {
             file.push_str("[[takes]]\nentry = 0x08000030\nsites = [0x0300000c]\nwhy = \"t\"\n");
         }
-        let l = lift(&rom, "t", &Holes::parse(&file).unwrap());
+        // The ROM never makes its copy ([`jump_into_a_copy`]).
+        let holes = Holes {
+            patches_ignored: true,
+            ..Holes::parse(&file).unwrap()
+        };
+        let l = lift(&rom, "t", &holes);
         let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
         let copy = text
             .find("pub fn x_03000000(")
