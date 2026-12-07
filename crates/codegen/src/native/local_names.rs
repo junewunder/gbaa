@@ -255,18 +255,9 @@ pub fn plan(
             && syn::parse_str::<syn::Ident>(id).is_ok()
     };
     // The C names: the prototype's are the readable form's identifiers.
-    let raw = names
-        .functions
-        .get(&f.entry)
-        .and_then(|i| crate::dwarf::proto_params(i.proto.as_deref()?, &i.name))
-        .map(|(_, ps)| ps)
-        .unwrap_or_default();
     let proto = names.typed.proto_of(f.entry);
-    // The prototype's name of argument register `r`, as an identifier.
-    let proto_name = |r: usize| {
-        let (_, _) = proto?.args.get(r)?.as_ref()?;
-        names.lift_local_ident(raw.get(r)?.0.as_deref()?)
-    };
+    let proto_names = proto_names(names, f.entry);
+    let proto_name = |r: usize| proto_names[r].clone();
     // A borrowed parameter (`pN: Lent<'_>`, native/lift-lent-print) takes
     // its prototype name; the register copy beside it (`let rN =
     // pN.addr()`) keeps its own, and a variable DWARF homes elsewhere
@@ -367,6 +358,23 @@ pub fn plan(
         }
     }
     out
+}
+
+/// The prototype's name of each argument register r0-r3 of function
+/// `entry`, as an identifier ([`SourceMap::lift_local_ident`]): none for a
+/// register the prototype passes nothing in.
+pub fn proto_names(names: &SourceMap, entry: u32) -> [Option<String>; 4] {
+    let raw = names
+        .functions
+        .get(&entry)
+        .and_then(|i| crate::dwarf::proto_params(i.proto.as_deref()?, &i.name))
+        .map(|(_, ps)| ps)
+        .unwrap_or_default();
+    let proto = names.typed.proto_of(entry);
+    std::array::from_fn(|r| {
+        let (_, _) = proto?.args.get(r)?.as_ref()?;
+        names.lift_local_ident(raw.get(r)?.0.as_deref()?)
+    })
 }
 
 /// What naming a function's register locals web by web gives

@@ -4,6 +4,7 @@ One line per file: a link and a few words. The fact lives in the file, not here.
 Made from each file's frontmatter (`title`, `hook`, `open: true`) by `just memory`; don't edit it by hand.
 
 - [A guest run never returns per frame](guest-run-frame-start.md) — what run_frame does at a frame's start must be in dispatch::switch too
+- [A names map older than pret-names' code changes the lift's shapes](stale-names-map.md) — a lane's $GBAA_DATA/names/pokeemerald.toml made before a pret-names change lacks its fields; quack's lacked `forms` until 2026-12-06 (682 prototypes refused); rerun `just pret-names`
 - [Cross-building for Windows and running under Wine in podman](windows-wine.md) — SDL3 needs CMake's MinGW toolchain file; Wine without wine-common stalls 5 min at first boot (2026-10-24)
 - [Debugging Emerald against mGBA](emerald-debugging.md) — symbols from the pokeemerald ELF, a stepping harness, and timeline frames
 - [Emerald battles by RAM pokes, and why a move doesn't animate](emerald-battle-pokes.md) — a foreign OT above level 10 ignores orders (set 0x86E); moves that fail or miss skip their animation

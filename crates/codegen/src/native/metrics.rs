@@ -457,6 +457,7 @@ pub const UNBARRED: &[&str] = &[
     "io_named",
     "values_named",
     "locals_named",
+    "params_folded",
     "regs_split",
     "reg_webs_added",
     "reg_webs_typed",
