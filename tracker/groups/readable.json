@@ -691,6 +691,17 @@
       "needs": ["readable/score-new-kinds"],
       "uses": ["heavy"],
       "minMinutes": 60,
+      "record": {
+        "state": "claimed",
+        "by": "8300267d",
+        "session": "8300267d-3f60-4a33-a04c-2dbbbc8de2a2",
+        "host": "quack",
+        "pid": 186699,
+        "start": "44189178",
+        "at": "2026-12-07T10:49:50Z",
+        "branch": "unit/readable/collapse-assign",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-12-07T08:40:08Z",
