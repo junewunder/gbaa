@@ -30,7 +30,8 @@
 //! check refused are [`Count::left`] (metric `arm_values_left`).
 //!
 //! On a function's printed text, after every other pass of
-//! [`super::FnPrinter`] (which match `x = v;` lines), before
+//! [`super::FnPrinter`] (which match `x = v;` lines) but
+//! [`super::collapse`] (which binds a write it makes), before
 //! [`super::indent::reindent`]; like [`super::joins`] it reads braces,
 //! not indents.
 
