@@ -298,8 +298,10 @@ is one function in, one out, in the same shape.
   default the helper's body is the pattern itself, printed once in
   `helpers.rs`, which is exact by construction. An optional `body` written
   by the LLM is tested (below). Built so far for expression trees (pure
-  ops and loads with no store before the value), `kind = "fn"`; a
-  diamond's site is refused, as below, and so is `kind = "macro"`.
+  ops and loads with no store before the value), `kind = "fn"`, and
+  diamonds `like` names, folded into the head as a `Select` on the guard
+  where running both arms is exact (`native::fold` says when). Other
+  diamonds are refused, as below, and so is `kind = "macro"`.
   The name and the choice are read against the names files and the
   source (`TaskGetStructPtr` is a katam macro, with no symbol). No rule
   tells a concept the authors had from a compiler idiom or chance.
