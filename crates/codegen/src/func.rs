@@ -71,6 +71,13 @@ pub struct Ctx<'a> {
     /// block, by address: each is a [`Plan::Unwind`]. Only the native lift
     /// sets them ([`Ctx::with_unwinds`], `native::longjmp`).
     pub unwinds: BTreeSet<u32>,
+    /// The instructions a run saw the code patch (an IWRAM copy's
+    /// self-modifying code, `crate::patches`), by address: the words
+    /// (halfwords in Thumb) seen running there other than the image's.
+    /// Each is built as all of them ([`patched_insn`]), the one IWRAM
+    /// holds running. Only the native lift sets them
+    /// ([`Ctx::with_patches`]; native/lift-patched-iwram-loops).
+    pub patched: BTreeMap<u32, Vec<u32>>,
 }
 
 /// The library routines the runtime stands in for that a context's code
@@ -247,6 +254,7 @@ impl<'a> Ctx<'a> {
             library: std::sync::OnceLock::new(),
             given_jumps: BTreeMap::new(),
             unwinds: BTreeSet::new(),
+            patched: BTreeMap::new(),
         };
         // An entry discovery found no code at in its mode (a root whose
         // analysis hit the step cap, or one also a root in the other mode)
@@ -291,6 +299,13 @@ impl<'a> Ctx<'a> {
     /// address.
     pub fn with_jumps<'b>(mut self, jumps: impl IntoIterator<Item = (u32, &'b [u32])>) -> Ctx<'a> {
         self.given_jumps = jumps.into_iter().map(|(a, ts)| (a, ts.to_vec())).collect();
+        self
+    }
+
+    /// This context with the instructions a run saw its code patch
+    /// ([`Ctx::patched`]).
+    pub fn with_patches(mut self, patched: BTreeMap<u32, Vec<u32>>) -> Ctx<'a> {
+        self.patched = patched;
         self
     }
 
@@ -713,8 +728,11 @@ pub fn exits(ctx: &Ctx, gb: &GBlock) -> Vec<ExitInfo> {
             Exit::Swi { next, .. } => Plan::Swi {
                 next: key(next, thumb),
             },
+            // IWRAM holding a patched instruction's bytes no run saw
+            // ([`patched_insn`]) stops the game, as a trap does.
             Exit::Undefined => Plan::Undefined {
-                trap: analysis::vsa::func::is_trap(ctx.read(at, size as usize), thumb),
+                trap: ctx.patched.contains_key(&at)
+                    || analysis::vsa::func::is_trap(ctx.read(at, size as usize), thumb),
             },
         };
         let plan = match plan {
@@ -880,8 +898,13 @@ fn build_block_until(ctx: &Ctx, k: u32, stops: &BTreeSet<u32>, last: Option<u32>
     while let Some(size) = ctx.code_at(a, thumb) {
         for (at, instr) in ctx.decode(a, thumb, size) {
             b.begin_insn(at);
-            b.timing(&instr, at);
-            execute(&mut b, at, thumb, instr);
+            match ctx.patched.get(&at) {
+                Some(words) => patched_insn(&mut b, at, thumb, ctx.read(at, size as usize), words),
+                None => {
+                    b.timing(&instr, at);
+                    execute(&mut b, at, thumb, instr);
+                }
+            }
             insns.push((at, instr));
             if b.ended() || last == Some(at) {
                 break;
@@ -916,6 +939,42 @@ fn build_block_until(ctx: &Ctx, k: u32, stops: &BTreeSet<u32>, last: Option<u32>
         block,
         insns,
         end: a,
+    }
+}
+
+/// The instruction at `at`, which the code patches: its image's word
+/// `ours` and each of `seen` runs where IWRAM holds it there (a load of
+/// the word, read as the instruction starts), and any other stops the
+/// game ([`Exit::Undefined`] under that guard, [`Plan::Undefined`]'s
+/// trap). [`crate::patches::mergeable`] has checked that none of them
+/// leaves the block or changes the mode, so each takes the place of the
+/// others and the block's exits stay the same.
+fn patched_insn(b: &mut Builder, at: u32, thumb: bool, ours: u32, seen: &[u32]) {
+    use armv4t::sem::{Sem, Width};
+    let site = b.imm(at);
+    let now = b.load(if thumb { Width::Half } else { Width::Word }, site);
+    let mut none: Option<ValueId> = None;
+    for &w in std::iter::once(&ours).chain(seen) {
+        let instr = if thumb {
+            decode_thumb(w as u16, at)
+        } else {
+            decode_arm(w, at)
+        };
+        let c = b.imm(w);
+        let d = b.sub(now, c);
+        let eq = b.is_zero(d);
+        b.when(eq, |b| {
+            b.timing(&instr, at);
+            execute(b, at, thumb, instr);
+        });
+        let ne = b.bnot(eq);
+        none = Some(match none {
+            Some(n) => b.band(n, ne),
+            None => ne,
+        });
+    }
+    if let Some(n) = none {
+        b.when(n, |b| b.undefined());
     }
 }
 
