@@ -995,6 +995,14 @@
         "host": "quack",
         "landed": "2026-12-06T11:34:16Z"
       }
+    },
+    {
+      "id": "merge/quack-lane2-native-imperium-stops-302",
+      "title": "Merge main on quack lane 2",
+      "detail": "Branch `unit/native/imperium-stops-302` holds {unit:native/imperium-stops-302}, finished but not on main: merging main conflicts in crates/codegen/lift-check.toml. Merge origin/main into that branch, settle the conflicts keeping both sides' intent, run `just check`, commit on the branch, then record this unit done. The loop merges the branch into main after you.",
+      "check": "recorded",
+      "lane": "quack/2",
+      "branch": "unit/native/imperium-stops-302"
     }
   ]
 }
