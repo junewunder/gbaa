@@ -4989,3 +4989,4 @@
 {"at":"2026-12-07T08:34:29Z","actor":"loop","tag":"4c4d9f21","host":"quack","cmd":"claim","id":"native/fn-check-helper","text":"fn-check tests an LLM-written helper body at its sites: claimed"}
 {"at":"2026-12-07T08:40:08Z","actor":"loop","tag":"manual","host":"quack","cmd":"reopen","id":"readable/collapse-assign","text":"Declare-then-assign and needless copies collapse: back to ready: the loop's review asked for fixes","reason":"review-fix","round":1}
 {"at":"2026-12-07T08:40:13Z","actor":"loop","tag":"b22a7c64","host":"quack","cmd":"claim","id":"native/lift-proto-overrides","text":"A game's own prototype file; stand-ins in its shape: claimed"}
+{"at":"2026-12-07T08:59:56Z","actor":"loop","tag":"4c4d9f21","host":"quack","cmd":"done","id":"native/fn-check-helper","text":"fn-check tests an LLM-written helper body at its sites: done"}
