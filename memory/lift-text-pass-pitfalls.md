@@ -1,6 +1,6 @@
 ---
 title: Pitfalls of a pass that rewrites the lift's printed text by tokens
-hook: `0..n` is a use not a field; `[T; 16]` types hold a `;`; closures (`|i|`) and `if let Some(o)` bind names; each cost an Emerald build (2026-12-06)
+hook: `0..n` is a use not a field; `[T; 16]` types hold a `;`; closures (`|i|`) and `if let Some(o)` bind names; `[a, b] = f()` writes too; each cost an Emerald build (2026-12-06/07)
 ---
 
 What readable/collapse-assign learned (quack, 2026-12-06), writing `codegen::native::collapse`
@@ -13,6 +13,10 @@ over `value_names::tokens` (single-byte punctuation):
   Track `[`/`]` with `<`/`>`, and treat any `let [mut] NAME` as a binding even if unparsed.
 - **Other binders in the lift**: closures (`|s|` 543 times in Emerald, also `|i|`, `|o|`, `|a|`,
   `|t|`, `|j|`, `|g|`) and `if let Some(o) =`; a rename across them changes meaning.
+- **Array destructuring writes**: `[r0, r1, r2, r3] = call_fn(g, …)?;` (calls through a pointer)
+  writes r0..r3; a "tuple `(a, x) =`" rule alone missed it and Emerald's build failed 56 times
+  (E0384, a moved declaration lost its `mut`). The C programs and Metroid never print it. A
+  statement-starting `[` closed by `]` then `=` is a write; `a[i] = v` isn't a write of `i`.
 - **`let x = v;` nothing reads** raises the lift's `unread_lets` bar (agb programs): a declaration
   only written stays as `let mut x = 0; x = v;`.
 - **Fast loop before a game lift**: the C programs (`GBAA_UNCAPPED=1 gbaa-lift $GBAA_DATA/c/c-chain-agbcc.gba
