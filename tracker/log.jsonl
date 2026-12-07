@@ -4899,3 +4899,4 @@
 {"at":"2026-12-07T00:03:19Z","actor":"loop","tag":"9e5549fb","host":"quack","cmd":"edit","id":"native/rom-statics-metroid-keys","text":"Metroid's ROM statics hold no function keys: edited (add-needs)"}
 {"at":"2026-12-07T00:03:22Z","actor":"loop","tag":"9e5549fb","host":"quack","cmd":"unclaim","id":"native/rom-statics-metroid-keys","text":"Metroid's ROM statics hold no function keys: given back unstarted","unstarted":true}
 {"at":"2026-12-07T00:03:37Z","actor":"loop","tag":"5b4dc16f","host":"quack","cmd":"claim","id":"native/lift-patched-iwram-loops","text":"The native lift runs IWRAM code the game patches: claimed"}
+{"at":"2026-12-07T00:09:35Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/index-fold-unread-register","text":"An index from another block indexes where it isn't read: on main"}

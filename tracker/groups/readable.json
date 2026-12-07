@@ -545,19 +545,8 @@
         "by": "9ff0465a",
         "at": "2026-12-06T23:58:15Z",
         "evidence": "At merged head fd6a2f29 (code 8837d7d4 + main): pret-score raw/built Emerald 23199 (origin/main 7a68ec4f lifter) -> 23037; Metroid (held out) 5113 -> 5109. Native routes at fd6a2f29: metroid-native and emerald-native pass (emerald 5400 frames, 0 differences). just check passed at fd6a2f29.",
-        "branch": "unit/readable/index-fold-unread-register",
         "host": "quack",
-        "landing": {
-          "at": "2026-12-06T23:58:15Z",
-          "by": "9ff0465a",
-          "host": "quack",
-          "pid": 188122,
-          "start": "44190404",
-          "beats": true,
-          "session": "9ff0465a-b3c4-4fb0-b31e-140be314c8b1",
-          "lane": "quack/4"
-        },
-        "pushed": true
+        "landed": "2026-12-07T00:09:35Z"
       },
       "notes": [
         {
@@ -570,8 +559,7 @@
           "by": "059b0244",
           "text": "A GetReg no IR inst uses is invisible to live.rs (a read counts only if a kept inst takes it); one added at a block's head renumbers insts frames/sums key by index. Likelier: a register leaf in fields::Indexed (y unwritten before the access), its read put in dead_writes' live-in."
         }
-      ],
-      "round": "2026-12-06T10:36:50Z"
+      ]
     },
     {
       "id": "readable/index-fold-narrowed",
