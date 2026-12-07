@@ -4892,3 +4892,4 @@
 {"at":"2026-12-06T23:46:17Z","actor":"loop","tag":"9e5549fb","host":"quack","cmd":"claim","id":"native/rom-statics-metroid-keys","text":"Metroid's ROM statics hold no function keys: claimed"}
 {"at":"2026-12-06T23:58:15Z","actor":"loop","tag":"9ff0465a","host":"quack","cmd":"done","id":"readable/index-fold-unread-register","text":"An index from another block indexes where it isn't read: done"}
 {"at":"2026-12-07T00:01:52Z","actor":"loop","tag":"manual","host":"quack","cmd":"merged","id":"readable/ref-step-prints-add","text":"A typed pointer's step prints as add, not Ref::new(p+k): on main"}
+{"at":"2026-12-07T00:01:58Z","actor":"loop","tag":"051f8ba8","host":"quack","cmd":"claim","id":"native/lift-mod-run-ram-field","text":"lift-mod-run names the first RAM field the mod changes: claimed"}

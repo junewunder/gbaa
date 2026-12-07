@@ -5579,13 +5579,25 @@
       "id": "native/lift-mod-run-ram-field",
       "title": "lift-mod-run names the first RAM field the mod changes",
       "uses": ["heavy"],
+      "record": {
+        "state": "claimed",
+        "by": "051f8ba8",
+        "session": "051f8ba8-9c99-48d2-b205-0ad3dde4dab9",
+        "host": "quack",
+        "pid": 185731,
+        "start": "44188158",
+        "at": "2026-12-07T00:01:58Z",
+        "branch": "unit/native/lift-mod-run-ram-field",
+        "beats": true
+      },
       "notes": [
         {
           "at": "2026-11-24T09:31:00Z",
           "by": "f17b6716",
           "text": "From the Amazing Mirror mod note: route-check --lift-mod-run could name the first RAM field to differ per frame (gKirbys[0].base.xspeed at 1661: 332 stock, 352 mod). Reuse codegen::native::fn_check_names' table (FN_CHECK_RAM) and fn_check.rs's ram_name walk."
         }
-      ]
+      ],
+      "round": "2026-12-07T00:01:58Z"
     },
     {
       "id": "native/lift-frame-exact-irq-reach",
