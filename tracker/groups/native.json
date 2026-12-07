@@ -6163,15 +6163,22 @@
       "check": "recorded",
       "uses": ["heavy"],
       "record": {
-        "state": "claimed",
+        "state": "done",
         "by": "7d954e80",
-        "session": "7d954e80-3e1f-42f1-9e69-5784a9d89816",
-        "host": "quack",
-        "pid": 185731,
-        "start": "44188158",
-        "at": "2026-12-07T04:38:59Z",
+        "at": "2026-12-07T08:20:45Z",
+        "evidence": "Stopped and split by the loop's order at 2 h (factory message 01:39 this session: unit too big, split what's left); Done when's 'past frame 130' is not met and moves to {unit:native/warioware-stop-routine3-r12}. Measured at 71ef96f6 (merge of main; 693d8eaa adds only memory/): just lift WarioWare 0 hard holes, builds, first stop frame 130 of 600, now the IRQ dispatcher (pointer 0x030038cc, pc 0x030036f4) after routine 3, given r12=0, overran onto its literal 0x03003710. route-check --native on units/warioware-native.toml with the checkpoint moved to frame 129 (/tmp copy; the full route fails at once on a stop): pass, 129 frames, 0 differences in pictures, RAM, I/O, palette, VRAM, OAM, audio. just check passes at 693d8eaa. Folded in {unit:native/warioware-stop-3006b04} (dropped): RAM routines returning through their own lr literal, r4-r11 given back across code contexts (0x080f0669 takes routine 2's r7), [[open_bus]] past the BIOS (mods d22ba98). Bars: callee_saves_unproven +4 on agb rows (+5 native-ram-jump), IWRAM veneers now return. No separate reviewer spawned (the loop reviews).",
         "branch": "unit/native/warioware-stop-80f0669",
-        "beats": true
+        "host": "quack",
+        "landing": {
+          "at": "2026-12-07T08:20:45Z",
+          "by": "7d954e80",
+          "host": "quack",
+          "pid": 185731,
+          "start": "44188158",
+          "beats": true,
+          "session": "7d954e80-3e1f-42f1-9e69-5784a9d89816",
+          "lane": "quack/1"
+        }
       },
       "notes": [
         {
