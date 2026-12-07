@@ -6496,6 +6496,11 @@
           "text": "Mods repo commit d22ba98 (warioware [[open_bus]] 0x03006be0) is local on quack's shared mods/, not pushed by this session. Debug recipe: memory/native-stop-in-frame.md. A foreign_ip try (r12 into another context) is in branch history fb9c07f3's parent b0fc5e75."
         }
       ]
+    },
+    {
+      "id": "native/c-macro-diamond",
+      "title": "c/macro's diamond macro checks the helper fold",
+      "uses": ["heavy"]
     }
   ]
 }
