@@ -2104,6 +2104,114 @@ rom_static_fn_keys = 3
 rom_refs = 17
 gap_targets = 6
 
+[program.native-patched-loop]
+rom = "agb/native-patched-loop.gba"
+route = "units/native-patched-loop-600.toml"
+# A RAM copy that patches its own instructions (native/lift-patched-iwram-
+# loops), as RHH's m4a mixer does: pl_mix stamps one of three templates over
+# its loop's two `mov r0, r0` slots, and a forward or a reverse pair of byte
+# stores over pl_dec's, before it runs them. The lift's run sees the words
+# each slot runs with and builds the slot as each of them, the one IWRAM
+# holds running. Stage A's old lift (--patches-ignored) runs the slots as
+# the ROM's no-ops.
+planted_flags = ["--patches-ignored"]
+
+[program.native-patched-loop.bars]
+libgcc_div_calls = 0
+results_several = 9
+tuple_calls = 15
+io_unnamed = 19
+lines = 18039
+lines_prelude = 1521
+ref_new_at_use = 0
+params_rebound = 0
+returns_addr = 0
+lent_locals_untyped = 0
+ref_to_at_use = 0
+casts = 324
+texts_left = 0
+functions = 112
+functions_iwram = 5
+functions_lifted = 109
+functions_unrecognised = 112
+functions_replaced = 3
+standins = 3
+functions_summary_hole = 80
+four_register_functions_without_summary_hole = 0
+callee_saves_unproven = 51
+hard_holes = 0
+entries_beyond_one = 23
+guest_pc_plain = 0
+functions_result_unneeded = 0
+blocks = 1714
+functions_in_match = 1
+blocks_in_match = 206
+compare_trees_left = 13
+dead_flag_writes = 0
+shift_pairs_left = 0
+mask_chains = 0
+load_rotates_left = 272
+value_lets = 6422
+reg_local_writes = 3065
+unpacked_unread = 0
+regs_call_entries = 13
+proto_shapes_refused = 0
+unread_lets = 0
+adc_sums = 0
+bank_sp_calls = 264
+sp_arith_unescaped = 0
+sp_arith_exact = 34
+sp_irq_holders = 6
+lr_returned = 0
+loops_not_for = 133
+for_counter_arith = 0
+labelled_blocks = 186
+arm_values_left = 0
+blocks_printed_again = 0
+load_const_ram = 0
+load_const_io = 12
+load_const_rom = 0
+load_const_display = 0
+load_const_sram = 0
+load_const_other = 0
+load_sp = 222
+load_computed_ram = 0
+load_computed_io = 6
+load_computed_rom = 0
+load_computed_display = 0
+load_computed_sram = 0
+load_computed_other = 0
+load_computed_unknown = 706
+store_const_ram = 0
+store_const_io = 25
+store_const_rom = 0
+store_const_display = 0
+store_const_sram = 0
+store_const_other = 0
+store_sp = 445
+store_computed_ram = 1
+store_computed_io = 6
+store_computed_rom = 0
+store_computed_display = 0
+store_computed_sram = 0
+store_computed_other = 0
+store_computed_unknown = 353
+pointer_unexplained = 1
+ref_unexplained = 35
+sp_accesses_local_slot = 0
+sp_accesses_escaping_slot = 660
+sp_accesses_callers_frame = 7
+call_fn_calls = 62
+call_fn_four_complete = 56
+jumps_by_value = 8
+branches_on_raw_flags = 28
+entry_lr_returns_call_fn = 0
+fn_words_not_proven = 54
+fn_keys_left = 57
+rom_static_fn_keys = 3
+rom_refs = 17
+gap_targets = 6
+
 [program.native-copy-takes]
 rom = "agb/native-copy-takes.gba"
 route = "units/native-copy-takes-600.toml"
@@ -5028,7 +5136,7 @@ libgcc_div_calls = 0
 locals_noted = 5
 data_constants_unnamed = 0
 io_unnamed = 0
-lines = 726
+lines = 727
 lines_prelude = 1521
 ref_new_at_use = 0
 params_rebound = 0

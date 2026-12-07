@@ -1,0 +1,13 @@
+# agb/native-patched-loop for 600 frames with no input: the patched-loop
+# program of the stage-A lifter's check (native/lift-patched-iwram-loops;
+# `just lift-check`), its lift (gbaa-lift) against the play build at
+# --timing native by route-check --native. What it draws:
+# agb/native-patched-loop/SCENE.md.
+rom = "$GBAA_DATA/agb/native-patched-loop.gba"
+
+[[checkpoint]]
+name = "native-patched-loop-600"
+frame = 600
+hash = "a864ab01e38c5e31"
+# Verified: mGBA 0.10.5 draws the same at frame 600, as our interpreter and
+# the recompiled build do (`just unit native-patched-loop-600`, 2026-12-06).

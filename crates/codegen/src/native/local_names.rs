@@ -19,6 +19,12 @@
 //!   webs ([`super::reg_split`], unit `readable/register-split`), each
 //!   named by [`split`] where that names a web the whole register's name
 //!   doesn't fit or the whole has none; [`plan`] leaves those registers.
+//!   A web that holds none of the variable's values ([`strays`]: the
+//!   caller's value, a dead write, a statement's temporary, a value only
+//!   copied into another variable's register) keeps the register's name
+//!   even where the rest take the variable's (unit
+//!   `readable/names-in-range`: agbcc's ranges are the whole scope, so a
+//!   range can't tell them apart, and a wrong name is worse than none).
 //! - Any other variable in a register the function touches gets a
 //!   comment where its range starts, after its block's `pc`:
 //!   `// dwarf r0: fixedPersonality`. Comments, so `lines` leaves them out
@@ -390,6 +396,88 @@ pub struct Split {
     pub typed: usize,
     /// Locals a split added (webs of a register, less one each).
     pub added: usize,
+    /// Registers a read of which in the body may be another value than
+    /// their DWARF variable's: a web of theirs read there is a stray
+    /// ([`strays`]) or holds a pointer an integer's name doesn't fit.
+    /// [`super::value_names`] names no copy of them by DWARF.
+    pub doubt: BTreeSet<u8>,
+}
+
+/// Which of register rN's webs `ws` in `body` hold no value of its DWARF
+/// variable, whatever its range says (agbcc's ranges are a variable's
+/// whole scope, so a register's other values sit inside it; unit
+/// `readable/names-in-range`):
+///
+/// - the value it comes in with, but a parameter's in r0-r3: the
+///   caller's, which a `push` saves;
+/// - a value nothing reads: a write no C variable needs (a dead store
+///   the printer keeps);
+/// - a statement's temporary: every access of the web is under one `//
+///   file:N` note, and it is written there (a C variable is set by one
+///   statement and read by another; a value set and read in one
+///   statement is the compiler's);
+/// - a value only copied into another register that a different DWARF
+///   variable lives in (`r3 = r7;` where r3 is `var`): that variable's
+///   value, computed in rN first.
+pub fn strays(
+    body: &str,
+    ws: &[super::reg_split::Web],
+    r: u8,
+    locals: &[crate::names::Local],
+    vars: &[usize],
+) -> Vec<bool> {
+    let param = vars.iter().any(|&n| locals[n].param) && r < 4;
+    // The line notes' starts and text, in order.
+    let mut notes: Vec<(usize, &str)> = Vec::new();
+    let mut at = 0;
+    for l in body.split_inclusive('\n') {
+        if super::is_line_note(l.trim_end()) {
+            notes.push((at, l.trim()));
+        }
+        at += l.len();
+    }
+    let note_of = |p: usize| {
+        let i = notes.partition_point(|&(s, _)| s < p);
+        (i > 0).then(|| notes[i - 1].1)
+    };
+    let ours: BTreeSet<&str> = vars.iter().map(|&n| locals[n].name.as_str()).collect();
+    // A register `rM` (M not N) a variable other than rN's lives in.
+    let other_var = |w: &str| {
+        w.strip_prefix('r')
+            .and_then(|d| d.parse::<u8>().ok())
+            .filter(|&m| m != r && m < 13)
+            .is_some_and(|m| {
+                locals
+                    .iter()
+                    .any(|l| l.home == Home::Reg(m) && !ours.contains(l.name.as_str()))
+            })
+    };
+    ws.iter()
+        .map(|w| {
+            if w.entry {
+                return !param;
+            }
+            if w.reads == 0 {
+                return true;
+            }
+            let lines: BTreeSet<Option<&str>> = w.at.iter().map(|&(s, _)| note_of(s)).collect();
+            if !w.writes.is_empty() && lines.len() == 1 && lines.iter().all(Option::is_some) {
+                return true;
+            }
+            // Every read a whole statement `rM = rN;`.
+            w.at.iter()
+                .filter(|a| !w.writes.contains(a))
+                .all(|&(s, e)| {
+                    let ls = body[..s].rfind('\n').map_or(0, |i| i + 1);
+                    let le = body[e..].find('\n').map_or(body.len(), |i| e + i);
+                    body[ls..s]
+                        .trim_start()
+                        .strip_suffix(" = ")
+                        .is_some_and(&other_var)
+                        && &body[e..le] == ";"
+                })
+        })
+        .collect()
 }
 
 /// The register locals of `body` (the function's text after its
@@ -406,7 +494,9 @@ pub struct Split {
 /// register's. A web of r0-r3 a call wrote takes no new name: the
 /// callee's value. A register is split only where its webs' names differ
 /// from what [`plan`] gives it whole: a web named where the whole register
-/// isn't, or a web left out of the whole's name.
+/// isn't, or a web left out of the whole's name. A stray web ([`strays`])
+/// takes no name, and a dead one (nothing reads it) keeps the register's
+/// where the whole takes a variable's.
 pub fn split(
     names: &SourceMap,
     facts: &Facts,
@@ -462,17 +552,26 @@ pub fn split(
         // variable's own value does. A web nothing reads goes with the
         // register's declaration.
         let pointer_var = |v: &str| ty_of(v).is_some_and(|t| t.contains('*') || t.contains('['));
+        // A web that holds none of the variable's values takes no name
+        // ([`strays`]).
+        let stray = if vars.is_empty() {
+            vec![false; ws.len()]
+        } else {
+            strays(body, ws, r, locals, &vars)
+        };
         let web_vars: Vec<Option<&str>> = match whole {
             Some(v) => ptrs
                 .iter()
-                .map(|p| (pointer_var(v) || !p.typed).then_some(v))
+                .zip(&stray)
+                .map(|(p, &st)| ((pointer_var(v) || !p.typed) && !st).then_some(v))
                 .collect(),
             None => {
                 let each: Vec<Option<&str>> = ws
                     .iter()
                     .zip(&ptrs)
-                    .map(|(w, p)| {
-                        if vars.is_empty() || w.reads == 0 {
+                    .zip(&stray)
+                    .map(|((w, p), &st)| {
+                        if vars.is_empty() || w.reads == 0 || st {
                             return None;
                         }
                         let v = var_of_web(f, locals, &vars, r, &u.within(&w.pcs, w.entry))?;
@@ -532,11 +631,32 @@ pub fn split(
                 typed += 1;
             }
         }
-        // As the whole register prints: nothing to split. A dead web
-        // takes no part.
+        // Reads that may be another value than the variable's: a stray
+        // web read, or a pointer an integer's name doesn't fit.
         let live = |i: &usize| ws[*i].reads > 0;
-        let same = whole_id.is_some() && (0..ws.len()).filter(live).all(|i| id_of[i] == whole_id);
-        if same || (0..ws.len()).filter(live).all(|i| id_of[i].is_none()) {
+        if !vars.is_empty()
+            && (0..ws.len())
+                .filter(live)
+                .any(|i| !ws[i].entry && id_of[i].is_none() && (stray[i] || ptrs[i].any))
+        {
+            out.doubt.insert(r);
+        }
+        // As the whole register prints: nothing to split. A dead web
+        // takes the register's name where the whole has the variable's
+        // (a write nothing reads is no variable's).
+        let dead_apart = whole_id.is_some() && ws.iter().any(|w| w.reads == 0 && !w.entry);
+        let same = whole_id.is_some()
+            && !dead_apart
+            && (0..ws.len()).filter(live).all(|i| id_of[i] == whole_id);
+        if same {
+            continue;
+        }
+        if (0..ws.len()).filter(live).all(|i| id_of[i].is_none()) {
+            // No web is the variable's: where the whole register would
+            // take its name, it keeps its own.
+            if whole_id.is_some() {
+                out.regs.insert(r);
+            }
             continue;
         }
         // The local that keeps the entries' declaration: the entry's web,
@@ -553,8 +673,8 @@ pub fn split(
         let mut declared: BTreeSet<String> = BTreeSet::new();
         for (w, id) in ws.iter().zip(&id_of) {
             let name = match (w.reads, &keeper) {
-                (0, Some(k)) => k.clone(),
-                (0, None) => reg.clone(),
+                (0, Some(k)) if whole_id.is_none() || w.entry => k.clone(),
+                (0, _) => reg.clone(),
                 _ => id.clone().unwrap_or_else(|| reg.clone()),
             };
             let kept = match &keeper {
@@ -809,5 +929,40 @@ mod tests {
         for w in ["p", "row", "rx", "value", "x"] {
             assert!(!printers(w), "{w}");
         }
+    }
+
+    fn local(name: &str, reg: u8, param: bool) -> crate::names::Local {
+        crate::names::Local {
+            name: name.into(),
+            home: Home::Reg(reg),
+            from: 0x0800_0100,
+            to: 0x0800_0200,
+            ty: Some("u32".into()),
+            param,
+        }
+    }
+
+    #[test]
+    fn strays_are_the_values_no_variable_holds() {
+        // r7 is `top`, r3 is `var`: the caller's r7 saved; `top` set at
+        // line 10 and read at 11; a temporary of line 12 alone; a value
+        // only copied into `var`'s register; a write nothing reads.
+        let body = "    l8 = r7;\n    // a.c:10\n    r7 = ld16(g, r0);\n    // a.c:11\n    r1 = r7 + 1;\n    // a.c:12\n    r7 = r1 >> 1;\n    r2 = r7;\n    // a.c:13\n    r7 = r1 << 2;\n    // a.c:14\n    r3 = r7;\n    r4 = r3;\n    r7 = r2;\n";
+        let cands = ["r7".to_string()];
+        let ws = super::super::reg_split::webs(body, &cands).unwrap();
+        let ws = &ws["r7"];
+        assert_eq!(ws.len(), 5, "{ws:?}");
+        let locals = [local("top", 7, false), local("var", 3, false)];
+        let st = strays(body, ws, 7, &locals, &[0]);
+        let txt: Vec<Vec<&str>> = ws
+            .iter()
+            .map(|w| w.at.iter().map(|&(s, e)| &body[s - 6..e]).collect())
+            .collect();
+        assert_eq!(st, [true, false, true, true, true], "{txt:?}");
+        // A parameter's value in r0-r3 is its own.
+        let locals = [local("n", 0, true)];
+        let body0 = body.replace("r7", "r0");
+        let ws = super::super::reg_split::webs(&body0, &["r0".to_string()]).unwrap();
+        assert!(!strays(&body0, &ws["r0"], 0, &locals, &[0])[0]);
     }
 }

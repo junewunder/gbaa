@@ -301,6 +301,39 @@ pub fn is_line_note(l: &str) -> bool {
         })
 }
 
+/// `text` (a function's, indented) without its source lines' comments
+/// that have no statement under them (readable/lift-empty-source-comments):
+/// one whose next line is another such comment (the printer keeps the
+/// last of several before one statement, and a later pass may drop the
+/// statement one stood above: an unread copy, a frame save) or closes a
+/// block (`}`, `} else {`), a branch printing as the block's shape. A
+/// block marker (`pc(0x…);`, out of the text later) is no statement.
+/// `GBAA_BARE_NOTES=off` keeps them, to measure against.
+pub fn drop_bare_notes(text: &str) -> String {
+    if std::env::var_os("GBAA_BARE_NOTES").is_some_and(|v| v == "off") {
+        return text.to_string();
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let marker = |l: &str| {
+        let t = l.trim();
+        t.starts_with("pc(0x") && t.ends_with(");") && !t.contains(' ')
+    };
+    let mut out = String::with_capacity(text.len());
+    for (i, l) in lines.iter().enumerate() {
+        if is_line_note(l.trim_end_matches('\n')) {
+            let next = lines[i + 1..]
+                .iter()
+                .map(|n| n.trim())
+                .find(|n| !n.is_empty() && !marker(n));
+            if next.is_some_and(|n| n.starts_with('}') || is_line_note(n)) {
+                continue;
+            }
+        }
+        out.push_str(l);
+    }
+    out
+}
+
 /// The `[lines]` rows of `map` that start a source line, as `file:line`
 /// by address ([`Holes::lines`]): a row whose text is its predecessor's
 /// (the same line again, as GCC's row per instruction) is left out. A row
@@ -495,6 +528,12 @@ pub struct Holes {
     /// (`native/taker-test-program`): the native check must catch it on
     /// `agb/native-takes`.
     pub takes_zeroed: bool,
+    /// The old lift of a RAM copy the code patches
+    /// (`gbaa-lift --patches-ignored`): no run sees the patches
+    /// ([`crate::patches`]), so each copy runs as its ROM bytes. The
+    /// planted control of native/lift-patched-iwram-loops: the native
+    /// check must catch it on `agb/native-patched-loop`.
+    pub patches_ignored: bool,
     /// Stage A's old call of a function that gives r4-r11 back to its
     /// callers (`gbaa-lift --gives-kept`): the caller keeps its own, as
     /// every call did. The planted control of `native/lift-gives`: the
@@ -1212,6 +1251,53 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         });
     }
     let overlays = overlays;
+    // The instructions of the copies a run saw the code patch
+    // ([`crate::patches`]): each built as every version seen, by copy;
+    // one that may leave its block is a hard hole, once its function is
+    // known. `--patches-ignored` runs the copies' own bytes, as before.
+    let mut patched: Vec<BTreeMap<u32, Vec<u32>>> = vec![BTreeMap::new(); overlays.len()];
+    let mut unpatchable: Vec<(u32, String)> = Vec::new();
+    if !holes.patches_ignored {
+        for (at, (thumb, words)) in crate::patches::seen(rom, &overlays, crate::patches::FRAMES) {
+            let Some(i) = overlays
+                .iter()
+                .position(|o| (o.dst..o.dst + o.len).contains(&at))
+            else {
+                continue;
+            };
+            let words: Vec<u32> = words.into_iter().collect();
+            let o = &overlays[i];
+            let n = if thumb { 2 } else { 4 };
+            let off = (o.src - 0x0800_0000 + (at - o.dst)) as usize;
+            let ours = rom[off..off + n]
+                .iter()
+                .rev()
+                .fold(0u32, |x, &y| x << 8 | y as u32);
+            let all: Vec<u32> = std::iter::once(ours).chain(words.iter().copied()).collect();
+            match crate::patches::mergeable(at, thumb, &all) {
+                Ok(()) => {
+                    patched[i].insert(at, words);
+                }
+                Err(why) => {
+                    let seen: Vec<String> = words.iter().map(|w| format!("{w:#x}")).collect();
+                    let why = format!(
+                        "IWRAM held {} here, the copy {ours:#x}; {why}",
+                        seen.join(", ")
+                    );
+                    unpatchable.push((at, why))
+                }
+            }
+        }
+    }
+    let patch_count = (
+        patched.iter().map(BTreeMap::len).sum::<usize>(),
+        patched
+            .iter()
+            .flat_map(|p| p.values())
+            .map(Vec::len)
+            .sum::<usize>(),
+        unpatchable.len(),
+    );
     // The indirect calls the holes file's `[[takes]]` names: they pass
     // their callees the caller's r4-r11.
     let named_sites: BTreeSet<u32> = holes
@@ -1226,13 +1312,14 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             .with_jumps(given()),
         0x0800_0000,
     )];
-    for o in &overlays {
+    for (o, p) in overlays.iter().zip(patched) {
         let o_rom = &rom[(o.src - 0x0800_0000) as usize..][..o.len as usize];
         ctxs.push((
             Ctx::at(o.dst, o_rom, &o.disc)
                 .with_library()
                 .with_idle_exits()
-                .with_jumps(given()),
+                .with_jumps(given())
+                .with_patches(p),
             o.src,
         ));
     }
@@ -1266,6 +1353,26 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             .map(|(ctx, _)| ctx.entries.iter().map(|&e| build_func(ctx, e)).collect())
             .collect();
         longjmp::rewrite_sets(&mut unwinds, &pairs(&ctxs, &built));
+    }
+    // A patched instruction the lift runs as its copy's bytes alone: a
+    // hard hole in each function whose blocks have it.
+    for (at, why) in unpatchable {
+        for f in built.iter().flatten() {
+            let has = f
+                .blocks
+                .values()
+                .any(|b| b.insns.iter().any(|&(a, _)| a == at));
+            if has {
+                bad_copies.push(Hole {
+                    func: f.entry,
+                    at,
+                    kind: HoleKind::Undefined,
+                    what: format!(
+                        "a patched instruction: {why}, so the lift can't run its versions"
+                    ),
+                });
+            }
+        }
     }
     let spans: Vec<(u32, u32, u32)> = match holes.find_touches {
         true => built
@@ -2183,8 +2290,13 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // pieces above carry fixed indents. Before the cut's base text is kept,
     // so a cut and its re-cut see the same text; a cut itself is left as
     // written.
-    for (_, t) in out.iter_mut() {
+    // And a source line's comment with nothing under it goes
+    // ([`drop_bare_notes`]): last, over every pass's text.
+    for (k, t) in out.iter_mut() {
         *t = indent::reindent(t);
+        if !forced.contains(k) {
+            *t = drop_bare_notes(t);
+        }
     }
     // A mod's cut (unit `native/lift-mod-cut`): the function's text as
     // lifted kept for `gbaa-lift --cut`, then the cut's in its place.
@@ -2264,6 +2376,20 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         writeln!(report, "  {h}").unwrap();
     }
     writeln!(report, "{}", texts.report()).unwrap();
+    writeln!(
+        report,
+        "instructions of RAM copies the code patches (a run of {} frames; native/lift-patched-iwram-loops): {}, run as the {} versions seen besides their own; {} that may leave their block, not run so{}",
+        crate::patches::FRAMES,
+        patch_count.0,
+        patch_count.1,
+        patch_count.2,
+        if holes.patches_ignored {
+            " (--patches-ignored: no run, each copy run as its ROM bytes)"
+        } else {
+            ""
+        }
+    )
+    .unwrap();
     writeln!(
         report,
         "falls and jumps into another function's entry, run on with the caller's registers and flags: {}{}",
@@ -5777,9 +5903,9 @@ impl FnPrinter<'_, '_> {
             self.frame_gone(&mut s, head, sum);
             let e = self.entries(&s[head..], &ty);
             s.insert_str(head, &e);
-            self.name_locals(&mut s, head, e.len());
+            let doubt = self.name_locals(&mut s, head, e.len());
             self.fold_param_copies(&mut s, head);
-            self.name_values(&mut s, head);
+            self.name_values(&mut s, head, doubt);
             self.bind_refs(&mut s, head);
             self.sign_values(&mut s, head);
             self.drop_sums(&mut s, head);
@@ -5826,9 +5952,9 @@ impl FnPrinter<'_, '_> {
         self.frame_gone(&mut s, head, sum);
         let e = self.entries(&s[head..], &ty);
         s.insert_str(head, &e);
-        self.name_locals(&mut s, head, e.len());
+        let doubt = self.name_locals(&mut s, head, e.len());
         self.fold_param_copies(&mut s, head);
-        self.name_values(&mut s, head);
+        self.name_values(&mut s, head, doubt);
         self.bind_refs(&mut s, head);
         self.sign_values(&mut s, head);
         self.drop_sums(&mut s, head);
@@ -5986,7 +6112,7 @@ impl FnPrinter<'_, '_> {
     /// The `let vN` values of the function's text from `head` named for
     /// what they hold ([`value_names`]): last, over every other pass's
     /// text.
-    fn name_values(&mut self, s: &mut String, head: usize) {
+    fn name_values(&mut self, s: &mut String, head: usize, doubt: BTreeSet<u8>) {
         if self.holes.no_let_names {
             return;
         }
@@ -6010,6 +6136,7 @@ impl FnPrinter<'_, '_> {
             values: self.holes.values.as_deref(),
             entry: self.f.entry,
             returns,
+            doubt,
         };
         let (text, n) = value_names::name(&s[head..], &ctx);
         if n > 0 {
@@ -6258,18 +6385,20 @@ impl FnPrinter<'_, '_> {
     /// names, where liveness agrees, else a comment where each variable's
     /// range starts ([`local_names`]): over `s` from `head`, whose
     /// entries (`e_len` bytes, the adapter's first, which keeps its
-    /// registers) the printer keeps too ([`Entries`]).
-    fn name_locals(&mut self, s: &mut String, head: usize, e_len: usize) {
+    /// registers) the printer keeps too ([`Entries`]). Gives the
+    /// registers whose reads may hold another value than their DWARF
+    /// variable's ([`local_names::Split::doubt`]).
+    fn name_locals(&mut self, s: &mut String, head: usize, e_len: usize) -> BTreeSet<u8> {
         let Some(names) = self.holes.dwarf.clone() else {
-            return;
+            return BTreeSet::new();
         };
         let k = self.f.entry;
         let Some(e) = self.soft.entries.get(&k) else {
-            return;
+            return BTreeSet::new();
         };
         let start = head + e.adapter.len();
         if !s[head..].starts_with(&e.adapter) {
-            return;
+            return BTreeSet::new();
         }
         let mut words = local_names::words_of(&s[start..]);
         words.extend(local_names::words_of(&e.no_x));
@@ -6318,14 +6447,14 @@ impl FnPrinter<'_, '_> {
             self.soft.reg_webs_typed += split.typed;
         }
         let Some(e) = self.soft.entries.get(&k) else {
-            return;
+            return split.doubt;
         };
         let mut words = local_names::words_of(&s[start..]);
         words.extend(local_names::words_of(&e.no_x));
         let written = written_words(&s[head + e_len..]);
         let n = local_names::plan(&names, &facts, &words, &written, &split.regs);
         if n.renames.is_empty() && n.notes.is_empty() {
-            return;
+            return split.doubt;
         }
         // A `for` variable's first value, kept beside it
         // ([`FnPrinter::first_lets`]), takes its name too.
@@ -6344,6 +6473,7 @@ impl FnPrinter<'_, '_> {
         }
         self.soft.locals_named += n.named;
         self.soft.locals_noted += noted;
+        split.doubt
     }
 
     /// A parameter its body only copies into the prototype's name for it
@@ -12949,6 +13079,13 @@ impl FnPrinter<'_, '_> {
             }
             // A compiler's trap: the game stops there, as `call_fn` does
             // on a call to no function.
+            // An instruction the code patches holding bytes no run saw
+            // ([`crate::patches`]): the game stops there.
+            Plan::Undefined { trap: true } if self.ctx.patched.contains_key(&at) => writeln!(
+                s,
+                "{ind}panic!(\"{at:#010x}: the code patched this instruction to bytes the lift has no version of\");"
+            )
+            .unwrap(),
             Plan::Undefined { trap: true } => {
                 self.soft.traps.push(at);
                 writeln!(
@@ -14962,6 +15099,9 @@ mod tests {
         )
         .unwrap();
         holes.holes_only = true;
+        // The ROM never makes its copy, which the patch run would take
+        // for code patched to IWRAM's zeroes ([`crate::patches`]).
+        holes.patches_ignored = true;
         lift(&rom, "t", &holes).holes
     }
 
@@ -15343,6 +15483,22 @@ mod tests {
         assert!(!is_line_note("// sp+8: x") && !is_line_note("// r4: keyInput"));
     }
 
+    /// A source line's comment with nothing under it goes
+    /// (readable/lift-empty-source-comments): the earlier of two in a row,
+    /// one above a block's `}` (a block marker between is nothing); one
+    /// above a statement, or a text note, stays.
+    #[test]
+    fn a_source_line_comment_with_no_statement_under_it_goes() {
+        let t = "fn f() {\n    // c/t.c:3\n    // c/t.c:4\n    let a = 1;\n    if a {\n        \
+                 // c/t.c:5\n        g(a);\n        // c/t.c:6\n    } else {\n        \
+                 // c/t.c:8\n        pc(0x08000010);\n    }\n    // c/t.c:9\n    \
+                 // text: x: \"y\"\n    h(x);\n}\n";
+        let want = "fn f() {\n    // c/t.c:4\n    let a = 1;\n    if a {\n        \
+                    // c/t.c:5\n        g(a);\n    } else {\n        pc(0x08000010);\n    }\n    \
+                    // c/t.c:9\n    // text: x: \"y\"\n    h(x);\n}\n";
+        assert_eq!(drop_bare_notes(t), want);
+    }
+
     /// A countdown whose register a block after the loop reads stays a
     /// `loop`: the `for` binding would hide its last value.
     #[test]
@@ -15459,6 +15615,9 @@ mod tests {
         )
         .unwrap();
         holes.holes_only = true;
+        // The ROM never makes its copy, which the patch run would take
+        // for code patched to IWRAM's zeroes ([`crate::patches`]).
+        holes.patches_ignored = true;
         lift(&rom, "t", &holes)
             .holes
             .iter()
@@ -15517,7 +15676,12 @@ mod tests {
         if takes {
             file.push_str("[[takes]]\nentry = 0x08000030\nsites = [0x0300000c]\nwhy = \"t\"\n");
         }
-        let l = lift(&rom, "t", &Holes::parse(&file).unwrap());
+        // The ROM never makes its copy ([`jump_into_a_copy`]).
+        let holes = Holes {
+            patches_ignored: true,
+            ..Holes::parse(&file).unwrap()
+        };
+        let l = lift(&rom, "t", &holes);
         let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
         let copy = text
             .find("pub fn x_03000000(")

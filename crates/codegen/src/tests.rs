@@ -3370,3 +3370,71 @@ fn gap_code_stops_at_a_veneers_bx_pc_and_its_arm_b() {
         assert_eq!(thumb(&d, 0x10), None, "{order:?}");
     }
 }
+
+#[test]
+fn a_patched_instruction_runs_as_each_version_seen() {
+    // In IWRAM: add r4, r4, #1; mov r0, r0 (patched to strb r1, [r0], #1
+    // or eor r4, r4, #0x55); bx lr.
+    let words: [u32; 3] = [0xE284_4001, 0xE1A0_0000, 0xE12F_FF1E];
+    let image: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let (_, mut d) = program(&words, &[]);
+    d.code = d
+        .code
+        .into_iter()
+        .map(|(a, c)| (a - ROM_BASE + 0x0300_0000, c))
+        .collect();
+    d.funcs.insert(0x0300_0000, Evidence::Confirmed);
+    let seen = vec![0xE4C0_1001, 0xE224_4055];
+    let all = [0xE1A0_0000, 0xE4C0_1001, 0xE224_4055];
+    assert_eq!(crate::patches::mergeable(0x0300_0004, false, &all), Ok(()));
+    let patched = std::collections::BTreeMap::from([(0x0300_0004, seen)]);
+    let ctx = Ctx::at(0x0300_0000, &image, &d).with_patches(patched);
+    let f = build_func(&ctx, 0x0300_0000);
+    let b = &f.blocks[&0x0300_0000];
+    // The slot reads its word from IWRAM, stores under one version's
+    // guard, and stops the game under none's.
+    use analysis::ir::Op;
+    let loads = b
+        .block
+        .insts
+        .iter()
+        .filter(|i| matches!(i.op, Op::Load { .. }));
+    assert_eq!(loads.count(), 1);
+    let stores: Vec<_> = b
+        .block
+        .insts
+        .iter()
+        .filter(|i| matches!(i.op, Op::Store { .. }))
+        .collect();
+    assert_eq!(stores.len(), 1);
+    assert!(stores[0].guard.is_some());
+    let x = exits(&ctx, b);
+    assert_eq!(x[0].at, 0x0300_0004);
+    assert_eq!(x[0].plan, Plan::Undefined { trap: true });
+    assert!(matches!(x.last().unwrap().plan, Plan::Dynamic { .. }));
+    // Without the patches the slot is a plain no-op.
+    let plain = Ctx::at(0x0300_0000, &image, &d);
+    let f = build_func(&plain, 0x0300_0000);
+    assert_eq!(exits(&plain, &f.blocks[&0x0300_0000]).len(), 1);
+}
+
+#[test]
+fn a_patch_that_may_leave_its_block_is_refused() {
+    let at = 0x0300_0004;
+    // mov r0, r0 patched to bx lr, to b ., to msr cpsr_c, r0, to ldr pc.
+    for w in [0xE12F_FF1E, 0xEAFF_FFFE, 0xE121_F000, 0xE590_F000] {
+        assert!(crate::patches::mergeable(at, false, &[0xE1A0_0000, w]).is_err());
+    }
+    // Thumb: a conditional branch and half a bl.
+    assert!(crate::patches::mergeable(at, true, &[0x46C0, 0xD0FE]).is_err());
+    assert!(crate::patches::mergeable(at, true, &[0x46C0, 0xF000]).is_err());
+    // A conditional store and a Thumb add stay inside.
+    assert_eq!(
+        crate::patches::mergeable(at, false, &[0xE1A0_0000, 0x15C0_1000]),
+        Ok(())
+    );
+    assert_eq!(
+        crate::patches::mergeable(at, true, &[0x46C0, 0x3001]),
+        Ok(())
+    );
+}
