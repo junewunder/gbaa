@@ -142,7 +142,10 @@
 //!   `match` on a value that takes a family of named values (a field's
 //!   or global's, an enum parameter's, through the registers that carry
 //!   it) names its cases so, `PEN_HOLD =>` ([`FnPrinter::value_family`],
-//!   readable/switch-case-names). A function the plan doesn't take (a block no printed jump reaches, one
+//!   readable/switch-case-names). A constant written to a register or
+//!   stored to a frame slot prints by name where the value goes to a
+//!   return, a call or a variable of a known family
+//!   ([`FnPrinter::write_family`], readable/constants-assigned-by-name). A function the plan doesn't take (a block no printed jump reaches, one
 //!   nested too deep) stays a whole `loop { match b }` over local labels
 //!   (0 the entry). The text is then indented 4 spaces a brace level
 //!   ([`indent`], unit `native/lift-indent`). Each block starts with `pc` (prelude) of its guest
@@ -2194,8 +2197,8 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     ram_writes: &ram_writes,
                     load_values: BTreeMap::new(),
                     arg_sums: BTreeMap::new(),
-                    ret_writes: BTreeSet::new(),
-                    to_ret: BTreeMap::new(),
+                    named_writes: BTreeMap::new(),
+                    reg_fams: BTreeMap::new(),
                     ways_in: None,
                     printed: BTreeSet::new(),
                     fall: None,
@@ -5981,13 +5984,13 @@ struct FnPrinter<'a, 'b> {
     /// named values: the names by value, which a sum's constant there
     /// prints as (`j.wrapping_add(MON_DATA_MOVE1)`; native/lift-value-args).
     arg_sums: BTreeMap<usize, BTreeMap<u32, String>>,
-    /// The current block's writes of r0 whose value this function returns
-    /// ([`FnPrinter::ret_writes`]): a constant there is a name of its
-    /// result's family (readable/constants-by-name).
-    ret_writes: BTreeSet<usize>,
-    /// Whether r0 where each block starts reaches a return of this
-    /// function untouched ([`FnPrinter::reaches_ret`]), as it is asked.
-    to_ret: BTreeMap<u32, bool>,
+    /// The current block's writes of a constant to a register whose value
+    /// goes where a family of named values is known, by inst: the family
+    /// ([`FnPrinter::named_writes`]).
+    named_writes: BTreeMap<usize, BTreeMap<u32, String>>,
+    /// [`FnPrinter::family_in`] of a block's register, as
+    /// [`FnPrinter::write_family`] asks it.
+    reg_fams: BTreeMap<(u32, u8), Fam>,
     /// Each block's ways in: the block and exit each comes from
     /// ([`FnPrinter::family_in`]). Made the first time it is asked.
     ways_in: Option<BTreeMap<u32, Vec<(u32, ExitInfo)>>>,
@@ -9651,7 +9654,20 @@ impl FnPrinter<'_, '_> {
         out
     }
 
+    /// A block's code. An exit in its middle may print its target inline,
+    /// another block: this one's names by inst are put back after.
     fn block(&mut self, insts: &[Inst], xs: &[ExitInfo], thumb: bool) -> String {
+        let load_values = std::mem::take(&mut self.load_values);
+        let arg_sums = std::mem::take(&mut self.arg_sums);
+        let named_writes = std::mem::take(&mut self.named_writes);
+        let s = self.block_code(insts, xs, thumb);
+        self.load_values = load_values;
+        self.arg_sums = arg_sums;
+        self.named_writes = named_writes;
+        s
+    }
+
+    fn block_code(&mut self, insts: &[Inst], xs: &[ExitInfo], thumb: bool) -> String {
         let mut s = String::new();
         let mut at = 0u32;
         let ind = "                ";
@@ -9665,7 +9681,7 @@ impl FnPrinter<'_, '_> {
             .filter_map(|i| Some((i, self.access_values(insts, i, &typed, &refs)?)))
             .collect();
         self.arg_sums = self.arg_sums(insts, xs);
-        self.ret_writes = self.ret_writes(insts, xs);
+        self.named_writes = self.named_writes(insts, xs);
         let banks = self.store_banks(insts, &typed, &objs, &refs);
         let banked = match self.banked.get(&self.cur) {
             Some(r) if r.len() == insts.len() => r.clone(),
@@ -10041,7 +10057,7 @@ impl FnPrinter<'_, '_> {
                 Op::Timing(_) | Op::YieldFlag(..) => {}
                 Op::SetReg(r, x) if local[i] => {
                     // Its own `let`, or (a name or a constant) none.
-                    let (e, named) = self.ret_named(i, self.arg_sum(i, self.whole(x)));
+                    let (e, named) = self.write_named(i, self.arg_sum(i, self.whole(x)));
                     let b = if named || plain_value(&e) {
                         e
                     } else {
@@ -10056,7 +10072,7 @@ impl FnPrinter<'_, '_> {
                         *b = None;
                         self.soft.reg_writes += 1;
                     }
-                    let (e, _) = self.ret_named(i, self.arg_sum(i, self.whole(x)));
+                    let (e, _) = self.write_named(i, self.arg_sum(i, self.whole(x)));
                     stmt(&mut s, format!("r{} = {e};", r.index()))
                 }
                 Op::SetFlag(fl, x) => stmt(&mut s, format!("{} = {};", flag(fl), self.whole(x))),
@@ -10289,8 +10305,12 @@ impl FnPrinter<'_, '_> {
                     // One term: a field's store casts it (`{val} as u16`).
                     // A constant one of the field's named values is that
                     // name (native/lift-value-names).
+                    // So is one stored to a frame slot whose other values
+                    // take a family (readable/constants-assigned-by-name).
                     let named = konst(insts, value).and_then(|c| {
-                        let vs = self.access_values(insts, i, &typed, &refs)?;
+                        let vs = self
+                            .access_values(insts, i, &typed, &refs)
+                            .or_else(|| self.stored_family(i))?;
                         self.value_name(&vs, c)
                     });
                     // A constant filling a global's field whole is a
@@ -10608,44 +10628,120 @@ impl FnPrinter<'_, '_> {
         out
     }
 
-    /// [`FnPrinter::ret_writes`] of a block: where this function's
-    /// result in r0 takes a family of named values
-    /// ([`crate::types::Types::values_of_ret`]), the block's last writes
-    /// of r0 (an unguarded one and the guarded ones after it) that
-    /// nothing in the block reads, where every way out of the block
-    /// reaches a return with r0 untouched ([`FnPrinter::reaches_ret`]):
-    /// `GetGenderFromSpeciesAndPersonality`'s `0xfe` is `MON_FEMALE`.
-    fn ret_writes(&mut self, insts: &[Inst], xs: &[ExitInfo]) -> BTreeSet<usize> {
-        let mut out = BTreeSet::new();
-        let named = self
-            .holes
-            .values
-            .as_deref()
-            .is_some_and(|t| t.values_of_ret(self.f.entry).is_some());
-        if !named || !self.me.is_some_and(|m| m.results & 1 != 0) {
+    /// [`FnPrinter::named_writes`] of a block: each write of a constant
+    /// to r0-r12 whose family [`FnPrinter::write_family`] knows
+    /// (readable/constants-assigned-by-name).
+    fn named_writes(
+        &mut self,
+        insts: &[Inst],
+        xs: &[ExitInfo],
+    ) -> BTreeMap<usize, BTreeMap<u32, String>> {
+        let mut out = BTreeMap::new();
+        if self.holes.values.is_none() {
             return out;
         }
-        for (i, inst) in insts.iter().enumerate().rev() {
-            match inst.op {
-                Op::GetReg(r) if r.index() == 0 => break,
-                Op::SetReg(r, _) if r.index() == 0 => {
-                    out.insert(i);
-                    if inst.guard.is_none() {
-                        break;
-                    }
-                }
-                _ => {}
+        for (i, inst) in insts.iter().enumerate() {
+            let Op::SetReg(r, v) = inst.op else {
+                continue;
+            };
+            let Some(c) = konst(insts, v) else {
+                continue;
+            };
+            if r.index() > 12 {
+                continue;
             }
-        }
-        if !out.is_empty() && !self.exits_to_ret(xs) {
-            out.clear();
+            if let Some(vs) = self.write_family(insts, xs, i, r.0)
+                && vs.contains_key(&c)
+            {
+                out.insert(i, vs);
+            }
         }
         out
     }
 
-    /// Whether every exit of `xs` is a plain return of this function or
-    /// goes on to a block whose r0 reaches one ([`FnPrinter::reaches_ret`]).
-    fn exits_to_ret(&mut self, xs: &[ExitInfo]) -> bool {
+    /// The family of the value inst `i` of the current block writes to
+    /// register `r`, by where it goes. Nothing may read it in this block
+    /// (a read prints what the write binds). It is followed by the exits
+    /// after it, through the blocks there until each way writes `r`
+    /// again; the families met must be one:
+    /// - at a block that reads it, what `r` holds there on every way in
+    ///   ([`FnPrinter::family_in`]): the other values the variable takes;
+    /// - at a return, in r0, the function's result's
+    ///   ([`crate::types::Types::values_of_ret`]):
+    ///   `GetGenderFromSpeciesAndPersonality`'s `0xfe` is `MON_FEMALE`;
+    /// - at a later block's call, in r0-r3, the parameter's.
+    fn write_family(
+        &mut self,
+        insts: &[Inst],
+        xs: &[ExitInfo],
+        i: usize,
+        r: u8,
+    ) -> Option<BTreeMap<u32, String>> {
+        let reads = |x: &Inst| matches!(x.op, Op::GetReg(w) if w.0 == r);
+        let writes = |x: &Inst| matches!(x.op, Op::SetReg(w, _) if w.0 == r) && x.guard.is_none();
+        let end = insts[i + 1..]
+            .iter()
+            .position(writes)
+            .map_or(insts.len(), |n| i + 1 + n);
+        if insts[i + 1..end].iter().any(reads) {
+            return None;
+        }
+        let after: Vec<ExitInfo> = xs
+            .iter()
+            .filter(|x| i < x.index && x.index < end)
+            .copied()
+            .collect();
+        let f = self.f;
+        let mut fam = Fam::Open;
+        let mut seen = BTreeSet::new();
+        let mut todo = Vec::new();
+        self.goes_to(&after, r, true, &mut fam, &mut todo)?;
+        while let Some(b) = todo.pop() {
+            if !seen.insert(b) {
+                continue;
+            }
+            let gb = f.blocks.get(&b)?;
+            let insts = &gb.block.insts;
+            let end = insts.iter().position(writes).unwrap_or(insts.len());
+            let read = insts[..end].iter().any(reads);
+            if read {
+                let got = match self.reg_fams.get(&(b, r)) {
+                    Some(got) => got.clone(),
+                    None => {
+                        let got = self.family_in(b, r, &mut BTreeSet::new());
+                        self.reg_fams.insert((b, r), got.clone());
+                        got
+                    }
+                };
+                fam = fam.meet(got);
+            }
+            let mut xs = exits(self.ctx, gb);
+            xs.retain(|x| x.index < end);
+            self.goes_to(&xs, r, false, &mut fam, &mut todo)?;
+            if fam == Fam::None {
+                return None;
+            }
+        }
+        match fam {
+            Fam::One(vs) => Some(vs),
+            Fam::Open | Fam::Consts(_) | Fam::None => None,
+        }
+    }
+
+    /// Where `r`'s value goes by the exits `xs`, for
+    /// [`FnPrinter::write_family`]: the blocks to follow it into, and the
+    /// family a return or a call takes it by, met into `fam`. A call in
+    /// the writing block (`here`) names its own arguments
+    /// ([`FnPrinter::arg_reg`]). `None`: somewhere unknown.
+    fn goes_to(
+        &self,
+        xs: &[ExitInfo],
+        r: u8,
+        here: bool,
+        fam: &mut Fam,
+        todo: &mut Vec<u32>,
+    ) -> Option<()> {
+        let values = self.holes.values.as_deref()?;
         let entry = self.f.entry;
         for x in xs {
             let ret = matches!(
@@ -10661,56 +10757,50 @@ impl FnPrinter<'_, '_> {
                     .get(entry)
                     .is_some_and(|s| s.lr_returns.contains(&x.at));
             if ret {
+                if r == 0
+                    && self.me.is_some_and(|m| m.results & 1 != 0)
+                    && let Some(vs) = values.values_of_ret(entry)
+                {
+                    *fam = std::mem::replace(fam, Fam::None).meet(Fam::One(vs.clone()));
+                }
                 continue;
             }
-            if !matches!(x.plan, Plan::Static(_)) {
-                return false;
-            }
-            for t in successors(self.ctx, x) {
-                if !self.reaches_ret(t) {
-                    return false;
+            match x.plan {
+                Plan::Static(_) => {}
+                Plan::Call { target, .. } if r < 4 => {
+                    if !here && let Some(vs) = values.values_of_arg(target, r as usize) {
+                        *fam = std::mem::replace(fam, Fam::None).meet(Fam::One(vs.clone()));
+                    }
+                    continue;
                 }
+                // A callee keeps r4-r11.
+                Plan::Call { .. } | Plan::CallVia { .. } | Plan::Swi { .. }
+                    if (4..12).contains(&r) => {}
+                _ => return None,
             }
+            todo.extend(successors(self.ctx, x));
         }
-        !xs.is_empty()
+        Some(())
     }
 
-    /// Whether r0 where block `b` starts reaches a return of this function
-    /// with nothing reading or writing it on the way (a loop back, no).
-    fn reaches_ret(&mut self, b: u32) -> bool {
-        if let Some(&k) = self.to_ret.get(&b) {
-            return k;
+    /// The family of the frame slot the store at inst `i` of the current
+    /// block writes ([`FnPrinter::slot_family`]).
+    fn stored_family(&mut self, i: usize) -> Option<BTreeMap<u32, String>> {
+        self.holes.values.as_ref()?;
+        match self.slot_family(self.cur, i, &mut BTreeSet::new())? {
+            Fam::One(vs) => Some(vs),
+            Fam::Open | Fam::Consts(_) | Fam::None => None,
         }
-        self.to_ret.insert(b, false);
-        let f = self.f;
-        let Some(gb) = f.blocks.get(&b) else {
-            return false;
-        };
-        let touches = gb
-            .block
-            .insts
-            .iter()
-            .any(|i| matches!(i.op, Op::GetReg(r) | Op::SetReg(r, _) if r.index() == 0));
-        if touches {
-            return false;
-        }
-        let xs = exits(self.ctx, gb);
-        let k = self.exits_to_ret(&xs);
-        self.to_ret.insert(b, k);
-        k
     }
 
     /// `e`, the value inst `i` writes to a register, by its name where it
-    /// is a constant this function returns ([`FnPrinter::ret_writes`]),
-    /// and whether it is one.
-    fn ret_named(&self, i: usize, e: String) -> (String, bool) {
-        if !self.ret_writes.contains(&i) {
-            return (e, false);
-        }
-        let named = const_text(&e).and_then(|c| {
-            let vs = self.holes.values.as_deref()?.values_of_ret(self.f.entry)?;
-            self.value_name(vs, c)
-        });
+    /// is a constant of a known family ([`FnPrinter::named_writes`]), and
+    /// whether it is one.
+    fn write_named(&self, i: usize, e: String) -> (String, bool) {
+        let named = self
+            .named_writes
+            .get(&i)
+            .and_then(|vs| self.value_name(vs, const_text(&e)?));
         match named {
             Some(n) => (n, true),
             None => (e, false),
@@ -13186,6 +13276,8 @@ impl FnPrinter<'_, '_> {
     /// ([`FnPrinter::slot_family`]: an enum parameter spilled); its copy
     /// (`adds rD, rS, #0`), its narrowing to a byte or halfword, or an
     /// `ldr`'s rotate of it by the address's low bits is the same value.
+    /// A way that brings a constant the family holds agrees with it
+    /// (readable/constants-assigned-by-name).
     fn value_family(
         &mut self,
         b: u32,
@@ -13196,7 +13288,7 @@ impl FnPrinter<'_, '_> {
         let mut seen = BTreeSet::new();
         match self.family_of(b, insts, x, &mut seen) {
             Fam::One(vs) => Some(vs),
-            Fam::Open | Fam::None => None,
+            Fam::Open | Fam::Consts(_) | Fam::None => None,
         }
     }
 
@@ -13222,6 +13314,7 @@ impl FnPrinter<'_, '_> {
             )
         };
         match inst.op {
+            Op::Const(c) | Op::Pool(c) => Fam::Consts(BTreeSet::from([c])),
             Op::Bin(BinOp::And, y, m) if matches!(cst(m), Some(0xff | 0xffff)) => {
                 self.family_of(b, insts, y, seen)
             }
@@ -14908,6 +15001,8 @@ const SLOT_WAY: u8 = 0xff;
 enum Fam {
     /// Nothing yet: only ways round a loop back to where it was asked.
     Open,
+    /// Only these constants yet, which a family holding them all takes in.
+    Consts(BTreeSet<u32>),
     /// This family's, its names by value.
     One(BTreeMap<u32, String>),
     /// None, or two that differ.
@@ -14919,6 +15014,15 @@ impl Fam {
     fn meet(self, o: Fam) -> Fam {
         match (self, o) {
             (Fam::Open, x) | (x, Fam::Open) => x,
+            (Fam::Consts(mut a), Fam::Consts(b)) => {
+                a.extend(b);
+                Fam::Consts(a)
+            }
+            (Fam::Consts(c), Fam::One(vs)) | (Fam::One(vs), Fam::Consts(c))
+                if c.iter().all(|k| vs.contains_key(k)) =>
+            {
+                Fam::One(vs)
+            }
             (Fam::One(a), Fam::One(b)) if a == b => Fam::One(a),
             _ => Fam::None,
         }
@@ -15865,6 +15969,20 @@ fn counter_arith(body: &str, reg: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A constant agrees with a family that holds it, in either order, and
+    /// rules out one that doesn't (readable/constants-assigned-by-name).
+    #[test]
+    fn a_family_takes_in_the_constants_it_holds() {
+        let one = Fam::One(BTreeMap::from([(0, "A".into()), (2, "B".into())]));
+        let c = |k: &[u32]| Fam::Consts(k.iter().copied().collect());
+        assert_eq!(c(&[0]).meet(one.clone()), one);
+        assert_eq!(one.clone().meet(c(&[0, 2])), one);
+        assert_eq!(c(&[0]).meet(c(&[2])), c(&[0, 2]));
+        assert_eq!(c(&[0]).meet(c(&[1])).meet(one.clone()), Fam::None);
+        assert_eq!(one.clone().meet(c(&[1])), Fam::None);
+        assert_eq!(Fam::Open.meet(c(&[1])), c(&[1]));
+    }
 
     #[test]
     fn libgcc_division_is_known_by_its_symbol() {
