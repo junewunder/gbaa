@@ -347,7 +347,7 @@ dependencies = [
 [[package]]
 name = "jobs"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=535a1e8#535a1e8655fbe110376cab1293de53c95f02cfdc"
+source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
 dependencies = [
  "jiff",
  "machines",
@@ -374,7 +374,7 @@ dependencies = [
 [[package]]
 name = "lane"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=535a1e8#535a1e8655fbe110376cab1293de53c95f02cfdc"
+source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
 dependencies = [
  "globset",
  "jiff",
@@ -430,7 +430,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "logdb"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=535a1e8#535a1e8655fbe110376cab1293de53c95f02cfdc"
+source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -442,7 +442,7 @@ dependencies = [
 [[package]]
 name = "machines"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=535a1e8#535a1e8655fbe110376cab1293de53c95f02cfdc"
+source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
 dependencies = [
  "strum",
 ]
@@ -477,7 +477,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "os"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=535a1e8#535a1e8655fbe110376cab1293de53c95f02cfdc"
+source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
 dependencies = [
  "jiff",
  "serde",
@@ -682,7 +682,7 @@ dependencies = [
 [[package]]
 name = "store"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=535a1e8#535a1e8655fbe110376cab1293de53c95f02cfdc"
+source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
 dependencies = [
  "jiff",
  "machines",
@@ -832,7 +832,7 @@ dependencies = [
 [[package]]
 name = "tracker"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=535a1e8#535a1e8655fbe110376cab1293de53c95f02cfdc"
+source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
 dependencies = [
  "jiff",
  "machines",
@@ -935,7 +935,7 @@ dependencies = [
 [[package]]
 name = "wf"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=535a1e8#535a1e8655fbe110376cab1293de53c95f02cfdc"
+source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
 dependencies = [
  "anyhow",
  "clap",
