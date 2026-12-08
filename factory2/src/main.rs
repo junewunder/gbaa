@@ -9,7 +9,7 @@ use wf::{
 
 const RULES: &str = include_str!("rules.md");
 const GIB: u64 = 1 << 30;
-const DEFAULT_MODEL: &str = "sonnet";
+const DEFAULT_MODEL: &str = "opus";
 const LINKED_FROM_CHECKOUT: [&str; 2] = ["mods", "docs/machines.private.md"];
 const ROUNDS: usize = 3;
 
