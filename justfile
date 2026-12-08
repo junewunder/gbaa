@@ -1574,3 +1574,9 @@ nightly *args:
 native-ten rom=(gbaa_data / "src/pokeemerald/pokeemerald.gba"):
     {{lock}} cargo build -q --release -p native-fn-diff --features emerald
     systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0 target/release/native-ten "$1"
+
+# The factory on wfactory 2 (factory2/): builds it, then runs `gbaa <args>` in this checkout, e.g. `just wf2 lane --name lane-1`, `just wf2 lander`, `just wf2 tracker list`. Its state is in .wf/.
+[positional-arguments]
+wf2 *args:
+    cargo build -q --release --manifest-path factory2/Cargo.toml
+    factory2/target/release/gbaa-factory "$@"

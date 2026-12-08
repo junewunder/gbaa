@@ -16,3 +16,6 @@ docs/machines.private.md
 # Game-derived code (translated Emerald, mod copies, snapshots): never public.
 # Its own private git repo, checked out here.
 /mods
+
+# wfactory 2 state: its queue, log, work trees and kept build folders.
+/.wf/
