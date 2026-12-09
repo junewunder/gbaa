@@ -715,7 +715,7 @@ snapshots-readable rom=(roms / "Pokemon - Emerald Version.gba") names=(gbaa_data
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
     {{cap}} MemoryMax=8G target/release/gbaa-recompile --snapshots {{quote(rom)}} {{quote(file)}} --names {{quote(names)}} --readable {{quote(list)}}
 
-# Builds a generated crate in release into target/recompiled, capped at available - 3 GB (heavy: refuses below GBAA_GEN_NEED_GB, default 4, + 3 available). FEATURES: e.g. a lift's `guest-pc`.
+# Builds a generated crate in release into target/recompiled, capped at available - 3 GB (heavy: refuses below GBAA_GEN_NEED_GB, default 4, + 3 available, with exit 75: couldn't run here, not a verdict). FEATURES: e.g. a lift's `guest-pc`.
 build-recompiled out features="":
     #!/usr/bin/env bash
     set -eu
@@ -725,7 +725,7 @@ build-recompiled out features="":
     avail=$(free -g | awk '/^Mem:/ {print $7}')
     if [ "$avail" -lt "$need" ]; then
         echo "only ${avail} GB available, need ${need} GB to build $out; try again later" >&2
-        exit 1
+        exit 75
     fi
     # Capped at what was available less 3 GB, no swap: a build that outgrows it is OOM-killed instead of thrashing the machine.
     {{lock}} systemd-run --user --scope -q -p MemoryMax=$(( avail - 3 ))G -p MemorySwapMax=0 cargo build -q --release --manifest-path "$out/Cargo.toml" --target-dir target/recompiled "${features[@]}"
@@ -1087,6 +1087,22 @@ pret-score-ci *args:
 pret-gate *args:
     {{lock}} cargo build -q --release -p pret-score --bin pret-gate
     target/release/pret-gate --data {{quote(gbaa_data)}} "$@"
+
+# A game's native route against a fresh lift, as units/NAME-native.toml's header runs it: `just lift` (its guest-pc build with GBAA_GEN_NEED_GB=NEED: Emerald's is 7, so 10 GB available), the play build at --timing native into out/NAME-play, then route-check --native. Exit 75: no ROM, or too little RAM to build (couldn't run here). Metroid about 6 min, Emerald 25-60. Heavy.
+native-route name need="4":
+    #!/usr/bin/env bash
+    set -eu
+    route=units/{{name}}-native.toml
+    [ -f "$route" ] || { echo "native-route: no $route" >&2; exit 2; }
+    rom=$(sed -n 's/^rom = "\(.*\)"$/\1/p' "$route" | head -1)
+    rom=${rom/#\$HOME/$HOME}
+    [ -f "$rom" ] || { echo "native-route: no ROM at $rom" >&2; exit 75; }
+    GBAA_GEN_NEED_GB={{need}} just lift "$rom" out/lift-{{name}} --name {{name}}
+    just recompile "$rom" out/{{name}}-play --timing native --name {{name}}-play
+    just build-recompiled out/{{name}}-play
+    {{lock}} cargo build -q --release -p route-check
+    {{cap}} MemoryMax=8G target/release/route-check --native target/recompiled/release/gbaa-native-{{name}} \
+        target/recompiled/release/gbaa-{{name}}-play "$route" --name {{name}}
 
 # `recompile-check`, then the two frame dumps must be byte-identical; prints the guest-cycle split. Heavy.
 first-frame rom frames="60" timing="exact":

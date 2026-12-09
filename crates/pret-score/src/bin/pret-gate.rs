@@ -26,7 +26,8 @@
 //! `WF_TASK` and `WF_ATTEMPT`), or to `out/pret-score-gate.tsv` with task
 //! and attempt empty when `WF_STATE_DIR` is unset. Exits 0 when Emerald
 //! moved as needed, 1 when it didn't (the message names both games'
-//! numbers), 79 when a ROM is missing (it couldn't run here), 2 on misuse
+//! numbers), 75 when a ROM is missing (it couldn't run here: not a verdict,
+//! as `just unit`'s 75 and the harness's), 2 on misuse
 //! or an error.
 
 use pret_score::gate::{self, HELD_OUT, METROID_FLAG, Need, ROW_HEADER, Row, TUNED};
@@ -38,7 +39,7 @@ use std::process::{Command, ExitCode};
 const GAMES: &str = "crates/pret-score/games.toml";
 
 enum Stop {
-    /// A ROM is missing: no verdict (79).
+    /// A ROM is missing: no verdict (75).
     CouldNotRun(String),
     Error(String),
 }
@@ -348,7 +349,7 @@ fn main() -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         Err(Stop::CouldNotRun(e)) => {
             eprintln!("pret-gate: {e}");
-            ExitCode::from(79)
+            ExitCode::from(75)
         }
         Err(Stop::Error(e)) => {
             eprintln!("pret-gate: {e}");
