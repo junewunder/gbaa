@@ -12,6 +12,38 @@ const GIB: u64 = 1 << 30;
 const DEFAULT_MODEL: &str = "opus";
 const LINKED_FROM_CHECKOUT: [&str; 2] = ["mods", "docs/machines.private.md"];
 const ROUNDS: usize = 3;
+/// The recipes a unit session runs or looks up (the first batch's logs, and
+/// the commands the cards and rules.md name), out of `just --list`'s 190:
+/// the rest are other groups' (assets, audio, deck, mods, fleet and the old
+/// tracker's writes), there for a session that runs `just --list` itself.
+const RECIPES: [&str; 20] = [
+    "show",
+    "decisions",
+    "find",
+    "check",
+    "lift",
+    "lift-check",
+    "lift-metrics",
+    "lift-find",
+    "first-stop",
+    "build-recompiled",
+    "recompile",
+    "unit",
+    "native-check",
+    "holes",
+    "dis",
+    "pret-score",
+    "pret-score-ci",
+    "long",
+    "capped",
+    "heavy",
+];
+/// The notes on running a game's native route, gathered beside the rules
+/// when the card asks for a native route.
+const ROUTE_NOTES: [(&str, &str); 2] = [
+    ("emerald-route.md", "memory/emerald-native-route-run.md"),
+    ("metroid-route.md", "memory/metroid-native-route-run.md"),
+];
 
 fn main() -> ExitCode {
     let model = std::env::var("GBAA_FACTORY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
@@ -249,18 +281,25 @@ fn work(cx: &mut Cx<'_>, task: &Task, may_change: &[&str]) -> Result<Outcome, St
     })?;
     let rules = cx.gather(&workspace, "factory.md", |workspace| {
         let recipes = run_in(&workspace.path, &["just", "--list"])?;
-        let mut text = format!("{RULES}\n# The recipes (`just --list`)\n\n```\n{recipes}```\n");
-        for note in [
-            "memory/MEMORY.md",
-            "memory/emerald-native-route-run.md",
-            "memory/metroid-native-route-run.md",
-        ] {
-            let content = std::fs::read_to_string(workspace.path.join(note))
-                .map_err(|error| format!("{note}: {error}"))?;
-            text.push_str(&format!("\n# {note}\n\n{content}\n"));
-        }
-        Ok::<_, String>(text)
+        let games = std::fs::read_to_string(workspace.path.join(GAMES))
+            .map_err(|error| format!("{GAMES}: {error}"))?;
+        Ok::<_, String>(format!(
+            "{RULES}\n# The games pret-score scores ({GAMES})\n\n```\n{}```\n\n# The recipes a unit uses (of `just --list`)\n\n```\n{}```\n",
+            games_table(&games),
+            unit_recipes(&recipes)
+        ))
     })?;
+    let mut read_first = vec![card.clone(), rules.clone()];
+    let mut also = String::new();
+    if card_wants_route(&card_text(&workspace, &card)) {
+        for (name, note) in ROUTE_NOTES {
+            read_first.push(cx.gather(&workspace, name, |workspace| {
+                std::fs::read_to_string(workspace.path.join(note))
+                    .map_err(|error| format!("{note}: {error}"))
+            })?);
+            also.push_str(&format!(", how to run its native route in {name}"));
+        }
+    }
     let mut feedback = match cx.previous_refusal()? {
         Some(previous) => refused(&previous),
         None => String::new(),
@@ -268,13 +307,13 @@ fn work(cx: &mut Cx<'_>, task: &Task, may_change: &[&str]) -> Result<Outcome, St
     for _ in 0..ROUNDS {
         let ask = Ask {
             prompt: format!(
-                "Work gbaa's unit {} ({}). Its card is in card.md and how to work it in factory.md: read both first.{feedback}",
+                "Work gbaa's unit {} ({}). Its card is in card.md and how to work it in factory.md{also}: read them first.{feedback}",
                 task.title, unit.id
             ),
             time_limit: SignedDuration::from_mins(150),
             memory_max: Some(16 * GIB),
             may_run: may_run.clone(),
-            read_first: vec![card.clone(), rules.clone()],
+            read_first: read_first.clone(),
         };
         let candidate = match cx.session(&workspace, &ask)? {
             Said::Done { candidate, .. } => candidate,
@@ -307,6 +346,69 @@ fn work(cx: &mut Cx<'_>, task: &Task, may_change: &[&str]) -> Result<Outcome, St
     })
 }
 
+const GAMES: &str = "crates/pret-score/games.toml";
+
+/// games.toml's games, a line each with what sessions went to it for: the
+/// ROM's file name, the lift's folder, the holes and names files.
+fn games_table(toml: &str) -> String {
+    let mut table = String::new();
+    let mut game: Vec<(String, String)> = Vec::new();
+    let mut flush = |game: &mut Vec<(String, String)>| {
+        let field = |key: &str| {
+            game.iter()
+                .find(|(name, _)| name == key)
+                .map_or("", |(_, value)| value.as_str())
+                .to_owned()
+        };
+        if !game.is_empty() {
+            table.push_str(&format!(
+                "{}: rom \"{}\" (in ~/ROMs/gba), lift {}, holes {}, names $GBAA_DATA/{}\n",
+                field("name"),
+                field("rom"),
+                field("lift"),
+                field("holes"),
+                field("map")
+            ));
+        }
+        game.clear();
+    };
+    for line in toml.lines() {
+        if line.trim() == "[[game]]" {
+            flush(&mut game);
+        } else if let Some((key, value)) = line.split_once('=')
+            && !line.trim_start().starts_with('#')
+        {
+            let value = value.trim().trim_matches('"');
+            game.push((key.trim().to_owned(), value.to_owned()));
+        }
+    }
+    flush(&mut game);
+    table
+}
+
+/// `just --list`'s lines for [`RECIPES`] only.
+fn unit_recipes(list: &str) -> String {
+    list.lines()
+        .filter(|line| {
+            line.split_whitespace()
+                .next()
+                .is_some_and(|name| RECIPES.contains(&name))
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+fn card_text(workspace: &wf::Workspace, card: &wf::Gathered) -> String {
+    std::fs::read_to_string(workspace.path.join(card.relative_path())).unwrap_or_default()
+}
+
+/// Whether a card asks for a game's native route: its route check, or a
+/// lift that builds and runs it.
+fn card_wants_route(card: &str) -> bool {
+    let card = card.to_lowercase();
+    card.contains("native route") || card.contains("route check") || card.contains("route-check")
+}
+
 fn refused(previous: &PreviousRefusal) -> String {
     let mut feedback = format!(
         "\n\nThe last try passed the gate but not the landing ({} refused): {}.",
@@ -330,4 +432,38 @@ fn failed(findings: &Findings) -> String {
         "\n\nYour last submit did not pass the gate: the check {} failed ({}):\n{}\nThe work tree still holds your work: fix it and submit again.",
         findings.check, findings.why, findings.output_tail
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn games_table_has_each_games_rom_and_lift() {
+        let toml = "# a comment = no\n[[game]]\nname = \"emerald\"\nlift = \"out/lift-emerald\"\nmap = \"names/e.toml\"\nrom = \"E.gba\"\nholes = \"mods/emerald/holes.toml\"\n\n[[game]]\nname = \"metroid\"\nrom = \"M.gba\"\n";
+        assert_eq!(
+            games_table(toml),
+            "emerald: rom \"E.gba\" (in ~/ROMs/gba), lift out/lift-emerald, holes mods/emerald/holes.toml, names $GBAA_DATA/names/e.toml\n\
+             metroid: rom \"M.gba\" (in ~/ROMs/gba), lift , holes , names $GBAA_DATA/\n"
+        );
+    }
+
+    #[test]
+    fn unit_recipes_keeps_only_the_listed_ones() {
+        let list = "Available recipes:\n    lift rom out=\"\" *flags # Lifts\n    lift-mod-run x # no\n    # emerald-tas # no\n    pret-score *args # scores\n";
+        assert_eq!(
+            unit_recipes(list),
+            "    lift rom out=\"\" *flags # Lifts\n    pret-score *args # scores\n"
+        );
+    }
+
+    #[test]
+    fn a_card_naming_a_native_route_wants_the_route_notes() {
+        assert!(card_wants_route(
+            "Metric: stack_slots; both lifts build and both native route checks pass."
+        ));
+        assert!(!card_wants_route(
+            "Metric: the lift-check bars; nothing is run."
+        ));
+    }
 }

@@ -9,3 +9,13 @@ You work one unit of gbaa's factory: the card in `card.md` says what it is, what
 - **Checks you may run** with the `run_check` tool are the gate's: they're what decides whether your work is handed to the lander. Run them before you submit.
 - **Long runs.** A Bash call stops at 10 minutes. Anything longer (a lift, `just lift-check`, `just check`) runs as `just long start <name> -- <command>` and is waited on with `just long wait <name>`. Heavy tools run under a memory cap (`just capped`, or the recipes that already use one).
 - **When you can't finish.** Submit `hands_back` with what you learned and where the work stands if another attempt could finish it; `needs` with a question for the owner if it waits on a decision; `cant` if the unit is wrong as written.
+
+# What else there is
+
+Read these when the work reaches them, not up front:
+
+- `docs/factory.md`: the factory spec. Its sections on the oracle (how `just pret-score` scores readability, Metroid held out), resources (RAM, heavy jobs) and memory apply to you.
+- `memory/MEMORY.md`: the index of past sessions' notes, one line each (A/B lifts of a lifter change, Emerald debugging, build gotchas). Look there before a long run, and when stuck.
+- `memory/emerald-native-route-run.md` and `memory/metroid-native-route-run.md`: how to run each game's native route against a lift, with times and memory. They're gathered next to this file when the card asks for a native route.
+- `crates/pret-score/games.toml`: the games pret-score scores; the table below has what sessions looked up in it.
+- `just --list`: every recipe. Below are only those a unit uses; a recipe's comment and its binary's `--help` are the reference.
