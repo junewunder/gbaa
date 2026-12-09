@@ -34,15 +34,9 @@ const RECIPES: [&str; 20] = [
     "dis",
     "pret-score",
     "pret-score-ci",
-    "long",
+    "pret-gate",
+    "native-route",
     "capped",
-    "heavy",
-];
-/// The notes on running a game's native route, gathered beside the rules
-/// when the card asks for a native route.
-const ROUTE_NOTES: [(&str, &str); 2] = [
-    ("emerald-route.md", "memory/emerald-native-route-run.md"),
-    ("metroid-route.md", "memory/metroid-native-route-run.md"),
 ];
 
 fn main() -> ExitCode {
@@ -172,27 +166,135 @@ fn find_decisions(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, St
     run_in(&checkout_of(scope.workspace)?, &command)
 }
 
+/// What a kind of task is checked with when its body doesn't say.
+struct Kind {
+    /// The files it may change.
+    may_change: &'static [&'static str],
+    /// `just pret-gate`'s arguments.
+    pret_gate: &'static [&'static str],
+    /// The games whose native route it must keep (`just native-route`).
+    routes: &'static [&'static str],
+}
+
+/// A readability rule: Emerald's leftovers fall, and both games' lifts
+/// build and route (every readable card's "Done when").
+const RULE: Kind = Kind {
+    may_change: &[
+        "crates/**",
+        "docs/**",
+        "memory/**",
+        "justfile",
+        "units/**",
+        "c/**",
+        "agb/**",
+    ],
+    pret_gate: &[],
+    routes: &["metroid", "emerald"],
+};
+
+/// A tool: what it measures is its own, so Emerald's leftovers must only
+/// not rise, and no route by default.
+const TOOLING: Kind = Kind {
+    may_change: &[
+        "crates/**",
+        "docs/**",
+        "memory/**",
+        "justfile",
+        "scripts/**",
+    ],
+    pret_gate: &["--need", "hold"],
+    routes: &[],
+};
+
+/// A game's native route check (`just native-route GAME NEED`).
+struct Route {
+    game: &'static str,
+    /// The lift build's `GBAA_GEN_NEED_GB`: GB it needs free beyond the
+    /// 3 GB `build-recompiled` keeps back.
+    gen_need_gib: u64,
+    minutes: i64,
+}
+
+/// Metroid: lift, three builds and the route in 6 minutes on quack
+/// (memory/metroid-native-route-run.md), its build within
+/// `build-recompiled`'s default need. Emerald: `just lift` 22 minutes on
+/// quack (memory/lift-cost-corpus.md), 34 plus a 7-minute play build and a
+/// 2-minute route on sparkle (memory/metroid-native-route-run.md), up to an
+/// hour with a queue (memory/emerald-native-route-run.md); its crate build
+/// peaks at about 7.1 GB, so GBAA_GEN_NEED_GB=7 (task 2's third attempt).
+const ROUTES: [Route; 2] = [
+    Route {
+        game: "metroid",
+        gen_need_gib: 4,
+        minutes: 20,
+    },
+    Route {
+        game: "emerald",
+        gen_need_gib: 7,
+        minutes: 90,
+    },
+];
+
 struct Unit {
     id: String,
     crates: Vec<String>,
+    pret_gate: Option<Vec<String>>,
+    routes: Vec<&'static Route>,
 }
 
-fn unit_of(task: &Task) -> Result<Unit, Stop> {
+/// The unit a task's body names, `unit: <group>/<slug>`, and what its
+/// other lines change from its kind's checks: `crates: a b` (default
+/// codegen), `pret-gate: <its arguments>` or `pret-gate: none`, and
+/// `routes: emerald metroid` or `routes: none`.
+fn unit_of(body: &str, kind: &Kind) -> Result<Unit, String> {
     let field = |name: &str| {
-        task.body
-            .lines()
+        body.lines()
             .find_map(|line| line.strip_prefix(name).map(|rest| rest.trim().to_owned()))
     };
-    let id = field("unit:").ok_or_else(|| Stop::GatherFailed {
-        name: String::from("card.md"),
-        why: String::from(
-            "the task's body names no unit: its first line is `unit: <group>/<slug>`",
-        ),
-    })?;
+    let words = |text: String| -> Vec<String> {
+        if text == "none" {
+            Vec::new()
+        } else {
+            text.split_whitespace().map(String::from).collect()
+        }
+    };
+    let id = field("unit:")
+        .ok_or("the task's body names no unit: its first line is `unit: <group>/<slug>`")?;
     let crates = field("crates:")
         .map(|list| list.split_whitespace().map(String::from).collect())
         .unwrap_or_else(|| vec![String::from("codegen")]);
-    Ok(Unit { id, crates })
+    let pret_gate = match field("pret-gate:") {
+        Some(text) if text == "none" => None,
+        Some(text) => Some(words(text)),
+        None => Some(
+            kind.pret_gate
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect(),
+        ),
+    };
+    let games = field("routes:")
+        .map(words)
+        .unwrap_or_else(|| kind.routes.iter().map(|game| (*game).to_owned()).collect());
+    let mut routes = Vec::new();
+    for game in games {
+        let route = ROUTES
+            .iter()
+            .find(|route| route.game == game)
+            .ok_or_else(|| {
+                format!(
+                    "routes: names {game}, which has no native route check (there are {})",
+                    ROUTES.map(|route| route.game).join(", ")
+                )
+            })?;
+        routes.push(route);
+    }
+    Ok(Unit {
+        id,
+        crates,
+        pret_gate,
+        routes,
+    })
 }
 
 fn check(name: &str, command: &[&str], minutes: i64, memory_gib: u64) -> RunCheck {
@@ -202,6 +304,21 @@ fn check(name: &str, command: &[&str], minutes: i64, memory_gib: u64) -> RunChec
         time_limit: SignedDuration::from_mins(minutes),
         memory_max: Some(memory_gib * GIB),
         memory_needed: None,
+    }
+}
+
+/// A heavy check: started only when `needed_gib` is available beyond the
+/// harness's reserve, and run as a factory job, so gbaa's `{{cap}}` makes
+/// no scope of its own and the heavy tools count the job's cap as theirs
+/// (crates/analysis/src/cap.rs): what they hold stays in the job's cap and
+/// its peak. `build-recompiled` still builds in a scope of its own, sized
+/// from what is free.
+fn heavy(name: &str, command: &[&str], minutes: i64, memory_gib: u64, needed_gib: u64) -> RunCheck {
+    let mut words = vec!["env", "FACTORY_CAPPED_IN=wf2"];
+    words.extend(command);
+    RunCheck {
+        memory_needed: Some(needed_gib * GIB),
+        ..check(name, &words, minutes, memory_gib)
     }
 }
 
@@ -241,39 +358,87 @@ fn crate_checks(crates: &[String]) -> Vec<RunCheck> {
     ]
 }
 
+/// `just pret-gate`: both games lifted afresh at HEAD (about 30 minutes),
+/// the base from its cache by commit or measured too (60), or longer while
+/// another lane measures that base under its lock. The lift's peak is
+/// Emerald's 3.0 GB with Metroid's beside it (memory/lift-cost-corpus.md);
+/// the cap is the clippy and tests checks', since it builds pret-score and
+/// codegen first.
+fn pret_gate_check(arguments: &[String]) -> RunCheck {
+    let mut command = vec!["just", "pret-gate"];
+    command.extend(arguments.iter().map(String::as_str));
+    heavy("pret-gate", &command, 90, 8, 4)
+}
+
+/// `just native-route GAME NEED`: the lift's build is the heavy part, in
+/// its own scope, and refuses to start below NEED + 3 GB free, which the
+/// harness's 3 GB reserve matches. In the job itself: the lift (Emerald's
+/// 3.0 GB), gbaa-recompile and route-check, whose recipes cap them at 8 GB;
+/// both games' routes in one job peaked at 4.3 GB
+/// (memory/metroid-native-route-run.md).
+fn route_check(route: &Route) -> RunCheck {
+    let need = route.gen_need_gib.to_string();
+    heavy(
+        &format!("{} route", route.game),
+        &["just", "native-route", route.game, &need],
+        route.minutes,
+        8,
+        route.gen_need_gib,
+    )
+}
+
+/// The checks a session may run, in the gate's order: cheap ones first,
+/// Metroid's 6-minute route before the 30-minute pret-gate, Emerald's route
+/// last.
+fn unit_checks(unit: &Unit) -> Vec<RunCheck> {
+    let mut checks = crate_checks(&unit.crates);
+    let (emerald, others): (Vec<&Route>, Vec<&Route>) = unit
+        .routes
+        .iter()
+        .partition(|route| route.game == "emerald");
+    checks.extend(others.into_iter().map(route_check));
+    if let Some(arguments) = &unit.pret_gate {
+        checks.push(pret_gate_check(arguments));
+    }
+    checks.extend(emerald.into_iter().map(route_check));
+    checks
+}
+
+/// The lander's checks on the rebased commit: `just check`, then pret-gate
+/// again, so the numbers are the rebased commit's. When the rebase left the
+/// commit as it was, the harness reuses the gate's pass of the same check
+/// on it, and pret-gate's own cache has that commit and its base anyway.
+/// `just check`'s generated builds refuse below 7 GB free
+/// (`build-recompiled`'s default need).
+fn landing_checks(unit: &Unit) -> Vec<Check> {
+    let mut landing = vec![Check::Run(RunCheck {
+        command: vec![String::from("just"), String::from("check")],
+        memory_needed: Some(4 * GIB),
+        ..check("just check", &[], 45, 14)
+    })];
+    if let Some(arguments) = &unit.pret_gate {
+        landing.push(Check::Run(pret_gate_check(arguments)));
+    }
+    landing
+}
+
 fn rule(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    let may_change = [
-        "crates/**",
-        "docs/**",
-        "memory/**",
-        "justfile",
-        "units/**",
-        "c/**",
-        "agb/**",
-    ];
-    work(cx, task, &may_change)
+    work(cx, task, &RULE)
 }
 
 fn tooling(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    let may_change = [
-        "crates/**",
-        "docs/**",
-        "memory/**",
-        "justfile",
-        "scripts/**",
-    ];
-    work(cx, task, &may_change)
+    work(cx, task, &TOOLING)
 }
 
-fn work(cx: &mut Cx<'_>, task: &Task, may_change: &[&str]) -> Result<Outcome, Stop> {
-    let unit = unit_of(task)?;
-    let may_run = crate_checks(&unit.crates);
-    let mut gate = vec![Check::may_change(may_change.iter().copied())?];
+fn work(cx: &mut Cx<'_>, task: &Task, kind: &Kind) -> Result<Outcome, Stop> {
+    let unit = unit_of(&task.body, kind).map_err(|why| Stop::GatherFailed {
+        name: String::from("card.md"),
+        why,
+    })?;
+    let may_run = unit_checks(&unit);
+    let mut gate = vec![Check::may_change(kind.may_change.iter().copied())?];
     gate.extend(may_run.iter().cloned().map(Check::Run));
-    let landing = [Check::Run(RunCheck {
-        command: vec![String::from("just"), String::from("check")],
-        ..check("just check", &[], 45, 14)
-    })];
+    let landing = landing_checks(&unit);
     let workspace = cx.workspace()?;
     let card = cx.gather(&workspace, "card.md", |workspace| {
         let checkout = checkout_of(&workspace.path)?;
@@ -290,17 +455,7 @@ fn work(cx: &mut Cx<'_>, task: &Task, may_change: &[&str]) -> Result<Outcome, St
             unit_recipes(&recipes)
         ))
     })?;
-    let mut read_first = vec![card.clone(), rules.clone()];
-    let mut also = String::new();
-    if card_wants_route(&card_text(&workspace, &card)) {
-        for (name, note) in ROUTE_NOTES {
-            read_first.push(cx.gather(&workspace, name, |workspace| {
-                std::fs::read_to_string(workspace.path.join(note))
-                    .map_err(|error| format!("{note}: {error}"))
-            })?);
-            also.push_str(&format!(", how to run its native route in {name}"));
-        }
-    }
+    let read_first = vec![card, rules];
     let mut feedback = match cx.previous_refusal()? {
         Some(previous) => refused(&previous),
         None => String::new(),
@@ -308,8 +463,14 @@ fn work(cx: &mut Cx<'_>, task: &Task, may_change: &[&str]) -> Result<Outcome, St
     for _ in 0..ROUNDS {
         let ask = Ask {
             prompt: format!(
-                "Work gbaa's unit {} ({}). Its card is in card.md and how to work it in factory.md{also}: read them first.{feedback}",
-                task.title, unit.id
+                "Work gbaa's unit {} ({}). Its card is in card.md and how to work it in factory.md: read them first. The gate checks it with: {}.{feedback}",
+                task.title,
+                unit.id,
+                may_run
+                    .iter()
+                    .map(|check| check.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             time_limit: SignedDuration::from_mins(150),
             memory_max: Some(16 * GIB),
@@ -400,17 +561,6 @@ fn unit_recipes(list: &str) -> String {
         .collect()
 }
 
-fn card_text(workspace: &wf::Workspace, card: &wf::Gathered) -> String {
-    std::fs::read_to_string(workspace.path.join(card.relative_path())).unwrap_or_default()
-}
-
-/// Whether a card asks for a game's native route: its route check, or a
-/// lift that builds and runs it.
-fn card_wants_route(card: &str) -> bool {
-    let card = card.to_lowercase();
-    card.contains("native route") || card.contains("route check") || card.contains("route-check")
-}
-
 fn refused(previous: &PreviousRefusal) -> String {
     let mut feedback = format!(
         "\n\nThe last try passed the gate but not the landing ({} refused): {}.",
@@ -459,13 +609,92 @@ mod tests {
         );
     }
 
+    fn names(checks: &[RunCheck]) -> Vec<&str> {
+        checks.iter().map(|check| check.name.as_str()).collect()
+    }
+
     #[test]
-    fn a_card_naming_a_native_route_wants_the_route_notes() {
-        assert!(card_wants_route(
-            "Metric: stack_slots; both lifts build and both native route checks pass."
-        ));
-        assert!(!card_wants_route(
-            "Metric: the lift-check bars; nothing is run."
-        ));
+    fn a_rule_falls_over_every_kind_and_keeps_both_routes() {
+        let unit = unit_of("unit: readable/x\n", &RULE).unwrap();
+        assert_eq!(unit.crates, ["codegen"]);
+        assert_eq!(unit.pret_gate, Some(Vec::new()));
+        let checks = unit_checks(&unit);
+        assert_eq!(
+            names(&checks),
+            [
+                "fmt",
+                "clippy",
+                "tests",
+                "metroid route",
+                "pret-gate",
+                "emerald route"
+            ]
+        );
+        let emerald = &checks[5];
+        assert_eq!(
+            emerald.command,
+            [
+                "env",
+                "FACTORY_CAPPED_IN=wf2",
+                "just",
+                "native-route",
+                "emerald",
+                "7"
+            ]
+        );
+        assert_eq!(emerald.memory_needed, Some(7 * GIB));
+        assert_eq!(checks[4].command[2..], ["just", "pret-gate"]);
+    }
+
+    #[test]
+    fn a_tool_holds_emerald_and_routes_nothing() {
+        let unit = unit_of("unit: tools/x\ncrates: pret-score\n", &TOOLING).unwrap();
+        let checks = unit_checks(&unit);
+        assert_eq!(names(&checks), ["fmt", "clippy", "tests", "pret-gate"]);
+        assert_eq!(
+            checks[3].command[2..],
+            ["just", "pret-gate", "--need", "hold"]
+        );
+    }
+
+    #[test]
+    fn the_body_names_its_measure_and_routes() {
+        let body =
+            "unit: readable/x\npret-gate: --kind labels --kind compiler_shapes\nroutes: metroid\n";
+        let checks = unit_checks(&unit_of(body, &RULE).unwrap());
+        assert_eq!(
+            names(&checks),
+            ["fmt", "clippy", "tests", "metroid route", "pret-gate"]
+        );
+        assert_eq!(
+            checks[4].command[2..],
+            [
+                "just",
+                "pret-gate",
+                "--kind",
+                "labels",
+                "--kind",
+                "compiler_shapes"
+            ]
+        );
+        let none = unit_of("unit: readable/x\npret-gate: none\nroutes: none\n", &RULE).unwrap();
+        assert_eq!(names(&unit_checks(&none)), ["fmt", "clippy", "tests"]);
+        assert_eq!(landing_checks(&none).len(), 1);
+        assert!(unit_of("unit: readable/x\nroutes: kirby\n", &RULE).is_err());
+        assert!(unit_of("crates: codegen\n", &RULE).is_err());
+    }
+
+    #[test]
+    fn the_landing_runs_the_gates_pret_gate_as_it_is() {
+        let unit = unit_of("unit: readable/x\npret-gate: --kind sp_arith\n", &RULE).unwrap();
+        let gate = unit_checks(&unit);
+        let at_gate = gate.iter().find(|check| check.name == "pret-gate").unwrap();
+        let Some(Check::Run(at_landing)) = landing_checks(&unit).pop() else {
+            panic!("no pret-gate at landing");
+        };
+        assert_eq!(
+            (&at_landing.name, &at_landing.command),
+            (&at_gate.name, &at_gate.command)
+        );
     }
 }
