@@ -3,8 +3,8 @@ use std::process::{Command, ExitCode};
 
 use wf::{
     Ask, Check, ClaudeCode, Cx, Factory, Findings, Outcome, PermissionMode, PrepareTree,
-    PreviousRefusal, Refusal, RunCheck, Said, SessionTool, SignedDuration, Stop, Task, ToolScope,
-    Value, Verdict, json,
+    PreviousAttempt, PreviousRefusal, Refusal, RunCheck, Said, SessionTool, SignedDuration, Stop,
+    Task, ToolScope, Value, Verdict, json,
 };
 
 const RULES: &str = include_str!("rules.md");
@@ -458,7 +458,10 @@ fn work(cx: &mut Cx<'_>, task: &Task, kind: &Kind) -> Result<Outcome, Stop> {
     let read_first = vec![card, rules];
     let mut feedback = match cx.previous_refusal()? {
         Some(previous) => refused(&previous),
-        None => String::new(),
+        None => match cx.previous_attempt()? {
+            Some(previous) => left_before(&previous),
+            None => String::new(),
+        },
     };
     for _ in 0..ROUNDS {
         let ask = Ask {
@@ -558,6 +561,51 @@ fn unit_recipes(list: &str) -> String {
                 .is_some_and(|name| RECIPES.contains(&name))
         })
         .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// How the last attempt ended and where its work is, for a task with no
+/// refused candidate (that one's refusal says it).
+fn left_before(previous: &PreviousAttempt) -> String {
+    let ended = match previous.said {
+        "done" => "submitted done",
+        "hands_back" => "handed the task back",
+        "needs" => "asked the owner",
+        "cant" => "said it can't be done",
+        "silent" => "ended without submitting",
+        "lost" => "was lost",
+        other => other,
+    };
+    let mut feedback = format!(
+        "\n\nThis is not the first attempt: attempt {} {ended}",
+        previous.attempt
+    );
+    if previous.text.trim().is_empty() {
+        feedback.push('.');
+    } else {
+        feedback.push_str(&format!(", saying:\n\n{}\n", quoted(previous.text.trim())));
+    }
+    let kept = previous.kept.as_deref().map_or_else(String::new, |commit| {
+        format!(
+            " (its work was kept as {})",
+            &commit[..commit.len().min(12)]
+        )
+    });
+    feedback.push_str(&format!(
+        "\nThis branch holds what earlier attempts' work was kept{kept}: `git log origin/main..HEAD` lists it (nothing listed: none was) and `git diff origin/main...HEAD` shows it. Start from it: check what the text above says against the code, and measure again, since numbers from before don't count."
+    ));
+    feedback
+}
+
+fn quoted(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            if line.is_empty() {
+                String::from(">\n")
+            } else {
+                format!("> {line}\n")
+            }
+        })
         .collect()
 }
 
@@ -695,6 +743,29 @@ mod tests {
         assert_eq!(
             (&at_landing.name, &at_landing.command),
             (&at_gate.name, &at_gate.command)
+        );
+    }
+
+    #[test]
+    fn the_next_attempt_hears_how_the_last_ended_and_where_its_work_is() {
+        let previous = PreviousAttempt {
+            attempt: 3,
+            said: "hands_back",
+            text: String::from("The code is written.\n\nEmerald's route is left."),
+            kept: Some(String::from("0123456789abcdef0123")),
+        };
+        let told = left_before(&previous);
+        assert!(told.contains("attempt 3 handed the task back, saying:\n\n> The code is written.\n>\n> Emerald's route is left.\n"));
+        assert!(told.contains("kept as 0123456789ab"));
+        assert!(told.contains("`git diff origin/main...HEAD`"));
+        let silent = PreviousAttempt {
+            said: "silent",
+            text: String::new(),
+            kept: None,
+            ..previous
+        };
+        assert!(
+            left_before(&silent).contains("attempt 3 ended without submitting.\nThis branch holds")
         );
     }
 }
