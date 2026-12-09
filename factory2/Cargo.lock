@@ -158,16 +158,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
-name = "errno"
-version = "0.3.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -347,7 +337,7 @@ dependencies = [
 [[package]]
 name = "jobs"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
+source = "git+https://github.com/junewunder/wfactory?rev=c246b8e#c246b8ecac13af754e85561f1ccd4fc9abc6fbc0"
 dependencies = [
  "jiff",
  "machines",
@@ -374,7 +364,7 @@ dependencies = [
 [[package]]
 name = "lane"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
+source = "git+https://github.com/junewunder/wfactory?rev=c246b8e#c246b8ecac13af754e85561f1ccd4fc9abc6fbc0"
 dependencies = [
  "globset",
  "jiff",
@@ -382,7 +372,6 @@ dependencies = [
  "machines",
  "os",
  "rusqlite",
- "rustix",
  "serde",
  "serde_json",
  "store",
@@ -416,12 +405,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "linux-raw-sys"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
-
-[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -430,7 +413,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "logdb"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
+source = "git+https://github.com/junewunder/wfactory?rev=c246b8e#c246b8ecac13af754e85561f1ccd4fc9abc6fbc0"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -442,7 +425,7 @@ dependencies = [
 [[package]]
 name = "machines"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
+source = "git+https://github.com/junewunder/wfactory?rev=c246b8e#c246b8ecac13af754e85561f1ccd4fc9abc6fbc0"
 dependencies = [
  "strum",
 ]
@@ -477,7 +460,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "os"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
+source = "git+https://github.com/junewunder/wfactory?rev=c246b8e#c246b8ecac13af754e85561f1ccd4fc9abc6fbc0"
 dependencies = [
  "jiff",
  "serde",
@@ -579,19 +562,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustix"
-version = "1.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
-dependencies = [
- "bitflags",
- "errno",
- "libc",
- "linux-raw-sys",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -682,7 +652,7 @@ dependencies = [
 [[package]]
 name = "store"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
+source = "git+https://github.com/junewunder/wfactory?rev=c246b8e#c246b8ecac13af754e85561f1ccd4fc9abc6fbc0"
 dependencies = [
  "jiff",
  "machines",
@@ -832,7 +802,7 @@ dependencies = [
 [[package]]
 name = "tracker"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
+source = "git+https://github.com/junewunder/wfactory?rev=c246b8e#c246b8ecac13af754e85561f1ccd4fc9abc6fbc0"
 dependencies = [
  "jiff",
  "machines",
@@ -935,7 +905,7 @@ dependencies = [
 [[package]]
 name = "wf"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=b9aed74#b9aed74441999d78bd3c4cb4f8510f77eedd8ec2"
+source = "git+https://github.com/junewunder/wfactory?rev=c246b8e#c246b8ecac13af754e85561f1ccd4fc9abc6fbc0"
 dependencies = [
  "anyhow",
  "clap",

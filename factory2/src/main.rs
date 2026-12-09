@@ -201,6 +201,7 @@ fn check(name: &str, command: &[&str], minutes: i64, memory_gib: u64) -> RunChec
         command: command.iter().map(|word| (*word).to_owned()).collect(),
         time_limit: SignedDuration::from_mins(minutes),
         memory_max: Some(memory_gib * GIB),
+        memory_needed: None,
     }
 }
 
@@ -312,6 +313,7 @@ fn work(cx: &mut Cx<'_>, task: &Task, may_change: &[&str]) -> Result<Outcome, St
             ),
             time_limit: SignedDuration::from_mins(150),
             memory_max: Some(16 * GIB),
+            memory_needed: None,
             may_run: may_run.clone(),
             read_first: read_first.clone(),
         };

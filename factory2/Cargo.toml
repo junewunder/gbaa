@@ -8,4 +8,4 @@ publish = false
 [workspace]
 
 [dependencies]
-wf = { git = "https://github.com/junewunder/wfactory", rev = "b9aed74" }
+wf = { git = "https://github.com/junewunder/wfactory", rev = "c246b8e" }
