@@ -1082,6 +1082,12 @@ pret-score-ci *args:
     {{lock}} cargo build -q --release -p pret-score -p codegen --bin pret-score --bin gbaa-lift
     {{cap}} MemoryMax=6G target/release/pret-score --data {{quote(gbaa_data)}} --lift "$@"
 
+# The pret-score gate a check runs (pret-gate's doc): Emerald's leftovers at HEAD must fall against the merge-base with origin/main (--need hold: not rise; --kind KIND: only those kinds), Metroid's logged and flagged past a rise of 100. Measures HEAD with `just pret-score-ci`, the base from a cache by commit; one row into $WF_STATE_DIR/kept/pret-score-gate.tsv (else out/). About 30 min, 60 on a base miss; 6 GB.
+[positional-arguments]
+pret-gate *args:
+    {{lock}} cargo build -q --release -p pret-score --bin pret-gate
+    target/release/pret-gate --data {{quote(gbaa_data)}} "$@"
+
 # `recompile-check`, then the two frame dumps must be byte-identical; prints the guest-cycle split. Heavy.
 first-frame rom frames="60" timing="exact":
     #!/usr/bin/env bash

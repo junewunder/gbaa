@@ -778,6 +778,7 @@ fn get(s: &Score, k: &str) -> u64 {
     s.lift.get(k).copied().unwrap_or(0)
 }
 
+pub mod gate;
 pub mod kinds;
 pub mod leftovers;
 

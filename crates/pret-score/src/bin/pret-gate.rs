@@ -1,0 +1,358 @@
+//! `pret-gate [--kind KIND]... [--need fall|hold] [--metroid-flag N]
+//! [--base REV] [--data DIR] [--roms DIR]`: the pret-score gate a check
+//! runs in a work tree (`just pret-gate`; the arithmetic is
+//! `pret_score::gate`).
+//!
+//! Measures Emerald's and Metroid's leftovers at HEAD (`just pret-score-ci`:
+//! both lifted afresh, then scored), and gets the base's, the merge-base of
+//! HEAD and origin/main (or REV), from a cache keyed by commit:
+//! `$GBAA_DATA/pret-score-cache/<commit>/summary.toml`. A clean HEAD's
+//! measurement goes into the cache too, so after a landing the new main
+//! tip is the commit just measured and the next base hits. On a miss the
+//! base is measured in a work tree of its own,
+//! `$GBAA_DATA/pret-score-cache/base-tree` (its own `target`, `mods` linked
+//! from this tree's), one base at a time. A cached measurement whose holes
+//! files or names maps have changed since is measured again.
+//!
+//! Compares each game's total over KINDs (default: every leftover kind both
+//! summaries count). Emerald's must fall (`--need fall`, the default: a
+//! readability rule's unit) or not rise (`--need hold`: a unit whose card
+//! measures something else, such as a native route or a build). Metroid is
+//! held out: never a failure, but a rise of more than N (default 100) is
+//! flagged in the row for the owner.
+//!
+//! Prints one tab-separated row and appends it to
+//! `$WF_STATE_DIR/kept/pret-score-gate.tsv` (task and attempt from
+//! `WF_TASK` and `WF_ATTEMPT`), or to `out/pret-score-gate.tsv` with task
+//! and attempt empty when `WF_STATE_DIR` is unset. Exits 0 when Emerald
+//! moved as needed, 1 when it didn't (the message names both games'
+//! numbers), 79 when a ROM is missing (it couldn't run here), 2 on misuse
+//! or an error.
+
+use pret_score::gate::{self, HELD_OUT, METROID_FLAG, Need, ROW_HEADER, Row, TUNED};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+const GAMES: &str = "crates/pret-score/games.toml";
+
+enum Stop {
+    /// A ROM is missing: no verdict (79).
+    CouldNotRun(String),
+    Error(String),
+}
+
+impl From<String> for Stop {
+    fn from(e: String) -> Stop {
+        Stop::Error(e)
+    }
+}
+
+struct Args {
+    kinds: Vec<String>,
+    need: Need,
+    metroid_flag: u64,
+    base: Option<String>,
+    data: PathBuf,
+    roms: Option<PathBuf>,
+}
+
+fn usage() -> ExitCode {
+    eprintln!(
+        "usage: pret-gate [--kind KIND]... [--need fall|hold] [--metroid-flag N] [--base REV] [--data DIR] [--roms DIR]"
+    );
+    ExitCode::from(2)
+}
+
+fn parse() -> Option<Args> {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let mut a = Args {
+        kinds: vec![],
+        need: Need::Fall,
+        metroid_flag: METROID_FLAG,
+        base: None,
+        data: std::env::var_os("GBAA_DATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/share/gbaa")),
+        roms: None,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(flag) = it.next() {
+        let v = it.next()?;
+        match flag.as_str() {
+            "--kind" => a.kinds.push(v),
+            "--need" => a.need = Need::parse(&v)?,
+            "--metroid-flag" => a.metroid_flag = v.parse().ok()?,
+            "--base" => a.base = Some(v),
+            "--data" => a.data = PathBuf::from(v),
+            "--roms" => a.roms = Some(PathBuf::from(v)),
+            _ => return None,
+        }
+    }
+    Some(a)
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let o = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    if o.status.success() {
+        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    } else {
+        Err(format!(
+            "git {} in {}: {}",
+            args.join(" "),
+            dir.display(),
+            String::from_utf8_lossy(&o.stderr).trim()
+        ))
+    }
+}
+
+/// The fingerprint of a commit's inputs outside it: each game's holes file
+/// (read through `tree`, whose `mods` is the machine's) and names map.
+fn fingerprint(games_toml: &str, tree: &Path, data: &Path) -> Result<String, String> {
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    for (name, holes, map) in gate::outside_inputs(games_toml)? {
+        parts.push(name.into_bytes());
+        // A missing holes file lifts without one: that's an input too.
+        parts.push(if holes.is_empty() {
+            vec![]
+        } else {
+            fs::read(tree.join(&holes)).unwrap_or_default()
+        });
+        parts.push(fs::read(data.join(&map)).map_err(|e| format!("{map}: {e}"))?);
+    }
+    Ok(gate::fingerprint(parts.iter().map(Vec::as_slice)))
+}
+
+/// The cached summary of `commit`, when its fingerprint matches.
+fn cached(cache: &Path, commit: &str, fp: &str) -> Option<String> {
+    let dir = cache.join(commit);
+    let have = fs::read_to_string(dir.join("fingerprint")).ok()?;
+    (have.trim() == fp)
+        .then(|| fs::read_to_string(dir.join("summary.toml")).ok())
+        .flatten()
+}
+
+fn store(cache: &Path, commit: &str, fp: &str, summary: &str) -> Result<(), String> {
+    let tmp = cache.join(format!("{commit}.tmp{}", std::process::id()));
+    let dir = cache.join(commit);
+    let w = |p: PathBuf, t: &str| fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display()));
+    fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    w(tmp.join("summary.toml"), summary)?;
+    w(tmp.join("fingerprint"), fp)?;
+    let _ = fs::remove_dir_all(&dir);
+    fs::rename(&tmp, &dir).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// `just pret-score-ci --out OUT` in `tree`: both games lifted afresh and
+/// scored. Gives the summary's text.
+fn measure(tree: &Path, out: &Path, a: &Args) -> Result<String, Stop> {
+    let _ = fs::remove_dir_all(out);
+    let mut cmd = Command::new("just");
+    cmd.current_dir(tree)
+        .env("GBAA_DATA", &a.data)
+        .args([
+            "pret-score-ci",
+            "--only",
+            TUNED,
+            "--only",
+            HELD_OUT,
+            "--out",
+        ])
+        .arg(out);
+    if let Some(r) = &a.roms {
+        cmd.arg("--roms").arg(r);
+    }
+    println!(
+        "pret-gate: measuring {} (just pret-score-ci, about 30 min)",
+        tree.display()
+    );
+    let st = cmd
+        .status()
+        .map_err(|e| format!("just pret-score-ci: {e}"))?;
+    if st.code() == Some(79) {
+        return Err(Stop::CouldNotRun(format!(
+            "pret-score-ci couldn't run in {}: a ROM is missing",
+            tree.display()
+        )));
+    }
+    if !st.success() {
+        return Err(Stop::Error(format!(
+            "just pret-score-ci in {} failed ({st})",
+            tree.display()
+        )));
+    }
+    let p = out.join("summary.toml");
+    Ok(fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?)
+}
+
+/// The base's summary: cached, or measured in the base tree under the
+/// cache's lock (one base at a time; a waiter finds it cached after).
+fn base_summary(here: &Path, base: &str, cache: &Path, a: &Args) -> Result<String, Stop> {
+    let games = git(here, &["show", &format!("{base}:{GAMES}")])?;
+    let fp = fingerprint(&games, here, &a.data)?;
+    if let Some(s) = cached(cache, base, &fp) {
+        println!("pret-gate: the base {base} is cached");
+        return Ok(s);
+    }
+    let lock_path = cache.join("base.lock");
+    let lock = File::create(&lock_path).map_err(|e| format!("{}: {e}", lock_path.display()))?;
+    lock.lock()
+        .map_err(|e| format!("{}: {e}", lock_path.display()))?;
+    if let Some(s) = cached(cache, base, &fp) {
+        return Ok(s);
+    }
+    let tree = cache.join("base-tree");
+    if tree.join(".git").exists() {
+        git(&tree, &["checkout", "-q", "--detach", "--force", base])?;
+    } else {
+        git(here, &["worktree", "prune"])?;
+        let t = tree.to_string_lossy().into_owned();
+        git(here, &["worktree", "add", "-q", "--detach", &t, base])?;
+    }
+    let mods = tree.join("mods");
+    if let Ok(from) = fs::canonicalize(here.join("mods"))
+        && fs::symlink_metadata(&mods).is_err()
+    {
+        std::os::unix::fs::symlink(&from, &mods).map_err(|e| format!("{}: {e}", mods.display()))?;
+    }
+    let out = cache.join(format!("{base}.out"));
+    let summary = measure(&tree, &out, a)?;
+    store(cache, base, &fp, &summary)?;
+    let _ = fs::remove_dir_all(&out);
+    Ok(summary)
+}
+
+fn now() -> String {
+    Command::new("date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+fn append_row(line: &str) -> Result<PathBuf, String> {
+    let dir = match std::env::var_os("WF_STATE_DIR") {
+        Some(s) => PathBuf::from(s).join("kept"),
+        None => PathBuf::from("out"),
+    };
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let p = dir.join("pret-score-gate.tsv");
+    let new = !p.exists();
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&p)
+        .map_err(|e| format!("{}: {e}", p.display()))?;
+    let mut text = String::new();
+    if new {
+        text += ROW_HEADER;
+        text += "\n";
+    }
+    text += line;
+    text += "\n";
+    f.write_all(text.as_bytes())
+        .map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(p)
+}
+
+fn run(a: &Args) -> Result<bool, Stop> {
+    let here = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
+    let head = git(&here, &["rev-parse", "HEAD"])?;
+    let dirty = !git(&here, &["status", "--porcelain", "--untracked-files=no"])?.is_empty();
+    let base = match &a.base {
+        Some(r) => git(&here, &["rev-parse", &format!("{r}^{{commit}}")])?,
+        None => git(&here, &["merge-base", "HEAD", "origin/main"])?,
+    };
+    let cache = a.data.join("pret-score-cache");
+    fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+
+    let games = fs::read_to_string(here.join(GAMES)).map_err(|e| format!("{GAMES}: {e}"))?;
+    let fp = fingerprint(&games, &here, &a.data)?;
+    let head_summary = match (!dirty).then(|| cached(&cache, &head, &fp)).flatten() {
+        Some(s) => {
+            println!("pret-gate: HEAD {head} is cached");
+            s
+        }
+        None => {
+            let s = measure(&here, &here.join("out/pret-gate/head"), a)?;
+            if dirty {
+                println!("pret-gate: HEAD has changes not committed: not cached");
+            } else {
+                store(&cache, &head, &fp, &s)?;
+            }
+            s
+        }
+    };
+    let base_summary = if base == head && !dirty {
+        head_summary.clone()
+    } else {
+        base_summary(&here, &base, &cache, a)?
+    };
+
+    let b = gate::kind_totals(&base_summary).map_err(|e| format!("the base's summary: {e}"))?;
+    let h = gate::kind_totals(&head_summary).map_err(|e| format!("HEAD's summary: {e}"))?;
+    let game = |m: &std::collections::BTreeMap<_, _>, g: &str, whose: &str| {
+        m.get(g)
+            .cloned()
+            .ok_or_else(|| Stop::Error(format!("{whose} summary has no game {g}")))
+    };
+    let (eb, eh, kinds) = gate::totals(
+        &game(&b, TUNED, "the base's")?,
+        &game(&h, TUNED, "HEAD's")?,
+        &a.kinds,
+    )?;
+    let (mb, mh, _) = gate::totals(
+        &game(&b, HELD_OUT, "the base's")?,
+        &game(&h, HELD_OUT, "HEAD's")?,
+        &kinds,
+    )?;
+    let kinds = if a.kinds.is_empty() {
+        String::from("all")
+    } else {
+        kinds.join("+")
+    };
+    let v = gate::verdict(a.need, (eb, eh), (mb, mh), a.metroid_flag, &kinds);
+    let task = std::env::var("WF_TASK").unwrap_or_default();
+    let attempt = std::env::var("WF_ATTEMPT").unwrap_or_default();
+    let commit = if dirty { format!("{head}-dirty") } else { head };
+    let line = Row {
+        time: &now(),
+        task: &task,
+        attempt: &attempt,
+        commit: &commit,
+        base: &base,
+        kinds: &kinds,
+        need: a.need,
+        emerald: (eb, eh),
+        metroid: (mb, mh),
+        verdict: &v,
+    }
+    .line();
+    let p = append_row(&line)?;
+    println!("{ROW_HEADER}\n{line}");
+    println!("pret-gate: {} (row in {})", v.message, p.display());
+    Ok(v.pass)
+}
+
+fn main() -> ExitCode {
+    let Some(a) = parse() else {
+        return usage();
+    };
+    match run(&a) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(Stop::CouldNotRun(e)) => {
+            eprintln!("pret-gate: {e}");
+            ExitCode::from(79)
+        }
+        Err(Stop::Error(e)) => {
+            eprintln!("pret-gate: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
