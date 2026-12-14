@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 pub mod commands;
+pub mod lookup;
 
 use serde::{Deserialize, Serialize};
 use wf::{Check, Run, RunCheck, SignedDuration};

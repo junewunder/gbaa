@@ -66,9 +66,12 @@ and the run moves onto a new build.
 
 ## Sessions
 
-Every session gets `src/rules.md` as ground rules, and the tools
-`lifted_function`, `disassemble` and `view_image`, which read the checkout
-it works in. A unit's session also reads `src/unit.md` (how a unit is
+Every session gets `src/rules.md` as ground rules, and the lookups
+`lifted_function`, `lift_grep`, `rust_item`, `lift_bars`, `names`,
+`disassemble` and `view_image`, which read the checkout or work tree it
+works in. They came from mining the sessions' tool calls (`report tools`
+does this from the factory's own log): each replaces a grep, `sed -n` range
+or awk script many sessions wrote by hand. A unit's session also reads `src/unit.md` (how a unit is
 worked), its card and the games, and gets `run_check` and `start_job` for
 the unit's checks and lifts.
 
