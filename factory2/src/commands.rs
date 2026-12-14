@@ -1,0 +1,745 @@
+//! gbaa's own commands, which the factory's checks and jobs run and june
+//! can run by hand: `gbaa check`, `gbaa lift`, `gbaa native-route`,
+//! `gbaa pret-gate`, `gbaa pret-score`, `gbaa pret-score-ci` and
+//! `gbaa lift-metrics`. Each does what the justfile recipe of the same name
+//! does, without just. They keep what the recipes guaranteed: every compile
+//! takes the machine's build lock (`scripts/build-lock`, at
+//! CARGO_BUILD_JOBS=6), and a heavy tool runs under a memory cap of its own
+//! (the justfile's `{{cap}}`: a `systemd-run --scope` with MemoryMax and no
+//! swap, skipped when FACTORY_CAPPED_IN is set, since the caller's scope
+//! already caps it, or off Linux).
+//!
+//! The justfile's recipes stay as june's tooling; a change to one of the
+//! recipes this file mirrors belongs here too.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// A command that did not succeed: the exit code to end with and why.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub code: i32,
+    pub why: String,
+}
+
+/// Exit code for "could not run here" (no ROM, too little RAM): no verdict,
+/// as wf and `just unit` read it.
+pub const COULD_NOT_RUN: i32 = 75;
+
+pub type Done = Result<(), Failed>;
+
+fn failed(code: i32, why: impl Into<String>) -> Failed {
+    Failed {
+        code,
+        why: why.into(),
+    }
+}
+
+/// The checkout the commands run in, and how they cap.
+pub struct Repo {
+    pub root: PathBuf,
+    pub data: PathBuf,
+    /// The caller already caps this process (FACTORY_CAPPED_IN is set), or
+    /// there is no systemd (off Linux): a heavy tool runs without a scope.
+    pub uncapped: bool,
+}
+
+impl Repo {
+    pub fn at(root: &Path) -> Repo {
+        let capped_in = std::env::var_os("FACTORY_CAPPED_IN").is_some_and(|v| !v.is_empty());
+        Repo {
+            root: root.to_path_buf(),
+            data: crate::data_dir(),
+            uncapped: capped_in || !cfg!(target_os = "linux"),
+        }
+    }
+
+    /// `env CARGO_BUILD_JOBS=6 scripts/build-lock WORDS…`: the justfile's
+    /// `{{lock}}`.
+    pub fn locked<S: AsRef<OsStr>>(&self, words: &[S]) -> Command {
+        let mut command = Command::new(self.root.join("scripts/build-lock"));
+        command
+            .args(words)
+            .env("CARGO_BUILD_JOBS", "6")
+            .current_dir(&self.root);
+        command
+    }
+
+    /// A compile under the build lock: `cargo ARGS…`.
+    pub fn cargo(&self, args: &[&str]) -> Command {
+        let mut words = vec!["cargo"];
+        words.extend_from_slice(args);
+        self.locked(&words)
+    }
+
+    /// The justfile's `{{cap}} MemoryMax=MEMORY PROGRAM`: its own scope with
+    /// that cap and no swap, or the program alone when [`Repo::uncapped`].
+    pub fn capped(&self, memory: &str, program: impl AsRef<OsStr>) -> Command {
+        let mut command = if self.uncapped {
+            Command::new(program)
+        } else {
+            let mut scope = Command::new("systemd-run");
+            scope
+                .args(["--user", "--scope", "-q", "-p", "MemorySwapMax=0", "-p"])
+                .arg(format!("MemoryMax={memory}"))
+                .arg(program);
+            scope
+        };
+        command.current_dir(&self.root);
+        command
+    }
+
+    /// A plain command in the checkout.
+    pub fn plain(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command.current_dir(&self.root);
+        command
+    }
+
+    pub fn bin(&self, name: &str) -> PathBuf {
+        self.root.join("target/release").join(name)
+    }
+}
+
+/// Runs a command to its end; its exit code, or 1 when a signal ended it.
+fn code_of(command: &mut Command) -> Result<i32, Failed> {
+    let status = command
+        .status()
+        .map_err(|error| failed(1, format!("{}: {error}", described(command))))?;
+    Ok(exit_code(status))
+}
+
+/// The code a shell would give: the exit code, or 128 + the signal that
+/// killed it (137: SIGKILL, as an OOM kill under a scope's cap ends).
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .unwrap_or(1)
+}
+
+pub fn run(command: &mut Command) -> Done {
+    match code_of(command)? {
+        0 => Ok(()),
+        code => Err(failed(
+            code,
+            format!("{} exited {code}", described(command)),
+        )),
+    }
+}
+
+fn described(command: &Command) -> String {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn os(text: &str) -> OsString {
+    OsString::from(text)
+}
+
+/// `gbaa lift-metrics [ARGS]`: the lift's metrics against their bars,
+/// nothing built (gbaa-lift-check --metrics-only), about 15 s.
+pub fn lift_metrics(repo: &Repo, args: &[OsString]) -> Done {
+    run(&mut repo.cargo(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "codegen",
+        "--bin",
+        "gbaa-lift",
+        "--bin",
+        "gbaa-lift-check",
+    ]))?;
+    run(repo
+        .capped("4G", repo.bin("gbaa-lift-check"))
+        .arg("crates/codegen/lift-check.toml")
+        .arg("--data")
+        .arg(&repo.data)
+        .arg("--metrics-only")
+        .args(args))
+}
+
+/// `gbaa pret-score [ARGS]`: the lifts in out/lift-<name> scored against
+/// pret, about 15 s.
+pub fn pret_score(repo: &Repo, args: &[OsString]) -> Done {
+    run(&mut repo.cargo(&["build", "-q", "--release", "-p", "pret-score"]))?;
+    run(repo
+        .capped("4G", repo.bin("pret-score"))
+        .arg("--data")
+        .arg(&repo.data)
+        .args(args))
+}
+
+/// `gbaa pret-score-ci [ARGS]`: Emerald and Metroid lifted afresh and
+/// scored (pret-score --lift), about 30 minutes; 79 when a ROM is missing.
+pub fn pret_score_ci(repo: &Repo, args: &[OsString]) -> Done {
+    run(&mut repo.cargo(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "pret-score",
+        "-p",
+        "codegen",
+        "--bin",
+        "pret-score",
+        "--bin",
+        "gbaa-lift",
+    ]))?;
+    run(repo
+        .capped("6G", repo.bin("pret-score"))
+        .arg("--data")
+        .arg(&repo.data)
+        .arg("--lift")
+        .args(args))
+}
+
+/// `gbaa pret-gate [ARGS]`: the pret-score gate (pret-gate's doc), about
+/// 30 minutes, 60 on a base miss.
+pub fn pret_gate(repo: &Repo, args: &[OsString]) -> Done {
+    run(&mut repo.cargo(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "pret-score",
+        "--bin",
+        "pret-gate",
+    ]))?;
+    run(repo
+        .plain(repo.bin("pret-gate"))
+        .arg("--data")
+        .arg(&repo.data)
+        .args(args))
+}
+
+/// GB of RAM available, as `free -g`'s available column says it.
+fn available_gib() -> Result<u64, Failed> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo")
+        .map_err(|error| failed(1, format!("/proc/meminfo: {error}")))?;
+    meminfo_available_gib(&meminfo).ok_or_else(|| failed(1, "/proc/meminfo has no MemAvailable"))
+}
+
+pub fn meminfo_available_gib(meminfo: &str) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find(|line| line.starts_with("MemAvailable:"))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kib / (1 << 20))
+}
+
+/// GBAA_GEN_NEED_GB, else 4: what a generated crate's build needs free
+/// beyond the 3 GB kept back.
+pub fn gen_need_gib() -> u64 {
+    std::env::var("GBAA_GEN_NEED_GB")
+        .ok()
+        .and_then(|need| need.parse().ok())
+        .unwrap_or(4)
+}
+
+/// The justfile's `build-recompiled OUT [FEATURES]`: a generated crate built
+/// in release into target/recompiled, refusing with 75 below NEED + 3 GB
+/// available, and capped at what was available less 3 GB, no swap. That
+/// scope is its own even under FACTORY_CAPPED_IN, as the recipe's was: a
+/// build's peak (Emerald's about 7 GB) is not counted in the check's cap.
+pub fn build_recompiled(repo: &Repo, out: &Path, features: Option<&str>, need: u64) -> Done {
+    let available = available_gib()?;
+    if available < need + 3 {
+        return Err(failed(
+            COULD_NOT_RUN,
+            format!(
+                "only {available} GB available, need {} GB to build {}; try again later",
+                need + 3,
+                out.display()
+            ),
+        ));
+    }
+    let mut words: Vec<OsString> = Vec::new();
+    if cfg!(target_os = "linux") {
+        words.extend(["systemd-run", "--user", "--scope", "-q", "-p"].map(os));
+        words.push(OsString::from(format!("MemoryMax={}G", available - 3)));
+        words.extend(["-p", "MemorySwapMax=0"].map(os));
+    }
+    words.extend(["cargo", "build", "-q", "--release", "--manifest-path"].map(os));
+    words.push(out.join("Cargo.toml").into_os_string());
+    words.extend(["--target-dir", "target/recompiled"].map(os));
+    if let Some(features) = features {
+        words.push(os("--features"));
+        words.push(os(features));
+    }
+    run(&mut repo.locked(&words))
+}
+
+/// The justfile's `recompile ROM OUT FLAGS…`: ROM recompiled into a crate
+/// at OUT, its stdout into `stdout` when given.
+pub fn recompile(
+    repo: &Repo,
+    rom: &Path,
+    out: &Path,
+    flags: &[&str],
+    stdout: Option<&Path>,
+) -> Done {
+    run(&mut repo.cargo(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "codegen",
+        "--bin",
+        "gbaa-recompile",
+    ]))?;
+    let mut command = repo.capped("8G", repo.bin("gbaa-recompile"));
+    command
+        .arg(rom)
+        .arg(out)
+        .args(flags)
+        .arg("--names-dir")
+        .arg(repo.data.join("names"));
+    if let Some(path) = stdout {
+        let file = File::create(repo.root.join(path))
+            .map_err(|error| failed(1, format!("{}: {error}", path.display())))?;
+        command.stdout(Stdio::from(file));
+    }
+    run(&mut command)
+}
+
+/// A lift's name: the ROM's file name lowercased, less `.gba`, or the
+/// value of a `--name` in its flags.
+pub fn lift_name(rom: &Path, flags: &[OsString]) -> String {
+    let named = flags
+        .windows(2)
+        .rev()
+        .find(|pair| pair[0] == "--name")
+        .map(|pair| pair[1].to_string_lossy().into_owned());
+    named.unwrap_or_else(|| {
+        let file = rom
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        file.strip_suffix(".gba").unwrap_or(&file).to_lowercase()
+    })
+}
+
+/// The lift's own files: holes, helpers and protos, the repo's
+/// (`holes/<name>.toml`) before the private one (`mods/<name>/holes.toml`),
+/// and a commercial game's bars (`mods/<name>/bars.toml`) unless FLAGS give
+/// `--bars`.
+pub fn lift_files(root: &Path, name: &str, flags: &[OsString]) -> Vec<OsString> {
+    let mut words = Vec::new();
+    for (flag, kind) in [
+        ("--holes", "holes"),
+        ("--helpers", "helpers"),
+        ("--protos", "protos"),
+    ] {
+        let public = format!("{kind}/{name}.toml");
+        let private = format!("mods/{name}/{kind}.toml");
+        if let Some(found) = [public, private]
+            .into_iter()
+            .find(|path| root.join(path).is_file())
+        {
+            words.push(os(flag));
+            words.push(OsString::from(found));
+        }
+    }
+    let bars = format!("mods/{name}/bars.toml");
+    if root.join(&bars).is_file() && !flags.iter().any(|flag| flag == "--bars") {
+        words.push(os("--bars"));
+        words.push(OsString::from(bars));
+    }
+    words
+}
+
+/// `gbaa lift ROM [OUT] [FLAGS]`: ROM lifted to OUT (default
+/// out/lift-<name>) with its own files, built (guest-pc), and where the
+/// built program stops recorded (gbaa-first-stop). A failed build's code
+/// comes first, then the lift's, then first-stop's.
+pub fn lift(repo: &Repo, rom: &Path, out: Option<&Path>, flags: &[OsString], need: u64) -> Done {
+    let name = lift_name(rom, flags);
+    let out = out.map_or_else(
+        || PathBuf::from(format!("out/lift-{name}")),
+        Path::to_path_buf,
+    );
+    run(&mut repo.cargo(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "codegen",
+        "--bin",
+        "gbaa-lift",
+        "--bin",
+        "gbaa-first-stop",
+    ]))?;
+    let lifted = code_of(
+        repo.capped("16G", repo.bin("gbaa-lift"))
+            .arg(rom)
+            .arg(&out)
+            .args(lift_files(&repo.root, &name, flags))
+            .args(flags),
+    )?;
+    let built = build_recompiled(repo, &out, Some("guest-pc"), need);
+    if let Err(why) = &built {
+        eprintln!("gbaa lift: {}", why.why);
+    }
+    let mut first_stop = repo.plain(repo.bin("gbaa-first-stop"));
+    first_stop.arg(&out);
+    if built.is_err() {
+        first_stop.arg("--not-built");
+    }
+    let first = code_of(&mut first_stop)?;
+    built?;
+    if lifted != 0 {
+        return Err(failed(lifted, format!("gbaa-lift exited {lifted}")));
+    }
+    if first != 0 {
+        return Err(failed(first, format!("gbaa-first-stop exited {first}")));
+    }
+    Ok(())
+}
+
+/// The ROM a route file's header names (`rom = "…"`, `$HOME` expanded).
+pub fn route_rom(route: &str, home: &str) -> Option<PathBuf> {
+    let line = route.lines().find(|line| line.starts_with("rom = \""))?;
+    let rom = line.strip_prefix("rom = \"")?.strip_suffix('"')?;
+    Some(PathBuf::from(match rom.strip_prefix("$HOME") {
+        Some(rest) => format!("{home}{rest}"),
+        None => rom.to_owned(),
+    }))
+}
+
+/// `gbaa native-route NAME [NEED]`: a game's native route against a fresh
+/// lift, as units/NAME-native.toml's header runs it: the lift (its build
+/// needing NEED GB), the play build at --timing native into out/NAME-play,
+/// then route-check --native. 75 with no ROM or too little RAM.
+pub fn native_route(repo: &Repo, name: &str, need: u64) -> Done {
+    let route = format!("units/{name}-native.toml");
+    let text = std::fs::read_to_string(repo.root.join(&route))
+        .map_err(|error| failed(2, format!("native-route: no {route}: {error}")))?;
+    let home = std::env::var("HOME").unwrap_or_default();
+    let rom = route_rom(&text, &home)
+        .ok_or_else(|| failed(2, format!("native-route: {route} names no rom")))?;
+    if !rom.is_file() {
+        return Err(failed(
+            COULD_NOT_RUN,
+            format!("native-route: no ROM at {}", rom.display()),
+        ));
+    }
+    let lift_out = PathBuf::from(format!("out/lift-{name}"));
+    lift(repo, &rom, Some(&lift_out), &[os("--name"), os(name)], need)?;
+    let play = PathBuf::from(format!("out/{name}-play"));
+    let play_name = format!("{name}-play");
+    recompile(
+        repo,
+        &rom,
+        &play,
+        &["--timing", "native", "--name", &play_name],
+        None,
+    )?;
+    build_recompiled(repo, &play, None, gen_need_gib())?;
+    run(&mut repo.cargo(&["build", "-q", "--release", "-p", "route-check"]))?;
+    run(repo
+        .capped("8G", repo.bin("route-check"))
+        .arg("--native")
+        .arg(format!("target/recompiled/release/gbaa-native-{name}"))
+        .arg(format!("target/recompiled/release/gbaa-{name}-play"))
+        .arg(&route)
+        .args(["--name", name]))
+}
+
+/// The justfile's `rebuildable`: route-check --missing over units/*.toml,
+/// failing when a file there has no source; untracked files are listed.
+pub fn rebuildable(repo: &Repo) -> Done {
+    run(&mut repo.cargo(&["build", "-q", "--release", "-p", "route-check"]))?;
+    let mut units: Vec<PathBuf> = std::fs::read_dir(repo.root.join("units"))
+        .map_err(|error| failed(1, format!("units/: {error}")))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        .filter_map(|path| path.strip_prefix(&repo.root).ok().map(Path::to_path_buf))
+        .collect();
+    units.sort();
+    let missing = run(repo
+        .plain(repo.bin("route-check"))
+        .env("GBAA_DATA", &repo.data)
+        .arg("--missing")
+        .args(&units));
+    let listed = repo
+        .plain("git")
+        .args(["ls-files", "--others", "--exclude-standard"])
+        .output()
+        .map_err(|error| failed(1, format!("git ls-files: {error}")))?;
+    let untracked = String::from_utf8_lossy(&listed.stdout);
+    if !untracked.trim().is_empty() {
+        println!(
+            "untracked (commit or ignore before landing):\n{}",
+            untracked.trim_end()
+        );
+    }
+    missing.map_err(|_| failed(1, "rebuildable: files on disk with no source (above)"))
+}
+
+/// The justfile's `native-check`: the native check on three agb programs,
+/// planted faults included. Needs `just agb-tests`' ROMs in $GBAA_DATA.
+pub fn native_check(repo: &Repo) -> Done {
+    let agb = repo.data.join("agb");
+    let programs = [
+        ("native-spike", agb.join("native-spike.gba")),
+        ("psg-square", agb.join("psg-square.gba")),
+        ("direct-sound", agb.join("direct-sound.gba")),
+    ];
+    for (_, rom) in &programs {
+        if !rom.is_file() {
+            return Err(failed(
+                1,
+                format!("no {}: run just agb-tests", rom.display()),
+            ));
+        }
+    }
+    std::fs::create_dir_all(repo.root.join("out"))
+        .map_err(|error| failed(1, format!("out/: {error}")))?;
+    for (name, rom) in &programs {
+        let out = PathBuf::from(format!("out/{name}"));
+        let report = PathBuf::from(format!("out/{name}.recompile.txt"));
+        recompile(repo, rom, &out, &["--timing", "native"], Some(&report))?;
+        build_recompiled(repo, &out, None, gen_need_gib())?;
+    }
+    let build = |args: &[&str]| run(&mut repo.cargo(args));
+    let copy = |from: &str, to: &str| {
+        std::fs::copy(repo.bin(from), repo.bin(to))
+            .map(|_| ())
+            .map_err(|error| failed(1, format!("copying {from} to {to}: {error}")))
+    };
+    build(&["build", "-q", "--release", "-p", "route-check"])?;
+    build(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "native-spike",
+        "--features",
+        "guest-layout,plant",
+        "--bin",
+        "native-spike",
+        "--bin",
+        "native-psg-square",
+    ])?;
+    copy("native-spike", "native-spike-planted-guest")?;
+    copy("native-psg-square", "native-psg-square-planted-guest")?;
+    build(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "native-spike",
+        "--features",
+        "guest-layout",
+        "--bin",
+        "native-spike",
+        "--bin",
+        "native-psg-square",
+        "--bin",
+        "native-direct-sound",
+    ])?;
+    copy("native-spike", "native-spike-guest")?;
+    build(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "native-spike",
+        "--bin",
+        "native-spike",
+    ])?;
+    let route_check = |args: &[&str]| run(repo.capped("8G", repo.bin("route-check")).args(args));
+    route_check(&[
+        "--native",
+        "target/release/native-spike-guest",
+        "target/recompiled/release/gbaa-native-spike",
+        "units/native-spike.toml",
+        "--replaced",
+        "crates/native-spike/check/native-spike.replaced.toml",
+        "--packed",
+        "target/release/native-spike",
+        "--planted",
+        "target/release/native-spike-planted-guest",
+    ])?;
+    route_check(&[
+        "--native",
+        "target/release/native-psg-square",
+        "target/recompiled/release/gbaa-psg-square",
+        "units/psg-square.toml",
+        "--replaced",
+        "crates/native-spike/check/psg-square.replaced.toml",
+        "--planted",
+        "target/release/native-psg-square-planted-guest",
+    ])?;
+    route_check(&[
+        "--native",
+        "target/release/native-direct-sound",
+        "target/recompiled/release/gbaa-direct-sound",
+        "units/direct-sound.toml",
+        "--replaced",
+        "crates/native-spike/check/direct-sound.replaced.toml",
+    ])
+}
+
+/// `gbaa check`: the merge gate, as `just check`: the no_std builds,
+/// rebuildable, fmt, clippy, the tests, then the native check.
+pub fn check(repo: &Repo) -> Done {
+    run(&mut repo.cargo(&[
+        "build",
+        "-p",
+        "runtime",
+        "-p",
+        "armv4t",
+        "--target",
+        "riscv32imac-unknown-none-elf",
+    ]))?;
+    rebuildable(repo)?;
+    run(repo.plain("cargo").args(["fmt", "--check"]))?;
+    run(&mut repo.cargo(&[
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]))?;
+    run(&mut repo.cargo(&["test", "-q", "--workspace", "--no-run"]))?;
+    run(repo.plain("cargo").args(["test", "--workspace"]))?;
+    native_check(repo)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(command: &Command) -> Vec<String> {
+        std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn repo(uncapped: bool) -> Repo {
+        Repo {
+            root: PathBuf::from("/repo"),
+            data: PathBuf::from("/data"),
+            uncapped,
+        }
+    }
+
+    #[test]
+    fn a_compile_takes_the_build_lock_at_six_jobs() {
+        let command = repo(false).cargo(&["build", "-p", "pret-score"]);
+        assert_eq!(
+            words(&command),
+            [
+                "/repo/scripts/build-lock",
+                "cargo",
+                "build",
+                "-p",
+                "pret-score"
+            ]
+        );
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "CARGO_BUILD_JOBS" && value == Some(OsStr::new("6")))
+        );
+    }
+
+    #[test]
+    fn a_heavy_tool_gets_a_scope_unless_its_caller_caps_it() {
+        assert_eq!(
+            words(&repo(false).capped("4G", "/repo/target/release/pret-score")),
+            [
+                "systemd-run",
+                "--user",
+                "--scope",
+                "-q",
+                "-p",
+                "MemorySwapMax=0",
+                "-p",
+                "MemoryMax=4G",
+                "/repo/target/release/pret-score"
+            ]
+        );
+        assert_eq!(
+            words(&repo(true).capped("4G", "/repo/target/release/pret-score")),
+            ["/repo/target/release/pret-score"]
+        );
+    }
+
+    #[test]
+    fn a_lift_is_named_by_its_rom_or_by_name() {
+        let rom = Path::new("/roms/Metroid Fusion.gba");
+        assert_eq!(lift_name(rom, &[]), "metroid fusion");
+        assert_eq!(
+            lift_name(rom, &[os("--name"), os("fusion"), os("--x")]),
+            "fusion"
+        );
+    }
+
+    #[test]
+    fn a_routes_rom_comes_from_its_header_with_home_expanded() {
+        let route = "# how\nrom = \"$HOME/ROMs/gba/Pokemon - Emerald Version.gba\"\n[[step]]\nrom = \"no\"\n";
+        assert_eq!(
+            route_rom(route, "/home/j"),
+            Some(PathBuf::from(
+                "/home/j/ROMs/gba/Pokemon - Emerald Version.gba"
+            ))
+        );
+        assert_eq!(route_rom("name = \"x\"\n", "/home/j"), None);
+    }
+
+    #[test]
+    fn available_memory_reads_as_free_g_does() {
+        let meminfo = "MemTotal:       32000000 kB\nMemAvailable:   13950000 kB\n";
+        assert_eq!(meminfo_available_gib(meminfo), Some(13));
+    }
+
+    #[test]
+    fn a_lift_finds_the_repos_files_before_the_private_ones() {
+        let root = std::env::temp_dir().join(format!("gbaa-lift-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for path in [
+            "holes/g.toml",
+            "mods/g/holes.toml",
+            "mods/g/protos.toml",
+            "mods/g/bars.toml",
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let found = |flags: &[OsString]| -> Vec<String> {
+            lift_files(&root, "g", flags)
+                .iter()
+                .map(|word| word.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            found(&[]),
+            [
+                "--holes",
+                "holes/g.toml",
+                "--protos",
+                "mods/g/protos.toml",
+                "--bars",
+                "mods/g/bars.toml"
+            ]
+        );
+        assert_eq!(
+            found(&[os("--bars"), os("x.toml")]),
+            ["--holes", "holes/g.toml", "--protos", "mods/g/protos.toml"]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

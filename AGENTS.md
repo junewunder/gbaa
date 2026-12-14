@@ -48,7 +48,7 @@ its own prototypes over the names files' (a game's: `mods/<game>/protos.toml`). 
 
 - `just check`: fmt, clippy `-D warnings`, tests, `check-nostd`, `rebuildable` and
   `native-check` (needs `just agb-tests`' ROMs in `$GBAA_DATA`). The
-  merge gate.
+  merge gate; the factory's `gbaa check` runs the same steps without just.
 - `just check-nostd`: builds `runtime` for `riscv32imac-unknown-none-elf` to
   prove it stays no_std.
 - The build lock (`CARGO_BUILD_JOBS=6 scripts/build-lock`, the justfile's
@@ -70,11 +70,14 @@ its own prototypes over the names files' (a game's: `mods/<game>/protos.toml`). 
 
 ## Factory
 
-- `docs/factory.md` is the factory spec: the unit, the oracle, when to stop,
-  and the loop. "Continue" means work one unit by that loop; "oversee" means run
-  the lanes detached on the machines the owner includes (`just fleet`) and
-  supervise them (`just oversee-guide`). Machine facts: `docs/machines.md`.
-- `tracker/` is the state, changed only through the tracker CLI: `just status`,
-  `just next --claim`, `just done`, `just ask`, `just lint` (`just tracker --help`).
+- The factory is `gbaa`, on wfactory 2; its code is `factory2/`, and
+  `factory2/README.md` says how it runs. Front door: `cargo run -q
+  --release --manifest-path factory2/Cargo.toml -- <args>` (`up`, `down`,
+  `status`, `tracker`, …). It never runs `just`: its checks are its own
+  commands (`gbaa check`, `gbaa lift`, …), and a change to a recipe they
+  mirror belongs in `factory2/src/commands.rs` too.
+- `docs/factory.md`'s Goal and oracle hold the readable work's rules. Its
+  tracker and loop, `factory/` and the `just fleet`/`status`/`next` recipes
+  are wfactory 1's, retired until #18 removes them. Machines: `docs/machines.md`.
 - Talk to the owner in titles, never bare IDs: what a unit is first, the ID after in
   parentheses.

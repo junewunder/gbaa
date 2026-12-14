@@ -1,5 +1,8 @@
 {
   "mcpServers": {
-    "wf": { "command": "just", "args": ["wf2", "mcp"] }
+    "wf": {
+      "command": "cargo",
+      "args": ["run", "-q", "--release", "--manifest-path", "factory2/Cargo.toml", "--", "mcp"]
+    }
   }
 }

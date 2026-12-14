@@ -1,0 +1,64 @@
+# gbaa's factory
+
+gbaa's factory on [wfactory 2](https://github.com/junewunder/wfactory): a
+cargo workspace of its own whose binary is `gbaa`. It never runs `just`.
+
+## Running it
+
+`cargo run -q --release --manifest-path factory2/Cargo.toml -- <args>`,
+written `gbaa <args>` below. `.mcp.json` serves its `wf` tools to sessions
+started in the repo the same way.
+
+- `gbaa up --lanes N --until 07:30` starts a run: lanes and a lander, kept
+  up by a user service. `gbaa down` stops it.
+- `gbaa status` and `gbaa news` say how it goes. `gbaa tracker …` adds,
+  lists and shows units; owner questions are `gbaa tracker question` and
+  `answer`.
+- State is in `.wf/` at the main checkout's top (`gbaa state-dir`). Change it
+  only through `gbaa`.
+- Before a night, give the machine's `heavy` slot a capacity in
+  `~/.config/wf/machine.toml`, or two Emerald lifts can build side by side.
+
+## Units
+
+`src/main.rs` defines two kinds:
+
+- **`change`** works one change through a session, the gate, a reviewer and
+  the lander. Its payload (`Rule` in `src/lib.rs`) names its crates, the
+  pret-score gate's demand on Emerald (`fall` or `hold`, and which kinds)
+  and the native routes it keeps.
+- **`measure`** is filed each night to run `gbaa pret-score-ci` at main's
+  tip.
+
+## Checks
+
+The gate runs fmt, clippy and tests for the unit's crates, `gbaa
+lift-metrics` when codegen changes, Metroid's route (`gbaa native-route
+metroid`), `gbaa pret-gate`, then Emerald's route. The lander runs `gbaa
+check` and `gbaa pret-gate` on the rebased commit.
+
+Those commands, with `gbaa lift` and `gbaa pret-score`, are the factory's
+own (`src/commands.rs`). Each does what the justfile recipe of the same
+name does, and keeps what the recipe guaranteed:
+
+- Every compile takes the build lock (`scripts/build-lock`,
+  CARGO_BUILD_JOBS=6).
+- A heavy tool runs in a memory-capped systemd scope of its own. The scope
+  is skipped when FACTORY_CAPPED_IN is set, because the caller's scope caps
+  it, and off Linux.
+- Exit 75 means "could not run here" (no ROM, too little RAM): no verdict.
+
+A change to one of those recipes belongs in `src/commands.rs` too.
+
+The factory puts its own binary's folder first on the PATH it gives
+checks, jobs and sessions, so `gbaa` there is the build the run started
+from, not the work tree's. A unit that changes `src/commands.rs` is
+therefore checked with main's version of those commands, until it lands
+and the run moves onto a new build.
+
+## Sessions
+
+Sessions get `src/rules.md` as ground rules, plus the tools
+`lifted_function`, `disassemble`, `view_image`, `run_check` and
+`start_job`. A session june starts in the repo gets the same tools, and
+`take` works a unit in that session.
