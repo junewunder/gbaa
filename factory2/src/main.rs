@@ -1,86 +1,93 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use gbaa_factory::{
+    Game, Rule, c_function, data_dir, landing_checks, lift_job, lifted_function, pret_score_ci,
+    read_sources, refuse_held_out, roms_dir, unit_checks,
+};
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Outcome, PermissionMode, PrepareTree,
-    PreviousAttempt, PreviousRefusal, Refusal, RunCheck, Said, SessionTool, SignedDuration, Stop,
-    Task, ToolScope, Value, Verdict, json,
+    Ask, Check, ClaudeCode, Cx, Factory, Findings, Hand, Judged, NewUnit, Outcome, PermissionMode,
+    PreviousAttempt, PreviousRefusal, Refusal, ReviewAsk, Reviewed, Said, SessionTool,
+    SignedDuration, Stop, ToolFn, ToolScope, Unit, UnitState, Value, Verdict, json,
 };
 
 const RULES: &str = include_str!("rules.md");
-const GIB: u64 = 1 << 30;
 const DEFAULT_MODEL: &str = "opus";
 const LINKED_FROM_CHECKOUT: [&str; 2] = ["mods", "docs/machines.private.md"];
 const ROUNDS: usize = 3;
-/// The recipes a unit session runs or looks up (the first batch's logs, and
-/// the commands the cards and rules.md name), out of `just --list`'s 190:
-/// the rest are other groups' (assets, audio, deck, mods, fleet and the old
-/// tracker's writes), there for a session that runs `just --list` itself.
-const RECIPES: [&str; 20] = [
-    "show",
-    "decisions",
-    "find",
-    "check",
-    "lift",
-    "lift-check",
-    "lift-metrics",
-    "lift-find",
-    "first-stop",
-    "build-recompiled",
-    "recompile",
-    "unit",
-    "native-check",
-    "holes",
-    "dis",
-    "pret-score",
-    "pret-score-ci",
-    "pret-gate",
-    "native-route",
-    "capped",
-];
+const CHANGE: &str = "change";
+const MEASURE: &str = "measure";
+const GAMES: &str = "crates/pret-score/games.toml";
 
 fn main() -> ExitCode {
     let model = std::env::var("GBAA_FACTORY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
     Factory::new("gbaa")
-        .program("rule", rule)
-        .program("tooling", tooling)
-        .worker(
-            ClaudeCode::new(&model)
-                .permission_mode(PermissionMode::Auto)
-                .settings("factory/auto-mode.json"),
+        .program(CHANGE, change)
+        .program(MEASURE, measure)
+        .every(
+            "nightly-pret-score",
+            SignedDuration::from_hours(1),
+            file_nightly_measure,
         )
+        .worker(ClaudeCode::new(&model).permission_mode(PermissionMode::Auto))
         .env("CARGO_BUILD_JOBS", "6")
+        .env("FACTORY_CAPPED_IN", "wf")
         .prepare(link_in)
+        .ground_rules(RULES)
         .tool(SessionTool {
-            name: String::from("unit"),
+            name: String::from("lifted_function"),
             description: String::from(
-                "Show one of gbaa's units by its id, such as readable/c-params: its card, notes, needs and the decisions that apply",
+                "Print one function from a lift (default out/lift-emerald) and, beside it, pret's C for the same function, by its name such as AnimateSprites",
             ),
             input_schema: json!({
                 "type": "object",
-                "properties": { "id": { "type": "string", "description": "The unit's id, group/slug" } },
-                "required": ["id"],
+                "properties": {
+                    "name": { "type": "string", "description": "The function's name, as pret's C and the lift both call it" },
+                    "lift": { "type": "string", "description": "A lift's folder in this work tree, such as out/lift-emerald-b; default out/lift-emerald" }
+                },
+                "required": ["name"],
                 "additionalProperties": false
             }),
-            call: show_unit,
+            call: ToolFn::OnUnit(show_lifted_function),
         })
         .tool(SessionTool {
-            name: String::from("decisions"),
+            name: String::from("disassemble"),
             description: String::from(
-                "Find the owner's and agents' decisions in gbaa's tracker by words, each with its reason",
+                "Disassemble a game's ROM at an address (gbaa-dis): the game by name, so no ROM path is needed",
             ),
             input_schema: json!({
                 "type": "object",
-                "properties": { "words": { "type": "string", "description": "Words to look for" } },
-                "required": ["words"],
+                "properties": {
+                    "game": { "type": "string", "enum": ["emerald", "metroid"] },
+                    "address": { "type": "string", "description": "A ROM address such as 0x08033d04" },
+                    "length": { "type": "string", "description": "Bytes to disassemble, such as 0x60" },
+                    "arm": { "type": "boolean", "description": "ARM code instead of Thumb" }
+                },
+                "required": ["game", "address", "length"],
                 "additionalProperties": false
             }),
-            call: find_decisions,
+            call: ToolFn::OnUnit(disassemble),
+        })
+        .tool(SessionTool {
+            name: String::from("view_image"),
+            description: String::from(
+                "Make a smaller copy of an image (a route check's PNG, a screenshot) to Read instead of the original, and give its path",
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The image, relative to the work tree" },
+                    "max": { "type": "integer", "description": "The longest side in pixels; default 1568" }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            call: ToolFn::OnUnit(view_image),
         })
         .main()
 }
 
-fn link_in(tree: &PrepareTree<'_>) -> Result<(), String> {
+fn link_in(tree: &wf::PrepareTree<'_>) -> Result<(), String> {
     for path in LINKED_FROM_CHECKOUT {
         let from = tree.checkout.join(path);
         if from.exists() {
@@ -113,22 +120,6 @@ fn symlink(from: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
-fn checkout_of(tree: &Path) -> Result<PathBuf, String> {
-    let common = run_in(
-        tree,
-        &[
-            "git",
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ],
-    )?;
-    Path::new(common.trim())
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| format!("{} has no checkout above its git folder", tree.display()))
-}
-
 fn run_in(dir: &Path, command: &[&str]) -> Result<String, String> {
     let Some((program, args)) = command.split_first() else {
         return Err(String::from("no command"));
@@ -138,324 +129,128 @@ fn run_in(dir: &Path, command: &[&str]) -> Result<String, String> {
         .current_dir(dir)
         .output()
         .map_err(|error| format!("{}: {error}", command.join(" ")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(stdout)
     } else {
         Err(format!(
-            "{} in {}: {}",
+            "{} failed ({}): {}{}",
             command.join(" "),
-            dir.display(),
+            output.status,
+            stdout,
             String::from_utf8_lossy(&output.stderr).trim()
         ))
     }
 }
 
-fn show_unit(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
-    let id = arguments["id"]
+fn text_argument<'a>(arguments: &'a Value, name: &str, tool: &str) -> Result<&'a str, String> {
+    arguments[name]
         .as_str()
-        .ok_or("unit takes id, a unit's id such as readable/c-params")?;
-    run_in(&checkout_of(scope.workspace)?, &["just", "show", id])
+        .ok_or_else(|| format!("{tool} takes {name}"))
 }
 
-fn find_decisions(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
-    let words = arguments["words"]
-        .as_str()
-        .ok_or("decisions takes words, the words to look for")?;
-    let mut command = vec!["just", "decisions"];
-    command.extend(words.split_whitespace());
-    run_in(&checkout_of(scope.workspace)?, &command)
-}
-
-/// What a kind of task is checked with when its body doesn't say.
-struct Kind {
-    /// The files it may change.
-    may_change: &'static [&'static str],
-    /// `just pret-gate`'s arguments.
-    pret_gate: &'static [&'static str],
-    /// The games whose native route it must keep (`just native-route`).
-    routes: &'static [&'static str],
-}
-
-/// A readability rule: Emerald's leftovers fall, and both games' lifts
-/// build and route (every readable card's "Done when").
-const RULE: Kind = Kind {
-    may_change: &[
-        "crates/**",
-        "docs/**",
-        "memory/**",
-        "justfile",
-        "units/**",
-        "c/**",
-        "agb/**",
-    ],
-    pret_gate: &[],
-    routes: &["metroid", "emerald"],
-};
-
-/// A tool: what it measures is its own, so Emerald's leftovers must only
-/// not rise, and no route by default.
-const TOOLING: Kind = Kind {
-    may_change: &[
-        "crates/**",
-        "docs/**",
-        "memory/**",
-        "justfile",
-        "scripts/**",
-    ],
-    pret_gate: &["--need", "hold"],
-    routes: &[],
-};
-
-/// A game's native route check (`just native-route GAME NEED`).
-struct Route {
-    game: &'static str,
-    /// The lift build's `GBAA_GEN_NEED_GB`: GB it needs free beyond the
-    /// 3 GB `build-recompiled` keeps back.
-    gen_need_gib: u64,
-    minutes: i64,
-}
-
-/// Metroid: lift, three builds and the route in 6 minutes on quack
-/// (memory/metroid-native-route-run.md), its build within
-/// `build-recompiled`'s default need. Emerald: `just lift` 22 minutes on
-/// quack (memory/lift-cost-corpus.md), 34 plus a 7-minute play build and a
-/// 2-minute route on sparkle (memory/metroid-native-route-run.md), up to an
-/// hour with a queue (memory/emerald-native-route-run.md); its crate build
-/// peaks at about 7.1 GB, so GBAA_GEN_NEED_GB=7 (task 2's third attempt).
-const ROUTES: [Route; 2] = [
-    Route {
-        game: "metroid",
-        gen_need_gib: 4,
-        minutes: 20,
-    },
-    Route {
-        game: "emerald",
-        gen_need_gib: 7,
-        minutes: 90,
-    },
-];
-
-struct Unit {
-    id: String,
-    crates: Vec<String>,
-    pret_gate: Option<Vec<String>>,
-    routes: Vec<&'static Route>,
-}
-
-/// The unit a task's body names, `unit: <group>/<slug>`, and what its
-/// other lines change from its kind's checks: `crates: a b` (default
-/// codegen), `pret-gate: <its arguments>` or `pret-gate: none`, and
-/// `routes: emerald metroid` or `routes: none`.
-fn unit_of(body: &str, kind: &Kind) -> Result<Unit, String> {
-    let field = |name: &str| {
-        body.lines()
-            .find_map(|line| line.strip_prefix(name).map(|rest| rest.trim().to_owned()))
-    };
-    let words = |text: String| -> Vec<String> {
-        if text == "none" {
-            Vec::new()
-        } else {
-            text.split_whitespace().map(String::from).collect()
-        }
-    };
-    let id = field("unit:")
-        .ok_or("the task's body names no unit: its first line is `unit: <group>/<slug>`")?;
-    let crates = field("crates:")
-        .map(|list| list.split_whitespace().map(String::from).collect())
-        .unwrap_or_else(|| vec![String::from("codegen")]);
-    let pret_gate = match field("pret-gate:") {
-        Some(text) if text == "none" => None,
-        Some(text) => Some(words(text)),
-        None => Some(
-            kind.pret_gate
-                .iter()
-                .map(|word| (*word).to_owned())
-                .collect(),
-        ),
-    };
-    let games = field("routes:")
-        .map(words)
-        .unwrap_or_else(|| kind.routes.iter().map(|game| (*game).to_owned()).collect());
-    let mut routes = Vec::new();
-    for game in games {
-        let route = ROUTES
-            .iter()
-            .find(|route| route.game == game)
-            .ok_or_else(|| {
-                format!(
-                    "routes: names {game}, which has no native route check (there are {})",
-                    ROUTES.map(|route| route.game).join(", ")
-                )
-            })?;
-        routes.push(route);
+fn in_tree(workspace: &Path, relative: &str) -> Result<PathBuf, String> {
+    if Path::new(relative).is_absolute() || relative.split('/').any(|part| part == "..") {
+        return Err(format!(
+            "{relative} is not a path inside the work tree: give it relative to the work tree"
+        ));
     }
-    Ok(Unit {
-        id,
-        crates,
-        pret_gate,
-        routes,
-    })
+    Ok(workspace.join(relative))
 }
 
-fn check(name: &str, command: &[&str], minutes: i64, memory_gib: u64) -> RunCheck {
-    RunCheck {
-        name: name.to_owned(),
-        command: command.iter().map(|word| (*word).to_owned()).collect(),
-        time_limit: SignedDuration::from_mins(minutes),
-        memory_max: Some(memory_gib * GIB),
-        memory_needed: None,
-    }
-}
-
-/// A heavy check: started only when `needed_gib` is available beyond the
-/// harness's reserve, and run as a factory job, so gbaa's `{{cap}}` makes
-/// no scope of its own and the heavy tools count the job's cap as theirs
-/// (crates/analysis/src/cap.rs): what they hold stays in the job's cap and
-/// its peak. `build-recompiled` still builds in a scope of its own, sized
-/// from what is free.
-fn heavy(name: &str, command: &[&str], minutes: i64, memory_gib: u64, needed_gib: u64) -> RunCheck {
-    let mut words = vec!["env", "FACTORY_CAPPED_IN=wf2"];
-    words.extend(command);
-    RunCheck {
-        memory_needed: Some(needed_gib * GIB),
-        ..check(name, &words, minutes, memory_gib)
-    }
-}
-
-fn locked(cargo: &[&str]) -> Vec<String> {
-    ["scripts/build-lock", "cargo"]
-        .iter()
-        .chain(cargo)
-        .map(|word| (*word).to_owned())
-        .collect()
-}
-
-fn crate_checks(crates: &[String]) -> Vec<RunCheck> {
-    let mut packages = Vec::new();
-    for name in crates {
-        packages.push(String::from("-p"));
-        packages.push(name.clone());
-    }
-    let with = |head: &[&str], tail: &[&str]| -> Vec<String> {
-        let mut words: Vec<&str> = head.to_vec();
-        words.extend(packages.iter().map(String::as_str));
-        words.extend(tail);
-        locked(&words)
-    };
-    vec![
-        check("fmt", &["cargo", "fmt", "--check"], 5, 2),
-        RunCheck {
-            command: with(
-                &["clippy", "-q", "--all-targets"],
-                &["--", "-D", "warnings"],
-            ),
-            ..check("clippy", &[], 30, 8)
-        },
-        RunCheck {
-            command: with(&["test", "-q"], &[]),
-            ..check("tests", &[], 30, 8)
-        },
-    ]
-}
-
-/// `just pret-gate`: both games lifted afresh at HEAD (about 30 minutes),
-/// the base from its cache by commit or measured too (60), or longer while
-/// another lane measures that base under its lock. The lift's peak is
-/// Emerald's 3.0 GB with Metroid's beside it (memory/lift-cost-corpus.md);
-/// the cap is the clippy and tests checks', since it builds pret-score and
-/// codegen first.
-fn pret_gate_check(arguments: &[String]) -> RunCheck {
-    let mut command = vec!["just", "pret-gate"];
-    command.extend(arguments.iter().map(String::as_str));
-    heavy("pret-gate", &command, 90, 8, 4)
-}
-
-/// `just native-route GAME NEED`: the lift's build is the heavy part, in
-/// its own scope, and refuses to start below NEED + 3 GB free, which the
-/// harness's 3 GB reserve matches. In the job itself: the lift (Emerald's
-/// 3.0 GB), gbaa-recompile and route-check, whose recipes cap them at 8 GB;
-/// both games' routes in one job peaked at 4.3 GB
-/// (memory/metroid-native-route-run.md).
-fn route_check(route: &Route) -> RunCheck {
-    let need = route.gen_need_gib.to_string();
-    heavy(
-        &format!("{} route", route.game),
-        &["just", "native-route", route.game, &need],
-        route.minutes,
-        8,
-        route.gen_need_gib,
-    )
-}
-
-/// The checks a session may run, in the gate's order: cheap ones first,
-/// Metroid's 6-minute route before the 30-minute pret-gate, Emerald's route
-/// last.
-fn unit_checks(unit: &Unit) -> Vec<RunCheck> {
-    let mut checks = crate_checks(&unit.crates);
-    let (emerald, others): (Vec<&Route>, Vec<&Route>) = unit
-        .routes
-        .iter()
-        .partition(|route| route.game == "emerald");
-    checks.extend(others.into_iter().map(route_check));
-    if let Some(arguments) = &unit.pret_gate {
-        checks.push(pret_gate_check(arguments));
-    }
-    checks.extend(emerald.into_iter().map(route_check));
-    checks
-}
-
-/// The lander's checks on the rebased commit: `just check`, then pret-gate
-/// again, so the numbers are the rebased commit's. When the rebase left the
-/// commit as it was, the harness reuses the gate's pass of the same check
-/// on it, and pret-gate's own cache has that commit and its base anyway.
-/// `just check`'s generated builds refuse below 7 GB free
-/// (`build-recompiled`'s default need).
-fn landing_checks(unit: &Unit) -> Vec<Check> {
-    let mut landing = vec![Check::Run(RunCheck {
-        command: vec![String::from("just"), String::from("check")],
-        memory_needed: Some(4 * GIB),
-        ..check("just check", &[], 45, 14)
-    })];
-    if let Some(arguments) = &unit.pret_gate {
-        landing.push(Check::Run(pret_gate_check(arguments)));
-    }
-    landing
-}
-
-fn rule(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    work(cx, task, &RULE)
-}
-
-fn tooling(cx: &mut Cx<'_>, task: &Task) -> Result<Outcome, Stop> {
-    work(cx, task, &TOOLING)
-}
-
-fn work(cx: &mut Cx<'_>, task: &Task, kind: &Kind) -> Result<Outcome, Stop> {
-    let unit = unit_of(&task.body, kind).map_err(|why| Stop::GatherFailed {
-        name: String::from("card.md"),
-        why,
+fn show_lifted_function(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
+    let name = text_argument(arguments, "name", "lifted_function")?;
+    let lift = arguments["lift"].as_str().unwrap_or("out/lift-emerald");
+    refuse_held_out(lift)?;
+    let lift_src = in_tree(scope.workspace, lift)?.join("src");
+    let lifted = lifted_function(&read_sources(&lift_src, "rs")?, name).ok_or_else(|| {
+        format!(
+            "{lift} has no `pub fn {name}(`: lift Emerald first (the job `lift emerald`), or check the name against pret's"
+        )
     })?;
-    let may_run = unit_checks(&unit);
-    let mut gate = vec![Check::may_change(kind.may_change.iter().copied())?];
-    gate.extend(may_run.iter().cloned().map(Check::Run));
-    let landing = landing_checks(&unit);
+    let decomp = data_dir().join("src/pokeemerald/src");
+    let c = match read_sources(&decomp, "c") {
+        Ok(sources) => c_function(&sources, name).unwrap_or_else(|| {
+            format!(
+                "pret's C under {} has no definition of {name}\n",
+                decomp.display()
+            )
+        }),
+        Err(why) => format!("pret's C could not be read: {why}\n"),
+    };
+    Ok(format!("# The lift\n\n{lifted}\n# pret's C\n\n{c}"))
+}
+
+fn disassemble(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
+    let game = Game::parse(text_argument(arguments, "game", "disassemble")?)?;
+    let address = text_argument(arguments, "address", "disassemble")?;
+    let length = text_argument(arguments, "length", "disassemble")?;
+    let rom = roms_dir().join(game.rom());
+    let rom = rom.to_string_lossy();
+    let mut command = vec!["just", "dis", &rom, address, length];
+    if arguments["arm"].as_bool() == Some(true) {
+        command.push("--arm");
+    }
+    run_in(scope.workspace, &command)
+}
+
+fn view_image(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
+    let path = text_argument(arguments, "path", "view_image")?;
+    let max = arguments["max"].as_u64().unwrap_or(1568);
+    let from = in_tree(scope.workspace, path)?;
+    let stem = from
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| String::from("image"));
+    let to_dir = scope.workspace.join("out/view");
+    std::fs::create_dir_all(&to_dir)
+        .map_err(|error| format!("cannot create {}: {error}", to_dir.display()))?;
+    let to = to_dir.join(format!("{stem}-{max}.png"));
+    run_in(
+        scope.workspace,
+        &[
+            "magick",
+            &from.to_string_lossy(),
+            "-resize",
+            &format!("{max}x{max}>"),
+            &to.to_string_lossy(),
+        ],
+    )?;
+    Ok(format!("Read {} instead of {path}.", to.display()))
+}
+
+fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let rule: Rule = unit.payload()?;
+    let may_run = unit_checks(&rule);
+    let gate: Vec<Check> = may_run.iter().cloned().map(Check::Run).collect();
+    let landing = landing_checks(&rule);
+    let roms = roms_dir();
+    let may_start = [Game::Emerald, Game::Metroid]
+        .into_iter()
+        .map(|game| lift_job(game, &roms))
+        .collect::<Vec<_>>();
     let workspace = cx.workspace()?;
-    let card = cx.gather(&workspace, "card.md", |workspace| {
-        let checkout = checkout_of(&workspace.path)?;
-        let shown = run_in(&checkout, &["just", "show", &unit.id])?;
-        Ok::<_, String>(format!("# The unit\n\n```\n{shown}```\n"))
-    })?;
-    let rules = cx.gather(&workspace, "factory.md", |workspace| {
-        let recipes = run_in(&workspace.path, &["just", "--list"])?;
-        let games = std::fs::read_to_string(workspace.path.join(GAMES))
-            .map_err(|error| format!("{GAMES}: {error}"))?;
+    let card = cx.gather(&workspace, "card.md", |_| {
         Ok::<_, String>(format!(
-            "{RULES}\n# The games pret-score scores ({GAMES})\n\n```\n{}```\n\n# The recipes a unit uses (of `just --list`)\n\n```\n{}```\n",
-            games_table(&games),
-            unit_recipes(&recipes)
+            "# {}\n\n{}\n\n# What the gate runs\n\n{}\n",
+            unit.title,
+            unit.body,
+            may_run
+                .iter()
+                .map(|check| format!("- {}: `{}`", check.name, check.command.join(" ")))
+                .collect::<Vec<_>>()
+                .join("\n")
         ))
     })?;
-    let read_first = vec![card, rules];
+    let games = cx.gather(&workspace, "games.md", |workspace| {
+        let toml = std::fs::read_to_string(workspace.path.join(GAMES))
+            .map_err(|error| format!("{GAMES}: {error}"))?;
+        Ok::<_, String>(format!(
+            "# The games ({GAMES})\n\nROMs are in {}.\n\n```toml\n{toml}```\n",
+            roms.display()
+        ))
+    })?;
+    let read_first = vec![card, games];
     let mut feedback = match cx.previous_refusal()? {
         Some(previous) => refused(&previous),
         None => match cx.previous_attempt()? {
@@ -463,29 +258,33 @@ fn work(cx: &mut Cx<'_>, task: &Task, kind: &Kind) -> Result<Outcome, Stop> {
             None => String::new(),
         },
     };
+    let mut continues = None;
     for _ in 0..ROUNDS {
         let ask = Ask {
             prompt: format!(
-                "Work gbaa's unit {} ({}). Its card is in card.md and how to work it in factory.md: read them first. The gate checks it with: {}.{feedback}",
-                task.title,
-                unit.id,
-                may_run
-                    .iter()
-                    .map(|check| check.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "Work gbaa's unit \"{}\". card.md says what it is and what the gate runs; games.md where each game's ROM, lift and names are. The ground rules say how to work it here.{feedback}",
+                unit.title
             ),
             time_limit: SignedDuration::from_mins(150),
-            memory_max: Some(16 * GIB),
+            memory_max: Some(16 * gbaa_factory::GIB),
             memory_needed: None,
+            slots: Vec::new(),
             may_run: may_run.clone(),
+            may_start: may_start.clone(),
             read_first: read_first.clone(),
+            worker: None,
+            continues: continues.take(),
+            silent_after: None,
         };
-        let candidate = match cx.session(&workspace, &ask)? {
-            Said::Done { candidate, .. } => candidate,
-            Said::Cant { why } => return Ok(Outcome::Cant { why }),
-            Said::Needs { question } => return Ok(Outcome::Needs { question }),
-            Said::HandsBack { why } => return Ok(Outcome::HandedBack { why }),
+        let (candidate, session) = match cx.session_until_settled(&workspace, &ask, 3)? {
+            Said::Done {
+                candidate, session, ..
+            } => (candidate, session),
+            Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
+            Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
+            Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
+                return Ok(Outcome::HandedBack { why });
+            }
             Said::Silent => {
                 return Ok(Outcome::HandedBack {
                     why: String::from("the session ended without submitting"),
@@ -493,11 +292,26 @@ fn work(cx: &mut Cx<'_>, task: &Task, kind: &Kind) -> Result<Outcome, Stop> {
             }
             Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
         };
+        continues = Some(session);
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
-                return Ok(Outcome::HandedOff(
-                    cx.hand_off(&workspace, checked, &landing)?,
-                ));
+                match cx.review(&workspace, &candidate, &review_ask(unit))? {
+                    Reviewed::Pass { .. } => {
+                        return Ok(Outcome::HandedOff(
+                            cx.hand_off(&workspace, checked, &landing)?,
+                        ));
+                    }
+                    Reviewed::Fix { findings } => {
+                        feedback = format!(
+                            "\n\nYour work passed the gate, and then a reviewer read the change and asks for these fixes:\n{findings}\nFix what is real, say in your report why you left any, and submit again."
+                        );
+                    }
+                    Reviewed::NoVerdict { why } => {
+                        return Ok(Outcome::HandedBack {
+                            why: format!("the review gave no verdict: {why}"),
+                        });
+                    }
+                }
             }
             Verdict::Fail(findings) => feedback = failed(&findings),
             Verdict::NoVerdict { check, why } => {
@@ -508,68 +322,78 @@ fn work(cx: &mut Cx<'_>, task: &Task, kind: &Kind) -> Result<Outcome, Stop> {
         }
     }
     Ok(Outcome::Needs {
-        question: format!("{ROUNDS} rounds did not pass the gate"),
+        question: format!(
+            "\"{}\" did not pass the gate and the review in {ROUNDS} rounds. Its work is kept on its branch; the last round's findings are in its log.",
+            unit.title
+        ),
     })
 }
 
-const GAMES: &str = "crates/pret-score/games.toml";
-
-/// games.toml's games, a line each with what sessions went to it for: the
-/// ROM's file name, the lift's folder, the holes and names files.
-fn games_table(toml: &str) -> String {
-    let mut table = String::new();
-    let mut game: Vec<(String, String)> = Vec::new();
-    let mut flush = |game: &mut Vec<(String, String)>| {
-        let field = |key: &str| {
-            game.iter()
-                .find(|(name, _)| name == key)
-                .map_or("", |(_, value)| value.as_str())
-                .to_owned()
-        };
-        if !game.is_empty() {
-            table.push_str(&format!(
-                "{}: rom \"{}\" (in ~/ROMs/gba), lift {}, holes {}, names $GBAA_DATA/{}\n",
-                field("name"),
-                field("rom"),
-                field("lift"),
-                field("holes"),
-                field("map")
-            ));
-        }
-        game.clear();
-    };
-    for line in toml.lines() {
-        if line.trim() == "[[game]]" {
-            flush(&mut game);
-        } else if let Some((key, value)) = line.split_once('=')
-            && !line.trim_start().starts_with('#')
-        {
-            let value = value.trim().trim_matches('"');
-            game.push((key.trim().to_owned(), value.to_owned()));
-        }
+fn review_ask(unit: &Unit) -> ReviewAsk {
+    ReviewAsk {
+        prompt: format!(
+            "Review a change to gbaa, a GBA recompiler and lifter, for the unit below. It has passed its checks (fmt, clippy, tests, the pret-score gate and the native routes it names); judge what they cannot: bugs, a case the change gets wrong that no check covers, and overfitting. The readable work's rules are general lifter rules: a rule written for one Emerald function, or one that matches Emerald's names or addresses, is overfitting (docs/factory.md, Goal). A check, bar or golden changed to make the change pass is a fix to ask for.\n\n# The unit\n\n{}\n\n{}",
+            unit.title, unit.body
+        ),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(30),
+        worker: None,
     }
-    flush(&mut game);
-    table
 }
 
-/// `just --list`'s lines for [`RECIPES`] only.
-fn unit_recipes(list: &str) -> String {
-    list.lines()
-        .filter(|line| {
-            line.split_whitespace()
-                .next()
-                .is_some_and(|name| RECIPES.contains(&name))
+fn measure(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace_at_tip()?;
+    let measured = cx.measure(&workspace, &[pret_score_ci()])?;
+    let said: Vec<String> = measured
+        .iter()
+        .map(|one| {
+            let verdict = match &one.judged {
+                Judged::Pass => String::from("measured"),
+                Judged::Fail { why, .. } => format!("failed ({why})"),
+                Judged::NoVerdict { why } => format!("no verdict ({why})"),
+            };
+            let tail = one.output_tail.as_deref().unwrap_or("");
+            format!("{} {verdict} at {}\n{tail}", one.check, one.commit)
         })
-        .map(|line| format!("{line}\n"))
-        .collect()
+        .collect();
+    Ok(Outcome::Finished {
+        note: said.join("\n"),
+    })
 }
 
-/// How the last attempt ended and where its work is, for a task with no
-/// refused candidate (that one's refusal says it).
+fn file_nightly_measure(hand: &mut Hand<'_>) -> Result<(), String> {
+    let now = hand.now();
+    let day = now.strftime("%Y-%m-%d").to_string();
+    let key = format!("pret-score {day}");
+    let units = hand
+        .tracker()
+        .list(None)
+        .map_err(|error| error.to_string())?;
+    if units.iter().any(|unit| {
+        unit.kind == MEASURE && !matches!(unit.state, UnitState::Done | UnitState::Dropped)
+    }) {
+        return Ok(());
+    }
+    hand.tracker()
+        .ensure(
+            &key,
+            &NewUnit {
+                title: &format!("Measure pret-score on main ({day})"),
+                body: "Lift Emerald and Metroid afresh at main's tip and score them against pret (`just pret-score-ci`).",
+                kind: MEASURE,
+                priority: -10,
+                ..NewUnit::default()
+            },
+            now,
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 fn left_before(previous: &PreviousAttempt) -> String {
     let ended = match previous.said {
         "done" => "submitted done",
-        "hands_back" => "handed the task back",
+        "hands_back" => "handed the unit back",
         "needs" => "asked the owner",
         "cant" => "said it can't be done",
         "silent" => "ended without submitting",
@@ -585,15 +409,9 @@ fn left_before(previous: &PreviousAttempt) -> String {
     } else {
         feedback.push_str(&format!(", saying:\n\n{}\n", quoted(previous.text.trim())));
     }
-    let kept = previous.kept.as_deref().map_or_else(String::new, |commit| {
-        format!(
-            " (its work was kept as {})",
-            &commit[..commit.len().min(12)]
-        )
-    });
-    feedback.push_str(&format!(
-        "\nThis branch holds what earlier attempts' work was kept{kept}: `git log origin/main..HEAD` lists it (nothing listed: none was) and `git diff origin/main...HEAD` shows it. Start from it: check what the text above says against the code, and measure again, since numbers from before don't count."
-    ));
+    feedback.push_str(
+        "\nThis branch holds what earlier attempts' work was kept: `git log origin/main..HEAD` lists it and `git diff origin/main...HEAD` shows it. Start from it: check what the text above says against the code, and measure again, since numbers from before don't count.",
+    );
     feedback
 }
 
@@ -632,140 +450,4 @@ fn failed(findings: &Findings) -> String {
         "\n\nYour last submit did not pass the gate: the check {} failed ({}):\n{}\nThe work tree still holds your work: fix it and submit again.",
         findings.check, findings.why, findings.output_tail
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn games_table_has_each_games_rom_and_lift() {
-        let toml = "# a comment = no\n[[game]]\nname = \"emerald\"\nlift = \"out/lift-emerald\"\nmap = \"names/e.toml\"\nrom = \"E.gba\"\nholes = \"mods/emerald/holes.toml\"\n\n[[game]]\nname = \"metroid\"\nrom = \"M.gba\"\n";
-        assert_eq!(
-            games_table(toml),
-            "emerald: rom \"E.gba\" (in ~/ROMs/gba), lift out/lift-emerald, holes mods/emerald/holes.toml, names $GBAA_DATA/names/e.toml\n\
-             metroid: rom \"M.gba\" (in ~/ROMs/gba), lift , holes , names $GBAA_DATA/\n"
-        );
-    }
-
-    #[test]
-    fn unit_recipes_keeps_only_the_listed_ones() {
-        let list = "Available recipes:\n    lift rom out=\"\" *flags # Lifts\n    lift-mod-run x # no\n    # emerald-tas # no\n    pret-score *args # scores\n";
-        assert_eq!(
-            unit_recipes(list),
-            "    lift rom out=\"\" *flags # Lifts\n    pret-score *args # scores\n"
-        );
-    }
-
-    fn names(checks: &[RunCheck]) -> Vec<&str> {
-        checks.iter().map(|check| check.name.as_str()).collect()
-    }
-
-    #[test]
-    fn a_rule_falls_over_every_kind_and_keeps_both_routes() {
-        let unit = unit_of("unit: readable/x\n", &RULE).unwrap();
-        assert_eq!(unit.crates, ["codegen"]);
-        assert_eq!(unit.pret_gate, Some(Vec::new()));
-        let checks = unit_checks(&unit);
-        assert_eq!(
-            names(&checks),
-            [
-                "fmt",
-                "clippy",
-                "tests",
-                "metroid route",
-                "pret-gate",
-                "emerald route"
-            ]
-        );
-        let emerald = &checks[5];
-        assert_eq!(
-            emerald.command,
-            [
-                "env",
-                "FACTORY_CAPPED_IN=wf2",
-                "just",
-                "native-route",
-                "emerald",
-                "7"
-            ]
-        );
-        assert_eq!(emerald.memory_needed, Some(7 * GIB));
-        assert_eq!(checks[4].command[2..], ["just", "pret-gate"]);
-    }
-
-    #[test]
-    fn a_tool_holds_emerald_and_routes_nothing() {
-        let unit = unit_of("unit: tools/x\ncrates: pret-score\n", &TOOLING).unwrap();
-        let checks = unit_checks(&unit);
-        assert_eq!(names(&checks), ["fmt", "clippy", "tests", "pret-gate"]);
-        assert_eq!(
-            checks[3].command[2..],
-            ["just", "pret-gate", "--need", "hold"]
-        );
-    }
-
-    #[test]
-    fn the_body_names_its_measure_and_routes() {
-        let body =
-            "unit: readable/x\npret-gate: --kind labels --kind compiler_shapes\nroutes: metroid\n";
-        let checks = unit_checks(&unit_of(body, &RULE).unwrap());
-        assert_eq!(
-            names(&checks),
-            ["fmt", "clippy", "tests", "metroid route", "pret-gate"]
-        );
-        assert_eq!(
-            checks[4].command[2..],
-            [
-                "just",
-                "pret-gate",
-                "--kind",
-                "labels",
-                "--kind",
-                "compiler_shapes"
-            ]
-        );
-        let none = unit_of("unit: readable/x\npret-gate: none\nroutes: none\n", &RULE).unwrap();
-        assert_eq!(names(&unit_checks(&none)), ["fmt", "clippy", "tests"]);
-        assert_eq!(landing_checks(&none).len(), 1);
-        assert!(unit_of("unit: readable/x\nroutes: kirby\n", &RULE).is_err());
-        assert!(unit_of("crates: codegen\n", &RULE).is_err());
-    }
-
-    #[test]
-    fn the_landing_runs_the_gates_pret_gate_as_it_is() {
-        let unit = unit_of("unit: readable/x\npret-gate: --kind sp_arith\n", &RULE).unwrap();
-        let gate = unit_checks(&unit);
-        let at_gate = gate.iter().find(|check| check.name == "pret-gate").unwrap();
-        let Some(Check::Run(at_landing)) = landing_checks(&unit).pop() else {
-            panic!("no pret-gate at landing");
-        };
-        assert_eq!(
-            (&at_landing.name, &at_landing.command),
-            (&at_gate.name, &at_gate.command)
-        );
-    }
-
-    #[test]
-    fn the_next_attempt_hears_how_the_last_ended_and_where_its_work_is() {
-        let previous = PreviousAttempt {
-            attempt: 3,
-            said: "hands_back",
-            text: String::from("The code is written.\n\nEmerald's route is left."),
-            kept: Some(String::from("0123456789abcdef0123")),
-        };
-        let told = left_before(&previous);
-        assert!(told.contains("attempt 3 handed the task back, saying:\n\n> The code is written.\n>\n> Emerald's route is left.\n"));
-        assert!(told.contains("kept as 0123456789ab"));
-        assert!(told.contains("`git diff origin/main...HEAD`"));
-        let silent = PreviousAttempt {
-            said: "silent",
-            text: String::new(),
-            kept: None,
-            ..previous
-        };
-        assert!(
-            left_before(&silent).contains("attempt 3 ended without submitting.\nThis branch holds")
-        );
-    }
 }

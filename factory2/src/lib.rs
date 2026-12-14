@@ -1,0 +1,452 @@
+//! gbaa's factory on wfactory 2: what a unit's payload says, the checks it
+//! makes of it, and the pieces of the session tools that read the repo.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use wf::{Check, Run, RunCheck, SignedDuration};
+
+pub const GIB: u64 = 1 << 30;
+
+/// A unit's payload: which crates it changes, what the pret-score gate
+/// asks of Emerald, and which games' native routes must keep passing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    /// The crates whose fmt, clippy and tests the gate runs.
+    pub crates: Vec<String>,
+    /// `just pret-gate`'s demand on Emerald, or none for a unit that
+    /// changes nothing pret-score reads.
+    pub pret_gate: Option<PretGate>,
+    /// The games whose native route (`just native-route`) the gate runs.
+    pub routes: Vec<Game>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PretGate {
+    pub need: Need,
+    /// The leftover kinds measured (pret-gate's `--kind`); empty: all.
+    #[serde(default)]
+    pub kinds: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Need {
+    /// Emerald's count must fall: a readability rule.
+    Fall,
+    /// Emerald's count must not rise: a tool or a fix beside the rules.
+    Hold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Game {
+    Metroid,
+    Emerald,
+}
+
+impl Game {
+    pub fn name(self) -> &'static str {
+        match self {
+            Game::Metroid => "metroid",
+            Game::Emerald => "emerald",
+        }
+    }
+
+    /// The ROM's file name in the ROM folder (crates/pret-score/games.toml).
+    pub fn rom(self) -> &'static str {
+        match self {
+            Game::Metroid => "Metroid - Zero Mission (USA).gba",
+            Game::Emerald => "Pokemon - Emerald Version.gba",
+        }
+    }
+
+    /// `GBAA_GEN_NEED_GB` for its lift's build: GB it needs free beyond the
+    /// 3 GB `build-recompiled` keeps back. Emerald's crate build peaks at
+    /// about 7.1 GB.
+    fn gen_need_gib(self) -> u64 {
+        match self {
+            Game::Metroid => 4,
+            Game::Emerald => 7,
+        }
+    }
+
+    /// Metroid's route: 6 minutes on quack. Emerald's: lift 22 minutes,
+    /// play build 7, route 2, up to an hour behind a queue.
+    fn route_minutes(self) -> i64 {
+        match self {
+            Game::Metroid => 20,
+            Game::Emerald => 90,
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Game, String> {
+        match text {
+            "metroid" => Ok(Game::Metroid),
+            "emerald" => Ok(Game::Emerald),
+            other => Err(format!(
+                "no game {other:?}: gbaa's factory knows emerald and metroid"
+            )),
+        }
+    }
+}
+
+pub fn check(name: &str, command: &[&str], minutes: i64, memory_gib: u64) -> RunCheck {
+    RunCheck {
+        name: name.to_owned(),
+        command: command.iter().map(|word| (*word).to_owned()).collect(),
+        time_limit: SignedDuration::from_mins(minutes),
+        memory_max: Some(memory_gib * GIB),
+        memory_needed: None,
+        slots: Vec::new(),
+        keyed: None,
+    }
+}
+
+/// A check that waits for `needed_gib` free and holds one of the machine's
+/// `heavy` slots (`~/.config/wf/machine.toml` says how many).
+fn heavy(name: &str, command: &[&str], minutes: i64, memory_gib: u64, needed_gib: u64) -> RunCheck {
+    RunCheck {
+        memory_needed: Some(needed_gib * GIB),
+        slots: vec![String::from("heavy")],
+        ..check(name, command, minutes, memory_gib)
+    }
+}
+
+fn locked(cargo: &[&str], packages: &[String]) -> Vec<String> {
+    let mut words: Vec<String> = ["scripts/build-lock", "cargo"]
+        .iter()
+        .chain(cargo)
+        .map(|word| (*word).to_owned())
+        .collect();
+    for name in packages {
+        words.push(String::from("-p"));
+        words.push(name.clone());
+    }
+    words
+}
+
+pub fn crate_checks(crates: &[String]) -> Vec<RunCheck> {
+    let mut clippy = locked(&["clippy", "-q", "--all-targets"], crates);
+    clippy.extend(["--", "-D", "warnings"].map(String::from));
+    vec![
+        check("fmt", &["cargo", "fmt", "--check"], 5, 2),
+        RunCheck {
+            command: clippy,
+            ..check("clippy", &[], 30, 8)
+        },
+        RunCheck {
+            command: locked(&["test", "-q"], crates),
+            ..check("tests", &[], 30, 8)
+        },
+    ]
+}
+
+/// `just lift-metrics`: the lift's metrics against lift-check.toml's bars,
+/// nothing built, about 15 s. The lane sessions ran it 964 times by hand.
+pub fn lift_metrics() -> RunCheck {
+    check("lift-metrics", &["just", "lift-metrics"], 10, 4)
+}
+
+/// `just pret-gate`: both games lifted afresh at HEAD (about 30 minutes),
+/// the base from its cache by commit or measured too (60).
+pub fn pret_gate_check(gate: &PretGate) -> RunCheck {
+    let mut command = vec!["just", "pret-gate", "--need"];
+    command.push(match gate.need {
+        Need::Fall => "fall",
+        Need::Hold => "hold",
+    });
+    for kind in &gate.kinds {
+        command.push("--kind");
+        command.push(kind);
+    }
+    heavy("pret-gate", &command, 90, 8, 4)
+}
+
+pub fn route_check(game: Game) -> RunCheck {
+    let need = game.gen_need_gib().to_string();
+    heavy(
+        &format!("{} route", game.name()),
+        &["just", "native-route", game.name(), &need],
+        game.route_minutes(),
+        8,
+        game.gen_need_gib() + 3,
+    )
+}
+
+/// The checks a session may run and the gate runs, cheap ones first:
+/// Metroid's 6-minute route before the 30-minute pret-gate, Emerald's
+/// route last.
+pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
+    let mut checks = crate_checks(&rule.crates);
+    if rule.crates.iter().any(|name| name == "codegen") {
+        checks.push(lift_metrics());
+    }
+    if rule.routes.contains(&Game::Metroid) {
+        checks.push(route_check(Game::Metroid));
+    }
+    if let Some(gate) = &rule.pret_gate {
+        checks.push(pret_gate_check(gate));
+    }
+    if rule.routes.contains(&Game::Emerald) {
+        checks.push(route_check(Game::Emerald));
+    }
+    checks
+}
+
+/// The lander's checks on the rebased commit: `just check`, then pret-gate
+/// again, so its numbers are the rebased commit's.
+pub fn landing_checks(rule: &Rule) -> Vec<Check> {
+    let mut landing = vec![Check::Run(RunCheck {
+        memory_needed: Some(7 * GIB),
+        slots: vec![String::from("heavy")],
+        ..check("just check", &["just", "check"], 45, 14)
+    })];
+    if let Some(gate) = &rule.pret_gate {
+        landing.push(Check::Run(pret_gate_check(gate)));
+    }
+    landing
+}
+
+/// A lift a session starts and works on beside: `just lift` into
+/// out/lift-<game>, which `just pret-score` then reads in seconds.
+pub fn lift_job(game: Game, roms: &Path) -> Run {
+    let rom = roms.join(game.rom());
+    Run {
+        name: format!("lift {}", game.name()),
+        command: vec![
+            String::from("just"),
+            String::from("lift"),
+            rom.to_string_lossy().into_owned(),
+            format!("out/lift-{}", game.name()),
+        ],
+        time_limit: SignedDuration::from_mins(game.route_minutes()),
+        memory_max: Some(16 * GIB),
+        memory_needed: Some((game.gen_need_gib() + 3) * GIB),
+        slots: vec![String::from("heavy")],
+    }
+}
+
+/// The pret-score measure of the branch's tip: both games lifted afresh
+/// and scored (`just pret-score-ci`), about 30 minutes.
+pub fn pret_score_ci() -> RunCheck {
+    heavy("pret-score", &["just", "pret-score-ci"], 60, 8, 4)
+}
+
+pub fn roms_dir() -> PathBuf {
+    std::env::var_os("GBAA_ROMS")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join("ROMs/gba")))
+        .unwrap_or_else(|| PathBuf::from("ROMs/gba"))
+}
+
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("GBAA_DATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share/gbaa")))
+        .unwrap_or_else(|| PathBuf::from(".local/share/gbaa"))
+}
+
+/// One function from a lift's `src/*.rs`, from its `pub fn NAME(` line to
+/// the `}` that closes it at column 0.
+pub fn lifted_function(sources: &[(String, String)], name: &str) -> Option<String> {
+    let head = format!("pub fn {name}(");
+    sources
+        .iter()
+        .find_map(|(file, text)| block_from(text, |line| line.starts_with(&head), file))
+}
+
+/// One function's definition from C sources: a line at column 0 that names
+/// it before its `(` and is not a declaration, to the `}` at column 0.
+pub fn c_function(sources: &[(String, String)], name: &str) -> Option<String> {
+    let starts = |line: &str| {
+        !line.starts_with([' ', '\t', '#', '/', '*'])
+            && !line.trim_end().ends_with(';')
+            && line.split('(').next().is_some_and(|before| {
+                before
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(|word| word == name)
+            })
+    };
+    sources
+        .iter()
+        .find_map(|(file, text)| block_from(text, starts, file))
+}
+
+fn block_from(text: &str, starts: impl Fn(&str) -> bool, file: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let first = lines.iter().position(|line| starts(line))?;
+    let last = lines[first..]
+        .iter()
+        .position(|line| *line == "}")
+        .map(|n| first + n)?;
+    Some(format!(
+        "{file}:{}\n{}\n",
+        first + 1,
+        lines[first..=last].join("\n")
+    ))
+}
+
+/// Every file under `dir` with this extension, path and text, sorted by
+/// path.
+pub fn read_sources(dir: &Path, extension: &str) -> Result<Vec<(String, String)>, String> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(here) = stack.pop() {
+        let entries = std::fs::read_dir(&here)
+            .map_err(|error| format!("cannot read {}: {error}", here.display()))?;
+        for entry in entries {
+            let path = entry
+                .map_err(|error| format!("cannot read {}: {error}", here.display()))?
+                .path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == extension) {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+                found.push((path.to_string_lossy().into_owned(), text));
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Metroid is held out of the readable work: its functions are scored,
+/// never read while a rule is designed (decision of 2026-11-28).
+pub fn refuse_held_out(lift: &str) -> Result<(), String> {
+    if lift.to_lowercase().contains("metroid") {
+        return Err(String::from(
+            "Metroid is held out: its lift is scored by pret-score, never read while designing a rule (docs/factory.md, Goal). Read Emerald's functions instead.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(checks: &[RunCheck]) -> Vec<&str> {
+        checks.iter().map(|check| check.name.as_str()).collect()
+    }
+
+    fn rule() -> Rule {
+        Rule {
+            crates: vec![String::from("codegen")],
+            pret_gate: Some(PretGate {
+                need: Need::Fall,
+                kinds: vec![String::from("sp_arith")],
+            }),
+            routes: vec![Game::Emerald, Game::Metroid],
+        }
+    }
+
+    #[test]
+    fn a_rule_runs_cheap_checks_first_and_emeralds_route_last() {
+        let checks = unit_checks(&rule());
+        assert_eq!(
+            names(&checks),
+            [
+                "fmt",
+                "clippy",
+                "tests",
+                "lift-metrics",
+                "metroid route",
+                "pret-gate",
+                "emerald route"
+            ]
+        );
+        assert_eq!(
+            checks[5].command,
+            ["just", "pret-gate", "--need", "fall", "--kind", "sp_arith"]
+        );
+        assert_eq!(checks[6].command, ["just", "native-route", "emerald", "7"]);
+        assert_eq!(checks[6].memory_needed, Some(10 * GIB));
+        assert_eq!(checks[6].slots, ["heavy"]);
+    }
+
+    #[test]
+    fn a_tool_outside_codegen_runs_no_lift_metrics_and_no_route() {
+        let tool = Rule {
+            crates: vec![String::from("pret-score")],
+            pret_gate: Some(PretGate {
+                need: Need::Hold,
+                kinds: Vec::new(),
+            }),
+            routes: Vec::new(),
+        };
+        let checks = unit_checks(&tool);
+        assert_eq!(names(&checks), ["fmt", "clippy", "tests", "pret-gate"]);
+        assert_eq!(
+            checks[1].command,
+            [
+                "scripts/build-lock",
+                "cargo",
+                "clippy",
+                "-q",
+                "--all-targets",
+                "-p",
+                "pret-score",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+        assert_eq!(landing_checks(&tool).len(), 2);
+    }
+
+    #[test]
+    fn the_payload_reads_as_json_and_refuses_a_field_it_does_not_know() {
+        let read: Rule = serde_json::from_value(serde_json::json!({
+            "crates": ["codegen"],
+            "pret_gate": {"need": "fall", "kinds": ["sp_arith"]},
+            "routes": ["emerald", "metroid"]
+        }))
+        .unwrap();
+        assert_eq!(read, rule());
+        assert!(
+            serde_json::from_value::<Rule>(serde_json::json!({
+                "crates": [], "pret_gate": null, "routes": [], "unit": "readable/x"
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_function_comes_out_of_a_lift_whole() {
+        let lift = vec![(
+            String::from("out/lift-emerald/src/a.rs"),
+            String::from(
+                "pub fn Other(g: &mut G) {\n}\npub fn AnimateSprites(g: &mut G) {\n    let a = 1;\n    if a {\n    }\n}\npub fn Next() {\n}\n",
+            ),
+        )];
+        assert_eq!(
+            lifted_function(&lift, "AnimateSprites").unwrap(),
+            "out/lift-emerald/src/a.rs:3\npub fn AnimateSprites(g: &mut G) {\n    let a = 1;\n    if a {\n    }\n}\n"
+        );
+        assert!(lifted_function(&lift, "Animate").is_none());
+    }
+
+    #[test]
+    fn a_c_definition_is_found_and_its_declaration_skipped() {
+        let c = vec![(
+            String::from("src/sprite.c"),
+            String::from(
+                "void AnimateSprites(void);\nstatic void AnimateSpritesX(void)\n{\n}\nvoid AnimateSprites(void)\n{\n    u8 i;\n}\n",
+            ),
+        )];
+        assert_eq!(
+            c_function(&c, "AnimateSprites").unwrap(),
+            "src/sprite.c:5\nvoid AnimateSprites(void)\n{\n    u8 i;\n}\n"
+        );
+    }
+
+    #[test]
+    fn metroids_lift_is_refused_by_name() {
+        assert!(refuse_held_out("out/lift-metroid").is_err());
+        assert!(refuse_held_out("out/lift-emerald-b").is_ok());
+    }
+}

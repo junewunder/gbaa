@@ -8,4 +8,8 @@ publish = false
 [workspace]
 
 [dependencies]
-wf = { git = "https://github.com/junewunder/wfactory", rev = "c246b8e" }
+serde = { version = "1", features = ["derive"] }
+wf = { git = "https://github.com/junewunder/wfactory", rev = "019f8c6" }
+
+[dev-dependencies]
+serde_json = "1"
