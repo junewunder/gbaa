@@ -12,7 +12,7 @@ DIR holds audio-{interp,recompiled}.{txt,fifo,log} from gbaa-desktop's
   differing record and its offset from the last buffer swap before it (a
   timer IRQ in the FIFO clock's cascade chain) and from the last FIFO DMA
   restart. Within one sample of a swap is a decision-11 timing question for
-  the overseer.
+  june.
 """
 
 import re

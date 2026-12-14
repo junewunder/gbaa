@@ -2,8 +2,9 @@
 
 Settled one at a time with june. Each entry: the decision, the alternatives,
 why, the cost, and what would change our minds. How each one is built is in
-the module docs of the code it names; later judgement calls are the
-tracker's (`just tracker decisions`).
+the module docs of the code it names; the smaller judgement calls
+wfactory 1 made are in its archived tracker (`docs/factory.md`, last
+section).
 
 ## 1. Static recompilation
 

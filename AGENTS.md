@@ -17,8 +17,8 @@ tracked may hold:
 
 - Game-derived code: translated functions, mod copies, hand ports,
   snapshots of output on a real game. It goes in `mods/<game>/`, which is
-  gitignored and its own private repo (lane clones link it in through
-  `factory/lane-setup`). Short quotes of a few instructions in a doc are
+  gitignored and its own private repo (the harness links it into each
+  lane's work tree). Short quotes of a few instructions in a doc are
   fine; whole functions aren't.
 - Machine facts: hostnames' tailnet domain, IPs, accounts, the NAS, where
   ROMs come from. They go in `docs/machines.private.md` (gitignored).
@@ -75,8 +75,9 @@ its own prototypes over the names files' (a game's: `mods/<game>/protos.toml`). 
   <args>` (`up`, `down`, `status`, `tracker`, …). It never runs `just`: its
   checks are its own commands (`gbaa check`, `gbaa lift`, …), and a change
   to a recipe they mirror belongs in `harness/src/commands.rs` too.
-- `docs/factory.md`'s Goal and oracle hold the readable work's rules. Its
-  tracker and loop, `factory/` and the `just fleet`/`status`/`next` recipes
-  are wfactory 1's, retired until #18 removes them. Machines: `docs/machines.md`.
+- `docs/factory.md`'s Goal and oracle hold the readable work's rules;
+  wfactory 1's tracker is archived on the `tracker-state` branch (its last
+  section). Machines: `docs/machines.md`. Facts that cost real time to
+  find go in `memory/` (`gbaa memory` rebuilds its index).
 - Talk to the owner in titles, never bare IDs: what a unit is first, the ID after in
   parentheses.

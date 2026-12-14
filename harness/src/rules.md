@@ -1,12 +1,12 @@
 # Working in gbaa
 
-AGENTS.md holds the repo's rules, and `docs/factory.md`'s Goal and oracle sections hold the readable work's: Emerald's lift is judged against pret's C, and Metroid is held out (scored, never read while designing a rule). Settled design is in `docs/decisions.md`: grep it when you touch a choice made before.
+AGENTS.md holds the repo's rules, and `docs/factory.md`'s Goal and oracle sections hold the readable work's: Emerald's lift is judged against pret's C, and Metroid is held out (scored, never read while designing a rule). Settled design is in `docs/decisions.md`: grep it when you touch a choice made before. `memory/MEMORY.md` indexes facts that cost earlier sessions real time to find: read the ones your work touches.
 
 ## Long and heavy runs
 
 - **`gbaa` is the factory's own command.** `gbaa check`, `lift`, `native-route`, `pret-gate`, `pret-score`, `pret-score-ci` and `lift-metrics` do what the justfile's recipes of those names do, under the build lock and the memory cap; `gbaa --help` lists them.
 - **A lift is a job**: `start_job` by name (`lift emerald` takes about 20 minutes, `lift metroid` a minute or two) and `job` says how it goes, while you work on beside it. A session june started can start `check`, the routes, `pret-gate` and `pret-score` that way too. Jobs wait their turn for the machine's memory, which lanes may be using. Once a lift has ended, `gbaa pret-score --only emerald` scores it in seconds.
-- **Never `just long`, `just capped`, `just heavy`, `just until`, `sleep` or a background Bash job**: a wait belongs to the harness.
+- **Never `just capped`, `gbaa job start`, `sleep` or a background Bash job**: your session is under one memory cap already, and a wait belongs to the harness.
 - **By hand in Bash**, keep a command under ten minutes. `gbaa lift-metrics` (15 s) is fine.
 - **The machine's memory is the harness's to share out.** Start heavy work as a job rather than sizing the machine up with `free`, `ps` or `journalctl`, and never kill a process you didn't start in this session: a job that waits for room starts when there is some.
 - **Stay in your own tree.** Your scratch goes in its `out/`; don't `cd` into another checkout or work tree, or read their lifts.

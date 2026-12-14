@@ -7,8 +7,8 @@ isn't. How the report works is its module doc (`crates/hole-report`) and
 `just holes`' comment; what counts as a hard hole is
 `analysis::holes`' module doc and `codegen::native::HoleKind`. The
 current counts, a row per game, are `just holes-all`'s table; each unit
-that moved them has its before and after in its tracker evidence
-(`just show <id> --full`).
+that moved them has its before and after in its evidence in
+wfactory 1's archived tracker (`docs/factory.md`, last section).
 
 ## Summary
 

@@ -1,7 +1,7 @@
 # Memory index
 
 One line per file: a link and a few words. The fact lives in the file, not here.
-Made from each file's frontmatter (`title`, `hook`, `open: true`) by `just memory`; don't edit it by hand.
+Made from each file's frontmatter (`title`, `hook`, `open: true`) by `gbaa memory`; don't edit it by hand.
 
 - [A guest run never returns per frame](guest-run-frame-start.md) — what run_frame does at a frame's start must be in dispatch::switch too
 - [Cross-building for Windows and running under Wine in podman](windows-wine.md) — SDL3 needs CMake's MinGW toolchain file; Wine without wine-common stalls 5 min at first boot (2026-10-24)

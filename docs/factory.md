@@ -1,11 +1,10 @@
 # gbaa: the factory
 
-The standing spec. `tracker/` holds state, questions and decisions (through
-the tracker CLI), and this file holds what doesn't change from unit to unit:
-rules, each with a pointer (`just lint` caps it at 4,000 words). A loop
-session gets "The loop" below in its prompt (keep that heading), with any
-section whose heading ends "(every session)", and looks up the rest when its
-unit needs a rule.
+The standing spec for the readable work and the rules any unit meets. The
+factory itself is the harness in `harness/` (its README says how it runs);
+how a unit is worked is `harness/src/unit.md`, which every unit's session
+reads first, and the rules every session in the repo gets are
+`harness/src/rules.md`.
 
 ## Goal
 
@@ -45,29 +44,6 @@ one test ROM, one game checkpoint), and mGBA judges each without june.
 
 ## The unit
 
-20–35 minutes of wall-clock, fixed cost at most half. Four kinds:
-- **two related screen features** with one test program covering both
-  (windows + blending, affine backgrounds + affine sprites, mosaic + modes);
-- **one test ROM**, its result channel named in the unit;
-- **one target checkpoint**: ROM X at frame N (from boot with an input
-  script, or from a save state) matches mGBA, recompiled equal to
-  interpreted;
-- **the BIOS calls a target needs**, batched by target.
-Why that size: in the first trial units (2026-10-20), one PPU feature's
-fixed cost (orient, PR, check fixes, review, log) took 7–9 of its 10–13
-minutes, and one BIOS call alone is smaller still. The fresh-subagent
-review is the largest fixed cost and the one that earns it: it found a real
-bug or a false pass in 3 of the 4 trial PRs.
-Shared code several units need is a unit of its own that they need. A unit's
-detail names its display mode and result channel, the units it needs, the
-hook point it plugs into, and bus rules its tests will meet (byte writes to
-OBJ VRAM and OAM are dropped).
-
-**How "done" is decided** (each unit's `check`): *computed* for every unit with a `units/<name>.toml` route
-(probe `just unit <name>`) or a test-ROM recipe; *independent* where mGBA
-is known wrong (`mgba_hash` and `mgba_why` on its checkpoint in `units/*.toml`); *recorded*, with
-evidence, for shared code, research and docs.
-
 **Inputs it may read:** the repo; `$GBAA_DATA` (default
 `~/.local/share/gbaa/`: test suites, mGBA's build, source copies, save
 states in `states/`); june's ROM folder, read only. Never june's own checkouts.
@@ -75,7 +51,7 @@ states in `states/`); june's ROM folder, read only. Never june's own checkouts.
 route `units/<name>.toml` per ROM path (its checkpoints, one check;
 `crates/route/src/lib.rs`), agb test programs in `agb/<name>/`
 (source only; builds go to `$GBAA_DATA/agb/`), docs in `docs/` (plan docs
-hold the plan: a unit's measured numbers go in its tracker evidence, never
+hold the plan: a unit's measured numbers go in its report, never
 in a committed doc; the tool that measured them prints them again, and
 `docs/budgets.toml` caps the docs' lines). Outputs go
 in `out/units/<name>/`, generated crates in `out/<game>/`.
@@ -83,7 +59,8 @@ in `out/units/<name>/`, generated crates in `out/<game>/`.
 ## The oracle
 
 What decides a unit is right. `just check` (AGENTS.md) is the mechanical
-part, the merge gate, and must pass before anything is marked `done`.
+part, the merge gate: the lander runs it (`gbaa check`) on every
+commit it lands.
 
 - **Beyond `just check`:** **mGBA is the oracle.** A checkpoint's
   expected hash is what mGBA draws (`just mgba-diff`), never one set by eye;
@@ -98,8 +75,8 @@ part, the merge gate, and must pass before anything is marked `done`.
   in the trial units.
 - **Known noise:** none: runs are deterministic. A difference is a bug or a
   known mismatch, never noise; never rerun to make it go away.
-- **Lanes share `work/`:** `just check` never looks at `work/`: outputs
-  are per clone, in `out/`, so another lane's half-done unit can't break it.
+- **Each lane has a work tree of its own** (under `.wf/`), with its own
+  `out/`, so another lane's half-done unit can't break its checks.
 - **The oracle checks the real target,** not a convenient stand-in. If the
   result ships somewhere (a device, stock software, a printed page), the check
   runs there or against something proven equivalent.
@@ -112,19 +89,19 @@ where mGBA is known wrong, or when a hash is recorded without mGBA.
   spawn a verifier subagent with a fresh context and wait for it in the
   same call (`run_in_background: false`; give it the unit, its
   acceptance criteria and where the output is; ask for a verdict with
-  evidence; a cheaper model is fine for mechanical checks). In the headless
-  loop the next iteration picks up `review` units. The tracker enforces this
-  for units whose check is `independent`.
+  evidence; a cheaper model is fine for mechanical checks). The harness's
+  reviewer reads every unit's change after its gate passes.
 
 **Never make the oracle pass by changing the oracle.** Editing tests, goldens,
 baselines, scenarios or pinned dependencies to turn a red check green is a
-decision for the owner (`just ask`), never a way to finish a unit.
+decision for june (a unit submits `needs` with the question), never a
+way to finish a unit.
 
 ## What must never be lost
 
 Everything this factory makes is either in git, or rebuilt by a command in
-git from inputs that can be fetched again. `work/`, the store and any
-editor project are caches of CPU time; losing them costs a rebuild, never
+git from inputs that can be fetched again. Lanes' work trees and kept
+build folders (`.wf/`) and any editor project are caches of CPU time; losing them costs a rebuild, never
 work. If a file vanished and running the scripts wouldn't bring it back
 without judgement calls, it belongs in git.
 
@@ -152,89 +129,23 @@ without judgement calls, it belongs in git.
 
 ## Done and stopping
 
-- **The factory is done when:** june passes `readable/pass`, the current
-  finish line, above. Every ROM june supplies is the far line, for after.
-- **Stop and report to the owner when:** a unit still going at ~3 hours stops,
-  writes what it learned (`just note`) and is split into smaller units or
-  asked about. Up to an hour or so is normal, not a sign of trouble (june,
-  2026-10-21); 20–35 minutes is only the size units are planned at; a change to any recorded hash or bar without a stated reason fails
-  the unit; the compiled share of guest time on a target falling.
-  Ask the owner about what you found (`just ask`) and stop; a factory that
-  keeps running past its point is spending the owner's usage on nothing. A
-  unit that needs the owner is not a stop rule: it waits on its
-  question and the loop takes the next workable one, until `just next` has
-  nothing left.
-- **Gates:** a unit of kind gate (`just tracker add-unit <id> --gate --title
-  "Playtest Marth"`) holds back the units that need it, and what needs those,
-  until the owner passes it (`just pass <id>`). Work that doesn't need it goes on.
-  Here: june looks (a) before any change to a settled decision; (b) before
-  a discovery or jump-table bar is lowered. Both go through `just ask`.
-
-## The loop
-
-"Continue" means: run this loop for **one unit**, then report. No other
-context is needed. Assume the previous session was cut off mid-unit. "Oversee"
-means something else: run the lanes detached (`just fleet`) and supervise
-them, following the overseer's guide (`just oversee-guide`).
-
-1. **Orient.** Know which machine this is and what it can do: its section of
-   `docs/machines.md` (a loop session has it in its prompt). Run
-   `just status`. Run `git status` and leave changes you didn't make alone:
-   another agent may own them.
-2. **Pick and claim.** `just next --claim` names the unit, claims it and prints
-   its card: what done means, its needs, the decisions that apply (titles;
-   `just show <id> --full` for why), notes from earlier attempts. (The
-   headless loop has already done this for you, and checked out the unit's
-   branch.) An interrupted unit means a session
-   stopped mid-unit: the card says where its work is (its branch, which the
-   loop checks out, or what it left uncommitted). Keep what's good, finish it.
-3. **Do** the unit, within the rules in `AGENTS.md`.
-4. **Check.** Run `just check`. Then, for any unit that changed code, a
-   fresh subagent reviews the branch's diff (`git diff origin/main...HEAD`)
-   for bugs; fix what it finds that's real, and name the review in the
-   evidence. If the unit's check is independent, get it now
-   (verifier subagent), or `just review <id> --evidence "…"` and leave it for
-   a later session.
-5. **Record**, the moment the unit is settled:
-   - computed: `just recheck <id>` (the tracker runs its probe; you don't mark
-     it). recorded or independent: `just done <id> --evidence "…"
-     [--checker <tag>]`. Or `just drop <id> --why "…"`.
-   - What the next attempt must know: `just note <id> "…"` (280 characters).
-   - A judgement call: `just decide --title "…" --why "…" --scope <selector>`
-     (the units it applies to; `--scope '*'` for every unit).
-   - A discovered fact that would cost real time to rediscover goes in
-     `memory/` (see the memory rules in `AGENTS.md`).
-   - A new unit you discovered: first `just find <words> --open`; if it's
-     filed already, `just note` that unit instead. If not,
-     `just tracker add-unit <group>/<slug> --title "…"`, with `--uses <resource>` for every resource it needs, checking included.
-     If several units will need the same new code (a family of similar
-     items), that code is a unit of its own, and they need it (`--needs`).
-     Two sessions on two machines must never design the same module twice.
-6. **Commit:** one branch per unit (the loop's), message `<id>: <what>` with the
-   unit's time/obstacle log in the body. Sessions never push or force-push;
-   the loop merges into main after `just check` and the unit's check pass,
-   and pushes.
-   Stage only this unit's files (`git add <paths>`, never `git add -A`), and
-   never `tracker/`: the tracker CLI pushes its own writes to main. On a
-   unit branch (the loop's), the last step is to merge the latest main into
-   it, settle any conflict, rerun the checks and commit; the loop then merges
-   the branch into main (the worker prompt: `just prompt`), running `just check` once more
-   first. A unit whose own check takes more than about 5 minutes is tagged
-   `slow-check` (`just tracker edit <id> --tags slow-check`), and that step
-   skips it.
-7. **Stop** after this one unit, interactive or headless. Interactively,
-   report in a few lines, in titles: the unit and its new status, questions
-   waiting, and what `just next` offers now.
-
-When something needs the owner: check `just decisions <words>` first. If it isn't
-answered, `just ask` with options (each saying what it changes), a default and
-`--blocks` for what waits on it. That ends this unit, not the run: the loop
-moves on to the next workable unit. Don't guess.
+- **The factory is done when** june passes the readable gate (ten Emerald
+  functions read beside pret's C), the current finish line above. Every ROM
+  june supplies is the far line, for after.
+- **A unit stops and reports** when it has run about 3 hours (it hands
+  back what it learned, to be split or asked about); when a recorded hash
+  or bar would change without a stated reason; when the compiled share of
+  guest time on a target falls. A unit that needs june submits `needs`; the
+  lanes take the next unit meanwhile.
+- **June looks** before any change to a settled decision, and before a
+  discovery or jump-table bar is lowered.
 
 ## Resources
 
 - **Memory:** run anything heavy (builds, checkers, emulators, the pipeline)
-  through `just capped <cmd>`, or a recipe that already uses it. A runaway
+  under a cap: a recipe that already uses one, `just capped MEM <cmd>`, or a
+  job (`gbaa job start --memory-max MEM --slot heavy -- <cmd>`; a session
+  has `start_job`). A runaway
   child must die in its own scope, not take the desktop and every other agent
   down.
   The heavy tools enforce it: `gbaa-lift`, `gbaa-recompile`, `gbaa-holes`,
@@ -243,16 +154,11 @@ moves on to the next workable unit. Don't guess.
   count; `crates/analysis/src/cap.rs`); `GBAA_UNCAPPED=1` runs one anyway.
   A command killed for going over the cap says "killed: out of memory at
   <cap>": that's the cap, not the pipeline, so record it as such.
-- **CPU:** a capped or long job is a heavy one, and a machine runs only as
-  many at once as its "Heavy" in `docs/machines.md` says (usually 1), across
-  its lanes; the rest say "heavy: waiting for the CPU" and start when one
-  ends. `just capped --light` / `just long start <name> --light` skip the
-  queue for something that barely uses the CPU.
+- **CPU:** a heavy job takes the machine's `heavy` slot, whose capacity is
+  in `~/.config/wf/machine.toml` (`gbaa job room` says who holds it); the
+  rest wait their turn.
 - **Machines:** which machines run the factory, their lanes, accounts and
   what each can do are in `docs/machines.md`, and only there.
-- **Shared resources are locks:** something only one unit may use at a time
-  on a machine (an editor, a device, the screen) is a tracker resource that
-  units name with `--uses <name>`. This project has none yet.
 - **Generated and new harness binaries** run under `systemd-run --user
   --scope -q -p MemoryMax=3G -p MemorySwapMax=0` (6G known-heavy), with
   `$$VAR` for systemd-run's own expansion; prove memory is small and flat on
@@ -266,8 +172,8 @@ moves on to the next workable unit. Don't guess.
   with its own X server; never on june's screen. Anything june must see or
   hear is a gate.
 - **Tools on the machines:**
-  - Looking at an image: `just view-image <path>`, then Read the copy it
-    prints. Never Read a full-size screenshot or frame dump.
+  - Looking at an image: the `view_image` tool, then Read the copy it
+    names. Never Read a full-size screenshot or frame dump.
   - Comparing or measuring images: ImageMagick (`magick`, `compare`).
     Pillow isn't installed system-wide: `uv run --no-project --with pillow
     python3 script.py`. A check that stays in the repo goes in Rust
@@ -288,6 +194,43 @@ moves on to the next workable unit. Don't guess.
   to the same list conflict on merge, two new files never do.
 - **Tidy:** something a lane starts and leaves running between units must
   be stopped there, or it runs on after the factory has finished.
-- **Long jobs:** anything that may outlast one Bash call runs as
-  `just long start <name> -- <cmd>` and is waited on with `just long wait <name>`.
-  A job over about an hour means the unit is too big: split it per checkpoint or per feature.
+- **Long jobs:** anything that may outlast one Bash call is a job: a
+  session's `start_job`, or `gbaa job start` by hand (`gbaa job wait` follows
+  it). A job over about an hour means the unit is too big: split it per
+  checkpoint or per feature.
+
+## wfactory 1's tracker (archived)
+
+wfactory 1 ran this repo until December 2026. Its tracker (units, their
+evidence and notes, questions, and the smaller decisions it recorded) is
+kept on the branch `tracker-state` of origin, in `tracker/`: `git show
+origin/tracker-state:tracker/decisions.json`, or a group's units in
+`tracker/groups/<group>.json`. Of its 738 units, 650 were done, 42 dropped
+and 14 parked. The readable group's open units moved to the harness's
+queue. These were open when it stopped, each to be filed again as a
+`change` unit (or dropped) once its card is checked against main:
+
+- gbaa-recompile loses --readable, --mod, --cut, --names (`mod/retire-recompile`)
+- Codegen's readable printing is gone (`mod/retire-readable-codegen`)
+- Kirby's half-speed mod ported to a lift cut (`mod/half-speed-on-lift`)
+- Find what made Kirby netplay feel laggy over fly (`multiplayer/lag-report`)
+- Metroid's ROM statics hold no function keys (`native/rom-statics-metroid-keys`)
+- Results read by callers in another code context or cut short (`native/lift-returns-cross-context`)
+- A guarded write and its opposite write on every path (`native/summary-paired-guards`)
+- A direct call passes the flags its callee reads at entry (`native/lift-call-entry-flags`)
+- Exact sp: a return through a jumper's pushed lr is proven (`native/lift-frame-exact-jumper-lr`)
+- Exact sp: a DMA store by channel index stays in DMA (`native/lift-frame-exact-dma-channel`)
+- Exact sp: code run from the stack passes sp on as known (`native/lift-frame-exact-stack-code`)
+- Emerald's IRQ stores placed: its System-mode push (`native/lift-for-irq-mode-stack`)
+- A constant call through a register passes what it takes (`native/lift-const-call-takes`)
+- fn-check compares a hole function's r0-r3 callers read (`native/fn-check-hole-demand`)
+- Mirror's pilot stand-ins call keys the lift no longer has (`native/llm-pilot-standins-stale`)
+- Rogue's new-game route goes on to an adventure start (`native/rogue-adventure-route`)
+- Mirror's fn-check stops at frame 3: CpuSet has no FNS entry (`native/fn-check-mirror-cpuset`)
+- Loops to a bound loaded through a pointer print as for (`native/lift-for-bound-through-pointer`)
+- fn-check's cut adapter passes a cut's stack parameters (`native/fn-check-cut-stack-params`)
+- WarioWare's lift: routine 3's r12 (frame 130) (`native/warioware-stop-routine3-r12`)
+- c/macro's diamond macro checks the helper fold (`native/c-macro-diamond`)
+- Left mid-way, with branches of the same name on origin: the mod view is
+  retired (`unit/mod/retire`); Rogue's lift builds, GenerateFloorLayout's r11
+  passed (`unit/native/rogue-build`).
