@@ -201,15 +201,17 @@ pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
 /// The lander's checks on the rebased commit: `gbaa check`, then pret-gate
 /// again, so its numbers are the rebased commit's.
 pub fn landing_checks(rule: &Rule) -> Vec<Check> {
-    let mut landing = vec![Check::Run(RunCheck {
-        memory_needed: Some(7 * GIB),
-        slots: vec![String::from("heavy")],
-        ..check("check", &["gbaa", "check"], 45, 14)
-    })];
+    let mut landing = vec![Check::Run(gbaa_check())];
     if let Some(gate) = &rule.pret_gate {
         landing.push(Check::Run(pret_gate_check(gate)));
     }
     landing
+}
+
+/// `gbaa check`, the merge gate: about 15 minutes, its native check's
+/// builds peaking near 7 GB.
+pub fn gbaa_check() -> RunCheck {
+    heavy("check", &["gbaa", "check"], 45, 14, 7)
 }
 
 /// A lift a session starts and works on beside: `gbaa lift` into
@@ -235,6 +237,46 @@ pub fn lift_job(game: Game, roms: &Path) -> Run {
 /// and scored (`gbaa pret-score-ci`), about 30 minutes.
 pub fn pret_score_ci() -> RunCheck {
     heavy("pret-score", &["gbaa", "pret-score-ci"], 60, 8, 4)
+}
+
+/// The heavy commands a session june started may run as jobs, so they
+/// wait for the machine's memory and `heavy` slot beside the lanes' instead
+/// of taking it from them: the two lifts, the merge gate, both native
+/// routes, the pret-score gate on Emerald holding, and the pret-score
+/// measure.
+pub fn owner_jobs(roms: &Path) -> Vec<Run> {
+    let mut jobs: Vec<Run> = [Game::Emerald, Game::Metroid]
+        .into_iter()
+        .map(|game| lift_job(game, roms))
+        .collect();
+    let hold = PretGate {
+        need: Need::Hold,
+        kinds: Vec::new(),
+    };
+    jobs.extend(
+        [
+            gbaa_check(),
+            route_check(Game::Metroid),
+            route_check(Game::Emerald),
+            pret_gate_check(&hold),
+            pret_score_ci(),
+        ]
+        .into_iter()
+        .map(as_job),
+    );
+    jobs
+}
+
+/// A check run as a job: the same command and limits, with no verdict.
+fn as_job(check: RunCheck) -> Run {
+    Run {
+        name: check.name,
+        command: check.command,
+        time_limit: check.time_limit,
+        memory_max: check.memory_max,
+        memory_needed: check.memory_needed,
+        slots: check.slots,
+    }
 }
 
 pub fn roms_dir() -> PathBuf {
@@ -344,6 +386,25 @@ mod tests {
             }),
             routes: vec![Game::Emerald, Game::Metroid],
         }
+    }
+
+    #[test]
+    fn owner_jobs_are_the_heavy_commands_by_their_lane_names() {
+        let jobs = owner_jobs(Path::new("/roms"));
+        let names: Vec<&str> = jobs.iter().map(|job| job.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "lift emerald",
+                "lift metroid",
+                "check",
+                "metroid route",
+                "emerald route",
+                "pret-gate",
+                "pret-score",
+            ]
+        );
+        assert!(jobs.iter().all(|job| job.slots == ["heavy"]));
     }
 
     #[test]

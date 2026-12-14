@@ -66,9 +66,14 @@ and the run moves onto a new build.
 
 ## Sessions
 
-Sessions get `src/rules.md` as ground rules, plus the tools
-`lifted_function`, `disassemble`, `view_image`, `run_check` and
-`start_job`. A session june starts in the repo gets `lifted_function`,
-`disassemble` and `view_image` without taking a unit (they read its
-checkout); `run_check` and `start_job` need `take`, which works a unit in
-that session.
+Every session gets `src/rules.md` as ground rules, and the tools
+`lifted_function`, `disassemble` and `view_image`, which read the checkout
+it works in. A unit's session also reads `src/unit.md` (how a unit is
+worked), its card and the games, and gets `run_check` and `start_job` for
+the unit's checks and lifts.
+
+A session june starts in the repo works in june's own checkout. Its `start_job`
+runs the heavy commands as jobs that wait for memory beside the lanes'
+(`owner_jobs` in `src/lib.rs`: both lifts, `check`, both routes,
+`pret-gate` with Emerald holding, `pret-score`), and `take` works a unit in
+that session, under the same gate and landing as a lane's.

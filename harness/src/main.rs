@@ -3,8 +3,8 @@ use std::process::{Command, ExitCode};
 
 use gbaa_factory::commands::{self, Done, Failed, Repo};
 use gbaa_factory::{
-    Game, Rule, c_function, data_dir, landing_checks, lift_job, lifted_function, pret_score_ci,
-    read_sources, refuse_held_out, roms_dir, unit_checks,
+    Game, Rule, c_function, data_dir, landing_checks, lift_job, lifted_function, owner_jobs,
+    pret_score_ci, read_sources, refuse_held_out, roms_dir, unit_checks,
 };
 use wf::clap::{Arg, ArgAction, ArgMatches, Command as Cli};
 use wf::{
@@ -14,6 +14,7 @@ use wf::{
 };
 
 const RULES: &str = include_str!("rules.md");
+const UNIT_RULES: &str = include_str!("unit.md");
 const DEFAULT_MODEL: &str = "opus";
 const LINKED_FROM_CHECKOUT: [&str; 2] = ["mods", "docs/machines.private.md"];
 const ROUNDS: usize = 3;
@@ -88,6 +89,9 @@ fn main() -> ExitCode {
             }),
             call: ToolFn::Anywhere(view_image),
         });
+    for job in owner_jobs(&roms_dir()) {
+        factory = factory.owner_job(job);
+    }
     for (command, run) in own_commands() {
         factory = factory.command(command, run);
     }
@@ -426,7 +430,10 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             roms.display()
         ))
     })?;
-    let read_first = vec![card, games];
+    let how = cx.gather(&workspace, "unit.md", |_| {
+        Ok::<_, String>(UNIT_RULES.to_owned())
+    })?;
+    let read_first = vec![how, card, games];
     let mut feedback = match cx.previous_refusal()? {
         Some(previous) => refused(&previous),
         None => match cx.previous_attempt()? {
@@ -438,7 +445,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     for _ in 0..ROUNDS {
         let ask = Ask {
             prompt: format!(
-                "Work gbaa's unit \"{}\". card.md says what it is and what the gate runs; games.md where each game's ROM, lift and names are. The ground rules say how to work it here.{feedback}",
+                "Work gbaa's unit \"{}\". unit.md says how a unit is worked, card.md what this one is and what the gate runs, and games.md where each game's ROM, lift and names are.{feedback}",
                 unit.title
             ),
             time_limit: SignedDuration::from_mins(150),
