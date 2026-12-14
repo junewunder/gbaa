@@ -131,7 +131,7 @@ fn main() -> ExitCode {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "program": { "type": "string", "description": "The program, such as native-spike or c-div-gcc" }
+                    "program": { "type": "string", "description": "The program, such as native-spike or affine" }
                 },
                 "additionalProperties": false
             }),
@@ -449,7 +449,7 @@ fn sources_under(
     let top = format!("{}/", checkout.root.display());
     Ok(read_sources(dir, extension)?
         .into_iter()
-        .filter(|(file, _)| !file.contains("/target/"))
+        .filter(|(file, _)| !file.contains("/target/") && !file.to_lowercase().contains("metroid"))
         .map(|(file, text)| {
             (
                 file.strip_prefix(&top).map(str::to_owned).unwrap_or(file),
@@ -477,6 +477,16 @@ fn lift_grep(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, Strin
 fn rust_item(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
     let name = text_argument(arguments, "name", "rust_item")?;
     let under = arguments["under"].as_str().unwrap_or("crates");
+    // mods/ and out/ hold game-derived code, Metroid's among it: it is
+    // held out, so rust_item reads gbaa's own crates only.
+    if !["crates", "harness", "c"]
+        .iter()
+        .any(|top| under == *top || under.starts_with(&format!("{top}/")))
+    {
+        return Err(format!(
+            "rust_item reads gbaa's own code: give `under` as crates, harness or c, or a folder in one, not {under}; lifted_function and lift_grep read a lift"
+        ));
+    }
     refuse_held_out(under)?;
     let sources = sources_under(checkout, &in_tree(checkout.root, under)?, "rs")?;
     Ok(lookup::rust_item(&sources, name, 300))
@@ -581,7 +591,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             "# The games ({GAMES})\n\nROMs are in {}.\n\n```toml\n{toml}```\n\n{}\n{}",
             roms.display(),
             lifts_here(&workspace.path),
-            mains_score(&workspace.path),
+            MAINS_SCORE,
         ))
     })?;
     let how = cx.gather(&workspace, "unit.md", |_| {
@@ -672,13 +682,15 @@ fn lifts_here(tree: &Path) -> String {
     let mut out = String::from("# Lifts in this work tree\n\n");
     for game in [Game::Emerald, Game::Metroid] {
         let lift = format!("out/lift-{}", game.name());
-        let age = std::fs::metadata(tree.join(&lift).join("src"))
+        // report.txt is written whole by every lift; src/ only when a
+        // file comes or goes.
+        let age = std::fs::metadata(tree.join(&lift).join("report.txt"))
             .and_then(|meta| meta.modified())
             .ok()
             .and_then(|when| when.elapsed().ok());
         out.push_str(&match age {
             Some(age) => format!(
-                "- {lift}: written {} minutes ago, from whatever this tree held then\n",
+                "- {lift}: lifted {} minutes before this unit's attempt began\n",
                 age.as_secs() / 60
             ),
             None => format!(
@@ -690,26 +702,9 @@ fn lifts_here(tree: &Path) -> String {
     out
 }
 
-/// Main's pret-score, as pret-gate cached it for the merge-base with
-/// origin/main, so a session need not lift main to have its before.
-fn mains_score(tree: &Path) -> String {
-    let base = run_in(tree, &["git", "merge-base", "HEAD", "origin/main"]);
-    let Ok(base) = base.map(|text| text.trim().to_owned()) else {
-        return String::new();
-    };
-    let summary = data_dir()
-        .join("pret-score-cache")
-        .join(&base)
-        .join("summary.toml");
-    match std::fs::read_to_string(&summary) {
-        Ok(text) => {
-            format!("# Main's pret-score, before your change ({base})\n\n```toml\n{text}```\n")
-        }
-        Err(_) => format!(
-            "# Main's pret-score, before your change\n\nNot cached for {base} yet: the pret-score gate measures it, and `gbaa pret-gate` prints both.\n"
-        ),
-    }
-}
+/// Where a session's before comes from: four sessions lifted main
+/// themselves to get it.
+const MAINS_SCORE: &str = "# Main's pret-score, before your change\n\nThe pret-score gate (`gbaa pret-gate`) prints Emerald's count at the merge-base with origin/main beside yours, from its cache by commit: don't lift main yourself to get it.\n";
 
 fn review_ask(unit: &Unit) -> ReviewAsk {
     ReviewAsk {

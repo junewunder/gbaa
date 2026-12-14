@@ -46,93 +46,181 @@ const ITEM_WORDS: [&str; 10] = [
 
 /// Whether `line` defines an item called `name`: `fn name(`, `struct
 /// name {`, `impl … name {` and the like, after any `pub`, `pub(crate)`,
-/// `async`, `unsafe` or `const`.
+/// `async`, `unsafe`, `extern "C"` or `const`.
 fn defines(line: &str, name: &str) -> bool {
     let words: Vec<&str> = line
         .split(|c: char| c.is_whitespace() || matches!(c, '(' | '<' | '{' | ':' | ';' | '='))
         .filter(|word| !word.is_empty())
         .collect();
     let mut rest = words.as_slice();
+    let mut after_extern = false;
     while let Some((first, tail)) = rest.split_first() {
         let qualifier = *first == "pub"
             || first.starts_with("crate)")
             || first.starts_with("super)")
             || matches!(*first, "async" | "unsafe" | "extern" | "default")
-            || first.starts_with('"')
+            || (after_extern && first.starts_with('"') && first.ends_with('"'))
             || (*first == "const" && tail.first().is_some_and(|next| *next == "fn"));
-        if qualifier {
-            rest = tail;
-        } else {
+        if !qualifier {
             break;
         }
+        after_extern = *first == "extern";
+        rest = tail;
     }
     match rest {
         [word, item, ..] if ITEM_WORDS.contains(word) => *item == name,
-        ["impl", tail @ ..] => {
-            // `impl Name`, `impl Trait for Name`, `impl<T> Name<T>`: the
-            // type named before `{` or `where`.
-            tail.iter()
-                .take_while(|word| **word != "where")
-                .any(|word| word.trim_end_matches(['>', ',']) == name)
-        }
+        ["impl", ..] => impl_names(line).iter().any(|named| named == name),
         _ => false,
     }
 }
 
-/// Where an item that starts at `first` ends: the line whose `}` closes the
-/// first `{`, or the first line ending in `;` before any `{`. Braces in
-/// strings, chars and `//` comments are skipped, roughly.
-fn item_end(lines: &[&str], first: usize) -> usize {
-    let mut depth = 0i64;
-    let mut opened = false;
-    for (n, line) in lines.iter().enumerate().skip(first) {
-        let mut chars = line.chars().peekable();
-        let mut in_string = false;
-        while let Some(c) = chars.next() {
-            match c {
-                '\\' if in_string => {
-                    chars.next();
-                }
-                '"' => in_string = !in_string,
-                '/' if !in_string && chars.peek() == Some(&'/') => break,
-                '\'' if !in_string => {
-                    // A char literal such as '{' or '\'': skip it; a
-                    // lifetime has no closing quote two or three on.
-                    let ahead: String = chars.clone().take(3).collect();
-                    if let Some(escaped) = ahead.strip_prefix('\\') {
-                        if let Some(close) = escaped.find('\'') {
-                            for _ in 0..close + 2 {
-                                chars.next();
-                            }
-                        }
-                    } else if ahead.chars().nth(1) == Some('\'') {
-                        chars.next();
-                        chars.next();
-                    }
-                }
-                '{' if !in_string => {
-                    depth += 1;
-                    opened = true;
-                }
-                '}' if !in_string => depth -= 1,
-                _ => {}
+/// The names in an impl's header outside its generics: `Trait`, `for` and
+/// `Type` in `impl<B: Bus> Trait for Type<'_, B> {`.
+fn impl_names(line: &str) -> Vec<String> {
+    let after = line.split_once("impl").map_or("", |(_, after)| after);
+    let mut names = Vec::new();
+    let mut depth = 0i32;
+    let mut word = String::new();
+    for c in after.chars().chain(std::iter::once(' ')) {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        if depth == 0 && !word.is_empty() {
+            if word == "where" {
+                break;
             }
+            names.push(std::mem::take(&mut word));
         }
-        if opened && depth <= 0 {
-            return n;
-        }
-        if !opened && line.trim_end().ends_with(';') {
-            return n;
+        word.clear();
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            '{' if depth == 0 => break,
+            _ => {}
         }
     }
-    lines.len().saturating_sub(1)
+    names
 }
+
+/// The word saying what an item is (`fn`, `impl`, `mod`, …), after its
+/// qualifiers.
+fn item_word(header: &str) -> &str {
+    header
+        .split_whitespace()
+        .find(|word| {
+            !(word.starts_with("pub")
+                || matches!(*word, "async" | "unsafe" | "extern" | "default")
+                || word.starts_with('"'))
+        })
+        .map_or("", |word| word.split('<').next().unwrap_or(word))
+}
+
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// Where an item that starts at `first` ends, in rustfmt's layout (the
+/// gate's `fmt` check holds the repo to it): a one-line item ends on its
+/// line; otherwise the first line at the item's indentation that is only
+/// closing brackets (`}`, `];`, `});`). A line at that indentation or less
+/// that starts something else means the item ended on the line before.
+fn item_end(lines: &[&str], first: usize) -> usize {
+    let head = lines[first].trim_end();
+    if head.ends_with(';') || head.ends_with('}') {
+        return first;
+    }
+    let level = indent(lines[first]);
+    let mut last = first;
+    let mut string = scan(Strings::Code, head);
+    for (n, line) in lines.iter().enumerate().skip(first + 1) {
+        let starts_in = string;
+        string = scan(string, line);
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // A string's lines say nothing of the layout.
+        if starts_in == Strings::Code && indent(line) <= level {
+            if trimmed
+                .chars()
+                .all(|c| matches!(c, '}' | ')' | ']' | ';' | ','))
+            {
+                return n;
+            }
+            let continues = trimmed.starts_with([')', '{', '>'])
+                || trimmed == "where"
+                || trimmed.starts_with("where ");
+            if !continues {
+                return last;
+            }
+        }
+        last = n;
+    }
+    last
+}
+
+/// Whether a line ends inside a string that goes on to the next line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Strings {
+    Code,
+    Plain,
+    /// A raw string, with its number of `#`.
+    Raw(usize),
+}
+
+/// The string state after `line`, from `state` before it.
+fn scan(mut state: Strings, line: &str) -> Strings {
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match state {
+            Strings::Plain => match chars[i] {
+                '\\' => i += 1,
+                '"' => state = Strings::Code,
+                _ => {}
+            },
+            Strings::Raw(hashes) => {
+                if chars[i] == '"'
+                    && chars[i + 1..]
+                        .iter()
+                        .take(hashes)
+                        .filter(|c| **c == '#')
+                        .count()
+                        == hashes
+                {
+                    state = Strings::Code;
+                    i += hashes;
+                }
+            }
+            Strings::Code => match chars[i] {
+                '/' if chars.get(i + 1) == Some(&'/') => return state,
+                '\'' if chars.get(i + 1) == Some(&'"') && chars.get(i + 2) == Some(&'\'') => i += 2,
+                '"' => state = Strings::Plain,
+                'r' if (i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_')) => {
+                    let hashes = chars[i + 1..].iter().take_while(|c| **c == '#').count();
+                    if chars.get(i + 1 + hashes) == Some(&'"') {
+                        state = Strings::Raw(hashes);
+                        i += 1 + hashes;
+                    }
+                }
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    state
+}
+
+/// How much of `rust_item`'s answer is items' text; past it, ranges only.
+const ITEM_TEXT_BUDGET: usize = 40_000;
 
 /// Every definition of `name` in `sources`, with its doc comment and
 /// attributes, as `file:start-end` and the text. An item longer than
 /// `max_lines` comes as its range and first lines, to Read by offset.
 pub fn rust_item(sources: &[(String, String)], name: &str, max_lines: usize) -> String {
     let mut found = Vec::new();
+    let mut spent = 0usize;
     for (file, text) in sources {
         let lines: Vec<&str> = text.lines().collect();
         for (n, line) in lines.iter().enumerate() {
@@ -151,10 +239,14 @@ pub fn rust_item(sources: &[(String, String)], name: &str, max_lines: usize) -> 
             let end = item_end(&lines, n);
             let length = end + 1 - start;
             let mut shown = format!("{file}:{}-{}", start + 1, end + 1);
-            if line.trim_start().starts_with("impl") {
-                // A type's impls can run to thousands of lines: their
-                // ranges, to ask for one method by name or Read by offset.
-                shown.push_str(&format!(" {}", line.trim()));
+            let header = line.trim();
+            let range_only =
+                matches!(item_word(header), "impl" | "mod") || spent > ITEM_TEXT_BUDGET;
+            if range_only {
+                // A type's impls and a mod can run to thousands of lines:
+                // their ranges, to ask for one item by name or Read by
+                // offset. So does everything past the budget.
+                shown.push_str(&format!(" {header}"));
             } else if length > max_lines {
                 shown.push_str(&format!(
                     " ({length} lines; its first {max_lines}, Read the rest by offset)"
@@ -165,6 +257,7 @@ pub fn rust_item(sources: &[(String, String)], name: &str, max_lines: usize) -> 
                 shown.push('\n');
                 shown.push_str(&lines[start..=end].join("\n"));
             }
+            spent += shown.len();
             found.push(shown);
         }
     }
@@ -288,6 +381,38 @@ mod tests {
         assert_eq!(
             rust_item(&one(text), "long", 2),
             "a.rs:1-5 (5 lines; its first 2, Read the rest by offset)\nfn long() {\n    a();"
+        );
+    }
+
+    #[test]
+    fn an_item_ends_at_its_own_indentation_whatever_its_strings_hold() {
+        let text = "pub fn f() {\n    let s = \"{\n{\";\n    g(s)\n}\n\npub const T: &[(u8, &str)] = &[\n    (1, \"}\"),\n    (2, \"x\"),\n];\n\nfn h<T>(\n    a: T,\n) -> u8\nwhere\n    T: Copy,\n{\n    0\n}\n\ntype X =\n    Y;\nfn after() {}\n";
+        assert!(rust_item(&one(text), "f", 100).starts_with("a.rs:1-5\n"));
+        assert!(rust_item(&one(text), "T", 100).starts_with("a.rs:7-10\n"));
+        assert!(rust_item(&one(text), "h", 100).starts_with("a.rs:12-19\n"));
+        assert!(rust_item(&one(text), "X", 100).starts_with("a.rs:21-22\n"));
+    }
+
+    #[test]
+    fn a_raw_string_at_column_0_does_not_end_the_item() {
+        let text = "fn f() {\n    let a = r#\"\n[package]\n}\n\"#;\n    let b = \"x\\\n}\";\n    g('\"')\n}\nfn h() {}\n";
+        assert!(
+            rust_item(&one(text), "f", 100).starts_with("a.rs:1-9\n"),
+            "{}",
+            rust_item(&one(text), "f", 100)
+        );
+    }
+
+    #[test]
+    fn generics_and_strings_are_not_definitions() {
+        let text = "impl<B: Bus> Sem for Interp<'_, B> {\n}\nlet m = \"mod calls x\";\nextern \"C\" fn calls() {}\n";
+        assert!(rust_item(&one(text), "B", 100).starts_with("no fn"));
+        assert!(rust_item(&one(text), "Interp", 100).starts_with("a.rs:1-2 impl<B"));
+        let takes = "pub fn walk(x: impl Into<u8>) -> u8 {\n    x.into()\n}\n";
+        assert!(rust_item(&one(takes), "walk", 100).ends_with("x.into()\n}"));
+        assert_eq!(
+            rust_item(&one(text), "calls", 100),
+            "a.rs:4-4\nextern \"C\" fn calls() {}"
         );
     }
 
