@@ -2,7 +2,17 @@
   "mcpServers": {
     "wf": {
       "command": "cargo",
-      "args": ["run", "-q", "--release", "--manifest-path", "factory2/Cargo.toml", "--", "mcp"]
+      "args": [
+        "run",
+        "-q",
+        "--release",
+        "--manifest-path",
+        "harness/Cargo.toml",
+        "--bin",
+        "gbaa",
+        "--",
+        "mcp"
+      ]
     }
   }
 }

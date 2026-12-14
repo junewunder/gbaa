@@ -1,13 +1,21 @@
-# gbaa's factory
+# gbaa's harness
 
 gbaa's factory on [wfactory 2](https://github.com/junewunder/wfactory): a
 cargo workspace of its own whose binary is `gbaa`. It never runs `just`.
 
 ## Running it
 
-`cargo run -q --release --manifest-path factory2/Cargo.toml -- <args>`,
-written `gbaa <args>` below. `.mcp.json` serves its `wf` tools to sessions
-started in the repo the same way.
+Once per machine, from a checkout:
+
+```bash
+cargo run --release --manifest-path harness/Cargo.toml -- install
+```
+
+That writes `~/.local/bin/gbaa`, a shim that builds and runs the factory
+from whichever checkout you stand in (main or a worktree), so it is never
+stale. `.mcp.json` (written by `gbaa mcp --install`; commit it when it
+changes) serves the factory's `wf` tools to every session started in the
+repo, and `gbaa status` says when it is out of date.
 
 - `gbaa up --lanes N --until 07:30` starts a run: lanes and a lander, kept
   up by a user service. `gbaa down` stops it.
@@ -60,5 +68,7 @@ and the run moves onto a new build.
 
 Sessions get `src/rules.md` as ground rules, plus the tools
 `lifted_function`, `disassemble`, `view_image`, `run_check` and
-`start_job`. A session june starts in the repo gets the same tools, and
-`take` works a unit in that session.
+`start_job`. A session june starts in the repo gets `lifted_function`,
+`disassemble` and `view_image` without taking a unit (they read its
+checkout); `run_check` and `start_job` need `take`, which works a unit in
+that session.

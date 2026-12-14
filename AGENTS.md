@@ -70,12 +70,11 @@ its own prototypes over the names files' (a game's: `mods/<game>/protos.toml`). 
 
 ## Factory
 
-- The factory is `gbaa`, on wfactory 2; its code is `factory2/`, and
-  `factory2/README.md` says how it runs. Front door: `cargo run -q
-  --release --manifest-path factory2/Cargo.toml -- <args>` (`up`, `down`,
-  `status`, `tracker`, …). It never runs `just`: its checks are its own
-  commands (`gbaa check`, `gbaa lift`, …), and a change to a recipe they
-  mirror belongs in `factory2/src/commands.rs` too.
+- The factory is `gbaa`, on wfactory 2; its code is `harness/`, and
+  `harness/README.md` says how it runs and installs. Front door: `gbaa
+  <args>` (`up`, `down`, `status`, `tracker`, …). It never runs `just`: its
+  checks are its own commands (`gbaa check`, `gbaa lift`, …), and a change
+  to a recipe they mirror belongs in `harness/src/commands.rs` too.
 - `docs/factory.md`'s Goal and oracle hold the readable work's rules. Its
   tracker and loop, `factory/` and the `just fleet`/`status`/`next` recipes
   are wfactory 1's, retired until #18 removes them. Machines: `docs/machines.md`.
