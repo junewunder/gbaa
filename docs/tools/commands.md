@@ -10,8 +10,8 @@ changing one.
 `gbaa-lift`, `gbaa-recompile`, `gbaa-holes`, `gbaa-lift-check` and
 `route-check` (but `--args` and `--missing`) refuse to run unless under a
 memory cap of their own (`analysis::cap`). The recipes give them one
-(the justfile's `cap`); by hand, run one through `just capped`, `just
-long start` or that systemd-run line. `GBAA_UNCAPPED=1` skips the check,
+(the justfile's `cap`); by hand, run one through `just capped MEM …`,
+or as a job with `gbaa job start --memory-max MEM -- …`. `GBAA_UNCAPPED=1` skips the check,
 for a small input you've measured. A recipe whose comment says "Heavy"
 builds a generated crate, which `build-recompiled` refuses below its RAM
 need.

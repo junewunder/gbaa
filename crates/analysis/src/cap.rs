@@ -8,9 +8,9 @@
 //! cgroup or any ancestor. A cap that is also over the session leader (the
 //! shell the command was typed in) doesn't count: that's the agent's or the
 //! terminal's own cgroup (a lane's session scope, an app slice), which a
-//! bare run shares with everything else there. Inside a factory capped job
-//! (`just capped`, `just long`, which set `FACTORY_CAPPED_IN`) the leader
-//! is the job's own, so there any cap counts. `GBAA_UNCAPPED=1` skips the
+//! bare run shares with everything else there. Inside a job the factory
+//! starts (which sets `FACTORY_CAPPED_IN`) the leader is the job's own, so
+//! there any cap counts. `GBAA_UNCAPPED=1` skips the
 //! check; no cgroup v2 to read (another OS, cgroup v1) allows the run.
 
 /// What the cgroups say about the process.
@@ -79,7 +79,7 @@ pub fn verdict(
 /// The refusal `tool` prints.
 pub fn refusal(tool: &str) -> String {
     format!(
-        "{tool}: not under a memory cap. Run it through `just capped`, `just long start`, or a recipe that caps it.\n\
+        "{tool}: not under a memory cap. Run it through `just capped MEM`, a recipe that caps it, or `gbaa job start --memory-max MEM`.\n\
          (GBAA_UNCAPPED=1 runs it anyway, for a small input you've measured.)"
     )
 }

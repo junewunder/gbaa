@@ -5,8 +5,8 @@ recompiled games, how emulators and fan projects do it, what our timing
 model allows, why netplay has the shape it has, and what building it found
 that the code doesn't say. Researched from 2026-10-23 on quack, from the
 pokeemerald decomp (`$GBAA_DATA/src/pokeemerald`), our runtime, the Emerald
-hacks and the web (sources at the end). The decisions themselves are the
-tracker's (`just decisions netplay`); how to run each tool is its recipe's
+hacks and the web (sources at the end). The decisions themselves are in
+wfactory 1's archived tracker (`docs/factory.md`, last section); how to run each tool is its recipe's
 comment in the justfile.
 
 ## Summary

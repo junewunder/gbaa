@@ -29,7 +29,7 @@ recognition piece is parked, and the gaps the done pieces left open.
    june. A unit may itself raise another bar (evidence: bar, both values,
    cause), or land on a direct measure when its target doesn't move (it
    becomes a bar; a named unit takes the target; the checker agrees). Then
-   `just tracker decide --for-run`. No direct measure: ask june.
+   it goes in `docs/decisions.md`. No direct measure: ask june.
 3. **The old behaviour is a planted control** wherever the stack is
    involved or the change could pass by not running: the native check
    skips the guest stack, so a wrong stack slot only shows where it reaches

@@ -18,7 +18,7 @@
 # Bars are maxima, set at the values measured when the program was added; a
 # unit's check names the bar it lowers and to what. They measure how plain the
 # lift is, not whether it is right: hard_holes and the planted controls never
-# loosen without june (`just ask`). A unit may raise any other bar itself when
+# loosen without asking june. A unit may raise any other bar itself when
 # the native check stays green and its evidence gives the bar, its old and new
 # value, and the cause (docs/native-stage-b.md has the rule). lines_prelude is
 # the hand-written prelude (crates/codegen/src/native/prelude.rs); lines is the

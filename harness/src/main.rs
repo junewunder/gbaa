@@ -34,7 +34,13 @@ fn main() -> ExitCode {
             SignedDuration::from_hours(1),
             file_nightly_measure,
         )
-        .worker(ClaudeCode::new(&model).permission_mode(PermissionMode::Auto))
+        // harness/auto-mode.json: what june approved for sessions to run in auto
+        // mode, each with the date and the question it answered.
+        .worker(
+            ClaudeCode::new(&model)
+                .permission_mode(PermissionMode::Auto)
+                .settings("harness/auto-mode.json"),
+        )
         .env("CARGO_BUILD_JOBS", "6")
         .env("FACTORY_CAPPED_IN", "wf")
         .env("PATH", &path_with_this_binary())
@@ -276,7 +282,44 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
                 finish("lift-metrics", commands::lift_metrics(&repo(hand)?, &os_args(matches)))
             },
         ),
+        (
+            Cli::new("memory")
+                .about(
+                    "Rebuild memory/MEMORY.md, the memory files' index, from their frontmatter (title, hook, open: true). --check: only say whether it is current (exit 1 if not)",
+                )
+                .arg(Arg::new("check").long("check").action(ArgAction::SetTrue)),
+            |matches, hand| memory_index(hand.root()?, matches.get_flag("check")),
+        ),
     ]
+}
+
+fn memory_index(root: &Path, check: bool) -> wf::anyhow::Result<()> {
+    let dir = root.join("memory");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&dir)? {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if name.ends_with(".md") && name != "MEMORY.md" {
+            files.push((name, std::fs::read_to_string(&path)?));
+        }
+    }
+    files.sort();
+    let want = gbaa_factory::memory::index(&files);
+    let at = dir.join("MEMORY.md");
+    let have = std::fs::read_to_string(&at).unwrap_or_default();
+    if have == want {
+        println!("memory/MEMORY.md is current");
+    } else if check {
+        eprintln!("memory/MEMORY.md is out of date: `gbaa memory` rebuilds it");
+        std::process::exit(1);
+    } else {
+        std::fs::write(&at, want)?;
+        println!("rebuilt memory/MEMORY.md");
+    }
+    Ok(())
 }
 
 fn repo(hand: &Hand<'_>) -> wf::anyhow::Result<Repo> {
