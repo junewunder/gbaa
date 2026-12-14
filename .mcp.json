@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "wf": { "command": "just", "args": ["wf2", "mcp"] }
+  }
+}
