@@ -1,10 +1,12 @@
 //! `pret-gate [--kind KIND]... [--need fall|hold] [--metroid-flag N]
 //! [--base REV] [--data DIR] [--roms DIR]`: the pret-score gate a check
-//! runs in a work tree (`just pret-gate`; the arithmetic is
-//! `pret_score::gate`).
+//! runs in a work tree (`gbaa pret-gate` in factory2, or `just pret-gate`;
+//! the arithmetic is `pret_score::gate`).
 //!
-//! Measures Emerald's and Metroid's leftovers at HEAD (`just pret-score-ci`:
-//! both lifted afresh, then scored), and gets the base's, the merge-base of
+//! Measures Emerald's and Metroid's leftovers at HEAD (what `just
+//! pret-score-ci` runs: pret-score and gbaa-lift built under the build
+//! lock, then `pret-score --lift` under a 6 GB cap: both lifted afresh,
+//! then scored), and gets the base's, the merge-base of
 //! HEAD and origin/main (or REV), from a cache keyed by commit:
 //! `$GBAA_DATA/pret-score-cache/<commit>/summary.toml`. A clean HEAD's
 //! measurement goes into the cache too, so after a landing the new main
@@ -149,32 +151,67 @@ fn store(cache: &Path, commit: &str, fp: &str, summary: &str) -> Result<(), Stri
     fs::rename(&tmp, &dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// `just pret-score-ci --out OUT` in `tree`: both games lifted afresh and
-/// scored. Gives the summary's text.
+/// What `just pret-score-ci --out OUT` runs, in `tree`, without just:
+/// pret-score and gbaa-lift built under the build lock
+/// (`scripts/build-lock`, 6 jobs), then `pret-score --lift` under a 6 GB
+/// memory cap of its own (none when FACTORY_CAPPED_IN says the caller's
+/// scope caps it, or off Linux). Gives the summary's text.
 fn measure(tree: &Path, out: &Path, a: &Args) -> Result<String, Stop> {
     let _ = fs::remove_dir_all(out);
-    let mut cmd = Command::new("just");
+    let built = Command::new(tree.join("scripts/build-lock"))
+        .current_dir(tree)
+        .env("CARGO_BUILD_JOBS", "6")
+        .args([
+            "cargo",
+            "build",
+            "-q",
+            "--release",
+            "-p",
+            "pret-score",
+            "-p",
+            "codegen",
+            "--bin",
+            "pret-score",
+            "--bin",
+            "gbaa-lift",
+        ])
+        .status()
+        .map_err(|e| format!("building pret-score in {}: {e}", tree.display()))?;
+    if !built.success() {
+        return Err(Stop::Error(format!(
+            "building pret-score and gbaa-lift in {} failed ({built})",
+            tree.display()
+        )));
+    }
+    let score = tree.join("target/release/pret-score");
+    let uncapped = std::env::var_os("FACTORY_CAPPED_IN").is_some_and(|v| !v.is_empty())
+        || !cfg!(target_os = "linux");
+    let mut cmd = if uncapped {
+        Command::new(&score)
+    } else {
+        let mut scope = Command::new("systemd-run");
+        scope
+            .args(["--user", "--scope", "-q", "-p", "MemorySwapMax=0", "-p"])
+            .arg("MemoryMax=6G")
+            .arg(&score);
+        scope
+    };
     cmd.current_dir(tree)
         .env("GBAA_DATA", &a.data)
-        .args([
-            "pret-score-ci",
-            "--only",
-            TUNED,
-            "--only",
-            HELD_OUT,
-            "--out",
-        ])
+        .arg("--data")
+        .arg(&a.data)
+        .args(["--lift", "--only", TUNED, "--only", HELD_OUT, "--out"])
         .arg(out);
     if let Some(r) = &a.roms {
         cmd.arg("--roms").arg(r);
     }
     println!(
-        "pret-gate: measuring {} (just pret-score-ci, about 30 min)",
+        "pret-gate: measuring {} (pret-score --lift, about 30 min)",
         tree.display()
     );
     let st = cmd
         .status()
-        .map_err(|e| format!("just pret-score-ci: {e}"))?;
+        .map_err(|e| format!("pret-score --lift: {e}"))?;
     if st.code() == Some(79) {
         return Err(Stop::CouldNotRun(format!(
             "pret-score-ci couldn't run in {}: a ROM is missing",
@@ -183,7 +220,7 @@ fn measure(tree: &Path, out: &Path, a: &Args) -> Result<String, Stop> {
     }
     if !st.success() {
         return Err(Stop::Error(format!(
-            "just pret-score-ci in {} failed ({st})",
+            "pret-score --lift in {} failed ({st})",
             tree.display()
         )));
     }

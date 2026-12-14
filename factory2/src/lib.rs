@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod commands;
+
 use serde::{Deserialize, Serialize};
 use wf::{Check, Run, RunCheck, SignedDuration};
 
@@ -15,10 +17,10 @@ pub const GIB: u64 = 1 << 30;
 pub struct Rule {
     /// The crates whose fmt, clippy and tests the gate runs.
     pub crates: Vec<String>,
-    /// `just pret-gate`'s demand on Emerald, or none for a unit that
+    /// `gbaa pret-gate`'s demand on Emerald, or none for a unit that
     /// changes nothing pret-score reads.
     pub pret_gate: Option<PretGate>,
-    /// The games whose native route (`just native-route`) the gate runs.
+    /// The games whose native route (`gbaa native-route`) the gate runs.
     pub routes: Vec<Game>,
 }
 
@@ -144,16 +146,16 @@ pub fn crate_checks(crates: &[String]) -> Vec<RunCheck> {
     ]
 }
 
-/// `just lift-metrics`: the lift's metrics against lift-check.toml's bars,
+/// `gbaa lift-metrics`: the lift's metrics against lift-check.toml's bars,
 /// nothing built, about 15 s. The lane sessions ran it 964 times by hand.
 pub fn lift_metrics() -> RunCheck {
-    check("lift-metrics", &["just", "lift-metrics"], 10, 4)
+    check("lift-metrics", &["gbaa", "lift-metrics"], 10, 4)
 }
 
-/// `just pret-gate`: both games lifted afresh at HEAD (about 30 minutes),
+/// `gbaa pret-gate`: both games lifted afresh at HEAD (about 30 minutes),
 /// the base from its cache by commit or measured too (60).
 pub fn pret_gate_check(gate: &PretGate) -> RunCheck {
-    let mut command = vec!["just", "pret-gate", "--need"];
+    let mut command = vec!["gbaa", "pret-gate", "--need"];
     command.push(match gate.need {
         Need::Fall => "fall",
         Need::Hold => "hold",
@@ -169,7 +171,7 @@ pub fn route_check(game: Game) -> RunCheck {
     let need = game.gen_need_gib().to_string();
     heavy(
         &format!("{} route", game.name()),
-        &["just", "native-route", game.name(), &need],
+        &["gbaa", "native-route", game.name(), &need],
         game.route_minutes(),
         8,
         game.gen_need_gib() + 3,
@@ -196,13 +198,13 @@ pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
     checks
 }
 
-/// The lander's checks on the rebased commit: `just check`, then pret-gate
+/// The lander's checks on the rebased commit: `gbaa check`, then pret-gate
 /// again, so its numbers are the rebased commit's.
 pub fn landing_checks(rule: &Rule) -> Vec<Check> {
     let mut landing = vec![Check::Run(RunCheck {
         memory_needed: Some(7 * GIB),
         slots: vec![String::from("heavy")],
-        ..check("just check", &["just", "check"], 45, 14)
+        ..check("check", &["gbaa", "check"], 45, 14)
     })];
     if let Some(gate) = &rule.pret_gate {
         landing.push(Check::Run(pret_gate_check(gate)));
@@ -210,14 +212,14 @@ pub fn landing_checks(rule: &Rule) -> Vec<Check> {
     landing
 }
 
-/// A lift a session starts and works on beside: `just lift` into
-/// out/lift-<game>, which `just pret-score` then reads in seconds.
+/// A lift a session starts and works on beside: `gbaa lift` into
+/// out/lift-<game>, which `gbaa pret-score` then reads in seconds.
 pub fn lift_job(game: Game, roms: &Path) -> Run {
     let rom = roms.join(game.rom());
     Run {
         name: format!("lift {}", game.name()),
         command: vec![
-            String::from("just"),
+            String::from("gbaa"),
             String::from("lift"),
             rom.to_string_lossy().into_owned(),
             format!("out/lift-{}", game.name()),
@@ -230,9 +232,9 @@ pub fn lift_job(game: Game, roms: &Path) -> Run {
 }
 
 /// The pret-score measure of the branch's tip: both games lifted afresh
-/// and scored (`just pret-score-ci`), about 30 minutes.
+/// and scored (`gbaa pret-score-ci`), about 30 minutes.
 pub fn pret_score_ci() -> RunCheck {
-    heavy("pret-score", &["just", "pret-score-ci"], 60, 8, 4)
+    heavy("pret-score", &["gbaa", "pret-score-ci"], 60, 8, 4)
 }
 
 pub fn roms_dir() -> PathBuf {
@@ -361,9 +363,9 @@ mod tests {
         );
         assert_eq!(
             checks[5].command,
-            ["just", "pret-gate", "--need", "fall", "--kind", "sp_arith"]
+            ["gbaa", "pret-gate", "--need", "fall", "--kind", "sp_arith"]
         );
-        assert_eq!(checks[6].command, ["just", "native-route", "emerald", "7"]);
+        assert_eq!(checks[6].command, ["gbaa", "native-route", "emerald", "7"]);
         assert_eq!(checks[6].memory_needed, Some(10 * GIB));
         assert_eq!(checks[6].slots, ["heavy"]);
     }

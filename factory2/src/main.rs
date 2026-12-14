@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use gbaa_factory::commands::{self, Done, Failed, Repo};
 use gbaa_factory::{
     Game, Rule, c_function, data_dir, landing_checks, lift_job, lifted_function, pret_score_ci,
     read_sources, refuse_held_out, roms_dir, unit_checks,
 };
+use wf::clap::{Arg, ArgAction, ArgMatches, Command as Cli};
 use wf::{
     Ask, Check, ClaudeCode, Cx, Factory, Findings, Hand, Judged, NewUnit, Outcome, PermissionMode,
     PreviousAttempt, PreviousRefusal, Refusal, ReviewAsk, Reviewed, Said, SessionTool,
@@ -21,7 +23,7 @@ const GAMES: &str = "crates/pret-score/games.toml";
 
 fn main() -> ExitCode {
     let model = std::env::var("GBAA_FACTORY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
-    Factory::new("gbaa")
+    let mut factory = Factory::new("gbaa")
         .program(CHANGE, change)
         .program(MEASURE, measure)
         .every(
@@ -32,6 +34,7 @@ fn main() -> ExitCode {
         .worker(ClaudeCode::new(&model).permission_mode(PermissionMode::Auto))
         .env("CARGO_BUILD_JOBS", "6")
         .env("FACTORY_CAPPED_IN", "wf")
+        .env("PATH", &path_with_this_binary())
         .prepare(link_in)
         .ground_rules(RULES)
         .tool(SessionTool {
@@ -83,8 +86,155 @@ fn main() -> ExitCode {
                 "additionalProperties": false
             }),
             call: ToolFn::OnUnit(view_image),
-        })
-        .main()
+        });
+    for (command, run) in own_commands() {
+        factory = factory.command(command, run);
+    }
+    factory.main()
+}
+
+/// PATH with this binary's folder first, for the checks, jobs and sessions
+/// the factory starts: they run `gbaa check`, `gbaa lift` and the rest.
+fn path_with_this_binary() -> String {
+    let path = std::env::var("PATH").unwrap_or_default();
+    match std::env::current_exe() {
+        Ok(exe) => match exe.parent() {
+            Some(dir) if path.is_empty() => dir.to_string_lossy().into_owned(),
+            Some(dir) => format!("{}:{path}", dir.display()),
+            None => path,
+        },
+        Err(_) => path,
+    }
+}
+
+/// Words passed on to the tool as given, `--` and switches included.
+fn passed_on(help: &'static str) -> Arg {
+    Arg::new("args")
+        .help(help)
+        .num_args(0..)
+        .trailing_var_arg(true)
+        .allow_hyphen_values(true)
+        .value_parser(wf::clap::value_parser!(std::ffi::OsString))
+        .action(ArgAction::Append)
+}
+
+type OwnRun = fn(&ArgMatches, &mut Hand<'_>) -> wf::anyhow::Result<()>;
+
+/// gbaa's own commands (gbaa_factory::commands): what the factory's checks
+/// and jobs run, and june can run by hand, each the justfile recipe of the
+/// same name without just.
+fn own_commands() -> Vec<(Cli, OwnRun)> {
+    vec![
+        (
+            Cli::new("check").about(
+                "The merge gate, as `just check`: the no_std builds, rebuildable, fmt, clippy -D warnings, the tests, then the native check (needs `just agb-tests`' ROMs). The lander runs it",
+            ),
+            |_, hand| finish("check", commands::check(&repo(hand)?)),
+        ),
+        (
+            Cli::new("lift")
+                .about(
+                    "Lift ROM to OUT (default out/lift-<name>) with its holes, helpers, protos and bars files, build it (guest-pc) and record where it stops. FLAGS go to gbaa-lift (--name NAME names the lift). Heavy; GBAA_GEN_NEED_GB (default 4) is what its build needs free beyond 3 GB",
+                )
+                .arg(Arg::new("rom").required(true).value_parser(wf::clap::value_parser!(PathBuf)))
+                .arg(
+                    Arg::new("out")
+                        .help("The lift's folder; default out/lift-<name>")
+                        .value_parser(wf::clap::value_parser!(PathBuf)),
+                )
+                .arg(passed_on("FLAGS for gbaa-lift")),
+            |matches, hand| {
+                let repo = repo(hand)?;
+                let rom = from_here(matches.get_one::<PathBuf>("rom").expect("required"));
+                let out = matches.get_one::<PathBuf>("out");
+                let flags = os_args(matches);
+                finish(
+                    "lift",
+                    commands::lift(&repo, &rom, out.map(PathBuf::as_path), &flags, commands::gen_need_gib()),
+                )
+            },
+        ),
+        (
+            Cli::new("native-route")
+                .about(
+                    "A game's native route against a fresh lift, as units/NAME-native.toml's header runs it: the lift, the play build at --timing native into out/NAME-play, then route-check --native. Exit 75: no ROM, or too little RAM to build. Metroid about 6 min, Emerald 25-60",
+                )
+                .arg(Arg::new("name").required(true))
+                .arg(
+                    Arg::new("need")
+                        .help("GB the lift's build needs free beyond 3 GB (Emerald's: 7)")
+                        .default_value("4")
+                        .value_parser(wf::clap::value_parser!(u64)),
+                ),
+            |matches, hand| {
+                let name = matches.get_one::<String>("name").expect("required");
+                let need = *matches.get_one::<u64>("need").expect("defaulted");
+                finish("native-route", commands::native_route(&repo(hand)?, name, need))
+            },
+        ),
+        (
+            Cli::new("pret-gate")
+                .about(
+                    "The pret-score gate (pret-gate's doc): Emerald's leftovers at HEAD against the merge-base with origin/main. About 30 min, 60 on a base miss",
+                )
+                .arg(passed_on("pret-gate's arguments: --need fall|hold, --kind KIND, …")),
+            |matches, hand| finish("pret-gate", commands::pret_gate(&repo(hand)?, &os_args(matches))),
+        ),
+        (
+            Cli::new("pret-score")
+                .about("The lifts in out/lift-<name> scored against pret (pret-score's doc). About 15 s")
+                .arg(passed_on("pret-score's arguments: --only NAME, …")),
+            |matches, hand| finish("pret-score", commands::pret_score(&repo(hand)?, &os_args(matches))),
+        ),
+        (
+            Cli::new("pret-score-ci")
+                .about(
+                    "Emerald and Metroid lifted afresh and scored against pret (pret-score --lift); exit 79 when a ROM is missing. About 30 min",
+                )
+                .arg(passed_on("pret-score's arguments")),
+            |matches, hand| {
+                finish("pret-score-ci", commands::pret_score_ci(&repo(hand)?, &os_args(matches)))
+            },
+        ),
+        (
+            Cli::new("lift-metrics")
+                .about(
+                    "The lift's metrics against lift-check.toml's bars, nothing built (gbaa-lift-check --metrics-only). About 15 s",
+                )
+                .arg(passed_on("--only NAME, --metric REGEX, --lower-bars")),
+            |matches, hand| {
+                finish("lift-metrics", commands::lift_metrics(&repo(hand)?, &os_args(matches)))
+            },
+        ),
+    ]
+}
+
+fn repo(hand: &Hand<'_>) -> wf::anyhow::Result<Repo> {
+    Ok(Repo::at(hand.root()?))
+}
+
+fn os_args(matches: &ArgMatches) -> Vec<std::ffi::OsString> {
+    matches
+        .get_many::<std::ffi::OsString>("args")
+        .map(|words| words.cloned().collect())
+        .unwrap_or_default()
+}
+
+/// A path given on the command line, from where it was run.
+fn from_here(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Ends the process with the failed step's own exit code, so a 75 (could
+/// not run here) reaches the harness as one.
+fn finish(name: &str, done: Done) -> wf::anyhow::Result<()> {
+    match done {
+        Ok(()) => Ok(()),
+        Err(Failed { code, why }) => {
+            eprintln!("gbaa {name}: {why}");
+            std::process::exit(if code == 0 { 1 } else { code })
+        }
+    }
 }
 
 fn link_in(tree: &wf::PrepareTree<'_>) -> Result<(), String> {
@@ -187,7 +337,32 @@ fn disassemble(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, Strin
     let length = text_argument(arguments, "length", "disassemble")?;
     let rom = roms_dir().join(game.rom());
     let rom = rom.to_string_lossy();
-    let mut command = vec!["just", "dis", &rom, address, length];
+    let repo = Repo::at(scope.workspace);
+    // The MCP server's stdin and stdout are its protocol: the build gets
+    // neither, and its errors come back to the session.
+    let built = repo
+        .cargo(&[
+            "build",
+            "-q",
+            "--release",
+            "-p",
+            "codegen",
+            "--bin",
+            "gbaa-dis",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("building gbaa-dis: {error}"))?;
+    if !built.status.success() {
+        return Err(format!(
+            "building gbaa-dis failed ({}):\n{}",
+            built.status,
+            String::from_utf8_lossy(&built.stderr).trim()
+        ));
+    }
+    let dis = repo.bin("gbaa-dis");
+    let dis = dis.to_string_lossy();
+    let mut command = vec![dis.as_ref(), &rom, address, length];
     if arguments["arm"].as_bool() == Some(true) {
         command.push("--arm");
     }
@@ -379,7 +554,7 @@ fn file_nightly_measure(hand: &mut Hand<'_>) -> Result<(), String> {
             &key,
             &NewUnit {
                 title: &format!("Measure pret-score on main ({day})"),
-                body: "Lift Emerald and Metroid afresh at main's tip and score them against pret (`just pret-score-ci`).",
+                body: "Lift Emerald and Metroid afresh at main's tip and score them against pret (`gbaa pret-score-ci`).",
                 kind: MEASURE,
                 priority: -10,
                 ..NewUnit::default()
