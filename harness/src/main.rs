@@ -303,7 +303,7 @@ fn text_argument<'a>(arguments: &'a Value, name: &str, tool: &str) -> Result<&'a
 fn in_tree(workspace: &Path, relative: &str) -> Result<PathBuf, String> {
     if Path::new(relative).is_absolute() || relative.split('/').any(|part| part == "..") {
         return Err(format!(
-            "{relative} is not a path inside the work tree: give it relative to the work tree"
+            "{relative} is not a path inside the checkout: give it relative to its top"
         ));
     }
     Ok(workspace.join(relative))

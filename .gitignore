@@ -19,3 +19,5 @@ docs/machines.private.md
 
 # wfactory 2 state: its queue, log, work trees and kept build folders.
 /.wf/
+# the factory before it was harness/: a checkout that had it keeps its build
+/factory2/
