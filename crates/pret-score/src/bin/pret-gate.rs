@@ -1,6 +1,6 @@
 //! `pret-gate [--kind KIND]... [--need fall|hold] [--metroid-flag N]
 //! [--base REV] [--data DIR] [--roms DIR]`: the pret-score gate a check
-//! runs in a work tree (`gbaa pret-gate` in factory2, or `just pret-gate`;
+//! runs in a work tree (`gbaa pret-gate` in the harness, or `just pret-gate`;
 //! the arithmetic is `pret_score::gate`).
 //!
 //! Measures Emerald's and Metroid's leftovers at HEAD (what `just

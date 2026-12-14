@@ -8,9 +8,9 @@ use gbaa_factory::{
 };
 use wf::clap::{Arg, ArgAction, ArgMatches, Command as Cli};
 use wf::{
-    Ask, Check, ClaudeCode, Cx, Factory, Findings, Hand, Judged, NewUnit, Outcome, PermissionMode,
-    PreviousAttempt, PreviousRefusal, Refusal, ReviewAsk, Reviewed, Said, SessionTool,
-    SignedDuration, Stop, ToolFn, ToolScope, Unit, UnitState, Value, Verdict, json,
+    Ask, Check, Checkout, ClaudeCode, Cx, Factory, Findings, Hand, Judged, NewUnit, Outcome,
+    PermissionMode, PreviousAttempt, PreviousRefusal, Refusal, ReviewAsk, Reviewed, Said,
+    SessionTool, SignedDuration, Stop, ToolFn, Unit, UnitState, Value, Verdict, json,
 };
 
 const RULES: &str = include_str!("rules.md");
@@ -24,6 +24,7 @@ const GAMES: &str = "crates/pret-score/games.toml";
 fn main() -> ExitCode {
     let model = std::env::var("GBAA_FACTORY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
     let mut factory = Factory::new("gbaa")
+        .built_from("harness/Cargo.toml", env!("CARGO_BIN_NAME"))
         .program(CHANGE, change)
         .program(MEASURE, measure)
         .every(
@@ -46,12 +47,12 @@ fn main() -> ExitCode {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string", "description": "The function's name, as pret's C and the lift both call it" },
-                    "lift": { "type": "string", "description": "A lift's folder in this work tree, such as out/lift-emerald-b; default out/lift-emerald" }
+                    "lift": { "type": "string", "description": "A lift's folder in this checkout, such as out/lift-emerald-b; default out/lift-emerald" }
                 },
                 "required": ["name"],
                 "additionalProperties": false
             }),
-            call: ToolFn::OnUnit(show_lifted_function),
+            call: ToolFn::Anywhere(show_lifted_function),
         })
         .tool(SessionTool {
             name: String::from("disassemble"),
@@ -69,7 +70,7 @@ fn main() -> ExitCode {
                 "required": ["game", "address", "length"],
                 "additionalProperties": false
             }),
-            call: ToolFn::OnUnit(disassemble),
+            call: ToolFn::Anywhere(disassemble),
         })
         .tool(SessionTool {
             name: String::from("view_image"),
@@ -79,13 +80,13 @@ fn main() -> ExitCode {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "The image, relative to the work tree" },
+                    "path": { "type": "string", "description": "The image, relative to the repo's top (the work tree or checkout)" },
                     "max": { "type": "integer", "description": "The longest side in pixels; default 1568" }
                 },
                 "required": ["path"],
                 "additionalProperties": false
             }),
-            call: ToolFn::OnUnit(view_image),
+            call: ToolFn::Anywhere(view_image),
         });
     for (command, run) in own_commands() {
         factory = factory.command(command, run);
@@ -308,11 +309,11 @@ fn in_tree(workspace: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(workspace.join(relative))
 }
 
-fn show_lifted_function(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
+fn show_lifted_function(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
     let name = text_argument(arguments, "name", "lifted_function")?;
     let lift = arguments["lift"].as_str().unwrap_or("out/lift-emerald");
     refuse_held_out(lift)?;
-    let lift_src = in_tree(scope.workspace, lift)?.join("src");
+    let lift_src = in_tree(checkout.root, lift)?.join("src");
     let lifted = lifted_function(&read_sources(&lift_src, "rs")?, name).ok_or_else(|| {
         format!(
             "{lift} has no `pub fn {name}(`: lift Emerald first (the job `lift emerald`), or check the name against pret's"
@@ -331,13 +332,13 @@ fn show_lifted_function(scope: &ToolScope<'_>, arguments: &Value) -> Result<Stri
     Ok(format!("# The lift\n\n{lifted}\n# pret's C\n\n{c}"))
 }
 
-fn disassemble(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
+fn disassemble(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
     let game = Game::parse(text_argument(arguments, "game", "disassemble")?)?;
     let address = text_argument(arguments, "address", "disassemble")?;
     let length = text_argument(arguments, "length", "disassemble")?;
     let rom = roms_dir().join(game.rom());
     let rom = rom.to_string_lossy();
-    let repo = Repo::at(scope.workspace);
+    let repo = Repo::at(checkout.root);
     // The MCP server's stdin and stdout are its protocol: the build gets
     // neither, and its errors come back to the session.
     let built = repo
@@ -366,23 +367,23 @@ fn disassemble(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, Strin
     if arguments["arm"].as_bool() == Some(true) {
         command.push("--arm");
     }
-    run_in(scope.workspace, &command)
+    run_in(checkout.root, &command)
 }
 
-fn view_image(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
+fn view_image(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
     let path = text_argument(arguments, "path", "view_image")?;
     let max = arguments["max"].as_u64().unwrap_or(1568);
-    let from = in_tree(scope.workspace, path)?;
+    let from = in_tree(checkout.root, path)?;
     let stem = from
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| String::from("image"));
-    let to_dir = scope.workspace.join("out/view");
+    let to_dir = checkout.root.join("out/view");
     std::fs::create_dir_all(&to_dir)
         .map_err(|error| format!("cannot create {}: {error}", to_dir.display()))?;
     let to = to_dir.join(format!("{stem}-{max}.png"));
     run_in(
-        scope.workspace,
+        checkout.root,
         &[
             "magick",
             &from.to_string_lossy(),
