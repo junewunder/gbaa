@@ -2,9 +2,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use gbaa_factory::commands::{self, Done, Failed, Repo};
+use gbaa_factory::lookup;
 use gbaa_factory::{
-    Game, Rule, c_function, data_dir, landing_checks, lift_job, lifted_function, pret_score_ci,
-    read_sources, refuse_held_out, roms_dir, unit_checks,
+    Game, Rule, c_function, data_dir, landing_checks, lift_job, lifted_function, owner_jobs,
+    pret_score_ci, read_sources, refuse_held_out, roms_dir, unit_checks,
 };
 use wf::clap::{Arg, ArgAction, ArgMatches, Command as Cli};
 use wf::{
@@ -14,6 +15,7 @@ use wf::{
 };
 
 const RULES: &str = include_str!("rules.md");
+const UNIT_RULES: &str = include_str!("unit.md");
 const DEFAULT_MODEL: &str = "opus";
 const LINKED_FROM_CHECKOUT: [&str; 2] = ["mods", "docs/machines.private.md"];
 const ROUNDS: usize = 3;
@@ -87,7 +89,74 @@ fn main() -> ExitCode {
                 "additionalProperties": false
             }),
             call: ToolFn::Anywhere(view_image),
+        })
+        .tool(SessionTool {
+            name: String::from("lift_grep"),
+            description: String::from(
+                "Search a lift's Rust (default out/lift-emerald/src) for the lines holding a text, such as an address (0x8057825), a constant or a name: file:line and the line. Plain text, not a regex. Refuses Metroid's lift",
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "pattern": { "type": "string", "description": "The text the lines hold" },
+                    "lift": { "type": "string", "description": "A lift's folder in this checkout, such as out/lift-emerald-b; default out/lift-emerald" },
+                    "max": { "type": "integer", "description": "Lines to show at most; default 100" }
+                },
+                "required": ["pattern"],
+                "additionalProperties": false
+            }),
+            call: ToolFn::Anywhere(lift_grep),
+        })
+        .tool(SessionTool {
+            name: String::from("rust_item"),
+            description: String::from(
+                "Find a Rust item by name under crates/ (or another folder): every fn, struct, enum, trait, type, const, mod, macro and impl of that name, with its doc comment, as file:start-end and its text, so no grep -n and sed -n ranges are needed. An impl comes as its range only (ask for the method by name); an item over 300 lines as its range and first lines, to Read by offset",
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "The item's name, such as successors or NativeFn" },
+                    "under": { "type": "string", "description": "The folder searched, relative to the checkout's top; default crates" }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            call: ToolFn::Anywhere(rust_item),
+        })
+        .tool(SessionTool {
+            name: String::from("lift_bars"),
+            description: String::from(
+                "One program's tables in crates/codegen/lift-check.toml: its settings and its bars ([program.NAME] and [program.NAME.*]). With no name, the programs it has",
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "program": { "type": "string", "description": "The program, such as native-spike or affine" }
+                },
+                "additionalProperties": false
+            }),
+            call: ToolFn::Anywhere(lift_bars),
+        })
+        .tool(SessionTool {
+            name: String::from("names"),
+            description: String::from(
+                "Look a name, address or value up in a names map under $GBAA_DATA/names (default pokeemerald.toml): the lines that mention it, case ignored, each under its table. Refuses Metroid's map",
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "A name, address or value, such as a function name or 0x08000248" },
+                    "map": { "type": "string", "description": "The map's file under $GBAA_DATA/names; default pokeemerald.toml" },
+                    "max": { "type": "integer", "description": "Lines to show at most; default 60" }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            }),
+            call: ToolFn::Anywhere(names),
         });
+    for job in owner_jobs(&roms_dir()) {
+        factory = factory.owner_job(job);
+    }
     for (command, run) in own_commands() {
         factory = factory.command(command, run);
     }
@@ -370,6 +439,103 @@ fn disassemble(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, Str
     run_in(checkout.root, &command)
 }
 
+/// Sources under `dir`, named relative to the checkout's top, skipping
+/// build output.
+fn sources_under(
+    checkout: &Checkout<'_>,
+    dir: &Path,
+    extension: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let top = format!("{}/", checkout.root.display());
+    Ok(read_sources(dir, extension)?
+        .into_iter()
+        .filter(|(file, _)| !file.contains("/target/") && !file.to_lowercase().contains("metroid"))
+        .map(|(file, text)| {
+            (
+                file.strip_prefix(&top).map(str::to_owned).unwrap_or(file),
+                text,
+            )
+        })
+        .collect())
+}
+
+fn lift_grep(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
+    let pattern = text_argument(arguments, "pattern", "lift_grep")?;
+    if pattern.is_empty() {
+        return Err(String::from("lift_grep takes a pattern that is not empty"));
+    }
+    let lift = arguments["lift"].as_str().unwrap_or("out/lift-emerald");
+    refuse_held_out(lift)?;
+    let max = arguments["max"].as_u64().unwrap_or(100) as usize;
+    let src = in_tree(checkout.root, lift)?.join("src");
+    let sources = sources_under(checkout, &src, "rs").map_err(|why| {
+        format!("{why}: lift Emerald first (the job `lift emerald`), or name a lift that is there")
+    })?;
+    Ok(lookup::grep(&sources, pattern, max))
+}
+
+fn rust_item(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
+    let name = text_argument(arguments, "name", "rust_item")?;
+    let under = arguments["under"].as_str().unwrap_or("crates");
+    // mods/ and out/ hold game-derived code, Metroid's among it: it is
+    // held out, so rust_item reads gbaa's own crates only.
+    if !["crates", "harness", "c"]
+        .iter()
+        .any(|top| under == *top || under.starts_with(&format!("{top}/")))
+    {
+        return Err(format!(
+            "rust_item reads gbaa's own code: give `under` as crates, harness or c, or a folder in one, not {under}; lifted_function and lift_grep read a lift"
+        ));
+    }
+    refuse_held_out(under)?;
+    let sources = sources_under(checkout, &in_tree(checkout.root, under)?, "rs")?;
+    Ok(lookup::rust_item(&sources, name, 300))
+}
+
+const LIFT_CHECK: &str = "crates/codegen/lift-check.toml";
+
+fn lift_bars(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
+    let text = std::fs::read_to_string(checkout.root.join(LIFT_CHECK))
+        .map_err(|error| format!("{LIFT_CHECK}: {error}"))?;
+    let programs = || {
+        text.lines()
+            .filter_map(|line| line.trim().strip_prefix("[program.")?.strip_suffix(']'))
+            .filter(|name| !name.contains('.'))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match arguments["program"].as_str() {
+        None => Ok(format!("{LIFT_CHECK}'s programs: {}", programs())),
+        Some(program) => {
+            lookup::toml_tables(&text, &format!("program.{program}")).ok_or_else(|| {
+                format!(
+                    "{LIFT_CHECK} has no program {program}; its programs: {}",
+                    programs()
+                )
+            })
+        }
+    }
+}
+
+fn names(_: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
+    let query = text_argument(arguments, "query", "names")?;
+    let map = arguments["map"].as_str().unwrap_or("pokeemerald.toml");
+    refuse_held_out(map)?;
+    if map.starts_with("mzm") {
+        refuse_held_out("metroid")?;
+    }
+    if map.contains('/') {
+        return Err(format!(
+            "{map}: give a map's file name under $GBAA_DATA/names, such as pokeemerald.toml"
+        ));
+    }
+    let max = arguments["max"].as_u64().unwrap_or(60) as usize;
+    let path = data_dir().join("names").join(map);
+    let text =
+        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(lookup::names(&text, query, max))
+}
+
 fn view_image(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
     let path = text_argument(arguments, "path", "view_image")?;
     let max = arguments["max"].as_u64().unwrap_or(1568);
@@ -422,11 +588,16 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         let toml = std::fs::read_to_string(workspace.path.join(GAMES))
             .map_err(|error| format!("{GAMES}: {error}"))?;
         Ok::<_, String>(format!(
-            "# The games ({GAMES})\n\nROMs are in {}.\n\n```toml\n{toml}```\n",
-            roms.display()
+            "# The games ({GAMES})\n\nROMs are in {}.\n\n```toml\n{toml}```\n\n{}\n{}",
+            roms.display(),
+            lifts_here(&workspace.path),
+            MAINS_SCORE,
         ))
     })?;
-    let read_first = vec![card, games];
+    let how = cx.gather(&workspace, "unit.md", |_| {
+        Ok::<_, String>(UNIT_RULES.to_owned())
+    })?;
+    let read_first = vec![how, card, games];
     let mut feedback = match cx.previous_refusal()? {
         Some(previous) => refused(&previous),
         None => match cx.previous_attempt()? {
@@ -438,7 +609,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     for _ in 0..ROUNDS {
         let ask = Ask {
             prompt: format!(
-                "Work gbaa's unit \"{}\". card.md says what it is and what the gate runs; games.md where each game's ROM, lift and names are. The ground rules say how to work it here.{feedback}",
+                "Work gbaa's unit \"{}\". unit.md says how a unit is worked, card.md what this one is and what the gate runs, and games.md where each game's ROM, lift and names are.{feedback}",
                 unit.title
             ),
             time_limit: SignedDuration::from_mins(150),
@@ -504,6 +675,36 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         ),
     })
 }
+
+/// Which lifts this work tree holds and how old they are, so a session
+/// need not look for one in other trees.
+fn lifts_here(tree: &Path) -> String {
+    let mut out = String::from("# Lifts in this work tree\n\n");
+    for game in [Game::Emerald, Game::Metroid] {
+        let lift = format!("out/lift-{}", game.name());
+        // report.txt is written whole by every lift; src/ only when a
+        // file comes or goes.
+        let age = std::fs::metadata(tree.join(&lift).join("report.txt"))
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|when| when.elapsed().ok());
+        out.push_str(&match age {
+            Some(age) => format!(
+                "- {lift}: lifted {} minutes before this unit's attempt began\n",
+                age.as_secs() / 60
+            ),
+            None => format!(
+                "- {lift}: none; the job `lift {}` writes it. Don't read another tree's\n",
+                game.name()
+            ),
+        });
+    }
+    out
+}
+
+/// Where a session's before comes from: four sessions lifted main
+/// themselves to get it.
+const MAINS_SCORE: &str = "# Main's pret-score, before your change\n\nThe pret-score gate (`gbaa pret-gate`) prints Emerald's count at the merge-base with origin/main beside yours, from its cache by commit: don't lift main yourself to get it.\n";
 
 fn review_ask(unit: &Unit) -> ReviewAsk {
     ReviewAsk {
