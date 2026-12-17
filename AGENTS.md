@@ -11,9 +11,7 @@ to push the old history to the public repo.
 
 ## Developed in public
 
-Everything tracked is public, and june has OK'd pushing without asking
-(the usual ask-first rule for public repos doesn't apply here). So nothing
-tracked may hold:
+Everything tracked is public, so nothing tracked may hold:
 
 - Game-derived code: translated functions, mod copies, hand ports,
   snapshots of output on a real game. It goes in `mods/<game>/`, which is
