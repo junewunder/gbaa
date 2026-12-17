@@ -227,6 +227,8 @@ pub fn lift_job(game: Game, roms: &Path) -> Run {
             String::from("lift"),
             rom.to_string_lossy().into_owned(),
             format!("out/lift-{}", game.name()),
+            String::from("--name"),
+            game.name().to_owned(),
         ],
         time_limit: SignedDuration::from_mins(game.route_minutes()),
         memory_max: Some(16 * GIB),
@@ -387,6 +389,20 @@ mod tests {
                 kinds: vec![String::from("sp_arith")],
             }),
             routes: vec![Game::Emerald, Game::Metroid],
+        }
+    }
+
+    #[test]
+    fn lift_jobs_use_the_route_name_for_the_crate_and_its_private_inputs() {
+        for game in [Game::Emerald, Game::Metroid] {
+            let job = lift_job(game, Path::new("/roms"));
+            let args = &job.command;
+            assert_eq!(args[3], format!("out/lift-{}", game.name()));
+            let flags: Vec<_> = args[4..].iter().map(std::ffi::OsString::from).collect();
+            assert_eq!(
+                commands::lift_name(Path::new(&args[2]), &flags),
+                game.name()
+            );
         }
     }
 

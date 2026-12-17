@@ -10,7 +10,7 @@ use gbaa_factory::{
 use wf::clap::{Arg, ArgAction, ArgMatches, Command as Cli};
 use wf::{
     Ask, Check, Checkout, ClaudeCode, Cx, Factory, Findings, Hand, Judged, NewUnit, Outcome,
-    PermissionMode, PreviousAttempt, PreviousRefusal, Refusal, ReviewAsk, Reviewed, Said,
+    PermissionMode, PreviousAttempt, PreviousRefusal, Rebase, Refusal, ReviewAsk, Reviewed, Said,
     SessionTool, SignedDuration, Stop, ToolFn, Unit, UnitState, Value, Verdict, json,
 };
 
@@ -614,7 +614,20 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         .into_iter()
         .map(|game| lift_job(game, &roms))
         .collect::<Vec<_>>();
-    let workspace = cx.workspace()?;
+    let mut workspace = cx.workspace()?;
+    // A saved branch can predate the harness and even the scoring tool.
+    // Rebase before gathering inputs or spending a lift on an old base.
+    // A session using take owns its checkout and any uncommitted edits.
+    let mut conflict = None;
+    if workspace.held_by.is_none() && workspace.head != workspace.base {
+        match cx.rebase_onto_tip(&workspace)? {
+            Rebase::Onto { head, onto } => {
+                workspace.head = head;
+                workspace.base = onto;
+            }
+            Rebase::Conflict { onto } => conflict = Some(onto),
+        }
+    }
     let card = cx.gather(&workspace, "card.md", |_| {
         Ok::<_, String>(format!(
             "# {}\n\n{}\n\n# What the gate runs\n\n{}\n",
@@ -648,6 +661,11 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             None => String::new(),
         },
     };
+    if let Some(onto) = conflict {
+        feedback.push_str(&format!(
+            "\n\nThe harness tried to rebase the saved work onto {onto} and hit a conflict. It aborted the rebase. Run `git rebase {onto}` and resolve the conflicts before measuring."
+        ));
+    }
     let mut continues = None;
     for _ in 0..ROUNDS {
         let ask = Ask {
@@ -752,7 +770,7 @@ const MAINS_SCORE: &str = "# Main's pret-score, before your change\n\nThe pret-s
 fn review_ask(unit: &Unit) -> ReviewAsk {
     ReviewAsk {
         prompt: format!(
-            "Review a change to gbaa, a GBA recompiler and lifter, for the unit below. It has passed its checks (fmt, clippy, tests, the pret-score gate and the native routes it names); judge what they cannot: bugs, a case the change gets wrong that no check covers, and overfitting. The readable work's rules are general lifter rules: a rule written for one Emerald function, or one that matches Emerald's names or addresses, is overfitting (docs/factory.md, Goal). A check, bar or golden changed to make the change pass is a fix to ask for.\n\n# The unit\n\n{}\n\n{}",
+            "Review a change to gbaa, a GBA recompiler and lifter, for the unit below. It has passed its checks (fmt, clippy, tests, the pret-score gate and the native routes it names); judge what they cannot: bugs, a case the change gets wrong that no check covers, and overfitting. The readable work's rules are general lifter rules: a rule written for one Emerald function, or one that matches Emerald's names or addresses, is overfitting (docs/factory.md, Goal). For a readability change, identify the concrete source construct recovered and look for lost effects, fewer functions scored or a cost moved into another category. Ask for a fix if a check, bar or golden was weakened to pass. For a documented side effect, verify the cause and the evidence required by docs/native-stage-b.md.\n\n# The unit\n\n{}\n\n{}",
             unit.title, unit.body
         ),
         read_first: Vec::new(),
@@ -855,7 +873,7 @@ fn refused(previous: &PreviousRefusal) -> String {
     );
     match &previous.refusal {
         Refusal::Conflict { .. } => feedback.push_str(
-            "\nThe work tree holds that try. Rebase it onto origin/main (`git fetch && git rebase origin/main`), settle the conflicts, and measure again.",
+            "\nCheck the saved work against origin/main and measure again after resolving any conflicts.",
         ),
         Refusal::Failed(findings) => {
             feedback.push_str(&format!("\n{}", findings.output_tail));

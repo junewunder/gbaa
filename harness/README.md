@@ -27,6 +27,14 @@ repo, and `gbaa status` says when it is out of date.
 - Before a night, give the machine's `heavy` slot a capacity in
   `~/.config/wf/machine.toml`, or two Emerald lifts can build side by side.
 
+For one night, from the main checkout, check `gbaa status`, `gbaa job room`
+and `gbaa tracker list`. Inspect the first card with `gbaa tracker show ID`.
+`gbaa up --lanes 1 --until 8h --dry-run` checks the build transition only.
+Remove `--dry-run` to start. The stop time ends claims, with 20 minutes
+of grace by default. In the morning, read `gbaa news` and the unit's
+report alongside the changes to the lift. A lower score alone cannot
+pass the owner's reading gate in `docs/factory.md`.
+
 ## Units
 
 `src/main.rs` defines two kinds:
@@ -34,7 +42,9 @@ repo, and `gbaa status` says when it is out of date.
 - **`change`** works one change through a session, the gate, a reviewer and
   the lander. Its payload (`Rule` in `src/lib.rs`) names its crates, the
   pret-score gate's demand on Emerald (`fall` or `hold`, and which kinds)
-  and the native routes it keeps.
+  and the native routes it keeps. Before working on saved commits, a lane
+  rebases them onto the latest remote main. A conflict goes to the session
+  for resolution. The harness leaves an owner's checkout alone on `take`.
 - **`measure`** is filed each night to run `gbaa pret-score-ci` at main's
   tip.
 
@@ -44,6 +54,13 @@ The gate runs fmt, clippy and tests for the unit's crates, `gbaa
 lift-metrics` when codegen changes, Metroid's route (`gbaa native-route
 metroid`), `gbaa pret-gate`, then Emerald's route. The lander runs `gbaa
 check` and `gbaa pret-gate` on the rebased commit.
+
+A readability rule targets one construct. Pick the corresponding kind
+for `fall` and name an Emerald example and a case to leave alone. The
+gate sums multiple kinds, so one can hide a regression in another.
+`fall` also requires at least as many Emerald functions matched to C.
+Metroid's totals are for review only. A runtime fix uses `hold` and a
+test that exposes the fault independently of the score.
 
 Those commands, with `gbaa lift` and `gbaa pret-score`, are the factory's
 own (`src/commands.rs`). Each does what the justfile recipe of the same
