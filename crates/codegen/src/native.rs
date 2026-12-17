@@ -268,6 +268,7 @@ pub mod metrics;
 pub mod modules;
 pub mod named;
 pub mod narrow;
+pub mod param_copies;
 pub mod pc_marks;
 pub mod protos;
 pub mod proven_types;
@@ -3287,6 +3288,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         m.push("reg_webs_added", n(soft.reg_webs_added));
         m.push("reg_webs_typed", n(soft.reg_webs_typed));
         m.push("locals_noted", n(soft.locals_noted));
+        m.push("params_folded", n(soft.params_folded));
     }
     m.push("io_named", soft.io_named);
     m.push("values_named", soft.values_named.get());
@@ -5691,6 +5693,8 @@ struct Soft {
     /// Webs of them named for the type of the `Ref` they hold.
     reg_webs_typed: usize,
     locals_noted: usize,
+    /// Parameters that took their copy's name ([`param_copies`]).
+    params_folded: usize,
     /// The `let vN` values named for what they hold ([`value_names`]).
     lets_named: usize,
     /// The `let`s declared `i32` ([`signed`]).
@@ -6336,6 +6340,7 @@ impl FnPrinter<'_, '_> {
             let e = self.entries(&s[head..], &ty);
             s.insert_str(head, &e);
             let doubt = self.name_locals(&mut s, head, e.len());
+            self.fold_param_copies(&mut s, head);
             self.name_values(&mut s, head, doubt);
             self.bind_refs(&mut s, head);
             self.sign_values(&mut s, head);
@@ -6385,6 +6390,7 @@ impl FnPrinter<'_, '_> {
         let e = self.entries(&s[head..], &ty);
         s.insert_str(head, &e);
         let doubt = self.name_locals(&mut s, head, e.len());
+        self.fold_param_copies(&mut s, head);
         self.name_values(&mut s, head, doubt);
         self.bind_refs(&mut s, head);
         self.sign_values(&mut s, head);
@@ -6968,6 +6974,48 @@ impl FnPrinter<'_, '_> {
         self.soft.locals_named += n.named;
         self.soft.locals_noted += noted;
         split.doubt
+    }
+
+    /// A parameter its body only copies into the prototype's name for it
+    /// takes that name ([`param_copies`]; readable/c-params): over `s`
+    /// from `head` and the entries' copies alike ([`Entries`]).
+    /// On by default since both games' lifts built and routed with it
+    /// (readable/c-params-on); `GBAA_PARAM_COPIES=off` leaves it out (an A/B).
+    fn fold_param_copies(&mut self, s: &mut String, head: usize) {
+        if std::env::var_os("GBAA_PARAM_COPIES").is_some_and(|v| v == "off") {
+            return;
+        }
+        let Some(names) = self.holes.dwarf.clone() else {
+            return;
+        };
+        let k = self.f.entry;
+        let Some(e) = self.soft.entries.get(&k) else {
+            return;
+        };
+        let start = head + e.adapter.len();
+        if !s[head..].starts_with(&e.all()) {
+            return;
+        }
+        // A name Rust can't take (`type`) or the printer's own stays rN.
+        let protos = local_names::proto_names(&names, k).map(|n| {
+            n.filter(|id| !local_names::printers(id) && syn::parse_str::<syn::Ident>(id).is_ok())
+        });
+        let folds = param_copies::plan(&s[start..], &protos);
+        if folds.is_empty() {
+            return;
+        }
+        let keep_x = param_copies::apply(&e.keep_x, &folds, false);
+        let no_x = param_copies::apply(&e.no_x, &folds, false);
+        let text = param_copies::apply(&s[start..], &folds, true);
+        if !text.starts_with(&keep_x) {
+            return;
+        }
+        s.replace_range(start.., &text);
+        if let Some(e) = self.soft.entries.get_mut(&k) {
+            e.keep_x = keep_x;
+            e.no_x = no_x;
+        }
+        self.soft.params_folded += folds.len();
     }
 
     /// The function's entries and the start of its body
