@@ -106,6 +106,7 @@ pub fn check(name: &str, command: &[&str], minutes: i64, memory_gib: u64) -> Run
         memory_needed: None,
         slots: Vec::new(),
         keyed: None,
+        red_at_base: None,
     }
 }
 

@@ -75,6 +75,8 @@ its own prototypes over the names files' (a game's: `mods/<game>/protos.toml`). 
   <args>` (`up`, `down`, `status`, `tracker`, …). It never runs `just`: its
   checks are its own commands (`gbaa check`, `gbaa lift`, …), and a change
   to a recipe they mirror belongs in `harness/src/commands.rs` too.
+- Overseeing from T3 (`wf-overseer` tools): `harness/README.md` says
+  what a start grants.
 - `docs/factory.md`'s Goal and oracle hold the readable work's rules;
   wfactory 1's tracker is archived on the `tracker-state` branch (its last
   section). Machines: `docs/machines.md`. Facts that cost real time to

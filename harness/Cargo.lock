@@ -101,7 +101,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 [[package]]
 name = "cache"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=098401b#098401b5704073ef3e28ec8d0024a27af34fdcdb"
+source = "git+https://github.com/junewunder/wfactory?rev=2acdce3#2acdce3faac95c863c9746a7860b11181c5b071d"
 dependencies = [
  "jiff",
  "machines",
@@ -420,7 +420,7 @@ dependencies = [
 [[package]]
 name = "jobs"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=098401b#098401b5704073ef3e28ec8d0024a27af34fdcdb"
+source = "git+https://github.com/junewunder/wfactory?rev=2acdce3#2acdce3faac95c863c9746a7860b11181c5b071d"
 dependencies = [
  "jiff",
  "machines",
@@ -449,7 +449,7 @@ dependencies = [
 [[package]]
 name = "lane"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=098401b#098401b5704073ef3e28ec8d0024a27af34fdcdb"
+source = "git+https://github.com/junewunder/wfactory?rev=2acdce3#2acdce3faac95c863c9746a7860b11181c5b071d"
 dependencies = [
  "cache",
  "globset",
@@ -457,6 +457,7 @@ dependencies = [
  "jobs",
  "machines",
  "os",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
@@ -507,7 +508,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "logdb"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=098401b#098401b5704073ef3e28ec8d0024a27af34fdcdb"
+source = "git+https://github.com/junewunder/wfactory?rev=2acdce3#2acdce3faac95c863c9746a7860b11181c5b071d"
 dependencies = [
  "os",
  "rusqlite",
@@ -520,7 +521,7 @@ dependencies = [
 [[package]]
 name = "machines"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=098401b#098401b5704073ef3e28ec8d0024a27af34fdcdb"
+source = "git+https://github.com/junewunder/wfactory?rev=2acdce3#2acdce3faac95c863c9746a7860b11181c5b071d"
 dependencies = [
  "strum",
 ]
@@ -555,12 +556,13 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "os"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=098401b#098401b5704073ef3e28ec8d0024a27af34fdcdb"
+source = "git+https://github.com/junewunder/wfactory?rev=2acdce3#2acdce3faac95c863c9746a7860b11181c5b071d"
 dependencies = [
  "jiff",
  "rustix",
  "serde",
  "sha2",
+ "tempfile",
  "thiserror",
  "tracing",
  "wait-timeout",
@@ -616,6 +618,18 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
 
 [[package]]
 name = "regex-automata"
@@ -813,7 +827,7 @@ dependencies = [
 [[package]]
 name = "store"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=098401b#098401b5704073ef3e28ec8d0024a27af34fdcdb"
+source = "git+https://github.com/junewunder/wfactory?rev=2acdce3#2acdce3faac95c863c9746a7860b11181c5b071d"
 dependencies = [
  "jiff",
  "machines",
@@ -1016,7 +1030,7 @@ dependencies = [
 [[package]]
 name = "tracker"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=098401b#098401b5704073ef3e28ec8d0024a27af34fdcdb"
+source = "git+https://github.com/junewunder/wfactory?rev=2acdce3#2acdce3faac95c863c9746a7860b11181c5b071d"
 dependencies = [
  "jiff",
  "jobs",
@@ -1134,7 +1148,7 @@ dependencies = [
 [[package]]
 name = "wf"
 version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=098401b#098401b5704073ef3e28ec8d0024a27af34fdcdb"
+source = "git+https://github.com/junewunder/wfactory?rev=2acdce3#2acdce3faac95c863c9746a7860b11181c5b071d"
 dependencies = [
  "anyhow",
  "cache",
