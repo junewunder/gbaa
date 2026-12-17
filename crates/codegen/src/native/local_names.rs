@@ -440,6 +440,22 @@ pub fn proto_names(names: &SourceMap, entry: u32) -> [Option<String>; 4] {
     })
 }
 
+/// Whether the prototype declares each argument register r0-r3 of
+/// function `entry` a signed integer (`s32`, `s16`, `int`, …).
+pub fn proto_signed(names: &SourceMap, entry: u32) -> [bool; 4] {
+    let raw = names
+        .functions
+        .get(&entry)
+        .and_then(|i| crate::dwarf::proto_params(i.proto.as_deref()?, &i.name))
+        .map(|(_, ps)| ps)
+        .unwrap_or_default();
+    std::array::from_fn(|r| {
+        raw.get(r)
+            .and_then(|p| names.typed.of_c(&p.1))
+            .is_some_and(|t| t.signed())
+    })
+}
+
 /// What naming a function's register locals web by web gives
 /// ([`split`]; unit `readable/register-split`).
 #[derive(Debug, Default, PartialEq, Eq)]

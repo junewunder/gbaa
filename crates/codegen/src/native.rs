@@ -6997,10 +6997,13 @@ impl FnPrinter<'_, '_> {
             return;
         }
         // A name Rust can't take (`type`) or the printer's own stays rN.
-        let protos = local_names::proto_names(&names, k).map(|n| {
-            n.filter(|id| !local_names::printers(id) && syn::parse_str::<syn::Ident>(id).is_ok())
-        });
+        let protos =
+            local_names::proto_names(&names, k).map(|n| n.filter(|id| param_copies::takes(id)));
         let folds = param_copies::plan(&s[start..], &protos);
+        let signed = local_names::proto_signed(&names, k);
+        let folds = param_copies::keep_signs(&s[start..], folds, &signed, |t| {
+            signed::sign_in(t, None).map_or_else(|| casts::count(t), |s| casts::count(&s.0))
+        });
         if folds.is_empty() {
             return;
         }

@@ -33,6 +33,12 @@
 //! reader past its next write, and the alias is the entry value while
 //! neither is written, up to a `let` binding its name again.
 //!
+//! Signedness and narrowing stay: a narrowed copy (`taskId = r0 as u8 as
+//! u32;`) is the name's first write and keeps its casts, and a parameter
+//! C declares signed folds only where the signed pass's casts don't rise
+//! for it ([`keep_signs`]: first_long's `n`, compared signed, stays a
+//! local the pass declares `i32`).
+//!
 //! On by default (metric `params_folded`); `GBAA_PARAM_COPIES=off` leaves
 //! it out, for an A/B. Turned on once Emerald's and Metroid's lifts with it
 //! built and passed their native route checks (readable/c-params-on).
@@ -277,6 +283,12 @@ pub struct Fold {
     pub alias_reads: Vec<usize>,
 }
 
+/// Whether a parameter may take prototype name `id`: not a name Rust
+/// can't bind (`type`, `self`) nor one of the printer's own (`r4`, `g`).
+pub fn takes(id: &str) -> bool {
+    !super::local_names::printers(id) && syn::parse_str::<syn::Ident>(id).is_ok()
+}
+
 /// The name `t` binds to `reg` as it came: `let v43: u32 = r2;`.
 fn alias_of(t: &str, reg: &str) -> Option<String> {
     let lhs = t
@@ -509,6 +521,46 @@ pub fn plan(text: &str, protos: &[Option<String>; 4]) -> Vec<Fold> {
         });
     }
     out
+}
+
+/// Of `folds` ([`plan`]'s, of `text`), those that keep the signed pass's
+/// casts: a parameter C declares signed (`signed`, by register) and
+/// the body compares signed was a zero-declared local the signed pass
+/// could declare `i32` for nothing; as a `u32` parameter it is bound again
+/// for a cast and a line, or keeps a cast at each compare (first_long's
+/// `n`). `casts` is what a text costs once signed ([`super::signed`]):
+/// each signed fold stays only where it costs no more than leaving it.
+pub fn keep_signs(
+    text: &str,
+    folds: Vec<Fold>,
+    signed: &[bool; 4],
+    casts: impl Fn(&str) -> usize,
+) -> Vec<Fold> {
+    let is_signed = |f: &Fold| {
+        f.reg[1..]
+            .parse::<usize>()
+            .ok()
+            .and_then(|r| signed.get(r))
+            .copied()
+            .unwrap_or(false)
+    };
+    if !folds.iter().any(is_signed) {
+        return folds;
+    }
+    let (mut kept, tried): (Vec<Fold>, Vec<Fold>) = folds.into_iter().partition(|f| !is_signed(f));
+    let mut base = casts(&apply(text, &kept, true));
+    for f in tried {
+        let mut with = kept.clone();
+        with.push(f);
+        let c = casts(&apply(text, &with, true));
+        if c <= base {
+            kept = with;
+            base = c;
+        }
+    }
+    // In the registers' order, as [`plan`] gave them.
+    kept.sort_by(|a, b| a.reg.cmp(&b.reg));
+    kept
 }
 
 /// `l` with each word `from` (not a field) as `to`.
@@ -834,5 +886,70 @@ mod tests {
         let out = apply(full, &p, true);
         assert!(out.starts_with(&apply(e, &p, false)), "{out}");
         assert!(out.starts_with("pub fn f(g: &mut Game, mut r13: u32, mut task: u32) -> u32 {\n    let mut r4 = 0u32;\n"), "{out}");
+    }
+    #[test]
+    fn a_keyword_or_printers_name_stays_the_register() {
+        for id in ["type", "self", "match", "r4", "v12", "g", "sp"] {
+            assert!(!takes(id), "{id}");
+        }
+        for id in ["caseId", "battler", "type_", "r"] {
+            assert!(takes(id), "{id}");
+        }
+    }
+
+    /// What the text costs in casts once the signed pass has run.
+    fn signed_casts(t: &str) -> usize {
+        let s = super::super::signed::sign_in(t, None).map_or(t.to_string(), |s| s.0);
+        super::super::casts::count(&s)
+    }
+
+    #[test]
+    fn a_signed_parameter_compared_signed_stays_a_local() {
+        // first_long's `n` (C's s32): as a local the signed pass declares
+        // it `i32` for a cast at its copy; as a `u32` parameter each of its
+        // two compares keeps its cast.
+        let t = "pub fn f(g: &mut Game, _: u32, r0: u32, min: u32) -> u32 {\n    let (mut n, mut i) = (0u32, 0u32);\n    let v18: u32 = r0;\n    n = v18;\n    i = 0x0u32;\n    let v37: bool = (v18 as i32) <= 0;\n    loop {\n        i = i.wrapping_add(1);\n        if (i as i32) >= (n as i32) {\n            break;\n        }\n    }\n    return i;\n}\n";
+        let ps = protos(&["n", "min"]);
+        let p = plan(t, &ps);
+        assert_eq!(p.len(), 1);
+        assert!(signed_casts(&apply(t, &p, true)) > signed_casts(t));
+        assert!(keep_signs(t, p.clone(), &[true; 4], signed_casts).is_empty());
+        // Unsigned in C: folded, the alias's read too.
+        let p = keep_signs(t, p, &[false; 4], signed_casts);
+        assert_eq!(p.len(), 1);
+        assert!(
+            apply(t, &p, true).starts_with("pub fn f(g: &mut Game, _: u32, n: u32, min: u32) -> u32 {\n    let mut i = 0u32;\n    i = 0x0u32;\n    let v37: bool = (n as i32) <= 0;\n"),
+        );
+        // Signed but compared unsigned or not at all: folded.
+        let t = "pub fn f(g: &mut Game, _: u32, r0: u32) -> () {\n    let mut n = 0u32;\n    n = r0;\n    h(g, n);\n}\n";
+        let p = plan(t, &protos(&["n"]));
+        assert_eq!(keep_signs(t, p, &[true; 4], signed_casts).len(), 1);
+    }
+
+    #[test]
+    fn a_binding_of_the_name_in_a_block_is_not_captured() {
+        // `r0` inside the `if` is the entry value; `task` there is the
+        // block's own, so r0 can't read as `task`.
+        let t = "pub fn f(g: &mut Game, r13: u32, r0: u32) -> () {\n    let mut task = 0u32;\n    task = r0;\n    if c {\n        let task: u32 = k(g);\n        h(task, r0);\n    }\n    h(task);\n}\n";
+        assert!(plan(t, &protos(&["task"])).is_empty());
+        // Nor a `let` of the register in a block: past it r0 is another.
+        let t = "pub fn f(g: &mut Game, r13: u32, r0: u32) -> () {\n    let mut task = 0u32;\n    task = r0;\n    if c {\n        let r0: u32 = k(g);\n        h(task, r0);\n    }\n    h(r0);\n}\n";
+        assert!(plan(t, &protos(&["task"])).is_empty());
+    }
+
+    #[test]
+    fn a_register_reused_on_one_path_keeps_its_name() {
+        // Written in both arms: neither write runs before every later line,
+        // so the read past the `if` can't be told the entry value or a new.
+        let t = "pub fn f(g: &mut Game, r13: u32, mut r0: u32) -> u32 {\n    let mut task = 0u32;\n    task = r0;\n    if c {\n        r0 = 1;\n    } else {\n        r0 = 2;\n    }\n    return r0 + task;\n}\n";
+        assert!(plan(t, &protos(&["task"])).is_empty());
+        // The name written in a loop that reads the register before it: the
+        // read's next turn would be the loop's value, not the entry's.
+        let t = "pub fn f(g: &mut Game, r13: u32, r0: u32) -> u32 {\n    let mut task = 0u32;\n    task = r0;\n    loop {\n        h(r0);\n        task = k(g);\n    }\n}\n";
+        assert!(plan(t, &protos(&["task"])).is_empty());
+        // The register written in a labelled block past a `break` out of it:
+        // the line after the block may see either value.
+        let t = "pub fn f(g: &mut Game, r13: u32, mut r0: u32) -> u32 {\n    let mut task = 0u32;\n    task = r0;\n    'b1: {\n        if c {\n            break 'b1;\n        }\n        r0 = k(g);\n    }\n    return r0 + task;\n}\n";
+        assert!(plan(t, &protos(&["task"])).is_empty());
     }
 }
