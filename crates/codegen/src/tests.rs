@@ -3373,6 +3373,48 @@ fn an_idle_loops_exit_syncs_in_native_code() {
     assert!(text.contains("rt::idle_exit(m)"), "{text}");
 }
 
+/// A Thumb spin loop that calls one with a spin loop of its own: each
+/// back edge passes `hw::spin_at` its own guest address (the branch's,
+/// without the Thumb bit), the address the play build's `--timing native`
+/// counts it by (`Machine::step_native`'s `spin_edge(pc)`), so the two
+/// loops count in their own slots wherever the host's code lies.
+#[test]
+fn nested_spin_loops_pass_their_guest_back_edges() {
+    let rom: Vec<u8> = [
+        0xE28F_0001u32, // 0x00 add r0, pc, #1
+        0xE12F_FF10,    // 0x04 bx r0
+    ]
+    .iter()
+    .flat_map(|w| w.to_le_bytes())
+    .chain(
+        [
+            0xF000u16, 0xF803, // 0x08 outer: bl inner
+            0x2800, // 0x0c cmp r0, #0
+            0xD0FB, // 0x0e beq outer
+            0xE7FE, // 0x10 b .
+            0xB500, // 0x12 inner: push {lr}
+            0xF000, 0xF803, // 0x14 bl leaf
+            0x2800, // 0x18 cmp r0, #0
+            0xD0FB, // 0x1a beq 0x14
+            0xBD00, // 0x1c pop {pc}
+            0x2001, // 0x1e leaf: movs r0, #1
+            0x4770, // 0x20 bx lr
+        ]
+        .iter()
+        .flat_map(|h| h.to_le_bytes()),
+    )
+    .collect();
+    let lifted = crate::native::lift(&rom, "t", &crate::native::Holes::default());
+    let text: String = lifted.files.iter().map(|(_, t)| t.as_str()).collect();
+    for at in [0x0800_000e, 0x0800_001a] {
+        assert!(
+            text.contains(&format!("hw::spin_at(g, {at:#x})?;")),
+            "{text}"
+        );
+    }
+    assert!(!text.contains("hw::spin(g)"), "{text}");
+}
+
 #[test]
 fn a_function_taking_only_its_parameters_has_its_body_in_its_plain_entry() {
     // Reset: `mov r0, #7; ldr r1, =0x03000000; bl f; str r0, [r1]; b .`,

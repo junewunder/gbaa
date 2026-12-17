@@ -725,8 +725,9 @@ fn spin_takes_half_a_line_past_its_budget() {
 
 /// A spin loop that calls one with its own spin loop: counted by guest
 /// address as the play build counts them, the two clash only where the
-/// play build's do (`(at >> 1) % SPIN_SLOTS`), so an outer loop whose
-/// inner one spins 127 times a pass still reaches its budget.
+/// play build's do (`(at >> 1) % SPIN_SLOTS`): an outer loop whose inner
+/// one spins 127 times a pass no longer restarts the inner's count, nor it
+/// the outer's, so the clock moves and V-blank comes.
 #[test]
 fn nested_spin_loops_count_apart_by_guest_address() {
     let (outer, inner) = (0x0808_67c0, 0x0800_1a2e);
@@ -753,6 +754,75 @@ fn nested_spin_loops_count_apart_by_guest_address() {
         spin_at(&mut *g, outer).unwrap();
     }
     assert_eq!(g.hw.line(), 0);
+}
+
+/// The lift's spin loops count as the play build's do, pass for pass: fed
+/// the same back edges, `spin_at` and `Sched::spin_edge` first move the
+/// clock at the same pass, for loops in their own slots (an outer loop and
+/// a short inner one), in one slot (each restarting the other's count),
+/// and for Thumb and ARM edges.
+#[test]
+fn spin_at_moves_time_where_the_play_build_does() {
+    let slots = crate::sched::SPIN_SLOTS as u32;
+    // The pass at which time first moves, or None in `n` rounds.
+    let lift = |edges: &[u32], n: u32| {
+        let mut g = game(100);
+        let mut i = 0;
+        for _ in 0..n {
+            for &at in edges {
+                i += 1;
+                spin_at(&mut *g, at).unwrap();
+                if g.hw.line() != 0 || g.hw.in_hblank {
+                    return Some(i);
+                }
+            }
+        }
+        None
+    };
+    let play = |edges: &[u32], n: u32| {
+        let mut m = crate::test_util::machine();
+        m.set_timing(crate::Timing::Native);
+        let mut i = 0;
+        for _ in 0..n {
+            for &at in edges {
+                i += 1;
+                m.spin_edge(at);
+                if m.now() != 0 {
+                    return Some(i);
+                }
+            }
+        }
+        None
+    };
+    // A Thumb outer loop whose inner one spins 127 times a pass, an ARM
+    // pair, and each pair moved into one slot.
+    let (thumb_outer, thumb_inner) = (0x0800_000e, 0x0800_001a);
+    let (arm_outer, arm_inner) = (0x0800_0108, 0x0800_0220);
+    let mut nested = std::vec![thumb_inner; 127];
+    nested.push(thumb_outer);
+    let mut arm = std::vec![arm_inner; 127];
+    arm.push(arm_outer);
+    let n = 2 * crate::sched::SPIN_BUDGET;
+    for edges in [
+        nested.clone(),
+        arm,
+        std::vec![thumb_outer],
+        std::vec![thumb_outer + 2 * slots, thumb_outer],
+        std::vec![arm_outer + 2 * slots, arm_outer],
+    ] {
+        assert_eq!(lift(&edges, n), play(&edges, n), "{edges:x?}");
+    }
+    // Apart, neither restarts the other's count: the inner loop's 127
+    // passes a round reach the budget in round 17, at its 2049th pass, and
+    // move the clock. In one slot the two restart each other forever, and
+    // time never moves (the hang the host-keyed `spin` could make where
+    // the play build has none).
+    let budget = crate::sched::SPIN_BUDGET;
+    assert_eq!(
+        lift(&nested, n),
+        Some(budget / 127 * 128 + budget % 127 + 1)
+    );
+    assert_eq!(lift(&[thumb_outer + 2 * slots, thumb_outer], n), None);
 }
 
 #[test]
