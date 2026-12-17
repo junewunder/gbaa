@@ -723,6 +723,38 @@ fn spin_takes_half_a_line_past_its_budget() {
     assert_eq!((g.hw.line(), g.hw.in_hblank), (VBLANK_LINE, false));
 }
 
+/// A spin loop that calls one with its own spin loop: counted by guest
+/// address as the play build counts them, the two clash only where the
+/// play build's do (`(at >> 1) % SPIN_SLOTS`), so an outer loop whose
+/// inner one spins 127 times a pass still reaches its budget.
+#[test]
+fn nested_spin_loops_count_apart_by_guest_address() {
+    let (outer, inner) = (0x0808_67c0, 0x0800_1a2e);
+    assert_ne!(
+        (outer >> 1) % crate::sched::SPIN_SLOTS as u32,
+        (inner >> 1) % crate::sched::SPIN_SLOTS as u32
+    );
+    let mut g = game(100);
+    let mut passes = 0u32;
+    while g.hw.frames() == 0 {
+        for _ in 0..127 {
+            spin_at(&mut *g, inner).unwrap();
+        }
+        spin_at(&mut *g, outer).unwrap();
+        passes += 1;
+        assert!(passes < 100_000, "the nested loops never reach V-blank");
+    }
+    // The same two in one slot restart each other's count: the play build
+    // hangs there too, so the lift must not clash anywhere else.
+    let clash = outer + 2 * crate::sched::SPIN_SLOTS as u32;
+    let mut g = game(100);
+    for _ in 0..10 * crate::sched::SPIN_BUDGET {
+        spin_at(&mut *g, clash).unwrap();
+        spin_at(&mut *g, outer).unwrap();
+    }
+    assert_eq!(g.hw.line(), 0);
+}
+
 #[test]
 fn an_idle_loops_way_out_syncs_only_past_the_next_event() {
     let mut g = game(10);

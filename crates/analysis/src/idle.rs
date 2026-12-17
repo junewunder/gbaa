@@ -37,7 +37,7 @@ pub fn edges(disc: &Discovery, image: &[u8], base: u32) -> Vec<u32> {
 /// The address of every spin loop's back edge in `disc`'s code
 /// ([`is_spin_edge`], docs/research/busy-wait-loops.md), with `extra`
 /// (the game's list, `runtime::spins`, backward branches only) merged in,
-/// ascending: where the native lifter prints `hw::spin`.
+/// ascending: where the native lifter prints `hw::spin_at`.
 pub fn spin_edges(disc: &Discovery, image: &[u8], base: u32, extra: &[u32]) -> Vec<u32> {
     let fetch = |a: u32| word(image, base, a);
     let mut out: Vec<u32> = disc

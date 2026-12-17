@@ -1297,19 +1297,43 @@ pub fn idle_exit<G: Native>(g: &mut G) -> Result<(), Exit> {
 
 /// The back edge of a loop that calls functions and may be waiting through
 /// them for an interrupt (Emerald's `DoMapLoadLoop`,
-/// `while !load_map_in_steps_local(g, state, false) { hw::spin(g)?; }`;
-/// docs/research/busy-wait-loops.md): counted by call site. Past
+/// `while !load_map_in_steps_local(g, state, false) { hw::spin_at(g,
+/// 0x80867c0)?; }`; docs/research/busy-wait-loops.md): counted by the
+/// guest address `at` of its back edge, in the slot the play build's
+/// `--timing native` counts it in (`Sched::spin_edge`, at the same loops:
+/// `armv4t::idle::is_spin_edge`), so two loops share a slot, a clash
+/// restarting the count, exactly where the play build's do. Past
 /// `SPIN_BUDGET` passes with no time passing, each further pass runs the
 /// clock to the next event, until time passes some other way or the frame
-/// ends. The play build's `--timing native` does the same at the same
-/// loops (`armv4t::idle::is_spin_edge`).
+/// ends.
+///
+/// Keyed by the host's code instead ([`spin`]), a loop and one it calls
+/// could clash where the play build's don't, each restarting the other's
+/// count below the budget forever: Emerald's `DoMapLoadLoop` and
+/// `IsDma3ManagerBusyWithBgCopy`'s loop did in one lift
+/// (`readable/fn-ptrs-by-name`), hanging it at the map load.
+pub fn spin_at<G: Native>(g: &mut G, at: u32) -> Result<(), Exit> {
+    spin_slot(
+        g,
+        at as usize,
+        (at as usize >> 1) % crate::sched::SPIN_SLOTS,
+    )
+}
+
+/// [`spin_at`] counted by call site, for hand-written code that has no
+/// guest address to give.
 #[track_caller]
 pub fn spin<G: Native>(g: &mut G) -> Result<(), Exit> {
     let site = core::panic::Location::caller() as *const _ as usize;
+    spin_slot(g, site, (site >> 3) % crate::sched::SPIN_SLOTS)
+}
+
+/// A pass of spin loop `key` counted in slot `i` ([`spin_at`]).
+fn spin_slot<G: Native>(g: &mut G, key: usize, i: usize) -> Result<(), Exit> {
     let hw = g.hw();
-    let slot = &mut hw.spins[(site >> 3) % crate::sched::SPIN_SLOTS];
-    if slot.0 != site {
-        *slot = (site, 0);
+    let slot = &mut hw.spins[i];
+    if slot.0 != key {
+        *slot = (key, 0);
     }
     slot.1 += 1;
     if slot.1 <= crate::sched::SPIN_BUDGET {

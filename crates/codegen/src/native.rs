@@ -178,7 +178,7 @@
 //!   `BgAffineSet`, `ObjAffineSet` (unit `native/lift-bios-affine`).
 //! - An idle loop's back edge calls `hw::idle`, its way out (the branch
 //!   not taken, an exit of its own: `Ctx::with_idle_exits`)
-//!   `hw::idle_exit`, a spin loop's back edge `hw::spin` (`analysis::idle`,
+//!   `hw::idle_exit`, a spin loop's back edge `hw::spin_at` (`analysis::idle`,
 //!   `runtime::spins`, as the play build's `--timing native` marks them).
 //! - Function pointers are their keys (ROM or IWRAM address, Thumb bit):
 //!   `call_fn` (prelude) looks them up in `FNS`; a RAM key that isn't
@@ -13651,7 +13651,7 @@ impl FnPrinter<'_, '_> {
         // sp goes to the current mode's bank, as at a store.
         let wait = match x.idle {
             Idle::Edge => "bank_sp(g, r13); hw::idle(g)?; ",
-            Idle::Spin => "bank_sp(g, r13); hw::spin(g)?; ",
+            Idle::Spin => &format!("bank_sp(g, r13); hw::spin_at(g, {at:#x})?; "),
             Idle::Exit => "bank_sp(g, r13); hw::idle_exit(g)?; ",
             _ => "",
         };

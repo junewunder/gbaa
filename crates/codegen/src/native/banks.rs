@@ -16,7 +16,7 @@
 //! - so does every exit that runs other code before it goes on in the
 //!   function: a call (its callee banks its own, lower, sp), a `swi`
 //!   (the BIOS helpers bank and run the clock), a wait (`hw::idle`,
-//!   `hw::spin`, `hw::idle_exit`); only a plain jump within the function
+//!   `hw::spin_at`, `hw::idle_exit`); only a plain jump within the function
 //!   keeps it. The function's entry starts with nothing banked.
 //!
 //! A handler run by the store itself (`IME` set again, a `HALTCNT` halt,
