@@ -22,7 +22,10 @@
 //!   or compared; unit `readable/fn-ptrs-by-name`): `fp::Name`, a `pub
 //!   const` in `main.rs`'s `mod fp` (the bare name is the host function).
 //!   Also unsuffixed, as a typed store prints it (`= 0x80a0b71;`); not a
-//!   zero-padded unsuffixed one, which says where an access is. ARM keys
+//!   zero-padded unsuffixed one, which says where an access is. Only where
+//!   a value stands ([`value_slot`]): an operand (`x & m`, `.wrapping_add(x)`,
+//!   `x as i32`) or a return address (`r14 = x;`) stays a number. The
+//!   module is `fp_` (and so on) if `fp` is a word of the crate's. ARM keys
 //!   stay numbers: 0x08000000 is the ROM's start too.
 //!
 //! The map's identifiers ([`crate::names::SourceMap`]) are already valid
@@ -294,6 +297,53 @@ fn fn_value(names: &BTreeMap<u32, String>, x: u32) -> Option<&String> {
     names.get(&x).filter(|_| x & 1 != 0 && x >= 0x0800_0000)
 }
 
+/// Whether the literal at `s..e` of `text` stands where a callback is a
+/// value: stored (`= x;`, not `r14 = x;`, a return address), passed (`f(a,
+/// x)`, not an arithmetic method's operand: `.wrapping_add(x)`), compared
+/// for equality (`== x`) or a match arm. Not an operand (`x & m`, `x as
+/// i32`, `x + 4`) nor an order compare, where an equal number is no
+/// function's address.
+fn value_slot(text: &str, s: usize, e: usize) -> bool {
+    let before = text[..s].trim_end();
+    let after = text[e..].trim_start();
+    let ends = after.is_empty() || after.starts_with([';', ')', ',', '}']);
+    let arm = in_pattern(text, e);
+    let Some(p) = before.chars().next_back() else {
+        return false;
+    };
+    let head = &before[..before.len() - 1];
+    match p {
+        '=' => {
+            let q = head.chars().next_back();
+            let compare = matches!(q, Some('=' | '!'));
+            let op = "=!<>+-*/%&|^".contains(q.unwrap_or(' '));
+            let lhs = head.trim_end();
+            let r14 = lhs.ends_with("r14") || lhs.ends_with(" lr");
+            ends && (compare || !op && !r14)
+        }
+        ',' => ends,
+        '(' => {
+            let callee = head.trim_end();
+            let method = callee
+                .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or("");
+            let arith = [
+                "wrapping_",
+                "overflowing_",
+                "checked_",
+                "saturating_",
+                "rotate_",
+            ]
+            .iter()
+            .any(|m| method.starts_with(m));
+            ends && !arith
+        }
+        '{' | '|' => arm && (p == '{' || !head.ends_with('|')),
+        _ => before.ends_with("return") && ends,
+    }
+}
+
 /// ROM and work RAM, where a constant may be a datum's address.
 pub(super) fn addressable(x: u32) -> bool {
     (0x0800_0000..0x0a00_0000).contains(&x)
@@ -357,6 +407,8 @@ pub fn apply(
         }
     }
     let consts: BTreeMap<u32, String> = used.iter().map(|&k| (k, free(&data[&k].0))).collect();
+    // The functions' addresses' module: a name no item or word holds.
+    let fp = free("fp");
     let (mut constants, mut unnamed, mut fn_values) = (0, 0, 0);
     let mut pointed = BTreeSet::new();
     for (_, t) in funcs.iter_mut() {
@@ -364,8 +416,11 @@ pub fn apply(
         let mut last = 0;
         for (s, e, x, lit) in literals(t) {
             if let Some(n) = fn_value(&names, x) {
+                if !value_slot(t, s, e) {
+                    continue;
+                }
                 out.push_str(&t[last..s]);
-                write!(out, "fp::{n}").unwrap();
+                write!(out, "{fp}::{n}").unwrap();
                 last = e;
                 pointed.insert(x);
                 fn_values += 1;
@@ -409,9 +464,11 @@ pub fn apply(
         }
     }
     if !pointed.is_empty() {
-        head.push_str(
-            "\n/// The functions whose address the code takes as a value.\npub mod fp {\n",
-        );
+        write!(
+            head,
+            "\n/// The functions whose address the code takes as a value.\npub mod {fp} {{\n"
+        )
+        .unwrap();
         for k in &pointed {
             writeln!(head, "    pub const {}: u32 = {k:#010x};", names[k]).unwrap();
         }

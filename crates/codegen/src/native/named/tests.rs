@@ -313,3 +313,50 @@ fn a_function_s_address_used_as_a_value_prints_by_name() {
     assert_eq!(named.fn_values, 3);
     assert!(head.contains("pub mod fp {\n    pub const main_: u32 = 0x0800061b;\n}\n"));
 }
+
+/// One function's text through [`apply`], with every map function lifted.
+fn apply_one(text: &str) -> (String, String, Named) {
+    let (fns, data) = names();
+    let mut head = MAIN.to_string();
+    let mut table = String::new();
+    let mut funcs = vec![(0x0800_061b, text.to_string())];
+    let lifted = [0x0800_017d, 0x0800_061b, 0x0800_2201];
+    let named = apply(&mut head, RAM, &mut table, &mut funcs, &lifted, &fns, &data);
+    (funcs.remove(0).1, head, named)
+}
+
+#[test]
+fn callbacks_by_name_where_a_value_stands() {
+    // A suffixed store, a bare typed store, an argument, an equality
+    // compare, a return and an arm; `Game` meets the struct, so its
+    // function is `Game_` in `fp` as at its call.
+    let (text, head, named) = apply_one(
+        "fn f() {\n    g.ram.cb = 0x8002201u32;\n    g.ram.cb = 0x8002201;\n    CreateTask(g, r13, 0x800017du32, 0x0u32);\n    let b: bool = cb == 0x8002201;\n    return 0x800061bu32;\n    match cb { 0x1u32 | 0x8002201u32 => {} _ => {} }\n}\n",
+    );
+    assert_eq!(
+        text,
+        "fn f() {\n    g.ram.cb = fp::Game_;\n    g.ram.cb = fp::Game_;\n    CreateTask(g, r13, fp::_RNCNvNvCsgHtZ1jaOG4l_12native_spike35__agb_main_func_167954975065260420295inner0B5_, 0x0u32);\n    let b: bool = cb == fp::Game_;\n    return fp::main_;\n    match cb { 0x1u32 | fp::Game_ => {} _ => {} }\n}\n"
+    );
+    assert_eq!(named.fn_values, 6);
+    assert!(head.contains("    pub const Game_: u32 = 0x08002201;\n"));
+    assert!(head.contains("    pub const main_: u32 = 0x0800061b;\n"));
+}
+
+#[test]
+fn numbers_that_are_no_callback_stay() {
+    // Operands, a cast, a return address, an order compare, code
+    // locations (zero-padded), an unknown Thumb key, a datum's address, an
+    // ARM key, and in strings and comments.
+    let text = "fn f() {\n    r0 = r1 & 0x800061bu32;\n    r0 = r1.wrapping_add(0x800061bu32);\n    r0 = (0x800061bu32 as i32) as u32;\n    r14 = 0x800061bu32;\n    if r0 < 0x800061b { }\n    r0 += 0x800061bu32;\n    pc(0x0800061b);\n    p.get(f, 0x0800061b);\n    r0 = 0x8000fffu32;\n    r0 = 0x800061cu32;\n    panic!(\"0x800061b\"); // 0x800061b\n}\n";
+    let (out, head, named) = apply_one(text);
+    assert_eq!(out, text);
+    assert_eq!(named.fn_values, 0);
+    assert!(!head.contains("mod fp"));
+}
+
+#[test]
+fn a_word_fp_moves_the_module() {
+    let (text, head, _) = apply_one("fn f() {\n    let fp = 0x800061bu32;\n}\n");
+    assert_eq!(text, "fn f() {\n    let fp = fp_::main_;\n}\n");
+    assert!(head.contains("pub mod fp_ {\n    pub const main_: u32 = 0x0800061b;\n}\n"));
+}
