@@ -18,7 +18,8 @@
 //!
 //! Compares each game's total over KINDs (default: every leftover kind both
 //! summaries count). Emerald's must fall (`--need fall`, the default: a
-//! readability rule's unit) or not rise (`--need hold`: a unit whose card
+//! readability rule's unit, with at least as many functions matched to C)
+//! or not rise (`--need hold`: a unit whose card
 //! measures something else, such as a native route or a build). Metroid is
 //! held out: never a failure, but a rise of more than N (default 100) is
 //! flagged in the row for the owner.
@@ -301,7 +302,7 @@ fn append_row(line: &str) -> Result<PathBuf, String> {
 fn run(a: &Args) -> Result<bool, Stop> {
     let here = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
     let head = git(&here, &["rev-parse", "HEAD"])?;
-    let dirty = !git(&here, &["status", "--porcelain", "--untracked-files=no"])?.is_empty();
+    let dirty = !git(&here, &["status", "--porcelain"])?.is_empty();
     let base = match &a.base {
         Some(r) => git(&here, &["rev-parse", &format!("{r}^{{commit}}")])?,
         None => git(&here, &["merge-base", "HEAD", "origin/main"])?,
@@ -334,27 +335,30 @@ fn run(a: &Args) -> Result<bool, Stop> {
 
     let b = gate::kind_totals(&base_summary).map_err(|e| format!("the base's summary: {e}"))?;
     let h = gate::kind_totals(&head_summary).map_err(|e| format!("HEAD's summary: {e}"))?;
-    let game = |m: &std::collections::BTreeMap<_, _>, g: &str, whose: &str| {
-        m.get(g)
-            .cloned()
-            .ok_or_else(|| Stop::Error(format!("{whose} summary has no game {g}")))
-    };
-    let (eb, eh, kinds) = gate::totals(
-        &game(&b, TUNED, "the base's")?,
-        &game(&h, TUNED, "HEAD's")?,
-        &a.kinds,
-    )?;
-    let (mb, mh, _) = gate::totals(
-        &game(&b, HELD_OUT, "the base's")?,
-        &game(&h, HELD_OUT, "HEAD's")?,
-        &kinds,
-    )?;
+    for game in [TUNED, HELD_OUT] {
+        let before = b
+            .get(game)
+            .ok_or(format!("base summary has no game {game}"))?;
+        let after = h
+            .get(game)
+            .ok_or(format!("HEAD summary has no game {game}"))?;
+        println!("{}", gate::changes(game, before, after));
+    }
+    let (eb, eh, kinds) = gate::totals(&b[TUNED].kinds, &h[TUNED].kinds, &a.kinds)?;
+    let (mb, mh, _) = gate::totals(&b[HELD_OUT].kinds, &h[HELD_OUT].kinds, &kinds)?;
     let kinds = if a.kinds.is_empty() {
         String::from("all")
     } else {
         kinds.join("+")
     };
-    let v = gate::verdict(a.need, (eb, eh), (mb, mh), a.metroid_flag, &kinds);
+    let v = gate::verdict(
+        a.need,
+        (eb, eh),
+        (mb, mh),
+        (b[TUNED].matched, h[TUNED].matched),
+        a.metroid_flag,
+        &kinds,
+    );
     let task = std::env::var("WF_TASK").unwrap_or_default();
     let attempt = std::env::var("WF_ATTEMPT").unwrap_or_default();
     let commit = if dirty { format!("{head}-dirty") } else { head };

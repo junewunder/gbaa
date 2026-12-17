@@ -12,8 +12,8 @@ desktop and a Steam Deck.
 
 **The decompiler** is in progress. Its aim is Rust that a person or an agent
 can read and edit, with no emulated CPU underneath, so that a game can be
-modded. Today it handles the opening of Metroid: Zero Mission, and its output
-is not yet readable.
+modded. It handles the openings of Pokémon Emerald and Metroid: Zero Mission.
+Its output still takes work to read.
 
 gbaa has run on Linux, Windows and macOS, and you bring your own ROM.
 
@@ -80,9 +80,11 @@ A recompiled game still runs on an emulated machine: its code moves values
 between the GBA's registers. The decompiler drops that machine and leaves an
 ordinary Rust program, so that the game can be modded by editing Rust. (The
 repo calls this lifting, and its result a native port.) It is at an early
-stage. The first 2,700 frames of Metroid: Zero Mission match the recompiled
-game in every frame's picture, memory and sound, but the code is not yet
-something you would want to read or edit.
+stage. The [Metroid route](units/metroid-native.toml) plays through the
+first room, and the [Emerald route](units/emerald-native.toml) starts a new
+game and reaches the truck. These compare the lift with the recompiled
+game at native timing. A separate [readability check](docs/factory.md#goal)
+compares the generated Rust with pret's C.
 
 ## Who wrote it
 

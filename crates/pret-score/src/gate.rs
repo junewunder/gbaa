@@ -47,10 +47,17 @@ impl Need {
     }
 }
 
+/// A total only covers the functions matched to the C by name.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Counts {
+    pub matched: u64,
+    pub kinds: BTreeMap<String, u64>,
+}
+
 /// Each game's leftovers per kind (`[game.leftovers.kinds.<kind>] total`)
 /// out of a pret-score `summary.toml`. Read as plain TOML, so a summary
 /// written by an older pret-score (a base commit's) reads too.
-pub fn kind_totals(summary: &str) -> Result<BTreeMap<String, BTreeMap<String, u64>>, String> {
+pub fn kind_totals(summary: &str) -> Result<BTreeMap<String, Counts>, String> {
     let t: toml::Table = summary.parse().map_err(|e| format!("{e}"))?;
     let mut out = BTreeMap::new();
     let games = t
@@ -76,9 +83,36 @@ pub fn kind_totals(summary: &str) -> Result<BTreeMap<String, BTreeMap<String, u6
                 kinds.insert(kind.clone(), total as u64);
             }
         }
-        out.insert(name.to_string(), kinds);
+        let matched = g
+            .get("leftovers")
+            .and_then(|l| l.get("functions"))
+            .and_then(|f| f.as_integer())
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or(format!("{name}: no valid count of functions matched to C"))?;
+        out.insert(name.to_string(), Counts { matched, kinds });
     }
     Ok(out)
+}
+
+/// Include side effects even on a cache hit, where the full score table
+/// isn't printed. Keep Metroid aggregate-only.
+pub fn changes(game: &str, base: &Counts, head: &Counts) -> String {
+    let mut line = format!(
+        "{game}: functions matched to C {} -> {}",
+        base.matched, head.matched
+    );
+    for (kind, before) in &base.kinds {
+        if let Some(after) = head.kinds.get(kind)
+            && after != before
+        {
+            line.push_str(&format!(
+                ", {kind} {}{}",
+                sign(*after, *before),
+                after.abs_diff(*before)
+            ));
+        }
+    }
+    line
 }
 
 /// One game's total over `kinds`, or over every kind both summaries have
@@ -127,13 +161,16 @@ pub fn verdict(
     need: Need,
     emerald: (u64, u64),
     metroid: (u64, u64),
+    matched: (u64, u64),
     metroid_flag: u64,
     kinds: &str,
 ) -> Verdict {
     let (eb, eh) = emerald;
     let (mb, mh) = metroid;
+    // Dropping a match can lower every total without improving any function.
+    let (before, after) = matched;
     let pass = match need {
-        Need::Fall => eh < eb,
+        Need::Fall => eh < eb && after >= before,
         Need::Hold => eh <= eb,
     };
     let rose = mh.saturating_sub(mb);
@@ -150,6 +187,9 @@ pub fn verdict(
         sign(mh, mb),
         mh.abs_diff(mb),
     );
+    if need == Need::Fall && after < before {
+        message += &format!(". Emerald matched fewer functions to C ({before} -> {after})");
+    }
     if flag {
         message += &format!(". METROID ROSE BY {rose}, more than {metroid_flag}: tell the owner");
     }
@@ -270,6 +310,9 @@ total = 40
 [[game]]
 name = "metroid"
 
+[game.leftovers]
+functions = 1
+
 [game.leftovers.kinds.casts]
 total = 30
 
@@ -284,8 +327,44 @@ total = 9
     #[test]
     fn reads_each_games_kind_totals() {
         let t = kind_totals(SUMMARY).unwrap();
-        assert_eq!(t["emerald"], map(&[("casts", 100), ("stack_slots", 40)]));
-        assert_eq!(t["metroid"], map(&[("casts", 30), ("stack_slots", 9)]));
+        assert_eq!(
+            t["emerald"].kinds,
+            map(&[("casts", 100), ("stack_slots", 40)])
+        );
+        assert_eq!(
+            t["metroid"].kinds,
+            map(&[("casts", 30), ("stack_slots", 9)])
+        );
+    }
+
+    #[test]
+    fn losing_matches_cannot_win_a_readability_gate() {
+        let base = kind_totals(SUMMARY).unwrap();
+        let head = kind_totals(
+            &SUMMARY
+                .replace("functions = 2", "functions = 1")
+                .replace("total = 100", "total = 90")
+                .replace("total = 40", "total = 41"),
+        )
+        .unwrap();
+        let (b, h) = (&base[TUNED], &head[TUNED]);
+        assert_eq!(
+            changes(TUNED, b, h),
+            "emerald: functions matched to C 2 -> 1, casts -10, stack_slots +1"
+        );
+        for need in [Need::Fall, Need::Hold] {
+            let v = verdict(
+                need,
+                (100, 90),
+                (30, 30),
+                (b.matched, h.matched),
+                100,
+                "casts",
+            );
+            assert_eq!(v.pass, need == Need::Hold);
+            assert_eq!(v.message.starts_with("FAIL"), !v.pass);
+        }
+        assert!(kind_totals(&SUMMARY.replace("functions = 2", "functions = -1")).is_err());
     }
 
     #[test]
@@ -305,25 +384,32 @@ total = 9
 
     #[test]
     fn fall_needs_fewer_and_hold_allows_equal() {
-        assert!(verdict(Need::Fall, (10, 9), (5, 5), 100, "all").pass);
-        assert!(!verdict(Need::Fall, (10, 10), (5, 5), 100, "all").pass);
-        assert!(verdict(Need::Hold, (10, 10), (5, 5), 100, "all").pass);
-        assert!(!verdict(Need::Hold, (10, 11), (5, 5), 100, "all").pass);
+        assert!(verdict(Need::Fall, (10, 9), (5, 5), (2, 2), 100, "all").pass);
+        assert!(!verdict(Need::Fall, (10, 10), (5, 5), (2, 2), 100, "all").pass);
+        assert!(verdict(Need::Hold, (10, 10), (5, 5), (2, 2), 100, "all").pass);
+        assert!(!verdict(Need::Hold, (10, 11), (5, 5), (2, 2), 100, "all").pass);
     }
 
     #[test]
     fn a_metroid_rise_flags_but_never_fails() {
-        let v = verdict(Need::Fall, (10, 9), (500, 601), 100, "all");
+        let v = verdict(Need::Fall, (10, 9), (500, 601), (2, 2), 100, "all");
         assert!(v.pass);
         assert!(v.metroid_flag);
         assert!(v.message.contains("METROID ROSE BY 101"), "{}", v.message);
-        let v = verdict(Need::Fall, (10, 9), (500, 600), 100, "all");
+        let v = verdict(Need::Fall, (10, 9), (500, 600), (2, 2), 100, "all");
         assert!(!v.metroid_flag);
     }
 
     #[test]
     fn the_failure_names_both_games_numbers() {
-        let v = verdict(Need::Fall, (140, 141), (39, 30), 100, "casts+stack_slots");
+        let v = verdict(
+            Need::Fall,
+            (140, 141),
+            (39, 30),
+            (2, 2),
+            100,
+            "casts+stack_slots",
+        );
         assert_eq!(
             v.message,
             "FAIL: Emerald's leftovers (casts+stack_slots) 140 at the base, 141 at HEAD (+1; must fall); Metroid, held out, 39 -> 30 (-9)"
@@ -332,7 +418,7 @@ total = 9
 
     #[test]
     fn a_row_has_every_column() {
-        let v = verdict(Need::Fall, (10, 9), (500, 700), 100, "all");
+        let v = verdict(Need::Fall, (10, 9), (500, 700), (2, 2), 100, "all");
         let row = Row {
             time: "2026-12-08T00:00:00Z",
             task: "3",
