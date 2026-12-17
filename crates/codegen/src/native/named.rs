@@ -18,6 +18,12 @@
 //!   0x03001234 */`, or `(gSamusData + 0x4) /* 0x03001238 */` inside it).
 //!   ROM, EWRAM and IWRAM only. A sum can't be a match pattern, so one
 //!   there stays a number, counted in [`Named::unnamed`].
+//! - A named Thumb function's key used as a value (a callback stored, passed
+//!   or compared; unit `readable/fn-ptrs-by-name`): `fp::Name`, a `pub
+//!   const` in `main.rs`'s `mod fp` (the bare name is the host function).
+//!   Also unsuffixed, as a typed store prints it (`= 0x80a0b71;`); not a
+//!   zero-padded unsuffixed one, which says where an access is. ARM keys
+//!   stay numbers: 0x08000000 is the ROM's start too.
 //!
 //! The map's identifiers ([`crate::names::SourceMap`]) are already valid
 //! and unique among the map's names; a name that meets one of the crate's
@@ -38,6 +44,8 @@ pub struct Named {
     /// Data given a constant, and the constants printed as one.
     pub data: usize,
     pub constants: usize,
+    /// Constants printed as a function's address, `fp::Name`.
+    pub fn_values: usize,
     /// Constants inside a named datum left as numbers (a sum in a match
     /// pattern): barred, at 0 on the C programs.
     pub unnamed: usize,
@@ -49,8 +57,8 @@ impl Named {
     /// The report's line.
     pub fn line(&self) -> String {
         format!(
-            "names (gbaa-lift --names): {} of {} functions named; {} data named, at {} constants",
-            self.functions, self.of_functions, self.data, self.constants
+            "names (gbaa-lift --names): {} of {} functions named; {} data named, at {} constants; {} function addresses by name",
+            self.functions, self.of_functions, self.data, self.constants, self.fn_values
         )
     }
 }
@@ -207,11 +215,12 @@ fn rename(text: &str, names: &BTreeMap<u32, String>) -> String {
     out
 }
 
-/// The `0x<hex>u32` literals of lifted code `text`, as (start, end,
-/// value), outside comments and string literals and not inside a longer
-/// word: every form the printer gives a constant (`let v3: u32 =
-/// 0x3001234u32;`, `r0 = 0x8000638u32;`, a call's argument, an operand).
-fn literals(text: &str) -> Vec<(usize, usize, u32)> {
+/// The hex literals of lifted code `text`, as (start, end, value,
+/// suffixed), outside comments and string literals and not inside a longer
+/// word: `0x<hex>u32`, every form the printer gives a constant (`let v3:
+/// u32 = 0x3001234u32;`, `r0 = 0x8000638u32;`, a call's argument, an
+/// operand), and an unsuffixed one with no leading zero (`= 0x80a0b71;`).
+fn literals(text: &str) -> Vec<(usize, usize, u32, bool)> {
     let b = text.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let mut out = Vec::new();
@@ -250,11 +259,13 @@ fn literals(text: &str) -> Vec<(usize, usize, u32)> {
                     e += 1;
                 }
                 let lit = text[e..].starts_with("u32") && b.get(e + 3).is_none_or(|&c| !word(c));
+                let bare = b.get(s + 2) != Some(&b'0') && b.get(e).is_none_or(|&c| !word(c));
                 let x = u32::from_str_radix(&text[s + 2..e], 16).ok();
-                match x.filter(|_| lit && e > s + 2) {
+                match x.filter(|_| (lit || bare) && e > s + 2) {
                     Some(x) => {
-                        out.push((s, e + 3, x));
-                        i = e + 3;
+                        let end = if lit { e + 3 } else { e };
+                        out.push((s, end, x, lit));
+                        i = end;
                     }
                     None => i = e,
                 }
@@ -275,6 +286,12 @@ fn literals(text: &str) -> Vec<(usize, usize, u32)> {
 fn in_pattern(text: &str, e: usize) -> bool {
     let rest = text[e..].trim_start();
     rest.starts_with("=>") || (rest.starts_with('|') && !rest.starts_with("||"))
+}
+
+/// The name `x` prints by as a function's address: a named Thumb
+/// function's key in ROM.
+fn fn_value(names: &BTreeMap<u32, String>, x: u32) -> Option<&String> {
+    names.get(&x).filter(|_| x & 1 != 0 && x >= 0x0800_0000)
 }
 
 /// ROM and work RAM, where a constant may be a datum's address.
@@ -333,20 +350,29 @@ pub fn apply(
     // The data each function's constants are in.
     let mut used = BTreeSet::new();
     for (_, t) in funcs.iter() {
-        for (_, _, x) in literals(t) {
-            if addressable(x) {
+        for (_, _, x, lit) in literals(t) {
+            if lit && addressable(x) && fn_value(&names, x).is_none() {
                 used.extend(datum(data, x));
             }
         }
     }
     let consts: BTreeMap<u32, String> = used.iter().map(|&k| (k, free(&data[&k].0))).collect();
-    let (mut constants, mut unnamed) = (0, 0);
+    let (mut constants, mut unnamed, mut fn_values) = (0, 0, 0);
+    let mut pointed = BTreeSet::new();
     for (_, t) in funcs.iter_mut() {
         let mut out = String::with_capacity(t.len() + 64);
         let mut last = 0;
-        for (s, e, x) in literals(t) {
+        for (s, e, x, lit) in literals(t) {
+            if let Some(n) = fn_value(&names, x) {
+                out.push_str(&t[last..s]);
+                write!(out, "fp::{n}").unwrap();
+                last = e;
+                pointed.insert(x);
+                fn_values += 1;
+                continue;
+            }
             let Some(k) = Some(x)
-                .filter(|&x| addressable(x))
+                .filter(|&x| lit && addressable(x))
                 .and_then(|x| datum(data, x))
             else {
                 continue;
@@ -382,11 +408,22 @@ pub fn apply(
             const_lines += 1;
         }
     }
+    if !pointed.is_empty() {
+        head.push_str(
+            "\n/// The functions whose address the code takes as a value.\npub mod fp {\n",
+        );
+        for k in &pointed {
+            writeln!(head, "    pub const {}: u32 = {k:#010x};", names[k]).unwrap();
+        }
+        head.push_str("}\n");
+        const_lines += pointed.len() + 4;
+    }
     Named {
         functions: names.len(),
         of_functions: lifted.len(),
         data: consts.len(),
         constants,
+        fn_values,
         unnamed,
         const_lines,
     }

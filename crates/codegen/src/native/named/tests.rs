@@ -286,3 +286,30 @@ fn a_stand_ins_names_are_the_lifts() {
     );
     assert!(head.contains(&format!("pub const {frames}: u32 = 0x020000c0;")));
 }
+
+#[test]
+fn a_function_s_address_used_as_a_value_prints_by_name() {
+    let (fns, data) = names();
+    let mut head = MAIN.to_string();
+    let mut table = String::new();
+    let mut funcs = vec![(
+        0x0800_061b,
+        "fn f() {\n    r0 = 0x800061bu32;\n    g.ram.cb = 0x800061b;\n    g.get(p, 0x0800061b);\n    panic!(\"0x800061b\"); // 0x800061b\n    match r0 { 0x800061bu32 => {} _ => {} }\n}\n"
+            .to_string(),
+    )];
+    let named = apply(
+        &mut head,
+        RAM,
+        &mut table,
+        &mut funcs,
+        &[0x0800_061b],
+        &fns,
+        &data,
+    );
+    assert_eq!(
+        funcs[0].1,
+        "fn f() {\n    r0 = fp::main_;\n    g.ram.cb = fp::main_;\n    g.get(p, 0x0800061b);\n    panic!(\"0x800061b\"); // 0x800061b\n    match r0 { fp::main_ => {} _ => {} }\n}\n"
+    );
+    assert_eq!(named.fn_values, 3);
+    assert!(head.contains("pub mod fp {\n    pub const main_: u32 = 0x0800061b;\n}\n"));
+}
