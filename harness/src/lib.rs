@@ -12,6 +12,29 @@ use wf::{Check, Run, RunCheck, SignedDuration};
 
 pub const GIB: u64 = 1 << 30;
 
+/// The heading in an issue's body whose TOML block is its [`Rule`].
+pub const GATE_HEADING: &str = "## Gate";
+
+/// The [`Rule`] an issue's body gives under [`GATE_HEADING`], in the first
+/// ```toml block after it: `crates`, `routes` and an optional `[pret_gate]`.
+pub fn rule_in_issue(body: &str) -> Result<Rule, String> {
+    let mut lines = body.lines().skip_while(|line| line.trim() != GATE_HEADING);
+    if lines.next().is_none() {
+        return Err(format!(
+            "the issue has no `{GATE_HEADING}` section saying what the gate runs"
+        ));
+    }
+    let mut lines = lines.skip_while(|line| line.trim() != "```toml");
+    if lines.next().is_none() {
+        return Err(format!(
+            "the issue's `{GATE_HEADING}` section has no ```toml block"
+        ));
+    }
+    let block: Vec<&str> = lines.take_while(|line| line.trim() != "```").collect();
+    toml::from_str(&block.join("\n"))
+        .map_err(|error| format!("the issue's `{GATE_HEADING}` block: {error}"))
+}
+
 /// A unit's payload: which crates it changes, what the pret-score gate
 /// asks of Emerald, and which games' native routes must keep passing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -530,5 +553,40 @@ mod tests {
     fn metroids_lift_is_refused_by_name() {
         assert!(refuse_held_out("out/lift-metroid").is_err());
         assert!(refuse_held_out("out/lift-emerald-b").is_ok());
+    }
+
+    #[test]
+    fn an_issues_gate_block_is_its_rule() {
+        let body = "Make loops read as for.\n\n## Gate\n\nWhat the gate runs:\n\n```toml\ncrates = [\"codegen\"]\nroutes = [\"metroid\", \"emerald\"]\n\n[pret_gate]\nneed = \"fall\"\nkinds = [\"loops\"]\n```\n\nMore words.\n";
+        assert_eq!(
+            rule_in_issue(body).unwrap(),
+            Rule {
+                crates: vec![String::from("codegen")],
+                pret_gate: Some(PretGate {
+                    need: Need::Fall,
+                    kinds: vec![String::from("loops")],
+                }),
+                routes: vec![Game::Metroid, Game::Emerald],
+            }
+        );
+        let tool = "## Gate\n```toml\ncrates = [\"armv4t\"]\nroutes = []\n```\n";
+        assert_eq!(rule_in_issue(tool).unwrap().pret_gate, None);
+    }
+
+    #[test]
+    fn an_issue_without_a_usable_gate_says_why() {
+        assert!(
+            rule_in_issue("no gate here")
+                .unwrap_err()
+                .contains("no `## Gate`")
+        );
+        assert!(
+            rule_in_issue("## Gate\ncodegen")
+                .unwrap_err()
+                .contains("no ```toml")
+        );
+        assert!(
+            rule_in_issue("## Gate\n```toml\ncrates = [\"codegen\"]\nroute = []\n```").is_err()
+        );
     }
 }

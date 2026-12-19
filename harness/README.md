@@ -17,11 +17,14 @@ stale. `.mcp.json` (written by `gbaa mcp --install`; commit it when it
 changes) serves the factory's `wf` tools to every session started in the
 repo, and `gbaa status` says when it is out of date.
 
-- `gbaa up --lanes N --until 07:30` starts a run: lanes and a lander, kept
-  up by a user service. `gbaa down` stops it.
-- `gbaa status` and `gbaa news` say how it goes. `gbaa tracker …` adds,
-  lists and shows units; owner questions are `gbaa tracker question` and
-  `answer`.
+- `gbaa up --lanes N --until 07:30` starts a run: lanes kept up by a user
+  service. `gbaa down` stops it.
+- Work comes from gbaa's GitHub issues: an open issue labelled `wf-ready`
+  is in the queue (see Units). `gbaa status` lists them, with those held
+  by an open pull request or waiting on a blocker.
+- `gbaa status` and `gbaa news` say how it goes. `gbaa tracker …` lists
+  and shows the units the factory has claimed; owner questions are `gbaa
+  tracker question` and `answer`.
 - State is in `.wf/` at the main checkout's top (`gbaa state-dir`). Change it
   only through `gbaa`.
 - Before a night, give the machine's `heavy` slot a capacity in
@@ -37,8 +40,8 @@ the bridge's wait command in the background. A takeover never starts a
 run. A new run is one lane for 8h unless you say otherwise. What the
 overseer may do here without asking is in `docs/overseeing-a-run.md`.
 
-For one night, from the main checkout, check `gbaa status`, `gbaa job room`
-and `gbaa tracker list`. Inspect the first card with `gbaa tracker show ID`.
+For one night, from the main checkout, check `gbaa status` and `gbaa job
+room`, and read the first `wf-ready` issue it lists.
 `gbaa up --lanes 1 --until 8h --dry-run` checks the build transition only.
 Remove `--dry-run` to start. The stop time ends claims, with 20 minutes
 of grace by default. In the morning, read `gbaa news` and the unit's
@@ -49,21 +52,44 @@ pass the owner's reading gate in `docs/factory.md`.
 
 `src/main.rs` defines two kinds:
 
-- **`change`** works one change through a session, the gate, a reviewer and
-  the lander. Its payload (`Rule` in `src/lib.rs`) names its crates, the
-  pret-score gate's demand on Emerald (`fall` or `hold`, and which kinds)
-  and the native routes it keeps. Before working on saved commits, a lane
-  rebases them onto the latest remote main. A conflict goes to the session
-  for resolution. The harness leaves an owner's checkout alone on `take`.
-- **`measure`** is filed each night to run `gbaa pret-score-ci` at main's
-  tip.
+- **`change`** is one GitHub issue labelled `wf-ready`, worked through a
+  session, the gate, a reviewer and a pull request. Claiming it opens a
+  draft pull request that closes the issue, so a second machine sees it
+  taken. The issue's body is the card; its `## Gate` section holds a
+  ```toml block, the `Rule` in `src/lib.rs`: the crates it changes, the
+  pret-score gate's demand on Emerald (`[pret_gate]`, `need = "fall"` or
+  `"hold"`, and which `kinds`) and the native `routes` it keeps. An issue
+  without one is answered with a question. A blocked-by link to another
+  issue holds it until that one is closed as completed. Before working on
+  saved commits, a lane rebases them onto the latest remote main. A
+  conflict goes to the session for resolution.
+- **`measure`** is filed each night in wf's own queue to run `gbaa
+  pret-score-ci` at main's tip. A lane takes it before any issue.
+
+A card looks like this:
+
+````markdown
+What to change, an Emerald example beside pret's C, a case to leave alone.
+
+## Gate
+
+```toml
+crates = ["codegen"]
+routes = ["metroid", "emerald"]
+
+[pret_gate]
+need = "fall"
+kinds = ["goto"]
+```
+````
 
 ## Checks
 
 The gate runs fmt, clippy and tests for the unit's crates, `gbaa
 lift-metrics` when codegen changes, Metroid's route (`gbaa native-route
-metroid`), `gbaa pret-gate`, then Emerald's route. The lander runs `gbaa
-check` and `gbaa pret-gate` on the rebased commit.
+metroid`), `gbaa pret-gate`, then Emerald's route. The pull request's
+gate runs `gbaa check` and `gbaa pret-gate` on every head the factory
+pushes, and the factory merges it (rebase) once they pass.
 
 A readability rule targets one construct. Pick the corresponding kind
 for `fall` and name an Emerald example and a case to leave alone. The

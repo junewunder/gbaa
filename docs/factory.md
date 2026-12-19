@@ -59,8 +59,8 @@ in `out/units/<name>/`, generated crates in `out/<game>/`.
 ## The oracle
 
 What decides a unit is right. `just check` (AGENTS.md) is the mechanical
-part, the merge gate: the lander runs it (`gbaa check`) on every
-commit it lands.
+part, the merge gate: a unit's pull request runs it (`gbaa check`) on
+every head before the factory merges it.
 
 - **Beyond `just check`:** **mGBA is the oracle.** A checkpoint's
   expected hash is what mGBA draws (`just mgba-diff`), never one set by eye;
@@ -206,31 +206,9 @@ evidence and notes, questions, and the smaller decisions it recorded) is
 kept on the branch `tracker-state` of origin, in `tracker/`: `git show
 origin/tracker-state:tracker/decisions.json`, or a group's units in
 `tracker/groups/<group>.json`. Of its 738 units, 650 were done, 42 dropped
-and 14 parked. The readable group's open units moved to the harness's
-queue. These were open when it stopped, each to be filed again as a
-`change` unit (or dropped) once its card is checked against main:
-
-- gbaa-recompile loses --readable, --mod, --cut, --names (`mod/retire-recompile`)
-- Codegen's readable printing is gone (`mod/retire-readable-codegen`)
-- Kirby's half-speed mod ported to a lift cut (`mod/half-speed-on-lift`)
-- Find what made Kirby netplay feel laggy over fly (`multiplayer/lag-report`)
-- Metroid's ROM statics hold no function keys (`native/rom-statics-metroid-keys`)
-- Results read by callers in another code context or cut short (`native/lift-returns-cross-context`)
-- A guarded write and its opposite write on every path (`native/summary-paired-guards`)
-- A direct call passes the flags its callee reads at entry (`native/lift-call-entry-flags`)
-- Exact sp: a return through a jumper's pushed lr is proven (`native/lift-frame-exact-jumper-lr`)
-- Exact sp: a DMA store by channel index stays in DMA (`native/lift-frame-exact-dma-channel`)
-- Exact sp: code run from the stack passes sp on as known (`native/lift-frame-exact-stack-code`)
-- Emerald's IRQ stores placed: its System-mode push (`native/lift-for-irq-mode-stack`)
-- A constant call through a register passes what it takes (`native/lift-const-call-takes`)
-- fn-check compares a hole function's r0-r3 callers read (`native/fn-check-hole-demand`)
-- Mirror's pilot stand-ins call keys the lift no longer has (`native/llm-pilot-standins-stale`)
-- Rogue's new-game route goes on to an adventure start (`native/rogue-adventure-route`)
-- Mirror's fn-check stops at frame 3: CpuSet has no FNS entry (`native/fn-check-mirror-cpuset`)
-- Loops to a bound loaded through a pointer print as for (`native/lift-for-bound-through-pointer`)
-- fn-check's cut adapter passes a cut's stack parameters (`native/fn-check-cut-stack-params`)
-- WarioWare's lift: routine 3's r12 (frame 130) (`native/warioware-stop-routine3-r12`)
-- c/macro's diamond macro checks the helper fold (`native/c-macro-diamond`)
-- Left mid-way, with branches of the same name on origin: the mod view is
-  retired (`unit/mod/retire`); Rogue's lift builds, GenerateFloorLayout's r11
-  passed (`unit/native/rogue-build`).
+and 14 parked. Every card still open, and the harness queue's own open
+units, were checked against main on 2026-12-19 and filed as GitHub issues
+#23-#66, each ending with the card id it came from: `wf-ready` for lane
+work, `june` for her own checks and decisions, `parked` for blocked or
+parked work; the ones already done or superseded were filed and closed as
+records.

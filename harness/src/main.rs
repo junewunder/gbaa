@@ -4,14 +4,16 @@ use std::process::{Command, ExitCode};
 use gbaa_factory::commands::{self, Done, Failed, Repo};
 use gbaa_factory::lookup;
 use gbaa_factory::{
-    Game, Rule, c_function, data_dir, landing_checks, lift_job, lifted_function, owner_jobs,
-    pret_score_ci, read_sources, refuse_held_out, roms_dir, unit_checks,
+    GATE_HEADING, Game, c_function, data_dir, landing_checks, lift_job, lifted_function,
+    owner_jobs, pret_score_ci, read_sources, refuse_held_out, roms_dir, rule_in_issue, unit_checks,
 };
 use wf::clap::{Arg, ArgAction, ArgMatches, Command as Cli};
 use wf::{
-    Ask, Check, Checkout, ClaudeCode, Cx, Factory, Findings, Hand, Judged, NewUnit, Outcome,
-    PermissionMode, PreviousAttempt, PreviousRefusal, Rebase, Refusal, ReviewAsk, Reviewed, Said,
-    SessionTool, SignedDuration, Stop, ToolFn, Unit, UnitState, Value, Verdict, json,
+    Ask, Check, Checkout, ClaudeCode, Cx, Factory, Findings, Gh, Hand, IssueQueue, IssueRef,
+    Judged, LabelFilter, LaneKind, MergeMethod, Merges, NewUnit, Outcome, PermissionMode,
+    PreviousAttempt, PreviousRefusal, PullRequest, Rebase, Refusal, ReviewAsk, Reviewed, Said,
+    SessionTool, SignedDuration, Stop, TakeFailed, Took, ToolFn, Unit, UnitState, Value, Verdict,
+    json,
 };
 
 const RULES: &str = include_str!("rules.md");
@@ -22,11 +24,67 @@ const ROUNDS: usize = 3;
 const CHANGE: &str = "change";
 const MEASURE: &str = "measure";
 const GAMES: &str = "crates/pret-score/games.toml";
+/// The label that admits an issue to the factory. Only june and
+/// collaborators can set labels on the public repo.
+const READY: &str = "wf-ready";
+
+/// gbaa's work comes from its GitHub issues labelled `wf-ready`, each a
+/// `change` unit whose `## Gate` block says what the gate runs.
+const QUEUE: IssueQueue = IssueQueue {
+    label: READY,
+    kind: CHANGE,
+    repository: origin_repo,
+    prerequisites: None,
+};
+
+fn origin_repo(root: &Path) -> Result<String, String> {
+    let origin = Command::new("git")
+        .current_dir(root)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .map_err(|error| format!("git remote get-url origin: {error}"))?;
+    github_repo(&String::from_utf8_lossy(&origin.stdout))
+        .map(str::to_owned)
+        .ok_or_else(|| String::from("origin is not a GitHub repository's SSH or HTTPS URL"))
+}
+
+fn github_repo(origin: &str) -> Option<&str> {
+    let path = [
+        "git@github.com:",
+        "https://github.com/",
+        "ssh://git@github.com/",
+    ]
+    .into_iter()
+    .find_map(|prefix| origin.trim().strip_prefix(prefix))?
+    .trim_end_matches('/');
+    let repo = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, name) = repo.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then_some(repo)
+}
+
+/// A lane takes the nightly measure first, from wf's own queue (the only
+/// units there without the issue label), then a `wf-ready` issue.
+fn take_work(take: &mut wf::Take<'_>) -> Result<Took, TakeFailed> {
+    let measured = take.queued(&LabelFilter::not([READY]))?;
+    if let Took::Claimed(_) = measured {
+        return Ok(measured);
+    }
+    LaneKind::issues("issues", QUEUE).take(take)
+}
 
 fn main() -> ExitCode {
     let model = std::env::var("GBAA_FACTORY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
     let mut factory = Factory::new("gbaa")
         .built_from("harness/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .gh(Gh::default())
+        // The first kind is what `up --lanes N` runs; the issue lane beside
+        // it is there for `status`'s listing of the issues and their holds.
+        .lane("work", take_work)
+        .issue_lane("issues", QUEUE)
+        .every("issue-needs", SignedDuration::from_mins(1), |hand| {
+            hand.issue_needs(QUEUE)
+        })
+        .pull_requests(SignedDuration::from_mins(2))
         .program(CHANGE, change)
         .program(MEASURE, measure)
         .every(
@@ -605,7 +663,22 @@ fn view_image(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, Stri
 }
 
 fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    let rule: Rule = unit.payload()?;
+    let at: IssueRef = unit.payload()?;
+    let mut workspace = cx.workspace()?;
+    // The issue as it stood when the attempt began: its card and its gate.
+    let issue: Value = cx.observe(&workspace, "issue", |tree| issue_view(&tree.path, &at))?;
+    let body = issue["body"].as_str().unwrap_or_default();
+    let rule = match rule_in_issue(body) {
+        Ok(rule) => rule,
+        Err(why) => {
+            return Ok(Outcome::Needs {
+                question: format!(
+                    "{} can't be worked: {why}. Give it a `{GATE_HEADING}` section (harness/README.md, Units, shows one) and requeue it.",
+                    at.key()
+                ),
+            });
+        }
+    };
     let may_run = unit_checks(&rule);
     let gate: Vec<Check> = may_run.iter().cloned().map(Check::Run).collect();
     let landing = landing_checks(&rule);
@@ -614,7 +687,6 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         .into_iter()
         .map(|game| lift_job(game, &roms))
         .collect::<Vec<_>>();
-    let mut workspace = cx.workspace()?;
     // A saved branch can predate the harness and even the scoring tool.
     // Rebase before gathering inputs or spending a lift on an old base.
     // A taken unit now gets its own work tree too; only a workspace an
@@ -631,9 +703,11 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     }
     let card = cx.gather(&workspace, "card.md", |_| {
         Ok::<_, String>(format!(
-            "# {}\n\n{}\n\n# What the gate runs\n\n{}\n",
+            "# {} ({})\n\n{}\n{}\n# What the gate runs\n\n{}\n",
             unit.title,
-            unit.body,
+            at.key(),
+            body,
+            discussion(&issue),
             may_run
                 .iter()
                 .map(|check| format!("- {}: `{}`", check.name, check.command.join(" ")))
@@ -685,10 +759,13 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             continues: continues.take(),
             silent_after: None,
         };
-        let (candidate, session) = match cx.session_until_settled(&workspace, &ask, 3)? {
+        let (candidate, session, report) = match cx.session_until_settled(&workspace, &ask, 3)? {
             Said::Done {
-                candidate, session, ..
-            } => (candidate, session),
+                candidate,
+                session,
+                report,
+                ..
+            } => (candidate, session, report),
             Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
             Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
             Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
@@ -706,9 +783,24 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             Verdict::Pass(checked) => {
                 match cx.review(&workspace, &candidate, &review_ask(unit))? {
                     Reviewed::Pass { .. } => {
-                        return Ok(Outcome::HandedOff(
-                            cx.hand_off(&workspace, checked, &landing)?,
-                        ));
+                        let pr = PullRequest {
+                            title: unit.title.clone(),
+                            body: format!("Closes {}\n\n{report}", at.key()),
+                            merges: Merges::Factory,
+                            method: MergeMethod::Rebase,
+                            fix: Ask {
+                                prompt: format!(
+                                    "Work gbaa's unit \"{}\" again: its pull request needs a fix. unit.md says how a unit is worked and card.md what this one is.",
+                                    unit.title
+                                ),
+                                continues: None,
+                                ..ask.clone()
+                            },
+                            gate: landing.clone(),
+                            rounds: 3,
+                            conflict_rounds: wf::CONFLICT_ROUNDS,
+                        };
+                        return cx.land_by_pull_request(&workspace, checked, &pr);
                     }
                     Reviewed::Fix { findings } => {
                         feedback = format!(
@@ -767,6 +859,45 @@ fn lifts_here(tree: &Path) -> String {
 /// Where a session's before comes from: four sessions lifted main
 /// themselves to get it.
 const MAINS_SCORE: &str = "# Main's pret-score, before your change\n\nThe pret-score gate (`gbaa pret-gate`) prints Emerald's count at the merge-base with origin/main beside yours, from its cache by commit: don't lift main yourself to get it.\n";
+
+/// The issue's fields a unit reads: its body holds the card and the gate,
+/// its comments june's later word on it.
+fn issue_view(root: &Path, at: &IssueRef) -> Result<Value, String> {
+    let shown = Gh::default()
+        .run(
+            root,
+            &[
+                "issue",
+                "view",
+                &at.number.to_string(),
+                "--repo",
+                &at.repo,
+                "--json",
+                "number,title,body,url,comments",
+                "--jq",
+                ".comments |= map({author: .author.login, body})",
+            ],
+        )
+        .map_err(|error| format!("cannot read {}: {error}", at.key()))?;
+    serde_json::from_str(&shown).map_err(|error| format!("{}: {error}", at.key()))
+}
+
+/// The issue's comments, oldest first, for the card.
+fn discussion(issue: &Value) -> String {
+    let comments = issue["comments"].as_array().cloned().unwrap_or_default();
+    if comments.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n# The issue's comments\n");
+    for comment in comments {
+        out.push_str(&format!(
+            "\n{} wrote:\n\n{}\n",
+            comment["author"].as_str().unwrap_or("someone"),
+            quoted(comment["body"].as_str().unwrap_or_default().trim())
+        ));
+    }
+    out
+}
 
 fn review_ask(unit: &Unit) -> ReviewAsk {
     ReviewAsk {
