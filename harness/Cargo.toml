@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-wf = { git = "https://github.com/junewunder/wfactory", rev = "2acdce3" }
+wf = { git = "https://github.com/junewunder/wfactory", rev = "ef192a7" }
 
 [dev-dependencies]
 serde_json = "1"

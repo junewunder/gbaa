@@ -30,15 +30,12 @@ repo, and `gbaa status` says when it is out of date.
 In T3 Code, gbaa's project has a `wf-overseer` MCP server: wfactory's
 shared overseer bridge, pointed at this checkout and
 `harness/target/release/gbaa`. In any thread, ask in plain words to start
-and oversee the factory, how it goes, to pass something on to the
-overseer, to stop it, or to take over an existing run. A takeover attaches
-to the open run and its watch with the budget and history they have. It
-never starts a run. A new run is one lane for 8h unless you say otherwise.
-The watch acts only within what its start grants. For gbaa, a start grants
-`max_lanes: 4`: june lets the overseer move lane counts up to quack's cap
-(`docs/machines.md`). Requeues (`requeue`) and answers to questions
-(`answers`) are granted only when she names them. `resize` refuses a run
-started with `--kind`.
+and oversee the factory, how it goes, to stop it, or to take over an
+existing run. That thread becomes the overseer: the bridge hands it
+wfactory's guide and `docs/overseeing-a-run.md`, and it wakes by running
+the bridge's wait command in the background. A takeover never starts a
+run. A new run is one lane for 8h unless you say otherwise. What the
+overseer may do here without asking is in `docs/overseeing-a-run.md`.
 
 For one night, from the main checkout, check `gbaa status`, `gbaa job room`
 and `gbaa tracker list`. Inspect the first card with `gbaa tracker show ID`.
