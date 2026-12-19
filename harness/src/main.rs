@@ -617,7 +617,8 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let mut workspace = cx.workspace()?;
     // A saved branch can predate the harness and even the scoring tool.
     // Rebase before gathering inputs or spending a lift on an old base.
-    // A session using take owns its checkout and any uncommitted edits.
+    // A taken unit now gets its own work tree too; only a workspace an
+    // older wf recorded in a session's checkout is held, and left alone.
     let mut conflict = None;
     if workspace.held_by.is_none() && workspace.head != workspace.base {
         match cx.rebase_onto_tip(&workspace)? {

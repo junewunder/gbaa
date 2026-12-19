@@ -105,5 +105,7 @@ the unit's checks and lifts.
 A session june starts in the repo works in june's own checkout. Its `start_job`
 runs the heavy commands as jobs that wait for memory beside the lanes'
 (`owner_jobs` in `src/lib.rs`: both lifts, `check`, both routes,
-`pret-gate` with Emerald holding, `pret-score`), and `take` works a unit in
-that session, under the same gate and landing as a lane's.
+`pret-gate` with Emerald holding, `pret-score`), and `take` works a unit from
+that session in the unit's own work tree under `.wf/`, as a lane would, under
+the same gate and landing as a lane's; june's checkout keeps its branch and
+files, and the take is refused while it is on the unit's branch.
