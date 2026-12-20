@@ -9172,7 +9172,9 @@ impl FnPrinter<'_, '_> {
     /// Labelled block `label`'s code (`body`), and the code after it
     /// (`after`, if printed here). Its `break`s go where the code
     /// after it only returns, or where each ends an `if`'s arm at the top
-    /// of what falls to its end ([`joins`], native/lift-arm-values); it is
+    /// of what falls to its end ([`joins`], native/lift-arm-values), or,
+    /// failing that, where the code after it only restores the stack and
+    /// returns (an early return at the decision); it is
     /// printed bare when none is left. `outer` is the sequence's fall and
     /// direct, which its last node takes.
     fn labeled(
@@ -9200,26 +9202,46 @@ impl FnPrinter<'_, '_> {
             return (b, None);
         }
         let mut rest = None;
+        // A tail restoring the stack before it returns is copied only
+        // where the breaks can't join as an `if`'s arms instead: copies
+        // of it at each arm's end read worse than the one join.
+        let mut late = None;
         if !after.is_empty() {
             (self.fall, self.direct) = outer;
             let r = self.seq(after);
             if let Some(ret) = joins::return_only(&r, &b) {
-                self.soft.joins_to_return += 1;
-                b = b.replace(&brk, &format!("\n{ret}\n"));
+                if joins::sets(ret) {
+                    late = Some(ret.to_string());
+                } else {
+                    self.soft.joins_to_return += 1;
+                    b = b.replace(&brk, &format!("\n{ret}\n"));
+                }
             }
             rest = Some(r);
         }
         // A `match` arm's marks for the code after it stay where they are.
-        if b.contains(&brk) && !b.contains(['\u{1}', '\u{2}']) {
+        let left = if b.contains(&brk) && !b.contains(['\u{1}', '\u{2}']) {
             match joins::else_join(&b, &brk) {
                 Ok(t) => {
                     self.soft.joins_to_else += 1;
                     b = t;
+                    None
                 }
-                Err(why) => *self.soft.joins_left.entry(why).or_default() += 1,
+                Err(why) => Some(why),
             }
         } else if b.contains(&brk) {
-            *self.soft.joins_left.entry(joins::Left::Marked).or_default() += 1;
+            Some(joins::Left::Marked)
+        } else {
+            None
+        };
+        if let Some(why) = left {
+            match late {
+                Some(ret) => {
+                    self.soft.joins_to_return += 1;
+                    b = b.replace(&brk, &format!("\n{ret}\n"));
+                }
+                None => *self.soft.joins_left.entry(why).or_default() += 1,
+            }
         }
         if b.contains(&brk) {
             self.soft.labelled_blocks += 1;
@@ -16311,6 +16333,69 @@ mod tests {
         let bound = calls_through_a_pointer_in_a_round(0x0300_0070);
         assert!(!bound.contains(": for "), "{bound}");
         assert!(bound.contains(": loop {"), "{bound}");
+    }
+
+    /// A reset calling `f` (0x08000010), `TrySelectRibbonUp`'s shape: it
+    /// keeps an 8-byte frame and returns 0 when r0 <= 8 or, past 24, r1 is
+    /// 0; otherwise both other paths share a byte store and return 1. The
+    /// two `return 0` paths share `mov r0, #0`, which falls into the
+    /// epilogue (`add sp`, `pop`; with `store`, `strb r0, [r3]` first).
+    /// `f`'s text.
+    fn early_return(store: bool) -> String {
+        let mut words = [0xE1A0_0000u32; 0x20];
+        words[0] = 0xEB00_0002; // bl 0x08000010
+        words[1] = 0xEAFF_FFFE; // b .
+        words[4] = 0xE92D_4010; // push {r4, lr}
+        words[5] = 0xE24D_D008; // sub sp, sp, #8
+        words[6] = 0xE350_0018; // cmp r0, #24
+        words[7] = 0x8A00_0003; // bhi 0x08000030
+        words[8] = 0xE350_0008; // cmp r0, #8
+        words[9] = 0x9A00_0008; // bls 0x0800004c
+        words[10] = 0xE240_1009; // sub r1, r0, #9
+        words[11] = 0xEA00_0003; // b 0x08000040
+        words[12] = 0xE351_0000; // cmp r1, #0
+        words[13] = 0x0A00_0004; // beq 0x0800004c
+        words[14] = 0xE28D_0004; // add r0, sp, #4
+        words[15] = 0xEB00_0007; // bl 0x08000060
+        words[16] = 0xE5C2_1000; // strb r1, [r2]
+        words[17] = 0xE3A0_0001; // mov r0, #1
+        words[18] = 0xEA00_0000; // b 0x08000050
+        words[19] = 0xE3A0_0000; // mov r0, #0
+        let tail: &[u32] = if store {
+            &[0xE5C3_0000, 0xE28D_D008, 0xE8BD_8010] // strb r0, [r3]; add sp, sp, #8; pop {r4, pc}
+        } else {
+            &[0xE28D_D008, 0xE8BD_8010] // add sp, sp, #8; pop {r4, pc}
+        };
+        words[20..20 + tail.len()].copy_from_slice(tail);
+        words[24] = 0xE5C0_1000; // strb r1, [r0]
+        words[25] = 0xE12F_FF1E; // bx lr
+        let rom: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let l = lift(&rom, "t", &Holes::parse("").unwrap());
+        let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
+        let f = text
+            .find("pub fn x_08000010(")
+            .or_else(|| text.find("pub fn f_08000010("))
+            .map(|i| &text[i..])
+            .expect("f");
+        f[..f.find("\n}\n").unwrap()].to_string()
+    }
+
+    /// A break to a tail that only returns is that tail, an early return
+    /// at the decision; a tail that stores first stays one labelled
+    /// block's code, the store printed once after it (the stack
+    /// restoration a tail may also hold is
+    /// `joins::tests::a_stack_restoring_tail_is_a_return`'s).
+    #[test]
+    fn a_break_to_the_epilogue_is_an_early_return() {
+        let f = early_return(false);
+        assert!(!f.contains("break 'b4;"), "{f}");
+        assert!(!f.contains("'b4: {"), "{f}");
+        let ret0 = f.find("r0 = 0x0u32;\n").expect("the return 0") + 13;
+        assert!(f[ret0..].trim_start().starts_with("return r0;"), "{f}");
+        let f = early_return(true);
+        assert!(f.contains("'b4: {"), "{f}");
+        assert!(f.contains("break 'b4;"), "{f}");
+        assert_eq!(f.matches("st8(g, r3, r0);").count(), 1, "{f}");
     }
 
     /// A reset that counts r0 down from 10 in a loop and then spins
