@@ -6,9 +6,11 @@
 //! plain code without one, exactly:
 //!
 //! - [`return_only`]: the code after the block only returns (the
-//!   function's epilogue: `pc(…)`, line comments and one `return …;` that
-//!   reads no memory and calls nothing). Each `break 'bL;` becomes that
-//!   code, as the pilot's rewrites did (`IwramMalloc`, `TaskDestroy`).
+//!   function's epilogue: `pc(…)`, line comments, the stack's restoration
+//!   and one `return …;` that reads no memory and calls nothing). Each
+//!   `break 'bL;` becomes that code, an early return, as the pilot's
+//!   rewrites did (`IwramMalloc`, `TaskDestroy`). A tail restoring the
+//!   stack is copied only where [`else_join`] can't take the block.
 //! - [`else_join`]: the block's breaks each end one arm of an `if` at the
 //!   top of what falls to the block's end (`r3 = 0x14c; if c { r3 =
 //!   0x1ac; break 'bL; } rest`): the rest of the block becomes the `if`'s
@@ -123,14 +125,25 @@ pub(super) fn binds(body: &str, name: &str) -> bool {
 }
 
 /// The code `rest` after a labelled block, if all it does is return: its
-/// `pc` markers, line comments and one `return …;` that reads no memory
-/// (`g`), calls nothing (`?`) and opens no block, with no name it reads
-/// bound in `body` (the block's code, where it would be copied).
+/// `pc` markers, line comments, at most [`TAIL_SETS`] plain assignments
+/// ([`plain_set`]: the epilogue's stack restoration, `r13 =
+/// r13.wrapping_add(8);`) and then one `return …;` that reads no memory
+/// (`g`), calls nothing (`?`) and opens no block, with no name any of
+/// them reads or writes bound in `body` (the block's code, where it
+/// would be copied). Such a tail is terminal: copied to a `break`, it
+/// runs the same statements in the same order and ends the function, so
+/// the break is an early return. A store to memory, a call or a `let` in
+/// the tail keeps the block.
 pub fn return_only<'a>(rest: &'a str, body: &str) -> Option<&'a str> {
     let mut ret = None;
+    let mut sets = Vec::new();
     for l in rest.lines() {
         let t = l.trim();
         if t.is_empty() || is_comment(t) || is_pc(t) {
+            continue;
+        }
+        if ret.is_none() && sets.len() < TAIL_SETS && plain_set(t) {
+            sets.push(t);
             continue;
         }
         let ok = ret.is_none()
@@ -144,10 +157,58 @@ pub fn return_only<'a>(rest: &'a str, body: &str) -> Option<&'a str> {
         ret = Some(t);
     }
     let r = ret?;
-    if names(r).iter().any(|n| binds(body, n)) {
+    if sets
+        .iter()
+        .chain([&r])
+        .flat_map(|t| names(t))
+        .any(|n| binds(body, n))
+    {
         return None;
     }
     Some(rest.trim_matches('\n'))
+}
+
+/// Whether a tail [`return_only`] gave holds an assignment before its
+/// `return` (the stack's restoration): native.rs copies such a tail only
+/// where [`else_join`] can't take the block.
+pub fn sets(tail: &str) -> bool {
+    tail.lines().any(|l| plain_set(l.trim()))
+}
+
+/// The most assignments a terminal tail ([`return_only`]) may hold: each
+/// is copied to every break, so a long tail stays shared.
+const TAIL_SETS: usize = 2;
+
+/// `t` is `name = value;` whose value reads no memory (`g`), calls no
+/// function (only methods on a value: `.wrapping_add(…)`), propagates
+/// nothing (`?`) and opens no block: it changes one local and nothing
+/// else.
+fn plain_set(t: &str) -> bool {
+    let Some((lhs, rhs)) = t.split_once(" = ") else {
+        return false;
+    };
+    let ident = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    };
+    ident(lhs)
+        && t.ends_with(';')
+        && !rhs.contains(['{', '}', '?', '"', '!', '='])
+        && !names(rhs).contains(&"g")
+        && !free_call(rhs)
+}
+
+/// `t` calls a function or a macro by path (`f(…)`, `hw::idle(…)`), not
+/// only methods on a value (`x.wrapping_add(…)`).
+fn free_call(t: &str) -> bool {
+    let b = t.as_bytes();
+    (0..b.len()).filter(|&i| b[i] == b'(').any(|i| {
+        let mut s = i;
+        while s > 0 && (b[s - 1].is_ascii_alphanumeric() || b[s - 1] == b'_') {
+            s -= 1;
+        }
+        s < i && (s == 0 || b[s - 1] != b'.')
+    })
 }
 
 /// Why a labelled block's breaks were left: where the first break
@@ -545,8 +606,43 @@ mod tests {
             Some("    return Ok(r0);")
         );
         assert_eq!(return_only("    return Ok(f(g)?);\n", body), None);
-        assert_eq!(return_only("    x = 1;\n    return Ok(());\n", body), None);
+        assert_eq!(
+            return_only("    x = 1;\n    return Ok(());\n", body),
+            Some("    x = 1;\n    return Ok(());")
+        );
         assert!(return_only("    return Ok(r1);\n", "for mut r1 in 0..3 {\n}\n").is_none());
         assert!(return_only("    return Ok(r4);\n", "let (mut r4, r5) = (0, 0);\n").is_none());
+    }
+
+    /// The epilogue's stack restoration is part of a terminal tail
+    /// (`TrySelectRibbonUp`'s `return FALSE`): the break becomes it.
+    #[test]
+    fn a_stack_restoring_tail_is_a_return() {
+        let body = "if c {\n    r0 = 0x0u32;\n    break 'b5;\n}\nr0 = 0x1u32;\n";
+        let rest = "    // a.c:300\n    r13 = r13.wrapping_add(0x4u32).wrapping_add(0x4u32);\n    return r0;\n";
+        assert_eq!(return_only(rest, body), Some(rest.trim_matches('\n')));
+    }
+
+    /// A tail whose code isn't a plain local's assignment stays shared:
+    /// a store to memory, a call, a `let`, a name the block binds, or more
+    /// than [`TAIL_SETS`] assignments.
+    #[test]
+    fn a_tail_with_effects_stays_shared() {
+        let body = "if c {\n    break 'b5;\n}\nlet v8: u32 = 1;\n";
+        let ret = "    return r0;\n";
+        for pre in [
+            "    bank_sp(g, r13); g.set(Ref::<t::T>::new(r4).x(), r0);\n",
+            "    r0 = f(r0);\n",
+            "    r0 = hw::idle(r0);\n",
+            "    r0 = g.get(Ref::<t::T>::new(r4).x());\n",
+            "    let r1 = r0;\n",
+            "    r0 = v8;\n",
+            "    v8 = r0;\n",
+            "    r0 = 1;\n    r1 = 2;\n    r2 = 3;\n",
+            "    r0 = if c { 1 } else { 2 };\n",
+        ] {
+            assert_eq!(return_only(&format!("{pre}{ret}"), body), None, "{pre}");
+        }
+        assert!(return_only("    r0 = r0.wrapping_add(0x1);\n    return r0;\n", body).is_some());
     }
 }
