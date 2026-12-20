@@ -26,9 +26,11 @@
 //!   (`hidden_after`; native/lift-returns-past-holes), as a path that
 //!   wrote over one first can't read it and a read before the hole is
 //!   seen;
+//! - what a caller in another code context reads after it (the ROM and
+//!   an IWRAM copy are summarised apart, so the caller's summary carries
+//!   it: [`Summary::read_foreign`]; native/lift-returns-cross-context);
 //! - all of r0-r3 where a caller's reads aren't known: one whose run was
-//!   cut short ([`Summary::blind`]), one in another code context (the ROM
-//!   and an IWRAM copy are summarised apart), or one with no summary;
+//!   cut short ([`Summary::blind`]), or one with no summary;
 //! - what may be read after a function that returns its value unread
 //!   (`return f(x);`, the summary's `forwards`), wherever that is;
 //! - all four after a call by value whose target the lifter knows (the
@@ -294,10 +296,19 @@ pub fn shapes(nodes: &BTreeMap<u32, Node>) -> Shapes {
         // `hidden_after`); one cut short, or with no summary, any.
         let blind = n.sum.is_none_or(|s| s.blind) || n.standin && !n.lifted;
         for c in &n.edges.calls {
-            if let Some(m) = nodes.get(c)
-                && (blind || m.ctx != n.ctx || n.edges.calls_by_value.contains(c))
-            {
+            if nodes.contains_key(c) && (blind || n.edges.calls_by_value.contains(c)) {
                 *demand.get_mut(c).expect("every node has a demand") = 0xf;
+            }
+        }
+        // A caller in another context: what its own run read after the
+        // call (its context's summaries can't give it to the callee's).
+        if !blind && let Some(s) = n.sum {
+            for (c, &r) in &s.read_foreign {
+                if let Some(m) = nodes.get(c)
+                    && m.ctx != n.ctx
+                {
+                    *demand.get_mut(c).expect("every node has a demand") |= r & 0xf;
+                }
             }
         }
     }
@@ -871,6 +882,35 @@ mod tests {
         let s = shapes(&nodes);
         assert_eq!(s.shaped[&1].results, 0b0110);
         assert!(!s.shaped.contains_key(&2), "a holey function keeps four");
+    }
+
+    /// A ROM caller of an IWRAM copy's function: the copy's summaries
+    /// can't see it, so its own carries what it reads after the call
+    /// ([`Summary::read_foreign`]), and the callee gives back only that.
+    /// A caller cut short still takes all it changes.
+    #[test]
+    fn a_caller_in_another_context_reads_what_its_run_read() {
+        // f (IWRAM) defines r0 and r1; a (ROM) reads only r0 after it.
+        let f = sum(0, 0, [DEF, DEF, KEEP, KEEP]);
+        let mut a = sum(0, 0, [DEF; 4]);
+        a.callees.insert(0x0300_0000);
+        a.read_foreign.insert(0x0300_0000, 0b0001);
+        let results = |a: &Summary| {
+            let mut fnode = node(&f, &[], &[]);
+            fnode.ctx = 1;
+            fnode.addressed = false;
+            let nodes = BTreeMap::from([
+                (0x0300_0000, fnode),
+                (0x0800_0000, node(a, &[0x0300_0000], &[])),
+            ]);
+            shapes(&nodes).shaped[&0x0300_0000].results
+        };
+        assert_eq!(results(&a), 0b0001);
+        let mut cut = a.clone();
+        cut.holes.insert("didn't settle".into());
+        cut.stopped = true;
+        cut.blind = true;
+        assert_eq!(results(&cut), 0b0011);
     }
 
     #[test]

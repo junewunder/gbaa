@@ -3553,3 +3553,40 @@ fn a_patch_that_may_leave_its_block_is_refused() {
         Ok(())
     );
 }
+
+/// A call to a function this context has none of (another context's:
+/// the IWRAM copy's, in a pointer call's complete callee set): the
+/// caller's own summary carries what it reads after it
+/// ([`crate::saves::Summary::read_foreign`]), here r0 alone, as the
+/// callee's context can't see the caller.
+#[test]
+fn a_call_into_another_context_carries_what_the_caller_reads_after() {
+    let words: [u32; 5] = [
+        0xE52D_E004, // push {lr}
+        0xE1A0_E00F, // mov lr, pc
+        0xE12F_FF13, // bx r3
+        0xE280_0001, // add r0, r0, #1
+        0xE49D_F004, // pop {pc}
+    ];
+    let rom: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let mut d = Discovery::default();
+    for a in (0x0800_0000..0x0800_0014).step_by(4) {
+        let code = Code {
+            size: 4,
+            thumb: false,
+            evidence: Evidence::Confirmed,
+        };
+        d.code.insert(a, code);
+    }
+    d.funcs.insert(0x0800_0000, Evidence::Confirmed);
+    let ctx = Ctx::new(&rom, &d);
+    let funcs = build_all(&ctx).funcs;
+    let sets = crate::saves::Sets::from([(0x0800_0008, [0x0300_0000].into())]);
+    let sums = crate::saves::summarize_sets(&ctx, &funcs, Default::default(), &sets);
+    let f = &sums.by_entry[&0x0800_0000];
+    assert_eq!(
+        f.read_foreign,
+        std::collections::BTreeMap::from([(0x0300_0000, 0b0001)]),
+        "{f:#x?}"
+    );
+}
