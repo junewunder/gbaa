@@ -151,8 +151,22 @@ enum Prov {
     Any,
     /// The sp of System (or User) mode as an `msr` switched to it, plus
     /// this: an IRQ handler's, the interrupted code's sp, the bottom of
-    /// its live stack. Below it is a fresh frame no object is in.
+    /// its live stack. Below it is a fresh frame no object is in. Kept
+    /// within [`FRESH_REACH`] of it: past that, `Any`.
     Below(i32),
+}
+
+/// How far from the switched sp a [`Prov::Below`] reaches, either way: a
+/// handler's frame is far smaller than IWRAM's stacks; an address past
+/// this made from sp (`sp - 0x7000`) may be a global.
+const FRESH_REACH: i32 = 0x400;
+
+/// `Below(o)`, or `Any` past [`FRESH_REACH`] or on overflow.
+fn below(o: Option<i32>) -> Prov {
+    match o {
+        Some(o) if o.unsigned_abs() <= FRESH_REACH as u32 => Prov::Below(o),
+        _ => Prov::Any,
+    }
 }
 
 /// Which region a sum with constant `k` is in: 0 RAM or anything, 1
@@ -193,7 +207,7 @@ impl Prov {
                 Prov::Off(a.wrapping_add(b))
             }
             (Prov::Below(o), Prov::Const(k)) | (Prov::Const(k), Prov::Below(o)) => {
-                Prov::Below(o.wrapping_add(k as i32))
+                below(o.checked_add(k as i32))
             }
             // Two pointers summed, or two unknowns: nothing known.
             _ => Prov::Any,
@@ -205,7 +219,7 @@ impl Prov {
             (Prov::Bot, _) | (_, Prov::Bot) => Prov::Bot,
             (Prov::Const(a), Prov::Const(b)) => Prov::Const(a.wrapping_sub(b)),
             (Prov::Off(a), Prov::Const(b)) => Prov::Off(a.wrapping_sub(b)),
-            (Prov::Below(o), Prov::Const(k)) => Prov::Below(o.wrapping_sub(k as i32)),
+            (Prov::Below(o), Prov::Const(k)) => below(o.checked_sub(k as i32)),
             (Prov::Const(a) | Prov::Off(a), Prov::Any) => Prov::Off(a),
             _ => Prov::Any,
         }
@@ -757,38 +771,41 @@ mod tests {
     }
 
     /// IntrMain's shape: `mrs r3, cpsr; bic r3, #0xdf; orr r3, #mode; msr
-    /// cpsr_fc, r3`, then `store`, then `ldm sp!, {lr}; bx lr`.
-    fn intr_main(mode: u32, store: u32) -> Vec<u32> {
-        vec![
-            0xE10F_3000,
-            0xE3C3_30DF,
-            0xE383_3000 | mode,
-            0xE129_F003,
-            store,
-            0xE8BD_4000,
-            0xE12F_FF1E,
-        ]
+    /// cpsr_fc, r3`, then `store` (one instruction or more), then `ldm
+    /// sp!, {lr}; bx lr`.
+    fn intr_main(mode: u32, store: &[u32]) -> Vec<u32> {
+        let mut v = vec![0xE10F_3000, 0xE3C3_30DF, 0xE383_3000 | mode, 0xE129_F003];
+        v.extend(store);
+        v.extend([0xE8BD_4000, 0xE12F_FF1E]);
+        v
     }
 
     #[test]
     fn a_push_after_a_switch_to_system_mode_is_a_fresh_frame() {
         // `stmdb sp!, {lr}` on the interrupted code's System-mode stack:
-        // below its sp, nothing. A loop bound in RAM a round loads stays
-        // unstored, so it is proven.
-        let w = irq_writes(&intr_main(0x1f, 0xE92D_4000));
+        // below its sp, nothing. What a loop's RAM bound asks of the IRQ
+        // handlers' writes (the lift's bound check joins `irq` into each
+        // round's and refuses `any` or a range): neither. No loop is
+        // lifted here: the handler's writes alone are checked.
+        let w = irq_writes(&intr_main(0x1f, &[0xE92D_4000]));
         assert!(!w.any, "{w:?}");
         assert!(w.none());
         assert!(!w.hits(0x0200_0000, 0x0200_0004));
         // User mode shares the bank.
-        assert!(!irq_writes(&intr_main(0x10, 0xE92D_4000)).any);
+        assert!(!irq_writes(&intr_main(0x10, &[0xE92D_4000])).any);
     }
 
     #[test]
     fn a_store_above_the_switched_sp_or_on_another_modes_stack_is_anywhere() {
         // `str lr, [sp, #4]`: the interrupted code's live stack.
-        assert!(irq_writes(&intr_main(0x1f, 0xE58D_E004)).any);
+        assert!(irq_writes(&intr_main(0x1f, &[0xE58D_E004])).any);
         // Back in IRQ mode (0x92's low bits): its own banked sp, which
         // this handler's frame doesn't place.
-        assert!(irq_writes(&intr_main(0x12, 0xE92D_4000)).any);
+        assert!(irq_writes(&intr_main(0x12, &[0xE92D_4000])).any);
+        // `sub sp, sp, #0x7000; str lr, [sp]`: past a frame's reach from
+        // the switched sp, maybe a global.
+        assert!(irq_writes(&intr_main(0x1f, &[0xE24D_DA07, 0xE58D_E000])).any);
+        // `sub sp, sp, #0x100; str lr, [sp]`: within it.
+        assert!(!irq_writes(&intr_main(0x1f, &[0xE24D_DC01, 0xE58D_E000])).any);
     }
 }
