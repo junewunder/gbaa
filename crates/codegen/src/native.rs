@@ -2210,6 +2210,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     tail_edge: false,
                     loops: Vec::new(),
                     join_depth: 0,
+                    suffixes: BTreeMap::new(),
                     direct: None,
                     block_direct: None,
                     mark: None,
@@ -5811,6 +5812,8 @@ struct FnPrinter<'a, 'b> {
     tail_edge: bool,
     loops: Vec<regions::Loop>,
     join_depth: usize,
+    /// Straight-line regions attached to incoming edges, by merge node.
+    suffixes: BTreeMap<usize, String>,
     /// The labelled block whose body's last node is the one printing
     /// (`direct`), and so whose every way of falling off its body is that
     /// block's; and, while that block's last exit prints, the label its
@@ -9175,6 +9178,42 @@ impl FnPrinter<'_, '_> {
         s
     }
 
+    /// An update on the way to a return, or one that only some arms
+    /// execute before rejoining. The latter can fall through to the
+    /// outer join. Calls, waits and a common final store stay shared.
+    fn suffix_end(&self, label: usize, bypass: bool) -> Option<regions::End> {
+        use regions::End;
+        let mut key = self.key_of(label);
+        for depth in 0..=2 {
+            let block = &self.f.blocks[&key];
+            let xs = exits(self.ctx, block);
+            match &xs[..] {
+                [x] if x.idle == Idle::No && matches!(x.plan, Plan::Dynamic { ret: None, .. }) => {
+                    return (self.lr_ret
+                        && !block
+                            .block
+                            .insts
+                            .iter()
+                            .any(|i| matches!(i.op, Op::Store { .. }))
+                        && self
+                            .sums
+                            .get(self.f.entry)
+                            .is_some_and(|s| s.lr_returns.contains(&x.at)))
+                    .then_some(End::Return);
+                }
+                [
+                    ExitInfo {
+                        plan: Plan::Static(to),
+                        idle: Idle::No,
+                        ..
+                    },
+                ] if self.labels.contains_key(to) => key = *to,
+                _ => return (depth > 0 && bypass).then_some(End::Join),
+            }
+        }
+        bypass.then_some(End::Join)
+    }
+
     /// Labelled block `label`'s code (`body`), and the code after it
     /// (`after`, if printed here). Its `break`s go where the code
     /// after it only returns, or where each ends an `if`'s arm at the top
@@ -9190,6 +9229,35 @@ impl FnPrinter<'_, '_> {
         after: &[plan::Node],
         outer: (Option<usize>, Option<usize>),
     ) -> (String, Option<String>) {
+        let off = std::env::var_os("GBAA_JOINS").is_some_and(|v| v == "off");
+        let mut rest = None;
+        if !off
+            && let Some(part) = regions::Suffix::of(label, body, after, outer.0)
+            && let Some(end) = self.suffix_end(label, part.bypass)
+            && self.loops.is_empty()
+        {
+            (self.fall, self.direct) = outer;
+            let mut code = self.seq(after);
+            if part.fits(&code) && (!part.terminal || joins::return_only(&code, "").is_none()) {
+                if let Some(next) = part.next
+                    && !self.suffixes.contains_key(&next)
+                {
+                    writeln!(code, "    break 'b{next};").unwrap();
+                }
+                self.suffixes.insert(label, code);
+                // Keep an implicit successor explicit until its own join.
+                // Other arms can still fall through to a different join.
+                self.fall = outer
+                    .0
+                    .filter(|l| end == regions::End::Join || Some(*l) != part.next);
+                self.direct = None;
+                let before = self.seq(body);
+                (self.fall, self.direct) = outer;
+                self.suffixes.remove(&label);
+                return (before, Some(String::new()));
+            }
+            rest = Some(code);
+        }
         let last = after.is_empty();
         self.fall = if last { outer.0 } else { None };
         self.direct = if last { outer.1 } else { None };
@@ -9200,23 +9268,21 @@ impl FnPrinter<'_, '_> {
         (self.fall, self.direct) = saved;
         self.tail_for = false;
         let brk = format!("break 'b{label};");
-        // `GBAA_JOINS=off` prints every one labelled, to measure against.
-        let off = std::env::var_os("GBAA_JOINS").is_some_and(|v| v == "off");
+
         if !b.contains(&brk) || off {
             if off && b.contains(&brk) {
                 self.soft.labelled_blocks += 1;
                 b = format!("    'b{label}: {{\n{b}    }}\n");
             }
-            return (b, None);
+            return (b, rest);
         }
-        let mut rest = None;
         // A tail restoring the stack before it returns is copied only
         // where the breaks can't join as an `if`'s arms instead: copies
         // of it at each arm's end read worse than the one join.
         let mut late = None;
         if !after.is_empty() {
             (self.fall, self.direct) = outer;
-            let r = self.seq(after);
+            let r = rest.take().unwrap_or_else(|| self.seq(after));
             if let Some(ret) = joins::return_only(&r, &b) {
                 if joins::sets(ret) {
                     late = Some(ret.to_string());
@@ -9250,6 +9316,10 @@ impl FnPrinter<'_, '_> {
                 }
                 None => *self.soft.joins_left.entry(why).or_default() += 1,
             }
+        }
+        if !b.contains(&brk) && diverges(&b) {
+            // Every exit is now explicit, including the final one.
+            rest = Some(String::new());
         }
         if b.contains(&brk) {
             self.soft.labelled_blocks += 1;
@@ -9385,6 +9455,10 @@ impl FnPrinter<'_, '_> {
     /// into a region, or out of one, sets `b` to its target's label, which
     /// the region's `match b` reads.
     fn edge(&mut self, e: &plan::Edge) -> String {
+        if let Some(code) = self.suffixes.get(&e.to) {
+            debug_assert!(matches!(e.how, plan::How::Next | plan::How::Break(_)));
+            return format!("\n{code}");
+        }
         let set = if self.in_region[e.to] || matches!(e.how, plan::How::Leave) {
             format!("b = {}; ", e.to)
         } else {
@@ -10015,6 +10089,44 @@ impl FnPrinter<'_, '_> {
         } else {
             None
         };
+        let decision = (|| {
+            if tree.is_some() || from != 0 || step.is_some() || self.psr.is_some() {
+                return None;
+            }
+            let d = regions::Decision::of(outs.as_deref()?, xs, fall?)?;
+            if self.suffixes.contains_key(&fall?)
+                || [d.first, d.second, d.last]
+                    .iter()
+                    .any(|i| self.frame.is_some_and(|f| f.flush.contains(&(cur, *i))))
+            {
+                return None;
+            }
+            if d.taken.is_none() {
+                // The rest is still in this block. A let scoped to the
+                // right operand must not supply a later use (including
+                // an implicit register read by an exit).
+                let rhs = d.first + 1..d.second;
+                if local[rhs.clone()].iter().any(|v| *v)
+                    || insts[d.second + 1..].iter().any(|i| {
+                        i.op.operands()
+                            .into_iter()
+                            .chain(i.guard)
+                            .any(|v| rhs.contains(&v.index()))
+                    })
+                {
+                    return None;
+                }
+            } else if !insts[d.second + 1..d.last].iter().all(|i| {
+                matches!(
+                    i.op,
+                    Op::Timing(_) | Op::YieldFlag(..) | Op::Insn(_) | Op::Const(_)
+                )
+            }) {
+                return None;
+            }
+            Some(d)
+        })();
+        let mut left = None;
         let mut closers: Vec<String> = Vec::new();
         // An open `match`'s marks ([`FnPrinter::print_switch`]): its
         // label, how many arms before the rest fall off, and where the
@@ -10546,6 +10658,44 @@ impl FnPrinter<'_, '_> {
                         .find(|x| x.index == i)
                         .copied()
                         .expect("every exit planned");
+                    if let Some(d) = &decision {
+                        if i == d.first || i == d.second {
+                            let g = inst.guard.expect("non-final exit");
+                            let term = if (i == d.first || d.taken.is_none()) == d.either {
+                                self.whole(g)
+                            } else {
+                                self.negated(g, &conds)
+                            };
+                            if i == d.first {
+                                left = Some((s.len(), term));
+                            } else {
+                                let (at, first) = left.take().expect("first test");
+                                let prep = s.split_off(at);
+                                let mut statements = String::new();
+                                for line in prep.lines() {
+                                    if joins::is_comment(line.trim()) {
+                                        writeln!(s, "{line}").unwrap();
+                                    } else {
+                                        statements.push_str(line.trim());
+                                        statements.push(' ');
+                                    }
+                                }
+                                let condition = d.condition(&first, &statements, &term);
+                                writeln!(s, "{ind}if {condition} {{").unwrap();
+                                if let Some(edge) = &d.taken {
+                                    let taken = self.edge(edge);
+                                    writeln!(s, "{taken}\n{ind}}}").unwrap();
+                                } else {
+                                    closers.push(format!("{ind}}}\n"));
+                                }
+                            }
+                            continue;
+                        }
+                        if i == d.last && d.taken.is_some() {
+                            self.tail_for = false;
+                            continue;
+                        }
+                    }
                     // Structured, the exit's jumps take its planned edges.
                     if let Some(outs) = &self.outs {
                         let j = xs
@@ -10579,14 +10729,7 @@ impl FnPrinter<'_, '_> {
                     match (&guard, then) {
                         (Some(_), Some(t)) if t.trim().is_empty() => {
                             let g = inst.guard.expect("a guarded exit");
-                            let not = match (&self.inl[g.index()], &conds[g.index()]) {
-                                (Some(_), Some(c)) if c.takes_inlined() => {
-                                    c.not().text_named(&|x| self.val(x), &|x, k, bit| {
-                                        self.load_value(x, k, bit)
-                                    })
-                                }
-                                _ => format!("!{}", self.val(g)),
-                            };
+                            let not = self.negated(g, &conds);
                             writeln!(s, "{ind}if {not} {{").unwrap();
                             let back = if latch == Some(i) { body.as_str() } else { "" };
                             closers.push(format!("{ind}}}\n{back}"));
@@ -11740,6 +11883,16 @@ impl FnPrinter<'_, '_> {
             Some(Some(e)) if !one_term(e) => format!("({e})"),
             Some(Some(e)) => e.clone(),
             _ => v(x),
+        }
+    }
+
+    /// Negate the comparison itself when the condition was inlined.
+    fn negated(&self, g: ValueId, conds: &[Option<cond::Form>]) -> String {
+        match (&self.inl[g.index()], &conds[g.index()]) {
+            (Some(_), Some(c)) if c.takes_inlined() => c
+                .not()
+                .text_named(&|x| self.val(x), &|x, k, bit| self.load_value(x, k, bit)),
+            _ => format!("!{}", self.val(g)),
         }
     }
 
@@ -16421,6 +16574,38 @@ mod tests {
             .map(|i| &text[i..])
             .expect("f");
         f[..f.find("\n}\n").unwrap()].to_string()
+    }
+
+    #[test]
+    fn a_short_circuit_read_is_only_on_the_second_path() {
+        let words = [
+            0xeb00_0000u32, // bl f
+            0xeaff_fffe,    // b .
+            0xe350_0000,    // f: cmp r0, #0
+            0x0a00_0003,    // beq set
+            0xe5d1_2000,    // ldrb r2, [r1]
+            0xe352_0000,    // cmp r2, #0
+            0x0a00_0002,    // beq done
+            0xeaff_ffff,    // b set
+            0xe3a0_0004,    // set: mov r0, #4
+            0xeaff_ffff,    // b done
+            0xe5c3_0000,    // done: strb r0, [r3]
+            0xe12f_ff1e,    // bx lr
+        ];
+        let rom: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        let l = lift(&rom, "t", &Holes::parse("").unwrap());
+        let text: String = l.files.iter().map(|(_, t)| t.as_str()).collect();
+        let f = text
+            .split("pub fn f_08000008(")
+            .nth(1)
+            .unwrap()
+            .split("\n}")
+            .next()
+            .unwrap();
+        assert_eq!(f.matches("ld8(").count(), 1, "{f}");
+        assert_eq!(f.matches("st8(").count(), 1, "{f}");
+        assert!(f.contains("&&") && !f.contains("break 'b"), "{f}");
+        assert!(f.find("&&") < f.find("ld8("), "{f}");
     }
 
     /// A break to a tail that only returns is that tail, an early return
