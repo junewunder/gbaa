@@ -208,7 +208,9 @@ fn plan(t: &str, k: u32, text: usize) -> Result<Plan, &'static str> {
                 .iter()
                 .map(|l| l.trim_end())
                 .rfind(|l| top(l) && l != &"    }" && !l.starts_with("    //"))
-                .is_some_and(|l| l.starts_with("    '") && l.ends_with(": loop {")));
+                .is_some_and(|l| {
+                    l == "    loop {" || (l.starts_with("    '") && l.ends_with(": loop {"))
+                }));
     if !ends {
         return Err("a tail expression");
     }

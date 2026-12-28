@@ -277,6 +277,7 @@ pub mod ref_params;
 pub mod ref_results;
 pub mod reg_facts;
 pub mod reg_split;
+mod regions;
 pub mod rom_data;
 pub mod shape;
 pub mod signed;
@@ -2208,6 +2209,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                     fall: None,
                     tail_edge: false,
                     loops: Vec::new(),
+                    join_depth: 0,
                     direct: None,
                     block_direct: None,
                     mark: None,
@@ -5807,7 +5809,8 @@ struct FnPrinter<'a, 'b> {
     /// block takes the loop's label for.
     fall: Option<usize>,
     tail_edge: bool,
-    loops: Vec<(usize, Option<usize>)>,
+    loops: Vec<regions::Loop>,
+    join_depth: usize,
     /// The labelled block whose body's last node is the one printing
     /// (`direct`), and so whose every way of falling off its body is that
     /// block's; and, while that block's last exit prints, the label its
@@ -9191,7 +9194,9 @@ impl FnPrinter<'_, '_> {
         self.fall = if last { outer.0 } else { None };
         self.direct = if last { outer.1 } else { None };
         let saved = (self.fall.replace(label), self.direct.replace(label));
+        self.join_depth += 1;
         let mut b = self.seq(body);
+        self.join_depth -= 1;
         (self.fall, self.direct) = saved;
         self.tail_for = false;
         let brk = format!("break 'b{label};");
@@ -9286,9 +9291,18 @@ impl FnPrinter<'_, '_> {
                     assert_eq!(after, Some(y), "loop {label}'s start's exit");
                 }
                 let direct = self.direct.take();
-                self.loops.push((*label, after));
-                let b = self.seq(body);
-                self.loops.pop();
+                let mut round = body.clone();
+                let mut ends = Vec::new();
+                regions::round_end(&mut round, *label, &mut ends);
+                self.loops.push(regions::Loop {
+                    ends,
+                    label: *label,
+                    after,
+                    depth: self.join_depth,
+                    named: false,
+                });
+                let b = self.seq(&round);
+                let scope = self.loops.pop().unwrap();
                 (self.fall, self.direct) = (after, direct);
                 if let Some(f) = self.fors.get(label)
                     && counter_arith(&b, f.reg)
@@ -9301,7 +9315,12 @@ impl FnPrinter<'_, '_> {
                     }
                     _ => String::new(),
                 };
-                let s = format!("{first}    'l{label}: {head} {{\n{b}    }}\n");
+                let name = if scope.named {
+                    format!("'l{label}: ")
+                } else {
+                    String::new()
+                };
+                let s = format!("{first}    {name}{head} {{\n{b}    }}\n");
                 self.tail_for = is_for;
                 s
             }
@@ -9373,11 +9392,17 @@ impl FnPrinter<'_, '_> {
         };
         let then = match &e.how {
             // Where falling out of a loop goes, out of the loop.
-            plan::How::Break(l) => match self.loops.iter().rev().find(|(_, a)| *a == Some(*l)) {
-                Some((x, _)) => format!("break 'l{x};"),
+            plan::How::Break(l) => match self
+                .loops
+                .iter()
+                .rev()
+                .find(|a| a.after == Some(*l))
+                .map(|a| a.label)
+            {
+                Some(x) => regions::jump(&mut self.loops, self.join_depth, x, false),
                 None => format!("break 'b{l};"),
             },
-            plan::How::Continue(l) => format!("continue 'l{l};"),
+            plan::How::Continue(l) => regions::jump(&mut self.loops, self.join_depth, *l, true),
             plan::How::Next => String::new(),
             plan::How::Inline(seq) => {
                 let seq = seq.clone();
@@ -9983,6 +10008,13 @@ impl FnPrinter<'_, '_> {
         let fall = self.fall.filter(|_| self.outs.is_some());
         // Whether its ways of falling off are its labelled block's.
         let direct = self.block_direct.take().filter(|_| from == 0);
+        let latch = if tree.is_none() && from == 0 {
+            self.loops
+                .last()
+                .and_then(|scope| regions::latch(scope, self.labels[&cur], outs.as_deref()?, xs))
+        } else {
+            None
+        };
         let mut closers: Vec<String> = Vec::new();
         // An open `match`'s marks ([`FnPrinter::print_switch`]): its
         // label, how many arms before the rest fall off, and where the
@@ -10520,7 +10552,11 @@ impl FnPrinter<'_, '_> {
                             .iter()
                             .position(|y| y.index == i)
                             .expect("an exit of the block's");
-                        self.edges = Some(outs[j].edges.clone());
+                        let mut edges = outs[j].edges.clone();
+                        if latch == Some(i) {
+                            edges[0].how = plan::How::Next;
+                        }
+                        self.edges = Some(edges);
                     }
                     // The last exit ends the block's code; so does a
                     // guarded one where the rest of the block can be its
@@ -10533,10 +10569,13 @@ impl FnPrinter<'_, '_> {
                     self.edges = None;
                     // One that may fall off (to where falling off the
                     // block goes) has the rest of the block as its `else`.
-                    let then = fall
-                        .filter(|_| guard.is_some())
-                        .map(|l| fall_off(&body, l))
-                        .filter(|t| !diverges(t));
+                    let then = if latch == Some(i) {
+                        Some(String::new())
+                    } else {
+                        fall.filter(|_| guard.is_some())
+                            .map(|l| fall_off(&body, l))
+                            .filter(|t| !diverges(t))
+                    };
                     match (&guard, then) {
                         (Some(_), Some(t)) if t.trim().is_empty() => {
                             let g = inst.guard.expect("a guarded exit");
@@ -10549,7 +10588,8 @@ impl FnPrinter<'_, '_> {
                                 _ => format!("!{}", self.val(g)),
                             };
                             writeln!(s, "{ind}if {not} {{").unwrap();
-                            closers.push(format!("{ind}}}\n"));
+                            let back = if latch == Some(i) { body.as_str() } else { "" };
+                            closers.push(format!("{ind}}}\n{back}"));
                         }
                         (Some(gv), Some(t)) => {
                             writeln!(s, "{ind}if {gv} {{\n{t}{ind}}} else {{").unwrap();
@@ -16332,10 +16372,10 @@ mod tests {
     #[test]
     fn a_round_calling_through_a_pointer_stores_its_callees_writes() {
         let other = calls_through_a_pointer_in_a_round(0x0300_0080);
-        assert!(other.contains(": for r4 in "), "{other}");
+        assert!(other.contains("    for r4 in "), "{other}");
         let bound = calls_through_a_pointer_in_a_round(0x0300_0070);
-        assert!(!bound.contains(": for "), "{bound}");
-        assert!(bound.contains(": loop {"), "{bound}");
+        assert!(!bound.contains("for "), "{bound}");
+        assert!(bound.contains("    loop {"), "{bound}");
     }
 
     /// A reset calling `f` (0x08000010), `TrySelectRibbonUp`'s shape: it
@@ -16402,7 +16442,7 @@ mod tests {
     }
 
     /// A reset that counts r0 down from 10 in a loop and then spins
-    /// prints from its structuring plan: a labeled loop and no `match b`,
+    /// prints from its structuring plan: an unlabelled loop and no `match b`,
     /// the countdown a `for` over its range (`native/lift-for-loops`), its
     /// step left out; with `--no-for-loops`, a `loop`.
     #[test]
@@ -16410,10 +16450,12 @@ mod tests {
         const SPIN: u32 = 0xEAFF_FFFE; // b .
         let (reset, m) = countdown(&[SPIN], &Holes::parse("").unwrap());
         assert!(
-            reset.contains("'l1: for r0 in (1_u32..=10).rev() {"),
+            reset.contains("    for r0 in (1_u32..=10).rev() {"),
             "{reset}"
         );
-        let body = &reset[reset.find("'l1:").unwrap()..];
+        let body = &reset[reset.find("for r0 in ").unwrap()..];
+        assert!(!body.contains("continue '"), "{reset}");
+        assert!(body.contains("hw::idle(g)?;\n"), "{reset}");
         assert!(!body.contains("r0 = "), "the step is left out: {reset}");
         assert!(!reset.contains("match b"), "{reset}");
         assert_eq!(m.get("functions_in_match"), Some(0));
@@ -16424,7 +16466,7 @@ mod tests {
             ..Holes::parse("").unwrap()
         };
         let (reset, m) = countdown(&[SPIN], &old);
-        assert!(reset.contains("'l1: loop {"), "{reset}");
+        assert!(reset.contains("    loop {"), "{reset}");
         assert_eq!(m.get("loops_for"), Some(0));
     }
 
@@ -16660,7 +16702,7 @@ mod tests {
             0xEAFF_FFFE, // b .
         ];
         let (reset, m) = countdown(&after, &Holes::parse("").unwrap());
-        assert!(reset.contains("'l1: loop {"), "{reset}");
+        assert!(reset.contains("    loop {"), "{reset}");
         assert_eq!(m.get("loops_for"), Some(0));
     }
 
