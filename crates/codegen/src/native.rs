@@ -282,6 +282,7 @@ pub mod shape;
 pub mod signed;
 pub mod switch;
 mod syntax;
+mod temps;
 pub mod text_statics;
 pub mod unread;
 pub mod value_names;
@@ -6394,6 +6395,9 @@ impl FnPrinter<'_, '_> {
         self.drop_sums(&mut s, head);
         self.arm_values(&mut s, head);
         self.collapse(&mut s, head);
+        if !self.holes.keep_temps {
+            self.edit_kept(&mut s, head, temps::apply);
+        }
         s
     }
 

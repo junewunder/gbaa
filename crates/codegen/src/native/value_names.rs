@@ -68,7 +68,7 @@ struct Binding {
 use super::syntax::{Tok, Tree, let_at};
 
 /// A printer's numbered value: `v12`.
-fn value_word(w: &str) -> bool {
+pub(super) fn value_word(w: &str) -> bool {
     w.strip_prefix('v')
         .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
