@@ -24,7 +24,7 @@ Measured by a benchmark of small Emerald mods, rules and small features,
 each with a check of its own: the same model tries each from the lift
 alone and from pret's C alone, and the lift's success rate and tokens are
 compared with C's. A few mods on a held-out game show overfitting. june
-sets the pass marks; until then the benchmark is being built.
+sets the pass marks; the draft is `docs/mod-benchmark.md`.
 Rules stay general: no Emerald-only rules, and Emerald stand-ins don't
 count as progress. pret's names, types and prototypes are given.
 `just pret-score`'s count of machine leftovers against pret's C guides the
