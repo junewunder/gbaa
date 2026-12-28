@@ -62,7 +62,7 @@
 
 use super::casts;
 use super::ref_binds::{self, Keep};
-use super::value_names::{Tok, tokens};
+use super::syntax::{Tok, Tree};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// How the printer marks a load of a signed C word, `g.get(` otherwise:
@@ -287,13 +287,11 @@ pub type Signed = (String, usize, Option<(usize, usize)>);
 /// ([`super::Entries`]) and only their common end (the register locals'
 /// tuple) may change.
 pub fn sign_in(text: &str, keep: Option<Keep>) -> Option<Signed> {
-    let toks = tokens(text)?;
+    let tree = Tree::new(text)?;
+    let toks = tree.toks.as_slice();
     let after = keep.map_or(0, |k| k.track.1);
-    let word = |i: usize| match toks.get(i) {
-        Some(&(Tok::Word(s, e), _)) => Some(&text[s..e]),
-        _ => None,
-    };
-    let punct = |i: usize, c: u8| matches!(toks.get(i), Some(&(Tok::Punct(p), _)) if p == c);
+    let word = |i| tree.word(i);
+    let punct = |i, c| tree.punct(i, c);
     let start = |i: usize| toks.get(i).map_or(text.len(), |t| t.1);
     let end = |i: usize| match toks.get(i) {
         Some(&(Tok::Word(_, e), _)) => e,
@@ -312,19 +310,7 @@ pub fn sign_in(text: &str, keep: Option<Keep>) -> Option<Signed> {
     for i in 0..toks.len() {
         let Some(w) = word(i) else {
             if stmt(i) && (punct(i, b'(') || punct(i, b'[')) {
-                let mut depth = 0i32;
-                let mut j = i;
-                while j < toks.len() {
-                    match toks[j].0 {
-                        Tok::Punct(b'(' | b'[' | b'{') => depth += 1,
-                        Tok::Punct(b')' | b']' | b'}') => depth -= 1,
-                        _ => {}
-                    }
-                    if depth == 0 {
-                        break;
-                    }
-                    j += 1;
-                }
+                let j = tree.close(i)?;
                 if assign(j + 1) {
                     poisoned.extend((i..j).filter_map(word));
                 }
@@ -372,19 +358,7 @@ pub fn sign_in(text: &str, keep: Option<Keep>) -> Option<Signed> {
     let mut rebind = usize::MAX;
     let mut rebind_tok = usize::MAX;
     if let Some(f) = body_fn {
-        let mut depth = 0i32;
-        let mut close = f + 2;
-        while close < toks.len() {
-            match toks[close].0 {
-                Tok::Punct(b'(' | b'[' | b'{') => depth += 1,
-                Tok::Punct(b')' | b']' | b'}') => depth -= 1,
-                _ => {}
-            }
-            if depth == 0 {
-                break;
-            }
-            close += 1;
-        }
+        let close = tree.close(f + 2)?;
         let open = (close..toks.len()).find(|&k| punct(k, b'{'));
         if let Some(open) = open {
             let b = start(open) + 1;
@@ -502,8 +476,8 @@ pub fn sign_in(text: &str, keep: Option<Keep>) -> Option<Signed> {
                     while k < toks.len() && !punct(k, b'=') {
                         k += 1;
                     }
-                    let names = tuple_names(&toks, text, j, k);
-                    let vals = names.as_ref().and_then(|_| tuple_vals(&toks, k + 1));
+                    let names = tuple_names(toks, text, j, k);
+                    let vals = names.as_ref().and_then(|_| tuple_vals(toks, k + 1));
                     match (names, vals) {
                         (Some(ns), Some(vs)) if ns.len() == vs.len() => {
                             for ((n, m), v) in ns.into_iter().zip(vs) {

@@ -281,6 +281,7 @@ pub mod rom_data;
 pub mod shape;
 pub mod signed;
 pub mod switch;
+mod syntax;
 pub mod text_statics;
 pub mod unread;
 pub mod value_names;

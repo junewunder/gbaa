@@ -65,66 +65,7 @@ struct Binding {
     pc: Option<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Tok {
-    /// A word's bytes.
-    Word(usize, usize),
-    Punct(u8),
-}
-
-/// `text`'s tokens: words and punctuation, but strings, char literals,
-/// labels and comments. `None` where it can't tell (an unclosed string).
-pub(super) fn tokens(text: &str) -> Option<Vec<(Tok, usize)>> {
-    let b = text.as_bytes();
-    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        if c == b'"' {
-            i += 1;
-            while i < b.len() && b[i] != b'"' {
-                i += if b[i] == b'\\' { 2 } else { 1 };
-            }
-            if i >= b.len() {
-                return None;
-            }
-            i += 1;
-        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
-            i = text[i..].find('\n').map_or(b.len(), |n| i + n);
-        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
-            i = text[i + 2..].find("*/").map(|n| i + 2 + n + 2)?;
-        } else if c == b'\'' {
-            // A char literal (`'a'`, `'\n'`), else a label (`'b3`).
-            if b.get(i + 1) == Some(&b'\\') {
-                i += 2;
-                while i < b.len() && b[i] != b'\'' {
-                    i += 1;
-                }
-                i += 1;
-            } else if b.get(i + 2) == Some(&b'\'') {
-                i += 3;
-            } else {
-                i += 1;
-                while i < b.len() && word(b[i]) {
-                    i += 1;
-                }
-            }
-        } else if word(c) {
-            let s = i;
-            while i < b.len() && word(b[i]) {
-                i += 1;
-            }
-            out.push((Tok::Word(s, i), s));
-        } else {
-            if !c.is_ascii_whitespace() {
-                out.push((Tok::Punct(c), i));
-            }
-            i += 1;
-        }
-    }
-    Some(out)
-}
+use super::syntax::{Tok, Tree, let_at};
 
 /// A printer's numbered value: `v12`.
 fn value_word(w: &str) -> bool {
@@ -136,7 +77,8 @@ fn value_word(w: &str) -> bool {
 /// binds a `vN` some other way (a `for`, a tuple's `let`) or its braces
 /// don't balance: then nothing is named.
 fn bindings(text: &str) -> Option<Vec<Binding>> {
-    let toks = tokens(text)?;
+    let tree = Tree::new(text)?;
+    let toks = &tree.toks;
     let w = |t: Tok| match t {
         Tok::Word(s, e) => Some(&text[s..e]),
         Tok::Punct(_) => None,
@@ -194,25 +136,7 @@ fn bindings(text: &str) -> Option<Vec<Binding>> {
                     }
                     match toks.get(j) {
                         Some(&(Tok::Word(vs, ve), _)) if value_word(&text[vs..ve]) => {
-                            // Its right side: after the `=` to the `;` at
-                            // its depth.
-                            let mut k = j + 1;
-                            while k < toks.len() && toks[k].0 != Tok::Punct(b'=') {
-                                k += 1;
-                            }
-                            let start = toks.get(k + 1).map(|t| t.1)?;
-                            let mut depth = 0i32;
-                            let mut m = k + 1;
-                            while m < toks.len() {
-                                match toks[m].0 {
-                                    Tok::Punct(b'{' | b'(' | b'[') => depth += 1,
-                                    Tok::Punct(b'}' | b')' | b']') => depth -= 1,
-                                    Tok::Punct(b';') if depth == 0 => break,
-                                    _ => {}
-                                }
-                                m += 1;
-                            }
-                            let end = toks.get(m).map(|t| t.1)?;
+                            let (start, end) = let_at(&tree, i)?.initializer().bytes(&tree);
                             let pc = frames.iter().rev().find_map(|f| f.1);
                             out.push(Binding {
                                 word: text[vs..ve].to_string(),

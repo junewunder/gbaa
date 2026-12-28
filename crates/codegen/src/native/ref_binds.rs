@@ -54,7 +54,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::value_names::{Tok, tokens};
+use super::syntax::{Tok, Tree};
 
 /// The variables bound, by where their type came from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -184,26 +184,16 @@ pub fn bind_in(
 ) -> (String, Bound, Option<(usize, usize)>) {
     let mut bound = Bound::default();
     let unchanged = |b| (text.to_string(), b, keep.map(|k| k.track));
-    let Some(toks) = tokens(text) else {
+    let Some(tree) = Tree::new(text) else {
         return unchanged(bound);
     };
+    let toks = &tree.toks;
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let mut i = 0;
     while i + 2 < toks.len() {
-        if word(text, &toks, i) == Some("fn")
-            && word(text, &toks, i + 1).is_some()
-            && punct(&toks, i + 2) == Some(b'(')
-        {
+        if tree.word(i) == Some("fn") && tree.word(i + 1).is_some() && tree.punct(i + 2, b'(') {
             let (n, b) = (edits.len(), bound);
-            if let Some(next) = one_fn(
-                text,
-                &toks,
-                i + 2,
-                after,
-                (ints, size),
-                &mut edits,
-                &mut bound,
-            ) {
+            if let Some(next) = one_fn(&tree, i + 2, after, (ints, size), &mut edits, &mut bound) {
                 if let Some(k) = keep
                     && edits[n..].iter().any(|e| touches(e, k.frozen))
                 {
@@ -286,24 +276,6 @@ fn tok_end(toks: &[(Tok, usize)], i: usize) -> usize {
     }
 }
 
-/// The token closing the group `open` opens (`(`, `[` or `{`).
-fn close_of(toks: &[(Tok, usize)], open: usize) -> Option<usize> {
-    let mut depth = 0i32;
-    for (j, t) in toks.iter().enumerate().skip(open) {
-        match t.0 {
-            Tok::Punct(b'(' | b'[' | b'{') => depth += 1,
-            Tok::Punct(b')' | b']' | b'}') => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(j);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 /// Token `k` begins a statement (or a match arm's expression).
 fn stmt_start(toks: &[(Tok, usize)], k: usize) -> bool {
     let p = |i: usize| punct(toks, i);
@@ -352,15 +324,16 @@ fn name_item(
 /// The function whose parameters open at `lp`: its edits. The token
 /// after its body, or `None` where it has none (a declaration).
 fn one_fn(
-    text: &str,
-    toks: &[(Tok, usize)],
+    tree: &Tree,
     lp: usize,
     after: usize,
     (ints, size): (&BTreeSet<String>, &Size),
     edits: &mut Vec<(usize, usize, String)>,
     bound: &mut Bound,
 ) -> Option<usize> {
-    let rp = close_of(toks, lp)?;
+    let text = tree.text;
+    let toks = tree.toks.as_slice();
+    let rp = tree.close(lp)?;
     // Its body: the first `{` past the return type (`[u32; 4]`'s `;` is
     // inside brackets), else it is a declaration.
     let mut open = rp + 1;
@@ -375,7 +348,7 @@ fn one_fn(
         }
         open += 1;
     }
-    let close = close_of(toks, open)?;
+    let close = tree.close(open)?;
     let w = |i| word(text, toks, i);
     let p = |i| punct(toks, i);
     let mut cands: Vec<Cand> = Vec::new();
@@ -401,7 +374,7 @@ fn one_fn(
                 cands.push(param(n, Some(m)));
             }
         } else if p(s) == Some(b'[')
-            && let Some(c) = close_of(toks, s)
+            && let Some(c) = tree.close(s)
             && p(c + 1) == Some(b':')
             && w(c + 3) == Some("u32")
         {
@@ -438,12 +411,12 @@ fn one_fn(
     let mut j = open;
     while j < close {
         match p(j) {
-            Some(b'{') => groups.push(close_of(toks, j)?),
+            Some(b'{') => groups.push(tree.close(j)?),
             Some(b'}') => {
                 groups.pop();
             }
             Some(b'(' | b'[') if stmt_start(toks, j) => {
-                if let Some(c) = close_of(toks, j)
+                if let Some(c) = tree.close(j)
                     && p(c + 1) == Some(b'=')
                     && p(c + 2) != Some(b'=')
                 {
@@ -477,10 +450,10 @@ fn one_fn(
             // `let (mut a, b) = (x, y);`: each name a register local.
             if kw == Some("let")
                 && p(j + 1) == Some(b'(')
-                && close_of(toks, j + 1) == Some(k - 1)
+                && tree.close(j + 1) == Some(k - 1)
                 && p(k) == Some(b'=')
                 && p(k + 1) == Some(b'(')
-                && let Some(vc) = close_of(toks, k + 1)
+                && let Some(vc) = tree.close(k + 1)
                 && p(vc + 1) == Some(b';')
             {
                 let names: Option<Vec<_>> = items(toks, j + 2, k - 1)

@@ -31,8 +31,8 @@
 //! [`super::indent::reindent`]; it reads braces and tokens, not indents.
 //! Edits touching `frozen` (the entries' own starts) aren't made.
 
+use super::syntax::{Let, Tok, Tree, let_at, scope, uses};
 use super::unread::Frozen;
-use super::value_names::{Tok, tokens};
 
 /// What [`apply`] did: declarations moved to their write, and copies
 /// folded into their value.
@@ -83,256 +83,8 @@ pub fn apply(text: &str, keep: Option<Frozen>) -> (String, Count, Option<usize>)
 /// A replacement of `text[a..b]`.
 type Edit = (usize, usize, String);
 
-/// The tokens of one function's text with what the edits need: each
-/// token's brace depth (a brace's is the depth outside it) and the
-/// index of the `{` whose block holds it.
-struct Toks<'a> {
-    text: &'a str,
-    toks: Vec<(Tok, usize)>,
-    depth: Vec<usize>,
-    block: Vec<Option<usize>>,
-}
-
-impl<'a> Toks<'a> {
-    fn new(text: &'a str) -> Option<Self> {
-        let toks = tokens(text)?;
-        let mut depth = Vec::with_capacity(toks.len());
-        let mut block = Vec::with_capacity(toks.len());
-        let mut open: Vec<usize> = Vec::new();
-        for (i, t) in toks.iter().enumerate() {
-            match t.0 {
-                Tok::Punct(b'{') => {
-                    depth.push(open.len());
-                    block.push(open.last().copied());
-                    open.push(i);
-                }
-                Tok::Punct(b'}') => {
-                    open.pop()?;
-                    depth.push(open.len());
-                    block.push(open.last().copied());
-                }
-                _ => {
-                    depth.push(open.len());
-                    block.push(open.last().copied());
-                }
-            }
-        }
-        open.is_empty().then_some(Toks {
-            text,
-            toks,
-            depth,
-            block,
-        })
-    }
-
-    fn word(&self, i: usize) -> Option<&'a str> {
-        match self.toks.get(i)?.0 {
-            Tok::Word(s, e) => Some(&self.text[s..e]),
-            Tok::Punct(_) => None,
-        }
-    }
-
-    fn punct(&self, i: usize, c: u8) -> bool {
-        matches!(self.toks.get(i), Some((Tok::Punct(p), _)) if *p == c)
-    }
-
-    /// Token `i`'s bytes.
-    fn span(&self, i: usize) -> (usize, usize) {
-        match self.toks[i].0 {
-            Tok::Word(s, e) => (s, e),
-            Tok::Punct(_) => (self.toks[i].1, self.toks[i].1 + 1),
-        }
-    }
-
-    /// Whether token `i` is a use of a local of that name: not a field
-    /// or method (after one `.`; after a range's `..` it is), nor a
-    /// path's part (beside `::`).
-    fn local_at(&self, i: usize) -> bool {
-        let colons = |a: usize, b: usize| self.punct(a, b':') && self.punct(b, b':');
-        let field = i > 0 && self.punct(i - 1, b'.') && !(i > 1 && self.punct(i - 2, b'.'));
-        !field && !(i > 1 && colons(i - 2, i - 1)) && !colons(i + 1, i + 2)
-    }
-
-    /// Whether the name at `i` is used some way these edits don't read:
-    /// called, a macro, a field's name in a literal (`x: v`), or bound
-    /// by a `for`.
-    fn odd_use(&self, i: usize) -> bool {
-        self.punct(i + 1, b'(')
-            || self.punct(i + 1, b'!')
-            || (self.punct(i + 1, b':') && !self.punct(i + 2, b':'))
-            || (i > 0 && self.word(i - 1) == Some("for"))
-            || self.pattern_bound(i)
-    }
-
-    /// Whether the name at `i` is bound by a closure's parameters
-    /// (`(|i| …`) or a `let`'s pattern other than a name alone
-    /// (`if let Some(o) =`, `let (a, i) =`).
-    fn pattern_bound(&self, i: usize) -> bool {
-        let opens = |k: usize| self.punct(k, b'(') || self.punct(k, b',');
-        if i > 1 && self.punct(i - 1, b'|') && self.punct(i + 1, b'|') && opens(i - 2) {
-            return true;
-        }
-        let mut k = i;
-        let mut first = true;
-        while k > 0 {
-            k -= 1;
-            match self.toks[k].0 {
-                Tok::Word(..) if self.word(k) == Some("let") => return !first,
-                Tok::Word(..) if self.word(k) == Some("mut") => {}
-                Tok::Word(..) | Tok::Punct(b'(' | b')' | b',' | b'_') => first = false,
-                _ => return false,
-            }
-        }
-        false
-    }
-
-    /// Whether the name at `i` is written there: `x = `, `x op= `, one of
-    /// a tuple's or an array's names assigned (`(a, x) = …`, `[a, x] = …`),
-    /// or lent `&mut x`.
-    fn written(&self, i: usize) -> bool {
-        let eq = |k: usize| self.punct(k, b'=') && !self.punct(k + 1, b'=');
-        if eq(i + 1) {
-            return true;
-        }
-        let op = |k: usize| matches!(self.toks.get(k), Some((Tok::Punct(p), _)) if b"+-*/%&|^".contains(p));
-        if op(i + 1) && eq(i + 2) {
-            return true;
-        }
-        let shift = |c: u8| self.punct(i + 1, c) && self.punct(i + 2, c) && eq(i + 3);
-        if shift(b'<') || shift(b'>') {
-            return true;
-        }
-        if i > 1 && self.word(i - 1) == Some("mut") && self.punct(i - 2, b'&') {
-            return true;
-        }
-        // Inside parentheses whose close is followed by a lone `=`, or a
-        // statement's brackets (`[r0, r1, r2, r3] = call_fn(…)?;`).
-        let mut k = i;
-        let mut level = 0usize;
-        while k > 0 {
-            k -= 1;
-            match self.toks[k].0 {
-                Tok::Punct(b')' | b']') => level += 1,
-                Tok::Punct(open @ (b'(' | b'[')) if level == 0 => {
-                    if open == b'[' && !self.starts_stmt(k) {
-                        return false;
-                    }
-                    let close = if open == b'(' { b')' } else { b']' };
-                    let mut l = 0usize;
-                    for (j, tok) in self.toks.iter().enumerate().skip(k + 1) {
-                        match tok.0 {
-                            Tok::Punct(c) if c == open => l += 1,
-                            Tok::Punct(c) if c == close && l == 0 => return eq(j + 1),
-                            Tok::Punct(c) if c == close => l -= 1,
-                            _ => {}
-                        }
-                    }
-                    return false;
-                }
-                Tok::Punct(b'(' | b'[') => level -= 1,
-                Tok::Punct(b';' | b'{' | b'}') => return false,
-                _ => {}
-            }
-        }
-        false
-    }
-
-    /// The `;` ending the statement at `i` (the first at its depth, out
-    /// of any parentheses or brackets), or the `}` closing its block.
-    fn stmt_end(&self, i: usize) -> Option<usize> {
-        let d = self.depth[i];
-        let mut nest = 0usize;
-        for j in i..self.toks.len() {
-            match self.toks[j].0 {
-                Tok::Punct(b'(' | b'[') => nest += 1,
-                Tok::Punct(b')' | b']') => nest = nest.saturating_sub(1),
-                Tok::Punct(b';') if nest == 0 && self.depth[j] == d => return Some(j),
-                Tok::Punct(b'}') if self.depth[j] < d => return Some(j),
-                _ => {}
-            }
-        }
-        None
-    }
-
-    /// Whether token `i` starts a statement: after a `;`, `{` or `}`.
-    fn starts_stmt(&self, i: usize) -> bool {
-        i > 0 && (self.punct(i - 1, b';') || self.punct(i - 1, b'{') || self.punct(i - 1, b'}'))
-    }
-
-    /// The line holding byte `at`: its start and end (past its `\n`).
-    fn line(&self, at: usize) -> (usize, usize) {
-        let s = self.text[..at].rfind('\n').map_or(0, |p| p + 1);
-        let e = self.text[at..]
-            .find('\n')
-            .map_or(self.text.len(), |p| at + p + 1);
-        (s, e)
-    }
-
-    /// Whether tokens `a..=b` are the whole of their line(s).
-    fn alone(&self, a: usize, b: usize) -> Option<(usize, usize)> {
-        let (s, _) = self.line(self.toks[a].1);
-        let (_, e) = self.line(self.span(b).1 - 1);
-        let (bs, be) = (self.toks[a].1, self.span(b).1);
-        (self.text[s..bs].trim().is_empty() && self.text[be..e].trim().is_empty()).then_some((s, e))
-    }
-}
-
-/// A `let` statement of one name: `let [mut] name[: T] = value;`.
-struct Let {
-    /// The `let` token, the name's, the `=`'s and the `;`'s.
-    at: usize,
-    name: usize,
-    eq: usize,
-    end: usize,
-    mutable: bool,
-    /// The type's text, if written.
-    ty: Option<String>,
-}
-
-fn let_at(t: &Toks, i: usize) -> Option<Let> {
-    if t.word(i) != Some("let") {
-        return None;
-    }
-    let mutable = t.word(i + 1) == Some("mut");
-    let name = i + 1 + usize::from(mutable);
-    t.word(name)
-        .filter(|w| !w.starts_with(|c: char| c.is_ascii_digit()))?;
-    let (eq, ty) = if t.punct(name + 1, b'=') {
-        (name + 1, None)
-    } else if t.punct(name + 1, b':') && !t.punct(name + 2, b':') {
-        // The type runs to the `=` outside any `<…>` (an array's `[T; N]`
-        // holds a `;`).
-        let mut level = 0i32;
-        let mut j = name + 2;
-        loop {
-            match t.toks.get(j)?.0 {
-                Tok::Punct(b'<' | b'[') => level += 1,
-                Tok::Punct(b'>' | b']') => level -= 1,
-                Tok::Punct(b'=') if level == 0 => break,
-                Tok::Punct(b';') if level == 0 => return None,
-                Tok::Punct(b'{' | b'}') => return None,
-                _ => {}
-            }
-            j += 1;
-        }
-        let ty = t.text[t.span(name + 1).1..t.toks[j].1].trim().to_string();
-        (j, Some(ty))
-    } else {
-        return None;
-    };
-    let end = t.stmt_end(eq)?;
-    t.punct(end, b';').then_some(Let {
-        at: i,
-        name,
-        eq,
-        end,
-        mutable,
-        ty,
-    })
-}
-
 /// The type a constant's own text gives: a suffixed number's, a bool's.
-fn const_type(t: &Toks, l: &Let) -> Option<Option<String>> {
+fn const_type(t: &Tree, l: &Let) -> Option<Option<String>> {
     let v: Vec<usize> = (l.eq + 1..l.end).collect();
     let words: Vec<Option<&str>> = v.iter().map(|&k| t.word(k)).collect();
     match words.as_slice() {
@@ -363,65 +115,9 @@ fn const_type(t: &Toks, l: &Let) -> Option<Option<String>> {
     }
 }
 
-/// The tokens a `let` at `l` binds its name over: from its `;` to its
-/// block's `}`, or to the end of a `let` of the name in the same block
-/// (whose value still reads this one). `None` where a deeper `let` or a
-/// `for` rebinds the name inside it.
-fn scope(t: &Toks, l: &Let) -> Option<(usize, usize)> {
-    let name = t.word(l.name)?;
-    let d = t.depth[l.at];
-    let mut j = l.end + 1;
-    while j < t.toks.len() {
-        if t.punct(j, b'}') && t.depth[j] < d {
-            return Some((l.end + 1, j));
-        }
-        // A `let` of the name: in the same block it ends the scope; deeper
-        // (or one these edits can't read) it shadows the name there.
-        let mutable = t.word(j + 1) == Some("mut");
-        if t.word(j) == Some("let") && t.word(j + 1 + usize::from(mutable)) == Some(name) {
-            let m = let_at(t, j).filter(|_| t.depth[j] == d)?;
-            return Some((l.end + 1, m.end));
-        }
-        if t.word(j) == Some("let") && t.punct(j + 1, b'(') {
-            // A tuple's `let` binding the name again.
-            let mut k = j + 2;
-            while k < t.toks.len() && !t.punct(k, b')') {
-                if t.word(k) == Some(name) {
-                    return None;
-                }
-                k += 1;
-            }
-        }
-        j += 1;
-    }
-    Some((l.end + 1, t.toks.len()))
-}
-
-/// The uses of the name `l` binds in its scope, but the name of a later
-/// `let` of it that ends the scope; `None` if one is used some way the
-/// edits don't follow.
-fn uses(t: &Toks, l: &Let, (a, b): (usize, usize)) -> Option<Vec<usize>> {
-    let name = t.word(l.name)?;
-    let mut out = Vec::new();
-    for k in a..b {
-        if t.word(k) != Some(name) || !t.local_at(k) {
-            continue;
-        }
-        let bound = |j: usize| j > 0 && t.word(j - 1) == Some("let");
-        if bound(k) || (k > 0 && t.word(k - 1) == Some("mut") && bound(k - 1)) {
-            continue;
-        }
-        if t.odd_use(k) {
-            return None;
-        }
-        out.push(k);
-    }
-    Some(out)
-}
-
 /// The innermost block holding every token of `ks` (`None`: the text's
 /// top level).
-fn common_block(t: &Toks, ks: &[usize]) -> Option<Option<usize>> {
+fn common_block(t: &Tree, ks: &[usize]) -> Option<Option<usize>> {
     let chain = |k: usize| {
         let mut c = Vec::new();
         let mut b = t.block[k];
@@ -460,12 +156,12 @@ fn next_edit(
     frozen: &dyn Fn(usize, usize) -> bool,
     from: usize,
 ) -> Option<(Vec<Edit>, bool, usize)> {
-    let t = Toks::new(text)?;
-    for i in 0..t.toks.len() {
+    let t = Tree::new(text)?;
+    for l in t.declarations() {
+        let i = l.at;
         if t.toks[i].1 < from {
             continue;
         }
-        let Some(l) = let_at(&t, i) else { continue };
         let at = t.line(t.toks[i].1).0;
         if let Some(e) = decl_edit(&t, &l, frozen) {
             return Some((e, false, at));
@@ -480,7 +176,7 @@ fn next_edit(
 /// `let [mut] x[: T] = <constant>;` whose next use is a write `x = v;`
 /// that every later use follows in its block: the declaration goes and
 /// the write becomes it.
-fn decl_edit(t: &Toks, l: &Let, frozen: &dyn Fn(usize, usize) -> bool) -> Option<Vec<Edit>> {
+fn decl_edit(t: &Tree, l: &Let, frozen: &dyn Fn(usize, usize) -> bool) -> Option<Vec<Edit>> {
     let from_const = const_type(t, l)?;
     let ty = l.ty.clone().or(from_const)?;
     let (ds, de) = t.alone(l.at, l.end)?;
@@ -518,7 +214,7 @@ fn decl_edit(t: &Toks, l: &Let, frozen: &dyn Fn(usize, usize) -> bool) -> Option
 /// How a name `b` is bound in the function: each binding's type, `None`
 /// for one whose type its declaration leaves to inference. `None` where
 /// some binding isn't one these edits read.
-fn binding_types(t: &Toks, b: &str) -> Option<Vec<Option<String>>> {
+fn binding_types(t: &Tree, b: &str) -> Option<Vec<Option<String>>> {
     let mut out = Vec::new();
     for k in 0..t.toks.len() {
         if t.word(k) != Some(b) || !t.local_at(k) {
@@ -603,7 +299,7 @@ fn binding_types(t: &Toks, b: &str) -> Option<Vec<Option<String>>> {
 }
 
 /// The `let` starting the tuple pattern whose name is at `k`.
-fn tuple_let_start(t: &Toks, k: usize) -> Option<usize> {
+fn tuple_let_start(t: &Tree, k: usize) -> Option<usize> {
     let mut j = k;
     while j > 0 {
         j -= 1;
@@ -619,7 +315,7 @@ fn tuple_let_start(t: &Toks, k: usize) -> Option<usize> {
 
 /// The type of the tuple `let` name at `k` (its `mut` included), from
 /// the value at its place: `Some(None)` where that leaves it open.
-fn tuple_type(t: &Toks, k: usize) -> Option<Option<String>> {
+fn tuple_type(t: &Tree, k: usize) -> Option<Option<String>> {
     let open = tuple_let_start(t, k)?;
     let mut place = 0;
     let mut j = open + 1;
@@ -676,7 +372,7 @@ fn tuple_type(t: &Toks, k: usize) -> Option<Option<String>> {
 
 /// `let a[: T] = b;`, `b` a local nothing changes while `a` is read:
 /// the `let` goes and each use of `a` reads `b`.
-fn copy_edit(t: &Toks, l: &Let, frozen: &dyn Fn(usize, usize) -> bool) -> Option<Vec<Edit>> {
+fn copy_edit(t: &Tree, l: &Let, frozen: &dyn Fn(usize, usize) -> bool) -> Option<Vec<Edit>> {
     if l.mutable || l.end != l.eq + 2 {
         return None;
     }
