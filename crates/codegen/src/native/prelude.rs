@@ -168,8 +168,10 @@ pub fn msr_cpsr(g: &mut Game, sp: u32, v: u32) -> u32 {
 /// sp (`sp`, r13) before an I/O store, a wait or a helper that may run a
 /// handler: the current mode's bank, where the handler nests (`Game::sp`
 /// in system mode; the reset, an IRQ wrapper and their callees may not be).
-pub fn bank_sp(g: &mut Game, sp: u32) {
+/// Return the same game for the operation that needs the bank.
+pub fn bank_sp(g: &mut Game, sp: u32) -> &mut Game {
     *banked_sp(g, g.cpsr & 0x1F) = sp;
+    g
 }
 
 /// `mrs rN, cpsr` in the reset or the IRQ wrapper: the flags from the
@@ -918,8 +920,7 @@ pub fn cpu_set(g: &mut Game, sp: u32, r: &mut [u32; 4]) -> Result<(), Exit> {
         }
     }
     r[3] = 0x170;
-    bank_sp(g, sp);
-    hw::spend(g, cycles)
+    hw::spend(bank_sp(g, sp), cycles)
 }
 
 /// `Div` (r0 / r1): r0 the quotient, r1 the remainder, r3 the quotient's
@@ -993,8 +994,7 @@ pub fn cpu_fast_set(g: &mut Game, sp: u32, r: &mut [u32; 4]) -> Result<(), Exit>
             r[1] = r[1].wrapping_add(4);
         }
     }
-    bank_sp(g, sp);
-    hw::spend(g, cycles)
+    hw::spend(bank_sp(g, sp), cycles)
 }
 
 /// A decompressor's byte out at `*d`: stored (WRAM), or held until its
@@ -1056,8 +1056,7 @@ pub fn lz77(
         }
     }
     (r[0], r[1], r[3]) = (s, d, 0);
-    bank_sp(g, sp);
-    hw::spend(g, cycles)
+    hw::spend(bank_sp(g, sp), cycles)
 }
 
 /// `RLUnCompWram` (`vram` false) or `Vram` (r0 source, r1 destination),

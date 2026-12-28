@@ -280,6 +280,7 @@ pub mod reg_split;
 pub mod rom_data;
 pub mod shape;
 pub mod signed;
+mod stack_cursor;
 pub mod switch;
 mod syntax;
 mod temps;
@@ -6398,6 +6399,7 @@ impl FnPrinter<'_, '_> {
         if !self.holes.keep_temps {
             self.edit_kept(&mut s, head, temps::apply);
         }
+        self.edit_kept(&mut s, head, stack_cursor::apply);
         s
     }
 
