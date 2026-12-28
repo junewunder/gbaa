@@ -269,7 +269,7 @@ fn leftovers_count_in_the_lift() {
     // copies of a local set once: p, q; the number: the arm's 3.
     assert_eq!(
         count(LEFT_RUST, true),
-        [2, 3, 2, 3, 2, 3, 2, 0, 0, 2, 0, 1, 0, 1, 0, 0]
+        [2, 3, 2, 3, 2, 3, 2, 0, 0, 2, 0, 1, 0, 1, 0, 0, 3]
     );
 }
 
@@ -305,7 +305,7 @@ fn leftovers_count_in_c() {
     // other copies sprite, set once.
     assert_eq!(
         count(LEFT_C, false),
-        [0, 0, 2, 2, 0, 1, 4, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+        [0, 0, 2, 2, 0, 1, 4, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2]
     );
 }
 
@@ -417,7 +417,7 @@ fn leftovers_in_one_line() {
         "{line}"
     );
     assert!(
-        line.ends_with("untyped_ptrs 0/0 decl_then_assign 0/0 reg_params 0/0 stack_slots 0/0 names_off_line 0/0 unnamed_numbers 0/0 code_addr_values 0/0 compiler_shapes 0/0\n"),
+        line.ends_with("untyped_ptrs 0/0 decl_then_assign 0/0 reg_params 0/0 stack_slots 0/0 names_off_line 0/0 unnamed_numbers 0/0 code_addr_values 0/0 compiler_shapes 0/0 extra_nesting 0/0\n"),
         "{line}"
     );
 }
@@ -648,4 +648,64 @@ for r0 in (0_u32..=0x300).step_by(16) {}
     // Two loops tested at the bottom (the third at the top) and two
     // ranges; C: a do and a range.
     assert_eq!(left("compiler_shapes", rust, c), (4, 2));
+}
+
+#[test]
+fn nesting_counts_control_flow_not_braces() {
+    let depth = |rust, c| left("extra_nesting", rust, c);
+    let c = leftovers::c_functions("void f(void) {\n#if DEBUG\nif (a) while (b) g();\n#endif\n}");
+    assert_eq!(depth("while a { if b {} }", &c[0].1), (2, 2));
+    assert_eq!(
+        depth(
+            "match a { _ => loop {} }",
+            "switch (a) default: while (a) f();"
+        ),
+        (3, 3)
+    );
+    let chain = "if (a) f(); else if (b) g(); else h();";
+    assert_eq!(depth("if a {} else if b {} else {}", chain), (1, 1));
+    assert_eq!(depth("if a {} else { if b {} else {} }", chain), (2, 1));
+    assert_eq!(
+        depth(
+            "if a && { let b = f(); b } { g(); }",
+            "if (a) if (b) f(); else g(); else h();"
+        ),
+        (1, 2)
+    );
+    assert_eq!(
+        depth(
+            "match a { 0 => f(), 1 | 2 => { if b {} }, _ => {} }",
+            "switch (a) { case 0: break; case 1: case 2: f(); if (b) g(); break; default: h(); }"
+        ),
+        (3, 3)
+    );
+    assert_eq!(
+        depth(
+            "'exit: { 'again: loop { for i in xs { break 'exit; } } }",
+            "do for (i=0; i<n; i++) while (f(i)) g(); while (a); if (b) h();"
+        ),
+        (3, 3)
+    );
+}
+
+#[test]
+fn extra_nesting_clamps_each_function_before_summing() {
+    let f = leftovers::Func::body;
+    let mut g = score(10, 1.0);
+    g.leftovers = leftovers::score(
+        &[f("Deep", "if a {} else { if b {} }"), f("Shallow", "f();")],
+        &[
+            f("Deep", "{ if (a) f(); else if (b) g(); }"),
+            f("Shallow", "{ while (a) if (b) f(); }"),
+        ],
+        &Default::default(),
+    );
+    let s = Summary {
+        commit: "abc".into(),
+        game: vec![g],
+    };
+    let totals = gate::kind_totals(&toml::to_string(&s).unwrap()).unwrap();
+    let kinds = &totals["g"].kinds;
+    let (base, head, _) = gate::totals(kinds, kinds, &["extra_nesting".into()]).unwrap();
+    assert_eq!((base, head), (1, 1));
 }
