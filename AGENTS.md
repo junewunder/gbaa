@@ -79,5 +79,6 @@ its own prototypes over the names files' (a game's: `mods/<game>/protos.toml`). 
   wfactory 1's tracker is archived on the `tracker-state` branch (its last
   section). Machines: `docs/machines.md`. Facts that cost real time to
   find go in `memory/` (`gbaa memory` rebuilds its index).
-- Talk to the owner in titles, never bare IDs: what a unit is first, the ID after in
-  parentheses.
+- Push to `main` and merge pull requests that pass on it without asking
+  june. Never force-push.
+- Talk to the owner in titles; IDs only after, in parentheses.

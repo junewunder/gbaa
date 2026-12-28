@@ -15,7 +15,7 @@ kept back, and the `heavy` slot's capacity; `gbaa job room` shows both).
 
 | Machine | Lanes | Heavy | Reserve |
 |---|---|---|---|
-| quack | up to 4 | 1 | 3G |
+| quack | up to 4 | 4 | 3G |
 
 ## The ROM store
 
@@ -29,9 +29,10 @@ from it. ROMs never go in git.
 - **Can do:** anything any machine can
 - **Cache:** none used (no store); `$GBAA_DATA` is shared by all its lanes
 - **Notes:** 24 cores, 30 GB RAM of which ~10 GB is usually available; 7 GB
-  swap, often full. Up to four lanes, june's choice (2026-11-18). One heavy
-  job at a time (an Emerald lift build peaks near 7 GB); lighter jobs are
-  gated by memory alone. Each lane's work tree keeps its own `target/`.
+  swap, often full. Up to four lanes, june's choice (2026-11-18). The
+  heavy slot admits four (june, 2026-12-19), so memory decides: an Emerald
+  lift build peaks near 7 GB, and two at once usually don't fit. Each
+  lane's work tree keeps its own `target/`.
 
 ## deck
 
