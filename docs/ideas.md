@@ -29,6 +29,16 @@ C to 61k of assembly), and its names are mostly placeholders
   constants and exports the sprites.
 - **A Master Hand boss fight in Rivals 2.**
 
+## Emerald, on its native lift
+
+june, 2026-12-28. The big projects the mod benchmark works towards
+(`docs/mod-benchmark.md`, level 3):
+
+- **A team builder.** One screen in place of most of the menus used while
+  playing. june has the design in mind and hasn't worked it out with an
+  agent yet.
+- **Native multiplayer.** Lobbies, or a server friends join.
+
 ## Other games
 
 - **Squeak Squad with multiplayer** (a friend's wish). That's a DS game with
