@@ -193,7 +193,7 @@ pub fn name_of(text: &str, key: u32) -> String {
 /// `x_`/`a_` entries left out, the reference has its own) renamed
 /// `cut_<name>`, followed by the file's other items (a `const`, a helper
 /// `fn`: native/cut-callee-shapes), with what its signature says: that name, how many
-/// parameters it takes after `g` (`sp`, then the shape's registers), and
+/// parameters it takes after `g` (`sp`, then the shape's registers and stack arguments), and
 /// whether it returns a `Result`; and whether it takes the four-register
 /// form (`[u32; 4]`, a function the lift had no shape for when it was cut).
 #[derive(Debug, PartialEq)]
