@@ -1939,10 +1939,21 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     });
     // A checked function's shape as if it weren't replaced: what its
     // callers would read, which the check compares (`--fn-check`).
+    let mut cut_stack = frame::StackParams::new();
     let check_shapes = (!holes.fn_check.is_empty()).then(|| {
         let mut h = holes.clone();
         h.standins.retain(|k, _| !holes.fn_check.contains_key(k));
-        shapes_of(&codes, &all, &h, &reach, &jumps).shaped
+        let shaped = shapes_of(&codes, &all, &h, &reach, &jumps).shaped;
+        // Recover the cuts' original signatures, but leave their callers'
+        // slots in memory for the check's four-register wrapper.
+        if !h.no_stack_params && h.fn_check.keys().any(|k| h.cuts.contains_key(k)) {
+            h.fn_check.clear();
+            let lr = lr_entries(&codes, &all, &h);
+            for (c, skip) in codes.iter().zip(borrow_skips(&codes, &h, &shaped)) {
+                cut_stack.extend(stack_params_of(c, &skip, &shaped, &reach, &lr));
+            }
+        }
+        shaped
     });
     let args = call_fn_args(&sets, &codes, &shapes.shaped);
     // The functions that take r4-r11 from their callers, over all
@@ -1975,18 +1986,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     if !holes.no_stack_params {
         let skips = borrow_skips(&codes, holes, &shapes.shaped);
         for (c, skip) in codes.iter_mut().zip(skips) {
-            // Its body in its plain entry, which takes them: r4-r11 and
-            // lr as they came unused ([`FnPrinter::entries`]).
-            let ps = frame::stack_params(c.ctx.rom, &c.frames, |k| {
-                !skip.contains(&k)
-                    && !holes.standins.contains_key(&k)
-                    && !reach.contains(&k)
-                    && lr_ret.contains(&k)
-                    && shapes
-                        .shaped
-                        .get(&k)
-                        .is_some_and(|sh| unused_high(c.sums.get(k), sh.results))
-            });
+            let ps = stack_params_of(c, &skip, &shapes.shaped, &reach, &lr_ret);
             if !ps.is_empty() {
                 let vars = frame::vars_of(&c.funcs, holes.fields.as_deref());
                 c.frames = frame::of_code_with(&c.ctx, &c.funcs, &c.sums, &named_sites, &ps, &vars);
@@ -2235,6 +2235,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                         &synthetic,
                         check_shapes.as_ref().and_then(|s| s.get(&f.entry)).copied(),
                         c.sums.get(f.entry),
+                        cut_stack.get(&f.entry).map_or(&[], Vec::as_slice),
                         &print,
                         &mut soft,
                     );
@@ -4267,6 +4268,7 @@ fn fn_check_texts(
     synthetic: &BTreeSet<u32>,
     shape: Option<Shape>,
     sum: Option<&Summary>,
+    stack: &[(i32, u8)],
     print: &PrintFn,
     soft: &mut Soft,
 ) -> (String, Vec<Hole>) {
@@ -4291,7 +4293,7 @@ fn fn_check_texts(
     let replacement = if let Some(cut) = holes.cuts.get(&k) {
         // A mod's cut (unit `native/lift-mod-run`): its function, renamed,
         // behind an adapter from the check's call to its lifted signature.
-        let want = |sh: Option<Shape>| 1 + sh.map_or(1, |sh| shape::regs(sh.params).count());
+        let want = 1 + shape.map_or(1, |sh| shape::regs(sh.params).count() + stack.len());
         let adapter = cut::Replacement::of(cut, k).and_then(|r| {
             // A cut made when the lift had no shape for it (or one for a
             // function it has none for now) is older than this lift: its
@@ -4304,22 +4306,25 @@ fn fn_check_texts(
                     if r.four { "has a shape" } else { "takes the four-register form" },
                 ));
             }
-            if r.params != want(shape) {
+            if r.params != want {
                 return Err(format!(
                     "the cut of {} takes {} parameters after g, but its function's shape {}",
                     r.name,
                     r.params,
-                    want(shape)
+                    want
                 ));
             }
             let q = if r.result { "?" } else { "" };
             let call = match shape {
-                Some(sh) => format!(
-                    "let [mut r0, mut r1, mut r2, mut r3] = a; {}{}(g, sp{}){q}; Ok([r0, r1, r2, r3])",
-                    lhs(sh.results),
-                    r.name,
-                    args(sh.params)
-                ),
+                Some(sh) => {
+                    let (lets, extra) = stack_loads(stack, "sp");
+                    format!(
+                        "let [mut r0, mut r1, mut r2, mut r3] = a; {lets}{}{}(g, sp{}{extra}){q}; Ok([r0, r1, r2, r3])",
+                        lhs(sh.results),
+                        r.name,
+                        args(sh.params)
+                    )
+                }
                 None => format!("Ok({}(g, sp, a){q})", r.name),
             };
             Ok(format!(
@@ -5123,6 +5128,26 @@ fn foreign_of(codes: &[Code]) -> BTreeSet<u32> {
         }
     }
     foreign
+}
+
+/// Stack parameters for these shapes, before promoting caller slots to locals.
+fn stack_params_of(
+    c: &Code,
+    skip: &BTreeSet<u32>,
+    shaped: &BTreeMap<u32, Shape>,
+    reach: &BTreeSet<u32>,
+    lr_ret: &BTreeSet<u32>,
+) -> frame::StackParams {
+    // Its body in its plain entry, which takes them: r4-r11 and
+    // lr as they came unused ([`FnPrinter::entries`]).
+    frame::stack_params(c.ctx.rom, &c.frames, |k| {
+        !skip.contains(&k)
+            && !reach.contains(&k)
+            && lr_ret.contains(&k)
+            && shaped
+                .get(&k)
+                .is_some_and(|sh| unused_high(c.sums.get(k), sh.results))
+    })
 }
 
 /// Per context, the functions that take nothing from their callers but
@@ -7167,21 +7192,8 @@ impl FnPrinter<'_, '_> {
             .iter()
             .map(|&(lo, _)| format!(", {}: u32", stack_param_name(lo)))
             .collect();
-        // (`let stkN: u32 = ldN(g, sp + N); ` each, `, stkN` each): bound
-        // before the call, which borrows `g` too.
-        let stack_loads = |sp: &str| -> (String, String) {
-            stack
-                .iter()
-                .map(|&(lo, len)| {
-                    (
-                        format!("let stk{lo}: u32 = {}; ", stack_load(sp, lo, len)),
-                        format!(", stk{lo}"),
-                    )
-                })
-                .unzip()
-        };
-        let (x_lets, x_args) = stack_loads("s.r[13]");
-        let (a_lets, a_args) = stack_loads("sp");
+        let (x_lets, x_args) = stack_loads(&stack, "s.r[13]");
+        let (a_lets, a_args) = stack_loads(&stack, "sp");
         let lent_lets: String = taken
             .iter()
             .filter(|&&(i, _, _)| i < 4 && borrowed & 1 << i != 0)
@@ -15753,6 +15765,19 @@ fn part_of(name: &str, d: u8, n: u8, len: u8) -> String {
     } else {
         format!("{x} & {:#x}", (1u64 << (8 * u32::from(n))) - 1)
     }
+}
+
+/// Bind stack arguments before the call borrows `g`, and pass them in slot order.
+fn stack_loads(stack: &[(i32, u8)], sp: &str) -> (String, String) {
+    stack
+        .iter()
+        .map(|&(lo, len)| {
+            (
+                format!("let stk{lo}: u32 = {}; ", stack_load(sp, lo, len)),
+                format!(", stk{lo}"),
+            )
+        })
+        .unzip()
 }
 
 /// A load of `len` bytes at `sp` plus `lo` (a stack argument, from the
