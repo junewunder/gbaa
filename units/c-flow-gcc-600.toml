@@ -1,0 +1,8 @@
+# c/flow built by gcc. mGBA and the interpreter agree at frame 600
+# (just mgba-diff). The grid records short-circuit and fallthrough paths.
+rom = "$GBAA_DATA/c/c-flow-gcc.gba"
+
+[[checkpoint]]
+name = "c-flow-gcc-600"
+frame = 600
+hash = "1cd33843bb40b125"

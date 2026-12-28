@@ -48,6 +48,7 @@ changed ROM needs its file made again, or its lift has no names.
 | Folder      | Shape                                                    |
 |-------------|----------------------------------------------------------|
 | `template/` | the starter: a bouncing square; copy it for a new program |
+| `flow/`     | short-circuit probes, a switch with fallthrough and early returns, a search with break and continue |
 | `fnptr/`    | function pointers in a const struct table, a callback list, a main callback |
 | `switch/`   | switches compiled to jump tables: a script interpreter, a state machine; a sparse one compiled to compares |
 | `chain/`    | a stack struct passed by pointer down a call chain; a struct returned by value |
@@ -63,7 +64,7 @@ changed ROM needs its file made again, or its lift has no names.
 | `div/`      | signed and unsigned `/` and `%`: by constants, by divisors that may be -1, by ones not proven nonzero; libgcc's calls, agbcc's and modern GCC's |
 | `macro/`    | one macro (a task's item by its slot) inlined at five sites and a near miss of it (another mask), for helpers declared by example (`helpers/c-macro-agbcc.toml`) and generated (gcc's, no file) |
 
-The thirteen programs (twenty-six ROMs) are in the lifter's check (`just
+The fourteen programs (twenty-eight ROMs) are in the lifter's check (`just
 lift-check`, `crates/codegen/lift-check.toml`'s `c-*` tables, routes
 `units/c-<name>-<cc>-600.toml`), each with a planted store. A new program:
 copy `template/`, write its `SCENE.md`, run `just c-tests`, then add its
