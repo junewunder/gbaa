@@ -2528,13 +2528,10 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // ROM's objects as typed statics (native/rom-data-statics): data,
     // like the names files' types, so not in `lines`.
     let mut rom_statics = rom_data.decls(&holes.names);
-    for table in soft.rom_tables.values() {
-        table.declare_table(&mut rom_statics);
-    }
     if !rom_statics.is_empty() {
         rom_statics.insert_str(0, "\n/// ROM's objects the computed loads read, as views of `ROM` typed by their width.\n");
     }
-    let rom_lines = rom_statics.lines().count();
+    let mut rom_lines = rom_statics.lines().count();
     main.push_str(&rom_statics);
     // The I/O registers the code names (native/lift-io-names): like the
     // names' constants, not lifted code, so not in `lines`.
@@ -2582,6 +2579,17 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                 &holes.names,
             )
         });
+    // The table views have their own namespace. Emit their declarations
+    // after naming so they don't claim the bare u32 addresses used by cuts.
+    if !soft.rom_tables.is_empty() {
+        let start = main.len();
+        main.push_str("\npub mod rom_tables {\n");
+        for table in soft.rom_tables.values() {
+            table.declare_table(&mut main);
+        }
+        main.push_str("}\n");
+        rom_lines += main[start..].lines().count();
+    }
     // The per-function check's RAM names (native/lift-mod-run-edit-report):
     // after the names pass, which would take its strings for words in use.
     if checking {
@@ -10412,7 +10420,7 @@ impl FnPrinter<'_, '_> {
                                 let e = if let Some((table, x)) = self.rom_table(insts, i) {
                                     let e = table.element(&fields::index_text(x, &self.leaf(x.i)));
                                     self.soft.rom_tables.insert(table.base, table);
-                                    e
+                                    format!("rom_tables::{e}")
                                 } else {
                                     o.load(&format!("{}{m}", self.val(addr)))
                                 };
@@ -16484,7 +16492,8 @@ mod tests {
             words[1] = 0xe201_1000 | mask; // and r1, r1, #mask
             words[2] = 0xe792_0001 | shift << 7; // ldr r0, [r2, r1, lsl #shift]
             words[3] = 0xe583_0000; // str r0, [r3]
-            words[4] = 0xeaff_fffe; // b .
+            words[4] = 0xe583_2004; // str r2, [r3, #4] (the table's address)
+            words[5] = 0xeaff_fffe; // b .
             words[6] = 0x0800_0020;
             let rom: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
             let sha = crate::names::sha1_hex(&rom);
@@ -16507,10 +16516,13 @@ mod tests {
         let reset = &t[t.find("pub fn f_08000000(").unwrap()..];
         let reset = &reset[..reset.find("\n}\n").unwrap()];
         assert!(
-            reset.contains("gMasks[") && !reset.contains("0x8000020"),
+            reset.contains("rom_tables::gMasks[") && !reset.contains("0x8000020"),
             "{reset}"
         );
-        assert!(t.contains("pub static gMasks: RomTable<u32, 4>"));
+        assert!(reset.contains("gMasks /* 0x08000020 */"), "{reset}");
+        assert!(t.contains("pub const gMasks: u32 = 0x08000020;"));
+        assert!(t.contains("pub static gMasks: super::RomTable<u32, 4>"));
+        assert!(!t.contains("gMasks_"));
         for t in [print(1, 3, true), print(2, 7, true), print(2, 3, false)] {
             assert!(t.contains("ROM_08000020[rix(") && !t.contains("gMasks["));
         }
