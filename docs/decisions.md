@@ -615,3 +615,14 @@ Deck, with a controller, in-game saves and save states, fast-forward and
 rewind if possible, and no janky emulation-layer feel. `docs/factory.md`
 (Goal) has it; the units are the "Playing on the Steam Deck" group, ending
 at its gate.
+
+### Named ROM array indices (2026-12-28)
+
+The lift emits `RomTable` only when a read uses a named array. Its
+`Index<u32>` implementation discards the high bits lost when ARM scales
+the index. A cast to `usize` alone could panic on a valid guest access.
+Keeping that arithmetic in one place leaves each read as `table[i]`.
+
+The measured `lines_prelude` is 1535, raising its bar from 1524 for
+the agbcc and GCC builds of c-bits, c-loops and c-switch, and the agbcc
+build of c-list. The other programs keep their existing bars.

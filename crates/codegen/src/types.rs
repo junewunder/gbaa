@@ -103,6 +103,9 @@ pub struct Types {
     defs: BTreeMap<String, Def>,
     /// Each typed datum's type, by address.
     globals: BTreeMap<u32, (Ty, String)>,
+    /// Scalar arrays with a declared element type and a known length,
+    /// excluding layouts guessed from byte size or the next symbol.
+    pub scalar_arrays: BTreeSet<u32>,
     /// Each function's prototype as far as its registers, by key.
     protos: BTreeMap<u32, Proto>,
     /// Each family of named values a field takes: its values' names, by
@@ -317,6 +320,13 @@ impl Types {
             // typed by its declarations): its size isn't known.
             let size = item.size.filter(|&s| s > 0).map(|s| s as u32);
             let mut ty = t.parse(c, size, &enums);
+            if let Ty::Array(e, n) = &ty
+                && *n != 0
+                && e.scalar()
+                && t.read(&normal(c), &enums).is_some()
+            {
+                t.scalar_arrays.insert(k);
+            }
             // An array of no stated length and no size runs to the next
             // datum (katam's `extern struct Kirby gKirbys[];`).
             if let (Ty::Array(e, 0), None) = (&ty, size)

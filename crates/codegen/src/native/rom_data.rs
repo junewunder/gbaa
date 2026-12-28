@@ -33,6 +33,8 @@
 //! in it): what is left is a load through a pointer read from ROM, whose
 //! value set spans the objects it may point at.
 
+use super::fields::Indexed;
+use crate::types::{Ty, Types};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -54,15 +56,31 @@ impl RomObj {
     /// A load through the pointer `a` (a `u32` expression, aligned as the
     /// access aligns it), as a `u32` expression.
     pub fn load(&self, a: &str) -> String {
-        let e = format!(
-            "{}[rix({a}, {:#x}, {}, {})]",
-            self.name, self.base, self.elem, self.n
-        );
+        self.element(&format!(
+            "rix({a}, {:#x}, {}, {})",
+            self.base, self.elem, self.n
+        ))
+    }
+
+    pub fn element(&self, index: &str) -> String {
+        let e = format!("{}[{index}]", self.name);
         if self.elem == 4 {
             e
         } else {
             format!("{e} as u32")
         }
+    }
+
+    pub fn declare_table(&self, s: &mut String) {
+        writeln!(
+            s,
+            "pub static {}: RomTable<u{}, {}> = RomTable(rom_at({:#x}));",
+            self.name,
+            self.elem * 8,
+            self.n,
+            offset(self.base).unwrap()
+        )
+        .unwrap();
     }
 
     fn ty(&self) -> String {
@@ -234,6 +252,47 @@ impl RomData {
         };
         let (_, o) = self.objs.range(..=(w, lo)).next_back()?;
         (o.elem == w && o.base <= lo && end <= o.base + o.n * o.elem).then_some(o)
+    }
+
+    /// A second view of the same bytes. Require the exact base and a
+    /// single scale, and check this load's extent, not the merged blob's.
+    pub fn table(
+        &self,
+        types: &Types,
+        names: &BTreeMap<u32, (String, u32)>,
+        base: u32,
+        x: &Indexed,
+        extent: (u32, u32, u32),
+    ) -> Option<RomObj> {
+        let (lo, hi, w) = extent;
+        let blob = self.object(lo, hi, w)?;
+        let (name, size) = names.get(&base)?;
+        let Ty::Array(e, n) = &x.at.ty else {
+            return None;
+        };
+        let end = base.checked_add(*size)?;
+        if !types.scalar_arrays.contains(&base)
+            || x.at.off != 0
+            || x.c != 0
+            || x.j.is_some()
+            || x.s != w
+            || !e.scalar()
+            || types.size(e) != w
+            || n.checked_mul(w)? != *size
+            || !base.is_multiple_of(w)
+            || lo < base
+            || hi.checked_add(w)? > end
+            || holdable(base, end, self.rom_len, self.rom_len)? != (base, end)
+        {
+            return None;
+        }
+        Some(RomObj {
+            name: name.clone(),
+            base,
+            elem: w,
+            n: *n,
+            ptrs: blob.ptrs,
+        })
     }
 
     /// An object that holds any of the bytes `lo..end` (guest addresses).
