@@ -13199,7 +13199,7 @@ impl FnPrinter<'_, '_> {
         } else if self.all.contains(&ret) {
             self.fall_into(ret)
         } else {
-            "unreachable!(\"a call that never returns returned\")".to_string()
+            NEVER_RETURNS.to_string()
         };
         format!("{call}\n                    {then}")
     }
@@ -15832,10 +15832,17 @@ fn arm_end(l: usize) -> String {
     format!("\u{2}end {l}\u{2}")
 }
 
+/// A call with no return site. It is a statement even when a join
+/// follows it (a guest-pc build inserts the next block's marker).
+const NEVER_RETURNS: &str = r#"unreachable!("a call that never returns returned");"#;
+
 /// Whether an arm's code `b` ends in a jump away (`break`, `continue`,
 /// `return`), as printed; one that may fall off the end of the arm
 /// doesn't (one ending in a block is taken to).
 fn diverges(b: &str) -> bool {
+    if b.trim_end().ends_with(NEVER_RETURNS) {
+        return true;
+    }
     let Some(t) = b.trim_end().strip_suffix(';') else {
         return false;
     };
@@ -16320,6 +16327,8 @@ mod tests {
         assert!(diverges("continue 'l2;"));
         assert!(!diverges(""));
         assert!(!diverges("x = 1;"));
+        assert!(diverges(&format!("f(g)?;\n  {NEVER_RETURNS}\n")));
+        assert!(!diverges(&format!("if x {{ {NEVER_RETURNS} }}")));
         // A block may fall off its end: taken to.
         assert!(!diverges("if v { return Ok(r0); }"));
         assert!(!diverges("let returned: u32 = 1;"));
