@@ -18,25 +18,23 @@ Settled design: `docs/decisions.md`.
 **The far line:** every GBA game recompiles and plays as mGBA does, from
 ROMs june supplies. The direction, not the finish.
 
-**Current finish line** (june, 2026-11-28; the `readable` group):
-Emerald's native lift reads like pret's C, from general lifter rules.
-pret's names, types and prototypes are given; the lift's printing is what's
-judged. The goal is not a hand-made Rust Emerald: no Emerald-only rules,
-and Emerald stand-ins don't count as progress. The yardstick is
-`just pret-score`'s per-function count of machine leftovers against pret's
-C (register-named locals, sp arithmetic, raw-address loads and stores,
-labelled blocks, matches on code addresses, pointer copies, casts the C
-lacks), with no LLM judge for now. Rules are designed looking at Emerald
-only; Metroid is held out, scored but never read while designing a rule,
-and a rule that helps Emerald but not Metroid is overfitting. Both games'
-native route checks keep passing. Done when june passes the gate
-`readable/pass`: ten Emerald functions read beside pret's C, half of them
-picked at random. The bars for the counts are set with her from the first
-measurements (2026-11-29; `just pret-score` prints them, and the group's
-CI, `just pret-score-ci`, measures again each night).
+**Current finish line** (june, 2026-12-28; before that, "Emerald's lift
+reads like pret's C"): **a game can be modded by editing its native lift.**
+Measured by a benchmark of small Emerald mods, rules and small features,
+each with a check of its own: the same model tries each from the lift
+alone and from pret's C alone, and the lift's success rate and tokens are
+compared with C's. A few mods on a held-out game show overfitting. june
+sets the pass marks; until then the benchmark is being built.
+Rules stay general: no Emerald-only rules, and Emerald stand-ins don't
+count as progress. pret's names, types and prototypes are given.
+`just pret-score`'s count of machine leftovers against pret's C guides the
+work from day to day but doesn't decide it. Rules are designed looking at
+Emerald only; Metroid is held out, scored but never read while designing a
+rule. Both games' native route checks keep passing. june also reads ten
+Emerald functions beside pret's C, half picked at random (`readable/pass`).
 **After it:** names and types recovered from the lift alone, for games
 with no decomp, scored against pret with its names hidden. It's defined
-with june when `readable/pass` passes, not before: this line shows how to
+with june when the benchmark passes, not before: this line shows how to
 measure readability, and the next one's oracle depends on that.
 
 **Worth the tokens because:** the work is many similar, separately checkable steps (one screen feature,
@@ -129,8 +127,8 @@ without judgement calls, it belongs in git.
 
 ## Done and stopping
 
-- **The factory is done when** june passes the readable gate (ten Emerald
-  functions read beside pret's C), the current finish line above. Every ROM
+- **The factory is done when** the mod benchmark meets june's pass marks,
+  the current finish line above. Every ROM
   june supplies is the far line, for after.
 - **A unit stops and reports** when it has run about 3 hours (it hands
   back what it learned, to be split or asked about); when a recorded hash

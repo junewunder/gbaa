@@ -13,16 +13,17 @@ use gbaa_factory::{
 use serde::{Deserialize, Serialize};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command as Cli};
 use wf::{
-    Ask, BaseMoved, Check, Checkout, ClaudeCode, Cx, Factory, Findings, Gh, Hand, IssueQueue,
-    IssueRef, Judged, LabelFilter, LabelsFrom, LaneKind, MergeMethod, Merges, NewUnit, Outcome,
-    PermissionMode, PreviousAttempt, PreviousRefusal, PullRequest, Rebase, Refusal, ReviewAsk,
-    Reviewed, RunCheck, Said, SessionTool, SignedDuration, Stop, TakeFailed, Took, ToolFn, Unit,
-    UnitState, Value, Verdict, WordsFrom, json,
+    Ask, BaseMoved, Check, Checkout, ClaudeCode, Codex, Cx, Factory, Findings, Gh, Hand,
+    IssueQueue, IssueRef, Judged, LabelFilter, LabelsFrom, LaneKind, MergeMethod, Merges, NewUnit,
+    Outcome, PermissionMode, PreviousAttempt, PreviousRefusal, PullRequest, Rebase, Refusal,
+    ReviewAsk, Reviewed, RunCheck, Said, SessionTool, SignedDuration, Stop, TakeFailed, Took,
+    ToolFn, Unit, UnitState, Value, Verdict, WordsFrom, json,
 };
 
 const RULES: &str = include_str!("rules.md");
 const UNIT_RULES: &str = include_str!("unit.md");
 const DEFAULT_MODEL: &str = "opus";
+const DEFAULT_CODEX_MODEL: &str = "gpt-6.3-astra";
 const LINKED_FROM_CHECKOUT: [&str; 2] = ["mods", "docs/machines.private.md"];
 const ROUNDS: usize = 3;
 const CHANGE: &str = "change";
@@ -68,6 +69,8 @@ fn take_work(take: &mut wf::Take<'_>) -> Result<Took, TakeFailed> {
 
 fn main() -> ExitCode {
     let model = std::env::var("GBAA_FACTORY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
+    let codex_model = std::env::var("GBAA_FACTORY_CODEX_MODEL")
+        .unwrap_or_else(|_| DEFAULT_CODEX_MODEL.to_owned());
     let mut factory = Factory::new("gbaa")
         .built_from("harness/Cargo.toml", env!("CARGO_BIN_NAME"))
         .gh(github())
@@ -97,6 +100,8 @@ fn main() -> ExitCode {
                 .permission_mode(PermissionMode::Auto)
                 .settings("harness/auto-mode.json"),
         )
+        // Off until a run is told `settings set --use-worker codex`.
+        .named_worker("codex", Codex::new(&codex_model))
         .env("CARGO_BUILD_JOBS", "6")
         .env("FACTORY_CAPPED_IN", "wf")
         .env("PATH", &path_with_this_binary())
