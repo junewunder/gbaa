@@ -219,12 +219,34 @@ impl C<'_> {
             self.0 = &self.0[2..];
             return self.statement();
         }
-        // c_definitions includes the signature when its line ends in
-        // the opening brace. Walk that block too. A braced initializer
-        // likewise contributes no level.
-        while !self.0.is_empty() && !self.eat(";") && !is_punct(self.0.first(), "}") {
-            if is_punct(self.0.first(), "{") {
-                return self.statement();
+        // A statement macro can supply its own semicolon. Leave the next
+        // control keyword for the caller, but always advance over an
+        // initial stray keyword (e.g. an orphan else).
+        let start = self.0.len();
+        let mut depth = 0usize;
+        while let Some(tok) = self.0.first() {
+            match tok {
+                Tok::Punct("(" | "[") => depth += 1,
+                Tok::Punct(")" | "]") => depth = depth.saturating_sub(1),
+                _ if depth != 0 => {}
+                Tok::Ident(word)
+                    if self.0.len() < start
+                        && matches!(
+                            word.as_str(),
+                            "if" | "else" | "for" | "while" | "do" | "switch" | "case" | "default"
+                        ) =>
+                {
+                    break;
+                }
+                // Includes signatures ending in an opening brace and
+                // braced initializers. Neither adds a level.
+                Tok::Punct("{") => return self.statement(),
+                Tok::Punct("}") => break,
+                Tok::Punct(";") => {
+                    self.0 = &self.0[1..];
+                    break;
+                }
+                _ => {}
             }
             self.0 = &self.0[1..];
         }

@@ -768,3 +768,19 @@ while (b) if (c) f();
 ";
     assert_eq!(depth(paired_braces), 2);
 }
+
+#[test]
+fn nesting_after_statement_macros_without_semicolons() {
+    let depth = |c| left("extra_nesting", "", c).1;
+    assert_eq!(depth("M(a, b) if (c) { if (d) f(); } else { g(); }"), 2);
+    assert_eq!(depth("M(a) for (i = 0; i < n; i++) { if (b) f(); }"), 2);
+    assert_eq!(depth("if (a) { if (b) M(c) else f(); }"), 2);
+    assert_eq!(depth("if (a) M(b) else while (c) f();"), 2);
+    assert_eq!(depth("M(a) do M(b) while (c);"), 1);
+    assert_eq!(
+        depth("M(a) switch (b) { case 1: M(c) default: if (d) f(); }"),
+        3
+    );
+    assert_eq!(depth("M(if (a) if (b) f();, b[default]) while (c) g();"), 1);
+    assert_eq!(depth("else f(); int a[] = {1, 2}; if (c) g();"), 1);
+}
