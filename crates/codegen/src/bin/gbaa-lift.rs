@@ -815,7 +815,14 @@ fn main() -> ExitCode {
             if map.typed.has_values() {
                 holes.values = Some(std::sync::Arc::new(map.typed.clone()));
             }
-            if !map.types.is_empty() && !no_field_types {
+            // Index analysis also serves ROM arrays in maps with no structs.
+            let tables = map
+                .typed
+                .scalar_arrays
+                .range(0x0800_0000..0x0d00_0000)
+                .next()
+                .is_some();
+            if (!map.types.is_empty() || tables) && !no_field_types {
                 holes.fields = Some(std::sync::Arc::new(codegen::native::fields::Maps {
                     types: map.typed.clone(),
                     locals: map.locals.clone(),
