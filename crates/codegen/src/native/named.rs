@@ -72,6 +72,10 @@ impl Named {
 /// or method) and not starting with a digit.
 fn words(text: &str, out: &mut BTreeSet<String>) {
     for (s, e) in code_words(text) {
+        // A qualified table view leaves the datum's bare address name free.
+        if text[..s].ends_with("rom_tables::") {
+            continue;
+        }
         out.insert(text[s..e].to_string());
     }
 }

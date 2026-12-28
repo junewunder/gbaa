@@ -74,7 +74,7 @@ impl RomObj {
     pub fn declare_table(&self, s: &mut String) {
         writeln!(
             s,
-            "pub static {}: RomTable<u{}, {}> = RomTable(rom_at({:#x}));",
+            "    pub static {}: super::RomTable<u{}, {}> = super::RomTable(super::rom_at({:#x}));",
             self.name,
             self.elem * 8,
             self.n,
