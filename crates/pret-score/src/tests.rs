@@ -653,7 +653,7 @@ for r0 in (0_u32..=0x300).step_by(16) {}
 #[test]
 fn nesting_counts_control_flow_not_braces() {
     let depth = |rust, c| left("extra_nesting", rust, c);
-    let c = leftovers::c_functions("void f(void) {\n#if DEBUG\nif (a) while (b) g();\n#endif\n}");
+    let c = leftovers::c_functions("void f(void) {\n#if 1\nif (a) while (b) g();\n#endif\n}");
     assert_eq!(depth("while a { if b {} }", &c[0].1), (2, 2));
     assert_eq!(
         depth(
@@ -708,4 +708,63 @@ fn extra_nesting_clamps_each_function_before_summing() {
     let kinds = &totals["g"].kinds;
     let (base, head, _) = gate::totals(kinds, kinds, &["extra_nesting".into()]).unwrap();
     assert_eq!((base, head), (1, 1));
+}
+
+#[test]
+fn nesting_selects_one_conditional_header() {
+    let depth = |c| left("extra_nesting", "", c).1;
+    let shared_body = "\
+#ifdef BUGFIX
+    if (a)
+#else
+    if (b)
+#endif
+        f();
+    else
+        g();
+";
+    assert_eq!(depth(shared_body), 1);
+
+    let nested = "\
+#ifdef UBFIX
+    if (a)
+#endif
+#ifndef BUGFIX
+    #if defined(DEBUG)
+        if (b)
+    #elif defined(REGION_JP)
+        if (c)
+    #else
+        while (d)
+    #endif
+#endif
+        f();
+";
+    assert_eq!(depth(nested), 1);
+
+    let first_true = "\
+#if 0
+    if (a)
+#elif !defined(BUGFIX)
+    if (b) while (c)
+#elif 1
+    if (d)
+#else
+    if (e)
+#endif
+    f();
+";
+    assert_eq!(depth(first_true), 2);
+
+    let paired_braces = "\
+if (a) {
+#ifndef BUGFIX
+}
+#endif
+#ifdef BUGFIX
+}
+#endif
+while (b) if (c) f();
+";
+    assert_eq!(depth(paired_braces), 2);
 }
