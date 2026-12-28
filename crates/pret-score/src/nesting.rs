@@ -65,17 +65,72 @@ impl<'ast> Visit<'ast> for Depth {
 }
 
 pub(super) fn c_depth(body: &str, tokens: &[Tok]) -> u64 {
-    // A directive in front of a statement mustn't hide it, or turn
-    // #if into a branch. As elsewhere, read both conditional variants.
     if tokens.contains(&Tok::Punct("#")) {
-        let code = body
-            .lines()
-            .filter(|line| !line.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let code = select_branches(body);
         return C(&crate::leftovers::tokens(&code, false)).statements();
     }
     C(tokens).statements()
+}
+
+// A pair of alternative headers can share a body, or even a closing
+// brace. Give the statement parser only one branch of each group.
+fn select_branches(body: &str) -> String {
+    let mut code = String::new();
+    let mut active = true;
+    let mut groups = Vec::new();
+    for line in body.lines() {
+        let Some(directive) = line.trim_start().strip_prefix('#') else {
+            if active {
+                code.push_str(line);
+                code.push('\n');
+            }
+            continue;
+        };
+        let directive = directive.trim_start();
+        let end = directive
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(directive.len());
+        let (kind, arg) = directive.split_at(end);
+        match kind {
+            "if" | "ifdef" | "ifndef" => {
+                let take = condition_enabled(arg) != (kind == "ifndef");
+                groups.push((active, take));
+                active &= take;
+            }
+            "elif" | "else" => {
+                if let Some((parent, taken)) = groups.last_mut() {
+                    let take = !*taken && (kind == "else" || condition_enabled(arg));
+                    active = *parent && take;
+                    *taken |= take;
+                }
+            }
+            "endif" => {
+                if let Some((parent, _)) = groups.pop() {
+                    active = parent;
+                }
+            }
+            _ => {}
+        }
+    }
+    code
+}
+
+// Approximate the retail US builds (no debug or optional fixes).
+// Handle simple flag tests and their conjunctions/disjunctions, without
+// expanding includes or evaluating version arithmetic.
+fn condition_enabled(arg: &str) -> bool {
+    let expr = arg.split_once('/').map_or(arg, |(code, _)| code);
+    expr.split("||").any(|or_term| {
+        or_term.split("&&").all(|term| {
+            let term = term.trim();
+            let flag = term.strip_prefix('!').unwrap_or(term).trim_start();
+            let flag = flag
+                .strip_prefix("defined")
+                .unwrap_or(flag)
+                .trim_matches([' ', '(', ')']);
+            matches!(flag, "1" | "REGION_US") != term.starts_with('!')
+        })
+    })
 }
 
 // Consume one statement at a time so a braceless body ends at the right
