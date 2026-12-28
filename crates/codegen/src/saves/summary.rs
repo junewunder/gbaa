@@ -232,6 +232,14 @@ pub struct Summary {
     /// registers of r4–r11 (bit `n - 4` for rN) it gives or reads after:
     /// [`Passing::foreign_gives`] for their own context.
     pub gives_foreign: BTreeMap<u32, u8>,
+    /// Another context's functions it calls (directly, or in an indirect
+    /// call's complete callee set), by key: the registers of r0–r3 (bit
+    /// `n` for rN) it reads after the call. They are what would be that
+    /// function's `read_after`, `passed_after` and `hidden_after` from
+    /// this caller if the function were in this context. Its own context's
+    /// summaries can't see this caller, so the shapes merge these into
+    /// its demand (`native::shape`; unit `native/lift-returns-cross-context`).
+    pub read_foreign: BTreeMap<u32, u8>,
     pub undefined_reads: BTreeMap<(u32, u8), Option<u32>>,
     /// The holes of entry values of r4–r11 returned in r0–r3, by the
     /// register they're in: holes where a caller's own instruction reads
@@ -1549,6 +1557,7 @@ pub fn summarize_passing(
                 .get(&k)
                 .map(|s| s.gives_foreign.clone())
                 .unwrap_or_default(),
+            read_foreign: BTreeMap::new(),
             undefined_reads: sum.undefined.clone(),
             entry_returns: returned,
             // (A run cut short may have returns it didn't see.)
@@ -1645,9 +1654,17 @@ pub fn summarize_passing(
             }
         }
     }
-    for (c, r) in hidden.into_values().flatten() {
-        if let Some(s) = sums.get_mut(&c) {
-            s.hidden_after |= 1 << r;
+    // A callee of another context's has no summary here: what its
+    // caller reads after it goes in the caller's
+    // [`Summary::read_foreign`], for the shapes.
+    let mut foreign: Vec<(u32, u32, u8)> = Vec::new();
+    for (caller, h) in hidden {
+        for (c, r) in h {
+            if let Some(s) = sums.get_mut(&c) {
+                s.hidden_after |= 1 << r;
+            } else {
+                foreign.push((caller, c, r));
+            }
         }
     }
     for (caller, u) in used {
@@ -1660,7 +1677,16 @@ pub fn summarize_passing(
                     s.passed_after |= 1 << r;
                     s.passed_by.entry(r).or_insert((caller, cause));
                 }
+            } else {
+                foreign.push((caller, c, r));
             }
+        }
+    }
+    for (caller, c, r) in foreign {
+        if r < 4
+            && let Some(s) = sums.get_mut(&caller)
+        {
+            *s.read_foreign.entry(c).or_default() |= 1 << r;
         }
     }
     // A value a caller returns unread is read where its callers read it,
