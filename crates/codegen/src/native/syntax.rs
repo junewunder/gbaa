@@ -11,9 +11,41 @@ pub(super) enum Tok {
     Punct(u8),
 }
 
-/// `text`'s tokens: words and punctuation, but strings, char literals,
-/// labels and comments. `None` where it can't tell (an unclosed string).
-fn tokens(text: &str) -> Option<Vec<(Tok, usize)>> {
+mod flow;
+pub(super) use flow::Flow;
+
+#[derive(PartialEq, Eq)]
+enum Mode {
+    Syntax,
+    Flow,
+    // The unread metric historically sees words in block comments and labels.
+    Measure,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum T {
+    Word,
+    Label,
+    Byte(u8),
+    P(&'static str),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Tk {
+    t: T,
+    s: usize,
+    e: usize,
+}
+
+const PUNCT: [&str; 23] = [
+    "<<=", ">>=", "..=", "==", "!=", "<=", ">=", "=>", "+=", "-=", "*=", "/=", "%=", "^=", "&=",
+    "|=", "<<", ">>", "&&", "||", "..", "::", "->",
+];
+const SINGLE: &str = "{}()[];,:.=+-*/%&|^!~<>?#@$";
+
+/// `text`'s tokens: words (numbers too), labels and punctuation, but
+/// strings, char literals and comments. `None` where it can't tell.
+fn scan(text: &str, mode: Mode) -> Option<Vec<Tk>> {
     let b = text.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let mut out = Vec::new();
@@ -31,10 +63,9 @@ fn tokens(text: &str) -> Option<Vec<(Tok, usize)>> {
             i += 1;
         } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
             i = text[i..].find('\n').map_or(b.len(), |n| i + n);
-        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+        } else if mode != Mode::Measure && c == b'/' && b.get(i + 1) == Some(&b'*') {
             i = text[i + 2..].find("*/").map(|n| i + 2 + n + 2)?;
-        } else if c == b'\'' {
-            // A char literal (`'a'`, `'\n'`), else a label (`'b3`).
+        } else if mode != Mode::Measure && c == b'\'' {
             if b.get(i + 1) == Some(&b'\\') {
                 i += 2;
                 while i < b.len() && b[i] != b'\'' {
@@ -44,25 +75,71 @@ fn tokens(text: &str) -> Option<Vec<(Tok, usize)>> {
             } else if b.get(i + 2) == Some(&b'\'') {
                 i += 3;
             } else {
+                let s = i;
                 i += 1;
                 while i < b.len() && word(b[i]) {
                     i += 1;
                 }
+                out.push(Tk {
+                    t: T::Label,
+                    s,
+                    e: i,
+                });
             }
         } else if word(c) {
             let s = i;
             while i < b.len() && word(b[i]) {
                 i += 1;
             }
-            out.push((Tok::Word(s, i), s));
+            out.push(Tk {
+                t: T::Word,
+                s,
+                e: i,
+            });
+        } else if c.is_ascii_whitespace() {
+            i += 1;
+        } else if mode != Mode::Flow {
+            out.push(Tk {
+                t: T::Byte(c),
+                s: i,
+                e: i + 1,
+            });
+            i += 1;
+        } else if let Some(p) = PUNCT.iter().find(|p| text[i..].starts_with(**p)) {
+            out.push(Tk {
+                t: T::P(p),
+                s: i,
+                e: i + p.len(),
+            });
+            i += p.len();
         } else {
-            if !c.is_ascii_whitespace() {
-                out.push((Tok::Punct(c), i));
-            }
+            let p = SINGLE.find(c as char)?;
+            out.push(Tk {
+                t: T::P(&SINGLE[p..p + 1]),
+                s: i,
+                e: i + 1,
+            });
             i += 1;
         }
     }
     Some(out)
+}
+
+fn tokens(text: &str) -> Option<Vec<(Tok, usize)>> {
+    Some(
+        scan(text, Mode::Syntax)?
+            .into_iter()
+            .filter_map(|leaf| {
+                let tok = match leaf.t {
+                    T::Word => Tok::Word(leaf.s, leaf.e),
+                    T::Byte(c) => Tok::Punct(c),
+                    T::Label => return None,
+                    T::P(_) => unreachable!(),
+                };
+                Some((tok, leaf.s))
+            })
+            .collect(),
+    )
 }
 
 /// The tokens of one function's text with what the edits need: each
@@ -126,7 +203,50 @@ impl<'a> Tree<'a> {
     }
 
     pub(super) fn declarations(&self) -> impl Iterator<Item = Let> + '_ {
-        (0..self.toks.len()).filter_map(|i| let_at(self, i))
+        (0..self.toks.len()).filter_map(|i| {
+            if self.word(i) != Some("let") {
+                return None;
+            }
+            match self.statement(i)? {
+                Stmt::Let(l) => Some(l),
+                _ => None,
+            }
+        })
+    }
+
+    /// Statements are projected on demand. A branch exposes just its
+    /// condition here. Its arms live in child blocks, never in the range
+    /// evaluated unconditionally by this statement.
+    pub(super) fn statement(&self, at: usize) -> Option<Stmt> {
+        if self.word(at) == Some("let") {
+            return let_at(self, at).map(Stmt::Let);
+        }
+        let assigned = self.word(at).is_some()
+            && self.punct(at + 1, b'=')
+            && !self.punct(at + 2, b'=')
+            && !self.punct(at + 2, b'>');
+        let first = if assigned { at + 2 } else { at };
+        if !assigned && matches!(self.word(first), Some("if" | "match")) {
+            let mut past = first + 1;
+            while past < self.toks.len() && !self.punct(past, b'{') {
+                if self.punct(past, b';') || self.punct(past, b'}') {
+                    return None;
+                }
+                past = self.close(past).unwrap_or(past) + 1;
+            }
+            self.close(past)?;
+            return Some(Stmt::Branch(Expr {
+                first: first + 1,
+                past,
+            }));
+        }
+        let past = self.stmt_end(first)?;
+        let rhs = Expr { first, past };
+        Some(if assigned {
+            Stmt::Assign { target: at, rhs }
+        } else {
+            Stmt::Eval(rhs)
+        })
     }
 
     pub(super) fn word(&self, i: usize) -> Option<&'a str> {
@@ -410,5 +530,87 @@ impl Let {
 impl Expr {
     pub(super) fn bytes(self, tree: &Tree) -> (usize, usize) {
         (tree.toks[self.first].1, tree.toks[self.past].1)
+    }
+}
+
+/// Binding and reference events for a fragment (possibly unbalanced).
+/// The metric counts any occurrence of a bound word, even an assignment.
+pub(super) enum NameEvent<'a> {
+    Open,
+    Close,
+    Word(&'a str, bool),
+}
+pub(super) fn name_events(text: &str) -> impl Iterator<Item = NameEvent<'_>> {
+    let mut after_let = false;
+    scan(text, Mode::Measure)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(move |leaf| {
+            let event = match leaf.t {
+                T::Byte(b'{') => NameEvent::Open,
+                T::Byte(b'}') => NameEvent::Close,
+                T::Word => {
+                    let w = &text[leaf.s..leaf.e];
+                    match w {
+                        "let" => {
+                            after_let = true;
+                            return None;
+                        }
+                        "mut" if after_let => return None,
+                        _ if w.as_bytes()[0].is_ascii_digit() => return None,
+                        _ => NameEvent::Word(
+                            w,
+                            after_let && text[leaf.e..].trim_start().starts_with([':', '=']),
+                        ),
+                    }
+                }
+                _ => {
+                    after_let = false;
+                    return None;
+                }
+            };
+            after_let = false;
+            Some(event)
+        })
+}
+
+pub(super) enum Stmt {
+    Let(Let),
+    Assign { target: usize, rhs: Expr },
+    Branch(Expr),
+    Eval(Expr),
+}
+impl Stmt {
+    pub(super) fn value(&self) -> Expr {
+        match self {
+            Self::Let(l) => l.initializer(),
+            Self::Assign { rhs, .. } | Self::Branch(rhs) | Self::Eval(rhs) => *rhs,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_and_writes_follow_groups() {
+        let tree = Tree::new("fn f() { let mut n: [u32; 2] = [0,0]; [n, x] = pair(); a[n] = 1; for i in 0..n { h(o.n); } }").unwrap();
+        let l = tree.declarations().next().unwrap();
+        let sites = uses(&tree, &l, scope(&tree, &l).unwrap()).unwrap();
+        assert_eq!(
+            sites.iter().map(|&i| tree.written(i)).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+    }
+
+    #[test]
+    fn pattern_binders_block_substitution() {
+        for body in ["h(|x| x);", "if let Some(x) = next() { h(x); }"] {
+            let text = format!("fn f() {{ let x = 1; {body} }}");
+            let t = Tree::new(&text).unwrap();
+            let l = t.declarations().next().unwrap();
+            assert!(scope(&t, &l).and_then(|s| uses(&t, &l, s)).is_none());
+        }
     }
 }

@@ -186,10 +186,14 @@ fn decl_edit(t: &Tree, l: &Let, frozen: &dyn Fn(usize, usize) -> bool) -> Option
     // nothing reads where it was a write).
     let &first = us.first().filter(|_| us.len() > 1)?;
     // A statement of its own, `x = v`, `v` not reading x.
-    if !(t.starts_stmt(first) && t.punct(first + 1, b'=') && !t.punct(first + 2, b'=')) {
+    if !t.starts_stmt(first) {
         return None;
     }
-    let end = t.stmt_end(first + 1)?;
+    let statement = t.statement(first)?;
+    let super::syntax::Stmt::Assign { target, .. } = statement else {
+        return None;
+    };
+    let end = statement.value().past;
     if !t.punct(end, b';') || us.iter().any(|&k| k > first && k < end) {
         return None;
     }
@@ -198,7 +202,7 @@ fn decl_edit(t: &Tree, l: &Let, frozen: &dyn Fn(usize, usize) -> bool) -> Option
     if t.block[first] != block {
         return None;
     }
-    let (ws, we) = t.span(first);
+    let (ws, we) = t.span(target);
     if frozen(ds, de) || frozen(ws, we) {
         return None;
     }

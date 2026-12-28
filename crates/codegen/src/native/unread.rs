@@ -113,7 +113,7 @@ pub fn read_lets(lets: &str, body: &str) -> String {
 fn free(t: &str) -> std::collections::HashSet<&str> {
     let mut scopes: Vec<Vec<&str>> = vec![Vec::new()];
     let mut out = std::collections::HashSet::new();
-    for tok in tokens(t) {
+    for tok in name_events(t) {
         match tok {
             Tok::Open => scopes.push(Vec::new()),
             Tok::Close => {
@@ -132,72 +132,7 @@ fn free(t: &str) -> std::collections::HashSet<&str> {
     out
 }
 
-/// A token of Rust source as these measures read it.
-enum Tok<'a> {
-    Open,
-    Close,
-    /// A name, and whether a `let` binds it here.
-    Word(&'a str, bool),
-}
-
-/// The braces and names of `f`, strings, comments and numbers left out.
-fn tokens(f: &str) -> Vec<Tok<'_>> {
-    let b = f.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    let mut after_let = false;
-    while i < b.len() {
-        let c = b[i];
-        match c {
-            b'"' => {
-                i += 1;
-                while i < b.len() && b[i] != b'"' {
-                    i += 1 + usize::from(b[i] == b'\\');
-                }
-                i += 1;
-                after_let = false;
-                continue;
-            }
-            b'/' if b.get(i + 1) == Some(&b'/') => {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            b'{' => out.push(Tok::Open),
-            b'}' => out.push(Tok::Close),
-            _ => {}
-        }
-        if is_word(c) && (i == 0 || !is_word(b[i - 1])) {
-            let s = i;
-            while i < b.len() && is_word(b[i]) {
-                i += 1;
-            }
-            let w = &f[s..i];
-            // A number or a literal's suffix isn't a name.
-            if b[s].is_ascii_digit() {
-                continue;
-            }
-            match w {
-                "let" => after_let = true,
-                "mut" if after_let => {}
-                _ => {
-                    // `let NAME:` or `let NAME =`, not a pattern.
-                    let rest = f[i..].trim_start();
-                    let binds = after_let && (rest.starts_with(':') || rest.starts_with('='));
-                    after_let = false;
-                    out.push(Tok::Word(w, binds));
-                }
-            }
-            continue;
-        }
-        if !c.is_ascii_whitespace() {
-            after_let = false;
-        }
-        i += 1;
-    }
-    out
-}
+use super::syntax::{NameEvent as Tok, name_events};
 
 /// Each function's text: from a line whose first word (after `pub`) is
 /// `fn` to the next such line.
@@ -240,7 +175,7 @@ pub fn unread_at(f: &str) -> Vec<usize> {
     let unread = |scope: Vec<(&str, usize, bool)>, out: &mut Vec<usize>| {
         out.extend(scope.into_iter().filter(|l| !l.2).map(|l| l.1));
     };
-    for tok in tokens(f) {
+    for tok in name_events(f) {
         match tok {
             Tok::Open => scopes.push(Vec::new()),
             Tok::Close => {

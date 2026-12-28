@@ -6337,18 +6337,7 @@ impl FnPrinter<'_, '_> {
                 writeln!(s, "{l}").unwrap();
             }
             s.push_str("}\n\n");
-            self.frame_gone(&mut s, head, sum);
-            let e = self.entries(&s[head..], &ty);
-            s.insert_str(head, &e);
-            let doubt = self.name_locals(&mut s, head, e.len());
-            self.fold_param_copies(&mut s, head);
-            self.name_values(&mut s, head, doubt);
-            self.bind_refs(&mut s, head);
-            self.sign_values(&mut s, head);
-            self.drop_sums(&mut s, head);
-            self.arm_values(&mut s, head);
-            self.collapse(&mut s, head);
-            return s;
+            return self.finish(s, head, sum, &ty);
         }
         self.soft.fns_match += 1;
         self.soft.blocks_match += order.len();
@@ -6387,8 +6376,15 @@ impl FnPrinter<'_, '_> {
             }
             s.push_str("            _ => unreachable!(),\n        }\n    }\n}\n\n");
         }
+        self.finish(s, head, sum, &ty)
+    }
+
+    /// Both the structured and dispatch-loop bodies have the same late
+    /// edits. Keep their order here, including the entry tracking shared
+    /// by the plain and extended versions of the function.
+    fn finish(&mut self, mut s: String, head: usize, sum: Option<&Summary>, ty: &str) -> String {
         self.frame_gone(&mut s, head, sum);
-        let e = self.entries(&s[head..], &ty);
+        let e = self.entries(&s[head..], ty);
         s.insert_str(head, &e);
         let doubt = self.name_locals(&mut s, head, e.len());
         self.fold_param_copies(&mut s, head);
