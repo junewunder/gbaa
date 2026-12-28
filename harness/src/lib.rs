@@ -8,7 +8,7 @@ pub mod lookup;
 pub mod memory;
 
 use serde::{Deserialize, Serialize};
-use wf::{Check, Run, RunCheck, SignedDuration};
+use wf::{Check, MustRunTests, Run, RunCheck, SignedDuration};
 
 pub const GIB: u64 = 1 << 30;
 
@@ -130,6 +130,7 @@ pub fn check(name: &str, command: &[&str], minutes: i64, memory_gib: u64) -> Run
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::Never,
     }
 }
 
@@ -167,6 +168,7 @@ pub fn crate_checks(crates: &[String]) -> Vec<RunCheck> {
         },
         RunCheck {
             command: locked(&["test", "-q"], crates),
+            must_run_tests: MustRunTests::Always,
             ..check("tests", &[], 30, 8)
         },
     ]
@@ -272,7 +274,7 @@ pub fn pret_score_ci() -> RunCheck {
 /// of taking it from them: the two lifts, the merge gate, both native
 /// routes, the pret-score gate on Emerald holding, and the pret-score
 /// measure.
-pub fn owner_jobs(roms: &Path) -> Vec<Run> {
+pub fn operator_jobs(roms: &Path) -> Vec<Run> {
     let mut jobs: Vec<Run> = [Game::Emerald, Game::Metroid]
         .into_iter()
         .map(|game| lift_job(game, roms))
@@ -431,8 +433,8 @@ mod tests {
     }
 
     #[test]
-    fn owner_jobs_are_the_heavy_commands_by_their_lane_names() {
-        let jobs = owner_jobs(Path::new("/roms"));
+    fn operator_jobs_are_the_heavy_commands_by_their_lane_names() {
+        let jobs = operator_jobs(Path::new("/roms"));
         let names: Vec<&str> = jobs.iter().map(|job| job.name.as_str()).collect();
         assert_eq!(
             names,

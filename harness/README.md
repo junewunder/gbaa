@@ -15,7 +15,12 @@ That writes `~/.local/bin/gbaa`, a shim that builds and runs the factory
 from whichever checkout you stand in (main or a worktree), so it is never
 stale. `.mcp.json` (written by `gbaa mcp --install`; commit it when it
 changes) serves the factory's `wf` tools to every session started in the
-repo, and `gbaa status` says when it is out of date.
+repo, and `gbaa status` says when it is out of date. The same install
+generates `harness/mcp.sh`, `harness/hook.sh` and the project hook files for
+Claude Code and Codex. Regenerate these together on a wf update. The
+hooks remind a resumed session which work it holds, report finished
+jobs and failures hidden by a pipe, and warn when tools are missing.
+Existing sessions pick up the new server when restarted.
 
 - `gbaa up --lanes N --until 07:30` starts a run: lanes kept up by a user
   service. `gbaa down` stops it.
@@ -89,7 +94,11 @@ The gate runs fmt, clippy and tests for the unit's crates, `gbaa
 lift-metrics` when codegen changes, Metroid's route (`gbaa native-route
 metroid`), `gbaa pret-gate`, then Emerald's route. The pull request's
 gate runs `gbaa check` and `gbaa pret-gate` on every head the factory
-pushes, and the factory merges it (rebase) once they pass.
+pushes. After the gate and review pass the factory posts the
+`gbaa/factory` commit status on that head. The factory uses rebase to merge.
+Only trusted labels admit work. Issue text and comments are checked for
+push access, including the last editor. An untrusted body stops the attempt
+and untrusted comments are omitted.
 
 A readability rule targets one construct. Pick the corresponding kind
 for `fall` and name an Emerald example and a case to leave alone. The
@@ -117,7 +126,58 @@ from, not the work tree's. A unit that changes `src/commands.rs` is
 therefore checked with main's version of those commands, until it lands
 and the run moves onto a new build.
 
+## Play and investigate
+
+`gbaa play games` lists configured games and starts. The session tool
+`play` takes the same arguments as a JSON array, one string per argument.
+For example, pass `{"args":["go","walk","--keys","down:40"]}` after starting
+the playthrough. Pass an empty array for help.
+
+The checkout supplies the interpreter. ROMs come from `$GBAA_ROMS` and
+saves and source maps from `$GBAA_DATA`. See [games.toml](../crates/play/games.toml).
+Reset and scripted starts work without saved progress. Named fields and function tracing need
+a matching map. Metroid stays held out.
+
+To find code that runs when moving, play two branches from the same point.
+
+```bash
+gbaa play start walk emerald rustboro
+gbaa play go walk --keys wait:40
+gbaa play go walk --from 0 --keys down:40 --writes 'gSaveBlock1Ptr->pos.y'
+gbaa play code walk --step 2 --not 1
+gbaa play ask walk --step 2 --calls PlayerStep --look 3
+```
+
+Each step keeps its inputs, state and pictures under ignored `out/play/NAME/`.
+Use a new name for a new run. `ask` replays a step without advancing it.
+`compare` replays a branch against mGBA. It checks every hash, allows
+eight frames of drift, then samples up to 200 unmatched frames for a
+pixel comparison with one level of tolerance per color channel. It
+reports unresolved frames. This is a diagnostic, not a route gate.
+`route` prints draft TOML for reset-based runs. Review every difference
+before using it. Keep game output and private paths out of git.
+
+## Audio
+
+`gbaa audio-check ROM [FRAMES]` builds the exact-timing recompiler and
+compares its FIFO output, hashes, drops and sample counts with the
+interpreter. `gbaa mgba-audio-diff ROM FRAMES [STATE]` compares FIFO
+and PSG dumps byte for byte. A shared mGBA state avoids boot drift.
+A mismatch reports the first record and nearby swaps or a window of
+stereo samples. The just recipes call these same commands.
+
+`gbaa audio-suite` runs the square, wave/noise and Direct Sound programs
+from `just agb-tests` against mGBA after the first VBlank. Select one with
+`gbaa audio-suite psg-square`. Direct Sound uses a 1024-cycle period, so
+its frame counts alternate. Use the suite for it. The separate
+`audio-check` requires a whole number of samples per frame.
+
 ## Sessions
+
+In a checkout, wf scopes fmt, clippy and tests to changes under `crates/`
+and the root Cargo files. Changes under `harness/` select `harness-tests`
+for its separate workspace. Runtime sound, desktop capture and harness
+audio changes also select `audio-suite`.
 
 Every session gets `src/rules.md` as ground rules, and the lookups
 `lifted_function`, `lift_grep`, `rust_item`, `lift_bars`, `names`,
@@ -130,7 +190,7 @@ the unit's checks and lifts.
 
 A session june starts in the repo works in june's own checkout. Its `start_job`
 runs the heavy commands as jobs that wait for memory beside the lanes'
-(`owner_jobs` in `src/lib.rs`: both lifts, `check`, both routes,
+(`operator_jobs` in `src/lib.rs`: both lifts, `check`, both routes,
 `pret-gate` with Emerald holding, `pret-score`), and `take` works a unit from
 that session in the unit's own work tree under `.wf/`, as a lane would, under
 the same gate and landing as a lane's; june's checkout keeps its branch and

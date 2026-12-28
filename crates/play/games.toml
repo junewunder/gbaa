@@ -1,0 +1,96 @@
+# The games `gbaa-play` opens by name, and where a playthrough can start.
+#   rom    the ROM's file name in $GBAA_ROMS (default ~/ROMs/gba)
+#   names  its source map in $GBAA_DATA/names, if it has one
+#   held_out  why a session gets no names, functions or writers from it
+#
+# [[game.start]]: a place to start besides `reset`.
+#   save   a cartridge save, under $GBAA_DATA
+#   state  an mGBA state (raw, as mgba-dump writes), under $GBAA_DATA
+#   keys   pressed first (src/keys.rs)
+#   until  then run on until this holds (src/expr.rs)
+#   max    frames to wait for it (default 1200)
+#   then   and pressed after that, such as a wait for a scene to fade in
+
+[[game]]
+name = "emerald"
+rom = "Pokemon - Emerald Version.gba"
+names = "pokeemerald.toml"
+
+# A new game's first steps: the player is called AAAAAAA.
+[[game.start]]
+name = "truck"
+keys = "wait:299 start wait:599 a wait:199 a*260"
+until = "gMain.callback2 == CB2_Overworld"
+then = "wait:400"
+
+[[game.start]]
+name = "oldale"
+save = "saves/emerald/story/01-oldale-pokedex.sav"
+keys = "wait:299 start wait:119 start wait:119 a*40"
+until = "gMain.callback2 == CB2_Overworld"
+then = "wait:120"
+
+[[game.start]]
+name = "rustboro"
+save = "saves/emerald/story/02-rustboro-badge1.sav"
+keys = "wait:299 start wait:119 start wait:119 a*40"
+until = "gMain.callback2 == CB2_Overworld"
+then = "wait:120"
+
+[[game.start]]
+name = "mauville"
+save = "saves/emerald/story/04-mauville-badge3.sav"
+keys = "wait:299 start wait:119 start wait:119 a*40"
+until = "gMain.callback2 == CB2_Overworld"
+then = "wait:120"
+
+[[game.start]]
+name = "fortree"
+save = "saves/emerald/story/07-fortree-badge6.sav"
+keys = "wait:299 start wait:119 start wait:119 a*40"
+until = "gMain.callback2 == CB2_Overworld"
+then = "wait:120"
+
+[[game.start]]
+name = "league"
+save = "saves/emerald/story/11-league-before-e4.sav"
+keys = "wait:299 start wait:119 start wait:119 a*40"
+until = "gMain.callback2 == CB2_Overworld"
+then = "wait:120"
+
+[[game.start]]
+name = "frontier"
+save = "saves/emerald/story/12-frontier-postgame.sav"
+keys = "wait:299 start wait:119 start wait:119 a*40"
+until = "gMain.callback2 == CB2_Overworld"
+then = "wait:120"
+
+[[game]]
+name = "kirby-mirror"
+rom = "Kirby & The Amazing Mirror.gba"
+names = "katam.toml"
+
+# Kirby on the first bridge, past the opening, with the buttons his.
+[[game.start]]
+name = "bridge"
+keys = "wait:399 start wait:299 start wait:99 a wait:149 a wait:149 a wait:199 a wait:199 a wait:300"
+
+[[game]]
+name = "minish-cap"
+rom = "Legend of Zelda, The - The Minish Cap (USA).gba"
+names = "tmc.toml"
+
+[[game]]
+name = "rogue"
+rom = "Emerald Rogue.gba"
+names = "pokeemerald-rogue.toml"
+
+[[game]]
+name = "warioware"
+rom = "WarioWare, Inc. - Mega Microgame$!.gba"
+names = "warioware-inc-mega-microgame-library.toml"
+
+[[game]]
+name = "metroid"
+rom = "Metroid - Zero Mission (USA).gba"
+held_out = "Metroid is held out of the readable work (docs/factory.md, Goal): play it and look, but its names and functions stay unread"

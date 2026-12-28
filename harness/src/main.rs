@@ -1,3 +1,5 @@
+mod audio;
+mod play;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -5,15 +7,17 @@ use gbaa_factory::commands::{self, Done, Failed, Repo};
 use gbaa_factory::lookup;
 use gbaa_factory::{
     GATE_HEADING, Game, c_function, data_dir, landing_checks, lift_job, lifted_function,
-    owner_jobs, pret_score_ci, read_sources, refuse_held_out, roms_dir, rule_in_issue, unit_checks,
+    operator_jobs, pret_score_ci, read_sources, refuse_held_out, roms_dir, rule_in_issue,
+    unit_checks,
 };
+use serde::{Deserialize, Serialize};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command as Cli};
 use wf::{
-    Ask, Check, Checkout, ClaudeCode, Cx, Factory, Findings, Gh, Hand, IssueQueue, IssueRef,
-    Judged, LabelFilter, LaneKind, MergeMethod, Merges, NewUnit, Outcome, PermissionMode,
-    PreviousAttempt, PreviousRefusal, PullRequest, Rebase, Refusal, ReviewAsk, Reviewed, Said,
-    SessionTool, SignedDuration, Stop, TakeFailed, Took, ToolFn, Unit, UnitState, Value, Verdict,
-    json,
+    Ask, BaseMoved, Check, Checkout, ClaudeCode, Cx, Factory, Findings, Gh, Hand, IssueQueue,
+    IssueRef, Judged, LabelFilter, LabelsFrom, LaneKind, MergeMethod, Merges, NewUnit, Outcome,
+    PermissionMode, PreviousAttempt, PreviousRefusal, PullRequest, Rebase, Refusal, ReviewAsk,
+    Reviewed, RunCheck, Said, SessionTool, SignedDuration, Stop, TakeFailed, Took, ToolFn, Unit,
+    UnitState, Value, Verdict, WordsFrom, json,
 };
 
 const RULES: &str = include_str!("rules.md");
@@ -33,33 +37,23 @@ const READY: &str = "wf-ready";
 const QUEUE: IssueQueue = IssueQueue {
     label: READY,
     kind: CHANGE,
-    repository: origin_repo,
+    repository: wf::github_repository,
     prerequisites: None,
+    holds: None,
 };
 
-fn origin_repo(root: &Path) -> Result<String, String> {
-    let origin = Command::new("git")
-        .current_dir(root)
-        .args(["remote", "get-url", "origin"])
-        .output()
-        .map_err(|error| format!("git remote get-url origin: {error}"))?;
-    github_repo(&String::from_utf8_lossy(&origin.stdout))
-        .map(str::to_owned)
-        .ok_or_else(|| String::from("origin is not a GitHub repository's SSH or HTTPS URL"))
-}
+/// The commit status the factory posts on a head whose checks and review
+/// passed. gbaa has no CI, so without it no pull request ever merges.
+const STATUS: &str = "gbaa/factory";
 
-fn github_repo(origin: &str) -> Option<&str> {
-    let path = [
-        "git@github.com:",
-        "https://github.com/",
-        "ssh://git@github.com/",
-    ]
-    .into_iter()
-    .find_map(|prefix| origin.trim().strip_prefix(prefix))?
-    .trim_end_matches('/');
-    let repo = path.strip_suffix(".git").unwrap_or(path);
-    let (owner, name) = repo.split_once('/')?;
-    (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then_some(repo)
+/// The repo is public: only people who can push have their words read by a
+/// session, and only their label admits an issue.
+fn github() -> Gh {
+    Gh {
+        words_from: WordsFrom::WhoCanPush,
+        labels_from: LabelsFrom::WhoMayApprove,
+        ..Gh::on(wf::SystemClock)
+    }
 }
 
 /// A lane takes the nightly measure first, from wf's own queue (the only
@@ -76,7 +70,11 @@ fn main() -> ExitCode {
     let model = std::env::var("GBAA_FACTORY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
     let mut factory = Factory::new("gbaa")
         .built_from("harness/Cargo.toml", env!("CARGO_BIN_NAME"))
-        .gh(Gh::default())
+        .gh(github())
+        .tells_a_session_what_it_still_holds()
+        .tells_a_session_when_its_job_ended()
+        .tells_a_session_of_a_failure_a_pipe_hid()
+        .tells_the_person_when_tools_are_missing()
         // The first kind is what `up --lanes N` runs; the issue lane beside
         // it is there for `status`'s listing of the issues and their holds.
         .lane("work", take_work)
@@ -104,6 +102,7 @@ fn main() -> ExitCode {
         .env("PATH", &path_with_this_binary())
         .prepare(link_in)
         .ground_rules(RULES)
+        .tool(play::tool())
         .tool(SessionTool {
             name: String::from("lifted_function"),
             description: String::from(
@@ -218,13 +217,54 @@ fn main() -> ExitCode {
             }),
             call: ToolFn::Anywhere(names),
         });
-    for job in owner_jobs(&roms_dir()) {
-        factory = factory.owner_job(job);
+    for check in gbaa_factory::crate_checks(&[]) {
+        factory = factory.operator_check(
+            wf::OperatorCheck::from(check)
+                .covers(["crates/**", "Cargo.toml", "Cargo.lock"])
+                .expect("workspace paths"),
+        );
+    }
+    let mut harness = gbaa_factory::check(
+        "harness-tests",
+        &[
+            "scripts/build-lock",
+            "cargo",
+            "test",
+            "-q",
+            "--manifest-path",
+            "harness/Cargo.toml",
+        ],
+        30,
+        8,
+    );
+    harness.must_run_tests = wf::MustRunTests::Always;
+    factory = factory.operator_check(
+        wf::OperatorCheck::from(harness)
+            .covers(["harness/**"])
+            .expect("harness paths"),
+    );
+    factory = factory.operator_check(
+        wf::OperatorCheck::from(gbaa_factory::check(
+            "audio-suite",
+            &["gbaa", "audio-suite"],
+            20,
+            8,
+        ))
+        .covers([
+            "crates/runtime/src/sound.rs",
+            "crates/runtime/src/sound/**",
+            "crates/desktop/src/capture.rs",
+            "harness/src/audio.rs",
+        ])
+        .expect("sound paths"),
+    );
+    for job in operator_jobs(&roms_dir()) {
+        factory = factory.operator_job(job);
     }
     for (command, run) in own_commands() {
         factory = factory.command(command, run);
     }
-    factory.main()
+    factory.main(wf::revision!())
 }
 
 /// PATH with this binary's folder first, for the checks, jobs and sessions
@@ -254,11 +294,63 @@ fn passed_on(help: &'static str) -> Arg {
 
 type OwnRun = fn(&ArgMatches, &mut Hand<'_>) -> wf::anyhow::Result<()>;
 
-/// gbaa's own commands (gbaa_factory::commands): what the factory's checks
-/// and jobs run, and june can run by hand, each the justfile recipe of the
-/// same name without just.
+fn audio_command(mgba: bool) -> Cli {
+    let path = wf::clap::value_parser!(PathBuf);
+    let frames = Arg::new("frames").value_parser(wf::clap::value_parser!(usize));
+    if mgba {
+        Cli::new("mgba-audio-diff")
+            .about("Compare FIFO and PSG samples with mGBA, optionally from a state")
+            .arg(Arg::new("rom").required(true).value_parser(path.clone()))
+            .arg(frames.required(true))
+            .arg(Arg::new("state").value_parser(path))
+    } else {
+        Cli::new("audio-check")
+            .about("Recompile a ROM and check its sound against the interpreter")
+            .arg(Arg::new("rom").required(true).value_parser(path))
+            .arg(frames.default_value("600"))
+    }
+}
+
+fn audio_run(mgba: bool, matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
+    let rom = from_here(matches.get_one::<PathBuf>("rom").expect("required"));
+    let frames = *matches
+        .get_one::<usize>("frames")
+        .expect("required or default");
+    let state = if mgba {
+        matches.get_one::<PathBuf>("state").map(|p| from_here(p))
+    } else {
+        None
+    };
+    finish(
+        if mgba {
+            "mgba-audio-diff"
+        } else {
+            "audio-check"
+        },
+        audio::check(&repo(hand)?, &rom, frames, mgba, state.as_deref()),
+    )
+}
+
 fn own_commands() -> Vec<(Cli, OwnRun)> {
     vec![
+        (
+            Cli::new("audio-suite")
+                .about("Compare the agb sound programs with mGBA from the first VBlank")
+                .arg(Arg::new("program").value_parser(["psg-square","psg-wave-noise","direct-sound"]))
+                .arg(Arg::new("frames").requires("program").value_parser(wf::clap::value_parser!(usize))),
+            |m,hand| finish("audio-suite",audio::suite(&repo(hand)?,m.get_one::<String>("program").map(String::as_str),m.get_one::<usize>("frames").copied())),
+        ),
+        (audio_command(true), |m, hand| audio_run(true, m, hand)),
+        (audio_command(false), |m, hand| audio_run(false, m, hand)),
+        (
+            Cli::new("play").about("Play, branch, trace and replay games. Run gbaa play for usage.")
+                .disable_help_flag(true).arg(passed_on("gbaa-play arguments")),
+            |matches, hand| {
+                let output = play::run(&repo(hand)?, &os_args(matches)).map_err(wf::anyhow::Error::msg)?;
+                print!("{output}");
+                Ok(())
+            },
+        ),
         (
             Cli::new("check").about(
                 "The merge gate, as `just check`: the no_std builds, rebuildable, fmt, clippy -D warnings, the tests, then the native check (needs `just agb-tests`' ROMs). The lander runs it",
@@ -666,8 +758,9 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let at: IssueRef = unit.payload()?;
     let mut workspace = cx.workspace()?;
     // The issue as it stood when the attempt began: its card and its gate.
-    let issue: Value = cx.observe(&workspace, "issue", |tree| issue_view(&tree.path, &at))?;
-    let body = issue["body"].as_str().unwrap_or_default();
+    let gh = cx.gh().clone();
+    let issue: Issue = cx.observe(&workspace, "issue", |tree| issue_view(&gh, &tree.path, &at))?;
+    let body = issue.body.as_str();
     let rule = match rule_in_issue(body) {
         Ok(rule) => rule,
         Err(why) => {
@@ -758,6 +851,8 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             worker: None,
             continues: continues.take(),
             silent_after: None,
+            may_prove: Vec::new(),
+            asks_once_for: Vec::new(),
         };
         let (candidate, session, report) = match cx.session_until_settled(&workspace, &ask, 3)? {
             Said::Done {
@@ -783,6 +878,18 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             Verdict::Pass(checked) => {
                 match cx.review(&workspace, &candidate, &review_ask(unit))? {
                     Reviewed::Pass { .. } => {
+                        let status = Check::Run(RunCheck::posts_status(
+                            &at.repo,
+                            STATUS,
+                            "The factory's gate and review passed",
+                        ));
+                        if let Some(ended) = cx.check_reviewed(
+                            &workspace,
+                            &candidate,
+                            std::slice::from_ref(&status),
+                        )? {
+                            return Ok(ended);
+                        }
                         let pr = PullRequest {
                             title: unit.title.clone(),
                             body: format!("Closes {}\n\n{report}", at.key()),
@@ -796,9 +903,14 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                                 continues: None,
                                 ..ask.clone()
                             },
+                            review: Some(review_ask(unit)),
                             gate: landing.clone(),
+                            after_review: vec![status],
                             rounds: 3,
+                            base_moved: BaseMoved::MergesAsChecked,
                             conflict_rounds: wf::CONFLICT_ROUNDS,
+                            resolvers: Vec::new(),
+                            remarks_send_it_back: true,
                         };
                         return cx.land_by_pull_request(&workspace, checked, &pr);
                     }
@@ -806,6 +918,10 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                         feedback = format!(
                             "\n\nYour work passed the gate, and then a reviewer read the change and asks for these fixes:\n{findings}\nFix what is real, say in your report why you left any, and submit again."
                         );
+                    }
+                    // Not offered: `review_ask` leaves another_approach out.
+                    Reviewed::AnotherApproach { why, .. } => {
+                        return Ok(Outcome::HandedBack { why });
                     }
                     Reviewed::NoVerdict { why } => {
                         return Ok(Outcome::HandedBack {
@@ -860,41 +976,51 @@ fn lifts_here(tree: &Path) -> String {
 /// themselves to get it.
 const MAINS_SCORE: &str = "# Main's pret-score, before your change\n\nThe pret-score gate (`gbaa pret-gate`) prints Emerald's count at the merge-base with origin/main beside yours, from its cache by commit: don't lift main yourself to get it.\n";
 
-/// The issue's fields a unit reads: its body holds the card and the gate,
-/// its comments june's later word on it.
-fn issue_view(root: &Path, at: &IssueRef) -> Result<Value, String> {
-    let shown = Gh::default()
-        .run(
-            root,
-            &[
-                "issue",
-                "view",
-                &at.number.to_string(),
-                "--repo",
-                &at.repo,
-                "--json",
-                "number,title,body,url,comments",
-                "--jq",
-                ".comments |= map({author: .author.login, body})",
-            ],
-        )
-        .map_err(|error| format!("cannot read {}: {error}", at.key()))?;
-    serde_json::from_str(&shown).map_err(|error| format!("{}: {error}", at.key()))
+/// What a unit reads of its issue: the body holds the card and the gate,
+/// the comments june's later word on it.
+#[derive(Serialize, Deserialize)]
+struct Issue {
+    body: String,
+    comments: Vec<(String, String)>,
+}
+
+/// The issue as those who can push to the repo wrote it: a stranger's
+/// comment is left out, and a body a stranger edited last is refused.
+fn issue_view(gh: &Gh, root: &Path, at: &IssueRef) -> Result<Issue, String> {
+    let seen = issue_reading::seen(gh, root, at)?;
+    if !seen.trusted.text(&seen.answer.id) {
+        return Err(format!(
+            "{}'s text was written or last edited by an account that cannot push to the repo",
+            at.key()
+        ));
+    }
+    let comments = seen
+        .answer
+        .comments
+        .iter()
+        .filter(|said| seen.trusted.comment(&said.id))
+        .map(|said| {
+            let by = said.comment.author.clone();
+            (
+                by.unwrap_or_else(|| String::from("someone")),
+                said.comment.body.clone(),
+            )
+        })
+        .collect();
+    Ok(Issue {
+        body: seen.answer.body.clone(),
+        comments,
+    })
 }
 
 /// The issue's comments, oldest first, for the card.
-fn discussion(issue: &Value) -> String {
-    let comments = issue["comments"].as_array().cloned().unwrap_or_default();
-    if comments.is_empty() {
+fn discussion(issue: &Issue) -> String {
+    if issue.comments.is_empty() {
         return String::new();
     }
     let mut out = String::from("\n# The issue's comments\n");
-    for comment in comments {
-        out.push_str(&format!(
-            "\n{} wrote:\n\n{}\n",
-            comment["author"].as_str().unwrap_or("someone"),
-            quoted(comment["body"].as_str().unwrap_or_default().trim())
-        ));
+    for (author, body) in &issue.comments {
+        out.push_str(&format!("\n{author} wrote:\n\n{}\n", quoted(body.trim())));
     }
     out
 }
@@ -908,6 +1034,8 @@ fn review_ask(unit: &Unit) -> ReviewAsk {
         read_first: Vec::new(),
         time_limit: SignedDuration::from_mins(30),
         worker: None,
+        asks_what_else: true,
+        another_approach: None,
     }
 }
 
@@ -926,9 +1054,7 @@ fn measure(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
             format!("{} {verdict} at {}\n{tail}", one.check, one.commit)
         })
         .collect();
-    Ok(Outcome::Finished {
-        note: said.join("\n"),
-    })
+    Ok(Outcome::finished(said.join("\n")))
 }
 
 fn file_nightly_measure(hand: &mut Hand<'_>) -> Result<(), String> {
@@ -1008,7 +1134,7 @@ fn refused(previous: &PreviousRefusal) -> String {
             "\nCheck the saved work against origin/main and measure again after resolving any conflicts.",
         ),
         Refusal::Failed(findings) => {
-            feedback.push_str(&format!("\n{}", findings.output_tail));
+            feedback.push_str(&format!("\n{}", findings.output()));
         }
         _ => {}
     }
@@ -1018,6 +1144,8 @@ fn refused(previous: &PreviousRefusal) -> String {
 fn failed(findings: &Findings) -> String {
     format!(
         "\n\nYour last submit did not pass the gate: the check {} failed ({}):\n{}\nThe work tree still holds your work: fix it and submit again.",
-        findings.check, findings.why, findings.output_tail
+        findings.check,
+        findings.why,
+        findings.output()
     )
 }

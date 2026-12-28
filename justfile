@@ -1122,22 +1122,8 @@ first-frame rom frames="60" timing="exact":
 
 # DMA sound, recompiled against --interp: FIFO hashes match, no dropped sample, 280896/period samples a frame from frame 10 (docs/sound-design.md). Heavy.
 audio-check rom frames="600":
-    #!/usr/bin/env bash
-    set -eu
-    rom={{quote(join(invocation_directory(), rom))}}
-    name=$(basename "$rom" .gba | tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g')
-    out=out/"$name"
-    just recompile "$rom" "$out" --timing exact | grep -v '^  uncovered'
-    just build-recompiled "$out"
-    bin=(systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0 target/recompiled/release/gbaa-"$name")
-    for run in recompiled interp; do
-        flag=(); [ "$run" = interp ] && flag=(--interp)
-        "${bin[@]}" "$rom" --headless --timing exact --frames {{frames}} "${flag[@]}" --audio-hash \
-            --fifo-dump "$out/audio-$run.fifo" --audio-log "$out/audio-$run.log" \
-            > "$out/audio-$run.txt" 2> "$out/audio-$run.err" || { cat "$out/audio-$run.err"; exit 1; }
-        grep '^audio rate' "$out/audio-$run.err" | sed "s/^/$run: /"
-    done
-    python3 -I scripts/audio-check.py "$out"
+    {{lock}} cargo build -q --release --manifest-path harness/Cargo.toml
+    harness/target/release/gbaa audio-check {{quote(join(invocation_directory(), rom))}} {{quote(frames)}}
 
 # The audio pacing harness (gbaa-desktop --audio-pace) on a ROM's stream at -0.5%, 0 and +0.5% clock drift; fails on an underrun or a queue outside 20-100 ms.
 audio-pace rom frames="1200":
@@ -1254,24 +1240,8 @@ mgba-oracle:
 
 # Sound against mGBA: the FIFO and PSG dumps must be byte-identical. Compare from STATE, an mGBA state: from reset agb's boot runs faster in ours.
 mgba-audio-diff rom frames state="":
-    #!/usr/bin/env bash
-    set -eu
-    rom={{quote(join(invocation_directory(), rom))}}
-    name=$(basename "$rom" .gba | tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g')
-    [ -n "$name" ] || { echo "no name for $rom" >&2; exit 2; }
-    scripts/fetch-mgba.sh > /dev/null
-    {{lock}} cargo build -q --release -p mgba-dump -p desktop
-    out=out/mgba-audio-diff/"$name"
-    rm -rf "$out"
-    mkdir -p "$out"
-    args=("$rom" --frames {{frames}})
-    [ -z {{quote(state)}} ] || args+=(--state {{quote(join(invocation_directory(), state))}})
-    target/release/mgba-dump "${args[@]}" --fifo-dump "$out/mgba.fifo" --psg-dump "$out/mgba.psg" --audio-log "$out/mgba.log"
-    target/release/gbaa-desktop "${args[@]}" --headless --timing exact --fifo-dump "$out/ours.fifo" --psg-dump "$out/ours.psg" \
-        --audio-log "$out/ours.log" --audio-hash > "$out/ours.txt" 2> "$out/ours.err" || { cat "$out/ours.err"; exit 1; }
-    grep -qx 'audio dropped 0' "$out/ours.txt" || { echo "FAIL: ours dropped samples ($out/ours.txt)"; exit 1; }
-    echo -n "$name: "
-    python3 -I scripts/audio-diff.py "$out"
+    {{lock}} cargo build -q --release --manifest-path harness/Cargo.toml
+    harness/target/release/gbaa mgba-audio-diff {{quote(join(invocation_directory(), rom))}} {{quote(frames)}} {{ if state == "" { "" } else { quote(join(invocation_directory(), state)) } }}
 
 # Loudness against mGBA over frames FROM-TO (`loudness`): peak, RMS, LUFS. WAVs in out/audio-loudness/<name>/.
 audio-loudness rom from to input="":
@@ -1302,27 +1272,13 @@ mgba-dump-tas *args:
 
 # The PSG square channels' check: `mgba-audio-diff` on agb/psg-square from mGBA's state after frame 1. The last V-blank must lie in the first half of a 1024-cycle sampling period (119 does), or ours ends one PSG sample later.
 psg-square frames="119":
-    #!/usr/bin/env bash
-    set -eu
-    rom={{quote(gbaa_data / "agb/psg-square.gba")}}
-    [ -e "$rom" ] || { echo "no $rom: run just agb-tests" >&2; exit 2; }
-    scripts/fetch-mgba.sh > /dev/null
-    {{lock}} cargo build -q --release -p mgba-dump
-    mkdir -p out/psg-square
-    target/release/mgba-dump "$rom" --frames 1 --save-state out/psg-square/frame1.ss
-    just mgba-audio-diff "$rom" {{frames}} out/psg-square/frame1.ss
+    {{lock}} cargo build -q --release --manifest-path harness/Cargo.toml
+    harness/target/release/gbaa audio-suite psg-square {{quote(frames)}}
 
 # The PSG wave and noise channels' check: as `just psg-square`, on agb/psg-wave-noise.
 psg-wave-noise frames="119":
-    #!/usr/bin/env bash
-    set -eu
-    rom={{quote(gbaa_data / "agb/psg-wave-noise.gba")}}
-    [ -e "$rom" ] || { echo "no $rom: run just agb-tests" >&2; exit 2; }
-    scripts/fetch-mgba.sh > /dev/null
-    {{lock}} cargo build -q --release -p mgba-dump
-    mkdir -p out/psg-wave-noise
-    target/release/mgba-dump "$rom" --frames 1 --save-state out/psg-wave-noise/frame1.ss
-    just mgba-audio-diff "$rom" {{frames}} out/psg-wave-noise/frame1.ss
+    {{lock}} cargo build -q --release --manifest-path harness/Cargo.toml
+    harness/target/release/gbaa audio-suite psg-wave-noise {{quote(frames)}}
 
 # Files on disk with no source or copy in git: how many, and which (exit 1 if any).
 rebuildable:

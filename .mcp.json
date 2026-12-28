@@ -1,17 +1,10 @@
 {
   "mcpServers": {
     "wf": {
-      "command": "cargo",
+      "command": "sh",
       "args": [
-        "run",
-        "-q",
-        "--release",
-        "--manifest-path",
-        "harness/Cargo.toml",
-        "--bin",
-        "gbaa",
-        "--",
-        "mcp"
+        "-c",
+        "top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo \"gbaa: its harness did not start: git finds no checkout around this folder\" >&2; exit 1; }; find_harness() { looked=$top; until \"$@\"; do outer=$(git -C \"$top\" rev-parse --show-superproject-working-tree 2>/dev/null) || return 1; case $top in \"$outer\"/*) [ -n \"$outer\" ] || return 1 ;; *) return 1 ;; esac; top=$outer; looked=\"$looked, $top\"; done; }; has_launcher() { [ -f \"$top/harness/mcp.sh\" ]; }; find_harness has_launcher || { echo \"gbaa: no harness/mcp.sh in $looked\" >&2; exit 1; }; exec sh \"$top/harness/mcp.sh\""
       ]
     }
   }
