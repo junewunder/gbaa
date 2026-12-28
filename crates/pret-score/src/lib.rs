@@ -781,6 +781,7 @@ fn get(s: &Score, k: &str) -> u64 {
 pub mod gate;
 pub mod kinds;
 pub mod leftovers;
+mod nesting;
 
 #[cfg(test)]
 mod tests;

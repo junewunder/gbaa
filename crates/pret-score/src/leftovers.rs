@@ -59,13 +59,15 @@
 //!   those are `code_matches`'), and ROM numbers put in `r14`.
 //! - `compiler_shapes`: `loop`s tested at the bottom and range arms; in
 //!   C, `do` loops and `case A ... B`.
+//! - `extra_nesting`: maximum control-flow depth, including switch/match
+//!   arms and labelled blocks, with an else-if chain at one level.
 
 use crate::kinds;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// How many kinds are counted.
-pub const N: usize = 16;
+pub const N: usize = 17;
 
 /// The kinds counted, in the order printed.
 pub const KINDS: [&str; N] = [
@@ -85,6 +87,7 @@ pub const KINDS: [&str; N] = [
     "unnamed_numbers",
     "code_addr_values",
     "compiler_shapes",
+    "extra_nesting",
 ];
 
 /// What each kind is, for the table.
@@ -105,6 +108,7 @@ pub const KIND_LABELS: [&str; N] = [
     "unnamed numbers",
     "code addresses as values",
     "bottom-tested loops, range arms",
+    "extra levels of control flow",
 ];
 
 /// The lift's loads and stores by address (the prelude's `ld32(g, a)`,
@@ -399,6 +403,11 @@ pub fn count(body: &str, rust: bool) -> Counts {
         c[14] = kinds::code_addr_values(&t);
     }
     c[15] = kinds::compiler_shapes(&t, rust);
+    c[16] = if rust {
+        crate::nesting::rust_depth(body)
+    } else {
+        crate::nesting::c_depth(body, &t)
+    };
     c
 }
 

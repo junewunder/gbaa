@@ -12,4 +12,5 @@ publish = false
 analysis = { path = "../analysis" }
 codegen = { path = "../codegen" }
 serde = { version = "1", features = ["derive"] }
+syn = { version = "2", default-features = false, features = ["full", "parsing", "visit"] }
 toml = "1"
