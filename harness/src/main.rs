@@ -17,7 +17,7 @@ use wf::{
     IssueQueue, IssueRef, Judged, LabelFilter, LabelsFrom, LaneKind, MergeMethod, Merges, NewUnit,
     Outcome, PermissionMode, PreviousAttempt, PreviousRefusal, PullRequest, Rebase, Refusal,
     ReviewAsk, Reviewed, RunCheck, Said, SessionTool, SignedDuration, Stop, TakeFailed, Took,
-    ToolFn, Unit, UnitState, Value, Verdict, WordsFrom, json,
+    ToolFn, Unit, UnitState, Value, Verdict, WordsFrom, WorkerChoice, Workspace, json,
 };
 
 const RULES: &str = include_str!("rules.md");
@@ -26,6 +26,10 @@ const DEFAULT_MODEL: &str = "opus";
 const DEFAULT_CODEX_MODEL: &str = "gpt-6.3-astra";
 const LINKED_FROM_CHECKOUT: [&str; 2] = ["mods", "docs/machines.private.md"];
 const ROUNDS: usize = 3;
+/// The workers' names. Claude has one besides being the default, so that a
+/// review can ask for it while `--use-worker codex` moves the sessions.
+const CLAUDE: &str = "claude";
+const CODEX: &str = "codex";
 const CHANGE: &str = "change";
 const MEASURE: &str = "measure";
 const GAMES: &str = "crates/pret-score/games.toml";
@@ -71,6 +75,11 @@ fn main() -> ExitCode {
     let model = std::env::var("GBAA_FACTORY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
     let codex_model = std::env::var("GBAA_FACTORY_CODEX_MODEL")
         .unwrap_or_else(|_| DEFAULT_CODEX_MODEL.to_owned());
+    // harness/auto-mode.json: what june approved for sessions to run in auto
+    // mode, each with the date and the question it answered.
+    let claude = ClaudeCode::new(&model)
+        .permission_mode(PermissionMode::Auto)
+        .settings("harness/auto-mode.json");
     let mut factory = Factory::new("gbaa")
         .built_from("harness/Cargo.toml", env!("CARGO_BIN_NAME"))
         .gh(github())
@@ -93,15 +102,10 @@ fn main() -> ExitCode {
             SignedDuration::from_hours(1),
             file_nightly_measure,
         )
-        // harness/auto-mode.json: what june approved for sessions to run in auto
-        // mode, each with the date and the question it answered.
-        .worker(
-            ClaudeCode::new(&model)
-                .permission_mode(PermissionMode::Auto)
-                .settings("harness/auto-mode.json"),
-        )
+        .worker(claude.clone())
+        .named_worker(CLAUDE, claude)
         // Off until a run is told `settings set --use-worker codex`.
-        .named_worker("codex", Codex::new(&codex_model))
+        .named_worker(CODEX, Codex::new(&codex_model))
         .env("CARGO_BUILD_JOBS", "6")
         .env("FACTORY_CAPPED_IN", "wf")
         .env("PATH", &path_with_this_binary())
@@ -840,6 +844,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         ));
     }
     let mut continues = None;
+    let mut codex_sent_it_back = false;
     for _ in 0..ROUNDS {
         let ask = Ask {
             prompt: format!(
@@ -881,7 +886,14 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         continues = Some(session);
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
-                match cx.review(&workspace, &candidate, &review_ask(unit))? {
+                let judge = next_judge(cx, &workspace, codex_sent_it_back)?;
+                let reviewed = match judge.review(unit) {
+                    Some(ask) => cx.review(&workspace, &candidate, &ask)?,
+                    None => Reviewed::Pass {
+                        report: String::new(),
+                    },
+                };
+                match reviewed {
                     Reviewed::Pass { .. } => {
                         let status = Check::Run(RunCheck::posts_status(
                             &at.repo,
@@ -897,7 +909,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                         }
                         let pr = PullRequest {
                             title: unit.title.clone(),
-                            body: format!("Closes {}\n\n{report}", at.key()),
+                            body: format!("Closes {}\n\n{report}{}", at.key(), judge.note()),
                             merges: Merges::Factory,
                             method: MergeMethod::Rebase,
                             fix: Ask {
@@ -908,7 +920,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                                 continues: None,
                                 ..ask.clone()
                             },
-                            review: Some(review_ask(unit)),
+                            review: Some(judge.of_a_landing_fix(unit)),
                             gate: landing.clone(),
                             after_review: vec![status],
                             rounds: 3,
@@ -920,6 +932,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                         return cx.land_by_pull_request(&workspace, checked, &pr);
                     }
                     Reviewed::Fix { findings } => {
+                        codex_sent_it_back = judge == Judge::CodexOnce;
                         feedback = format!(
                             "\n\nYour work passed the gate, and then a reviewer read the change and asks for these fixes:\n{findings}\nFix what is real, say in your report why you left any, and submit again."
                         );
@@ -1028,6 +1041,93 @@ fn discussion(issue: &Issue) -> String {
         out.push_str(&format!("\n{author} wrote:\n\n{}\n", quoted(body.trim())));
     }
     out
+}
+
+const STAYS_IN_SCOPE: &str = "Judge only what this change does against what the unit asks. Ask for a fix only when the change is wrong, breaks something that worked, or misses what the unit asks, and ask for the smallest one. Don't ask for more cases, refactors, tests or docs than the unit calls for. If you find nothing of that kind, pass it.";
+
+/// Who judges a change once the gate has passed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Judge {
+    Claude,
+    /// Codex almost never accepts a change it sent back and keeps widening
+    /// what it asks for: in wfactory it passed 1 of 41 fixes where Claude
+    /// passed 64 of 100, and small changes grew to 2,000 lines. So it reads a
+    /// change once, only while Claude's plan is held.
+    CodexOnce,
+    /// Codex asked for a fix and Claude still can't review.
+    GateAlone,
+    /// An attempt whose review began before Claude had a name of its own.
+    /// It has to ask what it asked then, or wf can't resume it.
+    AsBegun,
+}
+
+impl Judge {
+    fn new(claude_can: bool, codex_sent_it_back: bool) -> Judge {
+        match (claude_can, codex_sent_it_back) {
+            (true, _) => Judge::Claude,
+            (false, false) => Judge::CodexOnce,
+            (false, true) => Judge::GateAlone,
+        }
+    }
+
+    fn review(self, unit: &Unit) -> Option<ReviewAsk> {
+        let ask = review_ask(unit);
+        match self {
+            Judge::Claude => Some(ReviewAsk {
+                worker: Some(WorkerChoice::named(CLAUDE)),
+                ..ask
+            }),
+            Judge::CodexOnce => Some(ReviewAsk {
+                worker: Some(WorkerChoice::named(CODEX)),
+                asks_what_else: false,
+                prompt: format!("{}\n\n{STAYS_IN_SCOPE}", ask.prompt),
+                ..ask
+            }),
+            Judge::GateAlone => None,
+            Judge::AsBegun => Some(ask),
+        }
+    }
+
+    /// The review of a fix made while the pull request lands. wf may repeat
+    /// it, so it is Claude's, and waits for Claude's plan if that is held.
+    fn of_a_landing_fix(self, unit: &Unit) -> ReviewAsk {
+        match self {
+            Judge::AsBegun => review_ask(unit),
+            _ => ReviewAsk {
+                worker: Some(WorkerChoice::named(CLAUDE)),
+                ..review_ask(unit)
+            },
+        }
+    }
+
+    fn note(self) -> &'static str {
+        match self {
+            Judge::Claude | Judge::AsBegun => "",
+            Judge::CodexOnce => "\n\nCodex reviewed this change, because Claude's plan was held.",
+            Judge::GateAlone => {
+                "\n\nCodex reviewed this change and asked for a fix, because Claude's plan was held. The gate alone judged that fix: Codex reviews a change once."
+            }
+        }
+    }
+}
+
+fn next_judge(
+    cx: &mut Cx<'_>,
+    workspace: &Workspace,
+    codex_sent_it_back: bool,
+) -> Result<Judge, Stop> {
+    if cx.went_on_without_observing(&format!("plan_pause:{CLAUDE}"))? {
+        return Ok(Judge::AsBegun);
+    }
+    // With both held, or on a run that works on Claude, the review waits for
+    // Claude's plan like any session.
+    let claude_can = cx
+        .plan_pause(workspace, &WorkerChoice::named(CLAUDE))?
+        .is_none()
+        || cx
+            .plan_pause(workspace, &WorkerChoice::default())?
+            .is_some();
+    Ok(Judge::new(claude_can, codex_sent_it_back))
 }
 
 fn review_ask(unit: &Unit) -> ReviewAsk {
@@ -1153,4 +1253,21 @@ fn failed(findings: &Findings) -> String {
         findings.why,
         findings.output()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_reviews_every_round_it_can() {
+        assert_eq!(Judge::new(true, false), Judge::Claude);
+        assert_eq!(Judge::new(true, true), Judge::Claude);
+    }
+
+    #[test]
+    fn codex_reviews_a_change_once() {
+        assert_eq!(Judge::new(false, false), Judge::CodexOnce);
+        assert_eq!(Judge::new(false, true), Judge::GateAlone);
+    }
 }

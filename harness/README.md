@@ -28,9 +28,10 @@ Existing sessions pick up the new server when restarted.
   is in the queue (see Units). `gbaa status` lists them, with those held
   by an open pull request or waiting on a blocker.
 - Sessions run on Claude (`GBAA_FACTORY_MODEL`, default `opus`). `gbaa
-  settings set --use-worker codex` moves the open run's sessions and
-  reviews to Codex (`GBAA_FACTORY_CODEX_MODEL`, default `gpt-6.3-astra`);
-  `gbaa settings clear` undoes it. A Codex session doesn't read
+  settings set --use-worker codex` moves the open run's sessions to Codex
+  (`GBAA_FACTORY_CODEX_MODEL`, default `gpt-6.3-astra`); `gbaa settings
+  clear` undoes it. Claude still reviews. While its plan is held Codex
+  reviews a change once, and the gate alone judges a fix it asked for. A Codex session doesn't read
   `auto-mode.json`.
 - `gbaa status` and `gbaa news` say how it goes. `gbaa tracker …` lists
   and shows the units the factory has claimed; owner questions are `gbaa
