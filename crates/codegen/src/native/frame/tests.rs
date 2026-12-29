@@ -1148,8 +1148,8 @@ fn lends_of(fns: &Fns) -> lend::Lends {
             (*e, m)
         })
         .collect();
-    let frames = frames(&fs, &AllFour);
-    lend::lends(&fs, &frames, &LendR0)
+    let (stack, frames) = frames_params(fns);
+    lend::lends(&fs, &frames, &stack, &LendR0)
 }
 
 /// Function 1 writes its local at -16, passes its address in r0 to `2`,
@@ -1202,6 +1202,52 @@ fn a_slot_passed_to_a_borrowing_callee_is_lent() {
     assert_eq!(l.objects, BTreeMap::from([(1, vec![(-12, -8)])]));
     let passes: Vec<_> = l.lent_passes[&1].values().cloned().collect();
     assert_eq!(passes, vec![vec![(0, -16)]]);
+}
+
+#[test]
+fn a_pointer_forwarded_as_a_stack_parameter_cannot_be_borrowed() {
+    for overwrite in [None, Some(true), Some(false)] {
+        let mut b = B::default();
+        b.prologue();
+        let p = b.get(0);
+        b.ld(p);
+        let arg = b.sp(0);
+        b.st(arg, p);
+        let zero = b.k(0);
+        b.set(0, zero);
+        if let Some(guarded) = overwrite {
+            let guard = b.get(1);
+            let i = b.st(arg, zero);
+            if guarded {
+                b.insts[i.index()].guard = Some(guard);
+            }
+        }
+        let mut c = B::default();
+        let a = c.sp(0);
+        let ptr = c.ld(a);
+        c.ld(ptr);
+        let mut fns = lender(B::default());
+        fns[1] = func(
+            2,
+            vec![
+                (
+                    2,
+                    b,
+                    Edge::Call {
+                        target: Some(9),
+                        ret: 4,
+                    },
+                ),
+                (4, B::default(), Edge::Return),
+            ],
+        );
+        fns.push(func(9, vec![(9, c, Edge::Return)]));
+        assert_eq!(frames_params(&fns).0[&9], vec![(0, 4)]);
+        let l = lends_of(&fns);
+        // Only an unconditional overwrite makes this a private spill.
+        assert_eq!(l.borrowed.contains_key(&2), overwrite == Some(false));
+        assert_eq!(l.lent.contains_key(&1), overwrite == Some(false));
+    }
 }
 
 #[test]
