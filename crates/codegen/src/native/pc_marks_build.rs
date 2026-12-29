@@ -22,7 +22,7 @@ pub struct Mark {
     pub line: usize,
     pub key: u32,
     /// `Some(n)`: a line of its own before `line`, `n` spaces in; `None`:
-    /// at the end of `line`, a `match` arm's `N => {` (written `arm`).
+    /// inline in a match arm or else-if test (written `arm`).
     pub indent: Option<usize>,
 }
 
@@ -69,29 +69,35 @@ pub fn parse(table: &str) -> Result<Vec<(String, u64, Vec<Mark>)>, String> {
 pub fn restore(text: &str, marks: &[Mark]) -> String {
     let mut out = String::with_capacity(text.len() + marks.len() * 24);
     let mut m = marks.iter().peekable();
-    let mut before = |out: &mut String, i: usize, arm: bool| {
-        while let Some(k) = m.next_if(|k| k.line == i && (k.indent.is_some() || arm)) {
-            match k.indent {
-                Some(n) => {
-                    out.extend(std::iter::repeat_n(' ', n));
-                    out.push_str(&format!("pc({:#010x});\n", k.key));
-                }
-                None => out.push_str(&format!(" pc({:#010x});", k.key)),
+    for (i, l) in text.split_inclusive('\n').chain([""]).enumerate() {
+        while let Some(k) = m.next_if(|k| k.line == i && k.indent.is_some()) {
+            out.extend(std::iter::repeat_n(' ', k.indent.unwrap()));
+            out.push_str(&format!("pc({:#010x});\n", k.key));
+        }
+        let body = l.strip_suffix('\n').unwrap_or(l);
+        // Both inline forms belong to an arm. In an else-if, run its
+        // markers before the test, only if the preceding cases missed.
+        if m.peek().is_some_and(|k| k.line == i)
+            && let Some(test) = body
+                .trim_start()
+                .strip_prefix("} else if ")
+                .and_then(|s| s.strip_suffix(" {"))
+        {
+            out.push_str(&body[..body.len() - body.trim_start().len()]);
+            out.push_str("} else if { ");
+            while let Some(k) = m.next_if(|k| k.line == i) {
+                out.push_str(&format!("pc({:#010x}); ", k.key));
+            }
+            out.push_str(test);
+            out.push_str(" } {");
+        } else {
+            out.push_str(body);
+            while let Some(k) = m.next_if(|k| k.line == i) {
+                out.push_str(&format!(" pc({:#010x});", k.key));
             }
         }
-    };
-    let mut lines = 0;
-    for (i, l) in text.split_inclusive('\n').enumerate() {
-        before(&mut out, i, false);
-        let body = l.strip_suffix('\n');
-        out.push_str(body.unwrap_or(l));
-        before(&mut out, i, true);
-        if body.is_some() {
-            out.push('\n');
-        }
-        lines = i + 1;
+        out.push_str(&l[body.len()..]);
     }
-    before(&mut out, lines, false);
     out
 }
 
