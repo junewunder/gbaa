@@ -32,7 +32,7 @@
 //! `--only NAME` (repeatable) runs those programs' steps.
 //!
 //! `--metrics-only [--metric REGEX] [--lower-bars]` (`just
-//! lift-metrics`) does step 1 alone, every program's lift at once, and prints a table
+//! lift-metrics`) does step 1 alone, lifting in parallel, and prints a table
 //! of each metric (rows; `--metric` keeps the names REGEX matches) by
 //! program (columns), its bar beside it: from each lift's
 //! `metrics.toml` and the file's bars, not from the report's text. No
@@ -159,17 +159,20 @@ impl Run {
                 return ExitCode::FAILURE;
             }
         };
-        // The lifts at once: each is one thread and under 100 MB, and
-        // seconds alone.
-        let lifts: Vec<Result<Column, String>> = std::thread::scope(|s| {
-            let hs: Vec<_> = ps
-                .iter()
-                .map(|p| s.spawn(|| self.measure(p, &text)))
-                .collect();
-            hs.into_iter()
-                .map(|h| h.join().unwrap_or(Err("the lift's thread panicked".into())))
-                .collect()
-        });
+        // All children share the metrics run's 4 GiB limit. Bound
+        // concurrency as the suite grows, preserving column order.
+        let mut lifts = Vec::new();
+        for batch in ps.chunks(2) {
+            std::thread::scope(|s| {
+                let hs: Vec<_> = batch
+                    .iter()
+                    .map(|p| s.spawn(|| self.measure(p, &text)))
+                    .collect();
+                for h in hs {
+                    lifts.push(h.join().unwrap_or(Err("the lift's thread panicked".into())));
+                }
+            });
+        }
         let mut cols = Vec::new();
         for (p, l) in ps.iter().zip(lifts) {
             match l {

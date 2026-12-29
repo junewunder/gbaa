@@ -129,7 +129,39 @@ fn an_indirect_leaf_can_observe_a_save_as_an_argument() {
     let v = c.ld(a);
     c.set(0, v);
     let reader = func(4, vec![(4, c, Edge::Return)]);
-    let fns = vec![caller, leaf, reader];
+    let wrapper = |entry, target| {
+        func(
+            entry,
+            vec![
+                (
+                    entry,
+                    B::default(),
+                    Edge::Call {
+                        target: Some(target),
+                        ret: entry + 1,
+                    },
+                ),
+                (entry + 1, B::default(), Edge::Return),
+            ],
+        )
+    };
+    // With r0 = 12, even this negative base reaches the saved word.
+    let mut b = B::default();
+    let base = b.sp(-4);
+    let index = b.get(0);
+    let addr = b.add(base, index);
+    let value = b.ld(addr);
+    b.set(0, value);
+    let indexed = func(9, vec![(9, b, Edge::Return)]);
+    let fns = vec![
+        caller,
+        leaf,
+        reader,
+        wrapper(5, 3),
+        wrapper(7, 4),
+        indexed,
+        func(10, vec![]),
+    ];
     let check = |targets: &[u32]| {
         let sets = Sets::from([(100, targets.iter().copied().collect())]);
         let fs = frames_for_calls(&fns, &sets);
@@ -138,6 +170,10 @@ fn an_indirect_leaf_can_observe_a_save_as_an_argument() {
         f.in_locals(&f.locals(&[])) && !at(f, -8).escapes()
     };
     assert!(check(&[3]));
+    assert!(check(&[3, 5]));
+    assert!(!check(&[7]));
+    assert!(!check(&[9]));
+    assert!(!check(&[10]));
     assert!(!check(&[3, 4]));
     assert!(!check(&[3, 99]));
     assert!(!check(&[]));

@@ -1977,9 +1977,12 @@ regs_call_entries = 13
 proto_shapes_refused = 0
 unread_lets = 0
 adc_sums = 0
-bank_sp_calls = 262
+bank_sp_calls = 251
 sp_arith_unescaped = 0
-sp_arith_exact = 33
+# tk_set now has no escaping slots. Its indirect target reads r8 and r9,
+# not stack arguments. The same 24-byte adjustment for exact sp now
+# counts here (33 -> 34), with four fewer stack stores (448 -> 444).
+sp_arith_exact = 34
 sp_irq_holders = 6
 lr_returned = 0
 loops_not_for = 132
@@ -2007,7 +2010,7 @@ store_const_rom = 0
 store_const_display = 0
 store_const_sram = 0
 store_const_other = 0
-store_sp = 448
+store_sp = 444
 store_computed_ram = 1
 store_computed_io = 6
 store_computed_rom = 0
@@ -2018,7 +2021,7 @@ store_computed_unknown = 351
 pointer_unexplained = 1
 ref_unexplained = 35
 sp_accesses_local_slot = 0
-sp_accesses_escaping_slot = 662
+sp_accesses_escaping_slot = 658
 sp_accesses_callers_frame = 7
 call_fn_calls = 63
 call_fn_four_complete = 58
