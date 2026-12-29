@@ -119,6 +119,38 @@ fn nested(t: &Tree, arm: usize) -> Option<Branch> {
     Some(b)
 }
 
+/// At the last link, work before the next decision may prevent joining
+/// it to the chain. A top-level two-way branch still suggests more cases.
+/// Count assignments of an if expression too, but ignore one-line selects
+/// and single-arm guards within the case.
+fn more_cases(t: &Tree, arm: usize) -> bool {
+    (arm + 1..t.close(arm).unwrap()).any(|i| {
+        t.block[i] == Some(arm)
+            && t.word(i) == Some("else")
+            && t.punct(i - 1, b'}')
+            && t.punct(i + 1, b'{')
+            && t.alone(i - 1, i + 1).is_some()
+    })
+}
+
+/// Before guard extraction even a single case can contain a two-way
+/// branch. Prefer the original source order when both arms name it.
+fn case_after(t: &Tree, yes: usize, no: usize) -> bool {
+    let source = |arm| {
+        let start = t.span(arm).1;
+        let end = t.span(t.close(arm)?).0;
+        let note = t.text[start..end].lines().map(str::trim).find(|l| {
+            !l.is_empty() && !joins::is_pc(l) && (!joins::is_comment(l) || super::is_line_note(l))
+        })?;
+        let (file, line) = note.strip_prefix("// ")?.rsplit_once(':')?;
+        Some((file, line.parse::<u32>().ok()?))
+    };
+    match (source(yes), source(no)) {
+        (Some((a, x)), Some((b, y))) if a == b => x > y,
+        _ => more_cases(t, yes) && !more_cases(t, no),
+    }
+}
+
 fn leaves(t: &Tree, arm: usize) -> bool {
     let end = t.close(arm).unwrap();
     (arm + 1..end).rev().any(|i| {
@@ -144,7 +176,10 @@ fn print_if(t: &Tree, b: Branch, prep: Option<&str>, out: &mut String) {
     let invert = if guard {
         !leaves(t, yes)
     } else {
-        no.is_some_and(|arm| nested(t, arm).is_none() && nested(t, yes).is_some())
+        no.is_some_and(|arm| {
+            nested(t, arm).is_none()
+                && (nested(t, yes).is_some() || (prep.is_some() && case_after(t, yes, arm)))
+        })
     };
     let test = t.text[t.span(b.at).1..t.span(yes).0].trim();
     out.push_str("if ");
@@ -268,6 +303,55 @@ mod tests {
         assert_eq!(
             apply(both),
             "{\nif a {\nif x {\nfirst();\n}\n} else if y {\nsecond();\n}\n}"
+        );
+    }
+
+    #[test]
+    fn last_link_keeps_the_hit_before_the_remaining_cases() {
+        let hit = "if blocked {\nreturn;\n}\nsecond();";
+        for rest in [
+            "x = load();\nif c {\nthird();\n} else {\nlast();\n}",
+            "let c = load();\ny = if c {\nthird()\n} else {\nlast()\n};",
+        ] {
+            let input = format!(
+                "{{\nif a {{\nfirst();\n}} else {{\nif miss {{\n{rest}\n}} else {{\n{hit}\n}}\n}}\n}}"
+            );
+            assert_eq!(
+                apply(&input),
+                format!(
+                    "{{\nif a {{\nfirst();\n}} else if !(miss) {{\n{hit}\n}} else {{\n{rest}\n}}\n}}"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn source_order_distinguishes_a_hit_with_a_guard() {
+        let hit = "// file.c:8\nx = f();\nif blocked {\nreturn;\n} else {\nsecond();\n}";
+        let rest = "// file.c:12\ny = g();\nif c {\nthird();\n} else {\nlast();\n}";
+        let input = format!(
+            "{{\nif a {{\nfirst();\n}} else {{\nlet v = miss();\nif v {{\n{rest}\n}} else {{\n{hit}\n}}\n}}\n}}"
+        );
+        assert_eq!(
+            apply(&input),
+            format!(
+                "{{\nif a {{\nfirst();\n}} else if {{\nlet v = miss();\n!(v)\n}} {{\n// file.c:8\nx = f();\nif blocked {{\nreturn;\n}}\nsecond();\n}} else {{\n{rest}\n}}\n}}"
+            )
+        );
+    }
+
+    #[test]
+    fn last_link_keeps_order_when_both_arms_branch() {
+        let left = "x = f();\nif b {\none();\n} else {\ntwo();\n}";
+        let right = "y = g();\nif c {\nthree();\n} else {\nfour();\n}";
+        let input = format!(
+            "{{\nif a {{\nfirst();\n}} else {{\nif next {{\n{left}\n}} else {{\n{right}\n}}\n}}\n}}"
+        );
+        assert_eq!(
+            apply(&input),
+            format!(
+                "{{\nif a {{\nfirst();\n}} else if next {{\n{left}\n}} else {{\n{right}\n}}\n}}"
+            )
         );
     }
 
