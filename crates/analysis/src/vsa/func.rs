@@ -130,14 +130,14 @@ pub enum Bl {
 /// A resolved indirect jump. Targets are in interworking form (bit 0 set
 /// for Thumb), sorted. `table` is where the target values were read from,
 /// if they came from ROM.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Jump {
     pub targets: Vec<u32>,
     pub table: Option<Src>,
 }
 
 /// What became of one indirect jump.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum JumpRes {
     Resolved(Jump),
     /// The target isn't a small finite set of ROM addresses.
@@ -289,7 +289,7 @@ pub fn join_each(map: &mut BTreeMap<u32, Vec<Access>>, at: u32, xs: &[Access]) {
 /// How the addresses one memory instruction uses are known, over every
 /// access it makes (an `ldm`'s every word) in every state that reaches
 /// it. The lifter's report (`codegen::native`) counts them by region.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Access {
     /// Some access is sp-relative: the entry's sp plus a constant.
     pub sp: bool,

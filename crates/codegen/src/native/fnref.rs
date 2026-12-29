@@ -322,7 +322,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// Where a function's address came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Origin {
     /// A word of ROM: a literal pool's, a vtable's, a table's.
     Word(u32),
@@ -564,10 +566,19 @@ impl Xf {
     }
 }
 
-/// A token set, shared until changed (values are copied at every
-/// register read).
-#[derive(Clone, Debug, Default, Eq)]
-struct Toks(std::rc::Rc<BTreeSet<Tok>>);
+/// A token set, shared until changed (values are copied at every register
+/// read). Keep it sorted and contiguous. Most large changes are unions of
+/// two already ordered runs, and ranges are frequent even on large values.
+#[derive(Clone, Default, Eq)]
+struct Toks(std::rc::Rc<Vec<Tok>>);
+
+impl std::fmt::Debug for Toks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Toks(")?;
+        f.debug_set().entries(self.iter()).finish()?;
+        f.write_str(")")
+    }
+}
 
 impl PartialEq for Toks {
     fn eq(&self, o: &Toks) -> bool {
@@ -576,48 +587,132 @@ impl PartialEq for Toks {
 }
 
 impl std::ops::Deref for Toks {
-    type Target = BTreeSet<Tok>;
-    fn deref(&self) -> &BTreeSet<Tok> {
+    type Target = [Tok];
+    fn deref(&self) -> &[Tok] {
         &self.0
     }
 }
 
-impl std::ops::DerefMut for Toks {
-    fn deref_mut(&mut self) -> &mut BTreeSet<Tok> {
-        std::rc::Rc::make_mut(&mut self.0)
+impl Toks {
+    fn contains(&self, t: &Tok) -> bool {
+        self.binary_search(t).is_ok()
+    }
+
+    fn insert(&mut self, t: Tok) -> bool {
+        let Err(i) = self.binary_search(&t) else {
+            return false;
+        };
+        std::rc::Rc::make_mut(&mut self.0).insert(i, t);
+        true
+    }
+
+    fn remove(&mut self, t: &Tok) -> bool {
+        let Ok(i) = self.binary_search(t) else {
+            return false;
+        };
+        std::rc::Rc::make_mut(&mut self.0).remove(i);
+        true
+    }
+
+    fn bounds(&self, r: impl std::ops::RangeBounds<Tok>) -> std::ops::Range<usize> {
+        use std::ops::Bound::*;
+        let first = match r.start_bound() {
+            Included(t) => self.partition_point(|x| x < t),
+            Excluded(t) => self.partition_point(|x| x <= t),
+            Unbounded => 0,
+        };
+        let end = match r.end_bound() {
+            Included(t) => self.partition_point(|x| x <= t),
+            Excluded(t) => self.partition_point(|x| x < t),
+            Unbounded => self.len(),
+        };
+        first..end
+    }
+
+    fn range(&self, r: impl std::ops::RangeBounds<Tok>) -> std::slice::Iter<'_, Tok> {
+        self[self.bounds(r)].iter()
+    }
+
+    fn difference<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a Tok> {
+        let mut rest = &other[..];
+        self.iter().filter(move |t| {
+            while rest.first().is_some_and(|x| x < *t) {
+                rest = &rest[1..];
+            }
+            rest.first() != Some(*t)
+        })
+    }
+
+    fn is_subset(&self, other: &Self) -> bool {
+        if self.len() > other.len() {
+            return false;
+        }
+        if self.len() * 16 < other.len() {
+            return self.iter().all(|x| other.contains(x));
+        }
+        self.difference(other).next().is_none()
+    }
+
+    fn add_all(&mut self, mut new: Vec<Tok>) {
+        if new.is_empty() {
+            return;
+        }
+        if new.len() == 1 {
+            self.insert(new[0]);
+            return;
+        }
+        if !new.is_sorted() {
+            new.sort_unstable();
+        }
+        new.dedup();
+        if self.is_empty() {
+            self.0 = std::rc::Rc::new(new);
+        } else {
+            self.merge(&new);
+        }
+    }
+
+    fn merge(&mut self, mut rhs: &[Tok]) {
+        let mut lhs = &self[..];
+        let mut merged = Vec::with_capacity(lhs.len() + rhs.len());
+        while let (Some(a), Some(b)) = (lhs.first(), rhs.first()) {
+            let cmp = a.cmp(b);
+            merged.push(if cmp.is_le() { *a } else { *b });
+            if cmp.is_le() {
+                lhs = &lhs[1..];
+            }
+            if cmp.is_ge() {
+                rhs = &rhs[1..];
+            }
+        }
+        merged.extend_from_slice(lhs);
+        merged.extend_from_slice(rhs);
+        self.0 = std::rc::Rc::new(merged);
     }
 }
 
-impl Toks {
-    /// Adds `new` (in any order): one at a time when they're few beside
-    /// the set, else by building the set again from both (an insert each
-    /// of thousands of tokens was most of a large game's run).
-    fn add_all(&mut self, new: Vec<Tok>) {
-        if new.len() <= 32 || new.len() * 8 < self.0.len() {
-            let s = std::rc::Rc::make_mut(&mut self.0);
-            for t in new {
-                s.insert(t);
-            }
-            return;
-        }
-        let mut v: Vec<Tok> = Vec::with_capacity(self.0.len() + new.len());
-        v.extend(self.0.iter().copied());
-        v.extend(new);
-        self.0 = std::rc::Rc::new(v.into_iter().collect());
+impl Extend<Tok> for Toks {
+    fn extend<I: IntoIterator<Item = Tok>>(&mut self, i: I) {
+        self.add_all(i.into_iter().collect())
     }
 }
 
 impl<'a> IntoIterator for &'a Toks {
     type Item = &'a Tok;
-    type IntoIter = std::collections::btree_set::Iter<'a, Tok>;
+    type IntoIter = std::slice::Iter<'a, Tok>;
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.iter()
     }
 }
 
 impl FromIterator<Tok> for Toks {
     fn from_iter<I: IntoIterator<Item = Tok>>(i: I) -> Toks {
-        Toks(std::rc::Rc::new(i.into_iter().collect()))
+        let mut v: Vec<_> = i.into_iter().collect();
+        if !v.is_sorted() {
+            v.sort_unstable();
+        }
+        v.dedup();
+        Toks(std::rc::Rc::new(v))
     }
 }
 
@@ -631,7 +726,7 @@ impl FromIterator<Tok> for Toks {
 /// (`Rc::make_mut`), and one nothing holds is gone.
 #[derive(Default)]
 struct Sets {
-    by: std::collections::HashMap<u64, Vec<std::rc::Weak<BTreeSet<Tok>>>, Fx>,
+    by: std::collections::HashMap<u64, Vec<std::rc::Weak<Vec<Tok>>>, Fx>,
     /// The sets added since the dead were last swept, and when to sweep.
     added: usize,
     sweep: usize,
@@ -645,7 +740,9 @@ impl Sets {
             return;
         }
         let mut h = FxHasher(t.len() as u64);
-        for x in t.iter() {
+        // Only select a bucket here. A full equality check below keeps
+        // sets with matching samples but distinct interiors separate.
+        for x in t.iter().step_by(t.len().div_ceil(32)) {
             x.hash(&mut h);
         }
         let slot = self.by.entry(h.finish()).or_default();
@@ -1767,7 +1864,7 @@ impl Val {
         if self.toks.is_empty() {
             self.toks = o.toks.clone();
         } else if !std::rc::Rc::ptr_eq(&self.toks.0, &o.toks.0) && !o.toks.is_subset(&self.toks) {
-            self.toks.add_all(o.toks.iter().copied().collect());
+            self.toks.merge(&o.toks);
         }
         self.mem |= o.mem;
         self.unk |= o.unk;
@@ -1779,7 +1876,7 @@ impl Val {
         if self.toks.is_empty() {
             self.toks = o.toks.clone();
         } else if !std::rc::Rc::ptr_eq(&self.toks.0, &o.toks.0) && !o.toks.is_subset(&self.toks) {
-            self.toks.add_all(o.toks.iter().copied().collect());
+            self.toks.merge(&o.toks);
         }
         self.mem |= o.mem;
         self.unk |= o.unk;
@@ -1800,7 +1897,7 @@ impl Val {
             if self.toks.is_empty() {
                 self.toks = o.toks.clone();
             } else {
-                self.toks.add_all(o.toks.iter().copied().collect());
+                self.toks.merge(&o.toks);
             }
         }
         self.mem |= o.mem;
@@ -2299,11 +2396,9 @@ impl Val {
     /// are most of a large set: a `retain` over them all at each cap was
     /// most of a large game's run).
     fn drop_range(&mut self, r: impl std::ops::RangeBounds<Tok>) {
-        let ts: Vec<Tok> = self.toks.range(r).copied().collect();
-        if !ts.is_empty() {
-            for t in ts {
-                self.toks.remove(&t);
-            }
+        let range = self.toks.bounds(r);
+        if !range.is_empty() {
+            std::rc::Rc::make_mut(&mut self.toks.0).drain(range);
         }
     }
 
@@ -2337,7 +2432,9 @@ impl Val {
 }
 
 /// Why a function's address wasn't proven.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Why {
     Address,
     Arithmetic,
@@ -2393,7 +2490,7 @@ pub trait Image {
 }
 
 /// How an exit leaves, for the run.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Hash)]
 pub struct Out {
     pub edge: Edge,
     /// A call through a `bx rN` stub: the register.
@@ -2411,7 +2508,7 @@ pub struct Out {
 
 /// One block: its IR, its exits by inst index, and the ROM words its
 /// `Pool` ops read, by inst index.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Hash)]
 pub struct FBlock<'a> {
     pub insts: &'a [Inst],
     pub exits: BTreeMap<usize, Out>,
@@ -2426,6 +2523,7 @@ pub struct FBlock<'a> {
 }
 
 /// One function.
+#[derive(Hash)]
 pub struct FnIn<'a> {
     pub entry: u32,
     pub blocks: BTreeMap<u32, FBlock<'a>>,
@@ -2446,7 +2544,7 @@ pub struct FnIn<'a> {
 }
 
 /// An indirect call's or a tail jump's callees.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Site {
     pub callees: BTreeSet<u32>,
     /// The target can hold no other function's address (the closed
@@ -2460,7 +2558,9 @@ pub struct Site {
 
 /// What left a callee set incomplete, as the target's value shows it at
 /// the call: the first that applies, in this order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Lost {
     /// No whole function's address reaches the target.
     NoCallee,
@@ -2490,7 +2590,7 @@ impl Lost {
 }
 
 /// What the run found.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Flow {
     /// The ROM words the run read a function's address from.
     pub read: BTreeSet<u32>,
@@ -2609,7 +2709,7 @@ struct G {
     /// keeps its address from being reused and none of its tokens (held
     /// whole, they were 845 sets of 9 million tokens on Emerald, each a
     /// function's own; a set that is changed moves, `Rc::make_mut`).
-    all_holed: std::collections::HashMap<*const BTreeSet<Tok>, std::rc::Weak<BTreeSet<Tok>>, Fx>,
+    all_holed: std::collections::HashMap<*const Vec<Tok>, std::rc::Weak<Vec<Tok>>, Fx>,
     /// The functions' tokens of every large value ([`Large`]).
     large: Large,
     /// What incomplete callee sets pass.
@@ -2713,18 +2813,14 @@ struct G {
 
 /// A kept op's key ([`G::op_kept`]): the op, a shift's amount, each
 /// operand's set (null: empty, or no operand) and flags.
-type OpKey = (
-    u8,
-    Option<u32>,
-    [(*const BTreeSet<Tok>, bool, bool, bool); 2],
-);
+type OpKey = (u8, Option<u32>, [(*const Vec<Tok>, bool, bool, bool); 2]);
 
 /// A fast hash for the run's small keys (the standard one was a tenth of
 /// a large game's run).
 #[derive(Clone, Copy, Default)]
-struct Fx;
+pub(super) struct Fx;
 
-struct FxHasher(u64);
+pub(super) struct FxHasher(u64);
 
 impl std::hash::BuildHasher for Fx {
     type Hasher = FxHasher;
@@ -3752,7 +3848,7 @@ impl G {
     /// those it hasn't read yet, whole. Memory is read as stored, uncapped,
     /// so that what it gains later can be added alone ([`exp_merge`] caps).
     fn exp_add(&mut self, e: &mut Exp, mut work: Vec<(Src, Xf)>) -> bool {
-        let mut d = Val::default();
+        let mut reads = BTreeMap::<Src, (Val, Forms)>::new();
         while let Some((src, xf)) = work.pop() {
             // More single objects' cells than a value keeps apart
             // ([`OBJ_REFS`]): the rest are every object's, as in a value
@@ -3783,36 +3879,41 @@ impl G {
                 e.at.entry(t).or_insert(n);
                 e.mems.push((src, xf));
             }
-            let read = match src {
-                Src::Cells(w) => {
-                    e.cells |= 1 << w;
-                    self.cell_raw[w as usize].clone()
-                }
-                Src::Pile(w) => {
-                    e.pile |= 1 << w;
-                    self.pile_raw[w as usize].clone()
-                }
-                Src::RomFrom(lo, end, w, k) => self.rom_from[&(lo, end, w, k)].clone(),
-                Src::Hull(lo, hi, w) => self.rom_hull[&(lo, hi, w)].clone(),
-                Src::Obj(k, w) => {
-                    e.objs.insert((k, w));
-                    self.obj_raw_read(k, w)
-                }
-                Src::Objs(w) => {
-                    e.objs.insert((OBJS, w));
-                    self.objs_raw[w as usize].clone()
-                }
-                Src::Large => {
-                    e.large = true;
-                    Val {
-                        toks: self.large.set.clone(),
-                        ..Val::default()
-                    }
-                }
-            };
-            exp_take(&mut d, &read, xf, &mut work);
+            let (read, forms) = reads.entry(src).or_insert_with(|| {
+                (
+                    match src {
+                        Src::Cells(w) => {
+                            e.cells |= 1 << w;
+                            self.cell_raw[w as usize].clone()
+                        }
+                        Src::Pile(w) => {
+                            e.pile |= 1 << w;
+                            self.pile_raw[w as usize].clone()
+                        }
+                        Src::RomFrom(lo, end, w, k) => self.rom_from[&(lo, end, w, k)].clone(),
+                        Src::Hull(lo, hi, w) => self.rom_hull[&(lo, hi, w)].clone(),
+                        Src::Obj(k, w) => {
+                            e.objs.insert((k, w));
+                            self.obj_raw_read(k, w)
+                        }
+                        Src::Objs(w) => {
+                            e.objs.insert((OBJS, w));
+                            self.objs_raw[w as usize].clone()
+                        }
+                        Src::Large => {
+                            e.large = true;
+                            Val {
+                                toks: self.large.set.clone(),
+                                ..Val::default()
+                            }
+                        }
+                    },
+                    Forms::default(),
+                )
+            });
+            forms.take(read, xf, &mut work);
         }
-        exp_merge(e, d)
+        exp_merge(e, expanded(reads))
     }
 
     /// Brings `e` up to date: what was stored since it was made, read
@@ -3820,16 +3921,14 @@ impl G {
     /// reaches, whole. Whether that made its value another.
     fn exp_update(&mut self, e: &mut Exp) -> bool {
         let mut work = Vec::new();
-        let mut d = Val::default();
-        let mems = e.mems.clone();
 
         // What each read gained (the pile's or every cell's, at a width),
         // made once and taken through each of the forms it is seen by: a
         // value a token and form at a time was most of Emerald's third
         // round.
-        let mut gained: BTreeMap<Src, Val> = BTreeMap::new();
-        for &(src, xf) in &mems {
-            let read = gained.entry(src).or_insert_with(|| {
+        let mut gained = BTreeMap::<Src, (Val, Forms)>::new();
+        for &(src, xf) in &e.mems {
+            let (read, forms) = gained.entry(src).or_insert_with(|| {
                 let mut read = Val::default();
                 let tag = src_tag(src).expect("memory");
                 let from = e.at.get(&tag).copied().unwrap_or(0);
@@ -3838,9 +3937,9 @@ impl G {
                         from_mem_one(t, sw, src.w(), &mut read);
                     }
                 }
-                read
+                (read, Forms::default())
             });
-            exp_take(&mut d, read, xf, &mut work);
+            forms.take(read, xf, &mut work);
         }
         for (t, n) in e.at.iter_mut() {
             *n = self.mem_log.get(t).map_or(0, |l| l.len());
@@ -3852,12 +3951,14 @@ impl G {
                 toks: self.large.log[e.large_at..].iter().copied().collect(),
                 ..Val::default()
             };
+            let mut forms = Forms::default();
             for &(_, xf) in e.seen.iter().filter(|(s, _)| *s == Src::Large) {
-                exp_take(&mut d, &read, xf, &mut work);
+                forms.take(&read, xf, &mut work);
             }
+            gained.insert(Src::Large, (read, forms));
         }
         e.large_at = self.large.log.len();
-        let mut changed = exp_merge(e, d);
+        let mut changed = exp_merge(e, expanded(gained));
         work.retain(|x| !e.seen.contains(x));
         if !work.is_empty() {
             changed |= self.exp_add(e, work);
@@ -4070,7 +4171,7 @@ impl G {
         // address isn't reused) with its flags: what it joined to.
         #[allow(clippy::type_complexity)]
         let mut memo: std::collections::HashMap<
-            (usize, *const BTreeSet<Tok>, bool, bool, bool),
+            (usize, *const Vec<Tok>, bool, bool, bool),
             (Toks, Val, bool),
             Fx,
         > = Default::default();
@@ -4915,39 +5016,63 @@ fn exp_merge(e: &mut Exp, mut d: Val) -> bool {
     changed || was != (e.v.toks.len(), e.v.mem, e.v.unk, e.v.lost_rom)
 }
 
-/// Takes `read`, a read seen through forms `xf`, into `v`; the `Ref`s it
-/// holds go on `work`, with `xf` after theirs.
-fn exp_take(v: &mut Val, read: &Val, xf: Xf, work: &mut Vec<(Src, Xf)>) {
-    for t in read.refs() {
-        if let Tok::Ref { src, xf: x } = t {
-            work.push((src, x.then(xf)));
-        }
-    }
-    if xf == Xf::ID {
-        v.union(read);
-        return;
-    }
-    if xf.flags {
-        v.mem |= read.mem;
-        v.unk |= read.unk;
-        v.lost_rom |= read.lost_rom;
-    }
-    let mut toks = Vec::new();
-    for &t in read.toks.range(..REF0) {
-        match t {
-            Tok::Fn { key, origin, form } => {
-                if let Some(form) = xf.form(form) {
-                    toks.push(Tok::Fn { key, origin, form });
-                }
+/// All the transforms through which one expansion visits a source.
+/// Reference traversal must retain its original order (the object cap
+/// depends on it). The concrete tokens only go into an uncapped union:
+/// combine their transforms first, then visit each source's tokens once.
+#[derive(Default)]
+struct Forms {
+    outputs: [u8; 8],
+    roms: bool,
+    rom_mem: bool,
+    flags: bool,
+}
+
+impl Forms {
+    fn take(&mut self, read: &Val, xf: Xf, work: &mut Vec<(Src, Xf)>) {
+        for t in read.refs() {
+            if let Tok::Ref { src, xf: x } = t {
+                work.push((src, x.then(xf)));
             }
-            _ if xf.roms => toks.push(t),
-            // A ROM or RAM pointer's bytes: a number read from memory.
-            _ => v.mem |= xf.rom_mem,
+        }
+        for (mask, form) in self.outputs.iter_mut().zip(xf.map) {
+            if form != Xf::DROP {
+                *mask |= 1 << form;
+            }
+        }
+        self.flags |= xf.flags;
+        self.roms |= xf.roms;
+        self.rom_mem |= !xf.roms && xf.rom_mem;
+    }
+}
+
+fn expanded(reads: BTreeMap<Src, (Val, Forms)>) -> Val {
+    let mut v = Val::default();
+    let mut toks = Vec::new();
+    for (read, forms) in reads.into_values() {
+        if forms.flags {
+            v.mem |= read.mem;
+            v.unk |= read.unk;
+            v.lost_rom |= read.lost_rom;
+        }
+        for &t in read.toks.range(..REF0) {
+            if let Tok::Fn { key, origin, form } = t {
+                let mut mask = forms.outputs[form as usize];
+                while mask != 0 {
+                    let form = FORMS[mask.trailing_zeros() as usize];
+                    toks.push(Tok::Fn { key, origin, form });
+                    mask &= mask - 1;
+                }
+            } else {
+                if forms.roms {
+                    toks.push(t);
+                }
+                v.mem |= forms.rom_mem;
+            }
         }
     }
-    if !toks.is_empty() {
-        v.toks.add_all(toks);
-    }
+    v.toks = toks.into_iter().collect();
+    v
 }
 
 struct Run<'a, 'g> {
@@ -5352,17 +5477,6 @@ impl Run<'_, '_> {
                 && v.toks.len() == 1
                 && matches!(v.toks.iter().next(), Some(Tok::Num(_)))
         };
-        let pairs: Vec<(Option<Tok>, Option<Tok>)> =
-            if xs.len() * ys.len() > 64 && !(op == BinOp::And && (mask(a) || mask(b))) {
-                xs.iter()
-                    .map(|&x| (x, None))
-                    .chain(ys.iter().map(|&y| (None, y)))
-                    .collect()
-            } else {
-                xs.iter()
-                    .flat_map(|&x| ys.iter().map(move |&y| (x, y)))
-                    .collect()
-            };
         // Whether a side's amount varies (more than one value: a loop's
         // index), or its RAM addresses are a walk through one object
         // (several, all in it). One pointer of several plus one constant
@@ -5390,90 +5504,97 @@ impl Run<'_, '_> {
         // most of a large game's run), as the holes of functions' tokens.
         let mut toks = Vec::new();
         let mut holes = Vec::new();
-        for (x, y) in pairs {
-            {
-                match bin_tok(self.img, op, x, y, steps) {
-                    // A RAM address moved out of its object by an amount
-                    // that varies (a loop's index or walked pointer, not
-                    // one field's offset): somewhere in its object, as an
-                    // index stays in its array.
-                    R::T(Tok::Num(c)) => match left_object(self.img, op, x, y, steps) {
-                        Some((t, on_x)) if varies[usize::from(!on_x)] => toks.push(t),
-                        _ => {
-                            let t = self.classify(c, site);
-                            toks.push(t);
-                        }
-                    },
-                    R::T(
-                        t @ Tok::Fn {
-                            form: Form::Cmp, ..
-                        },
-                    ) => {
+        let mut pair = |x, y| {
+            match bin_tok(self.img, op, x, y, steps) {
+                // A RAM address moved out of its object by an amount
+                // that varies (a loop's index or walked pointer, not
+                // one field's offset): somewhere in its object, as an
+                // index stays in its array.
+                R::T(Tok::Num(c)) => match left_object(self.img, op, x, y, steps) {
+                    Some((t, on_x)) if varies[usize::from(!on_x)] => toks.push(t),
+                    _ => {
+                        let t = self.classify(c, site);
                         toks.push(t);
-                        // `a - b` with both functions: b is compared too.
-                        if let Some(Tok::Fn {
+                    }
+                },
+                R::T(
+                    t @ Tok::Fn {
+                        form: Form::Cmp, ..
+                    },
+                ) => {
+                    toks.push(t);
+                    // `a - b` with both functions: b is compared too.
+                    if let Some(Tok::Fn {
+                        key,
+                        origin,
+                        form: Form::Full | Form::Lo | Form::Hi,
+                    }) = y
+                    {
+                        toks.push(Tok::Fn {
                             key,
                             origin,
-                            form: Form::Full | Form::Lo | Form::Hi,
-                        }) = y
-                        {
-                            toks.push(Tok::Fn {
-                                key,
-                                origin,
-                                form: Form::Cmp,
-                            });
-                        }
+                            form: Form::Cmp,
+                        });
                     }
-                    R::T(t) => toks.push(t),
-                    R::Unk => {
-                        out.unk = true;
-                        // A ROM pointer less an unknown, or one "from here
-                        // on" taken below ROM: the run gives it up (other
-                        // ops on a pointer make a number, by the closed
-                        // world: an alignment test, a difference).
-                        if op == BinOp::Sub
-                            && matches!(
-                                (x, y),
-                                (
-                                    Some(
-                                        Tok::Rom(_)
-                                            | Tok::RomFrom(_)
-                                            | Tok::RomStep(..)
-                                            | Tok::RomDull
-                                    ),
-                                    None
-                                ) | (
-                                    Some(Tok::RomFrom(_) | Tok::RomStep(..) | Tok::RomDull),
-                                    Some(Tok::Num(_))
-                                )
+                }
+                R::T(t) => toks.push(t),
+                R::Unk => {
+                    out.unk = true;
+                    // A ROM pointer less an unknown, or one "from here
+                    // on" taken below ROM: the run gives it up (other
+                    // ops on a pointer make a number, by the closed
+                    // world: an alignment test, a difference).
+                    if op == BinOp::Sub
+                        && matches!(
+                            (x, y),
+                            (
+                                Some(
+                                    Tok::Rom(_) | Tok::RomFrom(_) | Tok::RomStep(..) | Tok::RomDull
+                                ),
+                                None
+                            ) | (
+                                Some(Tok::RomFrom(_) | Tok::RomStep(..) | Tok::RomDull),
+                                Some(Tok::Num(_))
                             )
-                        {
-                            out.lost_rom = true;
+                        )
+                    {
+                        out.lost_rom = true;
+                    }
+                }
+                R::Hole(why, num) => {
+                    let mut piece = false;
+                    for t in [x, y].into_iter().flatten() {
+                        if let Tok::Fn { origin, form, .. } = t {
+                            holes.push((origin, why));
+                            piece |= matches!(form, Form::Part | Form::Cmp);
                         }
                     }
-                    R::Hole(why, num) => {
-                        let mut piece = false;
-                        for t in [x, y].into_iter().flatten() {
-                            if let Tok::Fn { origin, form, .. } = t {
-                                holes.push((origin, why));
-                                piece |= matches!(form, Form::Part | Form::Cmp);
-                            }
-                        }
-                        match num {
-                            // Of a piece of an address (a byte of it), or a
-                            // difference, the number made of its key is
-                            // none it is: one in ROM is somewhere there,
-                            // which no op makes a function's key again
-                            // (`native/fnref-dense-keys-left`: Metroid's
-                            // `(byte & ~3) | 1` of a pointer's byte was its
-                            // whole key, a constant of its own).
-                            Some(c) if piece && self.img.word(c).is_some() => {
-                                toks.push(Tok::RomDull)
-                            }
-                            Some(c) => toks.push(num_tok(self.img, c)),
-                            None => out.unk = true,
-                        }
+                    match num {
+                        // Of a piece of an address (a byte of it), or a
+                        // difference, the number made of its key is
+                        // none it is: one in ROM is somewhere there,
+                        // which no op makes a function's key again
+                        // (`native/fnref-dense-keys-left`: Metroid's
+                        // `(byte & ~3) | 1` of a pointer's byte was its
+                        // whole key, a constant of its own).
+                        Some(c) if piece && self.img.word(c).is_some() => toks.push(Tok::RomDull),
+                        Some(c) => toks.push(num_tok(self.img, c)),
+                        None => out.unk = true,
                     }
+                }
+            }
+        };
+        if xs.len() * ys.len() > 64 && !(op == BinOp::And && (mask(a) || mask(b))) {
+            for x in xs {
+                pair(x, None);
+            }
+            for y in ys {
+                pair(None, y);
+            }
+        } else {
+            for x in xs {
+                for &y in &ys {
+                    pair(x, y);
                 }
             }
         }
@@ -6955,7 +7076,7 @@ impl Run<'_, '_> {
 /// ([`Sets`]), and joining one again adds nothing (half of Emerald's third
 /// round was those joins).
 #[derive(Default)]
-struct Once(std::collections::HashSet<(usize, *const BTreeSet<Tok>, bool, bool, bool), Fx>);
+struct Once(std::collections::HashSet<(usize, *const Vec<Tok>, bool, bool, bool), Fx>);
 
 impl Once {
     /// Whether `v` is new to register `i`.
@@ -8072,7 +8193,7 @@ impl G {
 /// `allocs`: the functions the holes file names as allocators, looked at
 /// unless `GBAA_FNREF_HEAP=0` ([`heap_env`]).
 /// What the lift knows of a program besides its code, for [`follow`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub struct Program<'a> {
     /// The functions the holes file names as allocators, looked at
     /// unless `GBAA_FNREF_HEAP=0` ([`heap_env`]).
@@ -8774,7 +8895,7 @@ fn follow_live(
             let mut summed = [0usize; 9];
             let mut xfs: std::collections::HashSet<Xf> = Default::default();
             let mut srcs: std::collections::HashSet<Src> = Default::default();
-            let mut per: std::collections::HashMap<*const BTreeSet<Tok>, [usize; 9]> =
+            let mut per: std::collections::HashMap<*const Vec<Tok>, [usize; 9]> =
                 Default::default();
             // Registers by how many non-function tokens they hold.
             let mut rest_hist = [0usize; 6];

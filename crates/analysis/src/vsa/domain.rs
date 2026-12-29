@@ -602,7 +602,7 @@ pub struct Derived {
 /// Where a value was read from ROM: `first..=last`, entries of `size`
 /// bytes. Kept through operations with a constant, so a jump target says
 /// which table it came from.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Src {
     pub first: u32,
     pub last: u32,

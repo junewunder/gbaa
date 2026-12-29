@@ -30,7 +30,7 @@ pub const COULD_NOT_RUN: i32 = 75;
 
 pub type Done = Result<(), Failed>;
 
-fn failed(code: i32, why: impl Into<String>) -> Failed {
+pub(crate) fn failed(code: i32, why: impl Into<String>) -> Failed {
     Failed {
         code,
         why: why.into(),
@@ -40,6 +40,7 @@ fn failed(code: i32, why: impl Into<String>) -> Failed {
 /// The checkout the commands run in, and how they cap.
 pub struct Repo {
     pub root: PathBuf,
+    pub state_dir: PathBuf,
     pub data: PathBuf,
     /// The caller already caps this process (FACTORY_CAPPED_IN is set), or
     /// there is no systemd (off Linux): a heavy tool runs without a scope.
@@ -51,6 +52,7 @@ impl Repo {
         let capped_in = std::env::var_os("FACTORY_CAPPED_IN").is_some_and(|v| !v.is_empty());
         Repo {
             root: root.to_path_buf(),
+            state_dir: root.join(".wf"),
             data: crate::data_dir(),
             uncapped: capped_in || !cfg!(target_os = "linux"),
         }
@@ -104,10 +106,18 @@ impl Repo {
 }
 
 /// Runs a command to its end; its exit code, or 1 when a signal ended it.
-fn code_of(command: &mut Command) -> Result<i32, Failed> {
+pub(crate) fn code_of(command: &mut Command) -> Result<i32, Failed> {
+    let started = std::time::Instant::now();
     let status = command
         .status()
         .map_err(|error| failed(1, format!("{}: {error}", described(command))))?;
+    if std::env::var_os("GBAA_LIFT_TIMINGS").is_some() {
+        eprintln!(
+            "gbaa: {:.3}s {}",
+            started.elapsed().as_secs_f64(),
+            described(command)
+        );
+    }
     Ok(exit_code(status))
 }
 
@@ -177,32 +187,48 @@ pub fn pret_score(repo: &Repo, args: &[OsString]) -> Done {
         .args(args))
 }
 
-/// `gbaa pret-score-ci [ARGS]`: Emerald and Metroid lifted afresh and
-/// scored (pret-score --lift), about 30 minutes; 79 when a ROM is missing.
-pub fn pret_score_ci(repo: &Repo, args: &[OsString]) -> Done {
-    run(&mut repo.cargo(&[
-        "build",
-        "-q",
-        "--release",
-        "-p",
-        "pret-score",
-        "-p",
-        "codegen",
-        "--bin",
-        "pret-score",
-        "--bin",
-        "gbaa-lift",
-    ]))?;
+/// Build the tools together so Cargo chooses the same dependency features
+/// for gbaa-lift in every check (pret-score enables syn/visit).
+fn build_tools(repo: &Repo, extra: &[&str]) -> Done {
     run(repo
-        .capped("6G", repo.bin("pret-score"))
-        .arg("--data")
-        .arg(&repo.data)
-        .arg("--lift")
-        .args(args))
+        .cargo(&[
+            "build",
+            "-q",
+            "--release",
+            "-p",
+            "pret-score",
+            "-p",
+            "codegen",
+            "--bin",
+            "pret-score",
+            "--bin",
+            "gbaa-lift",
+        ])
+        .args(extra))
 }
 
-/// `gbaa pret-gate [ARGS]`: the pret-score gate (pret-gate's doc), about
-/// 30 minutes, 60 on a base miss.
+fn with_lift_cache<'a>(repo: &Repo, command: &'a mut Command) -> Result<&'a mut Command, Failed> {
+    Ok(command
+        .env(
+            "GBAA_LIFT_WRAPPER",
+            std::env::current_exe().map_err(|e| failed(1, e.to_string()))?,
+        )
+        .env("GBAA_LIFT_STATE", &repo.state_dir))
+}
+
+/// `gbaa pret-score-ci [ARGS]` scores both games and exits 79 for a missing ROM.
+pub fn pret_score_ci(repo: &Repo, args: &[OsString]) -> Done {
+    build_tools(repo, &[])?;
+    run(
+        with_lift_cache(repo, &mut repo.capped("6G", repo.bin("pret-score")))?
+            .arg("--data")
+            .arg(&repo.data)
+            .arg("--lift")
+            .args(args),
+    )
+}
+
+/// `gbaa pret-gate [ARGS]` measures HEAD and its base (pret-gate's doc).
 pub fn pret_gate(repo: &Repo, args: &[OsString]) -> Done {
     run(&mut repo.cargo(&[
         "build",
@@ -213,11 +239,12 @@ pub fn pret_gate(repo: &Repo, args: &[OsString]) -> Done {
         "--bin",
         "pret-gate",
     ]))?;
-    run(repo
-        .plain(repo.bin("pret-gate"))
-        .arg("--data")
-        .arg(&repo.data)
-        .args(args))
+    run(
+        with_lift_cache(repo, &mut repo.plain(repo.bin("pret-gate")))?
+            .arg("--data")
+            .arg(&repo.data)
+            .args(args),
+    )
 }
 
 /// GB of RAM available, as `free -g`'s available column says it.
@@ -361,29 +388,25 @@ pub fn lift_files(root: &Path, name: &str, flags: &[OsString]) -> Vec<OsString> 
 /// built program stops recorded (gbaa-first-stop). A failed build's code
 /// comes first, then the lift's, then first-stop's.
 pub fn lift(repo: &Repo, rom: &Path, out: Option<&Path>, flags: &[OsString], need: u64) -> Done {
+    build_tools(repo, &["--bin", "gbaa-first-stop"])?;
+    lift_built(repo, rom, out, flags, need)
+}
+
+fn lift_built(repo: &Repo, rom: &Path, out: Option<&Path>, flags: &[OsString], need: u64) -> Done {
     let name = lift_name(rom, flags);
     let out = out.map_or_else(
         || PathBuf::from(format!("out/lift-{name}")),
         Path::to_path_buf,
     );
-    run(&mut repo.cargo(&[
-        "build",
-        "-q",
-        "--release",
-        "-p",
-        "codegen",
-        "--bin",
-        "gbaa-lift",
-        "--bin",
-        "gbaa-first-stop",
-    ]))?;
-    let lifted = code_of(
-        repo.capped("16G", repo.bin("gbaa-lift"))
-            .arg(rom)
-            .arg(&out)
-            .args(lift_files(&repo.root, &name, flags))
-            .args(flags),
-    )?;
+    // Spell out the default too, so an ordinary lift and a route share a key.
+    let mut inputs = lift_files(&repo.root, &name, flags);
+    if flags.is_empty()
+        && let Some(stem) = rom.file_stem()
+    {
+        inputs.extend([os("--name"), os(&stem.to_string_lossy().to_lowercase())]);
+    }
+    inputs.extend_from_slice(flags);
+    let lifted = crate::generated::lift(repo, rom, &out, &inputs)?;
     let built = build_recompiled(repo, &out, Some("guest-pc"), need);
     if let Err(why) = &built {
         eprintln!("gbaa lift: {}", why.why);
@@ -402,6 +425,19 @@ pub fn lift(repo: &Repo, rom: &Path, out: Option<&Path>, flags: &[OsString], nee
         return Err(failed(first, format!("gbaa-first-stop exited {first}")));
     }
     Ok(())
+}
+
+/// The scorer already built the tool and runs both games in its own capped scope.
+pub fn score_lift(repo: &Repo, args: &[OsString]) -> Done {
+    let [rom, out, flags @ ..] = args else {
+        return Err(failed(2, "expected ROM OUT [FLAGS]"));
+    };
+    let code = crate::generated::lift(repo, Path::new(rom), Path::new(out), flags)?;
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(failed(code, format!("gbaa-lift exited {code}")))
+    }
 }
 
 /// The ROM a route file's header names (`rom = "…"`, `$HOME` expanded).
@@ -431,21 +467,55 @@ pub fn native_route(repo: &Repo, name: &str, need: u64) -> Done {
             format!("native-route: no ROM at {}", rom.display()),
         ));
     }
-    let lift_out = PathBuf::from(format!("out/lift-{name}"));
-    lift(repo, &rom, Some(&lift_out), &[os("--name"), os(name)], need)?;
-    let play = PathBuf::from(format!("out/{name}-play"));
-    let play_name = format!("{name}-play");
-    recompile(
+    build_tools(
         repo,
-        &rom,
-        &play,
-        &["--timing", "native", "--name", &play_name],
-        None,
+        &[
+            "-p",
+            "route-check",
+            "--bin",
+            "route-check",
+            "--bin",
+            "gbaa-recompile",
+            "--bin",
+            "gbaa-first-stop",
+        ],
     )?;
-    build_recompiled(repo, &play, None, gen_need_gib())?;
-    run(&mut repo.cargo(&["build", "-q", "--release", "-p", "route-check"]))?;
+    let native = || {
+        let out = PathBuf::from(format!("out/lift-{name}"));
+        lift_built(repo, &rom, Some(&out), &[os("--name"), os(name)], need)
+    };
+    let play = || {
+        let out = PathBuf::from(format!("out/{name}-play"));
+        crate::generated::play(repo, &rom, &out, &format!("{name}-play"))?;
+        build_recompiled(repo, &out, None, gen_need_gib())
+    };
+    // Allow each generator the factory route's 8 GiB budget, plus the
+    // normal reserve. The Cargo builds still take the build lock and check
+    // available memory independently. Cargo serializes target/recompiled.
+    let budget = need
+        .max(8)
+        .saturating_add(gen_need_gib().max(8))
+        .saturating_add(3);
+    if available_gib().is_ok_and(|available| available >= budget) {
+        std::thread::scope(|scope| {
+            let playing = scope.spawn(play);
+            let lifted = native();
+            let played = playing
+                .join()
+                .map_err(|_| failed(1, "play build panicked"))?;
+            lifted.and(played)
+        })?;
+    } else {
+        native()?;
+        play()?;
+    }
     run(repo
         .capped("8G", repo.bin("route-check"))
+        .env(
+            "WF_GBAA_PASS_CACHE",
+            std::env::current_exe().map_err(|e| failed(1, e.to_string()))?,
+        )
+        .env("WF_GBAA_PASS_STATE", &repo.state_dir)
         .arg("--native")
         .arg(format!("target/recompiled/release/gbaa-native-{name}"))
         .arg(format!("target/recompiled/release/gbaa-{name}-play"))
@@ -630,6 +700,7 @@ mod tests {
     fn repo(uncapped: bool) -> Repo {
         Repo {
             root: PathBuf::from("/repo"),
+            state_dir: PathBuf::from("/repo/.wf"),
             data: PathBuf::from("/data"),
             uncapped,
         }

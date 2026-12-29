@@ -117,6 +117,7 @@ fn crates_dir() -> PathBuf {
 }
 
 fn main() {
+    codegen::init_workers();
     analysis::cap::require_cap("gbaa-recompile");
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
@@ -891,7 +892,7 @@ fn recompile(rom_path: &Path, out: Option<&Path>, o: Opts) {
         load_names(&rom, &names)
     };
     let t = std::time::Instant::now();
-    let disc = discover(rom.clone());
+    let disc = codegen::native::pass_cache::discover(&rom, &[]);
     eprintln!(
         "discovery: {} functions, {} instructions in {:.1?}",
         disc.funcs.len(),

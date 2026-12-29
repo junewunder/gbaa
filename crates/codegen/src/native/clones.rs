@@ -96,6 +96,14 @@ pub struct Count {
 }
 
 impl Count {
+    pub(super) fn merge(&mut self, batch: Self) {
+        for (text, (size, sites)) in batch.forms {
+            let entry = self.forms.entry(text).or_default();
+            entry.0 = entry.0.max(size);
+            entry.1.extend(sites);
+        }
+    }
+
     /// Add one printed function's blocks, with its dead writes by block
     /// key (a write the lift leaves out uses nothing): its expression
     /// trees and diamonds.

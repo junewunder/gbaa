@@ -1383,9 +1383,29 @@ pub fn write_crate(
         part_deps +=
             &format!("modded = {{ package = \"gbaa-{name}-modded\", path = \"modded\" }}\n");
     }
-    for (i, p) in parts.iter().enumerate() {
+    // Parsing and formatting the generated Rust dominates play emission.
+    // Each part owns a separate directory and creates its token streams
+    // locally. Limit simultaneous syntax trees under the recompiler's cap.
+    use rayon::prelude::*;
+    let write = |i: usize| {
+        let mut files = Files::default();
+        let src = dir.join(format!("parts/p{i:02}/src"));
+        let why = write_part(&mut files, &src, &parts[i], &exported)?;
+        Ok::<_, std::io::Error>((files, why))
+    };
+    for start in (0..parts.len()).step_by(6) {
+        let results: Vec<_> = (start..(start + 6).min(parts.len()))
+            .into_par_iter()
+            .map(write)
+            .collect();
+        for result in results {
+            let (written, why) = result?;
+            files.0.extend(written.0);
+            unchecked.extend(why);
+        }
+    }
+    for i in 0..parts.len() {
         let pdir = dir.join(format!("parts/p{i:02}"));
-        unchecked.extend(write_part(&mut files, &pdir.join("src"), p, &exported)?);
         files.write(
             &pdir.join("Cargo.toml"),
             format!(
@@ -1613,9 +1633,6 @@ pub fn write_crate(
     let spins = crate::spins::for_rom(rom)
         .into_iter()
         .map(proc_macro2::Literal::u32_unsuffixed);
-    let seeds = std::path::absolute(dir.join("seeds.txt"))?
-        .display()
-        .to_string();
     // The mod's crate, linked though no path names it.
     let link_mod = modded.map(|_| {
         quote!(
@@ -1645,7 +1662,8 @@ pub fn write_crate(
             rom_hash: #hash,
             fns: &table::FNS,
             timing: runtime::Timing::#timing,
-            seeds_file: Some(#seeds),
+            // A cached crate is built in its final folder after generation.
+            seeds_file: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/seeds.txt")),
             spins: &[#(#spins),*],
         };
     };
@@ -2012,6 +2030,32 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seeds_follow_the_built_crate_out_of_staging() {
+        let dir = std::env::temp_dir().join(format!("gbaa-stage-{}", std::process::id()));
+        let base = analysis::program::ROM_BASE;
+        let rom = 0xeaff_fffe_u32.to_le_bytes(); // b .
+        let disc = analysis::discovery::discover_at(base, rom.to_vec(), &[base]);
+        write_crate(
+            &dir,
+            "play",
+            "test",
+            Path::new("crates"),
+            &rom,
+            &disc,
+            0,
+            Config::default(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(text.contains("CARGO_MANIFEST_DIR") && text.contains("/seeds.txt"));
+        assert!(!text.contains(&dir.display().to_string()));
+    }
 
     #[test]
     fn files_keep_unchanged_mtimes_and_prune_the_rest() {

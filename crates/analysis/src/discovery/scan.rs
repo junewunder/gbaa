@@ -49,6 +49,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use rayon::prelude::*;
+
 use armv4t::decode::{Cond, Instr, Reg};
 
 use super::View;
@@ -59,7 +61,7 @@ use crate::vsa::func::{Ctl, classify};
 /// The most instructions a candidate's body may have.
 pub const BODY_MAX: usize = 16_384;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     /// Scan batches run.
     pub batches: usize,
@@ -95,7 +97,7 @@ pub const MIN_SCORE: u32 = 2;
 pub fn batch(
     prog: &Program,
     view: &View,
-    far: &dyn Fn(u32, bool) -> crate::vsa::func::Bl,
+    far: &(dyn Fn(u32, bool) -> crate::vsa::func::Bl + Sync),
     stats: &mut Stats,
 ) -> Vec<u32> {
     stats.batches += 1;
@@ -104,12 +106,12 @@ pub fn batch(
     // The ROM addresses code loads from a literal pool: a table's base.
     let loaded: HashSet<u32> = view.pools.iter().filter_map(|&p| prog.read(p, 4)).collect();
     for at in (ROM_BASE..ROM_BASE + (len & !3)).step_by(4) {
-        if view.insn_at(at).is_some() || view.insn_at(at + 2).is_some() || view.in_table(at) {
-            continue;
-        }
         let Some(w) = prog.read(at, 4) else { continue };
         let thumb = w & 1 != 0;
         if !prog.in_rom(w & !1) || (!thumb && w % 4 != 0) || view.roots.contains(&w) {
+            continue;
+        }
+        if view.insn_at(at).is_some() || view.insn_at(at + 2).is_some() || view.in_table(at) {
             continue;
         }
         let c = cands.entry(w).or_default();
@@ -134,34 +136,38 @@ pub fn batch(
     stats.candidates += cands.len();
 
     // (score, candidate, body)
-    let mut ranked: Vec<(u32, u32, Body)> = Vec::new();
-    for (&w, c) in &cands {
-        let (a, thumb) = (w & !1, w & 1 != 0);
-        if !thumb && embedded_image(prog, a) {
-            continue;
-        }
-        let push = prog.decode(a, thumb).is_some_and(|i| is_push_lr(&i));
-        let score = 4 * push as u32
-            + 2 * (c.pooled || c.table || getter(prog, a, thumb)) as u32
-            + (c.refs > 1) as u32;
-        if score < MIN_SCORE {
-            continue;
-        }
-        let body = match view.insn_at(a) {
-            Some((s, _, t)) if s == a && t == thumb && c.pooled && !falls_into(prog, view, a) => {
-                vec![]
+    let mut ranked: Vec<(u32, u32, Body)> = cands
+        .par_iter()
+        .filter_map(|(&w, c)| {
+            let (a, thumb) = (w & !1, w & 1 != 0);
+            if !thumb && embedded_image(prog, a) {
+                return None;
             }
-            Some(_) => continue,
-            None => match validate(prog, view, a, thumb) {
-                Some((b, own)) if own || c.pooled || c.table => b,
-                _ => continue,
-            },
-        };
-        if !balanced(prog, a, thumb, far) {
-            continue;
-        }
-        ranked.push((score, w, body));
-    }
+            let push = prog.decode(a, thumb).is_some_and(|i| is_push_lr(&i));
+            let score = 4 * push as u32
+                + 2 * (c.pooled || c.table || getter(prog, a, thumb)) as u32
+                + (c.refs > 1) as u32;
+            if score < MIN_SCORE {
+                return None;
+            }
+            let body = match view.insn_at(a) {
+                Some((s, _, t))
+                    if s == a && t == thumb && c.pooled && !falls_into(prog, view, a) =>
+                {
+                    vec![]
+                }
+                Some(_) => return None,
+                None => match validate(prog, view, a, thumb) {
+                    Some((b, own)) if own || c.pooled || c.table => b,
+                    _ => return None,
+                },
+            };
+            if !balanced(prog, a, thumb, far) {
+                return None;
+            }
+            Some((score, w, body))
+        })
+        .collect();
     stats.valid += ranked.len();
     ranked.sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
 

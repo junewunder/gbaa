@@ -51,7 +51,9 @@
 use crate::func::{Ctx, ExitInfo, Func, GBlock, Plan, exits, successors};
 use analysis::ir::{BinOp, Exit, Inst, Op, ValueId};
 use armv4t::sem::{PsrMask, Width};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+pub(crate) use summary::summarize_proven;
 
 mod summary;
 pub use summary::{
@@ -400,8 +402,14 @@ pub fn prove(ctx: &Ctx, funcs: &[Func]) -> Proof {
     for &k in lib.routines.keys() {
         callees.insert(k, BTreeSet::new());
     }
-    for f in funcs.iter().filter(|f| !lib.inside(f.entry)) {
-        match local(ctx, &by_entry, f) {
+    let checks: Vec<_> = funcs
+        .par_iter()
+        .with_min_len(32)
+        .filter(|f| !lib.inside(f.entry))
+        .map(|f| (f, local(ctx, &by_entry, f)))
+        .collect();
+    for (f, result) in checks {
+        match result {
             Ok(c) => {
                 callees.insert(f.entry, c);
             }

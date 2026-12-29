@@ -265,25 +265,11 @@ pub fn fingerprint<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
     format!("{h:016x}")
 }
 
-/// `games.toml`'s inputs outside the commit, per game: (holes, map).
-pub fn outside_inputs(games_toml: &str) -> Result<Vec<(String, String, String)>, String> {
-    let t: toml::Table = games_toml.parse().map_err(|e| format!("{e}"))?;
-    let games = t
-        .get("game")
-        .and_then(|g| g.as_array())
-        .ok_or("no [[game]] tables")?;
-    Ok(games
-        .iter()
-        .map(|g| {
-            let s = |k: &str| {
-                g.get(k)
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string()
-            };
-            (s("name"), s("holes"), s("map"))
-        })
-        .collect())
+/// The same games and paths the scorer reads, from the measured revision.
+pub fn outside_inputs(games_toml: &str) -> Result<Vec<crate::Game>, String> {
+    toml::from_str::<crate::Games>(games_toml)
+        .map(|games| games.game)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -445,15 +431,17 @@ total = 9
     }
 
     #[test]
-    fn outside_inputs_are_each_games_holes_and_map() {
-        let g = "[[game]]\nname = \"emerald\"\nlift = \"x\"\nholes = \"mods/emerald/holes.toml\"\nmap = \"names/e.toml\"\n";
-        assert_eq!(
-            outside_inputs(g).unwrap(),
-            vec![(
-                "emerald".to_string(),
-                "mods/emerald/holes.toml".to_string(),
-                "names/e.toml".to_string()
-            )]
-        );
+    fn outside_inputs_are_the_games_the_scorer_reads() {
+        let games = outside_inputs(include_str!("../games.toml")).unwrap();
+        assert_eq!(games[0].name, TUNED);
+        assert_eq!(games[1].name, HELD_OUT);
+        for g in games {
+            assert!(
+                !g.holes.is_empty()
+                    && !g.rom.is_empty()
+                    && !g.map.is_empty()
+                    && !g.decomp.is_empty()
+            );
+        }
     }
 }

@@ -125,7 +125,7 @@ impl Kind {
 
 /// One slot: bytes `lo..hi` from the entry sp. A slot no access reaches,
 /// only an escaping address (a local only a callee writes), is `lo..lo`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Slot {
     pub lo: i32,
     pub hi: i32,
@@ -147,7 +147,7 @@ impl Slot {
 }
 
 /// Where one load or store reaches.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Place {
     /// The entry sp plus this, this many bytes.
     Exact(i32, u8),
@@ -159,7 +159,7 @@ pub enum Place {
 }
 
 /// One function's frame.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Frame {
     /// By offset.
     pub slots: Vec<Slot>,
@@ -388,7 +388,7 @@ impl Local {
 }
 
 /// What an exit does, for the run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Edge {
     /// Go on at these blocks of the function.
     Goto(Vec<u32>),

@@ -1404,7 +1404,18 @@ pub fn summarize_passing(
     sets: &Sets,
     passing: &Passing,
 ) -> Summaries {
-    let proof = prove(ctx, funcs);
+    summarize_proven(ctx, funcs, assume, sets, passing, &prove(ctx, funcs))
+}
+
+/// As `summarize_passing`, with the proof for this same context and functions.
+pub(crate) fn summarize_proven(
+    ctx: &Ctx,
+    funcs: &[Func],
+    assume: Assume,
+    sets: &Sets,
+    passing: &Passing,
+    proof: &super::Proof,
+) -> Summaries {
     let saves = context_saves(funcs);
     let by_entry: BTreeMap<u32, &Func> = funcs.iter().map(|f| (f.entry, f)).collect();
     let mut sums: BTreeMap<u32, Summary> =

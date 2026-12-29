@@ -284,17 +284,16 @@ pub fn words_of(text: &str) -> BTreeSet<String> {
         if l.trim_start().starts_with("//") {
             continue;
         }
-        let ws = super::rust_words(l);
-        let own = |w: &String| {
+        let own = |w: &str| {
             let b = w.as_bytes();
             matches!(b, [b'r' | b'a', d @ ..] if !d.is_empty() && d.iter().all(u8::is_ascii_digit))
         };
         let one_line = l.starts_with("pub fn ") && l.trim_end().ends_with('}');
-        if !one_line || ws.iter().any(own) {
-            out.extend(ws);
+        if !one_line || super::rust_identifiers(l).any(own) {
+            out.extend(super::rust_identifiers(l));
         }
     }
-    out
+    out.into_iter().map(str::to_owned).collect()
 }
 
 /// The names for function `f`'s text. `words`: every word of its printed

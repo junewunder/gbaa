@@ -801,7 +801,7 @@ pub fn successors(ctx: &Ctx, x: &ExitInfo) -> Vec<u32> {
     out
 }
 
-/// Build the block starting at `k`, stopping before any key in `stops`.
+/// Build the block starting at `k`, stopping before any entry or local key in `stops`.
 ///
 /// Under [`Clock::Native`] a store to `IME` (its address folded) ends the
 /// block too: an IRQ it lets through is taken at the tick after it, so the
@@ -924,6 +924,7 @@ fn build_block_until(ctx: &Ctx, k: u32, stops: &BTreeSet<u32>, last: Option<u32>
             || stop
             || insns.len() >= MAX_BLOCK
             || stops.contains(&key(a, thumb))
+            || ctx.entries.contains(&key(a, thumb))
         {
             break;
         }
@@ -1005,8 +1006,9 @@ fn remove_dead_flags(ctx: &Ctx, blocks: &mut BTreeMap<u32, GBlock>) {
 /// Build the function whose entry is `entry` (a key): every block reachable
 /// from the entry without leaving through another function's entry.
 pub fn build_func(ctx: &Ctx, entry: u32) -> Func {
-    let mut stops: BTreeSet<u32> = ctx.entries.clone();
-    stops.insert(entry);
+    // Keep local block starts separate from the shared function entries.
+    // Cloning the entire entry set per function costs quadratic time.
+    let mut stops = BTreeSet::from([entry]);
     let mut blocks: BTreeMap<u32, GBlock> = BTreeMap::new();
     let mut ime = BTreeSet::new();
     let mut work = vec![entry];

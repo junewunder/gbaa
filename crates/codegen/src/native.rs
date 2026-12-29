@@ -19,7 +19,7 @@
 //!    globals carved (`const_access`, `computed_ram`, then
 //!    [`globals::Globals::carve`]); ROM's objects (`computed_rom`, then
 //!    [`rom_data::RomData::carve`]); shapes (`shapes_of`); the
-//!    function-address flow (`fn_ins`, `fn_flow`, `FnImage`, `literal`)
+//!    function-address flow (`fn_ins`, `fn_flow`, `pass_cache`, `literal`)
 //!    and the heap's ([`heap::follow`]); each
 //!    function printed (a stand-in's text, else `FnPrinter::print`);
 //!    `FNS`, `ENTRY`, `Ram` and the split into files
@@ -223,13 +223,14 @@
 
 use crate::func::{Ctx, ExitInfo, Func, Idle, Plan, build_func, exits, key, successors};
 use crate::plan;
-use crate::saves::{Assume, Passing, Sets, Summaries, Summary, summarize_passing};
+use crate::saves::{Assume, Passing, Proof, Sets, Summaries, Summary, prove, summarize_proven};
 use analysis::discovery::{self, Discovery};
 use analysis::ir::{BinOp, BitOp, Exit, Inst, Op, ValueId};
 use analysis::program::ROM_BASE;
 use analysis::vsa::func::JumpRes;
 use armv4t::sem::{Flag, PsrMask, ShiftType, Width};
 use frame::{Frame, Kind, Local};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -270,6 +271,7 @@ pub mod modules;
 pub mod named;
 pub mod narrow;
 pub mod param_copies;
+pub mod pass_cache;
 pub mod pc_marks;
 pub mod protos;
 pub mod proven_types;
@@ -1278,15 +1280,32 @@ struct Code<'a> {
     ctx: Ctx<'a>,
     funcs: Vec<Func>,
     sums: Summaries,
+    proof: Proof,
     /// Each function's stack frame ([`frame`]).
     frames: BTreeMap<u32, Frame>,
 }
 
 /// Lift `rom` whole. `name` is the program's name for its front end.
 pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
+    let mut last = std::env::var_os("GBAA_LIFT_TIMINGS").map(|_| std::time::Instant::now());
+    let mut timed = |stage: &str| {
+        if let Some(t) = &mut last {
+            eprintln!("gbaa-lift: {stage} {:.3}s", t.elapsed().as_secs_f64());
+            *t = std::time::Instant::now();
+        }
+    };
     // The holes file's roots: function starts only data reaches.
     let roots: Vec<u32> = holes.roots.keys().copied().collect();
-    let mut disc = discovery::discover_with(rom.to_vec(), &roots);
+    let mut disc = pass_cache::discover(rom, &roots);
+    timed("discovery");
+    fn build(ctx: &Ctx) -> Vec<Func> {
+        let entries: Vec<_> = ctx.entries.iter().copied().collect();
+        entries
+            .par_iter()
+            .with_min_len(32)
+            .map(|&e| build_func(ctx, e))
+            .collect()
+    }
     // Discovery's gaps: a jump into ROM where it found no code (a scanned
     // fragment it stopped short in, a `bl`'s second half it took for a
     // literal pool; a `bx` to a known place, a `bx pc` veneer's ARM
@@ -1298,12 +1317,13 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // has no code there.
     let given = || holes.jumps.iter().map(|(&a, (ts, _))| (a, ts.as_slice()));
     let mut gaps = BTreeSet::new();
+    let mut rom_funcs = None;
     for _ in 0..64 {
         let ctx = Ctx::new(rom, &disc)
             .with_library()
             .with_idle_exits()
             .with_jumps(given());
-        let funcs: Vec<Func> = ctx.entries.iter().map(|&e| build_func(&ctx, e)).collect();
+        let funcs = build(&ctx);
         let mut missing = missing(&ctx, &funcs);
         missing.extend(
             given()
@@ -1311,6 +1331,9 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                 .filter(|&k| (0x0800_0000..0x0A00_0000).contains(&(k & !1)) && !ctx.is_code(k)),
         );
         if missing.is_empty() {
+            // The final gap check built the same ROM functions needed
+            // below. Rebuild only if discovery changed on the last pass.
+            rom_funcs = Some(funcs);
             break;
         }
         gaps.extend(missing.iter().copied());
@@ -1322,6 +1345,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             break;
         }
     }
+    timed("fill code gaps");
     let disc = disc;
     let mut overlays = discovery::overlays(rom, &disc);
     // The holes file's copies, which only a run shows.
@@ -1373,7 +1397,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     let mut patched: Vec<BTreeMap<u32, Vec<u32>>> = vec![BTreeMap::new(); overlays.len()];
     let mut unpatchable: Vec<(u32, String)> = Vec::new();
     if !holes.patches_ignored {
-        for (at, (thumb, words)) in crate::patches::seen(rom, &overlays, crate::patches::FRAMES) {
+        for (at, (thumb, words)) in pass_cache::patches(rom, &overlays) {
             let Some(i) = overlays
                 .iter()
                 .position(|o| (o.dst..o.dst + o.len).contains(&at))
@@ -1438,10 +1462,9 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             o.src,
         ));
     }
-    let mut built: Vec<Vec<Func>> = ctxs
-        .iter()
-        .map(|(ctx, _)| ctx.entries.iter().map(|&e| build_func(ctx, e)).collect())
-        .collect();
+    timed("overlays and patches");
+    let mut built = vec![rom_funcs.unwrap_or_else(|| build(&ctxs[0].0))];
+    built.extend(ctxs[1..].iter().map(|(ctx, _)| build(ctx)));
     // The context restores that load sp and pc from a saved block: their
     // jumps unwind ([`longjmp`]), so the functions are built again with
     // them so.
@@ -1463,10 +1486,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                 .map(|u| u.at)
                 .collect();
         }
-        built = ctxs
-            .iter()
-            .map(|(ctx, _)| ctx.entries.iter().map(|&e| build_func(ctx, e)).collect())
-            .collect();
+        built = ctxs.iter().map(|(ctx, _)| build(ctx)).collect();
         longjmp::rewrite_sets(&mut unwinds, &pairs(&ctxs, &built));
     }
     // A patched instruction the lift runs as its copy's bytes alone: a
@@ -1541,6 +1561,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     if !holes.fn_ids_dense && !holes.helpers.is_empty() {
         fold_helper_diamonds(&ctxs, &mut built, &holes.helpers);
     }
+    timed("build functions");
     let first = Passing {
         pointed: Some(pointed),
         ..Passing::default()
@@ -1550,6 +1571,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         .zip(built)
         .map(|((ctx, _), funcs)| code(ctx, funcs, &named_sites, &first, holes.fields.as_deref()))
         .collect();
+    timed("initial summaries");
     let holes = &library_standins(holes, &codes);
     // A function checked with no stand-in (`--fn-check`) is its own
     // replacement: a stand-in in name, so its callers take it as one.
@@ -1636,6 +1658,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             }
         }
     }
+    timed("collect constants");
     let mut globals = Globals::carve(&ram, &ranges, &holes.names);
     // A global the names files type as a struct is that struct, its
     // accesses its fields (native/lift-struct-globals).
@@ -1670,6 +1693,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         let standins: BTreeSet<u32> = holes.standins.keys().copied().collect();
         fn_ins(&flow_ins, &all, &named_sites, &standins)
     };
+    timed("globals and flow input");
     let fnrefs = match &holes.skip_fn_flow {
         None if !no_flow => {
             let (flow, words) =
@@ -1698,6 +1722,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // reach (native/rom-data-statics); one past the flow's widest read
     // only where it read no function word (native/rom-statics; without
     // a flow, where there is none).
+    timed("function flow");
     let rom_data = {
         let read = fnrefs.as_ref().map(|(f, _, _)| &f.read);
         RomData::carve(
@@ -1735,19 +1760,6 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         Ok(t) => t,
         Err(e) => panic!("{e}"),
     };
-    // Heap pointers as `Ref<T>` (native/ref-heap): RAM at the start is
-    // the program start's copies, else 0.
-    let ram_init = |a: u32| -> u32 {
-        disc.copies
-            .iter()
-            .find(|&&(_, dst, len)| (dst..dst + len).contains(&a) && a + 4 <= dst + len)
-            .and_then(|&(src, dst, _)| {
-                let o = (src + (a - dst)).checked_sub(0x0800_0000)? as usize;
-                rom.get(o..o + 4)
-                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-            })
-            .unwrap_or(0)
-    };
     // A flow that didn't settle (its rounds or its token bound ran out:
     // native/whole-lift-memory) gives the heap what a skipped one does:
     // its sites and taken functions may be missing some.
@@ -1760,29 +1772,22 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             .copied()
             .collect()
     });
-    // Whether a global ends past a guest RAM address in its region: an
-    // object an unknown index makes from there may share bytes with it
-    // (native/ref-heap-static-arrays).
-    let global_from = |a: u32| -> bool {
-        let Some(o) = globals::ram_at(a) else {
-            return false;
-        };
-        let end = if o < 0x4_0000 { 0x4_0000 } else { 0x4_8000 };
-        globals.0.range(..end).any(|(_, g)| g.lo + g.len > o)
-    };
+    timed("ROM data and text");
     let heap = if holes.holes_only {
         heap::Heap::default()
     } else {
-        heap::follow(
+        heap::cached_follow(
             &ins,
             settled.map_or(&no_sites, |(f, _, _)| &f.sites),
             taken.as_ref(),
-            &ram_init,
-            &global_from,
+            rom,
+            &disc.copies,
+            &globals,
         )
     };
     // Function pointers as dense IDs (native/fnref-dense): the plan
     // always, for the metric; printed only at `--fn-ids dense`.
+    timed("heap");
     let dense = match &fnrefs {
         Some((f, words, _)) => dense_ids(f, words, &ins, rom, holes),
         None => Dense::default(),
@@ -1851,7 +1856,14 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     if !sets.is_empty() || !passing.named.is_empty() || replaced_takes || jumps_take || jumps_change
     {
         for c in &mut codes {
-            c.sums = summarize_passing(&c.ctx, &c.funcs, Assume::default(), &sets, &passing);
+            c.sums = summarize_proven(
+                &c.ctx,
+                &c.funcs,
+                Assume::default(),
+                &sets,
+                &passing,
+                &c.proof,
+            );
         }
     }
     for _ in 0..8 {
@@ -1886,7 +1898,14 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                 .any(|s| reaches_changed(s, &passing.sites, &changed))
                 || gave.iter().any(|&k| c.sums.get(k).is_some());
             if jumps {
-                c.sums = summarize_passing(&c.ctx, &c.funcs, Assume::default(), &sets, &passing);
+                c.sums = summarize_proven(
+                    &c.ctx,
+                    &c.funcs,
+                    Assume::default(),
+                    &sets,
+                    &passing,
+                    &c.proof,
+                );
             }
         }
     }
@@ -1898,6 +1917,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // file's `[[takes]]` and `[[roots]]` and any key a stand-in's text
     // names. Without one (skipped, unsettled, or `--copies`), every
     // function.
+    timed("passing summaries");
     let reach: BTreeSet<u32> = match &taken {
         Some(taken) if holes.copies <= 1 => {
             let mut r = taken.clone();
@@ -1928,6 +1948,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // Each function's registers' known-zero bits at entry, from its
     // callers (native/lift-aligned-params).
     let align_in = aligned_entries(&codes, holes, &reach, &jumps);
+    timed("alignment");
     let shapes = shapes_of(&codes, &all, holes, &reach, &jumps);
     // The summaries' shapes alone, to score them against the prototypes
     // (native/lift-signature-holes; `--no-prototype-shapes` prints them).
@@ -1956,6 +1977,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         }
         shaped
     });
+    timed("shapes");
     let args = call_fn_args(&sets, &codes, &shapes.shaped);
     // The functions that take r4-r11 from their callers, over all
     // contexts; a stand-in that calls one by its plain entry would run
@@ -1995,6 +2017,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             }
         }
     }
+    timed("stack parameters");
     let lends = code_lends(&codes, holes, &shapes.shaped, &stack_params);
     // Lent objects of their DWARF variable's type (native/lift-stack-typed-locals).
     let lent_types: Vec<lent_types::LentTypes> = codes
@@ -2003,6 +2026,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         .map(|(c, l)| lent_types::of_code(l, &c.frames, &c.funcs, holes.fields.as_deref()))
         .collect();
     let field_types = holes.fields.as_deref().map(|m| &m.types);
+    timed("loans");
     let sp_exact = exact_sp(rom, &codes, &lends, &all, holes, &sets, &psr_fns);
     // What RAM each function may store to (native/lift-for-ram-bounds).
     let ram_writes = writes::ram_writes(
@@ -2012,14 +2036,11 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         settled.map_or(&no_sites, |(f, _, _)| &f.sites),
     );
     // Each function's text by key, in print order: the modules' contents.
+    timed("stack and RAM writes");
     let mut out: Vec<(u32, String)> = Vec::new();
     let mut report = String::new();
     let mut hard = bad_copies;
-    let mut soft = Soft {
-        irq_holders: sp_exact.holders.clone(),
-        irq_rule: sp_exact.irq,
-        ..Soft::default()
-    };
+    let mut soft = Soft::default();
     // The helpers file's patterns, each the region at its `like` site
     // (native/lift-helper-match); one refused is a hard hole naming why.
     // Function IDs as dense IDs would print the regions' constants and
@@ -2096,171 +2117,200 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             .or_default()
             .push(n);
     }
+    timed("helper patterns");
     let mut fns = Vec::new();
     let entry = key(0x0800_0000, false);
     for (ci, ((c, lends), lent_types)) in codes.iter().zip(&lends).zip(&lent_types).enumerate() {
-        for f in &c.funcs {
-            fns.push(f.entry);
-            let check = holes.fn_check.get(&f.entry);
-            if let Some((code, why)) = holes.standins.get(&f.entry)
-                && check.is_none()
-            {
-                let mut t = format!("// f_{:08x}: a stand-in: {why}\n", f.entry);
-                t.push_str(code);
-                if !t.ends_with('\n') {
+        fns.extend(c.funcs.iter().map(|f| f.entry));
+        let print_batch = |funcs: &[Func], joined: fields::Joined| {
+            let mut out = Vec::with_capacity(funcs.len());
+            let mut hard = Vec::new();
+            let mut soft = Soft {
+                joined,
+                ..Soft::default()
+            };
+            for f in funcs {
+                let check = holes.fn_check.get(&f.entry);
+                if let Some((code, why)) = holes.standins.get(&f.entry)
+                    && check.is_none()
+                {
+                    let mut t = format!("// f_{:08x}: a stand-in: {why}\n", f.entry);
+                    t.push_str(code);
+                    if !t.ends_with('\n') {
+                        t.push('\n');
+                    }
+                    // One in its prototype's shape (`proto = true`): the
+                    // adapter `FNS` and pointer calls take.
+                    if let Some(sh) = shapes.shaped.get(&f.entry) {
+                        t.push_str(&shaped_adapter("a_", f.entry, *sh, "f_"));
+                    }
                     t.push('\n');
-                }
-                // One in its prototype's shape (`proto = true`): the
-                // adapter `FNS` and pointer calls take.
-                if let Some(sh) = shapes.shaped.get(&f.entry) {
-                    t.push_str(&shaped_adapter("a_", f.entry, *sh, "f_"));
-                }
-                t.push('\n');
-                out.push((f.entry, t));
-                soft.standins += 1;
-                continue;
-            }
-            if shapes.callee_hole.contains_key(&f.entry) {
-                soft.callee_holes += 1;
-            }
-            let print = |holes: &Holes, soft: &mut Soft| {
-                let mut p = FnPrinter {
-                    ctx: &c.ctx,
-                    f,
-                    all: &all,
-                    sums: &c.sums,
-                    takers: &takers,
-                    passed_by: &passed_by,
-                    gives_by: &gives_by,
-                    flag_gives: &flag_gives,
-                    jumps: &jumps,
-                    shapes: &shapes.shaped,
-                    me: shapes
-                        .shaped
-                        .get(&f.entry)
-                        .copied()
-                        .filter(|_| check.is_none()),
-                    holes,
-                    found: Vec::new(),
-                    soft,
-                    labels: f.blocks.keys().enumerate().map(|(i, &k)| (k, i)).collect(),
-                    in_region: Vec::new(),
-                    rest_from: 0,
-                    unguard: Vec::new(),
-                    blind: Vec::new(),
-                    quiet: Vec::new(),
-                    scrutinee: None,
-                    region: None,
-                    outs: None,
-                    edges: None,
-                    frame: c.frames.get(&f.entry),
-                    locals: c
-                        .frames
-                        .get(&f.entry)
-                        .map(|fr| fr.locals(&lent_types.spans(lends, f.entry, field_types)))
-                        .unwrap_or_default(),
-                    lends,
-                    stack_params: &stack_params,
-                    lent_types,
-                    exit_i: None,
-                    cur: f.entry,
-                    globals: &globals,
-                    rom_data: &rom_data,
-                    args: &args,
-                    dense: &dense_at,
-                    ids: &dense_ids_map,
-                    heap: &heap,
-                    psr: psr_fns.place(f.entry),
-                    starts: narrow::Starts::new(),
-                    align_in: align_in.get(&f.entry).copied().unwrap_or(aligned::NONE),
-                    zstarts: BTreeMap::new(),
-                    aligned_loads: BTreeSet::new(),
-                    lr_ret: lr_ret.contains(&f.entry),
-                    dead: BTreeMap::new(),
-                    live_in: BTreeMap::new(),
-                    divs: BTreeMap::new(),
-                    field_in: FieldFacts::default(),
-                    local: BTreeMap::new(),
-                    bound: Default::default(),
-                    fors: BTreeMap::new(),
-                    steps: BTreeMap::new(),
-                    top_fors: BTreeMap::new(),
-                    ptr_cands: Vec::new(),
-                    ptr_steps: BTreeMap::new(),
-                    ptr_reads: BTreeMap::new(),
-                    ptr_rounds: BTreeMap::new(),
-                    first_lets: BTreeSet::new(),
-                    tail_for: false,
-                    banked: BTreeMap::new(),
-                    field_at: BTreeMap::new(),
-                    field_idx: BTreeMap::new(),
-                    elem_addr: BTreeMap::new(),
-                    inl: Vec::new(),
-                    links: Vec::new(),
-                    uses_now: Vec::new(),
-                    frameless: false,
-                    sp_exact: sp_exact.set.contains(&f.entry),
-                    ram_writes: &ram_writes,
-                    load_values: BTreeMap::new(),
-                    arg_sums: BTreeMap::new(),
-                    named_writes: BTreeMap::new(),
-                    reg_fams: BTreeMap::new(),
-                    ways_in: None,
-                    printed: BTreeSet::new(),
-                    fall: None,
-                    tail_edge: false,
-                    loops: Vec::new(),
-                    join_depth: 0,
-                    suffixes: BTreeMap::new(),
-                    direct: None,
-                    block_direct: None,
-                    mark: None,
-                    open_mark: None,
-                    restoring: false,
-                    helpers: &helper_pats,
-                    helper_texts: &helper_texts,
-                    helper_at: BTreeMap::new(),
-                };
-                let text = p.print(c.sums.get(f.entry));
-                // Its pure regions, as printed: a dead write uses nothing.
-                p.soft.clones.func(ci, f.entry, &f.blocks, &p.dead);
-                (text, p.found)
-            };
-            let (text, found) = match check {
-                None => print(holes, &mut soft),
-                Some(chk) => {
-                    let (t, found) = fn_check_texts(
-                        f.entry,
-                        chk,
-                        holes,
-                        &synthetic,
-                        check_shapes.as_ref().and_then(|s| s.get(&f.entry)).copied(),
-                        c.sums.get(f.entry),
-                        cut_stack.get(&f.entry).map_or(&[], Vec::as_slice),
-                        &print,
-                        &mut soft,
-                    );
+                    out.push((f.entry, t));
                     soft.standins += 1;
-                    (t, found)
+                    continue;
                 }
-            };
-            if found.is_empty() {
-                out.push((f.entry, text));
-            } else {
-                let mut t = String::new();
-                for h in &found {
-                    writeln!(
-                        t,
-                        "compile_error!(\"{}\");",
-                        h.to_string().replace('"', "'")
-                    )
-                    .unwrap();
+                if shapes.callee_hole.contains_key(&f.entry) {
+                    soft.callee_holes += 1;
                 }
-                out.push((f.entry, t));
-                hard.extend(found);
+                let print = |holes: &Holes, soft: &mut Soft| {
+                    let mut p = FnPrinter {
+                        ctx: &c.ctx,
+                        f,
+                        all: &all,
+                        sums: &c.sums,
+                        takers: &takers,
+                        passed_by: &passed_by,
+                        gives_by: &gives_by,
+                        flag_gives: &flag_gives,
+                        jumps: &jumps,
+                        shapes: &shapes.shaped,
+                        me: shapes
+                            .shaped
+                            .get(&f.entry)
+                            .copied()
+                            .filter(|_| check.is_none()),
+                        holes,
+                        found: Vec::new(),
+                        soft,
+                        labels: f.blocks.keys().enumerate().map(|(i, &k)| (k, i)).collect(),
+                        in_region: Vec::new(),
+                        rest_from: 0,
+                        unguard: Vec::new(),
+                        blind: Vec::new(),
+                        quiet: Vec::new(),
+                        scrutinee: None,
+                        region: None,
+                        outs: None,
+                        edges: None,
+                        frame: c.frames.get(&f.entry),
+                        locals: c
+                            .frames
+                            .get(&f.entry)
+                            .map(|fr| fr.locals(&lent_types.spans(lends, f.entry, field_types)))
+                            .unwrap_or_default(),
+                        lends,
+                        stack_params: &stack_params,
+                        lent_types,
+                        exit_i: None,
+                        cur: f.entry,
+                        globals: &globals,
+                        rom_data: &rom_data,
+                        args: &args,
+                        dense: &dense_at,
+                        ids: &dense_ids_map,
+                        heap: &heap,
+                        psr: psr_fns.place(f.entry),
+                        starts: narrow::Starts::new(),
+                        align_in: align_in.get(&f.entry).copied().unwrap_or(aligned::NONE),
+                        zstarts: BTreeMap::new(),
+                        aligned_loads: BTreeSet::new(),
+                        lr_ret: lr_ret.contains(&f.entry),
+                        dead: BTreeMap::new(),
+                        live_in: BTreeMap::new(),
+                        divs: BTreeMap::new(),
+                        field_in: FieldFacts::default(),
+                        local: BTreeMap::new(),
+                        bound: Default::default(),
+                        fors: BTreeMap::new(),
+                        steps: BTreeMap::new(),
+                        top_fors: BTreeMap::new(),
+                        ptr_cands: Vec::new(),
+                        ptr_steps: BTreeMap::new(),
+                        ptr_reads: BTreeMap::new(),
+                        ptr_rounds: BTreeMap::new(),
+                        first_lets: BTreeSet::new(),
+                        tail_for: false,
+                        banked: BTreeMap::new(),
+                        field_at: BTreeMap::new(),
+                        field_idx: BTreeMap::new(),
+                        elem_addr: BTreeMap::new(),
+                        inl: Vec::new(),
+                        links: Vec::new(),
+                        uses_now: Vec::new(),
+                        frameless: false,
+                        sp_exact: sp_exact.set.contains(&f.entry),
+                        ram_writes: &ram_writes,
+                        load_values: BTreeMap::new(),
+                        arg_sums: BTreeMap::new(),
+                        named_writes: BTreeMap::new(),
+                        reg_fams: BTreeMap::new(),
+                        ways_in: None,
+                        printed: BTreeSet::new(),
+                        fall: None,
+                        tail_edge: false,
+                        loops: Vec::new(),
+                        join_depth: 0,
+                        suffixes: BTreeMap::new(),
+                        direct: None,
+                        block_direct: None,
+                        mark: None,
+                        open_mark: None,
+                        restoring: false,
+                        helpers: &helper_pats,
+                        helper_texts: &helper_texts,
+                        helper_at: BTreeMap::new(),
+                    };
+                    let text = p.print(c.sums.get(f.entry));
+                    // Its pure regions, as printed: a dead write uses nothing.
+                    p.soft.clones.func(ci, f.entry, &f.blocks, &p.dead);
+                    (text, p.found)
+                };
+                let (text, found) = match check {
+                    None => print(holes, &mut soft),
+                    Some(chk) => {
+                        let (t, found) = fn_check_texts(
+                            f.entry,
+                            chk,
+                            holes,
+                            &synthetic,
+                            check_shapes.as_ref().and_then(|s| s.get(&f.entry)).copied(),
+                            c.sums.get(f.entry),
+                            cut_stack.get(&f.entry).map_or(&[], Vec::as_slice),
+                            &print,
+                            &mut soft,
+                        );
+                        soft.standins += 1;
+                        (t, found)
+                    }
+                };
+                if found.is_empty() {
+                    out.push((f.entry, text));
+                } else {
+                    let mut t = String::new();
+                    for h in &found {
+                        writeln!(
+                            t,
+                            "compile_error!(\"{}\");",
+                            h.to_string().replace('"', "'")
+                        )
+                        .unwrap();
+                    }
+                    out.push((f.entry, t));
+                    hard.extend(found);
+                }
             }
+            (out, hard, soft)
+        };
+        // Indexed collection keeps every function, diagnostic and metric
+        // in serial print order regardless of work stealing.
+        const BATCH: usize = 16;
+        let batches: Vec<_> = c
+            .funcs
+            .par_chunks(BATCH)
+            .map(|fs| print_batch(fs, fields::Joined::new()))
+            .collect();
+        for (fs, mut batch) in c.funcs.chunks(BATCH).zip(batches) {
+            // Joined field accessors pick their name on first use. A
+            // collision across batches needs the earlier names in scope.
+            if fields::conflicts(&soft.joined, &batch.2.joined) {
+                batch = print_batch(fs, std::mem::take(&mut soft.joined));
+            }
+            out.extend(batch.0);
+            hard.extend(batch.1);
+            soft.merge(batch.2);
         }
     }
+    timed("print functions");
     // The protos file's prototypes and the stand-ins in their
     // prototype's shape (native/lift-proto-overrides): asked for, so a
     // refusal fails the lift.
@@ -2414,6 +2464,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         };
     }
     fns.sort_unstable();
+    timed("validate");
     let entries_extra = one_entry(&mut out, &soft.entries, &reach, &holes.fn_names);
     // Functions that can't exit return no `Result` (unit
     // `native/lift-no-exit-result`); a stand-in's and a checked
@@ -2433,6 +2484,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // text is the mod's). Nor one a function being cut calls (`--cut`):
     // the cut is printed as the mod's build will call it
     // (native/cut-callee-shapes).
+    timed("entry and result rewrites");
     let cutting: Vec<&str> = out
         .iter()
         .filter(|(k, _)| holes.cut_want.contains(k))
@@ -2458,6 +2510,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // And results that hold a pointer, after the parameters (one it
     // typed counts as held).
     ref_results::lift(&mut out, &ref_skip);
+    timed("pointer rewrites");
     let plain = |k: u32| plain(&shapes.shaped, &never, k);
     let fns_reached: Vec<u32> = fns.iter().copied().filter(|k| reach.contains(k)).collect();
     let mut table = String::new();
@@ -2614,6 +2667,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     }
     // A mod's cut (unit `native/lift-mod-cut`): the function's text as
     // lifted kept for `gbaa-lift --cut`, then the cut's in its place.
+    timed("name functions");
     let cut_texts: BTreeMap<u32, String> = out
         .iter()
         .filter(|(k, _)| holes.cut_want.contains(k) || holes.cuts.contains_key(k))
@@ -2687,6 +2741,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             .files
             .push(("fn_check.rs".into(), FN_CHECK_DRIVER.into()));
     }
+    timed("split modules");
     let blocks: usize = codes
         .iter()
         .flat_map(|c| &c.funcs)
@@ -3101,9 +3156,9 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     writeln!(
         report,
         "IRQ rule of exact sp (native/lift-frame-exact-irq-reach): {}; {} functions the IRQ wrappers reach need sp exactly themselves{}",
-        if soft.irq_rule { "on" } else { "off" },
-        soft.irq_holders.len(),
-        soft.irq_holders
+        if sp_exact.irq { "on" } else { "off" },
+        sp_exact.holders.len(),
+        sp_exact.holders
             .iter()
             .map(|(k, (why, way))| {
                 let way: String = way.iter().map(|w| format!(" from {w:#010x}")).collect();
@@ -3249,6 +3304,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         writeln!(report, "  {h}").unwrap();
         hard.push(h);
     }
+    timed("report");
     let mut m = Metrics::default();
     let n = |x: usize| x as u64;
     // The prelude is hand-written, not lifted: its own metric, which may
@@ -3410,7 +3466,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // The functions the IRQ wrappers reach that need sp exactly
     // themselves, each turning the IRQ rule on (barred, at 0 the rule is
     // off; native/lift-frame-exact-irq-reach).
-    m.push("sp_irq_holders", n(soft.irq_holders.len()));
+    m.push("sp_irq_holders", n(sp_exact.holders.len()));
     m.push("lr_returned", n(soft.lr_returned.len()));
     // The `let`s of IR values printed (native/lift-inline-temps): a pure
     // value used once, or a constant, prints inside its use instead.
@@ -3615,6 +3671,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // The repeated pure regions over every printed function
     // (readable/lift-clone-count, [`clones`]): the top in the report, all
     // of them in clones.txt.
+    timed("metrics");
     let clone_list = std::mem::take(&mut soft.clones).finish();
     report.push_str(&clones::report(&clone_list, &holes.fn_names, 20, 6));
     report.push_str(&helpers::report(
@@ -3629,6 +3686,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     )
     .unwrap();
     report.push_str(&m.lines());
+    timed("clones");
     Lifted {
         files: files.files,
         holes: hard,
@@ -3693,7 +3751,7 @@ pub(crate) fn force_code(rom: &[u8], disc: &mut Discovery, k: u32) {
     // discovery knows (a literal pool) never returns: what follows it
     // isn't code. Decoding on would take the pool for instructions
     // (agb's qrcodegen: a panic call, a `nop`, then the pool).
-    let pools = disc.data.clone();
+    let pools = &disc.data;
     let data = |a: u32| {
         let i = pools.partition_point(|&(_, end)| end <= a);
         pools.get(i).is_some_and(|&(start, _)| start <= a)
@@ -3775,38 +3833,6 @@ pub(crate) fn force_code(rom: &[u8], disc: &mut Discovery, k: u32) {
     }
 }
 
-/// The program's bytes, for [`fnref`].
-struct FnImage<'a> {
-    rom: &'a [u8],
-    all: &'a BTreeSet<u32>,
-    disc: &'a Discovery,
-}
-
-impl fnref::Image for FnImage<'_> {
-    fn is_fn(&self, v: u32) -> bool {
-        self.all.contains(&v)
-    }
-    fn word(&self, a: u32) -> Option<u32> {
-        let o = a.checked_sub(0x0800_0000)? as usize & !3;
-        let b = self.rom.get(o..o + 4)?;
-        Some(u32::from_le_bytes(b.try_into().unwrap()))
-    }
-    fn bound(&self, a: u32) -> u32 {
-        self.disc
-            .code
-            .range(a + 1..)
-            .next()
-            .map_or(0x0800_0000 + self.rom.len() as u32, |(k, _)| *k)
-    }
-    fn code_at(&self, a: u32) -> bool {
-        self.disc
-            .code
-            .range(..=a)
-            .next_back()
-            .is_some_and(|(k, c)| a - k < c.size)
-    }
-}
-
 /// The ROM address of the literal an `ldr rN, [pc, #k]` at `at` reads, if
 /// it is one and the word there is `c`. `src`: where the context's bytes
 /// are in ROM (an IWRAM copy's source).
@@ -3884,8 +3910,7 @@ fn fn_flow(
         .copied()
         .filter(|(src, _, _)| !overlays.iter().any(|o| o.src == *src))
         .collect();
-    let img = FnImage { rom, all, disc };
-    (fnref::follow(ins, &img, &copies, known), words)
+    (pass_cache::flow(rom, all, disc, ins, &copies, known), words)
 }
 
 /// Function pointers as dense IDs (unit `native/fnref-dense`;
@@ -5210,7 +5235,17 @@ fn code<'a>(
     passing: &Passing,
     maps: Option<&fields::Maps>,
 ) -> Code<'a> {
-    let sums = summarize_passing(&ctx, &funcs, Assume::default(), &Sets::new(), passing);
+    // The proof depends only on the blocks. Passing and the indirect
+    // callee sets change between summary runs, the blocks stay fixed.
+    let proof = prove(&ctx, &funcs);
+    let sums = summarize_proven(
+        &ctx,
+        &funcs,
+        Assume::default(),
+        &Sets::new(),
+        passing,
+        &proof,
+    );
     // The C variables in each frame bound what an escaping address
     // reaches (readable/stack-slot-locals).
     let vars = frame::vars_of(&funcs, maps);
@@ -5219,6 +5254,7 @@ fn code<'a>(
         ctx,
         funcs,
         sums,
+        proof,
         frames,
     }
 }
@@ -5582,10 +5618,6 @@ struct Soft {
     /// Functions no slot of whose frame escapes that print sp arithmetic
     /// to pass sp on exactly ([`exact_sp`]).
     sp_arith_exact: usize,
-    /// The functions turning the IRQ rule of [`exact_sp`] on, and whether
-    /// it is on (native/lift-frame-exact-irq-reach).
-    irq_holders: BTreeMap<u32, (String, Vec<u32>)>,
-    irq_rule: bool,
     lr_returned: Vec<u32>,
     /// Stack locals left out: written, never read (a callee-saved
     /// register's or lr's save whose restore nothing reads).
@@ -5788,6 +5820,76 @@ struct Soft {
     /// Declarations moved to their first write and copies folded
     /// (readable/collapse-assign).
     collapse: collapse::Count,
+}
+
+impl Soft {
+    /// Fold one batch in print order. Destructure exhaustively so a new
+    /// metric must also say how to combine its counts.
+    fn merge(&mut self, batch: Soft) {
+        macro_rules! merge {
+            (add: $($n:ident),*; extend: $($e:ident),*; flag: $($b:ident),*; custom: $($x:ident),*) => {
+                let Soft {
+                    $($n,)* $($e,)* $($b,)* $($x,)*
+                } = batch;
+                $(self.$n += $n;)*
+                $(self.$e.extend($e);)*
+                $(self.$b |= $b;)*
+            };
+        }
+        merge! {
+            add:
+            locals, unexplained, ref_unexplained, field_bases, named_fields, named_inside,
+            named_index, bitfield_sets, bitfield_global_reads, bitfield_arith, bitfield_joined,
+            named_unknown, local_slots, local_fns, frameless, frameless_pass_sp,
+            sp_arith_unescaped, sp_arith_exact, locals_unread, divisions, div_calls,
+            lent_accesses, raw_flag_branches, summary_holes, four_reg_clean, callee_holes,
+            indirect, indirect_complete, indirect_four_complete, gives_taken, dyn_jumps,
+            lr_returns, lr_returns_call_fn, closed_tables, tables_by_case, falls, standins,
+            fns_structured, fns_match, blocks_structured, blocks_match, masks_folded,
+            flag_writes, dead_flag_writes, compare_trees, compare_tree_blocks,
+            compare_trees_left, bank_sp_calls, banks_left_out, banks_frameless, io_named,
+            io_unnamed, value_lets, inlined, reg_writes, reg_lets, unpacked_unread, unpacked,
+            body_in_plain, locals_named, regs_split, reg_webs_added, reg_webs_typed,
+            locals_noted, params_folded, lets_named, lets_signed, refs_bound_named,
+            refs_bound_proven, regs_call, loops_for, loops_plain, for_counter_arith,
+            ptrs_stepped, labelled_blocks, blocks_printed_again, joins_to_return, joins_to_else;
+            extend:
+            touches, entries, ref_tys, lr_returned, open_bus_printed, passes, takers, givers,
+            traps, unproven, shift_pairs, pairs_left, rom_refs, rom_tables, narrowings,
+            mask_chains, elem_addrs, rotates_left, rotates_by_flow, io_regs, proven;
+            flag:
+            planted_slot, planted_lent, planted_div;
+            custom:
+            clones, helpers, access, sp_slots, joined, value_names, values_named,
+            joins_left, arm_values, collapse
+        }
+        self.clones.merge(clones);
+        for (name, sites) in helpers.calls {
+            self.helpers.calls.entry(name).or_default().extend(sites);
+        }
+        for (name, sites) in helpers.near {
+            self.helpers.near.entry(name).or_default().extend(sites);
+        }
+        for (name, sites) in helpers.left {
+            self.helpers.left.entry(name).or_default().extend(sites);
+        }
+        for (k, n) in access {
+            *self.access.entry(k).or_default() += n;
+        }
+        for (k, n) in joins_left {
+            *self.joins_left.entry(k).or_default() += n;
+        }
+        for (slot, n) in self.sp_slots.iter_mut().zip(sp_slots) {
+            *slot += n;
+        }
+        self.joined.extend(joined);
+        self.value_names.get_mut().extend(value_names.into_inner());
+        *self.values_named.get_mut() += values_named.get();
+        self.arm_values.done += arm_values.done;
+        self.arm_values.left += arm_values.left;
+        self.collapse.decls += collapse.decls;
+        self.collapse.copies += collapse.copies;
+    }
 }
 
 /// The facts `rN == rM + k` of one function ([`field_base::facts`]), by
@@ -6947,9 +7049,10 @@ impl FnPrinter<'_, '_> {
             local_names::Split::default()
         } else {
             let body_at = head + e_len;
+            let entry_words = rust_words(&e.no_x);
             let cands: Vec<String> = (0..13)
                 .map(|r| format!("r{r}"))
-                .filter(|r| rust_words(&e.no_x).contains(r))
+                .filter(|r| entry_words.contains(r.as_str()))
                 .collect();
             reg_split::webs(&s[body_at..], &cands)
                 .map(|ws| local_names::split(&names, &facts, &ws, &s[body_at..], &words))
@@ -6982,8 +7085,10 @@ impl FnPrinter<'_, '_> {
         let Some(e) = self.soft.entries.get(&k) else {
             return split.doubt;
         };
-        let mut words = local_names::words_of(&s[start..]);
-        words.extend(local_names::words_of(&e.no_x));
+        if !split.regs.is_empty() {
+            words = local_names::words_of(&s[start..]);
+            words.extend(local_names::words_of(&e.no_x));
+        }
         let written = written_words(&s[head + e_len..]);
         let mut n = local_names::plan(&names, &facts, &words, &written, &split.regs);
         // Its frame locals by their variables' names too
@@ -7128,7 +7233,7 @@ impl FnPrinter<'_, '_> {
             .collect();
         for (i, name, bit, zero) in regs.chain(flags) {
             let keep = i < 4 && kept & 1 << i != 0;
-            if !words.contains(&name) && !keep {
+            if !words.contains(name.as_str()) && !keep {
                 continue;
             }
             let m = if written.contains(&name) { "mut " } else { "" };
@@ -15549,7 +15654,7 @@ const RESUME_SP: &str = "\u{7}";
 /// sp, if it names one, the frame's to match.
 fn fill_resume_regs(s: &str) -> String {
     let words = rust_words(s);
-    let has = |r: usize| words.contains(&format!("r{r}"));
+    let has = |r: usize| words.contains(format!("r{r}").as_str());
     let mut back = String::new();
     for r in (0..4).filter(|&r| has(r)) {
         writeln!(back, "        r{r} = got.r[{r}];").unwrap();
@@ -15570,7 +15675,7 @@ fn fill_resume_regs(s: &str) -> String {
 /// back with r0-r3 as the restore gave them.
 fn fill_ctx_regs(s: &str) -> String {
     let words = rust_words(s);
-    let has = |r: usize| words.contains(&format!("r{r}"));
+    let has = |r: usize| words.contains(format!("r{r}").as_str());
     let kept: Vec<String> = (4..12)
         .chain([13])
         .filter(|&r| has(r))
@@ -16067,25 +16172,30 @@ pub(crate) fn after_dot(b: &[u8], s: usize) -> bool {
 
 /// The words of `text` that may name a local: identifiers not after a `.`
 /// and not starting with a digit.
-fn rust_words(text: &str) -> BTreeSet<String> {
+fn rust_identifiers(text: &str) -> impl Iterator<Item = &str> {
     let b = text.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let mut out = BTreeSet::new();
     let mut i = 0;
-    while i < b.len() {
-        if !word(b[i]) {
-            i += 1;
-            continue;
+    std::iter::from_fn(move || {
+        while i < b.len() {
+            if !word(b[i]) {
+                i += 1;
+                continue;
+            }
+            let s = i;
+            while i < b.len() && word(b[i]) {
+                i += 1;
+            }
+            if !b[s].is_ascii_digit() && !after_dot(b, s) {
+                return Some(&text[s..i]);
+            }
         }
-        let s = i;
-        while i < b.len() && word(b[i]) {
-            i += 1;
-        }
-        if !b[s].is_ascii_digit() && !after_dot(b, s) {
-            out.insert(text[s..i].to_string());
-        }
-    }
-    out
+        None
+    })
+}
+
+fn rust_words(text: &str) -> BTreeSet<&str> {
+    rust_identifiers(text).collect()
 }
 
 /// The registers of r0-r3 (bit `n` for rN) BIOS call `n`'s printed code
@@ -16137,8 +16247,11 @@ fn reads_name(body: &str, name: &str) -> bool {
         )
         .expect("a valid pattern")
     });
-    let names = |t: &str| rust_words(t).contains(name);
+    let names = |t: &str| rust_identifiers(t).any(|w| w == name);
     for line in body.split(['\n', ';', '{', '}']) {
+        if !line.contains(name) {
+            continue;
+        }
         // A match arm's pattern, then its code.
         let (pat, st) = line.split_once("=>").unwrap_or(("", line));
         if names(pat) {
@@ -16148,7 +16261,7 @@ fn reads_name(body: &str, name: &str) -> bool {
             let whole = c.get(0)?;
             let hit = match (c.get(1), c.get(2)) {
                 (Some(w), _) => w.as_str() == name,
-                (_, Some(ws)) => rust_words(ws.as_str()).contains(name),
+                (_, Some(ws)) => names(ws.as_str()),
                 _ => false,
             };
             hit.then(|| whole.end() - 1)
@@ -16177,7 +16290,7 @@ fn written_words(text: &str) -> BTreeSet<String> {
             out.insert(w.as_str().to_string());
         }
         if let Some(ws) = c.get(2) {
-            out.extend(rust_words(ws.as_str()));
+            out.extend(rust_identifiers(ws.as_str()).map(str::to_owned));
         }
     }
     out
@@ -16318,6 +16431,34 @@ fn counter_arith(body: &str, reg: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_counts_add_and_diagnostics_stay_in_print_order() {
+        let mut total = Soft::default();
+        for k in [5, 2] {
+            let mut batch = Soft {
+                locals: 1,
+                traps: vec![k],
+                planted_slot: k == 5,
+                ..Soft::default()
+            };
+            batch.access.insert((false, Where::Object), 3);
+            batch
+                .helpers
+                .calls
+                .entry("example".into())
+                .or_default()
+                .insert((k, 1));
+            batch.value_names.get_mut().insert("VALUE".into(), k);
+            total.merge(batch);
+        }
+        assert_eq!(total.traps, [5, 2]);
+        assert_eq!(total.locals, 2);
+        assert!(total.planted_slot);
+        assert_eq!(total.access[&(false, Where::Object)], 6);
+        assert_eq!(total.helpers.calls["example"].len(), 2);
+        assert_eq!(total.value_names.get_mut()["VALUE"], 2);
+    }
 
     /// A constant agrees with a family that holds it, in either order, and
     /// rules out one that doesn't (readable/constants-assigned-by-name).

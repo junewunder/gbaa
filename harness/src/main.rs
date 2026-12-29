@@ -1,4 +1,5 @@
 mod audio;
+mod pass_cache;
 mod play;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -72,6 +73,9 @@ fn take_work(take: &mut wf::Take<'_>) -> Result<Took, TakeFailed> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--pass-cache")) {
+        return pass_cache::serve();
+    }
     let model = std::env::var("GBAA_FACTORY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
     let codex_model = std::env::var("GBAA_FACTORY_CODEX_MODEL")
         .unwrap_or_else(|_| DEFAULT_CODEX_MODEL.to_owned());
@@ -82,6 +86,7 @@ fn main() -> ExitCode {
         .settings("harness/auto-mode.json");
     let mut factory = Factory::new("gbaa")
         .built_from("harness/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .builds_kept_unused(SignedDuration::from_hours(24))
         .gh(github())
         .tells_a_session_what_it_still_holds()
         .tells_a_session_when_its_job_ended()
@@ -367,6 +372,14 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
             |_, hand| finish("check", commands::check(&repo(hand)?)),
         ),
         (
+            Cli::new("score-lift").about("Supply pret-score with a cached lift using the tools it built").hide(true).arg(passed_on("gbaa-lift arguments")),
+            |matches, hand| {
+                let mut repo = repo(hand)?;
+                repo.uncapped = true;
+                finish("score-lift", commands::score_lift(&repo, &os_args(matches)))
+            },
+        ),
+        (
             Cli::new("lift")
                 .about(
                     "Lift ROM to OUT (default out/lift-<name>) with its holes, helpers, protos and bars files, build it (guest-pc) and record where it stops. FLAGS go to gbaa-lift (--name NAME names the lift). Heavy; GBAA_GEN_NEED_GB (default 4) is what its build needs free beyond 3 GB",
@@ -392,7 +405,7 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
         (
             Cli::new("native-route")
                 .about(
-                    "A game's native route against a fresh lift, as units/NAME-native.toml's header runs it: the lift, the play build at --timing native into out/NAME-play, then route-check --native. Exit 75: no ROM, or too little RAM to build. Metroid about 6 min, Emerald 25-60",
+                    "Check a native lift against the play build with route-check --native, reusing matching generated crates. Exit 75 for a missing ROM or too little RAM.",
                 )
                 .arg(Arg::new("name").required(true))
                 .arg(
@@ -410,7 +423,7 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
         (
             Cli::new("pret-gate")
                 .about(
-                    "The pret-score gate (pret-gate's doc): Emerald's leftovers at HEAD against the merge-base with origin/main. About 30 min, 60 on a base miss",
+                    "Compare Emerald's leftovers at HEAD with the merge-base with origin/main. Reuse matching lifts and clean summaries.",
                 )
                 .arg(passed_on("pret-gate's arguments: --need fall|hold, --kind KIND, …")),
             |matches, hand| finish("pret-gate", commands::pret_gate(&repo(hand)?, &os_args(matches))),
@@ -424,7 +437,7 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
         (
             Cli::new("pret-score-ci")
                 .about(
-                    "Emerald and Metroid lifted afresh and scored against pret (pret-score --lift); exit 79 when a ROM is missing. About 30 min",
+                    "Score Emerald and Metroid against pret, reusing matching lifts. Exit 79 when a ROM is missing.",
                 )
                 .arg(passed_on("pret-score's arguments")),
             |matches, hand| {
@@ -482,7 +495,9 @@ fn memory_index(root: &Path, check: bool) -> wf::anyhow::Result<()> {
 }
 
 fn repo(hand: &Hand<'_>) -> wf::anyhow::Result<Repo> {
-    Ok(Repo::at(hand.root()?))
+    let mut repo = Repo::at(hand.root()?);
+    repo.state_dir = hand.state_dir().to_owned();
+    Ok(repo)
 }
 
 fn os_args(matches: &ArgMatches) -> Vec<std::ffi::OsString> {

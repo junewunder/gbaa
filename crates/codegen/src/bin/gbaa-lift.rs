@@ -14,6 +14,9 @@
 //! a hard hole is left: the crate then has a `compile_error!` for each and
 //! won't build.
 //!
+//! Set `GBAA_LIFT_TIMINGS` to log per-stage wall times to stderr.
+//! `RAYON_NUM_THREADS` sets the worker count for parallel passes.
+//!
 //! RAM's globals (`codegen::native::globals`, unit `native/ram-globals`)
 //! take their names from the names files in DIR whose `[map]` names this
 //! ROM (default `$GBAA_DATA/names`, the mod view's maps, library ones
@@ -276,6 +279,7 @@ fn crates_dir() -> PathBuf {
 }
 
 fn main() -> ExitCode {
+    codegen::init_workers();
     analysis::cap::require_cap("gbaa-lift");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
@@ -521,6 +525,7 @@ fn main() -> ExitCode {
         eprintln!("gbaa-lift: --route goes with --find, --frames with --route");
         return usage();
     }
+    let started = std::time::Instant::now();
     let bytes = match std::fs::read(rom) {
         Ok(b) => b,
         Err(e) => {
@@ -957,7 +962,20 @@ fn main() -> ExitCode {
         },
         None => None,
     };
+    let timings = std::env::var_os("GBAA_LIFT_TIMINGS").is_some();
+    if timings {
+        eprintln!(
+            "gbaa-lift: read inputs {:.3}s",
+            started.elapsed().as_secs_f64()
+        );
+    }
     let lifted = codegen::native::lift(&bytes, &name, &holes);
+    if timings {
+        eprintln!(
+            "gbaa-lift: through lift {:.3}s",
+            started.elapsed().as_secs_f64()
+        );
+    }
     if let Some(field) = &find {
         use codegen::native::find_field;
         // A datum's other name (an earlier layer's, the decomp's) finds
@@ -1086,6 +1104,12 @@ fn main() -> ExitCode {
                 lifted.metrics.to_toml().as_bytes(),
             )
         });
+    if timings {
+        eprintln!(
+            "gbaa-lift: through write {:.3}s",
+            started.elapsed().as_secs_f64()
+        );
+    }
     if let Err(e) = r {
         eprintln!("gbaa-lift: {}: {e}", out.display());
         return ExitCode::FAILURE;

@@ -7,3 +7,5 @@ publish = false
 [dependencies]
 armv4t = { path = "../armv4t" }
 runtime = { path = "../runtime" }
+rayon = "1.12"
+serde = { version = "1", features = ["derive"] }

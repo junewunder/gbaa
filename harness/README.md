@@ -132,6 +132,48 @@ from, not the work tree's. A unit that changes `src/commands.rs` is
 therefore checked with main's version of those commands, until it lands
 and the run moves onto a new build.
 
+## Reusing generated crates
+
+`gbaa lift`, `gbaa native-route`, `gbaa pret-gate` and `gbaa pret-score-ci`
+share a lift when their inputs match. The scorer asks the harness for
+each lift after building its own checkout's tools. Standalone `just`
+commands still run those tools directly. The gate also keeps its summaries
+by commit under `$GBAA_DATA/pret-score-cache`. It checks the external ROMs,
+holes files, maps, character tables and C sources before reusing one.
+
+wf stores successful generations under `$(gbaa state-dir)/builds/entries`.
+One writer owns each key. Other callers wait and receive independent
+copies. A session can edit its copy in `out/` without affecting the next
+check. Keep this cache private, since a generated crate includes the ROM.
+The factory prunes entries unused for 24 hours. Inspect them with
+`gbaa cache list` and compare keys with `gbaa cache why gbaa-lift`.
+
+The lift key includes the generator binary, ROM, flags and their input
+files (holes, helpers, prototypes and bars), generated-helper thresholds,
+both layers of names maps, external character tables and analysis switches.
+A different checkout path also changes the key because generated Cargo
+manifests refer to the checkout's runtime crates by absolute path.
+Custom modes such as cutting a mod or supplying an extra names directory
+run directly. The route's play crate has a separate key for its recompiler,
+ROM and native timing flags.
+
+An edit to the printer changes the lift key. To keep that edit cheap,
+the tools also ask wf for discovery, patch observations, function flow
+and heap analysis separately. Each pass hashes its actual inputs and
+the version of the analysis compiled into the generator. Discovery is
+shared with the play generator and route checker when their roots match.
+The private `--pass-cache` helper holds the wf claim while the caller
+computes a miss. A truncated result is discarded. A tool run by itself
+or without a working helper computes the pass locally.
+
+The harness restores only changed files, leaving Cargo's build inputs
+untouched when identical. Cargo keeps the built programs in
+`target/recompiled` and checks dependencies, flags and the compiler on
+each run. The first-stop and route checks still run. With enough memory
+the play build starts alongside the lift. Set `GBAA_LIFT_TIMINGS=1` for
+stage times. For score commands, each game's generator log is beside
+its output folder, for example `out/lift-emerald.log`.
+
 ## Play and investigate
 
 `gbaa play games` lists configured games and starts. The session tool

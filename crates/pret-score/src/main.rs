@@ -14,8 +14,8 @@
 //! A ROM missing there exits 79: it couldn't run here.
 
 use pret_score::{
-    Games, Score, Summary, c_lines, fn_lines, functions_named, leftovers, lift_functions, metrics,
-    offer,
+    Games, Score, Summary, c_files, c_lines, fn_lines, functions_named, leftovers, lift_functions,
+    metrics, offer,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -120,7 +120,18 @@ fn lift_all(games: &[&pret_score::Game], roms: &Path) -> Result<(), String> {
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
         let f = std::fs::File::create(&log).map_err(|e| format!("{log}: {e}"))?;
-        let mut cmd = std::process::Command::new("target/release/gbaa-lift");
+        // The factory shares the generated crate with native-route. Standalone
+        // runs (including just) keep invoking the checked-out lifter directly.
+        let mut cmd = if let Some(wrapper) = std::env::var_os("GBAA_LIFT_WRAPPER") {
+            let mut cmd = std::process::Command::new(wrapper);
+            if let Some(state) = std::env::var_os("GBAA_LIFT_STATE") {
+                cmd.arg("--state-dir").arg(state);
+            }
+            cmd.arg("score-lift");
+            cmd
+        } else {
+            std::process::Command::new("target/release/gbaa-lift")
+        };
         cmd.arg(roms.join(&g.rom)).arg(&g.lift);
         if !g.holes.is_empty() && Path::new(&g.holes).exists() {
             cmd.arg("--holes").arg(&g.holes);
@@ -147,22 +158,6 @@ fn lift_all(games: &[&pret_score::Game], roms: &Path) -> Result<(), String> {
     } else {
         Err(format!("the lift failed: {}", failed.join(", ")))
     }
-}
-
-/// Every `.c` file under `dir`, sorted.
-fn c_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut out = Vec::new();
-    let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    for e in rd {
-        let p = e.map_err(|e| format!("{}: {e}", dir.display()))?.path();
-        if p.is_dir() {
-            out.extend(c_files(&p)?);
-        } else if p.extension().is_some_and(|x| x == "c") {
-            out.push(p);
-        }
-    }
-    out.sort();
-    Ok(out)
 }
 
 /// The last run beside `out`: the newest other folder of `out`'s parent

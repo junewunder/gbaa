@@ -2,7 +2,7 @@
 //! FILE] [--name NAME] [--packed BIN] [--dense BIN] [--planted BIN]`: a native program against its play build
 //! (docs/native-port-design.md, section 7; `just native-check`).
 //!
-//! Runs PLAY (the ROM's recompiled build, at `--timing native`; then again
+//! Runs PLAY (the ROM's recompiled build, at `--timing native`, concurrently
 //! with `--interp` for the lowest sp, which only the interpreter keeps,
 //! and whose records must be the compiled run's) and NATIVE
 //! (the native program's check build, `--layout guest`) on the route's
@@ -202,22 +202,33 @@ pub fn run(
         );
     }
 
-    runner(&out, "play", play, &r, &["--timing", "native"], true)?;
-    // Only the interpreter keeps the lowest sp (runtime::Machine::low_sp):
-    // the same binary again, interpreted, which must hold the same state.
-    let interp_log = runner(
-        &out,
-        "interp",
-        play,
-        &r,
-        &["--timing", "native", "--interp"],
-        true,
-    )?;
+    // Independent runs, each with its own scope and files. The interpreter
+    // also tracks the lowest stack pointer. Keep failure priority stable.
+    let interp_log = std::thread::scope(|scope| {
+        let interpreted = scope.spawn(|| {
+            runner(
+                &out,
+                "interp",
+                play,
+                &r,
+                &["--timing", "native", "--interp"],
+                true,
+            )
+        });
+        let lifted = scope.spawn(|| runner(&out, "native", native, &r, &[], true));
+        runner(&out, "play", play, &r, &["--timing", "native"], true)?;
+        let log = interpreted
+            .join()
+            .map_err(|_| Unrun("interpreter runner panicked".into()))??;
+        lifted
+            .join()
+            .map_err(|_| Unrun("native runner panicked".into()))??;
+        Ok::<_, Stop>(log)
+    })?;
     let low_sp = lowest_sp(&interp_log).ok_or(Unrun(format!(
         "{play} --interp didn't report its lowest sp ({})",
         out.join("interp.log").display()
     )))?;
-    runner(&out, "native", native, &r, &[], true)?;
 
     // The skip runs from the lowest sp in IWRAM to IWRAM's end. An sp
     // outside IWRAM (r13 used as a scratch register, or a task's stack in
@@ -427,6 +438,7 @@ pub(crate) fn runner(
         out.join(format!("{name}.txt")),
         out.join(format!("{name}.log")),
     );
+    let start = std::time::Instant::now();
     let status = c
         .arg("--frame-hashes")
         .arg(out.join(format!("{name}-hashes.txt")))
@@ -435,6 +447,9 @@ pub(crate) fn runner(
         .stderr(file(&stderr)?)
         .status()
         .map_err(|e| Unrun(format!("{bin}: {e}")))?;
+    if std::env::var_os("GBAA_LIFT_TIMINGS").is_some() {
+        eprintln!("route-check: {name} {:.3}s", start.elapsed().as_secs_f64());
+    }
     if !status.success() {
         return Err(Fail(format!(
             "{bin} exited with an error ({}: {})",
@@ -521,7 +536,7 @@ fn holes_garbage(h: &codegen::native::Holes, file: &Path) -> Vec<Skip> {
 /// `#[link_section = ".iwram"]` static) isn't compared: the skip says so.
 /// Copies into EWRAM are compared whole (agb's `.ewram` carries `.data`).
 fn code_copies(rom: Vec<u8>) -> Vec<Skip> {
-    let d = analysis::discovery::discover(rom);
+    let d = codegen::native::pass_cache::discover(&rom, &[]);
     d.copies
         .iter()
         .filter(|&&(_, dst, n)| {
@@ -687,9 +702,17 @@ fn frame_diff(a: &Frame, b: &Frame, (na, nb): Sides, skips: &[Skip]) -> Option<S
     }
     for r in Region::ALL {
         let (x, y) = (a.region(r), b.region(r));
+        // Most bytes agree, even when there are differences in the stack
+        // or ignored registers. Only differing bytes need a mask lookup.
+        if x == y {
+            continue;
+        }
         let mut first = None;
         let mut count = 0;
         for i in 0..x.len() {
+            if x[i] == y[i] {
+                continue;
+            }
             let addr = r.base() + i as u32;
             let mask = mask(r, addr, skips);
             if (x[i] ^ y[i]) & mask == 0 {

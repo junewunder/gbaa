@@ -36,7 +36,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::ref_params::{declared_refs, definition, has_word, ident, is_word};
+use super::ref_params::{bare_functions, declared_refs, definition, has_word, ident};
 
 /// What [`lift`] did: results typed; calls that took the `Ref` whole,
 /// and calls that took its `addr()`.
@@ -282,14 +282,9 @@ pub fn lift(out: &mut [(u32, String)], skip: &BTreeSet<u32>) -> Typed {
     // A function named anywhere but by a call or its definition keeps
     // its `u32`.
     for (_, t) in out.iter() {
-        let b = t.as_bytes();
-        plans.retain(|k, _| {
-            let f = format!("f_{k:08x}");
-            !t.match_indices(&f).any(|(i, _)| {
-                (i == 0 || !is_word(b[i - 1]))
-                    && b.get(i + f.len()).is_none_or(|&c| c != b'(' && !is_word(c))
-            })
-        });
+        for key in bare_functions(t) {
+            plans.remove(&key);
+        }
     }
     let mut edits: BTreeMap<usize, Vec<(usize, usize, String)>> = BTreeMap::new();
     let mut typed = Typed::default();

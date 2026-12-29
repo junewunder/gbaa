@@ -14,6 +14,8 @@ native-record = { path = "../native-record" }
 # presses as `--input` reads them.
 route = { path = "../route" }
 netplay = { path = "../netplay" }
+rayon = "1.12"
+smallvec = { version = "1", features = ["const_new"] }
 prettyplease = "0.2"
 proc-macro2 = "1"
 quote = "1"
@@ -21,3 +23,9 @@ toml = "1"
 toml_edit = "0.25"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 syn = { version = "2", default-features = false, features = ["full", "parsing", "printing"] }
+serde = { version = "1", features = ["derive"] }
+blake3 = "1"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+
+[build-dependencies]
+blake3 = "1"

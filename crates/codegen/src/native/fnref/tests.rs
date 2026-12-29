@@ -3722,3 +3722,103 @@ fn an_array_of_records_keeps_its_fields_apart() {
     assert_eq!(site(&act).callees, BTreeSet::from([F]), "{act:?}");
     assert!(site(&half).callees.contains(&F), "{half:?}");
 }
+
+#[test]
+fn combining_reference_forms_matches_separate_expansions() {
+    let src = Src::Pile(4);
+    let read = Val {
+        toks: FORMS
+            .into_iter()
+            .map(|form| Tok::Fn {
+                key: F,
+                origin: Origin::Word(POOL),
+                form,
+            })
+            .chain([
+                Tok::Rom(VT),
+                Tok::Num(19),
+                Tok::Ref {
+                    src,
+                    xf: Xf::only(3),
+                },
+            ])
+            .collect(),
+        unk: true,
+        lost_rom: true,
+        mem: false,
+    };
+    let transforms = [
+        Xf::ID,
+        Xf::only(0),
+        Xf::only(5),
+        Xf::all(Form::Part, true),
+        Xf::all(Form::Hi, false),
+        Xf::of(|f| (f == Form::Hi).then_some(Form::HiUp)),
+    ];
+    for bits in 0..1 << transforms.len() {
+        let mut forms = Forms::default();
+        let mut work = vec![];
+        let mut expected_work = vec![];
+        let mut want = Val::default();
+        for (i, xf) in transforms.iter().copied().enumerate() {
+            if bits & (1 << i) == 0 {
+                continue;
+            }
+            forms.take(&read, xf, &mut work);
+            for &t in &read.toks {
+                match t {
+                    Tok::Ref { src, xf: x } => expected_work.push((src, x.then(xf))),
+                    Tok::Fn { key, origin, form } => {
+                        if let Some(form) = xf.form(form) {
+                            want.toks.insert(Tok::Fn { key, origin, form });
+                        }
+                    }
+                    _ if xf.roms => {
+                        want.toks.insert(t);
+                    }
+                    _ => want.mem |= xf.rom_mem,
+                }
+            }
+            if xf.flags {
+                want.unk = true;
+                want.lost_rom = true;
+            }
+        }
+        assert_eq!(work, expected_work);
+        assert_eq!(
+            expanded(BTreeMap::from([(src, (read.clone(), forms))])),
+            want
+        );
+    }
+}
+
+#[test]
+fn token_set_operations_match_ordered_sets() {
+    for (a, b) in [(0, 0), (1, 3), (4, 1), (128, 3), (1, 4096), (301, 904)] {
+        let values = |n: u32, k: u32| {
+            (0..n)
+                .rev()
+                .map(move |i| Tok::Num((i * k) % 1009))
+                .collect::<Vec<_>>()
+        };
+        let (left, right) = (values(a, 13), values(b, 3));
+        let mut set: Toks = left.iter().copied().collect();
+        let old = set.clone();
+        let rhs: Toks = right.iter().copied().collect();
+        let mut oracle = BTreeSet::from_iter(left);
+        let other = BTreeSet::from_iter(right.iter().copied());
+        assert_eq!(set.is_subset(&rhs), oracle.is_subset(&other));
+        assert!(set.difference(&rhs).eq(oracle.difference(&other)));
+        set.add_all(right);
+        assert!(old.iter().eq(&oracle));
+        oracle.extend(other);
+        assert!(set.iter().eq(&oracle));
+        assert!(
+            set.range(Tok::Num(3)..=Tok::Num(26))
+                .eq(oracle.range(Tok::Num(3)..=Tok::Num(26)))
+        );
+        assert_eq!(set.remove(&Tok::Num(3)), oracle.remove(&Tok::Num(3)));
+        assert_eq!(set.insert(Tok::Num(0)), oracle.insert(Tok::Num(0)));
+        assert!(set.iter().eq(&oracle));
+    }
+}

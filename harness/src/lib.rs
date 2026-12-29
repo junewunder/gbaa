@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 pub mod commands;
+mod generated;
 pub mod lookup;
 pub mod memory;
 
@@ -180,8 +181,7 @@ pub fn lift_metrics() -> RunCheck {
     check("lift-metrics", &["gbaa", "lift-metrics"], 10, 4)
 }
 
-/// `gbaa pret-gate`: both games lifted afresh at HEAD (about 30 minutes),
-/// the base from its cache by commit or measured too (60).
+/// Compare HEAD to its base, reusing matching lifts and clean summaries.
 pub fn pret_gate_check(gate: &PretGate) -> RunCheck {
     let mut command = vec!["gbaa", "pret-gate", "--need"];
     command.push(match gate.need {
@@ -207,8 +207,7 @@ pub fn route_check(game: Game) -> RunCheck {
 }
 
 /// The checks a session may run and the gate runs, cheap ones first:
-/// Metroid's 6-minute route before the 30-minute pret-gate, Emerald's
-/// route last.
+/// Metroid before the pret gate, Emerald last.
 pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
     let mut checks = crate_checks(&rule.crates);
     if rule.crates.iter().any(|name| name == "codegen") {
@@ -263,8 +262,7 @@ pub fn lift_job(game: Game, roms: &Path) -> Run {
     }
 }
 
-/// The pret-score measure of the branch's tip: both games lifted afresh
-/// and scored (`gbaa pret-score-ci`), about 30 minutes.
+/// Score both games at the branch tip, reusing matching generated crates.
 pub fn pret_score_ci() -> RunCheck {
     heavy("pret-score", &["gbaa", "pret-score-ci"], 60, 8, 4)
 }
@@ -318,6 +316,7 @@ pub fn roms_dir() -> PathBuf {
 
 pub fn data_dir() -> PathBuf {
     std::env::var_os("GBAA_DATA")
+        .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share/gbaa")))
         .unwrap_or_else(|| PathBuf::from(".local/share/gbaa"))

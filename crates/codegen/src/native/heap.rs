@@ -57,6 +57,7 @@ use super::fnref::{FnIn, Site};
 use super::frame::{Edge, Place};
 use analysis::ir::{BinOp, Op};
 use armv4t::sem::{ShiftType, Width};
+use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most rounds the run takes before giving up (nothing typed).
@@ -90,7 +91,9 @@ impl T {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct V {
-    t: BTreeSet<T>,
+    // Sorted and unique, in the same order as a BTreeSet. Most values
+    // have zero or one token and are copied at every block edge.
+    t: SmallVec<[T; 1]>,
     unk: bool,
 }
 
@@ -103,42 +106,92 @@ const OFFS: usize = 8;
 impl V {
     fn unk() -> V {
         V {
-            t: BTreeSet::new(),
+            t: SmallVec::new_const(),
             unk: true,
         }
     }
 
     fn of(t: T) -> V {
         V {
-            t: BTreeSet::from([t]),
+            t: SmallVec::from_buf([t]),
             unk: false,
+        }
+    }
+
+    fn insert(&mut self, t: T) {
+        if let Err(i) = self.t.binary_search(&t) {
+            self.t.insert(i, t);
         }
     }
 
     fn join(&mut self, o: &V) -> bool {
         let n = self.t.len();
         let u = self.unk;
-        self.t.extend(o.t.iter().copied());
+        match &o.t[..] {
+            [] => {}
+            &[t] => self.insert(t),
+            ts if self.t.is_empty() => self.t.extend_from_slice(ts),
+            ts if self.t != o.t => {
+                self.t.extend_from_slice(ts);
+                self.t.sort_unstable();
+                self.t.dedup();
+            }
+            _ => {}
+        }
         self.unk |= o.unk;
         self.cap();
         self.t.len() != n || self.unk != u
     }
 
     fn cap(&mut self) {
-        let mut per: BTreeMap<u32, usize> = BTreeMap::new();
-        let (mut nums, mut rams) = (0, 0);
-        for t in &self.t {
-            match t {
-                T::Obj(s, _) => *per.entry(*s).or_default() += 1,
-                T::Num(_) => nums += 1,
-                T::Ram(_) => rams += 1,
-                _ => {}
+        // Most joins involve only an unknown or a small constant set.
+        if self.t.len() <= NUMS
+            && !self
+                .t
+                .iter()
+                .any(|t| matches!(t, T::RamAny | T::Any(_)) || (self.unk && matches!(t, T::Num(_))))
+        {
+            return;
+        }
+        // Sorted tokens already group offsets by allocation site, with
+        // wildcards in the same site order. Scan the two runs together.
+        // Counting in a map then searching the whole vector per site
+        // made every large join quadratic.
+        let nums = self.t.partition_point(|t| matches!(t, T::Num(_)));
+        let rams = self.t[nums..].partition_point(|t| matches!(t, T::Ram(_)));
+        let start = nums + rams;
+        let end = start + self.t[start..].partition_point(|t| matches!(t, T::Obj(..)));
+        let mut any = end;
+        let mut keep = start;
+        let mut i = start;
+        let mut widened = SmallVec::<[T; 2]>::new();
+        while i < end {
+            let T::Obj(site, _) = self.t[i] else {
+                unreachable!()
+            };
+            let first = i;
+            while i < end && matches!(self.t[i], T::Obj(s, _) if s == site) {
+                i += 1;
+            }
+            while matches!(self.t.get(any), Some(T::Any(s)) if *s < site) {
+                any += 1;
+            }
+            if self.t.get(any) == Some(&T::Any(site)) {
+                continue;
+            }
+            if i - first > OFFS {
+                widened.push(T::Any(site));
+            } else {
+                if keep != first {
+                    self.t.copy_within(first..i, keep);
+                }
+                keep += i - first;
             }
         }
-        for (s, n) in per {
-            if n > OFFS || self.t.contains(&T::Any(s)) {
-                self.t.retain(|t| !matches!(t, T::Obj(x, _) if *x == s));
-                self.t.insert(T::Any(s));
+        if keep != end {
+            self.t.drain(keep..end);
+            for t in widened {
+                self.insert(t);
             }
         }
         // Unknown is any number already (and keeping one would let a
@@ -150,12 +203,12 @@ impl V {
         // Kept once made, so the value never shrinks and grows again.
         if rams > OFFS || (rams > 0 && self.t.contains(&T::RamAny)) {
             self.t.retain(|t| !matches!(t, T::Ram(_)));
-            self.t.insert(T::RamAny);
+            self.insert(T::RamAny);
         }
     }
 
     fn num(&self) -> Option<u32> {
-        match (self.unk, self.t.len(), self.t.iter().next()) {
+        match (self.unk, self.t.len(), self.t.first()) {
             (false, 1, Some(T::Num(n))) => Some(*n),
             _ => None,
         }
@@ -196,14 +249,14 @@ fn add(a: &V, b: &V, site: u32) -> V {
         for &t in &x.t {
             match t {
                 _ if t.ptr() => {
-                    out.t.insert(T::Obj(site, 0));
+                    out.insert(T::Obj(site, 0));
                 }
                 T::Num(0) => {}
                 T::Num(c) if !nullish(T::Num(c)) => {
-                    out.t.insert(T::Other);
+                    out.insert(T::Other);
                 }
                 T::Other => {
-                    out.t.insert(T::Other);
+                    out.insert(T::Other);
                 }
                 _ => out.unk = true,
             }
@@ -228,7 +281,7 @@ fn add(a: &V, b: &V, site: u32) -> V {
             };
             match r {
                 Some(t) => {
-                    out.t.insert(t);
+                    out.insert(t);
                 }
                 None => out.unk = true,
             }
@@ -246,11 +299,11 @@ fn not(a: &V) -> V {
     for &t in &a.t {
         match t {
             T::Num(c) => {
-                out.t.insert(T::Num(!c));
+                out.insert(T::Num(!c));
             }
             T::Neg | T::Other => out.unk = true,
             _ => {
-                out.t.insert(T::Neg);
+                out.insert(T::Neg);
             }
         }
     }
@@ -259,14 +312,13 @@ fn not(a: &V) -> V {
 
 fn neg(a: &V) -> V {
     let mut out = not(a);
-    out.t = out
-        .t
-        .into_iter()
-        .map(|t| match t {
-            T::Num(c) => T::Num(c.wrapping_add(1)),
-            t => t,
-        })
-        .collect();
+    for t in &mut out.t {
+        if let T::Num(c) = t {
+            *c = c.wrapping_add(1);
+        }
+    }
+    // The addition can wrap one of the numbers to zero.
+    out.t.sort_unstable();
     out
 }
 
@@ -297,7 +349,7 @@ fn and(a: &V, b: &V) -> V {
         };
         match r {
             Some(t) => {
-                out.t.insert(t);
+                out.insert(t);
             }
             None => out.unk = true,
         }
@@ -356,8 +408,56 @@ impl St {
 /// Each access's address and width, by (function, block, inst index).
 type Record = BTreeMap<(u32, u32, usize), (V, u8)>;
 
+/// Shared inputs to one function. A read of an absent result or field
+/// counts too, so its first store wakes the reader.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Input {
+    Entry(u32),
+    Ret(u32),
+    Cell(u32),
+    Field(u32, i32),
+    Any(u32),
+}
+
+/// The original pass stops when no join changed a token count or
+/// unknown bit. A cap can also replace one offset with Any, or Ram
+/// with RamAny, without changing either. Wake readers for those writes
+/// too, but preserve the original stopping round and final record pass.
+#[derive(Default)]
+struct Write {
+    modified: bool,
+    progress: bool,
+}
+
+impl Write {
+    fn join(&mut self, dst: &mut V, src: &V) {
+        // Shared values are always capped. A covered write is a no-op,
+        // including a specific offset under an existing wildcard.
+        if (!src.unk || dst.unk)
+            && (src.t == dst.t
+                || src.t.iter().all(|t| {
+                    dst.t.binary_search(t).is_ok()
+                        || match *t {
+                            T::Num(_) => dst.unk,
+                            T::Ram(_) => dst.t.binary_search(&T::RamAny).is_ok(),
+                            T::Obj(s, _) => dst.t.binary_search(&T::Any(s)).is_ok(),
+                            _ => false,
+                        }
+                }))
+        {
+            return;
+        }
+        self.modified = true;
+        self.progress |= dst.join(src);
+    }
+}
+
+type Reads = BTreeMap<Input, usize>;
+
 #[derive(Default)]
 struct G {
+    versions: BTreeMap<Input, usize>,
+    reads: Reads,
     entry: BTreeMap<u32, Vec<V>>,
     ret: BTreeMap<u32, Vec<V>>,
     cells: BTreeMap<u32, V>,
@@ -374,37 +474,68 @@ struct G {
 }
 
 impl G {
+    fn version(&self, input: Input) -> usize {
+        self.versions.get(&input).copied().unwrap_or(0)
+    }
+
+    fn read(&mut self, input: Input) {
+        if self.record.is_none() {
+            // Keep the first read, even if this function writes the
+            // same input and then reads it again.
+            let version = self.version(input);
+            self.reads.entry(input).or_insert(version);
+        }
+    }
+
+    fn changed(&mut self, input: Input, write: Write) {
+        *self.versions.entry(input).or_default() += 1;
+        self.changed |= write.progress;
+    }
+
+    fn dirty(&self, reads: &Reads) -> bool {
+        reads.is_empty() || reads.iter().any(|(&input, &v)| self.version(input) != v)
+    }
+
     fn give(&mut self, k: u32, regs: &[V], n: usize) {
+        let fresh = !self.entry.contains_key(&k);
         let e = self
             .entry
             .entry(k)
             .or_insert_with(|| vec![V::default(); 16]);
-        let mut ch = false;
+        let mut write = Write {
+            modified: fresh,
+            progress: false,
+        };
         for (r, v) in regs.iter().enumerate().take(16) {
-            ch |= e[r].join(if r < n { v } else { &UNK });
+            write.join(&mut e[r], if r < n { v } else { &UNK });
         }
         for x in e.iter_mut().skip(regs.len()) {
-            ch |= x.join(&UNK);
+            write.join(x, &UNK);
         }
-        if ch && self.why.len() < 8 {
+        if write.progress && self.why.len() < 8 {
             self.why.push(format!("entry {k:#x}: {:?}", &e[..4]));
         }
-        self.changed |= ch;
+        if write.modified {
+            self.changed(Input::Entry(k), write);
+        }
     }
 
     fn give_ret(&mut self, k: u32, regs: &[V]) {
         let e = self.ret.entry(k).or_insert_with(|| vec![V::default(); 4]);
-        let mut ch = false;
+        let mut write = Write::default();
         for (a, b) in e.iter_mut().zip(regs) {
-            ch |= a.join(b);
+            write.join(a, b);
         }
-        if ch && self.why.len() < 8 {
+        if write.progress && self.why.len() < 8 {
             self.why.push(format!("ret {k:#x}: {e:?}"));
         }
-        self.changed |= ch;
+        if write.modified {
+            self.changed(Input::Ret(k), write);
+        }
     }
 
-    fn ret_of(&self, k: u32) -> Vec<V> {
+    fn ret_of(&mut self, k: u32) -> Vec<V> {
+        self.read(Input::Ret(k));
         self.ret
             .get(&k)
             .cloned()
@@ -413,7 +544,7 @@ impl G {
 }
 
 static UNK: V = V {
-    t: BTreeSet::new(),
+    t: SmallVec::new_const(),
     unk: true,
 };
 
@@ -443,17 +574,13 @@ impl Run<'_> {
         }
     }
 
-    fn cell(&mut self, c: u32) -> V {
+    fn cell(&mut self, c: u32) -> &mut V {
         let init = self.init;
-        self.g
-            .cells
-            .entry(c)
-            .or_insert_with(|| V::of(tok(init(c))))
-            .clone()
+        self.g.cells.entry(c).or_insert_with(|| V::of(tok(init(c))))
     }
 
     fn store_mem(&mut self, a: &V, w: u8, x: &V, at: u32) {
-        let x = if w == 4 { x.clone() } else { V::unk() };
+        let x = if w == 4 { x } else { &UNK };
         if let Some(c) = self.trace_cell
             && a.t.iter().any(|t| matches!(t, T::Ram(r) if *r & !3 == c))
         {
@@ -463,22 +590,23 @@ impl Run<'_> {
             );
         }
         for &t in &a.t {
-            let ch = match t {
-                T::Ram(c) => {
-                    let c = c & !3;
-                    let mut v = self.cell(c);
-                    let ch = v.join(&x);
-                    self.g.cells.insert(c, v);
-                    ch
-                }
-                T::Obj(s, o) => self.g.fields.entry((s, o & !3)).or_default().join(&x),
-                T::Any(s) => self.g.any.entry(s).or_default().join(&x),
-                _ => false,
+            let (input, dst) = match t {
+                T::Ram(c) => (Input::Cell(c & !3), self.cell(c & !3)),
+                T::Obj(s, o) => (
+                    Input::Field(s, o & !3),
+                    self.g.fields.entry((s, o & !3)).or_default(),
+                ),
+                T::Any(s) => (Input::Any(s), self.g.any.entry(s).or_default()),
+                _ => continue,
             };
-            if ch && self.g.why.len() < 8 {
+            let mut write = Write::default();
+            write.join(dst, x);
+            if write.progress && self.g.why.len() < 8 {
                 self.g.why.push(format!("store {t:?} {x:?}"));
             }
-            self.g.changed |= ch;
+            if write.modified {
+                self.g.changed(input, write);
+            }
         }
     }
 
@@ -490,10 +618,12 @@ impl Run<'_> {
         for &t in &a.t {
             match t {
                 T::Ram(c) => {
-                    let v = self.cell(c & !3);
-                    out.join(&v);
+                    self.g.read(Input::Cell(c & !3));
+                    out.join(self.cell(c & !3));
                 }
                 T::Obj(s, o) => {
+                    self.g.read(Input::Field(s, o & !3));
+                    self.g.read(Input::Any(s));
                     if let Some(v) = self.g.fields.get(&(s, o & !3)) {
                         out.join(v);
                     }
@@ -575,7 +705,7 @@ impl Run<'_> {
         let mut vals: Vec<V> = vec![V::default(); b.insts.len()];
         let mut next = Vec::new();
         for (i, inst) in b.insts.iter().enumerate() {
-            let val = |x: analysis::ir::ValueId| vals[x.index()].clone();
+            let val = |x: analysis::ir::ValueId| &vals[x.index()];
             let guarded = inst.guard.is_some();
             let v = match inst.op {
                 Op::Insn(a) => {
@@ -590,32 +720,32 @@ impl Run<'_> {
                     let (x, y) = (val(x), val(y));
                     match op {
                         BinOp::Add => {
-                            self.base(&x, &y, at);
-                            add(&x, &y, at)
+                            self.base(x, y, at);
+                            add(x, y, at)
                         }
                         BinOp::Sub => {
-                            let y = neg(&y);
-                            self.base(&x, &y, at);
-                            add(&x, &y, at)
+                            let y = neg(y);
+                            self.base(x, &y, at);
+                            add(x, &y, at)
                         }
-                        BinOp::And => and(&x, &y),
-                        BinOp::Or => num2(&x, &y, |p, q| p | q),
-                        BinOp::Xor => num2(&x, &y, |p, q| p ^ q),
-                        BinOp::Mul => num2(&x, &y, |p, q| p.wrapping_mul(q)),
+                        BinOp::And => and(x, y),
+                        BinOp::Or => num2(x, y, |p, q| p | q),
+                        BinOp::Xor => num2(x, y, |p, q| p ^ q),
+                        BinOp::Mul => num2(x, y, |p, q| p.wrapping_mul(q)),
                     }
                 }
                 Op::Adc { a, b, c } => {
                     let (a, b, c) = (val(a), val(b), val(c));
-                    self.base(&a, &b, at);
-                    let ab = add(&a, &b, at);
-                    self.base(&ab, &c, at);
-                    add(&ab, &c, at)
+                    self.base(a, b, at);
+                    let ab = add(a, b, at);
+                    self.base(&ab, c, at);
+                    add(&ab, c, at)
                 }
-                Op::Not(a) => not(&val(a)),
+                Op::Not(a) => not(val(a)),
                 Op::Shift { kind, v, amount } => {
                     let x = val(v);
                     match val(amount).num() {
-                        Some(0) => x,
+                        Some(0) => x.clone(),
                         Some(n) => match x.num() {
                             Some(c) => V::of(tok(shift(kind, c, n))),
                             None => V::unk(),
@@ -624,16 +754,16 @@ impl Run<'_> {
                     }
                 }
                 Op::Select { a, b, .. } => {
-                    let mut x = val(a);
-                    x.join(&val(b));
+                    let mut x = val(a).clone();
+                    x.join(val(b));
                     x
                 }
                 Op::SetReg(r, x) => {
                     let x = val(x);
                     if guarded {
-                        s.regs[r.index()].join(&x);
+                        s.regs[r.index()].join(x);
                     } else {
-                        s.regs[r.index()] = x;
+                        s.regs[r.index()] = x.clone();
                     }
                     V::default()
                 }
@@ -650,7 +780,7 @@ impl Run<'_> {
                             if let Some(r) = &mut self.g.record {
                                 r.insert((f.entry, k, i), (a.clone(), w));
                             }
-                            self.load_mem(&a, w)
+                            self.load_mem(a, w)
                         }
                     }
                 }
@@ -667,11 +797,11 @@ impl Run<'_> {
                                 s.frame
                                     .retain(|&q, (_, qw)| q + *qw as i32 <= o || o + n <= q);
                                 if let Some(o) = place {
-                                    let x = if w == 4 { x } else { V::unk() };
+                                    let x = if w == 4 { x } else { &UNK };
                                     let new = match (guarded, old) {
-                                        (false, _) => Some((x, w)),
+                                        (false, _) => Some((x.clone(), w)),
                                         (true, Some((mut ov, ow))) if ow == w => {
-                                            ov.join(&x);
+                                            ov.join(x);
                                             Some((ov, w))
                                         }
                                         _ => None,
@@ -684,7 +814,7 @@ impl Run<'_> {
                             if let Some(r) = &mut self.g.record {
                                 r.insert((f.entry, k, i), (a.clone(), w));
                             }
-                            self.store_mem(&a, w, &x, at);
+                            self.store_mem(a, w, x, at);
                         }
                     }
                     V::default()
@@ -793,7 +923,7 @@ impl Run<'_> {
 
 /// One type the run found: the sites of its objects, and its fields
 /// (offset to width in bytes).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Ty {
     pub name: String,
     pub sites: Vec<u32>,
@@ -832,7 +962,7 @@ impl Ty {
 }
 
 /// A typed access: its type (an index into [`Heap::types`]) and field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Field {
     pub ty: usize,
     pub off: u32,
@@ -840,7 +970,7 @@ pub struct Field {
 }
 
 /// What the run found.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Heap {
     pub types: Vec<Ty>,
     /// The typed accesses, by (function, block, inst index).
@@ -927,6 +1057,62 @@ fn find(p: &mut BTreeMap<u32, u32>, x: u32) -> u32 {
     r
 }
 
+/// The pass depends on a global only through the furthest byte in
+/// each region, and on each call site only through its completeness and
+/// callees. Renaming a global or changing a diagnostic need not relift.
+pub(super) fn cached_follow(
+    fns: &[FnIn],
+    sites: &BTreeMap<u32, Site>,
+    taken: Option<&BTreeSet<u32>>,
+    rom: &[u8],
+    copies: &BTreeSet<(u32, u32, u32)>,
+    globals: &super::globals::Globals,
+) -> Heap {
+    use std::hash::Hash;
+    // RAM at the start is the program start's copies, else 0.
+    let ram_init = |a: u32| -> u32 {
+        copies
+            .iter()
+            .find(|&&(_, dst, len)| (dst..dst + len).contains(&a) && a + 4 <= dst + len)
+            .and_then(|&(src, dst, _)| {
+                let o = (src + (a - dst)).checked_sub(0x0800_0000)? as usize;
+                rom.get(o..o + 4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            })
+            .unwrap_or(0)
+    };
+    let ends = [0x4_0000, 0x4_8000].map(|end| {
+        globals
+            .0
+            .range(..end)
+            .map(|(_, g)| g.lo + g.len)
+            .max()
+            .unwrap_or(0)
+    });
+    let global_from =
+        |a| super::globals::ram_at(a).is_some_and(|o| ends[usize::from(o >= 0x4_0000)] > o);
+    let run = || follow(fns, sites, taken, &ram_init, &global_from);
+    if std::env::var_os("GBAA_HEAP_TRACE").is_some() || std::env::var_os("GBAA_HEAP_CELL").is_some()
+    {
+        return run();
+    }
+    super::pass_cache::cached(
+        "heap",
+        env!("FLOW_VERSION"),
+        |h| {
+            // FLOW_VERSION covers the IR, frame analysis and function
+            // flow. Bind this result to the compiled heap and RAM logic too.
+            include_bytes!("heap.rs").as_slice().hash(h);
+            include_bytes!("globals.rs").as_slice().hash(h);
+            (rom, copies, ends, fns, taken, sites.len()).hash(h);
+            for (&at, site) in sites {
+                (at, site.complete, &site.callees).hash(h);
+            }
+        },
+        run,
+    )
+}
+
 /// Follow pointers through `fns` (every function of the program), the
 /// indirect calls reaching `sites`' callees, `taken` the functions whose
 /// address the program takes (`None`: the function-address flow didn't
@@ -989,11 +1175,19 @@ pub fn follow(
     let trace_cell = std::env::var("GBAA_HEAP_CELL")
         .ok()
         .and_then(|c| u32::from_str_radix(c.trim_start_matches("0x"), 16).ok());
-    let run_all = |g: &mut G| {
-        for f in fns {
+    // Scan in the original order. A later reader sees a new version
+    // this round, an earlier one on the next scan. Every reached function
+    // reads at least its entry, so empty reads mean it hasn't run yet.
+    let mut reads = vec![Reads::new(); fns.len()];
+    let mut run_all = |g: &mut G| {
+        for (f, last) in fns.iter().zip(&mut reads) {
             if !g.entry.contains_key(&f.entry) {
                 continue;
             }
+            if g.record.is_none() && !g.dirty(last) {
+                continue;
+            }
+            g.read(Input::Entry(f.entry));
             Run {
                 f,
                 fns: &keys,
@@ -1003,6 +1197,7 @@ pub fn follow(
                 trace_cell,
             }
             .function();
+            *last = std::mem::take(&mut g.reads);
         }
     };
     loop {
@@ -1149,6 +1344,97 @@ pub fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cap_groups_offsets_and_preserves_unrelated_sites() {
+        let mut v = V::default();
+        for site in 0..48 {
+            for offset in 0..=site % 11 {
+                v.insert(T::Obj(site, offset as i32));
+            }
+            if site % 3 == 0 {
+                v.insert(T::Any(site));
+            }
+        }
+        v.insert(T::Other);
+        v.cap();
+        let mut expected = V::of(T::Other);
+        for site in 0..48 {
+            if site % 3 == 0 || site % 11 >= OFFS as u32 {
+                expected.insert(T::Any(site));
+            } else {
+                for offset in 0..=site % 11 {
+                    expected.insert(T::Obj(site, offset as i32));
+                }
+            }
+        }
+        assert_eq!(v, expected);
+        v.cap();
+        assert_eq!(v, expected);
+    }
+
+    #[test]
+    fn rerun_on_first_read_changing() {
+        let mut g = G::default();
+        let mut run = Run {
+            f: &FnIn {
+                entry: 1,
+                blocks: BTreeMap::new(),
+                frame: None,
+                leaves: 0,
+                reads: 0xf,
+            },
+            fns: &BTreeSet::new(),
+            sites: &BTreeMap::new(),
+            init: &|_| 0,
+            g: &mut g,
+            trace_cell: None,
+        };
+        let field = V::of(T::Obj(2, 5));
+        let x = V::of(T::Ram(0x0200_0000));
+        run.load_mem(&field, 4);
+        let first = run.g.reads.clone();
+        run.store_mem(&V::of(T::Obj(2, 8)), 4, &x, 0);
+        assert!(!run.g.dirty(&first));
+        run.store_mem(&V::of(T::Obj(2, 4)), 4, &x, 0);
+        run.load_mem(&field, 4);
+        assert!(run.g.dirty(&run.g.reads));
+        run.g.reads.clear();
+        run.load_mem(&field, 4);
+        run.store_mem(&field, 4, &x, 0);
+        assert!(!run.g.dirty(&run.g.reads));
+        run.store_mem(&V::of(T::Any(2)), 4, &x, 0);
+        assert!(run.g.dirty(&run.g.reads));
+    }
+
+    #[test]
+    fn rerun_on_wider_return_of_same_size() {
+        let mut g = G::default();
+        g.give_ret(2, &[V::of(T::Obj(3, 0))]);
+        g.ret_of(2);
+        g.give_ret(4, &[V::unk()]);
+        assert!(!g.dirty(&g.reads));
+        g.changed = false;
+        g.give_ret(2, &[V::of(T::Any(3))]);
+        assert!(g.dirty(&g.reads));
+        assert!(!g.changed, "widening alone did not extend the original run");
+    }
+
+    #[test]
+    fn wildcard_writes_and_reads() {
+        let mut g = G::default();
+        g.ret_of(1);
+        g.give_ret(1, &[V::of(T::Ram(2))]);
+        assert!(g.dirty(&g.reads));
+        g.reads.clear();
+        g.ret_of(1);
+        g.give_ret(1, &[V::of(T::RamAny)]);
+        assert!(g.dirty(&g.reads));
+        g.reads.clear();
+        g.ret_of(1);
+        g.give_ret(1, &[V::of(T::Ram(3))]);
+        assert!(!g.dirty(&g.reads));
+    }
 
     #[test]
     fn pointer_arithmetic() {

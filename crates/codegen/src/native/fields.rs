@@ -1084,6 +1084,19 @@ fn element1(
 /// struct, offset and width: each one's name and the fields it holds.
 pub type Joined = BTreeMap<(String, u32, u32), (String, Vec<String>)>;
 
+/// Whether an earlier batch could change a choice in [`joined_pointer`].
+pub(super) fn conflicts(earlier: &Joined, batch: &Joined) -> bool {
+    batch.iter().any(|(key, (name, ids))| {
+        if let Some((old, _)) = earlier.get(key) {
+            return old != name;
+        }
+        ids.len() > 1
+            && earlier
+                .iter()
+                .any(|((st, _, _), (n, _))| st == &key.0 && n == name)
+    })
+}
+
 /// The printed pointer of an access of `w` bytes at `at` that holds
 /// bitfields with others, from `p`, `k` bytes into the object: through
 /// the accessor named for its fields (`.left_up_speed_hue()`), which
@@ -1187,6 +1200,20 @@ mod tests {
     use armv4t::sem::Reg;
 
     const SHA: &str = "0000000000000000000000000000000000000000";
+
+    #[test]
+    fn joined_accessors_need_reprinting_when_an_earlier_batch_claimed_the_name() {
+        let batch = |off, name: &str| {
+            Joined::from([(
+                ("Object".into(), off, 4),
+                (name.to_string(), vec!["a".into(), "b".into()]),
+            )])
+        };
+        let first = batch(0, "a_b");
+        assert!(!conflicts(&first, &first));
+        assert!(conflicts(&first, &batch(4, "a_b")));
+        assert!(conflicts(&batch(4, "a_b_at4_u32"), &batch(4, "a_b")));
+    }
 
     fn maps() -> Maps {
         let text = format!(

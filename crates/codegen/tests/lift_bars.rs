@@ -82,7 +82,7 @@ fn a_lowered_bar_fails_the_lift_naming_it() {
         .lines()
         .find_map(|l| l.strip_prefix(&format!("{METRIC} ")))
         .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| panic!("no `{METRIC} N` line in the report:\n{out}"));
+        .unwrap_or_else(|| panic!("no `{METRIC} N` line in the report:\n{out}\nstderr:\n{err}"));
     assert!(value > 0, "{METRIC} is 0: pick a metric there is some of");
     assert!(!ok, "the lift passed with {METRIC}'s bar lowered");
     let want = format!("gbaa-lift: {PROGRAM}: {METRIC} is {value}, over its bar of 0");

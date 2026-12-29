@@ -114,6 +114,28 @@ pub(super) fn ident(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(is_word) && !s.as_bytes()[0].is_ascii_digit()
 }
 
+/// Bare function identifiers, as opposed to calls or definitions.
+/// Scan each source once instead of searching the entire program for
+/// each candidate. Match the printer's eight lowercase hex digits exactly.
+pub(super) fn bare_functions(t: &str) -> impl Iterator<Item = u32> + '_ {
+    let bytes = t.as_bytes();
+    t.match_indices("f_").filter_map(move |(at, _)| {
+        if (at > 0 && is_word(bytes[at - 1]))
+            || bytes.get(at + 10).is_some_and(|&c| c == b'(' || is_word(c))
+        {
+            return None;
+        }
+        let digits = t.get(at + 2..at + 10)?;
+        if !digits
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return None;
+        }
+        u32::from_str_radix(digits, 16).ok()
+    })
+}
+
 /// Whether `w` is a whole word anywhere in `t`.
 pub(super) fn has_word(t: &str, w: &str) -> bool {
     let b = t.as_bytes();
@@ -272,25 +294,7 @@ pub fn lift(out: &mut [(u32, String)], skip: &BTreeSet<u32>) -> Typed {
     // A function named anywhere but by a call or its definition keeps
     // its parameters.
     let keys: BTreeSet<u32> = params.iter().map(|p| p.key).collect();
-    let mut dropped: BTreeSet<u32> = BTreeSet::new();
-    for (_, t) in out.iter() {
-        let b = t.as_bytes();
-        for &k in &keys {
-            let f = format!("f_{k:08x}");
-            for (i, _) in t.match_indices(&f) {
-                if i > 0 && is_word(b[i - 1]) {
-                    continue;
-                }
-                let next = b.get(i + f.len()).copied();
-                if next.is_some_and(is_word) {
-                    continue;
-                }
-                if next != Some(b'(') {
-                    dropped.insert(k);
-                }
-            }
-        }
-    }
+    let dropped: BTreeSet<u32> = out.iter().flat_map(|(_, t)| bare_functions(t)).collect();
     // Each call's arguments: (text, key, argument bytes).
     type Call = (usize, u32, Vec<(usize, usize)>);
     let mut calls: Vec<Call> = Vec::new();
@@ -466,6 +470,13 @@ mod tests {
     }
 
     const CALLEE: &str = "pub fn x_00000010(g: &mut Game, s: Regs) -> () { f_00000010(g, s.r[13], s.r[0], s.r[1]) }\npub fn f_00000010(g: &mut Game, _: u32, b: u32, i: u32) -> () {\n    let b: Ref<t::Ball> = Ref::new(b);\n    g.set_bits(b.left(), i);\n    return ();\n}\n";
+
+    #[test]
+    fn bare_names_match_only_whole_lowercase_identifiers() {
+        let text = "f_000000ab, f_00000001( x_f_00000002 f_00000003_ f_000000AF f_+0000004 f_00000005é f_00000006";
+        assert_eq!(bare_functions(text).collect::<Vec<_>>(), [0xab, 5, 6]);
+        assert_eq!(bare_functions("f_1234567é f_").count(), 0);
+    }
 
     #[test]
     fn types_a_parameter_and_its_calls() {

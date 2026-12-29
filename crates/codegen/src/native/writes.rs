@@ -30,7 +30,7 @@
 //! nothing.
 
 use super::Holes;
-use crate::func::{Ctx, Func, Plan, exits};
+use crate::func::{Ctx, ExitInfo, Func, Plan, exits};
 use analysis::ir::{BinOp, Exit, Inst, Op};
 use armv4t::sem::{PsrMask, ShiftType};
 use std::collections::BTreeMap;
@@ -364,6 +364,88 @@ fn swi_quiet(comment: u32, thumb: bool) -> bool {
 /// site ([`RamWrites::via`]).
 type Via = BTreeMap<u32, Vec<u32>>;
 
+/// Successors and the registers whose provenance flows across this
+/// edge. Only the stack pointer survives a call in this analysis.
+fn flow(ctx: &Ctx, holes: &Holes, x: &ExitInfo) -> (Vec<u32>, u16) {
+    match x.plan {
+        Plan::Static(t) | Plan::Rekey(t) => (vec![t], u16::MAX),
+        Plan::Call { ret, .. }
+        | Plan::CallVia { ret, .. }
+        | Plan::Swi { next: ret }
+        | Plan::Dynamic { ret: Some(ret), .. } => (vec![ret], 1 << 13),
+        Plan::Dynamic {
+            ret: None, target, ..
+        } => (
+            super::dyn_targets(ctx, holes, x.at, x.thumb, target)
+                .unwrap_or_else(|_| target.into_iter().collect()),
+            u16::MAX,
+        ),
+        Plan::Undefined { .. } | Plan::Unwind => (vec![], 0),
+    }
+}
+
+/// Which register inputs can affect a store address in this block or
+/// its successors. As in `provs`, a load produces Any regardless of its
+/// address, and a guard joins with the old register regardless of its
+/// value. The stored data itself never contributes to a write range.
+fn store_inputs(insts: &[Inst], mut live_at: impl FnMut(usize) -> u16) -> u16 {
+    let mut live = 0;
+    let mut needed = vec![false; insts.len()];
+    for (i, inst) in insts.iter().enumerate().rev() {
+        match inst.op {
+            Op::Exit(_) => live |= live_at(i),
+            Op::Store { addr, .. } => needed[addr.index()] = true,
+            Op::SetReg(r, v) if live & (1 << r.index()) != 0 => {
+                needed[v.index()] = true;
+                if inst.guard.is_none() {
+                    live &= !(1 << r.index());
+                }
+            }
+            Op::GetReg(r) if needed[i] => live |= 1 << r.index(),
+            Op::Load { .. } => {}
+            // A word or halfword load rotates by the low bits of the
+            // address. Shifting a load (Any in `provs`) still gives Any
+            // for every shift amount, even when it feeds a later store.
+            Op::Shift { v, .. } if matches!(insts[v.index()].op, Op::Load { .. }) => {}
+            op if needed[i] => {
+                for v in op.operands() {
+                    needed[v.index()] = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    live
+}
+
+fn store_live(
+    ctx: &Ctx,
+    holes: &Holes,
+    f: &Func,
+    edges: &BTreeMap<u32, Vec<ExitInfo>>,
+) -> BTreeMap<u32, u16> {
+    let mut live = BTreeMap::new();
+    loop {
+        let mut changed = false;
+        for (&k, b) in f.blocks.iter().rev() {
+            let mut exits = edges[&k].iter().rev();
+            let regs = store_inputs(&b.block.insts, |i| {
+                let x = exits.next().unwrap();
+                debug_assert_eq!(i, x.index);
+                let (succs, pass) = flow(ctx, holes, x);
+                succs
+                    .iter()
+                    .fold(0, |m, t| m | live.get(t).copied().unwrap_or(0))
+                    & pass
+            });
+            changed |= live.insert(k, regs) != Some(regs);
+        }
+        if !changed {
+            return live;
+        }
+    }
+}
+
 /// The stores of each of a function's own blocks (a call's, a pointer
 /// call's or a BIOS call's `any` among them, a direct callee's not), the
 /// functions it runs ([`Writes`]), and the callees of each of its calls
@@ -384,6 +466,9 @@ fn local(
     at_start.insert(f.entry, [Prov::Any; 16]);
     let mut todo: Vec<u32> = vec![f.entry];
     let mut ends: BTreeMap<u32, Vec<Prov>> = BTreeMap::new();
+    let edges: BTreeMap<_, _> = f.blocks.iter().map(|(&k, b)| (k, exits(ctx, b))).collect();
+    let mut live = None;
+    let mut steps = 0;
     loop {
         // A block the entry doesn't reach (an extended entry's): from
         // registers that may hold anything.
@@ -396,33 +481,28 @@ fn local(
         }
         let Some(k) = todo.pop() else { break };
         let Some(b) = f.blocks.get(&k) else { continue };
+        // A backwards copy can count an Off source pointer down by one
+        // word per visit, all the way from ROM to I/O. Only pay for a
+        // backwards liveness pass on functions that keep iterating.
+        steps += 1;
+        if steps == 4 * f.blocks.len() + 64 {
+            live = Some(store_live(ctx, holes, f, &edges));
+        }
         let mut regs = at_start[&k];
         let p = provs(&b.block.insts, &mut regs);
         ends.insert(k, p);
-        for x in exits(ctx, b) {
+        for x in &edges[&k] {
             // The registers as the exit leaves them.
             let mut regs = at_start[&k];
             provs(&b.block.insts[..x.index], &mut regs);
-            let clobbered = || {
-                let mut r = [Prov::Any; 16];
-                r[13] = regs[13];
-                r
-            };
-            let (succs, out): (Vec<u32>, [Prov; 16]) = match x.plan {
-                Plan::Static(t) | Plan::Rekey(t) => (vec![t], regs),
-                Plan::Call { ret, .. } | Plan::CallVia { ret, .. } | Plan::Swi { next: ret } => {
-                    (vec![ret], clobbered())
+            let (succs, pass) = flow(ctx, holes, x);
+            let out = std::array::from_fn(|q| {
+                if pass & (1 << q) != 0 {
+                    regs[q]
+                } else {
+                    Prov::Any
                 }
-                Plan::Dynamic { ret: Some(r), .. } => (vec![r], clobbered()),
-                Plan::Dynamic {
-                    ret: None, target, ..
-                } => (
-                    super::dyn_targets(ctx, holes, x.at, x.thumb, target)
-                        .unwrap_or_else(|_| target.into_iter().collect()),
-                    regs,
-                ),
-                Plan::Undefined { .. } | Plan::Unwind => (vec![], regs),
-            };
+            });
             for t in succs {
                 if !f.blocks.contains_key(&t) {
                     continue;
@@ -433,6 +513,11 @@ fn local(
                     Some(o) => std::array::from_fn(|q| o[q].join(out[q])),
                 };
                 if old != Some(new) {
+                    if let (Some(old), Some(live)) = (old, &live)
+                        && !(0..16).any(|q| live[&t] & (1 << q) != 0 && old[q] != new[q])
+                    {
+                        continue;
+                    }
                     at_start.insert(t, new);
                     todo.push(t);
                 }
@@ -512,7 +597,7 @@ fn local(
                 w.any = true;
             }
         }
-        for x in exits(ctx, b) {
+        for x in &edges[&k] {
             match x.plan {
                 Plan::Static(t) | Plan::Rekey(t) if !f.blocks.contains_key(&t) => callees.push(t),
                 Plan::Static(_) | Plan::Rekey(_) | Plan::Undefined { .. } | Plan::Unwind => {}
@@ -688,6 +773,66 @@ fn irq_why(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_store_addresses_and_needed_successor_inputs_are_live() {
+        use analysis::ir::ValueId as V;
+        use armv4t::sem::{Reg, Width};
+        let inst = |op| Inst { op, guard: None };
+        let mut block = [
+            inst(Op::GetReg(Reg(0))),
+            inst(Op::Load {
+                width: Width::Word,
+                addr: V(0),
+            }),
+            inst(Op::GetReg(Reg(1))),
+            inst(Op::Store {
+                width: Width::Word,
+                addr: V(2),
+                value: V(1),
+            }),
+            inst(Op::GetReg(Reg(2))),
+            inst(Op::SetReg(Reg(3), V(4))),
+            inst(Op::Exit(Exit::Fallthrough(0))),
+        ];
+        assert_eq!(store_inputs(&block, |_| 0), 1 << 1);
+        assert_eq!(store_inputs(&block, |_| 1 << 3), (1 << 1) | (1 << 2));
+        block[5].guard = Some(V(1));
+        assert_eq!(
+            store_inputs(&block, |_| 1 << 3),
+            (1 << 1) | (1 << 2) | (1 << 3)
+        );
+    }
+
+    #[test]
+    fn a_rotated_load_has_unknown_provenance_at_every_alignment() {
+        use analysis::ir::ValueId as V;
+        use armv4t::sem::{Reg, Width};
+        let block = [
+            Op::GetReg(Reg(2)),
+            Op::Load {
+                width: Width::Word,
+                addr: V(0),
+            },
+            Op::Shift {
+                kind: ShiftType::Ror,
+                v: V(1),
+                amount: V(0),
+            },
+            Op::Store {
+                width: Width::Word,
+                addr: V(2),
+                value: V(0),
+            },
+        ]
+        .map(|op| Inst { op, guard: None });
+        assert_eq!(store_inputs(&block, |_| 0), 0);
+        for n in [Prov::Any, Prov::Const(0), Prov::Const(8), Prov::Off(12)] {
+            let mut regs = [Prov::Any; 16];
+            regs[2] = n;
+            assert_eq!(provs(&block, &mut regs)[2], Prov::Any);
+        }
+    }
 
     #[test]
     fn mirrors_fold_and_ranges_merge() {

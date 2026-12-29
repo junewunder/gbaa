@@ -68,7 +68,9 @@ mod tests;
 pub const STEP_CAP: u64 = 50_000;
 
 /// How a root was found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Evidence {
     /// Reached by descent from the ROM entry.
     Confirmed,
@@ -87,14 +89,14 @@ pub enum Kind {
 }
 
 /// One instruction found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Code {
     pub size: u32,
     pub thumb: bool,
     pub evidence: Evidence,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Discovery {
     /// Function starts, in interworking form (bit 0 set for Thumb).
     pub funcs: BTreeMap<u32, Evidence>,

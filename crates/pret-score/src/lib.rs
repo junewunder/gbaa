@@ -30,7 +30,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One game of `games.toml`.
 #[derive(Clone, Debug, Deserialize)]
@@ -52,6 +52,22 @@ pub struct Game {
 #[derive(Debug, Deserialize)]
 pub struct Games {
     pub game: Vec<Game>,
+}
+
+/// Every `.c` file under `dir`, sorted.
+pub fn c_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::new();
+    let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for e in rd {
+        let p = e.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        if p.is_dir() {
+            out.extend(c_files(&p)?);
+        } else if p.extension().is_some_and(|x| x == "c") {
+            out.push(p);
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// What the names map offers.

@@ -3,6 +3,8 @@
 # and the X11 extensions to go without where the machine lacks their
 # development files.
 [env]
+# Optimized runtime tests can inline multiple complete machine states.
+RUST_MIN_STACK = "8388608"
 CPATH = { value = "crates/desktop/sdl-build/include", relative = true }
 CMAKE_INCLUDE_PATH = { value = "crates/desktop/sdl-build/include", relative = true }
 CMAKE_TOOLCHAIN_FILE = { value = "crates/desktop/sdl-build/toolchain.cmake", relative = true }
@@ -18,3 +20,18 @@ cmake = { path = "vendor/cmake" }
 # without the rpath the binary won't start there.
 [target.x86_64-apple-darwin]
 rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
+
+# The lift-bars integration test runs a complete analysis and hundreds of
+# emulated frames. Keep test assertions and overflow checks on while
+# optimizing those loops.
+[profile.test.package.analysis]
+opt-level = 2
+
+[profile.test.package.armv4t]
+opt-level = 2
+
+[profile.test.package.runtime]
+opt-level = 2
+
+[profile.test.package.codegen]
+opt-level = 1

@@ -16,6 +16,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+use rayon::prelude::*;
+
 use crate::program::Program;
 use crate::vsa::func::{Access, Bl, FuncResult, Jump, JumpRes, STEP_CAP, analyze_capped};
 
@@ -25,7 +27,7 @@ use crate::vsa::func::{Access, Bl, FuncResult, Jump, JumpRes, STEP_CAP, analyze_
 /// this bounds the work.
 pub const MAX_UPDATES: u32 = 8;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Recovery {
     /// Every indirect jump reached from a function entry.
     pub jumps: BTreeMap<u32, JumpRes>,
@@ -127,7 +129,35 @@ pub struct Engine {
     pub kept: HashSet<Key>,
 }
 
+struct Probe {
+    result: FuncResult,
+    asked: Vec<(Key, Bl)>,
+    elapsed: std::time::Duration,
+}
+
 impl Engine {
+    fn probe(&self, prog: &Program, k: Key) -> Probe {
+        let mut asked = Vec::new();
+        let start = std::time::Instant::now();
+        let result = analyze_capped(
+            prog,
+            k.0,
+            k.1,
+            &mut |t, thumb| {
+                let key = (t, thumb);
+                let answer = self.known(key);
+                asked.push((key, answer));
+                answer
+            },
+            self.step_cap.unwrap_or(STEP_CAP),
+        );
+        Probe {
+            result,
+            asked,
+            elapsed: start.elapsed(),
+        }
+    }
+
     /// Analyse `keys`, again if they were analysed before, and every probe
     /// they ask about, until the far-jump answers settle.
     pub fn run(&mut self, prog: &Program, keys: impl IntoIterator<Item = Key>) {
@@ -139,37 +169,59 @@ impl Engine {
                 queue.push_back(k);
             }
         }
-        while let Some(k) = queue.pop_front() {
+        // Probe a bounded prefix against the same answers. Commit in FIFO
+        // order, just as for one probe at a time. A preceding probe may
+        // have changed an answer we used, in which case redo that probe
+        // against the current answers before publishing anything.
+        let mut pending = VecDeque::new();
+        while !queue.is_empty() {
+            if pending.is_empty()
+                && queue.len() >= 8
+                && self
+                    .step_cap
+                    .is_some_and(|n| n <= crate::discovery::STEP_CAP)
+            {
+                let batch: Vec<_> = queue.iter().take(256).copied().collect();
+                pending = batch
+                    .into_par_iter()
+                    .map(|k| {
+                        if self.kept.contains(&k) && self.results.contains_key(&k) {
+                            None
+                        } else {
+                            Some(self.probe(prog, k))
+                        }
+                    })
+                    .collect();
+            }
+            let k = queue.pop_front().unwrap();
+            let probe = pending.pop_front().flatten();
             queued.remove(&k);
             if self.kept.contains(&k) && self.results.contains_key(&k) {
                 continue;
             }
-            let mut asked = Vec::new();
-            let answer = &self.answer;
-            let t0 = std::time::Instant::now();
-            let cap = self.step_cap.unwrap_or(STEP_CAP);
-            let r = analyze_capped(
-                prog,
-                k.0,
-                k.1,
-                &mut |t, thumb| {
-                    asked.push((t, thumb));
-                    answer.get(&(t, thumb)).copied().unwrap_or_default()
-                },
-                cap,
-            );
+            let Probe {
+                result: r,
+                asked,
+                elapsed,
+            } = probe
+                .filter(|p| {
+                    p.asked
+                        .iter()
+                        .all(|&(key, answer)| self.known(key) == answer)
+                })
+                .unwrap_or_else(|| self.probe(prog, k));
             self.analyses += 1;
-            if self.log && t0.elapsed().as_secs_f64() > 0.2 {
+            if self.log && elapsed.as_secs_f64() > 0.2 {
                 eprintln!(
                     "  slow analysis 0x{:08x} {}: {:.1} s, {} reached, capped {}",
                     k.0,
                     if k.1 { "thumb" } else { "arm" },
-                    t0.elapsed().as_secs_f64(),
+                    elapsed.as_secs_f64(),
                     r.reached,
                     r.capped
                 );
             }
-            for u in asked {
+            for (u, _) in asked {
                 self.askers.entry(u).or_default().insert(k);
                 if !self.results.contains_key(&u) && u != k && queued.insert(u) {
                     queue.push_back(u);

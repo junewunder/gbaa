@@ -44,5 +44,15 @@ pub mod text;
 pub mod types;
 pub mod variants;
 
+/// Initialize the generators' workers before discovery starts Rayon.
+/// Walking nested control flow and printing expressions can exceed the
+/// default worker stack even on small programs in debug builds.
+pub fn init_workers() {
+    rayon::ThreadPoolBuilder::new()
+        .stack_size(16 * 1024 * 1024)
+        .build_global()
+        .expect("initialize generator workers");
+}
+
 #[cfg(test)]
 mod tests;

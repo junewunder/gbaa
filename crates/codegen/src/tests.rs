@@ -73,6 +73,15 @@ fn a_compilers_trap_is_planned_apart_from_other_undefined_instructions() {
 }
 
 #[test]
+fn a_fallthrough_stops_at_the_next_function_entry() {
+    let (rom, d) = program(&[0xE1A0_0000, 0xE12F_FF1E], &[ROM_BASE, ROM_BASE + 4]);
+    let ctx = Ctx::new(&rom, &d);
+    let f = build_func(&ctx, ROM_BASE);
+    assert_eq!(f.blocks.len(), 1);
+    assert_eq!(f.blocks[&ROM_BASE].end, ROM_BASE + 4);
+}
+
+#[test]
 fn calls_return_sites_and_splits() {
     let (rom, d) = calls();
     let ctx = Ctx::new(&rom, &d);

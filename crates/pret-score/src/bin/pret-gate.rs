@@ -13,8 +13,9 @@
 //! tip is the commit just measured and the next base hits. On a miss the
 //! base is measured in a work tree of its own,
 //! `$GBAA_DATA/pret-score-cache/base-tree` (its own `target`, `mods` linked
-//! from this tree's), one base at a time. A cached measurement whose holes
-//! files or names maps have changed since is measured again.
+//! from this tree's), one base at a time. If the external inputs change
+//! the gate measures the games again. The factory shares the generated
+//! crates with native routes through GBAA_LIFT_WRAPPER.
 //!
 //! Compares each game's total over KINDs (default: every leftover kind both
 //! summaries count). Emerald's must fall (`--need fall`, the default: a
@@ -41,6 +42,7 @@ use std::process::{Command, ExitCode};
 
 const GAMES: &str = "crates/pret-score/games.toml";
 
+#[derive(Debug)]
 enum Stop {
     /// A ROM is missing: no verdict (75).
     CouldNotRun(String),
@@ -115,19 +117,67 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The fingerprint of a commit's inputs outside it: each game's holes file
-/// (read through `tree`, whose `mods` is the machine's) and names map.
-fn fingerprint(games_toml: &str, tree: &Path, data: &Path) -> Result<String, String> {
-    let mut parts: Vec<Vec<u8>> = Vec::new();
-    for (name, holes, map) in gate::outside_inputs(games_toml)? {
-        parts.push(name.into_bytes());
-        // A missing holes file lifts without one: that's an input too.
-        parts.push(if holes.is_empty() {
-            vec![]
-        } else {
-            fs::read(tree.join(&holes)).unwrap_or_default()
-        });
-        parts.push(fs::read(data.join(&map)).map_err(|e| format!("{map}: {e}"))?);
+/// The commit covers tracked code, config and the repository's maps. Count
+/// every other file read by the lifter and scorer before trusting a summary.
+/// An absent optional file and a present empty one must differ.
+fn fingerprint(games_toml: &str, tree: &Path, a: &Args) -> Result<String, Stop> {
+    let roms = a.roms.clone().unwrap_or_else(|| {
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("ROMs/gba")
+    });
+    let mut files = std::collections::BTreeSet::new();
+    for game in gate::outside_inputs(games_toml)? {
+        let rom = roms.join(game.rom);
+        if !rom.is_file() {
+            return Err(Stop::CouldNotRun(format!(
+                "no {} ROM at {}",
+                game.name,
+                rom.display()
+            )));
+        }
+        files.insert(rom);
+        if !game.holes.is_empty() && tree.join(&game.holes).is_file() {
+            files.insert(tree.join(game.holes));
+        }
+        files.insert(a.data.join(game.map));
+        files.extend(pret_score::c_files(&a.data.join(game.decomp).join("src"))?);
+    }
+    let names = a.data.join("names");
+    if names.is_dir() {
+        for entry in fs::read_dir(&names).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.extension().is_some_and(|e| e == "toml") {
+                files.insert(path);
+            }
+        }
+    }
+    for table in codegen::text::Table::all() {
+        let path = a.data.join(&table.table);
+        if path.is_file() {
+            files.insert(path);
+        }
+    }
+    let mut parts = Vec::new();
+    for path in files {
+        parts.push(
+            path.strip_prefix(tree)
+                .unwrap_or(&path)
+                .as_os_str()
+                .as_encoded_bytes()
+                .to_vec(),
+        );
+        parts.push(fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+    }
+    // A/B experiments must not read or replace the default score.
+    for (name, value) in std::env::vars_os().collect::<std::collections::BTreeMap<_, _>>() {
+        if name.as_encoded_bytes().starts_with(b"GBAA_")
+            && !matches!(
+                name.to_str(),
+                Some("GBAA_LIFT_STATE" | "GBAA_LIFT_WRAPPER" | "GBAA_LIFT_TIMINGS")
+            )
+        {
+            parts.push(name.into_encoded_bytes());
+            parts.push(value.into_encoded_bytes());
+        }
     }
     Ok(gate::fingerprint(parts.iter().map(Vec::as_slice)))
 }
@@ -207,7 +257,7 @@ fn measure(tree: &Path, out: &Path, a: &Args) -> Result<String, Stop> {
         cmd.arg("--roms").arg(r);
     }
     println!(
-        "pret-gate: measuring {} (pret-score --lift, about 30 min)",
+        "pret-gate: measuring {} (pret-score --lift)",
         tree.display()
     );
     let st = cmd
@@ -233,7 +283,7 @@ fn measure(tree: &Path, out: &Path, a: &Args) -> Result<String, Stop> {
 /// cache's lock (one base at a time; a waiter finds it cached after).
 fn base_summary(here: &Path, base: &str, cache: &Path, a: &Args) -> Result<String, Stop> {
     let games = git(here, &["show", &format!("{base}:{GAMES}")])?;
-    let fp = fingerprint(&games, here, &a.data)?;
+    let fp = fingerprint(&games, here, a)?;
     if let Some(s) = cached(cache, base, &fp) {
         println!("pret-gate: the base {base} is cached");
         return Ok(s);
@@ -311,7 +361,7 @@ fn run(a: &Args) -> Result<bool, Stop> {
     fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
 
     let games = fs::read_to_string(here.join(GAMES)).map_err(|e| format!("{GAMES}: {e}"))?;
-    let fp = fingerprint(&games, &here, &a.data)?;
+    let fp = fingerprint(&games, &here, a)?;
     let head_summary = match (!dirty).then(|| cached(&cache, &head, &fp)).flatten() {
         Some(s) => {
             println!("pret-gate: HEAD {head} is cached");
@@ -396,5 +446,56 @@ fn main() -> ExitCode {
             eprintln!("pret-gate: {e}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_outside_git_invalidate_a_summary() {
+        let dir = std::env::temp_dir().join(format!("pret-gate-inputs-{}", std::process::id()));
+        let args = Args {
+            kinds: vec![],
+            need: Need::Hold,
+            metroid_flag: METROID_FLAG,
+            base: None,
+            data: dir.join("data"),
+            roms: Some(dir.join("roms")),
+        };
+        let games = r#"
+[[game]]
+name = "test"
+rom = "test.gba"
+lift = "out/lift-test"
+holes = "mods/test/holes.toml"
+map = "names/test.toml"
+decomp = "test"
+"#;
+        let inputs = [
+            "roms/test.gba",
+            "mods/test/holes.toml",
+            "data/names/test.toml",
+            "data/names/extra.toml",
+            "data/test/src/example.c",
+        ];
+        for file in inputs {
+            let path = dir.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "original").unwrap();
+        }
+        let expected = fingerprint(games, &dir, &args).unwrap();
+        for file in inputs {
+            fs::write(dir.join(file), "changed").unwrap();
+            assert_ne!(fingerprint(games, &dir, &args).unwrap(), expected, "{file}");
+            fs::write(dir.join(file), "original").unwrap();
+        }
+        fs::remove_file(dir.join("roms/test.gba")).unwrap();
+        assert!(matches!(
+            fingerprint(games, &dir, &args),
+            Err(Stop::CouldNotRun(_))
+        ));
+        fs::remove_dir_all(dir).unwrap();
     }
 }
