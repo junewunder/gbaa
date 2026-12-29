@@ -23,7 +23,7 @@ Made from each file's frontmatter (`title`, `hook`, `open: true`) by `gbaa memor
 - [pokeemerald's DWARF (locals, types, lines) through gdb](pokeemerald-dwarf.md) — binutils 15.2 rejects agbcc's .debug_abbrev; Fedora gdb reads it (info scope, ptype, info line) (2026-10-26)
 - [RAM code the game patches, in the native lift](native-patched-code.md) — only Rogue and Imperium patch (50 slots each); eu-stack a lift that grows; GBAA_PATCH_SURVEY-style early exit to list sites (2026-12-06)
 - [Rewriting a function's IR before the lift's analyses see it](lift-ir-rewrites.md) — a fold that reads a block's entry register makes the summaries refuse its caller's prototype; check a game's metrics diff, not only its route
-- [Running Emerald's native route against a lift](emerald-native-route-run.md) — lift with forms ~60 min, play build ~15 min, route 2 min on sparkle; sparkle's mods lacked the [[garbage]] (2026-11-28)
+- [Running Emerald's native route against a lift](emerald-native-route-run.md) — wf lift reuse, stage timings and what to compare after a speed-up (2026-12-28)
 - [Running Metroid's native route against a lift variant](metroid-native-route-run.md) — lift, three builds and route-check --native in one long job: 6 min on quack (both games: 48 min on sparkle), so check a lifter change on a game
 - [SDL3's static build, and testing a window under gamescope](sdl-build-and-gamescope.md) — spotting SDL's X11 driver; gamescope in a lane needs WAYLAND_DISPLAY unset; cu type can overtake cu key
 - [The C test ROMs in $GBAA_DATA are shared by every lane](shared-c-roms.md) — another lane's `just c-tests` from an older branch swaps them under you; build main's into a symlinked private data dir (2026-11-24)

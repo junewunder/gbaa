@@ -1,7 +1,35 @@
 ---
 title: Running Emerald's native route against a lift
-hook: lift with forms ~60 min, play build ~15 min, route 2 min on sparkle; sparkle's mods lacked the [[garbage]] (2026-11-28)
+hook: wf lift reuse, stage timings and what to compare after a speed-up (2026-12-28)
 ---
+
+## Timing the factory checks
+
+Run `GBAA_LIFT_TIMINGS=1 gbaa native-route emerald` twice. Look for
+`gbaa-lift cache` and `gbaa-recompile cache` in stderr. A miss on either
+can still hit the individual passes. The tool build, the two generations,
+Cargo, first-stop and route-check each report wall time. Some overlap.
+In particular the play build and lift can run concurrently, and the
+two Cargo builds share a target directory.
+
+- On 2026-12-28 a repeat took 30 s, including the 5,400-frame comparison.
+  With the generator tools built, both generations missing, cached
+  analysis passes and identical generated sources, it took 99 s. The
+  native lift wrote its output in 45 s. A changed generated source can
+  still mean a substantial Cargo build.
+- `gbaa pret-score-ci` and `gbaa pret-gate` log each generation beside
+  its output. Check `out/lift-emerald.log` for the shared lift. A gate
+  summary hit skips generation entirely.
+- For a before/after comparison, save pristine generator outputs in
+  separate folders. Compare the full `src/` trees and `metrics.toml`
+  byte for byte. In `report.txt` only the heap elapsed seconds should
+  differ. First-stop adds its own results to reports and metrics.
+- On a cold lift the biggest remaining cost is function-address flow.
+  The round order matters because each function can change what a
+  subsequent one reads. See [flow measurements](fnref-flow-emerald-memory.md).
+  For the cache keys see [the harness](../harness/README.md#reusing-generated-crates).
+
+## Earlier runs
 
 - The route: `units/emerald-native.toml`'s header. On sparkle (2026-11-28,
   readable/lift-proto-two-forms): `just lift` (lift and build, 600 frames)
