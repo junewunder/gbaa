@@ -8067,7 +8067,7 @@ impl FnPrinter<'_, '_> {
                     return false;
                 };
                 let local = self.in_local(i);
-                let io = !local
+                let io = (!local || self.mixed_access(i))
                     && typed[i].is_none()
                     && objs[i].is_none()
                     && refs[i].is_none_or(|r| r.named)
@@ -10113,7 +10113,7 @@ impl FnPrinter<'_, '_> {
                     && objs[i].is_none()
                     && refs[i].is_some()
                     && self.callers_off(i).is_none();
-                matches!(insts[i].op, Op::Load { .. }) && (local || heap)
+                matches!(insts[i].op, Op::Load { .. }) && ((local && !self.mixed_access(i)) || heap)
             })
             .collect();
         let zero = aligned::zero_shifts(insts, &kz, &checked);
@@ -10390,6 +10390,7 @@ impl FnPrinter<'_, '_> {
                 && !used[i]
                 && !self.holes.shadow_locals
                 && self.in_local(i)
+                && !self.mixed_access(i)
             {
                 continue;
             }
@@ -10585,9 +10586,9 @@ impl FnPrinter<'_, '_> {
                                 .lent_index(i)
                                 .map_or_else(|| self.lent_field(r, k, n), |_| None)
                             {
-                                Some(f) => format!("p{r}.get({f}, {:#010x})", self.f.entry),
+                                Some(f) => format!("p{r}.get(g, {f}, {:#010x})", self.f.entry),
                                 None => format!(
-                                    "{}.ld{}({}, {:#010x})",
+                                    "{}.ld{}(g, {}, {:#010x})",
                                     self.lent_base(r, i),
                                     n * 8,
                                     off_text(k),
@@ -10596,7 +10597,7 @@ impl FnPrinter<'_, '_> {
                             };
                             if self.holes.shadow_locals {
                                 format!(
-                                    "{{ let x: u32 = {x}; let m: u32 = {mem}; if x != m {{ eprintln!(\"shadow local: {at:#010x} loads {{x:#x}} through p{r}, the frame's bytes hold {{m:#x}}\"); }} x }}"
+                                    "{{ let x: u32 = {x}; if !p{r}.is_guest() {{ let m: u32 = {mem}; if x != m {{ eprintln!(\"shadow local: {at:#010x} loads {{x:#x}} through p{r}, the frame's bytes hold {{m:#x}}\"); }} }} x }}"
                                 )
                             } else {
                                 x
@@ -10739,18 +10740,24 @@ impl FnPrinter<'_, '_> {
                                 .map_or_else(|| self.lent_field(r, k, n), |_| None)
                             {
                                 Some(f) => {
-                                    format!("p{r}.set({f}, {val}, {:#010x});", self.f.entry)
+                                    format!("p{r}.set(g, {f}, {val}, {:#010x});", self.f.entry)
                                 }
                                 None => format!(
-                                    "{}.st{}({}, {val}, {:#010x});",
+                                    "{}.st{}(g, {}, {val}, {:#010x});",
                                     self.lent_base(r, i),
                                     n * 8,
                                     off_text(k),
                                     self.f.entry
                                 ),
                             };
+                            let w = if banks[i] && !banked[i] {
+                                self.soft.bank_sp_calls += 1;
+                                format!("bank_sp(g, r13); {w}")
+                            } else {
+                                w
+                            };
                             if self.holes.shadow_locals {
-                                format!("{w} {mem}")
+                                format!("{w} if !p{r}.is_guest() {{ {mem} }}")
                             } else {
                                 w
                             }
@@ -12500,6 +12507,13 @@ impl FnPrinter<'_, '_> {
             .copied()
     }
 
+    /// A mixed borrow can access the bus, including unaligned reads
+    /// and I/O writes. Only a pure local can skip those effects.
+    fn mixed_access(&self, i: usize) -> bool {
+        self.lent_at(i)
+            .is_some_and(|(r, _, _)| self.lends.mixed.contains(&(self.f.entry, r)))
+    }
+
     /// The index of the access at inst `i` of the current block through
     /// a borrowed parameter, if it is at one ([`frame::lend::Lends::index`]).
     fn lent_index(&self, i: usize) -> Option<ValueId> {
@@ -12824,6 +12838,9 @@ impl FnPrinter<'_, '_> {
                 let args: String = shape::regs(c.params)
                     .map(|r| match lent.iter().find(|(x, _)| *x == r) {
                         Some((_, e)) => format!(", {e}"),
+                        None if self.lends.borrowed.get(&k).is_some_and(|m| m & 1 << r != 0) => {
+                            format!(", Lent::guest({})", self.arg_reg(k, r))
+                        }
                         None => format!(", {}", self.arg_reg(k, r)),
                     })
                     .collect();

@@ -48,6 +48,7 @@ changed ROM needs its file made again, or its lift has no names.
 | Folder      | Shape                                                    |
 |-------------|----------------------------------------------------------|
 | `template/` | the starter: a bouncing square; copy it for a new program |
+| `mixed/` | one function increments a stack word and a global through the same pointer parameter every frame. The square cycles through green and turns red on disagreement |
 | `flow/`     | short-circuit probes, a switch with fallthrough and early returns, a search with break and continue |
 | `fnptr/`    | function pointers in a const struct table, a callback list, a main callback |
 | `switch/`   | switches compiled to jump tables: a script interpreter, a state machine; a sparse one compiled to compares |

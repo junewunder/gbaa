@@ -772,7 +772,8 @@ pub fn st32(g: &mut Game, a: u32, v: u32) {
 /// points at, a typed local's (native/lift-stack-typed-locals), else `()`,
 /// bytes.
 pub struct Lent<'a, T = ()> {
-    b: &'a [std::cell::Cell<u8>],
+    // None keeps a guest address (even zero), distinct from a shadowed local.
+    b: Option<&'a [std::cell::Cell<u8>]>,
     at: i32,
     guest: u32,
     t: std::marker::PhantomData<T>,
@@ -787,7 +788,14 @@ impl<T> Copy for Lent<'_, T> {}
 
 impl<'a, T> Lent<'a, T> {
     /// A borrower that reaches nothing of what it is passed.
-    pub const NONE: Lent<'static, T> = Lent { b: &[], at: 0, guest: 0, t: std::marker::PhantomData };
+    pub const NONE: Lent<'static, T> = Lent { b: Some(&[]), at: 0, guest: 0, t: std::marker::PhantomData };
+
+    /// A direct caller can also pass an ordinary guest pointer.
+    pub fn guest(guest: u32) -> Self {
+        Self { b: None, at: 0, guest, t: std::marker::PhantomData }
+    }
+
+    pub fn is_guest(self) -> bool { self.b.is_none() }
 
     /// Byte `at` of local `l`.
     pub fn of(l: &'a mut [u8], at: i32) -> Lent<'a, T> {
@@ -795,7 +803,7 @@ impl<'a, T> Lent<'a, T> {
     }
 
     fn cells(b: &'a [std::cell::Cell<u8>], at: i32, guest: u32) -> Lent<'a, T> {
-        Lent { b, at, guest, t: std::marker::PhantomData }
+        Lent { b: Some(b), at, guest, t: std::marker::PhantomData }
     }
 
     /// Byte `at` of local `l`, which the frame's bytes from `guest` shadow.
@@ -805,48 +813,67 @@ impl<'a, T> Lent<'a, T> {
 
     /// `k` bytes on.
     pub fn at<U>(self, k: i32) -> Lent<'a, U> {
-        Lent::cells(self.b, self.at + k, self.guest)
+        Lent { b: self.b, at: self.at.wrapping_add(k), guest: self.guest, t: std::marker::PhantomData }
     }
 
     /// At index `i` (`p[i]`, a C index's bytes): checked as any access is.
     pub fn idx(self, i: u32) -> Lent<'a> {
-        Lent::cells(self.b, self.at.wrapping_add(i as i32), self.guest)
+        self.at(i as i32)
     }
 
     /// Its guest address (`--shadow-locals`), else `NOWHERE`: a frame
     /// address is neither 0 nor negative, so a null check of it prints as
     /// it came (native/lift-lend-wider).
     pub fn addr(self) -> u32 {
-        if self.guest == 0 { Self::NOWHERE } else { self.guest.wrapping_add(self.at as u32) }
+        if !self.is_guest() && self.guest == 0 { Self::NOWHERE } else { self.guest.wrapping_add(self.at as u32) }
     }
 
     /// The address of a `Lent` without one: IWRAM's first byte.
     pub const NOWHERE: u32 = 0x0300_0000;
 
     fn bytes(self, k: i32, n: usize, f: u32) -> &'a [std::cell::Cell<u8>] {
+        let b = self.b.unwrap();
         let o = self.at + k;
-        if o < 0 || o as usize + n > self.b.len() {
-            panic!("{f:#010x}: {n} bytes at {o} of a lent local of {}", self.b.len());
+        if o < 0 || o as usize + n > b.len() {
+            panic!("{f:#010x}: {n} bytes at {o} of a lent local of {}", b.len());
         }
-        &self.b[o as usize..o as usize + n]
+        &b[o as usize..o as usize + n]
     }
 
-    fn ld(self, k: i32, n: usize, f: u32) -> u32 {
+    fn ld(self, g: &mut Game, k: i32, n: usize, f: u32) -> u32 {
+        if self.is_guest() {
+            let a = self.addr().wrapping_add(k as u32);
+            return match n {
+                1 => ld8(g, a),
+                2 => ld16(g, a & !1),
+                4 => ld32(g, a & !3),
+                _ => unreachable!(),
+            };
+        }
         self.bytes(k, n, f).iter().rev().fold(0, |v, c| v << 8 | c.get() as u32)
     }
 
-    fn st(self, k: i32, n: usize, v: u32, f: u32) {
+    fn st(self, g: &mut Game, k: i32, n: usize, v: u32, f: u32) {
+        if self.is_guest() {
+            let a = self.addr().wrapping_add(k as u32);
+            return match n {
+                1 => st8(g, a, v),
+                2 => st16(g, a & !1, v),
+                4 => st32(g, a & !3, v),
+                _ => unreachable!(),
+            };
+        }
         for (j, c) in self.bytes(k, n, f).iter().enumerate() {
             c.set((v >> (8 * j)) as u8);
         }
     }
 
-    pub fn ld8(self, k: i32, f: u32) -> u32 { self.ld(k, 1, f) }
-    pub fn ld16(self, k: i32, f: u32) -> u32 { self.ld(k, 2, f) }
-    pub fn ld32(self, k: i32, f: u32) -> u32 { self.ld(k, 4, f) }
-    pub fn st8(self, k: i32, v: u32, f: u32) { self.st(k, 1, v, f) }
-    pub fn st16(self, k: i32, v: u32, f: u32) { self.st(k, 2, v, f) }
-    pub fn st32(self, k: i32, v: u32, f: u32) { self.st(k, 4, v, f) }
+    pub fn ld8(self, g: &mut Game, k: i32, f: u32) -> u32 { self.ld(g, k, 1, f) }
+    pub fn ld16(self, g: &mut Game, k: i32, f: u32) -> u32 { self.ld(g, k, 2, f) }
+    pub fn ld32(self, g: &mut Game, k: i32, f: u32) -> u32 { self.ld(g, k, 4, f) }
+    pub fn st8(self, g: &mut Game, k: i32, v: u32, f: u32) { self.st(g, k, 1, v, f) }
+    pub fn st16(self, g: &mut Game, k: i32, v: u32, f: u32) { self.st(g, k, 2, v, f) }
+    pub fn st32(self, g: &mut Game, k: i32, v: u32, f: u32) { self.st(g, k, 4, v, f) }
 }
 
 /// `IntrWait` (r0: discard old flags, r1: the interrupts to wait for), as

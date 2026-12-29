@@ -17,9 +17,10 @@
 //! of the ROM (a pointer call may reach it) borrows nothing, and nor does
 //! one whose summary has a hole, nor one a tail call or a fall enters (its
 //! registers come by `Regs`, which can't hold a host local; the lift's
-//! `skip` adds others, `native::code_lends`). Every caller must pass, there, an exact
-//! address of its own frame that it lends, or a borrowed parameter of its
-//! own plus a constant: one type a parameter.
+//! `skip` adds others, `native::code_lends`). At least one caller must lend a frame
+//! address or forward a borrow. Other direct callers keep the guest
+//! address, including null, in the same Lent type. A frame address that
+//! fails the slot checks stays in guest memory along with its aliases.
 //!
 //! A **lent slot** escapes only so ([`Kind::Call`] alone, every pass of
 //! an address below or in it an exact frame address in r0-r3 of a direct
@@ -49,7 +50,7 @@
 //!
 //! As printed (`native/lift-lent-print`): an object is a local `lN: [u8;
 //! N]`, lent as `Lent::of(&mut lN, offset)`; a borrowed parameter is `pN:
-//! Lent<'_>`, its accesses `pN.ld16(k, F)`, passed on as `pN.at(k)`; where
+//! Lent<'_>`, its accesses `pN.ld16(g, k, F)`, passed on as `pN.at(k)`; where
 //! the body still reads rN as it came (a copy kept across a call, a null
 //! check), rN is `pN.addr()`, the guest address under `--shadow-locals`,
 //! else `Lent::NOWHERE` (nonzero, so a null check prints as it came). An
@@ -580,6 +581,9 @@ pub struct Lends {
     /// Each function's borrowed parameters, a bit each (rN, r0-r3); only
     /// functions with one.
     pub borrowed: BTreeMap<u32, u8>,
+    /// Borrowed parameters that may also carry guest addresses, directly
+    /// or via another borrower. Their accesses can have bus effects.
+    pub mixed: BTreeSet<(u32, u8)>,
     /// Each function's lent slots, by their `lo` ([`Frame::slots`]).
     pub lent: BTreeMap<u32, BTreeSet<i32>>,
     /// The pointer parameters considered: r0-r3 a function reads that some
@@ -798,22 +802,24 @@ fn merge(spans: impl Iterator<Item = Span>) -> Vec<Span> {
 /// The bytes each borrowed parameter reaches, through itself and the
 /// borrowed parameters it passes itself on to, from its value: by
 /// (function, register). One whose reach doesn't settle (a recursion
-/// passing itself on further each time) isn't here.
+/// passing itself on further each time) is removed from the candidates
+/// before retrying. Missing reach otherwise means no bytes touched.
 fn reaches(
     runs: &BTreeMap<u32, FnRun>,
-    borrowed: &BTreeMap<u32, u8>,
-) -> BTreeMap<(u32, u8), (i32, i32)> {
+    borrowed: &mut BTreeMap<u32, u8>,
+) -> Option<BTreeMap<(u32, u8), Span>> {
     let mut out: BTreeMap<(u32, u8), (i32, i32)> = BTreeMap::new();
-    for (f, m) in borrowed {
+    for (f, m) in borrowed.iter() {
         for (p, r) in &runs[f].reach {
             if m & 1 << p != 0 {
                 out.insert((*f, *p), *r);
             }
         }
     }
-    for _ in 0..64 {
+    for round in 0..64 {
+        let mut expanding = Vec::new();
         let mut changed = false;
-        for (f, m) in borrowed {
+        for (f, m) in borrowed.iter() {
             for (c, ps) in runs[f].passes.values() {
                 for (r, w) in ps {
                     let W::Arg(p, k) = *w else { continue };
@@ -824,20 +830,30 @@ fn reaches(
                         continue;
                     };
                     let (lo, hi) = (lo + k, if hi == OPEN { OPEN } else { hi + k });
-                    let e = out.entry((*f, p)).or_insert((lo, hi));
+                    let e = out.entry((*f, p)).or_insert_with(|| {
+                        changed = true;
+                        (lo, hi)
+                    });
                     let new = (e.0.min(lo), e.1.max(hi));
                     if new != *e {
                         *e = new;
+                        if round == 63 {
+                            expanding.push((*f, p));
+                        }
                         changed = true;
                     }
                 }
             }
         }
         if !changed {
-            return out;
+            return Some(out);
+        }
+        for (f, p) in expanding {
+            *borrowed.get_mut(&f).unwrap() &= !(1 << p);
         }
     }
-    BTreeMap::new()
+    borrowed.retain(|_, m| *m != 0);
+    None
 }
 
 /// The program's lends, from its functions' blocks and frames.
@@ -899,7 +915,9 @@ pub fn lends(
     }
     loop {
         let mut changed = false;
-        let reach = reaches(&runs, &borrowed);
+        let Some(reach) = reaches(&runs, &mut borrowed) else {
+            continue;
+        };
         let mut fl: BTreeMap<u32, FrameLends> = BTreeMap::new();
         for (f, fr) in frames {
             let t_of =
@@ -932,9 +950,9 @@ pub fn lends(
         }
         let good: BTreeMap<u32, BTreeSet<i32>> =
             fl.iter().map(|(f, l)| (*f, l.good.clone())).collect();
-        // A borrowed parameter every caller passes a lent slot or a
-        // borrowed parameter of its own, and that passes itself only to
-        // borrowed parameters.
+        // Only change a signature when a caller can actually lend.
+        // Tail entries still come by Regs. Every onward use of a host
+        // pointer must itself be borrowed, even for a mixed callee.
         let mut next = borrowed.clone();
         for (t, m) in &borrowed {
             for reg in 0..4u8 {
@@ -942,25 +960,23 @@ pub fn lends(
                     continue;
                 }
                 let ok_callers = callers.get(t).is_some_and(|cs| {
-                    cs.iter().all(|(f, at)| {
-                        if runs[f].tails.contains(at) {
-                            return false;
-                        }
-                        let w = runs[f].passes[at]
-                            .1
-                            .iter()
-                            .find(|(r, _)| *r == reg)
-                            .map_or(W::Other, |(_, w)| *w);
-                        match w {
-                            W::Arg(13, k) => {
-                                frames.get(f).is_some_and(|fr| {
-                                    fr.lends.get(at).is_some_and(|ps| ps.contains(&(reg, k)))
-                                }) && good.get(f).is_some_and(|g| g.contains(&k))
+                    cs.iter().all(|(f, at)| !runs[f].tails.contains(at))
+                        && cs.iter().any(|(f, at)| {
+                            let w = runs[f].passes[at]
+                                .1
+                                .iter()
+                                .find(|(r, _)| *r == reg)
+                                .map_or(W::Other, |(_, w)| *w);
+                            match w {
+                                W::Arg(13, k) => {
+                                    frames.get(f).is_some_and(|fr| {
+                                        fr.lends.get(at).is_some_and(|ps| ps.contains(&(reg, k)))
+                                    }) && good.get(f).is_some_and(|g| g.contains(&k))
+                                }
+                                W::Arg(p, _) => borrowed.get(f).is_some_and(|bm| bm & 1 << p != 0),
+                                _ => false,
                             }
-                            W::Arg(p, _) => borrowed.get(f).is_some_and(|bm| bm & 1 << p != 0),
-                            _ => false,
-                        }
-                    })
+                        })
                 });
                 let ok_passes = runs[t].passes.values().all(|(c, ps)| {
                     ps.iter().all(|(r, w)| match w {
@@ -1058,8 +1074,46 @@ pub fn lends(
                 .filter(|(_, l)| !l.lent.is_empty())
                 .map(|(f, l)| (f, l.lent))
                 .collect();
+            // Seed guest arguments from the same two exceptions the
+            // printer uses: an actual local or a forwarded borrow.
+            let mut mixed = BTreeSet::new();
+            let mut forwards = Vec::new();
+            for (&t, &mask) in &borrowed {
+                for &(f, at) in &callers[&t] {
+                    for r in 0..4 {
+                        if mask & 1 << r == 0 {
+                            continue;
+                        }
+                        if let Some(&(_, p, _)) = passes
+                            .get(&f)
+                            .and_then(|m| m.get(&at))
+                            .and_then(|ps| ps.iter().find(|x| x.0 == r))
+                        {
+                            forwards.push(((f, p), (t, r)));
+                        } else if !lent_passes
+                            .get(&f)
+                            .and_then(|m| m.get(&at))
+                            .is_some_and(|ps| ps.iter().any(|x| x.0 == r))
+                        {
+                            mixed.insert((t, r));
+                        }
+                    }
+                }
+            }
+            loop {
+                let n = mixed.len();
+                for &(from, to) in &forwards {
+                    if mixed.contains(&from) {
+                        mixed.insert(to);
+                    }
+                }
+                if n == mixed.len() {
+                    break;
+                }
+            }
             return Lends {
                 borrowed,
+                mixed,
                 lent,
                 pointers,
                 through,

@@ -222,13 +222,13 @@ impl<'a, T> Lent<'a, T> {
     /// The field `f` picks of the `T` it points at, loaded; `func` is the
     /// function, named if it reaches past the local.
     #[inline(always)]
-    pub fn get<F: Word>(self, f: impl FnOnce(Ref<T>) -> Ref<F>, func: u32) -> u32 {
-        self.ld(f(Ref::at(0)).0 as i32, F::BYTES as usize, func)
+    pub fn get<F: Word>(self, g: &mut Game, f: impl FnOnce(Ref<T>) -> Ref<F>, func: u32) -> u32 {
+        self.ld(g, f(Ref::at(0)).0 as i32, F::BYTES as usize, func)
     }
 
     /// The field `f` picks of the `T` it points at, set to `v`'s low bytes.
     #[inline(always)]
-    pub fn set<F: Word>(self, f: impl FnOnce(Ref<T>) -> Ref<F>, v: u32, func: u32) {
-        self.st(f(Ref::at(0)).0 as i32, F::BYTES as usize, v, func)
+    pub fn set<F: Word>(self, g: &mut Game, f: impl FnOnce(Ref<T>) -> Ref<F>, v: u32, func: u32) {
+        self.st(g, f(Ref::at(0)).0 as i32, F::BYTES as usize, v, func)
     }
 }

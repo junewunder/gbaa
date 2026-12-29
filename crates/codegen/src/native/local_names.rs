@@ -204,8 +204,8 @@ impl Uses {
 /// than the local has (agbcc spills a `u8` as a word), and every variable
 /// they home in the local's bytes is that one (C scopes sharing a slot
 /// leave it `lN`). A local printed as bytes (`[u8; N]`, a lent object
-/// of no type) takes only an array's or a struct's name: `mapGroup[0]`
-/// would read a C scalar as an array. `locals`: each local's name, bytes
+/// of no type) adds `_bytes` to a scalar's name so indexing it reads
+/// as picking bytes of that scalar. `locals`: each local's name, bytes
 /// `lo..hi` from the entry sp, and whether it prints as bytes. As
 /// [`plan`]'s, a name is only one the function's `words`
 /// don't have, nor `taken` (other renames' names).
@@ -241,11 +241,16 @@ pub fn frame_names(
         let Some(&&(name, a, z, agg)) = over.first() else {
             continue;
         };
-        if a != *lo || z > *hi || over.iter().any(|h| h.0 != name) || (*bytes && !agg) {
+        if a != *lo || z > *hi || over.iter().any(|h| h.0 != name) {
             continue;
         }
         let Some(id) = names.lift_local_ident(name) else {
             continue;
+        };
+        let id = if *bytes && !agg {
+            format!("{id}_bytes")
+        } else {
+            id
         };
         if words.contains(&id)
             || used.contains(&id)
@@ -1053,12 +1058,13 @@ mod tests {
             .into();
         let taken: BTreeSet<String> = ["hp".to_string()].into();
         let r = frame_names(&m, 0x0800_0101, -0x20, &ls, &words, &taken);
-        // `hp` is another rename's; `count`, a scalar, isn't a local of
-        // bytes' name; `buf`, an array, is; `move` is a keyword.
+        // `hp` is another rename's; `count` names its bytes, `buf`
+        // is already an array and `move` is a keyword.
         assert_eq!(
             r,
             [
                 ("l32".to_string(), "level".to_string()),
+                ("l16".to_string(), "count_bytes".to_string()),
                 ("l12".to_string(), "buf".to_string())
             ]
             .into()

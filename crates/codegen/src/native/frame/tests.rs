@@ -1294,6 +1294,7 @@ fn a_borrower_passing_its_pointer_on_is_a_pass() {
     fns.push(func(3, vec![(3, d, Edge::Return)]));
     let l = lends_of(&fns);
     assert_eq!(l.borrowed, BTreeMap::from([(2, 1), (3, 1)]));
+    assert!(l.mixed.is_empty());
     let passes: Vec<_> = l.passes[&2].values().cloned().collect();
     assert_eq!(passes, vec![vec![(0, 0, 4)]]);
     // It reaches bytes 4..8 from -16: the slot at -12.
@@ -1383,34 +1384,48 @@ fn a_callee_storing_its_pointer_borrows_nothing() {
 }
 
 #[test]
-fn a_callee_another_caller_passes_ram_borrows_nothing() {
-    let mut c = B::default();
-    let p = c.get(0);
-    c.ld(p);
-    let mut fns = lender(c);
-    // Function 4 passes a global's address to 2.
-    let mut d = B::default();
-    let g = d.k(0x0300_0000);
-    d.set(0, g);
-    fns.push(func(
-        4,
-        vec![
-            (
-                4,
-                d,
-                Edge::Call {
-                    target: Some(2),
-                    ret: 5,
-                },
-            ),
-            (5, B::default(), Edge::Return),
-        ],
-    ));
-    let l = lends_of(&fns);
-    assert!(l.borrowed.is_empty());
-    assert!(l.lent.is_empty());
+fn a_mixed_callee_borrows_only_the_local_and_cannot_keep_it() {
+    for escape in [false, true] {
+        let mut c = B::default();
+        let p = c.get(0);
+        let x = c.ld(p);
+        c.st(p, x);
+        if escape {
+            let g = c.k(0x0300_0004);
+            c.st(g, p);
+        }
+        let mut fns = lender(c);
+        // Function 4 passes a global's address to 2.
+        let mut d = B::default();
+        let g = d.k(0x0300_0000);
+        d.set(0, g);
+        fns.push(func(
+            4,
+            vec![
+                (
+                    4,
+                    d,
+                    Edge::Call {
+                        target: Some(2),
+                        ret: 5,
+                    },
+                ),
+                (5, B::default(), Edge::Return),
+            ],
+        ));
+        let l = lends_of(&fns);
+        if !escape {
+            assert_eq!(l.borrowed, BTreeMap::from([(2, 1)]));
+            assert_eq!(l.objects, BTreeMap::from([(1, vec![(-16, -12)])]));
+            assert!(!l.lent_passes.contains_key(&4));
+            assert_eq!(l.through[&2].len(), 2);
+            assert!(l.mixed.contains(&(2, 0)));
+            continue;
+        }
+        assert!(l.borrowed.is_empty());
+        assert!(l.lent.is_empty());
+    }
 }
-
 /// `native/lift-stack-typed-locals`: function 1 lends its frame from -16
 /// (sp after the prologue, slot 0) in r0 to function 2, then loads the
 /// word at -12; function 2 loads and stores the word at r0 + 4, or
