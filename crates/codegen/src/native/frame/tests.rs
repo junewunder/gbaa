@@ -77,6 +77,10 @@ fn func(entry: u32, bs: Vec<(u32, B, Edge)>) -> (u32, Vec<(u32, Vec<Inst>, Edge)
 type Fns = Vec<(u32, Vec<(u32, Vec<Inst>, Edge)>)>;
 
 fn frames_of(fns: &Fns) -> BTreeMap<u32, Frame> {
+    frames_for_calls(fns, &Sets::new())
+}
+
+fn frames_for_calls(fns: &Fns, sets: &Sets) -> BTreeMap<u32, Frame> {
     let fs: Vec<(u32, BTreeMap<u32, FBlock>)> = fns
         .iter()
         .map(|(e, bs)| {
@@ -95,7 +99,48 @@ fn frames_of(fns: &Fns) -> BTreeMap<u32, Frame> {
             (*e, m)
         })
         .collect();
-    frames(&fs, &AllFour)
+    frames_with_sets(&fs, &AllFour, &StackParams::new(), sets, &BTreeSet::new())
+}
+
+#[test]
+fn an_indirect_leaf_can_observe_a_save_as_an_argument() {
+    let mut b = B::default();
+    b.prologue();
+    b.op(Op::Insn(100));
+    let caller = func(
+        1,
+        vec![
+            (
+                1,
+                b,
+                Edge::Call {
+                    target: None,
+                    ret: 2,
+                },
+            ),
+            (2, B::default(), Edge::Return),
+        ],
+    );
+    let leaf = func(3, vec![(3, B::default(), Edge::Return)]);
+    // Plant a second target returning the caller's saved r4 in r0.
+    // Comparing RAM outside the stack would miss the missing push.
+    let mut c = B::default();
+    let a = c.sp(8);
+    let v = c.ld(a);
+    c.set(0, v);
+    let reader = func(4, vec![(4, c, Edge::Return)]);
+    let fns = vec![caller, leaf, reader];
+    let check = |targets: &[u32]| {
+        let sets = Sets::from([(100, targets.iter().copied().collect())]);
+        let fs = frames_for_calls(&fns, &sets);
+        let f = &fs[&1];
+        assert!(at(f, -8).saved);
+        f.in_locals(&f.locals(&[])) && !at(f, -8).escapes()
+    };
+    assert!(check(&[3]));
+    assert!(!check(&[3, 4]));
+    assert!(!check(&[3, 99]));
+    assert!(!check(&[]));
 }
 
 /// [`frames_of`] where a call to `9` never returns.

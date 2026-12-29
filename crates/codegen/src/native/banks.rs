@@ -29,8 +29,8 @@
 use analysis::ir::{Inst, Op};
 
 /// Walk a block's `insts` forwards from `held` (whether the bank holds
-/// `r13` at its start), `banks[i]` saying which stores print a bank:
-/// call `exit(i, held)` at each exit, and return the stores whose bank is
+/// `r13` at its start), `banks[i]` saying which stores and waits print a bank:
+/// call `exit(i, held)` at each exit, and return the sites whose bank is
 /// redundant.
 fn walk(
     insts: &[Inst],
@@ -49,6 +49,7 @@ fn walk(
             Op::SetReg(r, _) | Op::SetUserReg(r, _) if r.index() == 13 => held = false,
             Op::SetCpsr { .. } => held = false,
             Op::Exit(_) => {
+                redundant[i] = held && banks.get(i).copied().unwrap_or(false);
                 exit(i, held);
                 if !guarded {
                     held = false;
@@ -61,7 +62,7 @@ fn walk(
 }
 
 /// The redundant banks of a function's blocks (`blocks[b]`, a block's
-/// insts; block 0 its entry): `redundant[b][i]` for a store whose bank
+/// insts; block 0 its entry): `redundant[b][i]` for a store or exit whose bank
 /// (`banks[b][i]`) the bank already holds. `out(b, i)` says where the
 /// exit at inst `i` of block `b` goes on in the function: each block, and
 /// whether the bank survives the way there (a plain jump's does; a
@@ -170,6 +171,14 @@ mod tests {
             _ => vec![(1, false)],
         });
         assert_eq!(r[1], [false, false, false]);
+    }
+
+    #[test]
+    fn a_wait_reuses_the_bank_only_on_the_incoming_side() {
+        let block = [inst(store()), inst(jump())];
+        let banks = vec![vec![true, true]; 2];
+        let r = redundant(&[&block, &block], &banks, |_, _| vec![(1, false)]);
+        assert_eq!(r, [[false, true], [false, true]]);
     }
 
     #[test]
