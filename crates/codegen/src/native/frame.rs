@@ -832,7 +832,7 @@ impl Run<'_, '_> {
             }
             Edge::Call { target, ret } => {
                 let lend = target.map(|_| at);
-                self.pass(self.env.params(*target, addr) & 0xfff, s, Kind::Call, lend);
+                self.pass(self.env.params(*target, addr) & 0x1fff, s, Kind::Call, lend);
                 // The argument word can stay local, but a pointer it
                 // passes must reach the same bytes the caller accesses.
                 // Only r0-r3 can be proven borrowers by `lend`.
@@ -1307,8 +1307,16 @@ impl Env for FromSummaries<'_> {
         let takes = |s: &Summary| (s.may_take() as u16) << 4;
         match target.and_then(|t| self.sums.get(t)) {
             None if self.named.contains(&at) => 0xfff,
-            Some(s) if s.holes.is_empty() => s.params as u16,
-            Some(s) => 0xf | takes(s),
+            Some(s) => {
+                let regs = if s.holes.is_empty() {
+                    s.params as u16
+                } else {
+                    0xf | takes(s)
+                };
+                // FnPrinter::call also passes ip to direct readers. A
+                // wrapper can hand its entry sp to one through r12.
+                regs | (u16::from(s.ip.is_some()) << 12)
+            }
             None => 0xf,
         }
     }
