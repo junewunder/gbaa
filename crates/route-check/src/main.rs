@@ -8,7 +8,8 @@
 //! interpreter's. A failure names the PNGs to look at.
 //!
 //! `route-check --missing units/*.toml`: the ROMs and states the routes
-//! name that aren't on disk, one a line (exit 1 if any; `just rebuildable`).
+//! name that remain missing after building absent C fixtures, one a line
+//! (exit 1 if any; `just rebuildable`).
 //!
 //! `route-check --same-states A B [--every N] units/NAME.toml…`: two
 //! builds' exact states at every checkpoint, byte for byte; A and B are
@@ -121,7 +122,7 @@ fn main() -> ExitCode {
         };
     }
     // The checks run the builds (and with --native, recompiles): heavy.
-    // --missing and --args above only read files.
+    // --missing may compile small C fixtures. Neither mode runs a game.
     analysis::cap::require_cap("route-check");
     if let [flag, a, b, rest @ ..] = args.as_slice()
         && flag == "--same-states"
@@ -254,11 +255,25 @@ fn report(name: &str, result: Result<String, Stop>) -> ExitCode {
 
 /// `--missing`: print each route's ROM or state that isn't on disk.
 fn missing(paths: &[String], vars: &Vars) -> ExitCode {
+    let mut fixtures = route::CFixtures::default();
     let mut n = 0;
     for p in paths {
         match Route::read(Path::new(p), vars) {
             Ok(r) => {
-                for (what, f) in [("rom", Some(&r.rom)), ("state", r.state.as_ref())] {
+                let local = fixtures
+                    .rebuild(
+                        Path::new(&vars.data),
+                        &r.rom,
+                        Path::new("out/rebuildable-data"),
+                    )
+                    .unwrap_or_else(|e| {
+                        eprintln!("{p}: {e}");
+                        None
+                    });
+                for (what, f) in [
+                    ("rom", Some(local.as_ref().unwrap_or(&r.rom))),
+                    ("state", r.state.as_ref()),
+                ] {
                     if let Some(f) = f
                         && !f.exists()
                     {

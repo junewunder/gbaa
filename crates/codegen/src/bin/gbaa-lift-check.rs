@@ -47,6 +47,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 const LIFT: &str = "target/release/gbaa-lift";
+const LOCAL_DATA: &str = "out/lift-check-data";
 const ROUTE_CHECK: &str = "target/release/route-check";
 
 /// Run `cmd` with its output (both streams) in `log`. Whether it passed,
@@ -115,7 +116,7 @@ struct Run {
 impl Run {
     fn data_dir(&self, p: &Program) -> &Path {
         if self.local_roms.contains(&p.name) {
-            Path::new("out/lift-check-data")
+            Path::new(LOCAL_DATA)
         } else {
             &self.data
         }
@@ -507,34 +508,18 @@ fn main() -> ExitCode {
     // A newly added C program may not be in the shared test data yet.
     // Build both compilers' ROMs locally without replacing another lane's.
     let mut local_roms = std::collections::BTreeSet::new();
-    let mut built = std::collections::BTreeSet::new();
+    let mut fixtures = route::CFixtures::default();
     for p in &ps {
-        if data.join(&p.rom).exists() {
-            continue;
+        match fixtures.rebuild(&data, &data.join(&p.rom), Path::new(LOCAL_DATA)) {
+            Ok(Some(_)) => {
+                local_roms.insert(p.name.clone());
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("lift-check: {e}");
+                return ExitCode::FAILURE;
+            }
         }
-        let Some(name) = p
-            .name
-            .strip_prefix("c-")
-            .and_then(|s| s.strip_suffix("-agbcc").or_else(|| s.strip_suffix("-gcc")))
-        else {
-            continue;
-        };
-        if p.rom != format!("c/{}.gba", p.name) || !Path::new("c").join(name).is_dir() {
-            continue;
-        }
-        if built.insert(name.to_owned())
-            && !Command::new("bash")
-                .arg("scripts/build-c-tests.sh")
-                .arg(&data)
-                .arg("out/lift-check-data/c")
-                .arg(name)
-                .status()
-                .is_ok_and(|s| s.success())
-        {
-            eprintln!("lift-check: could not build c/{name}");
-            return ExitCode::FAILURE;
-        }
-        local_roms.insert(p.name.clone());
     }
     let r = Run {
         file: file.clone(),

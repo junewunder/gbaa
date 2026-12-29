@@ -122,6 +122,8 @@ without judgement calls, it belongs in git.
 - **`just rebuildable`** lists files on disk with no source or copy in git;
   `just check` runs it. It checks that every input a
   `units/*.toml` names exists, and lists untracked files in the repo.
+  Missing C test ROMs are built from source in `out/rebuildable-data/`
+  for this check, leaving the shared test data alone.
 - **The drill:** not used: every unit's check already rebuilds its
   outputs from empty (`just unit` clears `out/units/<name>/` first).
 

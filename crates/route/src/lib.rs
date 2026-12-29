@@ -221,6 +221,69 @@ fn press(p: &Press) -> Result<String, String> {
         .join(","))
 }
 
+/// A check can run before a new C test is installed in shared storage.
+/// Build both compilers' ROMs once per program per run in the check's
+/// own directory. Never rely on a local build left by an earlier run.
+#[derive(Default)]
+pub struct CFixtures(std::collections::BTreeSet<String>);
+
+impl CFixtures {
+    /// Return the local ROM if rebuilt. Leave unrelated missing inputs to
+    /// the check's usual diagnostics.
+    pub fn rebuild(
+        &mut self,
+        data: &Path,
+        rom: &Path,
+        local: &Path,
+    ) -> Result<Option<PathBuf>, String> {
+        if rom.exists() {
+            return Ok(None);
+        }
+        let Ok(relative) = rom.strip_prefix(data) else {
+            return Ok(None);
+        };
+        let Some(name) = c_program(relative).filter(|name| Path::new("c").join(name).is_dir())
+        else {
+            return Ok(None);
+        };
+        if !self.0.contains(name) {
+            let status = std::process::Command::new("bash")
+                .arg("scripts/build-c-tests.sh")
+                .arg(data)
+                .arg(local.join("c"))
+                .arg(name)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .map_err(|e| format!("building c/{name}: {e}"))?;
+            if !status.success() {
+                return Err(format!("building c/{name}: {status}"));
+            }
+            self.0.insert(name.to_owned());
+        }
+        let output = local.join(relative);
+        if !output.is_file() {
+            return Err(format!(
+                "building c/{name} did not produce {}",
+                output.display()
+            ));
+        }
+        Ok(Some(output))
+    }
+}
+
+fn c_program(relative: &Path) -> Option<&str> {
+    let file = relative.to_str()?.strip_prefix("c/c-")?;
+    let name = file
+        .strip_suffix("-agbcc.gba")
+        .or_else(|| file.strip_suffix("-gcc.gba"))?;
+    (!name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        && name != "common")
+        .then_some(name)
+}
+
 /// What `$HOME` and `$GBAA_DATA` stand for.
 pub struct Vars {
     pub home: String,
@@ -246,6 +309,20 @@ impl Vars {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_c_test_roms_can_be_rebuilt() {
+        assert_eq!(c_program(Path::new("c/c-mixed-agbcc.gba")), Some("mixed"));
+        assert_eq!(c_program(Path::new("c/c-a-b-gcc.gba")), Some("a-b"));
+        for path in [
+            "states/c-a-gcc.gba",
+            "c/c-../a-gcc.gba",
+            "c/c-common-agbcc.gba",
+            "c/c-a-gcc.elf",
+        ] {
+            assert_eq!(c_program(Path::new(path)), None);
+        }
+    }
 
     fn vars() -> Vars {
         Vars {
