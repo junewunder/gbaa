@@ -3,7 +3,7 @@
 The finish line (`docs/factory.md`, Goal) is that a game can be modded by
 editing its native lift. This measures it: the same model makes the same mod
 twice, once from the lift alone and once from pret's C alone, and we compare.
-Nothing here is built yet, and june hasn't set the pass marks.
+The first checks cover 1, 5, 8 and A. June hasn't set the pass marks.
 
 Three levels (june, 2026-12-28):
 
@@ -76,10 +76,53 @@ Each mod has a hidden check with three parts:
 - **Nothing else moved.** A run that never meets the mod matches the unmodded
   game.
 
-Both sides are read the same way: the lift's build runs natively, and the C
-is built with pret's compiler and run in mGBA. Before a mod counts, a
-reference answer in each form must pass its check, and a plausible wrong
-answer must fail it.
+The same scripts read both builds. The lift runs natively. The C goes
+through pret's compiler and gbaa's interpreter at exact timing. Before a
+mod counts, a reference answer in each form must pass its check, and a
+plausible wrong answer must fail it.
+
+## Checking a finished attempt
+
+Run from the repository root on Linux, with the names, ROM and story saves
+used by `gbaa-play`, the built pret tree and toolchain, and the private
+`mods` checkout. Build the tools once.
+
+```
+env CARGO_BUILD_JOBS=6 scripts/build-lock cargo build --release -p play -p codegen --bin gbaa-play --bin gbaa-lift
+target/release/gbaa-play check-mod 1 lift path/to/cut
+target/release/gbaa-play check-mod 1 c path/to/edited-pokeemerald
+```
+
+The lift command runs `gbaa-lift --replace` and builds a guest-layout
+native program. For repeated checks, set `GBAA_BENCH_BASE` to the
+unmodified generated crate from the original lift. The checker requires
+the cut's ROM hash and original print to match, then applies the same
+whole-function substitution directly to a copy. Both builds use a small
+headless host for cartridge saves, keys and RAM edits. It reports RAM and
+pixels at frame boundaries. The lift itself runs natively under a 3 GB cap.
+
+The C command copies the tree without Git metadata, runs the default
+agbcc build and removes the temporary tree. A unified diff in place of
+the directory applies to a copy of the built tree. The checker runs the
+result in gbaa's interpreter at exact timing, reusing play's saved starts
+and expression evaluator. It takes field layouts from the names file and
+rebinds globals and functions to the new ELF, including Thumb bits. A
+missing symbol fails the check. Changes to struct layouts are outside
+this format.
+
+The private checkout holds the tasks, checks, answers and examples under
+`mods/emerald/bench/`. Each check runs the stock control and the cases for that
+mod. The control compares the sequence of pictures and the final position
+with the same runner's unmodified game. The two runners have different
+stock pictures. In the battle menu the baseline uses the D-pad and A.
+The check compares the screens before moving, on RUN and after the menu
+closes.
+
+The command exits nonzero on failure and names the failed step.
+The most recent build, lift log and failure picture are under
+`out/mod-bench/`. Run one attempt at a time. To replay without building,
+use `rom PATH.gba` (with its sibling ELF) or `native-bin PATH` (a binary
+built by this checker) in place of the side and attempt.
 
 ## Running it
 
