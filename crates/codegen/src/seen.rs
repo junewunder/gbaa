@@ -29,6 +29,7 @@ const MIN_LEN: u32 = 12;
 
 /// A copy seen running: its destination, length, ROM source, and the keys
 /// it was entered at from outside it, in the order seen.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Found {
     dst: u32,
     len: u32,
@@ -39,7 +40,20 @@ struct Found {
 /// Run `rom` for `frames` frames and give the IWRAM copies its code runs
 /// in that none of `known` covers, each discovered at its destination.
 pub fn overlays(rom: &[u8], known: &[Overlay], frames: u32) -> Vec<Overlay> {
-    record(rom, known, frames)
+    use std::hash::Hash;
+    let found = crate::native::pass_cache::cached(
+        "overlays",
+        env!("DISCOVERY_VERSION"),
+        |h| {
+            (include_bytes!("seen.rs").as_slice(), rom, frames).hash(h);
+            // record consults the known destination ranges only.
+            for o in known {
+                (o.dst, o.len).hash(h);
+            }
+        },
+        || record(rom, known, frames),
+    );
+    found
         .into_iter()
         .filter_map(|f| {
             let o = (f.src - ROM_BASE) as usize;

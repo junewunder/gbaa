@@ -158,8 +158,9 @@ run directly. The route's play crate has a separate key for its recompiler,
 ROM and native timing flags.
 
 An edit to the printer changes the lift key. To keep that edit cheap,
-the tools also ask wf for discovery, patch observations, function flow
-and heap analysis separately. Each pass hashes its actual inputs and
+the tools also ask wf for discovery, patch observations, function flow,
+heap analysis and the play build's observed overlays and block variants
+separately. Each pass hashes its actual inputs and
 the version of the analysis compiled into the generator. Discovery is
 shared with the play generator and route checker when their roots match.
 The private `--pass-cache` helper holds the wf claim while the caller
@@ -171,7 +172,8 @@ untouched when identical. Cargo keeps the built programs in
 `target/recompiled` and checks dependencies, flags and the compiler on
 each run. The first-stop and route checks still run. With enough memory
 the play build starts alongside the lift. Set `GBAA_LIFT_TIMINGS=1` for
-stage times. For score commands, each game's generator log is beside
+stage times. A trace such as `GBAA_HEAP_TRACE=1` bypasses the whole
+crate and the traced pass so the trace is produced again. For score commands, each game's generator log is beside
 its output folder, for example `out/lift-emerald.log`.
 
 ## Play and investigate

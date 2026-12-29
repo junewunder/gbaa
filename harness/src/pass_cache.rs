@@ -21,7 +21,7 @@ fn exchange() -> Result<(), Box<dyn std::error::Error>> {
     let digest = args.next().ok_or("missing digest")?;
     if !matches!(
         name.as_str(),
-        "discovery" | "patches" | "function-flow" | "heap"
+        "discovery" | "patches" | "function-flow" | "heap" | "overlays" | "variants"
     ) {
         return Err("unknown pass".into());
     }

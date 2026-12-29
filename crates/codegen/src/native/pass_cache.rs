@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 
-pub(super) struct Digest(blake3::Hasher);
+pub(crate) struct Digest(blake3::Hasher);
 impl Hasher for Digest {
     fn write(&mut self, bytes: &[u8]) {
         self.0.update(bytes);
@@ -19,7 +19,7 @@ impl Hasher for Digest {
     }
 }
 
-pub(super) fn cached<T: serde::Serialize + serde::de::DeserializeOwned>(
+pub(crate) fn cached<T: serde::Serialize + serde::de::DeserializeOwned>(
     name: &str,
     version: &str,
     inputs: impl FnOnce(&mut Digest),

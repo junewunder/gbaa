@@ -70,9 +70,8 @@ fn shape(ctx: &Ctx, gb: &GBlock) -> (u32, usize, Vec<(u32, usize, crate::func::P
 /// The bytes of each block of `ram` (its guard ranges, in order) that it
 /// started running with, other than the ROM's, over `frames` frames.
 fn record(rom: &[u8], ram: &[RamCode], frames: u32) -> BTreeMap<At, BTreeSet<Vec<u8>>> {
-    let mut seen: BTreeMap<At, BTreeSet<Vec<u8>>> = BTreeMap::new();
     if ram.is_empty() || frames == 0 {
-        return seen;
+        return BTreeMap::new();
     }
     // Each block start's address: the block, its guard and the ROM's bytes.
     let mut blocks: HashMap<u32, Watched> = HashMap::new();
@@ -90,6 +89,28 @@ fn record(rom: &[u8], ram: &[RamCode], frames: u32) -> BTreeMap<At, BTreeSet<Vec
             }
         }
     }
+    use std::hash::Hash;
+    crate::native::pass_cache::cached(
+        "variants",
+        env!("DISCOVERY_VERSION"),
+        |h| {
+            (include_bytes!("variants.rs").as_slice(), rom, frames).hash(h);
+            // The guard ranges, block positions and original bytes fully
+            // describe the observation. Hash them in address order.
+            let mut ordered: Vec<_> = blocks.iter().collect();
+            ordered.sort_unstable_by_key(|&(&pc, _)| pc);
+            ordered.hash(h);
+        },
+        || observe(rom, &blocks, frames),
+    )
+}
+
+fn observe(
+    rom: &[u8],
+    blocks: &HashMap<u32, Watched>,
+    frames: u32,
+) -> BTreeMap<At, BTreeSet<Vec<u8>>> {
+    let mut seen: BTreeMap<At, BTreeSet<Vec<u8>>> = BTreeMap::new();
     let rom: &'static [u8] = Box::leak(rom.to_vec().into_boxed_slice());
     let mut m = Box::new(Machine::new(rom, Headless));
     let mut now = Vec::new();

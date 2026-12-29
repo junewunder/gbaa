@@ -35,3 +35,11 @@ opt-level = 2
 
 [profile.test.package.codegen]
 opt-level = 1
+
+# The rollback tests run full sessions on several emulated consoles.
+[profile.test.package.netplay]
+opt-level = 2
+
+# Reuse optimized code across printer edits in the factory's release tools.
+[profile.release.package.codegen]
+incremental = true

@@ -144,6 +144,20 @@ impl Inputs<'_> {
     }
 
     fn cached(&self, out: &Path) -> Result<i32, Failed> {
+        // A cached crate cannot reproduce trace output. The generator
+        // can still reuse passes other than the one being inspected.
+        if std::env::vars_os().any(|(k, _)| {
+            k.to_str().is_some_and(|k| {
+                k.starts_with("GBAA_")
+                    && [
+                        "_LOG", "_WHY", "_DEBUG", "_TRACE", "_WATCH", "_GAINS", "_CELL",
+                    ]
+                    .iter()
+                    .any(|suffix| k.ends_with(suffix))
+            })
+        }) {
+            return self.generate(out);
+        }
         let started = std::time::Instant::now();
         let mut cache = Cache::open(&self.repo.state_dir).map_err(error)?;
         let key = self.key(&cache)?;
