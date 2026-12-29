@@ -1642,3 +1642,28 @@ fn a_misaligned_word_store_cannot_borrow_even_through_a_forwarder() {
         assert_eq!(l.lent.contains_key(&1), ok);
     }
 }
+
+#[test]
+fn recursive_forwarding_needs_a_local_caller() {
+    let mut c = B::default();
+    let p = c.get(0);
+    c.ld(p);
+    let mut fns = lender(B::default());
+    fns[1] = func(
+        2,
+        vec![
+            (
+                2,
+                c,
+                Edge::Call {
+                    target: Some(2),
+                    ret: 4,
+                },
+            ),
+            (4, B::default(), Edge::Return),
+        ],
+    );
+    assert_eq!(lends_of(&fns).borrowed.get(&2), Some(&1));
+    fns.remove(0);
+    assert!(lends_of(&fns).borrowed.is_empty());
+}

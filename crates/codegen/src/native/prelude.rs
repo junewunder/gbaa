@@ -821,14 +821,14 @@ impl<'a, T> Lent<'a, T> {
         self.at(i as i32)
     }
 
-    /// Its guest address (`--shadow-locals`), else `NOWHERE`: a frame
-    /// address is neither 0 nor negative, so a null check of it prints as
-    /// it came (native/lift-lend-wider).
+    /// Preserve the local base's alignment for mixed callees' load rotations.
+    pub fn with_low_bits(self, bits: u32) -> Self { Self { guest: Self::NOWHERE | bits, ..self } }
+
     pub fn addr(self) -> u32 {
-        if !self.is_guest() && self.guest == 0 { Self::NOWHERE } else { self.guest.wrapping_add(self.at as u32) }
+        if !self.is_guest() && self.guest == 0 { Self::NOWHERE | (self.at as u32 & 3) } else { self.guest.wrapping_add(self.at as u32) }
     }
 
-    /// The address of a `Lent` without one: IWRAM's first byte.
+    /// Word-aligned base for a local without a guest address.
     pub const NOWHERE: u32 = 0x0300_0000;
 
     fn bytes(self, k: i32, n: usize, f: u32) -> &'a [std::cell::Cell<u8>] {

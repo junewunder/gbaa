@@ -5196,8 +5196,14 @@ fn borrow_skips(
         .map(|c| {
             c.funcs
                 .iter()
-                .map(|f| f.entry)
-                .filter(|k| {
+                .filter(|f| {
+                    let k = &f.entry;
+                    // A guest Lent would bypass the normal load's
+                    // explicit open-bus override.
+                    let open_bus = !holes.open_bus.is_empty()
+                        && f.blocks
+                            .values()
+                            .any(|b| b.insns.iter().any(|(a, _)| holes.open_bus.contains_key(a)));
                     // A call passing it r4-r11 or r12, or taking r4-r11
                     // back as they came where a caller reads them
                     // ([`echoed`]), goes by `x_` and its `Regs`
@@ -5209,8 +5215,10 @@ fn borrow_skips(
                         || holes.fn_check.contains_key(k)
                         || !shaped.contains_key(k)
                         || foreign.contains(k)
+                        || open_bus
                         || by_regs
                 })
+                .map(|f| f.entry)
                 .collect()
         })
         .collect()
@@ -13083,23 +13091,23 @@ impl FnPrinter<'_, '_> {
 
     /// Lent object `l` of this frame as a `Lent` at byte `d` of it.
     fn lent_of(&self, l: &Local, d: i32) -> String {
-        if self.typed_local(l).is_some() {
-            return if self.holes.shadow_locals {
-                format!("{}.shadow({}, {})", l.name(), off_text(d), local_addr(l, 0))
+        let name = l.name();
+        let off = off_text(d);
+        let typed = self.typed_local(l).is_some();
+        if self.holes.shadow_locals {
+            let base = local_addr(l, 0);
+            return if typed {
+                format!("{name}.shadow({off}, {base})")
             } else {
-                format!("{}.lend({})", l.name(), off_text(d))
+                format!("Lent::shadow(&mut {name}, {off}, {base})")
             };
         }
-        if self.holes.shadow_locals {
-            format!(
-                "Lent::shadow(&mut {}, {}, {})",
-                l.name(),
-                off_text(d),
-                local_addr(l, 0)
-            )
+        let expr = if typed {
+            format!("{name}.lend({off})")
         } else {
-            format!("Lent::of(&mut {}, {})", l.name(), off_text(d))
-        }
+            format!("Lent::of(&mut {name}, {off})")
+        };
+        lent_alignment(expr, l.lo)
     }
 
     /// Argument register `r` of a call of `k` as [`FnPrinter::reg`]
@@ -15866,6 +15874,15 @@ fn pure(op: &Op) -> bool {
     )
 }
 
+/// Keep the low bits of the object's base separately from the offset
+/// within it. The caller's entry sp is word aligned.
+fn lent_alignment(expr: String, lo: i32) -> String {
+    match lo & 3 {
+        0 => expr,
+        bits => format!("{expr}.with_low_bits({bits})"),
+    }
+}
+
 /// Byte `d` of stack local `l`'s frame bytes: `sp0` less how far below
 /// it the byte is.
 fn local_addr(l: &Local, d: u32) -> String {
@@ -16456,6 +16473,16 @@ fn counter_arith(body: &str, reg: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lent_rotation_uses_the_object_base_before_forwarding() {
+        let expr = "Lent::of(&mut l13, -0x7)";
+        assert_eq!(
+            lent_alignment(expr.into(), -13),
+            format!("{expr}.with_low_bits(3)")
+        );
+        assert_eq!(lent_alignment("x.lend(1)".into(), -16), "x.lend(1)");
+    }
 
     #[test]
     fn two_repeated_arguments_share_only_their_own_object() {

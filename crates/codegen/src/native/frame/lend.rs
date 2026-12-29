@@ -52,8 +52,8 @@
 //! N]`, lent as `Lent::of(&mut lN, offset)`; a borrowed parameter is `pN:
 //! Lent<'_>`, its accesses `pN.ld16(g, k, F)`, passed on as `pN.at(k)`; where
 //! the body still reads rN as it came (a copy kept across a call, a null
-//! check), rN is `pN.addr()`, the guest address under `--shadow-locals`,
-//! else `Lent::NOWHERE` (nonzero, so a null check prints as it came). An
+//! check), rN is `pN.addr()`, the guest address or a nonzero local
+//! address with the same low bits for load rotations. An
 //! object of its DWARF variable's type, and the parameters it reaches, are
 //! typed instead (`native/lift-stack-typed-locals`, `native::lent_types`).
 
@@ -985,8 +985,33 @@ pub fn lends(
                 }
             }
         }
-        let good: BTreeMap<u32, BTreeSet<i32>> =
-            fl.iter().map(|(f, l)| (*f, l.good.clone())).collect();
+        // Seed from actual frame arguments, then follow forwarded
+        // parameters. A recursive cycle alone cannot supply a local.
+        let mut work = Vec::new();
+        for (f, l) in &fl {
+            for (at, args) in &frames[f].lends {
+                if let Some((t, _)) = runs.get(f).and_then(|run| run.passes.get(at)) {
+                    for &(r, k) in args {
+                        if l.good.contains(&k) {
+                            work.push((*t, r));
+                        }
+                    }
+                }
+            }
+        }
+        let mut supplied = BTreeSet::new();
+        while let Some((f, p)) = work.pop() {
+            if !borrowed.get(&f).is_some_and(|m| m & 1 << p != 0) || !supplied.insert((f, p)) {
+                continue;
+            }
+            for (t, args) in runs[&f].passes.values() {
+                for &(r, w) in args {
+                    if matches!(w, W::Arg(q, _) if q == p) {
+                        work.push((*t, r));
+                    }
+                }
+            }
+        }
         // Only change a signature when a caller can actually lend.
         // Tail entries still come by Regs. Every onward use of a host
         // pointer must itself be borrowed, even for a mixed callee.
@@ -996,25 +1021,8 @@ pub fn lends(
                 if m & 1 << reg == 0 {
                     continue;
                 }
-                let ok_callers = callers.get(t).is_some_and(|cs| {
-                    cs.iter().all(|(f, at)| !runs[f].tails.contains(at))
-                        && cs.iter().any(|(f, at)| {
-                            let w = runs[f].passes[at]
-                                .1
-                                .iter()
-                                .find(|(r, _)| *r == reg)
-                                .map_or(W::Other, |(_, w)| *w);
-                            match w {
-                                W::Arg(13, k) => {
-                                    frames.get(f).is_some_and(|fr| {
-                                        fr.lends.get(at).is_some_and(|ps| ps.contains(&(reg, k)))
-                                    }) && good.get(f).is_some_and(|g| g.contains(&k))
-                                }
-                                W::Arg(p, _) => borrowed.get(f).is_some_and(|bm| bm & 1 << p != 0),
-                                _ => false,
-                            }
-                        })
-                });
+                let ok_callers = supplied.contains(&(*t, reg))
+                    && callers[t].iter().all(|(f, at)| !runs[f].tails.contains(at));
                 let ok_passes = runs[t].passes.values().all(|(c, ps)| {
                     ps.iter().all(|(r, w)| match w {
                         W::Arg(p, _) if *p == reg => {
