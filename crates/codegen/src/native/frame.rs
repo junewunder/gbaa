@@ -1037,12 +1037,14 @@ fn resolve(
     params: &StackParams,
     vars: Vec<(i32, i32)>,
 ) -> Frame {
-    // The slots: accessed ranges, overlaps merged.
+    // Merge both the nominal range and the bytes the bus touches.
+    // An unaligned access keeps every overlapping slot on the bus
+    // when selecting ordinary locals and lent objects alike.
     let mut ranges: Vec<(i32, i32)> = raw
         .places
         .values()
         .filter_map(|p| match p {
-            Place::Exact(o, n) => Some((*o, o + *n as i32)),
+            Place::Exact(o, n) => Some((o & -(*n as i32), o + *n as i32)),
             _ => None,
         })
         .collect();

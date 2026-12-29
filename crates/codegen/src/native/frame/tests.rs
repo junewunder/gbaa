@@ -1826,14 +1826,118 @@ fn recursive_forwarding_needs_a_local_caller() {
     assert!(lends_of(&fns).borrowed.is_empty());
 }
 
+/// Call helper 2 from a frame and with globals in r0 and r1.
+fn mixed_callers(a: B, b: B) -> Fns {
+    let mut g = B::default();
+    for r in 0..2 {
+        let addr = g.k(0x0300_0000 + u32::from(r) * 4);
+        g.set(r, addr);
+    }
+    let caller = |entry, block| {
+        func(
+            entry,
+            vec![
+                (
+                    entry,
+                    block,
+                    Edge::Call {
+                        target: Some(2),
+                        ret: entry + 2,
+                    },
+                ),
+                (entry + 2, B::default(), Edge::Return),
+            ],
+        )
+    };
+    vec![
+        caller(1, a),
+        func(2, vec![(2, b, Edge::Return)]),
+        caller(4, g),
+    ]
+}
+
+#[test]
+fn unaligned_caller_store_overlaps_the_lent_byte() {
+    for offset in [1, 5] {
+        let mut a = B::default();
+        let sp = a.sp(-16);
+        a.set(13, sp);
+        let byte = a.sp(8);
+        let zero = a.k(0);
+        a.op(Op::Store {
+            width: Width::Byte,
+            addr: byte,
+            value: zero,
+        });
+        let word = a.sp(8 + offset);
+        let one = a.k(1);
+        a.st(word, one);
+        a.set(0, byte);
+        let mut b = B::default();
+        let addr = b.get(0);
+        b.op(Op::Load {
+            width: Width::Byte,
+            addr,
+        });
+        let l = lends_of(&mixed_callers(a, b));
+        assert_eq!(l.lent.contains_key(&1), offset == 5);
+    }
+}
+
+#[test]
+fn a_guarded_global_overwrite_can_reload_the_spilled_parameter() {
+    for guarded in [false, true] {
+        let mut a = B::default();
+        a.prologue();
+        let local = a.sp(0);
+        a.set(0, local);
+        let mut b = B::default();
+        b.prologue();
+        let p = b.get(0);
+        let value = b.ld(p);
+        let slot = b.sp(0);
+        b.st(slot, p);
+        let guard = b.get(1);
+        let global = b.k(0x0300_0010);
+        let store = b.st(slot, global);
+        if guarded {
+            b.insts[store.index()].guard = Some(guard);
+        }
+        let ptr = b.ld(slot);
+        b.st(ptr, value);
+        let l = lends_of(&mixed_callers(a, b));
+        assert_eq!(l.borrowed.contains_key(&2), !guarded);
+    }
+}
+
+#[test]
+fn a_field_written_only_by_the_callee_has_backing_storage() {
+    let mut a = B::default();
+    a.prologue();
+    let local = a.sp(0);
+    let zero = a.k(0);
+    a.st(local, zero);
+    a.set(0, local);
+    let mut b = B::default();
+    let p = b.get(0);
+    let four = b.k(4);
+    let field = b.add(p, four);
+    b.st(field, four);
+    let l = lends_of(&mixed_callers(a, b));
+    assert_eq!(l.objects[&1], vec![(-12, -8)]);
+    assert_eq!(l.lent_passes[&1].values().next().unwrap(), &[(0, -16)]);
+}
+
 #[test]
 fn rounded_guest_store_keeps_the_preceding_byte_in_memory() {
     // A word store at -7 also writes -8. At -3 it cannot touch -8.
-    for (offset, escape, can_lend) in [
-        (1, false, false),
-        (1, true, false),
-        (5, false, true),
-        (5, true, true),
+    for (offset, escape, backward, can_lend) in [
+        (1, false, false, false),
+        (1, true, false, false),
+        (5, false, false, true),
+        (5, true, false, true),
+        (1, true, true, false),
+        (5, true, true, true),
     ] {
         let mut a = B::default();
         let sp = a.sp(-8);
@@ -1853,7 +1957,16 @@ fn rounded_guest_store_keeps_the_preceding_byte_in_memory() {
         let mut b = B::default();
         let p = b.get(1);
         let one = b.k(1);
-        b.st(p, one);
+        if backward {
+            let addr = b.op(Op::Bin(BinOp::Sub, p, one));
+            b.op(Op::Store {
+                width: Width::Byte,
+                addr,
+                value: one,
+            });
+        } else {
+            b.st(p, one);
+        }
         if escape {
             let global = b.k(0x0300_0010);
             b.st(global, p);
@@ -1863,32 +1976,7 @@ fn rounded_guest_store_keeps_the_preceding_byte_in_memory() {
             width: Width::Byte,
             addr,
         });
-        let mut g = B::default();
-        for r in 0..2 {
-            let addr = g.k(0x0300_0000 + u32::from(r) * 4);
-            g.set(r, addr);
-        }
-        let caller = |entry, block| {
-            func(
-                entry,
-                vec![
-                    (
-                        entry,
-                        block,
-                        Edge::Call {
-                            target: Some(2),
-                            ret: entry + 2,
-                        },
-                    ),
-                    (entry + 2, B::default(), Edge::Return),
-                ],
-            )
-        };
-        let fns = vec![
-            caller(1, a),
-            func(2, vec![(2, b, Edge::Return)]),
-            caller(4, g),
-        ];
+        let fns = mixed_callers(a, b);
         let l = lends_with_regs(&fns, 3);
         assert_eq!(l.lent.get(&1).is_some_and(|s| s.contains(&-8)), can_lend);
         assert_eq!(l.borrowed.get(&2).copied().unwrap_or(0), u8::from(can_lend));

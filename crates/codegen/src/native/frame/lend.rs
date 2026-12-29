@@ -262,7 +262,7 @@ fn run(
         })
     };
     let mut out = FnRun::default();
-    let mut unknown_args = BTreeSet::new();
+    let mut unknown_words = BTreeSet::new();
     let mut regs = [W::Other; 16];
     for (r, w) in regs.iter_mut().enumerate().take(4) {
         *w = W::Arg(r as u8, 0);
@@ -429,6 +429,9 @@ fn run(
                         }
                         W::Arg(13, k) if super::width(width) == 4 => {
                             return_word = s.words.get(&k).copied();
+                            if return_word.is_none() {
+                                unknown_words.insert(k);
+                            }
                         }
                         w => esc(&mut out, w.params(), "load addr"),
                     }
@@ -501,7 +504,7 @@ fn run(
                                         if let Some(w) = s.words.get(&k) {
                                             esc(&mut out, w.params(), "stack argument");
                                         } else {
-                                            unknown_args.insert(k);
+                                            unknown_words.insert(k);
                                         }
                                     }
                                 }
@@ -541,13 +544,13 @@ fn run(
     out.signed
         .retain(|at| !forward_index(entry, blocks, *at, out.index[at]));
     // A join or guarded store can lose a word. Include spills from
-    // every path, even those visited after the call.
+    // every path, even those visited after the reload or stack argument.
     let lost = out
         .spills
         .iter()
-        .filter(|(_, k)| unknown_args.contains(k))
+        .filter(|(_, k)| unknown_words.contains(k))
         .fold(0, |m, (bits, _)| m | bits);
-    esc(&mut out, lost, "unknown stack argument");
+    esc(&mut out, lost, "unknown spill");
     out
 }
 
@@ -748,7 +751,12 @@ fn access_bounds(
                 guest.push((sp.unwrap_or(i32::MIN).min(start), OPEN));
             } else if n > 1 && run.index.contains_key(at) {
                 guest.push((start & !3, OPEN));
-            } else if start.rem_euclid(n as i32) != 0 {
+            } else if start < base && run.index.contains_key(at) {
+                guest.push((start, OPEN));
+            } else if start < base || start.rem_euclid(n as i32) != 0 {
+                // An interior pointer can reach before object(base)
+                // even with an aligned access. Compare against the
+                // original argument after adding all forwarding offsets.
                 let lo = start & -(n as i32);
                 guest.push((lo, lo.saturating_add(n as i32)));
             }
@@ -1216,9 +1224,11 @@ pub fn lends(
                     }
                 }
             }
+            // A field touched only through a callee has no caller
+            // slot, but its nonempty slice still needs storage.
             let objects = fl
                 .iter()
-                .filter(|(_, l)| !l.lent.is_empty())
+                .filter(|(_, l)| !l.objects.is_empty())
                 .map(|(f, l)| (*f, l.objects.clone()))
                 .collect();
             let lent = fl
@@ -1362,6 +1372,16 @@ pub fn of_code(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backward_reach_includes_the_forwarding_offset() {
+        let mut forward = FnRun::default();
+        forward.passes.insert((1, 0), (2, vec![(0, W::Arg(1, -2))]));
+        let mut leaf = FnRun::default();
+        leaf.through.insert((2, 0), (0, 1, 1));
+        let runs = BTreeMap::from([(1, forward), (2, leaf)]);
+        assert_eq!(access_bounds(&runs, 1, 1, -7, Some(-12)), vec![(-8, -7)]);
+    }
 
     #[test]
     fn first_reach_on_last_round_still_makes_progress() {
