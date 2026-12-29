@@ -1,0 +1,161 @@
+//! One script drives both machines. The native host returns RAM in guest
+//! layout at the end of a batch of keys. The interpreter already exposes it.
+use crate::{
+    expr::Memory,
+    game::{self, Game},
+};
+use runtime::{
+    bus::{EWRAM_SIZE, IWRAM_SIZE},
+    platform::{Frame, HEIGHT, WIDTH},
+};
+use std::{
+    io::{Read, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+};
+
+fn offset(addr: u32) -> Option<usize> {
+    match addr >> 24 {
+        2 => Some(addr as usize % EWRAM_SIZE),
+        3 => Some(EWRAM_SIZE + addr as usize % IWRAM_SIZE),
+        _ => None,
+    }
+}
+
+pub struct Lift {
+    child: Child,
+    ram: Vec<u8>,
+    edits: Vec<(usize, u8)>,
+    picture: Box<Frame>,
+}
+
+impl Drop for Lift {
+    fn drop(&mut self) {
+        if let Some(mut input) = self.child.stdin.take() {
+            let _ = input.write_all(&0u32.to_le_bytes());
+        }
+        let _ = self.child.wait();
+    }
+}
+
+pub enum Runner {
+    Lift(Lift),
+    C(Box<Game>),
+}
+
+impl Memory for Runner {
+    fn read8(&self, addr: u32) -> u8 {
+        match self {
+            Self::C(g) => g.read8(addr),
+            Self::Lift(l) => offset(addr).map_or(0, |i| l.ram[i]),
+        }
+    }
+}
+
+impl Runner {
+    pub fn start(path: &Path, native: bool, save: &[u8]) -> Result<Self, String> {
+        if !native {
+            let mut g = game::boot(crate::book::read(path)?);
+            game::insert_save(&mut g, save);
+            return Ok(Self::C(g));
+        }
+        if save.len() != runtime::save::SAVE_SIZE {
+            return Err(format!(
+                "expected a full Emerald save, got {} bytes",
+                save.len()
+            ));
+        }
+        let mut child = Command::new("systemd-run")
+            .args([
+                "--user",
+                "--scope",
+                "-q",
+                "-p",
+                "MemorySwapMax=0",
+                "-p",
+                "MemoryMax=3G",
+            ])
+            .arg(path)
+            .args(["--headless", "--frames", "100000", "--time-limit", "90"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(save)
+            .map_err(|e| e.to_string())?;
+        Ok(Self::Lift(Lift {
+            child,
+            ram: vec![0; EWRAM_SIZE + IWRAM_SIZE],
+            edits: vec![],
+            picture: Box::new([0; WIDTH * HEIGHT]),
+        }))
+    }
+
+    pub fn write(&mut self, addr: u32, value: u8) -> Result<(), String> {
+        let i = offset(addr).ok_or("edits must be in work RAM")?;
+        match self {
+            Self::C(g) => g.bus.write8(addr, value),
+            Self::Lift(l) => {
+                l.ram[i] = value;
+                l.edits.push((i, value));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn picture(&self) -> &Frame {
+        match self {
+            Self::C(g) => &g.platform.picture,
+            Self::Lift(l) => &l.picture,
+        }
+    }
+
+    pub fn play(&mut self, keys: &[u16]) -> Result<(), String> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        match self {
+            Self::C(g) => {
+                for &k in keys {
+                    g.platform.keys = k;
+                    g.run_frame();
+                    if let Some(fault) = &g.fault {
+                        return Err(fault.to_string());
+                    }
+                }
+                Ok(())
+            }
+            Self::Lift(l) => l.play(keys).map_err(|e| format!("native run: {e}")),
+        }
+    }
+}
+
+impl Lift {
+    fn play(&mut self, keys: &[u16]) -> std::io::Result<()> {
+        let input = self.child.stdin.as_mut().unwrap();
+        input.write_all(&(keys.len() as u32).to_le_bytes())?;
+        input.write_all(&(self.edits.len() as u32).to_le_bytes())?;
+        for (index, value) in self.edits.drain(..) {
+            input.write_all(&(index as u32).to_le_bytes())?;
+            input.write_all(&u32::from(value).to_le_bytes())?;
+        }
+        input.write_all(
+            &keys
+                .iter()
+                .flat_map(|key| key.to_le_bytes())
+                .collect::<Vec<_>>(),
+        )?;
+        let out = self.child.stdout.as_mut().unwrap();
+        out.read_exact(&mut self.ram)?;
+        let mut bytes = vec![0; WIDTH * HEIGHT * 2];
+        out.read_exact(&mut bytes)?;
+        for (pixel, pair) in self.picture.iter_mut().zip(bytes.as_chunks::<2>().0) {
+            *pixel = u16::from_le_bytes(*pair);
+        }
+        Ok(())
+    }
+}
