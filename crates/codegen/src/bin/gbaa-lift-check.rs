@@ -109,11 +109,20 @@ fn lift(rom: &Path, name: &str, out: &str) -> Command {
 struct Run {
     file: String,
     data: PathBuf,
+    local_roms: std::collections::BTreeSet<String>,
 }
 
 impl Run {
+    fn data_dir(&self, p: &Program) -> &Path {
+        if self.local_roms.contains(&p.name) {
+            Path::new("out/lift-check-data")
+        } else {
+            &self.data
+        }
+    }
+
     fn rom(&self, p: &Program) -> PathBuf {
-        self.data.join(&p.rom)
+        self.data_dir(p).join(&p.rom)
     }
 
     /// Step 1: the lift, held to its bars. The failures, if any.
@@ -269,6 +278,7 @@ impl Run {
         let n = &p.name;
         let log = |s: &str| PathBuf::from(format!("out/{s}"));
         let mut route = Command::new("systemd-run");
+        route.env("GBAA_DATA", self.data_dir(p));
         route.args([
             "--user",
             "--scope",
@@ -494,8 +504,41 @@ fn main() -> ExitCode {
     if !only.is_empty() {
         ps.retain(|p| only.contains(&p.name));
     }
+    // A newly added C program may not be in the shared test data yet.
+    // Build both compilers' ROMs locally without replacing another lane's.
+    let mut local_roms = std::collections::BTreeSet::new();
+    let mut built = std::collections::BTreeSet::new();
+    for p in &ps {
+        if data.join(&p.rom).exists() {
+            continue;
+        }
+        let Some(name) = p
+            .name
+            .strip_prefix("c-")
+            .and_then(|s| s.strip_suffix("-agbcc").or_else(|| s.strip_suffix("-gcc")))
+        else {
+            continue;
+        };
+        if p.rom != format!("c/{}.gba", p.name) || !Path::new("c").join(name).is_dir() {
+            continue;
+        }
+        if built.insert(name.to_owned())
+            && !Command::new("bash")
+                .arg("scripts/build-c-tests.sh")
+                .arg(&data)
+                .arg("out/lift-check-data/c")
+                .arg(name)
+                .status()
+                .is_ok_and(|s| s.success())
+        {
+            eprintln!("lift-check: could not build c/{name}");
+            return ExitCode::FAILURE;
+        }
+        local_roms.insert(p.name.clone());
+    }
     let r = Run {
         file: file.clone(),
+        local_roms,
         data,
     };
     let missing: Vec<String> = ps

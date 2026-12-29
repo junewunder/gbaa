@@ -1829,7 +1829,12 @@ fn recursive_forwarding_needs_a_local_caller() {
 #[test]
 fn rounded_guest_store_keeps_the_preceding_byte_in_memory() {
     // A word store at -7 also writes -8. At -3 it cannot touch -8.
-    for (offset, can_lend) in [(1, false), (5, true)] {
+    for (offset, escape, can_lend) in [
+        (1, false, false),
+        (1, true, false),
+        (5, false, true),
+        (5, true, true),
+    ] {
         let mut a = B::default();
         let sp = a.sp(-8);
         a.set(13, sp);
@@ -1849,6 +1854,10 @@ fn rounded_guest_store_keeps_the_preceding_byte_in_memory() {
         let p = b.get(1);
         let one = b.k(1);
         b.st(p, one);
+        if escape {
+            let global = b.k(0x0300_0010);
+            b.st(global, p);
+        }
         let addr = b.get(0);
         b.op(Op::Load {
             width: Width::Byte,
@@ -1883,5 +1892,65 @@ fn rounded_guest_store_keeps_the_preceding_byte_in_memory() {
         let l = lends_with_regs(&fns, 3);
         assert_eq!(l.lent.get(&1).is_some_and(|s| s.contains(&-8)), can_lend);
         assert_eq!(l.borrowed.get(&2).copied().unwrap_or(0), u8::from(can_lend));
+    }
+}
+
+#[test]
+fn a_signed_index_at_an_array_midpoint_can_reach_the_previous_word() {
+    for masked in [false, true] {
+        let mut a = B::default();
+        a.prologue();
+        let start = a.sp(0);
+        let mid = a.sp(4);
+        let zero = a.k(0);
+        a.st(start, zero);
+        a.st(mid, zero);
+        a.set(0, mid);
+        let mut g = B::default();
+        let global_mid = g.k(0x0300_0004);
+        g.set(0, global_mid);
+        let mut b = B::default();
+        let p = b.get(0);
+        let global = b.k(0x0300_0010);
+        let mut index = b.ld(global);
+        if masked {
+            let mask = b.k(3);
+            index = b.op(Op::Bin(BinOp::And, index, mask));
+        }
+        let addr = b.add(p, index);
+        let value = b.k(5);
+        b.op(Op::Store {
+            width: Width::Byte,
+            addr,
+            value,
+        });
+        let caller = |entry, block| {
+            func(
+                entry,
+                vec![
+                    (
+                        entry,
+                        block,
+                        Edge::Call {
+                            target: Some(2),
+                            ret: entry + 2,
+                        },
+                    ),
+                    (entry + 2, B::default(), Edge::Return),
+                ],
+            )
+        };
+        let l = lends_of(&vec![
+            caller(1, a),
+            func(2, vec![(2, b, Edge::Return)]),
+            caller(4, g),
+        ]);
+        if masked {
+            assert!(l.mixed.contains(&(2, 0)));
+            assert_eq!(l.objects[&1], vec![(-12, -8)]);
+        } else {
+            assert!(l.borrowed.is_empty());
+            assert!(l.guest_slots[&1].contains(&-16));
+        }
     }
 }

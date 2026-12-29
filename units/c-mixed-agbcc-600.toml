@@ -1,0 +1,7 @@
+# c/mixed compares the two counters and displays the low five bits.
+rom = "$GBAA_DATA/c/c-mixed-agbcc.gba"
+
+[[checkpoint]]
+name = "c-mixed-agbcc-600"
+frame = 600
+hash = "3127183e07e95b25"

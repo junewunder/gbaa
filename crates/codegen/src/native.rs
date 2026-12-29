@@ -2194,7 +2194,14 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                         locals: c
                             .frames
                             .get(&f.entry)
-                            .map(|fr| fr.locals(&lent_types.spans(lends, f.entry, field_types)))
+                            .map(|fr| {
+                                let mut locals =
+                                    fr.locals(&lent_types.spans(lends, f.entry, field_types));
+                                if let Some(guest) = lends.guest_slots.get(&f.entry) {
+                                    locals.retain(|l| !guest.contains(&l.lo));
+                                }
+                                locals
+                            })
                             .unwrap_or_default(),
                         lends,
                         stack_params: &stack_params,
@@ -4873,12 +4880,12 @@ fn exact_sp(
                     let stack = frame
                         .and_then(|fr| fr.places.get(&(k, i)))
                         .is_some_and(|pl| matches!(pl, frame::Place::Exact(..)));
-                    // Through a borrowed parameter: a host local's
-                    // (native/lift-lent-print).
+                    // Mixed parameters can also store to REG_IME or other IO.
                     let lent = lend
                         .through
                         .get(&f.entry)
-                        .is_some_and(|t| t.contains_key(&(k, i)));
+                        .and_then(|t| t.get(&(k, i)))
+                        .is_some_and(|&(r, _, _)| !lend.mixed.contains(&(f.entry, r)));
                     if !stack && !lent && may_release_irq(&c.ctx, insts, addr, width, at) {
                         p.irq = true;
                     }

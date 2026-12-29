@@ -197,6 +197,8 @@ struct FnRun {
     through: BTreeMap<(u32, usize), (u8, i32, u8)>,
     /// Of `through`, those at an index: the index's inst in the block.
     index: BTreeMap<At, u32>,
+    /// Indexed accesses whose index may be negative as an i32.
+    signed: BTreeSet<At>,
     /// The parameters (a bit each) spilled to each frame word: borrowed
     /// only if no lent address reaches it.
     spills: Vec<(u8, i32)>,
@@ -324,6 +326,13 @@ fn run(
                 esc(&mut out, val(g).params(), "guard");
             }
             let guarded = inst.guard.is_some();
+            let nonnegative = |x: u32| match b.insts[x as usize].op {
+                Op::Bin(BinOp::And, a, b) => [val(a), val(b)]
+                    .iter()
+                    .any(|v| matches!(*v, W::Const(0..=0x7fff_ffff))),
+                Op::Load { width, .. } => super::width(width) < 4,
+                _ => false,
+            };
             let v = match inst.op {
                 Op::Const(c) | Op::Pool(c) => W::Const(c),
                 Op::Bit(x) => W::Const(x as u32),
@@ -413,6 +422,9 @@ fn run(
                             out.reach.get_mut(&r).unwrap().1 = OPEN;
                             out.through.insert((key, i), (r, k, n));
                             out.index.insert((key, i), x);
+                            if !nonnegative(x) {
+                                out.signed.insert((key, i));
+                            }
                             esc(&mut out, m, "index");
                         }
                         W::Arg(13, k) if super::width(width) == 4 => {
@@ -435,6 +447,9 @@ fn run(
                             out.reach.get_mut(&r).unwrap().1 = OPEN;
                             out.through.insert((key, i), (r, k, n));
                             out.index.insert((key, i), x);
+                            if !nonnegative(x) {
+                                out.signed.insert((key, i));
+                            }
                             esc(&mut out, m, "index");
                         }
                         W::Arg(13, k) => {
@@ -523,6 +538,8 @@ fn run(
             vals[i] = v;
         }
     }
+    out.signed
+        .retain(|at| !forward_index(entry, blocks, *at, out.index[at]));
     // A join or guarded store can lose a word. Include spills from
     // every path, even those visited after the call.
     let lost = out
@@ -532,6 +549,49 @@ fn run(
         .fold(0, |m, (bits, _)| m | bits);
     esc(&mut out, lost, "unknown stack argument");
     out
+}
+
+/// A one-block byte walk (e.g. memcpy) starts at zero and accesses
+/// every index before advancing by one. No valid walk of a frame object
+/// can reach the sign bit: it would first have to access 2 GiB in order.
+/// Check *all* ways in, including exits before the access.
+fn forward_index(entry: u32, blocks: &BTreeMap<u32, FBlock>, (key, i): At, x: u32) -> bool {
+    use crate::native::bounds::{Sym, eval};
+    let body = &blocks[&key];
+    let Op::GetReg(reg) = body.insts[x as usize].op else {
+        return false;
+    };
+    if key == entry
+        || body.insts[i].guard.is_some()
+        || !body
+            .edges
+            .values()
+            .any(|e| matches!(e, Edge::Goto(ts) if ts.contains(&key)))
+    {
+        return false;
+    }
+    let r = reg.index();
+    for (&from, block) in blocks {
+        for (&end, edge) in &block.edges {
+            match edge {
+                Edge::Goto(ts) | Edge::TailOr(ts) if ts.contains(&key) => {}
+                Edge::Call { ret, .. } | Edge::Swi(ret) if *ret == key => return false,
+                _ => continue,
+            }
+            let mut regs = std::array::from_fn(|j| Some(Sym::reg(j)));
+            let vals = eval(block.insts, &mut regs, end);
+            if from == key {
+                let mut step = Sym::reg(r);
+                step.add = 1;
+                if end <= i || vals[x as usize] != Some(Sym::reg(r)) || regs[r] != Some(step) {
+                    return false;
+                }
+            } else if regs[r] != Some(Sym::konst(0)) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn reach(out: &mut FnRun, r: u8, k: i32, n: u8) {
@@ -584,6 +644,8 @@ pub struct Lends {
     /// Borrowed parameters that may also carry guest addresses, directly
     /// or via another borrower. Their accesses can have bus effects.
     pub mixed: BTreeSet<(u32, u8)>,
+    /// Slots reached outside the usual forward object by guest accesses.
+    pub guest_slots: BTreeMap<u32, BTreeSet<i32>>,
     /// Each function's lent slots, by their `lo` ([`Frame::slots`]).
     pub lent: BTreeMap<u32, BTreeSet<i32>>,
     /// The pointer parameters considered: r0-r3 a function reads that some
@@ -652,26 +714,43 @@ struct FrameLends {
     objects: Vec<(i32, i32)>,
 }
 
-/// A host slice does not round an address down like a guest bus
-/// access. Check each use, including forwarded pointers. Only the low
-/// two bits matter, so a cycle visits each parameter at most four times.
-fn aligned(runs: &BTreeMap<u32, FnRun>, t: u32, reg: u8, base: i32) -> bool {
-    let mut work = vec![(t, reg, base & 3)];
+/// Guest accesses a forward host slice cannot represent. Follow offsets
+/// even through escaped parameters, independently of borrower selection.
+/// A changing recursive offset or an excessively large graph falls back
+/// to the whole frame.
+fn access_bounds(
+    runs: &BTreeMap<u32, FnRun>,
+    t: u32,
+    reg: u8,
+    base: i32,
+    sp: Option<i32>,
+) -> Vec<Span> {
+    let mut work = vec![(t, reg, base)];
     let mut seen = BTreeSet::new();
+    let mut guest = Vec::new();
     while let Some((f, p, b)) = work.pop() {
         if !seen.insert((f, p, b)) {
             continue;
         }
-        let Some(run) = runs.get(&f) else {
-            return false;
-        };
+        if seen.len() > 256 {
+            return vec![(i32::MIN, OPEN)];
+        }
+        let Some(run) = runs.get(&f) else { continue };
         for (at, &(r, k, n)) in &run.through {
-            // The index is a byte offset of unknown alignment.
-            if r == p
-                && n > 1
-                && (run.index.contains_key(at) || b.wrapping_add(k).rem_euclid(n as i32) != 0)
-            {
-                return false;
+            if r != p {
+                continue;
+            }
+            let start = b.wrapping_add(k);
+            // No live caller object can extend below the call's SP.
+            // At an interior pointer an arbitrary signed index may
+            // reach any earlier slot, even for a single-byte access.
+            if run.signed.contains(at) && sp != Some(start) {
+                guest.push((sp.unwrap_or(i32::MIN).min(start), OPEN));
+            } else if n > 1 && run.index.contains_key(at) {
+                guest.push((start & !3, OPEN));
+            } else if start.rem_euclid(n as i32) != 0 {
+                let lo = start & -(n as i32);
+                guest.push((lo, lo.saturating_add(n as i32)));
             }
         }
         for (callee, args) in run.passes.values() {
@@ -679,16 +758,16 @@ fn aligned(runs: &BTreeMap<u32, FnRun>, t: u32, reg: u8, base: i32) -> bool {
                 if let W::Arg(q, k) = w
                     && q == p
                 {
-                    work.push((*callee, r, b.wrapping_add(k) & 3));
+                    work.push((*callee, r, b.wrapping_add(k)));
                 }
             }
         }
     }
-    true
+    guest
 }
 
 /// The slots of `fr` lent, given what each of its calls' r0-r3 borrows
-/// reach (`reach(exit, register, base)`, the bytes and whether aligned;
+/// reach (`reach(exit, register)`, the bytes;
 /// `None` if it isn't a borrowed parameter). A slot is lent when it
 /// escapes by calls alone, lies below the entry sp, some lent address
 /// reaches it and no other passed address may: an address passed any
@@ -697,8 +776,8 @@ fn aligned(runs: &BTreeMap<u32, FnRun>, t: u32, reg: u8, base: i32) -> bool {
 /// borrowers reach.
 fn lent_slots(
     fr: &Frame,
-    rounded: &mut BTreeSet<usize>,
-    reach: impl Fn(&At, u8, i32) -> Option<(Span, bool)>,
+    guest: &BTreeSet<usize>,
+    reach: impl Fn(&At, u8) -> Option<Span>,
 ) -> FrameLends {
     if fr.lost {
         return FrameLends::default();
@@ -748,24 +827,7 @@ fn lent_slots(
     };
     for (at, ps) in &fr.lends {
         for &(reg, k) in ps {
-            let r = reach(at, reg, k)
-                .and_then(|((lo, hi), aligned)| {
-                    if aligned {
-                        return Some((lo, hi));
-                    }
-                    // Guest accesses round down, possibly before object(k).
-                    // The word boundary below the lowest reachable byte
-                    // covers halfwords too, including forwarded offsets.
-                    // Rounding never moves the upper bound upwards.
-                    let start = k.saturating_add(lo) & !3;
-                    let stop = if hi == OPEN {
-                        OPEN
-                    } else {
-                        k.saturating_add(hi)
-                    };
-                    rounded.extend(span(start, stop));
-                    None
-                })
+            let r = reach(at, reg)
                 .and_then(|(lo, hi)| match hi {
                     OPEN => Some((k + lo, end(k + lo)?)),
                     _ => Some((k + lo, k + hi)),
@@ -790,7 +852,7 @@ fn lent_slots(
     };
     loop {
         let mut lent: BTreeSet<usize> = (0..fr.slots.len())
-            .filter(|j| !rounded.contains(j))
+            .filter(|j| !guest.contains(j))
             .filter(|&j| fr.slots[j].escapes == Kind::Call as u8 && fr.slots[j].lo < 0 && !odd(j))
             .collect();
         for (&k, r) in &bases {
@@ -810,7 +872,7 @@ fn lent_slots(
             }
         }
         if !changed {
-            let mut reached = rounded.clone();
+            let mut reached = guest.clone();
             let mut good_slots = BTreeSet::new();
             for (&k, r) in &bases {
                 match r {
@@ -969,9 +1031,28 @@ pub fn lends(
             borrowed.insert(*f, ok);
         }
     }
-    // A rejected borrower may disappear from the next round's reach
-    // map. Its guest accesses still alias the same frame slots.
-    let mut rounded = BTreeMap::new();
+    // Compute exclusions once, before any iteration drops a borrower.
+    let mut guest = BTreeMap::new();
+    let mut refused = BTreeSet::new();
+    for (&f, fr) in frames {
+        let slots = guest.entry(f).or_insert_with(BTreeSet::new);
+        for (at, args) in &fr.lends {
+            let Some(&(t, _)) = runs.get(&f).and_then(|r| r.passes.get(at)) else {
+                continue;
+            };
+            let sp = fr.calls.get(at).and_then(|c| c.0);
+            for &(reg, k) in args {
+                for (lo, hi) in access_bounds(&runs, t, reg, k, sp) {
+                    refused.insert((f, *at, reg));
+                    for (j, s) in fr.slots.iter().enumerate() {
+                        if !s.saved && s.lo < hi && lo < s.hi.max(s.lo + 1) {
+                            slots.insert(j);
+                        }
+                    }
+                }
+            }
+        }
+    }
     loop {
         let mut changed = false;
         let Some(reach) = reaches(&runs, &mut borrowed) else {
@@ -981,11 +1062,14 @@ pub fn lends(
         for (f, fr) in frames {
             let t_of =
                 |at: &(u32, usize)| runs.get(f).and_then(|r| r.passes.get(at)).map(|(t, _)| *t);
-            let l = lent_slots(fr, rounded.entry(*f).or_default(), |at, reg, base| {
+            let l = lent_slots(fr, &guest[f], |at, reg| {
+                if refused.contains(&(*f, *at, reg)) {
+                    return None;
+                }
                 let t = t_of(at)?;
                 borrowed.get(&t).filter(|m| *m & 1 << reg != 0)?;
                 let bytes = reach.get(&(t, reg)).copied().unwrap_or((0, 0));
-                Some((bytes, aligned(&runs, t, reg, base)))
+                Some(bytes)
             });
             fl.insert(*f, l);
         }
@@ -1182,6 +1266,11 @@ pub fn lends(
             return Lends {
                 borrowed,
                 mixed,
+                guest_slots: guest
+                    .into_iter()
+                    .filter(|(_, js)| !js.is_empty())
+                    .map(|(f, js)| (f, js.into_iter().map(|j| frames[&f].slots[j].lo).collect()))
+                    .collect(),
                 lent,
                 pointers,
                 through,
