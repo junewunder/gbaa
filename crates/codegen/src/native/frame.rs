@@ -8,8 +8,9 @@
 //! - its **slots**: the byte ranges its sp-relative loads and stores reach,
 //!   overlapping ranges merged (`ldm`/`stm` words are an access each);
 //! - for each, whether its **address escapes**, and how ([`Kind`]): passed
-//!   to a callee in a register; read by a callee as a stack argument;
-//!   stored to memory (or to a slot that escapes itself); returned; used
+//!   to a callee in a register or stack parameter; read by a callee as
+//!   a stack argument; stored to memory (or to a slot that escapes
+//!   itself); returned; used
 //!   in arithmetic the run can't follow to a constant offset (an index
 //!   into a local array: where it lands isn't known); or the frame's sp
 //!   lost altogether.
@@ -61,6 +62,7 @@
 //! takes each as a parameter ([`stack_params`], readable/lift-stack-args):
 //! at a call to it, the slots its arguments lie in don't escape by
 //! [`Kind::Args`], so they can be locals, whose values the call passes.
+//! A frame address in such a value still escapes by [`Kind::Call`].
 //!
 //! Which escaping slots only lend their address to callees that borrow it
 //! ([`lend`], `native/lift-stack-arrays`) uses each direct call's exact
@@ -80,7 +82,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// How a slot's address escapes, a bit each in [`Slot::escapes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
-    /// In a register a callee (a call, a tail call, a BIOS call) reads.
+    /// In a register a callee reads or a stack parameter it takes.
     Call = 1,
     /// Read by a callee as a stack argument: the slot is at or above sp at
     /// the call, within the bytes the callee reads above its entry sp.
@@ -194,8 +196,9 @@ pub struct Frame {
     /// `native/lift-stack-arrays` lend ([`lend`]).
     pub lends: BTreeMap<(u32, usize), BTreeSet<(u8, i32)>>,
     /// The frame addresses passed to callees any other way: made by
-    /// arithmetic the run didn't follow, in r4-r11, to a pointer call, a
-    /// tail call or a BIOS call. A slot one of these reaches isn't lent.
+    /// arithmetic the run didn't follow, in r4-r11 or a stack parameter,
+    /// to a pointer call, a tail call or a BIOS call. A slot one of
+    /// these reaches isn't lent.
     pub passed_else: BTreeSet<i32>,
     /// Each call, by its exit's (block, inst index): its sp, if known,
     /// its callee, if known, and whether it is a tail call (or a fall, or
@@ -609,6 +612,7 @@ struct Run<'a, 'e> {
     /// Every function's entry.
     entries: &'a BTreeSet<u32>,
     env: &'e dyn Env,
+    params: &'e StackParams,
     ins: BTreeMap<u32, State>,
     work: Vec<u32>,
     raw: Raw,
@@ -636,6 +640,15 @@ impl Run<'_, '_> {
         for b in v.bases() {
             self.raw.escapes.insert((b, k));
         }
+    }
+
+    /// A word load, including an outgoing stack parameter. If the paths
+    /// disagree on whether the word was written, use all its known stores.
+    fn word(&self, s: &State, o: i32) -> V {
+        s.words
+            .get(&o)
+            .cloned()
+            .unwrap_or_else(|| V::tainted(self.held.get(&o).cloned().unwrap_or_default()))
     }
 
     /// `lend`: the exit of a direct call, which may borrow an exact frame
@@ -710,11 +723,8 @@ impl Run<'_, '_> {
                     match val(addr) {
                         V::Sp(o) => {
                             self.raw.places.insert((key, i), Place::Exact(o, n));
-                            match (n, s.words.get(&o)) {
-                                (4, Some(x)) => x.clone(),
-                                (4, None) => {
-                                    V::tainted(self.held.get(&o).cloned().unwrap_or_default())
-                                }
+                            match n {
+                                4 => self.word(&s, o),
                                 _ => V::Other,
                             }
                         }
@@ -820,6 +830,20 @@ impl Run<'_, '_> {
             Edge::Call { target, ret } => {
                 let lend = target.map(|_| at);
                 self.pass(self.env.params(*target, addr) & 0xfff, s, Kind::Call, lend);
+                // The argument word can stay local, but a pointer it
+                // passes must reach the same bytes the caller accesses.
+                // Only r0-r3 can be proven borrowers by `lend`.
+                if let Some(sp) = Run::sp(s)
+                    && let Some(ps) = target.and_then(|t| self.params.get(&t))
+                {
+                    for &(lo, n) in ps {
+                        if n == 4 {
+                            let v = self.word(s, sp + lo);
+                            self.escape(&v, Kind::Call);
+                            self.raw.passed_else.extend(v.bases());
+                        }
+                    }
+                }
                 // A return site that is no block of this function, where
                 // the callee returns: another function's entry, which the
                 // call returns into, as a tail call after it (the lift's
@@ -882,7 +906,13 @@ fn origin(insts: &[Inst], mut x: ValueId) -> ValueId {
 
 /// One function's run, from `entry` over `blocks`; `entries`, every
 /// function's.
-fn run(entry: u32, blocks: &BTreeMap<u32, FBlock>, entries: &BTreeSet<u32>, env: &dyn Env) -> Raw {
+fn run(
+    entry: u32,
+    blocks: &BTreeMap<u32, FBlock>,
+    entries: &BTreeSet<u32>,
+    env: &dyn Env,
+    params: &StackParams,
+) -> Raw {
     let mut held = BTreeMap::new();
     let (mut switches, mut fresh) = (BTreeSet::new(), BTreeSet::new());
     // Each pass's `holds` only grows, and feeds the next: rerun until it
@@ -892,6 +922,7 @@ fn run(entry: u32, blocks: &BTreeMap<u32, FBlock>, entries: &BTreeSet<u32>, env:
             blocks,
             entries,
             env,
+            params,
             ins: BTreeMap::new(),
             work: Vec::new(),
             raw: Raw::default(),
@@ -1181,7 +1212,7 @@ pub fn frames_with<'a>(
     let entries: BTreeSet<u32> = funcs.iter().map(|(e, _)| *e).collect();
     let raws: Vec<(u32, Raw)> = funcs
         .iter()
-        .map(|(e, bs)| (*e, run(*e, bs, &entries, env)))
+        .map(|(e, bs)| (*e, run(*e, bs, &entries, env, params)))
         .collect();
     let by: BTreeMap<u32, Reads> = raws.iter().map(|(e, r)| (*e, Reads::of(r))).collect();
     let most = Reads::most(&by, |f| env.taken(f));

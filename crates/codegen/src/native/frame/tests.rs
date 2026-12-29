@@ -515,9 +515,46 @@ fn an_address_passed_as_a_stack_argument_escapes() {
     let mut c = B::default();
     let a = c.sp(0);
     c.ld(a);
-    let fs = frames_of(&vec![caller, func(9, vec![(9, c, Edge::Return)])]);
+    let fns = vec![caller, func(9, vec![(9, c, Edge::Return)])];
+    let fs = frames_of(&fns);
     assert_eq!(kinds(&fs[&1], -16), vec![Kind::Args]);
     assert_eq!(kinds(&fs[&1], -12), vec![Kind::Stored]);
+
+    let (_, fs) = frames_params(&fns);
+    assert!(kinds(&fs[&1], -16).is_empty());
+    assert_eq!(kinds(&fs[&1], -12), vec![Kind::Call]);
+    assert!(fs[&1].passed_else.contains(&-12));
+}
+
+#[test]
+fn stack_parameters_pass_the_current_pointer_and_its_whole_object() {
+    let mut b = B::default();
+    b.prologue();
+    let sp = b.sp(-16);
+    b.set(13, sp);
+    let arg = b.sp(4);
+    let old = b.sp(8);
+    let array = b.sp(12);
+    let next = b.sp(16);
+    let k = b.k(7);
+    b.st(old, k);
+    b.st(array, k);
+    b.st(next, k);
+    b.st(arg, old);
+    b.st(arg, array);
+    let mut c = B::default();
+    let a = c.sp(4);
+    c.ld(a);
+    let (_, fs) = frames_params(&vec![
+        func(1, vec![(1, b, call9())]),
+        func(9, vec![(9, c, Edge::Return)]),
+    ]);
+    let f = &fs[&1];
+    assert!(kinds(f, -28).is_empty());
+    assert!(kinds(f, -24).is_empty());
+    assert_eq!(kinds(f, -20), vec![Kind::Call]);
+    assert_eq!(kinds(f, -16), vec![Kind::Call]);
+    assert!(kinds(f, -8).is_empty());
 }
 
 #[test]
