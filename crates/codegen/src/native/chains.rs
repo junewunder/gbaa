@@ -40,9 +40,51 @@ fn branch(t: &Tree, at: usize) -> Option<Branch> {
     Some(Branch { at, yes, no, end })
 }
 
+/// A simple let shadows the name only after its initializer and only
+/// to the end of this block. Resume in the parent for sibling arms.
+fn uses(t: &Tree, name: &str, mut i: usize, end: usize) -> bool {
+    while i < end {
+        if t.starts_stmt(i)
+            && let Some(l) = let_at(t, i)
+            && t.word(l.name) == Some(name)
+            && l.end < end
+            && let Some(close) = t.block[i].and_then(|a| t.close(a))
+        {
+            if uses(t, name, l.eq + 1, l.end) {
+                return true;
+            }
+            i = close + 1;
+        } else {
+            if t.word(i) == Some(name) && t.local_at(i) {
+                return true;
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Inspect the rendered continuation so nested guards that have released
+/// a local count, while locals still behind braces do not.
+fn needs_scope(t: &Tree, after: usize, released: &str) -> bool {
+    if after >= t.toks.len() || t.punct(after, b'}') || !released.contains("let ") {
+        return false;
+    }
+    let Some(body) = Tree::new(released) else {
+        return true;
+    };
+    let end = t.block[after]
+        .and_then(|a| t.close(a))
+        .unwrap_or(t.toks.len());
+    (0..body.toks.len()).any(|i| {
+        body.block[i].is_none()
+            && body.word(i) == Some("let")
+            && let_at(&body, i).is_none_or(|l| uses(t, body.word(l.name).unwrap(), after, end))
+    })
+}
+
 /// Only short computations feeding the test. Bindings must die there.
-/// Preserve their order and keep guest pc markers on their own lines
-/// so the build can restore them on exactly the path that ran them.
+/// Preserve their order and keep guest pc markers on the miss path.
 fn nested(t: &Tree, arm: usize) -> Option<Branch> {
     let end = t.close(arm)?;
     let mut i = arm + 1;
@@ -70,8 +112,7 @@ fn nested(t: &Tree, arm: usize) -> Option<Branch> {
         return None;
     }
     for (name, last) in names {
-        let uses = |j| t.word(j) == Some(name);
-        if !(last + 1..b.yes).any(uses) || (b.yes..end).any(uses) {
+        if !uses(t, name, last + 1, b.yes) || uses(t, name, b.yes, end) {
             return None;
         }
     }
@@ -108,7 +149,25 @@ fn print_if(t: &Tree, b: Branch, prep: Option<&str>, out: &mut String) {
     let test = t.text[t.span(b.at).1..t.span(yes).0].trim();
     out.push_str("if ");
     let setup = prep.unwrap_or("").trim();
-    if !setup.is_empty() {
+    // With only notes and markers the stripped condition is a bare
+    // test. pc_marks restores the inline prefix before evaluating it.
+    let trivia = setup
+        .lines()
+        .map(str::trim)
+        .all(|l| l.is_empty() || joins::is_comment(l) || joins::is_pc(l));
+    let mut markers = setup
+        .lines()
+        .map(str::trim)
+        .filter(|l| joins::is_pc(l))
+        .peekable();
+    let inline = trivia && markers.peek().is_some();
+    if inline {
+        out.push_str("{ ");
+        for marker in markers {
+            out.push_str(marker);
+            out.push(' ');
+        }
+    } else if !trivia {
         out.push_str("{\n");
         out.push_str(setup);
         out.push('\n');
@@ -119,25 +178,31 @@ fn print_if(t: &Tree, b: Branch, prep: Option<&str>, out: &mut String) {
     } else {
         out.push_str(test);
     }
-    if !setup.is_empty() {
+    if inline {
+        out.push_str(" }");
+    } else if !trivia {
         out.push_str("\n}");
     }
     out.push_str(" {");
+    if trivia {
+        for note in setup
+            .lines()
+            .map(str::trim)
+            .filter(|l| joins::is_comment(l))
+        {
+            out.push('\n');
+            out.push_str(note);
+        }
+    }
     body(t, yes, out);
     out.push('}');
     let Some(other) = no else { return };
     let end = t.close(other).unwrap();
     if guard {
-        // Include nested locals since a guard inside this arm may
-        // release them too. At the end of a block their scope ends
-        // here anyway.
-        let scoped =
-            !t.punct(b.end + 1, b'}') && (other + 1..end).any(|i| t.word(i) == Some("let"));
-        if scoped {
-            out.push_str("\n{");
-        }
+        let start = out.len();
         body(t, other, out);
-        if scoped {
+        if needs_scope(t, b.end + 1, &out[start..]) {
+            out.insert_str(start, "\n{");
             out.push('}');
         } else {
             out.truncate(out.trim_end().len());
@@ -251,6 +316,63 @@ mod tests {
         assert_eq!(
             apply("loop {\nif a {\nlet x = f();\nuse_it(x);\n} else {\nbreak;\n}\ng(x);\n}"),
             "loop {\nif !(a) {\nbreak;\n}\n{\nlet x = f();\nuse_it(x);\n}\ng(x);\n}"
+        );
+    }
+
+    #[test]
+    fn repeated_test_names_shadow_only_in_their_block() {
+        let input = "{\nlet v = a;\nif v {\nlet v = b;\nif v {\nlet v = c;\nif v {\nthird();\n}\n} else {\nsecond();\n}\n} else {\nfirst();\n}\n}";
+        assert_eq!(
+            apply(input),
+            "{\nlet v = a;\nif !(v) {\nfirst();\n} else if {\nlet v = b;\n!(v)\n} {\nsecond();\n} else if {\nlet v = c;\nv\n} {\nthird();\n}\n}"
+        );
+        for (init, sibling) in [("f(v)", "other()"), ("c", "other(v)")] {
+            let input = format!(
+                "{{\nif a {{\nfirst();\n}} else {{\nlet v = b;\nif v {{\nlet v = {init};\nf(v);\n}} else {{\n{sibling};\n}}\n}}\n}}"
+            );
+            assert_eq!(apply(&input), input);
+        }
+    }
+
+    #[test]
+    fn notes_and_markers_leave_a_plain_test() {
+        for prep in [
+            "// src/file.c:1\n",
+            "pc(0x08000004);\n",
+            "pc(0x08000004);\n// src/file.c:1\npc(0x08000008);\n",
+        ] {
+            let input =
+                format!("{{\nif a {{\nfirst();\n}} else {{\n{prep}if b {{\nsecond();\n}}\n}}\n}}");
+            let printed = super::super::indent::reindent(&apply(&input));
+            let (plain, marks) = pc_marks::strip(&printed);
+            assert!(plain.contains("} else if b {"), "{plain}");
+            assert_eq!(plain.contains("// src/file.c:1"), prep.contains("//"));
+            assert_eq!(marks.len(), prep.matches("pc(").count());
+            if !marks.is_empty() {
+                assert!(printed.contains("} else if { pc(0x08000004);"));
+            }
+            assert_eq!(pc_marks::restore(&plain, &marks), printed);
+        }
+    }
+
+    #[test]
+    fn only_exposed_bindings_used_later_need_scope() {
+        let head = "{\nif a {\nreturn;\n}";
+        for (rest, after) in [
+            ("let x = f();", "return;"),
+            ("if b {\nlet x = f();\n}", "g(x);"),
+            ("let x = f();", "let x = h();\ng(x);"),
+        ] {
+            assert_eq!(
+                apply(&format!("{head} else {{\n{rest}\n}}\n{after}\n}}")),
+                format!("{head}\n{rest}\n{after}\n}}")
+            );
+        }
+        assert_eq!(
+            apply(&format!(
+                "{head} else {{\nif b {{\nreturn;\n}} else {{\nlet x = f();\n}}\n}}\ng(x);\n}}"
+            )),
+            format!("{head}\n{{\nif b {{\nreturn;\n}}\nlet x = f();\n}}\ng(x);\n}}")
         );
     }
 }
