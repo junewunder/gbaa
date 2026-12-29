@@ -270,12 +270,13 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// As it was compiled in, links and all: the factory builds a lane's tree
+/// by a path that outlasts the tree's own.
 fn crates_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates/")
-        .canonicalize()
-        .expect("crates/ exists")
+        .to_path_buf()
 }
 
 fn main() -> ExitCode {

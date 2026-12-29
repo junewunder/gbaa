@@ -172,7 +172,9 @@ fn fingerprint(games_toml: &str, tree: &Path, a: &Args) -> Result<String, Stop> 
         if name.as_encoded_bytes().starts_with(b"GBAA_")
             && !matches!(
                 name.to_str(),
-                Some("GBAA_LIFT_STATE" | "GBAA_LIFT_WRAPPER" | "GBAA_LIFT_TIMINGS")
+                Some(
+                    "GBAA_LIFT_STATE" | "GBAA_LIFT_WRAPPER" | "GBAA_LIFT_TIMINGS" | "GBAA_BUILT_BY"
+                )
             )
         {
             parts.push(name.into_encoded_bytes());
@@ -209,12 +211,24 @@ fn store(cache: &Path, commit: &str, fp: &str, summary: &str) -> Result<(), Stri
 /// scope caps it, or off Linux). Gives the summary's text.
 fn measure(tree: &Path, out: &Path, a: &Args) -> Result<String, Stop> {
     let _ = fs::remove_dir_all(out);
-    let built = Command::new(tree.join("scripts/build-lock"))
+    let mut build = Command::new(tree.join("scripts/build-lock"));
+    build
         .current_dir(tree)
         .env("CARGO_BUILD_JOBS", "6")
+        .arg("cargo");
+    // As the harness's own builds of this tree, or each undoes the other's.
+    let built_by = std::env::var_os("GBAA_BUILT_BY")
+        .map(PathBuf::from)
+        .filter(|path| path != tree && fs::canonicalize(path).ok() == fs::canonicalize(tree).ok());
+    if let Some(path) = &built_by {
+        build.arg("--config").arg(path.join(".cargo/config.toml"));
+    }
+    build
+        .arg("build")
+        .arg("--manifest-path")
+        .arg(built_by.as_deref().unwrap_or(tree).join("Cargo.toml"));
+    let built = build
         .args([
-            "cargo",
-            "build",
             "-q",
             "--release",
             "-p",
