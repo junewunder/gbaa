@@ -16,6 +16,7 @@
 //! BIOS calls write memory without an instruction, so `--writes` says when
 //! a change had no writer it could see.
 
+mod bench;
 mod book;
 mod compare;
 mod expr;
@@ -33,6 +34,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage: gbaa-play COMMAND ...
 
+  check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
   games                        the games and their starts
   start NAME GAME [START]      a new playthrough, from reset or a start
   go NAME [--from STEP] [--keys KEYS] [--until CONDITION] [--max FRAMES] ASK...
@@ -133,6 +135,9 @@ fn run(mut args: Vec<String>) -> Result<String, String> {
     }
     const ASKS: [&str; 4] = ["look", "watch", "writes", "calls"];
     let command = args.remove(0);
+    if command == "check-mod" {
+        return bench::run(&args);
+    }
     let flags: Vec<&str> = match command.as_str() {
         "games" | "start" | "log" => vec![],
         "go" => [&ASKS[..], &["from", "keys", "until", "max"]].concat(),

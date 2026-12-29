@@ -23,7 +23,7 @@ pub struct Place {
     /// Its C type, qualifiers dropped.
     pub ty: String,
     pub size: u32,
-    bits: Option<(u32, u32)>,
+    pub(crate) bits: Option<(u32, u32)>,
     /// The type and field it is, or the global: what its value names go by.
     owner: Option<(String, String)>,
     global: Option<String>,
@@ -395,7 +395,7 @@ pub fn unknown(map: &SourceMap, name: &str) -> String {
 #[derive(Clone, Debug)]
 pub struct Condition {
     pub text: String,
-    left: String,
+    pub(crate) left: String,
     op: Op,
     right: u32,
 }

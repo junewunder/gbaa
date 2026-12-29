@@ -80,10 +80,15 @@ pub fn state(game: &mut Game) -> Vec<u8> {
 /// A picture's hash as `--hash` prints it: FNV-1a 64 over each pixel's two
 /// little-endian bytes (desktop's `frame_hash`; that crate builds SDL).
 pub fn hash(frame: &[u16]) -> u64 {
+    extend_hash(0xcbf2_9ce4_8422_2325, frame)
+}
+
+/// Continue the hash over another picture in a sequence.
+pub fn extend_hash(seed: u64, frame: &[u16]) -> u64 {
     frame
         .iter()
         .flat_map(|pixel| pixel.to_le_bytes())
-        .fold(0xcbf2_9ce4_8422_2325, |h, byte| {
+        .fold(seed, |h, byte| {
             (h ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
         })
 }

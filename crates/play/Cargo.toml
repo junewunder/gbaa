@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 armv4t = { path = "../armv4t" }
+disc-check = { path = "../disc-check" }
 # The source maps: names, struct layouts, value names, the text table.
 codegen = { path = "../codegen" }
 netplay = { path = "../netplay" }
