@@ -1242,12 +1242,21 @@ fn frames_with_sets(
     if !sets.is_empty() {
         loop {
             let before = private.len();
-            for (e, r) in &raws {
-                if !replaced.contains(e)
+            for ((e, r), (_, blocks)) in raws.iter().zip(funcs) {
+                if blocks.contains_key(e)
+                    && !replaced.contains(e)
                     && !r.lost
                     && r.switches.is_empty()
                     && r.fresh.is_empty()
-                    && by[e] == Reads::default()
+                    // Even a negative base could be indexed into the
+                    // caller. Require exact accesses wholly below entry
+                    // sp and no escaped frame addresses.
+                    && r.escapes.is_empty()
+                    && r.places.values().all(|p| match p {
+                        Place::Exact(o, n) => *o <= -(*n as i32),
+                        Place::Through(_) => false,
+                        Place::Elsewhere => true,
+                    })
                     && r.calls.values().all(|&(sp, target, tail)| {
                         !tail
                             && sp.is_some_and(|o| o <= 0)

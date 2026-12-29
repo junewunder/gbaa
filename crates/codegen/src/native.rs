@@ -8113,13 +8113,6 @@ impl FnPrinter<'_, '_> {
             .iter()
             .map(|k| &self.f.blocks[k].block.insts[..])
             .collect();
-        if self.needs_bank() {
-            for (sites, exits) in banks.iter_mut().zip(&xs) {
-                for x in exits {
-                    sites[x.index] = x.idle != Idle::No;
-                }
-            }
-        }
         let redundant = banks::redundant(&insts, &banks, |b, i| {
             let Some(x) = xs[b].iter().find(|x| x.index == i) else {
                 return Vec::new();
@@ -14401,11 +14394,12 @@ impl FnPrinter<'_, '_> {
                     0x01 => "register_ram_reset(g, r0);".to_string(),
                     // `Stop` is a halt, as in the play build.
                     0x02 | 0x03 => {
-                        if self.needs_bank() {
+                        if self.needs_bank() && !held {
                             self.soft.bank_sp_calls += 1;
                             "bank_sp(g, r13); hw::halt(g)?;".to_string()
                         } else {
-                            self.soft.banks_frameless += 1;
+                            self.soft.banks_left_out += u64::from(self.needs_bank());
+                            self.soft.banks_frameless += u64::from(!self.needs_bank());
                             "hw::halt(g)?;".to_string()
                         }
                     }
