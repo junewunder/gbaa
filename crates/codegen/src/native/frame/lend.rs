@@ -652,15 +652,50 @@ struct FrameLends {
     objects: Vec<(i32, i32)>,
 }
 
+/// A host slice does not round an address down like a guest bus
+/// access. Check each use, including forwarded pointers. Only the low
+/// two bits matter, so a cycle visits each parameter at most four times.
+fn aligned(runs: &BTreeMap<u32, FnRun>, t: u32, reg: u8, base: i32) -> bool {
+    let mut work = vec![(t, reg, base & 3)];
+    let mut seen = BTreeSet::new();
+    while let Some((f, p, b)) = work.pop() {
+        if !seen.insert((f, p, b)) {
+            continue;
+        }
+        let Some(run) = runs.get(&f) else {
+            return false;
+        };
+        for (at, &(r, k, n)) in &run.through {
+            // The index is a byte offset of unknown alignment.
+            if r == p
+                && n > 1
+                && (run.index.contains_key(at) || b.wrapping_add(k).rem_euclid(n as i32) != 0)
+            {
+                return false;
+            }
+        }
+        for (callee, args) in run.passes.values() {
+            for &(r, w) in args {
+                if let W::Arg(q, k) = w
+                    && q == p
+                {
+                    work.push((*callee, r, b.wrapping_add(k) & 3));
+                }
+            }
+        }
+    }
+    true
+}
+
 /// The slots of `fr` lent, given what each of its calls' r0-r3 borrows
-/// reach (`reach(exit, register)`, the bytes from the address passed;
+/// reach (`reach(exit, register, base)`, the bytes from the address passed;
 /// `None` if it isn't a borrowed parameter). A slot is lent when it
 /// escapes by calls alone, lies below the entry sp, some lent address
 /// reaches it and no other passed address may: an address passed any
 /// other way reaches up to the saved registers, as the frame takes any
 /// escape's object ([`super::resolve`]); a lent one only the bytes its
 /// borrowers reach.
-fn lent_slots(fr: &Frame, reach: &dyn Fn(&At, u8) -> Option<Span>) -> FrameLends {
+fn lent_slots(fr: &Frame, reach: &dyn Fn(&At, u8, i32) -> Option<Span>) -> FrameLends {
     if fr.lost {
         return FrameLends::default();
     }
@@ -709,7 +744,7 @@ fn lent_slots(fr: &Frame, reach: &dyn Fn(&At, u8) -> Option<Span>) -> FrameLends
     };
     for (at, ps) in &fr.lends {
         for &(reg, k) in ps {
-            let r = reach(at, reg)
+            let r = reach(at, reg, k)
                 .and_then(|(lo, hi)| match hi {
                     OPEN => Some((k + lo, end(k + lo)?)),
                     _ => Some((k + lo, k + hi)),
@@ -830,13 +865,12 @@ fn reaches(
                         continue;
                     };
                     let (lo, hi) = (lo + k, if hi == OPEN { OPEN } else { hi + k });
-                    let e = out.entry((*f, p)).or_insert_with(|| {
-                        changed = true;
-                        (lo, hi)
-                    });
-                    let new = (e.0.min(lo), e.1.max(hi));
-                    if new != *e {
-                        *e = new;
+                    // A first insertion on the last round must also
+                    // remove a candidate before the caller retries.
+                    let old = out.get(&(*f, p)).copied();
+                    let new = old.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi)));
+                    if old != Some(new) {
+                        out.insert((*f, p), new);
                         if round == 63 {
                             expanding.push((*f, p));
                         }
@@ -922,9 +956,12 @@ pub fn lends(
         for (f, fr) in frames {
             let t_of =
                 |at: &(u32, usize)| runs.get(f).and_then(|r| r.passes.get(at)).map(|(t, _)| *t);
-            let l = lent_slots(fr, &|at, reg| {
+            let l = lent_slots(fr, &|at, reg, base| {
                 let t = t_of(at)?;
                 borrowed.get(&t).filter(|m| *m & 1 << reg != 0)?;
+                if !aligned(&runs, t, reg, base) {
+                    return None;
+                }
                 Some(reach.get(&(t, reg)).copied().unwrap_or((0, 0)))
             });
             fl.insert(*f, l);
@@ -1200,4 +1237,28 @@ pub fn of_code(
         skip,
     };
     lends(&fs, frames, stack, &env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_reach_on_last_round_still_makes_progress() {
+        let mut runs = BTreeMap::new();
+        let mut borrowed = BTreeMap::new();
+        for f in 0..=64 {
+            let mut run = FnRun::default();
+            if f == 64 {
+                run.reach.insert(0, (0, 4));
+            } else {
+                run.passes.insert((f, 0), (f + 1, vec![(0, W::Arg(0, 0))]));
+            }
+            runs.insert(f, run);
+            borrowed.insert(f, 1);
+        }
+        assert!(reaches(&runs, &mut borrowed).is_none());
+        assert!(!borrowed.contains_key(&0));
+        assert_eq!(reaches(&runs, &mut borrowed).unwrap()[&(1, 0)], (0, 4));
+    }
 }

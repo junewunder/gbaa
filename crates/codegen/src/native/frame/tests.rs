@@ -1350,7 +1350,21 @@ fn an_access_at_an_index_reaches_to_the_saved_registers() {
     let i = c.ld(g);
     let q = c.add(p, i);
     let five = c.k(5);
+    // An arbitrary byte index is safe for a byte, not a word.
     c.st(q, five);
+    assert!(
+        lends_of(&lender(B {
+            insts: c.insts.clone()
+        }))
+        .lent
+        .is_empty()
+    );
+    c.insts.pop();
+    c.op(Op::Store {
+        width: Width::Byte,
+        addr: q,
+        value: five,
+    });
     let l = lends_of(&lender(c));
     assert_eq!(l.borrowed, BTreeMap::from([(2, 1)]));
     assert_eq!(l.index[&2].values().copied().collect::<Vec<_>>(), vec![i.0]);
@@ -1575,4 +1589,56 @@ fn a_typed_lent_local_passes_on_as_what_its_pointer_points_at() {
     let t = typed_of(&typed_lender(Some(2)), "u32");
     assert_eq!(t.untyped, 1);
     assert!(t.params.is_empty());
+}
+
+#[test]
+fn a_misaligned_word_store_cannot_borrow_even_through_a_forwarder() {
+    for (forward, offset, ok) in [(0, 1, false), (1, 0, false), (1, 3, true)] {
+        let mut c = B::default();
+        let p = c.get(0);
+        let k = c.k(forward);
+        let q = c.add(p, k);
+        c.set(0, q);
+        let mut d = B::default();
+        let p = d.get(0);
+        let k = d.k(offset);
+        let q = d.add(p, k);
+        let value = d.k(7);
+        d.st(q, value);
+        let mut fns = lender(B::default());
+        fns[1] = func(
+            2,
+            vec![
+                (
+                    2,
+                    c,
+                    Edge::Call {
+                        target: Some(3),
+                        ret: 4,
+                    },
+                ),
+                (4, B::default(), Edge::Return),
+            ],
+        );
+        fns.push(func(3, vec![(3, d, Edge::Return)]));
+        let mut global = B::default();
+        let g = global.k(0x0300_0000);
+        global.set(0, g);
+        fns.push(func(
+            5,
+            vec![
+                (
+                    5,
+                    global,
+                    Edge::Call {
+                        target: Some(2),
+                        ret: 6,
+                    },
+                ),
+                (6, B::default(), Edge::Return),
+            ],
+        ));
+        let l = lends_of(&fns);
+        assert_eq!(l.lent.contains_key(&1), ok);
+    }
 }

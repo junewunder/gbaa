@@ -6252,6 +6252,25 @@ fn is_bit(op: &Op) -> bool {
     crate::print::is_bit(op)
 }
 
+/// Borrow an untyped object's bytes once per call, even if several
+/// arguments point into it. Specify the type when all uses call `at`.
+fn shared_lent(
+    bindings: &mut BTreeMap<i32, String>,
+    l: Local,
+    offset: i32,
+    init: impl FnOnce() -> String,
+) -> String {
+    let name = format!("q_{}", l.name());
+    bindings
+        .entry(l.lo)
+        .or_insert_with(|| format!("let {name}: Lent<'_> = {}; ", init()));
+    if offset == l.lo {
+        name
+    } else {
+        format!("{name}.at({})", off_text(offset - l.lo))
+    }
+}
+
 impl FnPrinter<'_, '_> {
     /// The registers each block starts with a constant in, over the
     /// edges between its blocks its exits print ([`FnPrinter::jumps`]).
@@ -12834,7 +12853,7 @@ impl FnPrinter<'_, '_> {
                 format!("f_{k:08x}(g, r13, [{four}])"),
             ),
             Some(c) => {
-                let (lent, q) = self.lent_args(k);
+                let (lent, shared) = self.lent_args(k);
                 let args: String = shape::regs(c.params)
                     .map(|r| match lent.iter().find(|(x, _)| *x == r) {
                         Some((_, e)) => format!(", {e}"),
@@ -12846,10 +12865,10 @@ impl FnPrinter<'_, '_> {
                     .collect();
                 let (lets, st) = self.stack_args(k);
                 let call = format!("f_{k:08x}(g, r13{args}{st})");
-                let call = match (q, lets.is_empty()) {
-                    (Some(q), _) => format!("{{ let q = {q}; {lets}{call} }}"),
-                    (None, false) => format!("{{ {lets}{call} }}"),
-                    (None, true) => call,
+                let call = if shared.is_empty() && lets.is_empty() {
+                    call
+                } else {
+                    format!("{{ {shared}{lets}{call} }}")
                 };
                 (lhs(c.results), call)
             }
@@ -12861,15 +12880,15 @@ impl FnPrinter<'_, '_> {
     /// frame (`Lent::of(&mut lN, offset)`, with `--shadow-locals` its
     /// guest address too), or this function's borrowed parameter plus a
     /// constant (`pN.at(k)`). An object passed in two registers is one
-    /// borrow, `q`, given second: its `Lent` at its start. The object
+    /// borrow. The second result declares one binding per shared object. The object
     /// is the one holding the bytes callee `k`'s parameter reaches from
     /// the address, which needn't hold the address itself (a struct
     /// whose callee reads only a field past its start: the `Lent` is
     /// then at a negative offset); one reaching nothing gets
     /// `Lent::NONE`.
-    fn lent_args(&self, k: u32) -> (Vec<(usize, String)>, Option<String>) {
+    fn lent_args(&self, k: u32) -> (Vec<(usize, String)>, String) {
         let Some(i) = self.exit_i else {
-            return (Vec::new(), None);
+            return (Vec::new(), String::new());
         };
         let at = (self.cur, i);
         let mut out = Vec::new();
@@ -12888,7 +12907,7 @@ impl FnPrinter<'_, '_> {
                 out.push((r as usize, e));
             }
         }
-        let mut q = None;
+        let mut shared = BTreeMap::new();
         let lent = self
             .lends
             .lent_passes
@@ -12917,26 +12936,14 @@ impl FnPrinter<'_, '_> {
             let e = match local(r, o) {
                 // A typed one lends by `&self`: no borrow to share.
                 Some(l) if self.typed_local(&l).is_some() => self.lent_of(&l, o - l.lo),
-                Some(l) if twice(&l) => {
-                    assert!(
-                        q.as_ref().is_none_or(|(x, _)| *x == l.lo),
-                        "{:#010x}: two objects each lent twice in one call",
-                        self.f.entry
-                    );
-                    q = Some((l.lo, self.lent_of(&l, 0)));
-                    if o == l.lo {
-                        "q".to_string()
-                    } else {
-                        format!("q.at({})", off_text(o - l.lo))
-                    }
-                }
+                Some(l) if twice(&l) => shared_lent(&mut shared, l, o, || self.lent_of(&l, 0)),
                 Some(l) => self.lent_of(&l, o - l.lo),
                 // Its borrowers reach nothing of the frame.
                 None => "Lent::NONE".to_string(),
             };
             out.push((r as usize, e));
         }
-        (out, q.map(|(_, e)| e))
+        (out, shared.into_values().collect())
     }
 
     /// The registers r0-r3 (bit `n` for rN) the call at exit `i` of
@@ -16449,6 +16456,26 @@ fn counter_arith(body: &str, reg: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_repeated_arguments_share_only_their_own_object() {
+        let mut bindings = BTreeMap::new();
+        let args = [-8, -8, -4, -4].map(|lo| {
+            let l = Local {
+                lo,
+                len: 4,
+                word: false,
+                lent: true,
+            };
+            shared_lent(&mut bindings, l, lo, || {
+                format!("Lent::of(&mut {}, 0)", l.name())
+            })
+        });
+        assert_eq!(args, ["q_l8", "q_l8", "q_l4", "q_l4"]);
+        assert_eq!(bindings.len(), 2);
+        assert!(bindings[&-8].contains("q_l8: Lent<'_> = Lent::of(&mut l8, 0)"));
+        assert!(bindings[&-4].contains("q_l4: Lent<'_> = Lent::of(&mut l4, 0)"));
+    }
 
     #[test]
     fn batch_counts_add_and_diagnostics_stay_in_print_order() {

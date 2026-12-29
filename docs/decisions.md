@@ -626,3 +626,14 @@ Keeping that arithmetic in one place leaves each read as `table[i]`.
 The measured `lines_prelude` is 1535, raising its bar from 1524 for
 the agbcc and GCC builds of c-bits, c-loops and c-switch, and the agbcc
 build of c-list. The other programs keep their existing bars.
+
+### Borrowing locals alongside guest pointers (2026-12-29)
+
+A direct callee can take a stack local from one caller and a guest
+address from another. The generated `Lent` keeps local bytes in cells
+and dispatches guest reads and writes through the game's bus. Typed
+locals share the cell accessors without needing a game reference.
+
+These accessors add 35 lines to the common prelude. The `lines_prelude`
+bars in `crates/codegen/lift-check.toml` rise from 1523 to 1558, from
+1524 to 1559 and from 1535 to 1570.
