@@ -124,6 +124,43 @@ The most recent build, lift log and failure picture are under
 use `rom PATH.gba` (with its sibling ELF) or `native-bin PATH` (a binary
 built by this checker) in place of the side and attempt.
 
+## Comparing the unmodified lift
+
+`compare-lift` is a diagnostic outside the merge gate. Start with the
+unmodified guest-layout crate from `gbaa-lift` for Emerald. The first
+command builds a copy with the benchmark host and runs every case.
+The second reuses that binary for selected cases. Regenerate the stock
+crate and rebuild after a change to the lifter.
+
+```
+target/release/gbaa-play compare-lift --base out/lift-emerald
+target/release/gbaa-play compare-lift --bin target/recompiled/release/gbaa-native-compare --look grass escape
+```
+
+The reference runs the original cartridge in play's interpreter with
+native timing and the ROM's spin list, as in the `--timing native --interp`
+pass of `route-check --native`. Frame 1 is the first VBlank from reset.
+Both machines receive the same save, keys and named RAM edits. The ROM
+decides when an `until` ends and checks the route's `expect` conditions.
+The comparison allows no frame drift or pixel tolerance. A native stop
+ends comparison for that case. The ROM finishes the script so the
+destination can still be checked.
+
+The private `mods/emerald/bench/compare.toml` supplies the cases. Each
+starts at a named play save, runs the shared steps in `before` in order,
+then its own steps. A step applies `set` before the first frame of
+`keys`. A string value names a function or data symbol. With `until`,
+the step tests after each frame and waits up to `max` additional frames
+(default 600) with no keys held.
+
+The command returns nonzero after all cases if any picture differed,
+the lift stopped or a route failed. It counts all differing frames and
+reports the first three consecutive stretches per case under
+`out/compare-lift/CASE/`. Each sheet shows the lift, ROM and changed pixels
+in red. `side-N.png` shows the first differing frame N and `peak-K.png`
+the largest difference in stretch K. `native.log` holds native diagnostics.
+`--look` adds `route.png` with the ROM at the end of each step.
+
 ## Running it
 
 - One model for both sides, three tries for each mod and side: 90 sessions.
