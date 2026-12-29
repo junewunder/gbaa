@@ -688,14 +688,18 @@ fn aligned(runs: &BTreeMap<u32, FnRun>, t: u32, reg: u8, base: i32) -> bool {
 }
 
 /// The slots of `fr` lent, given what each of its calls' r0-r3 borrows
-/// reach (`reach(exit, register, base)`, the bytes from the address passed;
+/// reach (`reach(exit, register, base)`, the bytes and whether aligned;
 /// `None` if it isn't a borrowed parameter). A slot is lent when it
 /// escapes by calls alone, lies below the entry sp, some lent address
 /// reaches it and no other passed address may: an address passed any
 /// other way reaches up to the saved registers, as the frame takes any
 /// escape's object ([`super::resolve`]); a lent one only the bytes its
 /// borrowers reach.
-fn lent_slots(fr: &Frame, reach: &dyn Fn(&At, u8, i32) -> Option<Span>) -> FrameLends {
+fn lent_slots(
+    fr: &Frame,
+    rounded: &mut BTreeSet<usize>,
+    reach: impl Fn(&At, u8, i32) -> Option<(Span, bool)>,
+) -> FrameLends {
     if fr.lost {
         return FrameLends::default();
     }
@@ -745,6 +749,23 @@ fn lent_slots(fr: &Frame, reach: &dyn Fn(&At, u8, i32) -> Option<Span>) -> Frame
     for (at, ps) in &fr.lends {
         for &(reg, k) in ps {
             let r = reach(at, reg, k)
+                .and_then(|((lo, hi), aligned)| {
+                    if aligned {
+                        return Some((lo, hi));
+                    }
+                    // Guest accesses round down, possibly before object(k).
+                    // The word boundary below the lowest reachable byte
+                    // covers halfwords too, including forwarded offsets.
+                    // Rounding never moves the upper bound upwards.
+                    let start = k.saturating_add(lo) & !3;
+                    let stop = if hi == OPEN {
+                        OPEN
+                    } else {
+                        k.saturating_add(hi)
+                    };
+                    rounded.extend(span(start, stop));
+                    None
+                })
                 .and_then(|(lo, hi)| match hi {
                     OPEN => Some((k + lo, end(k + lo)?)),
                     _ => Some((k + lo, k + hi)),
@@ -769,6 +790,7 @@ fn lent_slots(fr: &Frame, reach: &dyn Fn(&At, u8, i32) -> Option<Span>) -> Frame
     };
     loop {
         let mut lent: BTreeSet<usize> = (0..fr.slots.len())
+            .filter(|j| !rounded.contains(j))
             .filter(|&j| fr.slots[j].escapes == Kind::Call as u8 && fr.slots[j].lo < 0 && !odd(j))
             .collect();
         for (&k, r) in &bases {
@@ -788,7 +810,7 @@ fn lent_slots(fr: &Frame, reach: &dyn Fn(&At, u8, i32) -> Option<Span>) -> Frame
             }
         }
         if !changed {
-            let mut reached = BTreeSet::new();
+            let mut reached = rounded.clone();
             let mut good_slots = BTreeSet::new();
             for (&k, r) in &bases {
                 match r {
@@ -947,6 +969,9 @@ pub fn lends(
             borrowed.insert(*f, ok);
         }
     }
+    // A rejected borrower may disappear from the next round's reach
+    // map. Its guest accesses still alias the same frame slots.
+    let mut rounded = BTreeMap::new();
     loop {
         let mut changed = false;
         let Some(reach) = reaches(&runs, &mut borrowed) else {
@@ -956,13 +981,11 @@ pub fn lends(
         for (f, fr) in frames {
             let t_of =
                 |at: &(u32, usize)| runs.get(f).and_then(|r| r.passes.get(at)).map(|(t, _)| *t);
-            let l = lent_slots(fr, &|at, reg, base| {
+            let l = lent_slots(fr, rounded.entry(*f).or_default(), |at, reg, base| {
                 let t = t_of(at)?;
                 borrowed.get(&t).filter(|m| *m & 1 << reg != 0)?;
-                if !aligned(&runs, t, reg, base) {
-                    return None;
-                }
-                Some(reach.get(&(t, reg)).copied().unwrap_or((0, 0)))
+                let bytes = reach.get(&(t, reg)).copied().unwrap_or((0, 0));
+                Some((bytes, aligned(&runs, t, reg, base)))
             });
             fl.insert(*f, l);
         }

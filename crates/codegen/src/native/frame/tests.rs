@@ -1110,13 +1110,13 @@ fn a_spill_slot_reused_holds_only_what_was_last_stored() {
     assert_eq!(s[&1] & SP, 0, "{s:x?}");
 }
 
-/// `native/lift-stack-arrays`: every function takes r0 (known), takes
+/// Every function takes the same argument registers, takes
 /// none of r4-r11, and no caller reads a result.
-struct LendR0;
+struct LendRegs(u8);
 
-impl lend::LendEnv for LendR0 {
+impl lend::LendEnv for LendRegs {
     fn params(&self, _: u32) -> (u8, bool) {
-        (1, true)
+        (self.0, true)
     }
     fn takes(&self, _: u32) -> u16 {
         0
@@ -1130,6 +1130,10 @@ impl lend::LendEnv for LendR0 {
 }
 
 fn lends_of(fns: &Fns) -> lend::Lends {
+    lends_with_regs(fns, 1)
+}
+
+fn lends_with_regs(fns: &Fns, mask: u8) -> lend::Lends {
     let fs: Vec<(u32, BTreeMap<u32, FBlock>)> = fns
         .iter()
         .map(|(e, bs)| {
@@ -1149,7 +1153,7 @@ fn lends_of(fns: &Fns) -> lend::Lends {
         })
         .collect();
     let (stack, frames) = frames_params(fns);
-    lend::lends(&fs, &frames, &stack, &LendR0)
+    lend::lends(&fs, &frames, &stack, &LendRegs(mask))
 }
 
 /// Function 1 writes its local at -16, passes its address in r0 to `2`,
@@ -1666,4 +1670,64 @@ fn recursive_forwarding_needs_a_local_caller() {
     assert_eq!(lends_of(&fns).borrowed.get(&2), Some(&1));
     fns.remove(0);
     assert!(lends_of(&fns).borrowed.is_empty());
+}
+
+#[test]
+fn rounded_guest_store_keeps_the_preceding_byte_in_memory() {
+    // A word store at -7 also writes -8. At -3 it cannot touch -8.
+    for (offset, can_lend) in [(1, false), (5, true)] {
+        let mut a = B::default();
+        let sp = a.sp(-8);
+        a.set(13, sp);
+        let byte = a.sp(0);
+        let word = a.sp(offset);
+        let zero = a.k(0);
+        for addr in [byte, word] {
+            a.op(Op::Store {
+                width: Width::Byte,
+                addr,
+                value: zero,
+            });
+        }
+        a.set(0, byte);
+        a.set(1, word);
+        let mut b = B::default();
+        let p = b.get(1);
+        let one = b.k(1);
+        b.st(p, one);
+        let addr = b.get(0);
+        b.op(Op::Load {
+            width: Width::Byte,
+            addr,
+        });
+        let mut g = B::default();
+        for r in 0..2 {
+            let addr = g.k(0x0300_0000 + u32::from(r) * 4);
+            g.set(r, addr);
+        }
+        let caller = |entry, block| {
+            func(
+                entry,
+                vec![
+                    (
+                        entry,
+                        block,
+                        Edge::Call {
+                            target: Some(2),
+                            ret: entry + 2,
+                        },
+                    ),
+                    (entry + 2, B::default(), Edge::Return),
+                ],
+            )
+        };
+        let fns = vec![
+            caller(1, a),
+            func(2, vec![(2, b, Edge::Return)]),
+            caller(4, g),
+        ];
+        let l = lends_with_regs(&fns, 3);
+        assert_eq!(l.lent.get(&1).is_some_and(|s| s.contains(&-8)), can_lend);
+        assert_eq!(l.borrowed.get(&2).copied().unwrap_or(0), u8::from(can_lend));
+    }
 }
