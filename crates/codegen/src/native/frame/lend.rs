@@ -56,7 +56,7 @@
 //! object of its DWARF variable's type, and the parameters it reaches, are
 //! typed instead (`native/lift-stack-typed-locals`, `native::lent_types`).
 
-use super::{Edge, FBlock, Frame, Kind};
+use super::{Edge, FBlock, Frame, Kind, StackParams};
 use analysis::ir::{BinOp, Op};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -245,6 +245,7 @@ fn run(
     entry: u32,
     blocks: &BTreeMap<u32, FBlock>,
     frame: Option<&Frame>,
+    stack: &StackParams,
     env: &dyn LendEnv,
 ) -> FnRun {
     // A word a callee may write other than through a lent address (which
@@ -258,6 +259,7 @@ fn run(
         })
     };
     let mut out = FnRun::default();
+    let mut unknown_args = BTreeSet::new();
     let mut regs = [W::Other; 16];
     for (r, w) in regs.iter_mut().enumerate().take(4) {
         *w = W::Arg(r as u8, 0);
@@ -470,7 +472,24 @@ fn run(
                                 flow(k, &s, &mut ins, &mut work);
                             }
                         }
-                        Edge::Call { ret, .. } => {
+                        Edge::Call { ret, target } => {
+                            // Stack parameters carry guest addresses, never a Lent.
+                            // Passing a spilled parameter here ends its borrow.
+                            if let Some(ps) = target.and_then(|t| stack.get(&t))
+                                && let Some((Some(sp), ..)) =
+                                    frame.and_then(|f| f.calls.get(&(key, i)))
+                            {
+                                for &(lo, n) in ps {
+                                    if n == 4 {
+                                        let k = sp + lo;
+                                        if let Some(w) = s.words.get(&k) {
+                                            esc(&mut out, w.params(), "stack argument");
+                                        } else {
+                                            unknown_args.insert(k);
+                                        }
+                                    }
+                                }
+                            }
                             let mut after = s.clone();
                             for r in [0, 1, 2, 3, 12, 14] {
                                 after.regs[r] = W::Other;
@@ -503,6 +522,14 @@ fn run(
             vals[i] = v;
         }
     }
+    // A join or guarded store can lose a word. Include spills from
+    // every path, even those visited after the call.
+    let lost = out
+        .spills
+        .iter()
+        .filter(|(_, k)| unknown_args.contains(k))
+        .fold(0, |m, (bits, _)| m | bits);
+    esc(&mut out, lost, "unknown stack argument");
     out
 }
 
@@ -817,11 +844,12 @@ fn reaches(
 pub fn lends(
     funcs: &[(u32, BTreeMap<u32, FBlock>)],
     frames: &BTreeMap<u32, Frame>,
+    stack: &StackParams,
     env: &dyn LendEnv,
 ) -> Lends {
     let runs: BTreeMap<u32, FnRun> = funcs
         .iter()
-        .map(|(e, bs)| (*e, run(*e, bs, frames.get(e), env)))
+        .map(|(e, bs)| (*e, run(*e, bs, frames.get(e), stack, env)))
         .collect();
     // Who calls each function, and how: (caller, exit).
     let mut callers: BTreeMap<u32, Vec<(u32, At)>> = BTreeMap::new();
@@ -1103,6 +1131,7 @@ pub fn of_code(
     sums: &crate::saves::Summaries,
     shapes: &BTreeMap<u32, crate::native::shape::Shape>,
     frames: &BTreeMap<u32, Frame>,
+    stack: &StackParams,
     skip: &BTreeSet<u32>,
 ) -> Lends {
     let all: BTreeSet<u32> = funcs.iter().map(|f| f.entry).collect();
@@ -1116,5 +1145,5 @@ pub fn of_code(
         taken: super::taken(&all, ctx.rom),
         skip,
     };
-    lends(&fs, frames, &env)
+    lends(&fs, frames, stack, &env)
 }

@@ -1995,7 +1995,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             }
         }
     }
-    let lends = code_lends(&codes, holes, &shapes.shaped);
+    let lends = code_lends(&codes, holes, &shapes.shaped, &stack_params);
     // Lent objects of their DWARF variable's type (native/lift-stack-typed-locals).
     let lent_types: Vec<lent_types::LentTypes> = codes
         .iter()
@@ -5082,16 +5082,17 @@ fn code_lends(
     codes: &[Code],
     holes: &Holes,
     shaped: &BTreeMap<u32, Shape>,
+    stack: &frame::StackParams,
 ) -> Vec<frame::lend::Lends> {
     codes
         .iter()
         .zip(borrow_skips(codes, holes, shaped))
         .map(|(c, skip)| {
-            let l = frame::lend::of_code(&c.ctx, &c.funcs, &c.sums, shaped, &c.frames, &skip);
+            let l = frame::lend::of_code(&c.ctx, &c.funcs, &c.sums, shaped, &c.frames, stack, &skip);
             // `GBAA_LEND_DEBUG=1`: what this skip takes out of the run's own.
             if std::env::var_os("GBAA_LEND_DEBUG").is_some() {
                 let none = BTreeSet::new();
-                let all = frame::lend::of_code(&c.ctx, &c.funcs, &c.sums, shaped, &c.frames, &none);
+                let all = frame::lend::of_code(&c.ctx, &c.funcs, &c.sums, shaped, &c.frames, stack, &none);
                 for (k, m) in all.borrowed.iter().filter(|(k, _)| !l.borrowed.contains_key(k)) {
                     let s = c.sums.get(*k);
                     eprintln!(
