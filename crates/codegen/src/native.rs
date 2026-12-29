@@ -239,6 +239,7 @@ pub mod banks;
 pub mod bitfields;
 pub mod bounds;
 pub mod casts;
+mod chains;
 pub mod clones;
 pub mod collapse;
 pub mod cond;
@@ -2603,6 +2604,9 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // And a source line's comment with nothing under it goes
     // ([`drop_bare_notes`]): last, over every pass's text.
     for (k, t) in out.iter_mut() {
+        if !forced.contains(k) {
+            *t = chains::apply(t);
+        }
         *t = indent::reindent(t);
         if !forced.contains(k) {
             *t = drop_bare_notes(t);
