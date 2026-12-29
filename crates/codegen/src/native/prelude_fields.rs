@@ -208,13 +208,13 @@ impl<T, const N: usize> Local<T, N> {
     /// The field `f` picks, loaded.
     #[inline(always)]
     pub fn get<F: Word>(&self, f: impl FnOnce(Ref<T>) -> Ref<F>) -> u32 {
-        self.lend::<T>(0).get(f, 0)
+        self.lend::<T>(0).ld_local(f(Ref::at(0)).0 as i32, F::BYTES as usize, 0)
     }
 
     /// The field `f` picks, set to `v`'s low bytes.
     #[inline(always)]
     pub fn set<F: Word>(&self, f: impl FnOnce(Ref<T>) -> Ref<F>, v: u32) {
-        self.lend::<T>(0).set(f, v, 0)
+        self.lend::<T>(0).st_local(f(Ref::at(0)).0 as i32, F::BYTES as usize, v, 0)
     }
 }
 

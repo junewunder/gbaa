@@ -850,6 +850,10 @@ impl<'a, T> Lent<'a, T> {
                 _ => unreachable!(),
             };
         }
+        self.ld_local(k, n, f)
+    }
+
+    fn ld_local(self, k: i32, n: usize, f: u32) -> u32 {
         self.bytes(k, n, f).iter().rev().fold(0, |v, c| v << 8 | c.get() as u32)
     }
 
@@ -863,6 +867,10 @@ impl<'a, T> Lent<'a, T> {
                 _ => unreachable!(),
             };
         }
+        self.st_local(k, n, v, f)
+    }
+
+    fn st_local(self, k: i32, n: usize, v: u32, f: u32) {
         for (j, c) in self.bytes(k, n, f).iter().enumerate() {
             c.set((v >> (8 * j)) as u8);
         }
