@@ -77,10 +77,10 @@ fn func(entry: u32, bs: Vec<(u32, B, Edge)>) -> (u32, Vec<(u32, Vec<Inst>, Edge)
 type Fns = Vec<(u32, Vec<(u32, Vec<Inst>, Edge)>)>;
 
 fn frames_of(fns: &Fns) -> BTreeMap<u32, Frame> {
-    frames_for_calls(fns, &Sets::new())
+    frames_for_calls(fns, &Sets::new(), &AllFour)
 }
 
-fn frames_for_calls(fns: &Fns, sets: &Sets) -> BTreeMap<u32, Frame> {
+fn frames_for_calls(fns: &Fns, sets: &Sets, env: &dyn Env) -> BTreeMap<u32, Frame> {
     let fs: Vec<(u32, BTreeMap<u32, FBlock>)> = fns
         .iter()
         .map(|(e, bs)| {
@@ -99,7 +99,80 @@ fn frames_for_calls(fns: &Fns, sets: &Sets) -> BTreeMap<u32, Frame> {
             (*e, m)
         })
         .collect();
-    frames_with_sets(&fs, &AllFour, &StackParams::new(), sets, &BTreeSet::new())
+    frames_with_sets(&fs, env, &StackParams::new(), sets, &BTreeSet::new())
+}
+
+#[test]
+fn indirect_wrapper_passes_callers_save_to_an_ip_reader() {
+    let mut caller = B::default();
+    caller.prologue();
+    caller.op(Op::Insn(100));
+    let mut wrapper = B::default();
+    wrapper.prologue();
+    // Each prologue reserves 16 bytes. Pass the wrapper's entry sp
+    // in ip, then read the caller's saved r4 at entry sp + 8.
+    let entry = wrapper.sp(16);
+    wrapper.set(12, entry);
+    let mut leaf = B::default();
+    let ip = leaf.get(12);
+    let offset = leaf.k(8);
+    let addr = leaf.add(ip, offset);
+    let saved = leaf.ld(addr);
+    leaf.set(0, saved);
+    // An unrelated stack reader sets the fallback argument extent.
+    let mut reader = B::default();
+    let addr = reader.sp(8);
+    reader.ld(addr);
+    let fns = vec![
+        func(
+            1,
+            vec![
+                (
+                    1,
+                    caller,
+                    Edge::Call {
+                        target: None,
+                        ret: 2,
+                    },
+                ),
+                (2, B::default(), Edge::Return),
+            ],
+        ),
+        func(
+            3,
+            vec![
+                (
+                    3,
+                    wrapper,
+                    Edge::Call {
+                        target: Some(5),
+                        ret: 4,
+                    },
+                ),
+                (4, B::default(), Edge::Return),
+            ],
+        ),
+        func(5, vec![(5, leaf, Edge::Return)]),
+        func(6, vec![(6, reader, Edge::Return)]),
+    ];
+    let sets = Sets::from([(100, BTreeSet::from([3]))]);
+    let mut sums = Summaries::default();
+    sums.by_entry.insert(
+        5,
+        Summary {
+            ip: Some(crate::saves::Cause::Reads(5)),
+            returns: true,
+            ..Summary::default()
+        },
+    );
+    let env = FromSummaries {
+        sums: &sums,
+        taken: BTreeSet::from([3]),
+        named: &BTreeSet::new(),
+        vars: &Vars::new(),
+    };
+    let fs = frames_for_calls(&fns, &sets, &env);
+    assert!(at(&fs[&1], -8).escapes());
 }
 
 #[test]
@@ -164,7 +237,7 @@ fn an_indirect_leaf_can_observe_a_save_as_an_argument() {
     ];
     let check = |targets: &[u32]| {
         let sets = Sets::from([(100, targets.iter().copied().collect())]);
-        let fs = frames_for_calls(&fns, &sets);
+        let fs = frames_for_calls(&fns, &sets, &AllFour);
         let f = &fs[&1];
         assert!(at(f, -8).saved);
         f.in_locals(&f.locals(&[])) && !at(f, -8).escapes()
