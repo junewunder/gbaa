@@ -1,0 +1,6 @@
+rom = "$GBAA_DATA/c/c-stackargs-agbcc.gba"
+
+[[checkpoint]]
+name = "c-stackargs-agbcc-600"
+frame = 600
+hash = "50f58b1c60b59325"
