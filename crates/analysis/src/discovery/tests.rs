@@ -1169,6 +1169,23 @@ fn script_pointers_need_a_neighbour_and_a_function_boundary() {
 }
 
 #[test]
+fn a_script_pointer_into_thumb_padding_cannot_hide_an_aligned_callback() {
+    for padding in [0, 0x46c0] {
+        let mut a = Asm::new();
+        a.entry(0x100)
+            .h(0x100, 0x4770)
+            .h(0x102, padding)
+            .h(0x104, 0x4770)
+            .w(0x401, thumb(0x100))
+            .w(0x407, thumb(0x102))
+            .w(0x440, thumb(0x104));
+        let d = a.run();
+        assert!(!d.funcs.contains_key(&thumb(0x102)));
+        assert!(d.funcs.contains_key(&thumb(0x104)));
+    }
+}
+
+#[test]
 fn isolated_aligned_callback_after_a_pool_needs_no_prologue() {
     let mut a = Asm::new();
     a.entry(0x100)

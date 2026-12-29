@@ -185,8 +185,8 @@ pub fn batch(
                 + 2 * (c.pooled || c.table || getter(prog, a, thumb)) as u32
                 + (c.refs > 1) as u32;
             let weak = c.refs == 0 || score < MIN_SCORE;
-            // A zero halfword between a return and the next aligned entry
-            // also decodes as a harmless shift. Don't start on the padding.
+            // A zero halfword (lsl r0, r0, #0) or Thumb nop (mov r8, r8)
+            // can pad the next word-aligned entry. Don't claim its body.
             if weak && thumb && skip_padding(prog, a) != a {
                 return None;
             }
@@ -423,25 +423,24 @@ fn previous_body(prog: &Program, view: &View, a: u32, thumb: bool) -> bool {
 }
 
 fn skip_padding(prog: &Program, end: u32) -> u32 {
-    if end % 4 == 2 && prog.read(end, 2) == Some(0) {
+    if end % 4 == 2 && matches!(prog.read(end, 2), Some(0 | 0x46c0)) {
         end + 2
     } else {
         end
     }
 }
 
-/// A known pool end or a terminating instruction, allowing a zero
+/// A known pool end or a terminating instruction, allowing one
 /// halfword of padding to align the next function.
 fn boundary(prog: &Program, view: &View, a: u32) -> bool {
     if view.pools.contains(&(a - 4)) {
         return true;
     }
-    let end =
-        if a.is_multiple_of(4) && prog.read(a - 2, 2) == Some(0) && view.insn_at(a - 2).is_none() {
-            a - 2
-        } else {
-            a
-        };
+    let end = if skip_padding(prog, a - 2) == a && view.insn_at(a - 2).is_none() {
+        a - 2
+    } else {
+        a
+    };
     view.insn_at(end - 2).is_some_and(|(p, n, _)| p + n == end) && !falls_into(prog, view, end)
 }
 
