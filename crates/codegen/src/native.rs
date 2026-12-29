@@ -2010,9 +2010,17 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         let skips = borrow_skips(&codes, holes, &shapes.shaped);
         for (c, skip) in codes.iter_mut().zip(skips) {
             let ps = stack_params_of(c, &skip, &shapes.shaped, &reach, &lr_ret);
-            if !ps.is_empty() {
+            if !ps.is_empty() || !sets.is_empty() {
                 let vars = frame::vars_of(&c.funcs, holes.fields.as_deref());
-                c.frames = frame::of_code_with(&c.ctx, &c.funcs, &c.sums, &named_sites, &ps, &vars);
+                c.frames = frame::of_code_with(
+                    &c.ctx,
+                    &c.funcs,
+                    &c.sums,
+                    &named_sites,
+                    &ps,
+                    &vars,
+                    Some((&sets, &passing.replaced)),
+                );
                 stack_params.extend(ps);
             }
         }
@@ -2801,7 +2809,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     .unwrap();
     writeln!(
         report,
-        "bank_sp calls printed: {} ({} stores' left out, the bank already holding their sp; {} left out of frameless functions)",
+        "bank_sp calls printed: {} ({} stores' or waits' left out, the bank already holding their sp; {} left out of frameless functions)",
         soft.bank_sp_calls, soft.banks_left_out, soft.banks_frameless
     )
     .unwrap();
@@ -6112,7 +6120,7 @@ struct FnPrinter<'a, 'b> {
     /// Whether the code printed last may end in a `for`: unlike a `loop`,
     /// it has type `()`, so at the function's end `unreachable!()` follows.
     tail_for: bool,
-    /// The stores whose `bank_sp` the bank already holds, by block
+    /// The stores and waits whose `bank_sp` the bank already holds, by block
     /// ([`FnPrinter::redundant_banks`]): printed without it.
     banked: BTreeMap<u32, Vec<bool>>,
     /// The accesses whose address the names files type, by block and
@@ -6175,11 +6183,11 @@ fn const_text(e: &str) -> Option<u32> {
 /// Whether an untyped store at `w` ([`FnPrinter::vsa_where`]) may reach
 /// I/O, where it may set `IME` again and run a handler on the current
 /// stack: so the lift banks sp before it. Not a stack store, nor one at a
-/// constant address outside I/O.
+/// constant or computed range wholly outside I/O.
 fn store_may_reach_io(w: Where) -> bool {
     match w {
         Where::Sp => false,
-        Where::Const(r) => metrics::REGIONS[r] == "io",
+        Where::Const(r) | Where::Computed(r) => metrics::REGIONS[r] == "io",
         _ => true,
     }
 }
@@ -8104,7 +8112,7 @@ impl FnPrinter<'_, '_> {
             .collect()
     }
 
-    /// The stores whose `bank_sp` is redundant, by block ([`banks::redundant`];
+    /// The stores and waits whose `bank_sp` is redundant, by block ([`banks::redundant`];
     /// unit `native/lift-bank-sp-once`): on every way to it the bank holds
     /// the same `r13`. Only a plain jump to one of the function's blocks
     /// keeps the bank; a call, a `swi`, a wait or anything leaving the
@@ -14122,11 +14130,15 @@ impl FnPrinter<'_, '_> {
             Idle::Exit => "bank_sp(g, r13); hw::idle_exit(g)?; ",
             _ => "",
         };
-        let wait = if wait.is_empty() || self.needs_bank() {
+        // Even when a wait ends the run, its incoming bank can be reused.
+        let held = self.banked.get(&self.cur).and_then(|b| b.get(x.index)) == Some(&true)
+            && self.f.blocks[&self.cur].insns.iter().any(|&(a, _)| a == at);
+        let wait = if wait.is_empty() || (self.needs_bank() && !held) {
             self.soft.bank_sp_calls += u64::from(!wait.is_empty());
             wait
         } else {
-            self.soft.banks_frameless += 1;
+            self.soft.banks_left_out += u64::from(self.needs_bank());
+            self.soft.banks_frameless += u64::from(!self.needs_bank());
             wait.strip_prefix("bank_sp(g, r13); ").unwrap_or(wait)
         };
         match x.plan {
@@ -14414,11 +14426,12 @@ impl FnPrinter<'_, '_> {
                     0x01 => "register_ram_reset(g, r0);".to_string(),
                     // `Stop` is a halt, as in the play build.
                     0x02 | 0x03 => {
-                        if self.needs_bank() {
+                        if self.needs_bank() && !held {
                             self.soft.bank_sp_calls += 1;
                             "bank_sp(g, r13); hw::halt(g)?;".to_string()
                         } else {
-                            self.soft.banks_frameless += 1;
+                            self.soft.banks_left_out += u64::from(self.needs_bank());
+                            self.soft.banks_frameless += u64::from(!self.needs_bank());
                             "hw::halt(g)?;".to_string()
                         }
                     }
@@ -16544,6 +16557,17 @@ mod tests {
         assert_eq!(c(&[0]).meet(c(&[1])).meet(one.clone()), Fam::None);
         assert_eq!(one.clone().meet(c(&[1])), Fam::None);
         assert_eq!(Fam::Open.meet(c(&[1])), c(&[1]));
+    }
+
+    #[test]
+    fn only_known_non_io_ranges_skip_the_bank() {
+        assert!(!store_may_reach_io(Where::Computed(metrics::region(
+            0x0300_0000
+        ))));
+        assert!(store_may_reach_io(Where::Computed(metrics::region(
+            0x0400_0208
+        ))));
+        assert!(store_may_reach_io(Where::Unknown));
     }
 
     #[test]

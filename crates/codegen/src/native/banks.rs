@@ -1,4 +1,4 @@
-//! Where a `bank_sp` the lift would print before a store is redundant
+//! Where a `bank_sp` the lift would print before a store or wait is redundant
 //! (unit `native/lift-bank-sp-once`): the current mode's bank already
 //! holds the sp it would put there.
 //!
@@ -30,7 +30,7 @@ use analysis::ir::{Inst, Op};
 
 /// Walk a block's `insts` forwards from `held` (whether the bank holds
 /// `r13` at its start), `banks[i]` saying which stores print a bank:
-/// call `exit(i, held)` at each exit, and return the stores whose bank is
+/// call `exit(i, held)` at each exit, and return the sites whose bank is
 /// redundant.
 fn walk(
     insts: &[Inst],
@@ -49,6 +49,8 @@ fn walk(
             Op::SetReg(r, _) | Op::SetUserReg(r, _) if r.index() == 13 => held = false,
             Op::SetCpsr { .. } => held = false,
             Op::Exit(_) => {
+                // A wait or BIOS halt can reuse the incoming bank.
+                redundant[i] = held;
                 exit(i, held);
                 if !guarded {
                     held = false;
@@ -61,7 +63,7 @@ fn walk(
 }
 
 /// The redundant banks of a function's blocks (`blocks[b]`, a block's
-/// insts; block 0 its entry): `redundant[b][i]` for a store whose bank
+/// insts; block 0 its entry): `redundant[b][i]` for a store or exit whose bank
 /// (`banks[b][i]`) the bank already holds. `out(b, i)` says where the
 /// exit at inst `i` of block `b` goes on in the function: each block, and
 /// whether the bank survives the way there (a plain jump's does; a
@@ -136,7 +138,7 @@ mod tests {
         ];
         let banks = vec![vec![false, true, true, false, true, true, false]];
         let r = redundant(&[&b0], &banks, |_, _| Vec::new());
-        assert_eq!(r[0], [false, false, true, false, false, true, false]);
+        assert_eq!(r[0], [false, false, true, false, false, true, true]);
     }
 
     #[test]
@@ -159,17 +161,25 @@ mod tests {
             _ => vec![(1, true)],
         });
         assert_eq!(r[0], [false, false, false]);
-        assert_eq!(r[1], [false, false, false], "block 0's way in is unbanked");
+        assert_eq!(r[1], [false, false, true], "block 0's way in is unbanked");
         // Unguarded in block 0, the loop's bank is redundant on both ways in.
         let b0 = [inst(Op::Const(0)), inst(store()), inst(jump())];
         let r = redundant(&[&b0, &b1], &banks, |_, _| vec![(1, true)]);
-        assert_eq!(r[1], [false, true, false]);
+        assert_eq!(r[1], [false, true, true]);
         // A call on the back edge ends the run.
         let r = redundant(&[&b0, &b1], &banks, |b, _| match b {
             0 => vec![(1, true)],
             _ => vec![(1, false)],
         });
-        assert_eq!(r[1], [false, false, false]);
+        assert_eq!(r[1], [false, false, true]);
+    }
+
+    #[test]
+    fn a_wait_reuses_the_bank_only_on_the_incoming_side() {
+        let block = [inst(store()), inst(jump())];
+        let banks = vec![vec![true, false]; 2];
+        let r = redundant(&[&block, &block], &banks, |_, _| vec![(1, false)]);
+        assert_eq!(r, [[false, true], [false, true]]);
     }
 
     #[test]
@@ -188,6 +198,6 @@ mod tests {
         let banks = vec![vec![false, true, false, true, false]];
         // A jump back to the entry: the entry still starts unbanked.
         let r = redundant(&[&b0], &banks, |_, _| vec![(0, true)]);
-        assert_eq!(r[0], [false; 5]);
+        assert_eq!(r[0], [false, false, false, false, true]);
     }
 }

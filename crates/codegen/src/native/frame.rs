@@ -35,7 +35,8 @@
 //! the call (the callee never returns, or it is a tail call), where the
 //! lift writes the locals to the frame's bytes before it instead
 //! ([`Frame::flush`]). For a call through a register, every function
-//! whose address is a word of the ROM may be the callee. A tail call made
+//! whose address is a word of the ROM may be the callee unless a complete
+//! set proves none reaches its caller's frame (frames_with_sets). A tail call made
 //! with a local still at or above its sp hands the frame on: the locals go
 //! to its bytes before it too, whatever the callee is known to read (one
 //! in another context, a RAM copy, isn't known here). So does a call
@@ -74,7 +75,7 @@
 //! context's functions.
 
 use crate::func::{Ctx, ExitInfo, Func, GBlock, Plan, exits, successors};
-use crate::saves::{Summaries, Summary};
+use crate::saves::{Sets, Summaries, Summary};
 use analysis::ir::{BinOp, Exit, Inst, Op, ValueId};
 use armv4t::sem::Width;
 use std::collections::{BTreeMap, BTreeSet};
@@ -584,6 +585,8 @@ struct Raw {
     escapes: BTreeSet<(i32, Kind)>,
     /// Each call, by its exit's (block, inst index).
     calls: BTreeMap<(u32, usize), Call>,
+    /// Instruction addresses for looking up complete indirect call sets.
+    indirect: BTreeMap<(u32, usize), u32>,
     /// The frame addresses stored in each frame word.
     holds: BTreeMap<i32, BTreeSet<i32>>,
     /// Whether every store to a word is a saved register, by offset.
@@ -829,7 +832,7 @@ impl Run<'_, '_> {
             }
             Edge::Call { target, ret } => {
                 let lend = target.map(|_| at);
-                self.pass(self.env.params(*target, addr) & 0xfff, s, Kind::Call, lend);
+                self.pass(self.env.params(*target, addr) & 0x1fff, s, Kind::Call, lend);
                 // The argument word can stay local, but a pointer it
                 // passes must reach the same bytes the caller accesses.
                 // Only r0-r3 can be proven borrowers by `lend`.
@@ -853,6 +856,9 @@ impl Run<'_, '_> {
                     && self.entries.contains(ret)
                     && self.env.returns(*target);
                 self.raw.calls.insert(at, (Run::sp(s), *target, into));
+                if target.is_none() && !into {
+                    self.raw.indirect.insert(at, addr);
+                }
                 let mut after = s.clone();
                 for r in [0, 1, 2, 3, 12, 14] {
                     after.regs[r] = V::Other;
@@ -1026,7 +1032,7 @@ impl Reads {
 /// for a callee not known).
 fn resolve(
     raw: Raw,
-    reads: &dyn Fn(Option<u32>) -> Reads,
+    reads: &dyn Fn(Option<u32>, Option<u32>) -> Reads,
     env: &dyn Env,
     params: &StackParams,
     vars: Vec<(i32, i32)>,
@@ -1107,7 +1113,7 @@ fn resolve(
         if let Some(sp) = sp
             && (tail || passed(sp).is_none())
         {
-            let r = reads(callee);
+            let r = reads(callee, raw.indirect.get(&at).copied());
             let n = r.args as i32;
             for s in &mut slots {
                 if s.lo < sp + n && sp < s.hi.max(s.lo + 1) {
@@ -1209,6 +1215,16 @@ pub fn frames_with<'a>(
     env: &dyn Env,
     params: &StackParams,
 ) -> BTreeMap<u32, Frame> {
+    frames_with_sets(funcs, env, params, &Sets::new(), &BTreeSet::new())
+}
+
+fn frames_with_sets(
+    funcs: &[(u32, BTreeMap<u32, FBlock>)],
+    env: &dyn Env,
+    params: &StackParams,
+    sets: &Sets,
+    replaced: &BTreeSet<u32>,
+) -> BTreeMap<u32, Frame> {
     let entries: BTreeSet<u32> = funcs.iter().map(|(e, _)| *e).collect();
     let raws: Vec<(u32, Raw)> = funcs
         .iter()
@@ -1216,7 +1232,54 @@ pub fn frames_with<'a>(
         .collect();
     let by: BTreeMap<u32, Reads> = raws.iter().map(|(e, r)| (*e, Reads::of(r))).collect();
     let most = Reads::most(&by, |f| env.taken(f));
-    let reads = |c: Option<u32>| c.and_then(|c| by.get(&c).copied()).unwrap_or(most);
+    // A closed call to leaves that never reach their caller's stack
+    // cannot observe a save through sp. Extend this bottom up to direct
+    // calls made at or below entry sp with the same property. A shared
+    // epilogue, missing body, lost offset or open call stops the proof.
+    // Register arguments still escape independently in Run::pass. IRQs
+    // nest below the banked sp and exact_sp still controls its value.
+    let mut private = BTreeSet::new();
+    if !sets.is_empty() {
+        loop {
+            let before = private.len();
+            for ((e, r), (_, blocks)) in raws.iter().zip(funcs) {
+                if blocks.contains_key(e)
+                    && !replaced.contains(e)
+                    && !r.lost
+                    && r.switches.is_empty()
+                    && r.fresh.is_empty()
+                    // Even a negative base could be indexed into the
+                    // caller. Require exact accesses wholly below entry
+                    // sp and no escaped frame addresses.
+                    && r.escapes.is_empty()
+                    && r.places.values().all(|p| match p {
+                        Place::Exact(o, n) => *o <= -(*n as i32),
+                        Place::Through(_) => false,
+                        Place::Elsewhere => true,
+                    })
+                    && r.calls.values().all(|&(sp, target, tail)| {
+                        !tail
+                            && sp.is_some_and(|o| o <= 0)
+                            && target.is_some_and(|t| private.contains(&t))
+                    })
+                {
+                    private.insert(*e);
+                }
+            }
+            if private.len() == before {
+                break;
+            }
+        }
+    }
+    let reads = |c: Option<u32>, site: Option<u32>| {
+        if let Some(ts) = site.and_then(|a| sets.get(&a))
+            && !ts.is_empty()
+            && ts.is_subset(&private)
+        {
+            return Reads::default();
+        }
+        c.and_then(|c| by.get(&c).copied()).unwrap_or(most)
+    };
     raws.into_iter()
         .map(|(e, r)| (e, resolve(r, &reads, env, params, env.vars(e))))
         .collect()
@@ -1244,8 +1307,16 @@ impl Env for FromSummaries<'_> {
         let takes = |s: &Summary| (s.may_take() as u16) << 4;
         match target.and_then(|t| self.sums.get(t)) {
             None if self.named.contains(&at) => 0xfff,
-            Some(s) if s.holes.is_empty() => s.params as u16,
-            Some(s) => 0xf | takes(s),
+            Some(s) => {
+                let regs = if s.holes.is_empty() {
+                    s.params as u16
+                } else {
+                    0xf | takes(s)
+                };
+                // FnPrinter::call also passes ip to direct readers. A
+                // wrapper can hand its entry sp to one through r12.
+                regs | (u16::from(s.ip.is_some()) << 12)
+            }
             None => 0xf,
         }
     }
@@ -1364,7 +1435,7 @@ pub fn of_code(
     named: &BTreeSet<u32>,
     vars: &Vars,
 ) -> BTreeMap<u32, Frame> {
-    of_code_with(ctx, funcs, sums, named, &StackParams::new(), vars)
+    of_code_with(ctx, funcs, sums, named, &StackParams::new(), vars, None)
 }
 
 /// [`of_code`], where the callees of `params` take their stack arguments
@@ -1376,6 +1447,7 @@ pub fn of_code_with(
     named: &BTreeSet<u32>,
     params: &StackParams,
     vars: &Vars,
+    indirect: Option<(&Sets, &BTreeSet<u32>)>,
 ) -> BTreeMap<u32, Frame> {
     let all: BTreeSet<u32> = funcs.iter().map(|f| f.entry).collect();
     let fs: Vec<(u32, BTreeMap<u32, FBlock>)> = funcs
@@ -1388,7 +1460,10 @@ pub fn of_code_with(
         named,
         vars,
     };
-    frames_with(&fs, &env, params)
+    match indirect {
+        Some((sets, replaced)) => frames_with_sets(&fs, &env, params, sets, replaced),
+        None => frames_with(&fs, &env, params),
+    }
 }
 
 /// Each function's C variables in its frame ([`Frame::vars`]), by its

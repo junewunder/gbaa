@@ -32,7 +32,7 @@
 //! `--only NAME` (repeatable) runs those programs' steps.
 //!
 //! `--metrics-only [--metric REGEX] [--lower-bars]` (`just
-//! lift-metrics`) does step 1 alone, lifting the programs in batches, and prints a table
+//! lift-metrics`) does step 1 alone, lifting up to two programs at a time, and prints a table
 //! of each metric (rows; `--metric` keeps the names REGEX matches) by
 //! program (columns), its bar beside it: from each lift's
 //! `metrics.toml` and the file's bars, not from the report's text. No
@@ -162,7 +162,7 @@ impl Run {
         // The factory runs this under 4 GiB. Starting all the native
         // programs together can exhaust that before any report lands.
         let mut lifts = Vec::with_capacity(ps.len());
-        for batch in ps.chunks(6) {
+        for batch in ps.chunks(2) {
             std::thread::scope(|s| {
                 let hs: Vec<_> = batch
                     .iter()
