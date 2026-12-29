@@ -124,6 +124,14 @@ impl V {
         self.t.len() != n || self.unk != u
     }
 
+    // A cap can replace a single offset with Any (or Ram with RamAny)
+    // without changing the token count. In shared state that must also
+    // wake readers. Leave the within-function worklist unchanged.
+    fn join_shared(&mut self, other: &V) -> bool {
+        let old = self.clone();
+        self.join(other) || *self != old
+    }
+
     fn cap(&mut self) {
         let mut per: BTreeMap<u32, usize> = BTreeMap::new();
         let (mut nums, mut rams) = (0, 0);
@@ -356,8 +364,23 @@ impl St {
 /// Each access's address and width, by (function, block, inst index).
 type Record = BTreeMap<(u32, u32, usize), (V, u8)>;
 
+/// Shared inputs to one function. A read of an absent result or field
+/// counts too, so its first store wakes the reader.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Input {
+    Entry(u32),
+    Ret(u32),
+    Cell(u32),
+    Field(u32, i32),
+    Any(u32),
+}
+
+type Reads = BTreeMap<Input, usize>;
+
 #[derive(Default)]
 struct G {
+    versions: BTreeMap<Input, usize>,
+    reads: Reads,
     entry: BTreeMap<u32, Vec<V>>,
     ret: BTreeMap<u32, Vec<V>>,
     cells: BTreeMap<u32, V>,
@@ -374,37 +397,65 @@ struct G {
 }
 
 impl G {
+    fn version(&self, input: Input) -> usize {
+        self.versions.get(&input).copied().unwrap_or(0)
+    }
+
+    fn read(&mut self, input: Input) {
+        if self.record.is_none() {
+            // Keep the first read, even if this function writes the
+            // same input and then reads it again.
+            let version = self.version(input);
+            self.reads.entry(input).or_insert(version);
+        }
+    }
+
+    fn changed(&mut self, input: Input) {
+        *self.versions.entry(input).or_default() += 1;
+        self.changed = true;
+    }
+
+    fn dirty(&self, reads: &Reads) -> bool {
+        reads.is_empty() || reads.iter().any(|(&input, &v)| self.version(input) != v)
+    }
+
     fn give(&mut self, k: u32, regs: &[V], n: usize) {
+        let fresh = !self.entry.contains_key(&k);
         let e = self
             .entry
             .entry(k)
             .or_insert_with(|| vec![V::default(); 16]);
-        let mut ch = false;
+        let mut ch = fresh;
         for (r, v) in regs.iter().enumerate().take(16) {
-            ch |= e[r].join(if r < n { v } else { &UNK });
+            ch |= e[r].join_shared(if r < n { v } else { &UNK });
         }
         for x in e.iter_mut().skip(regs.len()) {
-            ch |= x.join(&UNK);
+            ch |= x.join_shared(&UNK);
         }
         if ch && self.why.len() < 8 {
             self.why.push(format!("entry {k:#x}: {:?}", &e[..4]));
         }
-        self.changed |= ch;
+        if ch {
+            self.changed(Input::Entry(k));
+        }
     }
 
     fn give_ret(&mut self, k: u32, regs: &[V]) {
         let e = self.ret.entry(k).or_insert_with(|| vec![V::default(); 4]);
         let mut ch = false;
         for (a, b) in e.iter_mut().zip(regs) {
-            ch |= a.join(b);
+            ch |= a.join_shared(b);
         }
         if ch && self.why.len() < 8 {
             self.why.push(format!("ret {k:#x}: {e:?}"));
         }
-        self.changed |= ch;
+        if ch {
+            self.changed(Input::Ret(k));
+        }
     }
 
-    fn ret_of(&self, k: u32) -> Vec<V> {
+    fn ret_of(&mut self, k: u32) -> Vec<V> {
+        self.read(Input::Ret(k));
         self.ret
             .get(&k)
             .cloned()
@@ -443,13 +494,9 @@ impl Run<'_> {
         }
     }
 
-    fn cell(&mut self, c: u32) -> V {
+    fn cell(&mut self, c: u32) -> &mut V {
         let init = self.init;
-        self.g
-            .cells
-            .entry(c)
-            .or_insert_with(|| V::of(tok(init(c))))
-            .clone()
+        self.g.cells.entry(c).or_insert_with(|| V::of(tok(init(c))))
     }
 
     fn store_mem(&mut self, a: &V, w: u8, x: &V, at: u32) {
@@ -463,22 +510,22 @@ impl Run<'_> {
             );
         }
         for &t in &a.t {
-            let ch = match t {
-                T::Ram(c) => {
-                    let c = c & !3;
-                    let mut v = self.cell(c);
-                    let ch = v.join(&x);
-                    self.g.cells.insert(c, v);
-                    ch
-                }
-                T::Obj(s, o) => self.g.fields.entry((s, o & !3)).or_default().join(&x),
-                T::Any(s) => self.g.any.entry(s).or_default().join(&x),
-                _ => false,
+            let (input, dst) = match t {
+                T::Ram(c) => (Input::Cell(c & !3), self.cell(c & !3)),
+                T::Obj(s, o) => (
+                    Input::Field(s, o & !3),
+                    self.g.fields.entry((s, o & !3)).or_default(),
+                ),
+                T::Any(s) => (Input::Any(s), self.g.any.entry(s).or_default()),
+                _ => continue,
             };
+            let ch = dst.join_shared(&x);
             if ch && self.g.why.len() < 8 {
                 self.g.why.push(format!("store {t:?} {x:?}"));
             }
-            self.g.changed |= ch;
+            if ch {
+                self.g.changed(input);
+            }
         }
     }
 
@@ -490,10 +537,12 @@ impl Run<'_> {
         for &t in &a.t {
             match t {
                 T::Ram(c) => {
-                    let v = self.cell(c & !3);
-                    out.join(&v);
+                    self.g.read(Input::Cell(c & !3));
+                    out.join(self.cell(c & !3));
                 }
                 T::Obj(s, o) => {
+                    self.g.read(Input::Field(s, o & !3));
+                    self.g.read(Input::Any(s));
                     if let Some(v) = self.g.fields.get(&(s, o & !3)) {
                         out.join(v);
                     }
@@ -989,11 +1038,19 @@ pub fn follow(
     let trace_cell = std::env::var("GBAA_HEAP_CELL")
         .ok()
         .and_then(|c| u32::from_str_radix(c.trim_start_matches("0x"), 16).ok());
-    let run_all = |g: &mut G| {
-        for f in fns {
+    // Scan in the original order. A later reader sees a new version
+    // this round, an earlier one on the next scan. Every reached function
+    // reads at least its entry, so empty reads mean it hasn't run yet.
+    let mut reads = vec![Reads::new(); fns.len()];
+    let mut run_all = |g: &mut G| {
+        for (f, last) in fns.iter().zip(&mut reads) {
             if !g.entry.contains_key(&f.entry) {
                 continue;
             }
+            if g.record.is_none() && !g.dirty(last) {
+                continue;
+            }
+            g.read(Input::Entry(f.entry));
             Run {
                 f,
                 fns: &keys,
@@ -1003,6 +1060,7 @@ pub fn follow(
                 trace_cell,
             }
             .function();
+            *last = std::mem::take(&mut g.reads);
         }
     };
     loop {
@@ -1149,6 +1207,51 @@ pub fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rerun_on_first_read_changing() {
+        let mut g = G::default();
+        let mut run = Run {
+            f: &FnIn {
+                entry: 1,
+                blocks: BTreeMap::new(),
+                frame: None,
+                leaves: 0,
+                reads: 0xf,
+            },
+            fns: &BTreeSet::new(),
+            sites: &BTreeMap::new(),
+            init: &|_| 0,
+            g: &mut g,
+            trace_cell: None,
+        };
+        let field = V::of(T::Obj(2, 5));
+        let x = V::of(T::Ram(0x0200_0000));
+        run.load_mem(&field, 4);
+        let first = run.g.reads.clone();
+        run.store_mem(&V::of(T::Obj(2, 8)), 4, &x, 0);
+        assert!(!run.g.dirty(&first));
+        run.store_mem(&V::of(T::Obj(2, 4)), 4, &x, 0);
+        run.load_mem(&field, 4);
+        assert!(run.g.dirty(&run.g.reads));
+        run.g.reads.clear();
+        run.load_mem(&field, 4);
+        run.store_mem(&field, 4, &x, 0);
+        assert!(!run.g.dirty(&run.g.reads));
+        run.store_mem(&V::of(T::Any(2)), 4, &x, 0);
+        assert!(run.g.dirty(&run.g.reads));
+    }
+
+    #[test]
+    fn rerun_on_wider_return_of_same_size() {
+        let mut g = G::default();
+        g.give_ret(2, &[V::of(T::Obj(3, 0))]);
+        g.ret_of(2);
+        g.give_ret(4, &[V::unk()]);
+        assert!(!g.dirty(&g.reads));
+        g.give_ret(2, &[V::of(T::Any(3))]);
+        assert!(g.dirty(&g.reads));
+    }
 
     #[test]
     fn pointer_arithmetic() {
