@@ -73,7 +73,8 @@ enum W {
     /// length); it doesn't leave its block ([`W::plain`]).
     Idx(u8, i32, u32, u8),
     Const(u32),
-    Mixed(u8),
+    /// All contributing parameters and those used as bases of variable subtractions.
+    Mixed(u8, u8),
     Other,
 }
 
@@ -83,7 +84,7 @@ impl W {
         match self {
             W::Arg(r, _) if r < 4 => 1 << r,
             W::Idx(r, _, _, m) => 1 << r | m,
-            W::Mixed(m) => m,
+            W::Mixed(m, _) => m,
             _ => 0,
         }
     }
@@ -104,14 +105,37 @@ impl W {
     }
 
     fn mixed(m: u8) -> W {
-        if m == 0 { W::Other } else { W::Mixed(m) }
+        if m == 0 { W::Other } else { W::Mixed(m, 0) }
+    }
+
+    /// A known pointer base, excluding parameters used only to compute
+    /// an index or an alignment adjustment.
+    fn base(self) -> u8 {
+        match self {
+            W::Arg(r, _) | W::Idx(r, ..) if r < 4 => 1 << r,
+            _ => 0,
+        }
+    }
+
+    fn backward(self) -> u8 {
+        match self {
+            W::Mixed(_, m) => m,
+            _ => 0,
+        }
+    }
+
+    fn with_backward(self, mask: u8) -> W {
+        match self {
+            W::Mixed(m, old) => W::Mixed(m, old | mask),
+            _ => self,
+        }
     }
 
     fn join(self, o: W) -> W {
         if self == o {
             self
         } else {
-            W::mixed(self.params() | o.params())
+            W::mixed(self.params() | o.params()).with_backward(self.backward() | o.backward())
         }
     }
 }
@@ -143,7 +167,7 @@ fn add(a: W, b: W, sub: bool) -> W {
             m,
         ),
         (W::Const(c), W::Idx(r, k, i, m)) if !sub => W::Idx(r, k.wrapping_add(c as i32), i, m),
-        _ => W::mixed(a.params() | b.params()),
+        _ => W::mixed(a.params() | b.params()).with_backward(a.backward() | b.backward()),
     }
 }
 
@@ -152,7 +176,9 @@ fn add(a: W, b: W, sub: bool) -> W {
 /// constant nor made from `r` (`p[i]`, `&s->cells[i & 7]`).
 fn add_index(a: W, b: W, ai: u32, bi: u32) -> W {
     let idx = |p: W, x: W, xi: u32| match (p, x) {
-        (W::Arg(r, k), W::Other | W::Mixed(_)) if r < 4 && x.params() & 1 << r == 0 => {
+        (W::Arg(r, k), W::Other | W::Mixed(..))
+            if r < 4 && x.backward() == 0 && x.params() & 1 << r == 0 =>
+        {
             Some(W::Idx(r, k, xi, x.params()))
         }
         _ => None,
@@ -197,6 +223,8 @@ struct FnRun {
     through: BTreeMap<(u32, usize), (u8, i32, u8)>,
     /// Of `through`, those at an index: the index's inst in the block.
     index: BTreeMap<At, u32>,
+    /// Parameters in addresses with no known lower bound (e.g. q - i).
+    unbounded: u8,
     /// Indexed accesses whose index may be negative as an i32.
     signed: BTreeSet<At>,
     /// The parameters (a bit each) spilled to each frame word: borrowed
@@ -394,11 +422,28 @@ fn run(
                 }
                 Op::YieldFlag(..) => W::Other,
                 Op::Bin(BinOp::Add, a, c) => add_index(val(a), val(c), a.0, c.0),
-                Op::Bin(BinOp::Sub, a, c) => add(val(a), val(c), true),
+                Op::Bin(BinOp::Sub, a, c) => {
+                    let w = add(val(a), val(c), true);
+                    if matches!(val(c), W::Const(_)) {
+                        w
+                    } else {
+                        w.with_backward(val(a).base())
+                    }
+                }
                 // agbcc's `adds r0, r0, r3`: an index too.
                 Op::Adc { a, b, c } if val(c) == W::Const(0) => add_index(val(a), val(b), a.0, b.0),
                 // `sub r0, #4` is `r0 + !4 + 1`.
-                Op::Adc { a, b, c } => add(add(val(a), val(b), false), val(c), false),
+                Op::Adc { a, b: rhs, c } => {
+                    // Subtraction with flags uses a + !rhs + carry.
+                    let w = add(add(val(a), val(rhs), false), val(c), false);
+                    if matches!(b.insts[rhs.index()].op, Op::Not(_))
+                        && !matches!(val(rhs), W::Const(_))
+                    {
+                        w.with_backward(val(a).base())
+                    } else {
+                        w
+                    }
+                }
                 Op::Shift { v, amount, .. } if val(amount) == W::Const(0) => val(v),
                 Op::Not(a) if matches!(val(a), W::Const(_)) => match val(a) {
                     W::Const(c) => W::Const(!c),
@@ -407,7 +452,11 @@ fn run(
                 Op::Select { c, a, b } => {
                     let m = val(c).params();
                     let j = val(a).join(val(b));
-                    if m == 0 { j } else { W::mixed(m | j.params()) }
+                    if m == 0 {
+                        j
+                    } else {
+                        W::mixed(m | j.params()).with_backward(j.backward())
+                    }
                 }
                 Op::Load { width, addr } => {
                     match val(addr) {
@@ -427,13 +476,24 @@ fn run(
                             }
                             esc(&mut out, m, "index");
                         }
-                        W::Arg(13, k) if super::width(width) == 4 => {
-                            return_word = s.words.get(&k).copied();
-                            if return_word.is_none() {
-                                unknown_words.insert(k);
+                        W::Arg(13, k) => {
+                            // Only an intact word carries pointer provenance.
+                            // Partial reads could expose a synthetic local address.
+                            let word = k & !3;
+                            match s.words.get(&word).copied() {
+                                Some(w) if k == word && super::width(width) == 4 => {
+                                    return_word = Some(w)
+                                }
+                                Some(w) => esc(&mut out, w.params(), "partial spill reload"),
+                                None => {
+                                    unknown_words.insert(word);
+                                }
                             }
                         }
-                        w => esc(&mut out, w.params(), "load addr"),
+                        w => {
+                            out.unbounded |= w.backward();
+                            esc(&mut out, w.params(), "load addr");
+                        }
                     }
                     return_word.take().unwrap_or(W::Other)
                 }
@@ -459,7 +519,7 @@ fn run(
                             let n = super::width(width) as i32;
                             s.words.retain(|&o, _| o + 4 <= k || k + n <= o);
                             // A spill to a word nothing else reaches.
-                            if n == 4 && !guarded && !escapes(k) {
+                            if n == 4 && k & 3 == 0 && !guarded && !escapes(k) {
                                 let m = val(value).params();
                                 if m != 0 {
                                     out.spills.push((m, k));
@@ -469,7 +529,10 @@ fn run(
                                 continue;
                             }
                         }
-                        w => esc(&mut out, w.params(), "store addr"),
+                        w => {
+                            out.unbounded |= w.backward();
+                            esc(&mut out, w.params(), "store addr");
+                        }
                     }
                     esc(&mut out, val(value).params(), "store value");
                     W::Other
@@ -535,10 +598,21 @@ fn run(
                     if op.is_root() {
                         esc(&mut out, m, "effect");
                     }
-                    W::mixed(m)
+                    W::mixed(m).with_backward(
+                        op.operands()
+                            .iter()
+                            .fold(0, |mask, &x| mask | val(x).backward()),
+                    )
                 }
             };
             vals[i] = v;
+        }
+    }
+    // Only a mixed address can hide a subtraction. Include mixed
+    // arguments as the next function may dereference them.
+    for (_, args) in out.passes.values() {
+        for &(_, w) in args {
+            out.unbounded |= w.backward();
         }
     }
     out.signed
@@ -739,6 +813,9 @@ fn access_bounds(
             return vec![(i32::MIN, OPEN)];
         }
         let Some(run) = runs.get(&f) else { continue };
+        if run.unbounded & (1 << p) != 0 {
+            return vec![(sp.unwrap_or(i32::MIN), OPEN)];
+        }
         for (at, &(r, k, n)) in &run.through {
             if r != p {
                 continue;
@@ -785,6 +862,7 @@ fn access_bounds(
 fn lent_slots(
     fr: &Frame,
     guest: &BTreeSet<usize>,
+    ranges: &[Span],
     reach: impl Fn(&At, u8) -> Option<Span>,
 ) -> FrameLends {
     if fr.lost {
@@ -871,9 +949,18 @@ fn lent_slots(
             }
         }
         let mut changed = false;
+        // A field accessed only by callees need have no caller slot.
+        // Check the bytes themselves, including objects rejected on an
+        // earlier iteration and therefore accessed through guest pointers.
+        let bus = bases
+            .iter()
+            .filter(|(_, r)| r.is_none())
+            .map(|(&k, _)| (k, end(k).unwrap_or(0)))
+            .collect::<Vec<_>>();
         for r in bases.values_mut() {
             if let Some((lo, hi)) = *r
-                && !span(lo, hi).iter().all(|j| lent.contains(j))
+                && (!span(lo, hi).iter().all(|j| lent.contains(j))
+                    || lo < hi && ranges.iter().chain(&bus).any(|&(a, b)| lo < b && a < hi))
             {
                 *r = None;
                 changed = true;
@@ -1041,8 +1128,10 @@ pub fn lends(
     }
     // Compute exclusions once, before any iteration drops a borrower.
     let mut guest = BTreeMap::new();
+    let mut ranges = BTreeMap::new();
     let mut refused = BTreeSet::new();
     for (&f, fr) in frames {
+        let bytes = ranges.entry(f).or_insert_with(Vec::new);
         let slots = guest.entry(f).or_insert_with(BTreeSet::new);
         for (at, args) in &fr.lends {
             let Some(&(t, _)) = runs.get(&f).and_then(|r| r.passes.get(at)) else {
@@ -1052,6 +1141,7 @@ pub fn lends(
             for &(reg, k) in args {
                 for (lo, hi) in access_bounds(&runs, t, reg, k, sp) {
                     refused.insert((f, *at, reg));
+                    bytes.push((lo, hi));
                     for (j, s) in fr.slots.iter().enumerate() {
                         if !s.saved && s.lo < hi && lo < s.hi.max(s.lo + 1) {
                             slots.insert(j);
@@ -1070,7 +1160,7 @@ pub fn lends(
         for (f, fr) in frames {
             let t_of =
                 |at: &(u32, usize)| runs.get(f).and_then(|r| r.passes.get(at)).map(|(t, _)| *t);
-            let l = lent_slots(fr, &guest[f], |at, reg| {
+            let l = lent_slots(fr, &guest[f], &ranges[f], |at, reg| {
                 if refused.contains(&(*f, *at, reg)) {
                     return None;
                 }
@@ -1143,7 +1233,7 @@ pub fn lends(
                         W::Arg(p, _) if *p == reg => {
                             borrowed.get(c).is_some_and(|cm| cm & 1 << r != 0)
                         }
-                        W::Mixed(mm) if mm & 1 << reg != 0 => false,
+                        W::Mixed(mm, _) if mm & 1 << reg != 0 => false,
                         _ => true,
                     })
                 });

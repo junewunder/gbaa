@@ -2042,3 +2042,85 @@ fn a_signed_index_at_an_array_midpoint_can_reach_the_previous_word() {
         }
     }
 }
+
+#[test]
+fn a_guest_store_aliases_a_field_with_no_caller_slot() {
+    for offset in [0, 8] {
+        let mut a = B::default();
+        let sp = a.sp(-16);
+        a.set(13, sp);
+        let q = a.sp(4);
+        a.set(0, sp);
+        a.set(1, q);
+        let mut b = B::default();
+        let q = b.get(1);
+        let five = b.k(5);
+        let addr = b.add(q, five);
+        b.st(addr, five);
+        let p = b.get(0);
+        let k = b.k(offset);
+        let field = b.add(p, k);
+        b.ld(field);
+        let l = lends_with_regs(&mixed_callers(a, b), 3);
+        assert_eq!(l.objects.contains_key(&1), offset == 0);
+    }
+}
+
+#[test]
+fn a_variable_subtraction_can_store_before_the_guest_argument() {
+    let mut a = B::default();
+    a.prologue();
+    let p = a.sp(0);
+    let q = a.sp(4);
+    let zero = a.k(0);
+    a.st(p, zero);
+    a.set(0, p);
+    a.set(1, q);
+    let mut b = B::default();
+    let q = b.get(1);
+    let global = b.k(0x0300_0010);
+    let index = b.ld(global);
+    let addr = b.op(Op::Bin(BinOp::Sub, q, index));
+    b.op(Op::Store {
+        width: Width::Byte,
+        addr,
+        value: index,
+    });
+    let addr = b.get(0);
+    b.op(Op::Load {
+        width: Width::Byte,
+        addr,
+    });
+    let l = lends_with_regs(&mixed_callers(a, b), 3);
+    assert!(l.guest_slots[&1].contains(&-16));
+    assert!(l.borrowed.is_empty());
+}
+
+#[test]
+fn partial_spill_reloads_expose_pointer_bits_until_overwritten() {
+    for (width, offset, overwrite) in [
+        (Width::Half, 0, false),
+        (Width::Byte, 3, false),
+        (Width::Half, 2, true),
+    ] {
+        let mut a = B::default();
+        a.prologue();
+        let local = a.sp(0);
+        a.set(0, local);
+        let mut b = B::default();
+        b.prologue();
+        let p = b.get(0);
+        b.ld(p);
+        let slot = b.sp(0);
+        b.st(slot, p);
+        let global = b.k(0x0300_0010);
+        if overwrite {
+            b.st(slot, global);
+        }
+        let addr = b.sp(offset);
+        let bits = b.op(Op::Load { width, addr });
+        b.st(global, bits);
+        let l = lends_of(&mixed_callers(a, b));
+        assert_eq!(l.borrowed.contains_key(&2), overwrite);
+    }
+}
