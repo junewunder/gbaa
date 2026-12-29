@@ -41,8 +41,8 @@ fn boundary(g: &mut Game) {
     if frame != NEXT.get() {
         return;
     }
-    if frame > 1 {
-        let mut out = std::io::stdout().lock();
+    if frame > 1 || std::env::var_os("GBAA_FIRST_FRAME").is_some() {
+        let mut out = std::io::BufWriter::with_capacity(80_000, std::io::stdout().lock());
         out.write_all(&g.ram[..]).unwrap();
         for pixel in g.hw.frame() {
             out.write_all(&pixel.to_le_bytes()).unwrap();

@@ -34,6 +34,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage: gbaa-play COMMAND ...
 
+  compare-lift [--base DIR | --bin PATH] [--look] [CASE...]  compare stock pictures with the ROM
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
   games                        the games and their starts
   start NAME GAME [START]      a new playthrough, from reset or a start
@@ -135,6 +136,9 @@ fn run(mut args: Vec<String>) -> Result<String, String> {
     }
     const ASKS: [&str; 4] = ["look", "watch", "writes", "calls"];
     let command = args.remove(0);
+    if command == "compare-lift" {
+        return bench::compare::run(&args);
+    }
     if command == "check-mod" {
         return bench::run(&args);
     }

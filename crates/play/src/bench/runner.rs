@@ -59,13 +59,25 @@ impl Runner {
             game::insert_save(&mut g, save);
             return Ok(Self::C(g));
         }
+        Self::lift(path, save, None)
+    }
+
+    /// Compare mode reports frame one, before the first key latch, and
+    /// saves the native stop record on stderr. Benchmark runs keep the
+    /// original request/reply protocol for already built binaries.
+    pub fn lift(path: &Path, save: &[u8], log: Option<std::fs::File>) -> Result<Self, String> {
         if save.len() != runtime::save::SAVE_SIZE {
             return Err(format!(
                 "expected a full Emerald save, got {} bytes",
                 save.len()
             ));
         }
-        let mut child = Command::new("systemd-run")
+        let mut cmd = Command::new("systemd-run");
+        let first = log.is_some();
+        if let Some(log) = log {
+            cmd.env("GBAA_FIRST_FRAME", "1").stderr(log);
+        }
+        let mut child = cmd
             .args([
                 "--user",
                 "--scope",
@@ -87,12 +99,16 @@ impl Runner {
             .unwrap()
             .write_all(save)
             .map_err(|e| e.to_string())?;
-        Ok(Self::Lift(Lift {
+        let mut l = Lift {
             child,
             ram: vec![0; EWRAM_SIZE + IWRAM_SIZE],
             edits: vec![],
             picture: Box::new([0; WIDTH * HEIGHT]),
-        }))
+        };
+        if first {
+            l.receive().map_err(|e| format!("native startup: {e}"))?;
+        }
+        Ok(Self::Lift(l))
     }
 
     pub fn write(&mut self, addr: u32, value: u8) -> Result<(), String> {
@@ -149,6 +165,10 @@ impl Lift {
                 .flat_map(|key| key.to_le_bytes())
                 .collect::<Vec<_>>(),
         )?;
+        self.receive()
+    }
+
+    fn receive(&mut self) -> std::io::Result<()> {
         let out = self.child.stdout.as_mut().unwrap();
         out.read_exact(&mut self.ram)?;
         let mut bytes = vec![0; WIDTH * HEIGHT * 2];

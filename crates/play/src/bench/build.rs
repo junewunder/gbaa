@@ -94,6 +94,20 @@ pub fn lift(game: &GameEntry, attempt: &Path) -> Result<PathBuf, String> {
             .arg(attempt.join("replace.toml"))
             .stdout(log))?;
     }
+    compile(&dir, "bench")
+}
+
+/// Use an existing stock guest-layout crate without modifying it.
+pub fn stock(base: &Path, game: &GameEntry) -> Result<PathBuf, String> {
+    if crate::book::read(&base.join("rom.gba"))? != crate::book::read(&game.rom())? {
+        return Err("stock lift and game ROM differ".into());
+    }
+    let dir = Path::new(OUT).join("stock");
+    copy_crate(base, &dir, "compare", Vec::new())?;
+    compile(&dir, "compare")
+}
+
+fn compile(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let main = dir.join("src/main.rs");
     let src = fs::read_to_string(&main).map_err(|e| e.to_string())?;
     let entry = "native_host::main(NAME, true, Game::new,";
@@ -111,15 +125,14 @@ pub fn lift(game: &GameEntry, attempt: &Path) -> Result<PathBuf, String> {
     let profile = fs::read_to_string(&cargo).map_err(|e| e.to_string())?;
     fs::write(
         cargo,
-        profile
-            + "\n[profile.release.package.gbaa-native-bench]\nopt-level = 0\nincremental = true\n",
+        profile + &format!("\n[profile.release.package.gbaa-native-{name}]\nopt-level = 0\nincremental = true\n"),
     )
     .map_err(|e| e.to_string())?;
     run(Command::new("just")
         .arg("build-recompiled")
-        .arg(&dir)
+        .arg(dir)
         .env("GBAA_GEN_NEED_GB", "7"))?;
-    Ok("target/recompiled/release/gbaa-native-bench".into())
+    Ok(format!("target/recompiled/release/gbaa-native-{name}").into())
 }
 // For repeated tries the OUT of the original --cut is already the
 // complete stock crate. Reuse it only for exact copies of that print,
@@ -137,10 +150,6 @@ fn from_stock(base: &Path, dir: &Path, attempt: &Path) -> Result<(), String> {
     {
         return Err("expected cuts of this ROM".into());
     }
-    fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
-    for file in ["rom.gba", "Cargo.toml", "build.rs", "pcs.txt"] {
-        fs::copy(base.join(file), dir.join(file)).map_err(|e| e.to_string())?;
-    }
     let mut pending = Vec::new();
     for (key, text) in cuts {
         let original = fs::read_to_string(orig.get(&key).ok_or("cut needs orig/")?)
@@ -150,6 +159,19 @@ fn from_stock(base: &Path, dir: &Path, attempt: &Path) -> Result<(), String> {
             return Err(format!("invalid original cut {key:#x}"));
         }
         pending.push((body.to_string(), text));
+    }
+    copy_crate(base, dir, "bench", pending)
+}
+
+fn copy_crate(
+    base: &Path,
+    dir: &Path,
+    kind: &str,
+    mut pending: Vec<(String, String)>,
+) -> Result<(), String> {
+    fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+    for file in ["rom.gba", "Cargo.toml", "build.rs", "pcs.txt"] {
+        fs::copy(base.join(file), dir.join(file)).map_err(|e| e.to_string())?;
     }
     for file in fs::read_dir(base.join("src")).map_err(|e| e.to_string())? {
         let file = file.map_err(|e| e.to_string())?;
@@ -173,6 +195,7 @@ fn from_stock(base: &Path, dir: &Path, attempt: &Path) -> Result<(), String> {
         .find_map(|l| l.strip_prefix("name = \""))
         .ok_or("missing crate name")?
         .trim_end_matches('"');
-    fs::write(cargo, src.replace(name, "gbaa-native-bench")).map_err(|e| e.to_string())?;
+    fs::write(cargo, src.replace(name, &format!("gbaa-native-{kind}")))
+        .map_err(|e| e.to_string())?;
     Ok(())
 }

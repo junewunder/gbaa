@@ -2,6 +2,7 @@
 //! play expressions, save and key script on both sides. Only the symbol
 //! addresses and the stock pictures depend on the build.
 mod build;
+pub mod compare;
 mod runner;
 
 use crate::{
@@ -44,7 +45,7 @@ struct Step {
 #[serde(untagged)]
 enum Value {
     Number(u32),
-    Function(String),
+    Symbol(String),
 }
 
 #[derive(Deserialize)]
@@ -118,14 +119,19 @@ fn play(
     ))
 }
 
-fn step(g: &mut Runner, map: &SourceMap, s: &Step, native: bool) -> Result<(), String> {
-    for (name, value) in &s.set {
+fn edit(
+    g: &mut Runner,
+    map: &SourceMap,
+    set: &std::collections::BTreeMap<String, Value>,
+) -> Result<(), String> {
+    for (name, value) in set {
         let place = Place::find(map, g, name)?;
         let mut value = match value {
             Value::Number(n) => *n,
-            Value::Function(name) => {
+            Value::Symbol(name) => {
                 named(&map.functions, name)
-                    .ok_or_else(|| format!("missing function {name}"))?
+                    .or_else(|| named(&map.data, name))
+                    .ok_or_else(|| format!("missing symbol {name}"))?
                     .0
             }
         };
@@ -142,6 +148,11 @@ fn step(g: &mut Runner, map: &SourceMap, s: &Step, native: bool) -> Result<(), S
             g.write(place.addr + i, (value >> (8 * i)) as u8)?;
         }
     }
+    Ok(())
+}
+
+fn step(g: &mut Runner, map: &SourceMap, s: &Step, native: bool) -> Result<(), String> {
+    edit(g, map, &s.set)?;
     if let Some(trace) = &s.trace {
         // Compare every picture in a fixed-length control, including
         // animations which have ended by the final checkpoint.
