@@ -859,7 +859,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         ));
     }
     let mut continues = None;
-    let mut codex_sent_it_back = false;
+    let mut reviews = Reviews::None;
     for _ in 0..ROUNDS {
         let ask = Ask {
             prompt: format!(
@@ -901,7 +901,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         continues = Some(session);
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
-                let judge = next_judge(cx, &workspace, codex_sent_it_back)?;
+                let judge = next_judge(cx, &workspace, reviews)?;
                 let reviewed = match judge.review(unit) {
                     Some(ask) => cx.review(&workspace, &candidate, &ask)?,
                     None => Reviewed::Pass {
@@ -947,7 +947,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                         return cx.land_by_pull_request(&workspace, checked, &pr);
                     }
                     Reviewed::Fix { findings } => {
-                        codex_sent_it_back = judge == Judge::CodexOnce;
+                        reviews = reviews.and(judge);
                         feedback = format!(
                             "\n\nYour work passed the gate, and then a reviewer read the change and asks for these fixes:\n{findings}\nFix what is real, say in your report why you left any, and submit again."
                         );
@@ -1064,10 +1064,10 @@ const STAYS_IN_SCOPE: &str = "Judge only what this change does against what the 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Judge {
     Claude,
-    /// Codex almost never accepts a change it sent back and keeps widening
-    /// what it asks for: in wfactory it passed 1 of 41 fixes where Claude
-    /// passed 64 of 100, and small changes grew to 2,000 lines. So it reads a
-    /// change once, only while Claude's plan is held.
+    /// The first review of an attempt. Codex almost never accepts a change it
+    /// sent back and keeps widening what it asks for: in wfactory it passed 1
+    /// of 41 fixes where Claude passed 64 of 100, and small changes grew to
+    /// 2,000 lines. So it reads a change once, and Claude judges the fixes.
     CodexOnce,
     /// Codex asked for a fix and Claude still can't review.
     GateAlone,
@@ -1076,9 +1076,28 @@ enum Judge {
     AsBegun,
 }
 
+/// The reviews an attempt has had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reviews {
+    None,
+    WithoutCodex,
+    WithCodex,
+}
+
+impl Reviews {
+    fn and(self, judge: Judge) -> Reviews {
+        match (self, judge) {
+            (Reviews::WithCodex, _) | (_, Judge::CodexOnce) => Reviews::WithCodex,
+            _ => Reviews::WithoutCodex,
+        }
+    }
+}
+
 impl Judge {
-    fn new(claude_can: bool, codex_sent_it_back: bool) -> Judge {
-        match (claude_can, codex_sent_it_back) {
+    /// Who judges when Codex's turn at the first review is past or its plan is
+    /// held.
+    fn new(claude_can: bool, codex_has_reviewed: bool) -> Judge {
+        match (claude_can, codex_has_reviewed) {
             (true, _) => Judge::Claude,
             (false, false) => Judge::CodexOnce,
             (false, true) => Judge::GateAlone,
@@ -1118,19 +1137,25 @@ impl Judge {
     fn note(self) -> &'static str {
         match self {
             Judge::Claude | Judge::AsBegun => "",
-            Judge::CodexOnce => "\n\nCodex reviewed this change, because Claude's plan was held.",
+            Judge::CodexOnce => "\n\nCodex reviewed this change.",
             Judge::GateAlone => {
-                "\n\nCodex reviewed this change and asked for a fix, because Claude's plan was held. The gate alone judged that fix: Codex reviews a change once."
+                "\n\nCodex reviewed this change and asked for a fix. Claude's plan was held, so the gate alone judged that fix: Codex reviews a change once."
             }
         }
     }
 }
 
-fn next_judge(
-    cx: &mut Cx<'_>,
-    workspace: &Workspace,
-    codex_sent_it_back: bool,
-) -> Result<Judge, Stop> {
+fn next_judge(cx: &mut Cx<'_>, workspace: &Workspace, reviews: Reviews) -> Result<Judge, Stop> {
+    // Codex reads the change first, unless its plan is held. An attempt whose
+    // review began before that was so goes on as it began.
+    if reviews == Reviews::None
+        && !cx.went_on_without_observing(&format!("plan_pause:{CODEX}"))?
+        && cx
+            .plan_pause(workspace, &WorkerChoice::named(CODEX))?
+            .is_none()
+    {
+        return Ok(Judge::CodexOnce);
+    }
     if cx.went_on_without_observing(&format!("plan_pause:{CLAUDE}"))? {
         return Ok(Judge::AsBegun);
     }
@@ -1142,7 +1167,7 @@ fn next_judge(
         || cx
             .plan_pause(workspace, &WorkerChoice::default())?
             .is_some();
-    Ok(Judge::new(claude_can, codex_sent_it_back))
+    Ok(Judge::new(claude_can, reviews == Reviews::WithCodex))
 }
 
 fn review_ask(unit: &Unit) -> ReviewAsk {
@@ -1284,5 +1309,14 @@ mod tests {
     fn codex_reviews_a_change_once() {
         assert_eq!(Judge::new(false, false), Judge::CodexOnce);
         assert_eq!(Judge::new(false, true), Judge::GateAlone);
+    }
+
+    #[test]
+    fn a_review_by_codex_is_remembered_through_the_later_ones() {
+        let first = Reviews::None.and(Judge::CodexOnce);
+        assert_eq!(first, Reviews::WithCodex);
+        assert_eq!(first.and(Judge::Claude), Reviews::WithCodex);
+        assert_eq!(Reviews::None.and(Judge::Claude), Reviews::WithoutCodex);
+        assert_eq!(Reviews::None.and(Judge::AsBegun), Reviews::WithoutCodex);
     }
 }
