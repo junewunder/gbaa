@@ -644,6 +644,23 @@ fn a_callee_whose_address_is_taken_takes_no_parameter() {
 }
 
 #[test]
+fn an_unaligned_rom_address_is_taken_but_not_a_ram_one() {
+    // As a script holds it, after an opcode byte. Off a word, neither a
+    // RAM address nor ROM's first is a pointer.
+    for (k, unaligned) in [
+        (0x0800_0009u32, true),
+        (0x0800_0000, false),
+        (0x0300_0094, false),
+    ] {
+        let all = BTreeSet::from([k]);
+        let b = k.to_le_bytes();
+        assert_eq!(taken(&all, &b), all);
+        let script = [&[0xf0], &b[..]].concat();
+        assert_eq!(taken(&all, &script).contains(&k), unaligned);
+    }
+}
+
+#[test]
 fn an_address_passed_as_a_stack_argument_escapes() {
     // `f(1, 2, 3, 4, &x)`: the argument word at sp (-16) holds &x (-12),
     // and nothing else escapes.
