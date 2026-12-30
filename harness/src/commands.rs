@@ -1,7 +1,8 @@
 //! gbaa's own commands, which the factory's checks and jobs run and june
 //! can run by hand: `gbaa check`, `gbaa lift`, `gbaa native-route`,
-//! `gbaa pret-gate`, `gbaa pret-score`, `gbaa pret-score-ci` and
-//! `gbaa lift-metrics`. Each does what the justfile recipe of the same name
+//! `gbaa compare-lift`, `gbaa pret-gate`, `gbaa pret-score`,
+//! `gbaa pret-score-ci` and `gbaa lift-metrics`. Each but `compare-lift`,
+//! which has no recipe, does what the justfile recipe of the same name
 //! does, without just. They keep what the recipes guaranteed: every compile
 //! takes the machine's build lock (`scripts/build-lock`, at
 //! CARGO_BUILD_JOBS=6), and a heavy tool runs under a memory cap of its own
@@ -523,6 +524,79 @@ pub fn native_route(repo: &Repo, name: &str, need: u64) -> Done {
         .args(["--name", name]))
 }
 
+/// The playthrough cases, one file each (docs/mod-benchmark.md).
+const CASES: &str = "crates/play/cases";
+
+/// `gbaa compare-lift [ARGS]`: Emerald lifted through the cache into
+/// out/lift-emerald, then every playthrough case played on the lift and on
+/// the ROM, picture by picture (`gbaa-play compare-lift`, which takes ARGS).
+/// It fails when a passing case breaks or a known failure changes. 75 with
+/// no ROM or save, or too little RAM.
+pub fn compare_lift(repo: &Repo, args: &[OsString]) -> Done {
+    let rom = crate::roms_dir().join(crate::Game::Emerald.rom());
+    if !rom.is_file() {
+        return Err(failed(
+            COULD_NOT_RUN,
+            format!("no ROM at {}", rom.display()),
+        ));
+    }
+    // Apart from gbaa-play, whose features could make another gbaa-lift of
+    // it, with a cache key of its own.
+    build_tools(repo, &[])?;
+    run(&mut repo.cargo(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "play",
+        "--bin",
+        "gbaa-play",
+    ]))?;
+    let name = crate::Game::Emerald.name();
+    let out = PathBuf::from(format!("out/lift-{name}"));
+    let flags = [os("--name"), os(name)];
+    let mut inputs = lift_files(&repo.root, name, &flags);
+    inputs.extend(flags);
+    let lifted = crate::generated::lift(repo, &rom, &out, &inputs)?;
+    if lifted != 0 {
+        return Err(failed(lifted, format!("gbaa-lift exited {lifted}")));
+    }
+    // It builds the lift with a host of its own, in a scope of its own.
+    run(repo
+        .capped("4G", repo.bin("gbaa-play"))
+        .env("GBAA_DATA", &repo.data)
+        .args(["compare-lift", "--base"])
+        .arg(&out)
+        .args(args))
+}
+
+/// Whether the playthrough cases differ from the merge-base with
+/// origin/main, uncommitted and new files included.
+pub fn cases_changed(repo: &Repo) -> Result<bool, Failed> {
+    let git = |args: &[&str]| -> Result<String, Failed> {
+        let mut command = repo.plain("git");
+        let output = command
+            .args(args)
+            .output()
+            .map_err(|error| failed(1, format!("git: {error}")))?;
+        if !output.status.success() {
+            return Err(failed(
+                1,
+                format!(
+                    "{}: {}",
+                    described(&command),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let base = git(&["merge-base", "HEAD", "origin/main"])?;
+    let changed = git(&["diff", "--name-only", &base, "--", CASES])?;
+    let new = git(&["ls-files", "--others", "--exclude-standard", "--", CASES])?;
+    Ok(!changed.is_empty() || !new.is_empty())
+}
+
 /// The justfile's `rebuildable`: route-check --missing over units/*.toml,
 /// failing when a file there has no source; untracked files are listed.
 pub fn rebuildable(repo: &Repo) -> Done {
@@ -704,6 +778,43 @@ mod tests {
             data: PathBuf::from("/data"),
             uncapped,
         }
+    }
+
+    #[test]
+    fn a_changed_added_or_removed_case_counts_and_other_files_do_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut repo = repo(true);
+        repo.root = tmp.path().to_path_buf();
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+            let done = repo.plain("git").args(who).args(args).output().unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        let case = repo.root.join(CASES).join("emerald/grass.toml");
+        let other = repo.root.join("crates/play/src.rs");
+        std::fs::create_dir_all(case.parent().unwrap()).unwrap();
+        std::fs::write(&case, "one").unwrap();
+        std::fs::write(&other, "one").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let changed = || cases_changed(&repo).unwrap();
+        assert!(!changed());
+        std::fs::write(&other, "two").unwrap();
+        assert!(!changed());
+        std::fs::write(&case, "two").unwrap();
+        assert!(changed());
+        git(&["commit", "-qam", "changed"]);
+        assert!(changed());
+        std::fs::write(&case, "one").unwrap();
+        assert!(!changed());
+        let new = case.with_file_name("new.toml");
+        std::fs::write(&new, "").unwrap();
+        assert!(changed());
+        std::fs::remove_file(new).unwrap();
+        std::fs::remove_file(case).unwrap();
+        assert!(changed());
     }
 
     #[test]

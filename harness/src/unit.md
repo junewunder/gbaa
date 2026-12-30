@@ -2,7 +2,7 @@
 
 You work one unit of gbaa's factory, on the unit's branch. `card.md` is the unit's GitHub issue, its comments and what the gate runs; `games.md` where each game's ROM, lift and names are.
 
-- **The harness commits, checks and lands.** Change the files, run `cargo fmt`, and submit; never commit, push or merge main. The harness commits your work, runs the gate's checks on it, has a reviewer read it, and opens a pull request that runs `gbaa check` and the pret-score gate again before the factory merges it.
+- **The harness commits, checks and lands.** Change the files, run `cargo fmt`, and submit; never commit, push or merge main. The harness commits your work, runs the gate's checks on it, has a reviewer read it, and opens a pull request, which the factory merges. `gbaa check`, the pret-score gate and the playthrough cases run on a repair pushed after that.
 - **Your report is the record.** Say what you changed and why, the numbers you measured (Emerald's count before and after, Metroid's), side effects you saw, and what you left undone. There is no tracker to write to.
 - **For a readability rule**, show what a reader gains. Compare one named Emerald example with pret and a second use outside the example. Describe the data flow or control flow that is now clear. Include a small synthetic test for the transformation and a counterexample where it must decline. Keep game output out of git.
 - **Check the whole result.** `pret-gate` prints both games' matched function counts and changes in other categories. Report regressions. If the target count rises on held-out Metroid, submit `needs` with the totals instead of tuning on it. The gate only flags large rises automatically.

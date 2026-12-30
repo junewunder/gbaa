@@ -126,8 +126,10 @@ built by this checker) in place of the side and attempt.
 
 ## Comparing the unmodified lift
 
-`compare-lift` is a diagnostic outside the merge gate. Start with the
-unmodified guest-layout crate from `gbaa-lift` for Emerald. The first
+`gbaa compare-lift` lifts Emerald and runs every case. The factory's gate
+runs it for a unit that can break one (`harness/README.md`, Checks). To
+look into a failure, use `gbaa-play` itself on the unmodified guest-layout
+crate from `gbaa-lift` for Emerald. The first
 command builds a copy with the benchmark host and runs every case.
 The second reuses that binary for selected cases. Regenerate the stock
 crate and rebuild after a change to the lifter.
@@ -185,9 +187,10 @@ order of the cases' names, whatever order they finish in, so the output is
 the same for every N.
 
 The last line counts the passing cases, the known failures and the total.
-Unexpected results have a count of their own there, when there are any,
-and make the command return nonzero after all cases. `--score` prints
-only that line. The command counts all differing frames and reports the
+Unexpected results have a count of their own there, when there are any.
+They are listed again just above it, and make the command return 1 after
+all cases. It returns 75, no verdict, when memory or a save is missing.
+`--score` prints only the last line. The command counts all differing frames and reports the
 first three consecutive stretches per case under
 `out/compare-lift/CASE/`. Each sheet shows the lift, ROM and changed pixels
 in red. `side-N.png` shows the first differing frame N and `peak-K.png`

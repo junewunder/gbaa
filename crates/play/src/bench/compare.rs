@@ -3,7 +3,9 @@
 //! Each case is a file of its own under [`CASES`]; one that is known to
 //! fail says where ([`Known`]), and is an error once that changes.
 use super::{
-    Value, build, edit,
+    Value,
+    build::{self, Failed},
+    edit,
     runner::{self, Runner},
 };
 use crate::{
@@ -593,13 +595,13 @@ const KEPT_MB: u64 = 3 * 1024;
 /// How many cases to run at once: one a core, if all of them fit in the
 /// memory available even with every host at its cap. An error if not even
 /// one does.
-fn default_jobs(available_mb: u64, cores: usize) -> Result<usize, String> {
+fn default_jobs(available_mb: u64, cores: usize) -> Result<usize, Failed> {
     let fit = available_mb.saturating_sub(KEPT_MB) / CASE_MB;
     if fit == 0 {
-        return Err(format!(
+        return Err(Failed::could_not_run(format!(
             "only {available_mb} MB available, need {} MB to run a case; try again later",
             KEPT_MB + CASE_MB
-        ));
+        )));
     }
     Ok(usize::try_from(fit).unwrap_or(cores).min(cores))
 }
@@ -723,7 +725,7 @@ impl Bench<'_> {
 }
 
 /// The score's line, and whether every case did what its file says.
-pub fn run(args: &[String]) -> Result<(String, bool), String> {
+pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut args = args.iter();
     let mut bin = None;
     let mut base = None;
@@ -744,7 +746,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), String> {
             }
             "--bin" => bin = Some(PathBuf::from(args.next().ok_or("--bin needs a program")?)),
             "--base" => base = Some(Path::new(args.next().ok_or("--base needs a crate")?)),
-            _ if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
+            _ if arg.starts_with('-') => return Err(format!("unknown option {arg}").into()),
             _ => only.push(arg),
         }
     }
@@ -752,7 +754,19 @@ pub fn run(args: &[String]) -> Result<(String, bool), String> {
     let suite = Suite::load(Path::new(CASES), &entry)?;
     for id in &only {
         if !suite.case.iter().any(|c| c.name == **id) {
-            return Err(format!("unknown case {id}"));
+            return Err(format!("unknown case {id}").into());
+        }
+    }
+    // Before a build of minutes. The saves aren't in the repo.
+    let chosen = |c: &&Route| only.is_empty() || only.contains(&&c.name);
+    for route in suite.case.iter().filter(chosen) {
+        if let Some(save) = &entry.start(&route.start)?.save
+            && !book::data(save).is_file()
+        {
+            return Err(Failed::could_not_run(format!(
+                "{} needs the save {save}, which isn't in $GBAA_DATA",
+                route.name
+            )));
         }
     }
     let names = Names::load(&entry)?;
@@ -766,13 +780,9 @@ pub fn run(args: &[String]) -> Result<(String, bool), String> {
     runtime::spins::listed(&runtime::sha1::sha1(rom), |e| spins.push(e));
     spins.sort_unstable();
     let spins = Box::leak(spins.into_boxed_slice());
-    let cases: Vec<&Route> = suite
-        .case
-        .iter()
-        .filter(|c| only.is_empty() || only.contains(&&c.name))
-        .collect();
+    let cases: Vec<&Route> = suite.case.iter().filter(chosen).collect();
     if cases.is_empty() {
-        return Err(format!("no cases in {CASES}"));
+        return Err(format!("no cases in {CASES}").into());
     }
     // After the build, whose memory is free again.
     let jobs = match jobs {
@@ -795,17 +805,27 @@ pub fn run(args: &[String]) -> Result<(String, bool), String> {
         look,
     };
     let mut score = Score::default();
+    let mut unexpected = Vec::new();
     in_order(
         jobs,
         &cases,
-        |route| bench.case(route),
-        |(text, verdict)| {
+        |route| Ok((route.name.clone(), bench.case(route)?)),
+        |(name, (text, verdict))| {
             score.add(&verdict);
+            if let Verdict::Unexpected(why) = &verdict {
+                unexpected.push(format!("FAIL {name}: {why}"));
+            }
             if !quiet {
                 print!("{text}");
             }
         },
     )?;
+    // Again at the end: the factory shows a session a check's last lines.
+    if !quiet {
+        for line in &unexpected {
+            println!("{line}");
+        }
+    }
     Ok((score.line(), score.unexpected == 0))
 }
 
@@ -959,6 +979,8 @@ keys = "a"
         // Too little for one runs none.
         for short in [32, KEPT_MB, KEPT_MB + CASE_MB - 1] {
             let why = default_jobs(short, 24).unwrap_err();
+            assert!(why.could_not_run);
+            let why = why.why;
             assert!(why.starts_with(&format!("only {short} MB")), "{why}");
         }
     }

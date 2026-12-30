@@ -7,9 +7,9 @@ use std::process::{Command, ExitCode};
 use gbaa_factory::commands::{self, Done, Failed, Repo};
 use gbaa_factory::lookup;
 use gbaa_factory::{
-    GATE_HEADING, Game, c_function, data_dir, landing_checks, lift_job, lifted_function,
+    GATE_HEADING, Game, c_function, compare_lift_check, data_dir, landing_checks, lifted_function,
     operator_jobs, pret_score_ci, read_sources, refuse_held_out, roms_dir, rule_in_issue,
-    unit_checks,
+    session_jobs, unit_checks,
 };
 use serde::{Deserialize, Serialize};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command as Cli};
@@ -272,6 +272,16 @@ fn main() -> ExitCode {
         ])
         .expect("sound paths"),
     );
+    factory = factory.operator_check(
+        wf::OperatorCheck::from(compare_lift_check())
+            .covers([
+                "crates/analysis/**",
+                "crates/codegen/**",
+                "crates/runtime/**",
+                "crates/play/cases/**",
+            ])
+            .expect("playthrough paths"),
+    );
     for job in operator_jobs(&roms_dir()) {
         factory = factory.operator_job(job);
     }
@@ -418,6 +428,33 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
                 let name = matches.get_one::<String>("name").expect("required");
                 let need = *matches.get_one::<u64>("need").expect("defaulted");
                 finish("native-route", commands::native_route(&repo(hand)?, name, need))
+            },
+        ),
+        (
+            Cli::new("compare-lift")
+                .about(
+                    "Play every case of crates/play/cases/emerald on Emerald's lift (from the lift cache) and on the ROM. Fails when a passing case breaks or a known failure changes. Exit 75 for a missing ROM or save, or too little RAM.",
+                )
+                .arg(
+                    Arg::new("if-cases-changed")
+                        .long("if-cases-changed")
+                        .help("Do nothing unless a case differs from the merge-base with origin/main")
+                        .action(ArgAction::SetTrue),
+                )
+                .arg(passed_on("gbaa-play compare-lift's arguments: --score, --jobs N, --look, CASE…")),
+            |matches, hand| {
+                let repo = repo(hand)?;
+                if matches.get_flag("if-cases-changed") {
+                    match commands::cases_changed(&repo) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            println!("compare-lift: not run, since no playthrough case changed");
+                            return Ok(());
+                        }
+                        Err(why) => return finish("compare-lift", Err(why)),
+                    }
+                }
+                finish("compare-lift", commands::compare_lift(&repo, &os_args(matches)))
             },
         ),
         (
@@ -800,10 +837,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let gate: Vec<Check> = may_run.iter().cloned().map(Check::Run).collect();
     let landing = landing_checks(&rule);
     let roms = roms_dir();
-    let may_start = [Game::Emerald, Game::Metroid]
-        .into_iter()
-        .map(|game| lift_job(game, &roms))
-        .collect::<Vec<_>>();
+    let may_start = session_jobs(&roms);
     // A saved branch can predate the harness and even the scoring tool.
     // Rebase before gathering inputs or spending a lift on an old base.
     // A taken unit now gets its own work tree too; only a workspace an
@@ -1186,7 +1220,7 @@ fn review_ask(unit: &Unit) -> ReviewAsk {
 
 fn measure(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace_at_tip()?;
-    let measured = cx.measure(&workspace, &[pret_score_ci()])?;
+    let measured = cx.measure(&workspace, &[pret_score_ci(), compare_lift_check()])?;
     let said: Vec<String> = measured
         .iter()
         .map(|one| {
@@ -1220,7 +1254,7 @@ fn file_nightly_measure(hand: &mut Hand<'_>) -> Result<(), String> {
             &key,
             &NewUnit {
                 title: &format!("Measure pret-score on main ({day})"),
-                body: "Lift Emerald and Metroid afresh at main's tip and score them against pret (`gbaa pret-score-ci`).",
+                body: "Lift Emerald and Metroid at main's tip, score them against pret (`gbaa pret-score-ci`) and count the playthrough cases that pass (`gbaa compare-lift`).",
                 kind: MEASURE,
                 priority: -10,
                 ..NewUnit::default()
