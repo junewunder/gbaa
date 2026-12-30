@@ -1,4 +1,4 @@
-//! The ROM pointer scan (decision 5d): every word-aligned ROM word that
+//! The ROM pointer scan (decision 5d): every four-byte window that
 //! points into ROM, outside code and tables found already, is a candidate
 //! function start, Thumb if the word is odd and ARM if it is 4-aligned.
 //!
@@ -38,7 +38,11 @@
 //! from one and two from another: [`column`]; or in a run of Thumb
 //! pointers whose base code loads: [`based`]) or being a constant getter (pool
 //! loads, then `bx lr`: [`getter`]) scores 2, and more than one word
-//! pointing there scores 1. A candidate needs [`MIN_SCORE`]. A batch takes
+//! pointing there scores 1. Only aligned references count toward
+//! [`MIN_SCORE`]. Below that threshold, take an isolated aligned pointer
+//! to a leaf (a callback in a static struct), or an unaligned pointer near
+//! another function pointer (a bytecode stream). Both need a function
+//! boundary and strict validation, even after calls. A batch takes
 //! candidates best first and drops any whose body overlaps one taken
 //! already, other than at a shared instruction start.
 //!
@@ -76,8 +80,10 @@ pub struct Stats {
 /// One candidate start.
 #[derive(Clone, Copy, Debug, Default)]
 struct Cand {
-    /// Words pointing at it.
+    /// Aligned words pointing at it.
     refs: u32,
+    /// An unaligned reference near a pointer to a known function.
+    script: bool,
     /// One of them is a literal-pool word that code loads.
     pooled: bool,
     /// One of them is next to a word holding a function start found
@@ -88,7 +94,11 @@ struct Cand {
 /// A candidate's instructions, as (address, size).
 type Body = Vec<(u32, u32)>;
 
-/// The lowest score a candidate needs to be taken.
+/// Look up to half a KiB each way for another command with a function
+/// operand. The two operands must occupy disjoint bytes.
+const SCRIPT_RADIUS: u32 = 512;
+
+/// The lowest score for ordinary aligned-pointer validation.
 pub const MIN_SCORE: u32 = 2;
 
 /// The candidates to take next, in interworking form; empty when the scan
@@ -102,21 +112,38 @@ pub fn batch(
 ) -> Vec<u32> {
     stats.batches += 1;
     let mut cands: BTreeMap<u32, Cand> = BTreeMap::new();
-    let len = prog.rom().len() as u32;
     // The ROM addresses code loads from a literal pool: a table's base.
     let loaded: HashSet<u32> = view.pools.iter().filter_map(|&p| prog.read(p, 4)).collect();
-    for at in (ROM_BASE..ROM_BASE + (len & !3)).step_by(4) {
-        let Some(w) = prog.read(at, 4) else { continue };
-        let thumb = w & 1 != 0;
-        if !prog.in_rom(w & !1) || (!thumb && w % 4 != 0) || view.roots.contains(&w) {
+    let mut known = Vec::new();
+    let mut scripts = Vec::new();
+    for (offset, bytes) in prog.rom().windows(4).enumerate() {
+        let w = u32::from_le_bytes(bytes.try_into().unwrap());
+        if !prog.in_rom(w & !1) || w & 3 == 2 {
             continue;
         }
-        if view.insn_at(at).is_some() || view.insn_at(at + 2).is_some() || view.in_table(at) {
+        let at = ROM_BASE + offset as u32;
+        if (at & !1..at + 4)
+            .step_by(2)
+            .any(|h| view.insn_at(h).is_some() || view.in_table(h))
+        {
+            continue;
+        }
+        let pool = view.pools.contains(&(at & !3)) || view.pools.contains(&((at + 3) & !3));
+        if view.funcs.contains(&w) && !pool {
+            known.push(at);
+        }
+        if view.roots.contains(&w) {
+            continue;
+        }
+        if !at.is_multiple_of(4) {
+            if !pool {
+                scripts.push((at, w));
+            }
             continue;
         }
         let c = cands.entry(w).or_default();
         c.refs += 1;
-        c.pooled |= view.pools.contains(&at);
+        c.pooled |= pool;
         let start_at = |b: u32| prog.read(b, 4).is_some_and(|v| view.funcs.contains(&v));
         // Next to a start, or a pair of Thumb pointers two words from one:
         // a table of structs that each hold two function pointers and a
@@ -133,6 +160,16 @@ pub fn batch(
             || column(at, &start_at)
             || based(at, &loaded, &thumb_ptr);
     }
+    for (at, w) in scripts {
+        let i = known.partition_point(|&p| p < at - SCRIPT_RADIUS);
+        if known[i..]
+            .iter()
+            .take_while(|&&p| p <= at + SCRIPT_RADIUS)
+            .any(|&p| p.abs_diff(at) >= 4)
+        {
+            cands.entry(w).or_default().script = true;
+        }
+    }
     stats.candidates += cands.len();
 
     // (score, candidate, body)
@@ -147,7 +184,17 @@ pub fn batch(
             let score = 4 * push as u32
                 + 2 * (c.pooled || c.table || getter(prog, a, thumb)) as u32
                 + (c.refs > 1) as u32;
-            if score < MIN_SCORE {
+            let weak = c.refs == 0 || score < MIN_SCORE;
+            // A zero halfword (lsl r0, r0, #0) or Thumb nop (mov r8, r8)
+            // can pad the next word-aligned entry. Don't claim its body.
+            if weak && thumb && skip_padding(prog, a) != a {
+                return None;
+            }
+            if weak
+                && (view.insn_at(a).is_some()
+                    || !(boundary(prog, view, a)
+                        || (c.script && previous_body(prog, view, a, thumb))))
+            {
                 return None;
             }
             let body = match view.insn_at(a) {
@@ -157,15 +204,27 @@ pub fn batch(
                     vec![]
                 }
                 Some(_) => return None,
-                None => match validate(prog, view, a, thumb) {
+                None => match validate(prog, view, a, thumb, weak) {
                     Some((b, own)) if own || c.pooled || c.table => b,
                     _ => return None,
                 },
             };
+            // Without stream evidence the extra rule is for leaf callbacks.
+            // A call may have its own prologue scheduled after the first
+            // instruction, so don't infer such an entry from a lone word.
+            if weak
+                && !c.script
+                && body.iter().any(|&(p, _)| {
+                    prog.decode(p, thumb)
+                        .is_some_and(|i| i.bl.is_some() || is_push_lr(&i))
+                })
+            {
+                return None;
+            }
             if !balanced(prog, a, thumb, far) {
                 return None;
             }
-            Some((score, w, body))
+            Some((if weak { 1 } else { score }, w, body))
         })
         .collect();
     stats.valid += ranked.len();
@@ -329,6 +388,62 @@ fn shift_32(i: &Instr) -> bool {
     )
 }
 
+/// A script can be the only reference to a function which calls the
+/// helper immediately before it. Try decoding one intervening body from
+/// the end of known code. Use it only as boundary evidence.
+fn previous_body(prog: &Program, view: &View, a: u32, thumb: bool) -> bool {
+    let i = view.code.partition_point(|c| c.0 < a);
+    let Some(&(p, n, t)) = view.code[..i].last() else {
+        return false;
+    };
+    if t != thumb || a - p > 1024 || p + n >= a || falls_into(prog, view, p + n) {
+        return false;
+    }
+    let mut start = skip_padding(prog, p + n);
+    while start < a && view.pools.contains(&start) {
+        start += 4;
+    }
+    if start >= a {
+        return false;
+    }
+    let Some((body, true)) = validate(prog, view, start, thumb, true) else {
+        return false;
+    };
+    let mut end = start;
+    for (at, size) in body {
+        end = end.max(at + size);
+        if let Some((_, e)) = prog
+            .decode(at, thumb)
+            .and_then(|i| crate::vsa::func::pool_read(&i))
+        {
+            end = end.max(e);
+        }
+    }
+    end == a || skip_padding(prog, end) == a
+}
+
+fn skip_padding(prog: &Program, end: u32) -> u32 {
+    if end % 4 == 2 && matches!(prog.read(end, 2), Some(0 | 0x46c0)) {
+        end + 2
+    } else {
+        end
+    }
+}
+
+/// A known pool end or a terminating instruction, allowing one
+/// halfword of padding to align the next function.
+fn boundary(prog: &Program, view: &View, a: u32) -> bool {
+    if view.pools.contains(&(a - 4)) {
+        return true;
+    }
+    let end = if skip_padding(prog, a - 2) == a && view.insn_at(a - 2).is_none() {
+        a - 2
+    } else {
+        a
+    };
+    view.insn_at(end - 2).is_some_and(|(p, n, _)| p + n == end) && !falls_into(prog, view, end)
+}
+
 /// Whether code found already runs straight into `a`: the instruction
 /// ending there continues to the next one. A function reached before
 /// only by `b` starts after an unconditional branch, a return or data.
@@ -471,8 +586,14 @@ fn saved_lr(i: &Insn) -> Option<Reg> {
 /// A path that continues after a `bl` is soft: the `bl` may be a far jump
 /// or a call that never returns, so what follows may be a literal pool. A
 /// conflict on a soft path only ends that path, and soft instructions are
-/// left out of the body.
-pub fn validate(prog: &Program, view: &View, start: u32, thumb: bool) -> Option<(Body, bool)> {
+/// left out of the body. Strict validation keeps those paths hard.
+fn validate(
+    prog: &Program,
+    view: &View,
+    start: u32,
+    thumb: bool,
+    strict: bool,
+) -> Option<(Body, bool)> {
     // address -> (size, soft)
     let mut seen: BTreeMap<u32, (u32, bool)> = BTreeMap::new();
     let mut work = vec![(start, false)];
@@ -533,7 +654,7 @@ pub fn validate(prog: &Program, view: &View, start: u32, thumb: bool) -> Option<
                         }
                         closed = false;
                     }
-                    work.push((next, true));
+                    work.push((next, !strict));
                 } else if let Instr::Branch { target, .. } = i.instr {
                     if !prog.in_rom(target) {
                         if soft {
@@ -574,7 +695,7 @@ pub fn validate(prog: &Program, view: &View, start: u32, thumb: bool) -> Option<
                         Ctl::Jump if !soft => jumps = true,
                         Ctl::Jump => soft_jump = true,
                         Ctl::Return => {}
-                        Ctl::Call => work.push((next, true)),
+                        Ctl::Call => work.push((next, !strict)),
                     }
                     if cond {
                         work.push((next, soft));

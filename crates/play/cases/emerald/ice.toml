@@ -4,10 +4,6 @@
 start = "rustboro"
 before = ["wild", "choose"]
 
-[known]
-stop = { frame = 2240, function = "AnimTask_FrozenIceCube" }
-cause = "Only a pointer in script bytes, not word-aligned, reaches it, and the lifter's scan for functions reads aligned words (#79)."
-
 [[step]]
 keys = "a a wait:150"
 set = { "gBattleMons[0].moves[0]" = 58, "gBattleMons[1].hp" = 200, "gBattleMons[1].maxHP" = 200 }

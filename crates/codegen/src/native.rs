@@ -1694,9 +1694,10 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         fn_ins(&flow_ins, &all, &named_sites, &standins)
     };
     timed("globals and flow input");
+    let mut scripted = BTreeSet::new();
     let fnrefs = match &holes.skip_fn_flow {
         None if !no_flow => {
-            let (flow, words) =
+            let (flow, words, held) =
                 // (The named data's extents, [`Holes::names`] where the
                 // size is known, are the flow's RAM objects.)
                 {
@@ -1711,9 +1712,11 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
                         allocs: &holes.allocators,
                         named: &named,
                         records: &records,
+                        scripted: &BTreeSet::new(),
                     };
                     fn_flow(rom, &disc, &overlays, &ins, &pools, &all, known)
                 };
+            scripted = held;
             Some((flow, words, call_fn))
         }
         _ => None,
@@ -1769,6 +1772,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         f.consts
             .values()
             .chain(words.values().map(|(k, _)| k))
+            .chain(&scripted)
             .copied()
             .collect()
     });
@@ -1789,7 +1793,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // always, for the metric; printed only at `--fn-ids dense`.
     timed("heap");
     let dense = match &fnrefs {
-        Some((f, words, _)) => dense_ids(f, words, &ins, rom, holes),
+        Some((f, words, _)) => dense_ids(f, words, &scripted, &ins, rom, holes),
         None => Dense::default(),
     };
     // The function words a ROM static holds that the run read and a dense
@@ -1912,23 +1916,17 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     // The functions a pointer can reach, `FNS`'s (unit
     // `native/lift-one-entry`): with a settled flow, those whose key the
     // code makes as a constant or reads from ROM (its closed world: no
-    // other value is a function's address), and every ROM word that holds
-    // one, the program's entry, the IWRAM copies' functions, the holes
-    // file's `[[takes]]` and `[[roots]]` and any key a stand-in's text
-    // names. Without one (skipped, unsettled, or `--copies`), every
-    // function.
+    // other value is a function's address), and every one ROM holds at any
+    // byte ([`frame::pointers`]), the program's entry, the IWRAM copies'
+    // functions, the holes file's `[[takes]]` and `[[roots]]` and any key
+    // a stand-in's text names. Without one (skipped, unsettled, or
+    // `--copies`), every function.
     timed("passing summaries");
     let reach: BTreeSet<u32> = match &taken {
         Some(taken) if holes.copies <= 1 => {
             let mut r = taken.clone();
             r.insert(key(0x0800_0000, false));
-            r.extend(
-                rom.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|&w| u32::from_le_bytes(w))
-                    .filter(|w| all.contains(w)),
-            );
+            r.extend(frame::taken(&all, rom));
             r.extend(all.iter().filter(|&&k| k >> 24 != 0x08));
             r.extend(holes.takes.keys());
             // A `[[roots]]` key is one only data reaches: a pointer, by
@@ -3890,26 +3888,34 @@ fn fn_flow(
     pools: &BTreeSet<u32>,
     all: &BTreeSet<u32>,
     known: fnref::Program,
-) -> (fnref::Flow, BTreeMap<u32, (u32, bool)>) {
+) -> (fnref::Flow, BTreeMap<u32, (u32, bool)>, BTreeSet<u32>) {
     // Every function word in ROM that isn't an instruction (of the ROM's
-    // code, or an IWRAM copy's).
+    // code, or an IWRAM copy's), and the functions an unaligned one holds
+    // ([`frame::pointers`]).
     let in_code = |d: &Discovery, a: u32| {
         d.code
             .range(a.saturating_sub(3)..a + 4)
             .any(|(&k, c)| k + c.size > a)
     };
-    let mut words = BTreeMap::new();
-    for (i, b) in rom.as_chunks::<4>().0.iter().enumerate() {
-        let w = 0x0800_0000 + 4 * i as u32;
-        let v = u32::from_le_bytes(*b);
-        if !all.contains(&v) || in_code(disc, w) {
+    let (mut words, mut scripted) = (BTreeMap::new(), BTreeSet::new());
+    for (o, v) in frame::pointers(all, rom) {
+        let w = 0x0800_0000 + o as u32;
+        if in_code(disc, w) {
             continue;
         }
         let copied = overlays
             .iter()
             .any(|o| (o.src..o.src + o.len).contains(&w) && in_code(&o.disc, o.dst + (w - o.src)));
-        if !copied {
+        if copied {
+            continue;
+        }
+        // The run follows whole words. What reads an unaligned pointer
+        // makes a value it doesn't know, so its function has unseen
+        // callers.
+        if w.is_multiple_of(4) {
             words.insert(w, (v, pools.contains(&w)));
+        } else {
+            scripted.insert(v);
         }
     }
     // The start's copies of ROM data (not code) to RAM.
@@ -3919,7 +3925,12 @@ fn fn_flow(
         .copied()
         .filter(|(src, _, _)| !overlays.iter().any(|o| o.src == *src))
         .collect();
-    (pass_cache::flow(rom, all, disc, ins, &copies, known), words)
+    let known = fnref::Program {
+        scripted: &scripted,
+        ..known
+    };
+    let flow = pass_cache::flow(rom, all, disc, ins, &copies, known);
+    (flow, words, scripted)
 }
 
 /// Function pointers as dense IDs (unit `native/fnref-dense`;
@@ -3933,8 +3944,10 @@ fn fn_flow(
 /// proven may meet a dense one in a compare, so the function keeps its
 /// key everywhere). A word the run never read holds no value the program
 /// uses (the closed world, [`fnref`]): it neither stops its function
-/// being dense nor is rewritten, so it stays a key. Nor is a function
-/// whose key a stand-in's text names (hand-written code may make it). IDs
+/// being dense nor is rewritten, so it stays a key. Not dense either are a
+/// function an unaligned word holds (a script's reader puts its key
+/// together from bytes, which the run doesn't see) and one whose key a
+/// stand-in's text names (hand-written code may make it). IDs
 /// are from 1 in key order; a function that isn't dense keeps its key,
 /// which `call_fn` still finds (`FNS`), so the two kinds never meet in a
 /// compare (an ID is under 2^16, a key at least `0x0200_0000`).
@@ -3955,6 +3968,7 @@ struct Dense {
 fn dense_ids(
     flow: &fnref::Flow,
     words: &BTreeMap<u32, (u32, bool)>,
+    scripted: &BTreeSet<u32>,
     ins: &[fnref::FnIn],
     rom: &[u8],
     holes: &Holes,
@@ -3982,7 +3996,7 @@ fn dense_ids(
     keys.extend(flow.consts.values());
     let dense: Vec<u32> = keys
         .into_iter()
-        .filter(|&k| usable && !named(k))
+        .filter(|&k| usable && !named(k) && !scripted.contains(&k))
         .filter(|&k| {
             read.get(&k)
                 .is_none_or(|ws| ws.iter().all(|&w| flow.proven(w)))
@@ -14750,8 +14764,9 @@ pub fn callee_sets(
         allocs,
         named: &BTreeMap::new(),
         records: &BTreeMap::new(),
+        scripted: &none,
     };
-    let (flow, _) = fn_flow(rom, disc, &overlays, &ins, &pools, &all, known);
+    let (flow, _, _) = fn_flow(rom, disc, &overlays, &ins, &pools, &all, known);
     let sets = complete_sets(&flow);
     (flow, sets)
 }
@@ -16680,6 +16695,31 @@ mod tests {
         );
     }
 
+    /// A function called by name, whose address ROM also holds, unaligned,
+    /// in a script's bytes: a pointer made from them must find it in
+    /// `FNS`. With other bytes there, only its caller reaches it.
+    #[test]
+    fn a_function_script_bytes_point_to_is_in_fns() {
+        let in_fns = |script: u32| {
+            let mut words = [0u32; 24];
+            words[0] = 0xe28f_0001; // add r0, pc, #1
+            words[1] = 0xe12f_ff10; // bx r0: Thumb from 0x08000008
+            words[2] = 0xf801_f000; // bl 0x0800000e
+            words[3] = 0x4770_e7fe; // b .; bx lr
+            let mut rom: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            rom[0x41..0x45].copy_from_slice(&script.to_le_bytes());
+            let l = lift(&rom, "t", &Holes::parse("").unwrap());
+            let (_, fns) = l
+                .files
+                .iter()
+                .find(|(_, t)| t.contains("pub static FNS:"))
+                .unwrap();
+            fns.contains("(0x0800000f, ")
+        };
+        assert!(in_fns(0x0800_000f));
+        assert!(!in_fns(0x0800_0011));
+    }
+
     #[test]
     fn named_rom_read_needs_the_arrays_scale_and_extent() {
         let print = |shift: u32, mask: u32, named: bool| {
@@ -17522,7 +17562,8 @@ mod tests {
         let words = (0..5u32)
             .map(|i| (0x0800_0000 + 4 * i, ([a, a, b, c, a][i as usize], false)))
             .collect();
-        let d = dense_ids(&flow, &words, &[], &rom, &Holes::default());
+        let none = BTreeSet::new();
+        let d = dense_ids(&flow, &words, &none, &[], &rom, &Holes::default());
         assert_eq!(d.ids, [(a, 1), (c, 2)].into());
         assert_eq!(
             d.words,
@@ -17536,10 +17577,20 @@ mod tests {
             0x0800_0400,
             ("call_fn(g, 0x08000101, sp, a)".into(), "".into()),
         );
-        assert_eq!(dense_ids(&flow, &words, &[], &rom, &h).ids, [(c, 1)].into());
+        assert_eq!(
+            dense_ids(&flow, &words, &none, &[], &rom, &h).ids,
+            [(c, 1)].into()
+        );
+        // So does one a script holds.
+        let script = BTreeSet::from([a]);
+        let h = Holes::default();
+        assert_eq!(
+            dense_ids(&flow, &words, &script, &[], &rom, &h).ids,
+            [(c, 1)].into()
+        );
         flow.unsettled = true;
         assert!(
-            dense_ids(&flow, &words, &[], &rom, &Holes::default())
+            dense_ids(&flow, &words, &none, &[], &rom, &Holes::default())
                 .ids
                 .is_empty()
         );

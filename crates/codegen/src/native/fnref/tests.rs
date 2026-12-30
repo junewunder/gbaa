@@ -217,7 +217,14 @@ fn run_bounded(
         live,
         &named,
         &records,
+        &SCRIPTED.with(|c| c.borrow().clone()),
     )
+}
+
+thread_local! {
+    /// The functions ROM holds an unaligned pointer to
+    /// ([`Program::scripted`]).
+    static SCRIPTED: std::cell::RefCell<BTreeSet<u32>> = const { std::cell::RefCell::new(BTreeSet::new()) };
 }
 
 thread_local! {
@@ -3242,6 +3249,34 @@ fn a_call_that_never_gets_a_callee_is_incomplete_in_the_end() {
     let f = run_live(&[caller, l_fn], &[(1, 0, 0b1111)]);
     assert!(!site(&f).complete, "{f:?}");
     assert!(!f.proven(POOL), "{f:?}");
+}
+
+#[test]
+fn a_function_a_script_points_to_takes_what_an_unknown_call_passes() {
+    // As above, but the function that does arithmetic on its r0 is also
+    // called by name: the unknown call reaches it only if a script holds
+    // its address.
+    let l = 0x0800_4001;
+    let run = |scripted: &[u32]| {
+        let mut b = B::default();
+        let f = b.pool(POOL, F);
+        b.set(0, f);
+        let t = b.get(1);
+        let caller = calling(0x0800_1001, b, t);
+        let mut b = B::default();
+        let x = b.get(0);
+        let one = b.k(1);
+        let y = b.bin(BinOp::Add, x, one);
+        b.set(0, y);
+        let l_fn = (l, vec![(l, b.end(None, Edge::Return))]);
+        let named = passing(0x0800_5001, l, |b| b.k(3));
+        SCRIPTED.with(|c| *c.borrow_mut() = scripted.iter().copied().collect());
+        let f = run_live(&[caller, l_fn, named], &[(1, 0, 0b1111)]);
+        SCRIPTED.with(|c| c.borrow_mut().clear());
+        f
+    };
+    assert!(run(&[]).proven(POOL));
+    assert!(!run(&[l]).proven(POOL));
 }
 
 #[test]

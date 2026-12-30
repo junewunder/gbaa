@@ -3,10 +3,6 @@
 # menu callback for one frame to bypass HM and badge requirements.
 start = "rustboro"
 
-[known]
-stop = { frame = 1049, function = "FldEff_UseCutOnTree" }
-cause = "Only a pointer in script bytes, not word-aligned, reaches it, and the lifter's scan for functions reads aligned words (#79)."
-
 [[step]]
 keys = "wait:160 down:3 wait:18"
 set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 31, "gSaveBlock1Ptr->pos.x" = 32, "gSaveBlock1Ptr->pos.y" = 9, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }

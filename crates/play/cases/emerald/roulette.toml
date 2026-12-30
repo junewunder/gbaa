@@ -2,8 +2,8 @@
 start = "rustboro"
 
 [known]
-stop = { frame = 918, function = "SpriteCB_WheelCenter" }
-cause = "Only the callback field of a static SpriteTemplate points to it, and the lifter's scan for functions passes that over (#79)."
+differs = 1005
+cause = "The lift calls the soft-float helpers without their operands, so the ball's path is worked out from zeros (#156)."
 
 [[step]]
 keys = "wait:1"
