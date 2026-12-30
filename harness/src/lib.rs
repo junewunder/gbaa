@@ -8,6 +8,7 @@ pub mod commands;
 mod generated;
 pub mod lookup;
 pub mod memory;
+pub mod mods;
 
 use serde::{Deserialize, Serialize};
 use wf::{Check, MustRunTests, Run, RunCheck, SignedDuration};

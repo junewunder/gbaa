@@ -6,6 +6,7 @@ use std::process::{Command, ExitCode};
 
 use gbaa_factory::commands::{self, Done, Failed, Repo};
 use gbaa_factory::lookup;
+use gbaa_factory::mods::{self, Half, Landing};
 use gbaa_factory::{
     GATE_HEADING, Game, c_function, compare_lift_check, data_dir, landing_checks, lifted_function,
     operator_jobs, pret_score_ci, read_sources, refuse_held_out, roms_dir, rule_in_issue,
@@ -14,7 +15,7 @@ use gbaa_factory::{
 use serde::{Deserialize, Serialize};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command as Cli};
 use wf::{
-    Ask, BaseMoved, Check, Checkout, ClaudeCode, Codex, Cx, Factory, Findings, Gh, Hand,
+    Ask, BaseMoved, Check, Checkout, ClaudeCode, Codex, Cx, Factory, Findings, FixGate, Gh, Hand,
     IssueQueue, IssueRef, Judged, LabelFilter, LabelsFrom, LaneKind, MergeMethod, Merges, NewUnit,
     Outcome, PermissionMode, PreviousAttempt, PreviousRefusal, PullRequest, Rebase, Refusal,
     ReviewAsk, Reviewed, RunCheck, Said, SessionTool, SignedDuration, Stop, TakeFailed, Took,
@@ -25,7 +26,7 @@ const RULES: &str = include_str!("rules.md");
 const UNIT_RULES: &str = include_str!("unit.md");
 const DEFAULT_MODEL: &str = "opus";
 const DEFAULT_CODEX_MODEL: &str = "gpt-6.3-astra";
-const LINKED_FROM_CHECKOUT: [&str; 2] = ["mods", "docs/machines.private.md"];
+const LINKED_FROM_CHECKOUT: [&str; 1] = ["docs/machines.private.md"];
 const ROUNDS: usize = 3;
 /// The workers' names. Claude has one besides being the default, so that a
 /// review can ask for it while `--use-worker codex` moves the sessions.
@@ -492,6 +493,14 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
             },
         ),
         (
+            Cli::new("land-mods")
+                .about(
+                    "Push the mods half of a unit whose public half has landed, when the factory could not. Without BRANCH: list those",
+                )
+                .arg(Arg::new("branch")),
+            |matches, hand| land_mods(hand, matches.get_one::<String>("branch")),
+        ),
+        (
             Cli::new("memory")
                 .about(
                     "Rebuild memory/MEMORY.md, the memory files' index, from their frontmatter (title, hook, open: true). --check: only say whether it is current (exit 1 if not)",
@@ -500,6 +509,26 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
             |matches, hand| memory_index(hand.root()?, matches.get_flag("check")),
         ),
     ]
+}
+
+fn land_mods(hand: &Hand<'_>, branch: Option<&String>) -> wf::anyhow::Result<()> {
+    let root = hand.root()?;
+    let Some(branch) = branch else {
+        let owed = mods::owed(root).map_err(wf::anyhow::Error::msg)?;
+        if owed.is_empty() {
+            println!("no unit's mods half is owed");
+        }
+        for branch in owed {
+            println!("{branch}");
+        }
+        return Ok(());
+    };
+    match mods::land_owed(root, hand.state_dir(), branch).map_err(wf::anyhow::Error::msg)? {
+        Landing::Pushed { commit } => println!("landed {commit} on the mods repo's main"),
+        Landing::Nothing => println!("the mods repo's main already holds it"),
+        Landing::Failed { why } => wf::anyhow::bail!("{branch} did not land: {why}"),
+    }
+    Ok(())
 }
 
 fn memory_index(root: &Path, check: bool) -> wf::anyhow::Result<()> {
@@ -562,7 +591,8 @@ fn finish(name: &str, done: Done) -> wf::anyhow::Result<()> {
 }
 
 fn link_in(tree: &wf::PrepareTree<'_>) -> Result<(), String> {
-    for path in LINKED_FROM_CHECKOUT {
+    let mods = (!mods::give_own_tree(tree.checkout, tree.tree)?).then_some(mods::MODS);
+    for path in LINKED_FROM_CHECKOUT.into_iter().chain(mods) {
         let from = tree.checkout.join(path);
         if from.exists() {
             symlink(&from, &tree.tree.join(path))?;
@@ -817,7 +847,18 @@ fn view_image(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, Stri
 
 fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let at: IssueRef = unit.payload()?;
+    save_mods_left_before(cx);
     let mut workspace = cx.workspace()?;
+    if cx.observe_unless_begun_without(&workspace, "mods owed", false, |tree| {
+        mods::is_owed(&tree.path)
+    })? {
+        return land_mods_half(
+            cx,
+            &workspace,
+            &at,
+            "The public half landed in an earlier attempt",
+        );
+    }
     // The issue as it stood when the attempt began: its card and its gate.
     let gh = cx.gh().clone();
     let issue: Issue = cx.observe(&workspace, "issue", |tree| issue_view(&gh, &tree.path, &at))?;
@@ -894,6 +935,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     }
     let mut continues = None;
     let mut reviews = Reviews::None;
+    let title = format!("{} ({})", unit.title, at.key());
     for _ in 0..ROUNDS {
         let ask = Ask {
             prompt: format!(
@@ -913,7 +955,28 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             may_prove: Vec::new(),
             asks_once_for: Vec::new(),
         };
-        let (candidate, session, report) = match cx.session_until_settled(&workspace, &ask, 3)? {
+        let mut said = cx.session_until_settled(&workspace, &ask, 3)?;
+        // The lane's tree may go with the attempt, and mods/ in it.
+        if let Said::Cant { why: words, .. }
+        | Said::Needs {
+            question: words, ..
+        }
+        | Said::HandsBack { why: words, .. }
+        | Said::Waits { report: words, .. } = &mut said
+        {
+            let quoted =
+                cx.observe_unless_begun_without(&workspace, "mods saved", false, |tree| {
+                    mods::save_and_screen(&tree.path, &title, words)
+                })?;
+            if quoted {
+                *words = String::from(WORDS_WITHHELD);
+            }
+        } else if !matches!(said, Said::Done { .. }) {
+            cx.observe_unless_begun_without(&workspace, "mods saved", false, |tree| {
+                mods::save_and_screen(&tree.path, &title, "")
+            })?;
+        }
+        let (candidate, session, report) = match said {
             Said::Done {
                 candidate,
                 session,
@@ -933,17 +996,48 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
         };
         continues = Some(session);
+        let private = match mods_half(cx, &workspace, &title, &report)? {
+            Ok(private) => private,
+            Err(why) => {
+                feedback = format!("\n\nYour last submit can't go on yet: {why}");
+                continue;
+            }
+        };
+        let gate = private.checks(&gate);
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
                 let judge = next_judge(cx, &workspace, reviews)?;
                 let reviewed = match judge.review(unit) {
-                    Some(ask) => cx.review(&workspace, &candidate, &ask)?,
+                    Some(ask) => cx.review(&workspace, &candidate, &private.shown_in(ask))?,
                     None => Reviewed::Pass {
                         report: String::new(),
                     },
                 };
                 match reviewed {
                     Reviewed::Pass { .. } => {
+                        if private.0.is_some() {
+                            // Before anything public: the other half must be
+                            // able to follow.
+                            let half: Half = cx.observe(&workspace, "mods to land", |tree| {
+                                mods::ready_to_land(&tree.path, &title)
+                            })?;
+                            if let Half::Stuck { why } = half {
+                                feedback = format!(
+                                    "\n\nYour work passed the gate and the review, but its half in mods/ can't land, so neither half did: {why}"
+                                );
+                                continue;
+                            }
+                            if !cx.observe(&workspace, "public changes", |tree| {
+                                mods::public_changed(&tree.path)
+                            })? {
+                                return land_mods_half(
+                                    cx,
+                                    &workspace,
+                                    &at,
+                                    "The change is wholly in the private mods repo",
+                                );
+                            }
+                        }
                         let status = Check::Run(RunCheck::posts_status(
                             &at.repo,
                             STATUS,
@@ -978,7 +1072,31 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                             resolvers: Vec::new(),
                             remarks_send_it_back: true,
                         };
-                        return cx.land_by_pull_request(&workspace, checked, &pr);
+                        let (title, checks) = (title.clone(), landing.clone());
+                        cx.gate_fixes_with(move |cx, workspace, _, _| {
+                            Ok(
+                                mods_half(cx, workspace, &title, "")?.map(|private| FixGate {
+                                    checks: private.checks(&checks),
+                                    told_to_the_reviewer: private.told(),
+                                }),
+                            )
+                        });
+                        let ended = cx.land_by_pull_request(&workspace, checked, &pr)?;
+                        let Outcome::Landed(_) = &ended else {
+                            return Ok(ended);
+                        };
+                        let landing = cx.observe_unless_begun_without(
+                            &workspace,
+                            "mods landing",
+                            Landing::Nothing,
+                            |tree| Ok::<_, String>(mods::land(&tree.path)),
+                        )?;
+                        return Ok(match landing {
+                            Landing::Failed { why } => {
+                                not_followed(&workspace, "The public half landed", &why)
+                            }
+                            Landing::Nothing | Landing::Pushed { .. } => ended,
+                        });
                     }
                     Reviewed::Fix { findings } => {
                         reviews = reviews.and(judge);
@@ -1011,6 +1129,126 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             unit.title
         ),
     })
+}
+
+/// A unit's half in the mods repo with the diff its reviewer reads, or none.
+struct Private(Option<(String, wf::Gathered)>);
+
+/// A unit's ending can become a comment on its public pull request.
+const WORDS_WITHHELD: &str = "The session's words repeat lines of the private mods repo, so they are not given here. They are in the session's transcript.";
+
+const READ_MODS_DIFF: &str = "This change has a second half in the private mods repo, checked out at mods/: its diff is .wf-gathered/mods.diff. Judge both halves together. The public half goes to a public repo, so ask for a fix if it repeats game-derived text of the private one. Quote none of the private diff in your findings; name the file and line.";
+
+impl Private {
+    /// The checks, so that wf reuses a pass only with the same mods tree.
+    fn checks(&self, checks: &[Check]) -> Vec<Check> {
+        match &self.0 {
+            Some((tree, _)) => mods::keyed(checks, tree),
+            None => checks.to_vec(),
+        }
+    }
+
+    fn told(&self) -> Option<String> {
+        self.0.is_some().then(|| READ_MODS_DIFF.to_owned())
+    }
+
+    fn shown_in(&self, mut ask: ReviewAsk) -> ReviewAsk {
+        if let Some((_, diff)) = &self.0 {
+            ask.prompt = format!("{}\n\n{READ_MODS_DIFF}", ask.prompt);
+            ask.read_first.push(diff.clone());
+        }
+        ask
+    }
+}
+
+/// Commits a finished session's edits in mods/ and puts them on the mods
+/// repo's main, or says what the session has to do first.
+fn mods_half(
+    cx: &mut Cx<'_>,
+    workspace: &Workspace,
+    title: &str,
+    report: &str,
+) -> Result<Result<Private, String>, Stop> {
+    let half = cx.observe_unless_begun_without(workspace, "mods", Half::Unchanged, |tree| {
+        mods::ready(&tree.path, title)
+    })?;
+    let (base, head, tree) = match half {
+        Half::Unchanged => return Ok(Ok(Private(None))),
+        Half::Stuck { why } => return Ok(Err(why)),
+        Half::Ready { base, head, tree } => (base, head, tree),
+    };
+    let quoted: bool = cx.observe(workspace, "mods quoted", |at| {
+        let diff = mods::diff(&at.path, &base, &head)?;
+        Ok::<_, String>(mods::unquote_commits(&at.path, &diff)? || mods::quotes(&diff, report))
+    })?;
+    if quoted {
+        return Ok(Err(String::from(
+            "your report repeats lines of your change to mods/. The report goes into a public commit message and pull request, and mods/ is private. The harness took back any commit that repeats it; the changes are still in the work tree. Submit again with a report that quotes nothing from mods/, neither code nor comments.",
+        )));
+    }
+    let diff = cx.gather(workspace, "mods.diff", |at| {
+        mods::diff(&at.path, &base, &head)
+    })?;
+    Ok(Ok(Private(Some((tree, diff)))))
+}
+
+/// Lands the mods half when no pull request stands for the unit: it has no
+/// public half, or that landed before.
+fn land_mods_half(
+    cx: &mut Cx<'_>,
+    workspace: &Workspace,
+    at: &IssueRef,
+    public: &str,
+) -> Result<Outcome, Stop> {
+    let landing: Landing = cx.observe(workspace, "mods landing", |tree| {
+        Ok::<_, String>(mods::land(&tree.path))
+    })?;
+    if let Landing::Failed { why } = landing {
+        return Ok(not_followed(workspace, public, &why));
+    }
+    // No merged pull request closes it, and an open one would be taken again.
+    let gh = cx.gh().clone();
+    cx.observe(workspace, "issue closed", |tree| {
+        gh.run(
+            &tree.path,
+            &["issue", "close", &at.number.to_string(), "--repo", &at.repo],
+        )
+        .map(drop)
+    })?;
+    Ok(Outcome::finished(format!(
+        "{public}; the mods half is on the mods repo's main."
+    )))
+}
+
+fn not_followed(workspace: &Workspace, public: &str, why: &str) -> Outcome {
+    // `why` can name private files, and a unit's ending may be shown on
+    // GitHub: it stays in the lane's log and in the journal.
+    eprintln!(
+        "gbaa: the mods half of {} did not land: {why}",
+        workspace.branch
+    );
+    Outcome::Needs {
+        question: format!(
+            "{public}, but this unit's half in the private mods repo did NOT land. It is kept there on the local branch {}. {}",
+            workspace.branch,
+            mods::how_to_finish(&workspace.branch)
+        ),
+    }
+}
+
+/// Taking the unit's branch again removes an earlier attempt's tree, with any
+/// edit in its mods/ that was not committed.
+fn save_mods_left_before(cx: &Cx<'_>) {
+    for attempt in 1..cx.attempt() {
+        let tree = cx
+            .state_dir()
+            .join(format!("work/unit-{}-a{attempt}", cx.unit()));
+        if let Err(why) =
+            mods::save_and_screen(&tree, &format!("Work left by attempt {attempt}"), "")
+        {
+            eprintln!("gbaa: {}: {why}", tree.display());
+        }
+    }
 }
 
 /// Which lifts this work tree holds and how old they are, so a session

@@ -110,6 +110,46 @@ records:
 casts = "pret casts here too"
 ```
 
+## A unit's half in the mods repo
+
+`mods/` is a private repo of its own. Each unit gets its own work tree of
+it at `mods` in its lane, on a local branch named as the unit's public one
+and started from the mods repo's `main` (`src/mods.rs`). Lanes don't see
+each other's edits, nor uncommitted ones in the main checkout, and a
+sandboxed session can write there because it lies inside the lane's tree.
+A tree on no branch, such as the nightly measure's, still links to the main
+checkout's `mods`.
+
+After each session the harness commits what changed in `mods/`. When the
+session is done it makes that one commit on the mods repo's current
+`main`. If the unit changed nothing there, nothing below applies.
+
+1. The checks run with the mods tree's hash in their command, since wf
+   reuses a pass by the public tree alone. A pass from the session's own
+   `run_check` is not reused.
+2. The reviewer reads the private diff from `.wf-gathered/mods.diff`.
+3. Before the pull request opens, the half is rebased again and a push is
+   tried with `--dry-run`. A conflict goes back to the session, with the
+   markers in the files, and the public half waits.
+4. Once the pull request has merged, the half is rebased and pushed to
+   the mods repo's `main`. A clean main checkout on `main` follows it. One
+   with uncommitted work is left as it is, and the lane's log says so.
+
+A unit that changed only `mods/` opens no pull request for merging: the
+harness pushes the half, closes the issue and finishes the unit.
+
+The two pushes can't be one step. If `main` of the mods repo moves into a
+conflict between them, or stops answering, the unit ends with a question
+saying that its mods half did not land. `gbaa land-mods` lists such
+halves and `gbaa land-mods BRANCH` tries one again. The question says how
+to resolve a conflict.
+
+A session's report becomes a public commit message. One that repeats five
+words in a row of the private diff is sent back, and the commit made from
+it is taken back before anything is pushed. That compares words, so it
+can't catch a paraphrase, and it doesn't read the public half's files: the
+reviewer is asked to.
+
 ## Checks
 
 The gate runs fmt, clippy and tests for the unit's crates, `leak-check`

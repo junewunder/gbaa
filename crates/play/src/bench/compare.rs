@@ -1023,8 +1023,10 @@ keys = "a"
 
     #[test]
     fn every_case_file_reads() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cases/emerald");
-        let suite = Suite::load(&dir, &GameEntry::named("emerald").unwrap()).unwrap();
+        // Relative to the package, where cargo runs tests: lanes share built
+        // binaries, and a path compiled in names the lane that built this.
+        let dir = Path::new("cases/emerald");
+        let suite = Suite::load(dir, &GameEntry::named("emerald").unwrap()).unwrap();
         assert!(!suite.case.is_empty());
         let steps = suite.case.iter().flat_map(|c| &c.step);
         for step in steps.chain(suite.prefix.values().flatten()) {

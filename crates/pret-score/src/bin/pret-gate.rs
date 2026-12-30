@@ -13,7 +13,7 @@
 //! tip is the commit just measured and the next base hits. On a miss the
 //! base is measured in a work tree of its own,
 //! `$GBAA_DATA/pret-score-cache/base-tree` (its own `target`, `mods` linked
-//! from this tree's), one base at a time. If the external inputs change
+//! to the measuring tree's), one base at a time. If the external inputs change
 //! the gate measures the games again. The factory shares the generated
 //! crates with native routes through GBAA_LIFT_WRAPPER.
 //!
@@ -326,17 +326,28 @@ fn base_summary(here: &Path, base: &str, cache: &Path, a: &Args) -> Result<Strin
         let t = tree.to_string_lossy().into_owned();
         git(here, &["worktree", "add", "-q", "--detach", &t, base])?;
     }
-    let mods = tree.join("mods");
-    if let Ok(from) = fs::canonicalize(here.join("mods"))
-        && fs::symlink_metadata(&mods).is_err()
-    {
-        std::os::unix::fs::symlink(&from, &mods).map_err(|e| format!("{}: {e}", mods.display()))?;
-    }
+    link_mods(here, &tree)?;
     let out = cache.join(format!("{base}.out"));
     let summary = measure(&tree, &out, a)?;
     store(cache, base, &fp, &summary)?;
     let _ = fs::remove_dir_all(&out);
     Ok(summary)
+}
+
+/// The base tree outlives the tree that made it, and each tree may have a
+/// `mods` of its own: the link follows the one that measures.
+fn link_mods(here: &Path, tree: &Path) -> Result<(), String> {
+    let mods = tree.join("mods");
+    let io = |e: std::io::Error| format!("{}: {e}", mods.display());
+    if fs::symlink_metadata(&mods).is_ok_and(|m| m.is_symlink()) {
+        fs::remove_file(&mods).map_err(io)?;
+    }
+    match fs::canonicalize(here.join("mods")) {
+        Ok(from) if fs::symlink_metadata(&mods).is_err() => {
+            std::os::unix::fs::symlink(from, &mods).map_err(io)
+        }
+        _ => Ok(()),
+    }
 }
 
 fn now() -> String {
@@ -482,6 +493,25 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_base_reads_the_mods_of_the_tree_that_measures() {
+        let dir = std::env::temp_dir().join(format!("pret-gate-mods-{}", std::process::id()));
+        let base = dir.join("base");
+        fs::create_dir_all(&base).unwrap();
+        for unit in ["one", "two"] {
+            let here = dir.join(unit);
+            fs::create_dir_all(here.join("mods")).unwrap();
+            fs::write(here.join("mods/holes.toml"), unit).unwrap();
+            link_mods(&here, &base).unwrap();
+            assert_eq!(
+                fs::read_to_string(base.join("mods/holes.toml")).unwrap(),
+                unit
+            );
+            fs::remove_dir_all(here).unwrap();
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn changes_outside_git_invalidate_a_summary() {
