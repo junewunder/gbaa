@@ -2,7 +2,10 @@
 //! interpreter. Drive both from the ROM even after a difference or stop.
 //! Each case is a file of its own under [`CASES`]; one that is known to
 //! fail says where ([`Known`]), and is an error once that changes.
-use super::{Value, build, edit, runner::Runner};
+use super::{
+    Value, build, edit,
+    runner::{self, Runner},
+};
 use crate::{
     book::{self, GameEntry},
     expr::{Condition, Place},
@@ -16,6 +19,11 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
 };
 
 const OUT: &str = "out/compare-lift";
@@ -252,8 +260,8 @@ struct Report {
     last: Option<usize>,
     peak: Option<Peak>,
     stop: Option<Stopped>,
-    /// Print nothing (`--score`).
-    quiet: bool,
+    /// What the case prints, kept until its turn comes.
+    text: String,
 }
 
 struct Stopped {
@@ -269,10 +277,9 @@ struct Peak {
 }
 
 impl Report {
-    fn say(&self, text: &str) {
-        if !self.quiet {
-            println!("{text}");
-        }
+    fn say(&mut self, line: &str) {
+        self.text.push_str(line);
+        self.text.push('\n');
     }
 
     fn stopped(&mut self, frame: usize, (function, text): (Option<String>, String)) {
@@ -578,6 +585,136 @@ fn prepare(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// MB one case may take: its host's cap, and room for its interpreter.
+const CASE_MB: u64 = runner::COMPARE_MB + 128;
+/// MB left to the rest of the machine.
+const KEPT_MB: u64 = 3 * 1024;
+
+/// How many cases to run at once: one a core, if all of them fit in the
+/// memory available even with every host at its cap.
+fn default_jobs(available_mb: u64, cores: usize) -> usize {
+    let fit = available_mb.saturating_sub(KEPT_MB) / CASE_MB;
+    usize::try_from(fit).unwrap_or(cores).clamp(1, cores)
+}
+
+/// Do `work` on every item, `jobs` at a time, and `show` each result in the
+/// items' order as soon as those before it are shown. After an error no
+/// new item starts, and the first error in the items' order is returned.
+fn in_order<T: Sync, R: Send>(
+    jobs: usize,
+    items: &[T],
+    work: impl Fn(&T) -> Result<R, String> + Sync,
+    mut show: impl FnMut(R),
+) -> Result<(), String> {
+    let next = AtomicUsize::new(0);
+    let (send, results) = mpsc::channel();
+    thread::scope(|scope| {
+        for _ in 0..jobs.min(items.len()) {
+            let (send, next, work) = (send.clone(), &next, &work);
+            let worker = move || {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    let result = work(item);
+                    if result.is_err() {
+                        next.store(items.len(), Ordering::Relaxed);
+                    }
+                    if send.send((i, result)).is_err() {
+                        break;
+                    }
+                }
+            };
+            // As much stack as the main thread has.
+            thread::Builder::new()
+                .stack_size(8 << 20)
+                .spawn_scoped(scope, worker)
+                .map_err(|e| e.to_string())?;
+        }
+        drop(send);
+        let mut waiting = BTreeMap::new();
+        let mut turn = 0;
+        for (i, result) in results {
+            waiting.insert(i, result);
+            while let Some(result) = waiting.remove(&turn) {
+                show(result?);
+                turn += 1;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// What every case shares.
+struct Bench<'a> {
+    entry: &'a GameEntry,
+    suite: &'a Suite,
+    names: Names,
+    bin: PathBuf,
+    rom: &'static [u8],
+    spins: &'static [u32],
+    look: bool,
+}
+
+impl Bench<'_> {
+    /// Run one case: what it prints, and its verdict.
+    fn case(&self, route: &Route) -> Result<(String, Verdict), String> {
+        let id = &route.name;
+        let mut report = Report::default();
+        report.say(id);
+        let dir = Path::new(OUT).join(id);
+        prepare(&dir).map_err(|e| e.to_string())?;
+        let start = self.entry.start(&route.start)?;
+        let save = book::read(&book::data(
+            start.save.as_deref().ok_or("expected a cartridge save")?,
+        ))?;
+        let mut g = Box::new(game::Game::new(self.rom, game::Pad::default()));
+        g.set_timing(runtime::Timing::Native);
+        g.spin_list = self.spins;
+        game::insert_save(&mut g, &save);
+        let log = fs::File::create(dir.join("native.log")).map_err(|e| e.to_string())?;
+        let lift = match Runner::lift(&self.bin, &save, Some(log)) {
+            Ok(lift) => Some(lift),
+            Err(e) => {
+                report.stopped(1, self.names.stop(&dir.join("native.log"), &e));
+                None
+            }
+        };
+        let mut pair = Pair {
+            names: &self.names,
+            dir,
+            rom: Runner::C(g),
+            lift,
+            report,
+        };
+        let result = pair.run(&start, self.suite, route, self.look);
+        pair.report.finish_stretch(&pair.dir)?;
+        let r = &mut pair.report;
+        let verdict = match result {
+            Err(e) => Verdict::Unexpected(format!("route error: {e}")),
+            Ok(()) => judge(route.known.as_ref(), r.first, r.stop.as_ref()),
+        };
+        let (word, why) = match (&verdict, &route.known) {
+            (Verdict::Unexpected(why), _) => ("FAIL", Some(why)),
+            (Verdict::Known, Some(known)) => ("KNOWN", Some(&known.cause)),
+            _ => ("PASS", None),
+        };
+        if let Some(why) = why {
+            r.say(&format!("  {why}"));
+        }
+        let line = format!(
+            "{word} {id}: {} frames compared of {}, {} differ in {} stretches, first {}, stop {}",
+            r.compared,
+            r.frame,
+            r.mismatches,
+            r.stretches,
+            r.first.map_or("-".into(), |f| f.to_string()),
+            r.stop.as_ref().map_or("-".into(), |s| s.frame.to_string())
+        );
+        r.say(&line);
+        Ok((std::mem::take(&mut r.text), verdict))
+    }
+}
+
 /// The score's line, and whether every case did what its file says.
 pub fn run(args: &[String]) -> Result<(String, bool), String> {
     let mut args = args.iter();
@@ -585,11 +722,19 @@ pub fn run(args: &[String]) -> Result<(String, bool), String> {
     let mut base = None;
     let mut look = false;
     let mut quiet = false;
+    let mut jobs = None;
     let mut only = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--look" => look = true,
             "--score" => quiet = true,
+            "--jobs" => {
+                let n = args.next().and_then(|n| n.parse().ok());
+                jobs = Some(
+                    n.filter(|n| *n > 0)
+                        .ok_or("--jobs needs a number above 0")?,
+                );
+            }
             "--bin" => bin = Some(PathBuf::from(args.next().ok_or("--bin needs a program")?)),
             "--base" => base = Some(Path::new(args.next().ok_or("--base needs a crate")?)),
             _ if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
@@ -614,71 +759,46 @@ pub fn run(args: &[String]) -> Result<(String, bool), String> {
     runtime::spins::listed(&runtime::sha1::sha1(rom), |e| spins.push(e));
     spins.sort_unstable();
     let spins = Box::leak(spins.into_boxed_slice());
-    let mut score = Score::default();
-    for route in &suite.case {
-        let id = &route.name;
-        if !only.is_empty() && !only.contains(&id) {
-            continue;
-        }
-        let mut report = Report {
-            quiet,
-            ..Report::default()
-        };
-        report.say(id);
-        let dir = Path::new(OUT).join(id);
-        prepare(&dir).map_err(|e| e.to_string())?;
-        let start = entry.start(&route.start)?;
-        let save = book::read(&book::data(
-            start.save.as_deref().ok_or("expected a cartridge save")?,
-        ))?;
-        let mut g = Box::new(game::Game::new(rom, game::Pad::default()));
-        g.set_timing(runtime::Timing::Native);
-        g.spin_list = spins;
-        game::insert_save(&mut g, &save);
-        let log = fs::File::create(dir.join("native.log")).map_err(|e| e.to_string())?;
-        let lift = match Runner::lift(&bin, &save, Some(log)) {
-            Ok(lift) => Some(lift),
-            Err(e) => {
-                report.stopped(1, names.stop(&dir.join("native.log"), &e));
-                None
-            }
-        };
-        let mut pair = Pair {
-            names: &names,
-            dir,
-            rom: Runner::C(g),
-            lift,
-            report,
-        };
-        let result = pair.run(&start, &suite, route, look);
-        pair.report.finish_stretch(&pair.dir)?;
-        let r = &pair.report;
-        let verdict = match result {
-            Err(e) => Verdict::Unexpected(format!("route error: {e}")),
-            Ok(()) => judge(route.known.as_ref(), r.first, r.stop.as_ref()),
-        };
-        score.add(&verdict);
-        let (word, why) = match (&verdict, &route.known) {
-            (Verdict::Unexpected(why), _) => ("FAIL", Some(why)),
-            (Verdict::Known, Some(known)) => ("KNOWN", Some(&known.cause)),
-            _ => ("PASS", None),
-        };
-        if let Some(why) = why {
-            r.say(&format!("  {why}"));
-        }
-        r.say(&format!(
-            "{word} {id}: {} frames compared of {}, {} differ in {} stretches, first {}, stop {}",
-            r.compared,
-            r.frame,
-            r.mismatches,
-            r.stretches,
-            r.first.map_or("-".into(), |f| f.to_string()),
-            r.stop.as_ref().map_or("-".into(), |s| s.frame.to_string())
-        ));
-    }
-    if suite.case.is_empty() {
+    let cases: Vec<&Route> = suite
+        .case
+        .iter()
+        .filter(|c| only.is_empty() || only.contains(&&c.name))
+        .collect();
+    if cases.is_empty() {
         return Err(format!("no cases in {CASES}"));
     }
+    // After the build, whose memory is free again.
+    let jobs = match jobs {
+        Some(n) => n,
+        None => default_jobs(
+            build::available_mb()?,
+            thread::available_parallelism().map_or(1, usize::from),
+        ),
+    };
+    if !quiet {
+        eprintln!("{} cases, {} at a time", cases.len(), jobs.min(cases.len()));
+    }
+    let bench = Bench {
+        entry: &entry,
+        suite: &suite,
+        names,
+        bin,
+        rom,
+        spins,
+        look,
+    };
+    let mut score = Score::default();
+    in_order(
+        jobs,
+        &cases,
+        |route| bench.case(route),
+        |(text, verdict)| {
+            score.add(&verdict);
+            if !quiet {
+                print!("{text}");
+            }
+        },
+    )?;
     Ok((score.line(), score.unexpected == 0))
 }
 
@@ -822,6 +942,50 @@ keys = "a"
             score.line(),
             "compare-lift: 2 passing, 1 known failures, 1 unexpected, 4 total"
         );
+    }
+
+    #[test]
+    fn the_default_count_fits_the_memory_and_the_cores() {
+        assert_eq!(default_jobs(64 * 1024, 24), 24);
+        assert_eq!(default_jobs(KEPT_MB + 5 * CASE_MB + 1, 24), 5);
+        // Too little for one still runs one.
+        assert_eq!(default_jobs(1024, 24), 1);
+    }
+
+    #[test]
+    fn results_show_in_order_whatever_finishes_first() {
+        // The first item ends only once the last has.
+        let (send, wait) = mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        let mut shown = Vec::new();
+        let work = |i: &usize| {
+            match i {
+                0 => wait.lock().unwrap().recv().unwrap(),
+                4 => send.send(()).unwrap(),
+                _ => {}
+            }
+            Ok(*i)
+        };
+        in_order(2, &[0, 1, 2, 3, 4], work, |i| shown.push(i)).unwrap();
+        assert_eq!(shown, [0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn one_job_runs_one_at_a_time_and_an_error_ends_it() {
+        let running = AtomicUsize::new(0);
+        let started = AtomicUsize::new(0);
+        let mut shown = Vec::new();
+        let work = |i: &usize| {
+            assert_eq!(running.fetch_add(1, Ordering::SeqCst), 0);
+            started.fetch_add(1, Ordering::SeqCst);
+            thread::yield_now();
+            running.fetch_sub(1, Ordering::SeqCst);
+            if *i == 2 { Err("two".into()) } else { Ok(*i) }
+        };
+        let end = in_order(1, &[0, 1, 2, 3, 4], work, |i| shown.push(i));
+        assert_eq!(end, Err("two".to_string()));
+        assert_eq!(shown, [0, 1]);
+        assert_eq!(started.load(Ordering::SeqCst), 3);
     }
 
     #[test]

@@ -15,16 +15,18 @@ fn run(cmd: &mut Command) -> Result<(), String> {
     Ok(())
 }
 
-fn capped(gb: u32) -> Result<Command, String> {
-    let free = Command::new("free")
-        .arg("-g")
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|e| e.to_string())?;
-    let available: u32 = std::str::from_utf8(&free.stdout)
-        .ok()
-        .and_then(|s| s.lines().nth(1)?.split_whitespace().nth(6)?.parse().ok())
-        .ok_or("cannot read available memory")?;
+/// MB of memory available, as `free`'s last column says it.
+pub fn available_mb() -> Result<u64, String> {
+    let info = fs::read_to_string("/proc/meminfo").map_err(|e| format!("/proc/meminfo: {e}"))?;
+    info.lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))
+        .and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok())
+        .map(|kb| kb / 1024)
+        .ok_or_else(|| "cannot read available memory".into())
+}
+
+fn capped(gb: u64) -> Result<Command, String> {
+    let available = available_mb()? / 1024;
     if available < gb + 3 {
         return Err(format!("only {available} GB available, need {} GB", gb + 3));
     }
