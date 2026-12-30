@@ -1,0 +1,6 @@
+start = "rustboro"
+before = ["menu"]
+
+[[step]]
+keys = "down*3 a wait:130"
+expect = ["gMain.callback2 == CB2_Pokenav"]

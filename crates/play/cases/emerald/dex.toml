@@ -1,0 +1,9 @@
+start = "rustboro"
+before = ["menu"]
+
+[[step]]
+keys = "a wait:130"
+expect = ["gMain.callback2 == CB2_Pokedex"]
+
+[[step]]
+keys = "a wait:80"

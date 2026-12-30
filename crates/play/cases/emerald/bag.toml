@@ -1,0 +1,18 @@
+start = "rustboro"
+before = ["menu"]
+
+[[step]]
+keys = "down*2 a wait:130"
+expect = ["gMain.callback2 == CB2_BagMenuRun"]
+
+[[step]]
+keys = "right wait:50"
+
+[[step]]
+keys = "right wait:50"
+
+[[step]]
+keys = "right wait:50"
+
+[[step]]
+keys = "right wait:50"

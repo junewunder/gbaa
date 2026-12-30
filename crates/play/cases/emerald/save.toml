@@ -1,0 +1,6 @@
+start = "rustboro"
+before = ["menu"]
+
+[[step]]
+keys = "down*5 a wait:130"
+expect = ["sSaveDialogCallback != 0"]

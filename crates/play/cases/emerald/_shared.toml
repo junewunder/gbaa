@@ -1,0 +1,34 @@
+# Steps several cases begin with, named in their `before`.
+
+[[prefix.menu]]
+keys = "start wait:36"
+
+[[prefix.center]]
+keys = "up:24 wait:250"
+expect = ["gMapHeader.mapType == 8"]
+
+# Run the Route 111 Rock Smash special until a wild enemy exists. Seed it
+# so the Ice Beam route also exercises freeze. Return to normal controls
+# while waiting for the player's first CHOOSEACTION command.
+[[prefix.wild]]
+set = { "gSaveBlock1Ptr->location.mapNum" = 26, "gRngValue" = 123, "gMain.callback1" = "RockSmashWildEncounter" }
+until = "gEnemyParty[0].level > 0"
+max = 90
+
+[[prefix.choose]]
+keys = "b*90"
+set = { "gMain.callback1" = "CB1_Overworld" }
+until = "gBattleBufferA[0][0] == 18"
+
+[[prefix.choose]]
+keys = "wait:80"
+
+# Start the ordinary trainer battle script with Calvin or Amy and Liv.
+# The twins' actual team supplies both opponents and enables doubles.
+[[prefix.trainer]]
+keys = "wait:1"
+set = { "gTrainerBattleOpponent_A" = 318, "sGlobalScriptContext.mode" = 1, "sGlobalScriptContext.stackDepth" = 0, "sGlobalScriptContext.scriptPtr" = "EventScript_DoTrainerBattle", "sGlobalScriptContextStatus" = 0 }
+
+[[prefix.twins]]
+keys = "wait:1"
+set = { "gTrainerBattleOpponent_A" = 481, "sGlobalScriptContext.mode" = 1, "sGlobalScriptContext.stackDepth" = 0, "sGlobalScriptContext.scriptPtr" = "EventScript_DoTrainerBattle", "sGlobalScriptContextStatus" = 0 }

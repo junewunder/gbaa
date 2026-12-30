@@ -1,0 +1,22 @@
+start = "rustboro"
+before = ["menu"]
+
+[[step]]
+keys = "down*1 a wait:130"
+expect = ["gMain.callback2 == CB2_UpdatePartyMenu"]
+
+[[step]]
+keys = "a a wait:90"
+expect = ["sMonSummaryScreen->currPageIndex == 0"]
+
+[[step]]
+keys = "right wait:50"
+expect = ["sMonSummaryScreen->currPageIndex == 1"]
+
+[[step]]
+keys = "right wait:50"
+expect = ["sMonSummaryScreen->currPageIndex == 2"]
+
+[[step]]
+keys = "right wait:50"
+expect = ["sMonSummaryScreen->currPageIndex == 3"]

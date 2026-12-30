@@ -1,0 +1,6 @@
+start = "rustboro"
+before = ["center"]
+
+[[step]]
+keys = "down:30 wait:220"
+expect = ["gSaveBlock1Ptr->pos.y == 39", "gMapHeader.mapType == 2"]

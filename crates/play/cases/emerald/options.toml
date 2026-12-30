@@ -1,0 +1,8 @@
+start = "rustboro"
+before = ["menu"]
+
+[[step]]
+keys = "down*6 a wait:130"
+
+[[step]]
+keys = "down right wait:30"

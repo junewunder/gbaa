@@ -1,0 +1,16 @@
+start = "rustboro"
+before = ["center"]
+
+[[step]]
+keys = "up:70 wait:24"
+set = { "gPlayerParty[0].hp" = 1 }
+
+[[step]]
+keys = "a*14"
+
+[[step]]
+keys = "a*22"
+
+[[step]]
+keys = "a*12"
+expect = ["gPlayerParty[0].hp == 42"]

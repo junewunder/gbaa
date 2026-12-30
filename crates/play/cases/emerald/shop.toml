@@ -1,0 +1,22 @@
+# Give the player 3000 and clear the money key. Buy one Poké Ball.
+start = "rustboro"
+
+[[step]]
+keys = "right:68 wait:20 down:114 wait:18"
+
+[[step]]
+keys = "left:68 wait:24 up:32 wait:200"
+
+[[step]]
+keys = "up:55 wait:12 left"
+
+[[step]]
+keys = "a*7"
+set = { "gSaveBlock2Ptr->encryptionKey" = 0, "gSaveBlock1Ptr->money" = 3000 }
+
+[[step]]
+keys = "a*6"
+
+[[step]]
+keys = "a*10 wait:120"
+expect = ["gSaveBlock1Ptr->money == 2800", "gSaveBlock1Ptr->bagPocket_PokeBalls[0].itemId == 4"]
