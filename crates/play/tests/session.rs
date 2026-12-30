@@ -16,8 +16,11 @@ fn branch_and_replay_a_store() {
         dest.copy_from_slice(&op.to_le_bytes());
     }
     fs::write(root.join("Pokemon - Emerald Version.gba"), rom).unwrap();
+    // Asked for as the test runs: lanes share built binaries, and a path
+    // compiled in names the lane that built this one.
+    let program = std::env::var_os("CARGO_BIN_EXE_gbaa-play").expect("cargo test sets it");
     let play = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_gbaa-play"))
+        let output = Command::new(&program)
             .current_dir(&root)
             .env("GBAA_ROMS", &root)
             .env("GBAA_DATA", &root)

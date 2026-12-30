@@ -15,8 +15,8 @@ Everything tracked is public, so nothing tracked may hold:
 
 - Game-derived code: translated functions, mod copies, hand ports,
   snapshots of output on a real game. It goes in `mods/<game>/`, which is
-  gitignored and its own private repo (the harness links it into each
-  lane's work tree). Short quotes of a few instructions in a doc are
+  gitignored and its own private repo (the harness gives each unit a work
+  tree of it and lands it with the pull request: `harness/README.md`). Short quotes of a few instructions in a doc are
   fine; whole functions aren't.
 - Machine facts: hostnames' tailnet domain, IPs, accounts, the NAS, where
   ROMs come from. They go in `docs/machines.private.md` (gitignored).
