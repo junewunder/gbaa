@@ -20,6 +20,33 @@ pub const HELD_OUT: &str = "metroid";
 /// past 100 is more than any rule's side effect so far.
 pub const METROID_FLAG: u64 = 100;
 
+/// How far an Emerald kind the gate wasn't asked about may rise when it was
+/// asked about others. The rules that landed raised another kind by 91 at
+/// most (ptr_copies, from early returns; then stack_slots +59 and
+/// decl_then_assign +54, the rest +50 or less), but for one that copied
+/// epilogues and raised sp_arith by 5,422: a rise to accept by name. The
+/// change this margin is for, locals passed as `&local`, raised casts by
+/// 324 to 349 and code_addr_values by 231 to 343.
+pub const SIDE_MARGIN: u64 = 100;
+
+/// The kinds that say a type is wrong or missing. They are small (22 and
+/// 1,044 on Emerald), so [`SIDE_MARGIN`] would hide a real loss.
+pub const TYPE_KINDS: [&str; 2] = ["untyped_ptrs", "wrong_types"];
+
+/// How far one of [`TYPE_KINDS`] may rise. The rules that landed left both
+/// alone or moved them by 4 or 5 down, but for one untraced untyped_ptrs
+/// +35; `&local` raised wrong_types by 106 to 111.
+pub const TYPE_MARGIN: u64 = 5;
+
+/// The rise allowed in a kind the gate wasn't asked about.
+pub fn margin(kind: &str) -> u64 {
+    if TYPE_KINDS.contains(&kind) {
+        TYPE_MARGIN
+    } else {
+        SIDE_MARGIN
+    }
+}
+
 /// Which way Emerald's total must move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Need {
@@ -147,6 +174,107 @@ pub fn totals(
     Ok((b, h, chosen))
 }
 
+/// What happened to the Emerald kinds the gate wasn't asked about.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Side {
+    /// Each kind that rose past its margin, unaccepted: any fails the gate.
+    pub over: Vec<Rise>,
+    /// Each kind whose rise the card accepted, however it moved, and why.
+    pub accepted: Vec<(Rise, String)>,
+}
+
+/// One kind's count at the base and at HEAD.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Rise {
+    pub kind: String,
+    pub base: u64,
+    pub head: u64,
+}
+
+impl Rise {
+    /// `casts +332`.
+    fn short(&self) -> String {
+        format!(
+            "{} {}{}",
+            self.kind,
+            sign(self.head, self.base),
+            self.head.abs_diff(self.base)
+        )
+    }
+}
+
+impl Side {
+    /// The row's `over` field: `casts +332; wrong_types +108`.
+    fn over_field(&self) -> String {
+        let over: Vec<String> = self.over.iter().map(Rise::short).collect();
+        over.join("; ")
+    }
+
+    /// The row's `accepted` field: `casts +332 (why)`.
+    fn accepted_field(&self) -> String {
+        let accepted: Vec<String> = self
+            .accepted
+            .iter()
+            .map(|(rise, why)| format!("{} ({why})", rise.short()))
+            .collect();
+        accepted.join("; ")
+    }
+}
+
+/// `KIND=REASON`, a rise accepted on the command line. The reason must say
+/// something; its whitespace is made single spaces, so it fits in a row.
+pub fn parse_accept(s: &str) -> Option<(String, String)> {
+    let (kind, why) = s.split_once('=')?;
+    let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!kind.is_empty() && !why.is_empty()).then(|| (kind.to_string(), why))
+}
+
+/// Emerald's kinds outside `chosen`, against their margins. With none
+/// chosen every kind is in the total already, so there are no others. A
+/// kind the base's pret-score didn't count yet isn't compared. An accepted
+/// kind that isn't one of the others is a mistake in the card.
+pub fn side_effects(
+    base: &BTreeMap<String, u64>,
+    head: &BTreeMap<String, u64>,
+    chosen: &[String],
+    accept: &BTreeMap<String, String>,
+) -> Result<Side, String> {
+    if chosen.is_empty() && !accept.is_empty() {
+        return Err("--accept needs a --kind: without one only the total is judged".into());
+    }
+    if let Some(kind) = accept.keys().find(|k| chosen.contains(k)) {
+        return Err(format!(
+            "--accept {kind}: the gate is asked about {kind} itself"
+        ));
+    }
+    if let Some(kind) = accept.keys().find(|k| !head.contains_key(*k)) {
+        return Err(format!("--accept {kind}: HEAD's summary has no such kind"));
+    }
+    let mut side = Side::default();
+    if chosen.is_empty() {
+        return Ok(side);
+    }
+    for (kind, &before) in base {
+        let Some(&after) = head.get(kind) else {
+            continue;
+        };
+        if chosen.contains(kind) {
+            continue;
+        }
+        let rise = Rise {
+            kind: kind.clone(),
+            base: before,
+            head: after,
+        };
+        if let Some(why) = accept.get(kind) {
+            side.accepted.push((rise, why.clone()));
+        } else if after.saturating_sub(before) > margin(kind) {
+            side.over.push(rise);
+        }
+    }
+    Ok(side)
+}
+
 /// The gate's verdict on two measurements.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Verdict {
@@ -164,15 +292,17 @@ pub fn verdict(
     matched: (u64, u64),
     metroid_flag: u64,
     kinds: &str,
+    side: &Side,
 ) -> Verdict {
     let (eb, eh) = emerald;
     let (mb, mh) = metroid;
     // Dropping a match can lower every total without improving any function.
     let (before, after) = matched;
-    let pass = match need {
-        Need::Fall => eh < eb && after >= before,
+    let moved = match need {
+        Need::Fall => eh < eb,
         Need::Hold => eh <= eb,
     };
+    let pass = moved && after >= before && side.over.is_empty();
     let rose = mh.saturating_sub(mb);
     let flag = rose > metroid_flag;
     let ask = match need {
@@ -187,8 +317,21 @@ pub fn verdict(
         sign(mh, mb),
         mh.abs_diff(mb),
     );
-    if need == Need::Fall && after < before {
+    if after < before {
         message += &format!(". Emerald matched fewer functions to C ({before} -> {after})");
+    }
+    for rise in &side.over {
+        message += &format!(
+            ". Emerald's {} ROSE BY {} ({} -> {}), more than the {} allowed beside {kinds}",
+            rise.kind,
+            rise.head - rise.base,
+            rise.base,
+            rise.head,
+            margin(&rise.kind)
+        );
+    }
+    if !side.accepted.is_empty() {
+        message += &format!(". Accepted: {}", side.accepted_field());
     }
     if flag {
         message += &format!(". METROID ROSE BY {rose}, more than {metroid_flag}: tell the owner");
@@ -204,8 +347,9 @@ fn sign(now: u64, was: u64) -> &'static str {
     if now >= was { "+" } else { "-" }
 }
 
-/// The row file's header, tab-separated like its rows.
-pub const ROW_HEADER: &str = "time\ttask\tattempt\tcommit\tbase\tkinds\tneed\temerald_base\temerald_head\tmetroid_base\tmetroid_head\tverdict\tmetroid_flag";
+/// The row file's header, tab-separated like its rows. A file begun under
+/// an older header gets this one again above the first row that needs it.
+pub const ROW_HEADER: &str = "time\ttask\tattempt\tcommit\tbase\tkinds\tneed\temerald_base\temerald_head\tmetroid_base\tmetroid_head\tverdict\tmetroid_flag\tover\taccepted";
 
 /// The fields of one row, in [`ROW_HEADER`]'s order.
 pub struct Row<'a> {
@@ -219,12 +363,13 @@ pub struct Row<'a> {
     pub emerald: (u64, u64),
     pub metroid: (u64, u64),
     pub verdict: &'a Verdict,
+    pub side: &'a Side,
 }
 
 impl Row<'_> {
     pub fn line(&self) -> String {
         format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.time,
             self.task,
             self.attempt,
@@ -242,8 +387,16 @@ impl Row<'_> {
             } else {
                 String::new()
             },
+            self.side.over_field(),
+            self.side.accepted_field(),
         )
     }
+}
+
+/// Whether [`ROW_HEADER`] must go above the next row of a file holding
+/// `rows`: the last header in it is another one, or there is none.
+pub fn needs_header(rows: &str) -> bool {
+    rows.lines().rfind(|l| l.starts_with("time\t")) != Some(ROW_HEADER)
 }
 
 /// FNV-1a over `parts`, each with its length first: the fingerprint of
@@ -346,9 +499,15 @@ total = 9
                 (b.matched, h.matched),
                 100,
                 "casts",
+                &Side::default(),
             );
-            assert_eq!(v.pass, need == Need::Hold);
-            assert_eq!(v.message.starts_with("FAIL"), !v.pass);
+            assert!(!v.pass);
+            assert!(
+                v.message.starts_with("FAIL")
+                    && v.message.contains("matched fewer functions to C (2 -> 1)"),
+                "{}",
+                v.message
+            );
         }
         assert!(kind_totals(&SUMMARY.replace("functions = 2", "functions = -1")).is_err());
     }
@@ -370,19 +529,79 @@ total = 9
 
     #[test]
     fn fall_needs_fewer_and_hold_allows_equal() {
-        assert!(verdict(Need::Fall, (10, 9), (5, 5), (2, 2), 100, "all").pass);
-        assert!(!verdict(Need::Fall, (10, 10), (5, 5), (2, 2), 100, "all").pass);
-        assert!(verdict(Need::Hold, (10, 10), (5, 5), (2, 2), 100, "all").pass);
-        assert!(!verdict(Need::Hold, (10, 11), (5, 5), (2, 2), 100, "all").pass);
+        assert!(
+            verdict(
+                Need::Fall,
+                (10, 9),
+                (5, 5),
+                (2, 2),
+                100,
+                "all",
+                &Side::default()
+            )
+            .pass
+        );
+        assert!(
+            !verdict(
+                Need::Fall,
+                (10, 10),
+                (5, 5),
+                (2, 2),
+                100,
+                "all",
+                &Side::default()
+            )
+            .pass
+        );
+        assert!(
+            verdict(
+                Need::Hold,
+                (10, 10),
+                (5, 5),
+                (2, 2),
+                100,
+                "all",
+                &Side::default()
+            )
+            .pass
+        );
+        assert!(
+            !verdict(
+                Need::Hold,
+                (10, 11),
+                (5, 5),
+                (2, 2),
+                100,
+                "all",
+                &Side::default()
+            )
+            .pass
+        );
     }
 
     #[test]
     fn a_metroid_rise_flags_but_never_fails() {
-        let v = verdict(Need::Fall, (10, 9), (500, 601), (2, 2), 100, "all");
+        let v = verdict(
+            Need::Fall,
+            (10, 9),
+            (500, 601),
+            (2, 2),
+            100,
+            "all",
+            &Side::default(),
+        );
         assert!(v.pass);
         assert!(v.metroid_flag);
         assert!(v.message.contains("METROID ROSE BY 101"), "{}", v.message);
-        let v = verdict(Need::Fall, (10, 9), (500, 600), (2, 2), 100, "all");
+        let v = verdict(
+            Need::Fall,
+            (10, 9),
+            (500, 600),
+            (2, 2),
+            100,
+            "all",
+            &Side::default(),
+        );
         assert!(!v.metroid_flag);
     }
 
@@ -395,6 +614,7 @@ total = 9
             (2, 2),
             100,
             "casts+stack_slots",
+            &Side::default(),
         );
         assert_eq!(
             v.message,
@@ -404,7 +624,19 @@ total = 9
 
     #[test]
     fn a_row_has_every_column() {
-        let v = verdict(Need::Fall, (10, 9), (500, 700), (2, 2), 100, "all");
+        let v = verdict(
+            Need::Fall,
+            (10, 9),
+            (500, 700),
+            (2, 2),
+            100,
+            "all",
+            &Side::default(),
+        );
+        let side = Side {
+            over: vec![rise("wrong_types", 22, 130), rise("casts", 10, 342)],
+            accepted: vec![(rise("raw_addr", 9, 5), "a named reason".into())],
+        };
         let row = Row {
             time: "2026-12-08T00:00:00Z",
             task: "3",
@@ -416,10 +648,135 @@ total = 9
             emerald: (10, 9),
             metroid: (500, 700),
             verdict: &v,
+            side: &side,
         }
         .line();
         assert_eq!(row.split('\t').count(), ROW_HEADER.split('\t').count());
-        assert!(row.ends_with("\tpass\tROSE +200"), "{row}");
+        assert!(
+            row.ends_with(
+                "\tpass\tROSE +200\twrong_types +108; casts +332\traw_addr -4 (a named reason)"
+            ),
+            "{row}"
+        );
+    }
+
+    fn rise(kind: &str, base: u64, head: u64) -> Rise {
+        Rise {
+            kind: kind.into(),
+            base,
+            head,
+        }
+    }
+
+    /// The verdict on stack_slots falling 10 -> 9 beside `kind` moving.
+    fn beside(need: Need, kind: &str, by: (u64, u64), accept: &[(&str, &str)]) -> Verdict {
+        let accept = accept
+            .iter()
+            .map(|(k, why)| (k.to_string(), why.to_string()))
+            .collect();
+        let side = side_effects(
+            &map(&[("stack_slots", 10), (kind, by.0)]),
+            &map(&[("stack_slots", 9), (kind, by.1)]),
+            &["stack_slots".into()],
+            &accept,
+        )
+        .unwrap();
+        verdict(need, (10, 9), (5, 5), (2, 2), 100, "stack_slots", &side)
+    }
+
+    #[test]
+    fn another_kind_may_rise_by_its_margin_and_no_more() {
+        for need in [Need::Fall, Need::Hold] {
+            for (kind, most) in [
+                ("casts", SIDE_MARGIN),
+                ("wrong_types", TYPE_MARGIN),
+                ("untyped_ptrs", TYPE_MARGIN),
+            ] {
+                assert!(beside(need, kind, (22, 22 + most), &[]).pass, "{kind}");
+                assert!(beside(need, kind, (5000, 0), &[]).pass, "{kind}");
+                let v = beside(need, kind, (22, 23 + most), &[]);
+                assert!(!v.pass, "{kind}");
+                let want = format!(
+                    ". Emerald's {kind} ROSE BY {} (22 -> {}), more than the {most} allowed beside stack_slots",
+                    most + 1,
+                    23 + most
+                );
+                assert!(
+                    v.message.starts_with("FAIL") && v.message.ends_with(&want),
+                    "{}",
+                    v.message
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_accepted_rise_passes_with_its_reason_and_covers_only_its_kind() {
+        let why = [("casts", "the C casts here too")];
+        let v = beside(Need::Fall, "casts", (100, 432), &why);
+        assert!(v.pass);
+        assert!(
+            v.message
+                .ends_with(". Accepted: casts +332 (the C casts here too)"),
+            "{}",
+            v.message
+        );
+        let accept = BTreeMap::from([("casts".to_string(), "why".to_string())]);
+        let side = side_effects(
+            &map(&[("casts", 0), ("goto", 9), ("wrong_types", 22)]),
+            &map(&[("casts", 332), ("goto", 1), ("wrong_types", 130)]),
+            &["goto".into()],
+            &accept,
+        )
+        .unwrap();
+        assert_eq!(side.over, [rise("wrong_types", 22, 130)]);
+        assert_eq!(side.accepted, [(rise("casts", 0, 332), "why".into())]);
+    }
+
+    #[test]
+    fn an_accept_that_covers_nothing_is_refused() {
+        let kinds = map(&[("casts", 1), ("goto", 1)]);
+        let run = |chosen: &[String], kind: &str| {
+            let accept = BTreeMap::from([(kind.to_string(), "why".to_string())]);
+            side_effects(&kinds, &kinds, chosen, &accept)
+        };
+        assert!(run(&["goto".into()], "casts").is_ok());
+        assert!(run(&["goto".into()], "goto").is_err());
+        assert!(run(&["goto".into()], "cats").is_err());
+        assert!(run(&[], "casts").is_err());
+    }
+
+    #[test]
+    fn only_a_chosen_kind_brings_the_margins() {
+        let base = map(&[("casts", 0), ("goto", 900)]);
+        let head = map(&[("casts", 500), ("goto", 1), ("new_kind", 700)]);
+        let none = BTreeMap::new();
+        assert_eq!(
+            side_effects(&base, &head, &[], &none).unwrap(),
+            Side::default()
+        );
+        // new_kind isn't in the base, so it can't have risen.
+        let side = side_effects(&base, &head, &["goto".into()], &none).unwrap();
+        assert_eq!(side.over, [rise("casts", 0, 500)]);
+    }
+
+    #[test]
+    fn an_accept_names_a_kind_and_a_reason_on_one_line() {
+        assert_eq!(
+            parse_accept("casts=x = y,\n\tas C does"),
+            Some(("casts".into(), "x = y, as C does".into()))
+        );
+        for bad in ["casts", "casts=", "casts= \t", "=why"] {
+            assert_eq!(parse_accept(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_file_with_an_older_header_gets_the_new_one_once() {
+        let old = "time\ttask\tverdict\n2026\t1\tpass\n";
+        assert!(needs_header(""));
+        assert!(needs_header(old));
+        assert!(!needs_header(&format!("{old}{ROW_HEADER}\n2026\t1\n")));
     }
 
     #[test]

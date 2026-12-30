@@ -1,5 +1,5 @@
-//! `pret-gate [--kind KIND]... [--need fall|hold] [--metroid-flag N]
-//! [--base REV] [--data DIR] [--roms DIR]`: the pret-score gate a check
+//! `pret-gate [--kind KIND]... [--accept KIND=REASON]...
+//! [--need fall|hold] [--metroid-flag N] [--base REV] [--data DIR] [--roms DIR]`: the pret-score gate a check
 //! runs in a work tree (`gbaa pret-gate` in the harness, or `just pret-gate`;
 //! the arithmetic is `pret_score::gate`).
 //!
@@ -19,22 +19,27 @@
 //!
 //! Compares each game's total over KINDs (default: every leftover kind both
 //! summaries count). Emerald's must fall (`--need fall`, the default: a
-//! readability rule's unit, with at least as many functions matched to C)
-//! or not rise (`--need hold`: a unit whose card
-//! measures something else, such as a native route or a build). Metroid is
-//! held out: never a failure, but a rise of more than N (default 100) is
-//! flagged in the row for the owner.
+//! readability rule's unit) or not rise (`--need hold`: a unit whose card
+//! measures something else, such as a native route or a build), with at
+//! least as many functions matched to C either way. With a KIND given, no
+//! other Emerald kind may rise by more than its margin
+//! (`pret_score::gate::margin`), so clutter can't pass by moving from one
+//! kind to another. `--accept KIND=REASON` lets that other kind rise, and
+//! the row records the change and the reason. Metroid is held out: never a
+//! failure, but a rise of more than N (default 100) is flagged in the row
+//! for the owner.
 //!
 //! Prints one tab-separated row and appends it to
 //! `$WF_STATE_DIR/kept/pret-score-gate.tsv` (task and attempt from
 //! `WF_TASK` and `WF_ATTEMPT`), or to `out/pret-score-gate.tsv` with task
 //! and attempt empty when `WF_STATE_DIR` is unset. Exits 0 when Emerald
 //! moved as needed, 1 when it didn't (the message names both games'
-//! numbers), 75 when a ROM is missing (it couldn't run here: not a verdict,
+//! numbers and each kind that rose too far), 75 when a ROM is missing (it couldn't run here: not a verdict,
 //! as `just unit`'s 75 and the harness's), 2 on misuse
 //! or an error.
 
 use pret_score::gate::{self, HELD_OUT, METROID_FLAG, Need, ROW_HEADER, Row, TUNED};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -57,6 +62,8 @@ impl From<String> for Stop {
 
 struct Args {
     kinds: Vec<String>,
+    /// The other kinds that may rise past their margins, and why.
+    accept: BTreeMap<String, String>,
     need: Need,
     metroid_flag: u64,
     base: Option<String>,
@@ -66,7 +73,7 @@ struct Args {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: pret-gate [--kind KIND]... [--need fall|hold] [--metroid-flag N] [--base REV] [--data DIR] [--roms DIR]"
+        "usage: pret-gate [--kind KIND]... [--accept KIND=REASON]... [--need fall|hold] [--metroid-flag N] [--base REV] [--data DIR] [--roms DIR]"
     );
     ExitCode::from(2)
 }
@@ -75,6 +82,7 @@ fn parse() -> Option<Args> {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let mut a = Args {
         kinds: vec![],
+        accept: BTreeMap::new(),
         need: Need::Fall,
         metroid_flag: METROID_FLAG,
         base: None,
@@ -88,6 +96,7 @@ fn parse() -> Option<Args> {
         let v = it.next()?;
         match flag.as_str() {
             "--kind" => a.kinds.push(v),
+            "--accept" => a.accept.extend([gate::parse_accept(&v)?]),
             "--need" => a.need = Need::parse(&v)?,
             "--metroid-flag" => a.metroid_flag = v.parse().ok()?,
             "--base" => a.base = Some(v),
@@ -345,14 +354,18 @@ fn append_row(line: &str) -> Result<PathBuf, String> {
     };
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let p = dir.join("pret-score-gate.tsv");
-    let new = !p.exists();
+    let old = match fs::read_to_string(&p) {
+        Ok(rows) => rows,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", p.display())),
+    };
     let mut f = OpenOptions::new()
         .create(true)
         .append(true)
         .open(&p)
         .map_err(|e| format!("{}: {e}", p.display()))?;
     let mut text = String::new();
-    if new {
+    if gate::needs_header(&old) {
         text += ROW_HEADER;
         text += "\n";
     }
@@ -410,6 +423,7 @@ fn run(a: &Args) -> Result<bool, Stop> {
     }
     let (eb, eh, kinds) = gate::totals(&b[TUNED].kinds, &h[TUNED].kinds, &a.kinds)?;
     let (mb, mh, _) = gate::totals(&b[HELD_OUT].kinds, &h[HELD_OUT].kinds, &kinds)?;
+    let side = gate::side_effects(&b[TUNED].kinds, &h[TUNED].kinds, &a.kinds, &a.accept)?;
     let kinds = if a.kinds.is_empty() {
         String::from("all")
     } else {
@@ -422,6 +436,7 @@ fn run(a: &Args) -> Result<bool, Stop> {
         (b[TUNED].matched, h[TUNED].matched),
         a.metroid_flag,
         &kinds,
+        &side,
     );
     let task = std::env::var("WF_TASK").unwrap_or_default();
     let attempt = std::env::var("WF_ATTEMPT").unwrap_or_default();
@@ -437,6 +452,7 @@ fn run(a: &Args) -> Result<bool, Stop> {
         emerald: (eb, eh),
         metroid: (mb, mh),
         verdict: &v,
+        side: &side,
     }
     .line();
     let p = append_row(&line)?;
@@ -472,6 +488,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pret-gate-inputs-{}", std::process::id()));
         let args = Args {
             kinds: vec![],
+            accept: BTreeMap::new(),
             need: Need::Hold,
             metroid_flag: METROID_FLAG,
             base: None,
