@@ -1,5 +1,7 @@
 //! Compare every frame of the stock lift with route-check's native-timing
 //! interpreter. Drive both from the ROM even after a difference or stop.
+//! Each case is a file of its own under [`CASES`]; one that is known to
+//! fail says where ([`Known`]), and is an error once that changes.
 use super::{Value, build, edit, runner::Runner};
 use crate::{
     book::{self, GameEntry},
@@ -17,22 +19,156 @@ use std::{
 };
 
 const OUT: &str = "out/compare-lift";
+const CASES: &str = "crates/play/cases/emerald";
+/// The steps cases share. No case can take this name: it has a `_`.
+const SHARED: &str = "_shared.toml";
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Suite {
-    #[serde(default)]
     prefix: HashMap<String, Vec<Action>>,
     case: Vec<Route>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Shared {
+    prefix: HashMap<String, Vec<Action>>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Route {
+    /// The file's name.
+    #[serde(skip)]
     name: String,
     start: String,
     #[serde(default)]
     before: Vec<String>,
+    known: Option<Known>,
     step: Vec<Action>,
+}
+
+/// How a case is known to fail.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Known {
+    /// The first frame that differs, or the one the lift stops in if no
+    /// picture differed before it.
+    frame: usize,
+    /// The function the lift stops in, or the missing one it calls.
+    stop: Option<String>,
+    /// One sentence on the cause.
+    cause: String,
+}
+
+impl Suite {
+    /// Every case in `dir`, by name.
+    fn load(dir: &Path, entry: &GameEntry) -> Result<Self, String> {
+        fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+            let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        }
+        let Shared { prefix } = read(&dir.join(SHARED))?;
+        let mut case = Vec::new();
+        for file in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let path = file.map_err(|e| e.to_string())?.path();
+            if path.extension().is_none_or(|e| e != "toml") || path.ends_with(SHARED) {
+                continue;
+            }
+            let fail = |why: String| format!("{}: {why}", path.display());
+            let mut route: Route = read(&path)?;
+            route.name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let fits = |c: char| c.is_ascii_alphanumeric() || c == '-';
+            if !route.name.chars().all(fits) {
+                return Err(fail("a case's name is letters, digits and -".into()));
+            }
+            entry.start(&route.start).map_err(fail)?;
+            if let Some(name) = route.before.iter().find(|n| !prefix.contains_key(*n)) {
+                return Err(fail(format!("no prefix {name} in {SHARED}")));
+            }
+            if let Some(known) = &route.known
+                && (known.frame == 0 || known.cause.trim().is_empty())
+            {
+                return Err(fail("a known failure needs its frame and cause".into()));
+            }
+            case.push(route);
+        }
+        case.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Self { prefix, case })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Pass,
+    Known,
+    /// Not what the case's file says, and how.
+    Unexpected(String),
+}
+
+/// Where a run first went wrong, against the case's mark.
+fn judge(known: Option<&Known>, first: Option<usize>, stop: Option<&Stopped>) -> Verdict {
+    let Some(frame) = first.or(stop.map(|s| s.frame)) else {
+        return match known {
+            None => Verdict::Pass,
+            Some(_) => Verdict::Unexpected("passes now: take out its [known]".into()),
+        };
+    };
+    let Some(known) = known else {
+        return Verdict::Unexpected("not marked as a known failure".into());
+    };
+    let was = known.stop.as_deref();
+    // A stop with no function to name (the time limit, a killed process)
+    // never matches a mark.
+    let same_stop = match stop {
+        None => was.is_none(),
+        Some(s) => s.function.is_some() && s.function.as_deref() == was,
+    };
+    if frame == known.frame && same_stop {
+        return Verdict::Known;
+    }
+    let show = |frame: usize, stop: Option<&str>| match stop {
+        Some(f) => format!("frame {frame} with a stop in {f}"),
+        None => format!("frame {frame} with no stop"),
+    };
+    let now = stop.map(|s| s.function.as_deref().unwrap_or("no known function"));
+    Verdict::Unexpected(format!(
+        "fails {}: {}, but its [known] says {}",
+        match frame.cmp(&known.frame) {
+            std::cmp::Ordering::Less => "earlier",
+            std::cmp::Ordering::Equal => "differently",
+            std::cmp::Ordering::Greater => "later",
+        },
+        show(frame, now),
+        show(known.frame, was)
+    ))
+}
+
+/// The run's last line, and all of it with `--score`.
+#[derive(Default)]
+struct Score {
+    pass: usize,
+    known: usize,
+    unexpected: usize,
+}
+
+impl Score {
+    fn add(&mut self, verdict: &Verdict) {
+        *match verdict {
+            Verdict::Pass => &mut self.pass,
+            Verdict::Known => &mut self.known,
+            Verdict::Unexpected(_) => &mut self.unexpected,
+        } += 1;
+    }
+    fn line(&self) -> String {
+        let unexpected = match self.unexpected {
+            0 => String::new(),
+            n => format!("{n} unexpected, "),
+        };
+        format!(
+            "compare-lift: {} passing, {} known failures, {unexpected}{} total",
+            self.pass,
+            self.known,
+            self.pass + self.known + self.unexpected
+        )
+    }
 }
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -95,7 +231,14 @@ struct Report {
     first: Option<usize>,
     last: Option<usize>,
     peak: Option<Peak>,
-    stop: Option<usize>,
+    stop: Option<Stopped>,
+    /// Print nothing (`--score`).
+    quiet: bool,
+}
+
+struct Stopped {
+    frame: usize,
+    function: Option<String>,
 }
 
 struct Peak {
@@ -106,13 +249,24 @@ struct Peak {
 }
 
 impl Report {
+    fn say(&self, text: &str) {
+        if !self.quiet {
+            println!("{text}");
+        }
+    }
+
+    fn stopped(&mut self, frame: usize, (function, text): (Option<String>, String)) {
+        self.say(&format!("  STOP frame {frame}: {text}"));
+        self.stop = Some(Stopped { frame, function });
+    }
+
     // The first frame may have only a few pixels of a sprite on screen.
     fn finish_stretch(&mut self, dir: &Path) -> Result<(), String> {
         if let Some(p) = self.peak.take() {
             let d = p.diff;
             let path = dir.join(format!("peak-{}.png", self.stretches));
             side(&path, p.n, &p.lift, &p.rom)?;
-            println!(
+            self.say(&format!(
                 "  through frame {}, peak at {}: {} pixels x {}-{} y {}-{}  {}",
                 self.last.unwrap(),
                 p.n,
@@ -122,7 +276,7 @@ impl Report {
                 d.top,
                 d.bottom,
                 path.display()
-            );
+            ));
         }
         Ok(())
     }
@@ -151,7 +305,7 @@ impl Report {
             if first {
                 let file = dir.join(format!("side-{n}.png"));
                 side(&file, n, lift, rom)?;
-                println!(
+                self.say(&format!(
                     "  frame {n}: {} pixels x {}-{} y {}-{}  {}",
                     d.pixels,
                     d.left,
@@ -159,7 +313,7 @@ impl Report {
                     d.top,
                     d.bottom,
                     file.display()
-                );
+                ));
             }
             if self.peak.as_ref().is_none_or(|p| d.pixels > p.diff.pixels) {
                 self.peak = Some(Peak {
@@ -215,11 +369,16 @@ impl Names {
             .or_else(|| self.missed.get(&key).cloned())
             .unwrap_or_else(|| format!("{key:#010x}"))
     }
-    fn stop(&self, log: &Path, err: &str) -> String {
+    /// The function it stopped in, or the missing one it called, and the
+    /// whole story.
+    fn stop(&self, log: &Path, err: &str) -> (Option<String>, String) {
         let text = fs::read_to_string(log).unwrap_or_default();
-        let Some(record) = text.lines().find_map(Stop::parse) else {
-            return format!("{err} {}", text.trim());
-        };
+        match text.lines().find_map(Stop::parse) {
+            Some(record) => self.explain(record),
+            None => (None, format!("{err} {}", text.trim())),
+        }
+    }
+    fn explain(&self, record: Stop) -> (Option<String>, String) {
         let caller = record
             .functions
             .iter()
@@ -227,20 +386,28 @@ impl Names {
             .map(|k| self.name(*k))
             .collect::<Vec<_>>()
             .join(" <- ");
+        let mut function = record.functions.first().map(|k| self.name(*k));
         let why = match record.why {
             Why::Panic(msg) => {
                 if let Some(key) = msg
                     .split_once("call or jump to 0x")
                     .and_then(|(_, rest)| u32::from_str_radix(rest.split(',').next()?, 16).ok())
                 {
-                    format!("{} ({msg})", self.name(key))
+                    let missing = self.name(key);
+                    let why = format!("{missing} ({msg})");
+                    function = Some(missing);
+                    why
                 } else {
                     msg
                 }
             }
-            Why::TimeLimit(t) => format!("time limit {t}s"),
+            // Where the clock ran out changes from run to run.
+            Why::TimeLimit(t) => {
+                function = None;
+                format!("time limit {t}s")
+            }
         };
-        format!("{why} in {caller}")
+        (function, format!("{why} in {caller}"))
     }
 }
 
@@ -268,11 +435,8 @@ impl Pair<'_> {
                 && let Err(e) = lift.play(&[k])
             {
                 self.lift = None;
-                self.report.stop = Some(n);
-                println!(
-                    "  STOP frame {n}: {}",
-                    self.names.stop(&self.dir.join("native.log"), &e)
-                );
+                let stop = self.names.stop(&self.dir.join("native.log"), &e);
+                self.report.stopped(n, stop);
             }
         } else {
             self.rom.play(&[0])?;
@@ -313,11 +477,11 @@ impl Pair<'_> {
         self.play(&a.keys, a.until.as_deref(), a.max.unwrap_or(600))?;
         for name in &a.read {
             let p = Place::find(map, &self.rom, name)?;
-            println!(
+            self.report.say(&format!(
                 "  frame {} ROM {name} = {}",
                 self.report.frame,
                 p.show(map, &self.rom)
-            );
+            ));
         }
         for expect in &a.expect {
             let c = Condition::parse(map, expect)?;
@@ -347,7 +511,8 @@ impl Pair<'_> {
         if let Some(keys) = &start.then {
             self.play(keys, None, 0)?;
         }
-        println!("  {} ready frame {}", start.name, self.report.frame);
+        let ready = format!("  {} ready frame {}", start.name, self.report.frame);
+        self.report.say(&ready);
         let mut actions = Vec::new();
         for prefix in &route.before {
             actions.extend(
@@ -393,15 +558,18 @@ fn prepare(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn run(args: &[String]) -> Result<String, String> {
+/// The score's line, and whether every case did what its file says.
+pub fn run(args: &[String]) -> Result<(String, bool), String> {
     let mut args = args.iter();
     let mut bin = None;
     let mut base = None;
     let mut look = false;
+    let mut quiet = false;
     let mut only = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--look" => look = true,
+            "--score" => quiet = true,
             "--bin" => bin = Some(PathBuf::from(args.next().ok_or("--bin needs a program")?)),
             "--base" => base = Some(Path::new(args.next().ok_or("--base needs a crate")?)),
             _ if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
@@ -409,10 +577,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
         }
     }
     let entry = GameEntry::named("emerald")?;
-    let suite: Suite = toml::from_str(
-        &fs::read_to_string("mods/emerald/bench/compare.toml").map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let suite = Suite::load(Path::new(CASES), &entry)?;
     for id in &only {
         if !suite.case.iter().any(|c| c.name == **id) {
             return Err(format!("unknown case {id}"));
@@ -429,18 +594,17 @@ pub fn run(args: &[String]) -> Result<String, String> {
     runtime::spins::listed(&runtime::sha1::sha1(rom), |e| spins.push(e));
     spins.sort_unstable();
     let spins = Box::leak(spins.into_boxed_slice());
-    let mut failed = 0;
-    let mut total = 0;
+    let mut score = Score::default();
     for route in &suite.case {
         let id = &route.name;
         if !only.is_empty() && !only.contains(&id) {
             continue;
         }
-        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            return Err(format!("invalid case name {id}"));
-        }
-        total += 1;
-        println!("{id}");
+        let mut report = Report {
+            quiet,
+            ..Report::default()
+        };
+        report.say(id);
         let dir = Path::new(OUT).join(id);
         prepare(&dir).map_err(|e| e.to_string())?;
         let start = entry.start(&route.start)?;
@@ -452,15 +616,10 @@ pub fn run(args: &[String]) -> Result<String, String> {
         g.spin_list = spins;
         game::insert_save(&mut g, &save);
         let log = fs::File::create(dir.join("native.log")).map_err(|e| e.to_string())?;
-        let mut report = Report::default();
         let lift = match Runner::lift(&bin, &save, Some(log)) {
             Ok(lift) => Some(lift),
             Err(e) => {
-                println!(
-                    "  STOP frame 1: {}",
-                    names.stop(&dir.join("native.log"), &e)
-                );
-                report.stop = Some(1);
+                report.stopped(1, names.stop(&dir.join("native.log"), &e));
                 None
             }
         };
@@ -474,28 +633,33 @@ pub fn run(args: &[String]) -> Result<String, String> {
         let result = pair.run(&start, &suite, route, look);
         pair.report.finish_stretch(&pair.dir)?;
         let r = &pair.report;
-        if let Err(e) = &result {
-            println!("  route error: {e}")
+        let verdict = match result {
+            Err(e) => Verdict::Unexpected(format!("route error: {e}")),
+            Ok(()) => judge(route.known.as_ref(), r.first, r.stop.as_ref()),
+        };
+        score.add(&verdict);
+        let (word, why) = match (&verdict, &route.known) {
+            (Verdict::Unexpected(why), _) => ("FAIL", Some(why)),
+            (Verdict::Known, Some(known)) => ("KNOWN", Some(&known.cause)),
+            _ => ("PASS", None),
+        };
+        if let Some(why) = why {
+            r.say(&format!("  {why}"));
         }
-        let ok = result.is_ok() && r.stop.is_none() && r.mismatches == 0;
-        failed += usize::from(!ok);
-        println!(
-            "{} {id}: {} frames compared of {}, {} differ in {} stretches, first {}, stop {}",
-            if ok { "PASS" } else { "FAIL" },
+        r.say(&format!(
+            "{word} {id}: {} frames compared of {}, {} differ in {} stretches, first {}, stop {}",
             r.compared,
             r.frame,
             r.mismatches,
             r.stretches,
             r.first.map_or("-".into(), |f| f.to_string()),
-            r.stop.map_or("-".into(), |f| f.to_string())
-        );
+            r.stop.as_ref().map_or("-".into(), |s| s.frame.to_string())
+        ));
     }
-    let msg = format!("compare-lift: {failed} failed of {total}");
-    if failed > 0 || total == 0 {
-        Err(msg)
-    } else {
-        Ok(msg)
+    if suite.case.is_empty() {
+        return Err(format!("no cases in {CASES}"));
     }
+    Ok((score.line(), score.unexpected == 0))
 }
 
 #[cfg(test)]
@@ -533,5 +697,101 @@ mod tests {
         assert_eq!(report.first, Some(2));
         assert_eq!(report.mismatches, 3);
         assert_eq!(report.stretches, 2);
+    }
+
+    const MARK: &str = r#"
+start = "rustboro"
+[known]
+frame = 900
+stop = "Missing"
+cause = "Nothing lifted it."
+[[step]]
+keys = "a"
+"#;
+
+    fn stopped(frame: usize, function: &str) -> Option<Stopped> {
+        Some(Stopped {
+            frame,
+            function: Some(function.into()),
+        })
+    }
+
+    #[test]
+    fn a_known_failure_holds_until_it_changes() {
+        let route: Route = toml::from_str(MARK).unwrap();
+        let known = route.known.as_ref();
+        let judged = |first, stop: Option<Stopped>| match judge(known, first, stop.as_ref()) {
+            Verdict::Pass => "pass".into(),
+            Verdict::Known => "known".into(),
+            Verdict::Unexpected(why) => why,
+        };
+        let unchanged = judged(None, stopped(900, "Missing"));
+        assert_eq!(unchanged, "known");
+        let fixed = judged(None, None);
+        assert!(fixed.contains("passes now"), "{fixed}");
+        // Changed: another function, a stop or a picture sooner, a stop
+        // later, the picture alone, and a stop that names no function.
+        let nameless = Some(Stopped {
+            frame: 900,
+            function: None,
+        });
+        for (first, stop, how) in [
+            (None, stopped(900, "Other"), "differently"),
+            (None, stopped(800, "Missing"), "earlier"),
+            (Some(850), stopped(900, "Missing"), "earlier"),
+            (None, stopped(950, "Missing"), "later"),
+            (Some(900), None, "differently"),
+            (None, nameless, "differently"),
+        ] {
+            let why = judged(first, stop);
+            assert!(why.starts_with(&format!("fails {how}: ")), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_known_picture_holds_until_the_lift_stops() {
+        let known = Known {
+            frame: 700,
+            stop: None,
+            cause: "A blend.".into(),
+        };
+        let at = |first, stop: Option<Stopped>| judge(Some(&known), first, stop.as_ref());
+        assert_eq!(at(Some(700), None), Verdict::Known);
+        assert_ne!(at(Some(700), stopped(900, "Missing")), Verdict::Known);
+        assert_ne!(at(Some(701), None), Verdict::Known);
+    }
+
+    #[test]
+    fn an_unmarked_failure_is_unexpected() {
+        assert_eq!(judge(None, None, None), Verdict::Pass);
+        assert!(matches!(judge(None, Some(3), None), Verdict::Unexpected(_)));
+    }
+
+    #[test]
+    fn the_score_names_the_unexpected_only_when_there_are_some() {
+        let mut score = Score::default();
+        for v in [Verdict::Pass, Verdict::Pass, Verdict::Known] {
+            score.add(&v);
+        }
+        assert_eq!(
+            score.line(),
+            "compare-lift: 2 passing, 1 known failures, 3 total"
+        );
+        score.add(&Verdict::Unexpected(String::new()));
+        assert_eq!(
+            score.line(),
+            "compare-lift: 2 passing, 1 known failures, 1 unexpected, 4 total"
+        );
+    }
+
+    #[test]
+    fn every_case_file_reads() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cases/emerald");
+        let suite = Suite::load(&dir, &GameEntry::named("emerald").unwrap()).unwrap();
+        assert!(!suite.case.is_empty());
+        let steps = suite.case.iter().flat_map(|c| &c.step);
+        for step in steps.chain(suite.prefix.values().flatten()) {
+            keys::parse(&step.keys).unwrap();
+        }
     }
 }

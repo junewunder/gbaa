@@ -1,0 +1,9 @@
+start = "rustboro"
+before = ["twins", "choose"]
+
+[[step]]
+keys = "a a a wait:60"
+expect = ["gBattlersCount == 4", "gBattleControllerExecFlags == 4"]
+
+[[step]]
+keys = "b wait:50"

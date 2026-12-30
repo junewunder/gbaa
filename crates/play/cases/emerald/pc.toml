@@ -1,0 +1,32 @@
+start = "rustboro"
+before = ["center"]
+
+[known]
+frame = 1913
+stop = "SpriteCB_CursorShadow"
+cause = "Only the callback field of a static SpriteTemplate points to it, and the lifter's scan for functions passes that over (#79)."
+
+[[step]]
+keys = "up:70 wait:24"
+
+[[step]]
+keys = "right:48 wait:20 up:46 wait:18"
+
+[[step]]
+keys = "a*9"
+
+[[step]]
+keys = "a*4"
+
+[[step]]
+keys = "a wait:115"
+
+[[step]]
+keys = "a wait:65"
+
+[[step]]
+keys = "down down a wait:180"
+
+[[step]]
+keys = "right:40 wait:25"
+expect = ["gMain.callback2 == CB2_PokeStorage"]

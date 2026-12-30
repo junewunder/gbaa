@@ -1,0 +1,28 @@
+# Smash a rock on Route 111.
+# Load the field map at the target and turn toward it. Invoke the party
+# menu callback for one frame to bypass HM and badge requirements.
+start = "rustboro"
+
+[known]
+frame = 1075
+stop = "FldEff_FieldMoveShowMonInit"
+cause = "Only a pointer in script bytes, not word-aligned, reaches it, and the lifter's scan for functions reads aligned words (#79)."
+
+[[step]]
+keys = "wait:160 up:3 wait:18"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 26, "gSaveBlock1Ptr->pos.x" = 18, "gSaveBlock1Ptr->pos.y" = 102, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld"]
+
+[[step]]
+keys = "wait:1"
+set = { "gMain.callback1" = "FieldCallback_RockSmash", "gSpecialVar_LastTalked" = 15 }
+
+[[step]]
+keys = "wait:100"
+set = { "gMain.callback1" = "CB1_Overworld" }
+
+[[step]]
+keys = "wait:140"
+
+[[step]]
+keys = "wait:180"

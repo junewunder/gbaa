@@ -1,0 +1,12 @@
+# Select the first move after making it Water Gun in battle RAM, against
+# an enemy with 1 HP.
+start = "rustboro"
+before = ["wild", "choose"]
+
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[0].moves[0]" = 55, "gBattleMons[1].hp" = 1, "gBattleMons[1].maxHP" = 1 }
+
+[[step]]
+keys = "b*32"
+expect = ["gBattleMons[0].pp[0] == 34", "gBattleMons[1].hp < 1", "gBattleOutcome == 1"]

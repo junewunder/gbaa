@@ -1,0 +1,28 @@
+# Cut a tree on Route 116.
+# Load the field map at the target and turn toward it. Invoke the party
+# menu callback for one frame to bypass HM and badge requirements.
+start = "rustboro"
+
+[known]
+frame = 1049
+stop = "FldEff_UseCutOnTree"
+cause = "Only a pointer in script bytes, not word-aligned, reaches it, and the lifter's scan for functions reads aligned words (#79)."
+
+[[step]]
+keys = "wait:160 down:3 wait:18"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 31, "gSaveBlock1Ptr->pos.x" = 32, "gSaveBlock1Ptr->pos.y" = 9, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld"]
+
+[[step]]
+keys = "wait:1"
+set = { "gMain.callback1" = "FieldCallback_CutTree", "gSpecialVar_LastTalked" = 5 }
+
+[[step]]
+keys = "wait:100"
+set = { "gMain.callback1" = "CB1_Overworld" }
+
+[[step]]
+keys = "wait:140"
+
+[[step]]
+keys = "wait:180"

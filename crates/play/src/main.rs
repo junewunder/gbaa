@@ -34,7 +34,10 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage: gbaa-play COMMAND ...
 
-  compare-lift [--base DIR | --bin PATH] [--look] [CASE...]  compare stock pictures with the ROM
+  compare-lift [--base DIR | --bin PATH] [--look] [--score] [CASE...]
+                               play the cases of crates/play/cases/emerald on
+                               the lift and the ROM, and compare every picture;
+                               --score prints only the last line, the count
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
   games                        the games and their starts
   start NAME GAME [START]      a new playthrough, from reset or a start
@@ -67,10 +70,19 @@ const WAIT: usize = 600;
 const LISTED: usize = 40;
 
 fn main() -> ExitCode {
-    match run(std::env::args().skip(1).collect()) {
-        Ok(said) => {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let said = match args.split_first() {
+        Some((command, rest)) if command == "compare-lift" => bench::compare::run(rest),
+        _ => run(args).map(|said| (said, true)),
+    };
+    match said {
+        Ok((said, good)) => {
             println!("{}", said.trim_end());
-            ExitCode::SUCCESS
+            if good {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
         Err(why) => {
             eprintln!("gbaa-play: {why}");
@@ -136,9 +148,6 @@ fn run(mut args: Vec<String>) -> Result<String, String> {
     }
     const ASKS: [&str; 4] = ["look", "watch", "writes", "calls"];
     let command = args.remove(0);
-    if command == "compare-lift" {
-        return bench::compare::run(&args);
-    }
     if command == "check-mod" {
         return bench::run(&args);
     }

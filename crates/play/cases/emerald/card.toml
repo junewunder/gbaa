@@ -1,0 +1,9 @@
+start = "rustboro"
+before = ["menu"]
+
+[[step]]
+keys = "down*4 a wait:130"
+expect = ["gMain.callback2 == CB2_TrainerCard"]
+
+[[step]]
+keys = "a wait:120"

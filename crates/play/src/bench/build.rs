@@ -131,6 +131,8 @@ fn compile(dir: &Path, name: &str) -> Result<PathBuf, String> {
     run(Command::new("just")
         .arg("build-recompiled")
         .arg(dir)
+        // `compare-lift --score` prints one line.
+        .stdout(std::io::stderr())
         .env("GBAA_GEN_NEED_GB", "7"))?;
     Ok(format!("target/recompiled/release/gbaa-native-{name}").into())
 }

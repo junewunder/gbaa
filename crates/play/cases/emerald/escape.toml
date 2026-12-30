@@ -1,0 +1,6 @@
+start = "rustboro"
+before = ["wild", "choose"]
+
+[[step]]
+keys = "right down a wait:60"
+expect = ["gBattleOutcome == 4"]

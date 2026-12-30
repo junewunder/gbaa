@@ -1,0 +1,12 @@
+# Select the first move after making it Tackle in battle RAM.
+# Raise enemy HP to allow retaliation.
+start = "rustboro"
+before = ["wild", "choose"]
+
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[0].moves[0]" = 33, "gBattleMons[1].hp" = 200, "gBattleMons[1].maxHP" = 200 }
+
+[[step]]
+keys = "b*32"
+expect = ["gBattleMons[0].pp[0] == 34", "gBattleMons[1].hp < 200", "gBattleBufferA[0][0] == 18"]

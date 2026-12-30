@@ -1,0 +1,22 @@
+# Launch the minigame from its special with enough credit for one spin.
+start = "rustboro"
+
+[known]
+frame = 918
+stop = "SpriteCB_WheelCenter"
+cause = "Only the callback field of a static SpriteTemplate points to it, and the lifter's scan for functions passes that over (#79)."
+
+[[step]]
+keys = "wait:1"
+set = { "gMain.callback1" = "PlayRoulette", "gSaveBlock1Ptr->coins" = 100, "gSaveBlock2Ptr->encryptionKey" = 0, "gSpecialVar_0x8004" = 0 }
+
+[[step]]
+keys = "a*12"
+set = { "gMain.callback1" = "CB1_Overworld" }
+
+[[step]]
+keys = "a*8"
+
+[[step]]
+keys = "wait:260"
+expect = ["gMain.callback2 == CB2_Roulette"]

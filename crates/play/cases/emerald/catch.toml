@@ -1,0 +1,22 @@
+# Put one Master Ball in the empty ball pocket and clear the quantity key.
+start = "rustboro"
+before = ["wild", "choose"]
+
+[known]
+frame = 2128
+stop = "AnimTask_LoadBallGfx"
+cause = "Only a pointer in script bytes, not word-aligned, reaches it, and the lifter's scan for functions reads aligned words (#79)."
+
+[[step]]
+keys = "right a wait:120"
+set = { "gSaveBlock1Ptr->bagPocket_PokeBalls[0].itemId" = 1, "gSaveBlock1Ptr->bagPocket_PokeBalls[0].quantity" = 1, "gSaveBlock2Ptr->encryptionKey" = 0 }
+
+[[step]]
+keys = "right wait:60"
+
+[[step]]
+keys = "a a wait:160"
+
+[[step]]
+keys = "b*55"
+expect = ["gBattleOutcome == 7"]

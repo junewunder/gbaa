@@ -146,16 +146,39 @@ The comparison allows no frame drift or pixel tolerance. A native stop
 ends comparison for that case. The ROM finishes the script so the
 destination can still be checked.
 
-The private `mods/emerald/bench/compare.toml` supplies the cases. Each
-starts at a named play save, runs the shared steps in `before` in order,
-then its own steps. A step applies `set` before the first frame of
-`keys`. A string value names a function or data symbol. With `until`,
-the step tests after each frame and waits up to `max` additional frames
-(default 600) with no keys held.
+Each case is a file, `crates/play/cases/emerald/NAME.toml`. To add one,
+add its file: the folder is read at every run, with no list to keep and
+nothing to rebuild. The cases are public, so they hold keys, variable
+names and conditions, never game code. A case starts at a named play save
+(`start`), runs the shared steps in `before` in order, then its own
+`[[step]]`s. The shared steps are in `_shared.toml` beside the cases. A
+step applies `set` before the first frame of `keys`. A string value names
+a function or data symbol. With `until`, the step tests after each frame
+and waits up to `max` additional frames (default 600) with no keys held.
 
-The command returns nonzero after all cases if any picture differed,
-the lift stopped or a route failed. It counts all differing frames and
-reports the first three consecutive stretches per case under
+A case that fails for a known reason says where, before its steps:
+
+```
+[known]
+frame = 1036
+stop = "FldEff_TallGrass"
+cause = "One sentence on why."
+```
+
+`frame` is the first differing frame, or the frame the lift stops in if
+no picture differed before it. `stop` is the function it stops in, or the
+missing function it calls, and is left out if the lift doesn't stop. The
+`STOP` line names it first when a function is missing, and after `in`
+otherwise. A case that fails at that frame in that way is reported as
+`KNOWN`. If it passes, or fails earlier, later or in another way, it is
+an error until the mark is changed. A route error or a time limit is
+never a known failure.
+
+The last line counts the passing cases, the known failures and the total.
+Unexpected results have a count of their own there, when there are any,
+and make the command return nonzero after all cases. `--score` prints
+only that line. The command counts all differing frames and reports the
+first three consecutive stretches per case under
 `out/compare-lift/CASE/`. Each sheet shows the lift, ROM and changed pixels
 in red. `side-N.png` shows the first differing frame N and `peak-K.png`
 the largest difference in stretch K. `native.log` holds native diagnostics.
