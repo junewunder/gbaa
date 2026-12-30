@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gbaa_factory::mods::{self, Half, Landing};
+use gbaa_factory::mods::{self, Half, Landing, Screen};
 use tempfile::TempDir;
 
 const BRANCH: &str = "wf/unit-90";
@@ -364,7 +364,7 @@ fn a_public_commit_that_quotes_the_private_diff_is_taken_back() {
     let Half::Ready { base, head, .. } = mods::ready(&tree, TITLE).unwrap() else {
         panic!("not ready");
     };
-    let diff = mods::diff(&tree, &base, &head).unwrap();
+    let screen = Screen::of(&tree, &base, &head).unwrap();
     let before = git(&tree, &["rev-parse", "HEAD"]);
     commit(
         &tree,
@@ -372,14 +372,76 @@ fn a_public_commit_that_quotes_the_private_diff_is_taken_back() {
         "fn rule() {}\n",
         "unit 1: a rule and a mod copy",
     );
-    assert!(!mods::unquote_commits(&tree, &diff).unwrap());
+    assert!(!mods::unquote_commits(&tree, &screen).unwrap());
     let fine = git(&tree, &["rev-parse", "HEAD"]);
     assert_ne!(fine, before);
     let quoting = "unit 1: it now does `player.speed = table[player.gait];`";
     commit(&tree, "rule.rs", "fn rule() { }\n", quoting);
-    assert!(mods::unquote_commits(&tree, &diff).unwrap());
+    assert!(mods::unquote_commits(&tree, &screen).unwrap());
     assert_eq!(git(&tree, &["rev-parse", "HEAD"]), fine);
     assert_eq!(git(&tree, &["status", "--porcelain"]), "M  rule.rs");
+}
+
+#[test]
+fn a_short_private_line_or_a_new_private_file_is_not_said_in_public() {
+    let world = World::new();
+    commit(&world.checkout, "doc.md", "Edit holes.toml.\n", "a doc");
+    commit(&world.checkout, "src/lib.rs", "", "a file");
+    git(&world.checkout, &["push", "-q"]);
+    let tree = world.lane(1, BRANCH);
+    fs::create_dir_all(tree.join("mods/game/deep")).unwrap();
+    write(&tree, "game/deep/lib.rs", "");
+    write(&tree, "game/secret_case.toml", "");
+    write(
+        &tree,
+        "game/holes.toml",
+        "internal_case = 923417\nhp  = 412,\nattempt = 2\nthe end\n",
+    );
+    let Half::Ready { base, head, .. } = mods::ready(&tree, TITLE).unwrap() else {
+        panic!("not ready");
+    };
+    let screen = Screen::of(&tree, &base, &head).unwrap();
+    for said in [
+        "It sets `internal_case = 923417`.",
+        "It sets `internal_case` to `923417`: internal_case, 923417.",
+        "Now hp = 412 there.",
+        "I added secret_case.toml.",
+        "See mods/game/deep/lib.rs.",
+    ] {
+        assert!(screen.finds(said), "{said}");
+    }
+    for said in [
+        "In the end, attempt 2 passed.",
+        "I edited holes.toml and src/lib.rs.",
+        "It now has hp = 4123.",
+    ] {
+        assert!(!screen.finds(said), "{said}");
+    }
+    commit(&tree, "rule.rs", "", "unit 1: with secret_case.toml");
+    assert!(mods::unquote_commits(&tree, &screen).unwrap());
+}
+
+#[test]
+fn work_in_mods_that_a_later_round_reverts_is_not_pushed() {
+    let world = World::new();
+    let tree = world.lane(1, BRANCH);
+    commit(&tree, "rule.rs", "fn rule() {}\n", "unit 1: rule");
+    write(&tree, "game/bench.toml", "case = 1\n");
+    head_of(mods::ready(&tree, TITLE).unwrap());
+    fs::remove_file(tree.join("mods/game/bench.toml")).unwrap();
+    assert_eq!(mods::ready(&tree, TITLE).unwrap(), Half::Unchanged);
+    world.public_lands(&tree);
+    world.mods_main_moves("game/other.toml", "theirs\n");
+    let before = git(&world.elsewhere, &["rev-parse", "HEAD"]);
+    // Nothing to push, so a remote that is down is no debt either.
+    let private = world.checkout.join("mods");
+    let remote = git(&private, &["remote", "get-url", "origin"]);
+    git(&private, &["remote", "set-url", "origin", "/nowhere"]);
+    assert_eq!(mods::land(&tree), Landing::Nothing);
+    assert!(mods::owed(&world.checkout).unwrap().is_empty());
+    git(&private, &["remote", "set-url", "origin", &remote]);
+    git(&world.elsewhere, &["fetch", "-q"]);
+    assert_eq!(git(&world.elsewhere, &["rev-parse", "origin/main"]), before);
 }
 
 #[test]
