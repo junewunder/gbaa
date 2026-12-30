@@ -174,6 +174,14 @@ exactly as marked is reported as `KNOWN`. If it passes, or fails earlier,
 later or in another way, it is an error until the mark is changed. A route
 error or a time limit is never a known failure.
 
+The native program is built once, then the cases run side by side, each
+with its own host process, interpreter and folder. `--jobs N` sets how many
+run at once, and `--jobs 1` runs them one after another. The default is one
+for each core, or fewer if the memory available less 3 GB can't hold them
+all: each counts as 640 MB, of which its host may take 512 MB at most and
+no swap. Results are printed in the order of the cases' names, whatever
+order they finish in, so the output is the same for every N.
+
 The last line counts the passing cases, the known failures and the total.
 Unexpected results have a count of their own there, when there are any,
 and make the command return nonzero after all cases. `--score` prints

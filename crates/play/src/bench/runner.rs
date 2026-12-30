@@ -22,6 +22,10 @@ fn offset(addr: u32) -> Option<usize> {
     }
 }
 
+/// MB a host of compare-lift may take. Cases run side by side, so this is
+/// what each is counted at; one takes about 35.
+pub const COMPARE_MB: u64 = 512;
+
 pub struct Lift {
     child: Child,
     ram: Vec<u8>,
@@ -74,6 +78,14 @@ impl Runner {
         }
         let mut cmd = Command::new("systemd-run");
         let first = log.is_some();
+        // The limit is wall time, the interpreter's turns included, and
+        // cases that share the cores are slower: leave them room, so that
+        // it only ever ends a hang.
+        let (cap, seconds) = if first {
+            (COMPARE_MB, "300")
+        } else {
+            (3 * 1024, "90")
+        };
         if let Some(log) = log {
             cmd.env("GBAA_FIRST_FRAME", "1").stderr(log);
         }
@@ -85,10 +97,10 @@ impl Runner {
                 "-p",
                 "MemorySwapMax=0",
                 "-p",
-                "MemoryMax=3G",
+                &format!("MemoryMax={cap}M"),
             ])
             .arg(path)
-            .args(["--headless", "--frames", "100000", "--time-limit", "90"])
+            .args(["--headless", "--frames", "100000", "--time-limit", seconds])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

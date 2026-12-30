@@ -34,9 +34,12 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage: gbaa-play COMMAND ...
 
-  compare-lift [--base DIR | --bin PATH] [--look] [--score] [CASE...]
+  compare-lift [--base DIR | --bin PATH] [--jobs N] [--look] [--score]
+               [CASE...]
                                play the cases of crates/play/cases/emerald on
-                               the lift and the ROM, and compare every picture;
+                               the lift and the ROM, and compare every picture,
+                               N cases at a time (default: what the cores and
+                               the memory available allow);
                                --score prints only the last line, the count
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
   games                        the games and their starts
