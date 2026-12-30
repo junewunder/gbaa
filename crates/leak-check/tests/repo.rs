@@ -4,7 +4,9 @@ use std::path::Path;
 
 #[test]
 fn tracked_files_have_no_private_strings() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Relative to the package, where cargo runs tests: lanes share built
+    // binaries, and a path compiled in names the lane that built this.
+    let root = Path::new("../..");
     let mut words: Vec<String> = leak_check::PUBLIC_WORDS
         .iter()
         .map(|w| w.to_string())
@@ -15,7 +17,7 @@ fn tracked_files_have_no_private_strings() {
             eprintln!("leak-check: no $GBAA_DATA/leak-words.txt; checking the public list only")
         }
     }
-    let hits = leak_check::scan_repo(&root, &words);
+    let hits = leak_check::scan_repo(root, &words);
     let report: Vec<String> = hits
         .iter()
         .map(|h| format!("{}: {:?}", h.place, h.word))

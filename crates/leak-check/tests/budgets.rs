@@ -5,9 +5,11 @@ use std::path::Path;
 
 #[test]
 fn docs_are_within_their_size_budgets() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Relative to the package, where cargo runs tests: lanes share built
+    // binaries, and a path compiled in names the lane that built this.
+    let root = Path::new("../..");
     let text = std::fs::read_to_string(root.join("docs/budgets.toml")).unwrap();
     let budgets = leak_check::budgets::parse(&text).unwrap();
-    let problems = leak_check::budgets::check(&root, &budgets);
+    let problems = leak_check::budgets::check(root, &budgets);
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
