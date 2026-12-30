@@ -175,6 +175,16 @@ pub fn crate_checks(crates: &[String]) -> Vec<RunCheck> {
     ]
 }
 
+/// The repo is public and wf merges a first head without `gbaa check`, so
+/// every unit looks for private strings itself, whatever its crates. Seconds.
+pub fn leak_check() -> RunCheck {
+    RunCheck {
+        command: locked(&["test", "-q"], &[String::from("leak-check")]),
+        must_run_tests: MustRunTests::Always,
+        ..check("leak-check", &[], 10, 4)
+    }
+}
+
 /// `gbaa lift-metrics`: the lift's metrics against lift-check.toml's bars,
 /// nothing built, about 15 s. The lane sessions ran it 964 times by hand.
 pub fn lift_metrics() -> RunCheck {
@@ -243,6 +253,7 @@ fn playthroughs(rule: &Rule) -> Option<RunCheck> {
 /// route last.
 pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
     let mut checks = crate_checks(&rule.crates);
+    checks.push(leak_check());
     if rule.crates.iter().any(|name| name == "codegen") {
         checks.push(lift_metrics());
     }
@@ -502,6 +513,7 @@ mod tests {
                 "fmt",
                 "clippy",
                 "tests",
+                "leak-check",
                 "lift-metrics",
                 "metroid route",
                 "pret-gate",
@@ -510,12 +522,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            checks[5].command,
+            checks[6].command,
             ["gbaa", "pret-gate", "--need", "fall", "--kind", "sp_arith"]
         );
-        assert_eq!(checks[7].command, ["gbaa", "native-route", "emerald", "7"]);
-        assert_eq!(checks[7].memory_needed, Some(10 * GIB));
-        assert_eq!(checks[7].slots, ["heavy"]);
+        assert_eq!(checks[8].command, ["gbaa", "native-route", "emerald", "7"]);
+        assert_eq!(checks[8].memory_needed, Some(10 * GIB));
+        assert_eq!(checks[8].slots, ["heavy"]);
     }
 
     #[test]
@@ -529,7 +541,10 @@ mod tests {
             routes: Vec::new(),
         };
         let checks = unit_checks(&tool);
-        assert_eq!(names(&checks), ["fmt", "clippy", "tests", "pret-gate"]);
+        assert_eq!(
+            names(&checks),
+            ["fmt", "clippy", "tests", "leak-check", "pret-gate"]
+        );
         assert_eq!(
             checks[1].command,
             [

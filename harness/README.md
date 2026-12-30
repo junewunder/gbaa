@@ -102,7 +102,8 @@ kinds = ["goto"]
 
 ## Checks
 
-The gate runs fmt, clippy and tests for the unit's crates, `gbaa
+The gate runs fmt, clippy and tests for the unit's crates, `leak-check`
+(no private string in a tracked file or commit message), `gbaa
 lift-metrics` when codegen changes, Metroid's route (`gbaa native-route
 metroid`), `gbaa pret-gate`, the playthrough cases (`gbaa compare-lift`),
 then Emerald's route. After the gate and review pass the factory posts
