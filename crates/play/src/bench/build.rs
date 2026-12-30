@@ -7,6 +7,45 @@ use std::process::{Command, Stdio};
 
 pub const OUT: &str = "out/mod-bench";
 
+/// Why a command ended without a verdict of its own.
+#[derive(Debug, PartialEq)]
+pub struct Failed {
+    pub why: String,
+    /// Nothing is wrong with the lift: this machine lacks the memory or a
+    /// file from outside the repo. The program exits 75.
+    pub could_not_run: bool,
+}
+
+impl Failed {
+    pub fn could_not_run(why: String) -> Self {
+        Self {
+            why,
+            could_not_run: true,
+        }
+    }
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            could_not_run: false,
+        }
+    }
+}
+
+impl From<&str> for Failed {
+    fn from(why: &str) -> Self {
+        why.to_string().into()
+    }
+}
+
+impl From<Failed> for String {
+    fn from(failed: Failed) -> Self {
+        failed.why
+    }
+}
+
 fn run(cmd: &mut Command) -> Result<(), String> {
     let status = cmd.status().map_err(|e| format!("{cmd:?}: {e}"))?;
     if !status.success() {
@@ -25,10 +64,13 @@ pub fn available_mb() -> Result<u64, String> {
         .ok_or_else(|| "cannot read available memory".into())
 }
 
-fn capped(gb: u64) -> Result<Command, String> {
+fn capped(gb: u64) -> Result<Command, Failed> {
     let available = available_mb()? / 1024;
     if available < gb + 3 {
-        return Err(format!("only {available} GB available, need {} GB", gb + 3));
+        return Err(Failed::could_not_run(format!(
+            "only {available} GB available, need {} GB; try again later",
+            gb + 3
+        )));
     }
     let mut cmd = Command::new("scripts/build-lock");
     cmd.env("CARGO_BUILD_JOBS", "6").args([
@@ -95,12 +137,20 @@ pub fn lift(game: &GameEntry, attempt: &Path) -> Result<PathBuf, String> {
             ])
             .arg(attempt.join("replace.toml"))
             .stdout(log))?;
+        let edit = |file: &str, with: &dyn Fn(&str) -> Result<String, String>| {
+            let path = dir.join(file);
+            let src = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            put(&path, with(&src)?.as_bytes())
+        };
+        edit("src/main.rs", &hosted)?;
+        edit("Cargo.toml", &|src| Ok(profiled(src, "bench")))?;
+        put(&dir.join("src/bench_host.rs"), HOST.as_bytes())?;
     }
-    compile(&dir, "bench")
+    Ok(compile(&dir, "bench")?)
 }
 
 /// Use an existing stock guest-layout crate without modifying it.
-pub fn stock(base: &Path, game: &GameEntry) -> Result<PathBuf, String> {
+pub fn stock(base: &Path, game: &GameEntry) -> Result<PathBuf, Failed> {
     if crate::book::read(&base.join("rom.gba"))? != crate::book::read(&game.rom())? {
         return Err("stock lift and game ROM differ".into());
     }
@@ -109,33 +159,45 @@ pub fn stock(base: &Path, game: &GameEntry) -> Result<PathBuf, String> {
     compile(&dir, "compare")
 }
 
-fn compile(dir: &Path, name: &str) -> Result<PathBuf, String> {
-    let main = dir.join("src/main.rs");
-    let src = fs::read_to_string(&main).map_err(|e| e.to_string())?;
+const HOST: &str = include_str!("host.rs");
+
+/// The lift's main.rs with the benchmark host in place of its own.
+fn hosted(main: &str) -> Result<String, String> {
     let entry = "native_host::main(NAME, true, Game::new,";
-    if !src.contains(entry) {
+    if !main.contains(entry) {
         return Err("missing guest-layout native entry".into());
     }
-    fs::write(
-        main,
-        src.replacen(entry, "native_host::main(NAME, true, bench_host::make,", 1)
+    Ok(
+        main.replacen(entry, "native_host::main(NAME, true, bench_host::make,", 1)
             + "\nmod bench_host;\n",
     )
-    .map_err(|e| e.to_string())?;
-    fs::write(dir.join("src/bench_host.rs"), include_str!("host.rs")).map_err(|e| e.to_string())?;
-    let cargo = dir.join("Cargo.toml");
-    let profile = fs::read_to_string(&cargo).map_err(|e| e.to_string())?;
-    fs::write(
-        cargo,
-        profile + &format!("\n[profile.release.package.gbaa-native-{name}]\nopt-level = 0\nincremental = true\n"),
+}
+
+/// The lift's Cargo.toml with a profile that builds the crate quickly.
+fn profiled(cargo: &str, name: &str) -> String {
+    format!(
+        "{cargo}\n[profile.release.package.gbaa-native-{name}]\nopt-level = 0\nincremental = true\n"
     )
-    .map_err(|e| e.to_string())?;
-    run(Command::new("just")
-        .arg("build-recompiled")
-        .arg(dir)
+}
+
+/// Write a file unless it already says this: a new time on an unchanged
+/// source makes cargo build the whole crate again, which takes minutes.
+fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if fs::read(path).is_ok_and(|old| old == bytes) {
+        return Ok(());
+    }
+    fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The justfile's `build-recompiled`, without just: the harness runs this
+/// where there may be none.
+fn compile(dir: &Path, name: &str) -> Result<PathBuf, Failed> {
+    run(capped(7)?
+        .args(["cargo", "build", "-q", "--release", "--manifest-path"])
+        .arg(dir.join("Cargo.toml"))
+        .args(["--target-dir", "target/recompiled"])
         // `compare-lift --score` prints one line.
-        .stdout(std::io::stderr())
-        .env("GBAA_GEN_NEED_GB", "7"))?;
+        .stdout(std::io::stderr()))?;
     Ok(format!("target/recompiled/release/gbaa-native-{name}").into())
 }
 // For repeated tries the OUT of the original --cut is already the
@@ -174,8 +236,9 @@ fn copy_crate(
     mut pending: Vec<(String, String)>,
 ) -> Result<(), String> {
     fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
-    for file in ["rom.gba", "Cargo.toml", "build.rs", "pcs.txt"] {
-        fs::copy(base.join(file), dir.join(file)).map_err(|e| e.to_string())?;
+    for file in ["rom.gba", "build.rs", "pcs.txt"] {
+        let bytes = fs::read(base.join(file)).map_err(|e| format!("{file}: {e}"))?;
+        put(&dir.join(file), &bytes)?;
     }
     for file in fs::read_dir(base.join("src")).map_err(|e| e.to_string())? {
         let file = file.map_err(|e| e.to_string())?;
@@ -187,19 +250,80 @@ fn copy_crate(
             src = src.replacen(body, text, 1);
             false
         });
-        fs::write(dir.join("src").join(file.file_name()), src).map_err(|e| e.to_string())?;
+        if file.file_name() == "main.rs" {
+            src = hosted(&src)?;
+        }
+        put(&dir.join("src").join(file.file_name()), src.as_bytes())?;
     }
     if !pending.is_empty() {
         return Err("original cut differs from supplied stock lift".into());
     }
-    let cargo = dir.join("Cargo.toml");
-    let src = fs::read_to_string(&cargo).map_err(|e| e.to_string())?;
+    put(&dir.join("src/bench_host.rs"), HOST.as_bytes())?;
+    let src = fs::read_to_string(base.join("Cargo.toml")).map_err(|e| e.to_string())?;
     let name = src
         .lines()
         .find_map(|l| l.strip_prefix("name = \""))
         .ok_or("missing crate name")?
         .trim_end_matches('"');
-    fs::write(cargo, src.replace(name, &format!("gbaa-native-{kind}")))
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let cargo = src.replace(name, &format!("gbaa-native-{kind}"));
+    put(&dir.join("Cargo.toml"), profiled(&cargo, kind).as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_made_again_touches_only_what_changed() {
+        let root = std::env::temp_dir().join(format!("gbaa-copy-crate-{}", std::process::id()));
+        let (base, dir) = (root.join("lift"), root.join("stock"));
+        fs::create_dir_all(base.join("src")).unwrap();
+        for (file, text) in [
+            ("rom.gba", "rom"),
+            ("build.rs", "fn main() {}"),
+            ("pcs.txt", ""),
+            ("Cargo.toml", "name = \"gbaa-native-emerald\"\n"),
+            (
+                "src/main.rs",
+                "fn main() { native_host::main(NAME, true, Game::new, 0) }",
+            ),
+            ("src/a.rs", "one"),
+        ] {
+            fs::write(base.join(file), text).unwrap();
+        }
+        let files = [
+            "rom.gba",
+            "build.rs",
+            "pcs.txt",
+            "Cargo.toml",
+            "src/main.rs",
+            "src/bench_host.rs",
+            "src/a.rs",
+        ];
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        let copy = || {
+            copy_crate(&base, &dir, "compare", Vec::new()).unwrap();
+            let mut fresh = Vec::new();
+            for name in files {
+                let file = fs::File::options()
+                    .write(true)
+                    .open(dir.join(name))
+                    .unwrap();
+                if file.metadata().unwrap().modified().unwrap() != old {
+                    fresh.push(name);
+                    file.set_modified(old).unwrap();
+                }
+            }
+            fresh
+        };
+        assert_eq!(copy(), files);
+        assert!(copy().is_empty());
+        fs::write(base.join("src/a.rs"), "two").unwrap();
+        assert_eq!(copy(), ["src/a.rs"]);
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(read("src/a.rs"), "two");
+        assert!(read("src/main.rs").contains("bench_host::make"));
+        assert!(read("Cargo.toml").contains("release.package.gbaa-native-compare]"));
+        fs::remove_dir_all(root).unwrap();
+    }
 }

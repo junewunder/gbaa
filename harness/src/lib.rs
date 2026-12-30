@@ -206,8 +206,41 @@ pub fn route_check(game: Game) -> RunCheck {
     )
 }
 
+/// `gbaa compare-lift`: the playthrough cases, on Emerald's lift and on the
+/// ROM. It builds the lift once more, with a host of its own, so it needs
+/// what Emerald's route does.
+pub fn compare_lift_check() -> RunCheck {
+    heavy(
+        "compare-lift",
+        &["gbaa", "compare-lift"],
+        Game::Emerald.route_minutes(),
+        8,
+        Game::Emerald.gen_need_gib() + 3,
+    )
+}
+
+/// The crates that decide what a lift does when it runs.
+const LIFTED_BY: [&str; 3] = ["analysis", "codegen", "runtime"];
+
+/// Whether, and how, a unit's gate and landing play the cases. A change to
+/// what makes the lift always does. A unit of `play` does if it changed a
+/// case, which only its work tree can say, so the command looks.
+fn playthroughs(rule: &Rule) -> Option<RunCheck> {
+    let names = |some: &[&str]| rule.crates.iter().any(|name| some.contains(&name.as_str()));
+    let mut check = compare_lift_check();
+    if names(&LIFTED_BY) {
+        Some(check)
+    } else if names(&["play"]) {
+        check.command.push(String::from("--if-cases-changed"));
+        Some(check)
+    } else {
+        None
+    }
+}
+
 /// The checks a session may run and the gate runs, cheap ones first:
-/// Metroid before the pret gate, Emerald last.
+/// Metroid before the pret gate, then the playthrough cases, and Emerald's
+/// route last.
 pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
     let mut checks = crate_checks(&rule.crates);
     if rule.crates.iter().any(|name| name == "codegen") {
@@ -219,19 +252,23 @@ pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
     if let Some(gate) = &rule.pret_gate {
         checks.push(pret_gate_check(gate));
     }
+    checks.extend(playthroughs(rule));
     if rule.routes.contains(&Game::Emerald) {
         checks.push(route_check(Game::Emerald));
     }
     checks
 }
 
-/// The lander's checks on the rebased commit: `gbaa check`, then pret-gate
-/// again, so its numbers are the rebased commit's.
+/// The checks of a repair pushed after the pull request has opened: `gbaa
+/// check`, then pret-gate and the playthrough cases again. wf doesn't run
+/// them on the first head, so [`unit_checks`] must hold what every change
+/// has to pass.
 pub fn landing_checks(rule: &Rule) -> Vec<Check> {
     let mut landing = vec![Check::Run(gbaa_check())];
     if let Some(gate) = &rule.pret_gate {
         landing.push(Check::Run(pret_gate_check(gate)));
     }
+    landing.extend(playthroughs(rule).map(Check::Run));
     landing
 }
 
@@ -262,6 +299,14 @@ pub fn lift_job(game: Game, roms: &Path) -> Run {
     }
 }
 
+/// What a unit's session may start: both lifts and the playthrough cases,
+/// whatever its gate runs.
+pub fn session_jobs(roms: &Path) -> Vec<Run> {
+    let mut jobs = vec![lift_job(Game::Emerald, roms), lift_job(Game::Metroid, roms)];
+    jobs.push(as_job(compare_lift_check()));
+    jobs
+}
+
 /// Score both games at the branch tip, reusing matching generated crates.
 pub fn pret_score_ci() -> RunCheck {
     heavy("pret-score", &["gbaa", "pret-score-ci"], 60, 8, 4)
@@ -269,14 +314,11 @@ pub fn pret_score_ci() -> RunCheck {
 
 /// The heavy commands a session june started may run as jobs, so they
 /// wait for the machine's memory and `heavy` slot beside the lanes' instead
-/// of taking it from them: the two lifts, the merge gate, both native
-/// routes, the pret-score gate on Emerald holding, and the pret-score
-/// measure.
+/// of taking it from them: the two lifts, the playthrough cases, the merge
+/// gate, both native routes, the pret-score gate on Emerald holding, and
+/// the pret-score measure.
 pub fn operator_jobs(roms: &Path) -> Vec<Run> {
-    let mut jobs: Vec<Run> = [Game::Emerald, Game::Metroid]
-        .into_iter()
-        .map(|game| lift_job(game, roms))
-        .collect();
+    let mut jobs = session_jobs(roms);
     let hold = PretGate {
         need: Need::Hold,
         kinds: Vec::new(),
@@ -440,6 +482,7 @@ mod tests {
             [
                 "lift emerald",
                 "lift metroid",
+                "compare-lift",
                 "check",
                 "metroid route",
                 "emerald route",
@@ -462,6 +505,7 @@ mod tests {
                 "lift-metrics",
                 "metroid route",
                 "pret-gate",
+                "compare-lift",
                 "emerald route"
             ]
         );
@@ -469,9 +513,9 @@ mod tests {
             checks[5].command,
             ["gbaa", "pret-gate", "--need", "fall", "--kind", "sp_arith"]
         );
-        assert_eq!(checks[6].command, ["gbaa", "native-route", "emerald", "7"]);
-        assert_eq!(checks[6].memory_needed, Some(10 * GIB));
-        assert_eq!(checks[6].slots, ["heavy"]);
+        assert_eq!(checks[7].command, ["gbaa", "native-route", "emerald", "7"]);
+        assert_eq!(checks[7].memory_needed, Some(10 * GIB));
+        assert_eq!(checks[7].slots, ["heavy"]);
     }
 
     #[test]
@@ -502,6 +546,38 @@ mod tests {
             ]
         );
         assert_eq!(landing_checks(&tool).len(), 2);
+    }
+
+    #[test]
+    fn the_cases_are_played_by_units_that_can_break_them() {
+        let played = |crates: &[&str]| {
+            let rule = Rule {
+                crates: crates.iter().map(|name| (*name).to_owned()).collect(),
+                pret_gate: None,
+                routes: Vec::new(),
+            };
+            let of = |checks: Vec<RunCheck>| {
+                let mut found = checks.into_iter().filter(|c| c.name == "compare-lift");
+                found.next().map(|check| check.command.join(" "))
+            };
+            let gate = of(unit_checks(&rule));
+            let landing = landing_checks(&rule).into_iter().filter_map(|c| match c {
+                Check::Run(run) => Some(run),
+                Check::MayChange(_) => None,
+            });
+            assert_eq!(gate, of(landing.collect()));
+            gate
+        };
+        let always = Some(String::from("gbaa compare-lift"));
+        for name in ["analysis", "codegen", "runtime"] {
+            assert_eq!(played(&[name]), always);
+        }
+        assert_eq!(played(&["play", "codegen"]), always);
+        assert_eq!(
+            played(&["play"]).as_deref(),
+            Some("gbaa compare-lift --if-cases-changed")
+        );
+        assert_eq!(played(&["pret-score", "armv4t"]), None);
     }
 
     #[test]

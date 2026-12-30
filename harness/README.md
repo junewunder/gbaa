@@ -79,7 +79,9 @@ pass the owner's reading gate in `docs/factory.md`.
   saved commits, a lane rebases them onto the latest remote main. A
   conflict goes to the session for resolution.
 - **`measure`** is filed each night in wf's own queue to run `gbaa
-  pret-score-ci` at main's tip. A lane takes it before any issue.
+  pret-score-ci` and `gbaa compare-lift` at main's tip, so the
+  playthrough score is recorded beside pret-score. A lane takes it before
+  any issue.
 
 A card looks like this:
 
@@ -102,13 +104,30 @@ kinds = ["goto"]
 
 The gate runs fmt, clippy and tests for the unit's crates, `gbaa
 lift-metrics` when codegen changes, Metroid's route (`gbaa native-route
-metroid`), `gbaa pret-gate`, then Emerald's route. The pull request's
-gate runs `gbaa check` and `gbaa pret-gate` on every head the factory
-pushes. After the gate and review pass the factory posts the
-`gbaa/factory` commit status on that head. The factory uses rebase to merge.
+metroid`), `gbaa pret-gate`, the playthrough cases (`gbaa compare-lift`),
+then Emerald's route. After the gate and review pass the factory posts
+the `gbaa/factory` commit status on that head and opens the pull request.
+The landing checks, `gbaa check`, `gbaa pret-gate` and `gbaa
+compare-lift`, run only on a repair pushed after the pull request has
+opened, never on its first head. A check every change must pass belongs
+in the gate too. The factory uses rebase to merge.
 Only trusted labels admit work. Issue text and comments are checked for
 push access, including the last editor. An untrusted body stops the attempt
 and untrusted comments are omitted.
+
+`gbaa compare-lift` lifts Emerald and plays every case in
+`crates/play/cases/emerald` on the lift and on the ROM (see
+`docs/mod-benchmark.md`). It fails if a passing case breaks or a known
+failure changes, better or worse. The unit's `crates` decide whether it
+runs, so a card says nothing about it:
+
+- `analysis`, `codegen` or `runtime`: always.
+- `play`: with `--if-cases-changed`, which passes at once unless a file
+  under `crates/play/cases` differs from the merge-base with origin/main.
+- any other crate: not at all.
+
+Emerald's route stays beside it: the route compares sound and the way
+from reset to the truck, the cases the pictures of later play.
 
 A readability rule targets one construct. Pick the corresponding kind
 for `fall` and name an Emerald example and a case to leave alone. The
@@ -118,15 +137,16 @@ Metroid's totals are for review only. A runtime fix uses `hold` and a
 test that exposes the fault independently of the score.
 
 Those commands, with `gbaa lift` and `gbaa pret-score`, are the factory's
-own (`src/commands.rs`). Each does what the justfile recipe of the same
-name does, and keeps what the recipe guaranteed:
+own (`src/commands.rs`). Each but `compare-lift`, which has no recipe,
+does what the justfile recipe of the same name does, and keeps what the
+recipe guaranteed:
 
 - Every compile takes the build lock (`scripts/build-lock`,
   CARGO_BUILD_JOBS=6).
 - A heavy tool runs in a memory-capped systemd scope of its own. The scope
   is skipped when FACTORY_CAPPED_IN is set, because the caller's scope caps
   it, and off Linux.
-- Exit 75 means "could not run here" (no ROM, too little RAM): no verdict.
+- Exit 75 means "could not run here" (no ROM or save, too little RAM): no verdict.
 
 A change to one of those recipes belongs in `src/commands.rs` too.
 
@@ -138,8 +158,8 @@ and the run moves onto a new build.
 
 ## Reusing generated crates
 
-`gbaa lift`, `gbaa native-route`, `gbaa pret-gate` and `gbaa pret-score-ci`
-share a lift when their inputs match. The scorer asks the harness for
+`gbaa lift`, `gbaa native-route`, `gbaa compare-lift`, `gbaa pret-gate` and
+`gbaa pret-score-ci` share a lift when their inputs match. The scorer asks the harness for
 each lift after building its own checkout's tools. Standalone `just`
 commands still run those tools directly. The gate also keeps its summaries
 by commit under `$GBAA_DATA/pret-score-cache`. It checks the external ROMs,
@@ -231,7 +251,8 @@ its frame counts alternate. Use the suite for it. The separate
 In a checkout, wf scopes fmt, clippy and tests to changes under `crates/`
 and the root Cargo files. Changes under `harness/` select `harness-tests`
 for its separate workspace. Runtime sound, desktop capture and harness
-audio changes also select `audio-suite`.
+audio changes also select `audio-suite`. Changes to `analysis`, `codegen`,
+`runtime` or the playthrough cases select `compare-lift`.
 
 Every session gets `src/rules.md` as ground rules, and the lookups
 `lifted_function`, `lift_grep`, `rust_item`, `lift_bars`, `names`,
@@ -240,11 +261,11 @@ works in. They came from mining the sessions' tool calls (`report tools`
 does this from the factory's own log): each replaces a grep, `sed -n` range
 or awk script many sessions wrote by hand. A unit's session also reads `src/unit.md` (how a unit is
 worked), its card and the games, and gets `run_check` and `start_job` for
-the unit's checks and lifts.
+the unit's checks, the lifts and `compare-lift`.
 
 A session june starts in the repo works in june's own checkout. Its `start_job`
 runs the heavy commands as jobs that wait for memory beside the lanes'
-(`operator_jobs` in `src/lib.rs`: both lifts, `check`, both routes,
+(`operator_jobs` in `src/lib.rs`: both lifts, `compare-lift`, `check`, both routes,
 `pret-gate` with Emerald holding, `pret-score`), and `take` works a unit from
 that session in the unit's own work tree under `.wf/`, as a lane would, under
 the same gate and landing as a lane's; june's checkout keeps its branch and

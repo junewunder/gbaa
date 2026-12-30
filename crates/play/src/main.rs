@@ -76,7 +76,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let said = match args.split_first() {
         Some((command, rest)) if command == "compare-lift" => bench::compare::run(rest),
-        _ => run(args).map(|said| (said, true)),
+        _ => run(args).map(|said| (said, true)).map_err(Into::into),
     };
     match said {
         Ok((said, good)) => {
@@ -87,9 +87,10 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Err(why) => {
-            eprintln!("gbaa-play: {why}");
-            ExitCode::FAILURE
+        Err(failed) => {
+            eprintln!("gbaa-play: {}", failed.why);
+            // 75: could not run here, which is no verdict.
+            ExitCode::from(if failed.could_not_run { 75 } else { 1 })
         }
     }
 }
