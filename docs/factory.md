@@ -20,18 +20,29 @@ ROMs june supplies. The direction, not the finish.
 
 **Current finish line** (june, 2026-12-28; before that, "Emerald's lift
 reads like pret's C"): **a game can be modded by editing its native lift.**
-Measured by a benchmark of small Emerald mods, rules and small features,
-each with a check of its own: the same model tries each from the lift
-alone and from pret's C alone, and the lift's success rate and tokens are
-compared with C's. A few mods on a held-out game show overfitting. june
-sets the pass marks; the draft is `docs/mod-benchmark.md`.
+Two scores say how near it is, in this order (june, 2026-12-29):
+1. **It plays correctly.** The lifted Emerald and the cartridge run the same
+   keys from saved starts (`gbaa-play compare-lift`), and every picture must
+   match. The score is the cases that pass; a passing case never breaks.
+2. **Mods succeed.** A benchmark of small Emerald mods, each with a check of
+   its own: the same model tries each from the lift alone and from pret's C
+   alone, and success rate and tokens are compared. A few mods on a held-out
+   game show overfitting. june sets the pass marks; the draft is
+   `docs/mod-benchmark.md`.
+
+Mods get a stable layer of their own: hooks before, after or in place of a
+function, named constants, no stack pointer. Copying and editing a generated
+function (a cut) stays as the fallback.
+
+**Readability is a guide, not the goal.** `just pret-score`'s leftovers
+against pret's C mustn't get worse, but lowering them is work only where a
+failed mod attempt shows they got in the way. june's read of ten functions
+(`readable/pass`) waits on the benchmark.
 Rules stay general: no Emerald-only rules, and Emerald stand-ins don't
-count as progress. pret's names, types and prototypes are given.
-`just pret-score`'s count of machine leftovers against pret's C guides the
-work from day to day but doesn't decide it. Rules are designed looking at
-Emerald only; Metroid is held out, scored but never read while designing a
-rule. Both games' native route checks keep passing. june also reads ten
-Emerald functions beside pret's C, half picked at random (`readable/pass`).
+count as progress. pret's names, types and prototypes are given. Rules are
+designed looking at Emerald only; Metroid is held out, scored but never read
+while designing a rule. Both games' native route checks keep passing.
+
 **After it:** names and types recovered from the lift alone, for games
 with no decomp, scored against pret with its names hidden. It's defined
 with june when the benchmark passes, not before: this line shows how to
