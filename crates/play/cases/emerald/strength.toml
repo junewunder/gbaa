@@ -4,8 +4,7 @@
 start = "rustboro"
 
 [known]
-frame = 1049
-stop = "FldEff_UseStrength"
+stop = { frame = 1049, function = "FldEff_UseStrength" }
 cause = "Only a pointer in script bytes, not word-aligned, reaches it, and the lifter's scan for functions reads aligned words (#79)."
 
 [[step]]

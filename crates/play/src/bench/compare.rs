@@ -45,17 +45,24 @@ struct Route {
     step: Vec<Action>,
 }
 
-/// How a case is known to fail.
+/// How a case is known to fail: a wrong picture, a stop, or a wrong
+/// picture and a stop after it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Known {
-    /// The first frame that differs, or the one the lift stops in if no
-    /// picture differed before it.
-    frame: usize,
-    /// The function the lift stops in, or the missing one it calls.
-    stop: Option<String>,
+    /// The first frame that differs. Without it, none does.
+    differs: Option<usize>,
+    /// Where the lift stops. Without it, it doesn't.
+    stop: Option<KnownStop>,
     /// One sentence on the cause.
     cause: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownStop {
+    frame: usize,
+    /// The function the lift stops in, or the missing one it calls.
+    function: String,
 }
 
 impl Suite {
@@ -84,9 +91,12 @@ impl Suite {
                 return Err(fail(format!("no prefix {name} in {SHARED}")));
             }
             if let Some(known) = &route.known
-                && (known.frame == 0 || known.cause.trim().is_empty())
+                && (known.differs.is_none() && known.stop.is_none()
+                    || known.cause.trim().is_empty())
             {
-                return Err(fail("a known failure needs its frame and cause".into()));
+                return Err(fail(
+                    "a known failure needs `differs` or `stop`, and its cause".into(),
+                ));
             }
             case.push(route);
         }
@@ -103,7 +113,8 @@ enum Verdict {
     Unexpected(String),
 }
 
-/// Where a run first went wrong, against the case's mark.
+/// What went wrong in a run, against the case's mark. The first differing
+/// frame and the stop are two events: each must be as marked.
 fn judge(known: Option<&Known>, first: Option<usize>, stop: Option<&Stopped>) -> Verdict {
     let Some(frame) = first.or(stop.map(|s| s.frame)) else {
         return match known {
@@ -114,30 +125,39 @@ fn judge(known: Option<&Known>, first: Option<usize>, stop: Option<&Stopped>) ->
     let Some(known) = known else {
         return Verdict::Unexpected("not marked as a known failure".into());
     };
-    let was = known.stop.as_deref();
     // A stop with no function to name (the time limit, a killed process)
     // never matches a mark.
-    let same_stop = match stop {
-        None => was.is_none(),
-        Some(s) => s.function.is_some() && s.function.as_deref() == was,
+    let same_stop = match (stop, &known.stop) {
+        (None, None) => true,
+        (Some(s), Some(k)) => {
+            s.frame == k.frame && s.function.as_deref() == Some(k.function.as_str())
+        }
+        _ => false,
     };
-    if frame == known.frame && same_stop {
+    if first == known.differs && same_stop {
         return Verdict::Known;
     }
-    let show = |frame: usize, stop: Option<&str>| match stop {
-        Some(f) => format!("frame {frame} with a stop in {f}"),
-        None => format!("frame {frame} with no stop"),
+    let show = |first: Option<usize>, stop: Option<(usize, &str)>| {
+        let differs = first.map(|n| format!("differs at frame {n}"));
+        let stops = stop.map(|(n, f)| format!("stops at frame {n} in {f}"));
+        let events: Vec<_> = differs.into_iter().chain(stops).collect();
+        events.join(" and ")
     };
-    let now = stop.map(|s| s.function.as_deref().unwrap_or("no known function"));
+    let was = known.stop.as_ref().map(|k| (k.frame, k.function.as_str()));
+    let now = stop.map(|s| {
+        let function = s.function.as_deref().unwrap_or("no known function");
+        (s.frame, function)
+    });
+    let marked = known.differs.or(was.map(|(n, _)| n));
     Verdict::Unexpected(format!(
         "fails {}: {}, but its [known] says {}",
-        match frame.cmp(&known.frame) {
+        match Some(frame).cmp(&marked) {
             std::cmp::Ordering::Less => "earlier",
             std::cmp::Ordering::Equal => "differently",
             std::cmp::Ordering::Greater => "later",
         },
-        show(frame, now),
-        show(known.frame, was)
+        show(first, now),
+        show(known.differs, was)
     ))
 }
 
@@ -702,8 +722,7 @@ mod tests {
     const MARK: &str = r#"
 start = "rustboro"
 [known]
-frame = 900
-stop = "Missing"
+stop = { frame = 900, function = "Missing" }
 cause = "Nothing lifted it."
 [[step]]
 keys = "a"
@@ -742,6 +761,9 @@ keys = "a"
             (None, stopped(950, "Missing"), "later"),
             (Some(900), None, "differently"),
             (None, nameless, "differently"),
+            // A wrong picture in the marked frame, and the stop after it.
+            (Some(900), stopped(904, "Missing"), "differently"),
+            (Some(900), stopped(900, "Missing"), "differently"),
         ] {
             let why = judged(first, stop);
             assert!(why.starts_with(&format!("fails {how}: ")), "{why}");
@@ -751,7 +773,7 @@ keys = "a"
     #[test]
     fn a_known_picture_holds_until_the_lift_stops() {
         let known = Known {
-            frame: 700,
+            differs: Some(700),
             stop: None,
             cause: "A blend.".into(),
         };
@@ -759,6 +781,24 @@ keys = "a"
         assert_eq!(at(Some(700), None), Verdict::Known);
         assert_ne!(at(Some(700), stopped(900, "Missing")), Verdict::Known);
         assert_ne!(at(Some(701), None), Verdict::Known);
+    }
+
+    #[test]
+    fn a_picture_and_a_stop_are_marked_apart() {
+        let known = Known {
+            differs: Some(700),
+            stop: Some(KnownStop {
+                frame: 900,
+                function: "Missing".into(),
+            }),
+            cause: "A blend, then a call to nothing.".into(),
+        };
+        let at = |first, stop: Option<Stopped>| judge(Some(&known), first, stop.as_ref());
+        assert_eq!(at(Some(700), stopped(900, "Missing")), Verdict::Known);
+        assert_ne!(at(Some(700), stopped(800, "Missing")), Verdict::Known);
+        assert_ne!(at(Some(700), None), Verdict::Known);
+        assert_ne!(at(None, stopped(900, "Missing")), Verdict::Known);
+        assert_ne!(at(None, stopped(700, "Missing")), Verdict::Known);
     }
 
     #[test]

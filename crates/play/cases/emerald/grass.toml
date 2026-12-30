@@ -1,8 +1,7 @@
 start = "oldale"
 
 [known]
-frame = 1036
-stop = "FldEff_TallGrass"
+stop = { frame = 1036, function = "FldEff_TallGrass" }
 cause = "Only a pointer in script bytes, not word-aligned, reaches it, and the lifter's scan for functions reads aligned words (#79)."
 
 [[step]]

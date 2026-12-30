@@ -160,19 +160,19 @@ A case that fails for a known reason says where, before its steps:
 
 ```
 [known]
-frame = 1036
-stop = "FldEff_TallGrass"
+stop = { frame = 1036, function = "FldEff_TallGrass" }
 cause = "One sentence on why."
 ```
 
-`frame` is the first differing frame, or the frame the lift stops in if
-no picture differed before it. `stop` is the function it stops in, or the
-missing function it calls, and is left out if the lift doesn't stop. The
-`STOP` line names it first when a function is missing, and after `in`
-otherwise. A case that fails at that frame in that way is reported as
-`KNOWN`. If it passes, or fails earlier, later or in another way, it is
-an error until the mark is changed. A route error or a time limit is
-never a known failure.
+`stop` is the frame the lift stops in and the function it stops in, or
+the missing function it calls. The `STOP` line names that function first
+when it is missing, and after `in` otherwise. A case whose pictures differ
+says `differs = N`, the first differing frame, in place of `stop`, or
+beside it if the lift also stops later. What isn't marked must not happen:
+with only `stop`, every picture before it must match. A case that fails
+exactly as marked is reported as `KNOWN`. If it passes, or fails earlier,
+later or in another way, it is an error until the mark is changed. A route
+error or a time limit is never a known failure.
 
 The last line counts the passing cases, the known failures and the total.
 Unexpected results have a count of their own there, when there are any,
