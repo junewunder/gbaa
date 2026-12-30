@@ -2,8 +2,7 @@
 start = "rustboro"
 
 [known]
-frame = 918
-stop = "SpriteCB_WheelCenter"
+stop = { frame = 918, function = "SpriteCB_WheelCenter" }
 cause = "Only the callback field of a static SpriteTemplate points to it, and the lifter's scan for functions passes that over (#79)."
 
 [[step]]

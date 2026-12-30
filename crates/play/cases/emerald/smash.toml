@@ -4,8 +4,7 @@
 start = "rustboro"
 
 [known]
-frame = 1075
-stop = "FldEff_FieldMoveShowMonInit"
+stop = { frame = 1075, function = "FldEff_FieldMoveShowMonInit" }
 cause = "Only a pointer in script bytes, not word-aligned, reaches it, and the lifter's scan for functions reads aligned words (#79)."
 
 [[step]]

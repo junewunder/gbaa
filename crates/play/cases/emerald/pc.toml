@@ -2,8 +2,7 @@ start = "rustboro"
 before = ["center"]
 
 [known]
-frame = 1913
-stop = "SpriteCB_CursorShadow"
+stop = { frame = 1913, function = "SpriteCB_CursorShadow" }
 cause = "Only the callback field of a static SpriteTemplate points to it, and the lifter's scan for functions passes that over (#79)."
 
 [[step]]
