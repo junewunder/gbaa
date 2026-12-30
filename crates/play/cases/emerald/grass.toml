@@ -1,9 +1,5 @@
 start = "oldale"
 
-[known]
-stop = { frame = 1036, function = "FldEff_TallGrass" }
-cause = "Only a pointer in script bytes, not word-aligned, reaches it, and the lifter's scan for functions reads aligned words (#79)."
-
 [[step]]
 keys = "right:48 wait:18 down:240 wait:32 right:88 wait:28 left:80 wait:20 right:80 wait:20 left:80 wait:20 right:80"
 expect = ["gEnemyParty[0].level > 0"]

@@ -8206,6 +8206,10 @@ pub struct Program<'a> {
     /// types give them ([`crate::types::Types::records`]): each field of
     /// their records is kept apart ([`Tok::RamRec`]).
     pub records: &'a BTreeMap<u32, u32>,
+    /// The functions whose address ROM holds unaligned, as a script does.
+    /// The run can't see such a pointer read, so each has callers it
+    /// doesn't know, whatever calls it by name.
+    pub scripted: &'a BTreeSet<u32>,
 }
 
 pub fn follow(fns: &[FnIn], img: &dyn Image, copies: &[(u32, u32, u32)], known: Program) -> Flow {
@@ -8220,6 +8224,7 @@ pub fn follow(fns: &[FnIn], img: &dyn Image, copies: &[(u32, u32, u32)], known: 
         live_env(),
         known.named,
         known.records,
+        known.scripted,
     )
 }
 
@@ -8247,6 +8252,7 @@ fn follow_live(
     live: bool,
     named: &BTreeMap<u32, u32>,
     records: &BTreeMap<u32, u32>,
+    scripted: &BTreeSet<u32>,
 ) -> Flow {
     debug_assert!(
         ram || allocs.is_empty(),
@@ -8383,7 +8389,7 @@ fn follow_live(
             &mut loose,
             fns.iter()
                 .map(|f| f.entry)
-                .filter(|k| !direct.contains(k) || g.taken.contains(k))
+                .filter(|k| !direct.contains(k) || g.taken.contains(k) || scripted.contains(k))
                 .collect(),
         );
         if round > 0 {

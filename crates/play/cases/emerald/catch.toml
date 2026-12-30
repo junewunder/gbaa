@@ -2,10 +2,6 @@
 start = "rustboro"
 before = ["wild", "choose"]
 
-[known]
-stop = { frame = 2128, function = "AnimTask_LoadBallGfx" }
-cause = "Only a pointer in script bytes, not word-aligned, reaches it, and the lifter's scan for functions reads aligned words (#79)."
-
 [[step]]
 keys = "right a wait:120"
 set = { "gSaveBlock1Ptr->bagPocket_PokeBalls[0].itemId" = 1, "gSaveBlock1Ptr->bagPocket_PokeBalls[0].quantity" = 1, "gSaveBlock2Ptr->encryptionKey" = 0 }

@@ -1146,3 +1146,91 @@ fn pointer_scan_takes_m4a_command_routines() {
     assert_eq!(d.funcs.get(&thumb(0x340)), Some(&Evidence::Scanned));
     assert!(!d.funcs.contains_key(&thumb(0x320)));
 }
+
+#[test]
+fn script_pointers_need_a_neighbour_and_a_function_boundary() {
+    for offset in 1..=3 {
+        let mut a = Asm::new();
+        a.entry(0x100)
+            .h(0x100, 0x4770) // bx lr
+            .h(0x102, 0) // alignment
+            .h(0x104, 0xb500) // push {lr}
+            .h(0x106, 0xbd00) // pop {pc}
+            .h(0x180, 0xb500)
+            .h(0x182, 0xbd00)
+            .w(0x400 + offset, thumb(0x104))
+            .w(0x410 + offset, thumb(0x180));
+        assert!(!a.run().funcs.contains_key(&thumb(0x104)));
+        a.w(0x421, thumb(0x100));
+        let d = a.run();
+        assert_eq!(d.funcs.get(&thumb(0x104)), Some(&Evidence::Scanned));
+        assert!(!d.funcs.contains_key(&thumb(0x180)));
+    }
+}
+
+#[test]
+fn a_script_pointer_into_thumb_padding_cannot_hide_an_aligned_callback() {
+    for padding in [0, 0x46c0] {
+        let mut a = Asm::new();
+        a.entry(0x100)
+            .h(0x100, 0x4770)
+            .h(0x102, padding)
+            .h(0x104, 0x4770)
+            .w(0x401, thumb(0x100))
+            .w(0x407, thumb(0x102))
+            .w(0x440, thumb(0x104));
+        let d = a.run();
+        assert!(!d.funcs.contains_key(&thumb(0x102)));
+        assert!(d.funcs.contains_key(&thumb(0x104)));
+    }
+}
+
+#[test]
+fn isolated_aligned_callback_after_a_pool_needs_no_prologue() {
+    let mut a = Asm::new();
+    a.entry(0x100)
+        .h(0x100, 0x4800) // ldr r0, [pc]
+        .h(0x102, 0x4770)
+        .w(0x104, 42)
+        .h(0x108, 0x4770)
+        .w(0x400, thumb(0x108));
+    assert_eq!(a.run().funcs.get(&thumb(0x108)), Some(&Evidence::Scanned));
+}
+
+#[test]
+fn script_pointer_requires_valid_code_even_after_a_call() {
+    let mut a = Asm::new();
+    a.entry(0x100)
+        .h(0x100, 0x4770)
+        .h(0x102, 0xb500)
+        .bcond(0x104, 1, 0x10c)
+        .bl(0x106, 0x100)
+        .h(0x10a, 0x0800) // implausible shift by 32
+        .h(0x10c, 0xbd00)
+        .w(0x401, thumb(0x100))
+        .w(0x407, thumb(0x102));
+    assert!(!a.run().funcs.contains_key(&thumb(0x102)));
+    a.h(0x10a, 0x2001);
+    assert!(a.run().funcs.contains_key(&thumb(0x102)));
+}
+
+#[test]
+fn a_script_can_name_the_function_after_an_unreached_helper() {
+    let mut a = Asm::new();
+    a.entry(0x100)
+        .h(0x100, 0x4770)
+        .h(0x102, 0)
+        .h(0x104, 0x4800) // helper loads the word after its return
+        .h(0x106, 0x4770)
+        .w(0x108, 42)
+        .h(0x10c, 0xb500)
+        .bl(0x10e, 0x104)
+        .h(0x112, 0xbd00)
+        .w(0x400, thumb(0x102)) // would decode through the padding
+        .w(0x451, thumb(0x100))
+        .w(0x457, thumb(0x10c));
+    let d = a.run();
+    assert!(!d.funcs.contains_key(&thumb(0x102)));
+    assert!(d.funcs.contains_key(&thumb(0x10c)));
+    assert!(d.funcs.contains_key(&thumb(0x104)));
+}

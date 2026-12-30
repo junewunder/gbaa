@@ -1336,15 +1336,33 @@ impl Env for FromSummaries<'_> {
     }
 }
 
-/// The functions of `all` whose address is a word of `bytes`.
-fn taken(all: &BTreeSet<u32>, bytes: &[u8]) -> BTreeSet<u32> {
+/// Each place in `bytes` that holds the address of a function of `all`,
+/// with the address. Any byte offset counts: a script's bytecode packs
+/// its pointers unaligned, and its reader puts them together byte by byte.
+/// Off a word only a ROM address counts, as in discovery's scan, and not
+/// ROM's first: a low RAM address (`0x0300_0094`) or the entry's is mostly
+/// zeroes before a small byte, which any data has.
+pub(super) fn pointers<'a>(
+    all: &'a BTreeSet<u32>,
+    bytes: &'a [u8],
+) -> impl Iterator<Item = (usize, u32)> + 'a {
+    // Most windows fail on the top byte alone.
+    let mut tops = [false; 256];
+    for k in all {
+        tops[(k >> 24) as usize] = true;
+    }
     bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|w| u32::from_le_bytes(*w))
-        .filter(|w| all.contains(w))
-        .collect()
+        .windows(4)
+        .enumerate()
+        .filter(move |(_, w)| tops[w[3] as usize])
+        .map(|(o, w)| (o, u32::from_le_bytes(w.try_into().unwrap())))
+        .filter(|(o, w)| o % 4 == 0 || *w > 0x0800_0000)
+        .filter(|(_, w)| all.contains(w))
+}
+
+/// The functions of `all` whose address `bytes` holds ([`pointers`]).
+pub(super) fn taken(all: &BTreeSet<u32>, bytes: &[u8]) -> BTreeSet<u32> {
+    pointers(all, bytes).map(|(_, k)| k).collect()
 }
 
 /// What exit `x` of block `gb` of `f` does, as the lifter prints it: a
@@ -1529,7 +1547,7 @@ pub type StackParams = BTreeMap<u32, Vec<(i32, u8)>>;
 /// callee reaching up into it), each access within it at an offset its
 /// width divides. Its callers' slots there then count as locals
 /// ([`Frame::in_locals`]); its loads read the parameters.
-/// `bytes`: the context's (a word of them a function's address is taken).
+/// `bytes`: the context's (a function whose address they hold is taken).
 pub fn stack_params(
     bytes: &[u8],
     frames: &BTreeMap<u32, Frame>,
