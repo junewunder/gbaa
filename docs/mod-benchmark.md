@@ -179,8 +179,10 @@ with its own host process, interpreter and folder. `--jobs N` sets how many
 run at once, and `--jobs 1` runs them one after another. The default is one
 for each core, or fewer if the memory available less 3 GB can't hold them
 all: each counts as 640 MB, of which its host may take 512 MB at most and
-no swap. Results are printed in the order of the cases' names, whatever
-order they finish in, so the output is the same for every N.
+no swap. If not even one fits, the command stops with an error before any
+case; an explicit N is not held to the memory. Results are printed in the
+order of the cases' names, whatever order they finish in, so the output is
+the same for every N.
 
 The last line counts the passing cases, the known failures and the total.
 Unexpected results have a count of their own there, when there are any,

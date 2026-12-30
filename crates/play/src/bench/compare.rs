@@ -591,10 +591,17 @@ const CASE_MB: u64 = runner::COMPARE_MB + 128;
 const KEPT_MB: u64 = 3 * 1024;
 
 /// How many cases to run at once: one a core, if all of them fit in the
-/// memory available even with every host at its cap.
-fn default_jobs(available_mb: u64, cores: usize) -> usize {
+/// memory available even with every host at its cap. An error if not even
+/// one does.
+fn default_jobs(available_mb: u64, cores: usize) -> Result<usize, String> {
     let fit = available_mb.saturating_sub(KEPT_MB) / CASE_MB;
-    usize::try_from(fit).unwrap_or(cores).clamp(1, cores)
+    if fit == 0 {
+        return Err(format!(
+            "only {available_mb} MB available, need {} MB to run a case; try again later",
+            KEPT_MB + CASE_MB
+        ));
+    }
+    Ok(usize::try_from(fit).unwrap_or(cores).min(cores))
 }
 
 /// Do `work` on every item, `jobs` at a time, and `show` each result in the
@@ -773,7 +780,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), String> {
         None => default_jobs(
             build::available_mb()?,
             thread::available_parallelism().map_or(1, usize::from),
-        ),
+        )?,
     };
     if !quiet {
         eprintln!("{} cases, {} at a time", cases.len(), jobs.min(cases.len()));
@@ -946,10 +953,14 @@ keys = "a"
 
     #[test]
     fn the_default_count_fits_the_memory_and_the_cores() {
-        assert_eq!(default_jobs(64 * 1024, 24), 24);
-        assert_eq!(default_jobs(KEPT_MB + 5 * CASE_MB + 1, 24), 5);
-        // Too little for one still runs one.
-        assert_eq!(default_jobs(1024, 24), 1);
+        assert_eq!(default_jobs(64 * 1024, 24), Ok(24));
+        assert_eq!(default_jobs(KEPT_MB + 5 * CASE_MB + 1, 24), Ok(5));
+        assert_eq!(default_jobs(KEPT_MB + CASE_MB, 24), Ok(1));
+        // Too little for one runs none.
+        for short in [32, KEPT_MB, KEPT_MB + CASE_MB - 1] {
+            let why = default_jobs(short, 24).unwrap_err();
+            assert!(why.starts_with(&format!("only {short} MB")), "{why}");
+        }
     }
 
     #[test]
