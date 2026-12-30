@@ -935,6 +935,8 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     }
     let mut continues = None;
     let mut reviews = Reviews::None;
+    // The mods tree the last review read.
+    let mut mods_reviewed: Option<String> = None;
     let title = format!("{} ({})", unit.title, at.key());
     for _ in 0..ROUNDS {
         let ask = Ask {
@@ -1006,7 +1008,8 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         let gate = private.checks(&gate);
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
-                let judge = next_judge(cx, &workspace, reviews)?;
+                let judge = next_judge(cx, &workspace, reviews)?
+                    .for_mods(private.tree(), mods_reviewed.as_deref());
                 let reviewed = match judge.review(unit) {
                     Some(ask) => cx.review(&workspace, &candidate, &private.shown_in(ask))?,
                     None => Reviewed::Pass {
@@ -1100,6 +1103,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                     }
                     Reviewed::Fix { findings } => {
                         reviews = reviews.and(judge);
+                        mods_reviewed = private.tree().map(str::to_owned);
                         feedback = format!(
                             "\n\nYour work passed the gate, and then a reviewer read the change and asks for these fixes:\n{findings}\nFix what is real, say in your report why you left any, and submit again."
                         );
@@ -1135,7 +1139,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 struct Private(Option<(String, wf::Gathered)>);
 
 /// A unit's ending can become a comment on its public pull request.
-const WORDS_WITHHELD: &str = "The session's words repeat lines of the private mods repo, so they are not given here. They are in the session's transcript.";
+const WORDS_WITHHELD: &str = "The session's words repeat lines or file names of the private mods repo, so they are not given here. They are in the session's transcript.";
 
 const READ_MODS_DIFF: &str = "This change has a second half in the private mods repo, checked out at mods/: its diff is .wf-gathered/mods.diff. Judge both halves together. The public half goes to a public repo, so ask for a fix if it repeats game-derived text of the private one. Quote none of the private diff in your findings; name the file and line.";
 
@@ -1146,6 +1150,10 @@ impl Private {
             Some((tree, _)) => mods::keyed(checks, tree),
             None => checks.to_vec(),
         }
+    }
+
+    fn tree(&self) -> Option<&str> {
+        self.0.as_ref().map(|(tree, _)| tree.as_str())
     }
 
     fn told(&self) -> Option<String> {
@@ -1178,12 +1186,12 @@ fn mods_half(
         Half::Ready { base, head, tree } => (base, head, tree),
     };
     let quoted: bool = cx.observe(workspace, "mods quoted", |at| {
-        let diff = mods::diff(&at.path, &base, &head)?;
-        Ok::<_, String>(mods::unquote_commits(&at.path, &diff)? || mods::quotes(&diff, report))
+        let screen = mods::Screen::of(&at.path, &base, &head)?;
+        Ok::<_, String>(mods::unquote_commits(&at.path, &screen)? || screen.finds(report))
     })?;
     if quoted {
         return Ok(Err(String::from(
-            "your report repeats lines of your change to mods/. The report goes into a public commit message and pull request, and mods/ is private. The harness took back any commit that repeats it; the changes are still in the work tree. Submit again with a report that quotes nothing from mods/, neither code nor comments.",
+            "your report repeats lines of your change to mods/, or names a file there that the public repo does not. The report goes into a public commit message and pull request, and mods/ is private. The harness took back any commit that repeats it; the changes are still in the work tree. Submit again with a report that quotes nothing from mods/, neither code nor comments nor file names.",
         )));
     }
     let diff = cx.gather(workspace, "mods.diff", |at| {
@@ -1373,6 +1381,15 @@ impl Judge {
             (true, _) => Judge::Claude,
             (false, false) => Judge::CodexOnce,
             (false, true) => Judge::GateAlone,
+        }
+    }
+
+    /// The gate can't judge a mods half that no review has read as it now is:
+    /// Claude reads it, once its plan allows.
+    fn for_mods(self, tree: Option<&str>, reviewed: Option<&str>) -> Judge {
+        match self {
+            Judge::GateAlone if tree.is_some() && tree != reviewed => Judge::Claude,
+            judge => judge,
         }
     }
 
@@ -1581,6 +1598,19 @@ mod tests {
     fn codex_reviews_a_change_once() {
         assert_eq!(Judge::new(false, false), Judge::CodexOnce);
         assert_eq!(Judge::new(false, true), Judge::GateAlone);
+    }
+
+    #[test]
+    fn the_gate_alone_never_judges_a_mods_half_no_review_has_read() {
+        let gate = Judge::GateAlone;
+        assert_eq!(gate.for_mods(Some("new"), None), Judge::Claude);
+        assert_eq!(gate.for_mods(Some("new"), Some("old")), Judge::Claude);
+        assert_eq!(gate.for_mods(Some("old"), Some("old")), Judge::GateAlone);
+        assert_eq!(gate.for_mods(None, Some("old")), Judge::GateAlone);
+        assert_eq!(
+            Judge::CodexOnce.for_mods(Some("new"), None),
+            Judge::CodexOnce
+        );
     }
 
     #[test]

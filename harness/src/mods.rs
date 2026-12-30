@@ -247,7 +247,7 @@ pub fn save_and_screen(tree: &Path, title: &str, said: &str) -> Result<bool, Str
     };
     save(&mods, title)?;
     let start = git(&mods, &["merge-base", "HEAD", MAIN])?;
-    Ok(quotes(&diff(tree, &start, "HEAD")?, said))
+    Ok(Screen::of(tree, &start, "HEAD")?.finds(said))
 }
 
 /// Commits the unit's edits and puts them, as one commit, on the mods repo's
@@ -293,6 +293,8 @@ pub fn ready_to_land(tree: &Path, title: &str) -> Result<Half, String> {
 fn onto_main(mods: &Path, title: &str) -> Result<Half, String> {
     let start = git(mods, &["merge-base", "HEAD", MAIN])?;
     if asks(mods, &["diff", "--quiet", &start, "HEAD"])? {
+        // Work that a later round reverted: its commits would still be pushed.
+        git(mods, &["reset", "--quiet", "--soft", &start])?;
         return Ok(Half::Unchanged);
     }
     if let Some(why) = markers_left(mods, &start)? {
@@ -308,6 +310,7 @@ fn onto_main(mods: &Path, title: &str) -> Result<Half, String> {
         return conflicted(mods);
     }
     if asks(mods, &["diff", "--quiet", MAIN, "HEAD"])? {
+        git(mods, &["reset", "--quiet", "--soft", MAIN])?;
         return Ok(Half::Unchanged);
     }
     Ok(Half::Ready {
@@ -555,9 +558,66 @@ fn words(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// What a unit's public words may not repeat of its private half.
+pub struct Screen {
+    diff: String,
+    /// The changed files, each by its name or, if a public file has that
+    /// name too, by its path. Those the public repo already names are left out.
+    files: Vec<String>,
+}
+
+impl Screen {
+    pub fn of(tree: &Path, base: &str, head: &str) -> Result<Screen, String> {
+        let mut screen = Screen {
+            diff: diff(tree, base, head)?,
+            files: Vec::new(),
+        };
+        let Some(mods) = own_tree(tree) else {
+            return Ok(screen);
+        };
+        let changed = git(
+            &mods,
+            &["diff", "--name-only", "--no-renames", "-z", base, head],
+        )?;
+        let public = git(tree, &["ls-tree", "-r", "--name-only", "-z", MAIN])?;
+        let public: HashSet<&str> = public.split('\0').map(file_name).collect();
+        for path in changed.split('\0').filter(|path| !path.is_empty()) {
+            let name = file_name(path);
+            for known_as in [name, path] {
+                let is_public = public.contains(known_as)
+                    || asks(tree, &["grep", "-qwF", "-e", known_as, MAIN])?;
+                if !is_public {
+                    screen.files.push(known_as.to_owned());
+                    break;
+                }
+            }
+        }
+        Ok(screen)
+    }
+
+    pub fn finds(&self, said: &str) -> bool {
+        self.files.iter().any(|file| holds(said, file)) || quotes(&self.diff, said)
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Whether `text` holds `part`, not inside a longer word.
+fn holds(text: &str, part: &str) -> bool {
+    let in_word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(part).any(|(at, _)| {
+        !text[..at].ends_with(in_word) && !text[at + part.len()..].starts_with(in_word)
+    })
+}
+
 /// Whether `said` repeats the private diff: five words in a row of a changed
-/// line, or all of a shorter line that has something to it.
-pub fn quotes(diff: &str, said: &str) -> bool {
+/// line, all the words of a shorter line that has something to it, or a short
+/// line such as `name = 12` as it is written.
+fn quotes(diff: &str, said: &str) -> bool {
+    let one_spaced = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let verbatim = one_spaced(said);
     let said = words(said);
     let runs: Vec<HashSet<&[&str]>> = (0..=RUN)
         .map(|n| match n {
@@ -568,29 +628,39 @@ pub fn quotes(diff: &str, said: &str) -> bool {
     diff.lines()
         .filter(|line| !line.starts_with("--- ") && !line.starts_with("+++ "))
         .filter_map(|line| line.strip_prefix(['+', '-']))
-        .any(|line| {
-            let line = words(line);
+        .any(|text| {
+            let line = words(text);
             if line.len() >= RUN {
-                line.windows(RUN).any(|run| runs[RUN].contains(run))
-            } else {
-                line.len() >= 3
-                    && line.iter().map(|word| word.len()).sum::<usize>() >= 16
-                    && runs[line.len()].contains(line.as_slice())
+                return line.windows(RUN).any(|run| runs[RUN].contains(run));
             }
+            if line.len() < 2 {
+                return false;
+            }
+            let size: usize = line.iter().map(|word| word.len()).sum();
+            // Two plain words, or two without their punctuation, are as
+            // likely to be anyone's prose.
+            let telling = line.len() > 2 || text.contains(|c: char| c == '_' || c.is_numeric());
+            if size >= 16 && telling && runs[line.len()].contains(line.as_slice()) {
+                return true;
+            }
+            let text = one_spaced(text);
+            let text = text.trim_end_matches([',', ';', '{', ' ']);
+            let is_code = text.contains(|c: char| !(c.is_alphanumeric() || c == '_' || c == ' '));
+            size >= 5 && is_code && holds(&verbatim, text)
         })
 }
 
 /// Takes back the public commits from the first whose message repeats the
-/// private diff, and leaves their changes in the tree for the harness to
+/// private half, and leaves their changes in the tree for the harness to
 /// commit again. True if there was one. Commits already pushed stay.
-pub fn unquote_commits(tree: &Path, diff: &str) -> Result<bool, String> {
+pub fn unquote_commits(tree: &Path, private: &Screen) -> Result<bool, String> {
     let commits = git(
         tree,
         &["rev-list", "--reverse", "HEAD", "--not", "--remotes=origin"],
     )?;
     for commit in commits.lines() {
         let message = git(tree, &["log", "-1", "--format=%B", commit])?;
-        if quotes(diff, &message) {
+        if private.finds(&message) {
             git(tree, &["reset", "--quiet", "--soft", &format!("{commit}^")])?;
             return Ok(true);
         }

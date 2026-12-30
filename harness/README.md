@@ -35,7 +35,8 @@ Existing sessions pick up the new server when restarted.
   Claude judges the fix it asks for, any later one and those made while the
   pull request lands, each in a fresh session. If Codex's plan is held,
   Claude reviews from the start. If Claude's is held while the sessions run
-  on Codex, the gate alone judges a fix Codex asked for. An attempt gets
+  on Codex, the gate alone judges a fix Codex asked for, unless it holds a
+  change to `mods/` that no review has read: that waits for Claude. An attempt gets
   three rounds, and one already in review keeps the order it began with.
 - `gbaa status` and `gbaa news` say how it goes. `gbaa tracker …` lists
   and shows the units the factory has claimed; owner questions are `gbaa
@@ -202,9 +203,10 @@ halves and `gbaa land-mods BRANCH` tries one again. The question says how
 to resolve a conflict.
 
 A session's report becomes a public commit message. One that repeats five
-words in a row of the private diff is sent back, and the commit made from
-it is taken back before anything is pushed. That compares words, so it
-can't catch a paraphrase, and it doesn't read the public half's files: the
+words in a row of the private diff or a whole short line of it, or names a
+changed private file that the public repo doesn't, is sent back, and the
+commit made from it is taken back before anything is pushed. That compares
+words, so it can't catch a paraphrase or a lone name from the diff, and it doesn't read the public half's files: the
 reviewer is asked to.
 
 ## Reusing generated crates
