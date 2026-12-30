@@ -1,6 +1,7 @@
 //! gbaa's factory on wfactory 2: what a unit's payload says, the checks it
 //! makes of it, and the pieces of the session tools that read the repo.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub mod commands;
@@ -57,6 +58,10 @@ pub struct PretGate {
     /// The leftover kinds measured (pret-gate's `--kind`); empty: all.
     #[serde(default)]
     pub kinds: Vec<String>,
+    /// The other kinds that may rise past pret-gate's margin, each with the
+    /// reason (its `--accept`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accept: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +207,15 @@ pub fn pret_gate_check(gate: &PretGate) -> RunCheck {
         command.push("--kind");
         command.push(kind);
     }
+    let accepts: Vec<String> = gate
+        .accept
+        .iter()
+        .map(|(kind, why)| format!("{kind}={why}"))
+        .collect();
+    for accept in &accepts {
+        command.push("--accept");
+        command.push(accept);
+    }
     heavy("pret-gate", &command, 90, 8, 4)
 }
 
@@ -333,6 +347,7 @@ pub fn operator_jobs(roms: &Path) -> Vec<Run> {
     let hold = PretGate {
         need: Need::Hold,
         kinds: Vec::new(),
+        accept: BTreeMap::new(),
     };
     jobs.extend(
         [
@@ -465,6 +480,7 @@ mod tests {
             pret_gate: Some(PretGate {
                 need: Need::Fall,
                 kinds: vec![String::from("sp_arith")],
+                accept: BTreeMap::new(),
             }),
             routes: vec![Game::Emerald, Game::Metroid],
         }
@@ -537,6 +553,7 @@ mod tests {
             pret_gate: Some(PretGate {
                 need: Need::Hold,
                 kinds: Vec::new(),
+                accept: BTreeMap::new(),
             }),
             routes: Vec::new(),
         };
@@ -657,12 +674,23 @@ mod tests {
                 pret_gate: Some(PretGate {
                     need: Need::Fall,
                     kinds: vec![String::from("loops")],
+                    accept: BTreeMap::new(),
                 }),
                 routes: vec![Game::Metroid, Game::Emerald],
             }
         );
         let tool = "## Gate\n```toml\ncrates = [\"armv4t\"]\nroutes = []\n```\n";
         assert_eq!(rule_in_issue(tool).unwrap().pret_gate, None);
+    }
+
+    #[test]
+    fn a_rise_the_card_accepts_reaches_pret_gate_with_its_reason() {
+        let body = "## Gate\n```toml\ncrates = []\nroutes = []\n\n[pret_gate]\nneed = \"fall\"\nkinds = [\"loops\"]\n\n[pret_gate.accept]\ncasts = \"C casts here too\"\n```\n";
+        let gate = rule_in_issue(body).unwrap().pret_gate.unwrap();
+        assert_eq!(
+            pret_gate_check(&gate).command[4..],
+            ["--kind", "loops", "--accept", "casts=C casts here too"]
+        );
     }
 
     #[test]

@@ -73,7 +73,7 @@ pass the owner's reading gate in `docs/factory.md`.
   taken. The issue's body is the card; its `## Gate` section holds a
   ```toml block, the `Rule` in `src/lib.rs`: the crates it changes, the
   pret-score gate's demand on Emerald (`[pret_gate]`, `need = "fall"` or
-  `"hold"`, and which `kinds`) and the native `routes` it keeps. An issue
+  `"hold"`, which `kinds`, and what to `accept`) and the native `routes` it keeps. An issue
   without one is answered with a question. A blocked-by link to another
   issue holds it until that one is closed as completed. Before working on
   saved commits, a lane rebases them onto the latest remote main. A
@@ -99,6 +99,16 @@ need = "fall"
 kinds = ["goto"]
 ```
 ````
+
+With `kinds` given, pret-gate also fails when another Emerald kind rises by
+more than 100, or `wrong_types` or `untyped_ptrs` by more than 5. A card
+accepts such a rise by naming the kind and the reason, which the gate's row
+records:
+
+```toml
+[pret_gate.accept]
+casts = "pret casts here too"
+```
 
 ## Checks
 
