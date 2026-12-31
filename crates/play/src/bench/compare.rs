@@ -1116,14 +1116,15 @@ mod tests {
         assert_eq!(report.unmatched(), 1);
         for frame in 1..=3 {
             report.frame = frame;
-            report.count(false);
+            report.compared += 1;
         }
         // The ROM faults in frame 4, before the pictures are compared.
         report.frame = 4;
         assert_eq!(report.unmatched(), 4);
-        report.count(true);
+        report.compared += 1;
+        report.picture.note(4);
         report.frame = 5;
-        report.count(false);
+        report.compared += 1;
         assert_eq!(report.unmatched(), 4);
     }
 
