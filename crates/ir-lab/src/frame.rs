@@ -294,6 +294,32 @@ pub fn resolve(
             o += 4;
         }
     }
+    // A word written that nothing here reads: part of the object below it,
+    // which whoever has that one's address reads (`frame.size = n`, where
+    // only `&frame` goes anywhere).
+    let unread: BTreeSet<(i32, W)> = acc
+        .iter()
+        .filter(|a| a.2 && !a.3 && a.0 < 0 && !in_obj(a.0) && !passed.contains(&a.0))
+        .filter(|a| !read.contains_key(&a.0))
+        .map(|a| (a.0, a.1))
+        .collect();
+    for (o, wd) in unread {
+        let Some(i) = objs.iter().rposition(|b| b.off < o) else {
+            continue;
+        };
+        let end = objs[i].off + objs[i].size as i32;
+        let other = acc
+            .iter()
+            .any(|a| (end..o).contains(&a.0) && read.contains_key(&a.0));
+        if !other && !sizes.contains_key(&objs[i].off) && o >= end {
+            objs[i].size = (o + wd.bytes() as i32 - objs[i].off) as u32;
+            objs[i].guess = true;
+        }
+    }
+    let in_obj = |o: i32| {
+        objs.iter()
+            .any(|b| (b.off..b.off + b.size as i32).contains(&o))
+    };
     let mut found: BTreeSet<i32> = BTreeSet::new();
 
     let mut j = Joins::new(f.blocks.len());
