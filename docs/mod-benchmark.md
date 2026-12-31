@@ -88,7 +88,7 @@ used by `gbaa-play`, the built pret tree and toolchain, and the private
 `mods` checkout. Build the tools once.
 
 ```
-env CARGO_BUILD_JOBS=6 scripts/build-lock cargo build --release -p play -p codegen --bin gbaa-play --bin gbaa-lift
+env CARGO_BUILD_JOBS=6 scripts/build-lock cargo build --release -p play -p codegen --bins
 target/release/gbaa-play check-mod 1 lift path/to/cut
 target/release/gbaa-play check-mod 1 c path/to/edited-pokeemerald
 ```
@@ -118,9 +118,12 @@ stock pictures. In the battle menu the baseline uses the D-pad and A.
 The check compares the screens before moving, on RUN and after the menu
 closes.
 
-The command exits nonzero on failure and names the failed step.
+The command exits 1 on failure, with a line that starts `FAIL`, the mod,
+the side and the failed step. Without that line, or with exit code 75, it
+reached no verdict: the machine lacked memory or a file.
 The most recent build, lift log and failure picture are under
-`out/mod-bench/`. Run one attempt at a time. To replay without building,
+`out/mod-bench/`. A second check started meanwhile waits for the first,
+as they build in the same folders. To replay without building,
 use `rom PATH.gba` (with its sibling ELF) or `native-bin PATH` (a binary
 built by this checker) in place of the side and attempt.
 
@@ -206,6 +209,68 @@ the largest difference in stretch K. `native.log` holds native diagnostics.
   the code's shape. A model may remember pret's C, which helps both sides and
   hides some of the gap.
 - Record: passed or not, tokens, wall time, builds, and which part failed.
+
+`gbaa-play bench` runs the sessions, a *series* at a time. Build the tools
+as above and lift Emerald (`gbaa lift`) first.
+
+```
+target/release/gbaa-play bench run NAME --model MODEL --tokens N --minutes N
+target/release/gbaa-play bench run NAME
+target/release/gbaa-play bench table NAME
+```
+
+The first command begins the series NAME: every mod with a task, both
+sides, three tries each, or what `--mods 1,5`, `--sides lift` and
+`--tries N` say. The second goes on with a series that was stopped: tries
+with a result aren't repeated, a session that was cut off starts again, and
+one that had ended is only checked. The model, the limits and the source
+are fixed when a series begins. `--mods`, `--sides` and `--tries` may change
+later, to add tries. `--jobs N` runs N sessions at once, as far as memory
+allows: one from the lift may take 12 GB and one from the C 4, and 3 stay
+free. Two processes may also run
+the same series, and never take the same try.
+
+A session needs `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or
+`ANTHROPIC_API_KEY`. It is `claude -p` with its file tools and a shell.
+
+**What a session sees.** It runs in a bubblewrap box that holds its folder
+as `/work`, this machine's `/usr`, its side's toolchain, and nothing else of
+the disk. The folder has:
+
+- the source: the lifted crate, read-only since a mod is made of cuts, with
+  the two crates of ours it runs on and a host that builds but can't play;
+  or pret's tree without its history
+- `README.md`: how to find a function, change it and build. There is one for
+  each side, the same for every mod (`crates/play/src/bench/solver/`)
+- `./build`, and `./cut FUNCTION` for the lift, which copies a function out
+  of the crate to edit without the lifter
+- `TASK.txt`, what the player sees
+
+The box has no network but a proxy to the model's API, which refuses every
+other host, and the web tools are off. The session's commands don't see the
+API key. `crates/play/tests/solver_box.rs` plants secrets outside a box and
+tries to read each from inside. `gbaa-play bench box DIR CMD...` runs a
+command in the box of the folder DIR, to look around.
+
+**Limits.** `--tokens` counts input, output and what is written to the
+cache. Tokens read from the cache are recorded apart: they grow with the
+number of turns and would drown the rest. `--minutes` is wall time without
+the time a build waits for the machine's build slots. What a session has
+made when it reaches a limit is still checked, and the result says which
+limit it was.
+
+**What is kept.** All of it is in `out/mod-bench/series/NAME/` and may hold
+game code, so it never goes into git. `results/1-lift-2.toml` is mod 1's
+second try from the lift, written once the check has a verdict:
+passed or the failed step, tokens, seconds, builds and failed builds.
+`tries/1-lift-2/` has the transcript, the mod and the check's log. A session
+that couldn't run (no memory, a used up account) leaves no result and stops
+the series.
+
+**Without a model.** `--stand-in DIR` runs `DIR/run MOD SIDE TRY` in the box
+in the model's place, to test the runner. It prints events as `claude -p
+--output-format stream-json` does. The private checkout has one for mod 1,
+whose odd tries pass and even tries fail: its README has the command.
 
 Three mods on Metroid, the held-out game, show whether the lift is only good
 on Emerald. Whoever designs lifter rules must not write or read those.

@@ -4,16 +4,33 @@
 mod build;
 pub mod compare;
 mod runner;
+pub mod series;
+mod solver;
 
 use crate::{
     book::{self, GameEntry},
     expr::{Condition, Memory, Place, named},
     game, keys, sheet,
 };
+use build::Failed;
 use codegen::names::SourceMap;
 use runner::Runner;
 use serde::Deserialize;
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+/// The private tasks, checks and answers.
+const MODS: &str = "mods/emerald/bench";
+
+fn mod_dir(id: &str) -> Result<PathBuf, String> {
+    if !id.chars().all(|c| c.is_ascii_alphanumeric()) || id.is_empty() {
+        return Err("expected a mod number or letter".into());
+    }
+    Ok(Path::new(MODS).join(id))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,27 +246,42 @@ fn case(g: &mut Runner, map: &SourceMap, test: &Case) -> Result<(), String> {
     Ok(())
 }
 
-pub fn run(args: &[String]) -> Result<String, String> {
+/// `check-mod`. A verdict against the attempt starts with `FAIL ID SIDE /`
+/// and the failed step's name, which `series` records. Anything else wrong
+/// is the machine's.
+pub fn run(args: &[String]) -> Result<String, Failed> {
     let [id, side, attempt] = args else {
         return Err("check-mod ID lift|c ATTEMPT".into());
     };
-    if !id.chars().all(|c| c.is_ascii_alphanumeric()) || id.is_empty() {
-        return Err("expected a mod number or letter".into());
-    }
+    let dir = mod_dir(id)?;
     let game = GameEntry::named("emerald")?;
-    let root = Path::new("mods/emerald/bench");
-    let tests = read(&root.join(id).join("check.toml"))?;
-    let control = read(&root.join("control.toml"))?;
+    let tests = read(&dir.join("check.toml"))?;
+    let control = read(&Path::new(MODS).join("control.toml"))?;
     fs::create_dir_all(build::OUT).map_err(|e| e.to_string())?;
+    // Every check builds in the same folders: they take turns.
+    let lock = Path::new(build::OUT).join("check.lock");
+    let _turn = fs::File::create(&lock)
+        .and_then(|f| f.lock().map(|()| f))
+        .map_err(|e| format!("{}: {e}", lock.display()))?;
+    let mut map = crate::map_of(&game)?;
+    // Before the build, so that a missing save is no verdict.
+    for test in control.case.iter().chain(&tests.case) {
+        if let Some(save) = game.start(&test.start)?.save {
+            book::read(&book::data(&save)).map_err(Failed::could_not_run)?;
+        }
+    }
     let attempt = Path::new(attempt);
-    let path = match side.as_str() {
-        "lift" => build::lift(&game, attempt)?,
-        "c" => build::c(attempt)?,
-        "native-bin" | "rom" => attempt.into(),
+    let built = match side.as_str() {
+        "lift" => build::lift(&game, attempt),
+        "c" => build::c(attempt),
+        "native-bin" | "rom" => Ok(attempt.into()),
         _ => return Err("side must be lift or c".into()),
     };
+    let path = built.map_err(|e| Failed {
+        why: format!("FAIL {id} {side} / build: {}", e.why),
+        ..e
+    })?;
     let native = matches!(side.as_str(), "lift" | "native-bin");
-    let mut map = crate::map_of(&game)?;
     if !native {
         relocate(&mut map, &book::read(&path.with_extension("elf"))?)?;
     }
