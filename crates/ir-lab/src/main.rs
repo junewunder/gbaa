@@ -3,17 +3,21 @@ mod build;
 mod check;
 mod frame;
 mod mem;
+mod print;
+mod run;
+mod shape;
 mod simp;
+mod tree;
 mod value;
 mod world;
 
 use std::collections::BTreeMap;
 use world::World;
 
-pub fn lower(w: &World, k: u32) -> Result<value::Fun, String> {
+pub fn lower(w: &World, facts: &tree::Facts, k: u32) -> Result<value::Fun, String> {
     let mut f = build::build(w, k)?;
-    let r = simp::Rules { w, narrow: Box::new(|_| !0) };
-    frame::resolve(w, &mut f, &r, &BTreeMap::new())?;
+    let r = simp::Rules { w, narrow: Box::new(|f, v| facts.narrow(f, v)) };
+    frame::resolve(w, &mut f, &r, &facts.sizes(k))?;
     r.induction(&mut f);
     match frame::holes(&f) {
         Some(h) => Err(h),
@@ -26,12 +30,26 @@ fn main() {
     let home = std::env::var("HOME").unwrap();
     let rom = format!("{home}/ROMs/gba/Pokemon - Emerald Version.gba");
     let names = format!("{home}/.local/share/gbaa/names/pokeemerald.toml");
+    let mut facts = tree::Facts::default();
+    if a[0] != "bits"
+        && let Ok(s) = std::fs::read_to_string("out/lab/bits.txt")
+    {
+        facts.bits = s
+            .lines()
+            .filter_map(|l| {
+                let (k, b) = l.split_once(' ')?;
+                Some((u32::from_str_radix(k, 16).ok()?, u32::from_str_radix(b, 16).ok()?))
+            })
+            .collect();
+    }
     let typed = !a.iter().any(|x| x == "--untyped");
     let w = World::load(&rom, Some(&names), typed);
+    let mut w = w;
+    w.bits = facts.bits.clone();
     match a[0].as_str() {
         "value" => {
             for n in a[1..].iter().filter(|x| !x.starts_with("--")) {
-                match lower(&w, w.find(n).expect("name")) {
+                match lower(&w, &facts, w.find(n).expect("name")) {
                     Ok(f) => println!("{}", f.text(&|k| w.name(k))),
                     Err(e) => println!("{n}: {e}"),
                 }
@@ -40,7 +58,7 @@ fn main() {
         "survey" => {
             use rayon::prelude::*;
             let ks: Vec<u32> = w.funcs.keys().copied().collect();
-            let rs: Vec<_> = ks.par_iter().map(|&k| (k, std::panic::catch_unwind(|| lower(&w, k)).unwrap_or(Err("panicked".into())).err())).collect();
+            let rs: Vec<_> = ks.par_iter().map(|&k| (k, std::panic::catch_unwind(|| lower(&w, &facts, k)).unwrap_or(Err("panicked".into())).err())).collect();
             let mut by: BTreeMap<String, Vec<u32>> = BTreeMap::new();
             for (k, r) in &rs {
                 by.entry(r.clone().unwrap_or("converted".into())).or_default().push(*k);
@@ -63,7 +81,7 @@ fn main() {
             std::fs::write(&a[2], out).unwrap();
         }
         // `check RUNS [NAME... | all | sample N]`: the value level.
-        "check" => {
+        "check" | "tree" => {
             use rayon::prelude::*;
             let runs: usize = a[1].parse().unwrap();
             let base = base(&w);
@@ -73,12 +91,52 @@ fn main() {
                 .map_init(
                     || base.clone(),
                     |m, &k| {
-                        let r = lower(&w, k).map(|f| check::check(&w, &f, m, runs, 1, &mut |c, m, i| c.values(m, i)));
+                        let r = lower(&w, &facts, k).and_then(|f| {
+                            if a[0] == "check" {
+                                return Ok(check::check(&w, &f, m, runs, 1, &mut |c, m, i| c.values(m, i)));
+                            }
+                            let p = std::panic::catch_unwind(|| tree::program(&w, &f, &facts)).unwrap_or(Err("panicked".into()))?.0;
+                            Ok(check::check(&w, &f, m, runs, 1, &mut |c, m, i| c.tree(m, i, &p)))
+                        });
                         (k, r)
                     },
                 )
                 .collect();
             report(&w, &rs);
+        }
+        // Which bits each function's result can have, to a fixed point:
+        // `bits OUT`.
+        "bits" => {
+            use rayon::prelude::*;
+            let mut facts = facts;
+            loop {
+                let new: BTreeMap<u32, u32> = w
+                    .funcs
+                    .par_iter()
+                    .filter(|(k, _)| w.sigs[k].ret == 1)
+                    .filter_map(|(&k, _)| {
+                        let f = std::panic::catch_unwind(|| lower(&w, &facts, k)).ok()?.ok()?;
+                        let m = simp::maybe_bits(&f, &|f, v| facts.narrow(f, v));
+                        let b = f.live_blocks().filter_map(|b| if let value::Term::Ret(r) = &f.blocks[b].term { r.first() } else { None }).fold(0, |s, &v| s | m[v]);
+                        (b != !0).then_some((k, b))
+                    })
+                    .collect();
+                println!("{} known, {} of them 0 or 1", new.len(), new.values().filter(|b| **b <= 1).count());
+                if new == facts.bits {
+                    break;
+                }
+                facts.bits = new;
+            }
+            std::fs::write(&a[1], facts.bits.iter().map(|(k, b)| format!("{k:x} {b:x}\n")).collect::<String>()).unwrap();
+        }
+        "print" => {
+            for n in a[1..].iter().filter(|x| !x.starts_with("--")) {
+                let k = w.find(n).expect("name");
+                match lower(&w, &facts, k).and_then(|f| tree::program(&w, &f, &facts).map(|p| (f, p))) {
+                    Ok((f, (p, _))) => println!("{}", print::rust(&w, &facts, &f, &p)),
+                    Err(e) => println!("{n}: {e}"),
+                }
+            }
         }
         _ => panic!("value|survey|base|check"),
     }

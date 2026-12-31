@@ -17,6 +17,8 @@ pub struct World {
     pub sigs: BTreeMap<u32, Sig>,
     /// Use the names file's types and prototypes.
     pub typed: bool,
+    /// The bits each function's result can have.
+    pub bits: BTreeMap<u32, u32>,
 }
 
 /// A prototype's return type and parameters, each a name and a C type.
@@ -155,7 +157,7 @@ impl World {
         let fs: Vec<Func> = ctx.entries.par_iter().map(|&e| build_func(ctx, e)).collect();
         let sums = summarize(ctx, &fs);
         let funcs: BTreeMap<u32, Func> = fs.into_iter().map(|f| (f.entry, f)).collect();
-        let mut w = World { rom, ctx, names, funcs, sums, sigs: BTreeMap::new(), typed };
+        let mut w = World { rom, ctx, names, funcs, sums, sigs: BTreeMap::new(), typed, bits: BTreeMap::new() };
         for &k in w.funcs.keys() {
             w.sigs.insert(k, w.sig_for(k));
         }

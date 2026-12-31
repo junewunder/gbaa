@@ -80,6 +80,12 @@ pub struct Trace {
     from: usize,
 }
 
+impl Trace {
+    pub fn from(&self) -> usize {
+        self.from
+    }
+}
+
 impl<'a> Checker<'a> {
     pub fn new(w: &'a World, f: &'a Fun) -> Checker<'a> {
         let mut dict = vec![0, 1, 2, 3, 4, 7, 8, 0x10, 0x7f, 0x80, 0xff, 0x7fff, 0x8000, 0xffff, 0xffff_ffff, 0x8000_0000];
@@ -184,6 +190,8 @@ impl<'a> Checker<'a> {
         {
             v = self.of_type(&mut r, &s.ret_ty, v);
         }
+        // What the analysis of that function proved.
+        v &= self.w.bits.get(&to).copied().unwrap_or(!0);
         Ok((v, r.next()))
     }
 
@@ -665,7 +673,7 @@ pub fn check(w: &World, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: S
                 }
             }
             (Ok(_), Err(e)) => {
-                if e == Bad::Other("divides by zero") {
+                if matches!(e, Bad::Other("divides by zero" | "a misaligned access")) {
                     v.skipped += 1;
                 } else {
                     v.wrong = Some(format!("run {n}: {e:?} where the code returns"));

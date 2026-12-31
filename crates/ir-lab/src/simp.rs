@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 
 /// Which bits of each value may be set: the least fixed point, so a loop's
 /// counter is found from its start, its step and its mask.
-pub fn maybe_bits(f: &Fun, narrow: &dyn Fn(V) -> u32) -> Vec<u32> {
+pub fn maybe_bits(f: &Fun, narrow: &dyn Fn(&Fun, V) -> u32) -> Vec<u32> {
     let live = f.live();
     let order: Vec<V> = (0..f.ops.len()).filter(|&v| live[v]).collect();
     let mut m = vec![0u32; f.ops.len()];
@@ -55,12 +55,12 @@ pub fn maybe_bits(f: &Fun, narrow: &dyn Fn(V) -> u32) -> Vec<u32> {
                 Op::Copy(a) => g(*a),
                 Op::Undef(_) => 0,
                 _ => !0,
-            } & narrow(v);
+            } & narrow(f, v);
             let mut x = x | m[v];
             // A counter that grows a bit a round goes to its limit at once.
             if x != m[v] {
-                if round > 4 && matches!(f.ops[v], Op::Phi(_)) {
-                    x = !0 & narrow(v);
+                if round > 36 && matches!(f.ops[v], Op::Phi(_)) {
+                    x = !0 & narrow(f, v);
                 }
                 if x != m[v] {
                     m[v] = x;
@@ -151,7 +151,7 @@ pub fn eval_rel(o: Rel, a: u32, b: u32) -> bool {
 pub struct Rules<'a> {
     pub w: &'a World,
     /// Bits the caller's facts say a value can have (a parameter's type).
-    pub narrow: Box<dyn Fn(V) -> u32 + 'a>,
+    pub narrow: Box<dyn Fn(&Fun, V) -> u32 + Sync + 'a>,
 }
 
 impl Rules<'_> {
@@ -175,12 +175,73 @@ impl Rules<'_> {
                 }
             }
             f.resolve();
+            changed |= self.signed_phis(f);
             changed |= self.control(f);
             if !changed {
                 break;
             }
         }
         f.clean();
+    }
+
+    /// A narrow loop variable that everything reads as signed, kept signed:
+    /// C's `s16 i`, which the compiler counts with `lsl; lsr`.
+    fn signed_phis(&self, f: &mut Fun) -> bool {
+        let live = f.live();
+        let mut users: HashMap<V, Vec<V>> = HashMap::new();
+        for v in (0..live.len()).filter(|&v| live[v]) {
+            for u in f.ops[v].uses() {
+                users.entry(u).or_default().push(v);
+            }
+        }
+        let ends: BTreeSet<V> = f.live_blocks().flat_map(|b| f.blocks[b].term.uses()).collect();
+        let phis: Vec<V> = f.live_blocks().flat_map(|b| f.blocks[b].phis.clone()).collect();
+        let mut changed = false;
+        for p in phis {
+            let Op::Phi(args) = f.ops[p].clone() else { continue };
+            let n = args.iter().find_map(|a| match f.ops[a.1] {
+                Op::Bits { lo: 0, n: n @ (8 | 16), signed: false, .. } => Some(n),
+                _ => None,
+            });
+            let Some(n) = n else { continue };
+            let arg = |v: V| match f.ops[v] {
+                Op::Const(c) => c < 1 << (n - 1),
+                Op::Bits { lo: 0, n: k, signed: false, .. } => k == n && !ends.contains(&v) && users.get(&v).is_none_or(|u| u.iter().all(|&u| u == p)),
+                _ => false,
+            };
+            if ends.contains(&p) || !args.iter().all(|a| arg(a.1)) {
+                continue;
+            }
+            // Read only by its low bits, and somewhere with its sign.
+            let mut signed = false;
+            let mut low = |v: V, depth: u8| -> bool {
+                fn go(f: &Fun, users: &HashMap<V, Vec<V>>, ends: &BTreeSet<V>, v: V, n: u8, d: u8, signed: &mut bool) -> bool {
+                    users.get(&v).into_iter().flatten().all(|&u| match f.ops[u] {
+                        Op::Bits { lo: 0, n: k, signed: s, .. } if k <= n => {
+                            *signed |= s && k == n;
+                            true
+                        }
+                        Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, ..) if d < 4 => !ends.contains(&u) && go(f, users, ends, u, n, d + 1, signed),
+                        _ => false,
+                    })
+                }
+                go(f, &users, &ends, v, n, depth, &mut signed)
+            };
+            if !low(p, 0) || !signed {
+                continue;
+            }
+            for (i, a) in args.iter().enumerate() {
+                if let Op::Bits { v, .. } = f.ops[a.1] {
+                    let x = f.add(Op::Bits { v, lo: 0, n, signed: true });
+                    if let Op::Phi(a) = &mut f.ops[p] {
+                        a[i].1 = x;
+                    }
+                }
+            }
+            *f.fired.entry("a signed loop variable").or_default() += 1;
+            changed = true;
+        }
+        changed
     }
 
     /// One value for each pure expression.
@@ -806,6 +867,13 @@ impl Rules<'_> {
             (Xor, x, Op::Const(1)) if is_bool(f, a) && !matches!(x, Op::Const(_)) => {
                 return Some(("a truth value", Op::LNot(a)));
             }
+            // `(x << 16) + 0x10000` is `(x + 1) << 16`.
+            (Add, Op::Bin(Shl, x, k), Op::Const(c)) if f.konst(k).is_some_and(|k| k > 7 && k < 32 && c & mask(k as u8) == 0) => {
+                let n = f.konst(k).unwrap();
+                let c = fc(f, ((c as i32) >> n) as u32);
+                let s = f.add(Op::Bin(Add, x, c));
+                return Some(("add under the shift", Op::Bin(Shl, s, k)));
+            }
             // Flags put back together: N xor V is less-than, and so on.
             (Xor, _, _) => {
                 for (p, q) in [(a, b), (b, a)] {
@@ -818,7 +886,7 @@ impl Rules<'_> {
                             Op::Bin(Sub, x2, y2) => x2 == x && same(f, y2, y),
                             Op::Bin(Add, x2, k) => x2 == x && f.konst(y).is_some_and(|y| f.konst(k) == Some(y.wrapping_neg())),
                             _ => false,
-                        };
+                        } || linear(f, &[(d, 1)]) == linear(f, &[(x, 1), (y, -1)]);
                         if is_diff {
                             return Some(("signed compare", Op::Rel(Rel::Slt, x, y)));
                         }
@@ -1148,7 +1216,29 @@ fn same(f: &Fun, a: V, b: V) -> bool {
 }
 
 fn both(f: &Fun, x: V, y: V, p: V, q: V) -> bool {
-    same(f, x, p) && same(f, y, q) || same(f, x, q) && same(f, y, p)
+    same(f, x, p) && same(f, y, q) || same(f, x, q) && same(f, y, p) || {
+        // The same difference, however it was added up.
+        let (a, b) = (linear(f, &[(x, 1), (y, -1)]), linear(f, &[(p, 1), (q, -1)]));
+        a == b || a == linear(f, &[(p, -1), (q, 1)])
+    }
+}
+
+/// A sum as its terms and a constant.
+fn linear(f: &Fun, of: &[(V, i32)]) -> (std::collections::BTreeMap<V, i32>, u32) {
+    let mut t = std::collections::BTreeMap::new();
+    let mut c = 0u32;
+    let mut work: Vec<(V, i32, u32)> = of.iter().map(|&(v, k)| (v, k, 0)).collect();
+    while let Some((v, k, d)) = work.pop() {
+        match f.ops[v] {
+            Op::Const(x) => c = c.wrapping_add(x.wrapping_mul(k as u32)),
+            Op::Bin(Bin::Add, a, b) if d < 12 => work.extend([(a, k, d + 1), (b, k, d + 1)]),
+            Op::Bin(Bin::Sub, a, b) if d < 12 => work.extend([(a, k, d + 1), (b, -k, d + 1)]),
+            Op::Copy(a) if d < 12 => work.push((a, k, d + 1)),
+            _ => *t.entry(v).or_insert(0) += k,
+        }
+    }
+    t.retain(|_, k| *k != 0);
+    (t, c)
 }
 
 /// `v` as a value times a constant.

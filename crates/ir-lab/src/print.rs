@@ -1,0 +1,818 @@
+//! The printer: Rust from a program tree. It chooses names and
+//! punctuation, nothing that changes what the program does.
+
+use crate::shape::{walk, walk_all, walk_place};
+use crate::tree::{Callee, Facts, K, Place, Prog, Root, S, Step, T, Var, X};
+use crate::value::{Bin, Fun, Rel};
+use crate::world::World;
+use codegen::types::Ty;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write;
+
+pub struct Printer<'a> {
+    w: &'a World,
+    p: &'a Prog,
+    vars: Vec<String>,
+    objs: Vec<String>,
+    muts: HashSet<Var>,
+    /// Labels something jumps to by name.
+    labels: BTreeMap<usize, String>,
+}
+
+const KEYWORDS: [&str; 40] = [
+    "as", "box", "break", "const", "continue", "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl", "in", "let", "loop",
+    "macro", "match", "mod", "move", "mut", "priv", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where",
+];
+
+pub fn safe(s: &str) -> String {
+    if KEYWORDS.contains(&s) || matches!(s, "while" | "yield" | "try" | "override" | "virtual" | "async" | "await" | "abstract" | "become" | "typeof" | "unsized") {
+        format!("{s}_")
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn snake(s: &str) -> String {
+    let mut o = String::new();
+    let c: Vec<char> = s.chars().collect();
+    for (i, &x) in c.iter().enumerate() {
+        if x.is_ascii_uppercase() {
+            let start = i > 0 && c[i - 1] != '_' && (!c[i - 1].is_ascii_uppercase() || c.get(i + 1).is_some_and(|n| n.is_ascii_lowercase()));
+            if start {
+                o.push('_');
+            }
+            o.push(x.to_ascii_lowercase());
+        } else {
+            o.push(x);
+        }
+    }
+    o.trim_matches('_').to_string()
+}
+
+/// A global's or a field's name, for one thing of it.
+fn single(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let s = if c.len() > 2 && matches!(c[0], 'g' | 's') && c[1].is_ascii_uppercase() { &s[1..] } else { s };
+    let s = snake(s);
+    let s = s.strip_suffix("_ptr").map(String::from).unwrap_or(s);
+    if s.ends_with("ss") || s.ends_with("us") || s.ends_with("is") || s.len() < 4 {
+        return s;
+    }
+    match s.strip_suffix('s') {
+        Some(x) => x.to_string(),
+        None => s,
+    }
+}
+
+/// What a value would be called by where it comes from.
+fn called(w: &World, x: &X) -> Option<String> {
+    match &x.k {
+        K::Cast(y) => called(w, y),
+        K::Call(Callee::Fn(k), args) => {
+            let n = w.name(*k)?;
+            // `GetMonData(mon, MON_DATA_HP)` is its hp.
+            for (i, a) in args.iter().enumerate() {
+                if let K::Int(c) = a.k
+                    && let Some(all) = w.names.typed.values_of_arg(*k, i)
+                    && let Some(s) = all.get(&c)
+                    && all.len() > 4
+                {
+                    // Less what every one of them starts with.
+                    let first = all.values().next().unwrap();
+                    let mut cut = 0;
+                    for (j, x) in first.char_indices() {
+                        if x == '_' && all.values().filter(|v| v.starts_with(&first[..=j])).count() * 10 > all.len() * 8 {
+                            cut = j + 1;
+                        }
+                    }
+                    if let Some(s) = s.get(cut..)
+                        && !s.is_empty()
+                        && !s.as_bytes()[0].is_ascii_digit()
+                    {
+                        return Some(s.to_lowercase());
+                    }
+                }
+            }
+            let n = n.trim_start_matches("Get").trim_end_matches(|c: char| c.is_ascii_digit());
+            let n = snake(n);
+            let n = n.rsplit("_get_").next().unwrap_or(&n).to_string();
+            Some(if n.is_empty() { "result".into() } else { n })
+        }
+        K::Read(p) | K::Addr(p) => {
+            if let Some((n, ..)) = &p.bits {
+                return Some(snake(n));
+            }
+            for s in p.steps.iter().rev() {
+                if let Step::Field(n, _) = s {
+                    return Some(if matches!(p.steps.last(), Some(Step::Idx(..))) { single(n) } else { snake(n) });
+                }
+            }
+            match &p.root {
+                Root::Global(a) => Some(single(&w.name(*a)?)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+impl<'a> Printer<'a> {
+    pub fn new(w: &'a World, facts: &Facts, f: &Fun, p: &'a Prog) -> Printer<'a> {
+        let mut r = Printer { w, p, vars: vec![String::new(); p.vars.len()], objs: vec![String::new(); p.objs.len()], muts: HashSet::new(), labels: BTreeMap::new() };
+        r.name(facts, f);
+        r.find_muts();
+        r
+    }
+
+    fn name(&mut self, facts: &Facts, f: &Fun) {
+        let p = self.p;
+        let mut used: HashSet<String> = HashSet::new();
+        for (n, v) in p.vars.iter().enumerate() {
+            if let Some(k) = v.param {
+                let s = safe(&f.sig.params[k].name);
+                used.insert(s.clone());
+                self.vars[n] = s;
+            }
+        }
+        // What each is made from, and what it is passed or stored as.
+        let mut made: BTreeMap<Var, Vec<&X>> = BTreeMap::new();
+        let mut stored: BTreeMap<Var, String> = BTreeMap::new();
+        let mut counters: BTreeSet<Var> = BTreeSet::new();
+        fn list<'x>(s: &'x [S], made: &mut BTreeMap<Var, Vec<&'x X>>, stored: &mut BTreeMap<Var, String>, counters: &mut BTreeSet<Var>) {
+            for s in s {
+                match s {
+                    S::Let(v, x) | S::Set(v, x) => {
+                        if let K::Bin(Bin::Add | Bin::Sub, a, b) = &x.k
+                            && a.k == K::Var(*v)
+                            && matches!(b.k, K::Int(1))
+                            && !matches!(x.t, T::Ptr(_))
+                        {
+                            counters.insert(*v);
+                        }
+                        made.entry(*v).or_default().push(x)
+                    }
+                    S::Store(p, x) => {
+                        let mut y = x;
+                        while let K::Cast(z) = &y.k {
+                            y = z;
+                        }
+                        if let K::Var(v) = y.k
+                            && let Some(Step::Field(n, _)) = p.steps.iter().rev().find(|s| matches!(s, Step::Field(n, _) if !n.is_empty()))
+                        {
+                            stored.entry(v).or_insert(snake(n));
+                        }
+                    }
+                    S::For(_, v, a, _, s) => {
+                        counters.insert(*v);
+                        made.entry(*v).or_default().push(a);
+                        list(s, made, stored, counters);
+                    }
+                    S::If(_, a, b) => {
+                        list(a, made, stored, counters);
+                        list(b, made, stored, counters);
+                    }
+                    S::Loop(_, a) | S::While(_, _, a) | S::Block(_, a) => list(a, made, stored, counters),
+                    S::Match(_, c, d) => {
+                        c.iter().for_each(|c| list(&c.1, made, stored, counters));
+                        list(d, made, stored, counters);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        list(&p.body, &mut made, &mut stored, &mut counters);
+        let mut passed: BTreeMap<Var, String> = BTreeMap::new();
+        let mut obj_passed: BTreeMap<usize, String> = BTreeMap::new();
+        let mut index: BTreeSet<Var> = BTreeSet::new();
+        // `gSprites[x]`: x is a sprite's id.
+        let mut ids: BTreeMap<Var, String> = BTreeMap::new();
+        walk_all(&p.body, &mut |x| {
+            if let K::Call(Callee::Fn(k), args) = &x.k
+                && let Some(s) = self.w.sigs.get(k)
+                && s.proto
+                && self.w.typed
+            {
+                for (a, q) in args.iter().zip(&s.params) {
+                    let mut y = a;
+                    while let K::Cast(z) = &y.k {
+                        y = z;
+                    }
+                    if q.name.starts_with("arg") || q.name.starts_with("va") {
+                        continue;
+                    }
+                    match &y.k {
+                        K::Var(v) => {
+                            passed.entry(*v).or_insert(snake(&q.name));
+                        }
+                        K::Addr(p) => {
+                            if let Root::Local(i) = p.root {
+                                obj_passed.entry(i).or_insert(snake(&q.name));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if let K::Read(p) | K::Addr(p) = &x.k {
+                for s in &p.steps {
+                    if let Step::Idx(X { k: K::Var(v), .. }, _) = s {
+                        index.insert(*v);
+                        if let (Root::Global(a), true) = (&p.root, std::ptr::eq(s, &p.steps[0]))
+                            && let Some(n) = self.w.name(*a)
+                        {
+                            ids.entry(*v).or_insert(format!("{}_id", single(&n)));
+                        }
+                    }
+                }
+            }
+        });
+        let mut fresh = |want: String, used: &mut HashSet<String>| -> String {
+            let want = safe(&want);
+            if used.insert(want.clone()) {
+                return want;
+            }
+            for n in 2.. {
+                let s = format!("{want}{n}");
+                if used.insert(s.clone()) {
+                    return s;
+                }
+            }
+            want
+        };
+        let mut idx = ["i", "j", "k", "n", "m"].iter();
+        for (n, v) in p.vars.iter().enumerate() {
+            if v.param.is_some() {
+                continue;
+            }
+            let given = v.from.iter().find_map(|x| facts.names.get(&(p.key, *x)).cloned());
+            let from: Vec<String> = made.get(&n).into_iter().flatten().filter_map(|x| called(self.w, x)).collect();
+            // A result called for what the call does isn't named for it.
+            let from: Vec<String> = from
+                .into_iter()
+                .map(|s| {
+                    let verb = ["create_", "find_", "add_", "load_", "is_", "try_", "check_", "do_", "alloc", "start_"].iter().any(|v| s.starts_with(v));
+                    match ids.get(&n) {
+                        Some(id) if verb => id.clone(),
+                        _ => s,
+                    }
+                })
+                .collect();
+            let want = given
+                .or_else(|| counters.contains(&n).then(|| if index.contains(&n) || from.is_empty() { idx.next().unwrap_or(&"n").to_string() } else { from[0].clone() }))
+                .or_else(|| from.first().cloned())
+                .or_else(|| stored.get(&n).cloned())
+                .or_else(|| passed.get(&n).cloned())
+                .unwrap_or_else(|| match &v.t {
+                    T::Bool => "flag".into(),
+                    T::Ptr(Ty::Named(s)) => snake(s.rsplit(' ').next().unwrap_or("p")),
+                    T::Ptr(_) => "p".into(),
+                    _ => "value".into(),
+                });
+            self.vars[n] = fresh(want, &mut used);
+        }
+        for i in 0..p.objs.len() {
+            let want = obj_passed.get(&i).cloned().unwrap_or_else(|| match &p.objs[i].2 {
+                Ty::Named(s) => snake(s.rsplit(' ').next().unwrap_or("local")),
+                Ty::Array(..) => "buf".into(),
+                _ => "local".into(),
+            });
+            self.objs[i] = fresh(want, &mut used);
+        }
+    }
+
+    /// Variables that need `mut`: set again, or written through.
+    fn find_muts(&mut self) {
+        fn list(s: &[S], seen: &mut HashSet<Var>, m: &mut HashSet<Var>, depth: usize, at: &mut BTreeMap<Var, usize>) {
+            for s in s {
+                match s {
+                    S::Let(v, _) => {
+                        seen.insert(*v);
+                        at.insert(*v, depth);
+                    }
+                    S::Decl(v) => {
+                        at.insert(*v, depth);
+                    }
+                    S::Set(v, _) => {
+                        if !seen.insert(*v) || at.get(v).is_none_or(|d| *d != depth) {
+                            m.insert(*v);
+                        }
+                    }
+                    S::Store(p, _) => {
+                        if let Root::Ptr(x) = &p.root
+                            && let K::Var(v) = x.k
+                        {
+                            m.insert(v);
+                        }
+                    }
+                    S::If(_, a, b) => {
+                        let mut t = seen.clone();
+                        list(a, seen, m, depth, at);
+                        list(b, &mut t, m, depth, at);
+                        seen.extend(t);
+                    }
+                    S::Loop(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => list(a, seen, m, depth + 1, at),
+                    S::Block(_, a) => list(a, seen, m, depth, at),
+                    S::Match(_, c, d) => {
+                        let s0 = seen.clone();
+                        for c in c.iter().map(|c| &c.1).chain([d]) {
+                            let mut t = s0.clone();
+                            list(c, &mut t, m, depth, at);
+                            seen.extend(t);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut seen: HashSet<Var> = (0..self.p.vars.len()).filter(|&v| self.p.vars[v].param.is_some()).collect();
+        let mut at = seen.iter().map(|&v| (v, 0)).collect();
+        let mut m = HashSet::new();
+        list(&self.p.body, &mut seen, &mut m, 0, &mut at);
+        // `&mut p.x`, through a pointer.
+        let mut deref = |x: &X| {
+            if let K::Addr(p) = &x.k
+                && let Root::Ptr(y) = &p.root
+                && let K::Var(v) = y.k
+                && !matches!(p.steps[..], [Step::At(..)])
+            {
+                m.insert(v);
+            }
+        };
+        walk_all(&self.p.body, &mut deref);
+        self.muts = m;
+    }
+
+    pub fn ty(&self, t: &Ty) -> String {
+        match t {
+            Ty::U8 => "u8".into(),
+            Ty::U16 => "u16".into(),
+            Ty::U32 => "u32".into(),
+            Ty::I8 => "i8".into(),
+            Ty::I16 => "i16".into(),
+            Ty::I32 => "i32".into(),
+            Ty::Ptr(t) if self.w.names.typed.size(t) == 0 => "u32".into(),
+            Ty::Ptr(t) => format!("Ptr<{}>", self.ty(t)),
+            Ty::Array(t, n) => format!("[{}; {n}]", self.ty(t)),
+            Ty::Named(n) => self.w.names.typed.marker(n).unwrap_or("Unknown").to_string(),
+            Ty::Bytes(n) => format!("[u8; {n}]"),
+        }
+    }
+    pub fn t(&self, t: &T) -> String {
+        match t {
+            T::Bool => "bool".into(),
+            T::Ptr(t) => format!("Ptr<{}>", self.ty(t)),
+            t => self.ty(&t.ty()),
+        }
+    }
+
+    fn int(&self, c: u32, t: &T, hex: bool) -> String {
+        if *t == T::Bool {
+            return if c != 0 { "true".into() } else { "false".into() };
+        }
+        if let T::Ptr(_) = t {
+            return if c == 0 { "NULL".into() } else { format!("Ptr::at({c:#x})") };
+        }
+        let c = if t.bits() < 32 && t.signed() { t.wrap(c) } else { c };
+        if t.signed() && (c as i32) < 0 {
+            return format!("{}", c as i32);
+        }
+        if c < 10 || !hex && c < 100_000 { format!("{c}") } else { format!("{c:#x}") }
+    }
+
+    /// An expression, in parentheses if it binds weaker than `min`.
+    fn x(&self, x: &X, min: u8) -> String {
+        let (s, p) = self.prec(x);
+        if p < min { format!("({s})") } else { s }
+    }
+
+    fn values(&self, m: Option<&BTreeMap<u32, String>>, x: &X) -> Option<String> {
+        let K::Int(c) = x.k else { return None };
+        m?.get(&c).cloned()
+    }
+
+    /// 12 atom, 11 unary, 10 `as`, 9 `*`, 8 `+`, 7 `<<`, 6 `&`, 5 `^`, 4
+    /// `|`, 3 compare, 2 `&&`, 1 `||`, 0 anything else.
+    fn prec(&self, x: &X) -> (String, u8) {
+        match &x.k {
+            K::Int(c) => {
+                let s = self.int(*c, &x.t, false);
+                let p = if s.starts_with('-') { 11 } else { 12 };
+                (s, p)
+            }
+            K::Func(k) => (format!("func!({})", self.w.name(*k).unwrap_or(format!("f_{k:08x}"))), 12),
+            K::Var(v) => (self.vars[*v].clone(), 12),
+            K::Read(p) => match p.root {
+                _ if p.bits.is_some() => {
+                    let s = format!("{}()", self.place(p));
+                    if x.t.signed() { (format!("{s} as i32"), 10) } else { (s, 12) }
+                }
+                _ => {
+                    let s = self.place(p);
+                    let u = if s.starts_with('*') { 11 } else { 12 };
+                    (s, u)
+                }
+            },
+            K::Addr(p) => (self.addr(p, false), 11),
+            K::Not(a) => (format!("!{}", self.x(a, 11)), 11),
+            K::Neg(a) => (format!("-{}", self.x(a, 11)), 11),
+            K::LNot(a) => (format!("!{}", self.x(a, 11)), 11),
+            K::Cast(a) => match (&a.t, &x.t) {
+                (T::Ptr(_), T::Ptr(_)) => (format!("{}.cast()", self.ptr(a, 12)), 12),
+                (T::Ptr(_), T::U32) => (format!("{}.addr()", self.ptr(a, 12)), 12),
+                (T::Ptr(_), t) => (format!("{}.addr() as {}", self.ptr(a, 12), self.t(t)), 10),
+                (T::U32, T::Ptr(_)) => (format!("Ptr::at({})", self.x(a, 0)), 12),
+                (_, T::Ptr(_)) => (format!("Ptr::at({} as u32)", self.x(a, 10)), 12),
+                _ => (format!("{} as {}", self.x(a, 10), self.t(&x.t)), 10),
+            },
+            // `x + 255` in a byte is `x - 1`.
+            K::Bin(Bin::Add, a, b) if matches!(b.k, K::Int(c) if x.t.bits() < 32 && T::int(x.t.bits(), true).wrap(c) as i32 <= 0) => {
+                let K::Int(c) = b.k else { unreachable!() };
+                (format!("{} - {}", self.x(a, 8), (T::int(x.t.bits(), true).wrap(c) as i32).unsigned_abs()), 8)
+            }
+            K::Bin(o, a, b) => {
+                let (s, p) = match o {
+                    Bin::Mul => ("*", 9),
+                    Bin::SDiv | Bin::UDiv => ("/", 9),
+                    Bin::SRem | Bin::URem => ("%", 9),
+                    Bin::Add => ("+", 8),
+                    Bin::Sub => ("-", 8),
+                    Bin::Shl => ("<<", 7),
+                    Bin::Shr | Bin::Sar => (">>", 7),
+                    Bin::And => ("&", 6),
+                    Bin::Xor => ("^", 5),
+                    Bin::Or => ("|", 4),
+                    Bin::Ror => return (format!("{}.rotate_right({})", self.x(a, 12), self.x(b, 0)), 12),
+                    Bin::MulHiU | Bin::MulHiS => return (format!("mul_hi({}, {})", self.x(a, 0), self.x(b, 0)), 12),
+                };
+                let bits = matches!(o, Bin::And | Bin::Or | Bin::Xor);
+                let side = |y: &X, min: u8| match y.k {
+                    K::Int(c) if bits => self.int(c, &y.t, true),
+                    _ => self.x(y, min),
+                };
+                // `a as u32 << 2` doesn't parse.
+                let mut l = side(a, p);
+                if p == 7 && matches!(self.prec(a).1, 10) {
+                    l = format!("({})", self.x(a, 0));
+                }
+                (format!("{l} {s} {}", side(b, p + 1)), p)
+            }
+            K::Rel(r, a, b) => {
+                let s = match r {
+                    Rel::Eq => "==",
+                    Rel::Ne => "!=",
+                    Rel::Ult | Rel::Slt => "<",
+                    Rel::Ule | Rel::Sle => "<=",
+                };
+                // A number on the right.
+                let (a, b, s) = if matches!(a.k, K::Int(_)) && !matches!(b.k, K::Int(_)) {
+                    (b, a, match s { "<" => ">", "<=" => ">=", s => s })
+                } else {
+                    (a, b, s)
+                };
+                let ptr = |y: &X| if matches!(y.t, T::Ptr(_)) { self.ptr(y, 4) } else { self.x(y, 4) };
+                let mut l = ptr(a);
+                if s == "<" && matches!(self.prec(a).1, 4..=10) && l.contains(" as ") && !l.ends_with(')') {
+                    l = format!("({l})");
+                }
+                let r = self.values(self.kind(a), b).unwrap_or_else(|| ptr(b));
+                (format!("{l} {s} {r}"), 3)
+            }
+            K::And(a, b) => (format!("{} && {}", self.x(a, 2), self.x(b, 3)), 2),
+            K::Or(a, b) => {
+                // `&&` inside `||`, bracketed for the reader.
+                let one = |y: &X| if matches!(y.k, K::And(..)) { format!("({})", self.x(y, 0)) } else { self.x(y, 1) };
+                (format!("{} || {}", one(a), one(b)), 1)
+            }
+            K::If(c, a, b) => (format!("if {} {{ {} }} else {{ {} }}", self.x(c, 0), self.val(a), self.val(b)), 0),
+            K::Call(c, args) => {
+                let k = if let Callee::Fn(k) = c { Some(*k) } else { None };
+                let mut a = vec![];
+                for (i, x) in args.iter().enumerate() {
+                    let named = k.and_then(|k| self.values(self.w.names.typed.values_of_arg(k, i).filter(|_| self.w.typed), x));
+                    a.push(named.unwrap_or_else(|| match (&x.k, &x.t) {
+                        (K::Addr(p), T::Ptr(_)) => self.addr(p, true),
+                        _ => self.x(x, 0),
+                    }));
+                }
+                match c {
+                    Callee::Fn(k) => (format!("{}({})", self.w.name(*k).unwrap_or(format!("f_{k:08x}")), a.join(", ")), 12),
+                    Callee::Ptr(p) => {
+                        a.insert(0, self.x(p, 0));
+                        (format!("call!({})", a.join(", ")), 12)
+                    }
+                    Callee::Bios(n) => (format!("bios{n:#04x}({})", a.join(", ")), 12),
+                }
+            }
+        }
+    }
+
+    /// The named values what is read at `x` takes.
+    fn kind(&self, x: &X) -> Option<&BTreeMap<u32, String>> {
+        if !self.w.typed {
+            return None;
+        }
+        match &x.k {
+            K::Cast(y) => self.kind(y),
+            K::Call(Callee::Fn(k), _) => self.w.names.typed.values_of_ret(*k),
+            K::Read(p) => self.kind_at(p),
+            _ => None,
+        }
+    }
+    fn kind_at(&self, p: &Place) -> Option<&BTreeMap<u32, String>> {
+        let types = &self.w.names.typed;
+        let t = match &p.root {
+            Root::Global(a) => types.global_at(*a)?.1.clone(),
+            Root::Ptr(x) => match &x.t {
+                T::Ptr(t) => t.clone(),
+                _ => return None,
+            },
+            Root::Local(i) => self.p.objs[*i].2.clone(),
+            Root::Raw(_) => return None,
+        };
+        let steps: Vec<codegen::types::Step> = p
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Field(n, _) if n.is_empty() => p.bits.as_ref().map(|b| codegen::types::Step::Field(b.0.clone())),
+                Step::Field(n, _) => Some(codegen::types::Step::Field(n.clone())),
+                Step::Idx(..) => Some(codegen::types::Step::Idx(0)),
+                Step::At(..) => None,
+            })
+            .collect();
+        types.values_of(&t, &steps)
+    }
+
+    /// A pointer where its methods or operators are used.
+    fn ptr(&self, x: &X, min: u8) -> String {
+        match &x.k {
+            K::Addr(p) => self.addr(p, false),
+            _ => self.x(x, min),
+        }
+    }
+
+    /// `&mut place`, or as a `Ptr`.
+    fn addr(&self, p: &Place, arg: bool) -> String {
+        if let [Step::At(i, _)] = &p.steps[..]
+            && let Root::Ptr(b) = &p.root
+        {
+            return format!("{}.add({})", self.x(b, 12), self.index(i));
+        }
+        if p.steps.is_empty()
+            && let Root::Global(a) = p.root
+        {
+            // A whole table: its name.
+            let n = self.global(a);
+            return if matches!(p.ty, Ty::Array(..)) { format!("{n}.first()") } else { n };
+        }
+        // An array's address.
+        let s = self.place(p);
+        let s = s.strip_prefix('*').map(String::from).unwrap_or(s);
+        let s = match p.ty {
+            Ty::Array(..) => format!("{s}[0]"),
+            _ => s,
+        };
+        if arg { format!("&mut {s}") } else { format!("Ptr::to(&mut {s})") }
+    }
+
+    fn global(&self, a: u32) -> String {
+        self.w.name(a).unwrap_or(format!("D_{a:08x}"))
+    }
+
+    fn index(&self, x: &X) -> String {
+        match x.k {
+            K::Int(c) => format!("{}", c as i32),
+            _ => format!("{} as usize", self.x(x, 10)),
+        }
+    }
+
+    pub fn place(&self, p: &Place) -> String {
+        let mut s = match &p.root {
+            Root::Global(a) => self.global(*a),
+            Root::Ptr(x) => match &x.k {
+                K::Addr(_) => format!("({})", self.ptr(x, 12)),
+                _ => self.x(x, 12),
+            },
+            Root::Local(i) => self.objs[*i].clone(),
+            Root::Raw(x) => return format!("*Ptr::<{}>::at({})", self.ty(&p.ty), self.x(x, 0)),
+        };
+        // What a pointer or a global is itself.
+        if p.steps.is_empty() && !matches!(p.root, Root::Local(_)) {
+            return format!("*{s}");
+        }
+        let n = p.steps.len();
+        for (i, t) in p.steps.iter().enumerate() {
+            match t {
+                Step::Field(f, _) if f.is_empty() => {
+                    if let Some((b, ..)) = &p.bits {
+                        let _ = write!(s, ".{}", safe(b));
+                    }
+                }
+                Step::Field(f, _) => {
+                    let _ = write!(s, ".{f}");
+                }
+                Step::Idx(x, _) => {
+                    let _ = write!(s, "[{}]", self.index(x));
+                }
+                Step::At(x, _) => {
+                    let _ = write!(s, ".add({})", self.index(x));
+                    if i + 1 == n {
+                        s = format!("*{s}");
+                    }
+                }
+            }
+        }
+        s
+    }
+
+    fn val(&self, x: &X) -> String {
+        self.x(x, 0)
+    }
+
+    fn find_labels(&mut self) {
+        // A jump out of the innermost loop needs no label.
+        fn list(s: &[S], inner: Option<usize>, out: &mut BTreeSet<usize>) {
+            for s in s {
+                match s {
+                    S::Break(l) | S::Continue(l) if inner != Some(*l) => {
+                        out.insert(*l);
+                    }
+                    S::If(_, a, b) => {
+                        list(a, inner, out);
+                        list(b, inner, out);
+                    }
+                    S::Loop(l, a) | S::While(l, _, a) | S::For(l, _, _, _, a) => list(a, Some(*l), out),
+                    S::Block(_, a) => list(a, inner, out),
+                    S::Match(_, c, d) => {
+                        c.iter().for_each(|c| list(&c.1, inner, out));
+                        list(d, inner, out);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut l = BTreeSet::new();
+        list(&self.p.body, None, &mut l);
+        self.labels = l.into_iter().enumerate().map(|(i, l)| (l, format!("'l{}", i + 1))).collect();
+    }
+
+    fn list(&self, s: &[S], d: usize, inner: Option<usize>, out: &mut String) {
+        for s in s {
+            self.stmt(s, d, inner, out);
+        }
+    }
+
+    fn stmt(&self, s: &S, d: usize, inner: Option<usize>, out: &mut String) {
+        let pad = "    ".repeat(d);
+        let m = |v: &Var| if self.muts.contains(v) { "mut " } else { "" };
+        let label = |l: &usize| self.labels.get(l).map(|n| format!("{n}: ")).unwrap_or_default();
+        let _ = match s {
+            S::Let(v, x) => writeln!(out, "{pad}let {}{}: {} = {};", m(v), self.vars[*v], self.t(&self.p.vars[*v].t), self.val(x)),
+            S::Decl(v) => writeln!(out, "{pad}let {}{}: {};", m(v), self.vars[*v], self.t(&self.p.vars[*v].t)),
+            S::Set(v, x) => match self.compound(&K::Var(*v), x) {
+                Some(s) => writeln!(out, "{pad}{} {s};", self.vars[*v]),
+                None => writeln!(out, "{pad}{} = {};", self.vars[*v], self.val(x)),
+            },
+            S::Store(p, x) => {
+                let l = self.place(p);
+                match &p.bits {
+                    Some((n, ..)) => {
+                        let head = l.rsplit_once('.').map(|x| x.0).unwrap_or(&l).to_string();
+                        writeln!(out, "{pad}{head}.set_{n}({});", self.val(x))
+                    }
+                    None => match self.compound(&K::Read(Box::new(p.clone())), x) {
+                        Some(s) => writeln!(out, "{pad}{l} {s};"),
+                        None => {
+                            let v = self.values(self.kind_at(p).filter(|_| self.w.typed), x).unwrap_or_else(|| self.val(x));
+                            writeln!(out, "{pad}{l} = {v};")
+                        }
+                    },
+                }
+            }
+            S::Do(x) => writeln!(out, "{pad}{};", self.val(x)),
+            S::If(c, a, b) => {
+                let _ = writeln!(out, "{pad}if {} {{", self.x(c, 0));
+                self.list(a, d + 1, inner, out);
+                let mut b = b;
+                while let [S::If(c, x, y)] = &b[..] {
+                    let _ = writeln!(out, "{pad}}} else if {} {{", self.x(c, 0));
+                    self.list(x, d + 1, inner, out);
+                    b = y;
+                }
+                if !b.is_empty() {
+                    let _ = writeln!(out, "{pad}}} else {{");
+                    self.list(b, d + 1, inner, out);
+                }
+                writeln!(out, "{pad}}}")
+            }
+            S::Loop(l, a) => {
+                let _ = writeln!(out, "{pad}{}loop {{", label(l));
+                self.list(a, d + 1, Some(*l), out);
+                writeln!(out, "{pad}}}")
+            }
+            S::While(l, c, a) => {
+                let _ = writeln!(out, "{pad}{}while {} {{", label(l), self.x(c, 0));
+                self.list(a, d + 1, Some(*l), out);
+                writeln!(out, "{pad}}}")
+            }
+            S::For(l, v, a, b, s) => {
+                let _ = writeln!(out, "{pad}{}for {} in {}..{}{} {{", label(l), self.vars[*v], self.x(a, 4), self.x(b, 4), if matches!(b.k, K::Int(_)) { "" } else { "" });
+                self.list(s, d + 1, Some(*l), out);
+                writeln!(out, "{pad}}}")
+            }
+            S::Match(x, c, e) => {
+                let _ = writeln!(out, "{pad}match {} {{", self.x(x, 0));
+                let names = self.kind(x);
+                for (k, a) in c {
+                    let k: Vec<String> = k.iter().map(|k| names.and_then(|n| n.get(k).cloned()).unwrap_or_else(|| self.int(*k, &x.t, false))).collect();
+                    let _ = writeln!(out, "{pad}    {} => {{", k.join(" | "));
+                    self.list(a, d + 2, inner, out);
+                    let _ = writeln!(out, "{pad}    }}");
+                }
+                if e.is_empty() {
+                    let _ = writeln!(out, "{pad}    _ => {{}}");
+                } else {
+                    let _ = writeln!(out, "{pad}    _ => {{");
+                    self.list(e, d + 2, inner, out);
+                    let _ = writeln!(out, "{pad}    }}");
+                }
+                writeln!(out, "{pad}}}")
+            }
+            S::Block(l, a) => {
+                let _ = writeln!(out, "{pad}{}{{", label(l));
+                self.list(a, d + 1, inner, out);
+                writeln!(out, "{pad}}}")
+            }
+            S::Break(l) => writeln!(out, "{pad}break{};", self.labels.get(l).map(|l| format!(" {l}")).unwrap_or_default()),
+            S::Continue(l) => writeln!(out, "{pad}continue{};", self.labels.get(l).map(|l| format!(" {l}")).unwrap_or_default()),
+            S::Return(None) => writeln!(out, "{pad}return;"),
+            S::Return(Some(x)) => {
+                let k = self.w.names.typed.values_of_ret(self.p.key).filter(|_| self.w.typed);
+                writeln!(out, "{pad}return {};", self.values(k, x).unwrap_or_else(|| self.val(x)))
+            }
+            S::Stop => writeln!(out, "{pad}unreachable!();"),
+        };
+    }
+
+    /// `x += y`, where `x`'s new value is `x + y`.
+    fn compound(&self, at: &K, x: &X) -> Option<String> {
+        let K::Bin(o, a, b) = &x.k else { return None };
+        if a.k != *at || a.t != x.t {
+            return None;
+        }
+        if *o == Bin::Add
+            && let K::Int(c) = b.k
+        {
+            let c = T::int(x.t.bits(), true).wrap(c) as i32;
+            if c < 0 {
+                return Some(format!("-= {}", c.unsigned_abs()));
+            }
+        }
+        let s = match o {
+            Bin::Add => "+=",
+            Bin::Sub => "-=",
+            Bin::Mul => "*=",
+            Bin::And => "&=",
+            Bin::Or => "|=",
+            Bin::Xor => "^=",
+            Bin::Shl => "<<=",
+            Bin::Shr | Bin::Sar => ">>=",
+            Bin::SDiv | Bin::UDiv => "/=",
+            Bin::SRem | Bin::URem => "%=",
+            _ => return None,
+        };
+        // Its place must be the same twice: no call in it.
+        let mut calls = false;
+        if let K::Read(p) = at {
+            walk_place(p, &mut |x| calls |= matches!(x.k, K::Call(..)));
+        }
+        walk(b, &mut |_| ());
+        if calls {
+            return None;
+        }
+        let b = match b.k {
+            K::Int(c) if matches!(o, Bin::And | Bin::Or | Bin::Xor) => self.int(c, &b.t, true),
+            _ => self.val(b),
+        };
+        Some(format!("{s} {b}"))
+    }
+}
+
+pub fn rust(w: &World, facts: &Facts, f: &Fun, p: &Prog) -> String {
+    let mut r = Printer::new(w, facts, f, p);
+    r.find_labels();
+    let mut s = String::new();
+    let ps: Vec<String> = (0..p.nparams).map(|n| format!("{}{}: {}", if r.muts.contains(&n) { "mut " } else { "" }, r.vars[n], r.t(&p.vars[n].t))).collect();
+    let ret = p.ret.as_ref().map(|t| format!(" -> {}", r.t(t))).unwrap_or_default();
+    let _ = writeln!(s, "pub fn {}({}){ret} {{", p.name, ps.join(", "));
+    for (i, o) in p.objs.iter().enumerate() {
+        let _ = writeln!(s, "    let mut {}: {} = uninit();", r.objs[i], r.ty(&o.2));
+    }
+    r.list(&p.body, 1, None, &mut s);
+    // A last `return x;` is the value.
+    if let Some(S::Return(Some(_))) = p.body.last() {
+        let i = s.rfind("    return ").unwrap();
+        s.replace_range(i.., &format!("    {}\n", s[i + 11..].trim_end().trim_end_matches(';')));
+    }
+    s.push_str("}\n");
+    s
+}
