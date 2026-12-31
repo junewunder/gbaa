@@ -1,0 +1,68 @@
+# Dive off Route 124, swim over the seaweed, and surface three tiles away.
+# Load the field map on deep water, already surfing, and teach the first
+# Pokémon Dive as its third move: no save has a party that knows it. Its
+# moves and PP are stored encrypted, so the two words are given as they are
+# in memory, with their checksum. The save has the badge.
+start = "league"
+
+[[step]]
+keys = "wait:200"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 39, "gSaveBlock1Ptr->pos.x" = 31, "gSaveBlock1Ptr->pos.y" = 30, "0x02024534:u32" = 0xce1a0d57, "0x02024538:u32" = 0xce102457, "gPlayerParty[0].box.checksum" = 18882, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gPlayerAvatar.flags & 8", "gSaveBlock1Ptr->location.mapNum == 39"]
+
+# A asks about the deep water.
+[[step]]
+keys = "a wait:260"
+expect = ["sGlobalScriptContextStatus != 2", "sLockFieldControls == 1", "gSaveBlock1Ptr->location.mapNum == 39"]
+
+# YES, and A closes "used DIVE."
+[[step]]
+keys = "a wait:120"
+expect = ["gSpecialVar_Result == 1", "gFieldEffectArguments[1] == 1"]
+
+[[step]]
+keys = "a wait:60"
+
+[[step]]
+until = "gSaveBlock1Ptr->location.mapNum == 50"
+
+[[step]]
+keys = "wait:200"
+expect = ["gMain.callback2 == CB2_Overworld", "gMapHeader.mapType == 5", "gPlayerAvatar.flags & 16", "sLockFieldControls == 0", "gSaveBlock1Ptr->pos.y == 30"]
+
+# Down into the seaweed, where B can't surface.
+[[step]]
+keys = "down:128 wait:20"
+expect = ["gSaveBlock1Ptr->pos.x == 31", "gSaveBlock1Ptr->pos.y == 38", "gObjectEvents[0].currentMetatileBehavior == 42", "gEnemyParty[0].level == 0"]
+
+[[step]]
+keys = "b wait:60"
+expect = ["sLockFieldControls == 0", "gSaveBlock1Ptr->location.mapNum == 50"]
+
+# Back up to the clear floor, where it asks about surfacing.
+[[step]]
+keys = "up:80 wait:20"
+expect = ["gSaveBlock1Ptr->pos.x == 31", "gSaveBlock1Ptr->pos.y == 33", "gEnemyParty[0].level == 0"]
+
+[[step]]
+keys = "b wait:330"
+expect = ["sLockFieldControls == 1", "gSaveBlock1Ptr->location.mapNum == 50"]
+
+[[step]]
+keys = "a wait:120"
+expect = ["gSpecialVar_Result == 1"]
+
+[[step]]
+keys = "a wait:60"
+
+[[step]]
+until = "gSaveBlock1Ptr->location.mapNum == 39"
+
+[[step]]
+keys = "wait:200"
+expect = ["gMain.callback2 == CB2_Overworld", "gMapHeader.mapType == 6", "gPlayerAvatar.flags & 8", "sLockFieldControls == 0", "gSaveBlock1Ptr->pos.x == 31", "gSaveBlock1Ptr->pos.y == 33"]
+
+# Swim on over the surface.
+[[step]]
+keys = "left:32 wait:20"
+expect = ["gSaveBlock1Ptr->pos.x == 28", "gSaveBlock1Ptr->pos.y == 33", "gEnemyParty[0].level == 0"]

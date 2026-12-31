@@ -442,7 +442,7 @@ impl Report {
     /// it was never compared, as the lift stopped, the ROM faulted or the
     /// case ended. Frames are compared from 1 on with none left out.
     fn unmatched(&self) -> usize {
-        self.first.unwrap_or(self.compared + 1)
+        self.picture.first.unwrap_or(self.compared + 1)
     }
 
     fn compare(&mut self, dir: &Path, lift: &Frame, rom: &Frame) -> Result<(), String> {
@@ -1110,14 +1110,15 @@ mod tests {
         assert_eq!(report.unmatched(), 1);
         for frame in 1..=3 {
             report.frame = frame;
-            report.count(false);
+            report.compared += 1;
         }
         // The ROM faults in frame 4, before the pictures are compared.
         report.frame = 4;
         assert_eq!(report.unmatched(), 4);
-        report.count(true);
+        report.compared += 1;
+        report.picture.note(4);
         report.frame = 5;
-        report.count(false);
+        report.compared += 1;
         assert_eq!(report.unmatched(), 4);
     }
 
