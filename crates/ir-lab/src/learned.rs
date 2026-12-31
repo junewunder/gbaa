@@ -33,6 +33,12 @@ fn size(t: &Ty) -> u32 {
 /// An access of width `w`, `off` into the scalar `p` ends at: the whole of
 /// it, or some of its bits.
 pub fn part(p: &mut Place, t: &Ty, off: i64, w: W) -> bool {
+    // Off unless asked for: it types an access by a name no one would
+    // write (`x.a_b_c = .. << 8 | ..`), which counts as closed and reads
+    // worse.
+    if std::env::var("UNITS").is_err() {
+        return false;
+    }
     let (s, n) = (size(t) as i64, w.bytes() as i64);
     if off < 0 || off % n != 0 || off + n > s {
         return false;

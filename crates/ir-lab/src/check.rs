@@ -109,6 +109,11 @@ impl<'a> Checker<'a> {
         Checker { w, f, dict, hot: BTreeSet::new(), own }
     }
 
+    /// This checker, running another form of its function.
+    pub fn with(&'a self, f: &'a Fun) -> Checker<'a> {
+        Checker { w: self.w, f, dict: vec![], hot: BTreeSet::new(), own: self.own.clone() }
+    }
+
     fn is_own(&self, pc: u32) -> bool {
         self.own.range(..=pc).next_back().is_some_and(|(_, e)| pc < *e)
     }

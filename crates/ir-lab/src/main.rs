@@ -10,7 +10,9 @@ mod lab;
 mod learned;
 mod mem;
 mod native;
+mod plant;
 mod print;
+mod prove;
 mod run;
 mod score;
 mod shape;
@@ -193,6 +195,87 @@ fn main() {
                 })
                 .collect();
             native::check(&w, &facts, &ps, base, runs);
+        }
+        // `prove BYTES`: the value level against the machine code as first
+        // read, for every loop-free function that small.
+        "prove" => {
+            use rayon::prelude::*;
+            let max: u32 = a[1].parse().unwrap();
+            let ks: Vec<u32> = w.funcs.iter().filter(|(_, f)| f.blocks.values().map(|b| b.end - (b.key & !1)).sum::<u32>() < max).map(|x| *x.0).collect();
+            let rs: Vec<(u32, String)> = ks
+                .par_iter()
+                .map(|&k| {
+                    let r = (|| {
+                        let raw = build::build(&w, k)?;
+                        let f = lower(&w, &facts, k).map_err(|_| "not converted")?;
+                        if !f.objs.is_empty() {
+                            return Err("has a stack object".to_string());
+                        }
+                        let q = prove::ask(&w, &facts, &raw, &f)?;
+                        Ok(match prove::solve(&q, &format!("{k:x}"), 10) {
+                            Some(true) => "PROVED".to_string(),
+                            Some(false) => "CAN DIFFER".into(),
+                            None => "no answer in 10 s".into(),
+                        })
+                    })();
+                    (k, r.unwrap_or_else(|e| e))
+                })
+                .collect();
+            let mut by: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+            for (k, r) in &rs {
+                by.entry(r).or_default().push(*k);
+            }
+            println!("{} functions under {max} bytes", rs.len());
+            for (r, ks) in by {
+                println!("{:6} {r} ({})", ks.len(), ks.iter().take(6).map(|&k| w.name(k).unwrap_or(format!("{k:#x}"))).collect::<Vec<_>>().join(", "));
+            }
+        }
+        // `plant N RUNS`: that many functions, each with one mistake.
+        "plant" => {
+            use rayon::prelude::*;
+            let n: usize = a[1].parse().unwrap();
+            let runs: usize = a[2].parse().unwrap();
+            let base = std::sync::Mutex::new(base(&w));
+            let ks: Vec<u32> = w.funcs.keys().copied().collect();
+            let rs: Vec<(u32, &str, &str)> = (0..n as u64)
+                .into_par_iter()
+                .map_init(
+                    || base.lock().unwrap().clone(),
+                    |m, i| {
+                        let mut r = check::Rng(0x9e37_79b9_7f4a_7c15u64.wrapping_mul(i + 1));
+                        r.next();
+                        let k = r.one(&ks);
+                        let good = lower(&w, &facts, k).ok()?;
+                        let v = check::check(&w, &good, m, runs, 1, &mut |c, m, i| c.values(m, i));
+                        if v.wrong.is_some() || v.runs == 0 {
+                            return None;
+                        }
+                        let mut bad = good.clone();
+                        let say = plant::plant(&mut bad, &mut r)?;
+                        let run = |m: &mut mem::Mem, n: usize, s: u64| check::check(&w, &good, m, n, s, &mut |c, m, i| check::Checker::with(c, &bad).values(m, i)).wrong.is_some();
+                        if run(m, runs, 1) {
+                            return Some((k, say, "caught"));
+                        }
+                        if let Some(p) = prove::ask(&w, &facts, &good, &bad).ok().and_then(|q| prove::solve(&q, &format!("p{i}"), 10)) {
+                            return Some((k, say, if p { "changes nothing (proved)" } else { "MISSED (solver)" }));
+                        }
+                        Some((k, say, if run(m, 4000, 99) { "MISSED (more runs)" } else { "unknown" }))
+                    },
+                )
+                .flatten()
+                .collect();
+            let mut by: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+            for r in &rs {
+                *by.entry((r.2, "all")).or_default() += 1;
+                *by.entry((r.2, r.1)).or_default() += 1;
+            }
+            println!("{} mistakes in as many functions, {runs} runs each", rs.len());
+            for ((a, b), n) in by {
+                println!("{n:6} {a}: {b}");
+            }
+            for r in rs.iter().filter(|r| r.2 != "caught" && !r.2.starts_with("changes")) {
+                println!("{} {} {}", r.2, w.name(r.0).unwrap_or(format!("{:#x}", r.0)), r.1);
+            }
         }
         "loop" | "spots" | "dossier" => lab::main(w, facts, &a),
         "print" => {
