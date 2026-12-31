@@ -62,13 +62,13 @@ game copies into its own RAM come out different.
 
 | Bar | Result | |
 |---|---|---|
-| 1. Runs | **yes** | all five ran; `RunTasks` reaches waits. One, `IsRunningDisallowed`, ran only in an extra recording |
+| 1. Runs | **yes** | four of the five ran in the cases, one of them (`RunTasks`) reaching waits. `IsRunningDisallowed` ran only in an extra recording, checked against today's lift and not the emulator. At the largest scale 3,674 functions ran in cases, every verdict unchanged |
 | 2. Same game | **partly** | picture and sound: no difference. RAM: leftover-stack bytes differ (below) |
-| 3. Generated | **yes** | no hand edit; one shared hand-written file, 318 lines |
-| 4. The check can fail | **yes** | one wrong constant in `CalculateMonStats`: caught in all 4 cases tried that run it |
+| 3. Generated | **yes** | no body or wrapper edited; one shared hand-written file, 318 lines |
+| 4. The check can fail | **yes** | one wrong constant in `CalculateMonStats`: the replay catches it in all 4 cases tried that run it; `compare-lift` in 1 of 3 |
 | 5. Exits | **yes** | 10 stops, the same frames and exit code 0 as today's form |
-| 6. Speed | SPEED | |
-| 7. Scale | PARTLY | 98% replaced at once |
+| 6. Speed | **yes** | frames per second within 2.2% of the unmodified lift's on four cases, both for the five and for 15,139 |
+| 7. Scale | **partly** | 98% replaced at once and bar 1 holds; bar 2 only partly, for the same few bytes |
 
 ### How the styles meet
 
@@ -111,14 +111,24 @@ switching functions off one half at a time in one binary holding both forms.
 | **A call through a pointer lost its 5th argument on** | **`ir-lab`'s conversion** | fixed, 24 calls |
 | **A local struct lost its second word**, when only its address leaves | **`ir-lab`'s conversion** | fixed |
 
-The last two matter most. `ir-lab` had dropped the stores as dead, with no
-complaint, in functions it counted as converted. Its own checks had not
-caught them; playing the game did. Its agreement figures in
-[ir-loop.md](ir-loop.md) should be read with that in mind.
+The last two matter most: `ir-lab` dropped the stores as dead and said
+nothing, and functions it counted as converted were wrong in the game. Of
+the five functions they were found in, `ir-lab`'s own checker (run
+afterwards on the old conversion) flags three and passes two,
+`CallWindowFunction` and `RemoveObjectEventInternal`. The three were among
+the differences [ir-loop.md](ir-loop.md) says were not all examined. The
+build doesn't use that checker as a gate, and should.
+
+With both fixed, the checker has 15,118 functions agreeing and 46 differing
+(15,104 and 68 before). At least 44 of the 46 are in the largest build and 5
+ran in the cases. About half are a leftover register passed as an argument
+the callee ignores; the others were not examined, so some may be real bugs.
 
 ### Bar 2: the bytes that differ
 
-At the largest scale, 32 of 34 replays are the same in picture, sound and
+With the five, 33 of 34 replays are the same in picture, sound and all RAM
+but the stack, with nothing set aside; `double` differs in one byte and its
+copy. At the largest scale, 32 of 34 replays are the same in picture, sound and
 RAM at every frame once these addresses are set aside. All were traced:
 
 - Two padding bytes at the end of each text printer's template, and one in
@@ -133,6 +143,28 @@ stack held. The new functions leave other leftovers there. The bar says no
 difference, so it is not met. Matching would mean copying the machine code's
 use of the stack, spills included, which defeats the point of the style.
 Whether today's lift has the console's value there was not checked.
+
+### Speed
+
+At the lift's own release settings, five runs of each, builds in turn,
+user and system time:
+
+| Case | The five | 15,139 | Instructions, 15,139 |
+|---|---|---|---|
+| `faint` | +0.7% fps | +1.0% | -0.4% |
+| `fly` | -0.2% | +0.4% | -0.4% |
+| `warp` | -0.2% | +0.6% | -0.4% |
+| `trainer` | -2.2% | -1.5% | -0.4% |
+
+These are medians; by the best run of each, none is more than 1.9% slower.
+The runtime, mostly drawing, is about 97% of the work, so frames per second hardly
+sees the game's code. Counting only the game's code, by sampled
+instructions, the new build runs 9% to 14% fewer. The five make no
+difference that can be told from noise.
+
+A release build of the largest took 7.5 minutes, but that included building
+the window library once; the unmodified lift's took 2.6 without it. So
+compile time was not compared.
 
 ### What was done by hand
 
