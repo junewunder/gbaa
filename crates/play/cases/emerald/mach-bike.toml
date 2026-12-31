@@ -1,0 +1,50 @@
+# Ride the Mach Bike along Mauville's main street, from the bag and back.
+# The save already has the bike, so nothing is edited. Avatar flags: 0x01
+# is on foot, 0x02 the Mach Bike. bikeSpeed goes 0, 1, 3 as it speeds up:
+# 3 is full speed, a tile every four frames.
+start = "mauville"
+
+[[step]]
+keys = "down:32 wait:20 start wait:36 down*2 a wait:130 left wait:50 down*2 a wait:30"
+expect = ["gMain.callback2 == CB2_BagMenuRun", "gSaveBlock1Ptr->bagPocket_KeyItems[2].itemId == 259", "gPlayerAvatar.flags & 0x01"]
+
+# USE, back on the field.
+[[step]]
+keys = "a wait:130"
+expect = ["gMain.callback2 == CB2_Overworld", "gPlayerAvatar.flags & 0x02", "gSaveBlock1Ptr->pos.x == 22"]
+
+# The first tile is slow, and full speed comes with the third.
+[[step]]
+keys = "left:20"
+expect = ["gPlayerAvatar.bikeSpeed == 0", "gPlayerAvatar.bikeFrameCounter == 1"]
+
+[[step]]
+keys = "left:70"
+expect = ["gPlayerAvatar.bikeSpeed == 3", "gSaveBlock1Ptr->pos.x < 8"]
+
+# Turn round at full speed.
+[[step]]
+keys = "right:80"
+expect = ["gPlayerAvatar.bikeSpeed == 3", "gSaveBlock1Ptr->pos.x > 20"]
+
+# Let go: the bike rolls on as it slows, then stands.
+[[step]]
+keys = "wait:6"
+expect = ["gPlayerAvatar.bikeSpeed > 0", "gPlayerAvatar.bikeSpeed < 3"]
+
+[[step]]
+keys = "wait:60"
+expect = ["gPlayerAvatar.bikeSpeed == 0", "gPlayerAvatar.flags & 0x02"]
+
+# Get off the same way: the bag opens where it was left.
+[[step]]
+keys = "start wait:36 a wait:130 a wait:30"
+expect = ["gMain.callback2 == CB2_BagMenuRun", "gPlayerAvatar.flags & 0x02"]
+
+[[step]]
+keys = "a wait:130"
+expect = ["gMain.callback2 == CB2_Overworld", "gPlayerAvatar.flags & 0x01"]
+
+[[step]]
+keys = "left:40 wait:20"
+expect = ["gPlayerAvatar.flags & 0x01", "gPlayerAvatar.bikeSpeed == 0"]

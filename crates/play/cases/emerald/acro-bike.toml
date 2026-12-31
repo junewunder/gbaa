@@ -1,0 +1,78 @@
+# The Acro Bike's tricks on Mauville's main street: a wheelie, hops, a hop
+# sideways and a hop that turns round.
+# The save's Mach Bike is made the Acro Bike, as Rydel would swap it. The
+# bag then registers it, and SELECT gets on and off. Avatar flags: 0x01 is
+# on foot, 0x04 the Acro Bike. acroBikeState: 0 riding, 2 a standing
+# wheelie, 3 hopping, 4 a moving wheelie, 5 a hop sideways, 6 a hop round.
+start = "mauville"
+
+[[step]]
+keys = "down:32 wait:20 start wait:36 down*2 a wait:130 left wait:50 down*2 a wait:30"
+set = { "gSaveBlock1Ptr->bagPocket_KeyItems[2].itemId" = 272 }
+expect = ["gMain.callback2 == CB2_BagMenuRun"]
+
+# REGISTER, then back to the field.
+[[step]]
+keys = "right a wait:30 b wait:130 b wait:30"
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->registeredItem == 272", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "select wait:30"
+expect = ["gPlayerAvatar.flags & 0x04"]
+
+[[step]]
+keys = "left:40 wait:20"
+expect = ["gPlayerAvatar.acroBikeState == 0", "gSaveBlock1Ptr->pos.x < 20", "gSaveBlock1Ptr->pos.y == 8"]
+
+# Hold B for a wheelie, and on for hops.
+[[step]]
+keys = "b:30"
+expect = ["gPlayerAvatar.acroBikeState == 2"]
+
+[[step]]
+keys = "b:60"
+expect = ["gPlayerAvatar.acroBikeState == 3", "gPlayerAvatar.runningState == 0"]
+
+# Hop forward.
+[[step]]
+keys = "b+left:50"
+expect = ["gPlayerAvatar.acroBikeState == 3", "gPlayerAvatar.runningState == 2"]
+
+[[step]]
+keys = "wait:40"
+expect = ["gPlayerAvatar.acroBikeState == 0"]
+
+# Ride on the back wheel.
+[[step]]
+keys = "b+left:40"
+expect = ["gPlayerAvatar.acroBikeState == 4", "gPlayerAvatar.runningState == 2"]
+
+[[step]]
+keys = "wait:40"
+expect = ["gPlayerAvatar.acroBikeState == 0", "gSaveBlock1Ptr->pos.y == 8"]
+
+# B and a direction at once hop sideways, a tile up and still facing left.
+[[step]]
+keys = "b+up:4"
+expect = ["gPlayerAvatar.acroBikeState == 5"]
+
+[[step]]
+keys = "wait:40"
+expect = ["gPlayerAvatar.acroBikeState == 0", "gSaveBlock1Ptr->pos.y == 7"]
+
+# The same with the direction behind hops round on the spot.
+[[step]]
+keys = "b+right:4"
+expect = ["gPlayerAvatar.acroBikeState == 6"]
+
+[[step]]
+keys = "wait:40"
+expect = ["gPlayerAvatar.acroBikeState == 0", "gSaveBlock1Ptr->pos.y == 7"]
+
+[[step]]
+keys = "select wait:30"
+expect = ["gPlayerAvatar.flags & 0x01"]
+
+[[step]]
+keys = "right:32 wait:20"
+expect = ["gPlayerAvatar.flags & 0x01", "gPlayerAvatar.acroBikeState == 0"]
