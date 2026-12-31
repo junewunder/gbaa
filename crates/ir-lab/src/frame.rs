@@ -271,6 +271,9 @@ pub fn resolve(
             match f.ops[e] {
                 Op::Call(To::Ptr(_), _) => by_ptr = true,
                 Op::Load(_, a) if let Op::Sp(o) = f.ops[a] => {
+                    if !taken.contains(&e) && only_merged(f, e, o) {
+                        continue;
+                    }
                     let r = read.entry(o).or_default();
                     if taken.contains(&e) {
                         r.0 = true;
@@ -404,6 +407,33 @@ pub fn resolve(
     }
     rules.run(f);
     Ok(())
+}
+
+/// Whether what `v` loads from stack word `o` only goes back there: a
+/// field set in a word nothing has set.
+fn only_merged(f: &Fun, v: V, o: i32) -> bool {
+    let live = f.live();
+    let mut from = BTreeSet::from([v]);
+    loop {
+        let n = from.len();
+        for u in (0..f.ops.len()).filter(|&u| live[u]) {
+            if from.contains(&u) || !f.ops[u].uses().iter().any(|x| from.contains(x)) {
+                continue;
+            }
+            match f.ops[u] {
+                Op::Store(_, a, _) if matches!(f.ops[a], Op::Sp(p) if p == o) => {}
+                Op::Bin(..) | Op::Bits { .. } | Op::Copy(_) => {
+                    from.insert(u);
+                }
+                _ => return false,
+            }
+        }
+        if from.len() == n {
+            break;
+        }
+    }
+    !f.live_blocks()
+        .any(|b| f.blocks[b].term.uses().iter().any(|x| from.contains(x)))
 }
 
 /// Drop a call's last arguments where nothing set them: the callee has a
