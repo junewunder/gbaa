@@ -12,11 +12,11 @@ use std::fmt::Write;
 pub struct Printer<'a> {
     pub w: &'a World,
     p: &'a Prog,
-    vars: Vec<String>,
-    objs: Vec<String>,
-    muts: HashSet<Var>,
+    pub vars: Vec<String>,
+    pub objs: Vec<String>,
+    pub muts: HashSet<Var>,
     /// Labels something jumps to by name.
-    labels: BTreeMap<usize, String>,
+    pub labels: BTreeMap<usize, String>,
     /// To be compiled: numbers for C's named values (whose type goes by
     /// where they are), and each callee's form by its argument count.
     compile: Option<&'a BTreeMap<u32, usize>>,
@@ -470,7 +470,7 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn int(&self, c: u32, t: &T, hex: bool) -> String {
+    pub fn int(&self, c: u32, t: &T, hex: bool) -> String {
         if *t == T::Bool {
             return if c != 0 {
                 "true".into()
@@ -880,7 +880,7 @@ impl<'a> Printer<'a> {
         self.x(x, 0)
     }
 
-    fn find_labels(&mut self) {
+    pub fn find_labels(&mut self) {
         // A jump out of the innermost loop needs no label.
         fn list(s: &[S], inner: Option<usize>, out: &mut BTreeSet<usize>) {
             for s in s {

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 /// Every named type `t` holds.
-fn named(w: &World, t: &Ty, out: &mut BTreeSet<String>) {
+pub fn named(w: &World, t: &Ty, out: &mut BTreeSet<String>) {
     match t {
         Ty::Ptr(t) | Ty::Array(t, _) => named(w, t, out),
         Ty::Named(n) => {
@@ -36,7 +36,7 @@ fn int(bits: u32) -> &'static str {
     }
 }
 
-fn typedef(w: &World, p: &Printer, n: &str) -> String {
+pub fn typedef(w: &World, p: &Printer, n: &str) -> String {
     let types = &w.names.typed;
     let (size, fs) = types.fields_of(n).unwrap();
     let id = types.marker(n).unwrap();

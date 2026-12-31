@@ -23,6 +23,7 @@ mod native;
 mod plant;
 mod print;
 mod prove;
+mod real;
 mod run;
 mod score;
 mod shape;
@@ -419,6 +420,10 @@ fn main() {
         }
         "lie" => lab::lie(&w, &facts, a[1].parse().unwrap(), a[2].parse().unwrap()),
         "loop" | "spots" | "dossier" => lab::main(w, facts, &a),
+        // `real [--lift DIR] [--out DIR] [--name N] [--not FILE] [--count]
+        // [--plant NAME] [--bounds] NAME...|src/FILE.c|N|all`: a copy of
+        // a lift with those functions in the new style.
+        "real" => real::main(&w, &facts, &a[1..]),
         "print" => {
             for n in a[1..].iter().filter(|x| !x.starts_with("--")) {
                 let k = w.find(n).expect("name");

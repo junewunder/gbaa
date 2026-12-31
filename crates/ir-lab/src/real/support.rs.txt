@@ -1,0 +1,318 @@
+//! What the new-style functions stand on: the only hand-written part.
+//!
+//! - `Ptr<T>` is a guest address of a `T`; `g[p]` is the `T` there, in
+//!   EWRAM, IWRAM or (read only) the cartridge.
+//! - `load` and `store` go anywhere the CPU's do, the hardware too.
+//! - The guest's stack is `g.frame`: the lowest address in use. A function
+//!   takes some with `g.stack(bytes)`.
+#![allow(warnings)]
+pub use crate::Game;
+pub use runtime::hw::Exit;
+pub use std::mem::offset_of;
+use crate::{EWRAM, IWRAM, ROM, bank_sp, ld8, ld16, ld32, st8, st16, st32};
+use std::ops::{Index, IndexMut};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A guest address of a `T`.
+#[repr(transparent)]
+pub struct Ptr<T: ?Sized>(pub u32, std::marker::PhantomData<*const T>);
+impl<T: ?Sized> Clone for Ptr<T> { fn clone(&self) -> Self { *self } }
+impl<T: ?Sized> Copy for Ptr<T> {}
+impl<T> Ptr<T> {
+    pub const NULL: Ptr<T> = Ptr::at(0);
+    #[inline(always)]
+    pub fn is_null(self) -> bool { self.0 == 0 }
+    #[inline(always)]
+    pub fn addr(self) -> u32 { self.0 }
+    #[inline(always)]
+    pub fn cast<U>(self) -> Ptr<U> { Ptr::<U>::at(self.0) }
+    /// `n` whole `T`s on.
+    #[inline(always)]
+    pub fn add(self, n: isize) -> Ptr<T> { Ptr::at(self.0.wrapping_add((n as u32).wrapping_mul(size_of::<T>() as u32))) }
+}
+impl<T, const N: usize> Ptr<[T; N]> {
+    #[inline(always)]
+    pub fn first(self) -> Ptr<T> { self.cast() }
+    #[inline(always)]
+    pub fn el(self, i: usize) -> Ptr<T> { self.cast::<T>().add(i as isize) }
+}
+impl<T> Ptr<T> {
+    pub const fn at(a: u32) -> Ptr<T> { Ptr(a, std::marker::PhantomData) }
+    /// A `U` that many bytes into what this points at.
+    #[inline(always)]
+    pub fn part<U>(self, bytes: usize) -> Ptr<U> { Ptr::<U>::at(self.0.wrapping_add(bytes as u32)) }
+}
+
+/// Where `T`'s bytes at `a` are in RAM; stops the program where they
+/// aren't there, or not where the guest could have a `T`.
+#[inline(always)]
+#[track_caller]
+fn ram_of<T>(a: u32) -> Option<usize> {
+    let o = crate::ram_at(a)?;
+    if o + size_of::<T>() > EWRAM + IWRAM || a as usize % align_of::<T>() != 0 { astray::<T>(a) }
+    Some(o)
+}
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn astray<T>(a: u32) -> ! {
+    panic!("{a:#010x} is no place for a {}", std::any::type_name::<T>())
+}
+// SAFETY, both: `ram_of` checks the bytes are in RAM (or the cartridge)
+// and aligned; every `T` the generator prints is integers, bytes and
+// packed structs of them, which any bytes are.
+impl<T: Copy> Index<Ptr<T>> for Game {
+    type Output = T;
+    #[inline(always)]
+    #[track_caller]
+    fn index(&self, p: Ptr<T>) -> &T {
+        if let Some(o) = ram_of::<T>(p.0) {
+            return unsafe { &*self.ram.as_ptr().add(o).cast::<T>() };
+        }
+        index_far(self, p)
+    }
+}
+#[track_caller]
+fn index_far<T: Copy>(g: &Game, p: Ptr<T>) -> &T {
+    let o = (p.0 & 0x1ff_ffff) as usize;
+    if p.0 as usize % align_of::<T>() != 0 { astray::<T>(p.0) }
+    match p.0 >> 24 {
+        8..0xe if o + size_of::<T>() <= ROM.len() => unsafe { &*ROM.as_ptr().add(o).cast::<T>() },
+        // A null pointer's: the BIOS, which reads as its last opcode.
+        0 if p.0 < 0x4000 => unsafe { &*nowhere(g.bios_latch.rotate_right(8 * (p.0 & 3)), size_of::<T>()).cast::<T>() },
+        _ => astray::<T>(p.0),
+    }
+}
+/// Somewhere to read `x` over and over, and to write what is lost.
+fn nowhere(x: u32, n: usize) -> *mut u8 {
+    thread_local! { static AT: std::cell::UnsafeCell<[u32; 1024]> = const { std::cell::UnsafeCell::new([0; 1024]) }; }
+    assert!(n <= 4096);
+    AT.with(|a| {
+        let p = a.get();
+        unsafe { (*p)[..n.div_ceil(4)].fill(x); }
+        p.cast()
+    })
+}
+impl<T: Copy> IndexMut<Ptr<T>> for Game {
+    #[inline(always)]
+    #[track_caller]
+    fn index_mut(&mut self, p: Ptr<T>) -> &mut T {
+        match ram_of::<T>(p.0) {
+            Some(o) => unsafe { &mut *self.ram.as_mut_ptr().add(o).cast::<T>() },
+            // The BIOS and the cartridge take no store.
+            None if p.0 < 0x4000 || (8..0xe).contains(&(p.0 >> 24)) => {
+                let was = *index_far(self, p);
+                let to = nowhere(0, size_of::<T>()).cast::<T>();
+                unsafe { std::ptr::write_unaligned(to, was); &mut *to }
+            }
+            None => astray::<T>(p.0),
+        }
+    }
+}
+
+#[inline(always)]
+#[track_caller]
+pub fn load<T: Word>(p: Ptr<T>, g: &mut Game) -> T {
+    let a = p.0;
+    let n = size_of::<T>() as u32;
+    if a & (n - 1) == 0 && let Some(o) = crate::ram_at(a) {
+        return unsafe { std::ptr::read_unaligned(g.ram.as_ptr().add(o).cast::<T>()) };
+    }
+    load_far(a, n, g)
+}
+#[track_caller]
+fn load_far<T: Word>(a: u32, n: u32, g: &mut Game) -> T {
+    let sp = g.frame;
+    if a >> 24 == 4 { bank_sp(g, sp); }
+    T::w(match n {
+        1 => ld8(g, a),
+        2 => ld16(g, a & !1),
+        // As ARM: a word off its alignment comes back rotated.
+        _ => ld32(g, a & !3).rotate_right(8 * (a & 3)),
+    })
+}
+#[inline(always)]
+#[track_caller]
+pub fn store<T: Word>(p: Ptr<T>, v: T, g: &mut Game) {
+    let a = p.0;
+    let n = size_of::<T>() as u32;
+    if a & (n - 1) == 0 && let Some(o) = crate::ram_at(a) {
+        return unsafe { std::ptr::write_unaligned(g.ram.as_mut_ptr().add(o).cast::<T>(), v) };
+    }
+    store_far(a, n, v.u(), g)
+}
+#[track_caller]
+fn store_far(a: u32, n: u32, v: u32, g: &mut Game) {
+    let sp = g.frame;
+    if a >> 24 == 4 { bank_sp(g, sp); }
+    match n {
+        1 => st8(g, a, v),
+        2 => st16(g, a & !1, v),
+        _ => st32(g, a & !3, v),
+    }
+}
+
+impl Game {
+    /// `n` bytes of the guest's stack, till this is dropped.
+    #[inline(always)]
+    pub fn stack(&mut self, n: u32) -> Stack<'_> {
+        self.frame = self.frame.wrapping_sub(n);
+        Stack { g: self, n }
+    }
+    /// The local `n` bytes up from the stack's lowest.
+    #[inline(always)]
+    pub fn local<T>(&self, n: u32) -> Ptr<T> { Ptr::at(self.frame.wrapping_add(n)) }
+    /// A pass of a loop that may be waiting, at guest address `at`.
+    #[inline(always)]
+    pub fn spin(&mut self, at: u32) -> Result<(), Exit> {
+        let sp = self.frame;
+        bank_sp(self, sp);
+        runtime::hw::spin_at(self, at)
+    }
+}
+
+/// The game, with some of the guest's stack taken ([`Game::stack`]).
+pub struct Stack<'a> { g: &'a mut Game, n: u32 }
+impl std::ops::Deref for Stack<'_> {
+    type Target = Game;
+    #[inline(always)]
+    fn deref(&self) -> &Game { self.g }
+}
+impl std::ops::DerefMut for Stack<'_> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Game { self.g }
+}
+impl Drop for Stack<'_> {
+    #[inline(always)]
+    fn drop(&mut self) { self.g.frame = self.g.frame.wrapping_add(self.n); }
+}
+
+/// A call through a function pointer.
+pub fn call_ptr(f: u32, a: &[u32], g: &mut Game) -> Result<u32, Exit> {
+    let sp = g.frame;
+    let mut r = [0; 4];
+    let n = a.len().min(4);
+    r[..n].copy_from_slice(&a[..n]);
+    if a.len() > 4 {
+        for (i, v) in a[4..].iter().enumerate() { st32(g, sp + 4 * i as u32, *v); }
+    }
+    Ok(crate::call_fn(g, if f & 1 != 0 { f } else { f & !3 }, sp, r)?[0])
+}
+macro_rules! call_ { ($g:expr, $f:expr $(, $a:expr)*) => {{ let f: u32 = $f; let a = [$($a.u()),*]; $crate::ir::support::call_ptr(f, &a, $g) }} }
+pub(crate) use call_ as call;
+macro_rules! func_ { ($f:ident) => { $crate::ir::at::$f } }
+pub(crate) use func_ as func;
+
+/// A value as a register holds it.
+pub trait Word: Copy { fn w(x: u32) -> Self; fn u(self) -> u32; }
+macro_rules! word { ($($t:ty),*) => { $(impl Word for $t {
+    #[inline(always)] fn w(x: u32) -> Self { x as $t }
+    #[inline(always)] fn u(self) -> u32 { self as i32 as u32 }
+})* } }
+word!(u8, u16, u32, i8, i16, i32);
+impl Word for bool { fn w(x: u32) -> Self { x != 0 } fn u(self) -> u32 { self as u32 } }
+impl Word for () { fn w(_: u32) -> Self {} fn u(self) -> u32 { 0 } }
+impl<T> Word for Ptr<T> { fn w(x: u32) -> Self { Ptr::at(x) } fn u(self) -> u32 { self.0 } }
+
+/// ARM's arithmetic where Rust's differs: a shift by the width or more, a
+/// division by 0 (the ROM's division routines give 0).
+pub trait Arm: Word { const SIGNED: bool; }
+macro_rules! arm { ($($t:ty: $s:expr),*) => { $(impl Arm for $t { const SIGNED: bool = $s; })* } }
+arm!(u8: false, u16: false, u32: false, i8: true, i16: true, i32: true);
+#[inline(always)]
+pub fn shl<T: Arm>(a: T, n: impl Word) -> T { T::w(a.u().checked_shl(n.u() & 0xff).unwrap_or(0)) }
+#[inline(always)]
+pub fn shr<T: Arm>(a: T, n: impl Word) -> T {
+    let n = n.u() & 0xff;
+    T::w(if T::SIGNED { (a.u() as i32 >> n.min(31)) as u32 } else { a.u().checked_shr(n).unwrap_or(0) })
+}
+#[inline(always)]
+pub fn div<T: Arm>(a: T, b: T) -> T {
+    let (a, b) = (a.u(), b.u());
+    T::w(if b == 0 { 0 } else if T::SIGNED { (a as i32).wrapping_div(b as i32) as u32 } else { a / b })
+}
+#[inline(always)]
+pub fn rem<T: Arm>(a: T, b: T) -> T {
+    let (a, b) = (a.u(), b.u());
+    T::w(if b == 0 { 0 } else if T::SIGNED { (a as i32).wrapping_rem(b as i32) as u32 } else { a % b })
+}
+#[inline(always)]
+pub fn mul_hi<T: Arm>(a: T, b: T) -> T {
+    T::w(if T::SIGNED { (a.u() as i32 as i64 * b.u() as i32 as i64 >> 32) as u32 } else { (a.u() as u64 * b.u() as u64 >> 32) as u32 })
+}
+#[inline(always)]
+pub fn bits(unit: u32, lo: u32, n: u32) -> u32 { unit >> lo & (!0u32 >> (32 - n)) }
+#[inline(always)]
+pub fn sbits(unit: u32, lo: u32, n: u32) -> i32 { (unit << (32 - lo - n)) as i32 >> (32 - n) }
+#[inline(always)]
+pub fn set_bits(unit: u32, v: u32, lo: u32, n: u32) -> u32 {
+    let m = (!0u32 >> (32 - n)) << lo;
+    unit & !m | v << lo & m
+}
+
+/// A caller's local that today's code keeps off the guest's stack
+/// (`Lent`), put on it for a new function; and back.
+pub struct LendIn { of: *const u8, base: u32, pub at: u32 }
+pub fn lend_in<T>(g: &mut Game, sp: u32, l: crate::Lent<'_, T>, before: &[&LendIn]) -> (u32, LendIn) {
+    let (b, at) = l.whole();
+    let of = b.as_ptr().cast::<u8>();
+    if let Some(x) = before.iter().find(|x| x.of == of) {
+        return (sp, LendIn { of, base: x.base, at: x.base.wrapping_add(at as u32) });
+    }
+    let base = sp - (b.len() as u32 + 7 & !7);
+    for (i, c) in b.iter().enumerate() { st8(g, base + i as u32, c.get() as u32); }
+    (base, LendIn { of, base, at: base.wrapping_add(at as u32) })
+}
+impl LendIn {
+    pub fn back<T>(&self, g: &mut Game, l: crate::Lent<'_, T>) {
+        for (i, c) in l.whole().0.iter().enumerate() { c.set(ld8(g, self.base + i as u32) as u8); }
+    }
+}
+/// What is at a pointer a new function passes to today's code that wants
+/// a `Lent`: a copy, what it changes written back. How long the object is
+/// isn't known here, so all up to `LENT` bytes are lent.
+pub struct LendOut { at: u32, was: Vec<u8>, pub now: Vec<u8> }
+const LENT: u32 = 1024;
+pub fn lend_out(g: &mut Game, at: u32) -> LendOut {
+    let end = match at >> 24 { 3 => 0x0300_8000, 2 => 0x0204_0000, _ => at.saturating_add(LENT) };
+    let n = end.saturating_sub(at).min(LENT);
+    let was: Vec<u8> = (0..n).map(|i| ld8(g, at + i) as u8).collect();
+    LendOut { at, now: was.clone(), was }
+}
+impl LendOut {
+    pub fn back(&self, g: &mut Game) {
+        for (i, (a, b)) in self.was.iter().zip(&self.now).enumerate() {
+            if a != b { st8(g, self.at + i as u32, *b as u32); }
+        }
+    }
+}
+
+/// Function `i` of `ir::NAMES` ran; the counts go to the file `$IR_HITS`
+/// names when the program ends.
+pub fn hit(i: usize) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| { unsafe { atexit(hits); } });
+    HITS[i].fetch_add(1, Ordering::Relaxed);
+}
+static HITS: [AtomicU64; 20_000] = [const { AtomicU64::new(0) }; 20_000];
+unsafe extern "C" { fn atexit(f: extern "C" fn()) -> i32; }
+extern "C" fn hits() {
+    let Ok(p) = std::env::var("IR_HITS") else { return };
+    let t: String = super::NAMES.iter().zip(&HITS)
+        .map(|(n, h)| (n, h.load(Ordering::Relaxed)))
+        .filter(|h| h.1 > 0)
+        .map(|(n, h)| format!("{n} {h}\n"))
+        .collect();
+    let _ = std::fs::write(p, t);
+}
+
+/// Whether function `i` of `ir::NAMES` runs in today's form: `$IR_OFF`
+/// names a file of them (a build with both forms).
+pub fn off(i: usize) -> bool {
+    static OFF: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
+    OFF.get_or_init(|| {
+        let t = std::env::var("IR_OFF").ok().map(|p| std::fs::read_to_string(p).unwrap()).unwrap_or_default();
+        let t: std::collections::HashSet<&str> = t.lines().collect();
+        super::NAMES.iter().map(|n| t.contains(n)).collect()
+    })[i]
+}
