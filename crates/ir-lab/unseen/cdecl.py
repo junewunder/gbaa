@@ -86,7 +86,9 @@ def facts(text):
             continue
         try:
             if l[0].isspace() and cur:
-                name, *b = w[-1].split(":")
+                name = w[-1].lstrip("*")  # `struct A *next`
+                w[-1:] = ["*" * (len(w[-1]) - len(name)), name]
+                name, *b = name.split(":")
                 d.structs[cur][1].append((num(w[0]), ctype(" ".join(w[1:-1])), name, [int(x) for x in b] or None))
                 if g:
                     d.guess.add(("field", cur, num(w[0])))

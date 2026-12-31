@@ -373,7 +373,17 @@ pub fn ask(w: &World, bits: &Facts, facts: &str, max: usize, out: &str) {
     let mut st = St::new(w, bits, doc);
     st.settle(w, true);
     let o = st.out();
-    let mut by: Vec<(&u32, &Out)> = o.iter().filter(|x| !x.1.spots.is_empty()).collect();
+    // `ASK_ONLY`: just these functions, stuck or not.
+    let only: Option<BTreeSet<u32>> = std::env::var("ASK_ONLY")
+        .ok()
+        .map(|l| l.split_whitespace().filter_map(|n| w.find(n)).collect());
+    let mut by: Vec<(&u32, &Out)> = o
+        .iter()
+        .filter(|x| match &only {
+            Some(l) => l.contains(x.0),
+            None => !x.1.spots.is_empty(),
+        })
+        .collect();
     by.sort_by_key(|x| (std::cmp::Reverse(x.1.spots.len()), *x.0));
     let name = |k: u32| st.w.name(k).unwrap_or(format!("f_{k:08x}"));
     let (mut n, mut left) = (0, 0);
@@ -403,14 +413,18 @@ pub fn ask(w: &World, bits: &Facts, facts: &str, max: usize, out: &str) {
         n += p.len();
         parts.push((*k, p));
     }
+    // `ASK_NEW`: say nothing of the functions that aren't stuck.
+    let brief = std::env::var("ASK_NEW").is_ok();
     if facts != "-" {
         t.push_str("==== facts in force ====\n");
         t.push_str(&doc_text(&st.w, &st.doc));
         t.push_str("\n\n");
-        // Those with nothing stuck are where a wrong fact would show.
-        t.push_str("==== functions with nothing stuck, as they print now ====\n");
-        for (k, x) in o.iter().filter(|x| x.1.spots.is_empty()) {
-            let _ = writeln!(t, "// {}\n{}", name(*k), x.text);
+        if !brief {
+            // Those with nothing stuck are where a wrong fact would show.
+            t.push_str("==== functions with nothing stuck, as they print now ====\n");
+            for (k, x) in o.iter().filter(|x| x.1.spots.is_empty()) {
+                let _ = writeln!(t, "// {}\n{}", name(*k), x.text);
+            }
         }
     }
     parts.sort_by_key(|x| x.0);

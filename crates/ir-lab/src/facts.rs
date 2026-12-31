@@ -53,11 +53,16 @@ impl Doc {
             }
             let w: Vec<&str> = t.split_whitespace().collect();
             if let (Some(s), true) = (&open, l.starts_with(char::is_whitespace)) {
+                // `struct A *next` is a pointer too.
+                let name = w[w.len() - 1].trim_start_matches('*');
+                let stars = &w[w.len() - 1][..w[w.len() - 1].len() - name.len()];
                 match (num(w[0]), w.len() >= 3) {
                     (Ok(o), true) => d.structs.get_mut(s).unwrap().1.push((
                         o as u32,
-                        w[1..w.len() - 1].join(" "),
-                        w[w.len() - 1].into(),
+                        format!("{} {stars}", w[1..w.len() - 1].join(" "))
+                            .trim_end()
+                            .into(),
+                        name.into(),
                     )),
                     _ => bad.push(format!("field: {t}")),
                 }
@@ -68,7 +73,28 @@ impl Doc {
                 bad.push(format!("{t}: {e}"));
             }
         }
+        // A struct that holds itself has no size, and no reader of types
+        // would come to its end.
+        let names: Vec<String> = d.structs.keys().cloned().collect();
+        for n in names {
+            let fs = std::mem::take(&mut d.structs.get_mut(&n).unwrap().1);
+            let (own, fs) = fs.into_iter().partition(|f| d.holds(&f.1, &n, 0));
+            d.structs.get_mut(&n).unwrap().1 = fs;
+            let own: Vec<(u32, String, String)> = own;
+            bad.extend(own.iter().map(|f| format!("{n} holds itself: {}", f.2)));
+        }
         (d, bad)
+    }
+
+    /// Whether a type has a struct in it (not behind a pointer).
+    fn holds(&self, t: &str, n: &str, deep: u32) -> bool {
+        let t = t.split('[').next().unwrap().trim();
+        t == n
+            || deep < 50
+                && self
+                    .structs
+                    .get(t)
+                    .is_some_and(|s| s.1.iter().any(|f| self.holds(&f.1, n, deep + 1)))
     }
 
     fn line(
