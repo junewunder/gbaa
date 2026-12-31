@@ -4,8 +4,7 @@ Static recompiler: GBA ROMs (ARM7TDMI) to Rust, plus a runtime crate.
 
 Visibility: public (github.com/junewunder/gbaa). History before 2026-11-01
 is in the private github.com/junewunder/gbaa-private (remote `private`,
-branch `private-main` in june's checkout); the public root commit is
-those files with private details taken out, not an exact copy. A branch begun before the switch moves over
+branch `private-main` in june's checkout). A branch begun before the switch moves over
 with `git rebase --onto main private-main <branch>`; a pre-push hook refuses
 to push the old history to the public repo.
 
@@ -32,10 +31,7 @@ binaries; link them from outside the repo.
 ## Layout and commands
 
 Crates live in `crates/`: `armv4t`, `analysis`, `codegen`, `runtime`
-(`#![no_std]`), `desktop`, `native-spike` (the first native port, by
-hand), `native-host` (the native programs' front end: headless, or gbaa-desktop's window), `interp` (the headless `gbaa-interp ROM
-[--frames N] [--test]` runner), `hole-report` (`gbaa-holes`, what blocks a native
-build), and the `disc-check`, `jt-check`, `aw-check` and `mgba-dump` tools; `gbaa-dis` (`just dis`) disassembles ROM code.
+(`#![no_std]`), `desktop`, `native-host` (the native programs' front end), `interp` (headless), `hole-report` (`gbaa-holes`), and the `disc-check`, `jt-check`, `aw-check` and `mgba-dump` tools; `gbaa-dis` (`just dis`) disassembles ROM code.
 C test programs (agbcc and modern GCC builds of each) live in `c/` (`just c-tests`, `c/README.md`).
 `codegen`'s `gbaa-lift` is the stage-A lifter (`just lift`, `just
 lift-check`; `just lift` ends by running the build and recording where it stops, `just first-stop`); `holes/<game>.toml` are its stand-ins (a commercial game's
@@ -66,6 +62,13 @@ its own prototypes over the names files' (a game's: `mods/<game>/protos.toml`). 
   they share.
 - Comparing across games or programs: `just holes-all`, `just lift-metrics`.
 
+## One product, no leftovers
+
+What replaces something deletes it in the same change, or names the open
+issue that will. No copy "for now", no shim: the tag
+`before-new-lifter-2026-12-31` keeps the past. `crates/codegen/src/native`
+is being replaced (decisions.md, 17): fix bugs there, never improve it.
+
 ## Factory
 
 - The factory is `gbaa`, on wfactory 2; its code is `harness/`, and
@@ -75,9 +78,8 @@ its own prototypes over the names files' (a game's: `mods/<game>/protos.toml`). 
   to a recipe they mirror belongs in `harness/src/commands.rs` too.
 - Overseeing from T3 (`wf-overseer` tools): `harness/README.md` says
   how it works; `docs/overseeing-a-run.md` is what the overseer may do.
-- `docs/factory.md`'s Goal and oracle hold the readable work's rules;
-  wfactory 1's tracker is archived on the `tracker-state` branch (its last
-  section). Machines: `docs/machines.md`. Facts that cost real time to
+- `docs/factory.md`'s Goal and oracle hold the readable work's rules.
+  Machines: `docs/machines.md`. Facts that cost real time to
   find go in `memory/` (`gbaa memory` rebuilds its index).
 - Push to `main` and merge pull requests that pass on it without asking
   june. Never force-push.

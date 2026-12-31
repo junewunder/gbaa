@@ -43,10 +43,13 @@ count as progress. pret's names, types and prototypes are given. Rules are
 designed looking at Emerald only; Metroid is held out, scored but never read
 while designing a rule. Both games' native route checks keep passing.
 
-**After it:** names and types recovered from the lift alone, for games
-with no decomp, scored against pret with its names hidden. It's defined
-with june when the benchmark passes, not before: this line shows how to
-measure readability, and the next one's oracle depends on that.
+**How we get there now (june, 2026-12-31):** the lifter's back half is
+rebuilt (`docs/decisions.md`, 17), and mods wait for it. Two things run beside
+that. More playthrough cases, because most of the new code has never been
+executed. And Kirby: Nightmare in Dream Land, the first game with no
+decompilation given, brought to pret's quality: names and types recovered
+from the lift and the running game alone. `overjt/knidl` is for scoring at the
+end; nobody working on Kirby reads it.
 
 **Worth the tokens because:** the work is many similar, separately checkable steps (one screen feature,
 one test ROM, one game checkpoint), and mGBA judges each without june.

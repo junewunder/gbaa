@@ -120,7 +120,7 @@ d/may-these-mod-view-features):
 | A readable form per function (`--readable LIST`) beside the play view | The lift is one form for every function |
 | Timing macros (`tick!`, `call!` writing lr, `ret!`, `regs!`) | The lift has no cycle counting or guest call frames for them to stand for |
 | Resumes inside a modded function (run in the interpreter, counted) | A lifted program never resumes at a guest pc: no save states mid-function, no `MAX_DEPTH` unwind |
-| The naming loop for games with no decomp (agents name a sample, scored against pret, leak controls) | The owner parked its gate ("june sees the naming score before it runs at scale", 2026-11: naming isn't ready). The loop writes a names file, and the lift reads names files as they are. Port it if she unparks it: the agent would see the lift's print of each function instead of the readable one |
+| The naming loop for games with no decomp (agents name a sample, scored against pret, leak controls) | Unparked in a new form by decision 17. The owner had parked its gate ("june sees the naming score before it runs at scale", 2026-11: naming isn't ready). The loop writes a names file, and the lift reads names files as they are. Port it if she unparks it: the agent would see the lift's print of each function instead of the readable one |
 | `just mod-find` (the functions that read or write a struct field) | The lift prints typed accesses as text, so `grep 'Ref::<t::Pen>::new(.*)\.x()'` over `out/<game>/src` lists them. A tool isn't needed until a game's lift is too big to grep |
 | Snapshots of the readable print (`just snapshots`, `just snapshots-readable`) | They held a printer change against fixed Emerald prints in the private repo. The lift's equivalents are the C programs' lifts (public, rebuilt each check), their bars in `lift-check.toml`, and `just lift-metrics` |
 
@@ -626,3 +626,52 @@ Keeping that arithmetic in one place leaves each read as `table[i]`.
 The measured `lines_prelude` is 1535, raising its bar from 1524 for
 the agbcc and GCC builds of c-bits, c-loops and c-switch, and the agbcc
 build of c-list. The other programs keep their existing bars.
+
+## 17. The lifter's back half is rebuilt on our own IR (june, 2026-12-31)
+
+**Decided:** everything after the first reading of the machine code is
+replaced: first values, then a program tree, then a plain printer. Kept: code
+discovery, decoding, the names and types files, the runtime. Replaced:
+`crates/codegen/src/native`, 76,000 lines of passes that each repair the
+text of a literal lift.
+
+**Why:** fixed rules over values alone halve Emerald's leftovers
+([research/ir-loop.md](research/ir-loop.md)), and 98% of Emerald ran that way at
+once with every playthrough case's verdict unchanged
+([research/ir-real-build.md](research/ir-real-build.md)).
+
+**How:**
+
+- The prototype (`crates/ir-lab`, tag `prototype-new-lifter`) is rewritten,
+  not merged.
+- A function takes the new form only when its check against the ARM
+  interpreter passes, and the solver's where that applies. The rest keep
+  today's form until the last one moves. Then today's form is deleted.
+- **Types an LLM gives** are kept when two agents working apart agree, the
+  code doesn't contradict them and behaviour doesn't change. What the code
+  can't show is recorded as not known. A fixed rule never overrules one
+  ([research/ir-unseen.md](research/ir-unseen.md)).
+- **Names** come after types, about 40 neighbouring functions at a time, with
+  "unknown" allowed. june reads a sample before a whole game is named
+  ([research/naming-from-evidence.md](research/naming-from-evidence.md)). This
+  unparks the naming loop of decision 2, in this form.
+- **Names and types are data.** They live in files keyed by address, and the
+  code is generated from them. Nobody edits generated code to make it nicer,
+  so better rules and better names never fight.
+- **The first game without a decompilation is Kirby: Nightmare in Dream
+  Land,** aimed at pret's quality. A public decompilation of it exists
+  (`overjt/knidl`, no licence): it is for scoring at the end only, and nobody
+  working on Kirby reads it. Metroid stays held out.
+- **The mod layer waits** and is designed against the new code.
+
+**Costs:** two lifters until the switch. That is the state this repo has been
+stuck in before, so the old one may only shrink, and the switch and the
+deletion are issues of their own from the start.
+
+**Would change our minds:** functions that never pass the check in numbers
+that keep today's form alive for good.
+
+**One product at a time.** june: gbaa has been a ship of Theseus, several
+products in one repo with every old one still aboard. So replacing means
+deleting, in the same change or in an issue that is already open. The tag
+`before-new-lifter-2026-12-31` holds everything as it was.
