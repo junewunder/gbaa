@@ -112,6 +112,10 @@ fn called(w: &World, x: &X) -> Option<String> {
             }
             for s in p.steps.iter().rev() {
                 if let Step::Field(n, _) = s {
+                    // A storage unit's name lists all it holds.
+                    if n.len() > 24 {
+                        return Some("unit".into());
+                    }
                     return Some(if matches!(p.steps.last(), Some(Step::Idx(..))) { single(n) } else { snake(n) });
                 }
             }

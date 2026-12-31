@@ -7,6 +7,7 @@ mod frame;
 mod edit;
 mod infer;
 mod lab;
+mod learned;
 mod mem;
 mod native;
 mod print;

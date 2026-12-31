@@ -480,7 +480,7 @@ impl<'a> Maker<'a> {
 
     /// Whether an access prints as a field, an element or a variable.
     pub fn typed_access(&self, e: V, w: W, a: V, live: &[bool]) -> bool {
-        if self.place(a, Some((w, None))).is_some() {
+        if self.place(a, Some((w, None))).is_some() || self.in_unit(a, w, matches!(self.f.ops[e], Op::Store(..))) {
             return true;
         }
         match self.f.ops[e] {
@@ -709,18 +709,21 @@ impl<'a> Maker<'a> {
                     }
                     p.steps.truncate(keep);
                 }
-                false
+                matches!(want, Some((_, Some(crate::learned::PART)))) && terms.is_empty() && crate::learned::storage(self.w, p, n, off, want.unwrap().0)
             }
             t => {
                 let Some((w, bits)) = want else { return off == 0 && terms.is_empty() };
+                if bits == Some(crate::learned::PART) {
+                    return terms.is_empty() && crate::learned::part(p, t, off, w);
+                }
                 bits.is_none() && off == 0 && terms.is_empty() && t.scalar() && types.size(t) == w.bytes()
             }
         }
     }
 
     /// The place an access at `v` is, typed or raw.
-    fn access(&self, v: V, w: W) -> Place {
-        self.place(v, Some((w, None))).unwrap_or_else(|| {
+    pub fn access(&self, v: V, w: W) -> Place {
+        self.place(v, Some((w, None))).or_else(|| self.unit(v, w).filter(|p| p.bits.is_none())).unwrap_or_else(|| {
             self.raw.set(self.raw.get() + 1);
             Place { root: Root::Raw(Box::new(self.to(self.x(v), &T::U32))), steps: vec![], ty: T::int(8 * w.bytes() as u8, false).ty(), bits: None }
         })
@@ -990,7 +993,7 @@ impl<'a> Maker<'a> {
                 {
                     let whole = *lo == 0 && *n == 8 * w.bytes() as u8;
                     if whole {
-                        return self.to(read(self.access(*a, *w)), &T::int(*n, *signed));
+                        return self.to(self.load(*a, *w), &T::int(*n, *signed));
                     }
                     if let Some(p) = self.place(*a, Some((*w, Some((*lo, *n))))) {
                         let mut r = read(p);
@@ -1030,7 +1033,7 @@ impl<'a> Maker<'a> {
                         }
                     }
                 }
-                let r = read(self.access(*a, *w));
+                let r = self.load(*a, *w);
                 // A signed field read without its sign.
                 if r.t.signed() && r.t != T::I32 { self.to(r.clone(), &T::int(r.t.bits(), false)) } else { r }
             }
@@ -1199,7 +1202,7 @@ pub fn not(x: X) -> X {
         k => X { k: K::LNot(Box::new(X { k, t: T::Bool })), t: T::Bool },
     }
 }
-fn read(p: Place) -> X {
+pub fn read(p: Place) -> X {
     let t = match p.bits {
         Some((_, _, 1)) => T::Bool,
         Some((_, _, n)) if n <= 8 => T::U8,
@@ -1734,6 +1737,9 @@ impl Maker<'_> {
         // A bitfield's update.
         if let Some((p, x)) = self.bit_store(w, a, v) {
             return S::Store(p, x);
+        }
+        if let Some(s) = self.part_store(a, w, &|t| self.fit(v, t)) {
+            return s;
         }
         let p = self.access(a, w);
         let t = T::of(&p.ty).unwrap_or(T::int(8 * w.bytes() as u8, false));

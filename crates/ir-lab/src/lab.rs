@@ -37,10 +37,10 @@ impl St {
     /// Inference to a fixed point; the rounds it took and what it found.
     pub fn settle(&mut self, base: &World, slots: bool) -> usize {
         let mut found = 0;
-        for _ in 0..12 {
+        for round in 0..12 {
             let fs: Vec<Fun> = self.funs().into_values().collect();
             let new = infer::round(&self.w, &self.facts, &fs);
-            let mut d = Doc::default();
+            let mut d = if round == 0 { crate::learned::layouts(&self.w, &self.facts, &fs) } else { Doc::default() };
             let mut fields = 0;
             let mut slot = 0;
             for (k, t) in new {
@@ -175,6 +175,25 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
             for (n, k, s) in r.iter().take(30) {
                 println!("{n:5} {:3} {s} {:?}", k.len(), kinds(&o0, Some(&k.iter().copied().collect())));
             }
+        }
+        // Every raw access of the game, by its shape.
+        "spots" if a.iter().any(|x| x == "--sample") => {
+            let mut r = check::Rng(9);
+            let mut all: Vec<(u32, &Spot)> = o0.values().flat_map(|o| &o.spots).filter(|s| s.kind != "label").map(|s| (r.next(), s)).collect();
+            all.sort_by_key(|x| x.0);
+            for (_, s) in all.iter().take(120) {
+                println!("{} {:#x} in {}: {}", s.kind, s.at, name(s.f), s.say);
+            }
+        }
+        // Every program with what was inferred, against the ARM code:
+        // `spots --check RUNS`.
+        "spots" if a.iter().any(|x| x == "--check") => {
+            let ks: Vec<u32> = o0.keys().copied().collect();
+            let bad = wrong(&st0, &ks, a.last().unwrap().parse().unwrap(), &crate::base(&w));
+            for (k, d) in &bad {
+                println!("WRONG {}: {d}", name(*k));
+            }
+            println!("{} functions, {} differ", ks.len(), bad.len());
         }
         "spots" => {
             for k in crate::pick(&w, &a[1..]) {
