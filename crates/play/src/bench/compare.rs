@@ -438,19 +438,25 @@ impl Report {
         }
     }
 
+    /// Count a compared picture. Whether a stretch of differing ones starts.
+    fn count(&mut self, differs: bool) -> bool {
+        self.compared += 1;
+        differs && self.picture.note(self.frame)
+    }
+
     /// The first frame whose picture wasn't seen to match: it differs, or
     /// it was never compared, as the lift stopped, the ROM faulted or the
     /// case ended. Frames are compared from 1 on with none left out.
     fn unmatched(&self) -> usize {
-        self.first.unwrap_or(self.compared + 1)
+        self.picture.first.unwrap_or(self.compared + 1)
     }
 
     fn compare(&mut self, dir: &Path, lift: &Frame, rom: &Frame) -> Result<(), String> {
-        self.compared += 1;
-        let Some(d) = difference(lift, rom) else {
+        let diff = difference(lift, rom);
+        let first = self.count(diff.is_some());
+        let Some(d) = diff else {
             return self.finish_stretch(dir);
         };
-        let first = self.picture.note(self.frame);
         if self.picture.stretches <= 3 {
             let n = self.frame;
             if first {

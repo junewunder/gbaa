@@ -2,16 +2,21 @@
 //! side, this repo or the web (src/bench/solver.rs). This runs a shell in
 //! its box, on folders with planted secrets, and tries each.
 #![cfg(target_os = "linux")]
-use std::{
-    fs,
-    net::TcpListener,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{fs, net::TcpListener, path::PathBuf, process::Command};
 
 /// In every file a session must not find. Written in two halves, so that
 /// this source isn't one of them.
 const SECRET: &str = concat!("planted-", "for-the-solver");
+
+/// A path cargo gives the running test. One it gave the build (`env!`) may
+/// name a work tree that is gone: a new one starts with another's target/.
+fn from_cargo(name: &str) -> PathBuf {
+    std::env::var_os(name).expect("cargo test sets it").into()
+}
+
+fn program() -> PathBuf {
+    from_cargo("CARGO_BIN_EXE_gbaa-play")
+}
 
 struct Folders {
     root: PathBuf,
@@ -20,8 +25,9 @@ struct Folders {
 impl Folders {
     /// Under target/, not /tmp: the box has a /tmp of its own.
     fn make(name: &str) -> Folders {
-        let root =
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+        let root = program()
+            .with_file_name("tmp")
+            .join(format!("{name}-{}", std::process::id()));
         let toolchain = "data/toolchains/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi/own";
         for (file, text) in [
             ("repo/mods/emerald/bench/1/check.toml", SECRET),
@@ -41,8 +47,7 @@ impl Folders {
 
     /// What `script` prints in the box of the side in `work`.
     fn run(&self, work: &str, script: &str) -> String {
-        let program = std::env::var_os("CARGO_BIN_EXE_gbaa-play").expect("cargo test sets it");
-        let output = Command::new(program)
+        let output = Command::new(program())
             .current_dir(&self.root)
             .env("GBAA_DATA", self.root.join("data"))
             .env("ANTHROPIC_API_KEY", SECRET)
@@ -64,7 +69,7 @@ impl Drop for Folders {
 #[test]
 fn only_its_own_side_is_there() {
     let folders = Folders::make("solver-files");
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo = from_cargo("CARGO_MANIFEST_DIR").join("../..");
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     for (side, own, other) in [
         ("lift", "/work/lift/src/a.rs", "c/pokeemerald/src/a.c"),

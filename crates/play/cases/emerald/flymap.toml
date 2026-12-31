@@ -1,0 +1,21 @@
+# Open the Fly map, move its cursor, and cancel: back to the party menu,
+# the start menu and the field.
+start = "fortree"
+before = ["flymap"]
+
+[[step]]
+keys = "right:4 wait:12 down:4 wait:12"
+expect = ["sRegionMap->cursorPosX == 14", "sRegionMap->cursorPosY == 3"]
+
+[[step]]
+keys = "b wait:120"
+expect = ["gMain.callback2 == CB2_UpdatePartyMenu"]
+
+[[step]]
+keys = "b wait:120"
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 4"]
+
+# The player can walk again.
+[[step]]
+keys = "b wait:20 down:32 wait:20"
+expect = ["gSaveBlock1Ptr->pos.y > 7"]
