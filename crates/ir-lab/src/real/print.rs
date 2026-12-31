@@ -1060,7 +1060,7 @@ impl<'a> Real<'a> {
         s.push_str(first);
         let mut b = String::new();
         let low = p.objs.iter().map(|o| -o.1).max().unwrap_or(0).max(0) as u32;
-        let n = self.frame.max(low + 3 & !3);
+        let n = self.frame.max((low + 3) & !3);
         if n > 0 {
             let _ = writeln!(s, "    let g = &mut g.stack({n:#x});");
         }

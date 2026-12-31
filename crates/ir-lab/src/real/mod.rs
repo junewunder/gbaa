@@ -64,7 +64,7 @@ fn frame(w: &World, k: u32) -> u32 {
             _ if h & 0xfe00 == 0xb400 => n += 4 * (h & 0x1ff).count_ones(),
             _ if h & 0xff80 == 0xb080 => n += 4 * (h & 0x7f),
             _ if h & 0xf800 == 0x4800 => {
-                c[(h >> 8 & 7) as usize] = w.rom_word((a + 4 & !3) + 4 * (h & 0xff));
+                c[(h >> 8 & 7) as usize] = w.rom_word(((a + 4) & !3) + 4 * (h & 0xff));
             }
             _ if h & 0xff87 == 0x4485 => {
                 n = n.wrapping_sub(c[(h >> 3 & 15) as usize].unwrap_or(0));
