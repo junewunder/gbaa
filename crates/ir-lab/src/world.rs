@@ -227,9 +227,7 @@ impl World {
         for (k, t) in &d.rets {
             if let Some(s) = w.sigs.get_mut(k) {
                 s.ret_ty = t.clone();
-                if t == "void" {
-                    s.ret = 0;
-                }
+                s.ret = if t == "void" { 0 } else { s.ret.max(1) };
             }
         }
         w

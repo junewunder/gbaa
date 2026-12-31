@@ -4,7 +4,9 @@ mod check;
 mod emit;
 mod facts;
 mod frame;
+mod edit;
 mod infer;
+mod lab;
 mod mem;
 mod native;
 mod print;
@@ -25,6 +27,9 @@ pub fn lower(w: &World, facts: &tree::Facts, k: u32) -> Result<value::Fun, Strin
     let mut f = build::build(w, k)?;
     let r = simp::Rules { w, narrow: Box::new(|f, v| facts.narrow(f, v)) };
     frame::resolve(w, &mut f, &r, &facts.sizes(k))?;
+    if edit::apply(&mut f, facts)? {
+        r.run(&mut f);
+    }
     r.induction(&mut f);
     match frame::holes(&f) {
         Some(h) => Err(h),
@@ -39,7 +44,7 @@ fn main() {
     let names = format!("{home}/.local/share/gbaa/names/pokeemerald.toml");
     let mut facts = tree::Facts::default();
     if a[0] != "bits"
-        && let Ok(s) = std::fs::read_to_string("out/lab/bits.txt")
+        && let Ok(s) = std::fs::read_to_string(if a.iter().any(|x| x == "--untyped") { "out/lab/bits.u.txt" } else { "out/lab/bits.txt" })
     {
         facts.bits = s
             .lines()
@@ -188,6 +193,7 @@ fn main() {
                 .collect();
             native::check(&w, &facts, &ps, base, runs);
         }
+        "loop" | "spots" | "dossier" => lab::main(w, facts, &a),
         "print" => {
             for n in a[1..].iter().filter(|x| !x.starts_with("--")) {
                 let k = w.find(n).expect("name");

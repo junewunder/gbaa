@@ -20,6 +20,8 @@ pub struct Doc {
     pub splits: BTreeMap<u32, Vec<usize>>,
     /// `rewrite F vN = op ..`: the text after the `=`.
     pub rewrites: BTreeMap<(u32, usize), String>,
+    /// A function's result where an argument is this constant.
+    pub cases: BTreeMap<(u32, usize, u32), String>,
 }
 
 fn num(s: &str) -> Result<i64, String> {
@@ -72,7 +74,7 @@ impl Doc {
         match w[0] {
             "struct" => {
                 need(3)?;
-                let n = w[1..w.len() - 1].join(" ");
+                let n = format!("struct {}", w[1..w.len() - 1].join(" ").trim_start_matches("struct "));
                 self.structs.insert(n.clone(), (num(w[w.len() - 1])? as u32, vec![]));
                 *open = Some(n);
             }
@@ -87,6 +89,11 @@ impl Doc {
             "ret" => {
                 need(3)?;
                 self.rets.insert(f(1)?, w[2..].join(" "));
+            }
+            // `case F ARG VALUE TYPE`
+            "case" => {
+                need(5)?;
+                self.cases.insert((f(1)?, v(2)?, num(w[3])? as u32), w[4..].join(" "));
             }
             "func" => {
                 need(3)?;
@@ -147,6 +154,11 @@ impl Doc {
         for (n, (size, fs)) in &self.structs {
             let _ = writeln!(s, "[types.\"{n}\"]\nkind = \"struct\"\nsize = {size}\nfields = [");
             for (o, t, f) in fs {
+                // `name:lo:n`: bits of the unit at `o`.
+                if let [f, lo, n] = f.split(':').collect::<Vec<_>>()[..] {
+                    let _ = writeln!(s, "  {{ name = \"{f}\", off = {o}, size = {}, type = \"{t}\", bits = [{lo}, {n}] }},", self.size(t).unwrap_or(4));
+                    continue;
+                }
                 let _ = writeln!(s, "  {{ name = \"{f}\", off = {o}, size = {}, type = \"{t}\" }},", self.size(t).unwrap_or(4));
             }
             s.push_str("]\n");
@@ -164,11 +176,76 @@ impl Doc {
         to.names.extend(self.names.clone());
         to.arity.extend(self.args.clone());
         to.splits.extend(self.splits.clone());
+        to.cases.extend(self.cases.clone());
         to.rewrites.extend(self.rewrites.clone());
     }
 
-    /// One fact a time, for a check of each: what it holds, by line.
     pub fn count(&self) -> usize {
-        self.structs.len() + self.globals.len() + self.params.len() + self.rets.len() + self.funcs.len() + self.locals.len() + self.values.len() + self.names.len() + self.args.len() + self.splits.len() + self.rewrites.len()
+        self.lines(&|_| String::new()).len()
+    }
+
+    /// Every fact by itself, as text.
+    pub fn lines(&self, name: &dyn Fn(u32) -> String) -> Vec<String> {
+        let mut o = vec![];
+        for (n, (size, fs)) in &self.structs {
+            let mut s = format!("struct {} {size}", n.trim_start_matches("struct "));
+            for (off, t, f) in fs {
+                let _ = write!(s, "\n  {off} {t} {f}");
+            }
+            o.push(s);
+        }
+        o.extend(self.globals.iter().map(|(a, (n, t))| format!("global {a:#x} {n} {t}")));
+        o.extend(self.params.iter().map(|((f, i), (n, t))| format!("param {} {i} {n} {t}", name(*f))));
+        o.extend(self.rets.iter().map(|(f, t)| format!("ret {} {t}", name(*f))));
+        o.extend(self.funcs.iter().map(|(f, n)| format!("func f_{f:08x} {n}")));
+        o.extend(self.locals.iter().map(|((f, i), (n, t))| format!("local {} {i} {n} {t}", name(*f))));
+        o.extend(self.values.iter().map(|((f, v), t)| format!("value {} v{v} {t}", name(*f))));
+        o.extend(self.names.iter().map(|((f, v), t)| format!("name {} v{v} {t}", name(*f))));
+        o.extend(self.args.iter().map(|((f, v), n)| format!("args {} v{v} {n}", name(*f))));
+        for (f, b) in &self.splits {
+            o.extend(b.iter().map(|b| format!("split {} b{b}", name(*f))));
+        }
+        o.extend(self.cases.iter().map(|((f, i, c), t)| format!("case {} {i} {c:#x} {t}", name(*f))));
+        o.extend(self.rewrites.iter().map(|((f, v), t)| format!("rewrite {} v{v} = {t}", name(*f))));
+        o
+    }
+
+    /// The functions a fact is about.
+    pub fn about(&self) -> std::collections::BTreeSet<u32> {
+        let k = self.params.keys().map(|k| k.0).chain(self.rets.keys().copied()).chain(self.funcs.keys().copied());
+        k.chain(self.locals.keys().map(|k| k.0))
+            .chain(self.values.keys().chain(self.names.keys()).chain(self.rewrites.keys()).map(|k| k.0))
+            .chain(self.args.keys().map(|k| k.0))
+            .chain(self.splits.keys().copied())
+            .chain(self.cases.keys().map(|k| k.0))
+            .collect()
+    }
+
+    /// This, with what `o` says where this says nothing.
+    pub fn over(mut self, o: &Doc) -> Doc {
+        fn put<K: Ord + Clone, T: Clone>(a: &mut BTreeMap<K, T>, b: &BTreeMap<K, T>) {
+            for (k, v) in b {
+                a.entry(k.clone()).or_insert(v.clone());
+            }
+        }
+        for (a, g) in &o.globals {
+            // Not one inside a global this has.
+            let inside = self.globals.range(..=*a).next_back().is_some_and(|(b, t)| a - b < self.size(&t.1).unwrap_or(1));
+            if !inside {
+                self.globals.insert(*a, g.clone());
+            }
+        }
+        put(&mut self.structs, &o.structs);
+        put(&mut self.params, &o.params);
+        put(&mut self.rets, &o.rets);
+        put(&mut self.funcs, &o.funcs);
+        put(&mut self.locals, &o.locals);
+        put(&mut self.values, &o.values);
+        put(&mut self.names, &o.names);
+        put(&mut self.args, &o.args);
+        put(&mut self.splits, &o.splits);
+        put(&mut self.cases, &o.cases);
+        put(&mut self.rewrites, &o.rewrites);
+        self
     }
 }

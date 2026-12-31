@@ -881,3 +881,10 @@ pub fn rust(w: &World, facts: &Facts, f: &Fun, p: &Prog, compile: Option<&BTreeM
     s.push_str("}\n");
     s
 }
+
+/// Which value each printed variable holds.
+pub fn table(w: &World, facts: &Facts, f: &Fun, p: &Prog) -> String {
+    let r = Printer::new(w, facts, f, p);
+    let vs = p.vars.iter().enumerate().filter(|(_, l)| !l.from.is_empty() && l.param.is_none());
+    vs.map(|(i, l)| format!("{} = {}", r.vars[i], l.from.iter().map(|v| format!("v{v}")).collect::<Vec<_>>().join("/"))).collect::<Vec<_>>().join(", ")
+}

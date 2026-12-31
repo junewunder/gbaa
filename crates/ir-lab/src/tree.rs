@@ -194,6 +194,8 @@ pub struct Facts {
     pub rewrites: BTreeMap<(u32, V), String>,
     /// How many arguments a call through this field or global passes.
     pub slot_args: BTreeMap<String, usize>,
+    /// A function's result's C type where an argument is this constant.
+    pub cases: BTreeMap<(u32, usize, u32), String>,
 }
 
 impl Facts {
@@ -392,7 +394,10 @@ impl<'a> Maker<'a> {
         }
         match &self.f.ops[v] {
             Op::Param(n) => self.pointee(&self.param_ty(self.f.key, *n)).and_then(known),
-            Op::Call(To::Fn(k), _) => self.pointee(&self.ret_ty(*k)).and_then(known),
+            Op::Call(To::Fn(k), args) => {
+                let case = args.iter().enumerate().find_map(|(i, &a)| self.facts.cases.get(&(*k, i, self.f.konst(a)?)));
+                case.and_then(|t| self.pointee(t)).or_else(|| self.pointee(&self.ret_ty(*k))).and_then(known)
+            }
             Op::Load(W::W, a) => match self.place(*a, Some((W::W, None))) {
                 Some(Place { ty: Ty::Ptr(t), .. }) => known(*t),
                 _ => None,
