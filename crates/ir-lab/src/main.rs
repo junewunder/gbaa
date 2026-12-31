@@ -29,6 +29,7 @@ mod shape;
 mod simp;
 mod spots;
 mod stack;
+mod trace;
 mod tree;
 mod value;
 mod world;
@@ -418,7 +419,8 @@ fn main() {
             }
         }
         "lie" => lab::lie(&w, &facts, a[1].parse().unwrap(), a[2].parse().unwrap()),
-        "loop" | "spots" | "dossier" => lab::main(w, facts, &a),
+        "trace" => trace::run(&w, a[1].parse().unwrap(), &a[2], &a[3]),
+        "loop" | "spots" | "dossier" | "dump" => lab::main(w, facts, &a),
         "print" => {
             for n in a[1..].iter().filter(|x| !x.starts_with("--")) {
                 let k = w.find(n).expect("name");

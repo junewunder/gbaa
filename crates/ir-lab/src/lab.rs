@@ -267,6 +267,24 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
                 }
             }
         }
+        // Every function as it prints with the facts of FILE (or none):
+        // `spots`' text, for a tool to cut up: `dump OUT [FACTS]`.
+        "dump" => {
+            let st;
+            let o = if let Some(p) = a.get(2).filter(|x| !x.starts_with("--")) {
+                let mut s = St::new(&w, &bits, read(&w, p));
+                s.settle(&w, true);
+                st = s;
+                &st.out()
+            } else {
+                &o0
+            };
+            let mut t = String::new();
+            for (k, o) in o {
+                t.push_str(&format!("@@ {k:08x}\n{}\n", o.text));
+            }
+            std::fs::write(&a[1], t).unwrap();
+        }
         // What an LLM reads: a folder with the group's programs, values and
         // spots.
         "dossier" => {
