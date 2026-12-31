@@ -17,13 +17,23 @@ pub fn maybe_bits(f: &Fun, narrow: &dyn Fn(&Fun, V) -> u32) -> Vec<u32> {
         for &v in &order {
             let g = |x: V| m[x];
             let k = |x: V| f.konst(x);
-            let full = |x: u32| if x == 0 { 0 } else { !0u32 >> x.leading_zeros() };
+            let full = |x: u32| {
+                if x == 0 {
+                    0
+                } else {
+                    !0u32 >> x.leading_zeros()
+                }
+            };
             let x = match &f.ops[v] {
                 Op::Const(c) => *c,
                 Op::Load(w, _) => w.mask(),
                 Op::Bits { v, lo, n, signed } => {
                     let b = g(*v) >> lo & mask(*n);
-                    if *signed && b >> (n - 1) & 1 != 0 { b | !mask(*n) } else { b }
+                    if *signed && b >> (n - 1) & 1 != 0 {
+                        b | !mask(*n)
+                    } else {
+                        b
+                    }
                 }
                 Op::Bin(o, a, b) => {
                     let (x, y) = (g(*a), g(*b));
@@ -92,7 +102,9 @@ pub fn fits_signed(f: &Fun, m: &[u32], v: V, n: u8, seen: &mut Vec<V>) -> bool {
             let s = *c as i32 as i64;
             (-(1i64 << (n - 1))..1i64 << (n - 1)).contains(&s)
         }
-        Op::Bits { n: k, signed: true, .. } => *k <= n,
+        Op::Bits {
+            n: k, signed: true, ..
+        } => *k <= n,
         Op::Undef(_) => true,
         Op::Phi(a) => {
             seen.push(v);
@@ -194,19 +206,41 @@ impl Rules<'_> {
                 users.entry(u).or_default().push(v);
             }
         }
-        let ends: BTreeSet<V> = f.live_blocks().flat_map(|b| f.blocks[b].term.uses()).collect();
-        let phis: Vec<V> = f.live_blocks().flat_map(|b| f.blocks[b].phis.clone()).collect();
+        let ends: BTreeSet<V> = f
+            .live_blocks()
+            .flat_map(|b| f.blocks[b].term.uses())
+            .collect();
+        let phis: Vec<V> = f
+            .live_blocks()
+            .flat_map(|b| f.blocks[b].phis.clone())
+            .collect();
         let mut changed = false;
         for p in phis {
-            let Op::Phi(args) = f.ops[p].clone() else { continue };
+            let Op::Phi(args) = f.ops[p].clone() else {
+                continue;
+            };
             let n = args.iter().find_map(|a| match f.ops[a.1] {
-                Op::Bits { lo: 0, n: n @ (8 | 16), signed: false, .. } => Some(n),
+                Op::Bits {
+                    lo: 0,
+                    n: n @ (8 | 16),
+                    signed: false,
+                    ..
+                } => Some(n),
                 _ => None,
             });
             let Some(n) = n else { continue };
             let arg = |v: V| match f.ops[v] {
                 Op::Const(c) => c < 1 << (n - 1),
-                Op::Bits { lo: 0, n: k, signed: false, .. } => k == n && !ends.contains(&v) && users.get(&v).is_none_or(|u| u.iter().all(|&u| u == p)),
+                Op::Bits {
+                    lo: 0,
+                    n: k,
+                    signed: false,
+                    ..
+                } => {
+                    k == n
+                        && !ends.contains(&v)
+                        && users.get(&v).is_none_or(|u| u.iter().all(|&u| u == p))
+                }
                 _ => false,
             };
             if ends.contains(&p) || !args.iter().all(|a| arg(a.1)) {
@@ -215,15 +249,34 @@ impl Rules<'_> {
             // Read only by its low bits, and somewhere with its sign.
             let mut signed = false;
             let mut low = |v: V, depth: u8| -> bool {
-                fn go(f: &Fun, users: &HashMap<V, Vec<V>>, ends: &BTreeSet<V>, v: V, n: u8, d: u8, signed: &mut bool) -> bool {
-                    users.get(&v).into_iter().flatten().all(|&u| match f.ops[u] {
-                        Op::Bits { lo: 0, n: k, signed: s, .. } if k <= n => {
-                            *signed |= s && k == n;
-                            true
-                        }
-                        Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, ..) if d < 4 => !ends.contains(&u) && go(f, users, ends, u, n, d + 1, signed),
-                        _ => false,
-                    })
+                fn go(
+                    f: &Fun,
+                    users: &HashMap<V, Vec<V>>,
+                    ends: &BTreeSet<V>,
+                    v: V,
+                    n: u8,
+                    d: u8,
+                    signed: &mut bool,
+                ) -> bool {
+                    users
+                        .get(&v)
+                        .into_iter()
+                        .flatten()
+                        .all(|&u| match f.ops[u] {
+                            Op::Bits {
+                                lo: 0,
+                                n: k,
+                                signed: s,
+                                ..
+                            } if k <= n => {
+                                *signed |= s && k == n;
+                                true
+                            }
+                            Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, ..) if d < 4 => {
+                                !ends.contains(&u) && go(f, users, ends, u, n, d + 1, signed)
+                            }
+                            _ => false,
+                        })
                 }
                 go(f, &users, &ends, v, n, depth, &mut signed)
             };
@@ -232,7 +285,12 @@ impl Rules<'_> {
             }
             for (i, a) in args.iter().enumerate() {
                 if let Op::Bits { v, .. } = f.ops[a.1] {
-                    let x = f.add(Op::Bits { v, lo: 0, n, signed: true });
+                    let x = f.add(Op::Bits {
+                        v,
+                        lo: 0,
+                        n,
+                        signed: true,
+                    });
                     if let Op::Phi(a) = &mut f.ops[p] {
                         a[i].1 = x;
                     }
@@ -252,13 +310,19 @@ impl Rules<'_> {
             let mut seen: HashMap<Op, V> = HashMap::new();
             let mut again = false;
             for v in 0..f.ops.len() {
-                if !live[v] || f.ops[v].is_effect() || matches!(f.ops[v], Op::Copy(_) | Op::Undef(_)) {
+                if !live[v]
+                    || f.ops[v].is_effect()
+                    || matches!(f.ops[v], Op::Copy(_) | Op::Undef(_))
+                {
                     continue;
                 }
                 // Phis of one block with the same arguments are one.
                 if let Some(&o) = seen.get(&f.ops[v]) {
                     if matches!(f.ops[v], Op::Phi(_)) {
-                        let same = f.blocks.iter().any(|b| b.phis.contains(&v) && b.phis.contains(&o));
+                        let same = f
+                            .blocks
+                            .iter()
+                            .any(|b| b.phis.contains(&v) && b.phis.contains(&o));
                         if !same {
                             continue;
                         }
@@ -320,7 +384,10 @@ impl Rules<'_> {
                 }
                 Op::Bin(o @ (And | Or), x, y) if is_bool(f, x) && is_bool(f, y) => {
                     let (x, y) = (f.add(Op::LNot(x)), f.add(Op::LNot(y)));
-                    return Some(("not of and/or", Op::Bin(if o == And { Or } else { And }, x, y)));
+                    return Some((
+                        "not of and/or",
+                        Op::Bin(if o == And { Or } else { And }, x, y),
+                    ));
                 }
                 Op::Bits { n: 1, .. } => {
                     let z = f.add(Op::Const(0));
@@ -336,8 +403,12 @@ impl Rules<'_> {
                     return Some(("same either way", Op::Copy(a)));
                 }
                 match (f.konst(a), f.konst(b)) {
-                    (Some(1), Some(0)) if is_bool(f, c) => return Some(("a truth value", Op::Copy(c))),
-                    (Some(0), Some(1)) if is_bool(f, c) => return Some(("a truth value", Op::LNot(c))),
+                    (Some(1), Some(0)) if is_bool(f, c) => {
+                        return Some(("a truth value", Op::Copy(c)));
+                    }
+                    (Some(0), Some(1)) if is_bool(f, c) => {
+                        return Some(("a truth value", Op::LNot(c)));
+                    }
                     _ => {}
                 }
             }
@@ -367,20 +438,37 @@ impl Rules<'_> {
                     return Some(("fold", Op::Const(0)));
                 }
             }
-            Op::ShCarry { kind, v: x, amt, .. } => {
+            Op::ShCarry {
+                kind, v: x, amt, ..
+            } => {
                 if let Some(c) = f.konst(amt).filter(|c| (1..32).contains(c)) {
                     let lo = if kind == 0 { 32 - c } else { c - 1 };
-                    return Some(("carry of a shift", Op::Bits { v: x, lo: lo as u8, n: 1, signed: false }));
+                    return Some((
+                        "carry of a shift",
+                        Op::Bits {
+                            v: x,
+                            lo: lo as u8,
+                            n: 1,
+                            signed: false,
+                        },
+                    ));
                 }
             }
-            Op::Bits { v: x, lo, n, signed } => return self.bits(f, m, x, lo, n, signed),
+            Op::Bits {
+                v: x,
+                lo,
+                n,
+                signed,
+            } => return self.bits(f, m, x, lo, n, signed),
             Op::Rel(r, a, b) => return self.rel(f, m, r, a, b),
             Op::Load(w, a) => {
                 // A constant ROM word the code reads is a constant.
                 if let Some(c) = f.konst(a) {
                     let c = c & !(w.bytes() - 1);
-                    if (0x0800_0000..0x0a00_0000).contains(&c) && self.w.ctx.disc.data.iter().any(|&(s, e)| s <= c && c < e)
-                        && w == W::W && let Some(x) = self.w.rom_word(c)
+                    if (0x0800_0000..0x0a00_0000).contains(&c)
+                        && self.w.ctx.disc.data.iter().any(|&(s, e)| s <= c && c < e)
+                        && w == W::W
+                        && let Some(x) = self.w.rom_word(c)
                     {
                         return Some(("literal pool", Op::Const(x)));
                     }
@@ -391,7 +479,10 @@ impl Rules<'_> {
                     && self.w.sigs.contains_key(&k)
                 {
                     let n = self.w.sigs[&k].params.len().min(args.len());
-                    return Some(("call of a known function", Op::Call(To::Fn(k), args[..n].to_vec())));
+                    return Some((
+                        "call of a known function",
+                        Op::Call(To::Fn(k), args[..n].to_vec()),
+                    ));
                 }
             }
             Op::Bin(o, a, b) => return self.bin(f, m, o, a, b),
@@ -409,12 +500,24 @@ impl Rules<'_> {
         }
     }
 
-    fn bits(&self, f: &mut Fun, m: &[u32], x: V, lo: u8, n: u8, signed: bool) -> Option<(&'static str, Op)> {
+    fn bits(
+        &self,
+        f: &mut Fun,
+        m: &[u32],
+        x: V,
+        lo: u8,
+        n: u8,
+        signed: bool,
+    ) -> Option<(&'static str, Op)> {
         use Bin::*;
         let g = |v: V| m.get(v).copied().unwrap_or(!0);
         if let Some(c) = f.konst(x) {
             let b = c >> lo & mask(n);
-            let b = if signed && b >> (n - 1) & 1 != 0 { b | !mask(n) } else { b };
+            let b = if signed && b >> (n - 1) & 1 != 0 {
+                b | !mask(n)
+            } else {
+                b
+            };
             return Some(("fold", Op::Const(b)));
         }
         if lo == 0 && n == 32 {
@@ -427,41 +530,96 @@ impl Rules<'_> {
             return Some(("already that narrow", Op::Copy(x)));
         }
         if signed && (g(x) >> lo) >> (n - 1) & 1 == 0 && lo as u32 + n as u32 == 32 {
-            return Some(("never negative", Op::Bits { v: x, lo, n, signed: false }));
+            return Some((
+                "never negative",
+                Op::Bits {
+                    v: x,
+                    lo,
+                    n,
+                    signed: false,
+                },
+            ));
         }
         if n == 1 && !signed && lo == 31 {
             let z = f.add(Op::Const(0));
             return Some(("sign bit", Op::Rel(Rel::Slt, x, z)));
         }
         match f.ops[x].clone() {
-            Op::Bits { v: y, lo: l2, n: n2, signed: s2 } => {
+            Op::Bits {
+                v: y,
+                lo: l2,
+                n: n2,
+                signed: s2,
+            } => {
                 if lo + n <= n2 {
-                    return Some(("bits of bits", Op::Bits { v: y, lo: l2 + lo, n, signed }));
+                    return Some((
+                        "bits of bits",
+                        Op::Bits {
+                            v: y,
+                            lo: l2 + lo,
+                            n,
+                            signed,
+                        },
+                    ));
                 }
                 if !s2 && !signed && lo < n2 {
-                    return Some(("bits of bits", Op::Bits { v: y, lo: l2 + lo, n: n2 - lo, signed }));
+                    return Some((
+                        "bits of bits",
+                        Op::Bits {
+                            v: y,
+                            lo: l2 + lo,
+                            n: n2 - lo,
+                            signed,
+                        },
+                    ));
                 }
             }
             Op::Bin(Shl, y, k) => {
                 if let Some(k) = f.konst(k).filter(|&k| k < 32) {
                     let k = k as u8;
                     if lo >= k {
-                        return Some(("bits of a shift", Op::Bits { v: y, lo: lo - k, n, signed }));
+                        return Some((
+                            "bits of a shift",
+                            Op::Bits {
+                                v: y,
+                                lo: lo - k,
+                                n,
+                                signed,
+                            },
+                        ));
                     }
                 }
             }
             Op::Bin(Shr, y, k) => {
                 if let Some(k) = f.konst(k).filter(|&k| k as u8 + lo + n <= 32) {
-                    return Some(("bits of a shift", Op::Bits { v: y, lo: lo + k as u8, n, signed }));
+                    return Some((
+                        "bits of a shift",
+                        Op::Bits {
+                            v: y,
+                            lo: lo + k as u8,
+                            n,
+                            signed,
+                        },
+                    ));
                 }
             }
             // What only the low bits of a sum need.
-            Op::Bin(o @ (Add | Sub | Mul | And | Or | Xor), a, b) if lo == 0 || matches!(o, And | Or | Xor) => {
+            Op::Bin(o @ (Add | Sub | Mul | And | Or | Xor), a, b)
+                if lo == 0 || matches!(o, And | Or | Xor) =>
+            {
                 let top = lo + n;
                 let (a2, b2) = (self.low(f, a, top), self.low(f, b, top));
                 if (a2, b2) != (a, b) {
                     let y = f.add(Op::Bin(o, a2, b2));
-                    return Some(("only the low bits matter", Op::Bits { v: y, lo, n, signed }));
+                    return Some((
+                        "only the low bits matter",
+                        Op::Bits {
+                            v: y,
+                            lo,
+                            n,
+                            signed,
+                        },
+                    ));
                 }
                 // `x + 0xff` of which only 8 bits matter is `x - 1`.
                 if let Some(c) = f.konst(b).filter(|_| o == Add) {
@@ -469,29 +627,71 @@ impl Rules<'_> {
                     if c2 != c {
                         let k = f.add(Op::Const(c2));
                         let y = f.add(Op::Bin(Add, a, k));
-                        return Some(("small constant", Op::Bits { v: y, lo, n, signed }));
+                        return Some((
+                            "small constant",
+                            Op::Bits {
+                                v: y,
+                                lo,
+                                n,
+                                signed,
+                            },
+                        ));
                     }
                 }
                 if let Some(c) = f.konst(b).filter(|_| matches!(o, And)) {
                     if c >> lo & mask(n) == mask(n) {
-                        return Some(("mask with no effect", Op::Bits { v: a, lo, n, signed }));
+                        return Some((
+                            "mask with no effect",
+                            Op::Bits {
+                                v: a,
+                                lo,
+                                n,
+                                signed,
+                            },
+                        ));
                     }
                 }
                 if let Some(c) = f.konst(b).filter(|_| matches!(o, Or | Xor)) {
                     if c >> lo & mask(n) == 0 {
-                        return Some(("bits it doesn't touch", Op::Bits { v: a, lo, n, signed }));
+                        return Some((
+                            "bits it doesn't touch",
+                            Op::Bits {
+                                v: a,
+                                lo,
+                                n,
+                                signed,
+                            },
+                        ));
                     }
                 }
             }
             // ((y << k) + C) >> k is y + (C >> k).
             Op::Bin(Add | Sub, _, _) if lo > 0 => {
                 if let Some(y) = self.unshift(f, x, lo) {
-                    return Some(("sum of shifted values", Op::Bits { v: y, lo: 0, n, signed }));
+                    return Some((
+                        "sum of shifted values",
+                        Op::Bits {
+                            v: y,
+                            lo: 0,
+                            n,
+                            signed,
+                        },
+                    ));
                 }
             }
             Op::Sel(c, a, b) if f.konst(a).is_some() && f.konst(b).is_some() => {
-                let a = f.add(Op::Bits { v: a, lo, n, signed });
-                let b = f.add(Op::Bits { v: b, lo, n, signed });
+                let a = f.add(Op::Bits {
+                    v: a,
+                    lo,
+                    n,
+                    signed,
+                });
+                let b = f.add(Op::Bits {
+                    v: b,
+                    lo,
+                    n,
+                    signed,
+                });
                 return Some(("bits of a choice", Op::Sel(c, a, b)));
             }
             _ => {}
@@ -539,7 +739,10 @@ impl Rules<'_> {
             return Some(("fold", Op::Const(eval_rel(r, x, y) as u32)));
         }
         if a == b {
-            return Some(("fold", Op::Const(matches!(r, Rel::Eq | Rel::Ule | Rel::Sle) as u32)));
+            return Some((
+                "fold",
+                Op::Const(matches!(r, Rel::Eq | Rel::Ule | Rel::Sle) as u32),
+            ));
         }
         let kb = f.konst(b);
         let ka = f.konst(a);
@@ -550,10 +753,17 @@ impl Rules<'_> {
         // turned to match C's usual `x > c` / `x < c`.
         if let (Rel::Ule | Rel::Sle, Some(c)) = (r, ka) {
             // c <= x is c-1 < x.
-            let ok = if r == Rel::Ule { c != 0 } else { c != 0x8000_0000 };
+            let ok = if r == Rel::Ule {
+                c != 0
+            } else {
+                c != 0x8000_0000
+            };
             if ok {
                 let k = f.add(Op::Const(c.wrapping_sub(1)));
-                return Some(("compare in one form", Op::Rel(if r == Rel::Ule { Rel::Ult } else { Rel::Slt }, k, b)));
+                return Some((
+                    "compare in one form",
+                    Op::Rel(if r == Rel::Ule { Rel::Ult } else { Rel::Slt }, k, b),
+                ));
             }
             return Some(("fold", Op::Const(1)));
         }
@@ -564,18 +774,26 @@ impl Rules<'_> {
                 let z = f.add(Op::Const(0));
                 return Some(("unsigned at zero", Op::Rel(Rel::Eq, a, z)));
             }
-            (Rel::Ult, _) if ka == Some(0) => return Some(("unsigned at zero", Op::Rel(Rel::Ne, b, a))),
+            (Rel::Ult, _) if ka == Some(0) => {
+                return Some(("unsigned at zero", Op::Rel(Rel::Ne, b, a)));
+            }
             _ => {}
         }
         // A bound past what the value can be.
         if let Some(c) = kb {
             let top = g(a);
             let nonneg = top >> 31 == 0;
-            let max = if top == 0 { 0 } else { !0u32 >> top.leading_zeros() };
+            let max = if top == 0 {
+                0
+            } else {
+                !0u32 >> top.leading_zeros()
+            };
             match r {
                 Rel::Eq if c & !top != 0 => return Some(("can't be equal", Op::Const(0))),
                 Rel::Ne if c & !top != 0 => return Some(("can't be equal", Op::Const(1))),
-                Rel::Slt if nonneg && c as i32 <= 0 => return Some(("never negative", Op::Const(0))),
+                Rel::Slt if nonneg && c as i32 <= 0 => {
+                    return Some(("never negative", Op::Const(0)));
+                }
                 Rel::Ule if max <= c => return Some(("always in range", Op::Const(1))),
                 Rel::Ult if max < c => return Some(("always in range", Op::Const(1))),
                 _ => {}
@@ -589,14 +807,19 @@ impl Rules<'_> {
             }
         }
         if matches!(r, Rel::Slt | Rel::Sle) && g(a) >> 31 == 0 && g(b) >> 31 == 0 {
-            return Some(("never negative", Op::Rel(if r == Rel::Slt { Rel::Ult } else { Rel::Ule }, a, b)));
+            return Some((
+                "never negative",
+                Op::Rel(if r == Rel::Slt { Rel::Ult } else { Rel::Ule }, a, b),
+            ));
         }
         let c = kb;
         match f.ops[a].clone() {
             Op::Bin(Sub, x, y) if c == Some(0) && matches!(r, Rel::Eq | Rel::Ne) => {
                 return Some(("compare", Op::Rel(r, x, y)));
             }
-            Op::Bin(Add, x, y) if matches!(r, Rel::Eq | Rel::Ne) && f.konst(y).is_some() && c.is_some() => {
+            Op::Bin(Add, x, y)
+                if matches!(r, Rel::Eq | Rel::Ne) && f.konst(y).is_some() && c.is_some() =>
+            {
                 let k = f.add(Op::Const(c.unwrap().wrapping_sub(f.konst(y).unwrap())));
                 return Some(("compare", Op::Rel(r, x, k)));
             }
@@ -609,7 +832,8 @@ impl Rules<'_> {
             // (x | -x) and its sign: x != 0.
             Op::Bin(Or, x, y) if r == Rel::Slt && c == Some(0) => {
                 let neg = |a: V, b: V| {
-                    matches!(f.ops[a], Op::Neg(z) if z == b) || matches!(f.ops[a], Op::Bin(Sub, z, w) if w == b && f.konst(z) == Some(0))
+                    matches!(f.ops[a], Op::Neg(z) if z == b)
+                        || matches!(f.ops[a], Op::Bin(Sub, z, w) if w == b && f.konst(z) == Some(0))
                 };
                 if neg(x, y) {
                     return Some(("x | -x", Op::Rel(Rel::Ne, y, b)));
@@ -624,15 +848,29 @@ impl Rules<'_> {
                     let signed = matches!(r, Rel::Slt | Rel::Sle);
                     let other = match (c, f.ops[b].clone()) {
                         (Some(c), _) if c & mask(k as u8) == 0 => {
-                            Some(f.add(Op::Const(if signed { ((c as i32) >> k) as u32 } else { c >> k })))
+                            Some(f.add(Op::Const(if signed {
+                                ((c as i32) >> k) as u32
+                            } else {
+                                c >> k
+                            })))
                         }
                         (_, Op::Bin(Shl, y, k2)) if f.konst(k2) == Some(k) => {
-                            Some(f.add(Op::Bits { v: y, lo: 0, n, signed }))
+                            Some(f.add(Op::Bits {
+                                v: y,
+                                lo: 0,
+                                n,
+                                signed,
+                            }))
                         }
                         _ => None,
                     };
                     if let Some(o) = other {
-                        let x = f.add(Op::Bits { v: x, lo: 0, n, signed });
+                        let x = f.add(Op::Bits {
+                            v: x,
+                            lo: 0,
+                            n,
+                            signed,
+                        });
                         return Some(("compare of shifted values", Op::Rel(r, x, o)));
                     }
                 }
@@ -648,7 +886,12 @@ impl Rules<'_> {
                             && !matches!(f.ops[a], Op::Const(_))
                             && shifted(f, a, k)
                         {
-                            let x = f.add(Op::Bits { v: y, lo: 0, n: 32 - k, signed: false });
+                            let x = f.add(Op::Bits {
+                                v: y,
+                                lo: 0,
+                                n: 32 - k,
+                                signed: false,
+                            });
                             let d = f.add(Op::Const(c >> k));
                             return Some(("compare of shifted values", Op::Rel(r, x, d)));
                         }
@@ -662,10 +905,23 @@ impl Rules<'_> {
             for k in [24u8, 16] {
                 let signed = matches!(r, Rel::Slt | Rel::Sle);
                 let low = c & mask(k);
-                if (low == 0 || low == mask(k) && matches!(r, Rel::Ult | Rel::Slt)) && shifted(f, b, k) {
-                    let Some(y) = self.unshift(f, b, k) else { continue };
-                    let x = f.add(Op::Bits { v: y, lo: 0, n: 32 - k, signed });
-                    let d = f.add(Op::Const(if signed { ((c as i32) >> k) as u32 } else { c >> k }));
+                if (low == 0 || low == mask(k) && matches!(r, Rel::Ult | Rel::Slt))
+                    && shifted(f, b, k)
+                {
+                    let Some(y) = self.unshift(f, b, k) else {
+                        continue;
+                    };
+                    let x = f.add(Op::Bits {
+                        v: y,
+                        lo: 0,
+                        n: 32 - k,
+                        signed,
+                    });
+                    let d = f.add(Op::Const(if signed {
+                        ((c as i32) >> k) as u32
+                    } else {
+                        c >> k
+                    }));
                     return Some(("compare of shifted values", Op::Rel(r, d, x)));
                 }
             }
@@ -684,7 +940,9 @@ impl Rules<'_> {
         }
         let fc = |f: &mut Fun, c: u32| f.add(Op::Const(c));
         match (o, kb) {
-            (Add | Sub | Or | Xor | Shl | Shr | Sar | Ror, Some(0)) => return Some(("no effect", Op::Copy(a))),
+            (Add | Sub | Or | Xor | Shl | Shr | Sar | Ror, Some(0)) => {
+                return Some(("no effect", Op::Copy(a)));
+            }
             (And | Mul, Some(0)) => return Some(("fold", Op::Const(0))),
             (And, Some(c)) if g(a) & !c == 0 => return Some(("mask with no effect", Op::Copy(a))),
             (Mul | SDiv | UDiv, Some(1)) => return Some(("no effect", Op::Copy(a))),
@@ -699,7 +957,12 @@ impl Rules<'_> {
         }
         // `ldrsh` of an odd address shifts the byte down.
         if o == Sar
-            && let Op::Bits { v: l, lo: 0, signed: true, .. } = f.ops[a]
+            && let Op::Bits {
+                v: l,
+                lo: 0,
+                signed: true,
+                ..
+            } = f.ops[a]
             && let Op::Load(W::H, addr) = f.ops[l]
             && let Op::Bin(Shl, x, k) = f.ops[b]
             && f.konst(k) == Some(3)
@@ -738,15 +1001,23 @@ impl Rules<'_> {
         }
         match (o, f.ops[a].clone(), f.ops[b].clone()) {
             (Add, Op::Sp(x), Op::Const(c)) => return Some(("stack address", Op::Sp(x + c as i32))),
-            (Add | Or | Xor | And, Op::Bin(o2, x, k), Op::Const(c)) if o2 == o && f.konst(k).is_some() => {
+            (Add | Or | Xor | And, Op::Bin(o2, x, k), Op::Const(c))
+                if o2 == o && f.konst(k).is_some() =>
+            {
                 if let Some(k) = f.konst(k) {
                     let k = fc(f, eval_bin(o, k, c).unwrap());
                     return Some(("constants together", Op::Bin(o, x, k)));
                 }
             }
             // An array on the stack: its start is the constant's.
-            (Add, Op::Bin(Add, x, y), Op::Const(c)) if matches!(f.ops[x], Op::Sp(_)) || matches!(f.ops[y], Op::Sp(_)) => {
-                let (s, i) = if matches!(f.ops[x], Op::Sp(_)) { (x, y) } else { (y, x) };
+            (Add, Op::Bin(Add, x, y), Op::Const(c))
+                if matches!(f.ops[x], Op::Sp(_)) || matches!(f.ops[y], Op::Sp(_)) =>
+            {
+                let (s, i) = if matches!(f.ops[x], Op::Sp(_)) {
+                    (x, y)
+                } else {
+                    (y, x)
+                };
                 let Op::Sp(o) = f.ops[s] else { unreachable!() };
                 let s = f.add(Op::Sp(o + c as i32));
                 return Some(("stack address", Op::Bin(Add, s, i)));
@@ -789,7 +1060,11 @@ impl Rules<'_> {
             }
             (Mul, Op::Bin(Mul | Shl, x, k), Op::Const(c)) if f.konst(k).is_some() => {
                 let k = f.konst(k).unwrap();
-                let k = if matches!(f.ops[a], Op::Bin(Shl, ..)) { 1u32 << (k & 31) } else { k };
+                let k = if matches!(f.ops[a], Op::Bin(Shl, ..)) {
+                    1u32 << (k & 31)
+                } else {
+                    k
+                };
                 let k = fc(f, k.wrapping_mul(c));
                 return Some(("multiply by a constant", Op::Bin(Mul, x, k)));
             }
@@ -797,7 +1072,11 @@ impl Rules<'_> {
                 let (x, p) = times(f, a);
                 let (y, q) = times(f, b);
                 if x == y {
-                    let k = if o == Add { p.wrapping_add(q) } else { p.wrapping_sub(q) };
+                    let k = if o == Add {
+                        p.wrapping_add(q)
+                    } else {
+                        p.wrapping_sub(q)
+                    };
                     let k = fc(f, k);
                     return Some(("multiply by a constant", Op::Bin(Mul, x, k)));
                 }
@@ -818,23 +1097,71 @@ impl Rules<'_> {
                 if let Some(k) = f.konst(k).filter(|&k| k > 0 && k < 32 && c < 32) {
                     let signed = o == Sar;
                     if c >= k {
-                        return Some(("shift pair", Op::Bits { v: x, lo: (c - k) as u8, n: (32 - c) as u8, signed }));
+                        return Some((
+                            "shift pair",
+                            Op::Bits {
+                                v: x,
+                                lo: (c - k) as u8,
+                                n: (32 - c) as u8,
+                                signed,
+                            },
+                        ));
                     }
-                    let y = f.add(Op::Bits { v: x, lo: 0, n: (32 - k) as u8, signed });
+                    let y = f.add(Op::Bits {
+                        v: x,
+                        lo: 0,
+                        n: (32 - k) as u8,
+                        signed,
+                    });
                     let k = fc(f, k - c);
                     return Some(("shift pair", Op::Bin(Shl, y, k)));
                 }
             }
             (Shr, _, Op::Const(c)) if (1..32).contains(&c) && shifted(f, a, 16) && c >= 16 => {
-                return Some(("shift pair", Op::Bits { v: a, lo: c as u8, n: (32 - c) as u8, signed: false }));
+                return Some((
+                    "shift pair",
+                    Op::Bits {
+                        v: a,
+                        lo: c as u8,
+                        n: (32 - c) as u8,
+                        signed: false,
+                    },
+                ));
             }
             (Sar, _, Op::Const(c)) if (1..32).contains(&c) && shifted(f, a, 16) && c >= 16 => {
-                return Some(("shift pair", Op::Bits { v: a, lo: c as u8, n: (32 - c) as u8, signed: true }));
+                return Some((
+                    "shift pair",
+                    Op::Bits {
+                        v: a,
+                        lo: c as u8,
+                        n: (32 - c) as u8,
+                        signed: true,
+                    },
+                ));
             }
-            (Shr, Op::Bits { v: x, lo, n, signed: false }, Op::Const(c)) if (c as u8) < n => {
-                return Some(("shift pair", Op::Bits { v: x, lo: lo + c as u8, n: n - c as u8, signed: false }));
+            (
+                Shr,
+                Op::Bits {
+                    v: x,
+                    lo,
+                    n,
+                    signed: false,
+                },
+                Op::Const(c),
+            ) if (c as u8) < n => {
+                return Some((
+                    "shift pair",
+                    Op::Bits {
+                        v: x,
+                        lo: lo + c as u8,
+                        n: n - c as u8,
+                        signed: false,
+                    },
+                ));
             }
-            (Sar, _, Op::Const(_)) if g(a) >> 31 == 0 && f.divided(a).is_none() => return Some(("never negative", Op::Bin(Shr, a, b))),
+            (Sar, _, Op::Const(_)) if g(a) >> 31 == 0 && f.divided(a).is_none() => {
+                return Some(("never negative", Op::Bin(Shr, a, b)));
+            }
             // Signed division by a power of two rounds towards zero.
             (Sar, _, Op::Const(c)) if (1..31).contains(&c) => {
                 if let Some(x) = f.rounded(a, mask(c as u8)) {
@@ -847,9 +1174,27 @@ impl Rules<'_> {
                 match f.ops[a].clone() {
                     Op::Bin(Shr, x, k) if f.konst(k).is_some_and(|k| k as u8 + n <= 32) => {
                         let lo = f.konst(k).unwrap() as u8;
-                        return Some(("shift and mask", Op::Bits { v: x, lo, n, signed: false }));
+                        return Some((
+                            "shift and mask",
+                            Op::Bits {
+                                v: x,
+                                lo,
+                                n,
+                                signed: false,
+                            },
+                        ));
                     }
-                    _ => return Some(("low bits", Op::Bits { v: a, lo: 0, n, signed: false })),
+                    _ => {
+                        return Some((
+                            "low bits",
+                            Op::Bits {
+                                v: a,
+                                lo: 0,
+                                n,
+                                signed: false,
+                            },
+                        ));
+                    }
                 }
             }
             (And, Op::Bits { v: x, lo: 0, n, .. }, Op::Const(c)) if c & !mask(n) == 0 => {
@@ -859,7 +1204,10 @@ impl Rules<'_> {
                 return Some(("a truth value", Op::LNot(a)));
             }
             // `(x << 16) + 0x10000` is `(x + 1) << 16`.
-            (Add, Op::Bin(Shl, x, k), Op::Const(c)) if f.konst(k).is_some_and(|k| k > 7 && k < 32 && c & mask(k as u8) == 0) => {
+            (Add, Op::Bin(Shl, x, k), Op::Const(c))
+                if f.konst(k)
+                    .is_some_and(|k| k > 7 && k < 32 && c & mask(k as u8) == 0) =>
+            {
                 let n = f.konst(k).unwrap();
                 let c = fc(f, ((c as i32) >> n) as u32);
                 let s = f.add(Op::Bin(Add, x, c));
@@ -868,21 +1216,27 @@ impl Rules<'_> {
             // Flags put back together: N xor V is less-than, and so on.
             (Xor, _, _) => {
                 for (p, q) in [(a, b), (b, a)] {
-                    if let (Op::Rel(Rel::Slt, d, z), Op::Over(x, ny, c)) = (f.ops[p].clone(), f.ops[q].clone())
+                    if let (Op::Rel(Rel::Slt, d, z), Op::Over(x, ny, c)) =
+                        (f.ops[p].clone(), f.ops[q].clone())
                         && f.konst(z) == Some(0)
                         && f.konst(c) == Some(1)
                     {
                         let y = self.unnot(f, ny);
                         let is_diff = match f.ops[d].clone() {
                             Op::Bin(Sub, x2, y2) => x2 == x && same(f, y2, y),
-                            Op::Bin(Add, x2, k) => x2 == x && f.konst(y).is_some_and(|y| f.konst(k) == Some(y.wrapping_neg())),
+                            Op::Bin(Add, x2, k) => {
+                                x2 == x
+                                    && f.konst(y)
+                                        .is_some_and(|y| f.konst(k) == Some(y.wrapping_neg()))
+                            }
                             _ => false,
                         } || linear(f, &[(d, 1)]) == linear(f, &[(x, 1), (y, -1)]);
                         if is_diff {
                             return Some(("signed compare", Op::Rel(Rel::Slt, x, y)));
                         }
                         if let (Some(x), Op::Bin(Sub, p, q)) = (f.konst(x), f.ops[d].clone())
-                            && f.konst(p) == Some(x) && same(f, q, y)
+                            && f.konst(p) == Some(x)
+                            && same(f, q, y)
                         {
                             return Some(("signed compare", Op::Rel(Rel::Slt, p, q)));
                         }
@@ -914,8 +1268,11 @@ impl Rules<'_> {
                     }
                     // `c < x` with `x != c+1` and the like fold on the
                     // constant: c1 < x && x != c1+1  =>  c1+1 < x.
-                    if r2 == Rel::Ne && let (Some(c), Some(d)) = (f.konst(x), f.konst(q))
-                        && y == p && d == c.wrapping_add(1) && matches!(r1, Rel::Ult | Rel::Slt)
+                    if r2 == Rel::Ne
+                        && let (Some(c), Some(d)) = (f.konst(x), f.konst(q))
+                        && y == p
+                        && d == c.wrapping_add(1)
+                        && matches!(r1, Rel::Ult | Rel::Slt)
                     {
                         return Some(("less than", Op::Rel(r1, q, y)));
                     }
@@ -982,10 +1339,18 @@ impl Rules<'_> {
         // The range check before a switch: its way out is the default.
         let preds = f.preds();
         for b in f.live_blocks().collect::<Vec<_>>() {
-            let Term::Br(c, x, y) = f.blocks[b].term.clone() else { continue };
+            let Term::Br(c, x, y) = f.blocks[b].term.clone() else {
+                continue;
+            };
             for (sw, out, taken) in [(x, y, true), (y, x, false)] {
-                let Term::Switch(v, cases, None) = f.blocks[sw].term.clone() else { continue };
-                if preds[sw].len() != 1 || !f.blocks[sw].effs.is_empty() || !f.blocks[sw].phis.is_empty() || !cases.iter().all(|c| c.0 < 0x1000) {
+                let Term::Switch(v, cases, None) = f.blocks[sw].term.clone() else {
+                    continue;
+                };
+                if preds[sw].len() != 1
+                    || !f.blocks[sw].effs.is_empty()
+                    || !f.blocks[sw].phis.is_empty()
+                    || !cases.iter().all(|c| c.0 < 0x1000)
+                {
                     continue;
                 }
                 // In range: v < n or v <= n, where the cases are 0..n.
@@ -1002,7 +1367,9 @@ impl Rules<'_> {
                 }
                 // The targets' phis come from this block now.
                 let ts: BTreeSet<usize> = cases.iter().map(|c| c.1).chain([out]).collect();
-                if ts.iter().any(|&t| preds[t].contains(&b) && preds[t].contains(&sw) && !f.blocks[t].phis.is_empty()) {
+                if ts.iter().any(|&t| {
+                    preds[t].contains(&b) && preds[t].contains(&sw) && !f.blocks[t].phis.is_empty()
+                }) {
                     continue;
                 }
                 for &t in &ts {
@@ -1050,8 +1417,15 @@ impl Rules<'_> {
         }
         // An empty block that only jumps on.
         for t in f.live_blocks().collect::<Vec<_>>() {
-            let Term::Jump(s) = f.blocks[t].term else { continue };
-            if t == 0 || s == t || f.blocks[t].dead || !f.blocks[t].effs.is_empty() || !f.blocks[t].phis.is_empty() {
+            let Term::Jump(s) = f.blocks[t].term else {
+                continue;
+            };
+            if t == 0
+                || s == t
+                || f.blocks[t].dead
+                || !f.blocks[t].effs.is_empty()
+                || !f.blocks[t].phis.is_empty()
+            {
                 continue;
             }
             let preds = f.preds();
@@ -1064,7 +1438,9 @@ impl Rules<'_> {
             }
             for p in f.blocks[s].phis.clone() {
                 if let Op::Phi(a) = &mut f.ops[p] {
-                    let Some(i) = a.iter().position(|x| x.0 == t) else { continue };
+                    let Some(i) = a.iter().position(|x| x.0 == t) else {
+                        continue;
+                    };
                     let v = a.remove(i).1;
                     for &q in &preds[t] {
                         if !a.contains(&(q, v)) {
@@ -1099,7 +1475,12 @@ impl Rules<'_> {
             for (i, j) in [(0, 1), (1, 0)] {
                 let next = a[j].1;
                 let (sum, n) = match f.ops[next] {
-                    Op::Bits { v, lo: 0, n, signed: false } => (v, n),
+                    Op::Bits {
+                        v,
+                        lo: 0,
+                        n,
+                        signed: false,
+                    } => (v, n),
                     _ => (next, 32),
                 };
                 if let Op::Bin(Bin::Add, x, k) = f.ops[sum]
@@ -1113,31 +1494,48 @@ impl Rules<'_> {
         };
         for b in f.live_blocks().collect::<Vec<_>>() {
             let phis = f.blocks[b].phis.clone();
-            let steps: Vec<_> = phis.iter().filter_map(|&p| Some((p, step(f, p)?))).collect();
+            let steps: Vec<_> = phis
+                .iter()
+                .filter_map(|&p| Some((p, step(f, p)?)))
+                .collect();
             let counter = steps.iter().find(|(i, (init, d, n, next, latch))| {
-                let Some(c0) = f.konst(*init) else { return false };
+                let Some(c0) = f.konst(*init) else {
+                    return false;
+                };
                 if !(1..=4).contains(d) || c0 > 0xffff {
                     return false;
                 }
                 // One that wraps before 32 bits: only where the loop goes on
                 // below a bound it can't step over.
-                *n == 32 || match f.blocks[*latch].term {
-                    Term::Br(c, t, _) if t == b => match f.ops[c] {
-                        Op::Rel(Rel::Ult | Rel::Ule | Rel::Slt | Rel::Sle, x, k) => {
-                            x == *next && f.konst(k).is_some_and(|k| k as u64 + (*d as u64) < 1 << n)
-                                || x == *i && f.konst(k).is_some_and(|k| k as u64 + 2 * (*d as u64) < 1 << n)
-                        }
+                *n == 32
+                    || match f.blocks[*latch].term {
+                        Term::Br(c, t, _) if t == b => match f.ops[c] {
+                            Op::Rel(Rel::Ult | Rel::Ule | Rel::Slt | Rel::Sle, x, k) => {
+                                x == *next
+                                    && f.konst(k).is_some_and(|k| k as u64 + (*d as u64) < 1 << n)
+                                    || x == *i
+                                        && f.konst(k)
+                                            .is_some_and(|k| k as u64 + 2 * (*d as u64) < 1 << n)
+                            }
+                            _ => false,
+                        },
                         _ => false,
-                    },
-                    _ => false,
-                }
+                    }
             });
-            let Some(&(i, (i0, d, ..))) = counter else { continue };
+            let Some(&(i, (i0, d, ..))) = counter else {
+                continue;
+            };
             let i0 = f.konst(i0).unwrap();
             for &(p, (p0, c, n, ..)) in &steps {
                 // The start mustn't change in the loop: a constant, or a
                 // value from before it (its own block isn't in the loop's).
-                if p == i || n != 32 || c % d != 0 || c as i32 <= 0 || (d != 1 && c < d) || m[p] == 0 {
+                if p == i
+                    || n != 32
+                    || c % d != 0
+                    || c as i32 <= 0
+                    || (d != 1 && c < d)
+                    || m[p] == 0
+                {
                     continue;
                 }
                 if c == d && f.konst(p0).is_some_and(|c| c < 0x10000) {
@@ -1157,15 +1555,23 @@ impl Rules<'_> {
 
     /// A jump through a table: the index and each case's block.
     fn table(&self, f: &Fun, v: V, cases: &[(u32, usize)]) -> Option<Term> {
-        let Op::Load(W::W, addr) = f.ops[v] else { return None };
-        let Op::Bin(Bin::Add, x, base) = f.ops[addr] else { return None };
-        let (Op::Bin(Bin::Shl, i, k), Some(base)) = (f.ops[x].clone(), f.konst(base)) else { return None };
+        let Op::Load(W::W, addr) = f.ops[v] else {
+            return None;
+        };
+        let Op::Bin(Bin::Add, x, base) = f.ops[addr] else {
+            return None;
+        };
+        let (Op::Bin(Bin::Shl, i, k), Some(base)) = (f.ops[x].clone(), f.konst(base)) else {
+            return None;
+        };
         if f.konst(k) != Some(2) {
             return None;
         }
         let mut out: Vec<(u32, usize)> = Vec::new();
         for n in 0..1024 {
-            let Some(t) = self.w.rom_word(base + 4 * n) else { break };
+            let Some(t) = self.w.rom_word(base + 4 * n) else {
+                break;
+            };
             // The base may be before the table: the first case isn't 0.
             let Some(c) = cases.iter().find(|c| c.0 & !1 == t & !1) else {
                 match out.len() {
@@ -1236,7 +1642,9 @@ fn linear(f: &Fun, of: &[(V, i32)]) -> (std::collections::BTreeMap<V, i32>, u32)
 fn times(f: &Fun, v: V) -> (V, u32) {
     match f.ops[v] {
         Op::Bin(Bin::Mul, x, k) if f.konst(k).is_some() => (x, f.konst(k).unwrap()),
-        Op::Bin(Bin::Shl, x, k) if f.konst(k).is_some_and(|k| k < 32) => (x, 1 << f.konst(k).unwrap()),
+        Op::Bin(Bin::Shl, x, k) if f.konst(k).is_some_and(|k| k < 32) => {
+            (x, 1 << f.konst(k).unwrap())
+        }
         _ => (v, 1),
     }
 }

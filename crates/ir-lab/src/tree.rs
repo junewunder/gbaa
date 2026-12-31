@@ -201,7 +201,10 @@ pub struct Facts {
 impl Facts {
     /// The stack objects of `k` whose size is given.
     pub fn sizes(&self, k: u32) -> BTreeMap<i32, u32> {
-        self.objs.range((k, i32::MIN)..=(k, i32::MAX)).map(|(k, v)| (k.1, v.0)).collect()
+        self.objs
+            .range((k, i32::MIN)..=(k, i32::MAX))
+            .map(|(k, v)| (k.1, v.0))
+            .collect()
     }
     pub fn narrow(&self, f: &Fun, v: V) -> u32 {
         match &f.ops[v] {
@@ -271,14 +274,23 @@ impl<'a> Maker<'a> {
         if let Some(t) = self.facts.params.get(&(k, n)) {
             return t.clone();
         }
-        self.w.sigs.get(&k).and_then(|s| s.params.get(n)).map(|p| p.ty.clone()).unwrap_or_default()
+        self.w
+            .sigs
+            .get(&k)
+            .and_then(|s| s.params.get(n))
+            .map(|p| p.ty.clone())
+            .unwrap_or_default()
     }
 
     pub fn ret_ty(&self, k: u32) -> String {
         if let Some(t) = self.facts.rets.get(&k) {
             return t.clone();
         }
-        self.w.sigs.get(&k).map(|s| s.ret_ty.clone()).unwrap_or_default()
+        self.w
+            .sigs
+            .get(&k)
+            .map(|s| s.ret_ty.clone())
+            .unwrap_or_default()
     }
 
     /// The type of a stack object: what the calls it is passed to take, or
@@ -299,7 +311,11 @@ impl<'a> Maker<'a> {
             {
                 let s = types.size(&t);
                 if s > 0 && o.size % s == 0 {
-                    best = Some(if o.size == s { t } else { Ty::Array(Box::new(t), o.size / s) });
+                    best = Some(if o.size == s {
+                        t
+                    } else {
+                        Ty::Array(Box::new(t), o.size / s)
+                    });
                 }
             }
         }
@@ -316,35 +332,69 @@ impl<'a> Maker<'a> {
                 _ => continue,
             };
             let at = self.sum(a);
-            if at.sp.is_some_and(|s| (o.off..o.off + o.size as i32).contains(&s)) {
+            if at
+                .sp
+                .is_some_and(|s| (o.off..o.off + o.size as i32).contains(&s))
+            {
                 ws.insert(w);
                 inner |= at.sp != Some(o.off) || at.c != 0 || !at.terms.is_empty();
             }
         }
         // One thing, read and written at its start: the widest use.
-        if !inner && let Some(w) = ws.iter().next_back() && w.bytes() == o.size.min(4) {
+        if !inner
+            && let Some(w) = ws.iter().next_back()
+            && w.bytes() == o.size.min(4)
+        {
             ws = BTreeSet::from([*w]);
         }
         for op in &self.f.ops {
-            if let Op::Bits { v, lo: 0, signed: true, .. } = op
+            if let Op::Bits {
+                v,
+                lo: 0,
+                signed: true,
+                ..
+            } = op
                 && let Op::Load(_, a) = self.f.ops[*v]
-                && self.sum(a).sp.is_some_and(|s| (o.off..o.off + o.size as i32).contains(&s))
+                && self
+                    .sum(a)
+                    .sp
+                    .is_some_and(|s| (o.off..o.off + o.size as i32).contains(&s))
             {
                 signed = true;
             }
         }
         let e = match ws.into_iter().next() {
-            Some(W::B) => if signed { Ty::I8 } else { Ty::U8 },
-            Some(W::H) => if signed { Ty::I16 } else { Ty::U16 },
+            Some(W::B) => {
+                if signed {
+                    Ty::I8
+                } else {
+                    Ty::U8
+                }
+            }
+            Some(W::H) => {
+                if signed {
+                    Ty::I16
+                } else {
+                    Ty::U16
+                }
+            }
             Some(W::W) => Ty::U32,
             None => Ty::U8,
         };
         let s = types.size(&e);
-        if o.size == s { e } else { Ty::Array(Box::new(e), o.size.div_ceil(s)) }
+        if o.size == s {
+            e
+        } else {
+            Ty::Array(Box::new(e), o.size.div_ceil(s))
+        }
     }
 
     fn sum(&self, v: V) -> Sum {
-        let mut s = Sum { terms: vec![], c: 0, sp: None };
+        let mut s = Sum {
+            terms: vec![],
+            c: 0,
+            sp: None,
+        };
         self.sum_into(v, 1, &mut s, 0);
         s
     }
@@ -362,10 +412,14 @@ impl<'a> Maker<'a> {
                 self.sum_into(a, k, s, depth + 1);
                 self.sum_into(b, k, s, depth + 1);
             }
-            Op::Bin(Bin::Shl, a, b) if f.konst(b).is_some_and(|b| b < 16) && !self.var.contains_key(&v) => {
+            Op::Bin(Bin::Shl, a, b)
+                if f.konst(b).is_some_and(|b| b < 16) && !self.var.contains_key(&v) =>
+            {
                 self.sum_into(a, k.wrapping_mul(1 << f.konst(b).unwrap()), s, depth + 1)
             }
-            Op::Bin(Bin::Mul, a, b) if f.konst(b).is_some_and(|b| b < 1 << 20) && !self.var.contains_key(&v) => {
+            Op::Bin(Bin::Mul, a, b)
+                if f.konst(b).is_some_and(|b| b < 1 << 20) && !self.var.contains_key(&v) =>
+            {
                 self.sum_into(a, k.wrapping_mul(f.konst(b).unwrap()), s, depth + 1)
             }
             _ => match s.terms.iter_mut().find(|t| t.0 == v) {
@@ -395,8 +449,13 @@ impl<'a> Maker<'a> {
         match &self.f.ops[v] {
             Op::Param(n) => self.pointee(&self.param_ty(self.f.key, *n)).and_then(known),
             Op::Call(To::Fn(k), args) => {
-                let case = args.iter().enumerate().find_map(|(i, &a)| self.facts.cases.get(&(*k, i, self.f.konst(a)?)));
-                case.and_then(|t| self.pointee(t)).or_else(|| self.pointee(&self.ret_ty(*k))).and_then(known)
+                let case = args
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, &a)| self.facts.cases.get(&(*k, i, self.f.konst(a)?)));
+                case.and_then(|t| self.pointee(t))
+                    .or_else(|| self.pointee(&self.ret_ty(*k)))
+                    .and_then(known)
             }
             Op::Load(W::W, a) => match self.place(*a, Some((W::W, None))) {
                 Some(Place { ty: Ty::Ptr(t), .. }) => known(*t),
@@ -409,7 +468,10 @@ impl<'a> Maker<'a> {
             Op::Phi(a) => {
                 let mut t = None;
                 for x in a {
-                    if x.1 == v || self.f.konst(x.1) == Some(0) || matches!(self.f.ops[x.1], Op::Undef(_)) {
+                    if x.1 == v
+                        || self.f.konst(x.1) == Some(0)
+                        || matches!(self.f.ops[x.1], Op::Undef(_))
+                    {
                         continue;
                     }
                     if let Some(u) = self.points(x.1) {
@@ -453,7 +515,9 @@ impl<'a> Maker<'a> {
         if p.ty != Ty::U32 {
             return None;
         }
-        let Some(Step::Field(_, o)) = p.steps.last() else { return None };
+        let Some(Step::Field(_, o)) = p.steps.last() else {
+            return None;
+        };
         // The struct that has it: the path without its last step.
         let mut t = match &p.root {
             Root::Global(c) => self.global_at(*c)?.1,
@@ -468,7 +532,16 @@ impl<'a> Maker<'a> {
             t = match (s, t) {
                 (Step::Idx(..), Ty::Array(e, _)) => *e,
                 (Step::At(..), t) => t,
-                (Step::Field(n, _), Ty::Named(s)) => self.w.names.typed.fields_of(&s)?.1.iter().find(|f| f.0 == n)?.2.clone(),
+                (Step::Field(n, _), Ty::Named(s)) => self
+                    .w
+                    .names
+                    .typed
+                    .fields_of(&s)?
+                    .1
+                    .iter()
+                    .find(|f| f.0 == n)?
+                    .2
+                    .clone(),
                 _ => return None,
             };
         }
@@ -480,23 +553,38 @@ impl<'a> Maker<'a> {
 
     /// Whether an access prints as a field, an element or a variable.
     pub fn typed_access(&self, e: V, w: W, a: V, live: &[bool]) -> bool {
-        if self.place(a, Some((w, None))).is_some() || self.in_unit(a, w, matches!(self.f.ops[e], Op::Store(..))) {
+        if self.place(a, Some((w, None))).is_some()
+            || self.in_unit(a, w, matches!(self.f.ops[e], Op::Store(..)))
+        {
             return true;
         }
         match self.f.ops[e] {
             Op::Store(_, _, x) => self.bit_store(w, a, x).is_some(),
             _ => {
-                let wide = [W::H, W::W].iter().any(|&x| x.bytes() > w.bytes() && self.place(a, Some((x, None))).is_some_and(|p| !matches!(p.ty, Ty::Ptr(_))));
+                let wide = [W::H, W::W].iter().any(|&x| {
+                    x.bytes() > w.bytes()
+                        && self
+                            .place(a, Some((x, None)))
+                            .is_some_and(|p| !matches!(p.ty, Ty::Ptr(_)))
+                });
                 wide || {
-                    let mut users = (0..self.f.ops.len()).filter(|&u| live[u] && self.f.ops[u].uses().contains(&e)).peekable();
+                    let mut users = (0..self.f.ops.len())
+                        .filter(|&u| live[u] && self.f.ops[u].uses().contains(&e))
+                        .peekable();
                     users.peek().is_some()
                         && users.all(|u| match self.f.ops[u] {
-                            Op::Bits { lo, n, .. } => self.place(a, Some((w, Some((lo, n))))).is_some(),
+                            Op::Bits { lo, n, .. } => {
+                                self.place(a, Some((w, Some((lo, n))))).is_some()
+                            }
                             // The old bits of a field's update.
                             Op::Bin(Bin::And | Bin::Or, _, k) => self.f.konst(k).is_some_and(|k| {
-                                let field = |m: u32| m != 0 && {
-                                    let (lo, n) = (m.trailing_zeros() as u8, m.count_ones() as u8);
-                                    m >> lo == crate::simp::mask(n) && self.place(a, Some((w, Some((lo, n))))).is_some()
+                                let field = |m: u32| {
+                                    m != 0 && {
+                                        let (lo, n) =
+                                            (m.trailing_zeros() as u8, m.count_ones() as u8);
+                                        m >> lo == crate::simp::mask(n)
+                                            && self.place(a, Some((w, Some((lo, n))))).is_some()
+                                    }
                                 };
                                 field(k & w.mask()) || field(!k & w.mask())
                             }),
@@ -515,7 +603,9 @@ impl<'a> Maker<'a> {
     /// Where a called pointer comes from: the field or global it is read
     /// from, by name.
     pub fn slot(&self, target: V) -> Option<String> {
-        let Op::Load(W::W, a) = self.f.ops[target] else { return None };
+        let Op::Load(W::W, a) = self.f.ops[target] else {
+            return None;
+        };
         let p = self.place(a, Some((W::W, None)))?;
         let mut s = match &p.root {
             Root::Global(c) => format!("{c:x}"),
@@ -568,7 +658,9 @@ impl<'a> Maker<'a> {
         let s = self.sum(v);
         let types = &self.w.names.typed;
         if let Some(o) = s.sp {
-            let i = self.f.objs.iter().position(|b| (b.off..b.off + b.size as i32).contains(&(o + s.c as i32)) || b.off == o)?;
+            let i = self.f.objs.iter().position(|b| {
+                (b.off..b.off + b.size as i32).contains(&(o + s.c as i32)) || b.off == o
+            })?;
             let off = o as i64 + s.c - self.f.objs[i].off as i64;
             return self.path(Root::Local(i), &self.obj_ty[i], off, s.terms, want);
         }
@@ -577,7 +669,9 @@ impl<'a> Maker<'a> {
             if k != 1 {
                 continue;
             }
-            if p == v && self.making.get() == Some(v) || !self.var.contains_key(&v) && p == v && want.is_none() {
+            if p == v && self.making.get() == Some(v)
+                || !self.var.contains_key(&v) && p == v && want.is_none()
+            {
                 break;
             }
             if let Some(t) = self.points(p) {
@@ -589,16 +683,18 @@ impl<'a> Maker<'a> {
                     continue;
                 }
                 // `p[n]`: along what it points at.
-                let whole = (0..size).contains(&s.c) && terms.iter().all(|t| t.1 as i64 % size != 0 || t.1 == 0);
+                let whole = (0..size).contains(&s.c)
+                    && terms.iter().all(|t| t.1 as i64 % size != 0 || t.1 == 0);
                 let r = if whole {
                     self.path(root, &t, s.c, terms, want)
                 } else {
-                    self.path(root, &Ty::Array(Box::new(t), DEEP), s.c, terms, want).map(|mut p| {
-                        if let Some(Step::Idx(x, n)) = p.steps.first().cloned() {
-                            p.steps[0] = Step::At(x, n);
-                        }
-                        p
-                    })
+                    self.path(root, &Ty::Array(Box::new(t), DEEP), s.c, terms, want)
+                        .map(|mut p| {
+                            if let Some(Step::Idx(x, n)) = p.steps.first().cloned() {
+                                p.steps[0] = Step::At(x, n);
+                            }
+                            p
+                        })
                 };
                 if r.is_some() {
                     return r;
@@ -608,7 +704,9 @@ impl<'a> Maker<'a> {
         if s.c > 0 && s.c < 1 << 32 {
             let c = s.c as u32;
             if let Some((a, t)) = self.global_at(c) {
-                if let Some(p) = self.path(Root::Global(a), &t, (c - a) as i64, s.terms.clone(), want) {
+                if let Some(p) =
+                    self.path(Root::Global(a), &t, (c - a) as i64, s.terms.clone(), want)
+                {
                     return Some(p);
                 }
             }
@@ -619,7 +717,13 @@ impl<'a> Maker<'a> {
                     if let Some((a, t)) = self.global_at(c.wrapping_add(k.wrapping_mul(back)))
                         && matches!(t, Ty::Array(..))
                         && a > c
-                        && let Some(p) = self.path(Root::Global(a), &t, c as i64 - a as i64, s.terms.clone(), want)
+                        && let Some(p) = self.path(
+                            Root::Global(a),
+                            &t,
+                            c as i64 - a as i64,
+                            s.terms.clone(),
+                            want,
+                        )
                     {
                         return Some(p);
                     }
@@ -629,12 +733,31 @@ impl<'a> Maker<'a> {
         None
     }
 
-    fn path(&self, root: Root, t: &Ty, off: i64, terms: Vec<(V, u32)>, want: Option<(W, Option<(u8, u8)>)>) -> Option<Place> {
-        let mut p = Place { root, steps: vec![], ty: t.clone(), bits: None };
+    fn path(
+        &self,
+        root: Root,
+        t: &Ty,
+        off: i64,
+        terms: Vec<(V, u32)>,
+        want: Option<(W, Option<(u8, u8)>)>,
+    ) -> Option<Place> {
+        let mut p = Place {
+            root,
+            steps: vec![],
+            ty: t.clone(),
+            bits: None,
+        };
         self.walk(&mut p, t, off, terms, want).then_some(p)
     }
 
-    fn walk(&self, p: &mut Place, t: &Ty, off: i64, terms: Vec<(V, u32)>, want: Option<(W, Option<(u8, u8)>)>) -> bool {
+    fn walk(
+        &self,
+        p: &mut Place,
+        t: &Ty,
+        off: i64,
+        terms: Vec<(V, u32)>,
+        want: Option<(W, Option<(u8, u8)>)>,
+    ) -> bool {
         let types = &self.w.names.typed;
         p.ty = t.clone();
         if want.is_none() && off == 0 && terms.is_empty() {
@@ -646,7 +769,8 @@ impl<'a> Maker<'a> {
                 if es == 0 {
                     return false;
                 }
-                let (here, rest): (Vec<_>, Vec<_>) = terms.into_iter().partition(|t| t.1 as i64 % es == 0);
+                let (here, rest): (Vec<_>, Vec<_>) =
+                    terms.into_iter().partition(|t| t.1 as i64 % es == 0);
                 let c = off.div_euclid(es);
                 if here.is_empty() && (c < 0 || c >= (*n).max(1) as i64) {
                     return false;
@@ -675,18 +799,31 @@ impl<'a> Maker<'a> {
                 if off < 0 {
                     return false;
                 }
-                let Some((_, fields)) = types.fields_of(n) else { return false };
-                let mut fields: Vec<(String, u32, Ty)> = fields.iter().filter(|f| !f.3).map(|f| (f.0.to_string(), f.1, f.2.clone())).collect();
+                let Some((_, fields)) = types.fields_of(n) else {
+                    return false;
+                };
+                let mut fields: Vec<(String, u32, Ty)> = fields
+                    .iter()
+                    .filter(|f| !f.3)
+                    .map(|f| (f.0.to_string(), f.1, f.2.clone()))
+                    .collect();
                 // A field of the access's own width before others at the
                 // same place (a union's).
-                fields.sort_by_key(|f| std::cmp::Reverse(want.is_some_and(|(w, _)| f.2.scalar() && types.size(&f.2) == w.bytes()) as u8));
+                fields.sort_by_key(|f| {
+                    std::cmp::Reverse(
+                        want.is_some_and(|(w, _)| f.2.scalar() && types.size(&f.2) == w.bytes())
+                            as u8,
+                    )
+                });
                 if let Some((w, Some((lo, n2)))) = want
                     && terms.is_empty()
                     && let Some(l) = types.layout(n)
                 {
                     let at = off as u32 * 8 + lo as u32;
                     for b in &l.bits {
-                        let Some(st) = l.fields.iter().find(|f| f.0 == b.storage) else { continue };
+                        let Some(st) = l.fields.iter().find(|f| f.0 == b.storage) else {
+                            continue;
+                        };
                         if st.1 * 8 + b.lo == at && b.n == n2 as u32 && b.n < 8 * w.bytes() {
                             p.ty = T::int(8 * w.bytes() as u8, false).ty();
                             p.bits = Some((b.ident.to_string(), lo, n2));
@@ -709,24 +846,39 @@ impl<'a> Maker<'a> {
                     }
                     p.steps.truncate(keep);
                 }
-                matches!(want, Some((_, Some(crate::learned::PART)))) && terms.is_empty() && crate::learned::storage(self.w, p, n, off, want.unwrap().0)
+                matches!(want, Some((_, Some(crate::learned::PART))))
+                    && terms.is_empty()
+                    && crate::learned::storage(self.w, p, n, off, want.unwrap().0)
             }
             t => {
-                let Some((w, bits)) = want else { return off == 0 && terms.is_empty() };
+                let Some((w, bits)) = want else {
+                    return off == 0 && terms.is_empty();
+                };
                 if bits == Some(crate::learned::PART) {
                     return terms.is_empty() && crate::learned::part(p, t, off, w);
                 }
-                bits.is_none() && off == 0 && terms.is_empty() && t.scalar() && types.size(t) == w.bytes()
+                bits.is_none()
+                    && off == 0
+                    && terms.is_empty()
+                    && t.scalar()
+                    && types.size(t) == w.bytes()
             }
         }
     }
 
     /// The place an access at `v` is, typed or raw.
     pub fn access(&self, v: V, w: W) -> Place {
-        self.place(v, Some((w, None))).or_else(|| self.unit(v, w).filter(|p| p.bits.is_none())).unwrap_or_else(|| {
-            self.raw.set(self.raw.get() + 1);
-            Place { root: Root::Raw(Box::new(self.to(self.x(v), &T::U32))), steps: vec![], ty: T::int(8 * w.bytes() as u8, false).ty(), bits: None }
-        })
+        self.place(v, Some((w, None)))
+            .or_else(|| self.unit(v, w).filter(|p| p.bits.is_none()))
+            .unwrap_or_else(|| {
+                self.raw.set(self.raw.get() + 1);
+                Place {
+                    root: Root::Raw(Box::new(self.to(self.x(v), &T::U32))),
+                    steps: vec![],
+                    ty: T::int(8 * w.bytes() as u8, false).ty(),
+                    bits: None,
+                }
+            })
     }
 
     // ---- expressions ----
@@ -736,7 +888,10 @@ impl<'a> Maker<'a> {
             return x;
         }
         if let K::Int(c) = x.k {
-            return X { k: K::Int(t.wrap(c)), t: t.clone() };
+            return X {
+                k: K::Int(t.wrap(c)),
+                t: t.clone(),
+            };
         }
         // A widening then a narrowing is the narrowing.
         if let K::Cast(y) = &x.k
@@ -746,7 +901,10 @@ impl<'a> Maker<'a> {
         {
             return self.to((**y).clone(), t);
         }
-        X { k: K::Cast(Box::new(x)), t: t.clone() }
+        X {
+            k: K::Cast(Box::new(x)),
+            t: t.clone(),
+        }
     }
 
     /// Both sides at one type that holds either.
@@ -767,19 +925,35 @@ impl<'a> Maker<'a> {
             let a = self.to(a, &b.t);
             return (a, b);
         }
-        let t = if a.t.signed() || b.t.signed() { T::I32 } else { T::U32 };
+        let t = if a.t.signed() || b.t.signed() {
+            T::I32
+        } else {
+            T::U32
+        };
         (self.to(a, &t), self.to(b, &t))
     }
 
     pub fn bin(&self, o: Bin, a: X, b: X) -> X {
-        let mk = |a: X, b: X, t: T| X { k: K::Bin(o, Box::new(a), Box::new(b)), t };
+        let mk = |a: X, b: X, t: T| X {
+            k: K::Bin(o, Box::new(a), Box::new(b)),
+            t,
+        };
         match o {
             Bin::And | Bin::Or | Bin::Xor => {
                 if a.t == T::Bool && b.t == T::Bool {
                     return match o {
-                        Bin::And => X { k: K::And(Box::new(a), Box::new(b)), t: T::Bool },
-                        Bin::Or => X { k: K::Or(Box::new(a), Box::new(b)), t: T::Bool },
-                        _ => X { k: K::Rel(Rel::Ne, Box::new(a), Box::new(b)), t: T::Bool },
+                        Bin::And => X {
+                            k: K::And(Box::new(a), Box::new(b)),
+                            t: T::Bool,
+                        },
+                        Bin::Or => X {
+                            k: K::Or(Box::new(a), Box::new(b)),
+                            t: T::Bool,
+                        },
+                        _ => X {
+                            k: K::Rel(Rel::Ne, Box::new(a), Box::new(b)),
+                            t: T::Bool,
+                        },
                     };
                 }
                 let (a, b) = self.common(self.num(a), self.num(b));
@@ -787,7 +961,11 @@ impl<'a> Maker<'a> {
                 mk(a, b, t)
             }
             Bin::Add | Bin::Sub | Bin::Mul => {
-                let t = if self.num(a.clone()).t.signed() || self.num(b.clone()).t.signed() { T::I32 } else { T::U32 };
+                let t = if self.num(a.clone()).t.signed() || self.num(b.clone()).t.signed() {
+                    T::I32
+                } else {
+                    T::U32
+                };
                 mk(self.to(a, &t), self.to(b, &t), t)
             }
             Bin::Shl => {
@@ -795,7 +973,9 @@ impl<'a> Maker<'a> {
                 mk(self.to(a, &t), self.to(b, &T::U32), t)
             }
             Bin::Sar => mk(self.to(a, &T::I32), self.to(b, &T::U32), T::I32),
-            Bin::SDiv | Bin::SRem | Bin::MulHiS => mk(self.to(a, &T::I32), self.to(b, &T::I32), T::I32),
+            Bin::SDiv | Bin::SRem | Bin::MulHiS => {
+                mk(self.to(a, &T::I32), self.to(b, &T::I32), T::I32)
+            }
             _ => mk(self.to(a, &T::U32), self.to(b, &T::U32), T::U32),
         }
     }
@@ -822,7 +1002,10 @@ impl<'a> Maker<'a> {
         let (a, b) = match r {
             Rel::Eq | Rel::Ne => match (&a.t, &b.k) {
                 (T::Ptr(_), K::Int(0)) => {
-                    let b = X { k: K::Int(0), t: a.t.clone() };
+                    let b = X {
+                        k: K::Int(0),
+                        t: a.t.clone(),
+                    };
                     (a, b)
                 }
                 (T::Ptr(_), _) if a.t == b.t => (a, b),
@@ -830,12 +1013,21 @@ impl<'a> Maker<'a> {
             },
             Rel::Slt | Rel::Sle => {
                 // Unsigned narrow values compare the same either way.
-                let small = |x: &X| matches!(x.t, T::U8 | T::U16) || matches!(x.k, K::Int(c) if c as i32 >= 0);
-                if small(&a) && small(&b) { self.common(a, b) } else { self.common_as(a, b, true) }
+                let small = |x: &X| {
+                    matches!(x.t, T::U8 | T::U16) || matches!(x.k, K::Int(c) if c as i32 >= 0)
+                };
+                if small(&a) && small(&b) {
+                    self.common(a, b)
+                } else {
+                    self.common_as(a, b, true)
+                }
             }
             Rel::Ult | Rel::Ule => self.common_as(a, b, false),
         };
-        X { k: K::Rel(r, Box::new(a), Box::new(b)), t: T::Bool }
+        X {
+            k: K::Rel(r, Box::new(a), Box::new(b)),
+            t: T::Bool,
+        }
     }
 
     fn common_as(&self, a: X, b: X, signed: bool) -> (X, X) {
@@ -862,12 +1054,19 @@ impl<'a> Maker<'a> {
     /// its operands are that narrow already.
     fn narrow(&self, v: V, t: &T) -> X {
         if !self.var.contains_key(&v)
-            && let Op::Bin(o @ (Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor), a, b) = self.f.ops[v]
+            && let Op::Bin(
+                o @ (Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor),
+                a,
+                b,
+            ) = self.f.ops[v]
         {
             let (x, y) = (self.leaf(a, t), self.leaf(b, t));
             if let (Some(x), Some(y)) = (x, y) {
                 if !(matches!(x.k, K::Int(_)) && matches!(y.k, K::Int(_))) {
-                    return X { k: K::Bin(o, Box::new(x), Box::new(y)), t: t.clone() };
+                    return X {
+                        k: K::Bin(o, Box::new(x), Box::new(y)),
+                        t: t.clone(),
+                    };
                 }
             }
         }
@@ -876,7 +1075,13 @@ impl<'a> Maker<'a> {
             && let Some(x) = self.leaf(a, &T::int(t.bits(), true))
         {
             let s = T::int(t.bits(), true);
-            return self.to(X { k: K::Neg(Box::new(x)), t: s }, t);
+            return self.to(
+                X {
+                    k: K::Neg(Box::new(x)),
+                    t: s,
+                },
+                t,
+            );
         }
         self.to(self.num(self.x(v)), t)
     }
@@ -884,7 +1089,10 @@ impl<'a> Maker<'a> {
     /// `v` at type `t` with no arithmetic wider than it, if it is one.
     fn leaf(&self, v: V, t: &T) -> Option<X> {
         if let Some(c) = self.f.konst(v) {
-            return Some(X { k: K::Int(t.wrap(c)), t: t.clone() });
+            return Some(X {
+                k: K::Int(t.wrap(c)),
+                t: t.clone(),
+            });
         }
         let x = self.x(v);
         if x.t == *t {
@@ -900,7 +1108,8 @@ impl<'a> Maker<'a> {
         }
         // An operation on such values.
         if !self.var.contains_key(&v)
-            && let Op::Bin(Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor, a, b) = self.f.ops[v]
+            && let Op::Bin(Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor, a, b) =
+                self.f.ops[v]
             && self.leaf(a, t).is_some()
             && self.leaf(b, t).is_some()
         {
@@ -912,18 +1121,35 @@ impl<'a> Maker<'a> {
     /// The value as an expression whose word is the value's.
     pub fn x(&self, v: V) -> X {
         if let Some(&n) = self.var.get(&v) {
-            return X { k: K::Var(n), t: self.vars[n].t.clone() };
+            return X {
+                k: K::Var(n),
+                t: self.vars[n].t.clone(),
+            };
         }
         self.whole(v)
     }
 
     /// A stack address no type explains: its object's, plus a number.
     fn stack_raw(&self, v: V) -> X {
-        let Op::Sp(o) = self.f.ops[v] else { return int(0) };
+        let Op::Sp(o) = self.f.ops[v] else {
+            return int(0);
+        };
         self.raw.set(self.raw.get() + 1);
-        let i = self.f.objs.iter().position(|b| (b.off..b.off + b.size as i32).contains(&o)).unwrap_or(0);
-        let Some(b) = self.f.objs.get(i) else { return int(0) };
-        let a = address(Place { root: Root::Local(i), steps: vec![], ty: self.obj_ty[i].clone(), bits: None });
+        let i = self
+            .f
+            .objs
+            .iter()
+            .position(|b| (b.off..b.off + b.size as i32).contains(&o))
+            .unwrap_or(0);
+        let Some(b) = self.f.objs.get(i) else {
+            return int(0);
+        };
+        let a = address(Place {
+            root: Root::Local(i),
+            steps: vec![],
+            ty: self.obj_ty[i].clone(),
+            bits: None,
+        });
         self.bin(Bin::Add, self.to(a, &T::U32), int((o - b.off) as u32))
     }
 
@@ -944,22 +1170,43 @@ impl<'a> Maker<'a> {
             Op::Not(a) => {
                 let x = self.num(self.x(*a));
                 let t = if x.t.signed() { T::I32 } else { T::U32 };
-                X { k: K::Not(Box::new(self.to(x, &t))), t }
+                X {
+                    k: K::Not(Box::new(self.to(x, &t))),
+                    t,
+                }
             }
-            Op::Neg(a) => X { k: K::Neg(Box::new(self.to(self.x(*a), &T::I32))), t: T::I32 },
+            Op::Neg(a) => X {
+                k: K::Neg(Box::new(self.to(self.x(*a), &T::I32))),
+                t: T::I32,
+            },
             Op::LNot(a) => {
                 let x = self.x(*a);
-                if x.t == T::Bool { not(x) } else { self.rel(Rel::Eq, x, int(0)) }
+                if x.t == T::Bool {
+                    not(x)
+                } else {
+                    self.rel(Rel::Eq, x, int(0))
+                }
             }
-            Op::Bin(Bin::Add, ..) | Op::Sp(_) if self.points(v).is_some() || matches!(f.ops[v], Op::Sp(_)) => match self.place(v, None) {
-                Some(p) => address(p),
-                None => match f.ops[v] {
-                    Op::Bin(o, a, b) => self.bin(o, self.x(a), self.x(b)),
-                    _ => self.stack_raw(v),
-                },
-            },
-            Op::Bin(Bin::Add, a, b) if f.konst(*b).is_some_and(|c| c as i32 > -0x10000 && (c as i32) < 0) => {
-                self.bin(Bin::Sub, self.x(*a), int(f.konst(*b).unwrap().wrapping_neg()))
+            Op::Bin(Bin::Add, ..) | Op::Sp(_)
+                if self.points(v).is_some() || matches!(f.ops[v], Op::Sp(_)) =>
+            {
+                match self.place(v, None) {
+                    Some(p) => address(p),
+                    None => match f.ops[v] {
+                        Op::Bin(o, a, b) => self.bin(o, self.x(a), self.x(b)),
+                        _ => self.stack_raw(v),
+                    },
+                }
+            }
+            Op::Bin(Bin::Add, a, b)
+                if f.konst(*b)
+                    .is_some_and(|c| c as i32 > -0x10000 && (c as i32) < 0) =>
+            {
+                self.bin(
+                    Bin::Sub,
+                    self.x(*a),
+                    int(f.konst(*b).unwrap().wrapping_neg()),
+                )
             }
             Op::Sp(_) => int(0),
             Op::Bin(o, a, b) => self.bin(*o, self.x(*a), self.x(*b)),
@@ -984,9 +1231,17 @@ impl<'a> Maker<'a> {
                 let c = self.truth(*c);
                 let (a, b) = self.common(self.x(*a), self.x(*b));
                 let t = a.t.clone();
-                X { k: K::If(Box::new(c), Box::new(a), Box::new(b)), t }
+                X {
+                    k: K::If(Box::new(c), Box::new(a), Box::new(b)),
+                    t,
+                }
             }
-            Op::Bits { v: x, lo, n, signed } => {
+            Op::Bits {
+                v: x,
+                lo,
+                n,
+                signed,
+            } => {
                 // A field of a loaded word.
                 if !self.var.contains_key(x)
                     && let Op::Load(w, a) = &f.ops[*x]
@@ -1010,7 +1265,11 @@ impl<'a> Maker<'a> {
                 }
                 let x = self.num(self.x(*x));
                 if matches!(n, 8 | 16) {
-                    let y = self.bin(if x.t.signed() { Bin::Sar } else { Bin::Shr }, x, int(*lo as u32));
+                    let y = self.bin(
+                        if x.t.signed() { Bin::Sar } else { Bin::Shr },
+                        x,
+                        int(*lo as u32),
+                    );
                     return self.to(y, &T::int(*n, *signed));
                 }
                 if *signed {
@@ -1018,8 +1277,16 @@ impl<'a> Maker<'a> {
                     let y = self.bin(Bin::Shl, self.to(x, &T::I32), int(up as u32));
                     return self.bin(Bin::Sar, y, int((32 - n) as u32));
                 }
-                let y = if *lo == 0 { x } else { self.bin(Bin::Shr, x, int(*lo as u32)) };
-                if lo + n == 32 { y } else { self.bin(Bin::And, y, int(crate::simp::mask(*n))) }
+                let y = if *lo == 0 {
+                    x
+                } else {
+                    self.bin(Bin::Shr, x, int(*lo as u32))
+                };
+                if lo + n == 32 {
+                    y
+                } else {
+                    self.bin(Bin::And, y, int(crate::simp::mask(*n)))
+                }
             }
             Op::Load(w, a) => {
                 // The low part of something wider.
@@ -1035,7 +1302,11 @@ impl<'a> Maker<'a> {
                 }
                 let r = self.load(*a, *w);
                 // A signed field read without its sign.
-                if r.t.signed() && r.t != T::I32 { self.to(r.clone(), &T::int(r.t.bits(), false)) } else { r }
+                if r.t.signed() && r.t != T::I32 {
+                    self.to(r.clone(), &T::int(r.t.bits(), false))
+                } else {
+                    r
+                }
             }
             Op::Call(to, args) => {
                 let (c, t) = match to {
@@ -1066,18 +1337,40 @@ impl<'a> Maker<'a> {
                         }
                     })
                     .collect();
-                X { k: K::Call(c, args), t }
+                X {
+                    k: K::Call(c, args),
+                    t,
+                }
             }
-            op @ (Op::Carry(..) | Op::Over(..) | Op::ShCarry { .. } | Op::Entry(_) | Op::Hi(_) | Op::Phi(_) | Op::Param(_) | Op::Store(..)) => {
-                self.unsaid.replace(Some(format!("{op:?}").split('(').next().unwrap().to_string()));
-                X { k: K::Int(0xbad), t: T::U32 }
+            op @ (Op::Carry(..)
+            | Op::Over(..)
+            | Op::ShCarry { .. }
+            | Op::Entry(_)
+            | Op::Hi(_)
+            | Op::Phi(_)
+            | Op::Param(_)
+            | Op::Store(..)) => {
+                self.unsaid.replace(Some(
+                    format!("{op:?}").split('(').next().unwrap().to_string(),
+                ));
+                X {
+                    k: K::Int(0xbad),
+                    t: T::U32,
+                }
             }
         }
     }
 
     fn konst(&self, c: u32) -> X {
-        if self.w.typed && c & 1 == 1 && (0x0800_0000..0x0a00_0000).contains(&c) && self.w.sigs.contains_key(&c) {
-            return X { k: K::Func(c), t: T::U32 };
+        if self.w.typed
+            && c & 1 == 1
+            && (0x0800_0000..0x0a00_0000).contains(&c)
+            && self.w.sigs.contains_key(&c)
+        {
+            return X {
+                k: K::Func(c),
+                t: T::U32,
+            };
         }
         if let Some((a, t)) = self.global_at(c)
             && let Some(p) = self.path(Root::Global(a), &t, (c - a) as i64, vec![], None)
@@ -1089,10 +1382,17 @@ impl<'a> Maker<'a> {
 
     pub fn truth(&self, v: V) -> X {
         if let Some(c) = self.f.konst(v) {
-            return X { k: K::Int((c != 0) as u32), t: T::Bool };
+            return X {
+                k: K::Int((c != 0) as u32),
+                t: T::Bool,
+            };
         }
         let x = self.x(v);
-        if x.t == T::Bool { x } else { self.rel(Rel::Ne, x, int(0)) }
+        if x.t == T::Bool {
+            x
+        } else {
+            self.rel(Rel::Ne, x, int(0))
+        }
     }
 
     /// A function's result as its callers see it. Truth values only where
@@ -1100,7 +1400,10 @@ impl<'a> Maker<'a> {
     /// caller can't tell here, so `bool8` and `bool32` stay integers.
     pub fn ret_t(&self, k: u32) -> T {
         let c = self.ret_ty(k);
-        if self.facts.bits.get(&k) == Some(&1) && (c.starts_with("bool") || c == "u32" && self.w.sigs.get(&k).is_some_and(|s| !s.proto)) {
+        if self.facts.bits.get(&k) == Some(&1)
+            && (c.starts_with("bool")
+                || c == "u32" && self.w.sigs.get(&k).is_some_and(|s| !s.proto))
+        {
             return T::Bool;
         }
         self.t_of(&self.ret_ty(k))
@@ -1157,7 +1460,8 @@ impl<'a> Maker<'a> {
     fn signed_use(&self, v: V) -> bool {
         self.f.ops.iter().any(|o| match o {
             Op::Rel(Rel::Slt | Rel::Sle, a, b) => {
-                let near = |x: V| x == v || matches!(self.f.ops[x], Op::Bin(Bin::Add, y, _) if y == v);
+                let near =
+                    |x: V| x == v || matches!(self.f.ops[x], Op::Bin(Bin::Add, y, _) if y == v);
                 near(*a) || near(*b)
             }
             Op::Bin(Bin::Sar | Bin::SDiv | Bin::SRem, a, _) => *a == v,
@@ -1181,7 +1485,10 @@ impl T {
 }
 
 pub fn int(c: u32) -> X {
-    X { k: K::Int(c), t: T::U32 }
+    X {
+        k: K::Int(c),
+        t: T::U32,
+    }
 }
 pub fn not(x: X) -> X {
     match x.k {
@@ -1195,11 +1502,23 @@ pub fn not(x: X) -> X {
                 Rel::Slt => (Rel::Sle, b, a),
                 Rel::Sle => (Rel::Slt, b, a),
             };
-            X { k: K::Rel(r, a, b), t: T::Bool }
+            X {
+                k: K::Rel(r, a, b),
+                t: T::Bool,
+            }
         }
-        K::And(a, b) => X { k: K::Or(Box::new(not(*a)), Box::new(not(*b))), t: T::Bool },
-        K::Or(a, b) => X { k: K::And(Box::new(not(*a)), Box::new(not(*b))), t: T::Bool },
-        k => X { k: K::LNot(Box::new(X { k, t: T::Bool })), t: T::Bool },
+        K::And(a, b) => X {
+            k: K::Or(Box::new(not(*a)), Box::new(not(*b))),
+            t: T::Bool,
+        },
+        K::Or(a, b) => X {
+            k: K::And(Box::new(not(*a)), Box::new(not(*b))),
+            t: T::Bool,
+        },
+        k => X {
+            k: K::LNot(Box::new(X { k, t: T::Bool })),
+            t: T::Bool,
+        },
     }
 }
 pub fn read(p: Place) -> X {
@@ -1210,7 +1529,10 @@ pub fn read(p: Place) -> X {
         Some(_) => T::U32,
         None => T::of(&p.ty).unwrap_or(T::U32),
     };
-    X { k: K::Read(Box::new(p)), t }
+    X {
+        k: K::Read(Box::new(p)),
+        t,
+    }
 }
 fn address(p: Place) -> X {
     // The address of what a pointer points at is the pointer.
@@ -1224,7 +1546,10 @@ fn address(p: Place) -> X {
         Ty::Array(e, _) => T::Ptr((**e).clone()),
         t => T::Ptr(t.clone()),
     };
-    X { k: K::Addr(Box::new(p)), t }
+    X {
+        k: K::Addr(Box::new(p)),
+        t,
+    }
 }
 
 // ---- from blocks to statements ----
@@ -1392,7 +1717,12 @@ impl Maker<'_> {
                 }
             }
         }
-        let leaf = |v: V| matches!(f.ops[v], Op::Const(_) | Op::Param(_) | Op::Sp(_) | Op::Undef(_) | Op::Phi(_) | Op::Entry(_));
+        let leaf = |v: V| {
+            matches!(
+                f.ops[v],
+                Op::Const(_) | Op::Param(_) | Op::Sp(_) | Op::Undef(_) | Op::Phi(_) | Op::Entry(_)
+            )
+        };
         // Pure values with more than one user get a name, unless they are
         // small or only an address's arithmetic.
         let cost = |v: V| -> usize {
@@ -1444,7 +1774,14 @@ impl Maker<'_> {
         // under, before the first use there.
         let place = |named: &BTreeSet<V>| -> HashMap<V, (B, usize)> {
             let mut at: HashMap<V, (B, usize)> = HashMap::new();
-            fn sites(v: V, uses: &[Vec<U>], named: &BTreeSet<V>, at: &mut HashMap<V, (B, usize)>, out: &mut Vec<(B, usize)>, go: &dyn Fn(V, &mut HashMap<V, (B, usize)>) -> (B, usize)) {
+            fn sites(
+                v: V,
+                uses: &[Vec<U>],
+                named: &BTreeSet<V>,
+                at: &mut HashMap<V, (B, usize)>,
+                out: &mut Vec<(B, usize)>,
+                go: &dyn Fn(V, &mut HashMap<V, (B, usize)>) -> (B, usize),
+            ) {
                 for u in &uses[v] {
                     match u {
                         U::At(b, i) => out.push((*b, *i)),
@@ -1453,14 +1790,28 @@ impl Maker<'_> {
                     }
                 }
             }
-            fn site(v: V, uses: &[Vec<U>], named: &BTreeSet<V>, at: &mut HashMap<V, (B, usize)>, dom: &dyn Fn(usize, usize) -> usize, after: &dyn Fn(V) -> Option<(B, usize)>) -> (B, usize) {
+            fn site(
+                v: V,
+                uses: &[Vec<U>],
+                named: &BTreeSet<V>,
+                at: &mut HashMap<V, (B, usize)>,
+                dom: &dyn Fn(usize, usize) -> usize,
+                after: &dyn Fn(V) -> Option<(B, usize)>,
+            ) -> (B, usize) {
                 if let Some(&x) = at.get(&v) {
                     return x;
                 }
                 let mut out = vec![];
-                sites(v, uses, named, at, &mut out, &|p, at| site(p, uses, named, at, dom, after));
+                sites(v, uses, named, at, &mut out, &|p, at| {
+                    site(p, uses, named, at, dom, after)
+                });
                 let b = out.iter().map(|x| x.0).reduce(dom).unwrap_or(0);
-                let mut i = out.iter().filter(|x| x.0 == b).map(|x| x.1).min().unwrap_or(END);
+                let mut i = out
+                    .iter()
+                    .filter(|x| x.0 == b)
+                    .map(|x| x.1)
+                    .min()
+                    .unwrap_or(END);
                 // As soon as the call or load it reads is made, so that this
                 // stays where it was.
                 if let Some(e) = after(v).filter(|e| e.0 == b) {
@@ -1472,7 +1823,13 @@ impl Maker<'_> {
             // The last effect a value reads directly, if all it reads is
             // made by then.
             let after = |v: V| -> Option<(B, usize)> {
-                fn go(f: &Fun, pos: &HashMap<V, (B, usize)>, v: V, out: &mut Vec<Option<(B, usize)>>, d: usize) {
+                fn go(
+                    f: &Fun,
+                    pos: &HashMap<V, (B, usize)>,
+                    v: V,
+                    out: &mut Vec<Option<(B, usize)>>,
+                    d: usize,
+                ) {
                     for u in f.ops[v].uses() {
                         if f.ops[u].is_effect() {
                             out.push(pos.get(&u).copied());
@@ -1484,7 +1841,9 @@ impl Maker<'_> {
                 let mut r = vec![];
                 go(f, &pos, v, &mut r, 0);
                 let b = r.first().copied()??.0;
-                r.iter().all(|x| x.is_some_and(|x| x.0 == b)).then(|| r.iter().map(|x| x.unwrap()).max().unwrap())
+                r.iter()
+                    .all(|x| x.is_some_and(|x| x.0 == b))
+                    .then(|| r.iter().map(|x| x.unwrap()).max().unwrap())
             };
             for &v in named {
                 if !f.ops[v].is_effect() && !matches!(f.ops[v], Op::Phi(_)) {
@@ -1519,7 +1878,8 @@ impl Maker<'_> {
             for b in f.live_blocks() {
                 let effs = &f.blocks[b].effs;
                 for (i, &e) in effs.iter().enumerate() {
-                    if named.contains(&e) || uses[e].is_empty() || matches!(f.ops[e], Op::Store(..)) {
+                    if named.contains(&e) || uses[e].is_empty() || matches!(f.ops[e], Op::Store(..))
+                    {
                         continue;
                     }
                     // Up to the statement that has it.
@@ -1529,13 +1889,25 @@ impl Maker<'_> {
                         // Not where it might not run.
                         if let U::Val(p) = u
                             && shy
-                            && (matches!(f.ops[p], Op::Sel(..)) || matches!(f.ops[p], Op::Bin(Bin::And | Bin::Or, ..)) && self.maybe[p] <= 1)
+                            && (matches!(f.ops[p], Op::Sel(..))
+                                || matches!(f.ops[p], Op::Bin(Bin::And | Bin::Or, ..))
+                                    && self.maybe[p] <= 1)
                         {
                             break (usize::MAX, 0);
                         }
                         match u {
-                            U::At(b, END) if shy && f.blocks[b].term.succs().len() > 1 && !tested[b].contains(&e) => break (usize::MAX, 0),
-                            U::At(b, i) if i != END && !named.contains(&f.blocks[b].effs[i]) && !uses[f.blocks[b].effs[i]].is_empty() => {
+                            U::At(b, END)
+                                if shy
+                                    && f.blocks[b].term.succs().len() > 1
+                                    && !tested[b].contains(&e) =>
+                            {
+                                break (usize::MAX, 0);
+                            }
+                            U::At(b, i)
+                                if i != END
+                                    && !named.contains(&f.blocks[b].effs[i])
+                                    && !uses[f.blocks[b].effs[i]].is_empty() =>
+                            {
                                 u = uses[f.blocks[b].effs[i]][0];
                             }
                             U::At(b, i) => break (b, i),
@@ -1561,7 +1933,9 @@ impl Maker<'_> {
                         if swap(e, g) {
                             continue;
                         }
-                        let inner = !named.contains(&g) && !uses[g].is_empty() && !matches!(f.ops[g], Op::Store(..));
+                        let inner = !named.contains(&g)
+                            && !uses[g].is_empty()
+                            && !matches!(f.ops[g], Op::Store(..));
                         if !inner {
                             bad = Some(e);
                             break;
@@ -1591,7 +1965,12 @@ impl Maker<'_> {
         // Variables: parameters, then the named values.
         let nparams = f.sig.params.len();
         for n in 0..nparams {
-            self.vars.push(Local { name: String::new(), t: self.param_t(f.key, n), param: Some(n), from: vec![] });
+            self.vars.push(Local {
+                name: String::new(),
+                t: self.param_t(f.key, n),
+                param: Some(n),
+                from: vec![],
+            });
         }
         for v in (0..f.ops.len()).filter(|&v| live[v]) {
             if let Op::Param(n) = f.ops[v] {
@@ -1601,8 +1980,19 @@ impl Maker<'_> {
         let order: Vec<V> = {
             let mut o: Vec<V> = named.iter().copied().collect();
             let key = |v: V| -> (usize, usize) {
-                let (b, i) = pos.get(&v).or_else(|| at.get(&v)).copied().unwrap_or_else(|| (home[&v], 0));
-                (num[b], if matches!(f.ops[v], Op::Phi(_)) { 0 } else { i.saturating_add(1) })
+                let (b, i) = pos
+                    .get(&v)
+                    .or_else(|| at.get(&v))
+                    .copied()
+                    .unwrap_or_else(|| (home[&v], 0));
+                (
+                    num[b],
+                    if matches!(f.ops[v], Op::Phi(_)) {
+                        0
+                    } else {
+                        i.saturating_add(1)
+                    },
+                )
             };
             o.sort_by_key(|&v| (key(v), v));
             o
@@ -1613,7 +2003,12 @@ impl Maker<'_> {
                 if matches!(f.ops[v], Op::Phi(_)) == (pass == 0) {
                     let t = self.var_t(v);
                     self.memo.borrow_mut().clear();
-                    self.vars.push(Local { name: String::new(), t, param: None, from: vec![v] });
+                    self.vars.push(Local {
+                        name: String::new(),
+                        t,
+                        param: None,
+                        from: vec![v],
+                    });
                     self.var.insert(v, self.vars.len() - 1);
                 }
             }
@@ -1628,17 +2023,33 @@ impl Maker<'_> {
         let mut nodes = Vec::new();
         for b in 0..nb {
             if f.blocks[b].dead {
-                nodes.push(Node { s: vec![], to: Go::Stop });
+                nodes.push(Node {
+                    s: vec![],
+                    to: Go::Stop,
+                });
                 continue;
             }
             let bl = &f.blocks[b];
             let mut s = vec![];
-            let mut pure: Vec<(usize, V)> = at.iter().filter(|(_, x)| x.0 == b).map(|(&v, x)| (x.1, v)).collect();
+            let mut pure: Vec<(usize, V)> = at
+                .iter()
+                .filter(|(_, x)| x.0 == b)
+                .map(|(&v, x)| (x.1, v))
+                .collect();
             // A value another needs comes first.
             pure.sort();
             let depth = |v: V| -> usize {
                 fn go(f: &Fun, v: V, d: usize) -> usize {
-                    if f.ops[v].is_effect() || matches!(f.ops[v], Op::Phi(_)) || d > 40 { 0 } else { 1 + f.ops[v].uses().iter().map(|&u| go(f, u, d + 1)).max().unwrap_or(0) }
+                    if f.ops[v].is_effect() || matches!(f.ops[v], Op::Phi(_)) || d > 40 {
+                        0
+                    } else {
+                        1 + f.ops[v]
+                            .uses()
+                            .iter()
+                            .map(|&u| go(f, u, d + 1))
+                            .max()
+                            .unwrap_or(0)
+                    }
                 }
                 go(f, v, 0)
             };
@@ -1684,7 +2095,11 @@ impl Maker<'_> {
                 Term::Br(c, x, y) => Go::If(self.truth(*c), edge(self, *x), edge(self, *y)),
                 Term::Switch(v, c, d) => {
                     let x = self.num(self.x(*v));
-                    Go::Switch(x, c.iter().map(|&(k, t)| (k, edge(self, t))).collect(), d.map(|d| edge(self, d)))
+                    Go::Switch(
+                        x,
+                        c.iter().map(|&(k, t)| (k, edge(self, t))).collect(),
+                        d.map(|d| edge(self, d)),
+                    )
                 }
                 Term::Ret(v) => Go::Ret(v.first().map(|&v| {
                     let t = self.ret_t(f.key);
@@ -1711,13 +2126,22 @@ impl Maker<'_> {
         {
             let x = self.konst(c);
             if matches!(x.k, K::Int(_)) {
-                return X { k: K::Int(t.wrap(c)), t: t.clone() };
+                return X {
+                    k: K::Int(t.wrap(c)),
+                    t: t.clone(),
+                };
             }
         }
         match t {
             T::U8 | T::I8 | T::U16 | T::I16 => {
                 let x = self.x(v);
-                if x.t == *t { x } else if x.t == T::Bool { self.to(x, t) } else { self.narrow(v, t) }
+                if x.t == *t {
+                    x
+                } else if x.t == T::Bool {
+                    self.to(x, t)
+                } else {
+                    self.narrow(v, t)
+                }
             }
             _ => self.to(self.x(v), t),
         }
@@ -1750,7 +2174,9 @@ impl Maker<'_> {
     /// `word = word & !mask | value << lo`, where the bits are a field's.
     fn bit_store(&self, w: W, a: V, v: V) -> Option<(Place, X)> {
         let f = self.f;
-        let same = |l: V| !self.var.contains_key(&l) && matches!(f.ops[l], Op::Load(w2, b) if w2 == w && b == a);
+        let same = |l: V| {
+            !self.var.contains_key(&l) && matches!(f.ops[l], Op::Load(w2, b) if w2 == w && b == a)
+        };
         let v = match f.ops[v] {
             Op::Bits { v, lo: 0, n, .. } if n as u32 >= 8 * w.bytes() => v,
             _ => v,
@@ -1768,8 +2194,15 @@ impl Maker<'_> {
                 (k, int(!0))
             }
             Op::Bin(Bin::Or, x, y) => {
-                let (x, y) = if matches!(f.ops[x], Op::Bin(Bin::And, l, k) if same(l) && f.konst(k).is_some()) { (x, y) } else { (y, x) };
-                let Op::Bin(Bin::And, l, k) = f.ops[x] else { return None };
+                let (x, y) = if matches!(f.ops[x], Op::Bin(Bin::And, l, k) if same(l) && f.konst(k).is_some())
+                {
+                    (x, y)
+                } else {
+                    (y, x)
+                };
+                let Op::Bin(Bin::And, l, k) = f.ops[x] else {
+                    return None;
+                };
                 if !same(l) {
                     return None;
                 }
@@ -1782,7 +2215,9 @@ impl Maker<'_> {
                 let val = match f.ops[y] {
                     Op::Const(c) => int(c >> lo),
                     // One with a variable: what is in it was read then.
-                    _ if lo > 0 && self.var.contains_key(&y) => self.bin(Bin::Shr, self.x(y), int(lo as u32)),
+                    _ if lo > 0 && self.var.contains_key(&y) => {
+                        self.bin(Bin::Shr, self.x(y), int(lo as u32))
+                    }
                     Op::Bin(Bin::Shl, z, k) if f.konst(k) == Some(lo as u32) => self.num(self.x(z)),
                     _ if lo == 0 => self.num(self.x(y)),
                     _ => self.bin(Bin::Shr, self.x(y), int(lo as u32)),
@@ -1795,7 +2230,10 @@ impl Maker<'_> {
         let (lo, n) = field(mask)?;
         let p = self.place(a, Some((w, Some((lo, n)))))?;
         let val = match val.k {
-            K::Int(c) if n == 1 => X { k: K::Int(c & 1), t: T::Bool },
+            K::Int(c) if n == 1 => X {
+                k: K::Int(c & 1),
+                t: T::Bool,
+            },
             K::Int(c) => int(c & crate::simp::mask(n)),
             // One bit of what is known to be 0 or 1.
             K::Cast(ref x) if n == 1 && x.t == T::Bool => (**x).clone(),
@@ -1826,11 +2264,15 @@ impl Maker<'_> {
             return false;
         }
         // Their first common user: the one printed further left is first.
-        let Some(&c) = ua.iter().find(|x| ub.contains(x)) else { return false };
+        let Some(&c) = ua.iter().find(|x| ub.contains(x)) else {
+            return false;
+        };
         let ia = ua[ua.iter().position(|&x| x == c).unwrap() - 1];
         let ib = ub[ub.iter().position(|&x| x == c).unwrap() - 1];
         match &self.f.ops[c] {
-            Op::Call(To::Fn(_), args) => args.iter().position(|&x| x == ia) < args.iter().position(|&x| x == ib),
+            Op::Call(To::Fn(_), args) => {
+                args.iter().position(|&x| x == ia) < args.iter().position(|&x| x == ib)
+            }
             // A store's place, an operand's order: left to the checker's
             // simplest answer, no.
             _ => false,
@@ -1838,7 +2280,12 @@ impl Maker<'_> {
     }
 
     /// Join variables that are one in C: a phi and its arguments.
-    fn merge(&mut self, named: &BTreeSet<V>, at: &HashMap<V, (B, usize)>, _users: &HashMap<V, Vec<V>>) {
+    fn merge(
+        &mut self,
+        named: &BTreeSet<V>,
+        at: &HashMap<V, (B, usize)>,
+        _users: &HashMap<V, Vec<V>>,
+    ) {
         let f = self.f;
         // What each value reads, down to variables.
         fn reads(f: &Fun, named: &HashMap<V, Var>, v: V, out: &mut BTreeSet<V>, top: bool) {
@@ -1859,7 +2306,11 @@ impl Maker<'_> {
         let mut steps: Vec<Vec<(Option<V>, BTreeSet<V>)>> = vec![vec![]; nb];
         for b in f.live_blocks() {
             let bl = &f.blocks[b];
-            let mut pure: Vec<(usize, V)> = at.iter().filter(|(_, x)| x.0 == b).map(|(&v, x)| (x.1, v)).collect();
+            let mut pure: Vec<(usize, V)> = at
+                .iter()
+                .filter(|(_, x)| x.0 == b)
+                .map(|(&v, x)| (x.1, v))
+                .collect();
             pure.sort();
             let mut pi = 0;
             for (i, &e) in bl.effs.iter().enumerate() {
@@ -1931,7 +2382,12 @@ impl Maker<'_> {
             let mut l: BTreeSet<V> = edge_reads(b, self);
             let mut out = BTreeSet::new();
             for t in f.blocks[b].term.succs() {
-                out.extend(live_in[t].iter().copied().filter(|v| !f.blocks[t].phis.contains(v)));
+                out.extend(
+                    live_in[t]
+                        .iter()
+                        .copied()
+                        .filter(|v| !f.blocks[t].phis.contains(v)),
+                );
                 // A phi set on this edge while others live past it.
                 for &p in &f.blocks[t].phis {
                     for &o in live_in[t].iter().filter(|&&o| o != p) {
@@ -1979,16 +2435,25 @@ impl Maker<'_> {
             for &p in &f.blocks[b].phis {
                 let Op::Phi(a) = &f.ops[p] else { continue };
                 for &(_, v) in a {
-                    let (Some(&x), Some(&y)) = (self.var.get(&p), self.var.get(&v)) else { continue };
+                    let (Some(&x), Some(&y)) = (self.var.get(&p), self.var.get(&v)) else {
+                        continue;
+                    };
                     if x == y || self.vars[x].t != self.vars[y].t {
                         continue;
                     }
                     let (cx, cy) = (class[&x].clone(), class[&y].clone());
-                    if cx.iter().any(|a| cy.iter().any(|b| clash.contains(&(*a.min(b), *a.max(b))))) {
+                    if cx
+                        .iter()
+                        .any(|a| cy.iter().any(|b| clash.contains(&(*a.min(b), *a.max(b)))))
+                    {
                         continue;
                     }
                     // The parameter's variable stays.
-                    let (keep, gone) = if self.vars[y].param.is_some() { (y, x) } else { (x, y) };
+                    let (keep, gone) = if self.vars[y].param.is_some() {
+                        (y, x)
+                    } else {
+                        (x, y)
+                    };
                     if self.vars[gone].param.is_some() {
                         continue;
                     }
@@ -2036,7 +2501,12 @@ pub fn program(w: &World, f: &Fun, facts: &Facts) -> Result<(Prog, usize), Strin
     let mut p = Prog {
         key: f.key,
         name: f.sig.name.clone(),
-        objs: f.objs.iter().zip(m.obj_types()).map(|(o, t)| (String::new(), o.off, t.clone())).collect(),
+        objs: f
+            .objs
+            .iter()
+            .zip(m.obj_types())
+            .map(|(o, t)| (String::new(), o.off, t.clone()))
+            .collect(),
         ret: (f.sig.ret > 0).then(|| m.ret_t(f.key)),
         nparams: f.sig.params.len(),
         vars: std::mem::take(&mut m.vars),

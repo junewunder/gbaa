@@ -139,15 +139,20 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
                         }
                         // All the edge's copies at once.
                         let set = e.set.clone();
-                        subst(&mut x, &|v| set.iter().find(|s| s.0 == v).map(|s| s.1.clone()));
+                        subst(&mut x, &|v| {
+                            set.iter().find(|s| s.0 == v).map(|s| s.1.clone())
+                        });
                         Some(x)
                     }
                 };
                 let to = Go::Ret(r2);
-                let k = g.iter().position(|n| n.s.is_empty() && n.to == to).unwrap_or_else(|| {
-                    g.push(Node { s: vec![], to });
-                    g.len() - 1
-                });
+                let k = g
+                    .iter()
+                    .position(|n| n.s.is_empty() && n.to == to)
+                    .unwrap_or_else(|| {
+                        g.push(Node { s: vec![], to });
+                        g.len() - 1
+                    });
                 *e = Edge { to: k, set: vec![] };
                 changed = true;
             }
@@ -179,7 +184,10 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
                     && g[e.to].s.is_empty()
                     && n.to != e.to
                     && !head[e.to]
-                    && (n.set.is_empty() || e.set.is_empty() && n.set.len() == 1 && matches!(n.set[0].1.k, K::Int(_) | K::Var(_)))
+                    && (n.set.is_empty()
+                        || e.set.is_empty()
+                            && n.set.len() == 1
+                            && matches!(n.set[0].1.k, K::Int(_) | K::Var(_)))
                 {
                     e.to = n.to;
                     e.set.extend(n.set.iter().cloned());
@@ -216,13 +224,16 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
             }
             // `if x <= 64 { match x { .., _ => d } } else { d }`: the match.
             if let Go::If(c, x, y) = &g[b].to
-                && let Some(s) = covered(g, &p, c, x, y).or_else(|| covered(g, &p, &not(c.clone()), y, x))
+                && let Some(s) =
+                    covered(g, &p, c, x, y).or_else(|| covered(g, &p, &not(c.clone()), y, x))
             {
                 g[b].to = s;
                 changed = true;
                 break;
             }
-            let Go::If(c, x, y) = g[b].to.clone() else { continue };
+            let Go::If(c, x, y) = g[b].to.clone() else {
+                continue;
+            };
             if x == y {
                 if !calls(&c) {
                     g[b].to = Go::To(x);
@@ -232,18 +243,31 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
                 continue;
             }
             // `a || b`, `a && b`: the second test alone in its block.
-            let alone = |e: &Edge| e.set.is_empty() && e.to != b && g[e.to].s.is_empty() && p[e.to].len() == 1;
-            let and = |a: X, b: X| X { k: K::And(Box::new(a), Box::new(b)), t: T::Bool };
-            let or = |a: X, b: X| X { k: K::Or(Box::new(a), Box::new(b)), t: T::Bool };
+            let alone = |e: &Edge| {
+                e.set.is_empty() && e.to != b && g[e.to].s.is_empty() && p[e.to].len() == 1
+            };
+            let and = |a: X, b: X| X {
+                k: K::And(Box::new(a), Box::new(b)),
+                t: T::Bool,
+            };
+            let or = |a: X, b: X| X {
+                k: K::Or(Box::new(a), Box::new(b)),
+                t: T::Bool,
+            };
             let mut done = None;
-            if alone(&x) && let Go::If(d, q, r) = g[x.to].to.clone() {
+            if alone(&x)
+                && let Go::If(d, q, r) = g[x.to].to.clone()
+            {
                 if r == y {
                     done = Some(Go::If(and(c.clone(), d), q, r));
                 } else if q == y {
                     done = Some(Go::If(and(c.clone(), not(d)), r, q));
                 }
             }
-            if done.is_none() && alone(&y) && let Go::If(d, q, r) = g[y.to].to.clone() {
+            if done.is_none()
+                && alone(&y)
+                && let Go::If(d, q, r) = g[y.to].to.clone()
+            {
                 if q == x {
                     done = Some(Go::If(or(c.clone(), d), q, r));
                 } else if r == x {
@@ -258,12 +282,23 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
             }
             // `return a || b`.
             if let (Go::Ret(Some(r)), Go::Ret(Some(q))) = (&g[x.to].to, &g[y.to].to)
-                && g[x.to].s.is_empty() && g[y.to].s.is_empty() && x.set.is_empty() && y.set.is_empty()
+                && g[x.to].s.is_empty()
+                && g[y.to].s.is_empty()
+                && x.set.is_empty()
+                && y.set.is_empty()
                 && let (K::Int(r1), K::Int(q1)) = (&r.k, &q.k)
-                && r1 + q1 == 1 && *r1 < 2
+                && r1 + q1 == 1
+                && *r1 < 2
             {
                 let v = if *r1 == 1 { c } else { not(c) };
-                let v = if r.t == T::Bool { v } else { X { k: K::Cast(Box::new(v)), t: r.t.clone() } };
+                let v = if r.t == T::Bool {
+                    v
+                } else {
+                    X {
+                        k: K::Cast(Box::new(v)),
+                        t: r.t.clone(),
+                    }
+                };
                 g[b].to = Go::Ret(Some(v));
                 changed = true;
                 break;
@@ -271,16 +306,34 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
             // One variable set to one of two things.
             let arm = |e: &Edge| -> Option<(Edge, Vec<(Var, X)>)> {
                 if !e.set.is_empty() {
-                    return Some((Edge { to: e.to, set: vec![] }, e.set.clone()));
+                    return Some((
+                        Edge {
+                            to: e.to,
+                            set: vec![],
+                        },
+                        e.set.clone(),
+                    ));
                 }
                 let t = &g[e.to];
-                if p[e.to].len() == 1 && t.s.is_empty() && let Go::To(n) = &t.to {
-                    return Some((Edge { to: n.to, set: vec![] }, n.set.clone()));
+                if p[e.to].len() == 1
+                    && t.s.is_empty()
+                    && let Go::To(n) = &t.to
+                {
+                    return Some((
+                        Edge {
+                            to: n.to,
+                            set: vec![],
+                        },
+                        n.set.clone(),
+                    ));
                 }
                 Some((e.clone(), vec![]))
             };
             if let (Some((e1, s1)), Some((e2, s2))) = (arm(&x), arm(&y))
-                && e1 == e2 && s1.len() == 1 && s2.len() == 1 && s1[0].0 == s2[0].0
+                && e1 == e2
+                && s1.len() == 1
+                && s2.len() == 1
+                && s1[0].0 == s2[0].0
             {
                 let v = s1[0].0;
                 let (a, b2) = (s1[0].1.clone(), s2[0].1.clone());
@@ -288,9 +341,15 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
                 let val = match (&a.k, &b2.k) {
                     (K::Int(1), K::Int(0)) if !matches!(t, T::Ptr(_)) => cast(c, &t),
                     (K::Int(0), K::Int(1)) if !matches!(t, T::Ptr(_)) => cast(not(c), &t),
-                    _ => X { k: K::If(Box::new(c), Box::new(a), Box::new(b2)), t },
+                    _ => X {
+                        k: K::If(Box::new(c), Box::new(a), Box::new(b2)),
+                        t,
+                    },
                 };
-                g[b].to = Go::To(Edge { to: e1.to, set: vec![(v, val)] });
+                g[b].to = Go::To(Edge {
+                    to: e1.to,
+                    set: vec![(v, val)],
+                });
                 changed = true;
                 break;
             }
@@ -304,9 +363,16 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
                 continue;
             }
             if let Go::To(e) = g[b].to.clone()
-                && e.to != b && p[e.to].len() == 1
+                && e.to != b
+                && p[e.to].len() == 1
             {
-                let next = std::mem::replace(&mut g[e.to], Node { s: vec![], to: Go::Stop });
+                let next = std::mem::replace(
+                    &mut g[e.to],
+                    Node {
+                        s: vec![],
+                        to: Go::Stop,
+                    },
+                );
                 g[b].s.extend(sequence(&e.set).0);
                 g[b].s.extend(next.s);
                 g[b].to = next.to;
@@ -317,7 +383,9 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
         // A tree of comparisons of one value is a switch.
         if !changed {
             for b in 0..g.len() {
-                if reach[b] && let Some(s) = decisions(g, &p, b) {
+                if reach[b]
+                    && let Some(s) = decisions(g, &p, b)
+                {
                     g[b].to = s;
                     changed = true;
                     break;
@@ -336,8 +404,12 @@ fn covered(g: &[Node], p: &[Vec<usize>], c: &X, x: &Edge, y: &Edge) -> Option<Go
     if !x.set.is_empty() || p[x.to].len() != 1 || !g[x.to].s.is_empty() {
         return None;
     }
-    let Go::Switch(v, cases, Some(d)) = &g[x.to].to else { return None };
-    let K::Rel(Rel::Ule | Rel::Ult, a, k) = &c.k else { return None };
+    let Go::Switch(v, cases, Some(d)) = &g[x.to].to else {
+        return None;
+    };
+    let K::Rel(Rel::Ule | Rel::Ult, a, k) = &c.k else {
+        return None;
+    };
     let K::Int(k) = k.k else { return None };
     let strip = |mut x: &X| {
         while let K::Cast(y) = &x.k {
@@ -355,7 +427,14 @@ fn covered(g: &[Node], p: &[Vec<usize>], c: &X, x: &Edge, y: &Edge) -> Option<Go
 }
 
 fn cast(x: X, t: &T) -> X {
-    if x.t == *t { x } else { X { k: K::Cast(Box::new(x)), t: t.clone() } }
+    if x.t == *t {
+        x
+    } else {
+        X {
+            k: K::Cast(Box::new(x)),
+            t: t.clone(),
+        }
+    }
 }
 
 /// The switch a tree of `x == c` and `x < c` tests at `b` makes.
@@ -366,7 +445,19 @@ fn decisions(g: &[Node], p: &[Vec<usize>], b: usize) -> Option<Go> {
         let K::Rel(r, a, k) = &c.k else { return None };
         match (&a.k, &k.k) {
             (_, K::Int(k)) => Some(((**a).clone(), *r, *k, false)),
-            (K::Int(k), _) => Some((((*c).clone(), match &c.k { K::Rel(_, _, b) => (**b).clone(), _ => return None }).1, *r, *k, true)),
+            (K::Int(k), _) => Some((
+                (
+                    (*c).clone(),
+                    match &c.k {
+                        K::Rel(_, _, b) => (**b).clone(),
+                        _ => return None,
+                    },
+                )
+                    .1,
+                *r,
+                *k,
+                true,
+            )),
             _ => None,
         }
     };
@@ -374,7 +465,11 @@ fn decisions(g: &[Node], p: &[Vec<usize>], b: usize) -> Option<Go> {
     if calls(&x) || !matches!(x.k, K::Var(_)) {
         return None;
     }
-    let max: i64 = if x.t.signed() { i32::MAX as i64 } else { (1i64 << x.t.bits().min(32)) - 1 };
+    let max: i64 = if x.t.signed() {
+        i32::MAX as i64
+    } else {
+        (1i64 << x.t.bits().min(32)) - 1
+    };
     let min: i64 = if x.t.signed() { i32::MIN as i64 } else { 0 };
     let mut points: BTreeMap<i64, Edge> = BTreeMap::new();
     let mut ranges: Vec<(i64, i64, Edge)> = vec![];
@@ -382,9 +477,15 @@ fn decisions(g: &[Node], p: &[Vec<usize>], b: usize) -> Option<Go> {
     let mut work = vec![(b, min, max, BTreeSet::<i64>::new())];
     let mut tests = 0;
     while let Some((n, lo, hi, not)) = work.pop() {
-        let Go::If(c, yes, no) = &g[n].to else { return None };
+        let Go::If(c, yes, no) = &g[n].to else {
+            return None;
+        };
         let (_, r, k, left) = subject(c)?;
-        let k = if x.t.signed() { k as i32 as i64 } else { k as i64 };
+        let k = if x.t.signed() {
+            k as i32 as i64
+        } else {
+            k as i64
+        };
         tests += 1;
         let mut out: Vec<(&Edge, i64, i64, Option<i64>)> = vec![];
         match (r, left) {
@@ -403,7 +504,9 @@ fn decisions(g: &[Node], p: &[Vec<usize>], b: usize) -> Option<Go> {
             let mut not = not.clone();
             not.extend(hole);
             let t = &g[e.to];
-            let more = e.set.is_empty() && p[e.to].len() == 1 && t.s.is_empty()
+            let more = e.set.is_empty()
+                && p[e.to].len() == 1
+                && t.s.is_empty()
                 && matches!(&t.to, Go::If(c, ..) if subject(c).is_some_and(|s| s.0 == x));
             if more {
                 work.push((e.to, l, h, not));
@@ -426,7 +529,11 @@ fn decisions(g: &[Node], p: &[Vec<usize>], b: usize) -> Option<Go> {
     if ranges.iter().any(|r| Some(&r.2) != d.as_ref()) {
         return None;
     }
-    let cases: Vec<(u32, Edge)> = points.into_iter().filter(|(_, e)| Some(e) != d.as_ref()).map(|(k, e)| (k as u32, e)).collect();
+    let cases: Vec<(u32, Edge)> = points
+        .into_iter()
+        .filter(|(_, e)| Some(e) != d.as_ref())
+        .map(|(k, e)| (k as u32, e))
+        .collect();
     if cases.len() < 2 {
         return None;
     }
@@ -518,7 +625,11 @@ pub fn sequence(set: &[(Var, X)]) -> (Vec<S>, bool) {
     let mut out = vec![];
     while !left.is_empty() {
         // One whose variable no other still reads.
-        let i = (0..left.len()).find(|&i| left.iter().enumerate().all(|(j, l)| i == j || !reads(&l.1, left[i].0)));
+        let i = (0..left.len()).find(|&i| {
+            left.iter()
+                .enumerate()
+                .all(|(j, l)| i == j || !reads(&l.1, left[i].0))
+        });
         match i {
             Some(i) => {
                 let (v, x) = left.remove(i);
@@ -529,7 +640,13 @@ pub fn sequence(set: &[(Var, X)]) -> (Vec<S>, bool) {
                 let (v, x) = left.remove(0);
                 let t = usize::MAX - v;
                 out.push(S::Let(t, x.clone()));
-                left.push((v, X { k: K::Var(t), t: x.t }));
+                left.push((
+                    v,
+                    X {
+                        k: K::Var(t),
+                        t: x.t,
+                    },
+                ));
                 let _ = &mut left;
                 // The rest may read `v` as it was: it is set last.
                 let last = left.pop().unwrap();
@@ -572,7 +689,11 @@ impl Nest<'_> {
     fn inner(&self, b: usize, next: Next) -> Vec<S> {
         // The blocks it dominates that are joined from more than one place
         // follow it, in order, each a label's end.
-        let mut joins: Vec<usize> = self.kids[b].iter().copied().filter(|&k| self.merge[k]).collect();
+        let mut joins: Vec<usize> = self.kids[b]
+            .iter()
+            .copied()
+            .filter(|&k| self.merge[k])
+            .collect();
         joins.sort_by_key(|&k| self.num[k]);
         self.with(b, &joins, next)
     }
@@ -622,7 +743,10 @@ impl Nest<'_> {
                         None => arms.push((vec![*k], e.clone())),
                     }
                 }
-                let arms = arms.into_iter().map(|(k, e)| (k, self.go(b, &e, next))).collect();
+                let arms = arms
+                    .into_iter()
+                    .map(|(k, e)| (k, self.go(b, &e, next)))
+                    .collect();
                 let d = match d {
                     Some(d) => self.go(b, d, next),
                     None => vec![S::Stop],
@@ -671,8 +795,20 @@ pub fn nest(g: &[Node]) -> Result<Vec<S>, String> {
     let mut merge: Vec<bool> = fwd.iter().map(|&n| n > 1).collect();
     for b in (0..g.len()).filter(|&b| live(b)) {
         if let Go::Switch(_, c, d) = &g[b].to {
-            for t in g[b].to.edges().iter().map(|e| e.to).collect::<BTreeSet<_>>() {
-                let es: BTreeSet<Vec<String>> = c.iter().map(|c| &c.1).chain(d.as_ref()).filter(|e| e.to == t).map(|e| e.set.iter().map(|s| format!("{s:?}")).collect()).collect();
+            for t in g[b]
+                .to
+                .edges()
+                .iter()
+                .map(|e| e.to)
+                .collect::<BTreeSet<_>>()
+            {
+                let es: BTreeSet<Vec<String>> = c
+                    .iter()
+                    .map(|c| &c.1)
+                    .chain(d.as_ref())
+                    .filter(|e| e.to == t)
+                    .map(|e| e.set.iter().map(|s| format!("{s:?}")).collect())
+                    .collect();
                 let n = g[b].to.edges().iter().filter(|e| e.to == t).count();
                 if fwd[t] == n && es.len() == 1 {
                     merge[t] = false;
@@ -680,11 +816,20 @@ pub fn nest(g: &[Node]) -> Result<Vec<S>, String> {
             }
         }
         // A bare return is written where it is taken.
-        if g[b].s.is_empty() && matches!(&g[b].to, Go::Ret(x) if x.as_ref().is_none_or(|x| !calls(x))) && !head[b] {
+        if g[b].s.is_empty()
+            && matches!(&g[b].to, Go::Ret(x) if x.as_ref().is_none_or(|x| !calls(x)))
+            && !head[b]
+        {
             merge[b] = false;
         }
     }
-    let n = Nest { g, num, kids, merge, head };
+    let n = Nest {
+        g,
+        num,
+        kids,
+        merge,
+        head,
+    };
     Ok(tidy(n.from(0, Next::End)))
 }
 
@@ -702,7 +847,9 @@ fn uses_label(s: &[S], l: usize) -> bool {
     s.iter().any(|s| match s {
         S::Break(x) | S::Continue(x) => *x == l,
         S::If(_, a, b) => uses_label(a, l) || uses_label(b, l),
-        S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => uses_label(a, l),
+        S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
+            uses_label(a, l)
+        }
         S::Match(_, c, d) => c.iter().any(|c| uses_label(&c.1, l)) || uses_label(d, l),
         _ => false,
     })
@@ -717,9 +864,12 @@ fn relabel(s: &mut [S], from: usize, to: S) {
                 relabel(a, from, to.clone());
                 relabel(b, from, to.clone());
             }
-            S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => relabel(a, from, to.clone()),
+            S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
+                relabel(a, from, to.clone())
+            }
             S::Match(_, c, d) => {
-                c.iter_mut().for_each(|c| relabel(&mut c.1, from, to.clone()));
+                c.iter_mut()
+                    .for_each(|c| relabel(&mut c.1, from, to.clone()));
                 relabel(d, from, to.clone());
             }
             _ => {}
@@ -758,7 +908,10 @@ fn tidy(s: Vec<S>) -> Vec<S> {
                     }
                 } else if a.is_empty() {
                     out.push(S::If(not(c), b, vec![]));
-                } else if ends(&a) && !b.is_empty() && !(ends(&b) && a.len() > b.len() && b.len() == 1) {
+                } else if ends(&a)
+                    && !b.is_empty()
+                    && !(ends(&b) && a.len() > b.len() && b.len() == 1)
+                {
                     out.push(S::If(c, a, vec![]));
                     out.extend(b);
                 } else if ends(&b) {
@@ -776,7 +929,11 @@ fn tidy(s: Vec<S>) -> Vec<S> {
                 }
                 out.push(S::Loop(l, a));
             }
-            S::Match(x, c, d) => out.push(S::Match(x, c.into_iter().map(|c| (c.0, tidy(c.1))).collect(), tidy(d))),
+            S::Match(x, c, d) => out.push(S::Match(
+                x,
+                c.into_iter().map(|c| (c.0, tidy(c.1))).collect(),
+                tidy(d),
+            )),
             s => out.push(s),
         }
     }
@@ -786,7 +943,9 @@ fn tidy(s: Vec<S>) -> Vec<S> {
 /// A labelled block whose jumps out are all at the end of arms of its own
 /// `if`s, without the label.
 fn else_of(a: &[S], l: usize) -> Option<Vec<S>> {
-    let i = a.iter().position(|s| uses_label(std::slice::from_ref(s), l))?;
+    let i = a
+        .iter()
+        .position(|s| uses_label(std::slice::from_ref(s), l))?;
     if a.last() == Some(&S::Break(l)) && i == a.len() - 1 {
         return Some(a[..i].to_vec());
     }
@@ -805,12 +964,22 @@ fn else_of(a: &[S], l: usize) -> Option<Vec<S>> {
     if let Some(x) = strip(x)
         && y.is_empty()
     {
-        let rest = if uses_label(rest, l) { else_of(rest, l)? } else { rest.to_vec() };
+        let rest = if uses_label(rest, l) {
+            else_of(rest, l)?
+        } else {
+            rest.to_vec()
+        };
         out.push(S::If(c.clone(), x, rest));
         return Some(out);
     }
     if rest.is_empty() {
-        let part = |s: &[S]| if uses_label(s, l) { else_of(s, l) } else { Some(s.to_vec()) };
+        let part = |s: &[S]| {
+            if uses_label(s, l) {
+                else_of(s, l)
+            } else {
+                Some(s.to_vec())
+            }
+        };
         let (x, y) = (part(x)?, part(y)?);
         out.push(S::If(c.clone(), x, y));
         return Some(out);
@@ -837,13 +1006,15 @@ pub fn loops(s: Vec<S>, vars: &[Local], total: &BTreeMap<Var, usize>) -> Vec<S> 
                 bottom(&mut a, l, vars, total);
                 // Tested at the top.
                 if let Some(S::If(c, x, y)) = a.first()
-                    && y.is_empty() && x[..] == [S::Break(l)]
+                    && y.is_empty()
+                    && x[..] == [S::Break(l)]
                 {
                     let c = not(c.clone());
                     a.remove(0);
                     out.push(S::While(l, c, a));
                 } else if let Some(S::If(c, x, y)) = a.last()
-                    && y.is_empty() && !has_continue(&a, l)
+                    && y.is_empty()
+                    && !has_continue(&a, l)
                     && x[..] == [S::Break(l)]
                     && first_holds(&out, &not(c.clone()))
                 {
@@ -866,16 +1037,30 @@ pub fn loops(s: Vec<S>, vars: &[Local], total: &BTreeMap<Var, usize>) -> Vec<S> 
                     && let Some(S::Loop(l, body)) = a.last()
                     && !has_continue(body, *l)
                     && let Some(S::If(t, x, y)) = body.last()
-                    && y.is_empty() && x[..] == [S::Break(*l)]
+                    && y.is_empty()
+                    && x[..] == [S::Break(*l)]
                     && a[..a.len() - 1].iter().all(|s| matches!(s, S::Set(..)))
                 {
                     let l = *l;
                     let test = not(t.clone());
                     let mut first = test.clone();
-                    let sets: Vec<(Var, X)> = a[..a.len() - 1].iter().filter_map(|s| if let S::Set(v, x) = s { Some((*v, x.clone())) } else { None }).collect();
-                    subst(&mut first, &|v| sets.iter().rev().find(|s| s.0 == v).map(|s| s.1.clone()));
+                    let sets: Vec<(Var, X)> = a[..a.len() - 1]
+                        .iter()
+                        .filter_map(|s| {
+                            if let S::Set(v, x) = s {
+                                Some((*v, x.clone()))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    subst(&mut first, &|v| {
+                        sets.iter().rev().find(|s| s.0 == v).map(|s| s.1.clone())
+                    });
                     if !sets.iter().any(|s| calls(&s.1)) && same_test(&c, &first) {
-                        let Some(S::Loop(_, mut body)) = a.pop() else { unreachable!() };
+                        let Some(S::Loop(_, mut body)) = a.pop() else {
+                            unreachable!()
+                        };
                         body.pop();
                         out.extend(a);
                         out.push(S::While(l, test, body));
@@ -894,7 +1079,13 @@ pub fn loops(s: Vec<S>, vars: &[Local], total: &BTreeMap<Var, usize>) -> Vec<S> 
                 counted(&mut out, vars, &r, total);
             }
             S::For(l, v, a, b, s) => out.push(S::For(l, v, a, b, loops(s, vars, total))),
-            S::Match(x, c, d) => out.push(S::Match(x, c.into_iter().map(|c| (c.0, loops(c.1, vars, total))).collect(), loops(d, vars, total))),
+            S::Match(x, c, d) => out.push(S::Match(
+                x,
+                c.into_iter()
+                    .map(|c| (c.0, loops(c.1, vars, total)))
+                    .collect(),
+                loops(d, vars, total),
+            )),
             s => out.push(s),
         }
     }
@@ -917,7 +1108,9 @@ fn uses_break(s: &[S], l: usize) -> bool {
     s.iter().any(|s| match s {
         S::Break(x) => *x == l,
         S::If(_, a, b) => uses_break(a, l) || uses_break(b, l),
-        S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => uses_break(a, l),
+        S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
+            uses_break(a, l)
+        }
         S::Match(_, c, d) => c.iter().any(|c| uses_break(&c.1, l)) || uses_break(d, l),
         _ => false,
     })
@@ -926,7 +1119,12 @@ fn uses_break(s: &[S], l: usize) -> bool {
 /// A loop's exit test brought to its end, where what follows it only steps
 /// variables that nothing reads once the loop is left.
 fn bottom(a: &mut Vec<S>, l: usize, _vars: &[Local], total: &BTreeMap<Var, usize>) {
-    let Some(i) = a.iter().rposition(|s| matches!(s, S::If(_, x, y) if y.is_empty() && x[..] == [S::Break(l)])) else { return };
+    let Some(i) = a
+        .iter()
+        .rposition(|s| matches!(s, S::If(_, x, y) if y.is_empty() && x[..] == [S::Break(l)]))
+    else {
+        return;
+    };
     if i + 1 == a.len() || i == 0 {
         return;
     }
@@ -940,7 +1138,9 @@ fn bottom(a: &mut Vec<S>, l: usize, _vars: &[Local], total: &BTreeMap<Var, usize
     let ok = a[i + 1..].iter().all(|s| match s {
         S::Set(v, x) => {
             let mut memory = false;
-            walk(x, &mut |x| memory |= matches!(x.k, K::Call(..) | K::Read(_)));
+            walk(x, &mut |x| {
+                memory |= matches!(x.k, K::Call(..) | K::Read(_))
+            });
             !memory && !reads(c, *v) && inside.get(v) == total.get(v)
         }
         _ => false,
@@ -976,7 +1176,9 @@ fn same_test(a: &X, b: &X) -> bool {
             _ => None,
         }
     };
-    let (Some(p), Some(q)) = (norm(a), norm(b)) else { return false };
+    let (Some(p), Some(q)) = (norm(a), norm(b)) else {
+        return false;
+    };
     p == q
 }
 
@@ -984,7 +1186,9 @@ fn has_continue(s: &[S], l: usize) -> bool {
     s.iter().any(|s| match s {
         S::Continue(x) => *x == l,
         S::If(_, a, b) => has_continue(a, l) || has_continue(b, l),
-        S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => has_continue(a, l),
+        S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
+            has_continue(a, l)
+        }
         S::Match(_, c, d) => c.iter().any(|c| has_continue(&c.1, l)) || has_continue(d, l),
         _ => false,
     })
@@ -1004,7 +1208,13 @@ fn first_holds(before: &[S], c: &X) -> bool {
 fn start_of(before: &[S], v: Var) -> Option<X> {
     for s in before.iter().rev() {
         match s {
-            S::Set(x, y) if *x == v => return if let K::Int(_) = y.k { Some(y.clone()) } else { None },
+            S::Set(x, y) if *x == v => {
+                return if let K::Int(_) = y.k {
+                    Some(y.clone())
+                } else {
+                    None
+                };
+            }
             S::Set(..) | S::Store(..) | S::Do(_) => {}
             _ => return None,
         }
@@ -1027,9 +1237,16 @@ fn sets(s: &[S], v: Var) -> usize {
 
 /// `i = a; while i < b { ..; i += 1 }` as a `for`, at the end of `out`,
 /// and a counter only the loop's test reads as a count.
-fn counted(out: &mut Vec<S>, vars: &[Local], inside: &BTreeMap<Var, usize>, total: &BTreeMap<Var, usize>) {
+fn counted(
+    out: &mut Vec<S>,
+    vars: &[Local],
+    inside: &BTreeMap<Var, usize>,
+    total: &BTreeMap<Var, usize>,
+) {
     use crate::value::Rel;
-    let Some(S::While(l, c, body)) = out.last() else { return };
+    let Some(S::While(l, c, body)) = out.last() else {
+        return;
+    };
     let K::Rel(r, a, b) = &c.k else { return };
     let var = |x: &X| if let K::Var(v) = x.k { Some(v) } else { None };
     // `n > i` is `i < n`; a countdown has its variable on the right.
@@ -1042,16 +1259,52 @@ fn counted(out: &mut Vec<S>, vars: &[Local], inside: &BTreeMap<Var, usize>, tota
         return;
     }
     // Its step, last but for others'.
-    let Some(at) = body.iter().position(|s| matches!(s, S::Set(x, _) if *x == v)) else { return };
-    let S::Set(_, X { k: K::Bin(Bin::Add | Bin::Sub, p, q), t }) = &body[at] else { return };
-    let S::Set(_, X { k: K::Bin(op, ..), .. }) = &body[at] else { return };
+    let Some(at) = body
+        .iter()
+        .position(|s| matches!(s, S::Set(x, _) if *x == v))
+    else {
+        return;
+    };
+    let S::Set(
+        _,
+        X {
+            k: K::Bin(Bin::Add | Bin::Sub, p, q),
+            t,
+        },
+    ) = &body[at]
+    else {
+        return;
+    };
+    let S::Set(
+        _,
+        X {
+            k: K::Bin(op, ..), ..
+        },
+    ) = &body[at]
+    else {
+        return;
+    };
     let K::Int(d) = q.k else { return };
-    let d = if *op == Bin::Sub { t.wrap(d.wrapping_neg()) } else { d };
-    if p.k != K::Var(v) || !body[at + 1..].iter().all(|s| matches!(s, S::Set(_, x) if !reads(x, v))) {
+    let d = if *op == Bin::Sub {
+        t.wrap(d.wrapping_neg())
+    } else {
+        d
+    };
+    if p.k != K::Var(v)
+        || !body[at + 1..]
+            .iter()
+            .all(|s| matches!(s, S::Set(_, x) if !reads(x, v)))
+    {
         return;
     }
     let n = out.len();
-    let Some(i) = (0..n - 1).rev().take_while(|&i| matches!(&out[i], S::Set(..) | S::Store(..) | S::Do(_))).find(|&i| matches!(&out[i], S::Set(x, _) if *x == v)) else { return };
+    let Some(i) = (0..n - 1)
+        .rev()
+        .take_while(|&i| matches!(&out[i], S::Set(..) | S::Store(..) | S::Do(_)))
+        .find(|&i| matches!(&out[i], S::Set(x, _) if *x == v))
+    else {
+        return;
+    };
     if out[i + 1..n - 1].iter().any(|s| mentions(s, v)) {
         return;
     }
@@ -1073,25 +1326,39 @@ fn counted(out: &mut Vec<S>, vars: &[Local], inside: &BTreeMap<Var, usize>, tota
         }
         let end = match (r, &b.k) {
             (Rel::Ult | Rel::Slt, _) => (**b).clone(),
-            (_, K::Int(k)) => X { k: K::Int(k.wrapping_add(1)), t: b.t.clone() },
+            (_, K::Int(k)) => X {
+                k: K::Int(k.wrapping_add(1)),
+                t: b.t.clone(),
+            },
             _ => return,
         };
         (start, end)
-    } else if !up && t.wrap(d) == t.wrap(u32::MAX) && matches!(r, Rel::Ule | Rel::Sle | Rel::Ult | Rel::Slt) {
+    } else if !up
+        && t.wrap(d) == t.wrap(u32::MAX)
+        && matches!(r, Rel::Ule | Rel::Sle | Rel::Ult | Rel::Slt)
+    {
         // Down to a constant, and nothing else reads it.
-        let (K::Int(lo), K::Int(hi)) = (&a.k, &start.k) else { return };
+        let (K::Int(lo), K::Int(hi)) = (&a.k, &start.k) else {
+            return;
+        };
         let mut n = 0;
         walk_all(&body[..at], &mut |x| n += (x.k == K::Var(v)) as usize);
-        let times = (*hi as i32 as i64) - (*lo as i32 as i64) + matches!(r, Rel::Ule | Rel::Sle) as i64;
+        let times =
+            (*hi as i32 as i64) - (*lo as i32 as i64) + matches!(r, Rel::Ule | Rel::Sle) as i64;
         if n > 0 || times <= 0 || !t.signed() {
             return;
         }
-        let k = |c: u32| X { k: K::Int(c), t: t.clone() };
+        let k = |c: u32| X {
+            k: K::Int(c),
+            t: t.clone(),
+        };
         (k(0), k(times as u32))
     } else {
         return;
     };
-    let Some(S::While(l, _, mut body)) = out.pop() else { return };
+    let Some(S::While(l, _, mut body)) = out.pop() else {
+        return;
+    };
     body.remove(at);
     out.remove(i);
     out.push(S::For(l, v, from, to, body));
@@ -1108,12 +1375,38 @@ fn unfor(s: Vec<S>, vars: &[Local], all: &dyn Fn(Var) -> (usize, usize)) -> Vec<
                 let (reads, writes) = all(v);
                 if reads > inside || writes > 1 {
                     let t = vars[v].t.clone();
-                    let i = X { k: K::Var(v), t: t.clone() };
-                    let r = if t.signed() { crate::value::Rel::Slt } else { crate::value::Rel::Ult };
-                    let one = X { k: K::Int(1), t: t.clone() };
+                    let i = X {
+                        k: K::Var(v),
+                        t: t.clone(),
+                    };
+                    let r = if t.signed() {
+                        crate::value::Rel::Slt
+                    } else {
+                        crate::value::Rel::Ult
+                    };
+                    let one = X {
+                        k: K::Int(1),
+                        t: t.clone(),
+                    };
                     let mut body = body;
-                    body.push(S::Set(v, X { k: K::Bin(Bin::Add, Box::new(i.clone()), Box::new(one)), t }));
-                    return vec![S::Set(v, a), S::While(l, X { k: K::Rel(r, Box::new(i), Box::new(b)), t: T::Bool }, body)];
+                    body.push(S::Set(
+                        v,
+                        X {
+                            k: K::Bin(Bin::Add, Box::new(i.clone()), Box::new(one)),
+                            t,
+                        },
+                    ));
+                    return vec![
+                        S::Set(v, a),
+                        S::While(
+                            l,
+                            X {
+                                k: K::Rel(r, Box::new(i), Box::new(b)),
+                                t: T::Bool,
+                            },
+                            body,
+                        ),
+                    ];
                 }
                 vec![S::For(l, v, a, b, body)]
             }
@@ -1121,7 +1414,13 @@ fn unfor(s: Vec<S>, vars: &[Local], all: &dyn Fn(Var) -> (usize, usize)) -> Vec<
             S::Loop(l, a) => vec![S::Loop(l, unfor(a, vars, all))],
             S::Block(l, a) => vec![S::Block(l, unfor(a, vars, all))],
             S::While(l, c, a) => vec![S::While(l, c, unfor(a, vars, all))],
-            S::Match(x, c, d) => vec![S::Match(x, c.into_iter().map(|c| (c.0, unfor(c.1, vars, all))).collect(), unfor(d, vars, all))],
+            S::Match(x, c, d) => vec![S::Match(
+                x,
+                c.into_iter()
+                    .map(|c| (c.0, unfor(c.1, vars, all)))
+                    .collect(),
+                unfor(d, vars, all),
+            )],
             s => vec![s],
         })
         .collect()
@@ -1145,7 +1444,12 @@ fn freshen(s: &mut [S], vars: &mut Vec<Local>) {
             match s {
                 S::Let(v, x) => {
                     if *v > usize::MAX / 2 {
-                        vars.push(Local { name: String::new(), t: x.t.clone(), param: None, from: vec![] });
+                        vars.push(Local {
+                            name: String::new(),
+                            t: x.t.clone(),
+                            param: None,
+                            from: vec![],
+                        });
                         map.insert(*v, vars.len() - 1);
                         *v = vars.len() - 1;
                     }
@@ -1156,7 +1460,9 @@ fn freshen(s: &mut [S], vars: &mut Vec<Local>) {
                     go(a, vars, map);
                     go(b, vars, map);
                 }
-                S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => go(a, vars, map),
+                S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
+                    go(a, vars, map)
+                }
                 S::Match(_, c, d) => {
                     c.iter_mut().for_each(|c| go(&mut c.1, vars, map));
                     go(d, vars, map);
@@ -1176,7 +1482,11 @@ fn polish(s: Vec<S>) -> Vec<S> {
             S::Block(l, a) => {
                 let mut a = polish(a);
                 untail(&mut a, l);
-                if uses_label(&a, l) { out.push(S::Block(l, a)) } else { out.extend(a) }
+                if uses_label(&a, l) {
+                    out.push(S::Block(l, a))
+                } else {
+                    out.extend(a)
+                }
             }
             S::Loop(l, a) => {
                 let mut a = polish(a);
@@ -1202,12 +1512,19 @@ fn polish(s: Vec<S>) -> Vec<S> {
                     _ => out.push(S::If(c, a, b)),
                 }
             }
-            S::Match(x, c, d) => out.push(S::Match(x, c.into_iter().map(|c| (c.0, polish(c.1))).collect(), polish(d))),
+            S::Match(x, c, d) => out.push(S::Match(
+                x,
+                c.into_iter().map(|c| (c.0, polish(c.1))).collect(),
+                polish(d),
+            )),
             s => out.push(s),
         }
     }
     // What follows a jump is never reached.
-    if let Some(i) = out.iter().position(|s| matches!(s, S::Break(_) | S::Continue(_) | S::Return(_) | S::Stop)) {
+    if let Some(i) = out
+        .iter()
+        .position(|s| matches!(s, S::Break(_) | S::Continue(_) | S::Return(_) | S::Stop))
+    {
         out.truncate(i + 1);
     }
     out
@@ -1219,7 +1536,9 @@ fn untail(a: &mut Vec<S>, l: usize) {
         a.pop();
     }
     // `if c { ..; break 'l } rest`: an else.
-    if let Some(i) = a.iter().position(|s| matches!(s, S::If(_, x, y) if y.is_empty() && x.last() == Some(&S::Break(l))))
+    if let Some(i) = a
+        .iter()
+        .position(|s| matches!(s, S::If(_, x, y) if y.is_empty() && x.last() == Some(&S::Break(l))))
         && i + 1 < a.len()
         && !uses_label(&a[..i], l)
     {
@@ -1264,17 +1583,23 @@ fn round(a: &mut Vec<S>, l: usize) {
         && matches!(&a[a.len() - 2], S::If(_, x, y) if y.is_empty() && x[..] == [S::Continue(l)])
     {
         let last = a.pop().unwrap();
-        let Some(S::If(c, ..)) = a.pop() else { unreachable!() };
+        let Some(S::If(c, ..)) = a.pop() else {
+            unreachable!()
+        };
         a.push(S::If(not(c), vec![last], vec![]));
     }
     // `if c { continue } rest`: an if around the rest.
-    if let Some(i) = a.iter().position(|s| matches!(s, S::If(_, x, y) if y.is_empty() && x[..] == [S::Continue(l)]))
+    if let Some(i) = a
+        .iter()
+        .position(|s| matches!(s, S::If(_, x, y) if y.is_empty() && x[..] == [S::Continue(l)]))
         && i + 1 < a.len()
         && a.len() - i < 4
     {
         let mut rest = a.split_off(i + 1);
         round(&mut rest, l);
-        let Some(S::If(c, ..)) = a.pop() else { unreachable!() };
+        let Some(S::If(c, ..)) = a.pop() else {
+            unreachable!()
+        };
         a.push(S::If(not(c), rest, vec![]));
     }
     match a.last_mut() {
@@ -1318,7 +1643,13 @@ pub fn finish(p: &mut Prog) {
 
 /// Whether the compiler can see `v` set before each read, as Rust asks of a
 /// `let v;`. `set`: whether it is on entry; `None` back: never comes out.
-fn surely(s: &[S], v: Var, mut set: bool, out: &mut BTreeMap<usize, bool>, bad: &mut bool) -> Option<bool> {
+fn surely(
+    s: &[S],
+    v: Var,
+    mut set: bool,
+    out: &mut BTreeMap<usize, bool>,
+    bad: &mut bool,
+) -> Option<bool> {
     let read = |x: &X, set: bool, bad: &mut bool| *bad |= !set && reads(x, v);
     for s in s {
         match s {
@@ -1422,14 +1753,22 @@ fn place_let(list: &mut Vec<S>, v: Var, t: &T) {
         // All inside one statement: where it has one list that holds all.
         let inner: Option<&mut Vec<S>> = match &mut list[first] {
             S::For(_, x, ..) if *x == v => return,
-            S::If(c, a, b) if !reads(c, v) => match (a.iter().any(|s| mentions(s, v)), b.iter().any(|s| mentions(s, v))) {
+            S::If(c, a, b) if !reads(c, v) => match (
+                a.iter().any(|s| mentions(s, v)),
+                b.iter().any(|s| mentions(s, v)),
+            ) {
                 (true, false) => Some(a),
                 (false, true) => Some(b),
                 _ => None,
             },
             S::Block(_, a) => Some(a),
             S::Match(x, c, d) if !reads(x, v) => {
-                let mut w: Vec<&mut Vec<S>> = c.iter_mut().map(|c| &mut c.1).chain([d]).filter(|a| a.iter().any(|s| mentions(s, v))).collect();
+                let mut w: Vec<&mut Vec<S>> = c
+                    .iter_mut()
+                    .map(|c| &mut c.1)
+                    .chain([d])
+                    .filter(|a| a.iter().any(|s| mentions(s, v)))
+                    .collect();
                 if w.len() == 1 { w.pop() } else { None }
             }
             // A loop's body, if each round sets it before reading it.
@@ -1444,7 +1783,17 @@ fn place_let(list: &mut Vec<S>, v: Var, t: &T) {
     }
     let mut bad = false;
     surely(&list[first..], v, false, &mut BTreeMap::new(), &mut bad);
-    let s = if bad { S::Let(v, X { k: K::Int(0), t: t.clone() }) } else { S::Decl(v) };
+    let s = if bad {
+        S::Let(
+            v,
+            X {
+                k: K::Int(0),
+                t: t.clone(),
+            },
+        )
+    } else {
+        S::Decl(v)
+    };
     list.insert(first, s);
 }
 
@@ -1454,9 +1803,16 @@ fn fresh(a: &[S], v: Var) -> bool {
         match s {
             S::Set(x, y) if *x == v => return !reads(y, v),
             S::If(c, x, y) if !reads(c, v) => {
-                let (p, q) = (x.iter().any(|s| mentions(s, v)), y.iter().any(|s| mentions(s, v)));
+                let (p, q) = (
+                    x.iter().any(|s| mentions(s, v)),
+                    y.iter().any(|s| mentions(s, v)),
+                );
                 if p || q {
-                    let later = a.iter().skip_while(|t| !std::ptr::eq(*t, s)).skip(1).any(|s| mentions(s, v));
+                    let later = a
+                        .iter()
+                        .skip_while(|t| !std::ptr::eq(*t, s))
+                        .skip(1)
+                        .any(|s| mentions(s, v));
                     if !later && (!p || fresh(x, v)) && (!q || fresh(y, v)) {
                         return true;
                     }
@@ -1471,7 +1827,11 @@ fn fresh(a: &[S], v: Var) -> bool {
             S::For(_, x, ..) if *x == v => return true,
             S::Loop(_, x) | S::Block(_, x) if mentions(s, v) => {
                 // Later readers could miss it: a jump out may skip the set.
-                let later = a.iter().skip_while(|t| !std::ptr::eq(*t, s)).skip(1).any(|s| mentions(s, v));
+                let later = a
+                    .iter()
+                    .skip_while(|t| !std::ptr::eq(*t, s))
+                    .skip(1)
+                    .any(|s| mentions(s, v));
                 return !later && fresh(x, v);
             }
             s if mentions(s, v) => return false,
@@ -1487,7 +1847,10 @@ pub fn change(s: &mut [S], f: &mut dyn FnMut(&mut X)) {
         match s {
             S::Let(_, x) | S::Set(_, x) | S::Do(x) | S::Return(Some(x)) => f(x),
             S::Store(p, x) => {
-                let mut r = X { k: K::Read(Box::new(p.clone())), t: T::U32 };
+                let mut r = X {
+                    k: K::Read(Box::new(p.clone())),
+                    t: T::U32,
+                };
                 each_mut(&mut r, f);
                 if let K::Read(q) = r.k {
                     *p = *q;

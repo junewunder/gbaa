@@ -66,15 +66,25 @@ pub fn parse_proto(proto: &str) -> Option<(String, String, Vec<Par>)> {
             continue;
         }
         if p == "..." {
-            out.push(Par { name: "...".into(), ty: "...".into() });
+            out.push(Par {
+                name: "...".into(),
+                ty: "...".into(),
+            });
             continue;
         }
         // `void (*func)(u8)`: the name is inside.
         if let Some(s) = p.find("(*") {
             let e = p[s + 2..].find(')')? + s + 2;
             let n = p[s + 2..e].trim();
-            let n = if n.is_empty() { format!("arg{i}") } else { n.to_string() };
-            out.push(Par { name: n, ty: format!("{}(*){}", &p[..s], &p[e + 1..]) });
+            let n = if n.is_empty() {
+                format!("arg{i}")
+            } else {
+                n.to_string()
+            };
+            out.push(Par {
+                name: n,
+                ty: format!("{}(*){}", &p[..s], &p[e + 1..]),
+            });
             continue;
         }
         let arr = p.find('[').unwrap_or(p.len());
@@ -85,10 +95,25 @@ pub fn parse_proto(proto: &str) -> Option<(String, String, Vec<Par>)> {
             _ => (body, ""),
         };
         // `struct Foo` alone or a lone type name has no parameter name.
-        let bare = ty.is_empty() || matches!(ty, "struct" | "union" | "enum" | "unsigned" | "signed" | "const");
+        let bare = ty.is_empty()
+            || matches!(
+                ty,
+                "struct" | "union" | "enum" | "unsigned" | "signed" | "const"
+            );
         let (ty, n) = if bare { (body, "") } else { (ty, n) };
-        let ty = if arr < p.len() { format!("{ty} *") } else { ty.to_string() };
-        out.push(Par { name: if n.is_empty() { format!("arg{i}") } else { n.to_string() }, ty });
+        let ty = if arr < p.len() {
+            format!("{ty} *")
+        } else {
+            ty.to_string()
+        };
+        out.push(Par {
+            name: if n.is_empty() {
+                format!("arg{i}")
+            } else {
+                n.to_string()
+            },
+            ty,
+        });
     }
     Some((ret.to_string(), name.to_string(), out))
 }
@@ -110,7 +135,13 @@ impl World {
         }
         match t.as_str() {
             "void" => return Some(0),
-            "u64" | "s64" | "f64" | "double" | "long long" | "unsigned long long" | "long long int"
+            "u64"
+            | "s64"
+            | "f64"
+            | "double"
+            | "long long"
+            | "unsigned long long"
+            | "long long int"
             | "long long unsigned int" => return Some(2),
             _ => {}
         }
@@ -129,46 +160,75 @@ impl World {
         let rw = Self::words(names, &ret)?;
         let mut r = rw as u8;
         if aggregate && rw > 1 || rw > 2 {
-            params.push(Par { name: "result".into(), ty: format!("{rt} *") });
+            params.push(Par {
+                name: "result".into(),
+                ty: format!("{rt} *"),
+            });
             r = 0;
         }
         for p in ps {
             if p.ty == "..." {
                 while params.len() < 4 {
-                    params.push(Par { name: format!("va{}", params.len()), ty: "...".into() });
+                    params.push(Par {
+                        name: format!("va{}", params.len()),
+                        ty: "...".into(),
+                    });
                 }
                 continue;
             }
             let n = Self::words(names, &p.ty)?;
             if n == 1 {
-                params.push(Par { name: p.name, ty: norm(&p.ty) });
+                params.push(Par {
+                    name: p.name,
+                    ty: norm(&p.ty),
+                });
             } else {
                 for i in 0..n {
-                    params.push(Par { name: format!("{}_{i}", p.name), ty: String::new() });
+                    params.push(Par {
+                        name: format!("{}_{i}", p.name),
+                        ty: String::new(),
+                    });
                 }
             }
         }
-        Some(Sig { name, params, ret: r, ret_ty: rt, proto: true })
+        Some(Sig {
+            name,
+            params,
+            ret: r,
+            ret_ty: rt,
+            proto: true,
+        })
     }
 
     /// `typed`: with the names file's types and prototypes; else only what
     /// a library's own code gives away (its division routines).
     pub fn load(rom_path: &str, names_path: &str, typed: bool) -> World {
-        let rom: &'static [u8] = Box::leak(std::fs::read(rom_path).expect("rom").into_boxed_slice());
-        let disc: &'static Discovery = Box::leak(Box::new(analysis::discovery::discover(rom.to_vec())));
+        let rom: &'static [u8] =
+            Box::leak(std::fs::read(rom_path).expect("rom").into_boxed_slice());
+        let disc: &'static Discovery =
+            Box::leak(Box::new(analysis::discovery::discover(rom.to_vec())));
         let ctx: &'static Ctx = Box::leak(Box::new(Ctx::new(rom, disc).with_library()));
         let sha = codegen::names::sha1_hex(rom);
-        let alias: &'static SourceMap = Box::leak(Box::new(SourceMap::load(&sha, &[names_path]).expect("names")));
+        let alias: &'static SourceMap = Box::leak(Box::new(
+            SourceMap::load(&sha, &[names_path]).expect("names"),
+        ));
         let mut text = std::fs::read_to_string(names_path).unwrap();
         if !typed {
             text = format!("[map]\nrom_sha1 = \"{sha}\"\nformat = 1\n[functions]\n");
             for (k, i) in &alias.functions {
-                if matches!(i.name.as_str(), "__divsi3" | "__udivsi3" | "__modsi3" | "__umodsi3") {
+                if matches!(
+                    i.name.as_str(),
+                    "__divsi3" | "__udivsi3" | "__modsi3" | "__umodsi3"
+                ) {
                     text.push_str(&format!("0x{k:08x} = {{ name = \"{}\" }}\n", i.name));
                 }
             }
         }
-        let fs: Vec<Func> = ctx.entries.par_iter().map(|&e| build_func(ctx, e)).collect();
+        let fs: Vec<Func> = ctx
+            .entries
+            .par_iter()
+            .map(|&e| build_func(ctx, e))
+            .collect();
         let sums = summarize(ctx, &fs);
         let funcs: BTreeMap<u32, Func> = fs.into_iter().map(|f| (f.entry, f)).collect();
         let mut w = World {
@@ -195,7 +255,9 @@ impl World {
         let sha = codegen::names::sha1_hex(self.rom);
         let mut t: Vec<&str> = self.base.iter().map(String::as_str).collect();
         t.extend(extra);
-        Box::leak(Box::new(SourceMap::from_texts(&sha, &t).unwrap_or_else(|e| panic!("facts: {e}"))))
+        Box::leak(Box::new(
+            SourceMap::from_texts(&sha, &t).unwrap_or_else(|e| panic!("facts: {e}")),
+        ))
     }
 
     fn sign(&mut self) {
@@ -209,7 +271,12 @@ impl World {
 
     /// This world with someone's facts in it.
     pub fn with(&self, d: &crate::facts::Doc) -> World {
-        let mut w = World { sigs: BTreeMap::new(), bits: self.bits.clone(), fn_names: d.funcs.clone(), ..*self };
+        let mut w = World {
+            sigs: BTreeMap::new(),
+            bits: self.bits.clone(),
+            fn_names: d.funcs.clone(),
+            ..*self
+        };
         if !d.structs.is_empty() || !d.globals.is_empty() {
             w.names = w.map(Some(&d.toml(&codegen::names::sha1_hex(self.rom))));
         }
@@ -221,7 +288,10 @@ impl World {
         }
         for ((k, n), (name, t)) in &d.params {
             if let Some(p) = w.sigs.get_mut(k).and_then(|s| s.params.get_mut(*n)) {
-                *p = Par { name: name.clone(), ty: t.clone() };
+                *p = Par {
+                    name: name.clone(),
+                    ty: t.clone(),
+                };
             }
         }
         for (k, t) in &d.rets {
@@ -250,7 +320,11 @@ impl World {
 
     fn sig_for(&self, k: u32) -> Sig {
         if self.typed
-            && let Some(p) = self.names.functions.get(&k).and_then(|i| i.proto.as_deref())
+            && let Some(p) = self
+                .names
+                .functions
+                .get(&k)
+                .and_then(|i| i.proto.as_deref())
             && let Some(s) = Self::sig_of_proto(self.names, p)
         {
             return s;
@@ -261,10 +335,27 @@ impl World {
         if let Some(s) = self.sums.get(k) {
             n = 8 - (s.params & 15).leading_zeros();
             let r = s.results as u8 | s.lr_left;
-            ret = if r & 1 == 0 || s.lr_left & 1 != 0 { 0 } else if s.results & 2 != 0 && s.defines() & 2 != 0 { 2 } else { 1 };
+            ret = if r & 1 == 0 || s.lr_left & 1 != 0 {
+                0
+            } else if s.results & 2 != 0 && s.defines() & 2 != 0 {
+                2
+            } else {
+                1
+            };
         }
-        let params = (0..n).map(|i| Par { name: format!("a{i}"), ty: String::new() }).collect();
-        Sig { name, params, ret, ret_ty: if ret > 0 { "u32".into() } else { "void".into() }, proto: false }
+        let params = (0..n)
+            .map(|i| Par {
+                name: format!("a{i}"),
+                ty: String::new(),
+            })
+            .collect();
+        Sig {
+            name,
+            params,
+            ret,
+            ret_ty: if ret > 0 { "u32".into() } else { "void".into() },
+            proto: false,
+        }
     }
 
     /// Without prototypes, a function's stack parameters are the words it
@@ -284,7 +375,10 @@ impl World {
             let s = self.sigs.get_mut(&k).unwrap();
             while s.params.len() < 4 + n {
                 let i = s.params.len();
-                s.params.push(Par { name: format!("a{i}"), ty: String::new() });
+                s.params.push(Par {
+                    name: format!("a{i}"),
+                    ty: String::new(),
+                });
             }
         }
     }

@@ -43,7 +43,13 @@ impl Checker<'_> {
                 vars[n] = l.t.wrap(i.params.get(k).copied().unwrap_or(0));
             }
         }
-        let mut r = Run { c: self, p, i, vars, steps: 0 };
+        let mut r = Run {
+            c: self,
+            p,
+            i,
+            vars,
+            steps: 0,
+        };
         let ret = match r.list(&p.body, mem, &mut t)? {
             Flow::Ret(x) => x,
             Flow::On => None,
@@ -53,7 +59,13 @@ impl Checker<'_> {
             return Err(Bad::Other("ends with no result"));
         }
         let mem = mem.changed(t.from(), &self.skip());
-        Ok((t, End { ret: ret.into_iter().collect(), mem }))
+        Ok((
+            t,
+            End {
+                ret: ret.into_iter().collect(),
+                mem,
+            },
+        ))
     }
 }
 
@@ -203,7 +215,11 @@ impl Run<'_, '_> {
                 match &p.bits {
                     Some((_, lo, n)) => {
                         let v = v >> lo & crate::simp::mask(*n);
-                        if x.t.signed() && v >> (n - 1) & 1 != 0 { v | !crate::simp::mask(*n) } else { v }
+                        if x.t.signed() && v >> (n - 1) & 1 != 0 {
+                            v | !crate::simp::mask(*n)
+                        } else {
+                            v
+                        }
                     }
                     None => x.t.wrap(v),
                 }
@@ -223,9 +239,27 @@ impl Run<'_, '_> {
                 let (p, q) = (self.x(a, mem, t)?, self.x(b, mem, t)?);
                 // `/`, `%` and `>>` go by their operand's sign.
                 let o = match (o, a.t.signed()) {
-                    (Bin::SDiv | Bin::UDiv, s) => if s { Bin::SDiv } else { Bin::UDiv },
-                    (Bin::SRem | Bin::URem, s) => if s { Bin::SRem } else { Bin::URem },
-                    (Bin::Shr | Bin::Sar, s) => if s { Bin::Sar } else { Bin::Shr },
+                    (Bin::SDiv | Bin::UDiv, s) => {
+                        if s {
+                            Bin::SDiv
+                        } else {
+                            Bin::UDiv
+                        }
+                    }
+                    (Bin::SRem | Bin::URem, s) => {
+                        if s {
+                            Bin::SRem
+                        } else {
+                            Bin::URem
+                        }
+                    }
+                    (Bin::Shr | Bin::Sar, s) => {
+                        if s {
+                            Bin::Sar
+                        } else {
+                            Bin::Shr
+                        }
+                    }
                     (o, _) => *o,
                 };
                 crate::simp::eval_bin(o, p, q).ok_or(Bad::Other("divides by zero"))?
@@ -242,7 +276,11 @@ impl Run<'_, '_> {
             K::And(a, b) => (self.x(a, mem, t)? != 0 && self.x(b, mem, t)? != 0) as u32,
             K::Or(a, b) => (self.x(a, mem, t)? != 0 || self.x(b, mem, t)? != 0) as u32,
             K::If(c, a, b) => {
-                if self.x(c, mem, t)? != 0 { self.x(a, mem, t)? } else { self.x(b, mem, t)? }
+                if self.x(c, mem, t)? != 0 {
+                    self.x(a, mem, t)?
+                } else {
+                    self.x(b, mem, t)?
+                }
             }
             K::Call(c, args) => {
                 let to = match c {
@@ -262,5 +300,9 @@ impl Run<'_, '_> {
 }
 
 fn less(t: &T, a: u32, b: u32) -> bool {
-    if t.signed() { (a as i32) < b as i32 } else { a < b }
+    if t.signed() {
+        (a as i32) < b as i32
+    } else {
+        a < b
+    }
 }

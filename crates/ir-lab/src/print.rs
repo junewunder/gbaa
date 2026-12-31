@@ -23,12 +23,29 @@ pub struct Printer<'a> {
 }
 
 const KEYWORDS: [&str; 40] = [
-    "as", "box", "break", "const", "continue", "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl", "in", "let", "loop",
-    "macro", "match", "mod", "move", "mut", "priv", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where",
+    "as", "box", "break", "const", "continue", "crate", "do", "dyn", "else", "enum", "extern",
+    "false", "final", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "macro", "match",
+    "mod", "move", "mut", "priv", "pub", "ref", "return", "self", "static", "struct", "super",
+    "trait", "true", "type", "unsafe", "use", "where",
 ];
 
 pub fn safe(s: &str) -> String {
-    if KEYWORDS.contains(&s) || matches!(s, "while" | "yield" | "try" | "override" | "virtual" | "async" | "await" | "abstract" | "become" | "typeof" | "unsized") {
+    if KEYWORDS.contains(&s)
+        || matches!(
+            s,
+            "while"
+                | "yield"
+                | "try"
+                | "override"
+                | "virtual"
+                | "async"
+                | "await"
+                | "abstract"
+                | "become"
+                | "typeof"
+                | "unsized"
+        )
+    {
         format!("{s}_")
     } else {
         s.to_string()
@@ -40,7 +57,10 @@ pub fn snake(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
     for (i, &x) in c.iter().enumerate() {
         if x.is_ascii_uppercase() {
-            let start = i > 0 && c[i - 1] != '_' && (!c[i - 1].is_ascii_uppercase() || c.get(i + 1).is_some_and(|n| n.is_ascii_lowercase()));
+            let start = i > 0
+                && c[i - 1] != '_'
+                && (!c[i - 1].is_ascii_uppercase()
+                    || c.get(i + 1).is_some_and(|n| n.is_ascii_lowercase()));
             if start {
                 o.push('_');
             }
@@ -55,7 +75,11 @@ pub fn snake(s: &str) -> String {
 /// A global's or a field's name, for one thing of it.
 fn single(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
-    let s = if c.len() > 2 && matches!(c[0], 'g' | 's') && c[1].is_ascii_uppercase() { &s[1..] } else { s };
+    let s = if c.len() > 2 && matches!(c[0], 'g' | 's') && c[1].is_ascii_uppercase() {
+        &s[1..]
+    } else {
+        s
+    };
     let s = snake(s);
     let s = s.strip_suffix("_ptr").map(String::from).unwrap_or(s);
     if s.ends_with("ss") || s.ends_with("us") || s.ends_with("is") || s.len() < 4 {
@@ -69,7 +93,8 @@ fn single(s: &str) -> String {
 
 /// Whether text ends in `as u32`, which a `<` can't follow.
 fn tail_cast(s: &str) -> bool {
-    s.rsplit_once(" as ").is_some_and(|x| x.1.chars().all(|c| c.is_ascii_alphanumeric()))
+    s.rsplit_once(" as ")
+        .is_some_and(|x| x.1.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 /// What a value would be called by where it comes from.
@@ -89,7 +114,10 @@ fn called(w: &World, x: &X) -> Option<String> {
                     let first = all.values().next().unwrap();
                     let mut cut = 0;
                     for (j, x) in first.char_indices() {
-                        if x == '_' && all.values().filter(|v| v.starts_with(&first[..=j])).count() * 10 > all.len() * 8 {
+                        if x == '_'
+                            && all.values().filter(|v| v.starts_with(&first[..=j])).count() * 10
+                                > all.len() * 8
+                        {
                             cut = j + 1;
                         }
                     }
@@ -101,7 +129,9 @@ fn called(w: &World, x: &X) -> Option<String> {
                     }
                 }
             }
-            let n = n.trim_start_matches("Get").trim_end_matches(|c: char| c.is_ascii_digit());
+            let n = n
+                .trim_start_matches("Get")
+                .trim_end_matches(|c: char| c.is_ascii_digit());
             let n = snake(n);
             let n = n.rsplit("_get_").next().unwrap_or(&n).to_string();
             Some(if n.is_empty() { "result".into() } else { n })
@@ -116,7 +146,11 @@ fn called(w: &World, x: &X) -> Option<String> {
                     if n.len() > 24 {
                         return Some("unit".into());
                     }
-                    return Some(if matches!(p.steps.last(), Some(Step::Idx(..))) { single(n) } else { snake(n) });
+                    return Some(if matches!(p.steps.last(), Some(Step::Idx(..))) {
+                        single(n)
+                    } else {
+                        snake(n)
+                    });
                 }
             }
             match &p.root {
@@ -130,7 +164,15 @@ fn called(w: &World, x: &X) -> Option<String> {
 
 impl<'a> Printer<'a> {
     pub fn new(w: &'a World, facts: &Facts, f: &Fun, p: &'a Prog) -> Printer<'a> {
-        let mut r = Printer { w, p, vars: vec![String::new(); p.vars.len()], objs: vec![String::new(); p.objs.len()], muts: HashSet::new(), labels: BTreeMap::new(), compile: None };
+        let mut r = Printer {
+            w,
+            p,
+            vars: vec![String::new(); p.vars.len()],
+            objs: vec![String::new(); p.objs.len()],
+            muts: HashSet::new(),
+            labels: BTreeMap::new(),
+            compile: None,
+        };
         r.name(facts, f);
         r.find_muts();
         r
@@ -150,7 +192,12 @@ impl<'a> Printer<'a> {
         let mut made: BTreeMap<Var, Vec<&X>> = BTreeMap::new();
         let mut stored: BTreeMap<Var, String> = BTreeMap::new();
         let mut counters: BTreeSet<Var> = BTreeSet::new();
-        fn list<'x>(s: &'x [S], made: &mut BTreeMap<Var, Vec<&'x X>>, stored: &mut BTreeMap<Var, String>, counters: &mut BTreeSet<Var>) {
+        fn list<'x>(
+            s: &'x [S],
+            made: &mut BTreeMap<Var, Vec<&'x X>>,
+            stored: &mut BTreeMap<Var, String>,
+            counters: &mut BTreeSet<Var>,
+        ) {
             for s in s {
                 match s {
                     S::Let(v, x) | S::Set(v, x) => {
@@ -169,7 +216,11 @@ impl<'a> Printer<'a> {
                             y = z;
                         }
                         if let K::Var(v) = y.k
-                            && let Some(Step::Field(n, _)) = p.steps.iter().rev().find(|s| matches!(s, Step::Field(n, _) if !n.is_empty()))
+                            && let Some(Step::Field(n, _)) = p
+                                .steps
+                                .iter()
+                                .rev()
+                                .find(|s| matches!(s, Step::Field(n, _) if !n.is_empty()))
                         {
                             stored.entry(v).or_insert(snake(n));
                         }
@@ -183,7 +234,9 @@ impl<'a> Printer<'a> {
                         list(a, made, stored, counters);
                         list(b, made, stored, counters);
                     }
-                    S::Loop(_, a) | S::While(_, _, a) | S::Block(_, a) => list(a, made, stored, counters),
+                    S::Loop(_, a) | S::While(_, _, a) | S::Block(_, a) => {
+                        list(a, made, stored, counters)
+                    }
                     S::Match(_, c, d) => {
                         c.iter().for_each(|c| list(&c.1, made, stored, counters));
                         list(d, made, stored, counters);
@@ -256,13 +309,26 @@ impl<'a> Printer<'a> {
             if v.param.is_some() {
                 continue;
             }
-            let given = v.from.iter().find_map(|x| facts.names.get(&(p.key, *x)).cloned());
-            let from: Vec<String> = made.get(&n).into_iter().flatten().filter_map(|x| called(self.w, x)).collect();
+            let given = v
+                .from
+                .iter()
+                .find_map(|x| facts.names.get(&(p.key, *x)).cloned());
+            let from: Vec<String> = made
+                .get(&n)
+                .into_iter()
+                .flatten()
+                .filter_map(|x| called(self.w, x))
+                .collect();
             // A result called for what the call does isn't named for it.
             let from: Vec<String> = from
                 .into_iter()
                 .map(|s| {
-                    let verb = ["create_", "find_", "add_", "load_", "is_", "try_", "check_", "do_", "alloc", "start_"].iter().any(|v| s.starts_with(v));
+                    let verb = [
+                        "create_", "find_", "add_", "load_", "is_", "try_", "check_", "do_",
+                        "alloc", "start_",
+                    ]
+                    .iter()
+                    .any(|v| s.starts_with(v));
                     match ids.get(&n) {
                         Some(id) if verb => id.clone(),
                         _ => s,
@@ -270,7 +336,15 @@ impl<'a> Printer<'a> {
                 })
                 .collect();
             let want = given
-                .or_else(|| counters.contains(&n).then(|| if index.contains(&n) || from.is_empty() { idx.next().unwrap_or(&"n").to_string() } else { from[0].clone() }))
+                .or_else(|| {
+                    counters.contains(&n).then(|| {
+                        if index.contains(&n) || from.is_empty() {
+                            idx.next().unwrap_or(&"n").to_string()
+                        } else {
+                            from[0].clone()
+                        }
+                    })
+                })
                 .or_else(|| from.first().cloned())
                 .or_else(|| stored.get(&n).cloned())
                 .or_else(|| passed.get(&n).cloned())
@@ -283,18 +357,27 @@ impl<'a> Printer<'a> {
             self.vars[n] = fresh(want, &mut used);
         }
         for i in 0..p.objs.len() {
-            let want = obj_passed.get(&i).cloned().unwrap_or_else(|| match &p.objs[i].2 {
-                Ty::Named(s) => snake(s.rsplit(' ').next().unwrap_or("local")),
-                Ty::Array(..) => "buf".into(),
-                _ => "local".into(),
-            });
+            let want = obj_passed
+                .get(&i)
+                .cloned()
+                .unwrap_or_else(|| match &p.objs[i].2 {
+                    Ty::Named(s) => snake(s.rsplit(' ').next().unwrap_or("local")),
+                    Ty::Array(..) => "buf".into(),
+                    _ => "local".into(),
+                });
             self.objs[i] = fresh(want, &mut used);
         }
     }
 
     /// Variables that need `mut`: set again, or written through.
     fn find_muts(&mut self) {
-        fn list(s: &[S], seen: &mut HashSet<Var>, m: &mut HashSet<Var>, depth: usize, at: &mut BTreeMap<Var, usize>) {
+        fn list(
+            s: &[S],
+            seen: &mut HashSet<Var>,
+            m: &mut HashSet<Var>,
+            depth: usize,
+            at: &mut BTreeMap<Var, usize>,
+        ) {
             for s in s {
                 match s {
                     S::Let(v, _) => {
@@ -322,7 +405,9 @@ impl<'a> Printer<'a> {
                         list(b, &mut t, m, depth, at);
                         seen.extend(t);
                     }
-                    S::Loop(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => list(a, seen, m, depth + 1, at),
+                    S::Loop(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
+                        list(a, seen, m, depth + 1, at)
+                    }
                     S::Block(_, a) => list(a, seen, m, depth, at),
                     S::Match(_, c, d) => {
                         let s0 = seen.clone();
@@ -336,7 +421,9 @@ impl<'a> Printer<'a> {
                 }
             }
         }
-        let mut seen: HashSet<Var> = (0..self.p.vars.len()).filter(|&v| self.p.vars[v].param.is_some()).collect();
+        let mut seen: HashSet<Var> = (0..self.p.vars.len())
+            .filter(|&v| self.p.vars[v].param.is_some())
+            .collect();
         let mut at = seen.iter().map(|&v| (v, 0)).collect();
         let mut m = HashSet::new();
         list(&self.p.body, &mut seen, &mut m, 0, &mut at);
@@ -365,7 +452,13 @@ impl<'a> Printer<'a> {
             Ty::Ptr(t) if self.w.names.typed.size(t) == 0 => "u32".into(),
             Ty::Ptr(t) => format!("Ptr<{}>", self.ty(t)),
             Ty::Array(t, n) => format!("[{}; {n}]", self.ty(t)),
-            Ty::Named(n) => self.w.names.typed.marker(n).unwrap_or("Unknown").to_string(),
+            Ty::Named(n) => self
+                .w
+                .names
+                .typed
+                .marker(n)
+                .unwrap_or("Unknown")
+                .to_string(),
             Ty::Bytes(n) => format!("[u8; {n}]"),
         }
     }
@@ -379,16 +472,32 @@ impl<'a> Printer<'a> {
 
     fn int(&self, c: u32, t: &T, hex: bool) -> String {
         if *t == T::Bool {
-            return if c != 0 { "true".into() } else { "false".into() };
+            return if c != 0 {
+                "true".into()
+            } else {
+                "false".into()
+            };
         }
         if let T::Ptr(_) = t {
-            return if c == 0 { "Ptr::NULL".into() } else { format!("Ptr::at({c:#x})") };
+            return if c == 0 {
+                "Ptr::NULL".into()
+            } else {
+                format!("Ptr::at({c:#x})")
+            };
         }
-        let c = if t.bits() < 32 && t.signed() { t.wrap(c) } else { c };
+        let c = if t.bits() < 32 && t.signed() {
+            t.wrap(c)
+        } else {
+            c
+        };
         if t.signed() && (c as i32) < 0 {
             return format!("{}", c as i32);
         }
-        if c < 10 || !hex && c < 100_000 { format!("{c}") } else { format!("{c:#x}") }
+        if c < 10 || !hex && c < 100_000 {
+            format!("{c}")
+        } else {
+            format!("{c:#x}")
+        }
     }
 
     /// An expression, in parentheses if it binds weaker than `min`.
@@ -414,12 +523,19 @@ impl<'a> Printer<'a> {
                 let p = if s.starts_with('-') { 11 } else { 12 };
                 (s, p)
             }
-            K::Func(k) => (format!("func!({})", self.w.name(*k).unwrap_or(format!("f_{k:08x}"))), 12),
+            K::Func(k) => (
+                format!("func!({})", self.w.name(*k).unwrap_or(format!("f_{k:08x}"))),
+                12,
+            ),
             K::Var(v) => (self.vars[*v].clone(), 12),
             K::Read(p) => match p.root {
                 _ if p.bits.is_some() => {
                     let s = format!("{}()", self.place(p));
-                    if x.t.signed() { (format!("{s} as i32"), 10) } else { (s, 12) }
+                    if x.t.signed() {
+                        (format!("{s} as i32"), 10)
+                    } else {
+                        (s, 12)
+                    }
                 }
                 _ => {
                     let s = self.place(p);
@@ -440,9 +556,17 @@ impl<'a> Printer<'a> {
                 _ => (format!("{} as {}", self.x(a, 10), self.t(&x.t)), 10),
             },
             // `x + 255` in a byte is `x - 1`.
-            K::Bin(Bin::Add, a, b) if matches!(b.k, K::Int(c) if x.t.bits() < 32 && T::int(x.t.bits(), true).wrap(c) as i32 <= 0) => {
+            K::Bin(Bin::Add, a, b) if matches!(b.k, K::Int(c) if x.t.bits() < 32 && T::int(x.t.bits(), true).wrap(c) as i32 <= 0) =>
+            {
                 let K::Int(c) = b.k else { unreachable!() };
-                (format!("{} - {}", self.x(a, 8), (T::int(x.t.bits(), true).wrap(c) as i32).unsigned_abs()), 8)
+                (
+                    format!(
+                        "{} - {}",
+                        self.x(a, 8),
+                        (T::int(x.t.bits(), true).wrap(c) as i32).unsigned_abs()
+                    ),
+                    8,
+                )
             }
             K::Bin(o, a, b) => {
                 let (s, p) = match o {
@@ -456,8 +580,15 @@ impl<'a> Printer<'a> {
                     Bin::And => ("&", 6),
                     Bin::Xor => ("^", 5),
                     Bin::Or => ("|", 4),
-                    Bin::Ror => return (format!("{}.rotate_right({})", self.x(a, 12), self.x(b, 0)), 12),
-                    Bin::MulHiU | Bin::MulHiS => return (format!("mul_hi({}, {})", self.x(a, 0), self.x(b, 0)), 12),
+                    Bin::Ror => {
+                        return (
+                            format!("{}.rotate_right({})", self.x(a, 12), self.x(b, 0)),
+                            12,
+                        );
+                    }
+                    Bin::MulHiU | Bin::MulHiS => {
+                        return (format!("mul_hi({}, {})", self.x(a, 0), self.x(b, 0)), 12);
+                    }
                 };
                 let bits = matches!(o, Bin::And | Bin::Or | Bin::Xor);
                 let side = |y: &X, min: u8| match y.k {
@@ -480,27 +611,65 @@ impl<'a> Printer<'a> {
                 };
                 // A number on the right.
                 let (a, b, s) = if matches!(a.k, K::Int(_)) && !matches!(b.k, K::Int(_)) {
-                    (b, a, match s { "<" => ">", "<=" => ">=", s => s })
+                    (
+                        b,
+                        a,
+                        match s {
+                            "<" => ">",
+                            "<=" => ">=",
+                            s => s,
+                        },
+                    )
                 } else {
                     (a, b, s)
                 };
-                let ptr = |y: &X| if matches!(y.t, T::Ptr(_)) { self.ptr(y, 4) } else { self.x(y, 4) };
+                let ptr = |y: &X| {
+                    if matches!(y.t, T::Ptr(_)) {
+                        self.ptr(y, 4)
+                    } else {
+                        self.x(y, 4)
+                    }
+                };
                 let mut l = ptr(a);
                 if s == "<" && tail_cast(&l) {
                     l = format!("({l})");
                 }
-                let r = self.values(self.kind(a), b).unwrap_or_else(|| if matches!((&b.k, &b.t), (K::Int(0), T::Ptr(_))) { "NULL".into() } else { ptr(b) });
+                let r = self.values(self.kind(a), b).unwrap_or_else(|| {
+                    if matches!((&b.k, &b.t), (K::Int(0), T::Ptr(_))) {
+                        "NULL".into()
+                    } else {
+                        ptr(b)
+                    }
+                });
                 (format!("{l} {s} {r}"), 3)
             }
             K::And(a, b) => (format!("{} && {}", self.x(a, 2), self.x(b, 3)), 2),
             K::Or(a, b) => {
                 // `&&` inside `||`, bracketed for the reader.
-                let one = |y: &X| if matches!(y.k, K::And(..)) { format!("({})", self.x(y, 0)) } else { self.x(y, 1) };
+                let one = |y: &X| {
+                    if matches!(y.k, K::And(..)) {
+                        format!("({})", self.x(y, 0))
+                    } else {
+                        self.x(y, 1)
+                    }
+                };
                 (format!("{} || {}", one(a), one(b)), 1)
             }
-            K::If(c, a, b) => (format!("if {} {{ {} }} else {{ {} }}", self.x(c, 0), self.val(a), self.val(b)), 0),
+            K::If(c, a, b) => (
+                format!(
+                    "if {} {{ {} }} else {{ {} }}",
+                    self.x(c, 0),
+                    self.val(a),
+                    self.val(b)
+                ),
+                0,
+            ),
             K::Call(c, args) => {
-                let k = if let Callee::Fn(k) = c { Some(*k) } else { None };
+                let k = if let Callee::Fn(k) = c {
+                    Some(*k)
+                } else {
+                    None
+                };
                 let mut a = vec![];
                 // Two borrows of one thing in a call: as pointers.
                 let mut roots: BTreeMap<String, usize> = BTreeMap::new();
@@ -523,7 +692,16 @@ impl<'a> Printer<'a> {
                 }
                 let shared = roots.values().any(|n| *n > 1);
                 for (i, x) in args.iter().enumerate() {
-                    let named = k.and_then(|k| self.values(self.w.names.typed.values_of_arg(k, i).filter(|_| self.w.typed), x));
+                    let named = k.and_then(|k| {
+                        self.values(
+                            self.w
+                                .names
+                                .typed
+                                .values_of_arg(k, i)
+                                .filter(|_| self.w.typed),
+                            x,
+                        )
+                    });
                     a.push(named.unwrap_or_else(|| match (&x.k, &x.t) {
                         (K::Addr(p), T::Ptr(_)) => self.addr(p, !shared),
                         (K::Int(0), T::Ptr(_)) => "NULL".into(),
@@ -589,7 +767,10 @@ impl<'a> Printer<'a> {
             .steps
             .iter()
             .filter_map(|s| match s {
-                Step::Field(n, _) if n.is_empty() => p.bits.as_ref().map(|b| codegen::types::Step::Field(b.0.clone())),
+                Step::Field(n, _) if n.is_empty() => p
+                    .bits
+                    .as_ref()
+                    .map(|b| codegen::types::Step::Field(b.0.clone())),
                 Step::Field(n, _) => Some(codegen::types::Step::Field(n.clone())),
                 Step::Idx(..) => Some(codegen::types::Step::Idx(0)),
                 Step::At(..) => None,
@@ -618,7 +799,11 @@ impl<'a> Printer<'a> {
         {
             // A whole table: its name.
             let n = self.global(a);
-            return if matches!(p.ty, Ty::Array(..)) { format!("{n}.first()") } else { n };
+            return if matches!(p.ty, Ty::Array(..)) {
+                format!("{n}.first()")
+            } else {
+                n
+            };
         }
         // An array's address.
         let s = self.place(p);
@@ -627,7 +812,11 @@ impl<'a> Printer<'a> {
             Ty::Array(..) => format!("{s}[0]"),
             _ => s,
         };
-        if arg { format!("&mut {s}") } else { format!("Ptr::to(&mut {s})") }
+        if arg {
+            format!("&mut {s}")
+        } else {
+            format!("Ptr::to(&mut {s})")
+        }
     }
 
     fn global(&self, a: u32) -> String {
@@ -703,7 +892,9 @@ impl<'a> Printer<'a> {
                         list(a, inner, out);
                         list(b, inner, out);
                     }
-                    S::Loop(l, a) | S::While(l, _, a) | S::For(l, _, _, _, a) => list(a, Some(*l), out),
+                    S::Loop(l, a) | S::While(l, _, a) | S::For(l, _, _, _, a) => {
+                        list(a, Some(*l), out)
+                    }
                     // Nor out of a labelled block inside it.
                     S::Block(_, a) => list(a, None, out),
                     S::Match(_, c, d) => {
@@ -716,7 +907,11 @@ impl<'a> Printer<'a> {
         }
         let mut l = BTreeSet::new();
         list(&self.p.body, None, &mut l);
-        self.labels = l.into_iter().enumerate().map(|(i, l)| (l, format!("'l{}", i + 1))).collect();
+        self.labels = l
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| (l, format!("'l{}", i + 1)))
+            .collect();
     }
 
     fn list(&self, s: &[S], d: usize, inner: Option<usize>, out: &mut String) {
@@ -728,10 +923,28 @@ impl<'a> Printer<'a> {
     fn stmt(&self, s: &S, d: usize, inner: Option<usize>, out: &mut String) {
         let pad = "    ".repeat(d);
         let m = |v: &Var| if self.muts.contains(v) { "mut " } else { "" };
-        let label = |l: &usize| self.labels.get(l).map(|n| format!("{n}: ")).unwrap_or_default();
+        let label = |l: &usize| {
+            self.labels
+                .get(l)
+                .map(|n| format!("{n}: "))
+                .unwrap_or_default()
+        };
         let _ = match s {
-            S::Let(v, x) => writeln!(out, "{pad}let {}{}: {} = {};", m(v), self.vars[*v], self.t(&self.p.vars[*v].t), self.val(x)),
-            S::Decl(v) => writeln!(out, "{pad}let {}{}: {};", m(v), self.vars[*v], self.t(&self.p.vars[*v].t)),
+            S::Let(v, x) => writeln!(
+                out,
+                "{pad}let {}{}: {} = {};",
+                m(v),
+                self.vars[*v],
+                self.t(&self.p.vars[*v].t),
+                self.val(x)
+            ),
+            S::Decl(v) => writeln!(
+                out,
+                "{pad}let {}{}: {};",
+                m(v),
+                self.vars[*v],
+                self.t(&self.p.vars[*v].t)
+            ),
             S::Set(v, x) => match self.compound(&K::Var(*v), x) {
                 Some(s) => writeln!(out, "{pad}{} {s};", self.vars[*v]),
                 None => writeln!(out, "{pad}{} = {};", self.vars[*v], self.val(x)),
@@ -746,7 +959,9 @@ impl<'a> Printer<'a> {
                     None => match self.compound(&K::Read(Box::new(p.clone())), x) {
                         Some(s) => writeln!(out, "{pad}{l} {s};"),
                         None => {
-                            let v = self.values(self.kind_at(p).filter(|_| self.w.typed), x).unwrap_or_else(|| self.val(x));
+                            let v = self
+                                .values(self.kind_at(p).filter(|_| self.w.typed), x)
+                                .unwrap_or_else(|| self.val(x));
                             writeln!(out, "{pad}{l} = {v};")
                         }
                     },
@@ -779,7 +994,15 @@ impl<'a> Printer<'a> {
                 writeln!(out, "{pad}}}")
             }
             S::For(l, v, a, b, s) => {
-                let _ = writeln!(out, "{pad}{}for {} in {}..{}{} {{", label(l), self.vars[*v], self.x(a, 4), self.x(b, 4), if matches!(b.k, K::Int(_)) { "" } else { "" });
+                let _ = writeln!(
+                    out,
+                    "{pad}{}for {} in {}..{}{} {{",
+                    label(l),
+                    self.vars[*v],
+                    self.x(a, 4),
+                    self.x(b, 4),
+                    if matches!(b.k, K::Int(_)) { "" } else { "" }
+                );
                 self.list(s, d + 1, Some(*l), out);
                 writeln!(out, "{pad}}}")
             }
@@ -787,7 +1010,14 @@ impl<'a> Printer<'a> {
                 let _ = writeln!(out, "{pad}match {} {{", self.x(x, 0));
                 let names = self.kind(x).filter(|_| self.compile.is_none());
                 for (k, a) in c {
-                    let k: Vec<String> = k.iter().map(|k| names.and_then(|n| n.get(k).cloned()).unwrap_or_else(|| self.int(*k, &x.t, false))).collect();
+                    let k: Vec<String> = k
+                        .iter()
+                        .map(|k| {
+                            names
+                                .and_then(|n| n.get(k).cloned())
+                                .unwrap_or_else(|| self.int(*k, &x.t, false))
+                        })
+                        .collect();
                     let _ = writeln!(out, "{pad}    {} => {{", k.join(" | "));
                     self.list(a, d + 2, inner, out);
                     let _ = writeln!(out, "{pad}    }}");
@@ -806,12 +1036,35 @@ impl<'a> Printer<'a> {
                 self.list(a, d + 1, inner, out);
                 writeln!(out, "{pad}}}")
             }
-            S::Break(l) => writeln!(out, "{pad}break{};", self.labels.get(l).map(|l| format!(" {l}")).unwrap_or_default()),
-            S::Continue(l) => writeln!(out, "{pad}continue{};", self.labels.get(l).map(|l| format!(" {l}")).unwrap_or_default()),
+            S::Break(l) => writeln!(
+                out,
+                "{pad}break{};",
+                self.labels
+                    .get(l)
+                    .map(|l| format!(" {l}"))
+                    .unwrap_or_default()
+            ),
+            S::Continue(l) => writeln!(
+                out,
+                "{pad}continue{};",
+                self.labels
+                    .get(l)
+                    .map(|l| format!(" {l}"))
+                    .unwrap_or_default()
+            ),
             S::Return(None) => writeln!(out, "{pad}return;"),
             S::Return(Some(x)) => {
-                let k = self.w.names.typed.values_of_ret(self.p.key).filter(|_| self.w.typed);
-                writeln!(out, "{pad}return {};", self.values(k, x).unwrap_or_else(|| self.val(x)))
+                let k = self
+                    .w
+                    .names
+                    .typed
+                    .values_of_ret(self.p.key)
+                    .filter(|_| self.w.typed);
+                writeln!(
+                    out,
+                    "{pad}return {};",
+                    self.values(k, x).unwrap_or_else(|| self.val(x))
+                )
             }
             S::Stop => writeln!(out, "{pad}unreachable!();"),
         };
@@ -861,18 +1114,43 @@ impl<'a> Printer<'a> {
     }
 }
 
-pub fn rust(w: &World, facts: &Facts, f: &Fun, p: &Prog, compile: Option<&BTreeMap<u32, usize>>) -> String {
+pub fn rust(
+    w: &World,
+    facts: &Facts,
+    f: &Fun,
+    p: &Prog,
+    compile: Option<&BTreeMap<u32, usize>>,
+) -> String {
     let mut r = Printer::new(w, facts, f, p);
     r.compile = compile;
     r.find_labels();
     let mut s = String::new();
-    let ps: Vec<String> = (0..p.nparams).map(|n| format!("{}{}: {}", if r.muts.contains(&n) { "mut " } else { "" }, r.vars[n], r.t(&p.vars[n].t))).collect();
-    let ret = p.ret.as_ref().map(|t| format!(" -> {}", r.t(t))).unwrap_or_default();
+    let ps: Vec<String> = (0..p.nparams)
+        .map(|n| {
+            format!(
+                "{}{}: {}",
+                if r.muts.contains(&n) { "mut " } else { "" },
+                r.vars[n],
+                r.t(&p.vars[n].t)
+            )
+        })
+        .collect();
+    let ret = p
+        .ret
+        .as_ref()
+        .map(|t| format!(" -> {}", r.t(t)))
+        .unwrap_or_default();
     let _ = writeln!(s, "pub fn {}({}){ret} {{", p.name, ps.join(", "));
     for (i, o) in p.objs.iter().enumerate() {
         let _ = match compile {
             // What was on the stack before, which the ARM code may read.
-            Some(_) => writeln!(s, "    let mut {}: {} = stale({:#x});", r.objs[i], r.ty(&o.2), crate::check::SP.wrapping_add(o.1 as u32)),
+            Some(_) => writeln!(
+                s,
+                "    let mut {}: {} = stale({:#x});",
+                r.objs[i],
+                r.ty(&o.2),
+                crate::check::SP.wrapping_add(o.1 as u32)
+            ),
             None => writeln!(s, "    let mut {}: {} = uninit();", r.objs[i], r.ty(&o.2)),
         };
     }
@@ -880,7 +1158,10 @@ pub fn rust(w: &World, facts: &Facts, f: &Fun, p: &Prog, compile: Option<&BTreeM
     // A last `return x;` is the value.
     if let Some(S::Return(Some(_))) = p.body.last() {
         let i = s.rfind("    return ").unwrap();
-        s.replace_range(i.., &format!("    {}\n", s[i + 11..].trim_end().trim_end_matches(';')));
+        s.replace_range(
+            i..,
+            &format!("    {}\n", s[i + 11..].trim_end().trim_end_matches(';')),
+        );
     }
     s.push_str("}\n");
     s
@@ -889,6 +1170,22 @@ pub fn rust(w: &World, facts: &Facts, f: &Fun, p: &Prog, compile: Option<&BTreeM
 /// Which value each printed variable holds.
 pub fn table(w: &World, facts: &Facts, f: &Fun, p: &Prog) -> String {
     let r = Printer::new(w, facts, f, p);
-    let vs = p.vars.iter().enumerate().filter(|(_, l)| !l.from.is_empty() && l.param.is_none());
-    vs.map(|(i, l)| format!("{} = {}", r.vars[i], l.from.iter().map(|v| format!("v{v}")).collect::<Vec<_>>().join("/"))).collect::<Vec<_>>().join(", ")
+    let vs = p
+        .vars
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !l.from.is_empty() && l.param.is_none());
+    vs.map(|(i, l)| {
+        format!(
+            "{} = {}",
+            r.vars[i],
+            l.from
+                .iter()
+                .map(|v| format!("v{v}"))
+                .collect::<Vec<_>>()
+                .join("/")
+        )
+    })
+    .collect::<Vec<_>>()
+    .join(", ")
 }

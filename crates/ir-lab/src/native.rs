@@ -14,7 +14,14 @@ use std::ffi::{CString, c_char, c_int, c_void};
 use std::io::Write;
 
 unsafe extern "C" {
-    fn mmap(a: *mut c_void, n: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
+    fn mmap(
+        a: *mut c_void,
+        n: usize,
+        prot: c_int,
+        flags: c_int,
+        fd: c_int,
+        off: i64,
+    ) -> *mut c_void;
     fn dlopen(p: *const c_char, f: c_int) -> *mut c_void;
     fn dlsym(h: *mut c_void, n: *const c_char) -> *mut c_void;
     fn fork() -> c_int;
@@ -23,7 +30,12 @@ unsafe extern "C" {
     fn alarm(s: u32) -> u32;
     fn pthread_attr_init(a: *mut u64) -> c_int;
     fn pthread_attr_setstack(a: *mut u64, p: *mut c_void, n: usize) -> c_int;
-    fn pthread_create(t: *mut u64, a: *const u64, f: extern "C" fn(*mut c_void) -> *mut c_void, x: *mut c_void) -> c_int;
+    fn pthread_create(
+        t: *mut u64,
+        a: *const u64,
+        f: extern "C" fn(*mut c_void) -> *mut c_void,
+        x: *mut c_void,
+    ) -> c_int;
     fn pthread_join(t: u64, r: *mut *mut c_void) -> c_int;
 }
 
@@ -56,9 +68,18 @@ fn build(w: &World, facts: &Facts, ps: &[(Fun, Prog)], dir: &std::path::Path) ->
         let e = String::from_utf8_lossy(&r.stderr).into_owned();
         let mut bad = BTreeSet::new();
         for l in e.lines().filter(|l| l.contains("error")) {
-            if let Some(k) = l.strip_prefix("src/f_").and_then(|l| u32::from_str_radix(&l[..8], 16).ok()) {
+            if let Some(k) = l
+                .strip_prefix("src/f_")
+                .and_then(|l| u32::from_str_radix(&l[..8], 16).ok())
+            {
                 if bad.insert(k) {
-                    let m = l.split("error").nth(1).unwrap_or("").chars().take(60).collect();
+                    let m = l
+                        .split("error")
+                        .nth(1)
+                        .unwrap_or("")
+                        .chars()
+                        .take(60)
+                        .collect();
                     *first.entry(m).or_default() += 1;
                 }
                 out.push_str(&format!("{} {l}\n", w.name(k).unwrap_or_default()));
@@ -151,7 +172,11 @@ extern "C" fn host(to: u32, a: *const u32, n: u32, stop: *mut u32) -> u32 {
         for (v, r) in args.iter_mut().zip(&e.args) {
             if low(*v) && (SP - 0x800..SP).contains(r) {
                 let off = *r as i32 - SP as i32;
-                let end = c.f.objs.iter().find(|o| (o.off..o.off + o.size as i32).contains(&off)).map_or(4, |o| o.off + o.size as i32 - off) as u32;
+                let end =
+                    c.f.objs
+                        .iter()
+                        .find(|o| (o.off..o.off + o.size as i32).contains(&off))
+                        .map_or(4, |o| o.off + o.size as i32 - off) as u32;
                 if !x.win.contains(&(*r, *v, end)) {
                     x.win.retain(|w| w.0 != *r);
                     x.win.push((*r, *v, end));
@@ -191,11 +216,24 @@ extern "C" fn thread(j: *mut c_void) -> *mut c_void {
 
 fn image(base: &Mem) {
     for (r, (at, n)) in REGIONS.iter().enumerate() {
-        unsafe { std::ptr::copy_nonoverlapping(base.ram[r].as_ptr(), *at as usize as *mut u8, *n as usize) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                base.ram[r].as_ptr(),
+                *at as usize as *mut u8,
+                *n as usize,
+            )
+        };
     }
 }
 
-fn one(w: &World, f: &Fun, base: &mut Mem, runs: usize, entry: Entry, said: &mut dyn FnMut(String)) {
+fn one(
+    w: &World,
+    f: &Fun,
+    base: &mut Mem,
+    runs: usize,
+    entry: Entry,
+    said: &mut dyn FnMut(String),
+) {
     let mut c = Checker::new(w, f);
     let mut r = Rng(1 ^ f.key as u64);
     let (mut good, mut skipped, mut oob) = (0, 0, 0);
@@ -229,10 +267,18 @@ fn one(w: &World, f: &Fun, base: &mut Mem, runs: usize, entry: Entry, said: &mut
                 bad: None,
             };
             unsafe { *(&raw mut CTX) = Some(ctx) };
-            let mut j = Job { f: entry, params: i.params.clone(), ret: 0, how: 0 };
+            let mut j = Job {
+                f: entry,
+                params: i.params.clone(),
+                ret: 0,
+                how: 0,
+            };
             let mut t = 0u64;
             unsafe {
-                assert_eq!(pthread_create(&mut t, attr.as_ptr(), thread, (&raw mut j).cast()), 0);
+                assert_eq!(
+                    pthread_create(&mut t, attr.as_ptr(), thread, (&raw mut j).cast()),
+                    0
+                );
                 pthread_join(t, std::ptr::null_mut());
             }
             let x = unsafe { (*(&raw mut CTX)).take().unwrap() };
@@ -274,7 +320,14 @@ pub fn check(w: &World, facts: &Facts, ps: &[(Fun, Prog)], mut base: Mem, runs: 
     let ps: Vec<&(Fun, Prog)> = ps.iter().filter(|p| have.contains(&p.0.key)).collect();
     // Memory where the guest has it.
     let map = |a: usize, n: usize, prot: c_int| unsafe {
-        let p = mmap(a as *mut c_void, n.next_multiple_of(4096), prot, 0x02 | 0x20 | 0x10_0000, -1, 0);
+        let p = mmap(
+            a as *mut c_void,
+            n.next_multiple_of(4096),
+            prot,
+            0x02 | 0x20 | 0x10_0000,
+            -1,
+            0,
+        );
         assert_eq!(p as usize, a, "mapping {a:#x}");
     };
     for (a, n) in REGIONS {
@@ -290,7 +343,8 @@ pub fn check(w: &World, facts: &Facts, ps: &[(Fun, Prog)], mut base: Mem, runs: 
         let n = CString::new(n).unwrap();
         unsafe { dlsym(h, n.as_ptr()) }
     };
-    let set: extern "C" fn(extern "C" fn(u32, *const u32, u32, *mut u32) -> u32) = unsafe { std::mem::transmute(sym("set_host")) };
+    let set: extern "C" fn(extern "C" fn(u32, *const u32, u32, *mut u32) -> u32) =
+        unsafe { std::mem::transmute(sym("set_host")) };
     set(host);
     let log = dir.join("runs.txt");
     let _ = std::fs::remove_file(&log);
@@ -340,15 +394,29 @@ pub fn check(w: &World, facts: &Facts, ps: &[(Fun, Prog)], mut base: Mem, runs: 
             let v: Vec<usize> = r.split(' ').map(|x| x.parse().unwrap()).collect();
             total += v[0];
             past += v[1];
-            if v[0] > 0 { ok += 1 } else { none += 1 }
+            if v[0] > 0 {
+                ok += 1
+            } else {
+                none += 1
+            }
             if last.len() < 40 {
-                println!("ok    {n}: {} runs, {} past an array's end, {} skipped", v[0], v[1], v[2]);
+                println!(
+                    "ok    {n}: {} runs, {} past an array's end, {} skipped",
+                    v[0], v[1], v[2]
+                );
             }
         } else {
-            if s.starts_with("died") { died += 1 } else { wrong += 1 }
+            if s.starts_with("died") {
+                died += 1
+            } else {
+                wrong += 1
+            }
             println!("{n}: {s}");
         }
     }
-    println!("{} functions: {ok} agree, {wrong} differ, {died} died, {none} no run compared; {total} runs, {past} stopped at an index past an array's end", last.len());
+    println!(
+        "{} functions: {ok} agree, {wrong} differ, {died} died, {none} no run compared; {total} runs, {past} stopped at an index past an array's end",
+        last.len()
+    );
     let _ = W::B;
 }

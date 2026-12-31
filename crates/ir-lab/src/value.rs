@@ -92,12 +92,22 @@ pub enum Op {
     Rel(Rel, V, V),
     Sel(V, V, V),
     /// Bits `lo..lo+n` of a word, zero- or sign-extended.
-    Bits { v: V, lo: u8, n: u8, signed: bool },
+    Bits {
+        v: V,
+        lo: u8,
+        n: u8,
+        signed: bool,
+    },
     /// Carry and overflow of `a + b + c`.
     Carry(V, V, V),
     Over(V, V, V),
     /// Carry out of a shift.
-    ShCarry { kind: u8, v: V, amt: V, cin: V },
+    ShCarry {
+        kind: u8,
+        v: V,
+        amt: V,
+        cin: V,
+    },
     Load(W, V),
     Store(W, V, V),
     Call(To, Vec<V>),
@@ -317,7 +327,9 @@ impl Fun {
                 let phis = std::mem::take(&mut self.blocks[b].phis);
                 let mut kept = Vec::new();
                 for p in phis {
-                    let Op::Phi(args) = &self.ops[p] else { continue };
+                    let Op::Phi(args) = &self.ops[p] else {
+                        continue;
+                    };
                     let mut one = None;
                     let mut same = true;
                     for &(_, a) in args {
@@ -326,7 +338,17 @@ impl Fun {
                         }
                         match one {
                             None => one = Some(a),
-                            Some(o) if o == a || matches!((&self.ops[o], &self.ops[a]), (Op::Undef(_), Op::Undef(_))) || (self.ops[o] == self.ops[a] && matches!(self.ops[o], Op::Const(_) | Op::Sp(_) | Op::Param(_) | Op::Entry(_))) => {}
+                            Some(o)
+                                if o == a
+                                    || matches!(
+                                        (&self.ops[o], &self.ops[a]),
+                                        (Op::Undef(_), Op::Undef(_))
+                                    )
+                                    || (self.ops[o] == self.ops[a]
+                                        && matches!(
+                                            self.ops[o],
+                                            Op::Const(_) | Op::Sp(_) | Op::Param(_) | Op::Entry(_)
+                                        )) => {}
                             _ => same = false,
                         }
                     }
@@ -403,7 +425,9 @@ impl Fun {
 
     /// A load of a hardware register, which stays even if unused.
     pub fn io_load(&self, e: V) -> bool {
-        let Op::Load(_, a) = self.ops[e] else { return false };
+        let Op::Load(_, a) = self.ops[e] else {
+            return false;
+        };
         self.konst(a).is_some_and(|c| c >> 24 == 4)
     }
 
@@ -440,7 +464,11 @@ impl Fun {
         let r = |v: V| match &self.ops[v] {
             Op::Const(c) if *c < 10 => format!("{c}"),
             Op::Const(c) => format!("{c:#x}{}", nm(*c)),
-            Op::Param(n) => self.sig.params.get(*n).map_or(format!("arg{n}"), |p| p.name.clone()),
+            Op::Param(n) => self
+                .sig
+                .params
+                .get(*n)
+                .map_or(format!("arg{n}"), |p| p.name.clone()),
             Op::Sp(o) => format!("&stack[{o}]"),
             Op::Entry(n) => format!("entry_r{n}"),
             Op::Undef(w) => format!("undefined<{w}>"),
@@ -457,24 +485,55 @@ impl Fun {
                 Op::Rel(o, a, b) => format!("{} {}, {}", l(o), r(*a), r(*b)),
                 Op::Sel(c, a, b) => format!("select {}, {}, {}", r(*c), r(*a), r(*b)),
                 Op::Bits { v, lo, n, signed } => {
-                    format!("{}bits {}[{lo}..{}]", if *signed { "s" } else { "u" }, r(*v), lo + n)
+                    format!(
+                        "{}bits {}[{lo}..{}]",
+                        if *signed { "s" } else { "u" },
+                        r(*v),
+                        lo + n
+                    )
                 }
                 Op::Load(w, a) => format!("load{} [{}]", w.bytes() * 8, r(*a)),
                 Op::Store(w, a, x) => format!("store{} [{}], {}", w.bytes() * 8, r(*a), r(*x)),
-                Op::Call(To::Fn(k), a) => format!("call {}({})", name(*k).unwrap_or(format!("f_{k:08x}")), rs(a)),
+                Op::Call(To::Fn(k), a) => format!(
+                    "call {}({})",
+                    name(*k).unwrap_or(format!("f_{k:08x}")),
+                    rs(a)
+                ),
                 Op::Call(To::Ptr(p), a) => format!("call *{}({})", r(*p), rs(a)),
                 Op::Call(To::Swi(n), a) => format!("bios {n:#x}({})", rs(a)),
                 Op::Phi(a) => {
-                    let a: Vec<String> = a.iter().map(|(b, v)| format!("b{b}: {}", r(*v))).collect();
+                    let a: Vec<String> =
+                        a.iter().map(|(b, v)| format!("b{b}: {}", r(*v))).collect();
                     format!("phi [{}]", a.join(", "))
                 }
                 o => format!("{o:?}"),
             }
         };
-        let ps: Vec<String> = self.sig.params.iter().map(|p| format!("{} {}", p.ty, p.name)).collect();
-        let _ = writeln!(s, "fn {}({}) -> {}", self.sig.name, ps.join(", "), if self.sig.ret == 0 { "nothing" } else { &self.sig.ret_ty });
+        let ps: Vec<String> = self
+            .sig
+            .params
+            .iter()
+            .map(|p| format!("{} {}", p.ty, p.name))
+            .collect();
+        let _ = writeln!(
+            s,
+            "fn {}({}) -> {}",
+            self.sig.name,
+            ps.join(", "),
+            if self.sig.ret == 0 {
+                "nothing"
+            } else {
+                &self.sig.ret_ty
+            }
+        );
         for o in &self.objs {
-            let _ = writeln!(s, "  stack object at {}: {} bytes{}", o.off, o.size, if o.guess { " (size guessed)" } else { "" });
+            let _ = writeln!(
+                s,
+                "  stack object at {}: {} bytes{}",
+                o.off,
+                o.size,
+                if o.guess { " (size guessed)" } else { "" }
+            );
         }
         let mut done = vec![false; self.ops.len()];
         for b in self.live_blocks() {
@@ -488,7 +547,15 @@ impl Fun {
             let mut pure = |v: V, s: &mut String| {
                 let mut stack = vec![(v, false)];
                 while let Some((v, post)) = stack.pop() {
-                    let leaf = matches!(self.ops[v], Op::Const(_) | Op::Param(_) | Op::Sp(_) | Op::Entry(_) | Op::Undef(_) | Op::Phi(_));
+                    let leaf = matches!(
+                        self.ops[v],
+                        Op::Const(_)
+                            | Op::Param(_)
+                            | Op::Sp(_)
+                            | Op::Entry(_)
+                            | Op::Undef(_)
+                            | Op::Phi(_)
+                    );
                     if leaf || self.ops[v].is_effect() || done[v] || !live[v] {
                         continue;
                     }
@@ -506,7 +573,16 @@ impl Fun {
                     pure(u, &mut s);
                 }
                 let used = !matches!(self.ops[e], Op::Store(..));
-                let _ = writeln!(s, "  {}{}", if used { format!("v{e} = ") } else { String::new() }, show(e));
+                let _ = writeln!(
+                    s,
+                    "  {}{}",
+                    if used {
+                        format!("v{e} = ")
+                    } else {
+                        String::new()
+                    },
+                    show(e)
+                );
             }
             for u in bl.term.uses() {
                 pure(u, &mut s);
@@ -528,7 +604,13 @@ impl Fun {
                 Term::Br(c, a, z) => writeln!(s, "  if {} goto b{a} else b{z}", r(*c)),
                 Term::Switch(v, c, d) => {
                     let c: Vec<String> = c.iter().map(|(k, b)| format!("{k}: b{b}")).collect();
-                    writeln!(s, "  switch {} [{}{}]", r(*v), c.join(", "), d.map(|d| format!(", else b{d}")).unwrap_or_default())
+                    writeln!(
+                        s,
+                        "  switch {} [{}{}]",
+                        r(*v),
+                        c.join(", "),
+                        d.map(|d| format!(", else b{d}")).unwrap_or_default()
+                    )
                 }
                 Term::Leave(v, _) => writeln!(s, "  leave to {}", r(*v)),
                 Term::Ret(v) => writeln!(s, "  return {}", rs(v)),

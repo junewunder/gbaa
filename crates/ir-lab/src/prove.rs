@@ -80,7 +80,9 @@ impl Side<'_> {
             return Ok(X::C(c));
         }
         match (o, &a, &b) {
-            (Bin::Add, X::Sp(s), X::C(c)) | (Bin::Add, X::C(c), X::Sp(s)) => return Ok(X::Sp(s.wrapping_add(*c as i32))),
+            (Bin::Add, X::Sp(s), X::C(c)) | (Bin::Add, X::C(c), X::Sp(s)) => {
+                return Ok(X::Sp(s.wrapping_add(*c as i32)));
+            }
             (Bin::Sub, X::Sp(s), X::C(c)) => return Ok(X::Sp(s.wrapping_sub(*c as i32))),
             _ => {}
         }
@@ -96,13 +98,19 @@ impl Side<'_> {
             Bin::Shl => format!("(bvshl {a} {amt})"),
             Bin::Shr => format!("(bvlshr {a} {amt})"),
             Bin::Sar => format!("(bvashr {a} {amt})"),
-            Bin::Ror => format!("(bvor (bvlshr {a} (bvand {bt} #x0000001f)) (bvshl {a} (bvand (bvneg {bt}) #x0000001f)))"),
+            Bin::Ror => format!(
+                "(bvor (bvlshr {a} (bvand {bt} #x0000001f)) (bvshl {a} (bvand (bvneg {bt}) #x0000001f)))"
+            ),
             Bin::SDiv => format!("(bvsdiv {a} {bt})"),
             Bin::UDiv => format!("(bvudiv {a} {bt})"),
             Bin::SRem => format!("(bvsrem {a} {bt})"),
             Bin::URem => format!("(bvurem {a} {bt})"),
             Bin::MulHiU | Bin::MulHiS => {
-                let x = if o == Bin::MulHiU { "zero_extend" } else { "sign_extend" };
+                let x = if o == Bin::MulHiU {
+                    "zero_extend"
+                } else {
+                    "sign_extend"
+                };
                 format!("((_ extract 63 32) (bvmul ((_ {x} 32) {a}) ((_ {x} 32) {bt})))")
             }
         };
@@ -160,35 +168,56 @@ impl Side<'_> {
                 let a = self.get(v, p)?;
                 if let X::C(c) = a {
                     let x = c >> lo & mask(n);
-                    X::C(if signed && x >> (n - 1) & 1 != 0 { x | !mask(n) } else { x })
+                    X::C(if signed && x >> (n - 1) & 1 != 0 {
+                        x | !mask(n)
+                    } else {
+                        x
+                    })
                 } else if n == 32 {
                     a
                 } else {
                     let a = text(&a)?;
-                    self.bv(format!("((_ {} {}) ((_ extract {} {lo}) {a}))", if signed { "sign_extend" } else { "zero_extend" }, 32 - n, lo + n - 1))
+                    self.bv(format!(
+                        "((_ {} {}) ((_ extract {} {lo}) {a}))",
+                        if signed { "sign_extend" } else { "zero_extend" },
+                        32 - n,
+                        lo + n - 1
+                    ))
                 }
             }
             Op::Carry(a, b, c) | Op::Over(a, b, c) => {
                 let over = matches!(self.f.ops[v], Op::Over(..));
-                let (a, b, c) = (text(&self.get(a, p)?)?, text(&self.get(b, p)?)?, text(&self.get(c, p)?)?);
+                let (a, b, c) = (
+                    text(&self.get(a, p)?)?,
+                    text(&self.get(b, p)?)?,
+                    text(&self.get(c, p)?)?,
+                );
                 let e = if over { "sign_extend" } else { "zero_extend" };
                 let sum = self.name(
                     "(_ BitVec 33)",
                     format!("(bvadd ((_ {e} 1) {a}) ((_ {e} 1) {b}) ((_ zero_extend 32) (ite (= {c} #x00000000) #b0 #b1)))"),
                 );
                 if over {
-                    self.truth(format!("(not (= ((_ extract 32 32) {sum}) ((_ extract 31 31) {sum})))"))
+                    self.truth(format!(
+                        "(not (= ((_ extract 32 32) {sum}) ((_ extract 31 31) {sum})))"
+                    ))
                 } else {
                     self.truth(format!("(= ((_ extract 32 32) {sum}) #b1)"))
                 }
             }
             Op::ShCarry { kind, v, amt, .. } => {
-                let (x, X::C(c @ 1..32)) = (self.get(v, p)?, self.get(amt, p)?) else { return Err("the carry of a shift by a register".into()) };
+                let (x, X::C(c @ 1..32)) = (self.get(v, p)?, self.get(amt, p)?) else {
+                    return Err("the carry of a shift by a register".into());
+                };
                 let x = text(&x)?;
                 let bit = if kind == 0 { 32 - c } else { c - 1 };
-                self.bv(format!("((_ zero_extend 31) ((_ extract {bit} {bit}) {x}))"))
+                self.bv(format!(
+                    "((_ zero_extend 31) ((_ extract {bit} {bit}) {x}))"
+                ))
             }
-            Op::Load(..) | Op::Store(..) | Op::Call(..) | Op::Phi(_) | Op::Hi(_) => return Err("read before it is made".into()),
+            Op::Load(..) | Op::Store(..) | Op::Call(..) | Op::Phi(_) | Op::Hi(_) => {
+                return Err("read before it is made".into());
+            }
         };
         p.env.insert(v, x.clone());
         Ok(x)
@@ -210,8 +239,16 @@ impl Side<'_> {
                         }
                     })
                     .collect();
-                if bytes.iter().enumerate().all(|(i, b)| b.0 == bytes[0].0 && b.1 == i as u32) {
-                    return if n == 4 { Ok(bytes[0].0.clone()) } else { self.bin(Bin::And, bytes[0].0.clone(), X::C(w.mask())) };
+                if bytes
+                    .iter()
+                    .enumerate()
+                    .all(|(i, b)| b.0 == bytes[0].0 && b.1 == i as u32)
+                {
+                    return if n == 4 {
+                        Ok(bytes[0].0.clone())
+                    } else {
+                        self.bin(Bin::And, bytes[0].0.clone(), X::C(w.mask()))
+                    };
                 }
                 let mut e = X::C(0);
                 for (i, (x, k)) in bytes.into_iter().enumerate() {
@@ -224,13 +261,20 @@ impl Side<'_> {
             }
             X::C(c) if c >> 25 == 4 && (c - 0x0800_0000) as usize + 4 <= self.w.rom.len() => {
                 let o = (c - 0x0800_0000) as usize;
-                Ok(X::C((0..n as usize).map(|i| (self.w.rom[o + i] as u32) << (8 * i)).sum()))
+                Ok(X::C(
+                    (0..n as usize)
+                        .map(|i| (self.w.rom[o + i] as u32) << (8 * i))
+                        .sum(),
+                ))
             }
             a => {
                 let a = text(&a)?;
                 self.aligned(p, w, &a);
                 let m = p.mem.clone();
-                let bytes: Vec<String> = (0..n).rev().map(|i| format!("(select {m} (bvadd {a} #x{i:08x}))")).collect();
+                let bytes: Vec<String> = (0..n)
+                    .rev()
+                    .map(|i| format!("(select {m} (bvadd {a} #x{i:08x}))"))
+                    .collect();
                 Ok(self.bv(match w {
                     W::B => format!("((_ zero_extend 24) {})", bytes[0]),
                     W::H => format!("((_ zero_extend 16) (concat {}))", bytes.join(" ")),
@@ -241,7 +285,10 @@ impl Side<'_> {
     }
     fn aligned(&mut self, p: &mut Path, w: W, a: &str) {
         if w != W::B {
-            p.guard.push(format!("(= (bvand {a} #x{:08x}) #x00000000)", w.bytes() - 1));
+            p.guard.push(format!(
+                "(= (bvand {a} #x{:08x}) #x00000000)",
+                w.bytes() - 1
+            ));
         }
     }
 
@@ -251,7 +298,11 @@ impl Side<'_> {
             let mut next = vec![];
             for &q in &bl.phis {
                 let Op::Phi(a) = &self.f.ops[q] else { continue };
-                let v = a.iter().find(|x| x.0 == from).ok_or("a phi with no way in")?.1;
+                let v = a
+                    .iter()
+                    .find(|x| x.0 == from)
+                    .ok_or("a phi with no way in")?
+                    .1;
                 next.push((q, self.get(v, &mut p)?));
             }
             p.env.extend(next);
@@ -274,7 +325,11 @@ impl Side<'_> {
                         self.aligned(&mut p, w, &a);
                         let mut m = p.mem.clone();
                         for i in 0..w.bytes() {
-                            m = format!("(store {m} (bvadd {a} #x{i:08x}) ((_ extract {} {}) {x}))", 8 * i + 7, 8 * i);
+                            m = format!(
+                                "(store {m} (bvadd {a} #x{i:08x}) ((_ extract {} {}) {x}))",
+                                8 * i + 7,
+                                8 * i
+                            );
                         }
                         p.mem = self.name("(Array (_ BitVec 32) (_ BitVec 8))", m);
                     }
@@ -286,7 +341,8 @@ impl Side<'_> {
                         if let To::Fn(k) = to
                             && let Some(o) = self.w.division(k)
                         {
-                            p.guard.push(format!("(not (= {} #x00000000))", text(&a[1])?));
+                            p.guard
+                                .push(format!("(not (= {} #x00000000))", text(&a[1])?));
                             let x = self.bin(o, a[0].clone(), a[1].clone())?;
                             p.env.insert(e, x);
                             continue;
@@ -304,14 +360,16 @@ impl Side<'_> {
                         if let To::Fn(k) = to
                             && let Some(b) = self.facts.bits.get(&k)
                         {
-                            p.guard.push(format!("(= (bvand r{n} #x{:08x}) #x00000000)", !b));
+                            p.guard
+                                .push(format!("(= (bvand r{n} #x{:08x}) #x00000000)", !b));
                         }
                         p.env.insert(e, r);
                         if let Some(h) = self.f.ops.iter().position(|o| *o == Op::Hi(e)) {
                             let r = self.var(format!("h{n}"));
                             p.env.insert(h, r);
                         }
-                        p.calls.push((t, a, std::mem::replace(&mut p.mem, format!("m{n}"))));
+                        p.calls
+                            .push((t, a, std::mem::replace(&mut p.mem, format!("m{n}"))));
                     }
                     _ => {}
                 }
@@ -349,7 +407,8 @@ impl Side<'_> {
                         self.fork(q, *t, b)?;
                     }
                     let Some(d) = d else { return Ok(()) };
-                    p.guard.extend(cases.iter().map(|c| format!("(not (= {v} #x{:08x}))", c.0)));
+                    p.guard
+                        .extend(cases.iter().map(|c| format!("(not (= {v} #x{:08x}))", c.0)));
                     (d, vec![])
                 }
                 Term::Ret(v) => {
@@ -363,7 +422,10 @@ impl Side<'_> {
                 Term::Leave(to, regs) => {
                     let mut want = vec![(self.get(to, &mut p)?, self.var("entry14".into()))];
                     for (i, r) in (4..12).enumerate() {
-                        want.push((self.get(regs[2 + i], &mut p)?, self.var(format!("entry{r}"))));
+                        want.push((
+                            self.get(regs[2 + i], &mut p)?,
+                            self.var(format!("entry{r}")),
+                        ));
                     }
                     want.push((self.get(regs[10], &mut p)?, X::Sp(0)));
                     p.leaves = want;
@@ -411,8 +473,25 @@ pub fn ask(w: &World, facts: &Facts, a: &Fun, b: &Fun) -> Result<String, String>
     let mut paths = vec![];
     let mut tables = BTreeSet::new();
     for f in [a, b] {
-        let mut side = Side { w, facts, f, s: &mut s, free: &mut free, n: &mut n, out: vec![], tables: BTreeSet::new() };
-        let p = Path { guard: vec![], mem: "mem".into(), frame: HashMap::new(), env: HashMap::new(), calls: vec![], ret: vec![], leaves: vec![] };
+        let mut side = Side {
+            w,
+            facts,
+            f,
+            s: &mut s,
+            free: &mut free,
+            n: &mut n,
+            out: vec![],
+            tables: BTreeSet::new(),
+        };
+        let p = Path {
+            guard: vec![],
+            mem: "mem".into(),
+            frame: HashMap::new(),
+            env: HashMap::new(),
+            calls: vec![],
+            ret: vec![],
+            leaves: vec![],
+        };
         side.walk(p, 0, usize::MAX)?;
         paths.push(side.out);
         tables.extend(side.tables);
@@ -461,19 +540,41 @@ pub fn ask(w: &World, facts: &Facts, a: &Fun, b: &Fun) -> Result<String, String>
             if d.is_empty() {
                 continue;
             }
-            any.push(format!("(and true {} {} (or false {}))", p.guard.join(" "), q.guard.join(" "), d.join(" ")));
+            any.push(format!(
+                "(and true {} {} (or false {}))",
+                p.guard.join(" "),
+                q.guard.join(" "),
+                d.join(" ")
+            ));
         }
     }
-    let mut head = String::from("(set-logic QF_ABV)\n(declare-const mem (Array (_ BitVec 32) (_ BitVec 8)))\n");
-    for i in 0..paths.iter().flatten().map(|p| p.calls.len()).max().unwrap_or(0) {
-        let _ = writeln!(head, "(declare-const m{i} (Array (_ BitVec 32) (_ BitVec 8)))");
+    let mut head = String::from(
+        "(set-logic QF_ABV)\n(declare-const mem (Array (_ BitVec 32) (_ BitVec 8)))\n",
+    );
+    for i in 0..paths
+        .iter()
+        .flatten()
+        .map(|p| p.calls.len())
+        .max()
+        .unwrap_or(0)
+    {
+        let _ = writeln!(
+            head,
+            "(declare-const m{i} (Array (_ BitVec 32) (_ BitVec 8)))"
+        );
     }
     for v in &free {
         let _ = writeln!(head, "(declare-const {v} (_ BitVec 32))");
     }
     // ROM stays as it is.
     let mems = head.matches("(Array ").count();
-    for m in (0..mems).map(|i| if i == 0 { "mem".to_string() } else { format!("m{}", i - 1) }) {
+    for m in (0..mems).map(|i| {
+        if i == 0 {
+            "mem".to_string()
+        } else {
+            format!("m{}", i - 1)
+        }
+    }) {
         for t in &tables {
             for a in *t..*t + 256 {
                 if let Some(&b) = w.rom.get((a - 0x0800_0000) as usize) {
@@ -485,7 +586,10 @@ pub fn ask(w: &World, facts: &Facts, a: &Fun, b: &Fun) -> Result<String, String>
     for i in 1..=at {
         let _ = writeln!(head, "(declare-const at{i} (_ BitVec 32))");
     }
-    Ok(format!("{head}{s}(assert (or false {}))\n(check-sat)\n", any.join("\n")))
+    Ok(format!(
+        "{head}{s}(assert (or false {}))\n(check-sat)\n",
+        any.join("\n")
+    ))
 }
 
 /// `Some(true)`: they can't differ; `Some(false)`: they can; `None`: no
@@ -493,7 +597,11 @@ pub fn ask(w: &World, facts: &Facts, a: &Fun, b: &Fun) -> Result<String, String>
 pub fn solve(q: &str, tag: &str, secs: u32) -> Option<bool> {
     let p = std::env::temp_dir().join(format!("ir-lab-{}-{tag}.smt2", std::process::id()));
     std::fs::write(&p, q).unwrap();
-    let o = std::process::Command::new(std::env::var("Z3").unwrap_or("out/lab/z3/v/bin/z3".into())).args([format!("-T:{secs}"), "-memory:1500".into()]).arg(&p).output().expect("z3");
+    let o = std::process::Command::new(std::env::var("Z3").unwrap_or("out/lab/z3/v/bin/z3".into()))
+        .args([format!("-T:{secs}"), "-memory:1500".into()])
+        .arg(&p)
+        .output()
+        .expect("z3");
     let _ = std::fs::remove_file(&p);
     let o = String::from_utf8_lossy(&o.stdout).to_string();
     match o.lines().next() {

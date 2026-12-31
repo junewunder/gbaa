@@ -59,10 +59,14 @@ impl Mem {
             return self.ram[i][o];
         }
         if (0x0800_0000..0x0a00_0000).contains(&a) {
-            return self.rom.get((a - 0x0800_0000) as usize).copied().unwrap_or_else(|| {
-                self.strayed.set(true);
-                0
-            });
+            return self
+                .rom
+                .get((a - 0x0800_0000) as usize)
+                .copied()
+                .unwrap_or_else(|| {
+                    self.strayed.set(true);
+                    0
+                });
         }
         self.strayed.set(true);
         self.wild.get(&a).copied().unwrap_or_else(|| {
@@ -89,7 +93,9 @@ impl Mem {
         if let Some(l) = &mut self.loads {
             l.push((a, w));
         }
-        (0..w.bytes()).fold(0, |s, i| s | (self.get(a.wrapping_add(i)) as u32) << (8 * i))
+        (0..w.bytes()).fold(0, |s, i| {
+            s | (self.get(a.wrapping_add(i)) as u32) << (8 * i)
+        })
     }
     pub fn store(&mut self, w: W, a: u32, v: u32) {
         let a = a & !(w.bytes() - 1);

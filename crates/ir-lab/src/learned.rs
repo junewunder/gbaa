@@ -50,7 +50,9 @@ pub fn part(p: &mut Place, t: &Ty, off: i64, w: W) -> bool {
 
 /// The same, in the storage of the bitfields of struct `name`.
 pub fn storage(w: &World, p: &mut Place, name: &str, off: i64, wd: W) -> bool {
-    let Some(l) = w.names.typed.layout(name) else { return false };
+    let Some(l) = w.names.typed.layout(name) else {
+        return false;
+    };
     for (f, o, t) in &l.fields {
         let at = off - *o as i64;
         if (0..size(t) as i64).contains(&at) && l.bits.iter().any(|b| b.storage == *f) {
@@ -81,7 +83,9 @@ impl Maker<'_> {
         }
         let live = self.f.live();
         let uses = |v: V| {
-            let ops = (0..self.f.ops.len()).filter(|&u| live[u]).map(|u| self.f.ops[u].uses());
+            let ops = (0..self.f.ops.len())
+                .filter(|&u| live[u])
+                .map(|u| self.f.ops[u].uses());
             let ends = self.f.live_blocks().map(|b| self.f.blocks[b].term.uses());
             ops.chain(ends).flatten().filter(|&u| u == v).count()
         };
@@ -98,7 +102,8 @@ impl Maker<'_> {
 
     /// Whether a load or store that is no field by itself is a part of one.
     pub fn in_unit(&self, a: V, w: W, store: bool) -> bool {
-        self.unit(a, w).is_some_and(|p| !store || p.bits.is_none() || self.once(a, &p))
+        self.unit(a, w)
+            .is_some_and(|p| !store || p.bits.is_none() || self.once(a, &p))
     }
 
     /// The part of a field or unit an access is, if it is one: the whole of
@@ -114,9 +119,15 @@ impl Maker<'_> {
 
     /// What a load reads: `(unit >> lo) as u8` for a part.
     pub fn load(&self, a: V, w: W) -> X {
-        let Some((p, lo)) = self.part(a, w) else { return read(self.access(a, w)) };
+        let Some((p, lo)) = self.part(a, w) else {
+            return read(self.access(a, w));
+        };
         let x = self.to(read(p), &T::U32);
-        let x = if lo == 0 { x } else { self.bin(Bin::Shr, x, int(lo)) };
+        let x = if lo == 0 {
+            x
+        } else {
+            self.bin(Bin::Shr, x, int(lo))
+        };
         self.to(x, &T::int(8 * w.bytes() as u8, false))
     }
 
@@ -157,12 +168,16 @@ pub fn layouts(w: &World, facts: &Facts, fs: &[Fun]) -> Doc {
             let live = f.live();
             let mut out = vec![];
             for v in (0..f.ops.len()).filter(|&v| live[v]) {
-                let (Op::Load(wd, a) | Op::Store(wd, a, _)) = f.ops[v] else { continue };
+                let (Op::Load(wd, a) | Op::Store(wd, a, _)) = f.ops[v] else {
+                    continue;
+                };
                 let (terms, c, sp) = m.parts(a);
                 if sp.is_some() || !(0..1 << 32).contains(&c) {
                     continue;
                 }
-                let Some((base, n)) = bare(c as u32) else { continue };
+                let Some((base, n)) = bare(c as u32) else {
+                    continue;
+                };
                 // An index of two scales, or one with a pointer in it, says
                 // nothing sure.
                 let seen = match terms[..] {
@@ -187,12 +202,16 @@ pub fn layouts(w: &World, facts: &Facts, fs: &[Fun]) -> Doc {
         // One array, where every access agrees; else a struct of what is at
         // its fixed places.
         let array = match strides.first() {
-            Some(&k) if sure && strides.len() == 1 && n % k == 0 => fields(&s, k, true).map(|f| (k, f)),
+            Some(&k) if sure && strides.len() == 1 && n % k == 0 => {
+                fields(&s, k, true).map(|f| (k, f))
+            }
             _ => None,
         };
         let fixed: Vec<Seen> = s.into_iter().filter(|s| s.2.is_none()).collect();
         let one = array.is_none();
-        let Some((k, fs)) = array.or_else(|| Some((n, fields(&fixed, n, false)?))) else { continue };
+        let Some((k, fs)) = array.or_else(|| Some((n, fields(&fixed, n, false)?))) else {
+            continue;
+        };
         let elem = match &fs[..] {
             [(0, t, _)] if size_of(t) == k => t.clone(),
             _ => {
@@ -201,8 +220,13 @@ pub fn layouts(w: &World, facts: &Facts, fs: &[Fun]) -> Doc {
                 t
             }
         };
-        let t = if one { elem } else { format!("{elem} [{}]", n / k) };
-        d.globals.insert(a, (w.name(a).unwrap_or(format!("g_{a:08x}")), t));
+        let t = if one {
+            elem
+        } else {
+            format!("{elem} [{}]", n / k)
+        };
+        d.globals
+            .insert(a, (w.name(a).unwrap_or(format!("g_{a:08x}")), t));
     }
     d
 }
@@ -239,7 +263,11 @@ fn fields(s: &[Seen], k: u32, same: bool) -> Option<Vec<(u32, String, String)>> 
         if o % wd.bytes() != 0 || end > k {
             return None;
         }
-        out.push((o, ["u8", "u16", "u32"][wd as usize].to_string(), format!("f{o:x}")));
+        out.push((
+            o,
+            ["u8", "u16", "u32"][wd as usize].to_string(),
+            format!("f{o:x}"),
+        ));
     }
     (!out.is_empty()).then_some(out)
 }

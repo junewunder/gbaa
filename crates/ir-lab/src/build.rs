@@ -21,13 +21,19 @@ pub struct Joins {
 
 impl Joins {
     pub fn new(n: usize) -> Joins {
-        Joins { out: vec![BTreeMap::new(); n], live_in: BTreeMap::new() }
+        Joins {
+            out: vec![BTreeMap::new(); n],
+            live_in: BTreeMap::new(),
+        }
     }
     pub fn read(&mut self, f: &mut Fun, b: usize, x: Var) -> V {
         if let Some(&v) = self.out[b].get(&x) {
             return v;
         }
-        let v = *self.live_in.entry((b, x)).or_insert_with(|| f.add(Op::Undef("unresolved")));
+        let v = *self
+            .live_in
+            .entry((b, x))
+            .or_insert_with(|| f.add(Op::Undef("unresolved")));
         self.out[b].insert(x, v);
         v
     }
@@ -96,7 +102,13 @@ struct Builder<'a> {
 
 impl Builder<'_> {
     fn block(&mut self, at: u32) -> usize {
-        self.f.blocks.push(Block { at, phis: vec![], effs: vec![], term: Term::Stop, dead: false });
+        self.f.blocks.push(Block {
+            at,
+            phis: vec![],
+            effs: vec![],
+            term: Term::Stop,
+            dead: false,
+        });
         self.j.out.push(BTreeMap::new());
         self.f.blocks.len() - 1
     }
@@ -113,7 +125,11 @@ impl Builder<'_> {
     fn call(&mut self, b: usize, at: u32, to: To) -> Result<(), String> {
         let (n, ret) = match &to {
             To::Fn(k) => {
-                let s = self.w.sigs.get(k).ok_or_else(|| format!("calls {k:#x}, no function"))?;
+                let s = self
+                    .w
+                    .sigs
+                    .get(k)
+                    .ok_or_else(|| format!("calls {k:#x}, no function"))?;
                 (s.params.len(), s.ret)
             }
             // What a pointer call passes is worked out later
@@ -157,7 +173,11 @@ impl Builder<'_> {
         } else {
             self.j.write(b, 0, gone);
         }
-        let hi = if ret == 2 { self.f.add(Op::Hi(c)) } else { gone };
+        let hi = if ret == 2 {
+            self.f.add(Op::Hi(c))
+        } else {
+            gone
+        };
         self.j.write(b, 1, hi);
         for r in [2, 3, 12, 14, FLAGS, FLAGS + 1, FLAGS + 2, FLAGS + 3] {
             if swi && (r == 2 || r == 12 || r == 14) {
@@ -176,7 +196,9 @@ impl Builder<'_> {
         if !self.w.sigs.contains_key(&k) {
             // Discovery proved nothing goes here (a compare tree's last
             // branch, past every value there is).
-            self.f.assumed.insert("a branch discovery proved never taken".into());
+            self.f
+                .assumed
+                .insert("a branch discovery proved never taken".into());
             self.f.blocks[b].term = Term::Stop;
             return Ok(());
         }
@@ -193,7 +215,10 @@ impl Builder<'_> {
         self.leave_to(b, lr);
     }
     fn leave_to(&mut self, b: usize, to: V) {
-        let regs = [0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 13].iter().map(|&r| self.reg(b, r)).collect();
+        let regs = [0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 13]
+            .iter()
+            .map(|&r| self.reg(b, r))
+            .collect();
         self.f.blocks[b].term = Term::Leave(to, regs);
     }
 
@@ -240,17 +265,37 @@ impl Builder<'_> {
                     let c = f.add(Op::Bin(Bin::Shl, m(carry_in), k));
                     Op::Bin(Bin::Or, x, c)
                 }
-                ir::Op::Sext { v, bits } => Op::Bits { v: m(v), lo: 0, n: bits as u8, signed: true },
-                ir::Op::Select { c, a, b } | ir::Op::BSelect { c, a, b } => Op::Sel(m(c), m(a), m(b)),
+                ir::Op::Sext { v, bits } => Op::Bits {
+                    v: m(v),
+                    lo: 0,
+                    n: bits as u8,
+                    signed: true,
+                },
+                ir::Op::Select { c, a, b } | ir::Op::BSelect { c, a, b } => {
+                    Op::Sel(m(c), m(a), m(b))
+                }
                 ir::Op::BitToWord(x) => Op::Copy(m(x)),
                 ir::Op::Bit(x) => Op::Const(x as u32),
                 ir::Op::AdcCarry { a, b, c } => Op::Carry(m(a), m(b), m(c)),
                 ir::Op::AdcOverflow { a, b, c } => Op::Over(m(a), m(b), m(c)),
                 ir::Op::MulCarry { .. } => Op::Undef("carry of a multiply"),
-                ir::Op::ShiftCarry { kind, v, amount, carry_in } => {
-                    Op::ShCarry { kind: kind as u8, v: m(v), amt: m(amount), cin: m(carry_in) }
-                }
-                ir::Op::TestBit { v, n } => Op::Bits { v: m(v), lo: n as u8, n: 1, signed: false },
+                ir::Op::ShiftCarry {
+                    kind,
+                    v,
+                    amount,
+                    carry_in,
+                } => Op::ShCarry {
+                    kind: kind as u8,
+                    v: m(v),
+                    amt: m(amount),
+                    cin: m(carry_in),
+                },
+                ir::Op::TestBit { v, n } => Op::Bits {
+                    v: m(v),
+                    lo: n as u8,
+                    n: 1,
+                    signed: false,
+                },
                 ir::Op::IsZero(x) => {
                     let z = f.add(Op::Const(0));
                     Op::Rel(Rel::Eq, m(x), z)
@@ -291,7 +336,11 @@ impl Builder<'_> {
                     map.push(v);
                     continue;
                 }
-                ir::Op::Store { width: w, addr, value } => {
+                ir::Op::Store {
+                    width: w,
+                    addr,
+                    value,
+                } => {
                     if guard.is_some() {
                         return Err("a conditional store (ARM code)".into());
                     }
@@ -300,7 +349,10 @@ impl Builder<'_> {
                     continue;
                 }
                 ir::Op::Exit(e) => {
-                    let x = xs.iter().find(|x| x.index == i).ok_or("an exit with no plan")?;
+                    let x = xs
+                        .iter()
+                        .find(|x| x.index == i)
+                        .ok_or("an exit with no plan")?;
                     let (t, cont) = match guard {
                         Some(g) => {
                             let t = self.block(x.at);
@@ -314,7 +366,9 @@ impl Builder<'_> {
                         None => (b, None),
                     };
                     let target = match e {
-                        Exit::Jump(v) | Exit::JumpExchange(v) | Exit::ExceptionReturn(v) => Some(m(v)),
+                        Exit::Jump(v) | Exit::JumpExchange(v) | Exit::ExceptionReturn(v) => {
+                            Some(m(v))
+                        }
                         _ => None,
                     };
                     self.exit(t, x.at, x.plan, target, gb.block.thumb)?;
@@ -324,8 +378,12 @@ impl Builder<'_> {
                     }
                     Op::Undef("marker")
                 }
-                ir::Op::GetUserReg(_) | ir::Op::SetUserReg(..) | ir::Op::GetCpsr | ir::Op::GetSpsr
-                | ir::Op::SetCpsr { .. } | ir::Op::SetSpsr { .. } => {
+                ir::Op::GetUserReg(_)
+                | ir::Op::SetUserReg(..)
+                | ir::Op::GetCpsr
+                | ir::Op::GetSpsr
+                | ir::Op::SetCpsr { .. }
+                | ir::Op::SetSpsr { .. } => {
                     return Err("reads or writes the CPU's mode".into());
                 }
             };
@@ -335,7 +393,14 @@ impl Builder<'_> {
         Err("a block without an end".into())
     }
 
-    fn exit(&mut self, b: usize, at: u32, plan: Plan, target: Option<V>, thumb: bool) -> Result<(), String> {
+    fn exit(
+        &mut self,
+        b: usize,
+        at: u32,
+        plan: Plan,
+        target: Option<V>,
+        thumb: bool,
+    ) -> Result<(), String> {
         match plan {
             Plan::Static(k) | Plan::Rekey(k) => self.goto(b, k, at),
             Plan::Call { target, ret } => {
@@ -347,7 +412,11 @@ impl Builder<'_> {
                 self.call(b, at, To::Ptr(p))?;
                 self.after(b, ret)
             }
-            Plan::Dynamic { ret: Some(ret), target: t, .. } => {
+            Plan::Dynamic {
+                ret: Some(ret),
+                target: t,
+                ..
+            } => {
                 let to = match t {
                     Some(k) => To::Fn(k),
                     None => To::Ptr(target.ok_or("a call with no target")?),
@@ -355,15 +424,26 @@ impl Builder<'_> {
                 self.call(b, at, to)?;
                 self.after(b, ret)
             }
-            Plan::Dynamic { ret: None, target: Some(k), .. } => self.goto(b, k, at),
-            Plan::Dynamic { ret: None, target: None, .. } => {
+            Plan::Dynamic {
+                ret: None,
+                target: Some(k),
+                ..
+            } => self.goto(b, k, at),
+            Plan::Dynamic {
+                ret: None,
+                target: None,
+                ..
+            } => {
                 let v = target.ok_or("a jump with no target")?;
                 if let Some(ts) = self.w.ctx.table_targets(at, thumb) {
                     // The jump's value is a word of a table: which index
                     // gives which block is read later (`simp::switches`).
                     let mut cases = Vec::new();
                     for t in ts {
-                        let &t2 = self.of_key.get(&t).ok_or("a table's target outside the function")?;
+                        let &t2 = self
+                            .of_key
+                            .get(&t)
+                            .ok_or("a table's target outside the function")?;
                         cases.push((t, t2));
                     }
                     self.f.blocks[b].term = Term::Switch(v, cases, None);
@@ -423,7 +503,12 @@ pub fn build(w: &World, key: u32) -> Result<Fun, String> {
         fired: BTreeMap::new(),
         assumed: Default::default(),
     };
-    let mut b = Builder { w, f, j: Joins::new(0), of_key: BTreeMap::new() };
+    let mut b = Builder {
+        w,
+        f,
+        j: Joins::new(0),
+        of_key: BTreeMap::new(),
+    };
     // A block of its own at the entry, so that no loop comes back to it.
     b.block(key & !1);
     for &k in func.blocks.keys() {

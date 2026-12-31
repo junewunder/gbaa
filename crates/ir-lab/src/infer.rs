@@ -52,7 +52,8 @@ impl Eye<'_> {
     /// Whether a function's result is a pointer to no one says what.
     fn opaque(&self, k: u32) -> bool {
         let t = self.m.ret_ty(k);
-        t.starts_with("void *") || self.w.sigs.get(&k).is_some_and(|s| !s.proto && s.ret == 1) && self.m.plain_ret(k)
+        t.starts_with("void *")
+            || self.w.sigs.get(&k).is_some_and(|s| !s.proto && s.ret == 1) && self.m.plain_ret(k)
     }
     fn case(&mut self, k: u32, args: &[V], t: &str) {
         for (i, &a) in args.iter().enumerate() {
@@ -64,15 +65,28 @@ impl Eye<'_> {
     /// `v` is a pointer to `t`: what that says of where it came from.
     fn want(&mut self, v: V, t: &str, d: u32) {
         match self.f.ops[v].clone() {
-            Op::Param(n) if self.untyped(self.f.key, n) => self.out.push((What::Param(self.f.key, n), format!("{t} *"))),
-            Op::Const(c) if self.m.datum(c).is_none() && crate::check::pointer(c) && c >> 24 != 4 => {
+            Op::Param(n) if self.untyped(self.f.key, n) => self
+                .out
+                .push((What::Param(self.f.key, n), format!("{t} *"))),
+            Op::Const(c)
+                if self.m.datum(c).is_none() && crate::check::pointer(c) && c >> 24 != 4 =>
+            {
                 if self.w.sigs.contains_key(&c) {
                     return;
                 }
                 self.out.push((What::Global(c), t.to_string()))
             }
-            Op::Call(To::Fn(k), args) if self.opaque(k) && args.iter().any(|&a| self.f.konst(a).is_some()) => self.case(k, &args, &format!("{t} *")),
-            Op::Call(To::Fn(k), _) if self.w.sigs.get(&k).is_some_and(|s| !s.proto && s.ret == 1) && self.m.plain_ret(k) => self.out.push((What::Ret(k), format!("{t} *"))),
+            Op::Call(To::Fn(k), args)
+                if self.opaque(k) && args.iter().any(|&a| self.f.konst(a).is_some()) =>
+            {
+                self.case(k, &args, &format!("{t} *"))
+            }
+            Op::Call(To::Fn(k), _)
+                if self.w.sigs.get(&k).is_some_and(|s| !s.proto && s.ret == 1)
+                    && self.m.plain_ret(k) =>
+            {
+                self.out.push((What::Ret(k), format!("{t} *")))
+            }
             Op::Load(W::W, a) => self.slot(a, &format!("{t} *")),
             Op::Phi(a) if d < 3 => {
                 for x in a {
@@ -96,7 +110,12 @@ impl Eye<'_> {
 }
 
 fn look(w: &World, facts: &Facts, f: &Fun) -> Vec<(What, String)> {
-    let mut e = Eye { w, m: Maker::new(w, f, facts, vec![]), f, out: vec![] };
+    let mut e = Eye {
+        w,
+        m: Maker::new(w, f, facts, vec![]),
+        f,
+        out: vec![],
+    };
     let live = f.live();
     let text = |t: Ty| {
         let t = match t {
@@ -157,7 +176,10 @@ fn look(w: &World, facts: &Facts, f: &Fun) -> Vec<(What, String)> {
             && (0x0200_0000..0x0400_0000).contains(&c)
             && e.m.datum(c).is_none()
         {
-            e.out.push((What::Global(c), ["u8", "u16", "u32"][wd as usize].to_string()));
+            e.out.push((
+                What::Global(c),
+                ["u8", "u16", "u32"][wd as usize].to_string(),
+            ));
         }
     }
     // A parameter read only by its low byte or half is that wide.
@@ -169,16 +191,39 @@ fn look(w: &World, facts: &Facts, f: &Fun) -> Vec<(What, String)> {
         let mut ty: BTreeSet<&str> = BTreeSet::new();
         for u in (0..f.ops.len()).filter(|&u| live[u] && f.ops[u].uses().contains(&v)) {
             ty.insert(match f.ops[u] {
-                Op::Bits { lo: 0, n: 8, signed: false, .. } => "u8",
-                Op::Bits { lo: 0, n: 16, signed: false, .. } => "u16",
-                Op::Bits { lo: 0, n: 8, signed: true, .. } => "s8",
-                Op::Bits { lo: 0, n: 16, signed: true, .. } => "s16",
+                Op::Bits {
+                    lo: 0,
+                    n: 8,
+                    signed: false,
+                    ..
+                } => "u8",
+                Op::Bits {
+                    lo: 0,
+                    n: 16,
+                    signed: false,
+                    ..
+                } => "u16",
+                Op::Bits {
+                    lo: 0,
+                    n: 8,
+                    signed: true,
+                    ..
+                } => "s8",
+                Op::Bits {
+                    lo: 0,
+                    n: 16,
+                    signed: true,
+                    ..
+                } => "s16",
                 _ => "",
             });
         }
-        let ends = f.live_blocks().any(|b| f.blocks[b].term.uses().contains(&v));
+        let ends = f
+            .live_blocks()
+            .any(|b| f.blocks[b].term.uses().contains(&v));
         if ty.len() == 1 && !ends && !ty.contains("") {
-            e.out.push((What::Param(f.key, n), ty.first().unwrap().to_string()));
+            e.out
+                .push((What::Param(f.key, n), ty.first().unwrap().to_string()));
         }
     }
     if w.sigs[&f.key].ret == 1 && !w.sigs[&f.key].proto && e.m.plain_ret(f.key) {
@@ -205,7 +250,13 @@ pub fn round(w: &World, facts: &Facts, fs: &[Fun]) -> BTreeMap<What, String> {
         .filter_map(|(k, t)| {
             // A pointer beats the width of an integer; two pointers are nobody's.
             if let What::Global(_) = k {
-                let s: Vec<&String> = t.iter().filter(|t| !t.ends_with('*') && !matches!(t.as_str(), "u8" | "u16" | "u32" | "s8" | "s16" | "s32")).collect();
+                let s: Vec<&String> = t
+                    .iter()
+                    .filter(|t| {
+                        !t.ends_with('*')
+                            && !matches!(t.as_str(), "u8" | "u16" | "u32" | "s8" | "s16" | "s32")
+                    })
+                    .collect();
                 if s.len() == 1 {
                     return Some((k, s[0].clone()));
                 }

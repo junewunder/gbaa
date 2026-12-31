@@ -59,11 +59,33 @@ fn typedef(w: &World, p: &Printer, n: &str) -> String {
         let _ = writeln!(s, "impl {id} {{");
         for b in &l.bits {
             let t = int(b.n);
-            let get = if b.n == 1 { format!("self.{} >> {} & 1 != 0", b.storage, b.lo) } else { format!("(self.{} as u32 >> {} & {:#x}) as {t}", b.storage, b.lo, crate::simp::mask(b.n as u8)) };
-            let _ = writeln!(s, "    pub fn {}(&self) -> {t} {{ {get} }}", crate::print::safe(b.ident));
-            let st = l.fields.iter().find(|f| f.0 == b.storage).map(|f| p.ty(&f.2)).unwrap();
+            let get = if b.n == 1 {
+                format!("self.{} >> {} & 1 != 0", b.storage, b.lo)
+            } else {
+                format!(
+                    "(self.{} as u32 >> {} & {:#x}) as {t}",
+                    b.storage,
+                    b.lo,
+                    crate::simp::mask(b.n as u8)
+                )
+            };
+            let _ = writeln!(
+                s,
+                "    pub fn {}(&self) -> {t} {{ {get} }}",
+                crate::print::safe(b.ident)
+            );
+            let st = l
+                .fields
+                .iter()
+                .find(|f| f.0 == b.storage)
+                .map(|f| p.ty(&f.2))
+                .unwrap();
             let m = crate::simp::mask(b.n as u8) << b.lo;
-            let _ = writeln!(s, "    pub fn set_{}(&mut self, v: impl Word) {{ self.{} = (self.{} as u32 & !{m:#x} | v.u() << {} & {m:#x}) as {st}; }}", b.ident, b.storage, b.storage, b.lo);
+            let _ = writeln!(
+                s,
+                "    pub fn set_{}(&mut self, v: impl Word) {{ self.{} = (self.{} as u32 & !{m:#x} | v.u() << {} & {m:#x}) as {st}; }}",
+                b.ident, b.storage, b.storage, b.lo
+            );
         }
         s.push_str("}\n");
         return s + &check;
@@ -124,7 +146,9 @@ pub fn module(w: &World, facts: &Facts, f: &Fun, p: &Prog) -> (String, BTreeSet<
                     stores(a, f);
                     stores(b, f);
                 }
-                S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => stores(a, f),
+                S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
+                    stores(a, f)
+                }
                 S::Match(_, c, d) => {
                     c.iter().for_each(|c| stores(&c.1, f));
                     stores(d, f);
@@ -150,7 +174,12 @@ pub fn module(w: &World, facts: &Facts, f: &Fun, p: &Prog) -> (String, BTreeSet<
     for &a in &n.data {
         if let Some((_, t)) = maker.datum(a) {
             named(w, &t, &mut n.types);
-            let _ = writeln!(s, "const {}: Ptr<{}> = Ptr::at({a:#x});", w.name(a).unwrap_or(format!("D_{a:08x}")), pr.ty(&t));
+            let _ = writeln!(
+                s,
+                "const {}: Ptr<{}> = Ptr::at({a:#x});",
+                w.name(a).unwrap_or(format!("D_{a:08x}")),
+                pr.ty(&t)
+            );
         }
     }
     let name = |k: u32| w.name(k).unwrap_or(format!("f_{k:08x}"));
@@ -183,19 +212,43 @@ pub fn module(w: &World, facts: &Facts, f: &Fun, p: &Prog) -> (String, BTreeSet<
             let t = maker.ret_t(k);
             ty(w, &t, &mut n);
             let ret = pr.t(&t);
-            let tail = if a == most { String::new() } else { format!("_{a}") };
-            let _ = writeln!(s, "unsafe fn {}{tail}({}) -> {ret} {{ <{ret}>::w(host({k:#x}, &[{}])) }}", if k == p.key { "again".into() } else { name(k) }, ps.join(", "), ws.join(", "));
+            let tail = if a == most {
+                String::new()
+            } else {
+                format!("_{a}")
+            };
+            let _ = writeln!(
+                s,
+                "unsafe fn {}{tail}({}) -> {ret} {{ <{ret}>::w(host({k:#x}, &[{}])) }}",
+                if k == p.key { "again".into() } else { name(k) },
+                ps.join(", "),
+                ws.join(", ")
+            );
         }
     }
     let text = rust(w, facts, f, p, Some(&by));
     s.push_str(&text.replacen("pub fn ", "pub unsafe fn ", 1));
-    let args: Vec<String> = (0..p.nparams).map(|i| format!("<{}>::w(*a.add({i}))", pr.t(&p.vars[i].t))).collect();
-    let _ = writeln!(s, "#[no_mangle] pub unsafe extern \"C\" fn t_{:08x}(a: *const u32, r: *mut u32) -> u32 {{ guard(r, || {}({}).u()) }}", p.key, p.name, args.join(", "));
+    let args: Vec<String> = (0..p.nparams)
+        .map(|i| format!("<{}>::w(*a.add({i}))", pr.t(&p.vars[i].t)))
+        .collect();
+    let _ = writeln!(
+        s,
+        "#[no_mangle] pub unsafe extern \"C\" fn t_{:08x}(a: *const u32, r: *mut u32) -> u32 {{ guard(r, || {}({}).u()) }}",
+        p.key,
+        p.name,
+        args.join(", ")
+    );
     (s, n.types)
 }
 
 /// Writes the crate; `mods`: each function's text.
-pub fn write(w: &World, dir: &std::path::Path, mods: &BTreeMap<u32, String>, types: &BTreeSet<String>, any: (&Facts, &Fun, &Prog)) {
+pub fn write(
+    w: &World,
+    dir: &std::path::Path,
+    mods: &BTreeMap<u32, String>,
+    types: &BTreeSet<String>,
+    any: (&Facts, &Fun, &Prog),
+) {
     let src = dir.join("src");
     let _ = std::fs::remove_dir_all(&src);
     std::fs::create_dir_all(&src).unwrap();

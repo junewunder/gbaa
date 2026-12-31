@@ -21,7 +21,12 @@ pub struct Count {
 fn why(w: &World, f: &Fun, e: &Escape) -> &'static str {
     match e {
         Escape::Arg(To::Fn(k), n) => {
-            let t = w.sigs.get(k).and_then(|s| s.params.get(*n)).map(|p| p.ty.as_str()).unwrap_or("");
+            let t = w
+                .sigs
+                .get(k)
+                .and_then(|s| s.params.get(*n))
+                .map(|p| p.ty.as_str())
+                .unwrap_or("");
             if t.starts_with("void") {
                 "passed as void * (memcpy, SetMonData)"
             } else if t.is_empty() {
@@ -53,8 +58,20 @@ pub fn count(w: &World, rs: &[(u32, Result<Fun, String>)]) -> Count {
         };
         let used: Vec<_> = {
             let live = f.live();
-            let at: Vec<i32> = f.ops.iter().enumerate().filter(|(v, _)| live[*v]).filter_map(|(_, o)| if let Op::Sp(o) = o { Some(*o) } else { None }).collect();
-            f.objs.iter().filter(|b| at.iter().any(|o| (b.off..b.off + b.size as i32).contains(o))).collect()
+            let at: Vec<i32> = f
+                .ops
+                .iter()
+                .enumerate()
+                .filter(|(v, _)| live[*v])
+                .filter_map(|(_, o)| if let Op::Sp(o) = o { Some(*o) } else { None })
+                .collect();
+            f.objs
+                .iter()
+                .filter(|b| {
+                    at.iter()
+                        .any(|o| (b.off..b.off + b.size as i32).contains(o))
+                })
+                .collect()
         };
         c.objects += used.len();
         c.guessed += used.iter().filter(|o| o.guess).count();
@@ -66,7 +83,11 @@ pub fn count(w: &World, rs: &[(u32, Result<Fun, String>)]) -> Count {
             "2 locals with an address, sizes known"
         };
         *c.need.entry(k).or_default() += 1;
-        let mut ws: Vec<&'static str> = escapes(f).values().flatten().map(|e| why(w, f, e)).collect();
+        let mut ws: Vec<&'static str> = escapes(f)
+            .values()
+            .flatten()
+            .map(|e| why(w, f, e))
+            .collect();
         ws.sort();
         ws.dedup();
         for x in ws {

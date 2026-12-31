@@ -86,7 +86,12 @@ pub fn escapes(f: &Fun) -> BTreeMap<i32, Vec<Escape>> {
 }
 
 /// The function's frame as values, objects and results.
-pub fn resolve(w: &World, f: &mut Fun, rules: &Rules, sizes: &BTreeMap<i32, u32>) -> Result<(), String> {
+pub fn resolve(
+    w: &World,
+    f: &mut Fun,
+    rules: &Rules,
+    sizes: &BTreeMap<i32, u32>,
+) -> Result<(), String> {
     rules.run(f);
     let esc = escapes(f);
     if esc.keys().any(|&o| o >= 0) && !f.sig.params.iter().skip(4).any(|p| !p.name.is_empty()) {
@@ -114,7 +119,12 @@ pub fn resolve(w: &World, f: &mut Fun, rules: &Rules, sizes: &BTreeMap<i32, u32>
             }
         }
     }
-    let saved = acc.iter().filter(|a| a.3 && a.0 < 0).map(|a| a.0).min().unwrap_or(0);
+    let saved = acc
+        .iter()
+        .filter(|a| a.3 && a.0 < 0)
+        .map(|a| a.0)
+        .min()
+        .unwrap_or(0);
     // Each escaping address starts an object.
     let mut objs: Vec<Obj> = Vec::new();
     let starts: Vec<i32> = esc.keys().copied().filter(|&o| o < 0).collect();
@@ -122,7 +132,12 @@ pub fn resolve(w: &World, f: &mut Fun, rules: &Rules, sizes: &BTreeMap<i32, u32>
         if objs.last().is_some_and(|p: &Obj| o < p.off + p.size as i32) {
             continue;
         }
-        let mut end = starts.get(i + 1).copied().unwrap_or(saved).min(saved).max(o + 1);
+        let mut end = starts
+            .get(i + 1)
+            .copied()
+            .unwrap_or(saved)
+            .min(saved)
+            .max(o + 1);
         let mut elem = 0;
         let mut known = sizes.get(&o).copied();
         for e in &esc[&o] {
@@ -141,7 +156,13 @@ pub fn resolve(w: &World, f: &mut Fun, rules: &Rules, sizes: &BTreeMap<i32, u32>
         }
         // Something that takes any memory (memcpy) may take it all.
         let whole = esc[&o].iter().any(|e| match e {
-            Escape::Arg(To::Fn(k), n) => !w.typed || w.sigs.get(k).and_then(|s| s.params.get(*n)).is_none_or(|p| p.ty.is_empty() || p.ty.starts_with("void")),
+            Escape::Arg(To::Fn(k), n) => {
+                !w.typed
+                    || w.sigs
+                        .get(k)
+                        .and_then(|s| s.params.get(*n))
+                        .is_none_or(|p| p.ty.is_empty() || p.ty.starts_with("void"))
+            }
             Escape::Arg(..) => true,
             // An array the code indexes.
             Escape::Computed => true,
@@ -154,15 +175,26 @@ pub fn resolve(w: &World, f: &mut Fun, rules: &Rules, sizes: &BTreeMap<i32, u32>
             // Up to the next word the code uses as a variable of its own.
             let least = o + known.unwrap_or(1) as i32;
             for a in acc.iter().filter(|a| a.0 >= least && a.0 > o) {
-                let part = if known.is_some() || elem == 0 { a.1 != W::W } else { a.1.bytes() == elem && elem < 4 };
+                let part = if known.is_some() || elem == 0 {
+                    a.1 != W::W
+                } else {
+                    a.1.bytes() == elem && elem < 4
+                };
                 if !part {
                     end = end.min(a.0);
                 }
             }
         }
-        objs.push(Obj { off: o, size: (end - o) as u32, guess });
+        objs.push(Obj {
+            off: o,
+            size: (end - o) as u32,
+            guess,
+        });
     }
-    let in_obj = |o: i32| objs.iter().any(|b| (b.off..b.off + b.size as i32).contains(&o));
+    let in_obj = |o: i32| {
+        objs.iter()
+            .any(|b| (b.off..b.off + b.size as i32).contains(&o))
+    };
     // Overlapping accesses that aren't one variable stay memory too.
     let mut slot: BTreeMap<i32, W> = BTreeMap::new();
     let mut mixed: BTreeSet<i32> = BTreeSet::new();
@@ -172,7 +204,11 @@ pub fn resolve(w: &World, f: &mut Fun, rules: &Rules, sizes: &BTreeMap<i32, u32>
         }
         let e = slot.entry(a.0).or_insert(a.1);
         if a.2 && *e != a.1 {
-            let stores: BTreeSet<W> = acc.iter().filter(|x| x.0 == a.0 && x.2).map(|x| x.1).collect();
+            let stores: BTreeSet<W> = acc
+                .iter()
+                .filter(|x| x.0 == a.0 && x.2)
+                .map(|x| x.1)
+                .collect();
             if stores.len() > 1 {
                 mixed.insert(a.0);
             }
@@ -190,7 +226,10 @@ pub fn resolve(w: &World, f: &mut Fun, rules: &Rules, sizes: &BTreeMap<i32, u32>
         last = Some((o, o + wd.bytes() as i32));
     }
     if !mixed.is_empty() {
-        let (lo, hi) = (*mixed.first().unwrap() & !3, (*mixed.last().unwrap() | 3) + 1);
+        let (lo, hi) = (
+            *mixed.first().unwrap() & !3,
+            (*mixed.last().unwrap() | 3) + 1,
+        );
         if lo >= 0 {
             return Err("mixed-width accesses to its stack arguments".into());
         }
@@ -199,11 +238,18 @@ pub fn resolve(w: &World, f: &mut Fun, rules: &Rules, sizes: &BTreeMap<i32, u32>
         words.retain(|o| !in_obj(*o));
         let _ = hi;
         for o in words {
-            objs.push(Obj { off: o, size: 4, guess: false });
+            objs.push(Obj {
+                off: o,
+                size: 4,
+                guess: false,
+            });
         }
         objs.sort_by_key(|o| o.off);
     }
-    let in_obj = |o: i32| objs.iter().any(|b| (b.off..b.off + b.size as i32).contains(&o));
+    let in_obj = |o: i32| {
+        objs.iter()
+            .any(|b| (b.off..b.off + b.size as i32).contains(&o))
+    };
 
     let mut j = Joins::new(f.blocks.len());
     for b in f.live_blocks().collect::<Vec<_>>() {
@@ -215,7 +261,12 @@ pub fn resolve(w: &World, f: &mut Fun, rules: &Rules, sizes: &BTreeMap<i32, u32>
                     f.ops[e] = if wd == W::W {
                         Op::Copy(v)
                     } else {
-                        Op::Bits { v, lo: 0, n: 8 * wd.bytes() as u8, signed: false }
+                        Op::Bits {
+                            v,
+                            lo: 0,
+                            n: 8 * wd.bytes() as u8,
+                            signed: false,
+                        }
                     };
                 }
                 Op::Store(_, a, x) if matches!(f.ops[a], Op::Sp(o) if !in_obj(o)) => {
@@ -228,16 +279,25 @@ pub fn resolve(w: &World, f: &mut Fun, rules: &Rules, sizes: &BTreeMap<i32, u32>
     }
     let n = f.sig.params.len();
     j.finish(f, &|o| {
-        if o >= 0 && 4 + o as usize / 4 < n { Op::Param(4 + o as usize / 4) } else { Op::Undef("a stack word nothing set") }
+        if o >= 0 && 4 + o as usize / 4 < n {
+            Op::Param(4 + o as usize / 4)
+        } else {
+            Op::Undef("a stack word nothing set")
+        }
     });
     f.objs = objs;
     trailing(f);
     rules.run(f);
     // Leaving: to the caller, with its registers as they came.
     for b in f.live_blocks().collect::<Vec<_>>() {
-        let Term::Leave(to, regs) = f.blocks[b].term.clone() else { continue };
+        let Term::Leave(to, regs) = f.blocks[b].term.clone() else {
+            continue;
+        };
         if f.ops[to] != Op::Entry(14) {
-            return Err(format!("leaves by a jump that isn't a return ({:?})", f.ops[to]));
+            return Err(format!(
+                "leaves by a jump that isn't a return ({:?})",
+                f.ops[to]
+            ));
         }
         for (i, r) in (4..12).enumerate() {
             if f.ops[regs[2 + i]] != Op::Entry(r) {
@@ -262,7 +322,10 @@ fn trailing(f: &mut Fun) {
     loop {
         let mut again = false;
         for v in 0..f.ops.len() {
-            if !via_phi[v] && let Op::Phi(a) = &f.ops[v] && a.iter().any(|x| via_phi[x.1]) {
+            if !via_phi[v]
+                && let Op::Phi(a) = &f.ops[v]
+                && a.iter().any(|x| via_phi[x.1])
+            {
                 via_phi[v] = true;
                 again = true;
             }
@@ -275,7 +338,11 @@ fn trailing(f: &mut Fun) {
         if let Op::Call(to, args) = op {
             // Through a pointer, a register only some paths set is nobody's
             // argument.
-            let gone = if matches!(to, To::Ptr(_)) { &via_phi } else { &undef };
+            let gone = if matches!(to, To::Ptr(_)) {
+                &via_phi
+            } else {
+                &undef
+            };
             while args.last().is_some_and(|&a| gone[a]) {
                 args.pop();
             }

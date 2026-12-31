@@ -88,10 +88,29 @@ impl Trace {
 
 impl<'a> Checker<'a> {
     pub fn new(w: &'a World, f: &'a Fun) -> Checker<'a> {
-        let mut dict = vec![0, 1, 2, 3, 4, 7, 8, 0x10, 0x7f, 0x80, 0xff, 0x7fff, 0x8000, 0xffff, 0xffff_ffff, 0x8000_0000];
+        let mut dict = vec![
+            0,
+            1,
+            2,
+            3,
+            4,
+            7,
+            8,
+            0x10,
+            0x7f,
+            0x80,
+            0xff,
+            0x7fff,
+            0x8000,
+            0xffff,
+            0xffff_ffff,
+            0x8000_0000,
+        ];
         let live = f.live();
         for (v, op) in f.ops.iter().enumerate() {
-            if live[v] && let Op::Const(c) = op {
+            if live[v]
+                && let Op::Const(c) = op
+            {
                 if (0x0200_0000..0x0a00_0000).contains(c) {
                     continue;
                 }
@@ -105,13 +124,29 @@ impl<'a> Checker<'a> {
         }
         dict.sort();
         dict.dedup();
-        let own = w.funcs[&f.key].blocks.values().map(|b| (b.key & !1, b.end)).collect();
-        Checker { w, f, dict, hot: BTreeSet::new(), own }
+        let own = w.funcs[&f.key]
+            .blocks
+            .values()
+            .map(|b| (b.key & !1, b.end))
+            .collect();
+        Checker {
+            w,
+            f,
+            dict,
+            hot: BTreeSet::new(),
+            own,
+        }
     }
 
     /// This checker, running another form of its function.
     pub fn with(&'a self, f: &'a Fun) -> Checker<'a> {
-        Checker { w: self.w, f, dict: self.dict.clone(), hot: self.hot.clone(), own: self.own.clone() }
+        Checker {
+            w: self.w,
+            f,
+            dict: self.dict.clone(),
+            hot: self.hot.clone(),
+            own: self.own.clone(),
+        }
     }
 
     pub fn of(self, w: &'a World) -> Checker<'a> {
@@ -119,7 +154,10 @@ impl<'a> Checker<'a> {
     }
 
     fn is_own(&self, pc: u32) -> bool {
-        self.own.range(..=pc).next_back().is_some_and(|(_, e)| pc < *e)
+        self.own
+            .range(..=pc)
+            .next_back()
+            .is_some_and(|(_, e)| pc < *e)
     }
 
     pub fn skip(&self) -> std::ops::Range<u32> {
@@ -139,12 +177,24 @@ impl<'a> Checker<'a> {
     }
 
     pub fn trace(&self) -> Trace {
-        Trace { events: vec![], skip: self.skip(), from: 0 }
+        Trace {
+            events: vec![],
+            skip: self.skip(),
+            from: 0,
+        }
     }
 
     /// A call: noted, then answered. Both sides come here, so the `n`th
     /// call gets the same answer on both.
-    pub fn answer(&self, t: &mut Trace, mem: &mut Mem, i: &Input, to: u32, args: Vec<u32>, sp: u32) -> Result<(u32, u32), Bad> {
+    pub fn answer(
+        &self,
+        t: &mut Trace,
+        mem: &mut Mem,
+        i: &Input,
+        to: u32,
+        args: Vec<u32>,
+        sp: u32,
+    ) -> Result<(u32, u32), Bad> {
         let n = t.events.len();
         if n > 300 || mem.undo.len() > 400_000 {
             return Err(Bad::Steps);
@@ -155,7 +205,11 @@ impl<'a> Checker<'a> {
                 None => Err(Bad::Other("divides by zero")),
             };
         }
-        t.events.push(Event { to, args: args.clone(), mem: mem.changed(t.from, &t.skip) });
+        t.events.push(Event {
+            to,
+            args: args.clone(),
+            mem: mem.changed(t.from, &t.skip),
+        });
         t.from = mem.undo.len();
         if to >> 24 == 0x10 {
             return bios(mem, to as u8, &args);
@@ -166,18 +220,28 @@ impl<'a> Checker<'a> {
         let mut r = Rng(i.seed ^ (n as u64) << 32 ^ to as u64);
         let sig = self.w.sigs.get(&to);
         // Out parameters.
-        let forms = self.w.names.functions.get(&to).is_some_and(|i| !i.forms.is_empty());
+        let forms = self
+            .w
+            .names
+            .functions
+            .get(&to)
+            .is_some_and(|i| !i.forms.is_empty());
         if let Some(s) = sig.filter(|_| !forms) {
             for (k, (p, &a)) in s.params.iter().zip(&args).enumerate() {
                 // A form that passes fewer mustn't shift the others' luck.
                 let mut r = Rng(i.seed ^ (n as u64) << 32 ^ (k as u64 + 1) << 40 ^ to as u64);
-                if p.ty.is_empty() || !(0x0200_0000..0x0400_0000).contains(&a) || r.next() & 1 == 0 {
+                if p.ty.is_empty() || !(0x0200_0000..0x0400_0000).contains(&a) || r.next() & 1 == 0
+                {
                     continue;
                 }
                 if let Some(to) = self.w.names.typed.pointee(&p.ty) {
                     let size = self.w.names.typed.size(&to).min(64);
                     for o in 0..size {
-                        let v = if r.next() & 3 == 0 { r.next() as u8 } else { r.one(&self.dict) as u8 };
+                        let v = if r.next() & 3 == 0 {
+                            r.next() as u8
+                        } else {
+                            r.one(&self.dict) as u8
+                        };
                         mem.put(a + o, v);
                     }
                 }
@@ -224,7 +288,11 @@ impl<'a> Checker<'a> {
     pub fn pointer_to(&self, r: &mut Rng, ty: &str) -> u32 {
         let scratch = 0x0200_4000 + (r.next() % 0x800) * 0x40;
         let Some(to) = self.w.names.typed.pointee(ty) else {
-            return if ty.contains("(*)") { 0x0800_0401 + (r.next() & 0xff) * 4 } else { scratch };
+            return if ty.contains("(*)") {
+                0x0800_0401 + (r.next() & 0xff) * 4
+            } else {
+                scratch
+            };
         };
         // An object of that type the game has.
         let mut have = vec![];
@@ -249,7 +317,10 @@ impl<'a> Checker<'a> {
         let mut t = self.trace();
         self.enter(mem, i);
         let mut r = Rng(i.seed ^ 0x55);
-        let mut cpu = Cpu { cpsr: 0x3f, ..Cpu::default() };
+        let mut cpu = Cpu {
+            cpsr: 0x3f,
+            ..Cpu::default()
+        };
         for x in cpu.r.iter_mut() {
             *x = r.next();
         }
@@ -267,8 +338,16 @@ impl<'a> Checker<'a> {
         for _ in 0..STEPS {
             let at = cpu.pc;
             // A BIOS call is answered here, not taken.
-            let raw = if cpu.thumb() { mem.load(W::H, at) } else { mem.load(W::W, at) };
-            let swi = if cpu.thumb() { (raw >> 8 == 0xdf).then_some(raw as u8) } else { (raw >> 24 == 0xef).then_some((raw >> 16) as u8) };
+            let raw = if cpu.thumb() {
+                mem.load(W::H, at)
+            } else {
+                mem.load(W::W, at)
+            };
+            let swi = if cpu.thumb() {
+                (raw >> 8 == 0xdf).then_some(raw as u8)
+            } else {
+                (raw >> 24 == 0xef).then_some((raw >> 16) as u8)
+            };
             if let Some(n) = swi {
                 let a = cpu.r[..4].to_vec();
                 let (x, _) = self.answer(&mut t, mem, i, 0x1000_0000 | n as u32, a, cpu.r[13])?;
@@ -340,7 +419,10 @@ impl<'a> Checker<'a> {
 
     /// Run function `to` for real.
     fn run_real(&self, mem: &mut Mem, to: u32, args: &[u32], sp: u32) -> Result<(u32, u32), Bad> {
-        let mut cpu = Cpu { cpsr: 0x1f | (to & 1) << 5, ..Cpu::default() };
+        let mut cpu = Cpu {
+            cpsr: 0x1f | (to & 1) << 5,
+            ..Cpu::default()
+        };
         for (k, x) in cpu.r.iter_mut().enumerate() {
             *x = 0x5a5a_0000 + k as u32;
         }
@@ -362,8 +444,16 @@ impl<'a> Checker<'a> {
             if at >> 24 != 8 && at >> 24 != 3 {
                 return Err(Bad::Other("a callee runs off"));
             }
-            let raw = if cpu.thumb() { mem.load(W::H, at) } else { mem.load(W::W, at) };
-            let swi = if cpu.thumb() { (raw >> 8 == 0xdf).then_some(raw as u8) } else { (raw >> 24 == 0xef).then_some((raw >> 16) as u8) };
+            let raw = if cpu.thumb() {
+                mem.load(W::H, at)
+            } else {
+                mem.load(W::W, at)
+            };
+            let swi = if cpu.thumb() {
+                (raw >> 8 == 0xdf).then_some(raw as u8)
+            } else {
+                (raw >> 24 == 0xef).then_some((raw >> 16) as u8)
+            };
             if let Some(n) = swi {
                 let a = cpu.r[..4].to_vec();
                 let (x, _) = bios(mem, n, &a)?;
@@ -394,7 +484,11 @@ impl<'a> Checker<'a> {
                     1 => r.next() % 16,
                     _ => r.one(&self.dict),
                 };
-                if p.ty.is_empty() && r.below(3) == 0 { 0x0200_4000 + (r.next() % 0x800) * 0x40 } else { self.of_type(r, &p.ty, v) }
+                if p.ty.is_empty() && r.below(3) == 0 {
+                    0x0200_4000 + (r.next() % 0x800) * 0x40
+                } else {
+                    self.of_type(r, &p.ty, v)
+                }
             })
             .collect();
         let mut pokes = vec![];
@@ -405,18 +499,33 @@ impl<'a> Checker<'a> {
                 if pointer(mem.load(w, a)) && r.below(12) != 0 {
                     continue;
                 }
-                let v = if r.below(4) == 0 { r.next() } else { r.one(&self.dict) };
+                let v = if r.below(4) == 0 {
+                    r.next()
+                } else {
+                    r.one(&self.dict)
+                };
                 pokes.push((a, w, v));
             }
         }
-        Input { params, pokes, seed: (r.next() as u64) << 32 | r.next() as u64, real }
+        Input {
+            params,
+            pokes,
+            seed: (r.next() as u64) << 32 | r.next() as u64,
+            real,
+        }
     }
 
     /// The value level.
     pub fn values(&self, mem: &mut Mem, i: &Input) -> Result<(Trace, End), Bad> {
         let mut t = self.trace();
         self.enter(mem, i);
-        let ret = Values { c: self, i, env: HashMap::new(), steps: 0 }.run(mem, &mut t)?;
+        let ret = Values {
+            c: self,
+            i,
+            env: HashMap::new(),
+            steps: 0,
+        }
+        .run(mem, &mut t)?;
         let mem = mem.changed(t.from, &self.skip());
         Ok((t, End { ret, mem }))
     }
@@ -426,8 +535,18 @@ impl<'a> Checker<'a> {
 /// width doesn't divide: C never does, and the levels assume it.
 fn misaligned(cpu: &Cpu, raw: u32) -> bool {
     use armv4t::decode::{Index, Instr, MemSize, Offset, Shift, decode_arm, decode_thumb};
-    let i = if cpu.thumb() { decode_thumb(raw as u16, cpu.pc) } else { decode_arm(raw, cpu.pc) };
-    let reg = |r: armv4t::decode::Reg| if r as usize == 15 { cpu.pc } else { cpu.r[r as usize] };
+    let i = if cpu.thumb() {
+        decode_thumb(raw as u16, cpu.pc)
+    } else {
+        decode_arm(raw, cpu.pc)
+    };
+    let reg = |r: armv4t::decode::Reg| {
+        if r as usize == 15 {
+            cpu.pc
+        } else {
+            cpu.r[r as usize]
+        }
+    };
     match i {
         Instr::Load { size, addr, .. } | Instr::Store { size, addr, .. } => {
             let w = match size {
@@ -441,7 +560,14 @@ fn misaligned(cpu: &Cpu, raw: u32) -> bool {
             let o = match (addr.index, addr.offset) {
                 (Index::Post { .. }, _) => 0,
                 (_, Offset::Imm(x)) => x as u32,
-                (_, Offset::Reg { rm, shift: Shift::Lsl(k), subtract }) => {
+                (
+                    _,
+                    Offset::Reg {
+                        rm,
+                        shift: Shift::Lsl(k),
+                        subtract,
+                    },
+                ) => {
                     let x = reg(rm) << k;
                     if subtract { x.wrapping_neg() } else { x }
                 }
@@ -513,19 +639,35 @@ impl Values<'_> {
             Op::Not(a) => !g(*a)?,
             Op::Neg(a) => g(*a)?.wrapping_neg(),
             Op::LNot(a) => (g(*a)? == 0) as u32,
-            Op::Bin(o, a, b) => crate::simp::eval_bin(*o, g(*a)?, g(*b)?).ok_or(Bad::Other("divides by zero"))?,
+            Op::Bin(o, a, b) => {
+                crate::simp::eval_bin(*o, g(*a)?, g(*b)?).ok_or(Bad::Other("divides by zero"))?
+            }
             Op::Rel(o, a, b) => crate::simp::eval_rel(*o, g(*a)?, g(*b)?) as u32,
             Op::Sel(c, a, b) => {
-                if g(*c)? != 0 { g(*a)? } else { g(*b)? }
+                if g(*c)? != 0 {
+                    g(*a)?
+                } else {
+                    g(*b)?
+                }
             }
             Op::Bits { v, lo, n, signed } => {
                 let x = g(*v)? >> lo & crate::simp::mask(*n);
-                if *signed && x >> (n - 1) & 1 != 0 { x | !crate::simp::mask(*n) } else { x }
+                if *signed && x >> (n - 1) & 1 != 0 {
+                    x | !crate::simp::mask(*n)
+                } else {
+                    x
+                }
             }
-            Op::Carry(a, b, c) => armv4t::sem::prim::add_with_carry(g(*a)?, g(*b)?, g(*c)? != 0).1 as u32,
-            Op::Over(a, b, c) => armv4t::sem::prim::add_with_carry(g(*a)?, g(*b)?, g(*c)? != 0).2 as u32,
+            Op::Carry(a, b, c) => {
+                armv4t::sem::prim::add_with_carry(g(*a)?, g(*b)?, g(*c)? != 0).1 as u32
+            }
+            Op::Over(a, b, c) => {
+                armv4t::sem::prim::add_with_carry(g(*a)?, g(*b)?, g(*c)? != 0).2 as u32
+            }
             Op::Entry(_) | Op::ShCarry { .. } => return Err(Bad::Other("not a value")),
-            Op::Load(..) | Op::Store(..) | Op::Call(..) | Op::Phi(_) | Op::Hi(_) => return Err(Bad::Other("read before it is made")),
+            Op::Load(..) | Op::Store(..) | Op::Call(..) | Op::Phi(_) | Op::Hi(_) => {
+                return Err(Bad::Other("read before it is made"));
+            }
         };
         memo.insert(v, x);
         Ok(x)
@@ -534,7 +676,18 @@ impl Values<'_> {
     fn run(&mut self, mem: &mut Mem, t: &mut Trace) -> Result<Vec<u32>, Bad> {
         let f = self.c.f;
         // Each effect's r1, by the call.
-        let his: HashMap<V, V> = f.ops.iter().enumerate().filter_map(|(v, o)| if let Op::Hi(c) = o { Some((*c, v)) } else { None }).collect();
+        let his: HashMap<V, V> = f
+            .ops
+            .iter()
+            .enumerate()
+            .filter_map(|(v, o)| {
+                if let Op::Hi(c) = o {
+                    Some((*c, v))
+                } else {
+                    None
+                }
+            })
+            .collect();
         let (mut b, mut from) = (0, usize::MAX);
         loop {
             self.steps += 1;
@@ -545,7 +698,11 @@ impl Values<'_> {
             let mut next = vec![];
             for &p in &bl.phis {
                 let Op::Phi(a) = &f.ops[p] else { continue };
-                let v = a.iter().find(|x| x.0 == from).ok_or(Bad::Other("a phi with no way in"))?.1;
+                let v = a
+                    .iter()
+                    .find(|x| x.0 == from)
+                    .ok_or(Bad::Other("a phi with no way in"))?
+                    .1;
                 next.push((p, self.get(v, &mut HashMap::new())?));
             }
             self.env.extend(next);
@@ -562,7 +719,10 @@ impl Values<'_> {
                         continue;
                     }
                     Op::Call(to, args) => {
-                        let args = args.iter().map(|&a| self.get(a, &mut memo)).collect::<Result<Vec<_>, _>>()?;
+                        let args = args
+                            .iter()
+                            .map(|&a| self.get(a, &mut memo))
+                            .collect::<Result<Vec<_>, _>>()?;
                         let to = match to {
                             To::Fn(k) => *k,
                             To::Ptr(p) => self.get(*p, &mut memo)?,
@@ -582,7 +742,11 @@ impl Values<'_> {
             let to = match &bl.term {
                 Term::Jump(t) => *t,
                 Term::Br(c, x, y) => {
-                    if self.get(*c, &mut memo)? != 0 { *x } else { *y }
+                    if self.get(*c, &mut memo)? != 0 {
+                        *x
+                    } else {
+                        *y
+                    }
                 }
                 Term::Switch(v, cases, d) => {
                     let v = self.get(*v, &mut memo)?;
@@ -619,21 +783,35 @@ pub fn differ(r: &(Trace, End), c: &(Trace, End)) -> Option<String> {
         }
         for (k, (p, q)) in x.args.iter().zip(&y.args).enumerate() {
             if p != q {
-                return Some(format!("call {n} ({:#x}) argument {k} is {q:#x}, not {p:#x}", x.to));
+                return Some(format!(
+                    "call {n} ({:#x}) argument {k} is {q:#x}, not {p:#x}",
+                    x.to
+                ));
             }
         }
         if x.mem != y.mem {
-            return Some(format!("memory at call {n} ({:#x}): {}", x.to, memdiff(&x.mem, &y.mem)));
+            return Some(format!(
+                "memory at call {n} ({:#x}): {}",
+                x.to,
+                memdiff(&x.mem, &y.mem)
+            ));
         }
     }
     if r.0.events.len() != c.0.events.len() {
-        return Some(format!("{} calls, not {}", c.0.events.len(), r.0.events.len()));
+        return Some(format!(
+            "{} calls, not {}",
+            c.0.events.len(),
+            r.0.events.len()
+        ));
     }
     if r.1.ret != c.1.ret {
         return Some(format!("returns {:x?}, not {:x?}", c.1.ret, r.1.ret));
     }
     if r.1.mem != c.1.mem {
-        return Some(format!("memory at the end: {}", memdiff(&r.1.mem, &c.1.mem)));
+        return Some(format!(
+            "memory at the end: {}",
+            memdiff(&r.1.mem, &c.1.mem)
+        ));
     }
     None
 }
@@ -677,7 +855,14 @@ pub fn check(w: &World, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: S
             (Ok(a), Ok(b)) => {
                 v.runs += 1;
                 if let Some(d) = differ(&a, &b) {
-                    v.wrong = Some(format!("run {n} ({}): {d}", if i.real { "real callees" } else { "made-up callees" }));
+                    v.wrong = Some(format!(
+                        "run {n} ({}): {d}",
+                        if i.real {
+                            "real callees"
+                        } else {
+                            "made-up callees"
+                        }
+                    ));
                     return v;
                 }
             }

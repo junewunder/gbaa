@@ -26,13 +26,22 @@ pub struct Out {
 
 impl St {
     pub fn new(base: &World, bits: &Facts, doc: Doc) -> St {
-        let mut facts = Facts { bits: bits.bits.clone(), ..Facts::default() };
+        let mut facts = Facts {
+            bits: bits.bits.clone(),
+            ..Facts::default()
+        };
         doc.into_facts(&mut facts);
-        St { w: base.with(&doc), facts, doc }
+        St {
+            w: base.with(&doc),
+            facts,
+            doc,
+        }
     }
     pub fn funs(&self) -> BTreeMap<u32, Fun> {
         let ks: Vec<u32> = self.w.funcs.keys().copied().collect();
-        ks.par_iter().filter_map(|&k| Some((k, quiet(|| crate::lower(&self.w, &self.facts, k))?))).collect()
+        ks.par_iter()
+            .filter_map(|&k| Some((k, quiet(|| crate::lower(&self.w, &self.facts, k))?)))
+            .collect()
     }
     /// Inference to a fixed point; the rounds it took and what it found.
     pub fn settle(&mut self, base: &World, slots: bool) -> usize {
@@ -40,7 +49,11 @@ impl St {
         for round in 0..12 {
             let fs: Vec<Fun> = self.funs().into_values().collect();
             let new = infer::round(&self.w, &self.facts, &fs);
-            let mut d = if round == 0 { crate::learned::layouts(&self.w, &self.facts, &fs) } else { Doc::default() };
+            let mut d = if round == 0 {
+                crate::learned::layouts(&self.w, &self.facts, &fs)
+            } else {
+                Doc::default()
+            };
             let mut fields = 0;
             let mut slot = 0;
             for (k, t) in new {
@@ -49,7 +62,11 @@ impl St {
                         if self.doc.params.contains_key(&(f, i)) {
                             continue;
                         }
-                        let n = self.w.sigs[&f].params.get(i).map(|p| p.name.clone()).unwrap_or(format!("a{i}"));
+                        let n = self.w.sigs[&f]
+                            .params
+                            .get(i)
+                            .map(|p| p.name.clone())
+                            .unwrap_or(format!("a{i}"));
                         d.params.insert((f, i), (n, t));
                     }
                     What::Ret(f) => {
@@ -59,7 +76,12 @@ impl St {
                         d.globals.insert(a, (format!("g_{a:08x}"), t));
                     }
                     What::Field(s, o) => {
-                        if let Some(x) = self.doc.structs.get_mut(&s).and_then(|s| s.1.iter_mut().find(|f| f.0 == o && f.1 == "u32")) {
+                        if let Some(x) = self
+                            .doc
+                            .structs
+                            .get_mut(&s)
+                            .and_then(|s| s.1.iter_mut().find(|f| f.0 == o && f.1 == "u32"))
+                        {
                             x.1 = t;
                             fields += 1;
                         }
@@ -102,7 +124,9 @@ impl St {
 }
 
 fn quiet<T>(f: impl FnOnce() -> Result<T, String>) -> Option<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()?.ok()
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .ok()?
+        .ok()
 }
 
 /// Those of `ks` whose program disagrees with the ARM code.
@@ -114,7 +138,9 @@ pub fn wrong(st: &St, ks: &[u32], runs: usize, base: &crate::mem::Mem) -> BTreeM
             |m, &k| {
                 let r = crate::lower(&st.w, &st.facts, k).and_then(|f| {
                     let p = tree::program(&st.w, &f, &st.facts)?.0;
-                    Ok(check::check(&st.w, &f, m, runs, 7, &mut |c, m, i| c.tree(m, i, &p)))
+                    Ok(check::check(&st.w, &f, m, runs, 7, &mut |c, m, i| {
+                        c.tree(m, i, &p)
+                    }))
                 });
                 match r {
                     Err(e) => Some((k, format!("not converted: {e}"))),
@@ -143,7 +169,10 @@ fn opt<'a>(a: &'a [String], n: &str) -> Option<&'a String> {
 }
 
 fn read(w: &World, p: &str) -> Doc {
-    let (d, bad) = Doc::parse(&std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}")), &|n| w.find(n));
+    let (d, bad) = Doc::parse(
+        &std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}")),
+        &|n| w.find(n),
+    );
     for b in bad {
         println!("UNREAD {b}");
     }
@@ -158,7 +187,13 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
     println!("inference alone: {n} types in {:.0?}", t.elapsed());
     let o0 = st0.out();
     println!("before, whole game: {:?}", kinds(&o0, None));
-    let group = |p: &str| -> BTreeSet<u32> { std::fs::read_to_string(p).unwrap().split_whitespace().map(|n| w.find(n).unwrap_or_else(|| panic!("{n}?"))).collect() };
+    let group = |p: &str| -> BTreeSet<u32> {
+        std::fs::read_to_string(p)
+            .unwrap()
+            .split_whitespace()
+            .map(|n| w.find(n).unwrap_or_else(|| panic!("{n}?")))
+            .collect()
+    };
     let name = |k: u32| w.name(k).unwrap_or(format!("f_{k:08x}"));
     match a[0].as_str() {
         "spots" if a.iter().any(|x| x == "--files") => {
@@ -170,16 +205,38 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
                     by.entry(s.clone()).or_default().push(*k);
                 }
             }
-            let mut r: Vec<_> = by.into_iter().filter(|x| (20..=40).contains(&x.1.len())).map(|(s, k)| (k.iter().filter_map(|k| o0.get(k)).map(|o| o.spots.len()).sum::<usize>(), k, s)).collect();
+            let mut r: Vec<_> = by
+                .into_iter()
+                .filter(|x| (20..=40).contains(&x.1.len()))
+                .map(|(s, k)| {
+                    (
+                        k.iter()
+                            .filter_map(|k| o0.get(k))
+                            .map(|o| o.spots.len())
+                            .sum::<usize>(),
+                        k,
+                        s,
+                    )
+                })
+                .collect();
             r.sort_by(|a, b| b.0.cmp(&a.0));
             for (n, k, s) in r.iter().take(30) {
-                println!("{n:5} {:3} {s} {:?}", k.len(), kinds(&o0, Some(&k.iter().copied().collect())));
+                println!(
+                    "{n:5} {:3} {s} {:?}",
+                    k.len(),
+                    kinds(&o0, Some(&k.iter().copied().collect()))
+                );
             }
         }
         // Every raw access of the game, by its shape.
         "spots" if a.iter().any(|x| x == "--sample") => {
             let mut r = check::Rng(9);
-            let mut all: Vec<(u32, &Spot)> = o0.values().flat_map(|o| &o.spots).filter(|s| s.kind != "label").map(|s| (r.next(), s)).collect();
+            let mut all: Vec<(u32, &Spot)> = o0
+                .values()
+                .flat_map(|o| &o.spots)
+                .filter(|s| s.kind != "label")
+                .map(|s| (r.next(), s))
+                .collect();
             all.sort_by_key(|x| x.0);
             for (_, s) in all.iter().take(120) {
                 println!("{} {:#x} in {}: {}", s.kind, s.at, name(s.f), s.say);
@@ -189,7 +246,12 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
         // `spots --check RUNS`.
         "spots" if a.iter().any(|x| x == "--check") => {
             let ks: Vec<u32> = o0.keys().copied().collect();
-            let bad = wrong(&st0, &ks, a.last().unwrap().parse().unwrap(), &crate::base(&w));
+            let bad = wrong(
+                &st0,
+                &ks,
+                a.last().unwrap().parse().unwrap(),
+                &crate::base(&w),
+            );
             for (k, d) in &bad {
                 println!("WRONG {}: {d}", name(*k));
             }
@@ -215,14 +277,27 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
                 t.push_str(&format!("==== {} ====\n", name(*k)));
                 let form = opt(a, "--form").map(String::as_str).unwrap_or("both");
                 if form != "values" {
-                    t.push_str(&format!("-- program\n{}-- variables: {}\n\n", o.text, print::table(&st0.w, &st0.facts, &o.f, &o.p)));
+                    t.push_str(&format!(
+                        "-- program\n{}-- variables: {}\n\n",
+                        o.text,
+                        print::table(&st0.w, &st0.facts, &o.f, &o.p)
+                    ));
                 }
                 if form != "program" {
                     t.push_str(&format!("-- values\n{}\n", o.f.text(&|k| w.name(k))));
                 }
                 t.push_str("-- stuck\n");
                 for s in &o.spots {
-                    t.push_str(&format!("{} {}: {}\n", s.kind, if s.kind == "raw" || s.kind == "args" { format!("{:#x}", s.at) } else { s.at.to_string() }, s.say));
+                    t.push_str(&format!(
+                        "{} {}: {}\n",
+                        s.kind,
+                        if s.kind == "raw" || s.kind == "args" {
+                            format!("{:#x}", s.at)
+                        } else {
+                            s.at.to_string()
+                        },
+                        s.say
+                    ));
                 }
                 t.push('\n');
             }
@@ -234,7 +309,11 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
             println!("group before: {:?}", kinds(&o0, Some(&g)));
             let doc = read(&w, &a[2]);
             let trust = a.iter().any(|x| x == "--trust");
-            let (doc, dropped) = if trust { (doc, 0) } else { accept(&w, &bits, &st0, &o0, doc, &name) };
+            let (doc, dropped) = if trust {
+                (doc, 0)
+            } else {
+                accept(&w, &bits, &st0, &o0, doc, &name)
+            };
             if let Some(p) = opt(a, "--kept") {
                 std::fs::write(p, doc.lines(&name).join("\n")).unwrap();
             }
@@ -246,12 +325,20 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
             let n = all.settle(&w, true);
             let o2 = all.out();
             println!("inference with them: {n} types");
-            let set = |o: &BTreeMap<u32, Out>| -> BTreeSet<(u32, &'static str, i64)> { o.values().flat_map(|o| o.spots.iter().map(|s| (s.f, s.kind, s.at))).collect() };
+            let set = |o: &BTreeMap<u32, Out>| -> BTreeSet<(u32, &'static str, i64)> {
+                o.values()
+                    .flat_map(|o| o.spots.iter().map(|s| (s.f, s.kind, s.at)))
+                    .collect()
+            };
             let (s0, s1, s2) = (set(&o0), set(&o1), set(&o2));
             let about = doc.about();
             let mut c: BTreeMap<(&str, &str), usize> = BTreeMap::new();
             for s in s0.difference(&s2) {
-                let wh = if g.contains(&s.0) { "in the group" } else { "outside it" };
+                let wh = if g.contains(&s.0) {
+                    "in the group"
+                } else {
+                    "outside it"
+                };
                 let how = match (s1.contains(s), about.contains(&s.0)) {
                     (false, true) => "1 by the facts, in a function they name",
                     (false, false) => "2 by the facts, in a function they don't name",
@@ -270,11 +357,24 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
                 std::fs::write(p, all.doc.lines(&name).join("\n")).unwrap();
                 std::fs::write(format!("{p}.before"), st0.doc.lines(&name).join("\n")).unwrap();
             }
-            let changed: Vec<u32> = o2.iter().filter(|(k, o)| o0.get(k).is_none_or(|b| b.text != o.text)).map(|x| *x.0).collect();
+            let changed: Vec<u32> = o2
+                .iter()
+                .filter(|(k, o)| o0.get(k).is_none_or(|b| b.text != o.text))
+                .map(|x| *x.0)
+                .collect();
             let base = crate::base(&w);
-            let bad = if trust { BTreeMap::new() } else { wrong(&all, &changed, 40, &base) };
+            let bad = if trust {
+                BTreeMap::new()
+            } else {
+                wrong(&all, &changed, 40, &base)
+            };
             let was = wrong(&st0, &bad.keys().copied().collect::<Vec<_>>(), 1000, &base);
-            println!("{} functions print another way ({} outside the group), {} of them now differ from the ARM code", changed.len(), changed.iter().filter(|k| !g.contains(k)).count(), bad.keys().filter(|k| !was.contains_key(k)).count());
+            println!(
+                "{} functions print another way ({} outside the group), {} of them now differ from the ARM code",
+                changed.len(),
+                changed.iter().filter(|k| !g.contains(k)).count(),
+                bad.keys().filter(|k| !was.contains_key(k)).count()
+            );
             for (k, d) in bad.iter().filter(|x| !was.contains_key(x.0)) {
                 println!("WRONG {}: {d}", name(*k));
             }
@@ -283,14 +383,27 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
                 let lines = doc.lines(&name);
                 let mut far = 0;
                 // A name closes nothing.
-                let mut try_: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].starts_with("name ") && !lines[i].starts_with("func ")).collect();
-                println!("{} of {} facts are names", lines.len() - try_.len(), lines.len());
+                let mut try_: Vec<usize> = (0..lines.len())
+                    .filter(|&i| !lines[i].starts_with("name ") && !lines[i].starts_with("func "))
+                    .collect();
+                println!(
+                    "{} of {} facts are names",
+                    lines.len() - try_.len(),
+                    lines.len()
+                );
                 let mut r = check::Rng(5);
                 try_.sort_by_cached_key(|_| r.next());
-                let n: usize = opt(a, "--each").and_then(|n| n.parse().ok()).unwrap_or(usize::MAX);
+                let n: usize = opt(a, "--each")
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(usize::MAX);
                 for &i in try_.iter().take(n) {
                     let l = &lines[i];
-                    let rest: Vec<&str> = lines.iter().enumerate().filter(|x| x.0 != i).map(|x| x.1.as_str()).collect();
+                    let rest: Vec<&str> = lines
+                        .iter()
+                        .enumerate()
+                        .filter(|x| x.0 != i)
+                        .map(|x| x.1.as_str())
+                        .collect();
                     let less = Doc::parse(&rest.join("\n"), &|n| w.find(n)).0;
                     let own = Doc::parse(l, &|n| w.find(n)).0.about();
                     let mut st = St::new(&w, &bits, less);
@@ -299,15 +412,27 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
                     let lost: Vec<_> = s0.difference(&s2).filter(|x| s.contains(x)).collect();
                     let other = lost.iter().filter(|x| !own.contains(&x.0)).count();
                     far += (other > 0) as usize;
-                    println!("FACT {:4} closed, {other:4} in other functions: {}", lost.len(), l.replace('\n', ";"));
+                    println!(
+                        "FACT {:4} closed, {other:4} in other functions: {}",
+                        lost.len(),
+                        l.replace('\n', ";")
+                    );
                 }
-                println!("{far} of {} facts tried close something in a function they don't name", try_.len().min(n));
+                println!(
+                    "{far} of {} facts tried close something in a function they don't name",
+                    try_.len().min(n)
+                );
             }
             if let Some(p) = opt(a, "--out") {
                 let mut t = String::new();
                 for k in &g {
                     if let (Some(x), Some(y)) = (o0.get(k), o2.get(k)) {
-                        t.push_str(&format!("// ==== {} before\n{}\n// ==== after\n{}\n", name(*k), x.text, y.text));
+                        t.push_str(&format!(
+                            "// ==== {} before\n{}\n// ==== after\n{}\n",
+                            name(*k),
+                            x.text,
+                            y.text
+                        ));
                         for s in &y.spots {
                             t.push_str(&format!("// stuck: {} {:#x}: {}\n", s.kind, s.at, s.say));
                         }
@@ -321,7 +446,14 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
 
 /// The facts that hold: a function that agreed and no longer does drops
 /// the facts to blame.
-fn accept(w: &World, bits: &Facts, st0: &St, o0: &BTreeMap<u32, Out>, doc: Doc, name: &dyn Fn(u32) -> String) -> (Doc, usize) {
+fn accept(
+    w: &World,
+    bits: &Facts,
+    st0: &St,
+    o0: &BTreeMap<u32, Out>,
+    doc: Doc,
+    name: &dyn Fn(u32) -> String,
+) -> (Doc, usize) {
     let base = crate::base(w);
     let mut lines = doc.lines(name);
     let parse = |l: &[String]| Doc::parse(&l.join("\n"), &|n| w.find(n)).0;
@@ -332,7 +464,10 @@ fn accept(w: &World, bits: &Facts, st0: &St, o0: &BTreeMap<u32, Out>, doc: Doc, 
             Some(k) => k.to_vec(),
             None => {
                 let o = st.out();
-                o0.iter().filter(|(k, b)| o.get(k).is_none_or(|o| o.text != b.text)).map(|x| *x.0).collect()
+                o0.iter()
+                    .filter(|(k, b)| o.get(k).is_none_or(|o| o.text != b.text))
+                    .map(|x| *x.0)
+                    .collect()
             }
         };
         let mut b = wrong(&st, &ks, 40, &base);
@@ -342,7 +477,9 @@ fn accept(w: &World, bits: &Facts, st0: &St, o0: &BTreeMap<u32, Out>, doc: Doc, 
     };
     for _ in 0..20 {
         let b = bad(&lines, None);
-        let Some((&k, d)) = b.iter().next() else { break };
+        let Some((&k, d)) = b.iter().next() else {
+            break;
+        };
         // The one fact without which it agrees; else every one about it.
         let one = (0..lines.len()).find(|&i| {
             let mut l = lines.clone();
@@ -371,7 +508,14 @@ fn accept(w: &World, bits: &Facts, st0: &St, o0: &BTreeMap<u32, Out>, doc: Doc, 
 
 /// As [`wrong`], with inputs made from what was known before (`was`): a
 /// fact doesn't get to choose what it is tried on.
-fn wrong_as(was: &St, o0: &BTreeMap<u32, Out>, st: &St, ks: &[u32], runs: usize, base: &crate::mem::Mem) -> bool {
+fn wrong_as(
+    was: &St,
+    o0: &BTreeMap<u32, Out>,
+    st: &St,
+    ks: &[u32],
+    runs: usize,
+    base: &crate::mem::Mem,
+) -> bool {
     ks.iter().any(|&k| {
         let mut m = base.clone();
         let Ok((f, p)) = crate::lower(&st.w, &st.facts, k).and_then(|f| {
@@ -380,7 +524,11 @@ fn wrong_as(was: &St, o0: &BTreeMap<u32, Out>, st: &St, ks: &[u32], runs: usize,
         }) else {
             return true;
         };
-        check::check(&was.w, &o0[&k].f, &mut m, runs, 7, &mut |c, m, i| c.with(&f).of(&st.w).tree(m, i, &p)).wrong.is_some()
+        check::check(&was.w, &o0[&k].f, &mut m, runs, 7, &mut |c, m, i| {
+            c.with(&f).of(&st.w).tree(m, i, &p)
+        })
+        .wrong
+        .is_some()
     })
 }
 
@@ -399,7 +547,13 @@ pub fn lie(w: &World, bits: &Facts, n: usize, runs: usize) {
         }
     }
     let ks: Vec<u32> = o0.keys().copied().collect();
-    let structs: Vec<&String> = w.names.types.iter().filter(|t| t.1.kind == "struct" && t.1.fields.len() > 3 && t.0.starts_with("struct ")).map(|t| t.0).collect();
+    let structs: Vec<&String> = w
+        .names
+        .types
+        .iter()
+        .filter(|t| t.1.kind == "struct" && t.1.fields.len() > 3 && t.0.starts_with("struct "))
+        .map(|t| t.0)
+        .collect();
     let base = crate::base(w);
     let mut r = check::Rng(77);
     let mut by: BTreeMap<(&str, &str), usize> = BTreeMap::new();
@@ -415,7 +569,8 @@ pub fn lie(w: &World, bits: &Facts, n: usize, runs: usize) {
                 let p = &f.sig.params[i];
                 let ptr = p.ty.starts_with("struct ") && p.ty.ends_with('*');
                 if kind == 0 && ptr {
-                    d.params.insert((k, i), (p.name.clone(), format!("{} *", r.one(&structs))));
+                    d.params
+                        .insert((k, i), (p.name.clone(), format!("{} *", r.one(&structs))));
                     "a parameter points to another struct"
                 } else {
                     let t = match p.ty.as_str() {
@@ -450,7 +605,19 @@ pub fn lie(w: &World, bits: &Facts, n: usize, runs: usize) {
             }
             4 => {
                 let live = f.live();
-                let vs: Vec<(usize, usize)> = f.ops.iter().enumerate().filter(|x| live[x.0]).filter_map(|(v, o)| if let Op::Call(To::Ptr(_), a) = o { (!a.is_empty()).then_some((v, a.len())) } else { None }).collect();
+                let vs: Vec<(usize, usize)> = f
+                    .ops
+                    .iter()
+                    .enumerate()
+                    .filter(|x| live[x.0])
+                    .filter_map(|(v, o)| {
+                        if let Op::Call(To::Ptr(_), a) = o {
+                            (!a.is_empty()).then_some((v, a.len()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
                 if vs.is_empty() {
                     continue;
                 }
@@ -460,18 +627,34 @@ pub fn lie(w: &World, bits: &Facts, n: usize, runs: usize) {
             }
             5 => {
                 let live = f.live();
-                let vs: Vec<usize> = (0..f.ops.len()).filter(|&v| live[v] && matches!(f.ops[v], Op::Load(crate::value::W::W, _) | Op::Call(To::Fn(_), _))).collect();
+                let vs: Vec<usize> = (0..f.ops.len())
+                    .filter(|&v| {
+                        live[v]
+                            && matches!(
+                                f.ops[v],
+                                Op::Load(crate::value::W::W, _) | Op::Call(To::Fn(_), _)
+                            )
+                    })
+                    .collect();
                 if vs.is_empty() {
                     continue;
                 }
-                d.values.insert((k, r.one(&vs)), format!("{} *", r.one(&structs)));
+                d.values
+                    .insert((k, r.one(&vs)), format!("{} *", r.one(&structs)));
                 "a value points to a struct it doesn't"
             }
             _ => continue,
         };
         let st = St::new(w, bits, d);
         let mut near: Vec<u32> = vec![k];
-        near.extend(callers.get(&k).into_iter().flatten().filter(|c| **c != k).take(4));
+        near.extend(
+            callers
+                .get(&k)
+                .into_iter()
+                .flatten()
+                .filter(|c| **c != k)
+                .take(4),
+        );
         let changed: Vec<u32> = near
             .iter()
             .copied()

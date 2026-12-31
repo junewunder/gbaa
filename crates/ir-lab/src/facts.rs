@@ -54,7 +54,11 @@ impl Doc {
             let w: Vec<&str> = t.split_whitespace().collect();
             if let (Some(s), true) = (&open, l.starts_with(char::is_whitespace)) {
                 match (num(w[0]), w.len() >= 3) {
-                    (Ok(o), true) => d.structs.get_mut(s).unwrap().1.push((o as u32, w[1..w.len() - 1].join(" "), w[w.len() - 1].into())),
+                    (Ok(o), true) => d.structs.get_mut(s).unwrap().1.push((
+                        o as u32,
+                        w[1..w.len() - 1].join(" "),
+                        w[w.len() - 1].into(),
+                    )),
                     _ => bad.push(format!("field: {t}")),
                 }
                 continue;
@@ -67,24 +71,49 @@ impl Doc {
         (d, bad)
     }
 
-    fn line(&mut self, w: &[&str], open: &mut Option<String>, find: &dyn Fn(&str) -> Option<u32>) -> Result<(), String> {
-        let f = |i: usize| w.get(i).and_then(|n| find(n)).ok_or("no such function".to_string());
-        let need = |n: usize| if w.len() < n { Err("too short".to_string()) } else { Ok(()) };
-        let v = |i: usize| w[i].trim_start_matches(['v', 'b']).parse::<usize>().map_err(|_| format!("not a value: {}", w[i]));
+    fn line(
+        &mut self,
+        w: &[&str],
+        open: &mut Option<String>,
+        find: &dyn Fn(&str) -> Option<u32>,
+    ) -> Result<(), String> {
+        let f = |i: usize| {
+            w.get(i)
+                .and_then(|n| find(n))
+                .ok_or("no such function".to_string())
+        };
+        let need = |n: usize| {
+            if w.len() < n {
+                Err("too short".to_string())
+            } else {
+                Ok(())
+            }
+        };
+        let v = |i: usize| {
+            w[i].trim_start_matches(['v', 'b'])
+                .parse::<usize>()
+                .map_err(|_| format!("not a value: {}", w[i]))
+        };
         match w[0] {
             "struct" => {
                 need(3)?;
-                let n = format!("struct {}", w[1..w.len() - 1].join(" ").trim_start_matches("struct "));
-                self.structs.insert(n.clone(), (num(w[w.len() - 1])? as u32, vec![]));
+                let n = format!(
+                    "struct {}",
+                    w[1..w.len() - 1].join(" ").trim_start_matches("struct ")
+                );
+                self.structs
+                    .insert(n.clone(), (num(w[w.len() - 1])? as u32, vec![]));
                 *open = Some(n);
             }
             "global" => {
                 need(4)?;
-                self.globals.insert(num(w[1])? as u32, (w[2].into(), w[3..].join(" ")));
+                self.globals
+                    .insert(num(w[1])? as u32, (w[2].into(), w[3..].join(" ")));
             }
             "param" => {
                 need(5)?;
-                self.params.insert((f(1)?, v(2)?), (w[3].into(), w[4..].join(" ")));
+                self.params
+                    .insert((f(1)?, v(2)?), (w[3].into(), w[4..].join(" ")));
             }
             "ret" => {
                 need(3)?;
@@ -93,7 +122,8 @@ impl Doc {
             // `case F ARG VALUE TYPE`
             "case" => {
                 need(5)?;
-                self.cases.insert((f(1)?, v(2)?, num(w[3])? as u32), w[4..].join(" "));
+                self.cases
+                    .insert((f(1)?, v(2)?, num(w[3])? as u32), w[4..].join(" "));
             }
             "func" => {
                 need(3)?;
@@ -101,7 +131,10 @@ impl Doc {
             }
             "local" => {
                 need(5)?;
-                self.locals.insert((f(1)?, num(w[2])? as i32), (num(w[3])? as u32, w[4..].join(" ")));
+                self.locals.insert(
+                    (f(1)?, num(w[2])? as i32),
+                    (num(w[3])? as u32, w[4..].join(" ")),
+                );
             }
             "value" => {
                 need(4)?;
@@ -134,7 +167,10 @@ impl Doc {
             return Some(4);
         }
         if let Some(i) = t.find('[') {
-            let n: u32 = t[i..].split(['[', ']']).filter_map(|x| x.trim().parse::<u32>().ok()).product();
+            let n: u32 = t[i..]
+                .split(['[', ']'])
+                .filter_map(|x| x.trim().parse::<u32>().ok())
+                .product();
             return Some(self.size(&t[..i])? * n);
         }
         Some(match t {
@@ -149,17 +185,32 @@ impl Doc {
     pub fn toml(&self, sha: &str) -> String {
         let mut s = format!("[map]\nrom_sha1 = \"{sha}\"\nformat = 1\n[data]\n");
         for (a, (n, t)) in &self.globals {
-            let _ = writeln!(s, "0x{a:08x} = {{ name = \"{n}\", size = {}, type = \"{t}\" }}", self.size(t).unwrap_or(0));
+            let _ = writeln!(
+                s,
+                "0x{a:08x} = {{ name = \"{n}\", size = {}, type = \"{t}\" }}",
+                self.size(t).unwrap_or(0)
+            );
         }
         for (n, (size, fs)) in &self.structs {
-            let _ = writeln!(s, "[types.\"{n}\"]\nkind = \"struct\"\nsize = {size}\nfields = [");
+            let _ = writeln!(
+                s,
+                "[types.\"{n}\"]\nkind = \"struct\"\nsize = {size}\nfields = ["
+            );
             for (o, t, f) in fs {
                 // `name:lo:n`: bits of the unit at `o`.
                 if let [f, lo, n] = f.split(':').collect::<Vec<_>>()[..] {
-                    let _ = writeln!(s, "  {{ name = \"{f}\", off = {o}, size = {}, type = \"{t}\", bits = [{lo}, {n}] }},", self.size(t).unwrap_or(4));
+                    let _ = writeln!(
+                        s,
+                        "  {{ name = \"{f}\", off = {o}, size = {}, type = \"{t}\", bits = [{lo}, {n}] }},",
+                        self.size(t).unwrap_or(4)
+                    );
                     continue;
                 }
-                let _ = writeln!(s, "  {{ name = \"{f}\", off = {o}, size = {}, type = \"{t}\" }},", self.size(t).unwrap_or(4));
+                let _ = writeln!(
+                    s,
+                    "  {{ name = \"{f}\", off = {o}, size = {}, type = \"{t}\" }},",
+                    self.size(t).unwrap_or(4)
+                );
             }
             s.push_str("]\n");
         }
@@ -194,27 +245,78 @@ impl Doc {
             }
             o.push(s);
         }
-        o.extend(self.globals.iter().map(|(a, (n, t))| format!("global {a:#x} {n} {t}")));
-        o.extend(self.params.iter().map(|((f, i), (n, t))| format!("param {} {i} {n} {t}", name(*f))));
-        o.extend(self.rets.iter().map(|(f, t)| format!("ret {} {t}", name(*f))));
-        o.extend(self.funcs.iter().map(|(f, n)| format!("func f_{f:08x} {n}")));
-        o.extend(self.locals.iter().map(|((f, i), (n, t))| format!("local {} {i} {n} {t}", name(*f))));
-        o.extend(self.values.iter().map(|((f, v), t)| format!("value {} v{v} {t}", name(*f))));
-        o.extend(self.names.iter().map(|((f, v), t)| format!("name {} v{v} {t}", name(*f))));
-        o.extend(self.args.iter().map(|((f, v), n)| format!("args {} v{v} {n}", name(*f))));
+        o.extend(
+            self.globals
+                .iter()
+                .map(|(a, (n, t))| format!("global {a:#x} {n} {t}")),
+        );
+        o.extend(
+            self.params
+                .iter()
+                .map(|((f, i), (n, t))| format!("param {} {i} {n} {t}", name(*f))),
+        );
+        o.extend(
+            self.rets
+                .iter()
+                .map(|(f, t)| format!("ret {} {t}", name(*f))),
+        );
+        o.extend(
+            self.funcs
+                .iter()
+                .map(|(f, n)| format!("func f_{f:08x} {n}")),
+        );
+        o.extend(
+            self.locals
+                .iter()
+                .map(|((f, i), (n, t))| format!("local {} {i} {n} {t}", name(*f))),
+        );
+        o.extend(
+            self.values
+                .iter()
+                .map(|((f, v), t)| format!("value {} v{v} {t}", name(*f))),
+        );
+        o.extend(
+            self.names
+                .iter()
+                .map(|((f, v), t)| format!("name {} v{v} {t}", name(*f))),
+        );
+        o.extend(
+            self.args
+                .iter()
+                .map(|((f, v), n)| format!("args {} v{v} {n}", name(*f))),
+        );
         for (f, b) in &self.splits {
             o.extend(b.iter().map(|b| format!("split {} b{b}", name(*f))));
         }
-        o.extend(self.cases.iter().map(|((f, i, c), t)| format!("case {} {i} {c:#x} {t}", name(*f))));
-        o.extend(self.rewrites.iter().map(|((f, v), t)| format!("rewrite {} v{v} = {t}", name(*f))));
+        o.extend(
+            self.cases
+                .iter()
+                .map(|((f, i, c), t)| format!("case {} {i} {c:#x} {t}", name(*f))),
+        );
+        o.extend(
+            self.rewrites
+                .iter()
+                .map(|((f, v), t)| format!("rewrite {} v{v} = {t}", name(*f))),
+        );
         o
     }
 
     /// The functions a fact is about.
     pub fn about(&self) -> std::collections::BTreeSet<u32> {
-        let k = self.params.keys().map(|k| k.0).chain(self.rets.keys().copied()).chain(self.funcs.keys().copied());
+        let k = self
+            .params
+            .keys()
+            .map(|k| k.0)
+            .chain(self.rets.keys().copied())
+            .chain(self.funcs.keys().copied());
         k.chain(self.locals.keys().map(|k| k.0))
-            .chain(self.values.keys().chain(self.names.keys()).chain(self.rewrites.keys()).map(|k| k.0))
+            .chain(
+                self.values
+                    .keys()
+                    .chain(self.names.keys())
+                    .chain(self.rewrites.keys())
+                    .map(|k| k.0),
+            )
             .chain(self.args.keys().map(|k| k.0))
             .chain(self.splits.keys().copied())
             .chain(self.cases.keys().map(|k| k.0))
@@ -230,7 +332,11 @@ impl Doc {
         }
         for (a, g) in &o.globals {
             // Not one inside a global this has.
-            let inside = self.globals.range(..=*a).next_back().is_some_and(|(b, t)| a - b < self.size(&t.1).unwrap_or(1));
+            let inside = self
+                .globals
+                .range(..=*a)
+                .next_back()
+                .is_some_and(|(b, t)| a - b < self.size(&t.1).unwrap_or(1));
             if !inside {
                 self.globals.insert(*a, g.clone());
             }

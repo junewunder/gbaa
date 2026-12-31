@@ -41,7 +41,10 @@ fn reaches(f: &Fun, x: V, v: V) -> bool {
         if x == v {
             return true;
         }
-        if !std::mem::replace(&mut seen[x], true) && !f.ops[x].is_effect() && !matches!(f.ops[x], Op::Phi(_)) {
+        if !std::mem::replace(&mut seen[x], true)
+            && !f.ops[x].is_effect()
+            && !matches!(f.ops[x], Op::Phi(_))
+        {
             work.extend(f.ops[x].uses());
         }
     }
@@ -61,7 +64,12 @@ impl Text<'_> {
         let t = rest.trim_start_matches([' ', ',', '\t']);
         self.at += rest.len() - t.len();
         let c = t.chars().next()?;
-        let n = if "()[]".contains(c) { 1 } else { t.find([' ', ',', '(', ')', '[', ']', '\t']).unwrap_or(t.len()) };
+        let n = if "()[]".contains(c) {
+            1
+        } else {
+            t.find([' ', ',', '(', ')', '[', ']', '\t'])
+                .unwrap_or(t.len())
+        };
         self.at += n;
         Some(t[..n].to_string())
     }
@@ -85,7 +93,11 @@ impl Text<'_> {
     }
     fn leaf(&mut self, w: &str) -> Result<V, String> {
         if let Some(n) = w.strip_prefix('v').and_then(|n| n.parse::<usize>().ok()) {
-            return if n < self.f.ops.len() { Ok(n) } else { Err(format!("rewrite: no {w}")) };
+            return if n < self.f.ops.len() {
+                Ok(n)
+            } else {
+                Err(format!("rewrite: no {w}"))
+            };
         }
         if let Some(i) = self.f.sig.params.iter().position(|p| p.name == w) {
             return Ok(self.f.add(Op::Param(i)));
@@ -99,7 +111,9 @@ impl Text<'_> {
             None => t.parse(),
         }
         .map_err(|_| format!("rewrite: `{w}`?"))?;
-        Ok(self.f.add(Op::Const(if neg { c.wrapping_neg() } else { c })))
+        Ok(self
+            .f
+            .add(Op::Const(if neg { c.wrapping_neg() } else { c })))
     }
     fn op(&mut self) -> Result<V, String> {
         let w = self.word().ok_or("rewrite: empty")?;
@@ -108,10 +122,29 @@ impl Text<'_> {
             return self.arg();
         }
         let bin = [
-            ("add", Bin::Add), ("sub", Bin::Sub), ("mul", Bin::Mul), ("and", Bin::And), ("or", Bin::Or), ("xor", Bin::Xor), ("shl", Bin::Shl),
-            ("shr", Bin::Shr), ("sar", Bin::Sar), ("ror", Bin::Ror), ("sdiv", Bin::SDiv), ("udiv", Bin::UDiv), ("srem", Bin::SRem), ("urem", Bin::URem),
+            ("add", Bin::Add),
+            ("sub", Bin::Sub),
+            ("mul", Bin::Mul),
+            ("and", Bin::And),
+            ("or", Bin::Or),
+            ("xor", Bin::Xor),
+            ("shl", Bin::Shl),
+            ("shr", Bin::Shr),
+            ("sar", Bin::Sar),
+            ("ror", Bin::Ror),
+            ("sdiv", Bin::SDiv),
+            ("udiv", Bin::UDiv),
+            ("srem", Bin::SRem),
+            ("urem", Bin::URem),
         ];
-        let rel = [("eq", Rel::Eq), ("ne", Rel::Ne), ("ult", Rel::Ult), ("ule", Rel::Ule), ("slt", Rel::Slt), ("sle", Rel::Sle)];
+        let rel = [
+            ("eq", Rel::Eq),
+            ("ne", Rel::Ne),
+            ("ult", Rel::Ult),
+            ("ule", Rel::Ule),
+            ("slt", Rel::Slt),
+            ("sle", Rel::Sle),
+        ];
         let op = if let Some(b) = bin.iter().find(|b| b.0 == w) {
             Op::Bin(b.1, self.arg()?, self.arg()?)
         } else if let Some(r) = rel.iter().find(|b| b.0 == w) {
@@ -131,12 +164,23 @@ impl Text<'_> {
                         }
                         r.push_str(&t);
                     }
-                    let (lo, hi) = r.trim_start_matches('[').split_once("..").ok_or("rewrite: bits need [lo..hi]")?;
-                    let (lo, hi): (u8, u8) = (lo.parse().map_err(|_| "rewrite: bits")?, hi.parse().map_err(|_| "rewrite: bits")?);
+                    let (lo, hi) = r
+                        .trim_start_matches('[')
+                        .split_once("..")
+                        .ok_or("rewrite: bits need [lo..hi]")?;
+                    let (lo, hi): (u8, u8) = (
+                        lo.parse().map_err(|_| "rewrite: bits")?,
+                        hi.parse().map_err(|_| "rewrite: bits")?,
+                    );
                     if lo >= hi || hi > 32 {
                         return Err("rewrite: bits".into());
                     }
-                    Op::Bits { v, lo, n: hi - lo, signed: w == "sbits" }
+                    Op::Bits {
+                        v,
+                        lo,
+                        n: hi - lo,
+                        signed: w == "sbits",
+                    }
                 }
                 w => return self.leaf(w),
             }
@@ -167,7 +211,11 @@ pub fn split(f: &mut Fun, b: usize) -> Result<(), String> {
     loop {
         let mut again = false;
         for v in 0..f.ops.len() {
-            if !own[v] && !f.ops[v].is_effect() && !matches!(f.ops[v], Op::Phi(_)) && f.ops[v].uses().iter().any(|&u| own[u]) {
+            if !own[v]
+                && !f.ops[v].is_effect()
+                && !matches!(f.ops[v], Op::Phi(_))
+                && f.ops[v].uses().iter().any(|&u| own[u])
+            {
                 own[v] = true;
                 again = true;
             }
@@ -178,7 +226,11 @@ pub fn split(f: &mut Fun, b: usize) -> Result<(), String> {
     }
     for c in f.live_blocks().filter(|&c| c != b) {
         let bl = &f.blocks[c];
-        let uses = bl.effs.iter().flat_map(|&e| f.ops[e].uses()).chain(bl.term.uses());
+        let uses = bl
+            .effs
+            .iter()
+            .flat_map(|&e| f.ops[e].uses())
+            .chain(bl.term.uses());
         let phis = bl.phis.iter().flat_map(|&p| match &f.ops[p] {
             Op::Phi(a) => a.iter().filter(|x| x.0 != b).map(|x| x.1).collect(),
             _ => vec![],
@@ -197,7 +249,11 @@ pub fn split(f: &mut Fun, b: usize) -> Result<(), String> {
         let nb = f.blocks.len();
         for (&v, &n) in &map {
             if let Op::Phi(a) = &f.ops[v] {
-                let x = a.iter().find(|x| x.0 == p).map(|x| x.1).ok_or("split: a phi lacks an edge")?;
+                let x = a
+                    .iter()
+                    .find(|x| x.0 == p)
+                    .map(|x| x.1)
+                    .ok_or("split: a phi lacks an edge")?;
                 f.ops[n] = Op::Copy(x);
             } else {
                 for u in f.ops[n].uses_mut() {
