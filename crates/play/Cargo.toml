@@ -17,6 +17,8 @@ netplay = { path = "../netplay" }
 png = "0.18"
 runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
+# A model session's events (src/bench/series.rs).
+serde_json = "1"
 toml = "1"
 
 [[bin]]

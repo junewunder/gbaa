@@ -1,6 +1,7 @@
 //! Build only in out/. An attempt can be a whole pret tree, a unified
 //! diff against the built tree, or a lift cut.
 use crate::book::{GameEntry, data};
+use play::cuts::{self, put};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -86,12 +87,12 @@ fn capped(gb: u64) -> Result<Command, Failed> {
     Ok(cmd)
 }
 
-pub fn c(attempt: &Path) -> Result<PathBuf, String> {
+pub fn c(attempt: &Path) -> Result<PathBuf, Failed> {
     let dir = Path::new(OUT).join(format!("pret-{}", std::process::id()));
     let stock = data("src/pokeemerald");
     let source = if attempt.is_dir() { attempt } else { &stock };
     fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    let result = (|| {
+    let result = (|| -> Result<PathBuf, Failed> {
         run(Command::new("rsync")
             .args(["-a", "--exclude=.git"])
             .arg(source.join("."))
@@ -118,7 +119,7 @@ pub fn c(attempt: &Path) -> Result<PathBuf, String> {
     result
 }
 
-pub fn lift(game: &GameEntry, attempt: &Path) -> Result<PathBuf, String> {
+pub fn lift(game: &GameEntry, attempt: &Path) -> Result<PathBuf, Failed> {
     let dir = Path::new(OUT).join("native");
     if let Some(base) = std::env::var_os("GBAA_BENCH_BASE") {
         from_stock(Path::new(&base), &dir, attempt)?;
@@ -146,7 +147,7 @@ pub fn lift(game: &GameEntry, attempt: &Path) -> Result<PathBuf, String> {
         edit("Cargo.toml", &|src| Ok(profiled(src, "bench")))?;
         put(&dir.join("src/bench_host.rs"), HOST.as_bytes())?;
     }
-    Ok(compile(&dir, "bench")?)
+    compile(&dir, "bench")
 }
 
 /// Use an existing stock guest-layout crate without modifying it.
@@ -174,19 +175,10 @@ fn hosted(main: &str) -> Result<String, String> {
 }
 
 /// The lift's Cargo.toml with a profile that builds the crate quickly.
-fn profiled(cargo: &str, name: &str) -> String {
+pub fn profiled(cargo: &str, name: &str) -> String {
     format!(
         "{cargo}\n[profile.release.package.gbaa-native-{name}]\nopt-level = 0\nincremental = true\n"
     )
-}
-
-/// Write a file unless it already says this: a new time on an unchanged
-/// source makes cargo build the whole crate again, which takes minutes.
-fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if fs::read(path).is_ok_and(|old| old == bytes) {
-        return Ok(());
-    }
-    fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The justfile's `build-recompiled`, without just: the harness runs this
@@ -204,69 +196,21 @@ fn compile(dir: &Path, name: &str) -> Result<PathBuf, Failed> {
 // complete stock crate. Reuse it only for exact copies of that print,
 // performing the same whole-function substitution as --replace.
 fn from_stock(base: &Path, dir: &Path, attempt: &Path) -> Result<(), String> {
-    use codegen::{
-        names::sha1_hex,
-        native::{Holes, cut},
-    };
-    let manifest = attempt.join("replace.toml");
-    let holes = Holes::parse(&fs::read_to_string(&manifest).map_err(|e| e.to_string())?)?;
-    let (cuts, orig) = cut::read_files(&manifest, &holes.cut_files)?;
-    if cuts.is_empty()
-        || holes.cut_rom != Some(sha1_hex(&crate::book::read(&base.join("rom.gba"))?))
-    {
-        return Err("expected cuts of this ROM".into());
-    }
-    let mut pending = Vec::new();
-    for (key, text) in cuts {
-        let original = fs::read_to_string(orig.get(&key).ok_or("cut needs orig/")?)
-            .map_err(|e| e.to_string())?;
-        let (_, body) = original.split_once("\n\n").ok_or("no cut header")?;
-        if cut::with_head(body) != original || !body.contains(&format!("pub fn x_{key:08x}(")) {
-            return Err(format!("invalid original cut {key:#x}"));
-        }
-        pending.push((body.to_string(), text));
-    }
-    copy_crate(base, dir, "bench", pending)
+    copy_crate(base, dir, "bench", cuts::read(base, attempt)?)
 }
 
-fn copy_crate(
-    base: &Path,
-    dir: &Path,
-    kind: &str,
-    mut pending: Vec<(String, String)>,
-) -> Result<(), String> {
-    fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
-    for file in ["rom.gba", "build.rs", "pcs.txt"] {
-        let bytes = fs::read(base.join(file)).map_err(|e| format!("{file}: {e}"))?;
-        put(&dir.join(file), &bytes)?;
-    }
-    for file in fs::read_dir(base.join("src")).map_err(|e| e.to_string())? {
-        let file = file.map_err(|e| e.to_string())?;
-        let mut src = fs::read_to_string(file.path()).map_err(|e| e.to_string())?;
-        pending.retain(|(body, text)| {
-            if !src.contains(body) {
-                return true;
-            }
-            src = src.replacen(body, text, 1);
-            false
-        });
-        if file.file_name() == "main.rs" {
-            src = hosted(&src)?;
-        }
-        put(&dir.join("src").join(file.file_name()), src.as_bytes())?;
-    }
-    if !pending.is_empty() {
-        return Err("original cut differs from supplied stock lift".into());
-    }
+fn copy_crate(base: &Path, dir: &Path, kind: &str, edits: cuts::Edits) -> Result<(), String> {
+    cuts::copy(base, dir, edits, &hosted)?;
     put(&dir.join("src/bench_host.rs"), HOST.as_bytes())?;
     let src = fs::read_to_string(base.join("Cargo.toml")).map_err(|e| e.to_string())?;
-    let name = src
-        .lines()
-        .find_map(|l| l.strip_prefix("name = \""))
-        .ok_or("missing crate name")?
-        .trim_end_matches('"');
-    let cargo = src.replace(name, &format!("gbaa-native-{kind}"));
+    let cargo = src.replace(crate_name(&src)?, &format!("gbaa-native-{kind}"));
     put(&dir.join("Cargo.toml"), profiled(&cargo, kind).as_bytes())
+}
+
+/// The package a lift's Cargo.toml names.
+pub fn crate_name(cargo: &str) -> Result<&str, String> {
+    let name = cargo.lines().find_map(|l| l.strip_prefix("name = \""));
+    Ok(name.ok_or("missing crate name")?.trim_end_matches('"'))
 }
 
 #[cfg(test)]

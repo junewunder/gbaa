@@ -42,6 +42,14 @@ usage: gbaa-play COMMAND ...
                                the memory available allow);
                                --score prints only the last line, the count
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
+  bench run NAME [--model MODEL --tokens N --minutes N] [--mods 1,5]
+            [--sides lift,c] [--tries N] [--jobs N] [--lift DIR]
+            [--stand-in DIR]   sessions that each make one mod from one side,
+                               then check-mod on each; goes on with a stopped
+                               series (docs/mod-benchmark.md, Running it)
+  bench table NAME             the series' results so far, both sides
+  bench box DIR CMD...         run CMD as a session would, in its box with
+                               DIR as the work folder
   games                        the games and their starts
   start NAME GAME [START]      a new playthrough, from reset or a start
   go NAME [--from STEP] [--keys KEYS] [--until CONDITION] [--max FRAMES] ASK...
@@ -76,11 +84,18 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let said = match args.split_first() {
         Some((command, rest)) if command == "compare-lift" => bench::compare::run(rest),
+        Some((command, rest)) if command == "check-mod" => {
+            bench::run(rest).map(|said| (said, true))
+        }
+        Some((command, rest)) if command == "bench" => bench::series::run(rest),
         _ => run(args).map(|said| (said, true)).map_err(Into::into),
     };
     match said {
         Ok((said, good)) => {
-            println!("{}", said.trim_end());
+            // `bench box` leaves the talking to its command.
+            if !said.is_empty() {
+                println!("{}", said.trim_end());
+            }
             if good {
                 ExitCode::SUCCESS
             } else {
@@ -152,9 +167,6 @@ fn run(mut args: Vec<String>) -> Result<String, String> {
     }
     const ASKS: [&str; 4] = ["look", "watch", "writes", "calls"];
     let command = args.remove(0);
-    if command == "check-mod" {
-        return bench::run(&args);
-    }
     let flags: Vec<&str> = match command.as_str() {
         "games" | "start" | "log" => vec![],
         "go" => [&ASKS[..], &["from", "keys", "until", "max"]].concat(),
