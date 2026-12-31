@@ -1,5 +1,5 @@
-//! Compare every frame of the stock lift with route-check's native-timing
-//! interpreter. Drive both from the ROM even after a difference or stop.
+//! Compare every frame of the stock lift, its picture and its sound, with
+//! route-check's native-timing interpreter. Drive both from the ROM even after a difference or stop.
 //! Each case is a file of its own under [`CASES`]; one that is known to
 //! fail says where ([`Known`]), and is an error once that changes.
 use super::{
@@ -11,7 +11,8 @@ use super::{
 use crate::{
     book::{self, GameEntry},
     expr::{Condition, Place},
-    game, keys, sheet,
+    game::{self, Sound},
+    keys, sheet,
 };
 use codegen::names::SourceMap;
 use native_record::stop::{Stop, Why};
@@ -52,6 +53,7 @@ struct Route {
     #[serde(default)]
     before: Vec<String>,
     known: Option<Known>,
+    known_sound: Option<KnownSound>,
     step: Vec<Action>,
 }
 
@@ -64,6 +66,15 @@ struct Known {
     differs: Option<usize>,
     /// Where the lift stops. Without it, it doesn't.
     stop: Option<KnownStop>,
+    /// One sentence on the cause.
+    cause: String,
+}
+/// Where a case's sound is known to go wrong, whatever its picture does.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownSound {
+    /// The first frame whose sound differs.
+    differs: usize,
     /// One sentence on the cause.
     cause: String,
 }
@@ -108,6 +119,11 @@ impl Suite {
                     "a known failure needs `differs` or `stop`, and its cause".into(),
                 ));
             }
+            if let Some(known) = &route.known_sound
+                && known.cause.trim().is_empty()
+            {
+                return Err(fail("a known failure of sound needs its cause".into()));
+            }
             case.push(route);
         }
         case.sort_by(|a, b| a.name.cmp(&b.name));
@@ -119,6 +135,8 @@ impl Suite {
 enum Verdict {
     Pass,
     Known,
+    /// Known to fail, and by its sound alone.
+    KnownSound,
     /// Not what the case's file says, and how.
     Unexpected(String),
 }
@@ -171,19 +189,52 @@ fn judge(known: Option<&Known>, first: Option<usize>, stop: Option<&Stopped>) ->
     ))
 }
 
+/// The sound's own result, against its own mark.
+fn judge_sound(known: Option<&KnownSound>, first: Option<usize>) -> Verdict {
+    match (known.map(|k| k.differs), first) {
+        (None, None) => Verdict::Pass,
+        (Some(marked), Some(now)) if marked == now => Verdict::Known,
+        (None, Some(now)) => Verdict::Unexpected(format!(
+            "sound differs at frame {now}, not marked as a known failure"
+        )),
+        (Some(_), None) => {
+            Verdict::Unexpected("sound passes now: take out its [known_sound]".into())
+        }
+        (Some(marked), Some(now)) => Verdict::Unexpected(format!(
+            "sound differs at frame {now}, but its [known_sound] says {marked}"
+        )),
+    }
+}
+
+impl Verdict {
+    /// A case's verdict, from its picture's (and stop's) and its sound's.
+    fn with_sound(self, sound: Verdict) -> Verdict {
+        match (self, sound) {
+            (Self::Unexpected(a), Self::Unexpected(b)) => Self::Unexpected(format!("{a}; {b}")),
+            (Self::Unexpected(why), _) | (_, Self::Unexpected(why)) => Self::Unexpected(why),
+            (Self::Pass, Self::Pass) => Self::Pass,
+            (Self::Pass, _) => Self::KnownSound,
+            _ => Self::Known,
+        }
+    }
+}
+
 /// The run's last line, and all of it with `--score`.
 #[derive(Default)]
 struct Score {
     pass: usize,
     known: usize,
+    /// Those of `known` whose sound alone is wrong.
+    sound: usize,
     unexpected: usize,
 }
 
 impl Score {
     fn add(&mut self, verdict: &Verdict) {
+        self.sound += usize::from(*verdict == Verdict::KnownSound);
         *match verdict {
             Verdict::Pass => &mut self.pass,
-            Verdict::Known => &mut self.known,
+            Verdict::Known | Verdict::KnownSound => &mut self.known,
             Verdict::Unexpected(_) => &mut self.unexpected,
         } += 1;
     }
@@ -192,8 +243,12 @@ impl Score {
             0 => String::new(),
             n => format!("{n} unexpected, "),
         };
+        let sound = match self.sound {
+            0 => String::new(),
+            n => format!(" ({n} of sound alone)"),
+        };
         format!(
-            "compare-lift: {} passing, {} known failures, {unexpected}{} total",
+            "compare-lift: {} passing, {} known failures{sound}, {unexpected}{} total",
             self.pass,
             self.known,
             self.pass + self.known + self.unexpected
@@ -252,14 +307,75 @@ fn side(file: &Path, n: usize, a: &Frame, b: &Frame) -> Result<(), String> {
     sheet::write(file, &[(n, Box::new(*a)), (n, Box::new(*b)), (n, diff)])
 }
 
+/// What differs first in one of the sound's two streams.
+fn stream<T: PartialEq + std::fmt::Debug>(name: &str, lift: &[T], rom: &[T]) -> Option<String> {
+    let differing = lift.iter().zip(rom).filter(|(a, b)| a != b).count();
+    let counts = match (lift.len(), rom.len()) {
+        (a, b) if a == b => format!("{a}"),
+        (a, b) => format!("the lift's {a} and the ROM's {b}"),
+    };
+    let first = lift.iter().zip(rom).position(|(a, b)| a != b);
+    match first {
+        Some(i) => Some(format!(
+            "{name} {differing} of {counts} samples, first {i}: lift {:?}, ROM {:?}",
+            lift[i], rom[i]
+        )),
+        None if lift.len() != rom.len() => Some(format!(
+            "{name} the same as far as both go, {counts} samples"
+        )),
+        None => None,
+    }
+}
+
+fn sound_difference(lift: &Sound, rom: &Sound) -> Option<String> {
+    let streams = [
+        stream("FIFO", &lift.fifo, &rom.fifo),
+        stream("PSG", &lift.psg, &rom.psg),
+    ];
+    let said: Vec<_> = streams.into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join("; "))
+}
+
+/// The frames that differ, in the picture or in the sound.
+#[derive(Default)]
+struct Differs {
+    frames: usize,
+    stretches: usize,
+    first: Option<usize>,
+    last: Option<usize>,
+}
+
+impl Differs {
+    /// Note frame `n`, which differs. Whether a stretch starts with it.
+    fn note(&mut self, n: usize) -> bool {
+        self.first.get_or_insert(n);
+        self.frames += 1;
+        let starts = self.last != Some(n - 1);
+        self.last = Some(n);
+        self.stretches += usize::from(starts);
+        starts
+    }
+
+    fn line(&self) -> String {
+        match self.first {
+            None => "the same".into(),
+            Some(first) => format!(
+                "differs in {} frames in {} stretches, first {first}",
+                self.frames, self.stretches
+            ),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Report {
     frame: usize,
     compared: usize,
-    mismatches: usize,
-    stretches: usize,
-    first: Option<usize>,
-    last: Option<usize>,
+    picture: Differs,
+    sound: Differs,
+    /// Compared frames whose FIFOs, and whose PSG, weren't silent on the
+    /// ROM: two silent streams match whatever the lift does.
+    heard: [usize; 2],
     peak: Option<Peak>,
     stop: Option<Stopped>,
     /// What the case prints, kept until its turn comes.
@@ -293,11 +409,11 @@ impl Report {
     fn finish_stretch(&mut self, dir: &Path) -> Result<(), String> {
         if let Some(p) = self.peak.take() {
             let d = p.diff;
-            let path = dir.join(format!("peak-{}.png", self.stretches));
+            let path = dir.join(format!("peak-{}.png", self.picture.stretches));
             side(&path, p.n, &p.lift, &p.rom)?;
             self.say(&format!(
                 "  through frame {}, peak at {}: {} pixels x {}-{} y {}-{}  {}",
-                self.last.unwrap(),
+                self.picture.last.unwrap(),
                 p.n,
                 d.pixels,
                 d.left,
@@ -310,26 +426,24 @@ impl Report {
         Ok(())
     }
 
-    fn count(&mut self, differs: bool) -> bool {
-        self.compared += 1;
-        if !differs {
-            return false;
+    fn compare_sound(&mut self, lift: &Sound, rom: &Sound) {
+        self.heard[0] += usize::from(rom.fifo.iter().any(|s| *s != (0, 0)));
+        self.heard[1] += usize::from(rom.psg.iter().any(|s| *s != (0, 0)));
+        if let Some(said) = sound_difference(lift, rom)
+            && self.sound.note(self.frame)
+            && self.sound.stretches <= 3
+        {
+            self.say(&format!("  sound frame {}: {said}", self.frame));
         }
-        self.first.get_or_insert(self.frame);
-        self.mismatches += 1;
-        let first = self.last != Some(self.frame - 1);
-        self.last = Some(self.frame);
-        self.stretches += usize::from(first);
-        first
     }
 
     fn compare(&mut self, dir: &Path, lift: &Frame, rom: &Frame) -> Result<(), String> {
-        let diff = difference(lift, rom);
-        let first = self.count(diff.is_some());
-        let Some(d) = diff else {
+        self.compared += 1;
+        let Some(d) = difference(lift, rom) else {
             return self.finish_stretch(dir);
         };
-        if self.stretches <= 3 {
+        let first = self.picture.note(self.frame);
+        if self.picture.stretches <= 3 {
             let n = self.frame;
             if first {
                 let file = dir.join(format!("side-{n}.png"));
@@ -470,9 +584,13 @@ impl Pair<'_> {
         } else {
             self.rom.play(&[0])?;
         }
-        if let Some(lift) = &self.lift {
+        // Taken even when there is no lift left to compare it with.
+        let rom_sound = self.rom.take_sound().ok_or("the ROM's sound isn't kept")?;
+        if let Some(lift) = &mut self.lift {
+            let sound = lift.take_sound().ok_or("the lift's sound isn't kept")?;
             self.report
                 .compare(&self.dir, lift.picture(), self.rom.picture())?;
+            self.report.compare_sound(&sound, &rom_sound);
         }
         Ok(())
     }
@@ -676,7 +794,11 @@ impl Bench<'_> {
         let save = book::read(&book::data(
             start.save.as_deref().ok_or("expected a cartridge save")?,
         ))?;
-        let mut g = Box::new(game::Game::new(self.rom, game::Pad::default()));
+        let pad = game::Pad {
+            sound: Some(Sound::default()),
+            ..game::Pad::default()
+        };
+        let mut g = Box::new(game::Game::new(self.rom, pad));
         g.set_timing(runtime::Timing::Native);
         g.spin_list = self.spins;
         game::insert_save(&mut g, &save);
@@ -700,23 +822,33 @@ impl Bench<'_> {
         let r = &mut pair.report;
         let verdict = match result {
             Err(e) => Verdict::Unexpected(format!("route error: {e}")),
-            Ok(()) => judge(route.known.as_ref(), r.first, r.stop.as_ref()),
+            Ok(()) => judge(route.known.as_ref(), r.picture.first, r.stop.as_ref())
+                .with_sound(judge_sound(route.known_sound.as_ref(), r.sound.first)),
         };
-        let (word, why) = match (&verdict, &route.known) {
-            (Verdict::Unexpected(why), _) => ("FAIL", Some(why)),
-            (Verdict::Known, Some(known)) => ("KNOWN", Some(&known.cause)),
-            _ => ("PASS", None),
+        let word = match &verdict {
+            Verdict::Unexpected(why) => {
+                r.say(&format!("  {why}"));
+                "FAIL"
+            }
+            Verdict::Known | Verdict::KnownSound => {
+                if let Some(known) = &route.known {
+                    r.say(&format!("  {}", known.cause));
+                }
+                if let Some(known) = &route.known_sound {
+                    r.say(&format!("  sound: {}", known.cause));
+                }
+                "KNOWN"
+            }
+            Verdict::Pass => "PASS",
         };
-        if let Some(why) = why {
-            r.say(&format!("  {why}"));
-        }
         let line = format!(
-            "{word} {id}: {} frames compared of {}, {} differ in {} stretches, first {}, stop {}",
+            "{word} {id}: {} frames compared of {}, picture {}, sound {} (FIFO heard in {}, PSG in {}), stop {}",
             r.compared,
             r.frame,
-            r.mismatches,
-            r.stretches,
-            r.first.map_or("-".into(), |f| f.to_string()),
+            r.picture.line(),
+            r.sound.line(),
+            r.heard[0],
+            r.heard[1],
             r.stop.as_ref().map_or("-".into(), |s| s.frame.to_string())
         );
         r.say(&line);
@@ -854,16 +986,64 @@ mod tests {
 
     #[test]
     fn one_matching_frame_separates_stretches() {
-        let mut report = Report::default();
-        let starts = [false, true, true, false, true].map(|diff| {
-            report.frame += 1;
-            report.count(diff)
-        });
-        assert_eq!(starts, [false, true, false, false, true]);
-        assert_eq!(report.compared, 5);
-        assert_eq!(report.first, Some(2));
-        assert_eq!(report.mismatches, 3);
-        assert_eq!(report.stretches, 2);
+        let mut differs = Differs::default();
+        assert_eq!([2, 3, 5].map(|n| differs.note(n)), [true, false, true]);
+        assert_eq!(differs.first, Some(2));
+        assert_eq!(differs.frames, 3);
+        assert_eq!(differs.stretches, 2);
+    }
+
+    #[test]
+    fn every_sample_of_both_streams_counts() {
+        let rom = Sound {
+            fifo: vec![(1, 2), (3, 4)],
+            psg: vec![(5, 6), (7, 8)],
+        };
+        assert_eq!(sound_difference(&rom, &rom), None);
+        let mut lift = rom.clone();
+        lift.fifo[1].1 = 5;
+        assert_eq!(
+            sound_difference(&lift, &rom).unwrap(),
+            "FIFO 1 of 2 samples, first 1: lift (3, 5), ROM (3, 4)"
+        );
+        lift = rom.clone();
+        lift.psg[0].0 = 0;
+        lift.psg.pop();
+        assert_eq!(
+            sound_difference(&lift, &rom).unwrap(),
+            "PSG 1 of the lift's 1 and the ROM's 2 samples, first 0: lift (0, 6), ROM (5, 6)"
+        );
+        // One sample more is a difference too.
+        lift = rom.clone();
+        lift.fifo.push((0, 0));
+        assert!(sound_difference(&lift, &rom).unwrap().contains("3 and"));
+    }
+
+    #[test]
+    fn the_sound_is_judged_apart_from_the_picture() {
+        let known = KnownSound {
+            differs: 700,
+            cause: "A cry.".into(),
+        };
+        let known = Some(&known);
+        assert_eq!(judge_sound(None, None), Verdict::Pass);
+        assert_eq!(judge_sound(known, Some(700)), Verdict::Known);
+        for (known, first) in [(None, Some(700)), (known, None), (known, Some(701))] {
+            let sound = judge_sound(known, first);
+            assert!(matches!(&sound, Verdict::Unexpected(why) if why.starts_with("sound ")));
+            // Neither a good picture nor a known bad one hides it.
+            for picture in [Verdict::Pass, Verdict::Known] {
+                let both = picture.with_sound(judge_sound(known, first));
+                assert_eq!(both, sound);
+            }
+        }
+        let both = |picture: Verdict, sound| picture.with_sound(sound);
+        assert_eq!(both(Verdict::Pass, Verdict::Pass), Verdict::Pass);
+        assert_eq!(both(Verdict::Pass, Verdict::Known), Verdict::KnownSound);
+        assert_eq!(both(Verdict::Known, Verdict::Pass), Verdict::Known);
+        assert_eq!(both(Verdict::Known, Verdict::Known), Verdict::Known);
+        let wrong = || Verdict::Unexpected("a stop".into());
+        assert_eq!(both(wrong(), Verdict::Known), wrong());
     }
 
     const MARK: &str = r#"
@@ -888,7 +1068,7 @@ keys = "a"
         let known = route.known.as_ref();
         let judged = |first, stop: Option<Stopped>| match judge(known, first, stop.as_ref()) {
             Verdict::Pass => "pass".into(),
-            Verdict::Known => "known".into(),
+            Verdict::Known | Verdict::KnownSound => "known".into(),
             Verdict::Unexpected(why) => why,
         };
         let unchanged = judged(None, stopped(900, "Missing"));
@@ -964,10 +1144,11 @@ keys = "a"
             score.line(),
             "compare-lift: 2 passing, 1 known failures, 3 total"
         );
+        score.add(&Verdict::KnownSound);
         score.add(&Verdict::Unexpected(String::new()));
         assert_eq!(
             score.line(),
-            "compare-lift: 2 passing, 1 known failures, 1 unexpected, 4 total"
+            "compare-lift: 2 passing, 2 known failures (1 of sound alone), 1 unexpected, 5 total"
         );
     }
 

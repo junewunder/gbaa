@@ -3,7 +3,7 @@
 //! Use its normal entry point and timeout, with this pad in its place.
 use crate::Game;
 use runtime::hw::{Exit, Host};
-use runtime::platform::Frame;
+use runtime::platform::{AudioChunk, Frame};
 use std::io::{Read, Write};
 
 struct Pad;
@@ -11,6 +11,20 @@ struct Pad;
 impl Host for Pad {
     fn present(&mut self, _: &Frame) -> Result<(), Exit> {
         Ok(())
+    }
+
+    // Kept as bytes for the reply, in compare mode only.
+    fn audio(&mut self, chunk: &AudioChunk<'_>) {
+        SOUND.with_borrow_mut(|sound| {
+            let Some((fifo, psg)) = sound else { return };
+            for &(a, b) in chunk.fifo {
+                fifo.extend([a as u8, b as u8]);
+            }
+            for &(l, r) in chunk.psg {
+                psg.extend(l.to_le_bytes());
+                psg.extend(r.to_le_bytes());
+            }
+        });
     }
 
     fn keys(&mut self) -> u16 {
@@ -21,6 +35,9 @@ impl Host for Pad {
 }
 
 pub fn make(_: native_host::AnyHost) -> Box<Game> {
+    if std::env::var_os("GBAA_COMPARE").is_some() {
+        SOUND.set(Some(Default::default()));
+    }
     let mut g = Game::new(native_host::AnyHost(Box::new(Pad)));
     let size = g.hw.save.kind.file_size();
     std::io::stdin()
@@ -32,8 +49,12 @@ pub fn make(_: native_host::AnyHost) -> Box<Game> {
 
 // Frame 1 is the first keys latch. After each batch, send the RAM and
 // picture, then take the next batch's edits and keys. A zero count ends it.
+// In compare mode frame 1 is sent too, and after each picture the sound
+// since the last: the FIFOs' bytes and the PSG's, each after its length.
 thread_local! {
     static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    static SOUND: std::cell::RefCell<Option<(Vec<u8>, Vec<u8>)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn boundary(g: &mut Game) {
@@ -41,12 +62,20 @@ fn boundary(g: &mut Game) {
     if frame != NEXT.get() {
         return;
     }
-    if frame > 1 || std::env::var_os("GBAA_FIRST_FRAME").is_some() {
+    if frame > 1 || SOUND.with_borrow(|s| s.is_some()) {
         let mut out = std::io::BufWriter::with_capacity(80_000, std::io::stdout().lock());
         out.write_all(&g.ram[..]).unwrap();
         for pixel in g.hw.frame() {
             out.write_all(&pixel.to_le_bytes()).unwrap();
         }
+        SOUND.with_borrow_mut(|sound| {
+            let Some((fifo, psg)) = sound else { return };
+            for bytes in [fifo, psg] {
+                out.write_all(&(bytes.len() as u32).to_le_bytes()).unwrap();
+                out.write_all(bytes).unwrap();
+                bytes.clear();
+            }
+        });
         out.flush().unwrap();
     }
     let mut input = std::io::stdin().lock();

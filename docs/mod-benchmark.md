@@ -147,8 +147,12 @@ native timing and the ROM's spin list, as in the `--timing native --interp`
 pass of `route-check --native`. Frame 1 is the first VBlank from reset.
 Both machines receive the same save, keys and named RAM edits. The ROM
 decides when an `until` ends and checks the route's `expect` conditions.
-The comparison allows no frame drift or pixel tolerance. A native stop
-ends comparison for that case. The ROM finishes the script so the
+Each frame's picture is compared, and its sound sample for sample: what
+the FIFOs gave at each pop and the PSG's samples, the same streams whose
+count and hash `route-check --native` compares. The two results are apart:
+each has its own first differing frame, and neither hides the other.
+The comparison allows no frame drift, pixel or sample tolerance. A native
+stop ends comparison for that case. The ROM finishes the script so the
 destination can still be checked.
 
 Each case is a file, `crates/play/cases/emerald/NAME.toml`. To add one,
@@ -174,7 +178,18 @@ the missing function it calls. The `STOP` line names that function first
 when it is missing, and after `in` otherwise. A case whose pictures differ
 says `differs = N`, the first differing frame, in place of `stop`, or
 beside it if the lift also stops later. What isn't marked must not happen:
-with only `stop`, every picture before it must match. A case that fails
+with only `stop`, every picture before it must match.
+
+A case whose sound differs says so in a table of its own, with or without
+a `[known]`, as the two can have different causes:
+
+```
+[known_sound]
+differs = 1007
+cause = "One sentence on why."
+```
+
+`differs` is the first frame whose sound differs. A case that fails
 exactly as marked is reported as `KNOWN`. If it passes, or fails earlier,
 later or in another way, it is an error until the mark is changed. A route
 error or a time limit is never a known failure.
@@ -189,15 +204,19 @@ case; an explicit N is not held to the memory. Results are printed in the
 order of the cases' names, whatever order they finish in, so the output is
 the same for every N.
 
-The last line counts the passing cases, the known failures and the total.
+The last line counts the passing cases, the known failures (and how many of
+those fail by their sound alone) and the total.
 Unexpected results have a count of their own there, when there are any.
 They are listed again just above it, and make the command return 1 after
 all cases. It returns 75, no verdict, when memory or a save is missing.
-`--score` prints only the last line. The command counts all differing frames and reports the
-first three consecutive stretches per case under
+`--score` prints only the last line. The command counts all differing
+frames and reports the first three consecutive stretches per case under
 `out/compare-lift/CASE/`. Each sheet shows the lift, ROM and changed pixels
 in red. `side-N.png` shows the first differing frame N and `peak-K.png`
-the largest difference in stretch K. `native.log` holds native diagnostics.
+the largest difference in stretch K. For the first three stretches of differing sound it prints how many
+samples of each stream differ, and the first one's values on both sides. A
+case's result line also says in how many frames each stream was heard, as
+two silent streams always match. `native.log` holds native diagnostics.
 `--look` adds `route.png` with the ROM at the end of each step.
 
 ## Running it

@@ -2,7 +2,7 @@
 //! layout at the end of a batch of keys. The interpreter already exposes it.
 use crate::{
     expr::Memory,
-    game::{self, Game},
+    game::{self, Game, Sound},
 };
 use runtime::{
     bus::{EWRAM_SIZE, IWRAM_SIZE},
@@ -31,6 +31,8 @@ pub struct Lift {
     ram: Vec<u8>,
     edits: Vec<(usize, u8)>,
     picture: Box<Frame>,
+    /// In compare mode, the sound of the last frames played.
+    sound: Option<Sound>,
 }
 
 impl Drop for Lift {
@@ -66,9 +68,10 @@ impl Runner {
         Self::lift(path, save, None)
     }
 
-    /// Compare mode reports frame one, before the first key latch, and
-    /// saves the native stop record on stderr. Benchmark runs keep the
-    /// original request/reply protocol for already built binaries.
+    /// Compare mode reports frame one, before the first key latch, sends
+    /// the sound beside each picture, and saves the native stop record on
+    /// stderr. Benchmark runs keep the original request/reply protocol for
+    /// already built binaries.
     pub fn lift(path: &Path, save: &[u8], log: Option<std::fs::File>) -> Result<Self, String> {
         if save.len() != runtime::save::SAVE_SIZE {
             return Err(format!(
@@ -77,17 +80,17 @@ impl Runner {
             ));
         }
         let mut cmd = Command::new("systemd-run");
-        let first = log.is_some();
+        let compare = log.is_some();
         // The limit is wall time, the interpreter's turns included, and
         // cases that share the cores are slower: leave them room, so that
         // it only ever ends a hang.
-        let (cap, seconds) = if first {
+        let (cap, seconds) = if compare {
             (COMPARE_MB, "300")
         } else {
             (3 * 1024, "90")
         };
         if let Some(log) = log {
-            cmd.env("GBAA_FIRST_FRAME", "1").stderr(log);
+            cmd.env("GBAA_COMPARE", "1").stderr(log);
         }
         let mut child = cmd
             .args([
@@ -116,8 +119,9 @@ impl Runner {
             ram: vec![0; EWRAM_SIZE + IWRAM_SIZE],
             edits: vec![],
             picture: Box::new([0; WIDTH * HEIGHT]),
+            sound: compare.then(Sound::default),
         };
-        if first {
+        if compare {
             l.receive().map_err(|e| format!("native startup: {e}"))?;
         }
         Ok(Self::Lift(l))
@@ -140,6 +144,15 @@ impl Runner {
             Self::C(g) => &g.platform.picture,
             Self::Lift(l) => &l.picture,
         }
+    }
+
+    /// The sound since this was last asked. None if it isn't kept.
+    pub fn take_sound(&mut self) -> Option<Sound> {
+        match self {
+            Self::C(g) => g.platform.sound.as_mut(),
+            Self::Lift(l) => l.sound.as_mut(),
+        }
+        .map(std::mem::take)
     }
 
     pub fn play(&mut self, keys: &[u16]) -> Result<(), String> {
@@ -187,6 +200,22 @@ impl Lift {
         out.read_exact(&mut bytes)?;
         for (pixel, pair) in self.picture.iter_mut().zip(bytes.as_chunks::<2>().0) {
             *pixel = u16::from_le_bytes(*pair);
+        }
+        if let Some(sound) = &mut self.sound {
+            let mut part = || -> std::io::Result<Vec<u8>> {
+                let mut len = [0; 4];
+                out.read_exact(&mut len)?;
+                let mut bytes = vec![0; u32::from_le_bytes(len) as usize];
+                out.read_exact(&mut bytes)?;
+                Ok(bytes)
+            };
+            let (fifo, psg) = (part()?, part()?);
+            let fifo = fifo.as_chunks::<2>().0.iter();
+            sound.fifo.extend(fifo.map(|&[a, b]| (a as i8, b as i8)));
+            let psg = psg.as_chunks::<4>().0.iter();
+            sound.psg.extend(
+                psg.map(|&[a, b, c, d]| (i16::from_le_bytes([a, b]), i16::from_le_bytes([c, d]))),
+            );
         }
         Ok(())
     }
