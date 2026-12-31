@@ -1,7 +1,7 @@
 //! Whether a function's frame addresses may be stored outside the stack
 //! (`native/lift-frame-exact-narrow`): where they may, the native check
 //! holds them to the guest's, so the function's callers must pass sp on
-//! as the guest has it (`exact_sp` in `native.rs`); where they can't, a
+//! as the guest has it (`exact_sp` in `contexts.rs`); where they can't, a
 //! caller whose own frame is gone may hand it a different sp.
 //!
 //! Per function, a run of its IR from its entry tracking, for each value,

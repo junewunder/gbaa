@@ -7845,7 +7845,7 @@ struct BiosRegs {
 /// followed on, not lost.
 ///
 /// The calls are the lifted program's: what the lifter prints for each
-/// (`native.rs`, `Plan::Swi`) and the prelude's routines, which are the
+/// (`exit_code.rs`, `Plan::Swi`) and the prelude's routines, which are the
 /// play build's (`runtime::bios`), checked against it call by call. What
 /// it reads is either's (`MultiBoot`: the lifted one reads nothing). Where
 /// the console's BIOS overwrites a register these leave (r1 and r3 are its
