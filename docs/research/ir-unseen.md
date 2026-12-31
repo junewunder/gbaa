@@ -55,3 +55,15 @@ what other call sites pass. It is computed from the untyped form, not from facts
 
 A missed bar is reported, not moved. Sets are also reported one by one: six
 sets are few, and claims in one program aren't independent.
+
+### Added after scoring round one, before any second round
+
+Round one, shown every stuck function of these small programs, was near the
+ceiling (93 to 94% of struct accesses), so the second round as planned has little
+left to add. It is run and judged by its bar all the same. Beside it, with no
+bar, **narrow rounds** on A, B and C, as on a game too large to show at once:
+each agent sees about 12 KB of functions, the most stuck first; the rules
+spread its facts; a fresh agent sees the next 12 KB with the facts in force.
+Two chains a program. The control is an agent given the same functions as the second
+round with no facts, merged with round one's by hand of the scorer: what
+round two gets from seeing more code rather than from building on facts.
