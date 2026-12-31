@@ -35,12 +35,14 @@ const USAGE: &str = "\
 usage: gbaa-play COMMAND ...
 
   compare-lift [--base DIR | --bin PATH] [--jobs N] [--look] [--score]
-               [CASE...]
+               [--coverage] [CASE...]
                                play the cases of crates/play/cases/emerald on
                                the lift and the ROM, and compare every picture,
                                N cases at a time (default: what the cores and
                                the memory available allow);
-                               --score prints only the last line, the count
+                               --score prints only the last line, the count;
+                               --coverage adds the game's functions the cases
+                               check, by source file, and the largest they miss
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
   bench run NAME [--model MODEL --tokens N --minutes N] [--mods 1,5]
             [--sides lift,c] [--tries N] [--jobs N] [--lift DIR]
