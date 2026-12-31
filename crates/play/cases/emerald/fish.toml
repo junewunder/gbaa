@@ -1,0 +1,69 @@
+# Fish from Route 103's shore with the Super Rod, used from the bag.
+# Load the field map at the shore, turn to the water, and put the rod in
+# the key items with a clear quantity key. Task 4 is the fishing task:
+# data[0] is its state (7 waits for A on a bite), data[12] the bites so far.
+# The seed, set as the rod comes out, gives four bites before the hook.
+start = "rustboro"
+
+[[step]]
+keys = "wait:160 right:3 wait:18"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 18, "gSaveBlock1Ptr->pos.x" = 21, "gSaveBlock1Ptr->pos.y" = 10, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld"]
+
+[[step]]
+keys = "start wait:36 down*2 a wait:130"
+set = { "gSaveBlock1Ptr->bagPocket_KeyItems[0].itemId" = 264, "gSaveBlock1Ptr->bagPocket_KeyItems[0].quantity" = 1, "gSaveBlock2Ptr->encryptionKey" = 0 }
+expect = ["gMain.callback2 == CB2_BagMenuRun"]
+
+[[step]]
+keys = "left wait:50"
+
+[[step]]
+keys = "a wait:30"
+
+[[step]]
+keys = "a"
+until = "gTasks[4].func == Task_Fishing"
+
+[[step]]
+keys = "wait:1"
+set = { "gRngValue" = 7 }
+
+[[step]]
+until = "gTasks[4].data[0] == 7"
+expect = ["gTasks[4].func == Task_Fishing", "gTasks[4].data[12] == 1"]
+
+[[step]]
+keys = "a wait:3"
+until = "gTasks[4].data[0] == 7"
+expect = ["gTasks[4].func == Task_Fishing", "gTasks[4].data[12] == 2"]
+
+[[step]]
+keys = "a wait:3"
+until = "gTasks[4].data[0] == 7"
+expect = ["gTasks[4].func == Task_Fishing", "gTasks[4].data[12] == 3"]
+
+[[step]]
+keys = "a wait:3"
+until = "gTasks[4].data[0] == 7"
+expect = ["gTasks[4].func == Task_Fishing", "gTasks[4].data[12] == 4"]
+
+# The hook's message waits for A, then the battle starts.
+[[step]]
+keys = "a wait:60"
+expect = ["gTasks[4].data[0] == 10"]
+
+[[step]]
+keys = "a"
+until = "gEnemyParty[0].level > 0"
+
+[[step]]
+keys = "wait:300"
+
+[[step]]
+keys = "b*30"
+until = "gBattleBufferA[0][0] == 18"
+expect = ["gMain.callback2 == BattleMainCB2", "gBattleMons[1].species == 331"]
+
+[[step]]
+keys = "wait:80"

@@ -1,0 +1,38 @@
+# Fish from Route 103's shore with the Old Rod on SELECT, and nothing bites.
+# Load the field map at the shore, turn to the water, and register the rod
+# with a clear quantity key. Task 5 is the fishing task, data[0] its
+# state: 4 shows the dots, 5 checks for a bite. With none it is 14 a
+# frame later (a bite makes it 7), then 15 while the message waits for A.
+start = "rustboro"
+
+[[step]]
+keys = "wait:160 right:3 wait:18"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 18, "gSaveBlock1Ptr->pos.x" = 21, "gSaveBlock1Ptr->pos.y" = 10, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld"]
+
+[[step]]
+keys = "select wait:100"
+set = { "gSaveBlock1Ptr->registeredItem" = 262, "gSaveBlock1Ptr->bagPocket_KeyItems[0].itemId" = 262, "gSaveBlock1Ptr->bagPocket_KeyItems[0].quantity" = 1, "gSaveBlock2Ptr->encryptionKey" = 0 }
+expect = ["gTasks[5].func == Task_Fishing", "gTasks[5].data[0] == 4"]
+
+[[step]]
+until = "gTasks[5].data[0] == 5"
+
+[[step]]
+keys = "wait:1"
+expect = ["gTasks[5].data[0] == 14"]
+
+[[step]]
+until = "gTasks[5].data[0] == 15"
+
+[[step]]
+keys = "wait:60"
+
+# A closes the message and gives the controls back.
+[[step]]
+keys = "a wait:30"
+expect = ["gTasks[5].isActive == 0", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "down:28 wait:20"
+expect = ["gSaveBlock1Ptr->pos.y > 10", "gEnemyParty[0].level == 0"]
