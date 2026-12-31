@@ -65,5 +65,28 @@ bar, **narrow rounds** on A, B and C, as on a game too large to show at once:
 each agent sees about 12 KB of functions, the most stuck first; the rules
 spread its facts; a fresh agent sees the next 12 KB with the facts in force.
 Two chains a program. The control is an agent given the same functions as the second
-round with no facts, merged with round one's by hand of the scorer: what
+round with no facts, whose right accesses the scorer pools with round one's: what
 round two gets from seeing more code rather than from building on facts.
+
+### Added after scoring agreement on round one, before planting and the fresh draw
+
+The rule to test, chosen on round one's answers (so it needs other data to be
+measured on): **take a fact if every agent that answered apart makes it too, the
+code doesn't contradict it, and, for a struct's size and a global's type, the
+code speaks for it** (stride, step, allocation; accesses through it). Behaviour
+checks and "opens no new stuck place" stay, as before.
+
+*The fresh draw*: A, B, C built again with layout seed 2 and given to three new
+agents each. The rule's score there is the one that counts for bar 5; round
+one's is reported beside it. Sources are the same, only layouts and agents are new.
+
+*Evidence* was adjusted once, on round one's false alarms only: an unsigned
+comparison of a word is no evidence against a signed one, and evidence against
+a claim counts only if at least as many places speak against as for it.
+
+*Planting*: one right fact at a time, of agents 1 and 2, made wrong; the same
+kinds as `plant` has and more (widths, signs, another struct, a shifted field, a size).
+"No other sign" is as in `ir-loop.md`: the print changes, behaviour in 400
+runs doesn't, no more places are stuck. *Caught by agreement*: more of the other
+four contradict the fact than make it. *Caught by evidence*: the code
+contradicts the planted fact itself; a new contradiction elsewhere is counted apart.
