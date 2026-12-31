@@ -1,0 +1,40 @@
+# Fly from Fortree to Mauville: the map, taking off and landing.
+start = "fortree"
+before = ["flymap"]
+
+# A square at a time, three left and six down. Type 2 is a city to fly to.
+[[step]]
+keys = "left:4 wait:12 left:4 wait:12 left:4 wait:12 down:4 wait:12 down:4 wait:12 down:4 wait:12 down:4 wait:12 down:4 wait:12 down:4 wait:12"
+expect = ["sRegionMap->mapSecId == 9", "sRegionMap->mapSecType == 2"]
+
+# The Pokémon's banner crosses the screen.
+[[step]]
+keys = "a wait:120"
+expect = ["gTasks[4].func == Task_FlyOut", "gTasks[4].isActive == 1", "gSaveBlock1Ptr->location.mapNum == 4"]
+
+# The player jumps on the bird (state 6) and leaves with it (7).
+[[step]]
+keys = "wait:72"
+expect = ["gTasks[4].func == Task_FlyOut", "gTasks[4].data[0] == 6"]
+
+[[step]]
+keys = "wait:12"
+expect = ["gTasks[4].func == Task_FlyOut", "gTasks[4].data[0] == 7"]
+
+# The bird brings the player to Mauville, and flies on without them.
+[[step]]
+keys = "wait:72"
+expect = ["gTasks[6].func == Task_FlyIn", "gTasks[6].isActive == 1", "gSaveBlock1Ptr->location.mapNum == 2"]
+
+[[step]]
+keys = "wait:12"
+expect = ["gTasks[6].func == Task_FlyIn", "gTasks[6].isActive == 1"]
+
+[[step]]
+keys = "wait:160"
+expect = ["gTasks[6].isActive == 0", "gSaveBlock1Ptr->pos.y == 6"]
+
+# The player can walk again.
+[[step]]
+keys = "down:32 wait:20"
+expect = ["gSaveBlock1Ptr->pos.y > 6"]
