@@ -103,6 +103,10 @@ fn one(w: &World, facts: &Facts, o: &Old) -> Result<New, String> {
     if let Some(b) = o.bar {
         return Err(b.into());
     }
+    // Hand-written assembly passes registers C has no parameter for.
+    if o.source.is_empty() {
+        return Err("no C file: assembly, or a library's".into());
+    }
     if !w.funcs.contains_key(&o.key) {
         return Err("not a function here".into());
     }
@@ -837,9 +841,9 @@ fn outward(o: &Old, s: &Sig, r: &crate::print::Printer, name: &str, was: &str) -
     let _ = writeln!(
         t,
         "    let r = {};",
-        match o.regs && !was.is_empty() {
+        match o.regs {
             true => format!(
-                "crate::was_x_{:08x}(g, crate::Regs::call(sp, [{}]))",
+                "crate::{was}x_{:08x}(g, crate::Regs::call(sp, [{}]))",
                 o.key,
                 (0..4)
                     .map(|i| match i < s.params.len() {

@@ -246,6 +246,15 @@ pub fn read(
             own = Some((k, regs));
             regs_form = true;
         }
+        // It takes a saved register too, which C gives no meaning.
+        if own.is_none()
+            && line.contains(" from its caller, and this call")
+            && let Some(i) = line.find("panic!(\"0x")
+            && let Ok(k) = u32::from_str_radix(&line[i + 10..i + 18], 16)
+        {
+            own = Some((k, vec![]));
+            regs_form = true;
+        }
         // Its body is the form that takes every register.
         let (at, body) = match regs_form {
             true => {
