@@ -1,7 +1,8 @@
 //! `compare-lift --coverage`: how much of the game its cases run. Each
 //! named function's first frame is kept for every case, on the ROM's side.
 //! A function is *checked* if a case ran it in a frame before the first
-//! that differs or the lift's stop: after that the case shows nothing.
+//! that differs or wasn't compared (the lift stopped, or the ROM faulted):
+//! from there on the case shows nothing.
 //!
 //! A function counts by its entry, so one the game runs from a copy in RAM
 //! is missed, unless the names map has the copy's functions or a buffer
@@ -107,10 +108,10 @@ struct Tally {
 }
 
 impl Coverage {
-    /// Join a case that first went wrong in frame `failed`.
-    pub fn add(&mut self, case: &Ran, failed: Option<usize>) {
+    /// Join a case whose pictures matched in each frame before `unmatched`.
+    pub fn add(&mut self, case: &Ran, unmatched: usize) {
         for (&key, &first) in &case.0 {
-            *self.ran.entry(key).or_default() |= failed.is_none_or(|frame| first < frame);
+            *self.ran.entry(key).or_default() |= first < unmatched;
         }
     }
 
@@ -220,12 +221,12 @@ rom_sha1 = "00"
         let (small, late) = (0x0800_0201, 0x0800_0401);
         let failing = Ran(HashMap::from([(small, 4), (late, 5)]));
         let mut coverage = Coverage::default();
-        coverage.add(&failing, Some(5));
+        coverage.add(&failing, 5);
         assert_eq!(coverage.ran, HashMap::from([(small, true), (late, false)]));
         // A later failure doesn't take back what a case checked.
-        coverage.add(&failing, Some(1));
+        coverage.add(&failing, 1);
         assert_eq!(coverage.ran, HashMap::from([(small, true), (late, false)]));
-        coverage.add(&Ran(HashMap::from([(late, 900)])), None);
+        coverage.add(&Ran(HashMap::from([(late, 900)])), 901);
         assert_eq!(coverage.ran, HashMap::from([(small, true), (late, true)]));
     }
 
@@ -235,7 +236,7 @@ rom_sha1 = "00"
         let named = Named::new(&map, &HashSet::from([0x0800_0321]));
         let mut coverage = Coverage::default();
         let ran = Ran(HashMap::from([(0x0800_0201, 1), (0x0800_0401, 7)]));
-        coverage.add(&ran, Some(7));
+        coverage.add(&ran, 7);
         let report = coverage.report(&named, 3);
         let first = "coverage: 1 of 4 named functions checked (25.0%), 10 of 148 bytes";
         assert!(report.starts_with(first), "{report}");
