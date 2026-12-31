@@ -1101,6 +1101,7 @@ dependencies = [
  "analysis",
  "armv4t",
  "codegen",
+ "pret-score",
  "rayon",
  "runtime",
 ]

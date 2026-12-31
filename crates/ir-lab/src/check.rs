@@ -48,7 +48,7 @@ pub enum Bad {
 }
 
 pub const SP: u32 = 0x0300_7d00;
-const SENTINEL: u32 = 0x00ff_ff00;
+pub const SENTINEL: u32 = 0x00ff_ff00;
 const STEPS: usize = 60_000;
 
 /// What a run starts from, and what its calls do.
@@ -75,9 +75,9 @@ pub struct Checker<'a> {
 /// One side's calls so far.
 pub struct Trace {
     pub events: Vec<Event>,
-    skip: std::ops::Range<u32>,
+    pub skip: std::ops::Range<u32>,
     /// Memory's writes up to the last call.
-    from: usize,
+    pub from: usize,
 }
 
 impl Trace {

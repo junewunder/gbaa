@@ -10,13 +10,16 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
 
 pub struct Printer<'a> {
-    w: &'a World,
+    pub w: &'a World,
     p: &'a Prog,
     vars: Vec<String>,
     objs: Vec<String>,
     muts: HashSet<Var>,
     /// Labels something jumps to by name.
     labels: BTreeMap<usize, String>,
+    /// To be compiled: numbers for C's named values (whose type goes by
+    /// where they are), and each callee's form by its argument count.
+    compile: Option<&'a BTreeMap<u32, usize>>,
 }
 
 const KEYWORDS: [&str; 40] = [
@@ -62,6 +65,11 @@ fn single(s: &str) -> String {
         Some(x) => x.to_string(),
         None => s,
     }
+}
+
+/// Whether text ends in `as u32`, which a `<` can't follow.
+fn tail_cast(s: &str) -> bool {
+    s.rsplit_once(" as ").is_some_and(|x| x.1.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 /// What a value would be called by where it comes from.
@@ -118,7 +126,7 @@ fn called(w: &World, x: &X) -> Option<String> {
 
 impl<'a> Printer<'a> {
     pub fn new(w: &'a World, facts: &Facts, f: &Fun, p: &'a Prog) -> Printer<'a> {
-        let mut r = Printer { w, p, vars: vec![String::new(); p.vars.len()], objs: vec![String::new(); p.objs.len()], muts: HashSet::new(), labels: BTreeMap::new() };
+        let mut r = Printer { w, p, vars: vec![String::new(); p.vars.len()], objs: vec![String::new(); p.objs.len()], muts: HashSet::new(), labels: BTreeMap::new(), compile: None };
         r.name(facts, f);
         r.find_muts();
         r
@@ -370,7 +378,7 @@ impl<'a> Printer<'a> {
             return if c != 0 { "true".into() } else { "false".into() };
         }
         if let T::Ptr(_) = t {
-            return if c == 0 { "NULL".into() } else { format!("Ptr::at({c:#x})") };
+            return if c == 0 { "Ptr::NULL".into() } else { format!("Ptr::at({c:#x})") };
         }
         let c = if t.bits() < 32 && t.signed() { t.wrap(c) } else { c };
         if t.signed() && (c as i32) < 0 {
@@ -387,6 +395,9 @@ impl<'a> Printer<'a> {
 
     fn values(&self, m: Option<&BTreeMap<u32, String>>, x: &X) -> Option<String> {
         let K::Int(c) = x.k else { return None };
+        if self.compile.is_some() {
+            return None;
+        }
         m?.get(&c).cloned()
     }
 
@@ -451,8 +462,8 @@ impl<'a> Printer<'a> {
                 };
                 // `a as u32 << 2` doesn't parse.
                 let mut l = side(a, p);
-                if p == 7 && matches!(self.prec(a).1, 10) {
-                    l = format!("({})", self.x(a, 0));
+                if p == 7 && tail_cast(&l) {
+                    l = format!("({l})");
                 }
                 (format!("{l} {s} {}", side(b, p + 1)), p)
             }
@@ -471,10 +482,10 @@ impl<'a> Printer<'a> {
                 };
                 let ptr = |y: &X| if matches!(y.t, T::Ptr(_)) { self.ptr(y, 4) } else { self.x(y, 4) };
                 let mut l = ptr(a);
-                if s == "<" && matches!(self.prec(a).1, 4..=10) && l.contains(" as ") && !l.ends_with(')') {
+                if s == "<" && tail_cast(&l) {
                     l = format!("({l})");
                 }
-                let r = self.values(self.kind(a), b).unwrap_or_else(|| ptr(b));
+                let r = self.values(self.kind(a), b).unwrap_or_else(|| if matches!((&b.k, &b.t), (K::Int(0), T::Ptr(_))) { "NULL".into() } else { ptr(b) });
                 (format!("{l} {s} {r}"), 3)
             }
             K::And(a, b) => (format!("{} && {}", self.x(a, 2), self.x(b, 3)), 2),
@@ -487,20 +498,61 @@ impl<'a> Printer<'a> {
             K::Call(c, args) => {
                 let k = if let Callee::Fn(k) = c { Some(*k) } else { None };
                 let mut a = vec![];
+                // Two borrows of one thing in a call: as pointers.
+                let mut roots: BTreeMap<String, usize> = BTreeMap::new();
+                for x in args {
+                    let mut own = BTreeSet::new();
+                    walk(x, &mut |x| match &x.k {
+                        K::Read(p) | K::Addr(p) => {
+                            if let Root::Local(i) = p.root {
+                                own.insert(self.objs[i].clone());
+                            }
+                        }
+                        K::Var(v) if matches!(x.t, T::Ptr(_)) => {
+                            own.insert(self.vars[*v].clone());
+                        }
+                        _ => {}
+                    });
+                    for o in own {
+                        *roots.entry(o).or_default() += 1;
+                    }
+                }
+                let shared = roots.values().any(|n| *n > 1);
                 for (i, x) in args.iter().enumerate() {
                     let named = k.and_then(|k| self.values(self.w.names.typed.values_of_arg(k, i).filter(|_| self.w.typed), x));
                     a.push(named.unwrap_or_else(|| match (&x.k, &x.t) {
-                        (K::Addr(p), T::Ptr(_)) => self.addr(p, true),
+                        (K::Addr(p), T::Ptr(_)) => self.addr(p, !shared),
+                        (K::Int(0), T::Ptr(_)) => "NULL".into(),
+                        (K::Int(c), T::Ptr(t)) => format!("Ptr::<{}>::at({c:#x})", self.ty(t)),
+                        (K::Cast(y), T::Ptr(t)) => match y.t {
+                            T::Ptr(_) => format!("{}.cast::<{}>()", self.ptr(y, 12), self.ty(t)),
+                            T::U32 => format!("Ptr::<{}>::at({})", self.ty(t), self.x(y, 0)),
+                            _ => format!("Ptr::<{}>::at({} as u32)", self.ty(t), self.x(y, 10)),
+                        },
                         _ => self.x(x, 0),
                     }));
                 }
                 match c {
-                    Callee::Fn(k) => (format!("{}({})", self.w.name(*k).unwrap_or(format!("f_{k:08x}")), a.join(", ")), 12),
+                    Callee::Fn(k) => {
+                        let mut n = self.w.name(*k).unwrap_or(format!("f_{k:08x}"));
+                        if let Some(c) = self.compile {
+                            if *k == self.p.key {
+                                n = "again".into();
+                            }
+                            if c.get(k).is_some_and(|c| *c != a.len()) {
+                                n = format!("{n}_{}", a.len());
+                            }
+                        }
+                        (format!("{n}({})", a.join(", ")), 12)
+                    }
                     Callee::Ptr(p) => {
                         a.insert(0, self.x(p, 0));
                         (format!("call!({})", a.join(", ")), 12)
                     }
-                    Callee::Bios(n) => (format!("bios{n:#04x}({})", a.join(", ")), 12),
+                    Callee::Bios(n) => {
+                        a.insert(0, format!("{n:#x}"));
+                        (format!("bios!({})", a.join(", ")), 12)
+                    }
                 }
             }
         }
@@ -555,7 +607,7 @@ impl<'a> Printer<'a> {
         if let [Step::At(i, _)] = &p.steps[..]
             && let Root::Ptr(b) = &p.root
         {
-            return format!("{}.add({})", self.x(b, 12), self.index(i));
+            return format!("{}.add({})", self.x(b, 12), self.offset(i));
         }
         if p.steps.is_empty()
             && let Root::Global(a) = p.root
@@ -576,6 +628,13 @@ impl<'a> Printer<'a> {
 
     fn global(&self, a: u32) -> String {
         self.w.name(a).unwrap_or(format!("D_{a:08x}"))
+    }
+
+    fn offset(&self, x: &X) -> String {
+        match x.k {
+            K::Int(c) => format!("{}", c as i32),
+            _ => format!("{} as isize", self.x(x, 10)),
+        }
     }
 
     fn index(&self, x: &X) -> String {
@@ -614,7 +673,7 @@ impl<'a> Printer<'a> {
                     let _ = write!(s, "[{}]", self.index(x));
                 }
                 Step::At(x, _) => {
-                    let _ = write!(s, ".add({})", self.index(x));
+                    let _ = write!(s, ".add({})", self.offset(x));
                     if i + 1 == n {
                         s = format!("*{s}");
                     }
@@ -641,7 +700,8 @@ impl<'a> Printer<'a> {
                         list(b, inner, out);
                     }
                     S::Loop(l, a) | S::While(l, _, a) | S::For(l, _, _, _, a) => list(a, Some(*l), out),
-                    S::Block(_, a) => list(a, inner, out),
+                    // Nor out of a labelled block inside it.
+                    S::Block(_, a) => list(a, None, out),
                     S::Match(_, c, d) => {
                         c.iter().for_each(|c| list(&c.1, inner, out));
                         list(d, inner, out);
@@ -721,7 +781,7 @@ impl<'a> Printer<'a> {
             }
             S::Match(x, c, e) => {
                 let _ = writeln!(out, "{pad}match {} {{", self.x(x, 0));
-                let names = self.kind(x);
+                let names = self.kind(x).filter(|_| self.compile.is_none());
                 for (k, a) in c {
                     let k: Vec<String> = k.iter().map(|k| names.and_then(|n| n.get(k).cloned()).unwrap_or_else(|| self.int(*k, &x.t, false))).collect();
                     let _ = writeln!(out, "{pad}    {} => {{", k.join(" | "));
@@ -797,15 +857,20 @@ impl<'a> Printer<'a> {
     }
 }
 
-pub fn rust(w: &World, facts: &Facts, f: &Fun, p: &Prog) -> String {
+pub fn rust(w: &World, facts: &Facts, f: &Fun, p: &Prog, compile: Option<&BTreeMap<u32, usize>>) -> String {
     let mut r = Printer::new(w, facts, f, p);
+    r.compile = compile;
     r.find_labels();
     let mut s = String::new();
     let ps: Vec<String> = (0..p.nparams).map(|n| format!("{}{}: {}", if r.muts.contains(&n) { "mut " } else { "" }, r.vars[n], r.t(&p.vars[n].t))).collect();
     let ret = p.ret.as_ref().map(|t| format!(" -> {}", r.t(t))).unwrap_or_default();
     let _ = writeln!(s, "pub fn {}({}){ret} {{", p.name, ps.join(", "));
     for (i, o) in p.objs.iter().enumerate() {
-        let _ = writeln!(s, "    let mut {}: {} = uninit();", r.objs[i], r.ty(&o.2));
+        let _ = match compile {
+            // What was on the stack before, which the ARM code may read.
+            Some(_) => writeln!(s, "    let mut {}: {} = stale({:#x});", r.objs[i], r.ty(&o.2), crate::check::SP.wrapping_add(o.1 as u32)),
+            None => writeln!(s, "    let mut {}: {} = uninit();", r.objs[i], r.ty(&o.2)),
+        };
     }
     r.list(&p.body, 1, None, &mut s);
     // A last `return x;` is the value.

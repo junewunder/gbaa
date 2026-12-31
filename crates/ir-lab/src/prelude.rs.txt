@@ -1,0 +1,57 @@
+#![allow(warnings)]
+use std::ops::{Deref, DerefMut};
+/// A guest address of a `T`. The guest's memory is mapped at its own addresses.
+#[repr(transparent)]
+pub struct Ptr<T: ?Sized>(pub u32, std::marker::PhantomData<*const T>);
+impl<T: ?Sized> Clone for Ptr<T> { fn clone(&self) -> Self { *self } }
+impl<T: ?Sized> Copy for Ptr<T> {}
+impl<T> Ptr<T> {
+    pub const NULL: Ptr<T> = Ptr::at(0);
+    pub const fn at(a: u32) -> Ptr<T> { Ptr(a, std::marker::PhantomData) }
+    pub fn to(r: &mut T) -> Ptr<T> { let a = r as *mut T as usize; assert!(a >> 32 == 0); Ptr::at(a as u32) }
+    pub fn addr(self) -> u32 { self.0 }
+    pub fn cast<U>(self) -> Ptr<U> { Ptr::at(self.0) }
+    pub fn add(self, n: isize) -> Ptr<T> { Ptr::at(self.0.wrapping_add((n as u32).wrapping_mul(std::mem::size_of::<T>() as u32))) }
+}
+impl<T, const N: usize> Ptr<[T; N]> { pub fn first(self) -> Ptr<T> { Ptr::at(self.0) } }
+impl<T> Deref for Ptr<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*(self.0 as usize as *const T) } } }
+impl<T> DerefMut for Ptr<T> { fn deref_mut(&mut self) -> &mut T { unsafe { &mut *(self.0 as usize as *mut T) } } }
+impl<T> PartialEq for Ptr<T> { fn eq(&self, o: &Self) -> bool { self.0 == o.0 } }
+impl<T> PartialOrd for Ptr<T> { fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> { self.0.partial_cmp(&o.0) } }
+impl<T> From<&mut T> for Ptr<T> { fn from(r: &mut T) -> Self { Ptr::to(r) } }
+#[derive(Clone, Copy)] pub struct Null;
+pub const NULL: Null = Null;
+impl<T> From<Null> for Ptr<T> { fn from(_: Null) -> Self { Ptr::at(0) } }
+impl<T> PartialEq<Null> for Ptr<T> { fn eq(&self, _: &Null) -> bool { self.0 == 0 } }
+/// A value as a register holds it.
+pub trait Word { fn w(x: u32) -> Self; fn u(self) -> u32; }
+macro_rules! word { ($($t:ty),*) => { $(impl Word for $t { fn w(x: u32) -> Self { x as $t } fn u(self) -> u32 { self as i32 as u32 } })* } }
+word!(u8, u16, u32, i8, i16, i32);
+impl Word for bool { fn w(x: u32) -> Self { x != 0 } fn u(self) -> u32 { self as u32 } }
+impl Word for () { fn w(_: u32) -> Self {} fn u(self) -> u32 { 0 } }
+impl<T> Word for Ptr<T> { fn w(x: u32) -> Self { Ptr::at(x) } fn u(self) -> u32 { self.0 } }
+pub unsafe fn uninit<T>() -> T { std::mem::MaybeUninit::zeroed().assume_init() }
+pub unsafe fn stale<T>(at: u32) -> T { std::ptr::read_unaligned(at as usize as *const T) }
+pub fn mul_hi<T: MulHi>(a: T, b: T) -> T { a.mul_hi(b) }
+pub trait MulHi { fn mul_hi(self, b: Self) -> Self; }
+impl MulHi for u32 { fn mul_hi(self, b: u32) -> u32 { (self as u64 * b as u64 >> 32) as u32 } }
+impl MulHi for i32 { fn mul_hi(self, b: i32) -> i32 { (self as i64 * b as i64 >> 32) as i32 } }
+pub type Host = extern "C" fn(u32, *const u32, u32, *mut u32) -> u32;
+static mut HOST: Option<Host> = None;
+#[no_mangle] pub unsafe extern "C" fn set_host(h: Host) { HOST = Some(h); std::panic::set_hook(Box::new(|_| {})); }
+pub unsafe fn host(to: u32, a: &[u32]) -> u32 {
+    let mut stop = 0;
+    let r = HOST.unwrap()(to, a.as_ptr(), a.len() as u32, &mut stop);
+    if stop != 0 { std::panic::panic_any(0u32); }
+    r
+}
+#[macro_export] macro_rules! call { ($f:expr $(, $a:expr)*) => { $crate::host($f.u(), &[$($a.u()),*]) } }
+#[macro_export] macro_rules! bios { ($f:expr $(, $a:expr)*) => { $crate::host(0x10000000 | $f, &[$($a.u()),*]) } }
+#[macro_export] macro_rules! func { ($f:ident) => { $f::AT } }
+/// 0: returned, 1: the host stopped it, 2: it panicked.
+pub unsafe fn guard(r: *mut u32, f: impl FnOnce() -> u32) -> u32 {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(x) => { *r = x; 0 }
+        Err(e) => if e.is::<u32>() { 1 } else { 2 },
+    }
+}

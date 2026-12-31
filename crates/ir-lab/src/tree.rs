@@ -428,6 +428,10 @@ impl<'a> Maker<'a> {
         }
     }
 
+    pub fn datum(&self, c: u32) -> Option<(u32, Ty)> {
+        self.global_at(c)
+    }
+
     fn global_at(&self, c: u32) -> Option<(u32, Ty)> {
         let types = &self.w.names.typed;
         if let Some((&a, t)) = self.facts.globals.range(..=c).next_back()

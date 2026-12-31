@@ -238,3 +238,13 @@ impl World {
         Some(u32::from_le_bytes(self.rom.get(o..o + 4)?.try_into().ok()?))
     }
 }
+
+impl World {
+    /// Whether a block's instructions name r13.
+    pub fn touches_sp(&self, b: &codegen::func::GBlock) -> bool {
+        b.insns.iter().any(|(_, i)| {
+            let s = format!("{i:?}");
+            s.contains("R13") || s.contains("Sp") || s.contains("SP")
+        })
+    }
+}

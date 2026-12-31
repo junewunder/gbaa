@@ -1316,6 +1316,80 @@ pub fn finish(p: &mut Prog) {
     declare(p);
 }
 
+/// Whether the compiler can see `v` set before each read, as Rust asks of a
+/// `let v;`. `set`: whether it is on entry; `None` back: never comes out.
+fn surely(s: &[S], v: Var, mut set: bool, out: &mut BTreeMap<usize, bool>, bad: &mut bool) -> Option<bool> {
+    let read = |x: &X, set: bool, bad: &mut bool| *bad |= !set && reads(x, v);
+    for s in s {
+        match s {
+            S::Let(x, y) | S::Set(x, y) => {
+                read(y, set, bad);
+                set |= *x == v;
+            }
+            S::Do(x) => read(x, set, bad),
+            S::Store(p, x) => {
+                read(x, set, bad);
+                walk_place(p, &mut |x| *bad |= !set && x.k == K::Var(v));
+            }
+            S::Decl(_) => {}
+            S::If(c, a, b) => {
+                read(c, set, bad);
+                match (surely(a, v, set, out, bad), surely(b, v, set, out, bad)) {
+                    (None, None) => return None,
+                    (Some(x), None) | (None, Some(x)) => set = x,
+                    (Some(x), Some(y)) => set = x && y,
+                }
+            }
+            S::Loop(l, a) => {
+                surely(a, v, set, out, bad);
+                set = out.remove(l)?;
+            }
+            S::While(l, c, a) => {
+                read(c, set, bad);
+                surely(a, v, set, out, bad);
+                out.remove(l);
+            }
+            S::For(l, _, x, y, a) => {
+                read(x, set, bad);
+                read(y, set, bad);
+                surely(a, v, set, out, bad);
+                out.remove(l);
+            }
+            S::Match(x, c, d) => {
+                read(x, set, bad);
+                let mut all: Option<bool> = None;
+                for a in c.iter().map(|c| &c.1).chain([d]) {
+                    if let Some(x) = surely(a, v, set, out, bad) {
+                        all = Some(all.unwrap_or(true) && x);
+                    }
+                }
+                set = all?;
+            }
+            S::Block(l, a) => {
+                let x = surely(a, v, set, out, bad);
+                set = match (x, out.remove(l)) {
+                    (None, None) => return None,
+                    (Some(x), None) | (None, Some(x)) => x,
+                    (Some(x), Some(y)) => x && y,
+                };
+            }
+            S::Break(l) => {
+                let e = out.entry(*l).or_insert(true);
+                *e &= set;
+                return None;
+            }
+            S::Continue(_) | S::Stop => return None,
+            S::Return(x) => {
+                if let Some(x) = x {
+                    read(x, set, bad);
+                }
+                return None;
+            }
+        }
+    }
+    Some(set)
+}
+
 fn mentions(s: &S, v: Var) -> bool {
     let one = std::slice::from_ref(s);
     let mut r = sets(one, v) > 0;
@@ -1329,12 +1403,12 @@ fn mentions(s: &S, v: Var) -> bool {
 fn declare(p: &mut Prog) {
     for v in 0..p.vars.len() {
         if p.vars[v].param.is_none() {
-            place_let(&mut p.body, v);
+            place_let(&mut p.body, v, &p.vars[v].t.clone());
         }
     }
 }
 
-fn place_let(list: &mut Vec<S>, v: Var) {
+fn place_let(list: &mut Vec<S>, v: Var, t: &T) {
     let at: Vec<usize> = (0..list.len()).filter(|&i| mentions(&list[i], v)).collect();
     let Some(&first) = at.first() else { return };
     if let S::Set(x, y) = &list[first]
@@ -1365,10 +1439,13 @@ fn place_let(list: &mut Vec<S>, v: Var) {
             _ => None,
         };
         if let Some(a) = inner {
-            return place_let(a, v);
+            return place_let(a, v, t);
         }
     }
-    list.insert(first, S::Decl(v));
+    let mut bad = false;
+    surely(&list[first..], v, false, &mut BTreeMap::new(), &mut bad);
+    let s = if bad { S::Let(v, X { k: K::Int(0), t: t.clone() }) } else { S::Decl(v) };
+    list.insert(first, s);
 }
 
 /// Whether a list sets `v` before anything in it reads it.

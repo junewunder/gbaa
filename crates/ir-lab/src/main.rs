@@ -1,12 +1,16 @@
 //! `ir-lab`: the experiment's front end (docs/research/ir-loop.md).
 mod build;
 mod check;
+mod emit;
 mod frame;
 mod mem;
+mod native;
 mod print;
 mod run;
+mod score;
 mod shape;
 mod simp;
+mod stack;
 mod tree;
 mod value;
 mod world;
@@ -86,10 +90,11 @@ fn main() {
             let runs: usize = a[1].parse().unwrap();
             let base = base(&w);
             let ks: Vec<u32> = pick(&w, &a[2..]);
+            let base = std::sync::Mutex::new(base);
             let rs: Vec<(u32, Result<check::Verdict, String>)> = ks
                 .par_iter()
                 .map_init(
-                    || base.clone(),
+                    || base.lock().unwrap().clone(),
                     |m, &k| {
                         let r = lower(&w, &facts, k).and_then(|f| {
                             if a[0] == "check" {
@@ -129,11 +134,62 @@ fn main() {
             }
             std::fs::write(&a[1], facts.bits.iter().map(|(k, b)| format!("{k:x} {b:x}\n")).collect::<String>()).unwrap();
         }
+        // `score NAME...|all|sample N`, against out/lift-emerald.
+        "score" => {
+            use rayon::prelude::*;
+            let new: BTreeMap<String, String> = pick(&w, &a[1..])
+                .par_iter()
+                .filter_map(|&k| {
+                    let f = lower(&w, &facts, k).ok()?;
+                    let (p, _) = tree::program(&w, &f, &facts).ok()?;
+                    Some((w.name(k)?, print::rust(&w, &facts, &f, &p, None)))
+                })
+                .collect();
+            score::score(&new, std::path::Path::new("out/lift-emerald"), &std::path::Path::new(&home).join(".local/share/gbaa/src/pokeemerald"));
+        }
+        "stack" => {
+            use rayon::prelude::*;
+            let ks: Vec<u32> = w.funcs.keys().copied().collect();
+            let rs: Vec<_> = ks.par_iter().map(|&k| (k, std::panic::catch_unwind(|| lower(&w, &facts, k)).unwrap_or(Err("panicked".into())))).collect();
+            let c = stack::count(&w, &rs);
+            // Before: those whose own blocks touch r13.
+            let uses = w.funcs.values().filter(|f| f.blocks.values().any(|b| w.touches_sp(b))).count();
+            println!("{} functions, {uses} use r13 in the machine code", rs.len());
+            for (k, n) in &c.need {
+                println!("{n:6} {k}");
+            }
+            println!("{} objects, {} of guessed size", c.objects, c.guessed);
+            for (k, n) in &c.why {
+                println!("{n:6} {k}");
+            }
+            let mut e: Vec<_> = c.failed.iter().collect();
+            e.sort_by_key(|x| std::cmp::Reverse(x.1));
+            for (k, n) in e.iter().take(12) {
+                println!("{n:6} {k}");
+            }
+        }
+        // `rust RUNS NAME...|all|sample N`: the printed Rust, compiled and
+        // run beside the ARM code.
+        "rust" => {
+            use rayon::prelude::*;
+            let runs: usize = a[1].parse().unwrap();
+            let base = base(&w);
+            let ks = pick(&w, &a[2..]);
+            let ps: Vec<_> = ks
+                .par_iter()
+                .filter_map(|&k| {
+                    let f = lower(&w, &facts, k).ok()?;
+                    let (p, _) = tree::program(&w, &f, &facts).ok()?;
+                    Some((f, p))
+                })
+                .collect();
+            native::check(&w, &facts, &ps, base, runs);
+        }
         "print" => {
             for n in a[1..].iter().filter(|x| !x.starts_with("--")) {
                 let k = w.find(n).expect("name");
                 match lower(&w, &facts, k).and_then(|f| tree::program(&w, &f, &facts).map(|p| (f, p))) {
-                    Ok((f, (p, _))) => println!("{}", print::rust(&w, &facts, &f, &p)),
+                    Ok((f, (p, _))) => println!("{}", print::rust(&w, &facts, &f, &p, None)),
                     Err(e) => println!("{n}: {e}"),
                 }
             }

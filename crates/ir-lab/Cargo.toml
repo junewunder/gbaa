@@ -16,4 +16,5 @@ analysis = { path = "../analysis" }
 armv4t = { path = "../armv4t" }
 codegen = { path = "../codegen" }
 runtime = { path = "../runtime" }
+pret-score = { path = "../pret-score" }
 rayon = "1"

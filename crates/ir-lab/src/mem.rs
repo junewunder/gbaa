@@ -25,6 +25,8 @@ pub struct Mem {
     /// Loaded addresses since the last reset, if asked for.
     pub loads: Option<Vec<(u32, W)>>,
     pub salt: u32,
+    /// Something outside the regions was read or written.
+    pub strayed: std::cell::Cell<bool>,
 }
 
 impl Mem {
@@ -36,6 +38,7 @@ impl Mem {
             undo: vec![],
             loads: None,
             salt: 0,
+            strayed: Default::default(),
         }
     }
     fn at(a: u32) -> Option<(usize, usize)> {
@@ -56,8 +59,12 @@ impl Mem {
             return self.ram[i][o];
         }
         if (0x0800_0000..0x0a00_0000).contains(&a) {
-            return self.rom.get((a - 0x0800_0000) as usize).copied().unwrap_or(0);
+            return self.rom.get((a - 0x0800_0000) as usize).copied().unwrap_or_else(|| {
+                self.strayed.set(true);
+                0
+            });
         }
+        self.strayed.set(true);
         self.wild.get(&a).copied().unwrap_or_else(|| {
             // Something steady that isn't all zeros.
             ((a ^ self.salt).wrapping_mul(0x9e37_79b1) >> 27) as u8
@@ -66,6 +73,7 @@ impl Mem {
     pub fn put(&mut self, a: u32, v: u8) {
         let old = self.get(a);
         if (0x0800_0000..0x0a00_0000).contains(&a) {
+            self.strayed.set(true);
             return;
         }
         self.undo.push((a, old));
