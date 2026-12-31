@@ -1066,6 +1066,17 @@ fn write(
             t.replace_range(r, &x);
         }
     }
+    // A stub that refuses, as no caller names a saved register it reads: C
+    // gives that register no meaning, so any value does.
+    for k in take.iter().filter(|k| old[k].regs) {
+        let stub = format!("let _ = (g, sp, a); panic!(\"{k:#010x} takes ");
+        for t in files.values_mut() {
+            if let Some(i) = t.find(&stub) {
+                let end = i + t[i..].find('\n').unwrap();
+                t.replace_range(i..end, &format!("x_{k:08x}(g, Regs::call(sp, a)) }}"));
+            }
+        }
+    }
     let m = files.get_mut("main.rs").unwrap();
     let field = "pub struct Game {\n";
     assert!(m.contains(field));

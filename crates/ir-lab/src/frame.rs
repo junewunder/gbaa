@@ -251,9 +251,70 @@ pub fn resolve(
             .any(|b| (b.off..b.off + b.size as i32).contains(&o))
     };
 
+    // Where calls find what they take on the stack: the frame's lowest
+    // words, written and never read back but by a call. A call to a function
+    // reads its own (`build::call`); through a pointer, nothing says how
+    // many, so it takes the words written for it.
+    let mut read: BTreeMap<i32, (bool, bool)> = BTreeMap::new();
+    let taken: BTreeSet<V> = f
+        .live_blocks()
+        .flat_map(|b| &f.blocks[b].effs)
+        .filter_map(|&e| match &f.ops[e] {
+            Op::Call(To::Fn(_), a) => Some(a.iter().skip(4).copied()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let mut by_ptr = false;
+    for b in f.live_blocks() {
+        for &e in &f.blocks[b].effs {
+            match f.ops[e] {
+                Op::Call(To::Ptr(_), _) => by_ptr = true,
+                Op::Load(_, a) if let Op::Sp(o) = f.ops[a] => {
+                    let r = read.entry(o).or_default();
+                    if taken.contains(&e) {
+                        r.0 = true;
+                    } else {
+                        r.1 = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut passed: Vec<i32> = vec![];
+    if by_ptr && let Some(low) = acc.iter().map(|a| a.0).min() {
+        let mut o = low;
+        while o < saved
+            && !in_obj(o)
+            && acc.iter().any(|a| a.0 == o && a.2)
+            && !read.get(&o).is_some_and(|r| r.1)
+        {
+            passed.push(o);
+            o += 4;
+        }
+    }
+    let mut found: BTreeSet<i32> = BTreeSet::new();
+
     let mut j = Joins::new(f.blocks.len());
     for b in f.live_blocks().collect::<Vec<_>>() {
+        let mut fresh: BTreeMap<i32, V> = BTreeMap::new();
         for e in std::mem::take(&mut f.blocks[b].effs) {
+            if let Op::Store(_, a, x) = f.ops[e]
+                && let Op::Sp(o) = f.ops[a]
+            {
+                fresh.insert(o, x);
+            }
+            if let Op::Call(to, args) = &mut f.ops[e] {
+                if matches!(to, To::Ptr(_)) {
+                    for o in &passed {
+                        let Some(&x) = fresh.get(o) else { break };
+                        args.push(x);
+                        found.insert(*o);
+                    }
+                }
+                fresh.clear();
+            }
             match f.ops[e] {
                 Op::Load(wd, a) if matches!(f.ops[a], Op::Sp(o) if !in_obj(o)) => {
                     let Op::Sp(o) = f.ops[a] else { unreachable!() };
@@ -276,6 +337,12 @@ pub fn resolve(
                 _ => f.blocks[b].effs.push(e),
             }
         }
+    }
+    if passed
+        .iter()
+        .any(|o| !found.contains(o) && !read.get(o).is_some_and(|r| r.0))
+    {
+        return Err("a stack argument no call takes".into());
     }
     let n = f.sig.params.len();
     j.finish(f, &|o| {
