@@ -381,3 +381,21 @@ impl Doc {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stars_and_structs_that_hold_themselves() {
+        let (d, bad) = Doc::parse(
+            "struct A 12\n  0 struct A *next\n  4 struct B b\n  8 struct A *[2] two\nstruct B 4\n  0 struct A a\n",
+            &|_| None,
+        );
+        assert_eq!(d.structs["struct A"].1[0].1, "struct A *");
+        assert_eq!(d.structs["struct A"].1[0].2, "next");
+        assert_eq!(d.structs["struct A"].1.len(), 2);
+        assert_eq!(d.structs["struct B"].1.len(), 1);
+        assert_eq!(bad.len(), 1);
+    }
+}

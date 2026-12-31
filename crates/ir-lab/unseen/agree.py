@@ -83,8 +83,8 @@ def tally(p, me, others, ev):
     for k, l in p.true_levels.items():
         c["access", "of"] += 1
         # An access is known if the field and the struct's use there are taken.
-        c["access", "sure"] += any(("field", n, q) in sure and p.acc[k] == "right"
-                                   for n, o in me.lv.get(k, []) for q, t, *_ in me.doc.structs.get(n, (0, []))[1]
+        c["access", "sure"] += any(("field", n, q) + ((b[0],) if b else ()) in sure and p.acc[k] == "right"
+                                   for n, o in me.lv.get(k, []) for q, t, _, b in me.doc.structs.get(n, (0, []))[1]
                                    if q <= o < q + max(1, me.doc.size(t)))
         yes = sum(x[1].get(k) == "right" for x in vs)
         no = sum(x[1].get(k) == "wrong" for x in vs)
