@@ -529,7 +529,8 @@ const CASES: &str = "crates/play/cases";
 
 /// `gbaa compare-lift [ARGS]`: Emerald lifted through the cache into
 /// out/lift-emerald, then every playthrough case played on the lift and on
-/// the ROM, picture by picture (`gbaa-play compare-lift`, which takes ARGS).
+/// the ROM, comparing each frame's picture and sound (`gbaa-play
+/// compare-lift`, which takes ARGS).
 /// It fails when a passing case breaks or a known failure changes. 75 with
 /// no ROM or save, or too little RAM.
 pub fn compare_lift(repo: &Repo, args: &[OsString]) -> Done {

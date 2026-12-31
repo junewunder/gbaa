@@ -37,7 +37,8 @@ usage: gbaa-play COMMAND ...
   compare-lift [--base DIR | --bin PATH] [--jobs N] [--look] [--score]
                [--coverage] [CASE...]
                                play the cases of crates/play/cases/emerald on
-                               the lift and the ROM, and compare every picture,
+                               the lift and the ROM, and compare every picture
+                               and every sample of sound,
                                N cases at a time (default: what the cores and
                                the memory available allow);
                                --score prints only the last line, the count;

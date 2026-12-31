@@ -4,14 +4,25 @@
 use crate::expr::{Condition, Memory, Place, name_at};
 use codegen::names::SourceMap;
 use runtime::debug::{Access, Debugger, Watch};
-use runtime::platform::{Frame, HEIGHT, Platform, WIDTH};
+use runtime::platform::{AudioChunk, Frame, HEIGHT, Platform, WIDTH};
 use runtime::{Machine, Timing};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+/// The sound of a frame as `route-check --native` compares it: what the
+/// FIFOs gave (A, B) at each pop, and the PSG's samples (left, right).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sound {
+    pub fifo: Vec<(i8, i8)>,
+    pub psg: Vec<(i16, i16)>,
+}
 
 /// The front end: this frame's keys in, the last picture out.
 pub struct Pad {
     pub keys: u16,
     pub picture: Box<Frame>,
+    /// The sound since it was last taken, for a watcher that sets this and
+    /// takes it. Otherwise it is dropped.
+    pub sound: Option<Sound>,
 }
 
 impl Default for Pad {
@@ -22,6 +33,7 @@ impl Default for Pad {
                 .into_boxed_slice()
                 .try_into()
                 .expect("a frame's size"),
+            sound: None,
         }
     }
 }
@@ -33,6 +45,13 @@ impl Platform for Pad {
 
     fn keys(&mut self) -> u16 {
         self.keys
+    }
+
+    fn audio(&mut self, chunk: &AudioChunk<'_>) {
+        if let Some(sound) = &mut self.sound {
+            sound.fifo.extend_from_slice(chunk.fifo);
+            sound.psg.extend_from_slice(chunk.psg);
+        }
     }
 }
 
