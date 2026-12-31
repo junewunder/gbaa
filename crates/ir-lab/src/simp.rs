@@ -670,15 +670,6 @@ impl Rules<'_> {
                 }
             }
         }
-        // Two values equal in their low bits only.
-        if let (Op::Bits { v: x, lo: 0, n, signed: sx }, Op::Bits { v: y, lo: 0, n: n2, signed: sy }) =
-            (f.ops[a].clone(), f.ops[b].clone())
-            && n == n2 && sx != sy && matches!(r, Rel::Eq | Rel::Ne)
-        {
-            let x = f.add(Op::Bits { v: x, lo: 0, n, signed: false });
-            let y = f.add(Op::Bits { v: y, lo: 0, n, signed: false });
-            return Some(("compare", Op::Rel(r, x, y)));
-        }
         None
     }
 

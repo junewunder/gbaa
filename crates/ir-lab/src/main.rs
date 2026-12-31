@@ -227,7 +227,7 @@ fn main() {
             }
             println!("{} functions under {max} bytes", rs.len());
             for (r, ks) in by {
-                println!("{:6} {r} ({})", ks.len(), ks.iter().take(6).map(|&k| w.name(k).unwrap_or(format!("{k:#x}"))).collect::<Vec<_>>().join(", "));
+                println!("{:6} {r} ({})", ks.len(), ks.iter().take(if r == "CAN DIFFER" { 60 } else { 6 }).map(|&k| w.name(k).unwrap_or(format!("{k:#x}"))).collect::<Vec<_>>().join(", "));
             }
         }
         // `plant N RUNS`: that many functions, each with one mistake.
@@ -277,6 +277,7 @@ fn main() {
                 println!("{} {} {}", r.2, w.name(r.0).unwrap_or(format!("{:#x}", r.0)), r.1);
             }
         }
+        "lie" => lab::lie(&w, &facts, a[1].parse().unwrap(), a[2].parse().unwrap()),
         "loop" | "spots" | "dossier" => lab::main(w, facts, &a),
         "print" => {
             for n in a[1..].iter().filter(|x| !x.starts_with("--")) {

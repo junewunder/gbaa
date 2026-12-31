@@ -368,3 +368,152 @@ fn accept(w: &World, bits: &Facts, st0: &St, o0: &BTreeMap<u32, Out>, doc: Doc, 
     }
     (parse(&lines), dropped)
 }
+
+/// As [`wrong`], with inputs made from what was known before (`was`): a
+/// fact doesn't get to choose what it is tried on.
+fn wrong_as(was: &St, o0: &BTreeMap<u32, Out>, st: &St, ks: &[u32], runs: usize, base: &crate::mem::Mem) -> bool {
+    ks.iter().any(|&k| {
+        let mut m = base.clone();
+        let Ok((f, p)) = crate::lower(&st.w, &st.facts, k).and_then(|f| {
+            let p = tree::program(&st.w, &f, &st.facts)?.0;
+            Ok((f, p))
+        }) else {
+            return true;
+        };
+        check::check(&was.w, &o0[&k].f, &mut m, runs, 7, &mut |c, m, i| c.with(&f).of(&st.w).tree(m, i, &p)).wrong.is_some()
+    })
+}
+
+/// `lie N RUNS`: facts that are wrong, one at a time, on functions that
+/// agree; what the function and up to four callers then do.
+pub fn lie(w: &World, bits: &Facts, n: usize, runs: usize) {
+    use crate::value::{Op, To};
+    let st0 = St::new(w, bits, Doc::default());
+    let o0 = st0.out();
+    let mut callers: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for (k, o) in &o0 {
+        for op in &o.f.ops {
+            if let Op::Call(To::Fn(c), _) = op {
+                callers.entry(*c).or_default().insert(*k);
+            }
+        }
+    }
+    let ks: Vec<u32> = o0.keys().copied().collect();
+    let structs: Vec<&String> = w.names.types.iter().filter(|t| t.1.kind == "struct" && t.1.fields.len() > 3 && t.0.starts_with("struct ")).map(|t| t.0).collect();
+    let base = crate::base(w);
+    let mut r = check::Rng(77);
+    let mut by: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    let mut done = 0;
+    while done < n {
+        let k = r.one(&ks);
+        let f = &o0[&k].f;
+        let mut d = Doc::default();
+        let kind = r.below(6);
+        let say = match kind {
+            0 | 1 if !f.sig.params.is_empty() => {
+                let i = r.below(f.sig.params.len());
+                let p = &f.sig.params[i];
+                let ptr = p.ty.starts_with("struct ") && p.ty.ends_with('*');
+                if kind == 0 && ptr {
+                    d.params.insert((k, i), (p.name.clone(), format!("{} *", r.one(&structs))));
+                    "a parameter points to another struct"
+                } else {
+                    let t = match p.ty.as_str() {
+                        "u16" => ["u8", "s16"][r.below(2)],
+                        "s16" => ["u16", "s8"][r.below(2)],
+                        "u8" => ["s8", "u8"][0],
+                        "u32" | "s32" => ["u8", "u16"][r.below(2)],
+                        _ => continue,
+                    };
+                    d.params.insert((k, i), (p.name.clone(), t.into()));
+                    "a parameter's width or sign"
+                }
+            }
+            2 if f.sig.ret == 1 => {
+                let t = match f.sig.ret_ty.as_str() {
+                    "u16" | "u32" | "s32" => "u8",
+                    "s16" => "u16",
+                    "u8" => "s8",
+                    _ => continue,
+                };
+                d.rets.insert(k, t.into());
+                "a result's width or sign"
+            }
+            3 if !f.objs.is_empty() => {
+                let o = &f.objs[r.below(f.objs.len())];
+                if o.size < 8 {
+                    continue;
+                }
+                let s = o.size / 2 & !3;
+                d.locals.insert((k, o.off), (s, format!("u32[{}]", s / 4)));
+                "a stack object half its size"
+            }
+            4 => {
+                let live = f.live();
+                let vs: Vec<(usize, usize)> = f.ops.iter().enumerate().filter(|x| live[x.0]).filter_map(|(v, o)| if let Op::Call(To::Ptr(_), a) = o { (!a.is_empty()).then_some((v, a.len())) } else { None }).collect();
+                if vs.is_empty() {
+                    continue;
+                }
+                let (v, n) = r.one(&vs);
+                d.args.insert((k, v as u32), n - 1);
+                "a call's last argument left out"
+            }
+            5 => {
+                let live = f.live();
+                let vs: Vec<usize> = (0..f.ops.len()).filter(|&v| live[v] && matches!(f.ops[v], Op::Load(crate::value::W::W, _) | Op::Call(To::Fn(_), _))).collect();
+                if vs.is_empty() {
+                    continue;
+                }
+                d.values.insert((k, r.one(&vs)), format!("{} *", r.one(&structs)));
+                "a value points to a struct it doesn't"
+            }
+            _ => continue,
+        };
+        let st = St::new(w, bits, d);
+        let mut near: Vec<u32> = vec![k];
+        near.extend(callers.get(&k).into_iter().flatten().filter(|c| **c != k).take(4));
+        let changed: Vec<u32> = near
+            .iter()
+            .copied()
+            .filter(|c| {
+                let t = quiet(|| crate::lower(&st.w, &st.facts, *c)).and_then(|f| {
+                    let p = quiet(|| tree::program(&st.w, &f, &st.facts))?.0;
+                    quiet(|| Ok(print::rust(&st.w, &st.facts, &f, &p, None)))
+                });
+                o0.get(c).is_some_and(|o| t.as_deref() != Some(&o.text))
+            })
+            .collect();
+        if changed.is_empty() {
+            *by.entry(("0 changes no function's text", say)).or_default() += 1;
+            done += 1;
+            continue;
+        }
+        if !wrong(&st0, &changed, 400, &base).is_empty() {
+            continue;
+        }
+        let count = |st: &St| -> usize {
+            changed
+                .iter()
+                .filter_map(|&c| {
+                    let f = quiet(|| crate::lower(&st.w, &st.facts, c))?;
+                    let p = quiet(|| tree::program(&st.w, &f, &st.facts))?.0;
+                    Some(spots::of(&st.w, &st.facts, &f, &p).len())
+                })
+                .sum()
+        };
+        let how = if wrong_as(&st0, &o0, &st, &changed, runs, &base) {
+            "1 caught"
+        } else if wrong_as(&st0, &o0, &st, &changed, 2000, &base) {
+            "2 missed: more runs differ"
+        } else if count(&st) > count(&st0) {
+            "3 same behaviour, but opens stuck spots"
+        } else {
+            "4 same behaviour, no sign of it"
+        };
+        *by.entry((how, say)).or_default() += 1;
+        done += 1;
+    }
+    for ((a, b), n) in by {
+        println!("{n:5} {a}: {b}");
+    }
+}

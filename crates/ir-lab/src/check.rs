@@ -111,7 +111,11 @@ impl<'a> Checker<'a> {
 
     /// This checker, running another form of its function.
     pub fn with(&'a self, f: &'a Fun) -> Checker<'a> {
-        Checker { w: self.w, f, dict: vec![], hot: BTreeSet::new(), own: self.own.clone() }
+        Checker { w: self.w, f, dict: self.dict.clone(), hot: self.hot.clone(), own: self.own.clone() }
+    }
+
+    pub fn of(self, w: &'a World) -> Checker<'a> {
+        Checker { w, ..self }
     }
 
     fn is_own(&self, pc: u32) -> bool {

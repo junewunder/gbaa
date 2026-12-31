@@ -43,6 +43,8 @@ struct Side<'a> {
     free: &'a mut BTreeSet<String>,
     n: &'a mut usize,
     out: Vec<Path>,
+    /// Jump tables, whose words the solver is told.
+    tables: BTreeSet<u32>,
 }
 
 fn text(x: &X) -> Result<String, String> {
@@ -328,6 +330,18 @@ impl Side<'_> {
                     }
                 },
                 Term::Switch(v, cases, d) => {
+                    {
+                        let mut work = vec![v];
+                        while let Some(x) = work.pop() {
+                            if let Ok(X::C(c)) = self.get(x, &mut p)
+                                && c >> 25 == 4
+                            {
+                                self.tables.insert(c);
+                            } else if !matches!(self.f.ops[x], Op::Phi(_) | Op::Call(..)) {
+                                work.extend(self.f.ops[x].uses());
+                            }
+                        }
+                    }
                     let v = text(&self.get(v, &mut p)?)?;
                     for (k, t) in &cases {
                         let mut q = p.clone();
@@ -395,11 +409,13 @@ pub fn ask(w: &World, facts: &Facts, a: &Fun, b: &Fun) -> Result<String, String>
     }
     let (mut s, mut free, mut n) = (String::new(), BTreeSet::new(), 0);
     let mut paths = vec![];
+    let mut tables = BTreeSet::new();
     for f in [a, b] {
-        let mut side = Side { w, facts, f, s: &mut s, free: &mut free, n: &mut n, out: vec![] };
+        let mut side = Side { w, facts, f, s: &mut s, free: &mut free, n: &mut n, out: vec![], tables: BTreeSet::new() };
         let p = Path { guard: vec![], mem: "mem".into(), frame: HashMap::new(), env: HashMap::new(), calls: vec![], ret: vec![], leaves: vec![] };
         side.walk(p, 0, usize::MAX)?;
         paths.push(side.out);
+        tables.extend(side.tables);
     }
     let differ = |x: &X, y: &X| -> Result<Option<String>, String> {
         Ok(match (x, y) {
@@ -454,6 +470,17 @@ pub fn ask(w: &World, facts: &Facts, a: &Fun, b: &Fun) -> Result<String, String>
     }
     for v in &free {
         let _ = writeln!(head, "(declare-const {v} (_ BitVec 32))");
+    }
+    // ROM stays as it is.
+    let mems = head.matches("(Array ").count();
+    for m in (0..mems).map(|i| if i == 0 { "mem".to_string() } else { format!("m{}", i - 1) }) {
+        for t in &tables {
+            for a in *t..*t + 256 {
+                if let Some(&b) = w.rom.get((a - 0x0800_0000) as usize) {
+                    let _ = writeln!(head, "(assert (= (select {m} #x{a:08x}) #x{b:02x}))");
+                }
+            }
+        }
     }
     for i in 1..=at {
         let _ = writeln!(head, "(declare-const at{i} (_ BitVec 32))");
