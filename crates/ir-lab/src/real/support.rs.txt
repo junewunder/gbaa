@@ -89,7 +89,7 @@ fn nowhere(x: u32, n: usize) -> *mut u8 {
     assert!(n <= 4096);
     AT.with(|a| {
         let p = a.get();
-        unsafe { (*p)[..n.div_ceil(4)].fill(x); }
+        unsafe { std::slice::from_raw_parts_mut(p.cast::<u32>(), n.div_ceil(4)).fill(x); }
         p.cast()
     })
 }

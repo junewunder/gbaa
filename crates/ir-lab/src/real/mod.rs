@@ -331,13 +331,8 @@ fn build(w: &World, facts: &Facts, o: &Opts) {
             }
         }
     }
-    // Names a local can't have: a constant's in scope.
-    let taken: BTreeSet<String> = w
-        .names
-        .data
-        .keys()
-        .filter_map(|k| full.get(k).cloned())
-        .collect();
+    // Names a local can't have: a constant's in scope, or a function's.
+    let taken: BTreeSet<String> = full.values().cloned().collect();
     let used: BTreeSet<String> = full.values().cloned().collect();
     let name = |k: u32| {
         full.get(&k).cloned().unwrap_or_else(|| {
@@ -681,7 +676,15 @@ fn inward(
         false => format!("pub fn {}({}) -> {ret} {{\n", o.name, ps.join(", ")),
         true => {
             let l: Vec<String> = (0..o.params.len()).map(|i| format!("a{i}")).collect();
-            let r: Vec<String> = o.params.iter().map(|p| format!("s.r[{}]", p.0)).collect();
+            let r: Vec<String> = o
+                .params
+                .iter()
+                .map(|p| match p.1.as_str() {
+                    "[u32; 4]" => "[s.r[0], s.r[1], s.r[2], s.r[3]]".into(),
+                    t if t.starts_with("Ref<") => format!("Ref::new(s.r[{}])", p.0),
+                    _ => format!("s.r[{}]", p.0),
+                })
+                .collect();
             format!(
                 "pub fn x_{:08x}(g: &mut Game, s: Regs) -> {ret} {{\n    let (sp, {}) = (s.r[13], {});\n",
                 o.key,
@@ -839,7 +842,10 @@ fn outward(o: &Old, s: &Sig, r: &crate::print::Printer, name: &str, was: &str) -
                 "crate::was_x_{:08x}(g, crate::Regs::call(sp, [{}]))",
                 o.key,
                 (0..4)
-                    .map(|i| a.get(i + 2).map_or("0", |s| s))
+                    .map(|i| match i < s.params.len() {
+                        true => format!("a{i}.u()"),
+                        false => "0".into(),
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
