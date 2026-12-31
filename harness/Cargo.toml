@@ -19,8 +19,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
 # One commit for both: `gbaa update` moves them together.
-issue-reading = { git = "https://github.com/junewunder/wfactory", rev = "66ddaba8dc41c54377121066a049b0dca4f4d0de" }
-wf = { git = "https://github.com/junewunder/wfactory", rev = "66ddaba8dc41c54377121066a049b0dca4f4d0de" }
+issue-reading = { git = "https://github.com/junewunder/wfactory", rev = "f505dfd3455316e33b6f59b46e7efb8585fd9f0e" }
+wf = { git = "https://github.com/junewunder/wfactory", rev = "f505dfd3455316e33b6f59b46e7efb8585fd9f0e" }
 
 
 # wf fingerprints the running test binary when opening a fresh state database.

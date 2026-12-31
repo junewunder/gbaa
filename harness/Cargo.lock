@@ -117,8 +117,8 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "cache"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "jiff",
  "machines",
@@ -159,16 +159,16 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "change-notes"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
 name = "checked-out"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 
 [[package]]
 name = "clang-sys"
@@ -274,8 +274,8 @@ dependencies = [
 
 [[package]]
 name = "failures"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 
 [[package]]
 name = "fallible-iterator"
@@ -365,6 +365,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "git-places"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -385,8 +393,8 @@ dependencies = [
 
 [[package]]
 name = "harness-file"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "globset",
  "jiff",
@@ -432,8 +440,8 @@ dependencies = [
 
 [[package]]
 name = "instructions"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "anyhow",
  "globset",
@@ -451,8 +459,8 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "issue-reading"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "jiff",
  "lane",
@@ -522,8 +530,8 @@ dependencies = [
 
 [[package]]
 name = "jobs"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "jiff",
  "machines",
@@ -553,11 +561,12 @@ dependencies = [
 
 [[package]]
 name = "lane"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "cache",
  "failures",
+ "git-places",
  "globset",
  "jiff",
  "jobs",
@@ -649,8 +658,8 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "logdb"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "jiff",
  "os",
@@ -664,8 +673,8 @@ dependencies = [
 
 [[package]]
 name = "machines"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "strum",
 ]
@@ -715,8 +724,8 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "os"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "jiff",
  "libproc",
@@ -733,8 +742,8 @@ dependencies = [
 
 [[package]]
 name = "packages"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "globset",
  "os",
@@ -781,11 +790,12 @@ dependencies = [
 
 [[package]]
 name = "proof"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "anyhow",
  "clap",
+ "git-places",
  "globset",
  "os",
  "proc-macro2",
@@ -799,6 +809,8 @@ dependencies = [
  "syn 3.0.10",
  "tempfile",
  "tracing",
+ "unicode-ident",
+ "unicode-properties",
  "wait-timeout",
 ]
 
@@ -839,26 +851,13 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "ra-ap-rustc_lexer"
-version = "0.189.0"
+version = "0.186.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3cef9737e3e7114ce2d7471421f341b3009b63c8e365098dce694c950a75ef98"
+checksum = "6ce72655640ce0af6338422cb744cdb72454e21bb20275dcfd128024f848480a"
 dependencies = [
  "memchr",
- "ra-ap-rustc_unicode",
-]
-
-[[package]]
-name = "ra-ap-rustc_unicode"
-version = "0.189.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1637438de85505a805f65b1d22d79d595278a2a767025e71239971c1455327e1"
-dependencies = [
  "unicode-ident",
- "unicode-normalization",
  "unicode-properties",
- "unicode-script",
- "unicode-security",
- "unicode-width",
 ]
 
 [[package]]
@@ -892,8 +891,8 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "repo-checks"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "anyhow",
  "globset",
@@ -965,8 +964,8 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "secrets"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "regex",
  "serde_json",
@@ -1113,8 +1112,8 @@ dependencies = [
 
 [[package]]
 name = "store"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "jiff",
  "machines",
@@ -1218,12 +1217,6 @@ checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
 ]
-
-[[package]]
-name = "tinyvec"
-version = "1.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "toml"
@@ -1362,8 +1355,8 @@ dependencies = [
 
 [[package]]
 name = "tracker"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "jiff",
  "jobs",
@@ -1398,41 +1391,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
-name = "unicode-normalization"
-version = "0.1.26"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
-dependencies = [
- "tinyvec",
-]
-
-[[package]]
 name = "unicode-properties"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
-
-[[package]]
-name = "unicode-script"
-version = "0.5.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa04c955db05429d464c74d495c1ee677e1866e783a4c3747f9c0cef7756cabf"
-
-[[package]]
-name = "unicode-security"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a23f3d0a5f302dbfdc8c5303c943c325e67cb478611bf1f44fb4c1520c64eb7"
-dependencies = [
- "unicode-normalization",
- "unicode-script",
-]
-
-[[package]]
-name = "unicode-width"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "utf8parse"
@@ -1524,8 +1486,8 @@ dependencies = [
 
 [[package]]
 name = "wf"
-version = "0.1.0"
-source = "git+https://github.com/junewunder/wfactory?rev=66ddaba8dc41c54377121066a049b0dca4f4d0de#66ddaba8dc41c54377121066a049b0dca4f4d0de"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
 dependencies = [
  "anyhow",
  "cache",
@@ -1533,6 +1495,7 @@ dependencies = [
  "checked-out",
  "clap",
  "failures",
+ "git-places",
  "globset",
  "harness-file",
  "instructions",
