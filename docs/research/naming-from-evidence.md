@@ -65,7 +65,7 @@ A missed bar is reported, not moved.
 ## Verdict
 
 **Names are good enough to use, and the reason isn't the one we expected.**
-Given 40 neighbouring functions at once, Opus 5.6 names 78-100% of them
+Given 40 neighbouring functions at once, Opus 5.6 names 78-97% of them
 usefully with no evidence but the code, and few names mislead. The text, the
 anchors, callers and types each add little on top. What does the work is
 **seeing the neighbours**: the same model given one function at a time drops
