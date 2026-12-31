@@ -219,7 +219,7 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
                     )
                 })
                 .collect();
-            r.sort_by(|a, b| b.0.cmp(&a.0));
+            r.sort_by_key(|a| std::cmp::Reverse(a.0));
             for (n, k, s) in r.iter().take(30) {
                 println!(
                     "{n:5} {:3} {s} {:?}",
@@ -599,7 +599,7 @@ pub fn lie(w: &World, bits: &Facts, n: usize, runs: usize) {
                 if o.size < 8 {
                     continue;
                 }
-                let s = o.size / 2 & !3;
+                let s = (o.size / 2) & !3;
                 d.locals.insert((k, o.off), (s, format!("u32[{}]", s / 4)));
                 "a stack object half its size"
             }

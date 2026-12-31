@@ -164,7 +164,7 @@ unsafe fn push(m: &Mem, from: usize, win: &[(u32, u32, u32)]) {
 }
 
 extern "C" fn host(to: u32, a: *const u32, n: u32, stop: *mut u32) -> u32 {
-    let x = unsafe { (*(&raw mut CTX)).as_mut().unwrap() };
+    let x = unsafe { CTX.as_mut().unwrap() };
     let mut args = unsafe { std::slice::from_raw_parts(a, n as usize) }.to_vec();
     let c = unsafe { &*x.c };
     let k = x.t.events.len();
@@ -266,7 +266,7 @@ fn one(
                 win: vec![],
                 bad: None,
             };
-            unsafe { *(&raw mut CTX) = Some(ctx) };
+            unsafe { CTX = Some(ctx) };
             let mut j = Job {
                 f: entry,
                 params: i.params.clone(),
@@ -281,7 +281,7 @@ fn one(
                 );
                 pthread_join(t, std::ptr::null_mut());
             }
-            let x = unsafe { (*(&raw mut CTX)).take().unwrap() };
+            let x = unsafe { CTX.take().unwrap() };
             match j.how {
                 0 => {
                     unsafe { pull(base, &x.win) };

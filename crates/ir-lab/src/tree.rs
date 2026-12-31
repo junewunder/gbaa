@@ -310,7 +310,7 @@ impl<'a> Maker<'a> {
                 && let Some(t) = self.pointee(&self.param_ty(*k, *n))
             {
                 let s = types.size(&t);
-                if s > 0 && o.size % s == 0 {
+                if s > 0 && o.size.is_multiple_of(s) {
                     best = Some(if o.size == s {
                         t
                     } else {
@@ -703,12 +703,11 @@ impl<'a> Maker<'a> {
         }
         if s.c > 0 && s.c < 1 << 32 {
             let c = s.c as u32;
-            if let Some((a, t)) = self.global_at(c) {
-                if let Some(p) =
+            if let Some((a, t)) = self.global_at(c)
+                && let Some(p) =
                     self.path(Root::Global(a), &t, (c - a) as i64, s.terms.clone(), want)
-                {
-                    return Some(p);
-                }
+            {
+                return Some(p);
             }
             // `gTable[i - 1]`: the constant is before the table.
             if !s.terms.is_empty() {
@@ -1061,13 +1060,13 @@ impl<'a> Maker<'a> {
             ) = self.f.ops[v]
         {
             let (x, y) = (self.leaf(a, t), self.leaf(b, t));
-            if let (Some(x), Some(y)) = (x, y) {
-                if !(matches!(x.k, K::Int(_)) && matches!(y.k, K::Int(_))) {
-                    return X {
-                        k: K::Bin(o, Box::new(x), Box::new(y)),
-                        t: t.clone(),
-                    };
-                }
+            if let (Some(x), Some(y)) = (x, y)
+                && !(matches!(x.k, K::Int(_)) && matches!(y.k, K::Int(_)))
+            {
+                return X {
+                    k: K::Bin(o, Box::new(x), Box::new(y)),
+                    t: t.clone(),
+                };
             }
         }
         if !self.var.contains_key(&v)
@@ -1433,7 +1432,8 @@ impl<'a> Maker<'a> {
                 t => T::Ptr(t),
             };
         }
-        let t = match &self.f.ops[v] {
+
+        match &self.f.ops[v] {
             Op::Phi(_) => {
                 let m = self.maybe[v];
                 let mut seen = vec![];
@@ -1452,8 +1452,7 @@ impl<'a> Maker<'a> {
                 }
             }
             _ => self.whole(v).t,
-        };
-        t
+        }
     }
 
     /// Whether something compares or shifts `v` as signed.

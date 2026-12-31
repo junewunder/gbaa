@@ -31,7 +31,7 @@ fn int(bits: u32) -> &'static str {
     match bits {
         1 => "bool",
         ..=8 => "u8",
-        ..=16 => "u16",
+        9..=16 => "u16",
         _ => "u32",
     }
 }
@@ -112,7 +112,7 @@ struct Names {
 
 pub fn module(w: &World, facts: &Facts, f: &Fun, p: &Prog) -> (String, BTreeSet<String>) {
     let mut n = Names::default();
-    let mut place = |p: &Place, n: &mut Names| {
+    let place = |p: &Place, n: &mut Names| {
         if let Root::Global(a) = p.root {
             n.data.insert(a);
         }
@@ -123,7 +123,7 @@ pub fn module(w: &World, facts: &Facts, f: &Fun, p: &Prog) -> (String, BTreeSet<
             named(w, t, &mut n.types);
         }
     }
-    let mut each = |x: &X, n: &mut Names| {
+    let each = |x: &X, n: &mut Names| {
         ty(w, &x.t, n);
         match &x.k {
             K::Read(p) | K::Addr(p) => place(p, n),

@@ -291,7 +291,7 @@ impl<'a> Printer<'a> {
                 }
             }
         });
-        let mut fresh = |want: String, used: &mut HashSet<String>| -> String {
+        let fresh = |want: String, used: &mut HashSet<String>| -> String {
             let want = safe(&want);
             if used.insert(want.clone()) {
                 return want;
@@ -996,12 +996,11 @@ impl<'a> Printer<'a> {
             S::For(l, v, a, b, s) => {
                 let _ = writeln!(
                     out,
-                    "{pad}{}for {} in {}..{}{} {{",
+                    "{pad}{}for {} in {}..{} {{",
                     label(l),
                     self.vars[*v],
                     self.x(a, 4),
-                    self.x(b, 4),
-                    if matches!(b.k, K::Int(_)) { "" } else { "" }
+                    self.x(b, 4)
                 );
                 self.list(s, d + 1, Some(*l), out);
                 writeln!(out, "{pad}}}")

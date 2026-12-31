@@ -427,9 +427,8 @@ impl<'a> Checker<'a> {
             *x = 0x5a5a_0000 + k as u32;
         }
         let n = self.w.sigs.get(&to).map_or(4, |s| s.params.len());
-        for k in 0..n.min(4).min(args.len()) {
-            cpu.r[k] = args[k];
-        }
+        let regs = n.min(4).min(args.len());
+        cpu.r[..regs].copy_from_slice(&args[..regs]);
         // Below both sides' frames, so that both run it at one place.
         let _ = sp;
         let low = SP - 0x600;

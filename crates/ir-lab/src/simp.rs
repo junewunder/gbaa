@@ -70,7 +70,7 @@ pub fn maybe_bits(f: &Fun, narrow: &dyn Fn(&Fun, V) -> u32) -> Vec<u32> {
             // A counter that grows a bit a round goes to its limit at once.
             if x != m[v] {
                 if round > 36 && matches!(f.ops[v], Op::Phi(_)) {
-                    x = !0 & narrow(f, v);
+                    x = narrow(f, v);
                 }
                 if x != m[v] {
                     m[v] = x;
@@ -135,8 +135,20 @@ pub fn eval_bin(o: Bin, a: u32, b: u32) -> Option<u32> {
         Bin::Xor => a ^ b,
         // As the ARM's shifts by a register: the low byte, 32 and over
         // shifts everything out.
-        Bin::Shl => (b & 0xff < 32).then(|| a << (b & 0xff)).unwrap_or(0),
-        Bin::Shr => (b & 0xff < 32).then(|| a >> (b & 0xff)).unwrap_or(0),
+        Bin::Shl => {
+            if b & 0xff < 32 {
+                a << (b & 0xff)
+            } else {
+                0
+            }
+        }
+        Bin::Shr => {
+            if b & 0xff < 32 {
+                a >> (b & 0xff)
+            } else {
+                0
+            }
+        }
         Bin::Sar => ((a as i32) >> (b & 0xff).min(31)) as u32,
         Bin::Ror => a.rotate_right(b & 31),
         Bin::SDiv if b != 0 => (a as i32).wrapping_div(b as i32) as u32,
@@ -178,12 +190,12 @@ impl Rules<'_> {
                 if !live[v] {
                     continue;
                 }
-                if let Some((rule, op)) = self.step(f, &m, v) {
-                    if f.ops[v] != op {
-                        f.ops[v] = op;
-                        *f.fired.entry(rule).or_default() += 1;
-                        changed = true;
-                    }
+                if let Some((rule, op)) = self.step(f, &m, v)
+                    && f.ops[v] != op
+                {
+                    f.ops[v] = op;
+                    *f.fired.entry(rule).or_default() += 1;
+                    changed = true;
                 }
             }
             f.resolve();
@@ -427,7 +439,7 @@ impl Rules<'_> {
                 }
                 _ => {}
             },
-            Op::Over(a, b, c) => {
+            Op::Over(_a, b, c) => {
                 if f.konst(c) == Some(1) {
                     let y = self.unnot(f, b);
                     if f.konst(y) == Some(0) {
@@ -638,31 +650,31 @@ impl Rules<'_> {
                         ));
                     }
                 }
-                if let Some(c) = f.konst(b).filter(|_| matches!(o, And)) {
-                    if c >> lo & mask(n) == mask(n) {
-                        return Some((
-                            "mask with no effect",
-                            Op::Bits {
-                                v: a,
-                                lo,
-                                n,
-                                signed,
-                            },
-                        ));
-                    }
+                if let Some(c) = f.konst(b).filter(|_| matches!(o, And))
+                    && c >> lo & mask(n) == mask(n)
+                {
+                    return Some((
+                        "mask with no effect",
+                        Op::Bits {
+                            v: a,
+                            lo,
+                            n,
+                            signed,
+                        },
+                    ));
                 }
-                if let Some(c) = f.konst(b).filter(|_| matches!(o, Or | Xor)) {
-                    if c >> lo & mask(n) == 0 {
-                        return Some((
-                            "bits it doesn't touch",
-                            Op::Bits {
-                                v: a,
-                                lo,
-                                n,
-                                signed,
-                            },
-                        ));
-                    }
+                if let Some(c) = f.konst(b).filter(|_| matches!(o, Or | Xor))
+                    && c >> lo & mask(n) == 0
+                {
+                    return Some((
+                        "bits it doesn't touch",
+                        Op::Bits {
+                            v: a,
+                            lo,
+                            n,
+                            signed,
+                        },
+                    ));
                 }
             }
             // ((y << k) + C) >> k is y + (C >> k).
@@ -881,20 +893,19 @@ impl Rules<'_> {
                 for k in [24u8, 16] {
                     // `<= 0x00ffffff`-style bounds round down.
                     let low = c & mask(k);
-                    if low == 0 && r == Rel::Ult || low == 0 || low == mask(k) && r == Rel::Ule {
-                        if let Some(y) = self.unshift(f, a, k)
-                            && !matches!(f.ops[a], Op::Const(_))
-                            && shifted(f, a, k)
-                        {
-                            let x = f.add(Op::Bits {
-                                v: y,
-                                lo: 0,
-                                n: 32 - k,
-                                signed: false,
-                            });
-                            let d = f.add(Op::Const(c >> k));
-                            return Some(("compare of shifted values", Op::Rel(r, x, d)));
-                        }
+                    if (low == 0 && r == Rel::Ult || low == 0 || low == mask(k) && r == Rel::Ule)
+                        && let Some(y) = self.unshift(f, a, k)
+                        && !matches!(f.ops[a], Op::Const(_))
+                        && shifted(f, a, k)
+                    {
+                        let x = f.add(Op::Bits {
+                            v: y,
+                            lo: 0,
+                            n: 32 - k,
+                            signed: false,
+                        });
+                        let d = f.add(Op::Const(c >> k));
+                        return Some(("compare of shifted values", Op::Rel(r, x, d)));
                     }
                 }
             }
@@ -1383,7 +1394,6 @@ impl Rules<'_> {
                 }
                 f.blocks[b].term = Term::Switch(v, cases, Some(out));
                 *f.fired.entry("switch's range check").or_default() += 1;
-                changed = true;
                 f.clean();
                 return true;
             }

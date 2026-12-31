@@ -1,4 +1,14 @@
 //! `ir-lab`: the experiment's front end (docs/research/ir-loop.md).
+// A prototype, to be read once and thrown away or rewritten.
+#![allow(
+    dead_code,
+    static_mut_refs,
+    clippy::type_complexity,
+    clippy::needless_range_loop,
+    clippy::enum_variant_names,
+    clippy::wrong_self_convention
+)]
+
 mod build;
 mod check;
 mod edit;
@@ -122,7 +132,7 @@ fn main() {
         }
         // A mGBA state's memory, as the checks' base: `base STATE OUT`.
         "base" => {
-            let mut m = runtime::Machine::new(w.rom, runtime::platform::Headless::default());
+            let mut m = runtime::Machine::new(w.rom, runtime::platform::Headless);
             m.load_mgba_state(&std::fs::read(&a[1]).unwrap()).unwrap();
             let mut out = vec![];
             for (s, n) in mem::REGIONS {

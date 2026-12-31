@@ -1199,10 +1199,7 @@ fn has_continue(s: &[S], l: usize) -> bool {
 fn first_holds(before: &[S], c: &X) -> bool {
     let mut c = c.clone();
     subst(&mut c, &|v| start_of(before, v));
-    match (&c.k, c.t) {
-        (K::Int(1), T::Bool) => true,
-        _ => false,
-    }
+    matches!((&c.k, c.t), (K::Int(1), T::Bool))
 }
 
 fn start_of(before: &[S], v: Var) -> Option<X> {
