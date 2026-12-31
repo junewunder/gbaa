@@ -3,6 +3,7 @@
 //! addresses and the stock pictures depend on the build.
 mod build;
 pub mod compare;
+mod coverage;
 mod runner;
 
 use crate::{

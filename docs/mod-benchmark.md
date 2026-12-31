@@ -197,6 +197,16 @@ in red. `side-N.png` shows the first differing frame N and `peak-K.png`
 the largest difference in stretch K. `native.log` holds native diagnostics.
 `--look` adds `route.png` with the ROM at the end of each step.
 
+`--coverage` prints, before the count, how much of the game the cases
+check: the functions of the names map that ran on the ROM's side, out of
+all of them, the same for each pret source file, and the 100 largest left.
+A function is checked if some case ran it before the frame where that case
+first differs or the lift stops. That says only that the pictures matched
+while it ran, not that each of its branches did. With named cases it counts
+those alone. The file table is where to look for a new case, but a case
+can't reach link play from one machine's save, nor code the game no longer
+uses.
+
 ## Running it
 
 - One model for both sides, three tries for each mod and side: 90 sessions.

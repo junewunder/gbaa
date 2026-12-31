@@ -5,6 +5,7 @@
 use super::{
     Value,
     build::{self, Failed},
+    coverage::{Coverage, Named, Ran},
     edit,
     runner::{self, Runner},
 };
@@ -18,7 +19,7 @@ use native_record::stop::{Stop, Why};
 use runtime::platform::{Frame, HEIGHT, WIDTH};
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -357,10 +358,17 @@ impl Report {
     }
 }
 
-// SourceMap deliberately skips [missed], where omitted entries are named.
+// SourceMap deliberately skips [missed], where omitted entries are named,
+// and which functions are only an asm label.
 #[derive(Deserialize)]
 struct Extra {
     missed: HashMap<String, Missed>,
+    functions: HashMap<String, Function>,
+}
+#[derive(Deserialize)]
+struct Function {
+    #[serde(default)]
+    label: bool,
 }
 #[derive(Deserialize)]
 struct Missed {
@@ -369,25 +377,29 @@ struct Missed {
 struct Names {
     map: SourceMap,
     missed: HashMap<u32, String>,
+    labels: HashSet<u32>,
 }
 impl Names {
     fn load(entry: &GameEntry) -> Result<Self, String> {
         let text =
             fs::read_to_string(entry.names().ok_or("no names")?).map_err(|e| e.to_string())?;
         let extra: Extra = toml::from_str(&text).map_err(|e| e.to_string())?;
+        let key = |addr: &str| u32::from_str_radix(addr.trim_start_matches("0x"), 16).ok();
         let missed = extra
             .missed
             .into_iter()
-            .filter_map(|(addr, m)| {
-                Some((
-                    u32::from_str_radix(addr.trim_start_matches("0x"), 16).ok()?,
-                    m.name,
-                ))
-            })
+            .filter_map(|(addr, m)| Some((key(&addr)?, m.name)))
+            .collect();
+        let labels = extra
+            .functions
+            .iter()
+            .filter(|(_, f)| f.label)
+            .filter_map(|(addr, _)| key(addr))
             .collect();
         Ok(Self {
             map: crate::map_of(entry)?,
             missed,
+            labels,
         })
     }
     fn name(&self, key: u32) -> String {
@@ -446,9 +458,20 @@ struct Pair<'a> {
     rom: Runner,
     lift: Option<Runner>,
     report: Report,
+    /// The functions the ROM ran, if coverage was asked for.
+    ran: Option<(&'a Named<'a>, Ran)>,
 }
 
 impl Pair<'_> {
+    /// The ROM's next frame.
+    fn rom_frame(&mut self, keys: u16) -> Result<(), String> {
+        let (Some((named, ran)), Runner::C(g)) = (&mut self.ran, &mut self.rom) else {
+            return self.rom.play(&[keys]);
+        };
+        g.platform.keys = keys;
+        ran.frame(g, named, self.report.frame);
+        g.fault.as_ref().map_or(Ok(()), |f| Err(f.to_string()))
+    }
     fn frame(&mut self, keys: Option<u16>) -> Result<(), String> {
         self.report.frame += 1;
         let n = self.report.frame;
@@ -459,7 +482,7 @@ impl Pair<'_> {
                 unreachable!()
             };
             g.bus.io.set_keys(k);
-            self.rom.play(&[k])?;
+            self.rom_frame(k)?;
             if let Some(lift) = &mut self.lift
                 && let Err(e) = lift.play(&[k])
             {
@@ -468,7 +491,7 @@ impl Pair<'_> {
                 self.report.stopped(n, stop);
             }
         } else {
-            self.rom.play(&[0])?;
+            self.rom_frame(0)?;
         }
         if let Some(lift) = &self.lift {
             self.report
@@ -664,9 +687,20 @@ struct Bench<'a> {
     look: bool,
 }
 
+/// How one case went.
+struct Outcome {
+    /// What it prints.
+    text: String,
+    verdict: Verdict,
+    /// The functions it ran, if asked for.
+    ran: Option<Ran>,
+    /// The first frame that differs, or the lift's stop.
+    failed: Option<usize>,
+}
+
 impl Bench<'_> {
-    /// Run one case: what it prints, and its verdict.
-    fn case(&self, route: &Route) -> Result<(String, Verdict), String> {
+    /// Run one case, noting which functions it runs if given their names.
+    fn case(&self, route: &Route, named: Option<&Named>) -> Result<Outcome, String> {
         let id = &route.name;
         let mut report = Report::default();
         report.say(id);
@@ -694,6 +728,7 @@ impl Bench<'_> {
             rom: Runner::C(g),
             lift,
             report,
+            ran: named.map(|named| (named, Ran::default())),
         };
         let result = pair.run(&start, self.suite, route, self.look);
         pair.report.finish_stretch(&pair.dir)?;
@@ -720,7 +755,12 @@ impl Bench<'_> {
             r.stop.as_ref().map_or("-".into(), |s| s.frame.to_string())
         );
         r.say(&line);
-        Ok((std::mem::take(&mut r.text), verdict))
+        Ok(Outcome {
+            text: std::mem::take(&mut r.text),
+            verdict,
+            failed: r.first.or(r.stop.as_ref().map(|s| s.frame)),
+            ran: pair.ran.map(|(_, ran)| ran),
+        })
     }
 }
 
@@ -731,12 +771,14 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut base = None;
     let mut look = false;
     let mut quiet = false;
+    let mut coverage = None;
     let mut jobs = None;
     let mut only = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--look" => look = true,
             "--score" => quiet = true,
+            "--coverage" => coverage = Some(Coverage::default()),
             "--jobs" => {
                 let n = args.next().and_then(|n| n.parse().ok());
                 jobs = Some(
@@ -804,22 +846,31 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         spins,
         look,
     };
+    let named = coverage
+        .is_some()
+        .then(|| Named::new(&bench.names.map, &bench.names.labels));
     let mut score = Score::default();
     let mut unexpected = Vec::new();
     in_order(
         jobs,
         &cases,
-        |route| Ok((route.name.clone(), bench.case(route)?)),
-        |(name, (text, verdict))| {
-            score.add(&verdict);
-            if let Verdict::Unexpected(why) = &verdict {
+        |route| Ok((route.name.clone(), bench.case(route, named.as_ref())?)),
+        |(name, outcome)| {
+            score.add(&outcome.verdict);
+            if let (Some(all), Some(ran)) = (&mut coverage, &outcome.ran) {
+                all.add(ran, outcome.failed);
+            }
+            if let Verdict::Unexpected(why) = &outcome.verdict {
                 unexpected.push(format!("FAIL {name}: {why}"));
             }
             if !quiet {
-                print!("{text}");
+                print!("{}", outcome.text);
             }
         },
     )?;
+    if let (Some(all), Some(named)) = (&coverage, &named) {
+        println!("{}", all.report(named, bench.names.missed.len()));
+    }
     // Again at the end: the factory shows a session a check's last lines.
     if !quiet {
         for line in &unexpected {

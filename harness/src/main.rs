@@ -442,7 +442,7 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
                         .help("Do nothing unless a case differs from the merge-base with origin/main")
                         .action(ArgAction::SetTrue),
                 )
-                .arg(passed_on("gbaa-play compare-lift's arguments: --score, --jobs N, --look, CASE…")),
+                .arg(passed_on("gbaa-play compare-lift's arguments: --score, --coverage, --jobs N, --look, CASE…")),
             |matches, hand| {
                 let repo = repo(hand)?;
                 if matches.get_flag("if-cases-changed") {
