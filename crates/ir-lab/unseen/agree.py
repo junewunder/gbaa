@@ -66,12 +66,26 @@ def tally(p, me, others, ev):
         x = verdict(ev, k)
         for q in (b, f"{kind} {b}", f"ev {x}", f"{b} ev {x}", f"{kind} ev {x}", f"no {min(no, 2)}"):
             c[q, v] += 1
-        if b == "all":
+        # The rule: all alike, not contradicted, sizes and globals shown.
+        ok = b == "all" and x != "against" and (x == "for" or kind not in ("size", "global"))
+        c["rule " + ("takes" if ok else "leaves"), v] += 1
+        c[f"rule takes {kind}" if ok else f"rule leaves {kind}", v] += 1
+        c["one agent", v] += 1
+        c["one agent, not contradicted", v] += x != "against"
+        c["flagged by votes", v] += no > yes
+        c["flagged by the code", v] += x == "against"
+        c["flagged by either", v] += no > yes or x == "against"
+        c["claims", v] += 1
+        if ok:
             sure.add(k)
         if v == "wrong":
             me.shared[k] = b, x
     for k, l in p.true_levels.items():
         c["access", "of"] += 1
+        # An access is known if the field and the struct's use there are taken.
+        c["access", "sure"] += any(("field", n, q) in sure and p.acc[k] == "right"
+                                   for n, o in me.lv.get(k, []) for q, t, *_ in me.doc.structs.get(n, (0, []))[1]
+                                   if q <= o < q + max(1, me.doc.size(t)))
         yes = sum(x[1].get(k) == "right" for x in vs)
         no = sum(x[1].get(k) == "wrong" for x in vs)
         if p.acc[k] != "none":
@@ -110,24 +124,29 @@ if __name__ == "__main__":
     tot = collections.defaultdict(collections.Counter)
     for n in ps:
         p, ags = load(root, rnd, n)
-        for size in (2, 3, 4, 5):
+        ns = range(2, len(ags) + 1)
+        for size in ns:
             for s in itertools.combinations(ags, size):
                 for a in s:
                     c = tally(p, a, [b for b in s if b is not a], a.ev)
                     tot[size].update(c)
-                    if size == 5:
+                    if size == len(ags):
                         tot[n].update(c)
         if "-v" in sys.argv:
             bad = collections.Counter((k, *v) for a in ags for k, v in a.shared.items())
             for (k, b, x), i in sorted(bad.items(), key=lambda x: -x[1]):
                 print(n, k, b, "evidence", x, "x", i)
     B = ("all", "most", "split", "alone")
-    for t in (2, 3, 4, 5, *ps):
+    for t in (*ns, *ps):
         c = tot[t]
         print(f"== {t}" + (" agents" if isinstance(t, int) else ""))
         show(c, "", *B)
         show(c, "", *("access " + b for b in B))
-        print(f"  alike in all and right: accesses {pct(c['access all', 'right'], c['access', 'of'])}  fields {pct(c['fields', 'sure'], c['fields', 'of'])}  params {pct(c['params', 'sure'], c['params', 'of'])}")
-        if t == 5:
+        print(f"  alike in all and right: accesses {pct(c['access all', 'right'], c['access', 'of'])}; the rule takes right: accesses {pct(c['access', 'sure'], c['access', 'of'])}  fields {pct(c['fields', 'sure'], c['fields', 'of'])}  params {pct(c['params', 'sure'], c['params', 'of'])}")
+        show(c, "", "one agent", "one agent, not contradicted", "rule takes", "rule leaves")
+        for v in ("right", "wrong"):
+            print(f"  {v} claims flagged: votes {pct(c['flagged by votes', v], c['claims', v])} code {pct(c['flagged by the code', v], c['claims', v])} either {pct(c['flagged by either', v], c['claims', v])} of {c['claims', v]}")
+        if t == max(ns):
+            show(c, "", *(f"rule takes {k}" for k in KINDS))
             show(c, "", *(f"{k} {b}" for k in KINDS for b in B))
             show(c, "", *(f"ev {x}" for x in ("for", "silent", "against")), *(f"{b} ev {x}" for b in B for x in ("for", "silent", "against")), *(f"{k} ev {x}" for k in KINDS for x in ("for", "silent", "against")))
