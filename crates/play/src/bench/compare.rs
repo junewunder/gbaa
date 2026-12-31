@@ -324,6 +324,13 @@ impl Report {
         first
     }
 
+    /// The first frame whose picture wasn't seen to match: it differs, or
+    /// it was never compared, as the lift stopped, the ROM faulted or the
+    /// case ended. Frames are compared from 1 on with none left out.
+    fn unmatched(&self) -> usize {
+        self.first.unwrap_or(self.compared + 1)
+    }
+
     fn compare(&mut self, dir: &Path, lift: &Frame, rom: &Frame) -> Result<(), String> {
         let diff = difference(lift, rom);
         let first = self.count(diff.is_some());
@@ -694,8 +701,8 @@ struct Outcome {
     verdict: Verdict,
     /// The functions it ran, if asked for.
     ran: Option<Ran>,
-    /// The first frame that differs, or the lift's stop.
-    failed: Option<usize>,
+    /// [`Report::unmatched`].
+    unmatched: usize,
 }
 
 impl Bench<'_> {
@@ -758,7 +765,7 @@ impl Bench<'_> {
         Ok(Outcome {
             text: std::mem::take(&mut r.text),
             verdict,
-            failed: r.first.or(r.stop.as_ref().map(|s| s.frame)),
+            unmatched: r.unmatched(),
             ran: pair.ran.map(|(_, ran)| ran),
         })
     }
@@ -858,7 +865,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         |(name, outcome)| {
             score.add(&outcome.verdict);
             if let (Some(all), Some(ran)) = (&mut coverage, &outcome.ran) {
-                all.add(ran, outcome.failed);
+                all.add(ran, outcome.unmatched);
             }
             if let Verdict::Unexpected(why) = &outcome.verdict {
                 unexpected.push(format!("FAIL {name}: {why}"));
@@ -915,6 +922,23 @@ mod tests {
         assert_eq!(report.first, Some(2));
         assert_eq!(report.mismatches, 3);
         assert_eq!(report.stretches, 2);
+    }
+
+    #[test]
+    fn only_compared_frames_that_match_are_matched() {
+        let mut report = Report::default();
+        assert_eq!(report.unmatched(), 1);
+        for frame in 1..=3 {
+            report.frame = frame;
+            report.count(false);
+        }
+        // The ROM faults in frame 4, before the pictures are compared.
+        report.frame = 4;
+        assert_eq!(report.unmatched(), 4);
+        report.count(true);
+        report.frame = 5;
+        report.count(false);
+        assert_eq!(report.unmatched(), 4);
     }
 
     const MARK: &str = r#"
