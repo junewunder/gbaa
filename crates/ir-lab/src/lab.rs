@@ -446,7 +446,7 @@ pub fn main(w: World, bits: Facts, a: &[String]) {
 
 /// The facts that hold: a function that agreed and no longer does drops
 /// the facts to blame.
-fn accept(
+pub fn accept(
     w: &World,
     bits: &Facts,
     st0: &St,
@@ -508,7 +508,7 @@ fn accept(
 
 /// As [`wrong`], with inputs made from what was known before (`was`): a
 /// fact doesn't get to choose what it is tried on.
-fn wrong_as(
+pub fn wrong_as(
     was: &St,
     o0: &BTreeMap<u32, Out>,
     st: &St,

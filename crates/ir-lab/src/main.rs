@@ -29,6 +29,7 @@ mod shape;
 mod simp;
 mod spots;
 mod stack;
+mod trace;
 mod tree;
 mod value;
 mod world;
@@ -417,6 +418,8 @@ fn main() {
                 );
             }
         }
+        "trace" => trace::main(&w, &facts, &std::fs::read_to_string(&a[1]).unwrap()),
+        "ask" => trace::ask(&w, &facts, &a[1], a[2].parse().unwrap(), &a[3]),
         "lie" => lab::lie(&w, &facts, a[1].parse().unwrap(), a[2].parse().unwrap()),
         "loop" | "spots" | "dossier" => lab::main(w, facts, &a),
         "print" => {
