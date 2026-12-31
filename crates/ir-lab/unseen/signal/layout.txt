@@ -1,0 +1,69 @@
+struct Aspect
+  u8 lamp
+  u8|u16 blink
+  s16|s8 since
+
+struct Track
+  struct Track * next[2]
+  struct Consist * occupier
+  u16|u8 length
+  u8 set
+  s8|s16 grade
+  struct Lever * points
+  struct Signal * guard
+  ? u16|u32 plate
+
+struct Signal
+  struct Aspect aspect
+  struct Track * covers
+  struct Signal * ahead
+  u8 fixed_red
+  u32|u16 passed
+
+struct Lever
+  u8 pulled
+  u8|u16 locks
+  struct Track * moves
+  s16|s32 travel
+
+struct Wagon
+  struct Wagon * coupled
+  u16|u32 load
+  u8 kind
+  s16|s8 brake
+
+struct Consist
+  struct Wagon * first
+  struct Track * on
+  s32|s16 speed
+  s32|u16|s16 along
+  u8 crew
+  u16|u8 late
+  void (*drive)(struct Consist *c)
+  struct Consist * link
+  ? u8 livery
+
+struct Route
+  struct Lever * levers[2|3]
+  u8 want[2|3]
+  struct Signal * clears
+  struct Route * bars
+  u8 held
+
+struct Timer
+  u32 when
+  void (*fire)(void *who)
+  void * who
+  u16|u8 tag
+
+struct Arena
+  u8 * base
+  u32|u16 used
+  u32|u16 size
+  u8 fails
+
+struct Book
+  s16|s32 score
+  u16|u32 arrivals
+  u8 worst
+  struct Consist * worst_one

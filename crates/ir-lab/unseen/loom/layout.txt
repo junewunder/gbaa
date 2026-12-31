@@ -1,0 +1,73 @@
+struct Yarn
+  u16|u8 hue
+  u16|s16|u32 left
+  u8|s8 twist
+  ? u16 lot
+
+struct Shuttle
+  struct Yarn * yarn
+  s16|s8 lane
+  s8|s16 way
+  u8 snagged
+  u32|u16 passes
+
+struct Heddle fixed
+  u32 lift : 5
+  u32 hold : 3
+  u32 wear : 11
+  u32 parity : 1
+  u32 due : 12
+
+struct Step
+  u8 op
+  s8|s16 arg
+  u16|u8 count
+  const struct Step * jump
+  ? u8 note_s
+
+struct Motif
+  const struct Step * code
+  struct Motif * chain
+  u32|u16 key
+  u8 wide
+  u16|u8 uses
+
+struct Weaver
+  const struct Step * pc
+  const struct Step * back[2|3|4]
+  u8 depth
+  u16|u8 loop
+  s16|s32 cursor
+  u8 fault
+  struct Shuttle shuttles[2|3]
+  u8 chosen
+  struct Motif * motif
+
+struct Order
+  struct Motif * wanted
+  u16|u32 yards
+  s16|s32 pay
+  u8 rush
+  struct Order * later
+  void (*done)(struct Order *o, s32 got)
+
+struct Bolt
+  u16 cells[24|32]
+  u16|u8 used
+  s32|s16 grade
+  struct Order * owner
+
+struct Mill
+  struct Weaver weavers[2|3]
+  struct Order * book
+  struct Bolt * out
+  s32 till
+  u16|u32 shifts
+  u8 broken
+  struct Heddle heddles[8]
+  u8 threads[4][8]
+
+struct Fault
+  u8 code
+  u8|u16 weaver
+  u32 when

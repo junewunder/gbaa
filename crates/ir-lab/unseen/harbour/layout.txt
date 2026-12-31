@@ -1,0 +1,61 @@
+# Structs are listed after those they hold by value.
+struct Tide
+  s16|s8|s32 level
+  s8|s16 slope
+  u16|u8 hour
+  ? u8|u16 spare_t
+
+struct Cargo
+  struct Cargo * under
+  u16|u8|u32 mass
+  u8 kind
+  s16|s32 worth
+  ? u32|u8 tag_c
+
+struct Pilot
+  u8 rank
+  u16|u32 paid
+  struct Vessel * aboard
+  s8|s16 mood
+  ? u16 badge
+
+struct Vessel
+  s32|s16 px
+  s32|s16 py
+  s8|s16 drift
+  u8 draught
+  struct Cargo * hold
+  struct Pilot * pilot
+  void|s32 (*steer)(struct Vessel *v, struct Tide *t)
+  u16|u8 fuel
+  u8 state
+  struct Vessel * astern
+  ? u32|u16 hull_no
+
+struct Berth
+  struct Vessel * moored
+  u8 depth
+  u16|u32 dues
+  struct Tide local
+  s16 lines[3|4|6]
+  ? u8 lamp
+
+struct Crane
+  struct Berth * at
+  struct Cargo * hook
+  s16|s32 swing
+  u8|u16 busy
+  u16 lifted[4|5]
+
+struct Port
+  struct Berth berths[5|6]
+  struct Vessel * queue
+  s32 purse
+  u16|u8 waiting
+  struct Crane cranes[2|3]
+  u8 closed
+
+struct Ledger
+  u16|u32 day
+  s32 net
+  u8 cause
