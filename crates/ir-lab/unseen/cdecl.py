@@ -4,7 +4,8 @@ import re, tomllib
 INT = {"u8": (1, 0), "s8": (1, 1), "u16": (2, 0), "s16": (2, 1), "u32": (4, 0), "s32": (4, 1),
        "int": (4, 1), "unsigned int": (4, 0), "unsigned": (4, 0), "short": (2, 1),
        "unsigned short": (2, 0), "char": (1, 0), "unsigned char": (1, 0), "signed char": (1, 1),
-       "long": (4, 1), "unsigned long": (4, 0), "vu16": (2, 0), "vu8": (1, 0), "vu32": (4, 0)}
+       "long": (4, 1), "unsigned long": (4, 0), "vu16": (2, 0), "vu8": (1, 0), "vu32": (4, 0),
+       "short unsigned int": (2, 0), "short int": (2, 1), "long unsigned int": (4, 0), "long int": (4, 1)}
 
 
 def ctype(t):

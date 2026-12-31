@@ -68,7 +68,7 @@ def match(pred, truth, pa, ta):
     to, used = {}, set()
     near = lambda p: abs(pred.structs.get(p[0], (0,))[0] - truth.structs.get(p[1], (0,))[0])
     for (n, m), _ in sorted(votes.items(), key=lambda v: (-v[1], near(v[0]), v[0])):
-        if n not in to and m not in used:
+        if n not in to and m not in used and m in truth.structs:
             to[n] = m
             used.add(m)
     return to
