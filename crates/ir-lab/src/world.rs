@@ -12,8 +12,12 @@ pub struct World {
     pub rom: &'static [u8],
     pub ctx: &'static Ctx<'static>,
     pub names: &'static SourceMap,
-    pub funcs: BTreeMap<u32, Func>,
-    pub sums: Summaries,
+    /// Every name the game has, for the command line only.
+    pub alias: &'static SourceMap,
+    pub base: &'static [String],
+    pub fn_names: BTreeMap<u32, String>,
+    pub funcs: &'static BTreeMap<u32, Func>,
+    pub sums: &'static Summaries,
     pub sigs: BTreeMap<u32, Sig>,
     /// Use the names file's types and prototypes.
     pub typed: bool,
@@ -147,29 +151,93 @@ impl World {
         Some(Sig { name, params, ret: r, ret_ty: rt, proto: true })
     }
 
-    pub fn load(rom_path: &str, names_path: Option<&str>, typed: bool) -> World {
+    /// `typed`: with the names file's types and prototypes; else only what
+    /// a library's own code gives away (its division routines).
+    pub fn load(rom_path: &str, names_path: &str, typed: bool) -> World {
         let rom: &'static [u8] = Box::leak(std::fs::read(rom_path).expect("rom").into_boxed_slice());
         let disc: &'static Discovery = Box::leak(Box::new(analysis::discovery::discover(rom.to_vec())));
         let ctx: &'static Ctx = Box::leak(Box::new(Ctx::new(rom, disc).with_library()));
-        let paths: Vec<&str> = names_path.into_iter().collect();
-        let names: &'static SourceMap =
-            Box::leak(Box::new(SourceMap::load(&codegen::names::sha1_hex(rom), &paths).expect("names")));
+        let sha = codegen::names::sha1_hex(rom);
+        let alias: &'static SourceMap = Box::leak(Box::new(SourceMap::load(&sha, &[names_path]).expect("names")));
+        let mut text = std::fs::read_to_string(names_path).unwrap();
+        if !typed {
+            text = format!("[map]\nrom_sha1 = \"{sha}\"\nformat = 1\n[functions]\n");
+            for (k, i) in &alias.functions {
+                if matches!(i.name.as_str(), "__divsi3" | "__udivsi3" | "__modsi3" | "__umodsi3") {
+                    text.push_str(&format!("0x{k:08x} = {{ name = \"{}\" }}\n", i.name));
+                }
+            }
+        }
         let fs: Vec<Func> = ctx.entries.par_iter().map(|&e| build_func(ctx, e)).collect();
         let sums = summarize(ctx, &fs);
         let funcs: BTreeMap<u32, Func> = fs.into_iter().map(|f| (f.entry, f)).collect();
-        let mut w = World { rom, ctx, names, funcs, sums, sigs: BTreeMap::new(), typed, bits: BTreeMap::new() };
-        for &k in w.funcs.keys() {
-            w.sigs.insert(k, w.sig_for(k));
+        let mut w = World {
+            rom,
+            ctx,
+            names: alias,
+            alias,
+            base: Box::leak(vec![text].into_boxed_slice()),
+            fn_names: BTreeMap::new(),
+            funcs: Box::leak(Box::new(funcs)),
+            sums: Box::leak(Box::new(sums)),
+            sigs: BTreeMap::new(),
+            typed: true,
+            bits: BTreeMap::new(),
+        };
+        if !typed {
+            w.names = w.map(None);
         }
-        if !typed || w.sigs.values().any(|s| !s.proto) {
-            w.stack_params();
+        w.sign();
+        w
+    }
+
+    fn map(&self, extra: Option<&str>) -> &'static SourceMap {
+        let sha = codegen::names::sha1_hex(self.rom);
+        let mut t: Vec<&str> = self.base.iter().map(String::as_str).collect();
+        t.extend(extra);
+        Box::leak(Box::new(SourceMap::from_texts(&sha, &t).unwrap_or_else(|e| panic!("facts: {e}"))))
+    }
+
+    fn sign(&mut self) {
+        for &k in self.funcs.keys() {
+            self.sigs.insert(k, self.sig_for(k));
+        }
+        if self.sigs.values().any(|s| !s.proto) {
+            self.stack_params();
+        }
+    }
+
+    /// This world with someone's facts in it.
+    pub fn with(&self, d: &crate::facts::Doc) -> World {
+        let mut w = World { sigs: BTreeMap::new(), bits: self.bits.clone(), fn_names: d.funcs.clone(), ..*self };
+        if !d.structs.is_empty() || !d.globals.is_empty() {
+            w.names = w.map(Some(&d.toml(&codegen::names::sha1_hex(self.rom))));
+        }
+        w.sigs = self.sigs.clone();
+        for (k, n) in &d.funcs {
+            if let Some(s) = w.sigs.get_mut(k) {
+                s.name = n.clone();
+            }
+        }
+        for ((k, n), (name, t)) in &d.params {
+            if let Some(p) = w.sigs.get_mut(k).and_then(|s| s.params.get_mut(*n)) {
+                *p = Par { name: name.clone(), ty: t.clone() };
+            }
+        }
+        for (k, t) in &d.rets {
+            if let Some(s) = w.sigs.get_mut(k) {
+                s.ret_ty = t.clone();
+                if t == "void" {
+                    s.ret = 0;
+                }
+            }
         }
         w
     }
 
     pub fn name(&self, k: u32) -> Option<String> {
-        if !self.typed {
-            return None;
+        if let Some(n) = self.fn_names.get(&k) {
+            return Some(n.clone());
         }
         self.names
             .functions
@@ -224,12 +292,12 @@ impl World {
     }
 
     pub fn find(&self, name: &str) -> Option<u32> {
-        if let Some(h) = name.strip_prefix("0x") {
+        if let Some(h) = name.strip_prefix("0x").or_else(|| name.strip_prefix("f_")) {
             return u32::from_str_radix(h, 16).ok();
         }
-        match self.names.resolve(name) {
+        match self.alias.resolve(name) {
             Some((Kind::Func, k)) => Some(k),
-            _ => None,
+            _ => self.fn_names.iter().find(|x| x.1 == name).map(|x| *x.0),
         }
     }
 

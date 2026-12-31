@@ -188,6 +188,12 @@ pub struct Facts {
     pub names: BTreeMap<(u32, V), String>,
     /// The bits a function's result can have, where that is known.
     pub bits: BTreeMap<u32, u32>,
+    /// Blocks to copy to each place that jumps to them.
+    pub splits: BTreeMap<u32, Vec<usize>>,
+    /// What a value is instead.
+    pub rewrites: BTreeMap<(u32, V), String>,
+    /// How many arguments a call through this field or global passes.
+    pub slot_args: BTreeMap<String, usize>,
 }
 
 impl Facts {
@@ -224,6 +230,8 @@ pub struct Maker<'a> {
     pub raw: std::cell::Cell<usize>,
     /// The value being made: its own variable doesn't hold it yet.
     making: std::cell::Cell<Option<V>>,
+    /// A value the tree has no form for.
+    unsaid: std::cell::RefCell<Option<String>>,
 }
 
 const DEEP: u32 = 1 << 20;
@@ -241,6 +249,7 @@ impl<'a> Maker<'a> {
             obj_ty: vec![],
             raw: Default::default(),
             making: Default::default(),
+            unsaid: Default::default(),
         };
         m.obj_ty = (0..f.objs.len()).map(|i| m.object(i)).collect();
         m
@@ -256,7 +265,7 @@ impl<'a> Maker<'a> {
         types.pointee(c)
     }
 
-    fn param_ty(&self, k: u32, n: usize) -> String {
+    pub fn param_ty(&self, k: u32, n: usize) -> String {
         if let Some(t) = self.facts.params.get(&(k, n)) {
             return t.clone();
         }
@@ -426,6 +435,106 @@ impl<'a> Maker<'a> {
             }
             _ => None,
         }
+    }
+
+    /// Whether a function's result has no type but its width.
+    pub fn plain_ret(&self, k: u32) -> bool {
+        !self.facts.rets.contains_key(&k) && self.ret_ty(k) == "u32"
+    }
+
+    /// The struct and offset of a plain word at address `a`.
+    pub fn word_field(&self, a: V) -> Option<(String, u32)> {
+        let p = self.place(a, Some((W::W, None)))?;
+        if p.ty != Ty::U32 {
+            return None;
+        }
+        let Some(Step::Field(_, o)) = p.steps.last() else { return None };
+        // The struct that has it: the path without its last step.
+        let mut t = match &p.root {
+            Root::Global(c) => self.global_at(*c)?.1,
+            Root::Ptr(x) => match &x.t {
+                T::Ptr(t) => t.clone(),
+                _ => return None,
+            },
+            Root::Local(i) => self.obj_ty[*i].clone(),
+            Root::Raw(_) => return None,
+        };
+        for s in &p.steps[..p.steps.len() - 1] {
+            t = match (s, t) {
+                (Step::Idx(..), Ty::Array(e, _)) => *e,
+                (Step::At(..), t) => t,
+                (Step::Field(n, _), Ty::Named(s)) => self.w.names.typed.fields_of(&s)?.1.iter().find(|f| f.0 == n)?.2.clone(),
+                _ => return None,
+            };
+        }
+        match t {
+            Ty::Named(n) => Some((n, *o)),
+            _ => None,
+        }
+    }
+
+    /// Whether an access prints as a field, an element or a variable.
+    pub fn typed_access(&self, e: V, w: W, a: V, live: &[bool]) -> bool {
+        if self.place(a, Some((w, None))).is_some() {
+            return true;
+        }
+        match self.f.ops[e] {
+            Op::Store(_, _, x) => self.bit_store(w, a, x).is_some(),
+            _ => {
+                let wide = [W::H, W::W].iter().any(|&x| x.bytes() > w.bytes() && self.place(a, Some((x, None))).is_some_and(|p| !matches!(p.ty, Ty::Ptr(_))));
+                wide || {
+                    let mut users = (0..self.f.ops.len()).filter(|&u| live[u] && self.f.ops[u].uses().contains(&e)).peekable();
+                    users.peek().is_some()
+                        && users.all(|u| match self.f.ops[u] {
+                            Op::Bits { lo, n, .. } => self.place(a, Some((w, Some((lo, n))))).is_some(),
+                            // The old bits of a field's update.
+                            Op::Bin(Bin::And | Bin::Or, _, k) => self.f.konst(k).is_some_and(|k| {
+                                let field = |m: u32| m != 0 && {
+                                    let (lo, n) = (m.trailing_zeros() as u8, m.count_ones() as u8);
+                                    m >> lo == crate::simp::mask(n) && self.place(a, Some((w, Some((lo, n))))).is_some()
+                                };
+                                field(k & w.mask()) || field(!k & w.mask())
+                            }),
+                            _ => false,
+                        })
+                }
+            }
+        }
+    }
+
+    pub fn parts(&self, a: V) -> (Vec<(V, u32)>, i64, Option<i32>) {
+        let s = self.sum(a);
+        (s.terms, s.c, s.sp)
+    }
+
+    /// Where a called pointer comes from: the field or global it is read
+    /// from, by name.
+    pub fn slot(&self, target: V) -> Option<String> {
+        let Op::Load(W::W, a) = self.f.ops[target] else { return None };
+        let p = self.place(a, Some((W::W, None)))?;
+        let mut s = match &p.root {
+            Root::Global(c) => format!("{c:x}"),
+            Root::Ptr(x) => match &x.t {
+                T::Ptr(t) => format!("{t:?}"),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        for x in &p.steps {
+            if let Step::Field(n, _) = x {
+                s = format!("{s}.{n}");
+            }
+        }
+        Some(s)
+    }
+
+    /// How many arguments the call `e` through `target` really passes, if
+    /// something says.
+    pub fn arity(&self, e: V, target: V) -> Option<usize> {
+        if let Some(n) = self.facts.arity.get(&(self.f.key, e as u32)) {
+            return Some(*n);
+        }
+        self.facts.slot_args.get(&self.slot(target)?).copied()
     }
 
     pub fn datum(&self, c: u32) -> Option<(u32, Ty)> {
@@ -926,8 +1035,13 @@ impl<'a> Maker<'a> {
                     To::Ptr(p) => (Callee::Ptr(Box::new(self.x(*p))), T::U32),
                     To::Swi(n) => (Callee::Bios(*n), T::U32),
                 };
+                let real = match to {
+                    To::Ptr(p) => self.arity(v, *p).unwrap_or(args.len()),
+                    _ => args.len(),
+                };
                 let args = args
                     .iter()
+                    .take(real)
                     .enumerate()
                     .map(|(i, &a)| {
                         let want = match to {
@@ -946,7 +1060,8 @@ impl<'a> Maker<'a> {
                     .collect();
                 X { k: K::Call(c, args), t }
             }
-            Op::Carry(..) | Op::Over(..) | Op::ShCarry { .. } | Op::Entry(_) | Op::Hi(_) | Op::Phi(_) | Op::Param(_) | Op::Store(..) => {
+            op @ (Op::Carry(..) | Op::Over(..) | Op::ShCarry { .. } | Op::Entry(_) | Op::Hi(_) | Op::Phi(_) | Op::Param(_) | Op::Store(..)) => {
+                self.unsaid.replace(Some(format!("{op:?}").split('(').next().unwrap().to_string()));
                 X { k: K::Int(0xbad), t: T::U32 }
             }
         }
@@ -977,7 +1092,7 @@ impl<'a> Maker<'a> {
     /// caller can't tell here, so `bool8` and `bool32` stay integers.
     pub fn ret_t(&self, k: u32) -> T {
         let c = self.ret_ty(k);
-        if self.facts.bits.get(&k) == Some(&1) && (c.starts_with("bool") || c == "u32" && !self.w.typed) {
+        if self.facts.bits.get(&k) == Some(&1) && (c.starts_with("bool") || c == "u32" && self.w.sigs.get(&k).is_some_and(|s| !s.proto)) {
             return T::Bool;
         }
         self.t_of(&self.ret_ty(k))
@@ -1902,6 +2017,9 @@ pub fn program(w: &World, f: &Fun, facts: &Facts) -> Result<(Prog, usize), Strin
     let maybe = crate::simp::maybe_bits(f, &|f, v| facts.narrow(f, v));
     let mut m = Maker::new(w, f, facts, maybe);
     let mut g = m.graph()?;
+    if let Some(u) = m.unsaid.take() {
+        return Err(format!("no form for {u}"));
+    }
     crate::shape::simplify(&mut g, &m.vars);
     let body = crate::shape::nest(&g)?;
     let mut p = Prog {

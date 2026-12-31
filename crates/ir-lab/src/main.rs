@@ -2,7 +2,9 @@
 mod build;
 mod check;
 mod emit;
+mod facts;
 mod frame;
+mod infer;
 mod mem;
 mod native;
 mod print;
@@ -10,6 +12,7 @@ mod run;
 mod score;
 mod shape;
 mod simp;
+mod spots;
 mod stack;
 mod tree;
 mod value;
@@ -47,7 +50,7 @@ fn main() {
             .collect();
     }
     let typed = !a.iter().any(|x| x == "--untyped");
-    let w = World::load(&rom, Some(&names), typed);
+    let w = World::load(&rom, &names, typed);
     let mut w = w;
     w.bits = facts.bits.clone();
     match a[0].as_str() {
