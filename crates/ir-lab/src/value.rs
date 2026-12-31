@@ -1,0 +1,622 @@
+//! The value level: one function as SSA over its whole body, with no
+//! registers, flags or (where nothing needs it) stack pointer.
+//!
+//! Every value is a 32-bit word; a truth value is 0 or 1. Pure values float
+//! (they belong to no block and are computed where they are used); loads,
+//! stores and calls are *effects*, in order in their block.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+pub type V = usize;
+pub type B = usize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Bin {
+    Add,
+    Sub,
+    Mul,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Sar,
+    Ror,
+    SDiv,
+    UDiv,
+    SRem,
+    URem,
+    MulHiU,
+    MulHiS,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Rel {
+    Eq,
+    Ne,
+    Ult,
+    Ule,
+    Slt,
+    Sle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum W {
+    B,
+    H,
+    W,
+}
+
+impl W {
+    pub fn bytes(self) -> u32 {
+        match self {
+            W::B => 1,
+            W::H => 2,
+            W::W => 4,
+        }
+    }
+    pub fn mask(self) -> u32 {
+        match self {
+            W::B => 0xff,
+            W::H => 0xffff,
+            W::W => !0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum To {
+    Fn(u32),
+    Ptr(V),
+    Swi(u8),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Op {
+    Const(u32),
+    /// The `n`th argument word.
+    Param(usize),
+    /// Register `n` (r4-r11, lr) as it came.
+    Entry(u8),
+    /// The stack pointer as it came, plus this.
+    Sp(i32),
+    /// A value nothing defines, and why.
+    Undef(&'static str),
+    Copy(V),
+    Not(V),
+    Neg(V),
+    /// Of a truth value.
+    LNot(V),
+    Bin(Bin, V, V),
+    Rel(Rel, V, V),
+    Sel(V, V, V),
+    /// Bits `lo..lo+n` of a word, zero- or sign-extended.
+    Bits {
+        v: V,
+        lo: u8,
+        n: u8,
+        signed: bool,
+    },
+    /// Carry and overflow of `a + b + c`.
+    Carry(V, V, V),
+    Over(V, V, V),
+    /// Carry out of a shift.
+    ShCarry {
+        kind: u8,
+        v: V,
+        amt: V,
+        cin: V,
+    },
+    Load(W, V),
+    Store(W, V, V),
+    Call(To, Vec<V>),
+    /// r1 after a call that returns 64 bits.
+    Hi(V),
+    Phi(Vec<(B, V)>),
+}
+
+impl Op {
+    pub fn is_effect(&self) -> bool {
+        matches!(self, Op::Load(..) | Op::Store(..) | Op::Call(..))
+    }
+    pub fn uses(&self) -> Vec<V> {
+        let mut o = self.clone();
+        o.uses_mut().into_iter().map(|v| *v).collect()
+    }
+    pub fn uses_mut(&mut self) -> Vec<&mut V> {
+        use Op::*;
+        match self {
+            Const(_) | Param(_) | Entry(_) | Sp(_) | Undef(_) => vec![],
+            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Hi(a) => vec![a],
+            Bits { v, .. } => vec![v],
+            Bin(_, a, b) | Rel(_, a, b) | Store(_, a, b) => vec![a, b],
+            Sel(a, b, c) | Carry(a, b, c) | Over(a, b, c) => vec![a, b, c],
+            ShCarry { v, amt, cin, .. } => vec![v, amt, cin],
+            Call(to, args) => {
+                let mut r: Vec<&mut V> = args.iter_mut().collect();
+                if let To::Ptr(p) = to {
+                    r.push(p);
+                }
+                r
+            }
+            Phi(a) => a.iter_mut().map(|(_, v)| v).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Term {
+    Jump(B),
+    Br(V, B, B),
+    /// Cases by value, then the rest (`None`: can't happen).
+    Switch(V, Vec<(u32, B)>, Option<B>),
+    /// Before the stack is resolved: a jump to `V` with these register
+    /// values (r0, r1, r4-r11, sp).
+    Leave(V, Vec<V>),
+    Ret(Vec<V>),
+    /// Doesn't come back.
+    Stop,
+}
+
+impl Term {
+    pub fn succs(&self) -> Vec<B> {
+        match self {
+            Term::Jump(b) => vec![*b],
+            Term::Br(_, a, b) => vec![*a, *b],
+            Term::Switch(_, c, d) => c.iter().map(|x| x.1).chain(*d).collect(),
+            _ => vec![],
+        }
+    }
+    pub fn succs_mut(&mut self) -> Vec<&mut B> {
+        match self {
+            Term::Jump(b) => vec![b],
+            Term::Br(_, a, b) => vec![a, b],
+            Term::Switch(_, c, d) => c.iter_mut().map(|x| &mut x.1).chain(d.as_mut()).collect(),
+            _ => vec![],
+        }
+    }
+    pub fn uses_mut(&mut self) -> Vec<&mut V> {
+        match self {
+            Term::Br(v, ..) | Term::Switch(v, ..) => vec![v],
+            Term::Leave(v, r) => std::iter::once(v).chain(r.iter_mut()).collect(),
+            Term::Ret(r) => r.iter_mut().collect(),
+            _ => vec![],
+        }
+    }
+    pub fn uses(&self) -> Vec<V> {
+        self.clone().uses_mut().into_iter().map(|v| *v).collect()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub at: u32,
+    pub phis: Vec<V>,
+    pub effs: Vec<V>,
+    pub term: Term,
+    pub dead: bool,
+}
+
+/// A stack object that must stay addressable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Obj {
+    pub off: i32,
+    pub size: u32,
+    /// Its extent isn't known, only bounded by what else the frame holds.
+    pub guess: bool,
+}
+
+/// What a call passes and gives back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sig {
+    pub name: String,
+    pub params: Vec<Par>,
+    /// Words returned: 0, 1 or 2.
+    pub ret: u8,
+    pub ret_ty: String,
+    /// From a prototype (else from what the machine code reads).
+    pub proto: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Par {
+    pub name: String,
+    /// Its C type; empty if nothing says.
+    pub ty: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Fun {
+    pub key: u32,
+    pub sig: Sig,
+    pub ops: Vec<Op>,
+    pub blocks: Vec<Block>,
+    pub objs: Vec<Obj>,
+    /// Where an effect came from, for messages.
+    pub at: BTreeMap<V, u32>,
+    /// How often each rule fired.
+    pub fired: BTreeMap<&'static str, usize>,
+    /// Facts used that the code alone doesn't prove.
+    pub assumed: BTreeSet<String>,
+}
+
+impl Fun {
+    pub fn add(&mut self, op: Op) -> V {
+        self.ops.push(op);
+        self.ops.len() - 1
+    }
+    pub fn konst(&self, v: V) -> Option<u32> {
+        match self.ops[v] {
+            Op::Const(c) => Some(c),
+            _ => None,
+        }
+    }
+    pub fn live_blocks(&self) -> impl Iterator<Item = B> + '_ {
+        (0..self.blocks.len()).filter(|&b| !self.blocks[b].dead)
+    }
+    pub fn preds(&self) -> Vec<Vec<B>> {
+        let mut p = vec![vec![]; self.blocks.len()];
+        for b in self.live_blocks() {
+            for s in self.blocks[b].term.succs() {
+                p[s].push(b);
+            }
+        }
+        p
+    }
+
+    /// Follow copies in every operand.
+    pub fn resolve(&mut self) {
+        let n = self.ops.len();
+        let mut to: Vec<V> = (0..n).collect();
+        for (v, t) in to.iter_mut().enumerate() {
+            let mut x = v;
+            let mut left = n;
+            while let Op::Copy(y) = self.ops[x] {
+                x = y;
+                left -= 1;
+                if left == 0 {
+                    break;
+                }
+            }
+            *t = x;
+        }
+        for op in &mut self.ops {
+            for u in op.uses_mut() {
+                *u = to[*u];
+            }
+        }
+        for b in &mut self.blocks {
+            for u in b.term.uses_mut() {
+                *u = to[*u];
+            }
+        }
+    }
+
+    /// Replace every use of `from` by `with`.
+    pub fn replace(&mut self, from: V, with: V) {
+        for (i, op) in self.ops.iter_mut().enumerate() {
+            if i == with && !matches!(op, Op::Phi(_)) {
+                continue;
+            }
+            for u in op.uses_mut() {
+                if *u == from {
+                    *u = with;
+                }
+            }
+        }
+        for b in &mut self.blocks {
+            for u in b.term.uses_mut() {
+                if *u == from {
+                    *u = with;
+                }
+            }
+        }
+    }
+
+    /// Phis whose arguments are all one value, dead blocks and unused
+    /// values, dropped until nothing changes.
+    pub fn clean(&mut self) {
+        loop {
+            self.resolve();
+            let mut changed = self.unreachable();
+            for b in 0..self.blocks.len() {
+                if self.blocks[b].dead {
+                    continue;
+                }
+                let phis = std::mem::take(&mut self.blocks[b].phis);
+                let mut kept = Vec::new();
+                for p in phis {
+                    let Op::Phi(args) = &self.ops[p] else {
+                        continue;
+                    };
+                    let mut one = None;
+                    let mut same = true;
+                    for &(_, a) in args {
+                        if a == p {
+                            continue;
+                        }
+                        match one {
+                            None => one = Some(a),
+                            Some(o)
+                                if o == a
+                                    || matches!(
+                                        (&self.ops[o], &self.ops[a]),
+                                        (Op::Undef(_), Op::Undef(_))
+                                    )
+                                    || (self.ops[o] == self.ops[a]
+                                        && matches!(
+                                            self.ops[o],
+                                            Op::Const(_) | Op::Sp(_) | Op::Param(_) | Op::Entry(_)
+                                        )) => {}
+                            _ => same = false,
+                        }
+                    }
+                    if same {
+                        self.ops[p] = match one {
+                            Some(o) => Op::Copy(o),
+                            None => Op::Undef("a loop with no way in"),
+                        };
+                        changed = true;
+                    } else {
+                        kept.push(p);
+                    }
+                }
+                self.blocks[b].phis = kept;
+            }
+            self.resolve();
+            changed |= self.dce();
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    fn unreachable(&mut self) -> bool {
+        let mut seen = vec![false; self.blocks.len()];
+        let mut work = vec![0];
+        while let Some(b) = work.pop() {
+            if !std::mem::replace(&mut seen[b], true) {
+                work.extend(self.blocks[b].term.succs());
+            }
+        }
+        let mut changed = false;
+        for (b, s) in seen.iter().enumerate() {
+            if !s && !self.blocks[b].dead {
+                self.blocks[b].dead = true;
+                changed = true;
+            }
+        }
+        // Phi arguments follow the edges that are left.
+        let preds = self.preds();
+        for b in 0..self.blocks.len() {
+            if self.blocks[b].dead {
+                continue;
+            }
+            for &p in &self.blocks[b].phis.clone() {
+                if let Op::Phi(args) = &mut self.ops[p] {
+                    let n = args.len();
+                    args.retain(|(f, _)| preds[b].contains(f));
+                    changed |= args.len() != n;
+                }
+            }
+        }
+        changed
+    }
+
+    /// The values something needs.
+    pub fn live(&self) -> Vec<bool> {
+        let mut live = vec![false; self.ops.len()];
+        let mut work: Vec<V> = Vec::new();
+        for b in self.live_blocks() {
+            let bl = &self.blocks[b];
+            work.extend(bl.term.uses());
+            work.extend(bl.effs.iter().copied().filter(|&e| {
+                matches!(self.ops[e], Op::Store(..) | Op::Call(..)) || self.io_load(e)
+            }));
+        }
+        while let Some(v) = work.pop() {
+            if !std::mem::replace(&mut live[v], true) {
+                work.extend(self.ops[v].uses());
+            }
+        }
+        live
+    }
+
+    /// A load of a hardware register, which stays even if unused.
+    pub fn io_load(&self, e: V) -> bool {
+        let Op::Load(_, a) = self.ops[e] else {
+            return false;
+        };
+        self.konst(a).is_some_and(|c| c >> 24 == 4)
+    }
+
+    pub fn dce(&mut self) -> bool {
+        let live = self.live();
+        let mut changed = false;
+        for b in 0..self.blocks.len() {
+            let bl = &mut self.blocks[b];
+            let n = bl.effs.len() + bl.phis.len();
+            bl.effs.retain(|&e| live[e]);
+            bl.phis.retain(|&e| live[e]);
+            changed |= n != bl.effs.len() + bl.phis.len();
+        }
+        changed
+    }
+
+    /// Where each phi and effect is.
+    pub fn home(&self) -> BTreeMap<V, B> {
+        let mut h = BTreeMap::new();
+        for b in self.live_blocks() {
+            for &v in self.blocks[b].phis.iter().chain(&self.blocks[b].effs) {
+                h.insert(v, b);
+            }
+        }
+        h
+    }
+
+    /// The function as text. One value a line, each named once; only what
+    /// is used.
+    pub fn text(&self, name: &dyn Fn(u32) -> Option<String>) -> String {
+        let live = self.live();
+        let mut s = String::new();
+        let nm = |c: u32| name(c).map(|n| format!(" ({n})")).unwrap_or_default();
+        let r = |v: V| match &self.ops[v] {
+            Op::Const(c) if *c < 10 => format!("{c}"),
+            Op::Const(c) => format!("{c:#x}{}", nm(*c)),
+            Op::Param(n) => self
+                .sig
+                .params
+                .get(*n)
+                .map_or(format!("arg{n}"), |p| p.name.clone()),
+            Op::Sp(o) => format!("&stack[{o}]"),
+            Op::Entry(n) => format!("entry_r{n}"),
+            Op::Undef(w) => format!("undefined<{w}>"),
+            _ => format!("v{v}"),
+        };
+        let rs = |vs: &[V]| vs.iter().map(|&v| r(v)).collect::<Vec<_>>().join(", ");
+        let show = |v: V| -> String {
+            let l = |x: &dyn std::fmt::Debug| format!("{x:?}").to_lowercase();
+            match &self.ops[v] {
+                Op::Not(a) => format!("not {}", r(*a)),
+                Op::Neg(a) => format!("neg {}", r(*a)),
+                Op::LNot(a) => format!("lnot {}", r(*a)),
+                Op::Bin(o, a, b) => format!("{} {}, {}", l(o), r(*a), r(*b)),
+                Op::Rel(o, a, b) => format!("{} {}, {}", l(o), r(*a), r(*b)),
+                Op::Sel(c, a, b) => format!("select {}, {}, {}", r(*c), r(*a), r(*b)),
+                Op::Bits { v, lo, n, signed } => {
+                    format!(
+                        "{}bits {}[{lo}..{}]",
+                        if *signed { "s" } else { "u" },
+                        r(*v),
+                        lo + n
+                    )
+                }
+                Op::Load(w, a) => format!("load{} [{}]", w.bytes() * 8, r(*a)),
+                Op::Store(w, a, x) => format!("store{} [{}], {}", w.bytes() * 8, r(*a), r(*x)),
+                Op::Call(To::Fn(k), a) => format!(
+                    "call {}({})",
+                    name(*k).unwrap_or(format!("f_{k:08x}")),
+                    rs(a)
+                ),
+                Op::Call(To::Ptr(p), a) => format!("call *{}({})", r(*p), rs(a)),
+                Op::Call(To::Swi(n), a) => format!("bios {n:#x}({})", rs(a)),
+                Op::Phi(a) => {
+                    let a: Vec<String> =
+                        a.iter().map(|(b, v)| format!("b{b}: {}", r(*v))).collect();
+                    format!("phi [{}]", a.join(", "))
+                }
+                o => format!("{o:?}"),
+            }
+        };
+        let ps: Vec<String> = self
+            .sig
+            .params
+            .iter()
+            .map(|p| format!("{} {}", p.ty, p.name))
+            .collect();
+        let _ = writeln!(
+            s,
+            "fn {}({}) -> {}",
+            self.sig.name,
+            ps.join(", "),
+            if self.sig.ret == 0 {
+                "nothing"
+            } else {
+                &self.sig.ret_ty
+            }
+        );
+        for o in &self.objs {
+            let _ = writeln!(
+                s,
+                "  stack object at {}: {} bytes{}",
+                o.off,
+                o.size,
+                if o.guess { " (size guessed)" } else { "" }
+            );
+        }
+        let mut done = vec![false; self.ops.len()];
+        for b in self.live_blocks() {
+            let bl = &self.blocks[b];
+            let _ = writeln!(s, "b{b}:");
+            for &p in &bl.phis {
+                done[p] = true;
+                let _ = writeln!(s, "  v{p} = {}", show(p));
+            }
+            // A pure value prints before the first line that needs it.
+            let mut pure = |v: V, s: &mut String| {
+                let mut stack = vec![(v, false)];
+                while let Some((v, post)) = stack.pop() {
+                    let leaf = matches!(
+                        self.ops[v],
+                        Op::Const(_)
+                            | Op::Param(_)
+                            | Op::Sp(_)
+                            | Op::Entry(_)
+                            | Op::Undef(_)
+                            | Op::Phi(_)
+                    );
+                    if leaf || self.ops[v].is_effect() || done[v] || !live[v] {
+                        continue;
+                    }
+                    if post {
+                        done[v] = true;
+                        let _ = writeln!(s, "  v{v} = {}", show(v));
+                    } else {
+                        stack.push((v, true));
+                        stack.extend(self.ops[v].uses().into_iter().map(|u| (u, false)));
+                    }
+                }
+            };
+            for &e in &bl.effs {
+                for u in self.ops[e].uses() {
+                    pure(u, &mut s);
+                }
+                let used = !matches!(self.ops[e], Op::Store(..));
+                let _ = writeln!(
+                    s,
+                    "  {}{}",
+                    if used {
+                        format!("v{e} = ")
+                    } else {
+                        String::new()
+                    },
+                    show(e)
+                );
+            }
+            for u in bl.term.uses() {
+                pure(u, &mut s);
+            }
+            // A value a later block's phi takes from here.
+            for t in bl.term.succs() {
+                for &p in &self.blocks[t].phis {
+                    if let Op::Phi(a) = &self.ops[p] {
+                        for &(f, v) in a {
+                            if f == b {
+                                pure(v, &mut s);
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = match &bl.term {
+                Term::Jump(t) => writeln!(s, "  goto b{t}"),
+                Term::Br(c, a, z) => writeln!(s, "  if {} goto b{a} else b{z}", r(*c)),
+                Term::Switch(v, c, d) => {
+                    let c: Vec<String> = c.iter().map(|(k, b)| format!("{k}: b{b}")).collect();
+                    writeln!(
+                        s,
+                        "  switch {} [{}{}]",
+                        r(*v),
+                        c.join(", "),
+                        d.map(|d| format!(", else b{d}")).unwrap_or_default()
+                    )
+                }
+                Term::Leave(v, _) => writeln!(s, "  leave to {}", r(*v)),
+                Term::Ret(v) => writeln!(s, "  return {}", rs(v)),
+                Term::Stop => writeln!(s, "  stop"),
+            };
+        }
+        s
+    }
+}
