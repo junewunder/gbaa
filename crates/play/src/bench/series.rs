@@ -284,36 +284,59 @@ fn session(
     });
     let (log, start) = (dir.join("io/builds.log"), Instant::now());
     let limit = Duration::from_secs(60 * settings.minutes);
-    let (mut meter, mut stopped) = (Meter::default(), None);
-    loop {
-        match heard.recv_timeout(Duration::from_secs(1)) {
-            Ok(line) => {
-                let event = serde_json::from_str(&line).unwrap_or(Value::Null);
-                meter.hear(&event);
-                // The pieces of a message come again as the whole of it.
-                if event["type"] != "stream_event" {
-                    writeln!(transcript, "{line}").map_err(|e| e.to_string())?;
+    let (mut meter, mut stopped, mut killed) = (Meter::default(), None, false);
+    let (mut silent, mut gone) = (false, None);
+    // Until it is gone: a result, or the end of what it says, can come from
+    // a program that then hangs.
+    let status = loop {
+        if silent {
+            thread::sleep(Duration::from_millis(50));
+        } else {
+            match heard.recv_timeout(Duration::from_millis(500)) {
+                Ok(line) => {
+                    let event = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    meter.hear(&event);
+                    // The pieces of a message come again as the whole of it.
+                    if event["type"] != "stream_event" {
+                        writeln!(transcript, "{line}").map_err(|e| e.to_string())?;
+                    }
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => silent = true,
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        if stopped.is_some() || meter.end.is_some() {
-            continue;
+        if gone.is_none() {
+            let status = child.try_wait().map_err(|e| e.to_string())?;
+            gone = status.map(|status| (status, Instant::now()));
         }
-        if meter.tokens().total() > settings.tokens {
-            stopped = Some("tokens");
-        } else if start.elapsed() > limit
-            && start.elapsed() > limit + Duration::from_secs(Builds::now(&log).queued)
-        {
-            stopped = Some("time");
-        }
-        if stopped.is_some() {
+        // One that failed says nothing about the mod, whatever it used.
+        let failed = matches!(meter.end, Some((Err(_), _)));
+        let late = || {
+            start.elapsed() > limit
+                && start.elapsed() > limit + Duration::from_secs(Builds::now(&log).queued)
+        };
+        let reached = if killed {
+            None
+        } else if !failed && meter.tokens().total() > settings.tokens {
+            Some("tokens")
+        } else if gone.is_none() && late() {
+            Some("time")
+        } else {
+            None
+        };
+        if reached.is_some() {
             // bwrap: all in its box go with it.
             child.kill().map_err(|e| e.to_string())?;
+            killed = true;
+            stopped = reached.filter(|_| !failed);
         }
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
+        // What it said last may still be on its way, but not for long.
+        if let Some((status, since)) = gone
+            && (silent || since.elapsed() > Duration::from_secs(5))
+        {
+            break status;
+        }
+    };
     let builds = Builds::now(&log);
     let ended = match (stopped, &meter.end) {
         (Some(limit), _) => limit,
@@ -448,12 +471,8 @@ impl Series {
 
     /// The source both sides start from, made once: a later lift or an
     /// edited tree doesn't change a series that has begun.
+    /// Only under [`begin`]'s lock.
     fn prepare(&self, lift: &Path) -> Result<(), Failed> {
-        let lock = self.dir.join("prepare.lock");
-        let _turn = at(
-            &lock,
-            fs::File::create(&lock).and_then(|f| f.lock().map(|()| f)),
-        )?;
         let (base, new) = (self.dir.join("base"), self.dir.join("new"));
         if self.settings.sides.contains(&Side::Lift) && !base.exists() {
             clear(&new)?;
@@ -750,11 +769,28 @@ fn tasks() -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
-fn go(name: &str, args: &crate::Args) -> Result<(String, bool), Failed> {
-    let dir = Series::dir(name)?;
+/// Read, decide and write a series' settings with no other process between,
+/// so that two that start it at once agree. The lock lasts as long as the
+/// file returned.
+fn begin(
+    dir: &Path,
+    decide: impl FnOnce(Option<Settings>) -> Result<Settings, Failed>,
+) -> Result<(Settings, fs::File), Failed> {
+    at(dir, fs::create_dir_all(dir.join("results")))?;
+    let lock = dir.join("series.lock");
+    let turn = at(
+        &lock,
+        fs::File::create(&lock).and_then(|f| f.lock().map(|()| f)),
+    )?;
     let file = dir.join("series.toml");
     let old = file.exists().then(|| load(&file)).transpose()?;
-    let settings = settings(old, args)?;
+    let settings = decide(old)?;
+    store(&file, &settings)?;
+    Ok((settings, turn))
+}
+
+/// Whether a session of this series could run now, and how many at once.
+fn ready(settings: &Settings) -> Result<usize, Failed> {
     if settings.stand_in.is_none() {
         client()?;
         if KEYS.iter().all(|name| env::var_os(name).is_none()) {
@@ -769,14 +805,20 @@ fn go(name: &str, args: &crate::Args) -> Result<(String, bool), Failed> {
     let largest = *largest.ok_or("no side to run")?;
     solver::room(largest)?;
     let fit = (build::available_mb()? / 1024).saturating_sub(3) / largest.gb();
-    let jobs = args
-        .number("jobs")?
-        .unwrap_or(1)
-        .clamp(1, fit.max(1) as usize);
-    at(&dir, fs::create_dir_all(dir.join("results")))?;
-    store(&file, &settings)?;
+    Ok(fit.max(1) as usize)
+}
+
+fn go(name: &str, args: &crate::Args) -> Result<(String, bool), Failed> {
+    let dir = Series::dir(name)?;
+    let mut jobs = args.number("jobs")?.unwrap_or(1);
+    let (settings, turn) = begin(&dir, |old| {
+        let settings = settings(old, args)?;
+        jobs = jobs.clamp(1, ready(&settings)?);
+        Ok(settings)
+    })?;
     let series = Series { dir, settings };
     series.prepare(Path::new(args.one("lift").unwrap_or("out/lift-emerald")))?;
+    drop(turn);
     let mut left = series.left();
     left.reverse();
     let (left, trouble) = (Mutex::new(left), Mutex::new(None));
@@ -981,11 +1023,22 @@ mod tests {
         let over = run(&long, 1).unwrap();
         assert_eq!((&*over.ended, over.tokens.total()), ("tokens", 1100));
         assert_eq!(run("exec sleep 60", 0).unwrap().ended, "time");
+        // Over only by its own last count.
+        let last = r#"echo '{"type":"result","is_error":false,"usage":{"output_tokens":1100}}'"#;
+        let over = run(&format!("{}{last}", uses(900)), 1).unwrap();
+        assert_eq!((&*over.ended, over.tokens.total()), ("tokens", 1100));
+        // Done, but it doesn't leave: with its output open, then closed.
+        for hang in ["exec sleep 60", "exec sleep 60 >&-"] {
+            let begun = Instant::now();
+            assert_eq!(run(&format!("{end}; {hang}"), 0).unwrap().ended, "time");
+            assert!(begun.elapsed() < Duration::from_secs(20));
+        }
         // These say nothing about the mod.
         let error = r#"echo '{"type":"result","is_error":true,"result":"usage limit"}'"#;
         for script in [error, "exit 3"] {
             assert!(run(script, 1).unwrap_err().could_not_run);
         }
+        assert!(run(&format!("{error}; exec sleep 60"), 0).is_err());
         let error = run(error, 1).unwrap_err().why;
         assert!(error.contains("usage limit"), "{error}");
         fs::remove_dir_all(dir).unwrap();
@@ -1033,6 +1086,33 @@ mod tests {
         ] {
             assert!(ask(other).is_err(), "{other}");
         }
+    }
+
+    #[test]
+    fn two_that_begin_a_series_at_once_agree() {
+        let dir = folder("begin");
+        let begin_as = |model: &str| {
+            begin(&dir, |old| {
+                // Long enough for the other to come between.
+                thread::sleep(Duration::from_millis(100));
+                match old {
+                    Some(old) if old.model != model => Err("another model".into()),
+                    _ => Ok(Settings {
+                        model: model.into(),
+                        ..asked()
+                    }),
+                }
+            })
+            .map(|(settings, _)| settings.model)
+        };
+        let made: Vec<_> = thread::scope(|scope| {
+            let all = ["a", "b"].map(|model| scope.spawn(|| begin_as(model)));
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let won: Vec<_> = made.into_iter().flatten().collect();
+        let kept: Settings = load(&dir.join("series.toml")).unwrap();
+        assert_eq!(won, [kept.model]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
