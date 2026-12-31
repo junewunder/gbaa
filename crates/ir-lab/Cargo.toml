@@ -1,0 +1,19 @@
+[package]
+name = "ir-lab"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# An experiment, not part of the lifter: a value level and a program level
+# between the IR and Rust (docs/research/ir-loop.md).
+
+[[bin]]
+name = "ir-lab"
+path = "src/main.rs"
+
+[dependencies]
+analysis = { path = "../analysis" }
+armv4t = { path = "../armv4t" }
+codegen = { path = "../codegen" }
+runtime = { path = "../runtime" }
+rayon = "1"
