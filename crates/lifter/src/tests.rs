@@ -2471,3 +2471,34 @@ fn a_lift_with_our_crate_in_it_is_one_cargo_builds() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn an_address_past_an_arrays_end_is_the_arrays() {
+    // Two words filled by a call, one of them read back from the end, which
+    // is where the function keeps its caller's r4.
+    let code = [
+        0xb510, // push {r4, lr}
+        0xb082, // sub sp, #8
+        0x2401, // movs r4, #1
+        0x4004, // ands r4, r0
+        0x3401, // adds r4, #1
+        0x4668, // mov r0, sp
+        0xf000, 0xf808, // bl 1f
+        0x00a0, // lsls r0, r4, #2
+        0xa902, // add r1, sp, #8
+        0x1a09, // subs r1, r1, r0
+        0x6808, // ldr r0, [r1]
+        0xb002, // add sp, #8
+        0xbc10, // pop {r4}
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x2107, // 1: movs r1, #7
+        0x6001, // str r1, [r0]
+        0x2109, // movs r1, #9
+        0x6041, // str r1, [r0, #4]
+        0x4770, // bx lr
+    ];
+    let t = read(&code, &[], "");
+    assert!(t.contains("Arr<u8, 8>> = g.local(0);"), "{t}");
+    assert!(t.contains("(buf.first().addr() + 8 - ("), "{t}");
+}

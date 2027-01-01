@@ -492,11 +492,8 @@ impl Maker<'_> {
         if let Some(o) = s.sp {
             let at = o.wrapping_add(c as i32);
             let objs = &self.f.objs;
-            let within = |o: i32| {
-                let hit = |b: &crate::value::Obj| (b.off..b.off + b.size as i32).contains(&o);
-                objs.iter().position(hit)
-            };
-            let Some(i) = within(at).or(within(o)) else {
+            let within = |o: i32| objs.iter().position(|b| b.contains(o));
+            let Some(i) = within(at).or(within(o)).or_else(|| self.f.past(o)) else {
                 self.unsaid.replace(Some("a stack address".into()));
                 return (int(0), 0);
             };

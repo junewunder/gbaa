@@ -473,6 +473,10 @@ fn objects(
     let used = |o: i32, end: i32, w: W| acc.iter().any(|a| (o..end).contains(&a.0) && a.1 >= w);
     let inside = astray(f, &starts, &used, &|o| sizes.contains_key(&o));
     starts.retain(|o| !inside.contains_key(o));
+    // What it saves is nobody's to have the address of: that is past the end
+    // of what lies below, where a copy ends, or an index goes back from.
+    let below = starts.iter().any(|&o| o < saved);
+    starts.retain(|o| !below || *o < saved || sizes.contains_key(o));
     for (i, &o) in starts.iter().enumerate() {
         if objs.last().is_some_and(|p: &Obj| o < p.off + p.size as i32) {
             continue;

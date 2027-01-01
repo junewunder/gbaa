@@ -7,7 +7,7 @@ use crate::game::Game;
 use crate::order::{Asks, Moved, Order};
 pub use crate::prog::{Callee, Did, K, Place, Root, S, Step, Var, X};
 use crate::shape::either_first;
-use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W};
+use crate::value::{B, Bin, Fun, Obj, Op, Rel, Term, To, V, W};
 pub use crate::word::T;
 use codegen::types::Ty;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -642,9 +642,9 @@ impl<'a> Maker<'a> {
         let s = self.sum(v);
         let types = &self.w.map.typed;
         if let Some(o) = s.sp {
-            let i = self.f.objs.iter().position(|b| {
-                (b.off..b.off + b.size as i32).contains(&(o + s.c as i32)) || b.off == o
-            })?;
+            let on = |b: &Obj| b.contains(o + s.c as i32) || b.off == o;
+            let i = self.f.objs.iter().position(on);
+            let i = i.or_else(|| self.f.past(o))?;
             let off = o as i64 + s.c - self.f.objs[i].off as i64;
             return self.path(Root::Local(i), &self.obj_ty[i], off, s.terms, want);
         }
