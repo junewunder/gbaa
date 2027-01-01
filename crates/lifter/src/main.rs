@@ -3,7 +3,7 @@
 //! gbaa-read print ROM [NAME..] [--facts DIR] [--values]
 //! gbaa-read near ROM NAME [--facts DIR] [--count N]
 //! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
-//! gbaa-read forms ROM [NAME..] --out FILE [--facts DIR] [--runs N]
+//! gbaa-read forms ROM [NAME..] --out FILE [--facts DIR] [--runs N] [--holes FILE]
 //! gbaa-read crate ROM [NAME..] --out DIR [--facts DIR]
 //! gbaa-read bridge ROM [NAME..] --forms FILE --out DIR [--facts DIR]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
@@ -49,6 +49,7 @@
 //!
 //! `forms` checks functions and writes which of them a build can take from
 //! here, a line each, and why the rest stay in today's form (`forms.rs`).
+//! `--holes` is the game's holes file, which says what that form passes.
 //!
 //! `bridge` writes the crate of those that `forms` took, with what a lift of
 //! today's (`gbaa-lift --replace DIR/standins.toml`) needs to call them
@@ -89,6 +90,7 @@ struct Args {
     unreached: bool,
     out: Option<PathBuf>,
     forms: Option<PathBuf>,
+    holes: Option<PathBuf>,
 }
 
 fn args() -> Result<Args, String> {
@@ -108,6 +110,7 @@ fn args() -> Result<Args, String> {
         unreached: false,
         out: None,
         forms: None,
+        holes: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(w) = it.next() {
@@ -117,6 +120,7 @@ fn args() -> Result<Args, String> {
             "--facts" => a.facts = Some(next()?.into()),
             "--out" => a.out = Some(next()?.into()),
             "--forms" => a.forms = Some(next()?.into()),
+            "--holes" => a.holes = Some(next()?.into()),
             "--names" => a.names = next()?.into(),
             "--values" => a.values = true,
             "--unreached" => a.unreached = true,
@@ -343,8 +347,25 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     n[1] == 0
 }
 
-fn forms(g: &Game, ks: &[u32], runs: usize, to: &Path) -> Result<(), String> {
-    let all = lifter::forms::forms(g, ks, runs);
+/// The calls that a holes file of today's lift has a register passed by.
+fn sites(holes: &Path) -> Result<BTreeSet<u32>, String> {
+    let say = |e: &dyn std::fmt::Display| format!("{}: {e}", holes.display());
+    let t = std::fs::read_to_string(holes).map_err(|e| say(&e))?;
+    let t: toml::Table = t.parse().map_err(|e| say(&e))?;
+    let takes = t.get("takes").and_then(|t| t.as_array());
+    let sites = takes
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.get("sites")?.as_array());
+    Ok(sites
+        .flatten()
+        .filter_map(|a| Some(a.as_integer()? as u32))
+        .collect())
+}
+
+fn forms(g: &Game, ks: &[u32], a: &Args, to: &Path) -> Result<(), String> {
+    let sites = a.holes.as_deref().map_or(Ok(BTreeSet::new()), sites)?;
+    let all = lifter::forms::forms(g, ks, a.runs, &sites);
     let line = |f: &Form| {
         let how = match &f.stays {
             Some(why) => why.clone(),
@@ -497,7 +518,7 @@ fn run() -> Result<bool, String> {
         }
         ("forms", _) => {
             let to = a.out.as_ref().ok_or("forms: no --out FILE")?;
-            forms(&g, &every(), a.runs, to)?;
+            forms(&g, &every(), &a, to)?;
             true
         }
         ("text", _) => {

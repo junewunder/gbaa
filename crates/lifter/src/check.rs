@@ -258,7 +258,7 @@ fn named(f: &Fun) -> impl Iterator<Item = u32> {
 }
 
 /// The calls through a pointer, and how many arguments each has.
-fn by_pointer(f: &Fun) -> impl Iterator<Item = (u32, usize)> {
+pub(crate) fn by_pointer(f: &Fun) -> impl Iterator<Item = (u32, usize)> {
     (f.ops.iter().enumerate()).filter_map(|(v, o)| match o {
         Op::Call(To::Ptr(_), a) => Some((*f.at.get(&v)?, a.len())),
         _ => None,

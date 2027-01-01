@@ -485,7 +485,7 @@ fn types(g: &Game) -> String {
 }
 
 /// The bytes Rust puts a `t` at a multiple of.
-fn align(g: &Game, t: &Ty) -> u32 {
+pub(crate) fn align(g: &Game, t: &Ty) -> u32 {
     let most = |ts: &mut dyn Iterator<Item = &Ty>| ts.map(|t| align(g, t)).max().unwrap_or(1);
     match t {
         Ty::U8 | Ty::I8 | Ty::Bytes(_) => 1,
