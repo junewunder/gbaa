@@ -852,6 +852,12 @@ pub struct Verdict {
     /// those no run that was compared was in: of them it says nothing.
     pub stretches: usize,
     pub unreached: BTreeSet<u32>,
+    /// Whether it has an end for a run to get to.
+    pub ends: bool,
+    /// The functions it calls that don't agree themselves, and what is the
+    /// matter with each: what a made-up callee does is right only if the
+    /// lift is about the callee. Theirs aren't among them.
+    pub rests: Vec<(u32, &'static str)>,
 }
 
 impl Checker<'_> {
@@ -1073,6 +1079,7 @@ fn compare(
     let mut v = Verdict {
         stretches: c.arm.parts.len(),
         unreached: c.arm.parts.keys().copied().collect(),
+        ends: (f.live_blocks()).any(|b| matches!(f.blocks[b].term, Term::Ret(_))),
         ..Verdict::default()
     };
     let mut r = Rng(seed ^ f.key as u64);
@@ -1233,44 +1240,111 @@ pub enum Said {
     NotConverted(String),
 }
 
-/// Checks functions beside the interpreter, `runs` inputs each, from the
-/// memory in `base`.
-pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(u32, Said)> {
-    let base = std::sync::Mutex::new(base.clone());
-    let one = |m: &mut Mem, k: u32| -> Result<Verdict, String> {
-        let l = match level {
-            Level::Values => (crate::lift::values(g, k)?, None),
-            Level::Tree => {
-                let l = crate::lift::lift(g, k)?;
-                (l.values, Some(l.tree))
+/// How many addresses a line of text lists at most.
+const LISTED: usize = 8;
+
+impl Said {
+    /// The verdict in one line, `name` naming functions. It never says more
+    /// than was seen: how many runs there were, and where none was.
+    pub fn line(&self, name: &dyn Fn(u32) -> String) -> String {
+        let (v, if_) = match self {
+            Said::Agrees(v) => (v, String::new()),
+            Said::AgreesIf(v) => (v, format!(" if {}", v.trusts.join(" and "))),
+            Said::Differs(d) => return format!("differs: {d}"),
+            Said::NoRun(w) => return format!("not checked, no run could be compared: {w}"),
+            Said::NotConverted(w) => return format!("not converted: {w}"),
+        };
+        let n = v.runs + v.parts;
+        let mut s = match v.unreached.len() {
+            0 => format!("agrees{if_}: {n} runs, in all its code"),
+            m => {
+                let at = v.unreached.iter().take(LISTED);
+                let at: Vec<String> = at.map(|b| format!("{b:#010x}")).collect();
+                let more = match m.saturating_sub(LISTED) {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                };
+                let (of, at) = (v.stretches, at.join(" "));
+                format!(
+                    "agrees where it ran{if_}: {n} runs, none in {m} of its {of} stretches of code: {at}{more}"
+                )
             }
         };
-        Ok(check(g, l.0, m, runs, 1, &mut |c, m, i| match &l.1 {
-            None => c.values(m, i),
-            Some(p) => c.tree(m, i, p),
-        }))
+        if v.runs == 0 && v.ends {
+            s += "; no run got to its end";
+        }
+        for (k, why) in &v.rests {
+            s += &format!("; calls {}, which {why}", name(*k));
+        }
+        s
+    }
+
+    /// What is the matter with it for those who call it.
+    fn matter(&self) -> Option<&'static str> {
+        match self {
+            Said::Agrees(_) => None,
+            Said::AgreesIf(_) => Some("only agrees if a fact is right"),
+            Said::Differs(_) => Some("differs"),
+            Said::NoRun(_) => Some("isn't checked"),
+            Said::NotConverted(_) => Some("isn't converted"),
+        }
+    }
+}
+
+/// Checks functions beside the interpreter, `runs` inputs each, from the
+/// memory in `base`. Those they call are checked too, if `ks` hasn't them,
+/// for [`Verdict::rests`]: all of a game's functions cost no more for it.
+pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(u32, Said)> {
+    let calls = |k: u32| -> Vec<u32> {
+        let f = crate::lift::values(g, k);
+        f.map_or(vec![], |f| named(f).filter(|c| *c != k).collect())
     };
-    ks.par_iter()
+    let mut todo: BTreeSet<u32> = ks.iter().copied().collect();
+    todo.extend(ks.iter().flat_map(|&k| calls(k)));
+    let base = std::sync::Mutex::new(base.clone());
+    let todo: Vec<u32> = todo.into_iter().collect();
+    let said: BTreeMap<u32, Said> = (todo.par_iter())
         .map_init(
             || base.lock().unwrap().clone(),
-            |m, &k| {
-                let said = match one(m, k) {
-                    Err(e) => Said::NotConverted(e),
-                    Ok(Verdict { wrong: Some(d), .. }) => Said::Differs(d),
-                    Ok(v) if v.runs + v.parts == 0 => {
-                        let mut why: Vec<_> = v.skips.into_iter().collect();
-                        why.sort_by_key(|w| std::cmp::Reverse(w.1));
-                        let why: Vec<String> =
-                            why.iter().map(|(w, n)| format!("{w} ({n})")).collect();
-                        Said::NoRun(why.join(", "))
-                    }
-                    Ok(v) if !v.trusts.is_empty() => Said::AgreesIf(v),
-                    Ok(v) => Said::Agrees(v),
-                };
-                (k, said)
-            },
+            |m, &k| (k, one(g, k, level, runs, m)),
         )
-        .collect()
+        .collect();
+    let rest = |&k: &u32| {
+        let mut s = said[&k].clone();
+        if let Said::Agrees(v) | Said::AgreesIf(v) = &mut s {
+            let of = |c: u32| Some((c, said[&c].matter()?));
+            v.rests = calls(k).into_iter().filter_map(of).collect();
+        }
+        (k, s)
+    };
+    ks.iter().map(rest).collect()
+}
+
+/// Checks one function, whatever those it calls are worth.
+fn one(g: &Game, k: u32, level: Level, runs: usize, m: &mut Mem) -> Said {
+    let l = match level {
+        Level::Values => crate::lift::values(g, k).map(|f| (f, None)),
+        Level::Tree => crate::lift::lift(g, k).map(|l| (l.values, Some(l.tree))),
+    };
+    let (f, tree) = match l {
+        Ok(l) => l,
+        Err(e) => return Said::NotConverted(e),
+    };
+    let v = check(g, f, m, runs, 1, &mut |c, m, i| match &tree {
+        None => c.values(m, i),
+        Some(p) => c.tree(m, i, p),
+    });
+    match v {
+        Verdict { wrong: Some(d), .. } => Said::Differs(d),
+        v if v.runs + v.parts == 0 => {
+            let mut why: Vec<_> = v.skips.into_iter().collect();
+            why.sort_by_key(|w| std::cmp::Reverse(w.1));
+            let why: Vec<String> = why.iter().map(|(w, n)| format!("{w} ({n})")).collect();
+            Said::NoRun(why.join(", "))
+        }
+        v if !v.trusts.is_empty() => Said::AgreesIf(v),
+        v => Said::Agrees(v),
+    }
 }
 
 #[cfg(test)]
