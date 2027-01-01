@@ -1966,10 +1966,12 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
 fn followed(f: &Fun, v: V) -> bool {
     let live = f.live();
     let ends = f.live_blocks().flat_map(|b| f.blocks[b].term.uses());
-    let by = |o: &Op| match o {
-        Op::Bin(Bin::Add | Bin::Sub, ..) | Op::Phi(_) | Op::Sel(..) | Op::Copy(_) => true,
-        Op::Load(..) | Op::Store(..) | Op::Call(..) => true,
-        _ => false,
+    let by = |o: &Op| {
+        let on = matches!(o, Op::Bin(Bin::Add | Bin::Sub, ..) | Op::Phi(_));
+        on || matches!(
+            o,
+            Op::Sel(..) | Op::Copy(_) | Op::Load(..) | Op::Store(..) | Op::Call(..)
+        )
     };
     let mut ops = (0..f.ops.len()).filter(|&u| live[u] && by(&f.ops[u]));
     ops.any(|u| f.ops[u].uses().contains(&v)) || ends.into_iter().any(|u| u == v)
