@@ -10,7 +10,7 @@
 use crate::game::Game;
 use crate::shape::{change, stores, walk, walk_all, walk_place};
 use crate::tree::{Callee, K, Local, Place, Prog, Root, S, Step, T, Var, X};
-use crate::value::{Op, To};
+use crate::value::{Bin, Op, To};
 use crate::whole::align;
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -101,12 +101,17 @@ impl Prog {
         steps.fold(self.sure_at(g, x), u32::min)
     }
 
+    /// Whether a pointer to something is stepped along in parts of it.
+    fn strays(&self, g: &Game, x: &X) -> bool {
+        matches!(&x.t, T::Ptr(t) if stepped(x, &self.even) < align(g, t))
+    }
+
     fn sure_at(&self, g: &Game, x: &X) -> u32 {
         match (&x.k, &x.t) {
             (K::Int(a), _) => even(*a),
             (K::Addr(p), _) => self.sure(g, p),
             (K::Cast(x), _) => self.sure_at(g, x),
-            (_, T::Ptr(t)) => align(g, t),
+            (_, T::Ptr(t)) => align(g, t).min(stepped(x, &self.even)),
             _ => 1,
         }
     }
@@ -120,6 +125,7 @@ impl Prog {
             Root::Global(_) => Way::Any,
             // Off its alignment it is as the CPU has it, which no reference is.
             Root::Raw(_) if self.sure(g, p) < align(g, &p.ty) => Way::Any,
+            Root::Ptr(x) if p.bits.is_none() && self.strays(g, x) => Way::Any,
             Root::Ptr(x) | Root::Raw(x) if in_ram(x) => Way::Ram,
             Root::Ptr(_) | Root::Raw(_) => Way::Any,
         }
@@ -161,6 +167,79 @@ impl Prog {
             any |= matches!(&x.k, K::Call(c, _) if hands(g, c));
         });
         self.frame > 0 && any
+    }
+}
+
+/// What a number is surely a multiple of, or a pointer by the steps taken
+/// along it: that it starts where its type says is the program's word.
+/// `even`: the variables'.
+fn stepped(x: &X, even: &[u32]) -> u32 {
+    let of = |x: &X| stepped(x, even);
+    let plain = if x.t.is_int() { 1 } else { 4 };
+    match &x.k {
+        K::Int(c) => self::even(*c),
+        K::Var(v) => even.get(*v).copied().unwrap_or(plain),
+        K::Addr(p) => match &p.root {
+            Root::Raw(b) => {
+                let steps = p.steps.iter().map(|s| match s {
+                    Step::Field(_, o) => self::even(*o),
+                    Step::Off(o) => self::even(*o as u32),
+                    Step::Idx(x, n) | Step::At(x, n) => (of(x) * self::even(*n)).min(4),
+                });
+                steps.fold(of(b), u32::min)
+            }
+            _ => plain,
+        },
+        K::Cast(y) if !x.t.is_int() && matches!(y.k, K::Read(_) | K::Call(..)) => plain,
+        K::Cast(y) => of(y),
+        K::Bin(Bin::Add | Bin::Sub, a, b) => of(a).min(of(b)),
+        K::Bin(Bin::Mul, a, b) => (of(a) * of(b)).min(4),
+        K::Bin(Bin::Shl, a, b) => match b.k {
+            K::Int(n) => (of(a) << n.min(2)).min(4),
+            _ => of(a),
+        },
+        K::If(_, a, b) => of(a).min(of(b)),
+        _ => plain,
+    }
+}
+
+/// [`Prog::even`].
+pub fn evens(p: &Prog) -> Vec<u32> {
+    fn sets(s: &[S], f: &mut dyn FnMut(Var, Option<&X>)) {
+        for s in s {
+            match s {
+                S::Let(v, x) | S::Set(v, x) => f(*v, Some(x)),
+                S::If(_, a, b) => {
+                    sets(a, f);
+                    sets(b, f);
+                }
+                S::For(_, v, _, _, a) => {
+                    f(*v, None);
+                    sets(a, f);
+                }
+                S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) => sets(a, f),
+                S::Match(_, c, d) => {
+                    c.iter().for_each(|c| sets(&c.1, f));
+                    sets(d, f);
+                }
+                _ => {}
+            }
+        }
+    }
+    let first = |l: &Local| match l.param.is_some() && l.t.is_int() {
+        true => 1,
+        false => 4,
+    };
+    let mut even: Vec<u32> = p.vars.iter().map(first).collect();
+    loop {
+        let was = even.clone();
+        sets(&p.body, &mut |v, x| {
+            let n = x.map_or(1, |x| stepped(x, &even));
+            even[v] = even[v].min(n);
+        });
+        if even == was {
+            return even;
+        }
     }
 }
 

@@ -6,6 +6,7 @@ use crate::check::{Level, Said, all, by_pointer};
 use crate::game::Game;
 use crate::mem::Mem;
 use crate::value::{Fun, Op, To};
+use codegen::func::{Plan, exits};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,7 +28,15 @@ pub struct Form {
 pub fn forms(g: &Game, ks: &[u32], runs: usize, sites: &BTreeSet<u32>) -> Vec<Form> {
     let said = all(g, ks, Level::Tree, runs, &Mem::new(g.rom));
     let hands = hands_on(g, sites);
-    let one = |(k, s): &(u32, Said)| form(g, *k, s, hands.contains(k));
+    let gives = gives_more(g);
+    let one = |(k, s): &(u32, Said)| {
+        let why = match (hands.contains(k), gives.contains(k)) {
+            (true, _) => Some("is between a register and who reads it as it came"),
+            (_, true) => Some("is called for more than a result in r0"),
+            _ => None,
+        };
+        form(g, *k, s, why)
+    };
     said.par_iter().map(one).collect()
 }
 
@@ -62,7 +71,24 @@ fn hands_on(g: &Game, sites: &BTreeSet<u32>) -> BTreeSet<u32> {
     out
 }
 
-fn form(g: &Game, k: u32, s: &Said, hands: bool) -> Form {
+/// The functions that code written by hand calls for what they leave in other
+/// registers than r0, which is all that one made here gives: whatever is
+/// called where something reads what nobody defines.
+fn gives_more(g: &Game) -> BTreeSet<u32> {
+    let odd = |k: u32| {
+        let why = crate::lift::values(g, k).err();
+        why.is_some_and(|e| e.contains("Undef(") || e.contains("nothing defines"))
+    };
+    let all = g.blocks.iter().filter(|b| odd(*b.0));
+    let ends = all.flat_map(|(_, f)| f.blocks.values().flat_map(|b| exits(g.ctx, b)));
+    ends.filter_map(|e| match e.plan {
+        Plan::Call { target, .. } | Plan::Static(target) => Some(target),
+        _ => None,
+    })
+    .collect()
+}
+
+fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
     let stays = |why: String| Form {
         k,
         stays: Some(why),
@@ -78,8 +104,8 @@ fn form(g: &Game, k: u32, s: &Said, hands: bool) -> Form {
     if v.rests.iter().any(|r| r.1 == "differs") {
         return stays("calls one that differs".into());
     }
-    if hands {
-        return stays("is between a register and who reads it as it came".into());
+    if let Some(why) = needs {
+        return stays(why.into());
     }
     if g.values[&k].as_ref().is_ok_and(unpacks) {
         return stays("takes as long as its place in the cartridge says".into());

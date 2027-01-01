@@ -1172,3 +1172,54 @@ type = { is = "u16 [8]", by = "person" }
         assert!(t.contains(has), "{t}");
     }
 }
+
+/// Nor is a result in r3, which only code written by hand has, one that a
+/// function in the new form gives.
+#[test]
+fn what_gives_more_than_r0_stays() {
+    let code = [
+        0xb500, // push {lr}
+        0xf000, 0xf803, // bl next
+        0x1c18, // adds r0, r3, #0
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x680b, // next: ldr r3, [r1]
+        0x4770, // bx lr
+    ];
+    let g = game(&code, &[], "");
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    let all = crate::forms::forms(&g, &ks, 20, &Default::default());
+    let next = all.last().unwrap().stays.as_deref();
+    assert_eq!(next, Some("is called for more than a result in r0"));
+}
+
+/// A pointer to a struct that is stepped along in halves of its words is at
+/// no such struct: what is there is loaded.
+#[test]
+fn a_struct_stepped_through_is_loaded() {
+    let facts = r#"
+[function.0x080000d0]
+param.0.type = { is = "struct Two *", by = "person" }
+[struct.Two]
+size = { is = 8, by = "person" }
+field.0.type = { is = "u16", by = "person" }
+field.4.type = { is = "u32", by = "person" }
+"#;
+    let t = read(
+        &[
+            0x2200, // movs r2, #0
+            0x2105, // movs r1, #5
+            0x8803, // back: ldrh r3, [r0]
+            0x18d2, // adds r2, r2, r3
+            0x3002, // adds r0, #2
+            0x3901, // subs r1, #1
+            0x2900, // cmp r1, #0
+            0xdaf9, // bge back
+            0x1c10, // adds r0, r2, #0
+            0x4770, // bx lr
+        ],
+        &[],
+        facts,
+    );
+    assert!(t.contains(".load(g)") && !t.contains("g["), "{t}");
+}
