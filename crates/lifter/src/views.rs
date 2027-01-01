@@ -13,14 +13,15 @@ use crate::mem::Mem;
 use crate::reach::Way;
 use crate::tree::{Place, Prog, Root, T};
 use crate::value::{Fun, Op, Sig, To, Wait};
-use crate::view::{Any, Called, Face, Given, Moves, Told, Tree, Typed, View, World};
+use crate::view::{Any, Called, Face, Given, Moves, Told, Tree, Typed, View, Whole, Words, World};
 use armv4t::decode::{Instr, MemSize};
 use codegen::func::{ExitInfo, Plan, exits};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What every check is given.
-pub fn world(g: &Game) -> World {
+pub fn whole(g: &Game) -> Whole {
     let of = |&k: &u32| Any {
         called: g.sigs.contains_key(&k),
         code: g.blocks.contains_key(&k),
@@ -29,10 +30,9 @@ pub fn world(g: &Game) -> World {
         divides: g.division(k),
     };
     let all = g.sigs.keys().chain(g.blocks.keys()).chain(g.divides.keys());
-    World {
+    Whole {
         rom: g.rom,
         functions: all.map(|k| (*k, of(k))).collect(),
-        words: g.devices.words.clone(),
     }
 }
 
@@ -366,16 +366,33 @@ pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(
     todo.extend(others.values().flat_map(Others::all));
     let todo: Vec<u32> = todo.into_iter().collect();
     let said = each(g, &todo, level, runs, base);
+    let said = said.into_iter().map(|s| s.said);
     let said = todo.into_iter().zip(said).collect();
     (ks.iter().map(|&k| (k, told(k, &others[&k], &said)))).collect()
 }
 
+/// A function's own verdict, and the words that it goes by
+/// ([`crate::view::holds`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Kept {
+    pub said: Said,
+    pub asked: Words,
+}
+
 /// Checks each of `ks`, whatever those it calls are worth.
-pub fn each(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<Said> {
-    let (w, base) = (world(g), std::sync::Mutex::new(base.clone()));
+pub fn each(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<Kept> {
+    let (w, base) = (whole(g), std::sync::Mutex::new(base.clone()));
     let one = |m: &mut Mem, &k: &u32| match at(g, k, level) {
-        Ok(v) => check::one(&w, &v, runs, m),
-        Err(e) => Said::NotConverted(e),
+        Ok(v) => {
+            let w = World::new(&w, &g.devices.words);
+            let said = check::one(&w, &v, runs, m);
+            let asked = w.asked();
+            Kept { said, asked }
+        }
+        Err(e) => Kept {
+            said: Said::NotConverted(e),
+            asked: Words::new(),
+        },
     };
     (ks.par_iter())
         .map_init(|| base.lock().unwrap().clone(), one)
@@ -395,7 +412,9 @@ pub fn at(g: &Game, k: u32, level: Level) -> Result<View, String> {
 
 /// [`check::check`] of one function alone.
 pub fn check(g: &Game, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: Side) -> Verdict {
-    check::check((&world(g), &view(g, f, None)), base, runs, seed, side)
+    let w = whole(g);
+    let w = World::new(&w, &g.devices.words);
+    check::check((&w, &view(g, f, None)), base, runs, seed, side)
 }
 
 /// The same of its tree.
@@ -407,5 +426,7 @@ pub fn check_tree(
     seed: u64,
     side: Side,
 ) -> Verdict {
-    check::check((&world(g), &view(g, f, Some(p))), base, runs, seed, side)
+    let w = whole(g);
+    let w = World::new(&w, &g.devices.words);
+    check::check((&w, &view(g, f, Some(p))), base, runs, seed, side)
 }

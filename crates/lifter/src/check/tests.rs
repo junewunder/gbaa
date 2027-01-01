@@ -5,7 +5,7 @@ use super::*;
 use crate::facts::file::Doc;
 use crate::game::Game;
 use crate::tree::{K, Place, Prog, Root, S, T, X};
-use crate::views::{all, check, check_tree, view, world};
+use crate::views::{all, check, check_tree, view, whole};
 
 pub(crate) enum I {
     H(u16),
@@ -643,7 +643,8 @@ fn an_argument_a_callee_only_seems_to_read_is_not_asked_for() {
     let two = |k: &[u32]| format!("[function.0x{:08x}]\ntakes = {{ is = 2, {SURE}\n", k[1]);
     let (g, k) = told(&[main(), f, arm(0xe080_0003)], two);
     let f = values(&g, k[1]);
-    let (w, v) = (world(&g), view(&g, &f, None));
+    let (w, v) = (whole(&g), view(&g, &f, None));
+    let w = World::new(&w, &g.devices.words);
     let c = Checker::new(&w, &v, &BTreeSet::new(), None);
     assert_eq!(
         c.short.values().collect::<Vec<_>>(),
@@ -835,7 +836,8 @@ fn the_work_for_a_function_is_bounded() {
         let mut m = Mem::new(g.rom);
         m.most = most;
         let side: Side = &mut |c, m, i| c.values(m, i);
-        let of = (&world(&g), &view(&g, &f, None));
+        let w = whole(&g);
+        let of = (&World::new(&w, &g.devices.words), &view(&g, &f, None));
         let v = compare(of, &mut m, (100, 1), false, &BTreeSet::new(), side);
         assert_eq!(v.wrong, None);
         // And one run more.

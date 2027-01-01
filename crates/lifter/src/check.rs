@@ -129,7 +129,7 @@ const REAL_STEPS: usize = 2 * STEPS;
 const STEERED: usize = 3_000_000;
 
 pub struct Checker<'a> {
-    pub w: &'a World,
+    pub w: &'a World<'a>,
     pub v: &'a View,
     pub f: &'a Fun,
     pub make: Maker<'a>,
@@ -339,7 +339,7 @@ impl Callee {
 
 impl<'a> Checker<'a> {
     pub(crate) fn new(
-        w: &'a World,
+        w: &'a World<'a>,
         v: &'a View,
         trust: &BTreeSet<Trust>,
         from: Option<&Mem>,

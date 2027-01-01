@@ -25,8 +25,8 @@ use crate::mem::{Mem, REGIONS, device, real, stack};
 use crate::print::func_name;
 use crate::tree::Prog;
 use crate::value::W;
-use crate::view::World;
-use crate::views::{view, world};
+use crate::view::{Whole, World};
+use crate::views::{view, whole as whole_of};
 use crate::whole::{Crate, Face, of_word, whole, word};
 use rayon::prelude::*;
 use std::cell::Cell;
@@ -956,7 +956,7 @@ enum Said {
 }
 
 fn one<H: Host>(
-    (g, w): (&Game, &World),
+    (g, w): (&Game, &Whole),
     k: u32,
     f: F<H>,
     runs: usize,
@@ -1003,7 +1003,8 @@ fn one<H: Host>(
         Ok(r)
     };
     let v = view(g, l.values, Some(&l.tree));
-    check::check((w, &v), mem, runs.div_ceil(2), 1, &mut side);
+    let w = World::new(w, &g.devices.words);
+    check::check((&w, &v), mem, runs.div_ceil(2), 1, &mut side);
     mem.reset();
     match (wrong, same) {
         (Some(w), _) => Said::Differs(w),
@@ -1049,7 +1050,7 @@ pub fn main<H: Host>(all: &[&[(u32, F<H>)]]) -> Result<(), String> {
     crate::reach::hand(&mut g, &others);
     std::panic::set_hook(Box::new(|_| {}));
     crash::watch(&file);
-    let (w, base) = (world(&g), Mem::new(g.rom));
+    let (w, base) = (whole_of(&g), Mem::new(g.rom));
     let todo = fs.par_iter().filter(|f| !had.contains(&*name(f.0)));
     let failed = todo.map_init(
         || (base.clone(), Box::new([0; RAM])),
