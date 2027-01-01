@@ -253,6 +253,10 @@ impl Mem {
             return (decode(pc, thumb, raw), raw);
         }
         self.work += 2;
+        if let Some(l) = &mut self.loads {
+            // Who asks what was loaded last counts these too.
+            l.extend([(a, w); 2]);
+        }
         // `pc` itself: an ARM one may be off its alignment.
         let key = pc << 1 | thumb as u32;
         let at = (pc >> 1) as usize % DECODED;
