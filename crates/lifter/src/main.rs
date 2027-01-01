@@ -151,13 +151,13 @@ fn facts(g: &Game) -> bool {
     g.wrong.is_empty()
 }
 
-/// The whole game printed: from disk, if nothing it is made of changed.
-fn book(rom: &Path, a: &Args) -> Result<Book, String> {
+/// What a print is made of, as a name for it: this program, the ROM, the
+/// names and the facts. And the same of the first two alone.
+fn made_of(rom: &Path, a: &Args) -> Result<(String, String), String> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let mut all = read(&std::env::current_exe().map_err(|e| e.to_string())?)?;
     let program = sha1_hex(&all);
-    let bytes = read(rom)?;
-    let sha = sha1_hex(&bytes);
+    let sha = sha1_hex(&read(rom)?);
     let mut files = files_for(&a.names, &sha).map_err(|e| e.to_string())?;
     if let Some(d) = &a.facts {
         let d = std::fs::read_dir(d).map_err(|e| e.to_string())?;
@@ -172,13 +172,22 @@ fn book(rom: &Path, a: &Args) -> Result<Book, String> {
         all.extend(text.len().to_le_bytes());
         all.extend(text);
     }
-    let key = format!("{sha}-{}", sha1_hex(&all));
+    let of = |s: &str| format!("{sha}-{s}");
+    Ok((of(&sha1_hex(&all)), of(&program)))
+}
+
+/// The whole game printed: from disk, if nothing it is made of changed.
+fn book(rom: &Path, a: &Args) -> Result<Book, String> {
+    let (key, program) = made_of(rom, a)?;
     Book::kept(&a.data.join("cache/read"), &key, || {
         let g = game(rom, a)?;
+        // Someone edited the facts while they were read.
+        if made_of(rom, a)?.0 != key {
+            return Err("the facts changed meanwhile: ask again".into());
+        }
         let mut b = Book::print(&g);
         let t = std::time::Instant::now();
-        let dir = a.data.join("cache/verdicts");
-        verdicts::head(&g, &mut b, &dir, &format!("{sha}-{program}"));
+        verdicts::head(&g, &mut b, &a.data.join("cache/verdicts"), &program);
         eprintln!("checked what changed in {:.1?}", t.elapsed());
         Ok(b)
     })

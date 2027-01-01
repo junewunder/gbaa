@@ -77,6 +77,7 @@ impl Run<'_, '_> {
 
     fn one(&mut self, s: &S, mem: &mut Mem, t: &mut Trace) -> Result<Flow, Bad> {
         self.steps += 1;
+        mem.work += 1;
         if self.steps > 200_000 {
             return Err(Bad::Steps);
         }

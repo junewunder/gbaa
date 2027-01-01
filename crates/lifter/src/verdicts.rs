@@ -18,6 +18,9 @@ const RUNS: usize = 16;
 /// another session may still have.
 const KEPT: usize = 60_000;
 
+/// What ends a whole line of the file.
+const END: &str = " ;";
+
 /// What a verdict on `k` comes from but for those it calls: its values, its
 /// print, what was said of how it and they are called.
 fn own(g: &Game, k: u32, text: &str) -> String {
@@ -28,8 +31,10 @@ fn own(g: &Game, k: u32, text: &str) -> String {
         let _ = write!(s, "{k:x} {sig:?} {:?}", g.bits.get(&k));
         let of = |p| (g.facts.said(&p)).map(|t| (t.by, t.is.clone()));
         let n = sig.map_or(0, |s| s.params.len());
-        for p in (0..n).map(|n| crate::facts::Spot::Param(f, n)) {
-            let _ = write!(s, "{:?}", of(p));
+        for n in 0..n {
+            // A made-up callee fills as much as its pointers point to.
+            let size = g.param(k, n).and_then(|t| t.to()).map(|t| g.size(t));
+            let _ = write!(s, "{:?} {size:?}", of(crate::facts::Spot::Param(f, n)));
         }
         let (ret, takes) = (of(crate::facts::Spot::Returns(f)), g.facts.takes(f));
         let _ = write!(s, "{ret:?} {takes:?}");
@@ -83,7 +88,9 @@ pub fn head(g: &Game, b: &mut Book, dir: &Path, key: &str) {
     let at = dir.join(key);
     let old = std::fs::read_to_string(&at).unwrap_or_default();
     let mut known: BTreeMap<&str, String> = (old.lines())
-        .filter_map(|l| Some((l.split_once(' ')?.0, l.split_once(' ')?.1.to_string())))
+        // What a crash cut off has no end.
+        .filter_map(|l| l.strip_suffix(END)?.split_once(' '))
+        .map(|(k, l)| (k, l.to_string()))
         .collect();
     let new: Vec<u32> = (keys.iter().copied())
         .filter(|k| !known.contains_key(of[k].as_str()))
@@ -96,7 +103,7 @@ pub fn head(g: &Game, b: &mut Book, dir: &Path, key: &str) {
         let now: BTreeSet<&str> = of.values().map(String::as_str).collect();
         let few = known.len() <= KEPT;
         let keep = known.iter().filter(|k| few || now.contains(k.0));
-        let text: String = keep.map(|(k, l)| format!("{k} {l}\n")).collect();
+        let text: String = keep.map(|(k, l)| format!("{k} {l}{END}\n")).collect();
         replace(dir, key, &text);
     }
     for (k, p) in keys.iter().zip(&mut b.pages) {
@@ -141,6 +148,24 @@ mod tests {
         // And its caller's: whether that one is right is in its verdict.
         assert_eq!(more, n + 3);
         assert!(now.iter().any(|l| l.contains("agrees if")), "{now:?}");
+        // How big a thing it is given a pointer to is, too.
+        let size = |n: u32| {
+            format!(
+                "[struct.A]\nsize = {{ is = {n}, by = \"person\" }}\n[function.0x08000024]\n\
+                 param.0.type = {{ is = \"struct A *\", by = \"person\" }}"
+            )
+        };
+        let (_, small) = heads(&dir, &size(8));
+        let (_, big) = heads(&dir, &size(64));
+        assert!(small > more && big > small);
+        // A line cut off is no verdict.
+        let (at, whole) = (dir.join("k"), heads(&dir, ""));
+        let text = std::fs::read_to_string(&at).unwrap();
+        let cut: String = (text.lines())
+            .map(|l| format!("{}\n", &l[..l.len().min(47)]))
+            .collect();
+        std::fs::write(&at, cut).unwrap();
+        assert_eq!(heads(&dir, "").0, whole.0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

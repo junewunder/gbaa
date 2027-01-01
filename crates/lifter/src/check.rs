@@ -96,6 +96,12 @@ pub const SP: u32 = STACK.0 + 0x7000;
 /// Where callees run for real have theirs: below any frame.
 pub const LOW: u32 = STACK.0 + 0x4000;
 pub const STEPS: usize = 60_000;
+/// How much work ([`Mem::work`]) the runs of a function may be, and those
+/// again that try which facts it can do without. Some seconds: a wrong fact
+/// about one function can make the runs of many others long.
+const WORK: u64 = 40_000_000;
+/// A run ends here if the function's whole check has cost too much.
+pub const SPENT: Bad = Bad::Other("too much work");
 /// How many steps all the real callees of a run take at most.
 const REAL_STEPS: usize = 2 * STEPS;
 /// How many steps the steered runs of a function take in all: what ends them
@@ -251,8 +257,9 @@ pub struct Trace {
     pub ran: usize,
     /// How many steps its real callees have left.
     pub steps: usize,
-    /// The stretches of code that run was in.
-    pub reached: BTreeSet<u32>,
+    /// The stretches of code that run was in, and how many calls it had made
+    /// when it first was.
+    pub reached: BTreeMap<u32, usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -458,7 +465,7 @@ impl<'a> Checker<'a> {
             loose: Loose::default(),
             ran: 0,
             steps: REAL_STEPS,
-            reached: BTreeSet::new(),
+            reached: BTreeMap::new(),
         }
     }
 
@@ -779,6 +786,7 @@ impl Values<'_> {
                 return Err(Bad::Steps);
             }
             let bl = &f.blocks[b];
+            mem.work += bl.effs.len() as u64;
             let mut next = vec![];
             for &p in &bl.phis {
                 let Op::Phi(a) = &f.ops[p] else { continue };
@@ -865,6 +873,10 @@ pub struct Verdict {
     /// those no run that was compared was in: of them it says nothing.
     pub stretches: usize,
     pub unreached: BTreeSet<u32>,
+    /// Whether the runs ended because they had cost too much.
+    pub spent: bool,
+    /// Whether there was no work left to try it without some of `trusts`.
+    pub untried: bool,
     /// Whether it has an end for a run to get to.
     pub ends: bool,
     /// The functions it calls that don't agree themselves, and what is the
@@ -1006,8 +1018,9 @@ const TRIES: usize = 6;
 /// Compare `side` with the ARM code on `runs` inputs. Where they differ,
 /// again with what is written in the facts taken as so.
 pub fn check(w: &Game, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: Side) -> Verdict {
-    let mut go = |t: &BTreeSet<Trust>| compare(w, f, base, runs, seed, t, side);
-    let strict = go(&BTreeSet::new());
+    let most = |base: &mut Mem| base.most = base.work.saturating_add(WORK);
+    most(base);
+    let strict = compare(w, f, base, runs, seed, &BTreeSet::new(), side);
     if strict.wrong.is_none() {
         return strict;
     }
@@ -1015,17 +1028,20 @@ pub fn check(w: &Game, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: Si
     if trust.is_empty() {
         return strict;
     }
-    let mut v = go(&trust);
+    most(base);
+    let mut v = compare(w, f, base, runs, seed, &trust, side);
     if v.wrong.is_some() {
         return v;
     }
     // Only what it can't do without.
+    most(base);
     for t in trust.clone() {
         trust.remove(&t);
-        let less = go(&trust);
-        if less.wrong.is_none() {
+        let less = compare(w, f, base, runs, seed, &trust, side);
+        if less.wrong.is_none() && !less.spent {
             v = less;
         } else {
+            v.untried |= less.wrong.is_none();
             trust.insert(t);
         }
     }
@@ -1038,6 +1054,8 @@ enum Tried {
     Wrong,
     /// It was compared, and whether it was the first in some code.
     Fine(bool),
+    /// There was no more work to be had for it.
+    Spent,
 }
 
 /// The ARM code on `i`, if that is a run to compare with.
@@ -1054,6 +1072,14 @@ fn arm(c: &mut Checker, base: &mut Mem, i: &mut Input) -> Result<Ran, String> {
         i.calls = arm.0.events.len();
     }
     Ok(arm)
+}
+
+/// The stretches of code of which a run of the ARM code shows something to
+/// compare: of one that was cut short, those before its last call.
+fn shows((t, end): &Ran) -> impl Iterator<Item = u32> + '_ {
+    let n = t.events.len();
+    let shown = move |x: &(&u32, &usize)| end.is_some() || *x.1 < n;
+    t.reached.iter().filter(shown).map(|x| *x.0)
 }
 
 /// Compares `side` with the ARM code's run on `i`, `run`'s.
@@ -1077,13 +1103,18 @@ fn meet(
         true => None,
         false => c.unsaid(base, i, arm),
     });
+    if base.spent() {
+        return Tried::Spent;
+    }
     if let Some(d) = wrong {
         let how = if i.real { "real" } else { "made-up" };
         v.wrong = Some(format!("{run} ({how} callees): {d}"));
         return Tried::Wrong;
     }
     let had = v.unreached.len();
-    v.unreached.retain(|b| !arm.0.reached.contains(b));
+    for b in shows(arm) {
+        v.unreached.remove(&b);
+    }
     match arm.1 {
         Some(_) => v.runs += 1,
         None => v.parts += 1,
@@ -1114,13 +1145,16 @@ fn compare(
     let mut far = vec![];
     // One that went astray, to turn from if none did better.
     let mut astray = None;
-    for n in 0..runs {
+    'runs: for n in 0..runs {
         // Every fourth run calls the real callees.
         let real = n % 4 == 3;
         for t in 0..TRIES {
             // Most go astray here: turning them does more than luck.
             if t > 0 && v.skips.values().sum::<usize>() > 4 * TRIES {
                 break;
+            }
+            if base.spent() {
+                break 'runs;
             }
             let mut i = c.make.input(me, &typed, &mut r, base, real);
             if t >= TRIES / 2 {
@@ -1146,6 +1180,7 @@ fn compare(
         far.extend(astray);
     }
     steer(&mut c, base, far, &mut r, &mut v, &mut side);
+    v.spent = base.spent();
     v
 }
 
@@ -1161,10 +1196,17 @@ fn steer(
     side: &mut Side,
 ) {
     let raw = c.raw.clone();
-    for (all, f) in [(false, c.f), (false, &raw), (true, c.f), (true, &raw)] {
+    // First whatever a run went by is done with, then only what was compared.
+    for (all, met, f) in [
+        (false, false, c.f),
+        (false, false, &raw),
+        (false, true, c.f),
+        (true, false, c.f),
+        (true, false, &raw),
+    ] {
         if all || !v.unreached.is_empty() {
             let left = if all { STEERED / 3 } else { STEERED };
-            if !turn(c, f, all, left, base, &mut far, r, v, side) {
+            if !turn(c, f, (all, met), left, base, &mut far, r, v, side) {
                 return;
             }
         }
@@ -1172,12 +1214,14 @@ fn steer(
 }
 
 /// Turns the conditions of `f` on the paths of `far`, which gets the inputs
-/// that came of it, for `left` steps. Whether the code still agrees.
+/// that came of it, for `left` steps. `all`: those that only went one way,
+/// too, wherever they lead; `met`: those that only went where nothing was
+/// compared, too. Whether the code still agrees.
 #[allow(clippy::too_many_arguments)]
 fn turn(
     c: &mut Checker,
     f: &Fun,
-    all: bool,
+    (all, met): (bool, bool),
     mut left: usize,
     base: &mut Mem,
     far: &mut Vec<Input>,
@@ -1194,7 +1238,7 @@ fn turn(
     let mut paths: Vec<(Input, Path)> = vec![];
     for i in far.iter() {
         let p = Path::of(c, f, base, i);
-        seen.extend(p.ways());
+        seen.extend(p.ways(met));
         paths.push((i.clone(), p));
     }
     while let Some((i, p)) = paths.pop() {
@@ -1206,7 +1250,7 @@ fn turn(
             }
             *n += 1;
             for mut i in p.inputs(c, base, &i, (k, way.2), r) {
-                if left == 0 || !all && v.unreached.is_empty() {
+                if left == 0 || base.spent() || !all && v.unreached.is_empty() {
                     return true;
                 }
                 let Ok(a) = arm(c, base, &mut i) else {
@@ -1214,7 +1258,7 @@ fn turn(
                     continue;
                 };
                 left = left.saturating_sub(cost(&a.0));
-                let new = !v.unreached.is_disjoint(&a.0.reached);
+                let new = shows(&a).any(|b| v.unreached.contains(&b));
                 if !all && !new {
                     continue;
                 }
@@ -1223,7 +1267,7 @@ fn turn(
                 }
                 let p = Path::of(c, f, base, &i);
                 let before = seen.len();
-                seen.extend(p.ways());
+                seen.extend(p.ways(met));
                 if seen.len() > before || new {
                     far.push(i.clone());
                     paths.push((i, p));
@@ -1297,6 +1341,12 @@ impl Said {
         };
         if v.runs == 0 && v.ends {
             s += "; no run got to its end";
+        }
+        if v.spent {
+            s += "; stopped early, at the most work one function may be";
+        }
+        if v.untried {
+            s += "; perhaps not all of these facts are needed";
         }
         for (k, why) in &v.rests {
             s += &format!("; calls {}, which {why}", name(*k));

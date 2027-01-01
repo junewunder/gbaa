@@ -1,7 +1,7 @@
 //! The reference: a function's ARM code, run by the interpreter, each call
 //! it makes answered by the [`Checker`].
 
-use crate::check::{BIOS, Bad, Checker, End, LOW, Loose, Ran, SP, STEPS, bios};
+use crate::check::{BIOS, Bad, Checker, End, LOW, Loose, Ran, SP, SPENT, STEPS, bios};
 use crate::game::Game;
 use crate::inputs::{Input, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
@@ -326,6 +326,9 @@ impl Checker<'_> {
         let mut then = None;
         let mut here = 0..0;
         for n in 0..STEPS {
+            if mem.spent() {
+                return Err(SPENT);
+            }
             t.ran += 1;
             let now = Some((cpu.r, cpu.pc, cpu.cpsr, mem.undo.len(), t.events.len()));
             if now == then {
@@ -339,7 +342,8 @@ impl Checker<'_> {
                 && let Some((&b, &e)) = self.arm.parts.range(..=at).next_back()
             {
                 here = b..e;
-                t.reached.insert(b);
+                // A run that is cut short is only compared up to its last call.
+                t.reached.entry(b).or_insert(t.events.len());
             }
             let raw = fetch(&cpu, mem);
             // A BIOS call is answered here, not taken.
@@ -529,16 +533,21 @@ pub fn callee(mem: &mut Mem, to: u32, args: &[u32], steps: &mut usize) -> Result
     cpu.pc = to & !1;
     while *steps > 0 {
         *steps -= 1;
+        if mem.spent() {
+            return Err(SPENT);
+        }
         if !matches!(cpu.pc >> 24, 3 | 8) {
             return Err(Bad::Other("a callee runs off"));
         }
         let raw = fetch(&cpu, mem);
         if let Some(n) = swi(&cpu, raw) {
             let a = cpu.r[..4].to_vec();
+            let had = mem.work;
             let x = bios(mem, n, &a)?.ok_or(Bad::Other("a callee's BIOS call"))?;
             if n == 8 {
                 cpu.r[0] = x.0;
             }
+            *steps = steps.saturating_sub((mem.work - had) as usize);
             cpu.pc += size(&cpu);
             continue;
         }
