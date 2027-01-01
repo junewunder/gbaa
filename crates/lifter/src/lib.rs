@@ -48,6 +48,7 @@ pub mod prove;
 pub mod run;
 pub mod shape;
 pub mod simp;
+pub mod steer;
 pub mod stuck;
 #[cfg(test)]
 mod tests;

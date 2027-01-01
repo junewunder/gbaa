@@ -196,6 +196,9 @@ impl Roles {
     }
 }
 
+/// How many calls a run makes at most.
+pub const CALLS: usize = 300;
+
 /// What a run starts from, and what its calls do.
 #[derive(Clone)]
 pub struct Input {
@@ -216,6 +219,8 @@ pub struct Input {
     pub calm: bool,
     /// The run is over at the call after this many.
     pub calls: usize,
+    /// Words set on purpose: they stay even where an address is asked for.
+    pub held: BTreeSet<u32>,
     /// What its calls gave, once a run has made it up.
     pub gave: Vec<Gave>,
 }
@@ -430,7 +435,8 @@ impl<'a> Maker<'a> {
             unsaid: 0,
             real,
             calm: false,
-            calls: 300,
+            calls: CALLS,
+            held: BTreeSet::new(),
             gave: vec![],
         }
     }

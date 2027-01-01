@@ -30,6 +30,7 @@ use crate::facts::{Func, Spot, Type};
 use crate::game::{Game, pointer};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, stack};
+use crate::steer::{Leaf, Path};
 use crate::value::{Fun, Op, Term, To, V, W};
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -361,6 +362,26 @@ impl<'a> Checker<'a> {
         self.callees.get(&to)
     }
 
+    /// Whether an argument or a callee's result can be `x`, as far as it is
+    /// known here.
+    pub fn may_be(&self, l: Leaf, x: u32) -> bool {
+        let fits = |t: Option<&Type>, trust| {
+            let t = t.filter(|_| self.trusts(trust));
+            t.is_none_or(|t| self.make.of_type(&mut Rng(0), t, x) == x)
+        };
+        match l {
+            Leaf::Param(n) => {
+                let k = self.f.key;
+                fits(self.w.param(k, n), Trust::Param(k & !1, n))
+            }
+            Leaf::Gave(_, to) => {
+                self.callee(to).is_none_or(|c| x & !c.gives == 0)
+                    && fits(self.w.returns(to), Trust::Returns(to & !1))
+            }
+            Leaf::Mem(..) => true,
+        }
+    }
+
     fn trusts(&self, t: Trust) -> bool {
         self.trust.contains(&t)
     }
@@ -476,7 +497,9 @@ impl<'a> Checker<'a> {
             for &(a, v) in &g.puts {
                 mem.put(a, v);
             }
-            return Ok((g.r0, g.r1));
+            let r = (g.r0, g.r1);
+            t.gave.push(g.clone());
+            return Ok(r);
         }
         let (r0, r1) = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, &args)?;
         let puts: BTreeSet<u32> = mem.undo[t.from..].iter().map(|u| u.0).collect();
@@ -951,6 +974,64 @@ pub fn check(w: &Game, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: Si
     v
 }
 
+/// What came of one input.
+enum Tried {
+    Wrong,
+    /// It was compared, and whether it was the first in some code.
+    Fine(bool),
+}
+
+/// The ARM code on `i`, if that is a run to compare with.
+fn arm(c: &mut Checker, base: &mut Mem, i: &mut Input) -> Result<Ran, String> {
+    let on = || Err("runs on without a call".into());
+    let arm = match c.reference(base, i) {
+        Ok(a) if a.1.is_none() && a.0.events.is_empty() => return on(),
+        Ok(a) => a,
+        Err(Bad::Other(e)) => return Err(e.to_string()),
+        Err(Bad::Misaligned(at)) => return Err(format!("a misaligned access at {at:#x}")),
+        Err(_) => return on(),
+    };
+    if arm.1.is_none() {
+        i.calls = arm.0.events.len();
+    }
+    Ok(arm)
+}
+
+/// Compares `side` with the ARM code's run on `i`, `run`'s.
+fn meet(
+    c: &Checker,
+    base: &mut Mem,
+    i: &Input,
+    arm: &Ran,
+    run: &str,
+    v: &mut Verdict,
+    side: &mut Side,
+) -> Tried {
+    let ours = side(c, base, i);
+    base.reset();
+    let wrong = match &ours {
+        Ok(o) => c.differ(arm, o, false),
+        Err(e) => Some(format!("{e:?} where the code goes on")),
+    };
+    let takes = Trust::Takes(c.f.key & !1);
+    let wrong = wrong.or_else(|| match c.trusts(takes) {
+        true => None,
+        false => c.unsaid(base, i, arm),
+    });
+    if let Some(d) = wrong {
+        let how = if i.real { "real" } else { "made-up" };
+        v.wrong = Some(format!("{run} ({how} callees): {d}"));
+        return Tried::Wrong;
+    }
+    let had = v.unreached.len();
+    v.unreached.retain(|b| !arm.0.reached.contains(b));
+    match arm.1 {
+        Some(_) => v.runs += 1,
+        None => v.parts += 1,
+    }
+    Tried::Fine(v.unreached.len() < had)
+}
+
 fn compare(
     w: &Game,
     f: &Fun,
@@ -958,7 +1039,7 @@ fn compare(
     runs: usize,
     seed: u64,
     trust: &BTreeSet<Trust>,
-    side: Side,
+    mut side: Side,
 ) -> Verdict {
     let mut c = Checker::new(w, f, trust, Some(base));
     let mut v = Verdict {
@@ -969,56 +1050,83 @@ fn compare(
     let mut r = Rng(seed ^ f.key as u64);
     let typed = |n: usize| trust.contains(&Trust::Param(f.key & !1, n));
     let me = (f.key, f.sig.params.len());
+    // Those that got somewhere new.
+    let mut far = vec![];
     for n in 0..runs {
         // Every fourth run calls the real callees.
         let real = n % 4 == 3;
         for t in 0..TRIES {
             let mut i = c.make.input(me, &typed, &mut r, base, real);
             i.calm = t >= TRIES / 2;
-            let arm = match c.reference(base, &mut i) {
-                Ok(a) if a.1.is_none() && a.0.events.is_empty() => {
-                    Err("runs on without a call".into())
-                }
-                Ok(a) => Ok(a),
-                Err(Bad::Other(e)) => Err(e.to_string()),
-                Err(Bad::Misaligned(at)) => Err(format!("a misaligned access at {at:#x}")),
-                Err(_) => Err("runs on without a call".into()),
-            };
-            let arm = match arm {
+            let a = match arm(&mut c, base, &mut i) {
                 Ok(a) => a,
                 Err(e) => {
                     *v.skips.entry(e).or_default() += 1;
                     continue;
                 }
             };
-            if arm.1.is_none() {
-                i.calls = arm.0.events.len();
-            }
-            let ours = side(&c, base, &i);
-            base.reset();
-            let wrong = match &ours {
-                Ok(o) => c.differ(&arm, o, false),
-                Err(e) => Some(format!("{e:?} where the code goes on")),
-            };
-            let takes = Trust::Takes(f.key & !1);
-            let wrong = wrong.or_else(|| match trust.contains(&takes) {
-                true => None,
-                false => c.unsaid(base, &i, &arm),
-            });
-            if let Some(d) = wrong {
-                let how = if real { "real" } else { "made-up" };
-                v.wrong = Some(format!("run {n} ({how} callees): {d}"));
-                return v;
-            }
-            v.unreached.retain(|b| !arm.0.reached.contains(b));
-            match arm.1 {
-                Some(_) => v.runs += 1,
-                None => v.parts += 1,
+            match meet(&c, base, &i, &a, &format!("run {n}"), &mut v, &mut side) {
+                Tried::Wrong => return v,
+                Tried::Fine(true) => far.push(i),
+                _ => {}
             }
             break;
         }
     }
+    steer(&mut c, base, far, &mut r, &mut v, &mut side);
     v
+}
+
+/// Runs on inputs made for the code no run was in yet.
+fn steer(
+    c: &mut Checker,
+    base: &mut Mem,
+    mut far: Vec<Input>,
+    r: &mut Rng,
+    v: &mut Verdict,
+    side: &mut Side,
+) {
+    let mut left = 40 + 12 * v.unreached.len().min(60);
+    let mut seen = BTreeSet::new();
+    let mut tries: BTreeMap<(V, u32), usize> = BTreeMap::new();
+    // What each has seen first, so that no work goes to what another did.
+    let mut paths: Vec<(Input, Path)> = vec![];
+    while !v.unreached.is_empty() && left > 0 {
+        for i in far.drain(..) {
+            let p = Path::of(c, base, &i);
+            seen.extend(p.ways());
+            paths.push((i, p));
+        }
+        let Some((i, p)) = paths.pop() else { return };
+        'way: for (way, k) in p.turns(&seen) {
+            let n = tries.entry(way).or_default();
+            if *n >= 6 || seen.contains(&way) {
+                continue;
+            }
+            *n += 1;
+            for mut i in p.inputs(c, base, &i, (k, way.1), r) {
+                if left == 0 || v.unreached.is_empty() {
+                    return;
+                }
+                left -= 1;
+                let Ok(a) = arm(c, base, &mut i) else {
+                    continue;
+                };
+                if v.unreached.is_disjoint(&a.0.reached) {
+                    continue;
+                }
+                match meet(c, base, &i, &a, "a steered run", v, side) {
+                    Tried::Wrong => return,
+                    _ => far.push(i),
+                }
+                continue 'way;
+            }
+        }
+        // Those it led to come next, and this one again after them.
+        if !far.is_empty() {
+            paths.push((i, p));
+        }
+    }
 }
 
 /// Which level to check.

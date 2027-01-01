@@ -199,7 +199,7 @@ impl Checker<'_> {
     /// and finds none, one is put in `i` and it starts again. Leaves the
     /// memory as it was.
     pub fn reference(&mut self, mem: &mut Mem, i: &mut Input) -> Result<Ran, Bad> {
-        let mut given = BTreeSet::new();
+        let mut given = i.held.clone();
         let mut a = loop {
             let mut want = None;
             mem.loads = Some(vec![]);
