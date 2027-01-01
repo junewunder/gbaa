@@ -2392,11 +2392,13 @@ field.1-2-1.type = { is = "u8", by = "person" }
     assert!(!t.contains("hidden("), "{t}");
 }
 
-/// A loop with two ways in and two round: what it keeps for its caller is
-/// still that after it.
+/// A loop with two ways in and two round keeps for its caller what it has.
+/// It is written from one of them: the other gets what is from there to the
+/// head once more, in front of it. That load is then no more often, or in
+/// another order, than in the code.
 #[test]
-fn a_loop_with_two_ways_round_keeps_what_it_has() {
-    let g = game(
+fn a_loop_with_two_ways_in_is_written_from_one() {
+    let t = read(
         &[
             0xb510, // push {r4, lr}
             0x2300, // movs r3, #0
@@ -2419,9 +2421,36 @@ fn a_loop_with_two_ways_round_keeps_what_it_has() {
         &[],
         "",
     );
-    // No print has a form for two ways in, yet.
-    crate::lift::values(&g, AT | 1).unwrap();
-    assert_eq!(lift(&g, AT | 1).err().unwrap(), "a loop with two ways in");
+    let want = "\
+pub fn f_080000d0(a0: u32, a1: u32, a2: u32, g: &mut Game) -> u32 {
+    let mut v1: i32; // 0x080000d8-join-r3
+    if a1 == 0 {
+        v1 = 0;
+        if a0.nth(v1, 1).u8(0).load(g) >= 5 {
+            return v1 as u32;
+        }
+    } else {
+        v1 = 0;
+    }
+    let mut v2: i32; // 0x080000ea-r0
+    loop {
+        v2 = v1 + 1;
+        if a2 as i32 <= v2 {
+            break;
+        }
+        if a0.nth(v1, 1).u8(1).load(g) == 0 {
+            v1 = v2;
+        } else {
+            v1 = v2;
+            if a0.nth(v1, 1).u8(0).load(g) >= 5 {
+                return v1 as u32;
+            }
+        }
+    }
+    v2 as u32
+}
+";
+    assert_eq!(t, want);
 }
 
 /// What `scripts/lift` makes of their crate and ours is one that cargo builds

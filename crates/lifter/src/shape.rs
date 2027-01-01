@@ -620,6 +620,114 @@ fn size(x: &X) -> usize {
     n
 }
 
+/// Every loop with one way in. Of one that is jumped into past its head, as
+/// where the compiler knew how the first round's test comes out, what is from
+/// there to the head is written once more, for who jumps there. Its head is
+/// the way in that leaves the least to write twice. Says if there was one.
+pub fn one_way_in(g: &mut Vec<Node>) -> bool {
+    let was = g.len();
+    while let Some((ring, ins)) = entered_twice(g) {
+        // What is run from the other ways in before it comes to `head`.
+        let before = |head: usize| {
+            let (mut got, mut work) = (BTreeSet::new(), ins.clone());
+            while let Some(b) = work.pop() {
+                if b != head && ring.contains(&b) && got.insert(b) {
+                    work.extend(g[b].to.edges().iter().map(|e| e.to));
+                }
+            }
+            got
+        };
+        // Nothing jumps to the start from before it.
+        let heads = ins.iter().filter(|&&h| h == 0 || !ring.contains(&0));
+        let all = heads.map(|&h| before(h));
+        let least = all.min_by_key(|t| t.iter().map(|&b| bulk(&g[b])).sum::<usize>());
+        let twice: Vec<usize> = least.unwrap().into_iter().collect();
+        let at = g.len();
+        g.extend(twice.iter().map(|&b| g[b].clone()).collect::<Vec<_>>());
+        for b in (0..g.len()).filter(|b| !ring.contains(b)) {
+            for e in g[b].to.edges_mut() {
+                if let Ok(n) = twice.binary_search(&e.to) {
+                    e.to = at + n;
+                }
+            }
+        }
+    }
+    g.len() > was
+}
+
+/// A loop with more than one way in, and those: none around it has more.
+fn entered_twice(g: &[Node]) -> Option<(BTreeSet<usize>, Vec<usize>)> {
+    let to = |b: usize| g[b].to.edges().iter().map(|e| e.to).collect::<Vec<_>>();
+    let from = preds(g);
+    let live = (0..g.len()).filter(|&b| b == 0 || !from[b].is_empty());
+    let rings = rings(&live.collect(), &to, &from);
+    rings.into_iter().find(|r| r.1.len() > 1)
+}
+
+/// The loops among the blocks `all`, each with its ways in, outer ones before
+/// those in them. What is in a loop with more than one is told from the first.
+pub fn rings(
+    all: &BTreeSet<usize>,
+    to: &dyn Fn(usize) -> Vec<usize>,
+    from: &[Vec<usize>],
+) -> Vec<(BTreeSet<usize>, Vec<usize>)> {
+    let mut out = vec![];
+    let mut levels = vec![all.clone()];
+    while let Some(level) = levels.pop() {
+        // Those that are left last come first; from there, backwards.
+        let (mut done, mut left) = (vec![], level.clone());
+        while let Some(b) = left.pop_first() {
+            let mut work = vec![(b, to(b))];
+            while let Some((b, next)) = work.last_mut() {
+                match next.pop() {
+                    Some(n) if left.remove(&n) => work.push((n, to(n))),
+                    Some(_) => {}
+                    None => {
+                        done.push(*b);
+                        work.pop();
+                    }
+                }
+            }
+        }
+        left = level;
+        for &b in done.iter().rev() {
+            if !left.remove(&b) {
+                continue;
+            }
+            let (mut ring, mut work) = (BTreeSet::from([b]), vec![b]);
+            while let Some(b) = work.pop() {
+                let more = from[b].iter().copied().filter(|b| left.remove(b));
+                let more: Vec<usize> = more.collect();
+                ring.extend(&more);
+                work.extend(more);
+            }
+            if ring.len() == 1 && !to(b).contains(&b) {
+                continue;
+            }
+            let other = |b: &usize| all.contains(b) && !ring.contains(b);
+            let enters = |b: &usize| *b == 0 || from[*b].iter().any(other);
+            let ins: Vec<usize> = ring.iter().copied().filter(enters).collect();
+            let head = ins.first().copied().unwrap_or(b);
+            levels.push(ring.iter().copied().filter(|b| *b != head).collect());
+            out.push((ring, ins));
+        }
+    }
+    out
+}
+
+/// How much there is to read in a block.
+fn bulk(n: &Node) -> usize {
+    let mut all = n.s.len();
+    walk_all(&n.s, &mut |_| all += 1);
+    for e in n.to.edges() {
+        all += e.set.iter().map(|s| 1 + size(&s.1)).sum::<usize>();
+    }
+    match &n.to {
+        Go::If(x, ..) | Go::Switch(x, ..) | Go::Ret(Some(x)) => all + 1 + size(x),
+        _ => all + 1,
+    }
+}
+
 /// Short ends that the compiler shared, written out where they were: where
 /// that leaves less to read, and a jump out of a block most of all.
 pub fn untangle(g: &mut Vec<Node>, vars: &[Local]) -> Result<(), String> {
