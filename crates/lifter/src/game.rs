@@ -354,6 +354,14 @@ impl Game {
             .map(String::from)
     }
 
+    /// What someone called a struct, or one of an enum's values.
+    pub fn type_name(&self, t: &str) -> Option<&str> {
+        self.facts.name(&Thing::Type(t.into()))
+    }
+    pub fn value_name(&self, e: &str, c: u32) -> Option<&str> {
+        self.facts.name(&Thing::Value(e.into(), c))
+    }
+
     /// The function with this name or address.
     pub fn find(&self, name: &str) -> Option<u32> {
         let at = |a: u32| [a | 1, a].into_iter().find(|k| self.blocks.contains_key(k));
