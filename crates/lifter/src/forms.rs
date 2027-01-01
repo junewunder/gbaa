@@ -77,6 +77,9 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, holes: &Holes) -> Vec<Form> {
     }
 }
 
+/// A function and which of its parameters.
+type Param = (u32, usize);
+
 /// The functions that may borrow a caller's local in today's form: every
 /// call gives one the address of a local, or what was borrowed so itself,
 /// no pointer is to it, and it gives that on to none that it knows no name
@@ -84,8 +87,8 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, holes: &Holes) -> Vec<Form> {
 fn lent(g: &Game) -> BTreeSet<u32> {
     // Each argument, and the parameters that have to be borrowed for it to
     // be: `None` where it is something else.
-    let mut args: BTreeMap<(u32, usize), Option<Vec<(u32, usize)>>> = BTreeMap::new();
-    let mut gone: BTreeSet<(u32, usize)> = BTreeSet::new();
+    let mut args: BTreeMap<Param, Option<Vec<Param>>> = BTreeMap::new();
+    let mut gone: BTreeSet<Param> = BTreeSet::new();
     for (&k, f) in &g.values {
         let Ok(f) = f else { continue };
         let from = |a: V| {
@@ -126,8 +129,8 @@ fn lent(g: &Game) -> BTreeSet<u32> {
     }
     args.retain(|x, of| of.is_some() && !gone.contains(x) && !g.held.contains(&x.0));
     loop {
-        let out: BTreeSet<(u32, usize)> = args.keys().copied().collect();
-        let is = |x: &(u32, usize)| out.contains(x) || g.values[&x.0].is_err();
+        let out: BTreeSet<Param> = args.keys().copied().collect();
+        let is = |x: &Param| out.contains(x) || g.values[&x.0].is_err();
         args.retain(|_, of| of.as_ref().is_some_and(|of| of.iter().all(is)));
         if args.len() == out.len() {
             return out.into_iter().map(|x| x.0).collect();
