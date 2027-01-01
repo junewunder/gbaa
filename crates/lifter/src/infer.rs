@@ -190,9 +190,7 @@ fn look(w: &Game, f: &Fun) -> Vec<Seen> {
                     } else if let Some((n, o)) = e.m.word_field(a) {
                         e.out.push(Seen::Number(Spot::Field(n, o)));
                     }
-                    continue;
-                }
-                if let Some(t) = e.m.points(x).and_then(elem) {
+                } else if let Some(t) = e.m.points(x).and_then(elem) {
                     e.slot(a, &format!("{t} *"));
                 } else if let Some(Ty::Ptr(t)) = to
                     && let Some(t) = elem(*t)

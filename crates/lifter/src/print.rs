@@ -15,6 +15,7 @@ use crate::shape::{stores, walk, walk_all, walk_place};
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, Var, X};
 use crate::value::{Bin, Fun, Rel};
 use codegen::types::Ty;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
 
@@ -29,6 +30,21 @@ pub struct Printer<'a> {
     /// To be compiled: numbers for C's named values (whose type goes by
     /// where they are), and each callee's form by its argument count.
     compile: Option<&'a BTreeMap<u32, usize>>,
+    /// The values each variable takes, where they have names.
+    kinds: Vec<Option<Kind<'a>>>,
+    /// Remarks for the line being printed.
+    notes: RefCell<BTreeSet<String>>,
+    /// What the things the function uses are for.
+    uses: RefCell<BTreeSet<String>>,
+}
+
+/// Where the names of a value come from.
+#[derive(Clone, Debug, PartialEq)]
+enum Kind<'a> {
+    /// The names files'.
+    Family(&'a BTreeMap<u32, String>),
+    /// An enum of the facts'.
+    Enum(String),
 }
 
 const KEYWORDS: [&str; 40] = [
@@ -190,9 +206,13 @@ impl<'a> Printer<'a> {
             muts: HashSet::new(),
             labels: BTreeMap::new(),
             compile: None,
+            kinds: vec![None; p.vars.len()],
+            notes: RefCell::default(),
+            uses: RefCell::default(),
         };
         r.name(f);
         r.find_muts();
+        r.find_kinds();
         r
     }
 
@@ -382,7 +402,7 @@ impl<'a> Printer<'a> {
                 .or_else(|| passed.get(&n).cloned())
                 .unwrap_or_else(|| match &v.t {
                     T::Bool => "flag".into(),
-                    T::Ptr(Ty::Named(s)) => snake(s.rsplit(' ').next().unwrap_or("p")),
+                    T::Ptr(Ty::Named(s)) => snake(&self.type_name(s)),
                     T::Ptr(_) => "p".into(),
                     _ => "value".into(),
                 });
@@ -394,7 +414,7 @@ impl<'a> Printer<'a> {
             let want = given
                 .or_else(|| obj_passed.get(&i).cloned())
                 .unwrap_or_else(|| match &p.objs[i].2 {
-                    Ty::Named(s) => snake(s.rsplit(' ').next().unwrap_or("local")),
+                    Ty::Named(s) => snake(&self.type_name(s)),
                     Ty::Array(..) => "buf".into(),
                     _ => "local".into(),
                 });
@@ -485,7 +505,7 @@ impl<'a> Printer<'a> {
             Ty::Ptr(t) if self.w.map.typed.size(t) == 0 => "u32".into(),
             Ty::Ptr(t) => format!("Ptr<{}>", self.ty(t)),
             Ty::Array(t, n) => format!("Arr<{}, {n}>", self.ty(t)),
-            Ty::Named(n) => self.w.map.typed.marker(n).unwrap_or("Unknown").to_string(),
+            Ty::Named(n) => self.type_name(n),
             Ty::Bytes(n) => format!("Arr<u8, {n}>"),
         }
     }
@@ -533,12 +553,32 @@ impl<'a> Printer<'a> {
         if p < min { format!("({s})") } else { s }
     }
 
-    fn values(&self, m: Option<&BTreeMap<u32, String>>, x: &X) -> Option<String> {
-        let K::Int(c) = x.k else { return None };
-        if self.compile.is_some() {
-            return None;
+    /// `x`, its constants by the names `kind` has for them.
+    fn valued(&self, kind: Option<&Kind>, x: &X) -> Option<String> {
+        let kind = kind.filter(|_| self.compile.is_none())?;
+        match &x.k {
+            K::Int(c) => self.value(kind, *c),
+            K::If(c, a, b) => {
+                let (p, q) = (self.valued(Some(kind), a), self.valued(Some(kind), b));
+                if p.is_none() && q.is_none() {
+                    return None;
+                }
+                let (a, b) = (p.unwrap_or(self.val(a)), q.unwrap_or(self.val(b)));
+                Some(format!("if {} {{ {a} }} else {{ {b} }}", self.x(c, 0)))
+            }
+            _ => None,
         }
-        m?.get(&c).cloned()
+    }
+
+    fn value(&self, kind: &Kind, c: u32) -> Option<String> {
+        match kind {
+            Kind::Family(m) => m.get(&c).cloned(),
+            Kind::Enum(e) => {
+                let at = Thing::Value(e.clone(), c);
+                self.remark(&at, &format!("{c}"));
+                self.w.facts.name(&at).map(String::from)
+            }
+        }
     }
 
     /// 12 atom, 11 unary, 10 `as`, 9 `*`, 8 `+`, 7 `<<`, 6 `&`, 5 `^`, 4
@@ -651,7 +691,7 @@ impl<'a> Printer<'a> {
                 if s == "<" && tail_cast(&l) {
                     l = format!("({l})");
                 }
-                let r = self.values(self.kind(a), b).unwrap_or_else(|| {
+                let r = self.valued(self.kind(a).as_ref(), b).unwrap_or_else(|| {
                     if matches!((&b.k, &b.t), (K::Int(0), T::Ptr(_))) {
                         "NULL".into()
                     } else {
@@ -709,8 +749,11 @@ impl<'a> Printer<'a> {
                 }
                 let shared = roots.values().any(|n| *n > 1);
                 for (i, x) in args.iter().enumerate() {
-                    let named =
-                        k.and_then(|k| self.values(self.w.map.typed.values_of_arg(k, i), x));
+                    let named = k.and_then(|k| {
+                        let old = self.w.map.typed.values_of_arg(k, i).map(Kind::Family);
+                        let kind = old.or_else(|| self.an_enum(&Spot::Param(k & !1, i)));
+                        self.valued(kind.as_ref(), x)
+                    });
                     a.push(named.unwrap_or_else(|| match (&x.k, &x.t) {
                         (K::Addr(p), T::Ptr(_)) => self.addr(p, !shared),
                         (K::Int(0), T::Ptr(_)) => "NULL".into(),
@@ -743,40 +786,162 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// The named values what is read at `x` takes.
-    fn kind(&self, x: &X) -> Option<&BTreeMap<u32, String>> {
+    /// The enum that `at` is given as, or is an array of.
+    fn an_enum(&self, at: &Spot) -> Option<Kind<'a>> {
+        let c = self.w.facts.ty(at)?.c.split('[').next()?.trim();
+        (c.starts_with("enum ") && !c.contains('*')).then(|| Kind::Enum(c.to_string()))
+    }
+
+    /// The names of the values `x` takes.
+    fn kind(&self, x: &X) -> Option<Kind<'a>> {
         match &x.k {
             K::Cast(y) => self.kind(y),
-            K::Call(Callee::Fn(k), _) => self.w.map.typed.values_of_ret(*k),
+            K::Var(v) => self.kinds[*v].clone(),
+            K::Call(Callee::Fn(k), _) => self.kind_of_ret(*k),
             K::Read(p) => self.kind_at(p),
+            K::If(_, a, b) => self.kind(a).or_else(|| self.kind(b)),
             _ => None,
         }
     }
-    fn kind_at(&self, p: &Place) -> Option<&BTreeMap<u32, String>> {
+    fn kind_of_ret(&self, k: u32) -> Option<Kind<'a>> {
+        let old = self.w.map.typed.values_of_ret(k).map(Kind::Family);
+        old.or_else(|| self.an_enum(&Spot::Returns(k & !1)))
+    }
+    fn kind_at(&self, p: &Place) -> Option<Kind<'a>> {
+        let (root, spots) = self.spots(p);
         let types = &self.w.map.typed;
-        let t = match &p.root {
-            Root::Global(a) => types.global_at(*a)?.1.clone(),
-            Root::Ptr(x) => match &x.t {
-                T::Ptr(t) => t.clone(),
-                _ => return None,
-            },
-            Root::Local(i) => self.p.objs[*i].2.clone(),
-            Root::Raw(_) => return None,
-        };
-        let steps: Vec<codegen::types::Step> = p
-            .steps
-            .iter()
+        let steps: Option<Vec<codegen::types::Step>> = (p.steps.iter())
             .filter_map(|s| match s {
-                Step::Field(n, _) if n.is_empty() => p
-                    .bits
-                    .as_ref()
-                    .map(|b| codegen::types::Step::Field(b.0.clone())),
-                Step::Field(n, _) => Some(codegen::types::Step::Field(n.clone())),
-                Step::Idx(..) => Some(codegen::types::Step::Idx(0)),
-                Step::At(..) | Step::Off(_) => None,
+                Step::Field(n, _) if n.is_empty() => {
+                    (p.bits.as_ref()).map(|b| Some(codegen::types::Step::Field(b.0.clone())))
+                }
+                Step::Field(n, _) => Some(Some(codegen::types::Step::Field(n.clone()))),
+                Step::Idx(..) => Some(Some(codegen::types::Step::Idx(0))),
+                Step::At(..) => None,
+                Step::Off(_) => Some(None),
             })
             .collect();
-        types.values_of(&t, &steps)
+        if let (Some(t), Some(s)) = (root, steps)
+            && let Some(m) = types.values_of(&t, &s)
+        {
+            return Some(Kind::Family(m));
+        }
+        match p.steps.last() {
+            Some(Step::Off(_)) => None,
+            _ => self.an_enum(spots.last()?.1.as_ref()?),
+        }
+    }
+
+    /// What a place goes through, by what a fact knows each by: the field or
+    /// global after each step, and how it is called. Also its root's type.
+    fn spots(&self, p: &Place) -> (Option<Ty>, Vec<(String, Option<Spot>)>) {
+        let types = &self.w.map.typed;
+        let facts = &self.w.facts;
+        let me = self.p.key & !1;
+        let (base, mut at) = match &p.root {
+            Root::Global(a) => (self.w.datum(*a).map(|d| d.1), Some(Spot::Global(*a))),
+            Root::Local(i) => {
+                let o = &self.p.objs[*i];
+                (Some(o.2.clone()), Some(Spot::Stack(me, o.1.unsigned_abs())))
+            }
+            Root::Ptr(x) | Root::Raw(x) => match &x.t {
+                T::Ptr(t) => (Some(t.clone()), None),
+                _ => (None, None),
+            },
+        };
+        let mut t = base.clone();
+        let mut out = vec![(String::new(), at.clone())];
+        for s in &p.steps {
+            let next = match (s, &t) {
+                (Step::Idx(..), Some(Ty::Array(e, _))) => Some((**e).clone()),
+                (Step::At(..), t) => t.clone(),
+                (Step::Field(n, off), Some(Ty::Named(c))) if n.is_empty() => {
+                    // A fact counts a field's bits from whichever integer
+                    // holds them.
+                    at = p.bits.as_ref().and_then(|(_, lo, n)| {
+                        let bit = 8 * off + *lo as u32;
+                        [off & !3, off & !1, *off].into_iter().find_map(|o| {
+                            let s = Spot::Bits(c.clone(), o, bit - 8 * o, *n as u32);
+                            facts.said(&s).is_some().then_some(s)
+                        })
+                    });
+                    None
+                }
+                (Step::Field(n, o), Some(Ty::Named(c))) => {
+                    let member = Spot::Member(c.clone(), n.clone());
+                    at = Some(match facts.said(&member) {
+                        Some(_) => member,
+                        None => Spot::Field(c.clone(), *o),
+                    });
+                    let of = types.fields_of(c);
+                    of.and_then(|f| Some(f.1.iter().find(|f| f.0 == n)?.2.clone()))
+                }
+                (Step::Off(o), Some(Ty::Named(c))) if *o >= 0 && p.steps.len() == 1 => {
+                    at = Some(Spot::Field(c.clone(), *o as u32));
+                    None
+                }
+                _ => {
+                    at = None;
+                    None
+                }
+            };
+            if let Step::Field(..) | Step::Off(_) = s {
+                let whose = match &t {
+                    Some(Ty::Named(c)) => self.type_name(c),
+                    _ => String::new(),
+                };
+                let n = match s {
+                    Step::Field(n, _) if !n.is_empty() => n.clone(),
+                    Step::Off(o) => bytes(*o),
+                    _ => p.bits.as_ref().map_or(String::new(), |b| b.0.clone()),
+                };
+                out.push((format!("{whose}.{n}"), at.clone()));
+            }
+            t = next;
+        }
+        (base, out)
+    }
+
+    /// The remarks on the fields a place goes through.
+    fn remark_fields(&self, p: &Place) {
+        for (called, at) in self.spots(p).1.into_iter().skip(1) {
+            let Some(at) = at else { continue };
+            let at = Thing::Spot(at);
+            self.remark(&at, &called);
+            // A field with a name and no type is printed by its offset.
+            if let Some(Step::Off(_)) = p.steps.last()
+                && let Some(n) = self.w.facts.name(&at)
+            {
+                self.notes.borrow_mut().insert(format!("{called}: {n}"));
+            }
+        }
+    }
+
+    /// The names a variable's values have: as a fact says of it, else as all
+    /// it is set to has.
+    fn find_kinds(&mut self) {
+        let me = self.p.key & !1;
+        let mut made: BTreeMap<Var, Vec<&X>> = BTreeMap::new();
+        sets(&self.p.body, &mut |v, x| made.entry(v).or_default().push(x));
+        for _ in 0..2 {
+            for (n, v) in self.p.vars.iter().enumerate() {
+                let given = match v.param {
+                    Some(k) => self.an_enum(&Spot::Param(me, k)),
+                    None => (v.origins.iter()).find_map(|o| self.an_enum(&Spot::Local(me, *o))),
+                };
+                let all = made.get(&n).into_iter().flatten();
+                let mut all = all
+                    .filter(|x| !matches!(x.k, K::Int(_)))
+                    .map(|x| self.kind(x));
+                self.kinds[n] = given.or_else(|| {
+                    let first = all.next()??;
+                    all.all(|k| k.as_ref() == Some(&first)).then_some(first)
+                });
+            }
+        }
+        // Nothing of this was printed.
+        self.notes.take();
+        self.uses.take();
     }
 
     /// A pointer where its methods or operators are used.
@@ -819,21 +984,45 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// A function's name, or its address without the Thumb bit.
-    fn func(&self, k: u32) -> String {
-        self.w.name(k).unwrap_or(format!("f_{:08x}", k & !1))
-    }
-
-    /// Where a fact finds a variable, behind the line that declares it.
-    fn found(&self, v: Var) -> String {
-        match self.p.vars[v].origins.first() {
-            Some(o) => format!(" // {o}"),
-            None => String::new(),
+    /// What the facts say of `at` besides a name for it: one nobody is sure
+    /// of, beside the line, and what it is for, above the function.
+    fn remark(&self, at: &Thing, called: &str) {
+        if let Some(n) = self.w.facts.maybe(at) {
+            self.notes.borrow_mut().insert(format!("{called}: {n}?"));
+        }
+        // A function says it over its own head.
+        if !matches!(at, Thing::Func(_))
+            && let Some(a) = self.w.facts.about(at)
+        {
+            let field = matches!(
+                at,
+                Thing::Spot(Spot::Field(..) | Spot::Bits(..) | Spot::Member(..))
+            );
+            let name = self.w.facts.name(at).filter(|_| !field);
+            let called = name.unwrap_or(called);
+            self.uses.borrow_mut().insert(format!("{called}: {a}"));
         }
     }
 
+    /// A function's name, or its address without the Thumb bit.
+    fn func(&self, k: u32) -> String {
+        let n = self.w.name(k).unwrap_or(format!("f_{:08x}", k & !1));
+        self.remark(&Thing::Func(k & !1), &n);
+        n
+    }
+
+    /// A struct's name: what it was found to be, else what its uses say.
+    fn type_name(&self, n: &str) -> String {
+        let at = Thing::Type(n.to_string());
+        let old = self.w.map.typed.marker(n).unwrap_or("Unknown");
+        self.remark(&at, old);
+        self.w.facts.name(&at).unwrap_or(old).to_string()
+    }
+
     fn global(&self, a: u32) -> String {
-        self.w.name(a).unwrap_or(format!("D_{a:08x}"))
+        let n = self.w.name(a).unwrap_or(format!("D_{a:08x}"));
+        self.remark(&Thing::Spot(Spot::Global(a)), &n);
+        n
     }
 
     fn offset(&self, x: &X) -> String {
@@ -856,7 +1045,15 @@ impl<'a> Printer<'a> {
             return self.place(p);
         };
         let mut s = match &x.k {
-            K::Int(c) => format!("at({c:#010x})"),
+            K::Int(c) => {
+                // A name for it is a remark: no type says how far it goes.
+                let (at, n) = (Thing::Spot(Spot::Global(*c)), format!("{c:#010x}"));
+                self.remark(&at, &n);
+                if let Some(name) = self.w.facts.name(&at) {
+                    self.notes.borrow_mut().insert(format!("{n}: {name}"));
+                }
+                format!("at({n})")
+            }
             K::Addr(g) if g.steps.is_empty() && matches!(g.root, Root::Global(_)) => {
                 format!("{}.ptr()", self.place(g).trim_start_matches('*'))
             }
@@ -874,6 +1071,7 @@ impl<'a> Printer<'a> {
     }
 
     pub fn place(&self, p: &Place) -> String {
+        self.remark_fields(p);
         let mut s = match &p.root {
             Root::Global(a) => self.global(*a),
             Root::Ptr(x) => match &x.k {
@@ -973,151 +1171,147 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn stmt(&self, s: &S, d: usize, inner: Option<usize>, out: &mut String) {
-        let pad = "    ".repeat(d);
-        let m = |v: &Var| if self.muts.contains(v) { "mut " } else { "" };
-        let label = |l: &usize| {
-            self.labels
-                .get(l)
-                .map(|n| format!("{n}: "))
-                .unwrap_or_default()
+    /// A line, with where a fact finds the variable it declares and what
+    /// there is to remark on it.
+    fn line(&self, out: &mut String, d: usize, text: &str, new: Option<Var>) {
+        let place = new.and_then(|v| {
+            let at = &self.p.vars[v].origins;
+            let maybe = at.iter().find_map(|o| {
+                let at = Thing::Spot(Spot::Local(self.p.key & !1, *o));
+                Some(format!(", {}?", self.w.facts.maybe(&at)?))
+            });
+            Some(format!("{}{}", at.first()?, maybe.unwrap_or_default()))
+        });
+        let notes: Vec<String> = place.into_iter().chain(self.notes.take()).collect();
+        let _ = match notes.is_empty() {
+            true => writeln!(out, "{}{text}", "    ".repeat(d)),
+            false => writeln!(out, "{}{text} // {}", "    ".repeat(d), notes.join("; ")),
         };
-        let _ = match s {
-            S::Let(v, x) => writeln!(
-                out,
-                "{pad}let {}{}: {} = {};{}",
-                m(v),
-                self.vars[*v],
-                self.t(&self.p.vars[*v].t),
-                self.val(x),
-                self.found(*v)
-            ),
-            S::Decl(v) => writeln!(
-                out,
-                "{pad}let {}{}: {};{}",
-                m(v),
-                self.vars[*v],
-                self.t(&self.p.vars[*v].t),
-                self.found(*v)
-            ),
-            S::Set(v, x) => match self.compound(&K::Var(*v), x) {
-                Some(s) => writeln!(out, "{pad}{} {s};", self.vars[*v]),
-                None => writeln!(out, "{pad}{} = {};", self.vars[*v], self.val(x)),
-            },
+    }
+
+    fn stmt(&self, s: &S, d: usize, inner: Option<usize>, out: &mut String) {
+        let declare = |v: &Var| {
+            let m = if self.muts.contains(v) { "mut " } else { "" };
+            format!("let {m}{}: {}", self.vars[*v], self.t(&self.p.vars[*v].t))
+        };
+        let label = |l: &usize| {
+            let n = self.labels.get(l);
+            n.map(|n| format!("{n}: ")).unwrap_or_default()
+        };
+        let jump = |word: &str, l: &usize| match self.labels.get(l) {
+            Some(n) => format!("{word} {n};"),
+            None => format!("{word};"),
+        };
+        match s {
+            S::Let(v, x) => {
+                let named = self.valued(self.kinds[*v].as_ref(), x);
+                let x = named.unwrap_or_else(|| self.val(x));
+                self.line(out, d, &format!("{} = {x};", declare(v)), Some(*v));
+            }
+            S::Decl(v) => self.line(out, d, &format!("{};", declare(v)), Some(*v)),
+            S::Set(v, x) => {
+                let t = match self.compound(&K::Var(*v), x) {
+                    Some(s) => format!("{} {s};", self.vars[*v]),
+                    None => {
+                        let named = self.valued(self.kinds[*v].as_ref(), x);
+                        let x = named.unwrap_or_else(|| self.val(x));
+                        format!("{} = {x};", self.vars[*v])
+                    }
+                };
+                self.line(out, d, &t, None);
+            }
             S::Store(p, x) => {
                 let l = self.place(p);
-                match &p.bits {
+                let named = || {
+                    let named = self.valued(self.kind_at(p).as_ref(), x);
+                    named.unwrap_or_else(|| self.val(x))
+                };
+                let t = match &p.bits {
                     Some((n, ..)) => {
-                        let head = l.rsplit_once('.').map(|x| x.0).unwrap_or(&l).to_string();
-                        writeln!(out, "{pad}{head}.set_{n}({});", self.val(x))
+                        let head = l.rsplit_once('.').map_or(&l[..], |x| x.0);
+                        format!("{head}.set_{n}({});", named())
                     }
                     None => match self.compound(&K::Read(Box::new(p.clone())), x) {
-                        Some(s) => writeln!(out, "{pad}{l} {s};"),
-                        None => {
-                            let v = self
-                                .values(self.kind_at(p), x)
-                                .unwrap_or_else(|| self.val(x));
-                            writeln!(out, "{pad}{l} = {v};")
-                        }
+                        Some(s) => format!("{l} {s};"),
+                        None => format!("{l} = {};", named()),
                     },
-                }
+                };
+                self.line(out, d, &t, None);
             }
-            S::Do(x) => writeln!(out, "{pad}{};", self.val(x)),
+            S::Do(x) => self.line(out, d, &format!("{};", self.val(x)), None),
             S::If(c, a, b) => {
-                let _ = writeln!(out, "{pad}if {} {{", self.x(c, 0));
+                self.line(out, d, &format!("if {} {{", self.x(c, 0)), None);
                 self.list(a, d + 1, inner, out);
                 let mut b = b;
                 while let [S::If(c, x, y)] = &b[..] {
-                    let _ = writeln!(out, "{pad}}} else if {} {{", self.x(c, 0));
+                    self.line(out, d, &format!("}} else if {} {{", self.x(c, 0)), None);
                     self.list(x, d + 1, inner, out);
                     b = y;
                 }
                 if !b.is_empty() {
-                    let _ = writeln!(out, "{pad}}} else {{");
+                    self.line(out, d, "} else {", None);
                     self.list(b, d + 1, inner, out);
                 }
-                writeln!(out, "{pad}}}")
+                self.line(out, d, "}", None);
             }
             S::Loop(l, a) => {
-                let _ = writeln!(out, "{pad}{}loop {{", label(l));
+                self.line(out, d, &format!("{}loop {{", label(l)), None);
                 self.list(a, d + 1, Some(*l), out);
-                writeln!(out, "{pad}}}")
+                self.line(out, d, "}", None);
             }
             S::While(l, c, a) => {
-                let _ = writeln!(out, "{pad}{}while {} {{", label(l), self.x(c, 0));
+                let t = format!("{}while {} {{", label(l), self.x(c, 0));
+                self.line(out, d, &t, None);
                 self.list(a, d + 1, Some(*l), out);
-                writeln!(out, "{pad}}}")
+                self.line(out, d, "}", None);
             }
             S::For(l, v, a, b, s) => {
-                let _ = writeln!(
-                    out,
-                    "{pad}{}for {} in {}..{} {{{}",
-                    label(l),
-                    self.vars[*v],
-                    self.x(a, 4),
-                    self.x(b, 4),
-                    self.found(*v)
-                );
+                let (a, b) = (self.x(a, 4), self.x(b, 4));
+                let t = format!("{}for {} in {a}..{b} {{", label(l), self.vars[*v]);
+                self.line(out, d, &t, Some(*v));
                 self.list(s, d + 1, Some(*l), out);
-                writeln!(out, "{pad}}}")
+                self.line(out, d, "}", None);
             }
             S::Match(x, c, e) => {
-                let _ = writeln!(out, "{pad}match {} {{", self.x(x, 0));
-                let names = self.kind(x).filter(|_| self.compile.is_none());
+                self.line(out, d, &format!("match {} {{", self.x(x, 0)), None);
+                let kind = self.kind(x).filter(|_| self.compile.is_none());
                 for (k, a) in c {
-                    let k: Vec<String> = k
-                        .iter()
-                        .map(|k| {
-                            names
-                                .and_then(|n| n.get(k).cloned())
-                                .unwrap_or_else(|| self.int(*k, &x.t, false))
-                        })
-                        .collect();
-                    let _ = writeln!(out, "{pad}    {} => {{", k.join(" | "));
+                    let one = |k: &u32| {
+                        let named = kind.as_ref().and_then(|n| self.value(n, *k));
+                        named.unwrap_or_else(|| self.int(*k, &x.t, false))
+                    };
+                    let k: Vec<String> = k.iter().map(one).collect();
+                    self.line(out, d + 1, &format!("{} => {{", k.join(" | ")), None);
                     self.list(a, d + 2, inner, out);
-                    let _ = writeln!(out, "{pad}    }}");
+                    self.line(out, d + 1, "}", None);
                 }
                 if e.is_empty() {
-                    let _ = writeln!(out, "{pad}    _ => {{}}");
+                    self.line(out, d + 1, "_ => {}", None);
                 } else {
-                    let _ = writeln!(out, "{pad}    _ => {{");
+                    self.line(out, d + 1, "_ => {", None);
                     self.list(e, d + 2, inner, out);
-                    let _ = writeln!(out, "{pad}    }}");
+                    self.line(out, d + 1, "}", None);
                 }
-                writeln!(out, "{pad}}}")
+                self.line(out, d, "}", None);
             }
             S::Block(l, a) => {
-                let _ = writeln!(out, "{pad}{}{{", label(l));
+                self.line(out, d, &format!("{}{{", label(l)), None);
                 self.list(a, d + 1, inner, out);
-                writeln!(out, "{pad}}}")
+                self.line(out, d, "}", None);
             }
-            S::Break(l) => writeln!(
-                out,
-                "{pad}break{};",
-                self.labels
-                    .get(l)
-                    .map(|l| format!(" {l}"))
-                    .unwrap_or_default()
-            ),
-            S::Continue(l) => writeln!(
-                out,
-                "{pad}continue{};",
-                self.labels
-                    .get(l)
-                    .map(|l| format!(" {l}"))
-                    .unwrap_or_default()
-            ),
-            S::Return(None) => writeln!(out, "{pad}return;"),
+            S::Break(l) => self.line(out, d, &jump("break", l), None),
+            S::Continue(l) => self.line(out, d, &jump("continue", l), None),
+            S::Return(None) => self.line(out, d, "return;", None),
             S::Return(Some(x)) => {
-                let k = self.w.map.typed.values_of_ret(self.p.key);
-                writeln!(
-                    out,
-                    "{pad}return {};",
-                    self.values(k, x).unwrap_or_else(|| self.val(x))
-                )
+                let named = self.valued(self.kind_of_ret(self.p.key).as_ref(), x);
+                let x = named.unwrap_or_else(|| self.val(x));
+                // At the very end it is the function's value.
+                let last = self.p.body.last().is_some_and(|l| std::ptr::eq(l, s));
+                let t = if last { x } else { format!("return {x};") };
+                self.line(out, d, &t, None);
             }
-            S::Stop => writeln!(out, "{pad}unreachable!();"),
-        };
+            S::Stop => self.line(out, d, "unreachable!();", None),
+        }
     }
 
     /// `x += y`, where `x`'s new value is `x + y`.
@@ -1156,13 +1350,38 @@ impl<'a> Printer<'a> {
     }
 }
 
+/// Each time a variable is set.
+fn sets<'x>(s: &'x [S], f: &mut dyn FnMut(Var, &'x X)) {
+    for s in s {
+        match s {
+            S::Let(v, x) | S::Set(v, x) => f(*v, x),
+            S::For(_, v, x, _, a) => {
+                f(*v, x);
+                sets(a, f);
+            }
+            S::If(_, a, b) => {
+                sets(a, f);
+                sets(b, f);
+            }
+            S::Loop(_, a) | S::While(_, _, a) | S::Block(_, a) => sets(a, f),
+            S::Match(_, c, d) => {
+                c.iter().for_each(|c| sets(&c.1, f));
+                sets(d, f);
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn rust(w: &Game, f: &Fun, p: &Prog, compile: Option<&BTreeMap<u32, usize>>) -> String {
     let mut r = Printer::new(w, f, p);
     r.compile = compile;
     r.find_labels();
+    let me = p.key & !1;
     let mut s = String::new();
     let ps: Vec<String> = (0..p.nparams)
         .map(|n| {
+            r.remark(&Thing::Spot(Spot::Param(me, n)), &r.vars[n]);
             format!(
                 "{}{}: {}",
                 if r.muts.contains(&n) { "mut " } else { "" },
@@ -1176,35 +1395,43 @@ pub fn rust(w: &Game, f: &Fun, p: &Prog, compile: Option<&BTreeMap<u32, usize>>)
         .as_ref()
         .map(|t| format!(" -> {}", r.t(t)))
         .unwrap_or_default();
-    let _ = writeln!(s, "pub fn {}({}){ret} {{", p.name, ps.join(", "));
+    r.remark(&Thing::Func(me), &p.name);
+    let head = format!("pub fn {}({}){ret} {{", p.name, ps.join(", "));
+    r.line(&mut s, 0, &head, None);
     for (i, o) in p.objs.iter().enumerate() {
-        let _ = match compile {
-            // What was on the stack before, which the ARM code may read.
-            Some(_) => writeln!(
-                s,
-                "    let mut {}: {} = stale({:#x});",
-                r.objs[i],
-                r.ty(&o.2),
-                crate::check::SP.wrapping_add(o.1 as u32)
-            ),
-            None => writeln!(
-                s,
-                "    let mut {}: {} = uninit(); // stack.{:#x}",
-                r.objs[i],
-                r.ty(&o.2),
-                o.1.unsigned_abs()
+        let (n, t) = (&r.objs[i], r.ty(&o.2));
+        let at = Spot::Stack(me, o.1.unsigned_abs());
+        r.remark(&Thing::Spot(at), n);
+        // What was on the stack before, which the ARM code may read.
+        let sp = crate::check::SP.wrapping_add(o.1 as u32);
+        let (made, at) = match compile {
+            Some(_) => (format!("stale({sp:#x})"), String::new()),
+            None => (
+                "uninit()".into(),
+                format!("stack.{:#x}", o.1.unsigned_abs()),
             ),
         };
+        let t = format!("let mut {n}: {t} = {made};");
+        if !at.is_empty() {
+            r.notes.borrow_mut().insert(at);
+        }
+        r.line(&mut s, 1, &t, None);
     }
     r.list(&p.body, 1, None, &mut s);
-    // A last `return x;` is the value.
-    if let Some(S::Return(Some(_))) = p.body.last() {
-        let i = s.rfind("    return ").unwrap();
-        s.replace_range(
-            i..,
-            &format!("    {}\n", s[i + 11..].trim_end().trim_end_matches(';')),
-        );
-    }
     s.push_str("}\n");
-    s
+    // What is known of it and of what it uses, on top.
+    let mut top = String::new();
+    let module = Thing::Module(me);
+    if let Some(m) = w.facts.name(&module) {
+        let _ = writeln!(top, "// in {m}");
+    } else if let Some(m) = w.facts.maybe(&module) {
+        let _ = writeln!(top, "// in {m}?");
+    }
+    for u in r.uses.take() {
+        let _ = writeln!(top, "// {}", u.replace('\n', " "));
+    }
+    for l in w.facts.about(&Thing::Func(me)).unwrap_or("").lines() {
+        let _ = writeln!(top, "/// {l}");
+    }
+    top + &s
 }
