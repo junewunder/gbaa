@@ -473,6 +473,10 @@ fn objects(
     let used = |o: i32, end: i32, w: W| acc.iter().any(|a| (o..end).contains(&a.0) && a.1 >= w);
     let inside = astray(f, &starts, &used, &|o| sizes.contains_key(&o));
     starts.retain(|o| !inside.contains_key(o));
+    // What it saves is nobody's to have the address of: that is past the end
+    // of what lies below, where a copy ends, or an index goes back from.
+    let below = starts.iter().any(|&o| o < saved);
+    starts.retain(|o| !below || *o < saved || sizes.contains_key(o));
     for (i, &o) in starts.iter().enumerate() {
         if objs.last().is_some_and(|p: &Obj| o < p.off + p.size as i32) {
             continue;
@@ -793,10 +797,13 @@ fn objects(
             continue;
         };
         if f.ops[to] != Op::Entry(14) {
-            return Err(format!(
-                "leaves by a jump that isn't a return ({:?})",
-                f.ops[to]
-            ));
+            return Err(match f.table_of(to) {
+                Some(t) => format!(
+                    "jumps by the table at {t:#010x}, and its index is seen to have no limit: \
+                     what was checked may be another load of it"
+                ),
+                None => format!("leaves by a jump that isn't a return ({:?})", f.ops[to]),
+            });
         }
         for (i, r) in (4..12).enumerate() {
             if f.ops[regs[2 + i]] != Op::Entry(r) {

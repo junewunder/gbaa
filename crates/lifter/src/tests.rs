@@ -2608,3 +2608,88 @@ fn a_lift_with_our_crate_in_it_is_one_cargo_builds() {
     run("! test -e out/game && mkdir out/game && scripts/lift rom out && test -e out/game");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn an_address_past_an_arrays_end_is_the_arrays() {
+    // Two words filled by a call, one of them read back from the end, which
+    // is where the function keeps its caller's r4.
+    let code = [
+        0xb510, // push {r4, lr}
+        0xb082, // sub sp, #8
+        0x2401, // movs r4, #1
+        0x4004, // ands r4, r0
+        0x3401, // adds r4, #1
+        0x4668, // mov r0, sp
+        0xf000, 0xf808, // bl 1f
+        0x00a0, // lsls r0, r4, #2
+        0xa902, // add r1, sp, #8
+        0x1a09, // subs r1, r1, r0
+        0x6808, // ldr r0, [r1]
+        0xb002, // add sp, #8
+        0xbc10, // pop {r4}
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x2107, // 1: movs r1, #7
+        0x6001, // str r1, [r0]
+        0x2109, // movs r1, #9
+        0x6041, // str r1, [r0, #4]
+        0x4770, // bx lr
+    ];
+    let t = read(&code, &[], "");
+    assert!(t.contains("Arr<u8, 8>> = g.local(0);"), "{t}");
+    assert!(t.contains("(buf.first().addr() + 8 - ("), "{t}");
+}
+
+/// A `bl` to inside its own function, which a jump too far for a `b` is,
+/// makes no function of where it goes: not where another such piece goes back
+/// from either, which seen alone calls it.
+#[test]
+fn a_far_jump_stays_in_its_function() {
+    let code = [
+        0xb510, // push {r4, lr}
+        0x2400, // movs r4, #0
+        0x1824, // 1: adds r4, r4, r0
+        0x3801, // subs r0, #1
+        0x2800, // cmp r0, #0
+        0xd001, // beq 2f
+        0xf000, 0xf804, // bl 3f
+        0x1c20, // 2: adds r0, r4, #0
+        0xbc10, // pop {r4}
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x3402, // 3: adds r4, #2
+        0xf7ff, 0xfff3, // bl 1b
+    ];
+    let g = game(&code, &[], "");
+    for at in [AT + 4, AT + 24] {
+        assert!(!g.blocks.contains_key(&(at | 1)), "{at:#x}");
+    }
+    let t = checked(&g).text;
+    assert!(t.contains("loop") || t.contains("while"), "{t}");
+}
+
+/// A table's index that is loaded again after its check has no limit that
+/// shows: the word may be another by then.
+#[test]
+fn an_index_loaded_again_is_told() {
+    let code = [
+        0x4a05, // ldr r2, =0x02000000
+        0x6811, // ldr r1, [r2]
+        0x2901, // cmp r1, #1
+        0xd805, // bhi 1f
+        0x6810, // ldr r0, [r2]
+        0x0080, // lsls r0, r0, #2
+        0x4903, // ldr r1, =the table
+        0x1840, // adds r0, r0, r1
+        0x6800, // ldr r0, [r0]
+        0x4687, // mov pc, r0
+        0x4770, // 1: bx lr
+        0x0000,
+    ];
+    let at = AT + 2 * code.len() as u32;
+    let data = [0x0200_0000, at + 8, AT + 20, AT + 20];
+    let g = game(&code, &data, "");
+    let why = lift(&g, AT | 1).err().unwrap();
+    let table = format!("jumps by the table at {:#010x}", at + 8);
+    assert!(why.starts_with(&table), "{why}");
+}
