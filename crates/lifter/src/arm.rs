@@ -1,7 +1,7 @@
 //! The reference: a function's ARM code, run by the interpreter, each call
 //! it makes answered by the [`Checker`].
 
-use crate::check::{BIOS, Bad, Checker, End, LOW, Loose, Ran, SP, SPENT, STEPS, bios};
+use crate::check::{BIOS, Bad, Checker, End, Event, LOW, Loose, Ran, SP, SPENT, STEPS, Seen, bios};
 use crate::game::Game;
 use crate::inputs::{Input, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
@@ -121,6 +121,8 @@ type Want<'a> = Option<(&'a BTreeSet<u32>, &'a mut Option<(u32, W, Role)>)>;
 struct Frame {
     saved: [u32; 15],
     put: BTreeSet<u32>,
+    /// Where it keeps the registers it has to give back.
+    kept: BTreeSet<u32>,
     /// The lowest stack address that somebody else has.
     out: u32,
 }
@@ -141,6 +143,9 @@ impl Frame {
                 // A wild pointer's doing, and no frame of ours.
             } else if c.arm.loads.contains(&(a & !3)) || self.saved[4..].contains(&word) {
                 self.put.remove(&(a & !3));
+                if self.saved[4..].contains(&word) {
+                    self.kept.insert(a & !3);
+                }
             } else {
                 self.put.insert(a & !3);
             }
@@ -318,6 +323,7 @@ impl Checker<'_> {
         let mut frame = Frame {
             saved,
             put: BTreeSet::new(),
+            kept: BTreeSet::new(),
             out: SP,
         };
         cpu.pc = self.f.key & !1;
@@ -423,11 +429,30 @@ impl Checker<'_> {
                 // The other runs are held to what the first one shows.
                 None => BTreeSet::new(),
             };
-            let (x, y) = self.answer(t, mem, i, to, a)?;
+            let mut call = Event {
+                to,
+                args: a.clone(),
+                mem: BTreeMap::new(),
+                arm: Seen {
+                    at,
+                    idle,
+                    ..Seen::default()
+                },
+            };
+            if self.w.division(to).is_none() {
+                frame.call(self, &mut call, cpu.r[13]);
+            }
+            if want.is_some() && !call.arm.lost.is_empty() && self.misses(mem, &call) {
+                call.arm.lost.clear();
+            }
+            if i.real {
+                mem.shut.clone_from(&frame.kept);
+            }
+            let gave = self.answer(t, mem, i, to, a);
+            mem.shut.clear();
+            let (x, y) = gave?;
             if let Some(e) = t.events.get_mut(n) {
-                e.arm.at = at;
-                e.arm.idle = idle;
-                frame.call(self, e, cpu.r[13]);
+                e.arm = call.arm;
             }
             for k in [1, 2, 3, 12] {
                 cpu.r[k] = r.word();
@@ -456,12 +481,30 @@ impl Checker<'_> {
         Err(Bad::Steps)
     }
 
+    /// Whether the callee, run here for real, leaves the words alone that we
+    /// say are nowhere: what was put there was for nobody.
+    fn misses(&self, mem: &mut Mem, call: &Event) -> bool {
+        let Some(c) = self.callee(call.to) else {
+            return false;
+        };
+        let loads = mem.loads.take();
+        let from = mem.undo.len();
+        let lost = call.arm.lost.iter();
+        mem.shut = lost.map(|o| SP.wrapping_add_signed(*o)).collect();
+        let r = callee(mem, call.to, &c.fit(&call.args), &mut 120_000);
+        mem.shut.clear();
+        let touched = std::mem::take(&mut mem.touched);
+        mem.back(from);
+        mem.loads = loads;
+        r.is_ok() && !touched
+    }
+
     /// The argument registers that the call at `at` doesn't pass, of those
     /// its callee's summary has it read, and that change nothing it does
     /// here. A summary takes a register for read where it is only kept, or
     /// set by two instructions of which one always runs.
     fn idle(&self, mem: &mut Mem, at: u32, to: u32, args: &[u32]) -> BTreeSet<usize> {
-        let (Some(&n), Some(c)) = (self.short.get(&at), self.callee(to)) else {
+        let (Some(not), Some(c)) = (self.short.get(&at), self.callee(to)) else {
             return BTreeSet::new();
         };
         let loads = mem.loads.take();
@@ -482,7 +525,7 @@ impl Checker<'_> {
                     run(&args) == as_is
                 })
         };
-        let idle = (n..c.bits.len().min(4)).filter(|&k| c.bits[k] != 0);
+        let idle = not.iter().copied().filter(|&k| c.bits[k] != 0);
         let idle = idle.collect::<Vec<_>>();
         let idle = idle.into_iter().filter(same).collect();
         mem.loads = loads;

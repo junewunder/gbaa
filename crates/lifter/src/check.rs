@@ -121,7 +121,7 @@ pub struct Checker<'a> {
     /// How many arguments the values pass at each call through a pointer.
     passes: BTreeMap<u32, usize>,
     /// How many they pass where the callee's summary has it read more.
-    pub short: BTreeMap<u32, usize>,
+    pub short: BTreeMap<u32, BTreeSet<usize>>,
     /// The words it gives back, by its code or by us, whichever is more.
     pub ret: u8,
     trust: BTreeSet<Trust>,
@@ -335,7 +335,7 @@ fn shown(w: &Game, k: u32, from: &Mem) -> bool {
 impl Callee {
     /// The arguments with only what it looks at: 0 for one it is said not
     /// to, passed or not.
-    fn fit(&self, args: &[u32]) -> Vec<u32> {
+    pub fn fit(&self, args: &[u32]) -> Vec<u32> {
         let of = |(k, (&bits, &signed)): (usize, (&u32, &bool))| {
             let (a, above) = (args.get(k).copied().unwrap_or(0), bits.leading_zeros());
             match signed {
@@ -365,11 +365,14 @@ impl<'a> Checker<'a> {
             .collect();
         // What was converted could be built.
         let raw = crate::build::build(w, f.key).unwrap_or_else(|_| f.clone());
-        let short = (f.ops.iter().enumerate()).filter_map(|(v, o)| match o {
-            Op::Call(To::Fn(k), a) if a.len() < callees.get(k)?.bits.len() => {
-                Some((*f.at.get(&v)?, a.len()))
-            }
-            _ => None,
+        let unset = crate::frame::unset(f);
+        let short = (f.ops.iter().enumerate()).filter_map(|(v, o)| {
+            let Op::Call(To::Fn(k), a) = o else {
+                return None;
+            };
+            let not = |n: &usize| a.get(*n).is_none_or(|x| unset[*x]);
+            let not: BTreeSet<usize> = (0..callees.get(k)?.bits.len().min(4)).filter(not).collect();
+            (!not.is_empty()).then_some((*f.at.get(&v)?, not))
         });
         Checker {
             w,
@@ -534,13 +537,17 @@ impl<'a> Checker<'a> {
             let args = self
                 .callee(to)
                 .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(&args));
-            let (r0, r1) = crate::arm::callee(mem, to, &args, &mut t.steps)?;
+            let r = crate::arm::callee(mem, to, &args, &mut t.steps);
+            if std::mem::take(&mut mem.touched) {
+                return Err(Bad::Other("a real callee goes past a local"));
+            }
+            let (r0, r1) = r?;
             let ty = self.w.returns(to);
             let ty = ty.filter(|_| self.trusts(Trust::Returns(to & !1)));
             let r0 = ty.map_or(r0, |t| self.make.of_type(&mut Rng(0), t, r0));
             return Ok((r0, r1));
         }
-        if let Some(g) = i.gave.get(n) {
+        if let Some(g) = i.gave.get(n).filter(|g| g.to == to) {
             for &(a, v) in &g.puts {
                 mem.put(a, v);
             }
@@ -551,7 +558,7 @@ impl<'a> Checker<'a> {
         let (r0, r1) = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, &args)?;
         let puts: BTreeSet<u32> = mem.undo[t.from..].iter().map(|u| u.0).collect();
         let puts = puts.into_iter().map(|a| (a, mem.get(a))).collect();
-        t.gave.push(Gave { r0, r1, puts });
+        t.gave.push(Gave { to, r0, r1, puts });
         Ok((r0, r1))
     }
 

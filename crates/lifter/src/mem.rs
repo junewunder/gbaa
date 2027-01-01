@@ -3,7 +3,7 @@
 
 use crate::inputs::Rng;
 use crate::value::W;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Where runs have their stack: nothing else of a game is there, so what is
 /// in it is a frame's.
@@ -52,6 +52,9 @@ pub struct Mem {
     /// Loaded addresses since the last reset, if asked for.
     pub loads: Option<Vec<(u32, W)>>,
     pub salt: u32,
+    /// Words nobody is to use while there are any, and whether someone did.
+    pub shut: BTreeSet<u32>,
+    pub touched: bool,
     /// Loads and bytes stored so far, over all runs, with what else costs
     /// as much as one, and how many of them there may be: what a function's
     /// check costs, whatever the clock says.
@@ -68,6 +71,8 @@ impl Mem {
             undo: vec![],
             loads: None,
             salt: 0,
+            shut: BTreeSet::new(),
+            touched: false,
             work: 0,
             most: u64::MAX,
         }
@@ -99,6 +104,7 @@ impl Mem {
             return;
         }
         self.work += 1;
+        self.touched |= stack(a) && self.shut.contains(&(a & !3));
         self.undo.push((a, old));
         match Mem::at(a) {
             Some((i, o)) => self.ram[i][o] = v,
@@ -110,6 +116,7 @@ impl Mem {
     pub fn load(&mut self, w: W, a: u32) -> u32 {
         let a = a & !(w.bytes() - 1);
         self.work += 1;
+        self.touched |= stack(a) && self.shut.contains(&(a & !3));
         if let Some(l) = &mut self.loads {
             l.push((a, w));
         }
