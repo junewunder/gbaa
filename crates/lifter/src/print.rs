@@ -1043,7 +1043,7 @@ impl<'a> Printer<'a> {
 
     /// What is in a place, and how tight that binds.
     fn read(&self, p: &Place) -> (String, u8) {
-        let s = match (self.p.way(p), &p.bits) {
+        let s = match (self.p.way(self.w, p), &p.bits) {
             (Way::Any, None) => format!("{}.load(g)", self.pointer(p)),
             (_, None) => self.place(p),
             (_, Some(_)) => format!("{}()", self.place(p)),
@@ -1058,7 +1058,7 @@ impl<'a> Printer<'a> {
             let named = self.valued(self.kind_at(p).as_ref(), x);
             named.unwrap_or_else(|| self.val(x))
         };
-        if matches!(self.p.way(p), Way::Any | Way::Rom) && p.bits.is_none() {
+        if matches!(self.p.way(self.w, p), Way::Any | Way::Rom) && p.bits.is_none() {
             return format!("{}.store({}, g);", self.pointer(p), named());
         }
         let l = self.place(p);
@@ -1230,7 +1230,7 @@ impl<'a> Printer<'a> {
             let _ = write!(s, ".add({})", self.index(x));
         }
         if n == first {
-            return match self.p.way(p) {
+            return match self.p.way(self.w, p) {
                 Way::Rom if n == 0 => s + ".ptr()",
                 _ => s,
             };
@@ -1269,7 +1269,7 @@ impl<'a> Printer<'a> {
     /// A place as Rust has one.
     fn place(&self, p: &Place) -> String {
         self.remark_fields(p);
-        let way = self.p.way(p);
+        let way = self.p.way(self.w, p);
         let holds = |x: &X| self.p.use_of(self.w, x).holds;
         if let Root::Raw(_) = p.root {
             let mut busy = false;

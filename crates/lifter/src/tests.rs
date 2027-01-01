@@ -1146,3 +1146,29 @@ fn who_hands_a_register_on_stays() {
     let reads = Some("not converted: reads r7 as it came");
     assert_eq!(why, [between, between, reads]);
 }
+
+/// A word at every second byte is the CPU's to load: off a multiple of 4 it
+/// comes turned, and no reference goes there.
+#[test]
+fn a_word_off_its_alignment_is_loaded() {
+    let facts = r#"
+[global.0x03000010]
+name = { is = "colors", by = "person" }
+type = { is = "u16 [8]", by = "person" }
+"#;
+    for (shift, has) in [(0x0040, ".load(g)"), (0x0080, "g[colors")] {
+        let t = read(
+            &[
+                shift,  // lsls r0, r0, #1 or #2
+                0x4902, // ldr r1, =0x03000010
+                0x5808, // ldr r0, [r1, r0]
+                0x211f, // movs r1, #31
+                0x4008, // ands r0, r1
+                0x4770, // bx lr
+            ],
+            &[0x0300_0010],
+            facts,
+        );
+        assert!(t.contains(has), "{t}");
+    }
+}

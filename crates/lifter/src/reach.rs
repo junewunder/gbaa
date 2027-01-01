@@ -11,6 +11,7 @@ use crate::game::Game;
 use crate::shape::{change, stores, walk, walk_all, walk_place};
 use crate::tree::{Callee, K, Local, Place, Prog, Root, S, Step, T, Var, X};
 use crate::value::{Op, To};
+use crate::whole::align;
 use codegen::types::Ty;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,14 +73,53 @@ fn in_ram(x: &X) -> bool {
     }
 }
 
+/// A power of two that a number is a multiple of: no more than 4.
+fn even(n: u32) -> u32 {
+    1 << n.trailing_zeros().min(2)
+}
+
 impl Prog {
-    pub fn way(&self, p: &Place) -> Way {
+    /// What the address of a place is surely a multiple of: as its type says, or
+    /// where none does, as its steps in bytes do.
+    fn sure(&self, g: &Game, p: &Place) -> u32 {
+        let Root::Raw(x) = &p.root else {
+            return match (&p.root, &p.steps[..]) {
+                (Root::Global(a), []) => even(*a),
+                // The stack is a whole number of words.
+                (Root::Local(i), []) => even(self.objs[*i].1 as u32),
+                _ => align(g, &p.ty),
+            };
+        };
+        let steps = p.steps.iter().map(|s| match s {
+            Step::Field(_, o) => even(*o),
+            Step::Off(o) => even(*o as u32),
+            Step::Idx(x, n) | Step::At(x, n) => match x.k {
+                K::Int(c) => even(c.wrapping_mul(*n)),
+                _ => even(*n),
+            },
+        });
+        steps.fold(self.sure_at(g, x), u32::min)
+    }
+
+    fn sure_at(&self, g: &Game, x: &X) -> u32 {
+        match (&x.k, &x.t) {
+            (K::Int(a), _) => even(*a),
+            (K::Addr(p), _) => self.sure(g, p),
+            (K::Cast(x), _) => self.sure_at(g, x),
+            (_, T::Ptr(t)) => align(g, t),
+            _ => 1,
+        }
+    }
+
+    pub fn way(&self, g: &Game, p: &Place) -> Way {
         match &p.root {
             Root::Local(i) if self.lent.contains(i) => Way::Ram,
             Root::Local(_) => Way::Own,
             Root::Global(a) if ram(*a) => Way::Ram,
             Root::Global(a) if rom(*a) => Way::Rom,
             Root::Global(_) => Way::Any,
+            // Off its alignment it is as the CPU has it, which no reference is.
+            Root::Raw(_) if self.sure(g, p) < align(g, &p.ty) => Way::Any,
             Root::Ptr(x) | Root::Raw(x) if in_ram(x) => Way::Ram,
             Root::Ptr(_) | Root::Raw(_) => Way::Any,
         }
@@ -87,7 +127,7 @@ impl Prog {
 
     fn note(&self, g: &Game, x: &X, u: &mut Use) {
         match &x.k {
-            K::Read(p) => match self.way(p) {
+            K::Read(p) => match self.way(g, p) {
                 Way::Own | Way::Rom => {}
                 Way::Ram => u.reads = true,
                 Way::Any => u.holds = true,
@@ -107,7 +147,7 @@ impl Prog {
     /// Whether it has anything to do with the console.
     pub fn takes(&self, g: &Game) -> bool {
         let mut any = !self.lent.is_empty();
-        stores(&self.body, &mut |p| any |= self.way(p) != Way::Own);
+        stores(&self.body, &mut |p| any |= self.way(g, p) != Way::Own);
         let mut u = Use::default();
         walk_all(&self.body, &mut |x| self.note(g, x, &mut u));
         any || u.any()
@@ -281,7 +321,7 @@ fn list(g: &Game, p: &mut Prog, s: &mut Vec<S>, made: &mut Vec<(X, Var)>) {
 
 /// What goes before a store.
 fn store(g: &Game, p: &mut Prog, at: &mut Place, x: &mut X, made: &mut Vec<(X, Var)>) -> Vec<S> {
-    let way = p.way(at);
+    let way = p.way(g, at);
     let mut on_way = Use::default();
     let mut own = false;
     walk_place(at, &mut |x| {
