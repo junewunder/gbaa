@@ -916,6 +916,82 @@ fn a_loop_on_the_games_list_lets_time_pass() {
     assert!(!t.contains("g.spin("), "{t}");
 }
 
+/// A loop that only time ends, and that has no wait, is told of.
+#[test]
+fn a_loop_that_nothing_in_it_ends_is_told() {
+    let found = |code: &[u16], listed: &[u32]| {
+        let mut g = unsettled(code, &[], "");
+        g.spins = listed.to_vec();
+        g.settle();
+        crate::waits::endless(g.values[&(AT | 1)].as_ref().unwrap())
+    };
+    let end = [
+        0x2a11, // cmp r2, #17
+        0xd9fb, // bls back
+        0x4770, // bx lr
+    ];
+    let polls = |store: u16| [&[store, 0x8842], &end[..]].concat();
+    // back: strh r1, [r0]; ldrh r2, [r0, #2]
+    assert_eq!(found(&polls(0x8001), &[]), [AT]);
+    assert_eq!(found(&polls(0x8001), &[AT + 6]), []);
+    // strh r1, [r0, #2], or strh r1, [r1]: what it reads next.
+    assert_eq!(found(&polls(0x8041), &[]), []);
+    assert_eq!(found(&polls(0x8009), &[]), []);
+    // Looked at once before it, and no more at what was read then.
+    let first = [
+        0x8842, // ldrh r2, [r0, #2]
+        0xe001, // b test
+        0x8001, // back: strh r1, [r0]
+        0x8842, // ldrh r2, [r0, #2]
+        0x2a11, // test: cmp r2, #17
+        0xd9fb, // bls back
+        0x4770, // bx lr
+    ];
+    assert_eq!(found(&first, &[]).len(), 1);
+    // One that goes along, and one that counts, too, as it waits.
+    let along = [
+        0x8001, // back: strh r1, [r0]
+        0x8842, // ldrh r2, [r0, #2]
+        0x3004, // adds r0, #4
+        0x2a11, // cmp r2, #17
+        0xd9fa, // bls back
+        0x4770, // bx lr
+    ];
+    assert_eq!(found(&along, &[]), []);
+    let counts = [
+        0x8001, // back: strh r1, [r0]
+        0x3b01, // subs r3, #1
+        0xd002, // beq end
+        0x8842, // ldrh r2, [r0, #2]
+        0x2a11, // cmp r2, #17
+        0xd9f9, // bls back
+        0x4770, // end: bx lr
+    ];
+    let code = [&[0x2309], &counts[..]].concat(); // movs r3, #9
+    assert_eq!(found(&code, &[]), []);
+    // It calls as it waits: for a line, or for what the call may change.
+    let calls = |high: u16| {
+        let nops = [0x46c0; 64]; // longer than the rule's loops
+        let code = [
+            0xb510,        // push {r4, lr}
+            0x2400 | high, // movs r4, #high
+            0x0624,        // lsls r4, #24
+            0xf000,
+            0xf845, // back: bl there
+            0x88e2, // ldrh r2, [r4, #6]
+            0x2a11, // cmp r2, #17
+        ];
+        let end = [
+            0xd9ba, // bls back
+            0xbd10, // pop {r4, pc}
+            0x46c0, 0x4770, // there: bx lr
+        ];
+        [&code[..], &nops, &end].concat()
+    };
+    assert_eq!(found(&calls(4), &[]).len(), 1);
+    assert_eq!(found(&calls(3), &[]), []);
+}
+
 /// The check sees a wait that is gone.
 #[test]
 fn a_lost_wait_differs() {
@@ -1964,7 +2040,7 @@ fn what_differs_in_print_stays() {
     let g = game(&[0xe7fe, 0x46c0], &[], "");
     let ever = &crate::forms::forms(&g, &[AT | 1], 20, &Default::default())[0];
     assert!(
-        ever.unseen.contains(&"never comes back"),
+        ever.unseen.iter().any(|u| u == "never comes back"),
         "{:?}",
         ever.stays
     );
