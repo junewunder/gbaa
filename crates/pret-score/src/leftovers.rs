@@ -12,7 +12,8 @@
 //! - `sp_arith`: `r13` and `sp` read in arithmetic (next to `+`, `-` or a
 //!   `wrapping_add`/`wrapping_sub`), and `bank_sp` calls.
 //! - `raw_addr`: loads and stores by raw or hand-built address: every
-//!   memory call ([`MEM_CALLS`]) but a stack slot's, where C names a
+//!   memory call ([`MEM_CALLS`]) but a stack slot's, and every
+//!   `x.u16(8)` of the new lifter's ([`AT_OFFSET`]), where C names a
 //!   field or an element; every typed `Ref` made from address arithmetic
 //!   (`Ref::<t::Sprite>::new(r5.wrapping_add(0x2020638))`, [`hand_built`];
 //!   readable/index-fold), where C indexes; a struct read as bytes
@@ -114,6 +115,10 @@ pub const KIND_LABELS: [&str; N] = [
 /// The lift's loads and stores by address (the prelude's `ld32(g, a)`,
 /// and a lent frame's `l.ld32(k, f)`): a typed access prints none.
 pub const MEM_CALLS: [&str; 6] = ["ld8", "ld16", "ld32", "st8", "st16", "st32"];
+
+/// What the new lifter prints to get at so many bytes from an address,
+/// `x.u16(8)`: where C has a field or an element.
+pub const AT_OFFSET: [&str; 6] = ["u8", "u16", "u32", "i8", "i16", "i32"];
 
 /// One kind's counts, both sides.
 pub type Counts = [u64; N];
@@ -287,6 +292,13 @@ pub fn count(body: &str, rust: bool) -> Counts {
                 if stack.contains(&i) {
                     c[11] += 1;
                 } else if rust && MEM_CALLS.contains(&s.as_str()) && is_punct(next, "(") {
+                    c[2] += 1;
+                }
+                if rust
+                    && AT_OFFSET.contains(&s.as_str())
+                    && is_punct(prev, ".")
+                    && is_punct(next, "(")
+                {
                     c[2] += 1;
                 }
                 if rust && s == "Ref" && (hand_built(&t, i) || byte_view(&t, i)) {
@@ -469,8 +481,8 @@ pub fn byte_view(t: &[Tok], i: usize) -> bool {
 }
 
 /// Whether each local a body declares is a pointer, by name: Rust's
-/// `let [mut] x: T` (a `Ref` or `Lent`, or an array, a pointer; a
-/// `Local`, a stack object as C's `struct Bitmap rect;` is, left out;
+/// `let [mut] x: T` (a `Ref`, `Lent` or `Ptr`, or an array, a pointer; a
+/// `Local` or `Arr`, a stack object as C's `struct Bitmap rect;` is, left out;
 /// another type not) and the names of a tuple's `let (mut a, b) =
 /// (s.r[0], …)` (the entries' register words, not); C's declarations
 /// starting a statement, `T [*…] x` followed by `;`, `=`, `,` or `[`
@@ -501,12 +513,20 @@ fn declared(body: &str, rust: bool) -> BTreeMap<String, (bool, bool)> {
                     let ptr = match t.get(j + 2) {
                         // A stack object: C's struct or array itself,
                         // neither (readable/stack-slot-locals).
-                        Some(Tok::Ident(ty)) if ty == "Local" => continue,
-                        Some(Tok::Ident(ty)) => ["Ref", "Lent"].contains(&ty.as_str()),
+                        Some(Tok::Ident(ty)) if ty == "Local" || ty == "Arr" => continue,
+                        Some(Tok::Ident(ty)) => ["Ref", "Lent", "Ptr"].contains(&ty.as_str()),
                         Some(Tok::Punct("[")) => true,
                         _ => continue,
                     };
-                    put(n, ptr);
+                    // The same in the new lifter's print, by its address.
+                    let end = (j..t.len()).find(|&k| is_punct(t.get(k), ";"));
+                    let init = (j..end.unwrap_or(j)).find(|&k| is_punct(t.get(k), "="));
+                    let on_stack = init.is_some_and(|k| {
+                        is_ident(t.get(k + 1), "g") && is_ident(t.get(k + 3), "local")
+                    });
+                    if !on_stack {
+                        put(n, ptr);
+                    }
                 }
                 Some(Tok::Punct("(")) => {
                     // The entries' tuple of register words.

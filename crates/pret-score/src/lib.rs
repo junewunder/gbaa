@@ -133,7 +133,9 @@ fn returned(ty: &str) -> Option<u64> {
         .unwrap_or(t);
     match t {
         "()" | "!" => Some(0),
-        "u32" => Some(1),
+        "u32" | "u16" | "u8" | "i32" | "i16" | "i8" | "bool" => Some(1),
+        "u64" | "i64" => Some(2),
+        _ if t.starts_with("Ptr<") => Some(1),
         "[u32; 4]" => Some(4),
         _ if t.starts_with('(') && t.ends_with(')') => Some(t.split(',').count() as u64),
         _ => None,
@@ -176,6 +178,11 @@ pub fn results<'a>(map: &str, files: impl IntoIterator<Item = &'a str>) -> Resul
         for l in t.lines() {
             let Some(n) = fn_start(l) else { continue };
             if !protos.contains_key(n) || seen.contains_key(n) {
+                continue;
+            }
+            let l = head(l);
+            if l.ends_with("g: &mut Game) {") {
+                seen.insert(n, 0);
                 continue;
             }
             let Some(ty) = l
@@ -321,6 +328,55 @@ fn ident(s: &str) -> &str {
     &s[..end]
 }
 
+/// A `fn` line without the note of its parameters' names in C.
+fn head(l: &str) -> &str {
+    l.split_once("{ // ")
+        .map_or(l, |(h, _)| &l[..h.len() + 1])
+        .trim_end()
+}
+
+/// The source of a lift at `dir`. With functions of the new lifter's in it
+/// (`just lift-new`), theirs is in `DIR-game`, and it has only a stand-in for
+/// each, which is left out. Goes with the bridge.
+pub fn sources(dir: &std::path::Path) -> Result<Vec<String>, String> {
+    let all = |d: &std::path::Path| {
+        let files = std::fs::read_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        let mut files: Vec<_> = files.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        files.retain(|p| p.extension().is_some_and(|x| x == "rs"));
+        files.sort();
+        let read = |p: &std::path::PathBuf| {
+            std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))
+        };
+        files.iter().map(read).collect::<Result<Vec<_>, _>>()
+    };
+    let mut out = all(&dir.join("src"))?;
+    if dir.join("src/bridge.rs").is_file() {
+        out.iter_mut().for_each(|t| *t = without_standins(t));
+        let mut new = dir.as_os_str().to_owned();
+        new.push("-game/src/code");
+        out.extend(all(std::path::Path::new(&new))?);
+    }
+    Ok(out)
+}
+
+fn without_standins(text: &str) -> String {
+    let (mut out, mut one) = (String::new(), String::new());
+    for l in text.lines() {
+        if fn_start(l).is_some() {
+            out += &std::mem::take(&mut one);
+        }
+        one += l;
+        one.push('\n');
+        if l == "}" {
+            let own = std::mem::take(&mut one);
+            if !own.contains("\n    crate::bridge::enter(") {
+                out += &own;
+            }
+        }
+    }
+    out + &one
+}
+
 /// A top-level `fn`'s name, if `l` starts one.
 fn fn_start(l: &str) -> Option<&str> {
     let r = l
@@ -372,7 +428,7 @@ pub fn lift_functions<'a>(
         for l in t.lines() {
             if let Some(n) = fn_start(l) {
                 out.extend(cur.take());
-                if l.trim_end().ends_with('{') {
+                if head(l).ends_with('{') {
                     let name = names.get(n).cloned().unwrap_or_else(|| n.to_string());
                     cur = Some((name, Vec::new()));
                 }
@@ -403,9 +459,9 @@ pub fn lift_heads<'a>(files: impl IntoIterator<Item = &'a str>) -> BTreeMap<Stri
             if is_entry(n) {
                 continue;
             }
-            let wrapper = !l.trim_end().ends_with('{');
+            let wrapper = !head(l).ends_with('{');
             if wrapper || !out.contains_key(n) {
-                out.insert(n.to_string(), l.to_string());
+                out.insert(n.to_string(), head(l).to_string());
             }
         }
     }

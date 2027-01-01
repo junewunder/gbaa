@@ -1572,6 +1572,54 @@ fn who_calls_one_that_changes_r4_stays() {
     assert_eq!(staying(&code, &[], ""), [true, true]);
 }
 
+/// The same where its summary stopped before it knew, where it isn't converted
+/// for another reason, and where it is one of two that are called.
+#[test]
+fn who_may_call_one_that_changes_r4_stays() {
+    let returns = format!("[function.0x{AT:08x}]\nreturns = {{ is = \"u32\", by = \"person\" }}\n");
+    let first = |code: &[u16], data: &[u32]| staying(code, data, &returns)[0];
+    let [a, b] = bl(2, 12);
+    let calls = |callee: &[u16]| {
+        let code = [
+            0xb510, 0x2400, a, b, // push {r4, lr}; movs r4, #0; bl callee
+            0x2c00, 0xd101, // cmp r4, #0; bne x
+            0x2001, 0xbd10, 0x2002, 0xbd10, // movs r0, #1; pop; x: movs r0, #2; pop
+            0x46c0, 0x46c0, // nop
+        ];
+        [&code, callee].concat()
+    };
+    assert!(first(&calls(&[0x2401, 0x4700]), &[])); // movs r4, #1; bx r0
+    let arm = [
+        0xe3a0_4001, // mov r4, #1
+        0x0590_1000, // ldreq r1, [r0]
+        0xe12f_ff1e, // bx lr
+        0xe1a0_0000, // nop
+    ];
+    assert!(first(&calls(&[0x4778, 0x46c0]), &arm)); // bx pc; nop
+    let [a, b] = bl(1, 6);
+    let drops = [
+        0x0590_1000, // ldreq r1, [r0]
+        0xe24d_d004, // sub sp, sp, #4
+        0xe12f_ff1e, // bx lr
+        0xe1a0_0000, // nop
+    ];
+    // push {lr}; bl; add sp, #4; movs r0, #1; pop {pc}; bx pc; nop
+    let code = [0xb500, a, b, 0xb001, 0x2001, 0xbd00, 0x4778, 0x46c0];
+    assert!(first(&code, &drops));
+    let [a, b] = bl(6, 14);
+    let two = [
+        0xb510, 0x2400, 0x4908, // push {r4, lr}; movs r4, #0; ldr r1, =sets4
+        0x2800, 0xd000, 0x4907, // cmp r0, #0; beq over; ldr r1, =leaf
+        a, b, // over: bl stub
+        0x2c00, 0xd101, // cmp r4, #0; bne x
+        0x2001, 0xbd10, 0x2002, 0xbd10, // movs r0, #1; pop; x: movs r0, #2; pop
+        0x4708, 0x46c0, // stub: bx r1
+        0x2401, 0x4770, // sets4: movs r4, #1; bx lr
+        0x4770, 0x46c0, // leaf: bx lr
+    ];
+    assert!(first(&two, &[(AT + 32) | 1, (AT + 36) | 1]));
+}
+
 /// What a prototype or a fact says a function returns has as many words in
 /// both, and who is trusted is right.
 #[test]
@@ -1583,7 +1631,9 @@ fn a_result_has_as_many_words_as_who_is_trusted_says() {
         let g = game(&code, &[], &fact);
         (g.words(AT | 1), g.sigs[&(AT | 1)].ret)
     };
-    assert_eq!(says("u64", "person"), (Some(2), 2));
+    for wide in ["u64", "signed long long", "unsigned long long int"] {
+        assert_eq!(says(wide, "person"), (Some(2), 2), "{wide}");
+    }
     assert_eq!(says("u32", "person"), (Some(1), 1));
     assert_eq!(says("void", "person"), (Some(0), 0));
 }
@@ -1867,6 +1917,21 @@ fn what_differs_in_print_stays() {
         assert_eq!(form.stays.is_some(), stays, "{said}: {:?}", form.stays);
     }
     assert!(crate::forms::Told::default().read_text("same 12").is_err());
+    // A file that says nothing of it, and none.
+    let mut told = crate::forms::Told::default();
+    let none = &crate::forms::forms(&g, &[AT | 1], 20, &told)[0];
+    assert_eq!(none.unseen, ["nobody ran its text"]);
+    told.read_text("").unwrap();
+    let empty = &crate::forms::forms(&g, &[AT | 1], 20, &told)[0];
+    assert!(empty.stays.is_some());
+    // b .
+    let g = game(&[0xe7fe, 0x46c0], &[], "");
+    let ever = &crate::forms::forms(&g, &[AT | 1], 20, &Default::default())[0];
+    assert!(
+        ever.unseen.contains(&"never comes back"),
+        "{:?}",
+        ever.stays
+    );
 }
 
 /// An element found with what only the console can load is loaded alone, and

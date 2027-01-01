@@ -51,17 +51,7 @@ fn score(g: &pret_score::Game, data: &Path) -> Result<Score, String> {
     let c = c_lines(&data.join(&g.decomp).join("src"))?;
     let map = read(&data.join(&g.map))?;
     let offer = offer(&map, c)?;
-    let src = lift.join("src");
-    let mut files = Vec::new();
-    let mut names: Vec<PathBuf> = std::fs::read_dir(&src)
-        .map_err(|e| format!("{}: {e}", src.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-        .collect();
-    names.sort();
-    for p in &names {
-        files.push(read(p)?);
-    }
+    let files = pret_score::sources(lift)?;
     let results = pret_score::results(&map, files.iter().map(String::as_str))?;
     let fns = fn_lines(files.iter().map(String::as_str));
     let heads = pret_score::lift_heads(files.iter().map(String::as_str));
