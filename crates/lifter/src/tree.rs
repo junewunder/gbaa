@@ -395,11 +395,13 @@ impl<'a> Maker<'a> {
         let of = self.sum(a).terms.into_iter().filter(|t| t.1 == 1);
         let to_struct = |p: &V| matches!(self.points(*p), Some(Ty::Named(_)));
         match of.map(|t| t.0).find(to_struct) {
-            Some(p) if self.w.devices.of_value(self.f, p).is_empty() => {
+            Some(p) if self.w.devices.of_value(self.w, self.f, p).is_empty() => {
                 let mut by = BTreeSet::new();
                 self.said(p, &mut by, &mut BTreeSet::new());
-                // A guess at a type is none that nothing moves for.
-                match by.iter().all(|s| self.w.who(s) >= By::Decompilation) {
+                // A guess at a type is none that nothing moves for, and nor
+                // is one nobody can be named for.
+                let sure = |s: &Spot| self.w.who(s) >= By::Decompilation;
+                match !by.is_empty() && by.iter().all(sure) {
                     true => Asks::Unless(by),
                     false => Asks::Yes,
                 }
@@ -430,14 +432,17 @@ impl<'a> Maker<'a> {
                 by.insert(case.unwrap_or(Spot::Returns(*k & !1)));
             }
             Op::Load(W::W, a) => {
-                if let Some(c) = self.f.konst(*a)
-                    && let Some((at, _)) = self.w.datum(c)
-                {
-                    by.insert(Spot::Global(at));
-                } else if let Some((s, o)) = self.field_of(*a) {
-                    by.insert(Spot::Field(s, o));
-                } else {
-                    (self.sum(*a).terms.iter()).for_each(|t| self.said(t.0, by, seen));
+                let Some(p) = self.place(*a, Some((W::W, None))) else {
+                    return;
+                };
+                by.extend(self.fields_on(&p));
+                match p.root {
+                    Root::Global(at) => _ = by.insert(Spot::Global(at)),
+                    Root::Local(i) => {
+                        by.insert(Spot::Stack(me, self.f.objs[i].off.unsigned_abs()));
+                    }
+                    // What it is loaded from is said by someone too.
+                    _ => (self.sum(*a).terms.iter()).for_each(|t| self.said(t.0, by, seen)),
                 }
             }
             op @ (Op::Phi(_) | Op::Sel(..) | Op::Bin(Bin::Add, ..)) => {
@@ -544,6 +549,37 @@ impl<'a> Maker<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The fields on the way to `p`.
+    fn fields_on(&self, p: &Place) -> Vec<Spot> {
+        let mut t = match &p.root {
+            Root::Global(c) => self.w.datum(*c).map(|d| d.1),
+            Root::Ptr(x) => match &x.t {
+                T::Ptr(t) => Some(t.clone()),
+                _ => None,
+            },
+            Root::Local(i) => Some(self.obj_ty[*i].clone()),
+            Root::Raw(_) => None,
+        };
+        let mut out = vec![];
+        for s in &p.steps {
+            t = match (s, t) {
+                (Step::Idx(..), Some(Ty::Array(e, _))) => Some(*e),
+                (Step::At(..), t) => t,
+                (Step::Field(n, _), Some(Ty::Named(s))) => {
+                    let of = self.w.map.typed.fields_of(&s);
+                    let f = of.and_then(|of| of.1.into_iter().find(|f| f.0 == n));
+                    out.extend(f.as_ref().map(|f| match s.starts_with("union ") {
+                        true => Spot::Member(s.clone(), n.clone()),
+                        false => Spot::Field(s.clone(), f.1),
+                    }));
+                    f.map(|f| self.w.field(&s, f.1, f.2))
+                }
+                _ => None,
+            };
+        }
+        out
     }
 
     /// The struct and offset of a plain word at address `a`.

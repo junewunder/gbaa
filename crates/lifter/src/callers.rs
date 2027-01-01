@@ -162,7 +162,7 @@ impl Memory {
 
 /// The devices whose addresses the game's code passes, by function and
 /// argument, gives back, and puts in the words of RAM that it knows the
-/// address of.
+/// address of: of a table or a struct, by where that starts.
 #[derive(Default)]
 pub struct Devices {
     pub params: BTreeMap<(u32, usize), BTreeSet<u32>>,
@@ -188,10 +188,13 @@ impl Devices {
                     match &f.ops[e] {
                         Op::Call(To::Fn(k), args) => out.extend(
                             (args.iter().enumerate())
-                                .map(|(n, &a)| (Spot::Param(*k, n), d.of_value(f, a))),
+                                .map(|(n, &a)| (Spot::Param(*k, n), d.of_value(g, f, a))),
                         ),
-                        Op::Store(W::W, a, x) if let Some(a) = f.konst(*a) => {
-                            out.push((Spot::Word(a), d.of_value(f, *x)));
+                        Op::Store(W::W, a, x) if let Some(whole) = word(g, f, *a) => {
+                            let which = d.of_value(g, f, *x);
+                            let one = f.konst(*a).filter(|&a| a != whole);
+                            out.extend(one.map(|a| (Spot::Word(a), which.clone())));
+                            out.push((Spot::Word(whole), which));
                         }
                         _ => {}
                     }
@@ -200,7 +203,7 @@ impl Devices {
                     if let Term::Ret(v) = &f.blocks[b].term
                         && let Some(&v) = v.first()
                     {
-                        out.push((Spot::Result(f.key), d.of_value(f, v)));
+                        out.push((Spot::Result(f.key), d.of_value(g, f, v)));
                     }
                 }
                 out.retain(|x| !x.1.is_empty());
@@ -225,11 +228,11 @@ impl Devices {
     }
 
     /// Those that `v` may be the address of.
-    pub fn of_value(&self, f: &Fun, v: V) -> BTreeSet<u32> {
-        self.at(f, v, &mut BTreeSet::new())
+    pub fn of_value(&self, g: &Game, f: &Fun, v: V) -> BTreeSet<u32> {
+        self.at(g, f, v, &mut BTreeSet::new())
     }
 
-    fn at(&self, f: &Fun, v: V, seen: &mut BTreeSet<V>) -> BTreeSet<u32> {
+    fn at(&self, g: &Game, f: &Fun, v: V, seen: &mut BTreeSet<V>) -> BTreeSet<u32> {
         let mut all = BTreeSet::new();
         if !seen.insert(v) {
             return all;
@@ -239,26 +242,43 @@ impl Devices {
                 all.insert(*c);
             }
             Op::Param(n) => all.extend(self.params.get(&(f.key, *n)).into_iter().flatten()),
-            Op::Load(W::W, a) if let Some(a) = f.konst(*a) => {
+            Op::Load(W::W, a) if let Some(a) = word(g, f, *a) => {
                 all.extend(self.words.get(&a).into_iter().flatten());
             }
             Op::Call(To::Fn(k), _) => all.extend(self.results.get(k).into_iter().flatten()),
-            Op::Copy(a) => return self.at(f, *a, seen),
+            Op::Copy(a) => return self.at(g, f, *a, seen),
             Op::Bin(Bin::Add, a, b) => {
                 let by = f.konst(*b).unwrap_or(0);
-                let from = self.at(f, *a, seen).into_iter().map(|x| x.wrapping_add(by));
+                let from = self
+                    .at(g, f, *a, seen)
+                    .into_iter()
+                    .map(|x| x.wrapping_add(by));
                 all.extend(from.filter(|&x| device(x, W::B)));
-                all.extend(self.at(f, *b, seen));
+                all.extend(self.at(g, f, *b, seen));
             }
             Op::Sel(_, a, b) => {
-                all = self.at(f, *a, seen);
-                all.extend(self.at(f, *b, seen));
+                all = self.at(g, f, *a, seen);
+                all.extend(self.at(g, f, *b, seen));
             }
-            Op::Phi(from) => from.iter().for_each(|x| all.extend(self.at(f, x.1, seen))),
+            Op::Phi(from) => from
+                .iter()
+                .for_each(|x| all.extend(self.at(g, f, x.1, seen))),
             _ => {}
         }
         all
     }
+}
+
+/// The word of RAM at address `a`, or the whole that it is in, if an index
+/// says where in it: a table's entries are told apart by nobody here.
+pub fn word(g: &Game, f: &Fun, a: V) -> Option<u32> {
+    let c = f.konst(a).or_else(|| match f.ops[a] {
+        Op::Bin(Bin::Add, x, y) => word(g, f, x).or_else(|| word(g, f, y)),
+        Op::Copy(a) => word(g, f, a),
+        _ => None,
+    });
+    let c = c.filter(|c| (0x0200_0000..0x0400_0000).contains(c))?;
+    Some(g.datum(c).map_or(c, |d| d.0))
 }
 
 /// How many of them one argument or word is tried with.

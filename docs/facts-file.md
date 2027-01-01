@@ -124,6 +124,7 @@ uses needn't change.
 **Types** are C's, without a name in the middle: `u8 s8 u16 s16 u32 s32 bool8
 bool16 bool32`, `struct Actor`, `struct Actor *`, `u8[4]`, `s16[8][2]`,
 `struct Actor (*)[8]`, `void *`, `void (*)(struct Actor *, u8)`, and eight of
-those `void (*[8])(struct Actor *, u8)`. A pointer to a function is a number in
-the print; `call.ADDR.passes` is what shapes a call through it. How a type is spaced, and `int` for
-`s32`, makes no difference.
+those `void (*[8])(struct Actor *, u8)`. An argument or a result is one word:
+of an array or a struct it is the address, `u8 *`. A pointer to a function is a
+number in the print; `call.ADDR.passes` is what shapes a call through it. How a
+type is spaced, and `int` for `s32`, makes no difference.

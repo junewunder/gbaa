@@ -221,7 +221,7 @@ pub struct Input {
     /// Run callees for real, in the interpreter (else they give made-up
     /// results and change what the function read).
     pub real: bool,
-    /// Those from this call on are made up all the same.
+    /// The calls from this one on give 0 and do nothing.
     pub until: usize,
     /// Made-up callees change little of what the function reads, and that
     /// starts small: the last tries at one that goes astray otherwise.
