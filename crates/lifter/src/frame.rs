@@ -996,6 +996,9 @@ fn trailing(w: &Game, f: &mut Fun) {
         };
         args.truncate(set(args, &undef));
         let To::Ptr(p) = to else { continue };
+        // The callee's address in the last one is none.
+        let all = args.iter().rposition(|&a| !undef[a] && a != *p);
+        let all = all.map_or(0, |n| n + 1);
         // Arguments fill r0-r3 from the first on, and only a pair of
         // words may leave r1 out: past a register nothing set is what
         // the function itself had there, such as the callee's address.
@@ -1004,7 +1007,7 @@ fn trailing(w: &Game, f: &mut Fun) {
         {
             args.truncate(gap);
         }
-        let (all, sure) = (args.len(), set(args, &via_phi));
+        let sure = set(args, &via_phi);
         let Some(&at) = f.at.get(&v) else { continue };
         args.truncate(sure.max(w.facts.passes(at).unwrap_or(0)));
         if args.len() < all {

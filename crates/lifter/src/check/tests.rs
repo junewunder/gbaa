@@ -666,6 +666,30 @@ fn a_pointer_call_ends_at_a_register_nothing_set() {
     assert_eq!(by_pointer(&f).map(|c| c.1).collect::<Vec<_>>(), [1]);
 }
 
+/// But one that is set past it is left out, which is told.
+#[test]
+fn what_is_set_past_a_register_nothing_set_is_told() {
+    // push {r4, lr}; bl h; r3 = [0x02000000]; r0 = 1; r2 = 5; bl (bx r3);
+    // pop {r4}; pop {r0}; bx r0
+    let mut f = vec![H(0xb510), Bl(2), H(0x2302), H(0x061b), H(0x681b)];
+    f.extend([H(0x2001), H(0x2205), Bl(3)]);
+    f.extend(code(&[0xbc10, 0xbc01, 0x4700]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4770]), code(&[0x4718])]);
+    assert_eq!(
+        by_pointer(&values(&g, k[1]))
+            .map(|c| c.1)
+            .collect::<Vec<_>>(),
+        [1]
+    );
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("{:?}", said(&g, k[1]));
+    };
+    assert!(v.trusts[0].ends_with(" passes no more than 1"), "{v:?}");
+    let all = crate::forms::forms(&g, &[k[1]], 16, &Default::default());
+    let stays = all[0].stays.as_deref();
+    assert_eq!(stays, Some("agrees only if a guess is right"));
+}
+
 /// What no input gets to is said.
 #[test]
 fn code_no_run_reached_is_listed() {
