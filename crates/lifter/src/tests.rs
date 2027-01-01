@@ -1413,6 +1413,79 @@ fn what_else_a_call_leaves_stays() {
     assert_eq!(staying(&by_hand, &[], "")[..2], [true, true]);
 }
 
+/// It is followed through what comes in between: a tail jump, another call, a
+/// wrapper. What C has no way to ask for is scratch.
+#[test]
+fn what_a_call_left_is_followed() {
+    let d = 0x0300_0000;
+    // A wrapper that ends in a jump by a pointer: ldr r3, =held; ldr r3, [r3];
+    // bx r3. The held one: ldr r1, [r0]; adds r0, #1; bx lr.
+    let [a, b] = bl(1, 6);
+    let tail = [
+        0xb500, a, b, 0x1840, // push {lr}; bl wrapper; adds r0, r0, r1
+        0xbd00, 0x46c0, // pop {pc}
+        0x4b01, 0x681b, 0x4718, 0x46c0, 0x46c0, 0x46c0, // wrapper
+        0x6801, 0x3001, 0x4770, 0x46c0, // held
+    ];
+    assert!(staying(&tail, &[AT + 36, AT + 25], "").iter().all(|x| *x));
+    // What a call by a pointer left, given to one that is known.
+    let ([a, b], [c, e]) = (bl(3, 12), bl(5, 14));
+    let given = [
+        0xb510, 0x4c09, 0x6824, // push {r4, lr}; ldr r4, =held; ldr r4, [r4]
+        a, b, c, e, // bl stub; bl uses
+        0xbc10, 0xbc02, 0x4708, 0x46c0, 0x46c0, // pop {r4}; pop {r1}; bx r1
+        0x4720, 0x46c0, // stub: bx r4
+        0x6001, 0x4770, // uses: str r1, [r0]; bx lr
+        0x6801, 0x3001, 0x4770, 0x46c0, // held
+    ];
+    assert!(staying(&given, &[AT + 44, AT + 33], "")[2]);
+    // Two words of which the maker looks at the second, by a wrapper.
+    let ([a, b], [c, e], [f, h]) = (bl(1, 6), bl(3, 14), bl(7, 10));
+    let two = [
+        0xb500, a, b, c, e, 0xbd00, // push {lr}; bl wrapper; bl uses; pop {pc}
+        0xb500, f, h, 0xbd00, // wrapper: push {lr}; bl makes; pop {pc}
+        0x6801, 0x6041, // makes: ldr r1, [r0]; str r1, [r0, #4]
+        0x1c48, 0x4770, // adds r0, r1, #1; bx lr
+        0x1840, 0x4b01, 0x6018, 0x4770, // uses: adds r0, r0, r1; ..
+    ];
+    assert_eq!(staying(&two, &[d, d], "")[..3], [true; 3]);
+    // Flags that the next one leaves alone: adds r0, #1; cmp r0, #5; bx lr.
+    let ([a, b], [c, e]) = (bl(1, 10), bl(3, 14));
+    let flags = [
+        0xb500, a, b, c, e, // push {lr}; bl compares; bl moves
+        0xd001, 0x4b04, 0x6018, // beq over; ldr r3, =0x03000000; str r0, [r3]
+        0xbd00, 0x46c0, // over: pop {pc}
+        0x3001, 0x2805, 0x4770, 0x46c0, // compares
+        0x4680, 0x4770, // moves: mov r8, r0; bx lr
+    ];
+    assert_eq!(staying(&flags, &[d, d], "")[..2], [true, true]);
+    // A struct copied by words, then a call by a pointer with an argument.
+    let ([a, b], [c, e]) = (bl(1, 10), bl(6, 14));
+    let copies = [
+        0xb500, a, b, // push {lr}; bl copies
+        0x4a06, 0x6812, 0x2001, // ldr r2, =0x03000000; ldr r2, [r2]; movs r0, #1
+        c, e, 0xbd00, 0x46c0, // bl stub; pop {pc}
+        0xc908, 0xc008, 0x4770, 0x46c0, // ldm r1!, {r3}; stm r0!, {r3}; bx lr
+        0x4710, 0x46c0, // stub: bx r2
+    ];
+    assert!(!staying(&copies, &[d, d], "")[1]);
+}
+
+/// A register that a function leaves alone is there after it: its caller may
+/// have put it there.
+#[test]
+fn a_register_left_alone_is_as_it_came() {
+    let [a, b] = bl(2, 6);
+    // push {lr}; movs r1, #5; bl adds; str r1, [r0]; pop {pc}
+    // adds: adds r0, #4; bx lr
+    let code = [0xb500, 0x2105, a, b, 0x6001, 0xbd00, 0x3004, 0x4770];
+    let mut g = game(&code, &[], "");
+    let guest = std::path::PathBuf::from("../guest");
+    let c = crate::bridge::bridge(&mut g, &[AT + 13], &guest).unwrap();
+    let entries = &c.files["src/entries.rs"];
+    assert!(entries.contains("Ok([r, a[1], a[2], a[3]])"), "{entries}");
+}
+
 /// A stub's register that only some paths set again is to either.
 #[test]
 fn a_call_by_either_of_two_addresses_is_of_both() {
@@ -1439,7 +1512,8 @@ fn a_call_by_either_of_two_addresses_is_of_both() {
     let g = game(&[0x4778, 0x46c0], &arm, "");
     let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
     let all = crate::forms::forms(&g, &ks, 20, &Default::default());
-    for f in all {
+    // Of the first nobody asks more than its result.
+    for f in &all[1..] {
         assert!(f.stays.is_some(), "{:#x}", f.k);
     }
 }

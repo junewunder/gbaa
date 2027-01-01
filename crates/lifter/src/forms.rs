@@ -157,7 +157,11 @@ fn lent(g: &Game) -> BTreeSet<u32> {
     args.retain(|x, of| of.is_some() && !gone.contains(x) && !g.held.contains(&x.0));
     loop {
         let out: BTreeSet<Param> = args.keys().copied().collect();
-        let is = |x: &Param| out.contains(x) || !called.contains(x) || g.values[&x.0].is_err();
+        let is = |x: &Param| {
+            out.contains(x)
+                || !called.contains(x) && !gone.contains(x) && !g.held.contains(&x.0)
+                || g.values[&x.0].is_err()
+        };
         args.retain(|_, of| of.as_ref().is_some_and(|of| of.iter().all(is)));
         if args.len() == out.len() {
             return out.into_iter().map(|x| x.0).collect();
@@ -233,6 +237,13 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
     let printed = crate::lift::lift(g, k).map(|l| crate::lift::text(g, &l));
     if !printed.is_ok_and(|t| t.faults.is_empty()) {
         return stays("its print isn't what was checked".into());
+    }
+    // Through a pointer today's form passes 0 in a register that it doesn't
+    // see read.
+    let sum = (g.sums.get(k)).filter(|s| !s.stopped && g.held.contains(&k));
+    let mut params = g.sigs[&k].params.iter().take(4).enumerate();
+    if params.any(|(i, p)| p.read() && sum.is_some_and(|s| s.params >> i & 1 == 0)) {
+        return stays("reads an argument that today's form doesn't pass".into());
     }
     let void = g.sigs[&k].ret == 0 && g.sums.get(k).is_some_and(|s| s.read_after & 1 != 0);
     let unseen = [

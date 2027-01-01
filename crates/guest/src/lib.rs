@@ -20,6 +20,7 @@
 #![no_std]
 
 use core::marker::PhantomData;
+use core::mem::MaybeUninit;
 use core::ops::{Deref, DerefMut, Index, IndexMut};
 
 pub use guest_macros::stack;
@@ -479,11 +480,26 @@ pub const fn at(a: u32) -> u32 {
     a
 }
 
-/// A local that the code sets before it reads it.
+/// A local that the code sets before it reads it, or an argument that nobody
+/// set: who does read it gets nothing that would do by chance.
 pub fn uninit<T: Copy>() -> T {
+    const JUNK: u32 = 0xbad0_0bad;
+    let mut x = MaybeUninit::<T>::zeroed();
+    // Nothing else printed has a value that isn't one.
+    if core::any::type_name::<T>() != "bool" {
+        for k in 0..size_of::<T>() {
+            // SAFETY: it is in `x`.
+            unsafe {
+                x.as_mut_ptr()
+                    .cast::<u8>()
+                    .add(k)
+                    .write(JUNK.to_le_bytes()[k % 4])
+            };
+        }
+    }
     // SAFETY: printed locals are integers, pointers and structs of them, for
-    // which zeros are a value.
-    unsafe { core::mem::zeroed() }
+    // which any bytes are a value.
+    unsafe { x.assume_init() }
 }
 
 /// The ARM's arithmetic where Rust's is another: a shift by as many bits as

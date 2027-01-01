@@ -139,7 +139,7 @@ fn gbaa_call(f: u32, args: &[u32], g: &mut New) -> Result<u32, Stop> {
 }
 
 fn four(args: &[u32]) -> [u32; 4] {
-    std::array::from_fn(|i| args.get(i).copied().unwrap_or(0))
+    std::array::from_fn(|i| args.get(i).copied().unwrap_or(game::entries::JUNK[i]))
 }
 
 #[unsafe(no_mangle)]
