@@ -1,6 +1,7 @@
 //! Small made-up functions through every level: checked beside the ARM
 //! interpreter, and read as they print.
 
+use crate::bridge::bridge;
 use crate::check::{Level, Said, all, check};
 use crate::facts::file::Doc;
 use crate::game::Game;
@@ -9,7 +10,6 @@ use crate::mem::Mem;
 use crate::print::Text;
 use crate::tree::{Callee, K, Place, Root, S, Step, T, X, int, unused};
 use crate::value::Bin;
-use crate::whole::whole;
 use codegen::names::sha1_hex;
 use codegen::types::Ty;
 use std::path::Path;
@@ -689,7 +689,7 @@ value.3.name = { is = "BUSY", by = "person" }
 /// and with only some.
 #[test]
 fn a_crate_compiles() {
-    let g = game(PARTS, &[], PARTS_FACTS);
+    let mut g = game(PARTS, &[], PARTS_FACTS);
     let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
     assert_eq!(ks.len(), 2);
     for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
@@ -726,8 +726,11 @@ fn a_crate_compiles() {
     );
     assert_eq!(wrong, "");
     for (ks, missing) in [(&ks[..], 0), (&ks[..1], 1)] {
-        let c = whole(&g, ks, &guest).unwrap();
-        assert_eq!((c.functions, c.missing.len()), (ks.len(), missing));
+        let c = bridge(&mut g, ks, &guest).unwrap();
+        assert_eq!((c.calls.len(), c.missing.len()), (ks.len(), missing));
+        // What isn't here is in their table, as they are told.
+        let told = c.files["standins.toml"].contains("// Calls 0x");
+        assert_eq!(told, missing == 1);
         let code: String = (c.files.iter())
             .filter(|f| f.0.starts_with("src/code/rom"))
             .map(|f| f.1.as_str())

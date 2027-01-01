@@ -932,6 +932,27 @@ lift rom out="" *flags:
     [ "$lifted" = 0 ] || exit "$lifted"
     exit "$first"
 
+# Lifts ROM with functions of the new lifter's in it (gbaa-read bridge) into OUT, those as a crate in OUT-game; not built; what FORMS (gbaa-read forms) takes, or of that only NAMES. NAME finds the holes file. Goes with today's lifter (#179, #185). Heavy.
+[positional-arguments]
+lift-new rom forms out name *names:
+    #!/usr/bin/env bash
+    set -eu
+    rom={{quote(join(invocation_directory(), rom))}}
+    forms=$2 out=$3 name=$4
+    shift 4
+    holes=()
+    for f in "holes/$name.toml" "mods/$name/holes.toml"; do [ -f "$f" ] && { holes=(--holes "$f"); break; }; done
+    for w in helpers protos; do
+        for f in "$w/$name.toml" "mods/$name/$w.toml"; do [ -f "$f" ] && { holes+=("--$w" "$f"); break; }; done
+    done
+    {{lock}} cargo build -q --release -p lifter -p codegen --bin gbaa-read --bin gbaa-lift
+    {{cap}} MemoryMax=8G target/release/gbaa-read bridge "$rom" "$@" --forms "$forms" --out "$out-game"
+    {{cap}} MemoryMax=16G target/release/gbaa-lift "$rom" "$out" --name "$name" "${holes[@]}" --replace "$out-game/standins.toml"
+    # Their crate and ours, each other's.
+    cp "$out-game/bridge.rs" "$out/src/bridge.rs"
+    echo "mod bridge;" >> "$out/src/main.rs"
+    sed -i "s|^\[dependencies\]$|&\ngame = { path = \"$(realpath "$out-game")\" }|" "$out/Cargo.toml"
+
 # Lists the lifted functions that write and read FIELD (gbaa-lift --find; codegen::native::find_field); with --route R --frames A-B, only those that stored to it on that stretch of the route (codegen::native::find_route). FLAGS go to gbaa-lift. Light.
 [positional-arguments]
 lift-find rom field *flags:

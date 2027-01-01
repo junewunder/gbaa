@@ -18,7 +18,7 @@
 use crate::facts::Thing;
 use crate::game::Game;
 use crate::print;
-use crate::reach::{hands, may_stop, rom};
+use crate::reach::{hand, hands, may_stop, rom};
 use crate::shape::{stores, walk_all};
 use crate::tree::{Callee, K, Maker, Place, Prog, Root, T};
 use codegen::io_regs;
@@ -32,10 +32,10 @@ use std::path::Path;
 #[derive(Debug, Default)]
 pub struct Crate {
     pub files: BTreeMap<String, String>,
-    /// How many functions it has.
-    pub functions: usize,
     /// The functions it calls and hasn't, and why not.
-    pub missing: BTreeMap<String, String>,
+    pub missing: BTreeMap<u32, String>,
+    /// Those it has, and what each calls.
+    pub calls: BTreeMap<u32, BTreeSet<u32>>,
 }
 
 /// Lines in a module, about: what the compiler takes in one piece.
@@ -45,7 +45,7 @@ const NEAR: u32 = 0x4000;
 
 /// Words every file has from `guest`, or from here. A glob's name gives
 /// way to them in silence, so nothing of a game's may have one.
-const OURS: [&str; 23] = [
+const OURS: [&str; 24] = [
     "Arr",
     "Console",
     "Exit",
@@ -62,6 +62,7 @@ const OURS: [&str; 23] = [
     "func",
     "functions",
     "game",
+    "long_bios",
     "mul_hi",
     "rem",
     "shl",
@@ -87,7 +88,7 @@ const LIB: &str = "\
 pub mod code;
 pub mod externs;
 pub mod functions;
-mod game;
+pub mod game;
 pub mod globals;
 pub mod types;
 pub mod values;
@@ -100,9 +101,12 @@ pub use crate::{code::*, externs::*, functions, globals::*, types::*, values::*}
 pub use guest::{Arr, At as _, Console as _, Part, Ptr, stack};
 pub use guest::{at, bits, div, func, mul_hi, ptr, rem, shl, shr, uninit, with_bits};
 
+/// A console whose work RAM is at `ram` while this is in use. `host` is the
+/// linker's own.
 pub struct Game {
-    pub ram: [u8; guest::RAM],
+    pub ram: *mut [u8; guest::RAM],
     pub sp: u32,
+    pub host: *mut (),
 }
 guest::game!(Game);
 
@@ -110,25 +114,45 @@ guest::game!(Game);
 pub struct Exit;
 
 unsafe extern "Rust" {
+    #[link_name = "gbaa_rom"]
     safe fn rom() -> &'static [u8];
+    #[link_name = "gbaa_far"]
     safe fn far(g: &Game, a: u32, n: usize) -> *const u8;
+    #[link_name = "gbaa_far_mut"]
     safe fn far_mut(g: &mut Game, a: u32, n: usize) -> *mut u8;
+    #[link_name = "gbaa_load"]
     safe fn load(g: &mut Game, a: u32, n: u32) -> u32;
+    #[link_name = "gbaa_store"]
     safe fn store(g: &mut Game, a: u32, n: u32, x: u32);
+    #[link_name = "gbaa_idle"]
     safe fn idle(g: &mut Game) -> Result<(), Exit>;
+    #[link_name = "gbaa_waited"]
     safe fn waited(g: &mut Game) -> Result<(), Exit>;
+    #[link_name = "gbaa_spin"]
     safe fn spin(g: &mut Game, at: u32) -> Result<(), Exit>;
+    /// The function at an address, whoever has it.
+    #[link_name = "gbaa_call"]
+    pub safe fn call(f: u32, args: &[u32], g: &mut Game) -> Result<u32, Exit>;
+    /// The BIOS function of a number: done at once, or while time passes.
+    #[link_name = "gbaa_bios"]
+    pub safe fn bios(n: u8, args: &[u32], g: &mut Game) -> u32;
+    #[link_name = "gbaa_long_bios"]
+    pub safe fn long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, Exit>;
 }
 
 impl guest::Console for Game {
     fn rom() -> &'static [u8] {
         rom()
     }
+    #[inline]
     fn ram(&self) -> &[u8; guest::RAM] {
-        &self.ram
+        // SAFETY: whoever made this says so.
+        unsafe { &*self.ram }
     }
+    #[inline]
     fn ram_mut(&mut self) -> &mut [u8; guest::RAM] {
-        &mut self.ram
+        // SAFETY: as above.
+        unsafe { &mut *self.ram }
     }
     fn far(&self, a: u32, n: usize) -> *const u8 {
         far(self, a, n)
@@ -142,6 +166,7 @@ impl guest::Console for Game {
     fn store(&mut self, a: u32, n: u32, x: u32) {
         store(self, a, n, x)
     }
+    #[inline]
     fn sp(&mut self) -> &mut u32 {
         &mut self.sp
     }
@@ -185,8 +210,13 @@ impl Named {
     }
 }
 
-/// The functions `ks` of `g` as a crate on the one at `guest`.
-pub fn whole(g: &Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
+/// The functions `ks` of `g` as a crate on the one at `guest`. What they call
+/// and isn't there is handed the console: whoever has it needs one.
+pub fn whole(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
+    let has: BTreeSet<u32> = ks.iter().copied().collect();
+    let others: Vec<u32> = g.quiet.difference(&has).copied().collect();
+    hand(g, &others);
+    let g = &*g;
     let one = |&k: &u32| -> (u32, Result<(String, Named), String>) {
         let l = crate::lift::lift(g, k);
         (
@@ -200,7 +230,7 @@ pub fn whole(g: &Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
     let mut code: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (&k, f) in &all {
         let Ok((text, n)) = f else { continue };
-        c.functions += 1;
+        c.calls.insert(k, n.calls.clone());
         named.globals.extend(&n.globals);
         named.calls.extend(&n.calls);
         code.entry(module(g, k)).or_default().push(text);
@@ -227,23 +257,17 @@ pub fn whole(g: &Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
         format!("pub mod {n} {{\n    pub const AT: u32 = {k:#010x};\n}}\n")
     };
     c.put("src/functions.rs", g.sigs.keys().map(at).collect());
-    let mut out = String::from(
-        "use crate::game::*;\n\nunsafe extern \"Rust\" {\n    \
-         /// The function at an address, whoever has it.\n    \
-         pub safe fn call(f: u32, args: &[u32], g: &mut Game) -> Result<u32, Exit>;\n    \
-         /// The BIOS function of a number.\n    \
-         pub safe fn bios(n: u8, args: &[u32], g: &mut Game) -> u32;\n",
-    );
+    let mut out = String::from("use crate::game::*;\n");
     for &k in &named.calls {
         let why = match all.get(&k) {
             Some(Ok(_)) => continue,
             Some(Err(e)) => e,
             None => "not asked for",
         };
-        let _ = writeln!(out, "    /// {why}\n    {}", declared(g, k));
-        c.missing.insert(print::func_name(g, k), why.into());
+        let _ = write!(out, "\n/// {why}\n{}", elsewhere(g, k));
+        c.missing.insert(k, why.into());
     }
-    c.put("src/externs.rs", out + "}\n");
+    c.put("src/externs.rs", out);
     let ours = taken(g, &named);
     match &ours[..] {
         [] => Ok(c),
@@ -326,28 +350,81 @@ fn module(g: &Game, k: u32) -> String {
     format!("m_{}", f.chars().map(word).collect::<String>())
 }
 
-/// A function that isn't here, as its callers call it.
-fn declared(g: &Game, k: u32) -> String {
-    let sig = g.sigs.get(&k);
-    let n = sig.map_or(0, |s| s.params.len());
-    let t = |t: T| print::spell_t(g, &t);
-    let mut ps: Vec<String> = (0..n)
-        .map(|i| format!("a{i}: {}", t(Maker::param_of(g, k, i))))
+/// A function that isn't here, as its callers call it: whoever links this
+/// has it.
+fn elsewhere(g: &Game, k: u32) -> String {
+    let f = Face::of(g, k);
+    let names = (0..f.takes.len()).map(|i| format!("a{i}"));
+    let mut ps: Vec<String> = names.zip(&f.takes).map(|(a, t)| a + ": " + t).collect();
+    ps.push("g: &mut Game".into());
+    let words: Vec<String> = (f.takes.iter().enumerate())
+        .map(|(i, t)| word(t, &format!("a{i}")))
         .collect();
-    if hands(g, &Callee::Fn(k)) {
-        ps.push("g: &mut Game".into());
-    }
-    let ret = sig.is_some_and(|s| s.ret > 0);
-    let ret = match (
-        ret.then(|| t(Maker::ret_of(g, k))),
-        may_stop(g, &Callee::Fn(k)),
-    ) {
-        (t, true) => format!(" -> Result<{}, Exit>", t.unwrap_or("()".into())),
-        (Some(t), false) => format!(" -> {t}"),
-        (None, false) => String::new(),
-    };
     let name = print::func_name(g, k);
-    format!("pub safe fn {name}({}){ret};", ps.join(", "))
+    let call = format!("call({k:#010x}, &[{}], g)", words.join(", "));
+    let back = f.gives.as_ref().map(|t| of_word(t, "r"));
+    let (ret, call, back) = match (&f.gives, f.stops) {
+        (Some(t), true) => (
+            format!(" -> Result<{t}, Exit>"),
+            format!("let r = {call}?;"),
+            format!("Ok({})", back.unwrap()),
+        ),
+        (None, true) => (
+            " -> Result<(), Exit>".into(),
+            format!("{call}?;"),
+            "Ok(())".into(),
+        ),
+        (t, false) => (
+            t.as_ref().map_or(String::new(), |t| format!(" -> {t}")),
+            format!("let Ok(r) = {call} else {{ unreachable!() }};"),
+            back.unwrap_or_default(),
+        ),
+    };
+    format!(
+        "pub fn {name}({}){ret} {{\n    {call}\n    {back}\n}}\n",
+        ps.join(", ")
+    )
+}
+
+/// What a printed function takes and gives, its types as they are spelled.
+pub struct Face {
+    pub takes: Vec<String>,
+    pub gives: Option<String>,
+    /// Whether the console is handed to it, and whether it may stop.
+    pub console: bool,
+    pub stops: bool,
+}
+
+impl Face {
+    pub fn of(g: &Game, k: u32) -> Face {
+        let sig = g.sigs.get(&k);
+        let t = |t: T| print::spell_t(g, &t);
+        let n = sig.map_or(0, |s| s.params.len());
+        let gives = sig.is_some_and(|s| s.ret > 0);
+        Face {
+            takes: (0..n).map(|i| t(Maker::param_of(g, k, i))).collect(),
+            gives: gives.then(|| t(Maker::ret_of(g, k))),
+            console: hands(g, &Callee::Fn(k)),
+            stops: may_stop(g, &Callee::Fn(k)),
+        }
+    }
+}
+
+/// `x`, of a type, as the word that holds it, and the other way around.
+pub fn word(t: &str, x: &str) -> String {
+    match t {
+        "u32" => x.into(),
+        _ if t.starts_with("Ptr<") => format!("{x}.addr()"),
+        _ => format!("{x} as u32"),
+    }
+}
+pub fn of_word(t: &str, x: &str) -> String {
+    match t {
+        "u32" => x.into(),
+        "bool" => format!("{x} != 0"),
+        _ if t.starts_with("Ptr<") => format!("Ptr::at({x})"),
+        _ => format!("{x} as {t}"),
+    }
 }
 
 fn globals(g: &Game, at: &BTreeSet<u32>) -> Result<String, String> {

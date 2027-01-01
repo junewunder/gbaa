@@ -14,7 +14,7 @@
 use crate::consts;
 use crate::facts::{Spot, Thing};
 use crate::game::Game;
-use crate::reach::{Way, hands, may_stop};
+use crate::reach::{Way, hands, may_stop, takes_time};
 use crate::shape::{walk, walk_all, walk_place};
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, Var, X};
 use crate::value::{Bin, Fun, Rel, Wait};
@@ -827,7 +827,10 @@ impl<'a> Printer<'a> {
                         format!("{}({})", self.func(*k), a.join(", "))
                     }
                     Callee::Ptr(p) => format!("call({}, &[{}], g)", self.x(p, 0), a.join(", ")),
-                    Callee::Bios(n) => format!("bios({n:#x}, &[{}], g)", a.join(", ")),
+                    Callee::Bios(n) => {
+                        let f = if takes_time(*n) { "long_bios" } else { "bios" };
+                        format!("{f}({n:#x}, &[{}], g)", a.join(", "))
+                    }
                     Callee::Wait(w, at) => match w {
                         Wait::Idle => "g.idle()".into(),
                         Wait::Left => "g.waited()".into(),

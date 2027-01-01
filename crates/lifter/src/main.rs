@@ -5,6 +5,7 @@
 //! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
 //! gbaa-read forms ROM [NAME..] --out FILE [--facts DIR] [--runs N]
 //! gbaa-read crate ROM [NAME..] --out DIR [--facts DIR]
+//! gbaa-read bridge ROM [NAME..] --forms FILE --out DIR [--facts DIR]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
 //! gbaa-read faults ROM [NAME..] [--facts DIR] [--runs N] [--count N]
 //! ```
@@ -42,6 +43,10 @@
 //! `forms` checks functions and writes which of them a build can take from
 //! here, a line each, and why the rest stay in today's form (`forms.rs`).
 //!
+//! `bridge` writes the crate of those that `forms` took, with what a lift of
+//! today's (`gbaa-lift --replace DIR/standins.toml`) needs to call them
+//! (`bridge.rs`; `just lift-new`).
+//!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
 
@@ -54,6 +59,7 @@ use lifter::{
     faults,
     mem::Mem,
     stuck, verdicts,
+    whole::Crate,
 };
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,7 +67,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "gbaa-read facts|print|near|stuck|check|faults|forms|crate ROM [NAME..] [--facts DIR]";
+    "gbaa-read facts|print|near|stuck|check|faults|forms|crate|bridge ROM [NAME..] [--facts DIR]";
 
 struct Args {
     words: Vec<String>,
@@ -75,6 +81,7 @@ struct Args {
     runs: usize,
     unreached: bool,
     out: Option<PathBuf>,
+    forms: Option<PathBuf>,
 }
 
 fn args() -> Result<Args, String> {
@@ -93,6 +100,7 @@ fn args() -> Result<Args, String> {
         runs: 40,
         unreached: false,
         out: None,
+        forms: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(w) = it.next() {
@@ -101,6 +109,7 @@ fn args() -> Result<Args, String> {
         match w.as_str() {
             "--facts" => a.facts = Some(next()?.into()),
             "--out" => a.out = Some(next()?.into()),
+            "--forms" => a.forms = Some(next()?.into()),
             "--names" => a.names = next()?.into(),
             "--values" => a.values = true,
             "--unreached" => a.unreached = true,
@@ -389,13 +398,14 @@ fn run() -> Result<bool, String> {
         }
         return Ok(true);
     }
-    let g = game(path, &a)?;
+    let mut g = game(path, &a)?;
     let find = |n: &String| g.find(n).ok_or(format!("no function {n}"));
     let ks = rest.iter().map(find).collect::<Result<Vec<u32>, _>>()?;
-    let every = || match &ks[..] {
+    let all: Vec<u32> = match &ks[..] {
         [] => g.blocks.keys().copied().collect(),
         ks => ks.to_vec(),
     };
+    let every = || all.clone();
     Ok(match (what.as_str(), &ks[..]) {
         ("facts", []) => facts(&g),
         ("print", _) => {
@@ -419,7 +429,16 @@ fn run() -> Result<bool, String> {
         }
         ("crate", _) => {
             let to = a.out.as_ref().ok_or("crate: no --out DIR")?;
-            write(&g, &every(), to)?;
+            let ks = every();
+            let c = lifter::whole::whole(&mut g, &ks, &guest())?;
+            write(&g, &c, ks.len(), to)?;
+            true
+        }
+        ("bridge", _) => {
+            let to = a.out.as_ref().ok_or("bridge: no --out DIR")?;
+            let ks = taken(&every(), a.forms.as_ref().ok_or("bridge: no --forms FILE")?)?;
+            let c = lifter::bridge::bridge(&mut g, &ks, &guest())?;
+            write(&g, &c, ks.len(), to)?;
             true
         }
         ("forms", _) => {
@@ -435,22 +454,32 @@ fn run() -> Result<bool, String> {
     })
 }
 
-fn write(g: &Game, ks: &[u32], to: &Path) -> Result<(), String> {
-    // The crate its words are in, beside this one.
-    let guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest");
-    let c = lifter::whole::whole(g, ks, &guest)?;
+/// The crate that what we print is written in, beside this one.
+fn guest() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest")
+}
+
+fn write(g: &Game, c: &Crate, of: usize, to: &Path) -> Result<(), String> {
     c.write(to)?;
-    for (n, why) in &c.missing {
-        println!("{n}: {why}");
+    for (k, why) in &c.missing {
+        println!("{}: {why}", name(g, *k));
     }
     println!(
-        "{} of {} functions in {}; they call {} that aren't",
-        c.functions,
-        ks.len(),
+        "{} of {of} functions in {}; they call {} that aren't",
+        c.calls.len(),
         to.display(),
         c.missing.len()
     );
     Ok(())
+}
+
+/// Those of `ks` that `forms`' file `from` says are taken.
+fn taken(ks: &[u32], from: &Path) -> Result<Vec<u32>, String> {
+    let t = std::fs::read_to_string(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let new = t.lines().filter(|l| l.ends_with(": new"));
+    let new: BTreeSet<&str> = new.filter_map(|l| l.split(' ').next()).collect();
+    let is = |k: &u32| new.contains(format!("{:#010x}", k & !1).as_str());
+    Ok(ks.iter().copied().filter(is).collect())
 }
 
 fn main() -> ExitCode {

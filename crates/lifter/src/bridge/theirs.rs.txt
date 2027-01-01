@@ -1,0 +1,171 @@
+//! Where the new lifter's functions, in the crate `game`, and these meet:
+//! written by gbaa-read (crates/lifter/src/bridge.rs).
+
+use crate::*;
+use game::game::Game as New;
+use std::cell::UnsafeCell;
+
+type Stop = game::game::Exit;
+
+/// A function of the new lifter's, called from here.
+pub fn enter(
+    g: &mut Game,
+    sp: u32,
+    a: [u32; 4],
+    f: fn([u32; 4], &mut New) -> Result<[u32; 4], Stop>,
+) -> Result<[u32; 4], Exit> {
+    const { assert!(size_of::<Ram>() == guest_ram()) };
+    let host: *mut Game = g;
+    // SAFETY: `host` is a whole `Game`. Nothing here is used until `f` is
+    // done but through the two pointers.
+    let ram = unsafe { (&raw mut *(*host).ram).cast() };
+    f(a, &mut New { ram, sp, host: host.cast() }).map_err(|_| Exit)
+}
+const fn guest_ram() -> usize {
+    0x4_8000
+}
+
+/// This lift's console, where the new functions have brought its stack.
+fn theirs(g: &mut New) -> &mut Game {
+    // SAFETY: `enter` made it from one, which is theirs alone till they end.
+    let host = unsafe { &mut *g.host.cast::<Game>() };
+    bank_sp(host, g.sp)
+}
+
+#[unsafe(no_mangle)]
+fn gbaa_rom() -> &'static [u8] {
+    ROM
+}
+
+/// Somewhere to read `x` over and over, and to write what is lost.
+fn nowhere(x: u32, n: usize) -> *mut u8 {
+    thread_local! {
+        static AT: UnsafeCell<[u32; 0x400]> = const { UnsafeCell::new([0; 0x400]) };
+    }
+    AT.with(|a| {
+        // SAFETY: a printed expression is done with one before the next.
+        let all = unsafe { &mut *a.get() };
+        all[..n.div_ceil(4)].fill(x);
+        all.as_mut_ptr().cast()
+    })
+}
+
+#[unsafe(no_mangle)]
+fn gbaa_far(g: &New, a: u32, n: usize) -> *const u8 {
+    let o = (a & 0x1FF_FFFF) as usize;
+    match a >> 24 {
+        8..=0xD if o + n <= ROM.len() => ROM[o..].as_ptr(),
+        // A null pointer's: the BIOS, which reads as its last opcode.
+        0 if a < 0x4000 => {
+            // SAFETY: as in `theirs`, and only looked at.
+            let latch = unsafe { (*g.host.cast::<Game>()).bios_latch };
+            nowhere(latch.rotate_right(8 * (a & 3)), n)
+        }
+        _ => panic!("{n} bytes at {a:#010x}, where the program has no such thing"),
+    }
+}
+
+#[unsafe(no_mangle)]
+fn gbaa_far_mut(g: &mut New, a: u32, n: usize) -> *mut u8 {
+    let was = gbaa_far(g, a, n);
+    // Neither takes a store.
+    // SAFETY: both have `n` bytes.
+    let was = unsafe { std::slice::from_raw_parts(was, n) }.to_vec();
+    let to = nowhere(0, n);
+    unsafe { to.copy_from_nonoverlapping(was.as_ptr(), n) };
+    to
+}
+
+#[unsafe(no_mangle)]
+fn gbaa_load(g: &mut New, a: u32, n: u32) -> u32 {
+    let g = theirs(g);
+    match n {
+        1 => ld8(g, a),
+        2 => ld16(g, a & !1),
+        // A word off its alignment comes back turned.
+        _ => ld32(g, a & !3).rotate_right(8 * (a & 3)),
+    }
+}
+
+#[unsafe(no_mangle)]
+fn gbaa_store(g: &mut New, a: u32, n: u32, x: u32) {
+    let g = theirs(g);
+    match n {
+        1 => st8(g, a, x),
+        2 => st16(g, a & !1, x),
+        _ => st32(g, a & !3, x),
+    }
+}
+
+#[unsafe(no_mangle)]
+fn gbaa_idle(g: &mut New) -> Result<(), Stop> {
+    hw::idle(theirs(g)).map_err(|_| game::game::Exit)
+}
+#[unsafe(no_mangle)]
+fn gbaa_waited(g: &mut New) -> Result<(), Stop> {
+    hw::idle_exit(theirs(g)).map_err(|_| game::game::Exit)
+}
+#[unsafe(no_mangle)]
+fn gbaa_spin(g: &mut New, at: u32) -> Result<(), Stop> {
+    hw::spin_at(theirs(g), at).map_err(|_| game::game::Exit)
+}
+
+#[unsafe(no_mangle)]
+fn gbaa_call(f: u32, args: &[u32], g: &mut New) -> Result<u32, Stop> {
+    let mut a = [0; 4];
+    let sp = g.sp;
+    let g = theirs(g);
+    for (i, &x) in args.iter().enumerate() {
+        match i {
+            0..4 => a[i] = x,
+            _ => st32(g, sp + 4 * (i as u32 - 4), x),
+        }
+    }
+    let r = call_fn(g, f, sp, a).map_err(|_| game::game::Exit)?;
+    Ok(r[0])
+}
+
+fn four(args: &[u32]) -> [u32; 4] {
+    std::array::from_fn(|i| args.get(i).copied().unwrap_or(0))
+}
+
+#[unsafe(no_mangle)]
+fn gbaa_bios(n: u8, args: &[u32], g: &mut New) -> u32 {
+    let g = theirs(g);
+    let mut r = four(args);
+    match n {
+        0x01 => register_ram_reset(g, r[0]),
+        0x06 => div(&mut r),
+        0x08 => r[0] = hw::bios::sqrt(r[0]),
+        0x0A => r[0] = hw::bios::arc_tan2_of(r[0] as i32, r[1] as i32).0 as u32,
+        0x0E | 0x0F => affine_set(g, &mut r, n == 0x0E),
+        0x13 => huff(g, &mut r),
+        0x14 | 0x15 => rl(g, &mut r, n == 0x15),
+        0x19 => sound_bias(g, r[0]),
+        0x1F => {
+            let x = ld32(g, r[0].wrapping_add(4) & !3);
+            r[0] = hw::bios::midi_key2freq(x, r[1], r[2]);
+        }
+        0x25 => r[0] = 1,
+        _ => panic!("BIOS call {n:#x}"),
+    }
+    r[0]
+}
+
+#[unsafe(no_mangle)]
+fn gbaa_long_bios(n: u8, args: &[u32], g: &mut New) -> Result<u32, Stop> {
+    let sp = g.sp;
+    let g = theirs(g);
+    let mut r = four(args);
+    let done = match n {
+        0x00 => soft_reset(g),
+        0x02 | 0x03 => hw::halt(g),
+        0x04 => intr_wait(g, sp, r[0] != 0, r[1]).map(|x| r[0] = x),
+        0x05 => intr_wait(g, sp, true, 1).map(|x| r[0] = x),
+        0x0B => cpu_set(g, sp, &mut r),
+        0x0C => cpu_fast_set(g, sp, &mut r),
+        0x11 | 0x12 => lz77(g, sp, &mut r, n == 0x12, 0, true),
+        _ => panic!("BIOS call {n:#x}"),
+    };
+    done.map(|()| r[0]).map_err(|_| game::game::Exit)
+}

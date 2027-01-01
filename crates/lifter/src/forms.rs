@@ -5,6 +5,7 @@
 use crate::check::{Level, Said, all};
 use crate::game::Game;
 use crate::mem::Mem;
+use crate::value::{Fun, Op, To};
 use rayon::prelude::*;
 
 /// Why a function stays as it is.
@@ -25,6 +26,9 @@ fn why(g: &Game, k: u32, s: &Said) -> Option<Why> {
         Said::Agrees(v) if v.rests.iter().any(|r| r.1 == "differs") => {
             "calls one that differs".into()
         }
+        Said::Agrees(_) if g.values[&k].as_ref().is_ok_and(unpacks) => {
+            "takes as long as its place in the cartridge says".into()
+        }
         Said::Agrees(_) => {
             let printed = crate::lift::lift(g, k).map(|l| crate::lift::text(g, &l));
             if printed.is_ok_and(|t| t.faults.is_empty()) {
@@ -33,6 +37,13 @@ fn why(g: &Game, k: u32, s: &Said) -> Option<Why> {
             "its print isn't what was checked".into()
         }
     })
+}
+
+/// Whether how long it takes goes by where it is: the BIOS unpacks from a
+/// cartridge at the pace its caller's place sets.
+fn unpacks(f: &Fun) -> bool {
+    let mut all = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    all.any(|&e| matches!(f.ops[e], Op::Call(To::Swi(0x11 | 0x12), _)))
 }
 
 /// How many stay for each reason, the most first. What a reason says of one
