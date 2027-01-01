@@ -634,3 +634,67 @@ fn a_result_only_a_pointers_caller_can_read_is_kept() {
         fine(&g, k[1]);
     }
 }
+
+/// Memory doesn't start as zeros, or a store of 0 could go unmissed.
+#[test]
+fn a_dropped_store_of_zero_is_caught() {
+    // r1 = 0; str r1, [r0]; bx lr
+    let (g, k) = cartridge(&[main(), code(&[0x2100, 0x6001, 0x4770])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    let mut cut = f.clone();
+    for b in &mut cut.blocks {
+        b.effs.clear();
+    }
+    caught(&g, &cut, "0x");
+}
+
+/// `if (p[1] == 0x12345678) p[0] = 7;`, which no made up input is likely to
+/// meet.
+fn rare() -> (Game, u32) {
+    // ldr r1, [r0, #4]; ldr r2, =0x12345678; cmp r1, r2; bne out; r1 = 7;
+    // str r1, [r0]; out: bx lr
+    let f = code(&[
+        0x6841, 0x4a03, 0x4291, 0xd101, 0x2107, 0x6001, 0x4770, 0, 0x5678, 0x1234,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    (g, k[1])
+}
+
+#[test]
+fn a_rare_condition_is_met() {
+    let (g, k) = rare();
+    let v = agrees(&g, &values(&g, k));
+    assert_eq!(v.unreached, BTreeSet::new());
+}
+
+/// The values no longer show the condition; the code they came from does.
+#[test]
+fn a_dropped_rare_side_is_caught() {
+    let (g, k) = rare();
+    let mut f = values(&g, k);
+    let (b, x, y) = (f.live_blocks())
+        .find_map(|b| match f.blocks[b].term {
+            Term::Br(_, x, y) => Some((b, x, y)),
+            _ => None,
+        })
+        .unwrap();
+    let stores = f.blocks[x]
+        .effs
+        .iter()
+        .any(|e| matches!(f.ops[*e], Op::Store(..)));
+    f.blocks[b].term = Term::Jump(if stores { y } else { x });
+    caught(&g, &f, "0x");
+}
+
+/// A loop as long as a word of memory says, which starts as anything.
+#[test]
+fn a_loop_counted_by_memory_ends() {
+    // ldr r1, [r0]; r2 = 0; l: add r2, #1; cmp r2, r1; blo l;
+    // str r2, [r0]; bx lr
+    let f = code(&[0x6801, 0x2200, 0x3201, 0x428a, 0xd3fc, 0x6002, 0x4770]);
+    let (g, k) = cartridge(&[main(), f]);
+    let v = checked(&g, &values(&g, k[1]));
+    assert_eq!(v.wrong, None);
+    assert!(v.runs > 20, "{} {:?}", v.runs, v.skips);
+}

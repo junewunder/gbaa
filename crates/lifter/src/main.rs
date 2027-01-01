@@ -4,6 +4,7 @@
 //! gbaa-read near ROM NAME [--facts DIR] [--count N]
 //! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
+//! gbaa-read faults ROM [NAME..] [--facts DIR] [--runs N] [--count N]
 //! ```
 //!
 //! `facts` checks a folder of facts files (`docs/facts-file.md`): what in
@@ -21,7 +22,9 @@
 //! agrees if a fact its code doesn't show is right (and which), differs, had no run that could be compared, or wasn't converted. A name
 //! that stands for two things in one function's print is a fault too.
 //! What the runs don't get to isn't checked: it counts the functions with
-//! such code, and `--unreached` lists where.
+//! such code, and `--unreached` lists where. `faults` says how good that is:
+//! it puts faults of the kinds a lifter makes into functions, `--count` of
+//! each kind, and counts those `check` lets pass.
 //!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
@@ -41,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "gbaa-read facts|print|near|stuck|check ROM [NAME..] [--facts DIR]";
+const USAGE: &str = "gbaa-read facts|print|near|stuck|check|faults ROM [NAME..] [--facts DIR]";
 
 struct Args {
     words: Vec<String>,

@@ -324,18 +324,20 @@ fn shown(w: &Game, k: u32, from: &Mem) -> bool {
 }
 
 impl Callee {
-    /// The arguments with only what it looks at.
+    /// The arguments with only what it looks at: 0 for one it is said not
+    /// to, passed or not.
     fn fit(&self, args: &[u32]) -> Vec<u32> {
-        let of = |((&a, &bits), &signed): ((&u32, &u32), &bool)| {
-            let above = bits.leading_zeros();
+        let of = |(k, (&bits, &signed)): (usize, (&u32, &bool))| {
+            let (a, above) = (args.get(k).copied().unwrap_or(0), bits.leading_zeros());
             match signed {
                 true => (((a & bits) << above) as i32 >> above) as u32,
                 false => a & bits,
             }
         };
-        args.iter()
-            .zip(&self.bits)
+        self.bits
+            .iter()
             .zip(&self.signed)
+            .enumerate()
             .map(of)
             .collect()
     }
@@ -1089,7 +1091,9 @@ fn compare(
                 break;
             }
             let mut i = c.make.input(me, &typed, &mut r, base, real);
-            i.calm = t >= TRIES / 2;
+            if t >= TRIES / 2 {
+                c.make.calm(&mut i, &mut r, base);
+            }
             let a = match arm(&mut c, base, &mut i) {
                 Ok(a) => a,
                 Err(e) => {
@@ -1152,9 +1156,7 @@ fn turn(
     // A call costs more than a step: what it does is made up and compared.
     // Following it is as much again.
     let each = if all { 2 } else { 1 };
-    let cost = |t: &Trace| {
-        each * (t.ran + 200 * t.events.len() + 1000) + (REAL_STEPS - t.steps)
-    };
+    let cost = |t: &Trace| each * (t.ran + 200 * t.events.len() + 1000) + (REAL_STEPS - t.steps);
     let mut seen = BTreeSet::new();
     let mut tries: BTreeMap<Way, usize> = BTreeMap::new();
     let mut paths: Vec<(Input, Path)> = vec![];

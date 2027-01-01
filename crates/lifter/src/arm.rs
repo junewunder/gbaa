@@ -232,6 +232,13 @@ impl Checker<'_> {
             let args = x.args.iter().zip(&y.args).enumerate();
             x.arm.junk_args = args.filter(|(_, (p, q))| p != q).map(|a| a.0).collect();
             x.arm.junk_mem = junk(&x.mem, &y.mem);
+            let used = |k: &usize| {
+                let c = self.callee(x.to);
+                c.is_some_and(|c| c.bits.get(*k).is_some_and(|b| *b != 0))
+            };
+            if i.real && x.arm.junk_args.iter().any(used) {
+                return Err(Bad::Other("a real callee gets what nothing set"));
+            }
         }
         if n != m {
             a.0.events.truncate(n.min(m));
@@ -487,12 +494,7 @@ fn junk(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>) -> BTreeSet<u32> {
 
 /// Runs function `to` for real, for at most `steps`, which it takes from, its stack at a place of its own, the same
 /// for both sides.
-pub fn callee(
-    mem: &mut Mem,
-    to: u32,
-    args: &[u32],
-    steps: &mut usize,
-) -> Result<(u32, u32), Bad> {
+pub fn callee(mem: &mut Mem, to: u32, args: &[u32], steps: &mut usize) -> Result<(u32, u32), Bad> {
     let mut cpu = Cpu {
         cpsr: 0x1f | (to & 1) << 5,
         ..Cpu::default()

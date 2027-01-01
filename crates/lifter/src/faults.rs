@@ -68,6 +68,23 @@ impl Fault {
         // Where the sign can't be set, or nobody looks, it is no fault.
         let may = maybe_bits(f, &|f, v| g.narrow(f, v));
         let needed = needed_bits(g, f);
+        // Nor where it is only told from numbers either sign reads alike.
+        let mut told = vec![false; f.ops.len()];
+        for v in (0..f.ops.len()).filter(|&v| live[v]) {
+            for u in f.ops[v].uses() {
+                let alike = match (&f.ops[v], &f.ops[u]) {
+                    (Op::Rel(Rel::Eq | Rel::Ne, a, b), Op::Bits { n, .. }) => {
+                        let with = f.konst(if *a == u { *b } else { *a });
+                        with.is_some_and(|c| c >> (n - 1) == 0)
+                    }
+                    _ => false,
+                };
+                told[u] |= !alike;
+            }
+        }
+        for v in f.live_blocks().flat_map(|b| f.blocks[b].term.uses()) {
+            told[v] = true;
+        }
         let effs = f.live_blocks().flat_map(|b| f.blocks[b].effs.iter());
         let effs: std::collections::BTreeSet<V> = effs.copied().collect();
         let has = |&x: &V| {
@@ -87,7 +104,10 @@ impl Fault {
                     !matches!(r, Rel::Eq | Rel::Ne) && (may[*a] | may[*b]) >> 31 != 0
                 }
                 (Fault::SignOfWidening, Op::Bits { lo: 0, n, v, .. }) => {
-                    matches!(n, 8 | 16) && may[*v] >> (n - 1) & 1 != 0 && needed[x] >> n != 0
+                    matches!(n, 8 | 16)
+                        && told[x]
+                        && may[*v] >> (n - 1) & 1 != 0
+                        && needed[x] >> n != 0
                 }
                 _ => false,
             }

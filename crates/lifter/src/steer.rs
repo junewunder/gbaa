@@ -250,10 +250,7 @@ impl Path {
                         }
                     }
                 }
-                Op::Bin(Bin::Shl | Bin::Shr, _, b)
-                | Op::Bin(Bin::Sar, _, b)
-                    if known(*b) =>
-                {
+                Op::Bin(Bin::Shl | Bin::Shr, _, b) | Op::Bin(Bin::Sar, _, b) if known(*b) => {
                     shifts.insert(val(*b) & 31);
                 }
                 Op::Rel(_, a, b) => gaps.push(val(*b).wrapping_sub(val(*a))),
@@ -785,7 +782,10 @@ impl Walk<'_> {
                         continue;
                     }
                     Op::Call(to, args) => {
-                        let args = args.iter().map(|&a| get(a)).collect::<Result<Vec<_>, _>>()?;
+                        let args = args
+                            .iter()
+                            .map(|&a| get(a))
+                            .collect::<Result<Vec<_>, _>>()?;
                         let to = match to {
                             To::Fn(k) => *k,
                             To::Ptr(p) => {

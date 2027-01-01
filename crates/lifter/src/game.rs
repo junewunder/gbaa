@@ -365,7 +365,13 @@ impl Game {
             .collect();
         // A call whose result is returned, on some path.
         let returned: Vec<(u32, u32)> = (self.sums.by_entry.iter())
-            .flat_map(|(&k, s)| s.forwards.get(&0).into_iter().flatten().map(move |&t| (k, t)))
+            .flat_map(|(&k, s)| {
+                s.forwards
+                    .get(&0)
+                    .into_iter()
+                    .flatten()
+                    .map(move |&t| (k, t))
+            })
             .filter(|(_, t)| self.code.get(t).is_some_and(|c| c.ret > 0))
             .collect();
         let mut again = true;

@@ -214,8 +214,8 @@ pub struct Input {
     /// Run callees for real, in the interpreter (else they give made-up
     /// results and change what the function read).
     pub real: bool,
-    /// Made-up callees change little of what the function reads: the last
-    /// tries at a function that goes astray otherwise.
+    /// Made-up callees change little of what the function reads, and that
+    /// starts small: the last tries at one that goes astray otherwise.
     pub calm: bool,
     /// The run is over at the call after this many.
     pub calls: usize,
@@ -378,6 +378,17 @@ impl<'a> Maker<'a> {
     pub fn maybe_pointer(&self, r: &mut Rng, ty: Option<&Type>) -> Option<u32> {
         let ty = ty.filter(|t| t.c.contains('*'))?;
         (r.below(4) != 0).then(|| self.pointer_to(r, ty))
+    }
+
+    /// Makes the calls of `i` change little, and what it is known to read
+    /// small where that is no address: loops counted by memory end.
+    pub fn calm(&self, i: &mut Input, r: &mut Rng, mem: &mut Mem) {
+        i.calm = true;
+        for &(a, w) in &self.seen.hot {
+            if !self.seen.roles.contains_key(&a) && !pointer(mem.load(w, a)) {
+                i.pokes.push((a, w, r.word() % 16));
+            }
+        }
     }
 
     /// Inputs for one run of the function at `key` with `n` parameters.
