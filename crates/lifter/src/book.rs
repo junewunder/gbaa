@@ -19,6 +19,9 @@ pub struct Page {
     pub text: String,
     /// What the things it uses are for ([`crate::print::Text::uses`]).
     pub uses: BTreeSet<String>,
+    /// What the check's verdict on it goes by ([`crate::verdicts`]), if it is
+    /// converted.
+    pub rests: Option<String>,
 }
 
 /// Every function of a game, in the order of their addresses.
@@ -34,7 +37,9 @@ impl Book {
     pub fn print(g: &Game) -> Book {
         let page = |&k: &u32| {
             let name = g.sigs[&k].name.clone();
-            let print = match lift(g, k) {
+            let l = lift(g, k);
+            let converted = l.is_ok();
+            let print = match l {
                 Ok(l) => text(g, &l),
                 Err(e) => Text {
                     text: format!("// {name}: not converted: {e}\n"),
@@ -42,23 +47,30 @@ impl Book {
                     faults: BTreeSet::new(),
                 },
             };
-            Page {
+            let page = Page {
                 at: k & !1,
                 name,
                 text: print.text,
                 uses: print.uses,
-            }
+                rests: None,
+            };
+            (page, converted)
         };
         let keys: Vec<u32> = g.blocks.keys().copied().collect();
-        Book {
-            pages: keys.par_iter().map(page).collect(),
+        let (pages, converted): (Vec<Page>, Vec<bool>) = keys.par_iter().map(page).unzip();
+        let mut b = Book { pages };
+        let mut of = crate::verdicts::rests(g, &b);
+        for (k, (p, converted)) in keys.iter().zip(b.pages.iter_mut().zip(converted)) {
+            p.rests = of.remove(k).filter(|_| converted);
         }
+        b
     }
 
     fn write(&self) -> String {
         let page = |p: &Page| {
             let uses: String = p.uses.iter().map(|u| format!("{USE}{u}")).collect();
-            format!("{PAGE}{:08x} {}\n{}{uses}", p.at, p.name, p.text)
+            let rests = p.rests.as_deref().unwrap_or("-");
+            format!("{PAGE}{:08x} {} {rests}\n{}{uses}", p.at, p.name, p.text)
         };
         self.pages.iter().map(page).collect()
     }
@@ -67,12 +79,14 @@ impl Book {
         let page = |p: &str| {
             let (head, text) = p.split_once('\n')?;
             let (at, name) = head.split_once(' ')?;
+            let (name, rests) = name.rsplit_once(' ')?;
             let mut parts = text.split(USE).map(String::from);
             Some(Page {
                 at: u32::from_str_radix(at, 16).ok()?,
                 name: name.into(),
                 text: parts.next()?,
                 uses: parts.collect(),
+                rests: (rests != "-").then(|| rests.into()),
             })
         };
         let pages = s.split(PAGE).skip(1).map(page).collect::<Option<_>>()?;
@@ -179,6 +193,7 @@ mod tests {
             name: name.into(),
             text: text.into(),
             uses: ["Actor: who acts".to_string()].into(),
+            rests: (at != 24).then(|| format!("r{at}")),
         };
         Book {
             pages: vec![
