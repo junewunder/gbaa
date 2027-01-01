@@ -49,6 +49,21 @@ pub fn astray(g: &Game) -> Vec<String> {
         }
     }
     unused(g, &mut out);
+    // Types of locals that their code can't have.
+    let locals = (g.facts.types()).filter(|t| t.1.by.of_ours());
+    let fs: BTreeSet<Func> = (locals.filter_map(|(s, _)| match s {
+        Spot::Local(f, _) => Some(*f),
+        _ => None,
+    }))
+    .collect();
+    for f in fs {
+        let Some(l) = key(g, f).and_then(|k| crate::lift::lift(g, k).ok()) else {
+            continue;
+        };
+        for (o, why) in crate::tree::unused(g, &l) {
+            out.insert(format!("{} type: {why}", Spot::Local(f, o)));
+        }
+    }
     out.into_iter().collect()
 }
 
@@ -178,6 +193,7 @@ mod tests {
             &format!("{get}stack.0x8.type = {{ is = \"u8[8]\", BY }}"),
             &format!("{get}call.0x08000026.passes = {{ is = 1, BY }}"),
             "[function.0x0800000c]\nreturns = { is = \"u32\", BY }",
+            &format!("{get}local.0x08000024-r2.type = {{ is = \"u8\", BY }}"),
             "[global.0x03001000]\nname = { is = \"x\", BY }",
             "[struct.A]\nsize = { is = 8, BY }",
             &format!("{get}case.1.6.returns = {{ is = \"u32\", BY }}"),
