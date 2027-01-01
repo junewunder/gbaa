@@ -291,11 +291,11 @@ impl<'a> Maker<'a> {
         match of.map(|t| t.0).find(to_struct) {
             Some(p) if self.w.devices.of_value(self.w, self.f, p).is_empty() => {
                 let mut by = BTreeSet::new();
-                self.said(p, &mut by, &mut BTreeSet::new());
+                let all = self.said(p, &mut by, &mut BTreeSet::new());
                 // A guess at a type is none that nothing moves for, and nor
                 // is one nobody can be named for.
                 let sure = |s: &Spot| self.w.who(s) >= By::Decompilation;
-                match !by.is_empty() && by.iter().all(sure) {
+                match all && !by.is_empty() && by.iter().all(sure) {
                     true => Asks::Unless(by),
                     false => Asks::Yes,
                 }
@@ -304,20 +304,37 @@ impl<'a> Maker<'a> {
         }
     }
 
-    /// What says what `v` points at.
-    fn said(&self, v: V, by: &mut BTreeSet<Spot>, seen: &mut BTreeSet<V>) {
+    /// What says what `v` points at, added to `by`; false where it may be
+    /// what nobody says that of.
+    fn said(&self, v: V, by: &mut BTreeSet<Spot>, seen: &mut BTreeSet<V>) -> bool {
         let me = self.f.key & !1;
-        if !seen.insert(v) || self.points(v).is_none() {
-            return;
+        if !seen.insert(v) {
+            return true;
         }
         if self.given.contains_key(&v) {
             let locals = self.w.facts.locals(me).map(|l| l.0);
             let known: BTreeSet<Origin> = locals.collect();
             let here = self.f.known().into_iter().filter(|(_, vs)| vs.contains(&v));
-            by.extend(here.filter_map(|(o, _)| known.contains(&o).then_some(Spot::Local(me, o))));
-            return;
+            let here = here.filter_map(|(o, _)| known.contains(&o).then_some(Spot::Local(me, o)));
+            let had = by.len();
+            by.extend(here);
+            if by.len() > had {
+                return true;
+            }
         }
         match &self.f.ops[v] {
+            // Nowhere, or an address that is seen to be no device's.
+            Op::Const(c) => return *c == 0 || (0x0200_0000..0x0400_0000).contains(c),
+            Op::Sp(_) => return true,
+            Op::Phi(_) | Op::Sel(..) => {
+                let ways = match &self.f.ops[v] {
+                    Op::Sel(_, a, b) => vec![*a, *b],
+                    op => op.uses(),
+                };
+                return ways.into_iter().all(|u| self.said(u, by, seen));
+            }
+            Op::Bin(Bin::Add, ..) => return self.said_base(v, by, seen),
+            _ if self.points(v).is_none() => return false,
             Op::Param(n) => _ = by.insert(Spot::Param(me, *n)),
             Op::Call(To::Fn(k), args) => {
                 let case = |(i, &a): (usize, &V)| Some(Spot::Case(*k & !1, i, self.f.konst(a)?));
@@ -327,7 +344,7 @@ impl<'a> Maker<'a> {
             }
             Op::Load(W::W, a) => {
                 let Some(p) = self.place(*a, Some((W::W, None))) else {
-                    return;
+                    return false;
                 };
                 by.extend(self.fields_on(&p));
                 match p.root {
@@ -336,14 +353,32 @@ impl<'a> Maker<'a> {
                         by.insert(Spot::Stack(me, self.f.objs[i].off.unsigned_abs()));
                     }
                     // What it is loaded from is said by someone too.
-                    _ => (self.sum(*a).terms.iter()).for_each(|t| self.said(t.0, by, seen)),
+                    _ => return self.said_base(*a, by, seen),
                 }
             }
-            op @ (Op::Phi(_) | Op::Sel(..) | Op::Bin(Bin::Add, ..)) => {
-                op.uses().into_iter().for_each(|u| self.said(u, by, seen))
-            }
-            _ => {}
+            _ => return false,
         }
+        true
+    }
+
+    /// The same of the pointer that the address `a` goes on from: what else
+    /// is added says how far.
+    fn said_base(&self, a: V, by: &mut BTreeSet<Spot>, seen: &mut BTreeSet<V>) -> bool {
+        let old = self.making.replace(Some(a));
+        let s = self.sum(a);
+        self.making.set(old);
+        let sum = matches!(self.f.ops[a], Op::Bin(Bin::Add, ..));
+        let whole = |t: &(V, u32)| t.1 == 1 && !(sum && t.0 == a);
+        let to = |v: &V| self.points(*v).is_some() || seen.contains(v);
+        let from: Vec<V> = s
+            .terms
+            .iter()
+            .filter(|t| whole(t))
+            .map(|t| t.0)
+            .filter(to)
+            .collect();
+        let fixed = s.sp.is_some() || (0x0200_0000..0x0400_0000).contains(&s.c);
+        (fixed || !from.is_empty()) && from.into_iter().all(|u| self.said(u, by, seen))
     }
 
     /// Whether the load `e` is of the cartridge, which stays as it is.
