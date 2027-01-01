@@ -1136,9 +1136,13 @@ impl<'a> Printer<'a> {
             self.notes.borrow_mut().insert(format!("{called}: {n}?"));
         }
         // A function says it over its own head.
-        if !matches!(at, Thing::Func(_))
-            && let Some(a) = self.w.facts.about(at)
-        {
+        if !matches!(at, Thing::Func(_)) {
+            self.remark_about(at, called);
+        }
+    }
+
+    fn remark_about(&self, at: &Thing, called: &str) {
+        if let Some(a) = self.w.facts.about(at) {
             let field = matches!(
                 at,
                 Thing::Spot(Spot::Field(..) | Spot::Bits(..) | Spot::Member(..))
@@ -1556,6 +1560,10 @@ impl<'a> Printer<'a> {
         let declare = |v: &Var| {
             let m = if self.muts.contains(v) { "mut " } else { "" };
             self.remark_given(&self.vars[*v]);
+            for o in &self.p.vars[*v].origins {
+                let at = Thing::Spot(Spot::Local(self.p.key & !1, *o));
+                self.remark_about(&at, &self.vars[*v]);
+            }
             format!("let {m}{}: {}", self.var(*v), self.t(&self.p.vars[*v].t))
         };
         let label = |l: &usize| {
@@ -1772,7 +1780,7 @@ fn num(x: &X) -> X {
 }
 
 /// The variables, in the order of their `let`s.
-fn declared(s: &[S], out: &mut Vec<Var>) {
+pub(crate) fn declared(s: &[S], out: &mut Vec<Var>) {
     for s in s {
         match s {
             S::Let(v, _) | S::Decl(v) => out.push(*v),

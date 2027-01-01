@@ -2,7 +2,7 @@
 //! tree, made from the value level. Everything the printer needs is decided
 //! here; the tree can be run, so it is checked before any Rust exists.
 
-use crate::facts::{Origin, Spot, Type};
+use crate::facts::{Origin, Spot, Thing, Type};
 use crate::game::Game;
 use crate::order::Order;
 use crate::shape::either_first;
@@ -223,6 +223,8 @@ pub struct Maker<'a> {
     pub maybe: Vec<u32>,
     /// Types someone gave its locals.
     pub(crate) given: HashMap<V, &'a Type>,
+    /// Those someone says nobody knows the type of.
+    pub(crate) plain: BTreeSet<V>,
     memo: std::cell::RefCell<HashMap<V, Option<Ty>>>,
     /// Values with a variable of their own.
     pub(crate) var: HashMap<V, Var>,
@@ -255,6 +257,7 @@ impl<'a> Maker<'a> {
             w,
             f,
             given: HashMap::new(),
+            plain: BTreeSet::new(),
             maybe,
             memo: Default::default(),
             var: HashMap::new(),
@@ -267,6 +270,11 @@ impl<'a> Maker<'a> {
             need: vec![32; f.ops.len()],
             made: Default::default(),
         };
+        let plain: BTreeSet<Origin> = w.facts.unknown_locals(f.key & !1).collect();
+        if !plain.is_empty() {
+            let here = f.known().into_iter().filter(|(o, _)| plain.contains(o));
+            m.plain = here.flat_map(|(_, vs)| vs).collect();
+        }
         let given: BTreeMap<Origin, &Type> = w.facts.locals(f.key & !1).collect();
         if !given.is_empty() {
             let mut near = vec![];
@@ -289,7 +297,7 @@ impl<'a> Maker<'a> {
     fn object(&self, i: usize) -> Ty {
         let o = &self.f.objs[i];
         let types = &self.w.map.typed;
-        if let Some(t) = self.object_t(i).filter(|t| types.size(t) >= o.size) {
+        if let Some(t) = self.object_t(i).filter(|t| types.size(t) == o.size) {
             return t;
         }
         let esc = crate::frame::escapes(self.f);
@@ -478,6 +486,9 @@ impl<'a> Maker<'a> {
         if let Some(t) = self.given.get(&v) {
             return t.to().cloned().and_then(known);
         }
+        if self.plain.contains(&v) {
+            return None;
+        }
         match &self.f.ops[v] {
             Op::Param(n) => {
                 let t = self.w.param(self.f.key, *n)?;
@@ -659,6 +670,16 @@ impl<'a> Maker<'a> {
             return Some(n);
         }
         self.w.slots.get(&self.slot(target)?).copied()
+    }
+
+    /// The struct `v` points into, as far as its own fields go, and how far.
+    pub fn field_of(&self, v: V) -> Option<(String, u32)> {
+        let s = self.sum(v);
+        let [(p, 1)] = s.terms[..] else { return None };
+        match self.points(p)? {
+            Ty::Named(n) => Some((n, u32::try_from(s.c).ok()?)),
+            _ => None,
+        }
     }
 
     /// Where address `v` is, in typed terms: for an access of a width and
@@ -1863,18 +1884,23 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
     Ok(p)
 }
 
-/// The types someone gave a function's locals that its print doesn't have,
-/// each with why.
-pub fn unused(w: &Game, l: &crate::lift::Lifted) -> Vec<(Origin, String)> {
+/// Why the print doesn't have what someone says of a function's locals: each
+/// with the place and the kind of the fact.
+pub fn unused(w: &Game, l: &crate::lift::Lifted) -> Vec<String> {
     let mut out = vec![];
-    for (o, t) in w.facts.locals(l.tree.key & !1) {
-        // One that isn't made at all is another fault.
-        if !l.values.origin.contains_key(&o) {
-            continue;
-        }
+    let me = l.tree.key & !1;
+    let mut shown: Vec<Var> = (0..l.tree.nparams).collect();
+    crate::print::declared(&l.tree.body, &mut shown);
+    let var = |o: &Origin| {
+        let of = l.values.origin.get(o);
+        let mut all = shown.iter().map(|&v| &l.tree.vars[v]);
+        all.find(|v| v.origins.contains(o) || v.from.iter().any(|v| Some(v) == of))
+    };
+    // One that isn't made at all is another fault.
+    let made = |o: &Origin| l.values.origin.contains_key(o);
+    for (o, t) in w.facts.locals(me).filter(|t| made(&t.0)) {
         let want = t.ty.as_ref().and_then(T::of);
-        let var = l.tree.vars.iter().find(|v| v.origins.contains(&o));
-        let why = match (var, want) {
+        let why = match (var(&o), want) {
             (_, None) => "no variable can have that type".to_string(),
             (Some(v), Some(t)) if v.t == t => continue,
             (Some(v), Some(_)) => match &v.t {
@@ -1886,7 +1912,29 @@ pub fn unused(w: &Game, l: &crate::lift::Lifted) -> Vec<(Origin, String)> {
             (None, Some(T::Ptr(_))) => continue,
             (None, Some(_)) => "it has no variable of its own in the print".into(),
         };
-        out.push((o, why));
+        out.push(format!("{} type: {why}", Spot::Local(me, o)));
+    }
+    let name = |o: &Origin| w.facts.name(&Thing::Spot(Spot::Local(me, *o)));
+    let names = w.facts.names().filter(|n| n.1.by.of_ours());
+    let names = names.map(|n| (n.0, "name"));
+    for (at, kind) in names.chain(w.facts.abouts().map(|a| (a, "about"))) {
+        let Thing::Spot(Spot::Local(f, o)) = at else {
+            continue;
+        };
+        if *f != me || !made(o) {
+            continue;
+        }
+        let why = match var(o) {
+            None => "it has no variable of its own in the print".to_string(),
+            Some(v) => match (v.param, v.origins.iter().find_map(name)) {
+                (Some(n), _) => format!("it is one variable with param.{n} in the print"),
+                (_, Some(n)) if kind == "name" && name(o).is_some_and(|me| me != n) => {
+                    format!("it is one variable with {n} in the print")
+                }
+                _ => continue,
+            },
+        };
+        out.push(format!("{at} {kind}: {why}"));
     }
     out
 }

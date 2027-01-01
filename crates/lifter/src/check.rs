@@ -199,7 +199,10 @@ impl Trust {
         match self {
             Trust::Param(k, n) => is(Spot::Param(k, n)),
             Trust::Returns(k) => is(Spot::Returns(k)),
-            Trust::Nothing(k) => format!("function 0x{k:08x} returns nothing"),
+            Trust::Nothing(k) => match w.returns(k) {
+                Some(_) => format!("{}, which is no number in r0", is(Spot::Returns(k))),
+                None => format!("function 0x{k:08x} returns nothing"),
+            },
             Trust::Takes(k) => {
                 let n = [k, k | 1].iter().find_map(|k| w.sigs.get(k));
                 let n = n.map_or(0, |s| s.params.len());
@@ -1257,7 +1260,13 @@ fn compared(
     let mut trust = Trust::all(w, f);
     most(base);
     let mut v = with(base, &trust);
-    if v.wrong.is_some() {
+    if let Some(wrong) = &mut v.wrong {
+        // Whoever said one of these wants to know that it may be why.
+        let ours = trust.iter().filter(|t| t.by(w).of_ours());
+        let ours: Vec<String> = ours.map(|t| t.say(w)).collect();
+        if !ours.is_empty() {
+            *wrong += &format!("; it is taken that {}", ours.join(" and "));
+        }
         return v;
     }
     // Only what it can't do without.
@@ -1741,4 +1750,4 @@ fn one(g: &Game, k: u32, level: Level, runs: usize, m: &mut Mem) -> Said {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

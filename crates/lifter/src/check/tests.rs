@@ -5,16 +5,16 @@ use super::*;
 use crate::facts::file::Doc;
 use crate::tree::{K, Place, Root, S, T, X};
 
-enum I {
+pub(crate) enum I {
     H(u16),
     /// A call of the function so many on.
     Bl(usize),
     /// Its address.
     Word(usize),
 }
-use I::*;
+pub(crate) use I::*;
 
-fn code(h: &[u16]) -> Vec<I> {
+pub(crate) fn code(h: &[u16]) -> Vec<I> {
     h.iter().map(|&h| H(h)).collect()
 }
 
@@ -24,7 +24,7 @@ fn cartridge(fs: &[Vec<I>]) -> (Game, Vec<u32>) {
 }
 
 /// The same with facts, which may need the functions' addresses.
-fn told(fs: &[Vec<I>], facts: impl Fn(&[u32]) -> String) -> (Game, Vec<u32>) {
+pub(crate) fn told(fs: &[Vec<I>], facts: impl Fn(&[u32]) -> String) -> (Game, Vec<u32>) {
     let size = |i: &I| if matches!(i, H(_)) { 2 } else { 4 };
     let mut at = vec![];
     let mut end = 12u32;

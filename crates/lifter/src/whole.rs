@@ -15,7 +15,7 @@
 //! A function goes in the module a fact names, else in its source file's,
 //! else with its neighbours in the ROM.
 
-use crate::facts::Thing;
+use crate::facts::{Spot, Thing};
 use crate::game::Game;
 use crate::print;
 use crate::reach::{hand, hands, may_stop, rom};
@@ -427,6 +427,12 @@ pub fn of_word(t: &str, x: &str) -> String {
     }
 }
 
+/// What the facts say a thing is for, over where it is declared.
+fn about(g: &Game, at: &Thing, indent: &str) -> String {
+    let lines = g.facts.about(at).unwrap_or("").lines();
+    lines.map(|l| format!("{indent}/// {l}\n")).collect()
+}
+
 fn globals(g: &Game, at: &BTreeSet<u32>) -> Result<String, String> {
     let mut out = String::from("use crate::game::*;\n\n");
     let mut named = BTreeSet::new();
@@ -437,6 +443,7 @@ fn globals(g: &Game, at: &BTreeSet<u32>) -> Result<String, String> {
             true => "Data",
             false => "Ptr",
         };
+        out += &about(g, &Thing::Spot(Spot::Global(a)), "");
         let _ = writeln!(out, "pub const {n}: {kind}<{t}> = {kind}::at({a:#010x});");
         named.insert(n);
     }
@@ -451,12 +458,30 @@ fn globals(g: &Game, at: &BTreeSet<u32>) -> Result<String, String> {
 }
 
 fn values(g: &Game) -> String {
+    // Those of the facts' enums, each with what is said of it.
+    let of: BTreeMap<&str, (&Thing, &str)> = (g.facts.names())
+        .filter_map(|(t, n)| match t {
+            Thing::Value(e, _) => Some((n.is.as_deref()?, (t, e.as_str()))),
+            _ => None,
+        })
+        .collect();
     let one = |(n, (t, c)): (String, (T, u32))| {
         let c = match t.signed() {
             true => format!("{}", c as i32),
             false => format!("{c:#x}"),
         };
-        format!("pub const {n}: {} = {c};\n", print::spell_t(g, &t))
+        let (mut top, mut end) = (String::new(), String::new());
+        if let Some((v, e)) = of.get(n.as_str()) {
+            let e = Thing::Type(e.to_string());
+            top = about(g, v, "");
+            let name = g.facts.name(&e);
+            end = name.map_or(format!(" // {e}"), |n| format!(" // {e}, {n}"));
+            if let Some(a) = g.facts.about(&e) {
+                let _ = write!(end, ": {}", a.replace('\n', " "));
+            }
+        }
+        let t = print::spell_t(g, &t);
+        format!("{top}pub const {n}: {t} = {c};{end}\n")
     };
     g.consts.all(g).into_iter().map(one).collect()
 }
@@ -476,8 +501,9 @@ fn types(g: &Game) -> String {
         };
         let _ = write!(
             out,
-            "\n/// `{n}`\n#[repr(C)]\n#[derive(Clone, Copy)]\n{body}\
+            "\n/// `{n}`\n{}#[repr(C)]\n#[derive(Clone, Copy)]\n{body}\
              const _: () = assert!(size_of::<{name}>() == {:#x});\n",
+            about(g, &Thing::Type(n.clone()), ""),
             d.size
         );
     }
@@ -514,7 +540,7 @@ fn apart<'a>(g: &'a Game, n: &str) -> Option<Layout<'a>> {
     l.fields.iter().all(fits).then_some(l)
 }
 
-fn fields(g: &Game, n: &str, name: &str, l: Layout) -> String {
+fn fields(g: &Game, of: &str, name: &str, l: Layout) -> String {
     let mut out = format!("pub struct {name} {{\n");
     let mut at = 0;
     let pad = |from: u32, to: u32| match to - from {
@@ -522,8 +548,9 @@ fn fields(g: &Game, n: &str, name: &str, l: Layout) -> String {
         n => format!("    _{from:x}: [u8; {n:#x}],\n"),
     };
     for (f, o, t) in &l.fields {
-        let t = g.field(n, *o, t);
+        let t = g.field(of, *o, t);
         out += &pad(at, *o);
+        out += &about(g, &Thing::Spot(Spot::Field(of.into(), *o)), "    ");
         let _ = writeln!(out, "    pub {f}: {},", print::spell(g, &t));
         at = o + g.size(&t);
     }
@@ -547,6 +574,9 @@ fn fields(g: &Game, n: &str, name: &str, l: Layout) -> String {
             1 => format!("bits(self.{s}, {lo}, 1) != 0"),
             _ => format!("bits(self.{s}, {lo}, {n}) as {t}"),
         };
+        let o = (l.fields.iter().find(|f| f.0 == b.storage)).map_or(0, |f| f.1);
+        let at = Spot::Bits(of.into(), o, lo, n);
+        out += &about(g, &Thing::Spot(at), "    ");
         let _ = write!(
             out,
             "    pub fn {f}(&self) -> {t} {{\n        {got}\n    }}\n    \
@@ -569,6 +599,10 @@ fn shared(g: &Game, n: &str, name: &str, size: u32) -> String {
     for (f, o, t, bits) in g.map.typed.fields_of(n).map(|f| f.1).unwrap_or_default() {
         if !bits {
             let t = print::spell(g, &g.field(n, o, t));
+            out += &match n.starts_with("union ") {
+                true => about(g, &Thing::Spot(Spot::Member(n.into(), f.into())), "    "),
+                false => about(g, &Thing::Spot(Spot::Field(n.into(), o)), "    "),
+            };
             let _ = writeln!(out, "    pub {f}: Part<{t}, {o:#x}>,");
         }
     }

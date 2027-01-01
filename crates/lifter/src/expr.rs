@@ -907,7 +907,10 @@ impl Maker<'_> {
                 let signed = T::int(32, self.signed_use(v));
                 order.iter().find(small).cloned().unwrap_or(signed)
             }
-            _ => self.whole(v).t,
+            _ => match self.whole(v).t {
+                T::Ptr(_) if self.plain.contains(&v) => T::U32,
+                t => t,
+            },
         }
     }
 
