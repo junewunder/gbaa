@@ -5,7 +5,7 @@ use crate::facts::Type;
 use crate::game::Game;
 use crate::mem::device;
 use crate::simp::{mask, maybe_bits};
-use crate::value::{Bin, Fun, Op, To, V, W};
+use crate::value::{Bin, Fun, Op, Term, To, V, W};
 use codegen::func::{Func, Plan, exits};
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -77,6 +77,75 @@ pub fn borne(g: &Game) -> BTreeSet<(u32, usize)> {
             return all;
         }
         all.retain(|x| !not.contains(x));
+    }
+}
+
+/// The arguments and results that are surely addresses in RAM or the
+/// cartridge, or none: every caller is seen to give one, every way out to.
+#[derive(Default)]
+pub struct Memory {
+    params: BTreeSet<(u32, usize)>,
+    results: BTreeSet<u32>,
+}
+
+impl Memory {
+    pub fn of(g: &Game) -> Memory {
+        let fs: Vec<&Fun> = g.values.values().flatten().collect();
+        let silent = (g.blocks.par_iter()).filter(|(k, _)| !matches!(g.values.get(k), Some(Ok(_))));
+        let to: BTreeSet<u32> = silent.flat_map_iter(|(_, f)| goes(g, f)).collect();
+        let seen = |k: &u32| g.called.contains(k) && !g.held.contains(k) && !to.contains(k);
+        let sigs = g.sigs.iter().filter(|s| seen(s.0));
+        let params = sigs.flat_map(|(&k, s)| (0..s.params.len()).map(move |n| (k, n)));
+        let mut m = Memory {
+            params: params.collect(),
+            results: fs.iter().map(|f| f.key).collect(),
+        };
+        loop {
+            let not = |f: &&Fun| -> (Vec<(u32, usize)>, bool) {
+                let mut out = vec![];
+                for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
+                    if let Op::Call(To::Fn(k), args) = &f.ops[e] {
+                        let all = m.params.range((*k, 0)..=(*k, usize::MAX));
+                        let sure = |n: usize| args.get(n).is_some_and(|&a| m.has(f, a));
+                        out.extend(all.copied().filter(|p| !sure(p.1)));
+                    }
+                }
+                let gives = f.live_blocks().all(|b| match &f.blocks[b].term {
+                    Term::Ret(v) => v.first().is_some_and(|&v| m.has(f, v)),
+                    _ => true,
+                });
+                (out, gives)
+            };
+            let all: Vec<_> = fs.par_iter().map(not).collect();
+            let had = (m.params.len(), m.results.len());
+            for (f, (params, gives)) in fs.iter().zip(all) {
+                m.params.retain(|p| !params.contains(p));
+                if !gives {
+                    m.results.remove(&f.key);
+                }
+            }
+            if had == (m.params.len(), m.results.len()) {
+                return m;
+            }
+        }
+    }
+
+    /// Whether `v` is one.
+    pub fn has(&self, f: &Fun, v: V) -> bool {
+        f.konst(v) == Some(0) || f.in_memory(v, &|o| self.made(f, o), &mut BTreeSet::new())
+    }
+
+    /// Whether argument `n` of `k` is.
+    pub fn given(&self, k: u32, n: usize) -> bool {
+        self.params.contains(&(k, n))
+    }
+
+    fn made(&self, f: &Fun, o: &Op) -> bool {
+        match o {
+            Op::Param(n) => self.given(f.key, *n),
+            Op::Call(To::Fn(k), _) => self.results.contains(k),
+            _ => false,
+        }
     }
 }
 

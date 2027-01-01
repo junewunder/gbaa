@@ -166,7 +166,7 @@ fn named(n: &str) -> bool {
 fn called(w: &Game, x: &X) -> Option<String> {
     match &x.k {
         K::Cast(y) => called(w, y),
-        K::Call(Callee::Fn(k), args) => {
+        K::Call(Callee::Fn(k), args, _) => {
             let n = w.name(*k).filter(|n| named(n))?;
             // `GetMonData(mon, MON_DATA_HP)` is its hp.
             for (i, a) in args.iter().enumerate() {
@@ -394,7 +394,7 @@ impl<'a> Printer<'a> {
         // `gSprites[x]`: x is a sprite's id.
         let mut ids: BTreeMap<Var, String> = BTreeMap::new();
         walk_all(&p.body, &mut |x| {
-            if let K::Call(Callee::Fn(k), args) = &x.k
+            if let K::Call(Callee::Fn(k), args, _) = &x.k
                 && let Some(s) = self.w.sigs.get(k)
                 && s.given
             {
@@ -775,7 +775,7 @@ impl<'a> Printer<'a> {
                 ),
                 0,
             ),
-            K::Call(c, args) => {
+            K::Call(c, args, _) => {
                 let k = if let Callee::Fn(k) = c {
                     Some(*k)
                 } else {
@@ -865,7 +865,7 @@ impl<'a> Printer<'a> {
         match &x.k {
             K::Cast(y) => self.kind(y),
             K::Var(v) => self.kinds[*v].clone(),
-            K::Call(Callee::Fn(k), _) => self.kind_of_ret(*k),
+            K::Call(Callee::Fn(k), ..) => self.kind_of_ret(*k),
             K::Read(p) => self.kind_at(p),
             K::If(_, a, b) => self.kind(a).or_else(|| self.kind(b)),
             _ => None,
@@ -1136,9 +1136,13 @@ impl<'a> Printer<'a> {
             self.notes.borrow_mut().insert(format!("{called}: {n}?"));
         }
         // A function says it over its own head.
-        if !matches!(at, Thing::Func(_))
-            && let Some(a) = self.w.facts.about(at)
-        {
+        if !matches!(at, Thing::Func(_)) {
+            self.remark_about(at, called);
+        }
+    }
+
+    fn remark_about(&self, at: &Thing, called: &str) {
+        if let Some(a) = self.w.facts.about(at) {
             let field = matches!(
                 at,
                 Thing::Spot(Spot::Field(..) | Spot::Bits(..) | Spot::Member(..))
@@ -1556,6 +1560,10 @@ impl<'a> Printer<'a> {
         let declare = |v: &Var| {
             let m = if self.muts.contains(v) { "mut " } else { "" };
             self.remark_given(&self.vars[*v]);
+            for o in &self.p.vars[*v].origins {
+                let at = Thing::Spot(Spot::Local(self.p.key & !1, *o));
+                self.remark_about(&at, &self.vars[*v]);
+            }
             format!("let {m}{}: {}", self.var(*v), self.t(&self.p.vars[*v].t))
         };
         let label = |l: &usize| {
@@ -1772,7 +1780,7 @@ fn num(x: &X) -> X {
 }
 
 /// The variables, in the order of their `let`s.
-fn declared(s: &[S], out: &mut Vec<Var>) {
+pub(crate) fn declared(s: &[S], out: &mut Vec<Var>) {
     for s in s {
         match s {
             S::Let(v, _) | S::Decl(v) => out.push(*v),

@@ -30,7 +30,7 @@ pub fn walk(x: &X, f: &mut dyn FnMut(&X)) {
             walk(b, f);
             walk(c, f);
         }
-        K::Call(c, a) => {
+        K::Call(c, a, _) => {
             if let crate::tree::Callee::Ptr(p) = c {
                 walk(p, f);
             }
@@ -115,6 +115,8 @@ enum Did {
     Set(Var),
     /// Read memory.
     Look,
+    /// Read what may be a device's.
+    Ask,
     /// Wrote memory, called, or read a device's register.
     Act,
 }
@@ -134,7 +136,11 @@ fn did(x: &X, some: bool, out: &mut Vec<Did>) {
                 _ => None,
             };
             let device = fixed.is_some_and(|a| a >> 24 == 4);
-            out.push(if device { Did::Act } else { Did::Look });
+            out.push(match device {
+                true => Did::Act,
+                false if p.load.asks => Did::Ask,
+                false => Did::Look,
+            });
         }
         K::And(a, b) | K::Or(a, b) => {
             did(a, some, out);
@@ -145,7 +151,7 @@ fn did(x: &X, some: bool, out: &mut Vec<Did>) {
             did(a, true, out);
             did(b, true, out);
         }
-        K::Call(c, a) => {
+        K::Call(c, a, _) => {
             if let Callee::Ptr(p) = c {
                 did(p, some, out);
             }
@@ -205,12 +211,14 @@ fn did_all(s: &[S]) -> Option<Vec<Did>> {
 fn passes(x: &X, past: &[Did]) -> bool {
     let mut own = vec![];
     did(x, false, &mut own);
-    let (looks, acts) = (own.contains(&Did::Look), own.contains(&Did::Act));
+    let has = |d| own.contains(&d);
+    let (looks, asks, acts) = (has(Did::Look), has(Did::Ask), has(Did::Act));
     past.iter().all(|d| match d {
         Did::Var(..) => true,
         Did::Set(v) => !reads(x, *v),
         Did::Look => !acts,
-        Did::Act => !acts && !looks,
+        Did::Ask => !acts && !asks,
+        Did::Act => !acts && !asks && !looks,
     })
 }
 
@@ -255,7 +263,8 @@ fn can_wait(v: Var, x: &X, then: &[Did]) -> bool {
     }
     // Done once, whatever happens.
     let once = then.iter().filter(|d| is(d)).count() == 1 && then[last] == Did::Var(v, false);
-    (once || !own.contains(&Did::Act)) && passes(x, &then[..last])
+    let often = !own.contains(&Did::Act) && !own.contains(&Did::Ask);
+    (once || often) && passes(x, &then[..last])
 }
 
 fn reads(x: &X, v: Var) -> bool {
@@ -989,7 +998,7 @@ pub fn each_mut(x: &mut X, f: &mut dyn FnMut(&mut X)) {
             f(b);
             f(c);
         }
-        K::Call(c, a) => {
+        K::Call(c, a, _) => {
             if let Callee::Ptr(p) = c {
                 f(p);
             }
@@ -1546,7 +1555,11 @@ fn bottom(a: &mut Vec<S>, l: usize, _vars: &[Local], total: &BTreeMap<Var, usize
         .iter()
         .all(|s| matches!(s, S::Set(v, _) if inside.get(v) == total.get(v)));
     let past = did_all(&a[i + 1..]).unwrap_or_default();
-    let ok = steps && !past.contains(&Did::Act) && !past.contains(&Did::Look) && passes(c, &past);
+    let ok = steps
+        && !past.contains(&Did::Act)
+        && !past.contains(&Did::Look)
+        && !past.contains(&Did::Ask)
+        && passes(c, &past);
     if ok {
         let t = a.remove(i);
         a.push(t);

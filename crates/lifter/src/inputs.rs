@@ -410,7 +410,8 @@ impl<'a> Maker<'a> {
         let ty = self.w.param(key, n).and_then(Type::to);
         let plain = ty.is_none_or(|t| matches!(t, Ty::U8 | Ty::U16 | Ty::U32 | Ty::I16 | Ty::I32));
         let at = 0x0400_0000 + r.word() % 0x200 / role.align * role.align;
-        (plain && !self.memory && r.below(16) == 0).then_some(at)
+        let sure = self.memory || self.w.memory.given(key, n);
+        (plain && !sure && r.below(16) == 0).then_some(at)
     }
 
     /// A run loaded a word for an address and it was none.

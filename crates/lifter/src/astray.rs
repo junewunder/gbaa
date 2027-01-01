@@ -1,11 +1,15 @@
 //! Facts that were read but are about nothing: a tenth argument, a local no
-//! instruction makes, a call that isn't one. Nobody would see them in the
+//! instruction makes, a call that isn't one; or that the code is at odds
+//! with, or that leave the print as it is. Nobody would see them in the
 //! print, so whoever wrote them is told.
 
-use crate::facts::{Func, Spot, Thing};
+use crate::facts::{By, Func, Spot, Thing, Type};
 use crate::game::Game;
-use crate::value::{Fun, Op, To};
-use std::collections::BTreeSet;
+use crate::tree::Step;
+use crate::value::{Bin, Fun, Op, To, V, W};
+use codegen::types::Ty;
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Each such fact, and why, once the game has settled.
 pub fn astray(g: &Game) -> Vec<String> {
@@ -24,6 +28,13 @@ pub fn astray(g: &Game) -> Vec<String> {
             out.insert(format!("{s}: the code returns nothing"));
         }
     }
+    for (s, t) in g.facts.types().filter(|t| t.1.by.of_ours()) {
+        let why = t.is.as_ref().and_then(|t| empty(g, s, t));
+        if let Some(why) = why {
+            out.insert(format!("{s}: {why}"));
+        }
+    }
+    out.extend(against(g));
     for t in named {
         let why = match t {
             Thing::Func(f) | Thing::Module(f) => func(g, *f),
@@ -42,29 +53,141 @@ pub fn astray(g: &Game) -> Vec<String> {
     let calls = (g.values.values().flatten())
         .flat_map(|f| f.at.iter().map(move |(v, at)| (f, *v, *at)))
         .filter(|(f, v, _)| matches!(f.ops[*v], Op::Call(To::Ptr(_), _)));
-    let calls: BTreeSet<u32> = calls.map(|c| c.2).collect();
+    let calls: BTreeMap<u32, usize> = calls
+        .map(|(f, v, at)| (at, f.ops[v].uses().len() - 1))
+        .collect();
     for c in g.facts.calls() {
-        if !calls.contains(&c) && !calls.contains(&(c + 2)) {
+        let Some(shown) = calls.get(&c).or_else(|| calls.get(&(c + 2))) else {
             out.insert(format!("call.0x{c:08x}: no call through a pointer there"));
+            continue;
+        };
+        if g.facts.passes(c).is_some_and(|n| n > *shown) {
+            out.insert(format!("call.0x{c:08x} passes: the code shows {shown}"));
         }
     }
     unused(g, &mut out);
-    // Types of locals that their code can't have.
-    let locals = (g.facts.types()).filter(|t| t.1.by.of_ours());
-    let fs: BTreeSet<Func> = (locals.filter_map(|(s, _)| match s {
-        Spot::Local(f, _) => Some(*f),
+    // What is said of locals that the print doesn't have.
+    let named = g.facts.names().filter(|n| n.1.by.of_ours()).map(|n| n.0);
+    let named = named.chain(g.facts.abouts()).filter_map(|t| match t {
+        Thing::Spot(s) => Some(s),
         _ => None,
-    }))
-    .collect();
+    });
+    let typed = g.facts.types().filter(|t| t.1.by.of_ours()).map(|t| t.0);
+    let fs: BTreeSet<Func> = (typed.chain(named))
+        .filter_map(|s| match s {
+            Spot::Local(f, _) => Some(*f),
+            _ => None,
+        })
+        .collect();
     for f in fs {
-        let Some(l) = key(g, f).and_then(|k| crate::lift::lift(g, k).ok()) else {
-            continue;
-        };
-        for (o, why) in crate::tree::unused(g, &l) {
-            out.insert(format!("{} type: {why}", Spot::Local(f, o)));
+        if let Some(l) = key(g, f).and_then(|k| crate::lift::lift(g, k).ok()) {
+            out.extend(crate::tree::unused(g, &l));
         }
     }
     out.into_iter().collect()
+}
+
+/// Why the print has nothing of the type `t` of `s`.
+fn empty(g: &Game, s: &Spot, t: &Type) -> Option<String> {
+    let c = &t.c;
+    let known = match &t.ty {
+        Some(Ty::Ptr(t)) => g.size(t) > 0,
+        Some(t) => g.size(t) > 0,
+        None => c.contains("(*)"),
+    };
+    Some(match s {
+        _ if t.is_void() && matches!(s, Spot::Returns(_)) => return None,
+        Spot::Case(..) if !known || t.to().is_none() => {
+            format!("{c} says nothing there, only a pointer to what is described does")
+        }
+        Spot::Returns(_) if known && t.to().is_none() && g.size(t.ty.as_ref()?) > 8 => {
+            format!("{c} is given in memory, whose address the function takes: param.0")
+        }
+        _ if known => return None,
+        _ if c.contains('*') => format!("the print has a number, for nobody says what {c} is to"),
+        _ => format!("nobody says what {c} is"),
+    })
+}
+
+/// Types that what the code does is at odds with, and why, where the lift
+/// goes by them or leaves them be.
+fn against(g: &Game) -> BTreeSet<String> {
+    let ours = |s: &Spot| g.facts.said(s).is_some_and(|t| t.by.of_ours());
+    let narrow = |t: &Type| t.to().is_none() && t.ty.as_ref().is_some_and(|t| g.size(t) < 4);
+    let fields = (g.facts.types()).any(|(s, t)| matches!(s, Spot::Field(..)) && t.by.of_ours());
+    let sized: BTreeSet<&str> = g.facts.sized().collect();
+    let one = |f: &Fun| -> Vec<String> {
+        let mut out = vec![];
+        let me = f.key & !1;
+        let live = f.live();
+        let mut mute: BTreeSet<u32> = BTreeSet::new();
+        let mut more = false;
+        let ends = f.live_blocks().flat_map(|b| f.blocks[b].term.uses());
+        let all = (0..f.ops.len()).filter(|&v| live[v] && !matches!(f.ops[v], Op::Phi(_)));
+        for u in all.flat_map(|v| f.ops[v].uses()).chain(ends) {
+            match f.ops[u] {
+                Op::Undef(w) if w == crate::build::MUTE => mute.extend(f.at.get(&u)),
+                Op::Undef(w) if w == crate::build::UNPASSED => more = true,
+                _ => {}
+            }
+        }
+        if more && g.facts.takes_by(me).is_some_and(By::of_ours) {
+            out.push(format!(
+                "function 0x{me:08x} takes: the code uses more registers as they came"
+            ));
+        }
+        for k in mute {
+            let at = Spot::Returns(k & !1);
+            if ours(&at) {
+                out.push(format!("{at}: function 0x{me:08x} uses what it gives"));
+            }
+        }
+        let used: Vec<(W, V)> = (f.live_blocks().flat_map(|b| &f.blocks[b].effs))
+            .filter_map(|&e| match f.ops[e] {
+                Op::Load(w, a) | Op::Store(w, a, _) => Some((w, a)),
+                _ => None,
+            })
+            .collect();
+        for &(_, a) in &used {
+            let p = match f.ops[a] {
+                Op::Bin(Bin::Add, p, c) if f.konst(c).is_some() => p,
+                _ => a,
+            };
+            if let Op::Param(n) = f.ops[p] {
+                let at = Spot::Param(me, n);
+                if ours(&at) && g.param(f.key, n).is_some_and(narrow) {
+                    out.push(format!("{at}: the code uses it as an address"));
+                }
+            }
+        }
+        if fields || !sized.is_empty() {
+            let maybe = crate::simp::maybe_bits(f, &|f, v| g.narrow(f, v));
+            let m = crate::tree::Maker::new(g, f, maybe);
+            for (w, a) in used {
+                let Some((s, o)) = m.field_of(a) else {
+                    continue;
+                };
+                let n = w.bytes();
+                if sized.contains(s.as_str()) && o >= g.size(&Ty::Named(s.clone())) {
+                    // Of the next one in a row that is so long, perhaps.
+                    let place = m.place(a, Some((w, None)));
+                    if place.is_none_or(|p| p.steps.iter().any(|s| matches!(s, Step::Off(_)))) {
+                        let why = format!("function 0x{me:08x} uses {n} bytes at {o:#x}");
+                        out.push(format!("{s} size: {why}"));
+                    }
+                }
+                let at = Spot::Field(s, o);
+                let t = g.facts.ty(&at).filter(|_| ours(&at));
+                let size = t.and_then(|t| t.ty.as_ref()).map_or(0, |t| g.size(t));
+                if matches!(size, 1 | 2) && size < n {
+                    out.push(format!("{at}: function 0x{me:08x} uses {n} bytes there"));
+                }
+            }
+        }
+        out
+    };
+    let fs: Vec<&Fun> = g.values.values().flatten().collect();
+    fs.par_iter().flat_map_iter(|f| one(f)).collect()
 }
 
 /// Globals the game never mentions, constant arguments no call passes, and
@@ -196,14 +319,16 @@ mod tests {
             &format!("{get}local.0x08000024-r2.type = {{ is = \"u8\", BY }}"),
             "[global.0x03001000]\nname = { is = \"x\", BY }",
             "[struct.A]\nsize = { is = 8, BY }",
-            &format!("{get}case.1.6.returns = {{ is = \"u32\", BY }}"),
+            &format!("{get}case.1.6.returns = {{ is = \"u8 *\", BY }}"),
+            // It is written where it is used.
+            &format!("{get}local.0x08000024-r2.name = {{ is = \"x\", BY }}"),
         ] {
             assert_eq!(of(t).len(), 1, "{t}: {:?}", of(t));
         }
         let fine = format!(
             "{get}name = {{ is = \"get\", BY }}\nparam.1.type = {{ is = \"u32\", BY }}\n\
-             returns = {{ is = \"u32\", BY }}\nlocal.0x08000024-r2.name = {{ is = \"x\", BY }}\n\
-             case.1.5.returns = {{ is = \"u32\", BY }}\n[global.0x02000000]\n\
+             returns = {{ is = \"u32\", BY }}\n\
+             case.1.5.returns = {{ is = \"u8 *\", BY }}\n[global.0x02000000]\n\
              type = {{ is = \"struct A *\", BY }}\n[struct.A]\nsize = {{ is = 8, BY }}"
         );
         assert_eq!(of(&fine), Vec::<String>::new());

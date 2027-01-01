@@ -1,0 +1,545 @@
+//! What a person writes in the facts holds or is listed, kind by kind.
+
+use crate::check::tests::{Bl, H, I, code, told};
+use crate::game::Game;
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// The functions, by their place in [`game`].
+const F: usize = 1;
+const G: usize = 2;
+const Q: usize = 4;
+const A: usize = 5;
+const J: usize = 6;
+
+fn game(facts: &str) -> Game {
+    // main: r4 = 0x02000000; f(r4); [r4, #12] = q(r4, 5); [r4, #4] = a(5);
+    // j(7, 9); stays
+    let mut main = code(&[0xb500, 0x2402, 0x0624, 0x1c20]);
+    main.extend([
+        Bl(F),
+        H(0x1c20),
+        H(0x2105),
+        Bl(Q),
+        H(0x60e0),
+        H(0x2005),
+        Bl(A),
+    ]);
+    main.extend([H(0x6060), H(0x2007), H(0x2109), Bl(J), H(0xe7fe)]);
+    // f(p): push {r4, lr}; sub sp, #8; r4 = [p, #4]; [sp] = r4;
+    // (*[0x03000010])(sp, 5); r0 = g() + [sp, #4] + r4; add sp, #8;
+    // pop {r4}; pop {r1}; bx r1
+    let mut f = code(&[
+        0xb510, 0xb082, 0x6844, 0x9400, 0x4668, 0x2105, 0x2303, 0x061b, 0x691b,
+    ]);
+    f.extend([Bl(3), Bl(G)]);
+    f.extend(code(&[
+        0x9901, 0x1840, 0x1900, 0xb002, 0xbc10, 0xbc02, 0x4708,
+    ]));
+    // g(): r1 = 0x02000000; r0 = [r1]; bx lr
+    let g = code(&[0x2102, 0x0609, 0x6808, 0x4770]);
+    // q(p, n): r2 = [p, #8] & 0x18; 1 where that isn't 0 and n is 5, or else 0
+    let q = code(&[
+        0x6882, 0x2318, 0x401a, 0x2a00, 0xd001, 0x2905, 0xd001, 0x2000, 0x4770, 0x2001, 0x4770,
+    ]);
+    // a(n): r1 = 0x02000000; r0 = [r1, n]; bx lr
+    let a = code(&[0x2102, 0x0609, 0x5808, 0x4770]);
+    // j(a, b): the larger; r2 = 0x03000000; [r2] = it; [r2, #4] = it; bx lr
+    let j = code(&[
+        0x4288, 0xda00, 0x1c08, 0x2203, 0x0612, 0x6010, 0x6050, 0x4770,
+    ]);
+    let by_r3: Vec<I> = code(&[0x4718]);
+    let fs = [main, f, g, by_r3, q, a, j];
+    told(&fs, |at| {
+        let mut t = facts.to_string();
+        for (n, a) in "MFGPQAJ".chars().zip(at) {
+            t = t.replace(&format!("@{n}"), &format!("function.{a:#010x}"));
+        }
+        t
+    })
+    .0
+}
+
+/// The lines of everything that is printed.
+fn print(mut g: Game) -> Vec<String> {
+    let ks: Vec<u32> = g.blocks.keys().copied().collect();
+    let mut out = vec![];
+    for &k in &ks {
+        match crate::lift::lift(&g, k) {
+            Ok(l) => out.extend(crate::lift::text(&g, &l).uses),
+            Err(e) => out.push(e),
+        }
+    }
+    let all = crate::whole::whole(&mut g, &ks, Path::new("guest")).unwrap();
+    for (_, t) in all.files {
+        out.extend(t.lines().map(|l| l.trim().to_string()));
+    }
+    out
+}
+
+fn listed(g: &Game) -> BTreeSet<String> {
+    let clashes = g.facts.clashes().map(|c| c.to_string());
+    clashes.chain(crate::astray::astray(g)).collect()
+}
+
+/// Every kind of fact there is, a person's, each other than what the code or
+/// the print has it without: a line of the print goes by it, or it is listed
+/// just so, and nothing else is.
+#[test]
+fn what_a_person_says_holds_or_is_listed() {
+    // `what = is` in a file, after the table it is in.
+    let fact = |what: &str, is: &str| format!("{what} = {{ is = {is}, by = \"person\" }}\n");
+    let typed = |f: &str, t: &str, size: &str| {
+        let (kind, name) = t.split_once(' ').unwrap();
+        let of = fact(f, &format!("\"{t} *\""));
+        of + &format!("[{kind}.{name}]\n") + &fact("size", size)
+    };
+    let (f, q) = ("[@F]\nparam.0.type", "[@Q]\nparam.0.type");
+    let (a, aq) = (typed(f, "struct A", "16"), typed(q, "struct A", "16"));
+    let af = a.clone() + &fact("field.4.type", "\"u32\"");
+    let ab = aq.clone() + &fact("field.8-3-2.type", "\"u32\"");
+    let next =
+        fact("field.4.type", "\"struct A *\"") + "[@F]\n" + &fact("param.0.type", "\"struct A *\"");
+    let next = "[struct.A]\n".to_string() + &fact("size", "16") + &next;
+    let u = typed(f, "union U", "16");
+    let um = u.clone() + &fact("member.m.type", "\"u32[4]\"");
+    let b = "[struct.B]\n".to_string() + &fact("size", "12") + "[@G]\n";
+    // What `g` gives is a pointer by what it is loaded from.
+    let given = typed("[global.0x02000000]\ntype", "struct A", "16") + "[@G]\n";
+    let e = "[@Q]\n".to_string() + &fact("param.1.type", "\"enum E\"") + "[enum.E]\n";
+    let eu = e.clone() + &fact("type", "\"u32\"");
+    let eg = eu.clone() + &fact("value.5.name", "\"GO\"");
+    let (f, g, q, a_, j) = ("[@F]\n", "[@G]\n", "[@Q]\n", "[@A]\n", "[@J]\n");
+    let d = "[global.0x02000000]\n";
+    // Where, what, a line that only then is printed, and what is listed.
+    let all: [(&str, &str, &str, &str, &str); 72] = [
+        (f, "name", "\"jump\"", "jump(D_02000000, a1, a2, g)?;", ""),
+        (f, "about", "\"Jumps.\"", "/// Jumps.", ""),
+        (f, "module", "\"jumps.c\"", "// in jumps.c", ""),
+        // It hands on two more as they came.
+        (
+            f,
+            "takes",
+            "1",
+            "pub fn f_08000034(a0: Ptr<u32>, g: &mut Game) -> Result<u32, Exit> {",
+            "",
+        ),
+        (
+            f,
+            "takes",
+            "0",
+            "",
+            "function 0x08000034 takes: the code uses more registers as they came",
+        ),
+        (
+            j,
+            "takes",
+            "1",
+            "",
+            "function 0x08000088 takes: the code uses more registers as they came",
+        ),
+        (
+            q,
+            "takes",
+            "3",
+            "pub fn f_08000068(a0: Ptr<u32>, a1: u32, a2: u32, g: &mut Game) -> bool {",
+            "",
+        ),
+        // Nobody reads the one, and the other is read.
+        (
+            j,
+            "returns",
+            "\"u32\"",
+            "pub fn f_08000088(a0: u32, mut a1: u32, g: &mut Game) -> u32 {",
+            "",
+        ),
+        (
+            g,
+            "returns",
+            "\"void\"",
+            "",
+            "function 0x0800005c returns: function 0x08000034 uses what it gives",
+        ),
+        (g, "returns", "\"s8\"", "g[D_02000000] as i8", ""),
+        (
+            &b,
+            "returns",
+            "\"struct B\"",
+            "",
+            "function 0x0800005c returns: function 0x08000034 uses what it gives\n\
+            function 0x0800005c returns: struct B is given in memory, whose address the function takes: param.0",
+        ),
+        (
+            g,
+            "returns",
+            "\"void *\"",
+            "",
+            "function 0x0800005c returns: the print has a number, for nobody says what void * is to",
+        ),
+        (
+            g,
+            "returns",
+            "\"struct No *\"",
+            "",
+            "function 0x0800005c returns: the print has a number, for nobody says what struct No * is to",
+        ),
+        (
+            &given,
+            "returns",
+            "\"not known\"",
+            "g[D_02000000].addr()",
+            "function 0x0800005c returns type: not known (a person), \
+            but a rule says struct A *: what flows in and out of it",
+        ),
+        (
+            f,
+            "param.0.type",
+            "\"u8\"",
+            "f_08000034(D_02000000.addr() as u8, a1, a2, g)?;",
+            "function 0x08000034 param.0 type: u8 (a person), \
+            but a rule says u32 *: what flows in and out of it\nfunction 0x08000034 param.0: the code uses it as an address",
+        ),
+        (
+            f,
+            "param.0.type",
+            "\"s16 *\"",
+            "pub fn f_08000034(a0: Ptr<i16>, a1: u32, a2: u32, g: &mut Game) -> Result<u32, Exit> {",
+            "",
+        ),
+        (
+            f,
+            "param.0.type",
+            "\"not known\"",
+            "let v1: u32 = a0.u32(4).load(g); // 0x08000038-r4",
+            "function 0x08000034 param.0 type: \
+            not known (a person), but a rule says u32 *: what flows in and out of it",
+        ),
+        (
+            f,
+            "param.0.name",
+            "\"from\"",
+            "let v1: u32 = from.add(1).load(g); // 0x08000038-r4",
+            "",
+        ),
+        (f, "param.0.about", "\"Where.\"", "a0: Where.", ""),
+        (
+            a_,
+            "case.0.5.returns",
+            "\"u16 *\"",
+            "pub const D_02000004: Ptr<Ptr<u16>> = Ptr::at(0x02000004);",
+            "",
+        ),
+        (
+            a_,
+            "case.0.6.returns",
+            "\"u16 *\"",
+            "",
+            "function 0x08000080 case.0.0x6: no call passes that",
+        ),
+        (
+            a_,
+            "case.0.5.returns",
+            "\"u8\"",
+            "",
+            "function 0x08000080 case.0.0x5: u8 says nothing there, only a pointer to what is described does",
+        ),
+        (
+            a_,
+            "case.0.5.returns",
+            "\"s16\"",
+            "",
+            "function 0x08000080 case.0.0x5: s16 says nothing there, only a pointer to what is described does",
+        ),
+        (
+            a_,
+            "case.0.5.returns",
+            "\"void\"",
+            "",
+            "function 0x08000080 case.0.0x5: void says nothing there, only a pointer to what is described does",
+        ),
+        (
+            a_,
+            "case.0.5.returns",
+            "\"struct No *\"",
+            "",
+            "function 0x08000080 case.0.0x5: struct No * says nothing there, only a pointer to what is described does",
+        ),
+        (
+            f,
+            "local.0x08000038-r4.type",
+            "\"s16\"",
+            "",
+            "function 0x08000034 local.0x08000038-r4 type: the code holds u32 there",
+        ),
+        (
+            f,
+            "local.0x08000038-r4.type",
+            "\"s16 *\"",
+            "let p1: Ptr<i16> = Ptr::at(a0.add(1).load(g)); // 0x08000038-r4",
+            "",
+        ),
+        (
+            &next,
+            "local.0x08000038-r4.type",
+            "\"not known\"",
+            "let f4: u32 = g[a0].f4.addr(); // 0x08000038-r4",
+            "",
+        ),
+        (
+            f,
+            "local.0x08000038-r4.name",
+            "\"n\"",
+            "let n: u32 = a0.add(1).load(g); // 0x08000038-r4",
+            "",
+        ),
+        (
+            f,
+            "local.0x08000038-r4.about",
+            "\"How many.\"",
+            "v1: How many.",
+            "",
+        ),
+        (
+            f,
+            "local.0x0800003a-r4.name",
+            "\"n\"",
+            "",
+            "function 0x08000034 local.0x0800003a-r4: no variable is made there",
+        ),
+        // The larger of two arguments is in the second's variable.
+        (
+            j,
+            "local.0x0800008e-join-r0.type",
+            "\"s16\"",
+            "",
+            "function 0x08000088 local.0x0800008e-join-r0 type: the code holds u32 there",
+        ),
+        (
+            j,
+            "local.0x0800008e-join-r0.name",
+            "\"most\"",
+            "",
+            "function 0x08000088 local.0x0800008e-join-r0 name: it is one variable with param.1 in the print",
+        ),
+        (
+            j,
+            "local.0x0800008e-join-r0.about",
+            "\"Most.\"",
+            "",
+            "function 0x08000088 local.0x0800008e-join-r0 about: it is one variable with param.1 in the print",
+        ),
+        (
+            j,
+            "local.0x0800008e-join-r1.type",
+            "\"s16\"",
+            "",
+            "function 0x08000088 local.0x0800008e-join-r1 type: it has no variable of its own in the print",
+        ),
+        (
+            j,
+            "local.0x0800008e-join-r1.name",
+            "\"n\"",
+            "",
+            "function 0x08000088 local.0x0800008e-join-r1 name: it has no variable of its own in the print",
+        ),
+        (
+            j,
+            "local.0x0800008e-join-r1.about",
+            "\"Most.\"",
+            "",
+            "function 0x08000088 local.0x0800008e-join-r1 about: it has no variable of its own in the print",
+        ),
+        (
+            f,
+            "stack.0x10.type",
+            "\"u16[4]\"",
+            "let buf: Ptr<Arr<u16, 4>> = g.local(0); // stack.0x10",
+            "",
+        ),
+        (
+            f,
+            "stack.0x10.type",
+            "\"u32\"",
+            "",
+            "function 0x08000034 stack.0x10 type: u32 (a person), but a rule says u8 [8]: \
+            given 4 bytes, but the code uses more from there",
+        ),
+        (
+            f,
+            "stack.0x10.type",
+            "\"u32[8]\"",
+            "",
+            "function 0x08000034 stack.0x10 type: u32[8] (a person), but a rule says u8 [8]: \
+            given 32 bytes, but the frame has no room for that there",
+        ),
+        (
+            f,
+            "stack.0xc.type",
+            "\"u32\"",
+            "",
+            "function 0x08000034 stack.0xc: none starts there; these do: 0x10",
+        ),
+        (
+            f,
+            "stack.0x10.name",
+            "\"pair\"",
+            "let pair: Ptr<Arr<u32, 2>> = g.local(0); // stack.0x10",
+            "",
+        ),
+        (f, "stack.0x10.about", "\"Both.\"", "buf: Both.", ""),
+        (
+            f,
+            "call.0x08000046.passes",
+            "1",
+            "call(v2, &[buf.first().addr()], g)?;",
+            "",
+        ),
+        (
+            f,
+            "call.0x08000046.passes",
+            "6",
+            "",
+            "call.0x08000046 passes: the code shows 4",
+        ),
+        (
+            f,
+            "call.0x0800004a.passes",
+            "1",
+            "",
+            "call.0x0800004a: no call through a pointer there",
+        ),
+        (d, "type", "\"u8\"", "g[D_02000000.u32(0)]", ""),
+        (
+            d,
+            "type",
+            "\"not known\"",
+            "g[at(0x02000000).u32(0)]",
+            "global 0x02000000 type: not known (a person), but an access says u32: accessed this wide",
+        ),
+        (
+            d,
+            "name",
+            "\"gOne\"",
+            "pub const gOne: Ptr<u32> = Ptr::at(0x02000000);",
+            "",
+        ),
+        (d, "about", "\"One.\"", "D_02000000: One.", ""),
+        (
+            "[global.0x02000100]\n",
+            "type",
+            "\"u8\"",
+            "",
+            "global 0x02000100: nothing mentions that address",
+        ),
+        // The code loads 4 and 8 bytes in.
+        (
+            "[@Q]\nparam.0.type = { is = \"struct A *\", by = \"person\" }\n[struct.A]\n",
+            "size",
+            "4",
+            "",
+            "struct A size: function 0x08000034 uses 4 bytes at 0x4\n\
+            struct A size: function 0x08000068 uses 4 bytes at 0x8",
+        ),
+        (
+            "[struct.A]\n",
+            "size",
+            "4",
+            "",
+            "struct A: nothing is said to be one",
+        ),
+        (&a, "name", "\"Actor\"", "pub struct Actor {", ""),
+        (&a, "about", "\"Acts.\"", "A: Acts.", ""),
+        (
+            &a,
+            "field.4.type",
+            "\"u8\"",
+            "pub f4: u8,",
+            "struct A field.0x4: function 0x08000034 uses 4 bytes there",
+        ),
+        (
+            &a,
+            "field.4.type",
+            "\"s32\"",
+            "let f4: u32 = g[a0].f4 as u32; // 0x08000038-r4",
+            "",
+        ),
+        (
+            &af,
+            "field.4.name",
+            "\"speed\"",
+            "let speed: u32 = g[a0].speed; // 0x08000038-r4",
+            "",
+        ),
+        (&af, "field.4.about", "\"Goes.\"", "A.f4: Goes.", ""),
+        (
+            &aq,
+            "field.8-3-2.type",
+            "\"u32\"",
+            "g[a0].f8_3() != 0 && a1 == 5",
+            "",
+        ),
+        (
+            &ab,
+            "field.8-3-2.name",
+            "\"way\"",
+            "g[a0].way() != 0 && a1 == 5",
+            "",
+        ),
+        (&ab, "field.8-3-2.about", "\"Ways.\"", "A.f8_3: Ways.", ""),
+        (
+            &u,
+            "member.m.type",
+            "\"u32[4]\"",
+            "let m: u32 = g[a0].m[1]; // 0x08000038-r4",
+            "",
+        ),
+        (&u, "member.m.type", "\"u8\"", "pub m: Part<u8, 0x0>,", ""),
+        (&um, "member.m.about", "\"Most.\"", "U.m: Most.", ""),
+        (&um, "name", "\"Any\"", "pub struct Any {", ""),
+        (&um, "about", "\"All.\"", "U: All.", ""),
+        (
+            &eg,
+            "name",
+            "\"Ways\"",
+            "pub const GO: u32 = 0x5; // enum E, Ways",
+            "",
+        ),
+        (
+            &eg,
+            "about",
+            "\"Where to.\"",
+            "pub const GO: u32 = 0x5; // enum E: Where to.",
+            "",
+        ),
+        (
+            &eu,
+            "value.5.name",
+            "\"GO\"",
+            "a0.add(2).load(g) & 0x18 != 0 && a1 == GO",
+            "",
+        ),
+        (&eg, "value.5.about", "\"Off.\"", "GO: Off.", ""),
+        (
+            &e,
+            "type",
+            "\"u8\"",
+            "pub fn f_08000068(a0: Ptr<u32>, a1: u8, g: &mut Game) -> bool {",
+            "",
+        ),
+    ];
+    let mut wrong = String::new();
+    for (at, what, is, line, list) in all {
+        // Without its type an enum is none, so there what is over it goes.
+        let before = if at == e { game("") } else { game(at) };
+        let after = game(&(at.to_string() + &fact(what, is)));
+        let (was, now) = (listed(&before), listed(&after));
+        let new: Vec<&str> = now.difference(&was).map(String::as_str).collect();
+        assert!(!line.is_empty() || !list.is_empty());
+        let has = |g: Game| print(g).iter().any(|l| l == line);
+        let shown = line.is_empty() || !has(before) && has(after);
+        if !shown || new.join("\n") != list {
+            wrong += &format!("{at}{what} = {is}: {shown} {new:?}\n");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
