@@ -1,17 +1,20 @@
-//! A whole game printed, kept on disk. Several sessions read one game at
-//! once and mostly ask again about what hasn't changed: only the first to
-//! ask after an edit waits for it.
+//! A whole game printed. Several sessions read one game at once and mostly
+//! ask again about what hasn't changed: the factory's cache keeps it
+//! ([`crate::kept`]), so only the first to ask after an edit waits for it.
 
+use crate::check::Level;
 use crate::game::Game;
 use crate::lift::{lift, text};
 use crate::print::Text;
+use crate::verdicts::{RUNS, Rests, rests, shelf};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 
 /// One function, printed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Page {
+    pub key: u32,
     /// Its address, without the Thumb bit.
     pub at: u32,
     pub name: String,
@@ -19,20 +22,24 @@ pub struct Page {
     pub text: String,
     /// What the things it uses are for ([`crate::print::Text::uses`]).
     pub uses: BTreeSet<String>,
+    /// What the check's verdict on it goes by.
+    pub rests: Rests,
 }
 
 /// Every function of a game, in the order of their addresses.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Book {
+    /// Where the verdicts on them are ([`crate::verdicts::shelf`]).
+    pub shelf: String,
     pub pages: Vec<Page>,
 }
 
-const PAGE: char = '\u{c}';
-const USE: char = '\u{b}';
-
 impl Book {
     pub fn print(g: &Game) -> Book {
-        let page = |&k: &u32| {
+        let keys: Vec<u32> = g.blocks.keys().copied().collect();
+        let mut of = rests(g, &keys, Level::Tree);
+        let rest: Vec<Rests> = keys.iter().map(|k| of.remove(k).unwrap()).collect();
+        let page = |(&k, rests): (&u32, Rests)| {
             let name = g.sigs[&k].name.clone();
             let print = match lift(g, k) {
                 Ok(l) => text(g, &l),
@@ -43,58 +50,18 @@ impl Book {
                 },
             };
             Page {
+                key: k,
                 at: k & !1,
                 name,
                 text: print.text,
                 uses: print.uses,
+                rests,
             }
         };
-        let keys: Vec<u32> = g.blocks.keys().copied().collect();
         Book {
-            pages: keys.par_iter().map(page).collect(),
+            shelf: shelf(g, RUNS),
+            pages: keys.par_iter().zip(rest).map(page).collect(),
         }
-    }
-
-    fn write(&self) -> String {
-        let page = |p: &Page| {
-            let uses: String = p.uses.iter().map(|u| format!("{USE}{u}")).collect();
-            format!("{PAGE}{:08x} {}\n{}{uses}", p.at, p.name, p.text)
-        };
-        self.pages.iter().map(page).collect()
-    }
-
-    fn read(s: &str) -> Option<Book> {
-        let page = |p: &str| {
-            let (head, text) = p.split_once('\n')?;
-            let (at, name) = head.split_once(' ')?;
-            let mut parts = text.split(USE).map(String::from);
-            Some(Page {
-                at: u32::from_str_radix(at, 16).ok()?,
-                name: name.into(),
-                text: parts.next()?,
-                uses: parts.collect(),
-            })
-        };
-        let pages = s.split(PAGE).skip(1).map(page).collect::<Option<_>>()?;
-        Some(Book { pages })
-    }
-
-    /// The book for `key`, from `dir` or made by `print` and left there.
-    pub fn kept(
-        dir: &Path,
-        key: &str,
-        print: impl FnOnce() -> Result<Book, String>,
-    ) -> Result<Book, String> {
-        let at = dir.join(key);
-        if let Some(b) = std::fs::read_to_string(&at)
-            .ok()
-            .and_then(|s| Book::read(&s))
-        {
-            return Ok(b);
-        }
-        let b = print()?;
-        replace(dir, key, &b.write());
-        Ok(b)
     }
 
     pub fn find(&self, name: &str) -> Option<usize> {
@@ -138,49 +105,24 @@ impl Book {
     }
 }
 
-/// Writes `key` in `dir`, whole or not at all: others read it meanwhile. A
-/// disk that is full costs only the time.
-pub(crate) fn replace(dir: &Path, key: &str, text: &str) {
-    let part = dir.join(format!("{key}.{}", std::process::id()));
-    let kept = std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&part, text))
-        .and_then(|()| std::fs::rename(&part, dir.join(key)));
-    if kept.is_ok() {
-        sweep(dir);
-    }
-}
-
-/// Leaves the newest files.
-fn sweep(dir: &Path) {
-    let Ok(all) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut all: Vec<(std::time::SystemTime, PathBuf)> = all
-        .filter_map(|e| {
-            let e = e.ok()?;
-            Some((e.metadata().ok()?.modified().ok()?, e.path()))
-        })
-        .collect();
-    all.sort();
-    let old = all.len().saturating_sub(40);
-    for (_, p) in all.into_iter().take(old) {
-        // Another session may have swept it already.
-        let _ = std::fs::remove_file(p);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn book() -> Book {
         let page = |at, name: &str, text: &str| Page {
+            key: at,
             at,
             name: name.into(),
             text: text.into(),
             uses: ["Actor: who acts".to_string()].into(),
+            rests: Rests {
+                key: Err("not asked".into()),
+                others: Default::default(),
+            },
         };
         Book {
+            shelf: String::new(),
             pages: vec![
                 page(
                     8,
@@ -191,17 +133,6 @@ mod tests {
                 page(24, "c", "// c: not converted: b(1)\n"),
             ],
         }
-    }
-
-    #[test]
-    fn a_book_reads_back_and_is_printed_once() {
-        let b = book();
-        assert_eq!(Book::read(&b.write()).unwrap(), b);
-        let dir = std::env::temp_dir().join(format!("gbaa-book-{}", std::process::id()));
-        assert_eq!(Book::kept(&dir, "k", || Ok(book())).unwrap(), b);
-        let again = Book::kept(&dir, "k", || Err("printed twice".into()));
-        assert_eq!(again.unwrap(), b);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

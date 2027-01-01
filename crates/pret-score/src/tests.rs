@@ -151,7 +151,43 @@ fn score(lines: u64, median: f64) -> Score {
             four: 0,
         },
         leftovers: Default::default(),
+        new_form: false,
     }
+}
+
+/// What no note or count is there for is no number, and no change.
+#[test]
+fn what_the_new_form_has_none_for_is_not_counted() {
+    let kinds = ["casts", "names_off_line"].map(|k| (k.to_string(), Default::default()));
+    let mut old = score(100, 2.0);
+    old.leftovers.kinds = kinds.into();
+    let mut new = old.clone();
+    new.new_form = true;
+    new.leftovers.kinds.remove("names_off_line");
+    let of = |g: &Score| Summary {
+        commit: "c".into(),
+        game: vec![g.clone()],
+    };
+    let t = table(&of(&new), Some(&of(&old)));
+    let row = |has: &str| t.lines().find(|l| l.contains(has)).unwrap();
+    for none in NOT_IN_NEW {
+        assert!(row(none).ends_with(NOT_COUNTED), "{t}");
+    }
+    assert!(!row("functions named /").contains(NOT_COUNTED));
+    let t = leftover_table(&of(&new), Some(&of(&old)));
+    let row = |has: &str| t.lines().find(|l| l.starts_with(has)).unwrap();
+    assert!(row("C names held off").ends_with(NOT_COUNTED), "{t}");
+    assert!(!row("casts").contains(NOT_COUNTED), "{t}");
+    assert!(!leftover_line(&of(&new)).contains("names_off_line"));
+    let counts = |g: &Score| {
+        let text = toml::to_string(&of(g)).unwrap();
+        gate::kind_totals(&text).unwrap().remove("g").unwrap()
+    };
+    let said = gate::changes("g", &counts(&old), &counts(&new));
+    assert!(
+        said.ends_with(", names_off_line not counted any more"),
+        "{said}"
+    );
 }
 
 #[test]

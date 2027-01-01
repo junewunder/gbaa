@@ -2,12 +2,11 @@
 //! for as long as there are two lifters. Only what the check holds right is
 //! taken, leaning on no more than what the decompilation or a person says.
 
-use crate::check::{Level, Said, all, by_pointer};
+use crate::check::{Level, Said, by_pointer};
 use crate::game::Game;
 use crate::left::{callees, left};
-use crate::mem::Mem;
 use crate::value::{Bin, Fun, Op, To, V};
-use crate::waits;
+use crate::{verdicts, waits};
 use codegen::func::Func;
 use codegen::saves::Summary;
 use rayon::prelude::*;
@@ -57,7 +56,7 @@ impl Told {
 
 /// Each of `ks`.
 pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
-    let said = all(g, ks, Level::Tree, runs, &Mem::new(g.rom));
+    let said = verdicts::all(g, ks, Level::Tree, runs);
     let to = callees(g);
     let hands = hands_on(g, &told.passes, &to);
     let left = left(g);
@@ -115,6 +114,9 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
         }
     }
 }
+
+/// How a loop of [`waits::endless`] is told of.
+pub const ENDLESS: &str = "on what only time changes, with no wait";
 
 /// A function and which of its parameters.
 type Param = (u32, usize);
@@ -316,8 +318,7 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
         (void, "a caller reads r0 of one said to return nothing"),
     ];
     let endless = g.values[&k].as_ref().map_or(vec![], waits::endless);
-    let endless = (endless.iter())
-        .map(|at| format!("loops at {at:#010x} on what only time changes, with no wait"));
+    let endless = (endless.iter()).map(|at| format!("loops at {at:#010x} {ENDLESS}"));
     Form {
         k,
         stays: None,

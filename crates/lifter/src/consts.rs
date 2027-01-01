@@ -78,8 +78,8 @@ impl Consts {
 /// A family's names, and what each stands for.
 fn values(g: &Game, f: &str) -> Vec<(String, u32)> {
     if f.starts_with("enum ") {
-        let all = g.facts.names().filter_map(|(t, n)| match t {
-            Thing::Value(e, c) if e == f => Some((n.is.clone()?, *c)),
+        let all = g.facts.names().filter_map(|(t, _)| match t {
+            Thing::Value(e, c) if e == f => Some((g.facts.name(t)?.to_string(), *c)),
             _ => None,
         });
         return all.collect();

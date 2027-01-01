@@ -247,7 +247,34 @@ pub struct Score {
     /// summary written before they were counted).
     #[serde(default)]
     pub leftovers: leftovers::Leftovers,
+    /// Whether functions of the new lifter's are in it, of which not all can
+    /// be counted ([`NOT_IN_NEW`], [`KINDS_NOT_IN_NEW`]).
+    #[serde(default)]
+    pub new_form: bool,
 }
+
+/// The rows that a build with functions of the new lifter's (`scripts/lift`)
+/// has no number for. All but the last are what today's lifter counts as it
+/// writes, so only the functions it still has are in them. The last goes by
+/// the notes of source lines (`// file:line`), which the new form hasn't.
+const NOT_IN_NEW: [&str; 9] = [
+    "lines / decomp's C lines",
+    "line notes / [lines]",
+    "locals named + noted / [locals]",
+    "values_named / [values] names",
+    "named fields / computed accesses",
+    "texts: statics, left",
+    "loops: for, loop",
+    "fn words proven / all",
+    "lines per source line (median)",
+];
+
+/// The kind of leftovers it has none for: a name is off its line by the same
+/// notes.
+pub const KINDS_NOT_IN_NEW: [&str; 1] = ["names_off_line"];
+
+/// What stands for a number there.
+const NOT_COUNTED: &str = "not counted";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Summary {
@@ -335,10 +362,22 @@ fn head(l: &str) -> &str {
         .trim_end()
 }
 
+/// The list of a game's functions in the new lifter's form, if it has one: it
+/// is built with them then (`scripts/lift`).
+pub fn forms(tree: &Path, game: &str) -> Option<PathBuf> {
+    let list = Path::new("mods").join(game).join("forms.txt");
+    tree.join(&list).is_file().then_some(list)
+}
+
+/// Whether functions of the new lifter's are in the lift at `dir`.
+pub fn new_form(dir: &Path) -> bool {
+    dir.join("src/bridge.rs").is_file()
+}
+
 /// The source of a lift at `dir`. With functions of the new lifter's in it
-/// (`just lift-new`), theirs is in `DIR-game`, and it has only a stand-in for
+/// (`scripts/lift`), theirs is in `DIR/game`, and it has only a stand-in for
 /// each, which is left out. Goes with the bridge.
-pub fn sources(dir: &std::path::Path) -> Result<Vec<String>, String> {
+pub fn sources(dir: &Path) -> Result<Vec<String>, String> {
     let all = |d: &std::path::Path| {
         let files = std::fs::read_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
         let mut files: Vec<_> = files.filter_map(|e| e.ok().map(|e| e.path())).collect();
@@ -350,11 +389,9 @@ pub fn sources(dir: &std::path::Path) -> Result<Vec<String>, String> {
         files.iter().map(read).collect::<Result<Vec<_>, _>>()
     };
     let mut out = all(&dir.join("src"))?;
-    if dir.join("src/bridge.rs").is_file() {
+    if new_form(dir) {
         out.iter_mut().for_each(|t| *t = without_standins(t));
-        let mut new = dir.as_os_str().to_owned();
-        new.push("-game/src/code");
-        out.extend(all(std::path::Path::new(&new))?);
+        out.extend(all(&dir.join("game/src/code"))?);
     }
     Ok(out)
 }
@@ -672,7 +709,10 @@ pub fn table(now: &Summary, against: Option<&Summary>) -> String {
         let mut r = vec![label.to_string()];
         for g in &now.game {
             let was = against.and_then(|a| a.game.iter().find(|w| w.name == g.name));
-            r.push(f(g, was));
+            r.push(match g.new_form && NOT_IN_NEW.contains(&label) {
+                true => NOT_COUNTED.into(),
+                false => f(g, was),
+            });
         }
         cells.push(r);
     }
@@ -682,6 +722,9 @@ pub fn table(now: &Summary, against: Option<&Summary>) -> String {
             t += &format!("\n{}: {}\n", g.name, g.note);
         } else {
             t += &format!("\n{}:\n", g.name);
+        }
+        if g.worst.is_empty() {
+            continue;
         }
         t += &format!(
             "  the {} with the most lines per source line:\n",
@@ -732,8 +775,10 @@ pub fn leftover_table(now: &Summary, against: Option<&Summary>) -> String {
     for (k, label) in leftovers::KINDS.iter().zip(leftovers::KIND_LABELS) {
         let mut r = vec![label.to_string()];
         for g in &now.game {
-            let d = leftovers::KindScore::default();
-            let s = g.leftovers.kinds.get(*k).unwrap_or(&d);
+            let Some(s) = g.leftovers.kinds.get(*k) else {
+                r.push(NOT_COUNTED.into());
+                continue;
+            };
             let w = was(g).and_then(|w| w.leftovers.kinds.get(*k));
             r.push(format!(
                 "{}, {}, {}",
@@ -776,11 +821,8 @@ pub fn leftover_line(now: &Summary) -> String {
         .map(|g| {
             let kinds: Vec<String> = leftovers::KINDS
                 .iter()
-                .map(|k| {
-                    let d = leftovers::KindScore::default();
-                    let s = g.leftovers.kinds.get(*k).unwrap_or(&d);
-                    format!("{k} {}/{}", s.total, s.median)
-                })
+                .filter_map(|k| Some((k, g.leftovers.kinds.get(*k)?)))
+                .map(|(k, s)| format!("{k} {}/{}", s.total, s.median))
                 .collect();
             format!(
                 "{} ({} fns) {}",

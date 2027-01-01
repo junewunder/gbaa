@@ -21,7 +21,23 @@ pub fn values(g: &Game, k: u32) -> Result<&Fun, String> {
 
 /// The same with the holes left in: a value nothing defines is still there.
 fn settled(g: &Game, k: u32) -> Result<Fun, String> {
-    let mut f = build::build(g, k)?;
+    let f = made(g, k, false);
+    let hole = match &f {
+        Ok(f) => frame::holes(g, f),
+        Err(why) => Some(why.clone()),
+    };
+    // Who reads what a call left isn't made from C.
+    match hole {
+        Some(why) if why.contains(build::GONE) => match made(g, k, true) {
+            Ok(by_hand) if frame::holes(g, &by_hand).is_none() => Ok(by_hand),
+            _ => f,
+        },
+        _ => f,
+    }
+}
+
+fn made(g: &Game, k: u32, by_hand: bool) -> Result<Fun, String> {
+    let mut f = build::build(g, k, by_hand)?;
     let r = simp::Rules { w: g };
     let sizes = (g.facts.stack(k & !1))
         .filter_map(|(o, t)| Some((-(o as i32), g.size(t.ty.as_ref()?))))

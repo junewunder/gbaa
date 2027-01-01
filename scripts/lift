@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# lift ROM OUT [FLAGS]: `gbaa-lift ROM OUT FLAGS`. With `--forms LIST` among
+# FLAGS, the functions that LIST (`gbaa-read forms`) takes are the new
+# lifter's: a crate of its own in OUT/game, which the rest calls through
+# src/bridge.rs. Whoever lifts a game gives mods/<game>/forms.txt as its LIST
+# where there is one, so that file alone turns all of a game's builds to the
+# new lifter. Runs what is built in target/release. This script, those lists
+# and --forms go when today's lifter does (#185): then all of a game is the
+# new lifter's.
+set -eu
+bin=$(dirname "$0")/../target/release
+rom=$1 out=$2
+shift 2
+forms='' flags=()
+while [ $# -gt 0 ]; do
+    if [ "$1" = --forms ]; then forms=$2; shift 2; else flags+=("$1"); shift; fi
+done
+[ -n "$forms" ] || exec "$bin/gbaa-lift" "$rom" "$out" "${flags[@]}"
+"$bin/gbaa-read" bridge "$rom" --forms "$forms" --out "$out/game"
+# A lift with holes fails, and is there to read.
+lifted=0
+"$bin/gbaa-lift" "$rom" "$out" "${flags[@]}" --replace "$out/game/standins.toml" || lifted=$?
+# Their crate and ours, each other's, and each its own workspace: cargo builds
+# neither where one in the other's folder is not excluded.
+cp "$out/game/bridge.rs" "$out/src/bridge.rs"
+echo "mod bridge;" >>"$out/src/main.rs"
+sed -i 's|^\[workspace\]$|&\nexclude = ["game"]|; s|^\[dependencies\]$|&\ngame = { path = "game" }|; s|^\[features\]$|&\nfill = ["game/fill"]|' "$out/Cargo.toml"
+exit $lifted

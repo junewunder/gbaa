@@ -19,10 +19,10 @@
 //! What the facts say their structs, fields and globals are for comes first.
 //! `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
-//! it. Both keep the printed game in `$GBAA_DATA/cache/read`, so only the
-//! first to ask after an edit waits (about 15 seconds, and a minute more where
-//! the edit touches most functions, or this program is new). On top of each
-//! function is what `check` says of it. `stuck` lists the things whose type
+//! it. The factory keeps the printed game (see below), so only the
+//! first to ask after an edit waits for that. On top of each function is what
+//! `check` says of it: only those shown are checked, and what was said of them
+//! is kept too. `stuck` lists the things whose type
 //! would clear most, each with what is read and written through it. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
 //! agrees if a fact its code doesn't show is right (and which), differs, had
@@ -54,19 +54,20 @@
 //!
 //! `bridge` writes the crate of those that `forms` took, with what a lift of
 //! today's (`gbaa-lift --replace DIR/standins.toml`) needs to call them
-//! (`bridge.rs`; `just lift-new`).
+//! (`bridge.rs`; `scripts/lift`).
 //!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
 
 use codegen::names::{files_for, sha1_hex};
-use lifter::check::{Level, Said, all};
+use lifter::check::{Level, Said};
 use lifter::forms::{Form, Told};
 use lifter::game::Game;
 use lifter::lift::{lift, text, values};
 use lifter::{
     book::{Book, Page},
     faults,
+    kept::{self, Key},
     mem::Mem,
     stuck, verdicts,
     whole::Crate,
@@ -83,7 +84,6 @@ struct Args {
     facts: Option<PathBuf>,
     names: PathBuf,
     /// `$GBAA_DATA`.
-    data: PathBuf,
     values: bool,
     count: usize,
     level: Level,
@@ -104,7 +104,6 @@ fn args() -> Result<Args, String> {
         words: vec![],
         facts: None,
         names: data.join("names"),
-        data,
         values: false,
         count: 40,
         level: Level::Tree,
@@ -127,6 +126,7 @@ fn args() -> Result<Args, String> {
             "--holes" => a.holes = Some(next()?.into()),
             "--names" => a.names = next()?.into(),
             "--values" => a.values = true,
+            "--no-cache" => codegen::pass_cache::off(),
             "--unreached" => a.unreached = true,
             "--count" => a.count = number(next()?)?,
             "--runs" => a.runs = number(next()?)?,
@@ -169,56 +169,82 @@ fn facts(g: &Game) -> bool {
     for c in g.facts.clashes() {
         println!("{c}");
     }
+    let theirs = lifter::astray::theirs(g);
+    for c in &theirs {
+        println!("{c}");
+    }
     println!(
         "{} types, {} names, {} that can't be read, {} contradicted",
         g.facts.types().count(),
         g.facts.names().count(),
         g.wrong.len(),
-        g.facts.clashes().count()
+        g.facts.clashes().count() + theirs.len()
     );
     g.wrong.is_empty()
 }
 
-/// What a print is made of, as a name for it: this program, the ROM, the
-/// names and the facts. And the same of the first two alone.
-fn made_of(rom: &Path, a: &Args) -> Result<(String, String), String> {
+/// All that this program makes anything of, in one word: itself, the ROM,
+/// the names and the facts.
+fn given(rom: &Path, a: &Args) -> Result<Key, String> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
-    let mut all = read(&std::env::current_exe().map_err(|e| e.to_string())?)?;
-    let program = sha1_hex(&all);
-    let sha = sha1_hex(&read(rom)?);
-    let mut files = files_for(&a.names, &sha).map_err(|e| e.to_string())?;
+    let mut all = vec![];
+    all.push(read(&std::env::current_exe().map_err(|e| e.to_string())?)?);
+    let game = read(rom)?;
+    let sha = sha1_hex(&game);
+    all.push(game.clone());
+    for f in files_for(&a.names, &sha).map_err(|e| e.to_string())? {
+        all.push(read(&f)?);
+    }
     if let Some(d) = &a.facts {
         let d = std::fs::read_dir(d).map_err(|e| e.to_string())?;
         let mut d: Vec<PathBuf> = d.filter_map(|e| Some(e.ok()?.path())).collect();
         d.retain(|p| p.extension().is_some_and(|e| e == "toml"));
         d.sort();
-        files.extend(d);
+        for f in d {
+            // What is wrong in one is told with its name.
+            all.push(
+                f.file_name()
+                    .unwrap_or_default()
+                    .as_encoded_bytes()
+                    .to_vec(),
+            );
+            all.push(read(&f)?);
+        }
     }
-    for f in &files {
-        let text = read(f)?;
-        // Where one file ends counts too.
-        all.extend(text.len().to_le_bytes());
-        all.extend(text);
-    }
-    let of = |s: &str| format!("{sha}-{s}");
-    Ok((of(&sha1_hex(&all)), of(&program)))
+    Ok(verdicts::of(&all))
 }
 
-/// The whole game printed: from disk, if nothing it is made of changed.
-fn book(rom: &Path, a: &Args) -> Result<Book, String> {
-    let (key, program) = made_of(rom, a)?;
-    Book::kept(&a.data.join("cache/read"), &key, || {
-        let g = game(rom, a)?;
-        // Someone edited the facts while they were read.
-        if made_of(rom, a)?.0 != key {
-            return Err("the facts changed meanwhile: ask again".into());
-        }
-        let mut b = Book::print(&g);
+/// The game, if it is still what `key` was made of.
+fn same_game(rom: &Path, a: &Args, key: Key) -> Result<Game, String> {
+    let g = game(rom, a)?;
+    // Someone edited the facts while they were read.
+    if given(rom, a)? != key {
+        return Err("the facts changed meanwhile: ask again".into());
+    }
+    Ok(g)
+}
+
+/// The whole game printed, kept for as long as nothing it is made of
+/// changes, with what the check says on top of each page that `shown` picks.
+fn book(
+    rom: &Path,
+    a: &Args,
+    shown: impl FnOnce(&Book) -> Result<Vec<usize>, String>,
+) -> Result<(Book, Vec<usize>), String> {
+    let key = given(rom, a)?;
+    let mut g = None;
+    let shelf = format!("printed/{}", verdicts::name(&key));
+    let mut b = kept::get(&shelf, &[key], &mut |_| {
+        let g = g.insert(same_game(rom, a, key)?);
         let t = std::time::Instant::now();
-        verdicts::head(&g, &mut b, &a.data.join("cache/verdicts"), &program);
-        eprintln!("checked what changed in {:.1?}", t.elapsed());
-        Ok(b)
-    })
+        let b = Book::print(g);
+        eprintln!("printed in {:.1?}", t.elapsed());
+        Ok(vec![b])
+    })?;
+    let mut b = b.remove(&key).ok_or("no book")?;
+    let at = shown(&b)?;
+    verdicts::head(&mut b, &at, &mut g, || same_game(rom, a, key))?;
+    Ok((b, at))
 }
 
 /// What the things these functions use are for, once for them all.
@@ -232,11 +258,16 @@ fn uses<'a>(pages: impl Iterator<Item = &'a Page>) {
     }
 }
 
-fn near(b: &Book, i: usize, count: usize) {
-    let calls = b.calls();
+/// The `count` pages around page `i`.
+fn around(b: &Book, i: usize, count: usize) -> Vec<usize> {
     let from = i.saturating_sub(count / 2);
     let from = from.min(b.pages.len().saturating_sub(count));
-    let pages = || b.pages.iter().skip(from).take(count);
+    (from..b.pages.len()).take(count).collect()
+}
+
+fn near(b: &Book, at: &[usize]) {
+    let calls = b.calls();
+    let pages = || at.iter().map(|&i| &b.pages[i]);
     uses(pages());
     for p in pages() {
         println!("// {:#010x}", p.at);
@@ -309,7 +340,7 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     let mut n = [0; 5];
     let (mut partly, mut short, mut resting) = (0, 0, 0);
     let few = ks.len() <= 20;
-    for (k, s) in all(g, ks, a.level, a.runs, &Mem::new(g.rom)) {
+    for (k, s) in verdicts::all(g, ks, a.level, a.runs) {
         let (i, v) = match &s {
             Said::Agrees(v) => (0, Some(v)),
             Said::AgreesIf(v) => (4, Some(v)),
@@ -397,6 +428,9 @@ fn forms(g: &Game, ks: &[u32], a: &Args, to: &Path) -> Result<(), String> {
     for (why, n) in lifter::forms::counts(unseen.iter()) {
         println!("{n:6} {why}");
     }
+    if !unseen.iter().any(|u| u.contains(lifter::forms::ENDLESS)) {
+        println!("       no loop on what only time changes of the kind looked for");
+    }
     println!(
         "{} of {} functions in the new form, {stay} in today's",
         ks.len() - stay,
@@ -407,7 +441,7 @@ fn forms(g: &Game, ks: &[u32], a: &Args, to: &Path) -> Result<(), String> {
 
 /// The print itself: whether none of it differs from its trees.
 fn check_text(mut g: Game, ks: &[u32], a: &Args, rom: &Path, to: &Path) -> Result<bool, String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root();
     let sha = sha1_hex(g.rom);
     let dir = root.join("out/text").join(&sha[..8]);
     lifter::text::make(&mut g, ks, &dir)?;
@@ -455,6 +489,7 @@ fn faults(g: &Game, ks: &[u32], a: &Args) {
 
 fn run() -> Result<bool, String> {
     let a = args()?;
+    codegen::pass_cache::look(&root());
     let [what, rom, rest @ ..] = &a.words[..] else {
         return Err(USAGE.into());
     };
@@ -463,21 +498,27 @@ fn run() -> Result<bool, String> {
     }
     let path = Path::new(rom);
     if matches!(what.as_str(), "print" | "near") && !a.values {
-        let b = book(path, &a)?;
-        let find = |n: &String| b.find(n).ok_or(format!("no function {n}"));
-        let at = rest.iter().map(find).collect::<Result<Vec<usize>, _>>()?;
-        match (what.as_str(), &at[..]) {
-            ("near", &[i]) => near(&b, i, a.count),
-            ("print", _) => {
-                let every = || (0..b.pages.len()).collect();
-                let at: Vec<usize> = if at.is_empty() { every() } else { at };
-                uses(at.iter().map(|&i| &b.pages[i]));
-                for i in at {
-                    println!("// {:#010x}", b.pages[i].at);
-                    println!("{}", b.pages[i].text);
-                }
+        let near_one = what == "near";
+        if near_one && rest.len() != 1 {
+            return Err(USAGE.into());
+        }
+        let (b, at) = book(path, &a, |b| {
+            let find = |n: &String| b.find(n).ok_or(format!("no function {n}"));
+            let at = rest.iter().map(find).collect::<Result<Vec<usize>, _>>()?;
+            Ok(match at[..] {
+                [] => (0..b.pages.len()).collect(),
+                [i] if near_one => around(b, i, a.count),
+                _ => at,
+            })
+        })?;
+        if near_one {
+            near(&b, &at);
+        } else {
+            uses(at.iter().map(|&i| &b.pages[i]));
+            for i in at {
+                println!("// {:#010x}", b.pages[i].at);
+                println!("{}", b.pages[i].text);
             }
-            _ => return Err(USAGE.into()),
         }
         return Ok(true);
     }
@@ -540,6 +581,11 @@ fn run() -> Result<bool, String> {
         }
         _ => return Err(USAGE.into()),
     })
+}
+
+/// The checkout this was built in.
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// The crate that what we print is written in, beside this one.

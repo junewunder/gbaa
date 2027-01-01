@@ -147,6 +147,7 @@ fn fingerprint(games_toml: &str, tree: &Path, a: &Args) -> Result<String, Stop> 
         if !game.holes.is_empty() && tree.join(&game.holes).is_file() {
             files.insert(tree.join(game.holes));
         }
+        files.extend(pret_score::forms(tree, &game.name).map(|f| tree.join(f)));
         files.insert(a.data.join(game.map));
         files.extend(pret_score::c_files(&a.data.join(game.decomp).join("src"))?);
     }
@@ -220,42 +221,40 @@ fn store(cache: &Path, commit: &str, fp: &str, summary: &str) -> Result<(), Stri
 /// scope caps it, or off Linux). Gives the summary's text.
 fn measure(tree: &Path, out: &Path, a: &Args) -> Result<String, Stop> {
     let _ = fs::remove_dir_all(out);
-    let mut build = Command::new(tree.join("scripts/build-lock"));
-    build
-        .current_dir(tree)
-        .env("CARGO_BUILD_JOBS", "6")
-        .arg("cargo");
     // As the harness's own builds of this tree, or each undoes the other's.
     let built_by = std::env::var_os("GBAA_BUILT_BY")
         .map(PathBuf::from)
         .filter(|path| path != tree && fs::canonicalize(path).ok() == fs::canonicalize(tree).ok());
-    if let Some(path) = &built_by {
-        build.arg("--config").arg(path.join(".cargo/config.toml"));
-    }
-    build
-        .arg("build")
-        .arg("--manifest-path")
-        .arg(built_by.as_deref().unwrap_or(tree).join("Cargo.toml"));
-    let built = build
-        .args([
-            "-q",
-            "--release",
-            "-p",
-            "pret-score",
-            "-p",
-            "codegen",
-            "--bin",
-            "pret-score",
-            "--bin",
-            "gbaa-lift",
-        ])
-        .status()
-        .map_err(|e| format!("building pret-score in {}: {e}", tree.display()))?;
-    if !built.success() {
-        return Err(Stop::Error(format!(
-            "building pret-score and gbaa-lift in {} failed ({built})",
-            tree.display()
-        )));
+    let build = |words: &[&str]| {
+        let mut build = Command::new(tree.join("scripts/build-lock"));
+        build
+            .current_dir(tree)
+            .env("CARGO_BUILD_JOBS", "6")
+            .arg("cargo");
+        if let Some(path) = &built_by {
+            build.arg("--config").arg(path.join(".cargo/config.toml"));
+        }
+        let built = build
+            .arg("build")
+            .arg("--manifest-path")
+            .arg(built_by.as_deref().unwrap_or(tree).join("Cargo.toml"))
+            .args(["-q", "--release"])
+            .args(words)
+            .status()
+            .map_err(|e| format!("building pret-score in {}: {e}", tree.display()))?;
+        match built.success() {
+            true => Ok(()),
+            false => Err(Stop::Error(format!(
+                "building {} in {} failed ({built})",
+                words.join(" "),
+                tree.display()
+            ))),
+        }
+    };
+    let both = ["--bin", "pret-score", "--bin", "gbaa-lift"];
+    build(&[&["-p", "pret-score", "-p", "codegen"], &both[..]].concat())?;
+    if pret_score::forms(tree, TUNED).is_some() {
+        build(&["-p", "lifter", "--bin", "gbaa-read"])?;
     }
     let score = tree.join("target/release/pret-score");
     let uncapped = std::env::var_os("FACTORY_CAPPED_IN").is_some_and(|v| !v.is_empty())

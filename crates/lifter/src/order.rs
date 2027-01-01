@@ -2,12 +2,15 @@
 //! does is its own affair, and a device sees every load, and when, and most
 //! pointers could be to one for all that is known. What may follow what is
 //! asked, not what some runs do: each pair of these that the program can do
-//! one after the other, the code can too. Of the other loads only this, that
-//! no other call comes before one than in the code.
+//! one after the other, the code can too, and the other way round. Nor is any
+//! done twice where the code goes round no loop in between. Of the other loads
+//! only this, that no other call comes before one than in the code.
 
+use crate::facts::Spot;
 use crate::game::Game;
 use crate::tree::{Callee, K, Maker, Place, Prog, Root, S, Step, Var, X};
-use crate::value::{Fun, Op, Rel, Term, V};
+use crate::value::{Fun, Op, Rel, Term, To, V};
+use codegen::types::Ty;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The start and the end of the function.
@@ -22,6 +25,8 @@ struct Last {
     /// The last call, or load that a device may see.
     all: BTreeSet<V>,
     calls: BTreeSet<V>,
+    /// What may have been done, in this round of the loops it is in.
+    round: BTreeSet<V>,
 }
 
 impl Last {
@@ -32,6 +37,7 @@ impl Last {
     fn or(mut self, other: Last) -> Last {
         self.all.extend(other.all);
         self.calls.extend(other.calls);
+        self.round.extend(other.round);
         self
     }
 }
@@ -44,50 +50,197 @@ enum Kind {
     Load,
 }
 
-/// What may come right after what.
-#[derive(Default)]
-pub struct Order {
-    /// The loads that a device may see, for all that is known.
-    pub asked: BTreeSet<V>,
-    all: Pairs,
-    /// Each load and the calls that may be the last before it.
-    loads: Pairs,
+/// Whether a device may see a load, for all that is known.
+pub enum Asks {
+    No,
+    Yes,
+    /// Only where what is said of these isn't so.
+    Unless(BTreeSet<Spot>),
 }
 
-impl Order {
-    /// That of the code of `f`.
-    pub fn of(w: &Game, f: &Fun) -> Order {
+/// What a program does in another order than its code, or not as often, for
+/// all that is known.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Moved {
+    /// Calls.
+    pub calls: bool,
+    /// Loads past a call, which may change what is there.
+    pub past: bool,
+    /// Loads through some pointer, or as much at once from there.
+    pub loads: bool,
+    /// Or those, if not all of these are in memory as is said.
+    pub unless: BTreeSet<Spot>,
+}
+
+/// What may come right after what.
+#[derive(Default)]
+struct Pass {
+    all: Pairs,
+    /// Where it stops for what can't be, which nobody has to write.
+    stops: Pairs,
+    /// Each load and the calls that may be the last before it.
+    loads: Pairs,
+    /// What may be done twice in one round of the loops it is in.
+    twice: BTreeSet<V>,
+    /// What each load is of, in a tree.
+    of: Vec<(V, Ty)>,
+}
+
+/// That of a function's code.
+pub struct Order<'a> {
+    w: &'a Game,
+    f: &'a Fun,
+    /// The loads that a device may see.
+    pub asked: BTreeSet<V>,
+    /// Those that one only may if what is said of something isn't so.
+    unless: BTreeMap<V, BTreeSet<Spot>>,
+    code: Pass,
+}
+
+impl<'a> Order<'a> {
+    pub fn of(w: &'a Game, f: &'a Fun) -> Order<'a> {
         let maybe = crate::simp::maybe_bits(f, &|f, v| w.narrow(f, v));
         let m = Maker::new(w, f, maybe);
+        let (mut asked, mut unless) = (BTreeSet::new(), BTreeMap::new());
+        for e in 0..f.ops.len() {
+            match m.asks(e) {
+                Asks::No => {}
+                Asks::Yes => _ = asked.insert(e),
+                Asks::Unless(by) => _ = unless.insert(e, by),
+            }
+        }
+        Order {
+            code: Pass::code(f, &asked),
+            w,
+            f,
+            asked,
+            unless,
+        }
+    }
+
+    /// What `p` does too late for the code, or not where the code does it:
+    /// nothing in `known`, which is done where the code does it.
+    pub fn late(&self, p: &Prog, known: &BTreeSet<V>) -> Option<BTreeSet<V>> {
+        let (t, code) = (Pass::tree(p, &self.asked, false), &self.code);
+        let early = |v: V| if v == START { 0 } else { v + 1 };
+        let new = |v: &V| *v < START && !known.contains(v);
+        let other = t.all.difference(&code.all);
+        let other = other.filter(|p| !code.stops.contains(p));
+        let mut other: Vec<(V, V)> = other.copied().collect();
+        other.sort_by_key(|&(u, _)| early(u));
+        let due = |&(u, v): &(V, V)| {
+            let next = code.all.range((u, 0)..=(u, END)).map(|p| p.1);
+            next.filter(|d| new(d) && *d != v).collect::<BTreeSet<V>>()
+        };
+        let past = t.loads.difference(&code.loads).map(|&(c, l)| {
+            let before = code.loads.iter().filter(|p| p.1 == l).map(|p| p.0);
+            let after = before.filter(|&b| early(b) > early(c));
+            let calls: BTreeSet<V> = after.filter(new).collect();
+            match calls.is_empty() {
+                true => BTreeSet::from([l]).into_iter().filter(new).collect(),
+                false => calls,
+            }
+        });
+        let loose = Pass::tree(p, &self.asked, true);
+        let gone = code.all.difference(&loose.all);
+        let gone = gone.map(|&(_, v)| BTreeSet::from([v]).into_iter().filter(new).collect());
+        let twice = t.twice.iter().filter(|v| new(v)).copied().collect();
+        let mut late = other.iter().map(due).chain(past).chain(gone).chain([twice]);
+        late.find(|d| !d.is_empty())
+    }
+
+    /// What `p` does otherwise than the code.
+    pub fn moved(&self, p: &Prog) -> Moved {
+        let none = BTreeSet::new();
+        let all = self.asked.iter().chain(self.unless.keys());
+        let all: BTreeSet<V> = all.copied().collect();
+        // Each pair that only one of them has.
+        let other = |asked: &BTreeSet<V>| {
+            let code = Pass::code(self.f, asked);
+            let (t, loose) = (Pass::tree(p, asked, false), Pass::tree(p, asked, true));
+            let more = t.all.difference(&code.all);
+            let more = more.filter(|p| !code.stops.contains(p));
+            let mut other: Pairs = more.copied().collect();
+            other.extend(code.all.difference(&loose.all));
+            other.extend(t.twice.iter().map(|&v| (v, v)));
+            (other, t.loads.difference(&code.loads).next().is_some())
+        };
+        let (calls, past) = other(&none);
+        let mut m = Moved {
+            calls: !calls.is_empty(),
+            past,
+            ..Moved::default()
+        };
+        let wide = Pass::tree(p, &none, false).of.into_iter();
+        let wide: BTreeSet<V> = wide
+            .filter(|(e, t)| self.other_size(*e, t))
+            .map(|x| x.0)
+            .collect();
+        m.loads = !m.calls && (!other(&self.asked).0.is_empty() || !wide.is_disjoint(&self.asked));
+        if !m.calls && !m.loads {
+            let mut pairs = other(&all).0;
+            pairs.extend(wide.iter().filter(|e| all.contains(e)).map(|&e| (e, e)));
+            let of = pairs.iter().flat_map(|p| [p.0, p.1]);
+            m.unless = of
+                .filter_map(|v| self.unless.get(&v))
+                .flatten()
+                .cloned()
+                .collect();
+            if !pairs.is_empty() && m.unless.is_empty() {
+                m.unless = self.unless.values().flatten().cloned().collect();
+            }
+        }
+        m
+    }
+}
+
+impl Order<'_> {
+    /// Whether a `t` is more or less at once than the load `e` is of.
+    fn other_size(&self, e: V, t: &Ty) -> bool {
+        matches!(self.f.ops[e], Op::Load(w, _) if w.bytes() != self.w.size(t))
+    }
+}
+
+impl Moved {
+    pub fn any(&self) -> bool {
+        *self != Moved::default()
+    }
+}
+
+impl Pass {
+    /// That of the code of `f`, of whose loads a device may see those `asked`.
+    fn code(f: &Fun, asked: &BTreeSet<V>) -> Pass {
         let kind = |e: V| match f.ops[e] {
             Op::Call(..) => Some(Kind::Call),
+            Op::Load(..) if asked.contains(&e) => Some(Kind::Ask),
             Op::Load(..) => Some(Kind::Load),
             _ => None,
         };
-        let asked = (0..f.ops.len()).filter(|&e| m.asks(e));
-        let mut out = Order {
-            asked: asked.collect(),
-            ..Order::default()
-        };
+        let mut out = Pass::default();
         let mut to: BTreeMap<usize, Last> = BTreeMap::from([(0, start())]);
         let mut work = BTreeSet::from([0]);
         while let Some(b) = work.pop_first() {
             let mut last = to[&b].clone();
+            let waits = |e: &V| matches!(f.ops[*e], Op::Call(To::Wait(..), _));
+            if f.blocks[b].term == Term::Stop && f.blocks[b].effs.iter().all(waits) {
+                // Time passes, if at all, on the way to where nobody gets.
+                let mut last = last.all;
+                for &e in f.blocks[b].effs.iter().chain([&END]) {
+                    out.stops.extend(last.iter().map(|&l| (l, e)));
+                    last = BTreeSet::from([e]);
+                }
+                continue;
+            }
             for &e in &f.blocks[b].effs {
-                let kind = match out.asked.contains(&e) {
-                    true => Some(Kind::Ask),
-                    false => kind(e),
-                };
-                if let Some(kind) = kind {
+                if let Some(kind) = kind(e) {
                     last = out.then(last, e, kind);
                 }
             }
             match &f.blocks[b].term {
-                Term::Ret(_) | Term::Stop | Term::Leave(..) => out.end(&last),
+                Term::Ret(_) | Term::Leave(..) => out.end(&last),
                 t => {
-                    // The program stops where no case is.
-                    if matches!(t, Term::Switch(_, _, None)) {
-                        out.end(&last);
+                    if matches!(t, Term::Switch(_, _, None) | Term::Stop) {
+                        out.stops.extend(last.all.iter().map(|&l| (l, END)));
                     }
                     for s in t.succs() {
                         let had = to.entry(s).or_default();
@@ -103,36 +256,21 @@ impl Order {
         out
     }
 
-    /// Whether `p` calls or loads in another order than this, the code's, or not as often, and
-    /// then what it does too late for the code, if that is clear: nothing in
-    /// `known`, which is done where the code does it.
-    pub fn moved(&self, p: &Prog, known: &BTreeSet<V>) -> Option<BTreeSet<V>> {
-        let mut t = Tree::default();
+    /// That of `p`. `loose`: with the ways that what its variables hold keeps
+    /// it from going.
+    fn tree(p: &Prog, asked: &BTreeSet<V>, loose: bool) -> Pass {
+        let mut t = Tree {
+            asked,
+            loose,
+            order: Pass::default(),
+            left: BTreeMap::new(),
+            again: BTreeMap::new(),
+            known: BTreeMap::new(),
+            met: BTreeSet::new(),
+        };
         let on = t.list(&p.body, start());
         t.order.end(&on);
-        let t = t.order;
-        let early = |v: V| if v == START { 0 } else { v + 1 };
-        let new = |v: &V| *v < START && !known.contains(v);
-        let mut other: Vec<(V, V)> = t.all.difference(&self.all).copied().collect();
-        other.sort_by_key(|&(u, _)| early(u));
-        let due = |&(u, v): &(V, V)| {
-            let next = self.all.range((u, 0)..=(u, END)).map(|p| p.1);
-            next.filter(|d| new(d) && *d != v).collect::<BTreeSet<V>>()
-        };
-        let calls: Vec<(V, V)> = t.loads.difference(&self.loads).copied().collect();
-        if other.is_empty() && calls.is_empty() {
-            return None;
-        }
-        let late = other.iter().map(due).chain(calls.iter().map(|&(c, l)| {
-            let before = self.loads.iter().filter(|p| p.1 == l).map(|p| p.0);
-            let after = before.filter(|&b| early(b) > early(c));
-            let calls: BTreeSet<V> = after.filter(new).collect();
-            match calls.is_empty() {
-                true => BTreeSet::from([l]).into_iter().filter(new).collect(),
-                false => calls,
-            }
-        }));
-        Some(late.into_iter().find(|d| !d.is_empty()).unwrap_or_default())
+        t.order
     }
 
     fn then(&mut self, last: Last, e: V, kind: Kind) -> Last {
@@ -145,12 +283,17 @@ impl Order {
             return last;
         }
         self.all.extend(last.all.iter().map(|&l| (l, e)));
+        let mut round = last.round;
+        if !round.insert(e) {
+            self.twice.insert(e);
+        }
         Last {
             calls: match kind {
                 Kind::Call => one.clone(),
                 _ => last.calls,
             },
             all: one,
+            round,
         }
     }
 
@@ -164,12 +307,14 @@ fn start() -> Last {
     Last {
         all: one.clone(),
         calls: one,
+        round: BTreeSet::new(),
     }
 }
 
-#[derive(Default)]
-struct Tree {
-    order: Order,
+struct Tree<'a> {
+    asked: &'a BTreeSet<V>,
+    loose: bool,
+    order: Pass,
     /// What may have been the last where each loop or block is left or gone
     /// round again.
     left: BTreeMap<usize, Last>,
@@ -177,9 +322,11 @@ struct Tree {
     /// What variables surely hold here: as far as from one statement to those
     /// after it.
     known: BTreeMap<Var, u32>,
+    /// All that was done so far, in any way through it.
+    met: BTreeSet<V>,
 }
 
-impl Tree {
+impl Tree<'_> {
     fn list(&mut self, s: &[S], mut last: Last) -> Last {
         for s in s {
             if last.none() {
@@ -229,7 +376,7 @@ impl Tree {
                 let last = self.x(from, last);
                 let last = self.x(to, last);
                 let starts = match (&from.k, &to.k) {
-                    (K::Int(a), K::Int(b)) => *b <= i32::MAX as u32 && a < b,
+                    (K::Int(a), K::Int(b)) if !self.loose => *b <= i32::MAX as u32 && a < b,
                     _ => false,
                 };
                 let on = self.round(*l, None, a, last.clone());
@@ -254,7 +401,7 @@ impl Tree {
         }
     }
 
-    fn goes(&mut self, last: Last, to: impl Fn(&mut Tree) -> &mut Last) -> Last {
+    fn goes(&mut self, last: Last, to: impl for<'t> Fn(&'t mut Self) -> &'t mut Last) -> Last {
         let to = to(self);
         *to = std::mem::take(to).or(last);
         Last::default()
@@ -268,14 +415,19 @@ impl Tree {
             Some(c) => t.test(c, last),
             None => (last, Last::default()),
         };
+        let out_there = std::mem::take(&mut self.met);
         let (mut on, mut out) = asks(self, from);
         loop {
             let end = self.inside(a, on.clone());
             self.goes(end, |t| t.again.entry(l).or_default());
-            let (yes, no) = asks(self, self.again[&l].clone());
+            // What is done in it is done anew from here.
+            let mut again = self.again[&l].clone();
+            again.round.retain(|e| !self.met.contains(e));
+            let (yes, no) = asks(self, again);
             out = out.or(no);
             let all = on.clone().or(yes);
             if all == on {
+                self.met.extend(out_there);
                 return out.or(self.left.remove(&l).unwrap_or_default());
             }
             on = all;
@@ -293,6 +445,7 @@ impl Tree {
     /// What was last where `x` is so, and where it isn't.
     fn test(&mut self, x: &X, last: Last) -> (Last, Last) {
         match &x.k {
+            K::Int(_) if self.loose => (last.clone(), last),
             K::Int(0) => (Last::default(), last),
             K::Int(_) => (last, Last::default()),
             K::Rel(r, a, b) => match (self.value(a), self.value(b)) {
@@ -343,7 +496,8 @@ impl Tree {
     fn value(&self, x: &X) -> Option<u32> {
         match &x.k {
             K::Int(c) => Some(*c),
-            K::Var(v) => self.known.get(v).copied(),
+            K::Var(v) if !self.loose => self.known.get(v).copied(),
+            K::Cast(a) => self.value(a).map(|c| x.t.wrap(c)),
             _ => None,
         }
     }
@@ -374,7 +528,7 @@ impl Tree {
                 };
                 let last = args.iter().fold(last, |last, a| self.x(a, last));
                 match e.of {
-                    Some(e) => self.order.then(last, e, Kind::Call),
+                    Some(e) => self.then(last, e, Kind::Call),
                     None => last,
                 }
             }
@@ -401,10 +555,18 @@ impl Tree {
     }
 
     fn load(&mut self, p: &Place, last: Last) -> Last {
+        if let Some(e) = p.load.of {
+            self.order.of.push((e, p.ty.clone()));
+        }
         match p.load.of {
-            Some(e) if p.load.asks => self.order.then(last, e, Kind::Ask),
-            Some(e) => self.order.then(last, e, Kind::Load),
+            Some(e) if self.asked.contains(&e) => self.then(last, e, Kind::Ask),
+            Some(e) => self.then(last, e, Kind::Load),
             None => last,
         }
+    }
+
+    fn then(&mut self, last: Last, e: V, kind: Kind) -> Last {
+        self.met.insert(e);
+        self.order.then(last, e, kind)
     }
 }

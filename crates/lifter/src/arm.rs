@@ -4,12 +4,10 @@
 use crate::check::{
     BIOS, Bad, Checker, End, Event, LOW, Loose, Ran, Reg, SP, SPENT, STEPS, Seen, bios,
 };
-use crate::game::Game;
 use crate::inputs::{Input, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
-use crate::value::{Fun, W, Wait};
+use crate::value::{W, Wait};
 use armv4t::interp::{Cpu, mode};
-use codegen::func::{ExitInfo, Plan, exits};
 use std::collections::{BTreeMap, BTreeSet};
 
 const SENTINEL: u32 = 0x00ff_ff00;
@@ -17,69 +15,28 @@ const SENTINEL: u32 = 0x00ff_ff00;
 const ABOVE: u32 = 16;
 
 /// What is known of a function's own code.
+#[derive(Clone, Debug, Hash)]
 pub struct Code {
     /// Its blocks: start and end.
-    own: BTreeMap<u32, u32>,
+    pub own: BTreeMap<u32, u32>,
     /// How far its frame goes down.
     pub deep: u32,
     /// Stack words it loads itself, and those it uses at all, by their
     /// address, and the instructions that do.
-    loads: BTreeSet<u32>,
-    words: BTreeSet<u32>,
-    direct: BTreeSet<u32>,
+    pub loads: BTreeSet<u32>,
+    pub words: BTreeSet<u32>,
+    pub direct: BTreeSet<u32>,
     /// The stretches between its branches, start and end: not the padding
     /// after a call that doesn't come back.
     pub parts: BTreeMap<u32, u32>,
     /// The branches back at which time passes.
-    waits: BTreeMap<u32, Wait>,
-    turns: BTreeMap<u32, Turn>,
-}
-
-/// The code of `k` from one branch to the next, in the blocks that can go on
-/// to code, or leave.
-fn parts(w: &Game, k: u32) -> BTreeMap<u32, u32> {
-    let blocks = &w.blocks[&k].blocks;
-    let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for (&b, gb) in blocks {
-        let all = exits(w.ctx, gb);
-        let on = |e: &ExitInfo| match e.plan {
-            Plan::Static(t) | Plan::Rekey(t) => Some(t),
-            _ => None,
-        };
-        // Where a block does more than go on, it is real by that alone.
-        if let Some(ts) = all.iter().map(on).collect::<Option<Vec<u32>>>() {
-            next.insert(b, ts);
-        }
-    }
-    let mut real: BTreeSet<u32> = blocks.keys().copied().collect();
-    loop {
-        let n = real.len();
-        let known = |t: &u32| real.contains(t) || !blocks.contains_key(t) && w.sigs.contains_key(t);
-        let dead = next.iter().filter(|(_, ts)| !ts.iter().any(known));
-        let dead: Vec<u32> = dead.map(|(&b, _)| b).collect();
-        real.retain(|b| !dead.contains(b));
-        if real.len() == n {
-            break;
-        }
-    }
-    let mut parts = BTreeMap::new();
-    for b in real {
-        let (gb, size) = (&blocks[&b], if b & 1 != 0 { 2 } else { 4 });
-        let (mut from, end) = (b & !1, gb.end);
-        for to in exits(w.ctx, gb).iter().map(|e| e.at + size) {
-            if (from + 1..end).contains(&to) {
-                parts.insert(from, to);
-                from = to;
-            }
-        }
-        parts.insert(from, end);
-    }
-    parts
+    pub waits: BTreeMap<u32, Wait>,
+    pub turns: BTreeMap<u32, Turn>,
 }
 
 /// What a load makes of its address where that isn't a multiple of its
 /// width.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Turn {
     /// The word or half turned.
     Turned,
@@ -99,43 +56,11 @@ impl Turn {
     }
 }
 
-fn turns(w: &Game, k: u32) -> BTreeMap<u32, Turn> {
-    use armv4t::decode::{Instr, MemSize};
-    let all = w.blocks[&k].blocks.values().flat_map(|b| &b.insns);
-    all.filter_map(|(at, i)| match i {
-        Instr::Block { load: true, .. } => Some((at & !1, Turn::Below)),
-        Instr::Load { size, .. } if *size == MemSize::SignedHalf => Some((at & !1, Turn::Byte)),
-        _ => None,
-    })
-    .collect()
-}
-
 impl Code {
     /// How the load at `at` takes an address off its alignment.
     pub fn turn(&self, at: Option<&u32>) -> Turn {
         let t = at.and_then(|at| self.turns.get(at));
         t.copied().unwrap_or(Turn::Turned)
-    }
-
-    pub fn new(w: &Game, f: &Fun, raw: &Fun) -> Code {
-        let blocks = w.blocks[&f.key].blocks.values();
-        let u = crate::frame::uses(raw);
-        let word = |o: &i32| SP.wrapping_add_signed(*o) & !3;
-        let loads: BTreeSet<u32> = u.loads.iter().map(word).collect();
-        Code {
-            own: blocks.map(|b| (b.key & !1, b.end)).collect(),
-            deep: u.deep.min(SP - LOW - 0x100),
-            words: u.stores.iter().map(word).chain(loads.clone()).collect(),
-            loads,
-            direct: u.at,
-            parts: parts(w, f.key),
-            turns: turns(w, f.key),
-            // As decoded: one a rule loses is missed.
-            waits: (crate::waits::all(raw))
-                .filter(|w| w.0 != Wait::Left)
-                .map(|(w, at)| (at, w))
-                .collect(),
-        }
     }
 
     /// Whether the instruction at `pc` runs past an object of the frame to
@@ -246,6 +171,25 @@ fn size(cpu: &Cpu) -> u32 {
     if cpu.thumb() { 2 } else { 4 }
 }
 
+/// rN, if the code at `k` is a lone `bx rN`: a compiler's way to call through
+/// a register.
+fn stub(rom: &[u8], k: u32) -> Option<usize> {
+    use armv4t::decode::{Cond, Instr, Reg, decode_arm, decode_thumb};
+    let a = k & !1;
+    let o = a.checked_sub(0x0800_0000)? as usize;
+    let i = if k & 1 != 0 {
+        let b = rom.get(o..o + 2)?;
+        decode_thumb(u16::from_le_bytes(b.try_into().unwrap()), a)
+    } else {
+        let b = rom.get(o..o + 4)?;
+        decode_arm(u32::from_le_bytes(b.try_into().unwrap()), a)
+    };
+    match i {
+        Instr::Bx { rm, cond: Cond::Al } if rm != Reg::Lr && rm != Reg::Pc => Some(rm as usize),
+        _ => None,
+    }
+}
+
 impl Checker<'_> {
     /// The ARM code itself, on `i`. Where it loads a word for an address
     /// and finds none, one is put in `i` and it starts again. Leaves the
@@ -339,7 +283,7 @@ impl Checker<'_> {
 
     /// One run. `want`: where to say which word it needs to be an address
     /// and isn't, but for those given.
-    fn arm(&self, mem: &mut Mem, i: &Input, want: Want) -> Result<Ran, Bad> {
+    pub(crate) fn arm(&self, mem: &mut Mem, i: &Input, want: Want) -> Result<Ran, Bad> {
         let mut t = self.enter(mem, i);
         match self.steps(mem, i, want, &mut t) {
             Ok(e) => Ok((t, Some(e))),
@@ -471,14 +415,14 @@ impl Checker<'_> {
             if self.arm.has(cpu.pc) && !(linked && key == self.f.key) {
                 continue;
             }
-            if cpu.pc == at + size(&cpu) && !linked && !self.w.sigs.contains_key(&key) {
+            if cpu.pc == at + size(&cpu) && !linked && !self.w.is(key) {
                 // Off the end of the code: after a call that doesn't come
                 // back, say.
                 return Err(Bad::Stopped);
             }
             // A `bx rN` stub: on to where it goes.
-            let to = match self.w.ctx.stub_reg(key) {
-                Some(x) => cpu.r[x.index()],
+            let to = match stub(mem.rom, key) {
+                Some(x) => cpu.r[x],
                 None => key,
             };
             let mut a = cpu.r[..4].to_vec();
@@ -517,14 +461,26 @@ impl Checker<'_> {
             if let Some(e) = t.events.get_mut(n) {
                 e.arm = call.arm;
             }
+            let kept = match self.f.by_hand {
+                true => self.w.kept(to),
+                false => &[],
+            };
             for k in [1, 2, 3, 12] {
-                cpu.r[k] = i.unset(&mut r);
+                let junk = i.unset(&mut r);
+                if !kept.contains(&k) {
+                    cpu.r[k] = junk;
+                }
             }
             // What the code of a callee leaves in r0 is there to read, though
             // we say it gives nothing; if it leaves nothing, that is junk.
             // Through a pointer, one word is what the levels take.
             let gives = self.callee(to).map_or(1, |c| c.ret);
-            cpu.r[0] = if gives > 0 { x } else { i.unset(&mut r) };
+            match self.w.result(to) {
+                n if gives > 0 && n > 0 => cpu.r[n] = x,
+                _ if gives > 0 => cpu.r[0] = x,
+                _ if kept.contains(&0) => {}
+                _ => cpu.r[0] = i.unset(&mut r),
+            }
             if gives == 2 {
                 cpu.r[1] = y;
             }
@@ -550,8 +506,7 @@ impl Checker<'_> {
         let Some(c) = self.callee(call.to) else {
             return false;
         };
-        let lent = crate::frame::lent(self.w, self.f);
-        if lent.is_some_and(|l| {
+        if self.v.lent.as_ref().is_some_and(|l| {
             !call
                 .arm
                 .lost
@@ -565,7 +520,7 @@ impl Checker<'_> {
         let lost = call.arm.lost.iter();
         mem.shut = lost.map(|o| SP.wrapping_add_signed(*o)).collect();
         let args = c.fit(&call.args);
-        let r = mem.aside(|mem| callee(mem, call.to, &args, &mut 120_000));
+        let r = mem.aside(|mem| callee(mem, call.to, &args, 0, &mut 120_000));
         mem.shut.clear();
         let touched = std::mem::take(&mut mem.touched);
         mem.back(from);
@@ -584,7 +539,9 @@ impl Checker<'_> {
         let loads = mem.loads.take();
         let from = mem.undo.len();
         let mut run = |args: &[u32]| {
-            let r = mem.aside(|mem| callee(mem, to, args, &mut 5_000)).ok();
+            let r = mem
+                .aside(|mem| callee(mem, to, args, self.w.result(to), &mut 5_000))
+                .ok();
             let wrote = mem.written(from, |a| !(STACK.0..LOW).contains(&a));
             mem.back(from);
             r.map(|(x, y)| ([x, y][..c.ret as usize].to_vec(), wrote))
@@ -620,7 +577,12 @@ impl Checker<'_> {
         if cpu.r[13] != SP {
             return Err(Bad::Other("the code moves sp"));
         }
-        Ok(self.end(mem, t, true, cpu.r[..self.ret as usize].to_vec()))
+        Ok(self.end(
+            mem,
+            t,
+            true,
+            cpu.r[self.w.result(self.f.key)..][..self.ret as usize].to_vec(),
+        ))
     }
 }
 
@@ -646,7 +608,14 @@ fn unset(a: &mut [Reg], b: &[Reg]) -> bool {
 
 /// Runs function `to` for real, for at most `steps`, which it takes from, its stack at a place of its own, the same
 /// for both sides.
-pub fn callee(mem: &mut Mem, to: u32, args: &[u32], steps: &mut usize) -> Result<(u32, u32), Bad> {
+/// Gives what register `result` has, and r1.
+pub fn callee(
+    mem: &mut Mem,
+    to: u32,
+    args: &[u32],
+    result: usize,
+    steps: &mut usize,
+) -> Result<(u32, u32), Bad> {
     let mut cpu = Cpu {
         cpsr: 0x1f | (to & 1) << 5,
         ..Cpu::default()
@@ -684,7 +653,7 @@ pub fn callee(mem: &mut Mem, to: u32, args: &[u32], steps: &mut usize) -> Result
         }
         cpu.step(mem);
         if cpu.pc == SENTINEL {
-            return Ok((cpu.r[0], cpu.r[1]));
+            return Ok((cpu.r[result], cpu.r[1]));
         }
     }
     Err(Bad::Steps)

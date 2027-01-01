@@ -51,7 +51,7 @@ fn main() {
             "Cargo.toml",
             "../../Cargo.lock",
             "../../Cargo.toml",
-            "src/native/pass_cache.rs",
+            "src/pass_cache.rs",
             "../armv4t/Cargo.toml",
             "../armv4t/src",
             "../analysis/Cargo.toml",
@@ -63,8 +63,18 @@ fn main() {
     );
     println!("cargo:rustc-env=DISCOVERY_VERSION={}", base.finalize());
     let mut patches = base.clone();
-    fingerprint(&mut patches, &["src/patches.rs"]);
+    fingerprint(
+        &mut patches,
+        &["src/native/pass_cache.rs", "src/patches.rs"],
+    );
     println!("cargo:rustc-env=PATCHES_VERSION={}", patches.finalize());
-    fingerprint(&mut base, &["src/native/fnref.rs", "src/native/frame.rs"]);
+    fingerprint(
+        &mut base,
+        &[
+            "src/native/pass_cache.rs",
+            "src/native/fnref.rs",
+            "src/native/frame.rs",
+        ],
+    );
     println!("cargo:rustc-env=FLOW_VERSION={}", base.finalize());
 }

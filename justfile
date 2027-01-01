@@ -919,10 +919,14 @@ lift rom out="" *flags:
     # A commercial game's bars (its lift-check table's, private too): mods/<name>/bars.toml.
     bars=()
     if [ -f "mods/$name/bars.toml" ] && [[ " $* " != *" --bars "* ]]; then bars=(--bars "mods/$name/bars.toml"); fi
+    # The functions in the new lifter's form (scripts/lift), if the game has a list.
+    forms=()
+    if [ -f "mods/$name/forms.txt" ] && [[ " $* " != *" --forms "* ]]; then forms=(--forms "mods/$name/forms.txt"); fi
     {{lock}} cargo build -q --release -p codegen --bin gbaa-lift --bin gbaa-first-stop
+    {{lock}} cargo build -q --release -p lifter --bin gbaa-read
     # A hard hole fails the lift, and the build too (a compile_error! names each).
     lifted=0
-    {{cap}} MemoryMax=16G target/release/gbaa-lift "$rom" "$out" "${holes[@]}" "${bars[@]}" "$@" || lifted=$?
+    {{cap}} MemoryMax=16G scripts/lift "$rom" "$out" "${holes[@]}" "${bars[@]}" "${forms[@]}" "$@" || lifted=$?
     built=0
     just build-recompiled "$out" guest-pc || built=$?
     # Where the built program stops, or that it didn't build: into OUT's report.txt and metrics.toml.
@@ -932,28 +936,7 @@ lift rom out="" *flags:
     [ "$lifted" = 0 ] || exit "$lifted"
     exit "$first"
 
-# Lifts ROM with functions of the new lifter's in it (gbaa-read bridge) into OUT, those as a crate in OUT-game; not built; what FORMS (gbaa-read forms) takes, or of that only NAMES. NAME finds the holes file. Goes with today's lifter (#179, #185). Heavy.
-[positional-arguments]
-lift-new rom forms out name *names:
-    #!/usr/bin/env bash
-    set -eu
-    rom={{quote(join(invocation_directory(), rom))}}
-    forms=$2 out=$3 name=$4
-    shift 4
-    holes=()
-    for f in "holes/$name.toml" "mods/$name/holes.toml"; do [ -f "$f" ] && { holes=(--holes "$f"); break; }; done
-    for w in helpers protos; do
-        for f in "$w/$name.toml" "mods/$name/$w.toml"; do [ -f "$f" ] && { holes+=("--$w" "$f"); break; }; done
-    done
-    {{lock}} cargo build -q --release -p lifter -p codegen --bin gbaa-read --bin gbaa-lift
-    {{cap}} MemoryMax=8G target/release/gbaa-read bridge "$rom" "$@" --forms "$forms" --out "$out-game"
-    {{cap}} MemoryMax=16G target/release/gbaa-lift "$rom" "$out" --name "$name" "${holes[@]}" --replace "$out-game/standins.toml"
-    # Their crate and ours, each other's.
-    cp "$out-game/bridge.rs" "$out/src/bridge.rs"
-    echo "mod bridge;" >> "$out/src/main.rs"
-    sed -i "s|^\[dependencies\]$|&\ngame = { path = \"$(realpath "$out-game")\" }|; s|^\[features\]$|&\nfill = [\"game/fill\"]|" "$out/Cargo.toml"
-
-# The playthrough cases on NEW (Emerald's, from `just lift-new`) beside today's lift BASE and the ROM, with all of RAM compared (gbaa-play compare-lift --replay; docs/mod-benchmark.md): a byte may differ only if it is from a local that nobody set, which a third build proves. Fails on any other. ARGS: cases, --jobs N. Goes with the bridge. Heavy: three builds of 5 min, then 5 min.
+# The playthrough cases on NEW (Emerald's, from `just lift ROM NEW --name emerald --forms LIST`) beside today's lift BASE and the ROM, with all of RAM compared (gbaa-play compare-lift --replay; docs/mod-benchmark.md): a byte may differ only if it is from a local that nobody set, which a third build proves. Fails on any other. ARGS: cases, --jobs N. Goes with the bridge. Heavy: three builds of 5 min, then 5 min.
 [positional-arguments]
 replay new base="out/lift-emerald" *args:
     #!/usr/bin/env bash
@@ -1124,6 +1107,7 @@ pret-score *args:
 [positional-arguments]
 pret-score-ci *args:
     {{lock}} cargo build -q --release -p pret-score -p codegen --bin pret-score --bin gbaa-lift
+    {{lock}} cargo build -q --release -p lifter --bin gbaa-read
     {{cap}} MemoryMax=6G target/release/pret-score --data {{quote(gbaa_data)}} --lift "$@"
 
 # The pret-score gate a check runs (pret-gate's doc): Emerald's leftovers at HEAD must fall against the merge-base with origin/main (--need hold: not rise; --kind KIND: only those kinds, and no other may rise past a margin unless --accept KIND=REASON), Metroid's logged and flagged past a rise of 100. Measures HEAD with `just pret-score-ci`, the base from a cache by commit; one row into $WF_STATE_DIR/kept/pret-score-gate.tsv (else out/). About 30 min, 60 on a base miss; 6 GB.

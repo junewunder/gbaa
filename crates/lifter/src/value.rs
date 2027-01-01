@@ -5,7 +5,6 @@
 //! (they belong to no block and are computed where they are used); loads,
 //! stores and calls are *effects*, in order in their block.
 
-use crate::facts::Origin;
 use crate::mem::device;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -168,7 +167,7 @@ impl Op {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Term {
     Jump(B),
     Br(V, B, B),
@@ -212,7 +211,7 @@ impl Term {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Hash)]
 pub struct Block {
     pub at: u32,
     pub phis: Vec<V>,
@@ -221,8 +220,17 @@ pub struct Block {
     pub dead: bool,
 }
 
+/// What is known of an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Where {
+    Unknown,
+    /// Of something in RAM or the cartridge, or 0.
+    OrNone,
+    Memory,
+}
+
 /// A stack object that must stay addressable.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Obj {
     pub off: i32,
     pub size: u32,
@@ -231,7 +239,7 @@ pub struct Obj {
 }
 
 /// What a call passes and gives back.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Sig {
     pub name: String,
     pub params: Vec<Par>,
@@ -241,7 +249,7 @@ pub struct Sig {
     pub given: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Par {
     pub name: String,
     /// The bits of it the function looks at: all, until its code is known.
@@ -255,7 +263,26 @@ impl Par {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Where in the machine code a value was first put: what a local of a
+/// function is known by, whatever the rules make of the function later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Origin {
+    /// The instruction, or for a value that joins several the first of the
+    /// block they join at.
+    pub at: u32,
+    pub join: bool,
+    pub home: Home,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Home {
+    Reg(u8),
+    /// The stack word this far below the stack pointer the function was
+    /// called with.
+    Stack(u32),
+}
+
+#[derive(Clone, Debug, Hash)]
 pub struct Fun {
     pub key: u32,
     pub sig: Sig,
@@ -274,6 +301,9 @@ pub struct Fun {
     /// Given sizes of stack objects (by offset) that leave words out, and
     /// what the code shows instead.
     pub small: Vec<(i32, u32, u32)>,
+    /// It counts on registers that C takes to be gone after a call: only
+    /// code written by hand does.
+    pub by_hand: bool,
     /// Facts used that the code alone doesn't prove.
     pub assumed: BTreeSet<&'static str>,
 }
@@ -463,7 +493,8 @@ impl Fun {
         }
     }
 
-    /// Joins that only ever have what nothing set, round a loop or not.
+    /// Joins that only ever have what nothing set, round a loop or not: they
+    /// are the first of it.
     fn nothings(&mut self) -> bool {
         let undef = |v: V| matches!(self.ops[v], Op::Undef(_));
         let joins = self.live_blocks().flat_map(|b| &self.blocks[b].phis);
@@ -479,8 +510,24 @@ impl Fun {
                 break;
             }
         }
-        for &v in &all {
-            self.ops[v] = Op::Undef("nothing on any path");
+        let first = |v: V| {
+            let (mut todo, mut seen) = (vec![v], BTreeSet::new());
+            while let Some(x) = todo.pop() {
+                match &self.ops[x] {
+                    Op::Undef(_) => return Some(x),
+                    Op::Phi(a) if seen.insert(x) => todo.extend(a.iter().rev().map(|x| x.1)),
+                    _ => {}
+                }
+            }
+            None
+        };
+        let of: Vec<(V, Option<V>)> = all.iter().map(|&v| (v, first(v))).collect();
+        for (v, u) in of {
+            let why = u.map(|u| self.ops[u].clone());
+            self.ops[v] = why.unwrap_or(Op::Undef("nothing on any path"));
+            if let Some(&at) = u.and_then(|u| self.at.get(&u)) {
+                self.at.insert(v, at);
+            }
         }
         for b in &mut self.blocks {
             b.phis.retain(|p| !all.contains(p));
@@ -517,7 +564,7 @@ impl Fun {
                     let (Some(l), Some(r)) = (first(l), first(r)) else {
                         continue;
                     };
-                    let not = if crate::simp::eval_rel(o, l, r) { y } else { x };
+                    let not = if crate::word::eval_rel(o, l, r) { y } else { x };
                     if x != y && self.only_past(p, b, not) {
                         gone.push((p, from));
                     }
@@ -633,28 +680,53 @@ impl Fun {
         let Op::Load(_, a) = self.ops[e] else {
             return false;
         };
-        self.io_load(e) || !self.in_memory(a, &|_| false, &mut BTreeSet::new())
+        self.io_load(e) || self.in_memory(a, &|_| Where::Unknown) == Where::Unknown
     }
 
     /// Whether `a` is surely an address in RAM or the cartridge; `too`: what
     /// else is known to make one.
-    pub fn in_memory(&self, a: V, too: &dyn Fn(&Op) -> bool, seen: &mut BTreeSet<V>) -> bool {
-        let mut of = |a: V| self.in_memory(a, too, seen);
-        match &self.ops[a] {
-            Op::Sp(_) => true,
-            Op::Const(c) => matches!(c >> 24, 2 | 3 | 5..0xd),
-            Op::Bin(Bin::Add, a, b) => of(*a) || of(*b),
-            Op::Bin(Bin::Sub, a, _) | Op::Copy(a) => of(*a),
-            Op::Sel(_, a, b) => {
-                let none = |v: V| self.konst(v) == Some(0);
-                (none(*a) || of(*a)) && (none(*b) || of(*b))
+    pub fn in_memory(&self, a: V, too: &dyn Fn(&Op) -> Where) -> Where {
+        let (mut all, mut i) = (vec![a], 0);
+        while let Some(&v) = all.get(i) {
+            i += 1;
+            let of = match &self.ops[v] {
+                Op::Bin(Bin::Add | Bin::Sub, ..) | Op::Copy(_) | Op::Sel(..) | Op::Phi(_) => {
+                    self.ops[v].uses()
+                }
+                _ => continue,
+            };
+            let new: BTreeSet<V> = of.into_iter().filter(|u| !all.contains(u)).collect();
+            all.extend(new);
+        }
+        // Each is until something it is made from isn't.
+        let mut is: BTreeMap<V, Where> = all.iter().map(|&v| (v, Where::Memory)).collect();
+        loop {
+            let mut again = false;
+            for &v in all.iter().rev() {
+                // So far from nothing is no device either.
+                let by = |p: V, n: V| match is[&p] {
+                    Where::OrNone if self.konst(n).is_none() => Where::Unknown,
+                    p => p,
+                };
+                let now = match &self.ops[v] {
+                    Op::Sp(_) => Where::Memory,
+                    Op::Const(0) => Where::OrNone,
+                    Op::Const(c) if matches!(c >> 24, 2 | 3 | 5..0xd) => Where::Memory,
+                    Op::Bin(Bin::Add, a, b) => by(*a, *b).max(by(*b, *a)),
+                    Op::Bin(Bin::Sub, a, b) => by(*a, *b),
+                    Op::Copy(a) => is[a],
+                    Op::Sel(_, a, b) => is[a].min(is[b]),
+                    Op::Phi(from) => {
+                        let all = from.iter().map(|x| is[&x.1]);
+                        all.min().unwrap_or(Where::Unknown)
+                    }
+                    o => too(o),
+                };
+                again |= is.insert(v, now) != Some(now);
             }
-            Op::Phi(from) => {
-                let none = |v: V| self.konst(v) == Some(0);
-                !seen.insert(a)
-                    || (from.iter()).all(|f| none(f.1) || self.in_memory(f.1, too, seen))
+            if !again {
+                return is[&a];
             }
-            o => too(o),
         }
     }
 

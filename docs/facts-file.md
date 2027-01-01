@@ -86,7 +86,9 @@ settles it.
 
 Check a game's files after editing them. It says what can't be read, what is
 about nothing in the code (an argument the function doesn't take, a local no
-instruction makes), and what something else contradicts:
+instruction makes) or changes nothing in the print, and what something else
+contradicts: another source, or the code. Of what the decompilation says only
+the contradicted is listed.
 
 ```sh
 cargo run -q --release -p lifter -- facts ROM --facts mods/<game>/facts
@@ -102,18 +104,18 @@ Thumb bit or not.
 | `[function.ADDR]` | `name`, `about`, `module` | `about` is a sentence on what it is for; `module` the source file it belongs in |
 | | `takes` | how many arguments, where the code shows it wrongly |
 | | `returns` | a type; `"void"` for nothing |
-| | `param.N.type`, `param.N.name` | from 0 |
-| | `local.WHERE.type`, `.name` | a variable. WHERE is printed beside it: `0x08001240-r4` is what the instruction there puts in r4, `0x08001250-join-r4` what the ways into that block leave there |
-| | `stack.N.type`, `.name` | a local whose address is taken, N bytes below the frame's top |
+| | `param.N.type`, `.name`, `.about` | from 0 |
+| | `local.WHERE.type`, `.name`, `.about` | a variable. WHERE is printed beside it: `0x08001240-r4` is what the instruction there puts in r4, `0x08001250-join-r4` what the ways into that block leave there |
+| | `stack.N.type`, `.name`, `.about` | a local whose address is taken, N bytes below the frame's top |
 | | `call.ADDR.passes` | how many arguments the call through a pointer at ADDR passes. ADDR is the `bl`'s, as a disassembly shows it |
 | | `case.N.VALUE.returns` | the result's type where argument N is VALUE |
 | `[global.ADDR]` | `name`, `type`, `about` | |
 | `[struct.NAME]`, `[union.NAME]` | `size`, `name`, `about` | with no `size`, it ends after its last field known |
-| | `field.OFFSET.type`, `.name`, `.about` | |
-| | `field.OFFSET-LOW-WIDTH.type`, `.name` | a bitfield: WIDTH bits from bit LOW of the integer at OFFSET |
-| `[union.NAME]` | `member.X.type`, `.about` | a member called X |
+| `[struct.NAME]` | `field.OFFSET.type`, `.name`, `.about` | |
+| | `field.OFFSET-LOW-WIDTH.type`, `.name`, `.about` | a bitfield: WIDTH bits from bit LOW of the integer at OFFSET |
+| `[union.NAME]` | `member.X.type`, `.about` | a member called X; all start at 0 |
 | `[enum.NAME]` | `type`, `name`, `about` | `type` is the integer it is stored as, `u8`, `u16` or `u32`; needed |
-| | `value.N.name`, `.about` | |
+| | `value.N.name`, `.about` | an enum is only printed by its values' names |
 
 A struct or enum may be used under the name its table has before anyone knows
 what it is (`struct S_03001000 *`). When its `name` is found, add that; the
@@ -122,5 +124,9 @@ uses needn't change.
 **Types** are C's, without a name in the middle: `u8 s8 u16 s16 u32 s32 bool8
 bool16 bool32`, `struct Actor`, `struct Actor *`, `u8[4]`, `s16[8][2]`,
 `struct Actor (*)[8]`, `void *`, `void (*)(struct Actor *, u8)`, and eight of
-those `void (*[8])(struct Actor *, u8)`. How a type is spaced, and `int` for
-`s32`, makes no difference.
+those `void (*[8])(struct Actor *, u8)`. An argument or a result is one word:
+of an array or a struct it is the address, `u8 *`. A pointer to a function is a
+number in the print; `call.ADDR.passes` is what shapes a call through it. How a
+type is spaced, and `int` for `s32`, makes no difference. `bool8`, `bool16` and
+`bool32` only give a width: the print has `u8`, `u16` and `u32`, and doesn't say
+that it is a truth value. Where that matters, say so in an `about`.

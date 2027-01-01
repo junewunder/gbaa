@@ -10,6 +10,7 @@
 
 pub mod file;
 
+pub use crate::value::{Home, Origin};
 use codegen::types::Ty;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -57,25 +58,6 @@ impl fmt::Display for By {
             By::Person => "a person",
         })
     }
-}
-
-/// Where in the machine code a value was first put: what a local of a
-/// function is known by, whatever the rules make of the function later.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Origin {
-    /// The instruction, or for a value that joins several the first of the
-    /// block they join at.
-    pub at: u32,
-    pub join: bool,
-    pub home: Home,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Home {
-    Reg(u8),
-    /// The stack word this far below the stack pointer the function was
-    /// called with.
-    Stack(u32),
 }
 
 /// `08002d60-r4`; `08002d60-join-s24` is what the ways into the block at
@@ -174,24 +156,6 @@ impl Type {
             Some(Ty::Ptr(t)) => Some(t),
             _ => None,
         }
-    }
-    /// How many arguments a function it points at takes.
-    pub fn takes(&self) -> Option<usize> {
-        let a = self.c.split_once("(*)(")?.1.strip_suffix(')')?.trim();
-        if a == "void" {
-            return Some(0);
-        }
-        let mut depth = 0;
-        let mut n = 1;
-        for c in a.chars() {
-            match c {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                ',' if depth == 0 => n += 1,
-                _ => {}
-            }
-        }
-        (!a.is_empty()).then_some(n)
     }
 }
 
@@ -576,10 +540,9 @@ impl Facts {
         self.about.get(at)?.is.as_deref()
     }
 
-    /// The structs and unions someone wrote a size of.
-    pub fn sized(&self) -> impl Iterator<Item = &str> {
-        let some = self.sizes.iter().filter(|s| s.1.by.of_ours());
-        some.map(|s| s.0.as_str())
+    /// The structs and unions whose size someone says, and who does.
+    pub fn sized(&self) -> impl Iterator<Item = (&str, By)> {
+        self.sizes.iter().map(|s| (s.0.as_str(), s.1.by))
     }
 
     /// What someone wrote a sentence on.
@@ -758,20 +721,5 @@ mod tests {
         }
         assert!("0x08002d60".parse::<Origin>().is_err());
         assert!("0x08002d60-é".parse::<Origin>().is_err());
-    }
-
-    #[test]
-    fn a_function_pointers_arguments_are_counted() {
-        let n = |c: &str| {
-            Type {
-                c: c.into(),
-                ty: None,
-            }
-            .takes()
-        };
-        assert_eq!(n("void (*)(void)"), Some(0));
-        assert_eq!(n("u8 (*)(u8, void (*)(u8, u8))"), Some(2));
-        assert_eq!(n("void (*)()"), None);
-        assert_eq!(n("u8 *"), None);
     }
 }

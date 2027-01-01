@@ -8,7 +8,7 @@
 //! function's locals as it starts (`guest`'s `fill`), and the ROM in the
 //! interpreter with the same in the stack that each `sub sp` opens
 //! ([`Opens`]). Where a byte differs it has to hold junk in both, the
-//! same byte of it, and something else in the build without.
+//! same byte of it, and something else in the build and the ROM without.
 //! So neither sets it. Junk in the new build alone is a store that it lost,
 //! also where it has today's byte by chance without the junk. Any other byte
 //! that differs fails the check, as does one that junk changed to something
@@ -76,9 +76,12 @@ impl Known {
 /// Where the stacks end: above are the words the BIOS and its handler share.
 const STACKS_END: u32 = 0x0300_7ff0;
 
-/// A frame, and a byte in it: today's, the new build's, the filled one's, the
-/// filled ROM's.
-type Seen = (usize, [u8; 4]);
+/// A byte: today's, the new build's, the filled one's, the ROM's, the filled
+/// ROM's.
+type Held = [u8; 5];
+
+/// A frame, and a byte in it.
+type Seen = (usize, Held);
 
 /// How a byte differs, and since when.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,25 +98,26 @@ pub type Bytes = BTreeMap<u32, Byte>;
 
 /// Whether what a byte holds is a local's that nobody set. Both have the same
 /// byte of junk, which goes by where it was in the local, not where it is now.
-fn left([_, new, filled, rom]: [u8; 4]) -> bool {
-    new != filled && JUNK.contains(&filled) && rom == filled
+/// What has it without the junk may have set it.
+fn left([_, new, filled, rom, with]: Held) -> bool {
+    JUNK.contains(&filled) && with == filled && new != filled && rom != filled
 }
 
-/// Adds what differs in frame `n`: today's, the new build's, the filled one's
-/// and the filled ROM's.
-fn compare(bytes: &mut Bytes, n: usize, [today, new, filled, rom]: [&[u8]; 4]) {
+/// Adds what differs in frame `n`, of the RAM of each in [`Held`]'s order.
+fn compare(bytes: &mut Bytes, n: usize, all: [&[u8]; 5]) {
     const PAGE: usize = 256;
-    let pages = today.chunks(PAGE).zip(new.chunks(PAGE));
-    let pages = pages.zip(filled.chunks(PAGE).zip(rom.chunks(PAGE)));
-    for (p, ((t, w), (f, r))) in pages.enumerate() {
+    for p in (0..all[0].len()).step_by(PAGE) {
+        let [t, w, f, ..] = all.map(|ram| &ram[p..ram.len().min(p + PAGE)]);
         if t == w && w == f {
             continue;
         }
-        for (i, ((&t, &w), (&f, &r))) in t.iter().zip(w).zip(f.iter().zip(r)).enumerate() {
-            if t == w && w == f {
+        for i in p..p + t.len() {
+            let held = all.map(|ram| ram[i]);
+            if held[0] == held[1] && held[1] == held[2] {
                 continue;
             }
-            let (a, seen) = (runner::address(p * PAGE + i), (n, [t, w, f, r]));
+            let (t, w) = (held[0], held[1]);
+            let (a, seen) = (runner::address(i), (n, held));
             let b = bytes.entry(a).or_insert(Byte {
                 first: seen,
                 chance: true,
@@ -203,13 +207,7 @@ impl Replay {
     /// Frame `n`, which today's build and the ROM have played with the same
     /// `keys`.
     /// Nothing more is looked at once a picture or a sound differs.
-    pub fn frame(
-        &mut self,
-        n: usize,
-        keys: Option<u16>,
-        [today, plain]: [&Runner; 2],
-        sound: &Sound,
-    ) {
+    pub fn frame(&mut self, n: usize, keys: Option<u16>, [today, plain]: [(&Runner, &Sound); 2]) {
         if self.wrong.is_some() {
             return;
         }
@@ -220,8 +218,8 @@ impl Replay {
                 self.wrong = Some(format!("the {name} build stops in frame {n}: {e}"));
                 return;
             }
-            let same = host.take_sound().is_some_and(|s| s == *sound);
-            let what = match host.picture() == today.picture() {
+            let same = host.take_sound().is_some_and(|s| s == *today.1);
+            let what = match host.picture() == today.0.picture() {
                 false => "picture",
                 true if !same => "sound",
                 true => continue,
@@ -229,7 +227,7 @@ impl Replay {
             self.wrong = Some(format!("the {name} build's {what} differs in frame {n}"));
             return;
         }
-        let Runner::C(rom) = &mut self.rom else {
+        let (Runner::C(rom), Runner::C(was)) = (&mut self.rom, plain.0) else {
             unreachable!()
         };
         if let Some(k) = keys {
@@ -237,14 +235,17 @@ impl Replay {
         }
         rom.platform.keys = keys.unwrap_or(0);
         rom.run_frame_debug(&mut Opens::default());
-        if rom.fault.is_some() || rom.platform.picture[..] != plain.picture()[..] {
+        let sound = rom.platform.sound.as_mut().map(std::mem::take);
+        let same = rom.platform.picture[..] == was.platform.picture[..];
+        if rom.fault.is_some() || !same || sound.as_ref() != Some(plain.1) {
             let why = "the ROM goes another way with junk in its locals";
             self.wrong = Some(format!("{why}, in frame {n}"));
             return;
         }
-        let rom = [&rom.bus.ewram[..], &rom.bus.iwram[..]].concat();
-        let [a, b, c] = [today, &self.hosts[0].1, &self.hosts[1].1].map(Runner::ram);
-        compare(&mut self.bytes, n, [a, b, c, &rom]);
+        let ram = |g: &Game| [&g.bus.ewram[..], &g.bus.iwram[..]].concat();
+        let (was, with) = (ram(was), ram(rom));
+        let [a, b, c] = [today.0, &self.hosts[0].1, &self.hosts[1].1].map(Runner::ram);
+        compare(&mut self.bytes, n, [a, b, c, &was, &with]);
     }
 
     /// Today's build stopped.
@@ -258,11 +259,11 @@ impl Replay {
     pub fn end(mut self, low_sp: u32) -> (Bytes, Option<String>) {
         self.bytes.retain(|&a, _| a < low_sp || a >= STACKS_END);
         let wrong = self.bytes.iter().find_map(|(a, b)| Some((a, b.wrong?)));
-        let wrong = wrong.map(|(a, (n, [t, w, f, r]))| {
+        let wrong = wrong.map(|(a, (n, [t, w, f, r, j]))| {
             format!(
                 "{a:#010x} in frame {n} is {t:#04x} in today's build, {w:#04x} in the new one \
-                 {f:#04x} there with junk in locals and {r:#04x} in the ROM so: not a local \
-                 that nobody set"
+                 and {f:#04x} there with junk in locals, {r:#04x} in the ROM and {j:#04x} there \
+                 with junk: not a local that nobody set"
             )
         });
         (self.bytes, self.wrong.or(wrong))
@@ -332,37 +333,39 @@ mod tests {
     const AT: usize = 302;
 
     /// Whether what the four have in a byte is wrong, and today's by chance.
-    fn found(held: [u8; 4]) -> Option<(bool, bool)> {
+    fn found(held: Held) -> Option<(bool, bool)> {
         let all = held.map(|b| {
             let mut ram = vec![7; 600];
             ram[AT] = b;
             ram
         });
         let mut bytes = Bytes::new();
-        compare(&mut bytes, 1, [0, 1, 2, 3].map(|i| &all[i][..]));
+        compare(&mut bytes, 1, [0, 1, 2, 3, 4].map(|i| &all[i][..]));
         assert!(bytes.keys().all(|&k| k == 0x0200_0000 + AT as u32));
         bytes.values().next().map(|b| (b.wrong.is_some(), b.chance))
     }
 
     #[test]
     fn only_junk_explains_a_byte() {
-        assert_eq!(found([1, 1, 1, 1]), None);
-        assert_eq!(found([1, 1, 1, J]), None);
-        assert_eq!(found([1, 2, J, J]), Some((false, false)));
+        assert_eq!(found([1, 1, 1, 1, 1]), None);
+        assert_eq!(found([1, 1, 1, 1, J]), None);
+        assert_eq!(found([1, 2, J, 1, J]), Some((false, false)));
         // The ROM sets it: the new build lost that, also where nothing shows.
-        assert_eq!(found([1, 2, J, 1]), Some((true, false)));
-        assert_eq!(found([1, 1, J, 1]), Some((true, true)));
+        assert_eq!(found([1, 2, J, 1, 1]), Some((true, false)));
+        assert_eq!(found([1, 1, J, 1, 1]), Some((true, true)));
+        // The ROM stores what is the same as junk.
+        assert_eq!(found([J, 2, J, J, J]), Some((true, false)));
         // Another of junk's bytes is from elsewhere.
-        assert_eq!(found([1, 2, J, JUNK[1]]), Some((true, false)));
+        assert_eq!(found([1, 2, J, 1, JUNK[1]]), Some((true, false)));
         // It doesn't come from a local: junk in them changes nothing.
-        assert_eq!(found([1, 2, 2, 1]), Some((true, false)));
+        assert_eq!(found([1, 2, 2, 1, 1]), Some((true, false)));
         // It had that before there was junk.
-        assert_eq!(found([1, J, J, J]), Some((true, false)));
+        assert_eq!(found([1, J, J, 1, J]), Some((true, false)));
         // It is worked out from a local that nobody set.
-        assert_eq!(found([1, 2, 3, 3]), Some((true, false)));
-        assert_eq!(found([1, 1, 3, 3]), Some((true, true)));
+        assert_eq!(found([1, 2, 3, 1, 3]), Some((true, false)));
+        assert_eq!(found([1, 1, 3, 1, 3]), Some((true, true)));
         // All had the same by chance.
-        assert_eq!(found([1, 1, J, J]), Some((false, true)));
+        assert_eq!(found([1, 1, J, 1, J]), Some((false, true)));
     }
 
     /// The ROM sets half of a local and copies all of it. Of a build that
@@ -394,7 +397,7 @@ mod tests {
         let (today, was) = ([7, 0, 1, 2], [3, 4, 5, 6]);
         let wrong = |new: [u8; 4], filled: [u8; 4]| {
             let mut bytes = Bytes::new();
-            compare(&mut bytes, 1, [&today, &new, &filled, rom]);
+            compare(&mut bytes, 1, [&today, &new, &filled, &today, rom]);
             bytes
                 .values()
                 .map(|b| b.wrong.is_some())
@@ -411,11 +414,11 @@ mod tests {
     fn a_byte_wrong_in_one_frame_is_wrong() {
         let j = JUNK[0];
         let mut bytes = Bytes::new();
-        compare(&mut bytes, 1, [&[1], &[2], &[j], &[j]]);
-        compare(&mut bytes, 2, [&[1], &[2], &[2], &[j]]);
-        compare(&mut bytes, 3, [&[1], &[2], &[j], &[j]]);
+        compare(&mut bytes, 1, [&[1], &[2], &[j], &[1], &[j]]);
+        compare(&mut bytes, 2, [&[1], &[2], &[2], &[1], &[j]]);
+        compare(&mut bytes, 3, [&[1], &[2], &[j], &[1], &[j]]);
         let b = bytes[&0x0200_0000];
-        assert_eq!((b.first.0, b.wrong), (1, Some((2, [1, 2, 2, j]))));
+        assert_eq!((b.first.0, b.wrong), (1, Some((2, [1, 2, 2, 1, j]))));
         let mut all = BTreeMap::new();
         add(&mut all, &bytes);
         let fine = Byte { wrong: None, ..b };

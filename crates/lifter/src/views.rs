@@ -1,0 +1,411 @@
+//! What the check is given of a game ([`crate::view`]), looked up in it.
+//! Nothing here has to be right for a kept verdict to be good: what a check
+//! sees is what comes out of here, and that is its key.
+
+use crate::arm::{Code, Turn};
+use crate::check::{
+    self, LOW, Level, Others, SP, Said, Side, Trust, Verdict, bits_of, by_pointer, named, told,
+};
+use crate::facts::{By, Spot, Type};
+use crate::frame;
+use crate::game::Game;
+use crate::mem::Mem;
+use crate::reach::Way;
+use crate::tree::{Place, Prog, Root, T};
+use crate::value::{Fun, Op, Sig, To, Wait};
+use crate::view::{Any, Called, Face, Given, Moves, Told, Tree, Typed, View, World};
+use armv4t::decode::{Instr, MemSize};
+use codegen::func::{ExitInfo, Plan, exits};
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What every check is given.
+pub fn world(g: &Game) -> World {
+    let of = |&k: &u32| Any {
+        called: g.sigs.contains_key(&k),
+        code: g.blocks.contains_key(&k),
+        result: g.result(k),
+        kept: g.kept(k),
+        divides: g.division(k),
+    };
+    let all = g.sigs.keys().chain(g.blocks.keys()).chain(g.divides.keys());
+    World {
+        rom: g.rom,
+        functions: all.map(|k| (*k, of(k))).collect(),
+        words: g.devices.words.clone(),
+    }
+}
+
+/// What the check of `f` is given, and of the tree `p` of it if that is what
+/// is checked.
+pub fn view(g: &Game, f: &Fun, p: Option<&Prog>) -> View {
+    let mut v = alone(g, f);
+    v.tree = p.map(|p| tree(g, p));
+    for k in named(f) {
+        if crate::lift::values(g, k).is_err()
+            && let Some(Ok(f)) = g.values.get(&k)
+        {
+            v.tried.insert(k, alone(g, f));
+        }
+    }
+    v
+}
+
+/// The same of a function that is only tried, or before any is.
+fn alone(g: &Game, f: &Fun) -> View {
+    // What was converted could be built.
+    let raw = crate::build::build(g, f.key, f.by_hand).unwrap_or_else(|_| f.clone());
+    let given = |n: usize| Given {
+        borne: g.borne.contains(&(f.key, n)),
+        memory: g.memory.given(f.key, n),
+        devices: g
+            .devices
+            .params
+            .get(&(f.key, n))
+            .cloned()
+            .unwrap_or_default(),
+    };
+    let told = |t: Trust| Told {
+        say: say(t, g),
+        sure: by(t, g) >= By::Decompilation,
+        ours: by(t, g).of_ours(),
+    };
+    let of = named(f).chain([f.key]);
+    View {
+        arm: code(g, f, &raw),
+        unset: frame::unset(f),
+        lent: frame::lent(g, f),
+        faces: of.map(|k| (k, face(g, k, f.sig.params.len()))).collect(),
+        given: (0..f.sig.params.len()).map(given).collect(),
+        trust: bearing(g, f).into_iter().map(|t| (t, told(t))).collect(),
+        tree: None,
+        tried: BTreeMap::new(),
+        missing: frame::missing(g, f).is_some(),
+        fun: bare(f.clone()),
+        raw: bare(raw),
+    }
+}
+
+/// Without what is only for the reader, and how it came to be.
+fn bare(mut f: Fun) -> Fun {
+    f.sig.name.clear();
+    f.sig.params.iter_mut().for_each(|p| p.name.clear());
+    f.origin.clear();
+    f.fired.clear();
+    f.small.clear();
+    f.assumed.clear();
+    f
+}
+
+/// `n`: how many arguments it has at least.
+fn face(g: &Game, k: u32, n: usize) -> Face {
+    let called = |s: &Sig| Called {
+        bits: s.params.iter().map(|p| p.bits).collect(),
+        ret: s.ret,
+    };
+    let (sig, code) = (g.sigs.get(&k).map(called), g.code.get(&k).map(called));
+    let all = [&sig, &code].into_iter().flatten().map(|s| s.bits.len());
+    let n = all.chain([n]).max().unwrap_or(0);
+    Face {
+        params: (0..n).map(|n| typed(g, g.param(k, n))).collect(),
+        sig,
+        code,
+        returns: typed(g, g.returns(k)),
+        gives: g.bits.get(&k).copied(),
+        unread: g.unread(k),
+        converted: crate::lift::values(g, k).is_ok(),
+    }
+}
+
+fn typed(g: &Game, t: Option<&Type>) -> Option<Typed> {
+    let t = t?;
+    let to = t.to();
+    Some(Typed {
+        c: t.c.clone(),
+        ty: t.ty.clone(),
+        size: to.map_or(0, |t| g.size(t)),
+        have: to.map_or(vec![], |t| g.objects(t).to_vec()),
+    })
+}
+
+fn tree(g: &Game, p: &Prog) -> Tree {
+    let mut places = vec![];
+    crate::prog::places(&p.body, &mut |at| {
+        places.push((size(g, p, at), p.way(g, at) != Way::Any));
+    });
+    let m = &p.moved;
+    Tree {
+        vars: p.vars.iter().map(|v| (v.t.clone(), v.param)).collect(),
+        objs: p.objs.iter().map(|o| o.1).collect(),
+        lent: p.lent.clone(),
+        ret: p.ret.is_some(),
+        body: p.body.clone(),
+        places,
+        moved: Moves {
+            any: m.any(),
+            calls: m.calls,
+            past: m.past,
+            loads: m.loads,
+            unless: m.unless.iter().map(|s| in_memory(g, s)).collect(),
+        },
+    }
+}
+
+/// The bytes of what place `at` is in.
+fn size(w: &Game, p: &Prog, at: &Place) -> u32 {
+    match &at.root {
+        Root::Global(a) => w.datum(*a).map_or(4, |d| w.size(&d.1)),
+        Root::Local(i) => w.size(&p.objs[*i].2),
+        Root::Ptr(x) if let T::Ptr(t) = &x.t => w.size(t),
+        Root::Ptr(_) | Root::Raw(_) => 4,
+    }
+}
+
+/// Whether the decompilation or a person says what is at `s`, and that it is in
+/// memory, in words.
+fn in_memory(w: &Game, s: &Spot) -> (bool, String) {
+    let c = match (w.facts.ty(s), s) {
+        (Some(t), _) => t.c.clone(),
+        (None, Spot::Global(a)) => w
+            .datum(*a)
+            .map_or("?".into(), |d| crate::print::spell(w, &d.1)),
+        _ => "?".into(),
+    };
+    let sure = w.who(s) >= By::Decompilation;
+    (sure, format!("{s} is {c}, in memory"))
+}
+
+/// What is known of its own code, of which `raw` are the values before any
+/// rule was at them.
+fn code(w: &Game, f: &Fun, raw: &Fun) -> Code {
+    let blocks = w.blocks[&f.key].blocks.values();
+    let u = crate::frame::uses(raw);
+    let word = |o: &i32| SP.wrapping_add_signed(*o) & !3;
+    let loads: BTreeSet<u32> = u.loads.iter().map(word).collect();
+    Code {
+        own: blocks.map(|b| (b.key & !1, b.end)).collect(),
+        deep: u.deep.min(SP - LOW - 0x100),
+        words: u.stores.iter().map(word).chain(loads.clone()).collect(),
+        loads,
+        direct: u.at,
+        parts: parts(w, f.key),
+        turns: turns(w, f.key),
+        // As decoded: one a rule loses is missed.
+        waits: (crate::waits::all(raw))
+            .filter(|w| w.0 != Wait::Left)
+            .map(|(w, at)| (at, w))
+            .collect(),
+    }
+}
+
+/// The code of `k` from one branch to the next, in the blocks that can go on
+/// to code, or leave.
+fn parts(w: &Game, k: u32) -> BTreeMap<u32, u32> {
+    let blocks = &w.blocks[&k].blocks;
+    let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for (&b, gb) in blocks {
+        let all = exits(w.ctx, gb);
+        let on = |e: &ExitInfo| match e.plan {
+            Plan::Static(t) | Plan::Rekey(t) => Some(t),
+            _ => None,
+        };
+        // Where a block does more than go on, it is real by that alone.
+        if let Some(ts) = all.iter().map(on).collect::<Option<Vec<u32>>>() {
+            next.insert(b, ts);
+        }
+    }
+    let mut real: BTreeSet<u32> = blocks.keys().copied().collect();
+    loop {
+        let n = real.len();
+        let known = |t: &u32| real.contains(t) || !blocks.contains_key(t) && w.sigs.contains_key(t);
+        let dead = next.iter().filter(|(_, ts)| !ts.iter().any(known));
+        let dead: Vec<u32> = dead.map(|(&b, _)| b).collect();
+        real.retain(|b| !dead.contains(b));
+        if real.len() == n {
+            break;
+        }
+    }
+    let mut parts = BTreeMap::new();
+    for b in real {
+        let (gb, size) = (&blocks[&b], if b & 1 != 0 { 2 } else { 4 });
+        let (mut from, end) = (b & !1, gb.end);
+        for to in exits(w.ctx, gb).iter().map(|e| e.at + size) {
+            if (from + 1..end).contains(&to) {
+                parts.insert(from, to);
+                from = to;
+            }
+        }
+        parts.insert(from, end);
+    }
+    parts
+}
+
+fn turns(w: &Game, k: u32) -> BTreeMap<u32, Turn> {
+    let all = w.blocks[&k].blocks.values().flat_map(|b| &b.insns);
+    all.filter_map(|(at, i)| match i {
+        Instr::Block { load: true, .. } => Some((at & !1, Turn::Below)),
+        Instr::Load { size, .. } if *size == MemSize::SignedHalf => Some((at & !1, Turn::Byte)),
+        _ => None,
+    })
+    .collect()
+}
+
+fn say(t: Trust, w: &Game) -> String {
+    let is = |s: Spot| {
+        let t = w.facts.ty(&s).map_or("?", |t| &t.c);
+        format!("{s} is {t}")
+    };
+    match t {
+        Trust::Param(k, n) => is(Spot::Param(k, n)),
+        Trust::Returns(k) => is(Spot::Returns(k)),
+        Trust::Nothing(k) => match w.returns(k) {
+            Some(_) => format!("{}, which is no number in r0", is(Spot::Returns(k))),
+            None => format!("function 0x{k:08x} returns nothing"),
+        },
+        Trust::Takes(k) => {
+            let n = [k, k | 1].iter().find_map(|k| w.sigs.get(k));
+            let n = n.map_or(0, |s| s.params.len());
+            format!("function 0x{k:08x} takes {n}")
+        }
+        Trust::Passes(at) => match w.facts.passes(at) {
+            Some(n) => {
+                // As it is written: by the first half of a Thumb `bl`.
+                let at = w.facts.calls().find(|&a| a == at || a == at - 2);
+                format!("call.0x{:08x} passes {n}", at.unwrap_or(0))
+            }
+            None => format!("the call at 0x{at:08x} passes what others to its field do"),
+        },
+    }
+}
+
+/// Who says so.
+fn by(t: Trust, w: &Game) -> By {
+    let said = |s: Spot| w.facts.said(&s).map_or(By::Rule, |t| t.by);
+    match t {
+        Trust::Param(k, n) => said(Spot::Param(k, n)),
+        Trust::Returns(k) => said(Spot::Returns(k)),
+        Trust::Nothing(_) => By::Rule,
+        Trust::Takes(k) => w.facts.takes_by(k).unwrap_or(By::Rule),
+        Trust::Passes(at) => w.facts.passes_by(at).unwrap_or(By::Rule),
+    }
+}
+
+/// What is written that bears on `f`.
+fn bearing(w: &Game, f: &Fun) -> BTreeSet<Trust> {
+    let mut out = BTreeSet::new();
+    let written = |s: &Spot| w.facts.said(s).is_some_and(|t| t.by.written());
+    for k in named(f).chain([f.key]) {
+        let Some(sig) = w.sigs.get(&k) else { continue };
+        let a = k & !1;
+        for n in 0..sig.params.len() {
+            let at = Spot::Param(a, n);
+            let borne = k == f.key && w.borne.contains(&(k, n));
+            if !borne && written(&at) && typed(w, w.param(k, n)).is_some_and(|t| bits_of(&t) != !0)
+            {
+                out.insert(Trust::Param(a, n));
+            }
+        }
+        let t = typed(w, w.returns(k)).filter(|_| written(&Spot::Returns(a)));
+        let t = t.as_ref();
+        if t.is_some_and(|t| t.is_void() || bits_of(t) != !0) {
+            out.insert(Trust::Returns(a));
+        }
+        if k == f.key && sig.ret == 0 && !t.is_some_and(Typed::is_void) {
+            out.insert(Trust::Nothing(a));
+        }
+        if sig.given {
+            out.insert(Trust::Takes(a));
+        }
+    }
+    for (at, _) in by_pointer(f) {
+        if w.facts.passes(at).is_some() || !w.slots.is_empty() {
+            out.insert(Trust::Passes(at));
+        }
+    }
+    out
+}
+
+/// Who calls those of `ks` whose arguments are taken to be what all callers
+/// pass ([`Game::borne`]), and where.
+pub fn givers(g: &Game, ks: &[u32]) -> BTreeMap<u32, Vec<(u32, u32)>> {
+    let of: BTreeSet<u32> = g.borne.iter().map(|b| b.0).collect();
+    let of: BTreeSet<u32> = ks.iter().copied().filter(|k| of.contains(k)).collect();
+    let mut out: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+    for f in g.values.values().flatten().filter(|_| !of.is_empty()) {
+        for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
+            if let (Op::Call(To::Fn(k), _), Some(&at)) = (&f.ops[e], f.at.get(&e))
+                && of.contains(k)
+                && f.key != *k
+            {
+                out.entry(*k).or_default().push((f.key, at));
+            }
+        }
+    }
+    out
+}
+
+/// Those of each of `ks`.
+pub fn others(g: &Game, ks: &[u32]) -> BTreeMap<u32, Others> {
+    let mut from = givers(g, ks);
+    let of = |&k: &u32| {
+        let f = crate::lift::values(g, k);
+        let calls = f.map_or(vec![], |f| named(f).filter(|c| *c != k).collect());
+        let from = from.remove(&k).unwrap_or_default();
+        (k, Others { calls, from })
+    };
+    ks.iter().map(of).collect()
+}
+
+/// Checks functions beside the interpreter, `runs` inputs each, from the
+/// memory in `base`. Those they call are checked too, if `ks` hasn't them,
+/// for [`Verdict::rests`]: all of a game's functions cost no more for it.
+/// It computes all of it; [`crate::verdicts::all`] keeps what it can.
+pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(u32, Said)> {
+    let others = others(g, ks);
+    let mut todo: BTreeSet<u32> = ks.iter().copied().collect();
+    todo.extend(others.values().flat_map(Others::all));
+    let todo: Vec<u32> = todo.into_iter().collect();
+    let said = each(g, &todo, level, runs, base);
+    let said = todo.into_iter().zip(said).collect();
+    (ks.iter().map(|&k| (k, told(k, &others[&k], &said)))).collect()
+}
+
+/// Checks each of `ks`, whatever those it calls are worth.
+pub fn each(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<Said> {
+    let (w, base) = (world(g), std::sync::Mutex::new(base.clone()));
+    let one = |m: &mut Mem, &k: &u32| match at(g, k, level) {
+        Ok(v) => check::one(&w, &v, runs, m),
+        Err(e) => Said::NotConverted(e),
+    };
+    (ks.par_iter())
+        .map_init(|| base.lock().unwrap().clone(), one)
+        .collect()
+}
+
+/// What the check of `k` is given at `level`, or why it isn't converted.
+pub fn at(g: &Game, k: u32, level: Level) -> Result<View, String> {
+    Ok(match level {
+        Level::Values => view(g, crate::lift::values(g, k)?, None),
+        Level::Tree => {
+            let l = crate::lift::lift(g, k)?;
+            view(g, l.values, Some(&l.tree))
+        }
+    })
+}
+
+/// [`check::check`] of one function alone.
+pub fn check(g: &Game, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: Side) -> Verdict {
+    check::check((&world(g), &view(g, f, None)), base, runs, seed, side)
+}
+
+/// The same of its tree.
+pub fn check_tree(
+    g: &Game,
+    (f, p): (&Fun, &Prog),
+    base: &mut Mem,
+    runs: usize,
+    seed: u64,
+    side: Side,
+) -> Verdict {
+    check::check((&world(g), &view(g, f, Some(p))), base, runs, seed, side)
+}

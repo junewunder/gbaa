@@ -10,6 +10,7 @@ use crate::mem::Mem;
 use crate::proto::Proto;
 use crate::value::{Bin, Fun, Op, Par, Sig, Term, To, V, W};
 use crate::whole;
+pub use crate::word::pointer;
 use analysis::discovery::Discovery;
 use armv4t::decode::{Instr, Reg};
 use codegen::func::{Ctx, Func, GBlock, Plan, build_func, exits};
@@ -17,7 +18,7 @@ use codegen::names::{Kind, SourceMap, files_for, sha1_hex};
 use codegen::saves::{Summaries, Summary, summarize};
 use codegen::types::Ty;
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 pub struct Game {
@@ -74,7 +75,12 @@ pub struct Game {
     pub stops: BTreeSet<u32>,
     /// What in the facts files couldn't be read.
     pub wrong: Vec<String>,
+    objects: std::sync::OnceLock<HashMap<Ty, Vec<Object>>>,
 }
+
+/// Objects of a type that the game has: where, how many in a row, and how far
+/// apart.
+pub type Object = (u32, u32, u32);
 
 /// The libgcc routines that divide, by name.
 fn division(name: &str) -> Option<Bin> {
@@ -134,10 +140,36 @@ impl Out {
     }
 }
 
+/// Whether register `n` of r0-r3 (or r12, as 4) comes back as it was, by
+/// every way there is.
+fn kept(s: &Summary, n: usize) -> bool {
+    let e = s.exit[n];
+    s.returns && !s.stopped && e.entry && !e.def && !e.clob
+}
+
+/// The register a function gives its result in: r0, but where code written by
+/// hand leaves that alone, and one caller or more reads another.
+fn result(s: &Summary) -> usize {
+    let read = |&n: &usize| {
+        let e = s.exit[n];
+        e.def && !e.clob && s.read_after >> n & 1 != 0 && s.read_by.contains_key(&(n as u8))
+    };
+    let other = (2..4).rev().find(read);
+    other.filter(|_| kept(s, 0)).unwrap_or(0)
+}
+
+/// Whether someone reads a function's result.
+fn read(s: &Summary) -> bool {
+    result(s) > 0 || s.results & 1 != 0
+}
+
 /// How many words a function can give back, by its code: those it leaves in
 /// r0 and, if somebody reads it, r1.
 fn leaves(s: &Summary, out: Out) -> u8 {
     let read = s.results as u8 & 1;
+    if result(s) > 0 {
+        return 1;
+    }
     if s.lr_left & 1 != 0 || out == Out::OverR0 {
         0
     } else if s.results & s.defines() & 2 != 0 && (read != 0 || s.read_by.contains_key(&1)) {
@@ -199,11 +231,6 @@ fn scratch(f: &Fun) -> bool {
     true
 }
 
-/// Whether `v` can be the address of something in RAM or ROM.
-pub fn pointer(v: u32) -> bool {
-    (0x0200_0000..0x0a00_0000).contains(&v)
-}
-
 fn leak<T>(x: T) -> &'static T {
     Box::leak(Box::new(x))
 }
@@ -234,7 +261,7 @@ impl Game {
         let mut facts = Facts::default();
         let (map, wrong) = doc.meet(&sha, &texts, alone, &mut facts)?;
         let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
-        let disc: &Discovery = leak(analysis::discovery::discover(rom.to_vec()));
+        let disc: &Discovery = leak(codegen::pass_cache::discover(rom, &[]));
         let ctx: &Ctx = leak(Ctx::new(rom, disc).with_library());
         let fs: Vec<Func> = (ctx.entries.par_iter())
             .map(|&e| build_func(ctx, e))
@@ -269,6 +296,7 @@ impl Game {
             quiet: BTreeSet::new(),
             stops: BTreeSet::new(),
             wrong,
+            objects: Default::default(),
         };
         if let Some(at) = crate::waits::no_loop(&g) {
             return Err(format!("spins.toml: no branch goes back at {at:#010x}"));
@@ -457,11 +485,12 @@ impl Game {
         }
     }
 
-    /// The argument registers `k` makes something of. One that gives back r0
-    /// where a path left it alone gives back its argument.
+    /// The argument registers `k` makes something of. One that gives back a
+    /// register where a path left it alone gives back its argument.
     fn reads(&self, k: u32, s: &Summary) -> u8 {
-        let as_it_came = s.exit[0].entry && s.exit[0].def && self.gives(k, s) > 0;
-        s.params & 15 | as_it_came as u8
+        let r = result(s);
+        let as_it_came = s.exit[r].entry && s.exit[r].def && self.gives(k, s) > 0;
+        s.params & 15 | (as_it_came as u8) << r
     }
 
     /// How many words `k` gives back, where nobody says.
@@ -474,10 +503,25 @@ impl Game {
         n
     }
 
+    /// The register `k` gives its result in, if it gives one.
+    pub fn result(&self, k: u32) -> usize {
+        self.sums.get(k).map_or(0, result)
+    }
+
+    /// The registers of r0-r3 and r12 that are as they were after a call of
+    /// `k`. Only code written by hand knows of them ([`Fun::by_hand`]).
+    pub fn kept(&self, k: u32) -> Vec<usize> {
+        let Some(s) = self.sums.get(k) else {
+            return vec![];
+        };
+        let all = [0, 1, 2, 3, 12].into_iter().enumerate();
+        all.filter(|x| kept(s, x.0)).map(|x| x.1).collect()
+    }
+
     /// Whether everything that calls `k` calls it by name, and reads no
     /// result.
     pub fn unread(&self, k: u32) -> bool {
-        let read = self.sums.get(k).is_none_or(|s| s.results & 1 != 0);
+        let read = self.sums.get(k).is_none_or(read);
         // The console starts the game at its first word, and reads nothing.
         let start = k == 0x0800_0000;
         start || !read && self.called.contains(&k) && !self.held.contains(&k)
@@ -487,13 +531,13 @@ impl Game {
     /// only what was there for another use.
     fn no_scratch(&mut self) {
         let shown = |k: u32| {
-            let read = self.sums.get(k).is_none_or(|s| s.results & 1 != 0);
+            let read = self.sums.get(k).is_none_or(read);
             read || Out::of(&self.blocks[&k]) == Out::PastR0
         };
         let none: Vec<u32> = (self.sigs.par_iter())
             .filter(|(k, s)| s.ret == 1 && !s.given && !shown(**k))
             .filter(|(k, _)| !self.facts.settled(&Spot::Returns(**k & !1)))
-            .filter(|(k, _)| crate::build::build(self, **k).is_ok_and(|f| scratch(&f)))
+            .filter(|(k, _)| crate::build::build(self, **k, false).is_ok_and(|f| scratch(&f)))
             .map(|(k, _)| *k)
             .collect();
         for k in none {
@@ -535,7 +579,7 @@ impl Game {
                 let (a, b) = (r.word() >> (r.word() % 32), r.word() >> (r.word() % 32));
                 let a = if n % 3 == 0 { a.wrapping_neg() } else { a };
                 let b = if n % 5 == 0 { b.wrapping_neg() } else { b }.max(1);
-                let got = crate::arm::callee(&mut mem, k, &[a, b], &mut 400_000);
+                let got = crate::arm::callee(&mut mem, k, &[a, b], 0, &mut 400_000);
                 mem.reset();
                 got.ok().map(|x| x.0) == crate::simp::eval_bin(o, a, b)
             })
@@ -556,7 +600,7 @@ impl Game {
     fn stack_params(&mut self) {
         let found: Vec<(u32, usize)> = (self.blocks.par_iter())
             .filter_map(|(&k, _)| {
-                let f = crate::build::build(self, k).ok()?;
+                let f = crate::build::build(self, k, false).ok()?;
                 let n = crate::frame::incoming(&f);
                 (n > 0).then_some((k, n))
             })
@@ -635,6 +679,17 @@ impl Game {
         self.facts.ty(&Spot::Returns(k & !1))
     }
 
+    /// Who says what is at `s`: of a global without a fact, its declaration
+    /// in the names files.
+    pub fn who(&self, s: &Spot) -> By {
+        let of = self.facts.said(s).filter(|t| t.is.is_some());
+        match (of, s) {
+            (Some(t), _) => t.by,
+            (None, Spot::Global(a)) if self.datum(*a).is_some() => By::Decompilation,
+            _ => By::Width,
+        }
+    }
+
     /// The datum that holds address `c`: where it starts, and its type.
     pub fn datum(&self, c: u32) -> Option<(u32, Ty)> {
         if let Some((a, t)) = self.facts.global_under(c)
@@ -651,6 +706,22 @@ impl Game {
 
     pub fn size(&self, t: &Ty) -> u32 {
         self.map.typed.size(t)
+    }
+
+    /// The globals that are a `t` or several.
+    pub fn objects(&self, t: &Ty) -> &[Object] {
+        let all = self.objects.get_or_init(|| {
+            let mut all: HashMap<Ty, Vec<Object>> = HashMap::new();
+            for (a, t) in self.map.typed.globals() {
+                all.entry(t.clone()).or_default().push((a, 1, 0));
+                if let Ty::Array(e, n) = t {
+                    let of = all.entry((**e).clone()).or_default();
+                    of.push((a, *n, self.map.typed.size(e)));
+                }
+            }
+            all
+        });
+        all.get(t).map_or(&[], |v| v)
     }
 
     /// The type of the field at `o` of struct `s`, whose layout says `t`:
