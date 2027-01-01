@@ -634,7 +634,7 @@ impl Pair<'_> {
                 .compare(&self.dir, lift.picture(), self.rom.picture())?;
             self.report.compare_sound(&sound, &rom_sound);
             if let Some(replay) = &mut self.replay {
-                replay.frame(n, keys, lift, &sound);
+                replay.frame(n, keys, [lift, &self.rom], &sound);
             }
         }
         Ok(())
@@ -753,9 +753,10 @@ fn prepare(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// MB one case may take: its hosts' caps, and room for its interpreter.
+/// MB one case may take: its hosts' caps, and room for its interpreter, or
+/// for both with a replay.
 const fn case_mb(hosts: u64) -> u64 {
-    hosts * runner::COMPARE_MB + 128
+    hosts * runner::COMPARE_MB + if hosts > 1 { 256 } else { 128 }
 }
 /// MB left to the rest of the machine.
 const KEPT_MB: u64 = 3 * 1024;
@@ -859,14 +860,18 @@ impl Bench<'_> {
         let save = book::read(&book::data(
             start.save.as_deref().ok_or("expected a cartridge save")?,
         ))?;
-        let pad = game::Pad {
-            sound: Some(Sound::default()),
-            ..game::Pad::default()
+        let boot = || {
+            let pad = game::Pad {
+                sound: Some(Sound::default()),
+                ..game::Pad::default()
+            };
+            let mut g = Box::new(game::Game::new(self.rom, pad));
+            g.set_timing(runtime::Timing::Native);
+            g.spin_list = self.spins;
+            game::insert_save(&mut g, &save);
+            g
         };
-        let mut g = Box::new(game::Game::new(self.rom, pad));
-        g.set_timing(runtime::Timing::Native);
-        g.spin_list = self.spins;
-        game::insert_save(&mut g, &save);
+        let g = boot();
         let log = fs::File::create(dir.join("native.log")).map_err(|e| e.to_string())?;
         let lift = match Runner::lift(&self.bin, &save, Some(log)) {
             Ok(lift) => Some(lift),
@@ -876,7 +881,7 @@ impl Bench<'_> {
             }
         };
         let replay = match &self.replay {
-            Some(bins) => Some(Replay::start(bins, &save, &dir)?),
+            Some(bins) => Some(Replay::start(bins, boot(), &save, &dir)?),
             None => None,
         };
         let mut pair = Pair {

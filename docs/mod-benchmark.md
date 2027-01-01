@@ -235,15 +235,19 @@ uses.
 the same cases on it beside today's lift, and compares all of RAM after
 every frame, with the picture and the sound
 (`crates/play/src/bench/replay.rs`; `gbaa compare-lift --replay out/lift-NEW`
-is the same after a fresh lift of today's). The stack isn't compared.
+is the same after a fresh lift of today's). Left out are the stacks (from
+the lowest address the ROM's run had one at to 0x03007FF0; the words above
+are compared), video memory, whose pictures are compared, and the saves.
 
 C copies bytes that it never set, and the two builds leave different things
 on the stack, so some bytes differ with nothing wrong. The replay proves
-that for each: it builds the new crate a second time with junk in every new
-function's locals, and a byte that differs has to hold that junk there. One
-that doesn't fails the check. The list at the end names the store of each,
-where `mods/emerald/leftovers.toml` has it. Being on that list excuses
-nothing.
+that for each by two more runs: the new crate built with junk in every new
+function's locals, and the ROM in the interpreter with the same junk in what
+each `sub sp` opens. A byte that differs has to hold the same byte of that
+junk in both. Junk in the new build alone is a store it lost, and fails the
+check, also where the byte is today's by chance; so does any other byte that
+differs. The list at the end names the store of each, where
+`mods/emerald/leftovers.toml` has it. Being on that list excuses nothing.
 
 To compare their speed, count instructions (`perf stat -e instructions:u`)
 of each program on the input of one case, as this machine is shared. **A
