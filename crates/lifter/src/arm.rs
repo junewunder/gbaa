@@ -87,7 +87,9 @@ impl Code {
             loads,
             direct: u.at,
             parts: parts(w, f.key),
-            waits: (crate::waits::all(f).filter(|w| w.0 != Wait::Left))
+            // As decoded: one a rule loses is missed.
+            waits: (crate::waits::all(raw))
+                .filter(|w| w.0 != Wait::Left)
                 .map(|(w, at)| (at, w))
                 .collect(),
         }

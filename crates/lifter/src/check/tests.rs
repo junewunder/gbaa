@@ -917,3 +917,21 @@ fn what_a_callee_can_get_at() {
         assert_eq!(crate::frame::within(&g, k, 0, 8), far);
     }
 }
+
+/// A wait that is lost before there are values to compare is one the code
+/// still has.
+#[test]
+fn a_wait_lost_early_is_caught() {
+    // back: ldr r1, [r0]; cmp r1, #0; beq back; bx lr
+    let looks = code(&[0x6801, 0x2900, 0xd0fc, 0x4770]);
+    let (g, k) = cartridge(&[main(), looks]);
+    let mut f = values(&g, k[1]);
+    agrees(&g, &f);
+    let is = |f: &Fun, e: usize| matches!(f.ops[e], Op::Call(To::Wait(..), _));
+    for b in 0..f.blocks.len() {
+        let mut effs = std::mem::take(&mut f.blocks[b].effs);
+        effs.retain(|&e| !is(&f, e));
+        f.blocks[b].effs = effs;
+    }
+    caught(&g, &f, "wait");
+}

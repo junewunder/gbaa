@@ -29,7 +29,7 @@
 use crate::facts::{By, Func, Spot, Type};
 use crate::game::{Game, pointer};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
-use crate::mem::{Mem, STACK, stack};
+use crate::mem::{Mem, STACK};
 use crate::steer::{Leaf, Path, Way};
 use crate::value::{Fun, Op, Term, To, V, W, Wait};
 use codegen::types::Ty;
@@ -93,6 +93,8 @@ pub enum Bad {
 
 pub const BIOS: u32 = 0x1000_0000;
 pub const SP: u32 = STACK.0 + 0x7000;
+/// How far above it a run's stack goes: what its caller passed there.
+pub const UP: u32 = STACK.1 - (SP - STACK.0);
 /// Where callees run for real have theirs: below any frame.
 pub const LOW: u32 = STACK.0 + 0x4000;
 pub const STEPS: usize = 60_000;
@@ -125,6 +127,9 @@ pub struct Checker<'a> {
     /// The words it gives back, by its code or by us, whichever is more.
     pub ret: u8,
     trust: BTreeSet<Trust>,
+    /// Where its frame is ([`SP`], but for [`crate::text`]) and how far down
+    /// that stack goes.
+    frame: std::cell::Cell<(u32, u32)>,
 }
 
 /// What a function called by name looks at and gives.
@@ -409,7 +414,26 @@ impl<'a> Checker<'a> {
                 code
             },
             trust: trust.clone(),
+            frame: std::cell::Cell::new((SP, SP - STACK.0)),
         }
+    }
+
+    /// Has the runs of ours from now on have their stack at `sp`, `down`
+    /// bytes of it.
+    pub fn put(&self, sp: u32, down: u32) {
+        self.frame.set((sp, down));
+    }
+    pub fn sp(&self) -> u32 {
+        self.frame.get().0
+    }
+    /// Whether `a` is on the stack of such a run.
+    pub fn stack(&self, a: u32) -> bool {
+        let (sp, down) = self.frame.get();
+        a.wrapping_sub(sp - down) < down + UP
+    }
+    /// Where `a` would be if its stack were at [`SP`].
+    fn home(&self, a: u32) -> u32 {
+        a.wrapping_sub(self.sp()).wrapping_add(SP)
     }
 
     /// The function at `to`, if `f` calls it by name.
@@ -454,7 +478,7 @@ impl<'a> Checker<'a> {
     }
 
     pub fn in_obj(&self, a: u32) -> bool {
-        self.objs.iter().any(|o| o.contains(&a))
+        self.objs.iter().any(|o| o.contains(&self.home(a)))
     }
 
     /// The start state in `mem`, and no calls yet.
@@ -462,12 +486,12 @@ impl<'a> Checker<'a> {
         mem.salt = i.seed as u32;
         let mut r = Rng(i.junk);
         for k in 1..=self.arm.deep.div_ceil(4) {
-            mem.store(W::W, SP - 4 * k, r.word());
+            mem.store(W::W, self.sp() - 4 * k, r.word());
         }
         for &(a, w, v) in &i.pokes {
             mem.store(w, a, v);
         }
-        let above = |n: usize| SP + 4 * (n as u32 - 4);
+        let above = |n: usize| self.sp() + 4 * (n as u32 - 4);
         let params = self.params(i);
         for (n, &p) in params.iter().enumerate().skip(4) {
             mem.store(W::W, above(n), p);
@@ -512,7 +536,7 @@ impl<'a> Checker<'a> {
 
     /// The end of a run, here: the frame is nobody's any more.
     pub fn end(&self, mem: &Mem, t: &Trace, back: bool, ret: Vec<u32>) -> End {
-        let mem = mem.written(t.from, |a| !stack(a));
+        let mem = mem.written(t.from, |a| !self.stack(a));
         End { back, ret, mem }
     }
 
@@ -553,7 +577,7 @@ impl<'a> Checker<'a> {
         t.events.push(Event {
             to,
             args: args.clone(),
-            mem: mem.written(t.from, |a| !stack(a) || self.in_obj(a)),
+            mem: mem.written(t.from, |a| !self.stack(a) || self.in_obj(a)),
             arm: Seen::default(),
         });
         t.from = mem.undo.len();
@@ -649,15 +673,15 @@ impl<'a> Checker<'a> {
         };
         for (k, (&bits, &a)) in c.bits.iter().zip(args).enumerate() {
             let mut r = Rng(seed ^ (k as u64 + 1) << 40);
-            let ram = stack(a) || (0x0200_0000..0x0400_0000).contains(&a);
+            let ram = self.stack(a) || (0x0200_0000..0x0400_0000).contains(&a);
             if bits == 0 || !ram || r.word() & 1 == 0 {
                 continue;
             }
             let n = match self.w.param(to, k).and_then(Type::to) {
                 Some(t) => self.w.size(t).min(64),
                 // What is at a local's address is the callee's to change.
-                None => match self.objs.iter().find(|o| o.contains(&a)) {
-                    Some(o) => o.end - a,
+                None => match self.objs.iter().find(|o| o.contains(&self.home(a))) {
+                    Some(o) => o.end - self.home(a),
                     None => continue,
                 },
             };
@@ -756,7 +780,7 @@ impl Values<'_> {
         let x = match &f.ops[v] {
             Op::Const(c) => *c,
             Op::Param(n) => self.i.params.get(*n).copied().unwrap_or(0),
-            Op::Sp(o) => SP.wrapping_add(*o as u32),
+            Op::Sp(o) => self.c.sp().wrapping_add(*o as u32),
             Op::Undef(_) => JUNK,
             Op::Copy(a) => g(*a)?,
             Op::Not(a) => !g(*a)?,

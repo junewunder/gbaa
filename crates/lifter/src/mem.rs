@@ -13,6 +13,21 @@ pub fn stack(a: u32) -> bool {
     a.wrapping_sub(STACK.0) < STACK.1
 }
 
+/// The address the machine has what is at `a` at: RAM and video memory are
+/// there again and again.
+pub fn real(a: u32) -> u32 {
+    let o = a & 0x00ff_ffff;
+    let o = match a >> 24 {
+        2 => o & 0x3_ffff,
+        3 => o & 0x7fff,
+        5 | 7 => o & 0x3ff,
+        6 if o & 0x1_8000 == 0x1_8000 => o & 0x1_7fff,
+        6 => o & 0x1_ffff,
+        _ => o,
+    };
+    a & 0xff00_0000 | o
+}
+
 /// The regions held as arrays: start, size.
 pub const REGIONS: [(u32, u32); 7] = [
     STACK,
@@ -55,6 +70,9 @@ pub struct Mem {
     /// Words nobody is to use while there are any, and whether someone did.
     pub shut: BTreeSet<u32>,
     pub touched: bool,
+    /// Whether a run of the tree went from one thing to elsewhere than where
+    /// the machine has it from there: an index past what it goes into.
+    pub astray: bool,
     /// Loads and bytes stored so far, over all runs, with what else costs
     /// as much as one, and how many of them there may be: what a function's
     /// check costs, whatever the clock says.
@@ -73,11 +91,13 @@ impl Mem {
             salt: 0,
             shut: BTreeSet::new(),
             touched: false,
+            astray: false,
             work: 0,
             most: u64::MAX,
         }
     }
     fn at(a: u32) -> Option<(usize, usize)> {
+        let a = real(a);
         let i = (a >> 24).checked_sub(1)? as usize;
         if i >= REGIONS.len() {
             return None;
@@ -99,6 +119,7 @@ impl Mem {
         })
     }
     pub fn put(&mut self, a: u32, v: u8) {
+        let a = real(a);
         let old = self.get(a);
         if (0x0800_0000..0x0a00_0000).contains(&a) {
             return;

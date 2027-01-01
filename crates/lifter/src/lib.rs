@@ -76,6 +76,7 @@ pub mod steer;
 pub mod stuck;
 #[cfg(test)]
 mod tests;
+pub mod text;
 pub mod tree;
 pub mod value;
 pub mod verdicts;

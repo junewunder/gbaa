@@ -7,6 +7,7 @@
 //! gbaa-read crate ROM [NAME..] --out DIR [--facts DIR]
 //! gbaa-read bridge ROM [NAME..] --forms FILE --out DIR [--facts DIR]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
+//! gbaa-read text ROM [NAME..] --out FILE [--facts DIR] [--runs N]
 //! gbaa-read faults ROM [NAME..] [--facts DIR] [--runs N] [--count N]
 //! ```
 //!
@@ -40,6 +41,12 @@
 //! says what they name (`whole.rs`), and lists what they call that isn't in
 //! it. It is the game's code: keep it in `out/`.
 //!
+//! `text` has the compiler build what `crate` writes and runs each function of
+//! it beside the tree that `check` holds to the ARM code, on the same inputs
+//! (`text.rs`). FILE gets a line a function: its address, and `same`,
+//! `differs: why` or `unseen: why`. The crates it builds are in
+//! `out/text/`.
+//!
 //! `forms` checks functions and writes which of them a build can take from
 //! here, a line each, and why the rest stay in today's form (`forms.rs`).
 //!
@@ -67,8 +74,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str =
-    "gbaa-read facts|print|near|stuck|check|faults|forms|crate|bridge ROM [NAME..] [--facts DIR]";
+const USAGE: &str = "gbaa-read facts|print|near|stuck|check|text|faults|forms|crate|bridge ROM [NAME..] [--facts DIR]";
 
 struct Args {
     words: Vec<String>,
@@ -370,6 +376,41 @@ fn forms(g: &Game, ks: &[u32], runs: usize, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The print itself: whether none of it differs from its trees.
+fn check_text(mut g: Game, ks: &[u32], a: &Args, rom: &Path, to: &Path) -> Result<bool, String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sha = sha1_hex(g.rom);
+    let dir = root.join("out/text").join(&sha[..8]);
+    lifter::text::make(&mut g, ks, &dir)?;
+    let names: BTreeMap<String, String> = (ks.iter())
+        .map(|&k| (format!("{:#010x}", k & !1), name(&g, k)))
+        .collect();
+    // The program has one of its own.
+    drop(g);
+    let mut cargo = std::process::Command::new(root.join("scripts/build-lock"));
+    cargo.arg("cargo");
+    let asked = lifter::text::Asked {
+        rom,
+        names: &a.names,
+        facts: a.facts.as_deref(),
+        runs: a.runs,
+        to,
+    };
+    lifter::text::run(&dir, cargo, "release", &asked)?;
+    let said = std::fs::read_to_string(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let mut n: BTreeMap<&str, usize> = BTreeMap::new();
+    for l in said.lines() {
+        let (k, v) = l.split_once(' ').unwrap_or((l, ""));
+        let how = v.split([' ', ':']).next().unwrap_or("");
+        *n.entry(how).or_default() += 1;
+        if how == "differs" {
+            println!("{k} {}: {v}", names.get(k).map_or("", |n| n));
+        }
+    }
+    println!("{} functions printed: {n:?}", said.lines().count());
+    Ok(!n.contains_key("differs"))
+}
+
 /// How many faults of each kind the check lets pass.
 fn faults(g: &Game, ks: &[u32], a: &Args) {
     let rs = faults::all(g, ks, a.count, a.runs, &Mem::new(g.rom));
@@ -458,6 +499,11 @@ fn run() -> Result<bool, String> {
             let to = a.out.as_ref().ok_or("forms: no --out FILE")?;
             forms(&g, &every(), a.runs, to)?;
             true
+        }
+        ("text", _) => {
+            let to = a.out.as_ref().ok_or("text: no --out FILE")?;
+            let ks = every();
+            check_text(g, &ks, &a, path, to)?
         }
         ("faults", _) => {
             faults(&g, &every(), &a);
