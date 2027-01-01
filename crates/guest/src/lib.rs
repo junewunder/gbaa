@@ -36,7 +36,8 @@ pub trait Console: Sized {
     /// The same to write, which may be for nothing.
     fn far_mut(&mut self, a: u32, n: usize) -> *mut u8;
     /// The CPU's loads and stores of 1, 2 or 4 bytes, outside work RAM or
-    /// off their alignment.
+    /// off their alignment. Two bytes loaded from an odd address come in all
+    /// four of a register, which isn't what this is asked for: it panics.
     fn load(&mut self, a: u32, n: u32) -> u32;
     fn store(&mut self, a: u32, n: u32, x: u32);
     /// The lowest address of the game's stack in use.
@@ -175,13 +176,23 @@ impl<T: Copy> Ptr<T> {
     }
 }
 
+/// `a`, which a reference to a `T` can be to.
+fn lies<T>(a: u32) -> u32 {
+    let n = align_of::<T>();
+    assert!(
+        (a as usize).is_multiple_of(n),
+        "{a:#010x} is no multiple of {n}"
+    );
+    a
+}
+
 /// What `g[p]` is: see [`game!`].
 #[inline]
 pub fn index<T, G: Console>(g: &G, p: Ptr<T>) -> *const T {
     match in_ram::<T>(p.0) {
         // SAFETY: `in_ram`.
         Some(o) => unsafe { g.ram().0.as_ptr().add(o).cast() },
-        None => g.far(p.0, size_of::<T>()).cast(),
+        None => g.far(lies::<T>(p.0), size_of::<T>()).cast(),
     }
 }
 #[inline]
@@ -189,7 +200,7 @@ pub fn index_mut<T, G: Console>(g: &mut G, p: Ptr<T>) -> *mut T {
     match in_ram::<T>(p.0) {
         // SAFETY: `in_ram`.
         Some(o) => unsafe { g.ram_mut().0.as_mut_ptr().add(o).cast() },
-        None => g.far_mut(p.0, size_of::<T>()).cast(),
+        None => g.far_mut(lies::<T>(p.0), size_of::<T>()).cast(),
     }
 }
 

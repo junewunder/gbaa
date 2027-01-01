@@ -79,31 +79,17 @@ fn even(n: u32) -> u32 {
 }
 
 impl Prog {
-    /// What the address of a place is surely a multiple of: as its type says, or
-    /// where none does, as its steps in bytes do.
+    /// What the address of a place is surely a multiple of: as its type says,
+    /// or where none does, as its steps in bytes do.
     fn sure(&self, g: &Game, p: &Place) -> u32 {
-        let Root::Raw(x) = &p.root else {
-            return match (&p.root, &p.steps[..]) {
-                (Root::Global(a), []) => even(*a),
-                // The stack is a whole number of words.
-                (Root::Local(i), []) => even(self.objs[*i].1 as u32),
-                _ => align(g, &p.ty),
-            };
-        };
-        let steps = p.steps.iter().map(|s| match s {
-            Step::Field(_, o) => even(*o),
-            Step::Off(o) => even(*o as u32),
-            Step::Idx(x, n) | Step::At(x, n) => match x.k {
-                K::Int(c) => even(c.wrapping_mul(*n)),
-                _ => even(*n),
-            },
-        });
-        steps.fold(self.sure_at(g, x), u32::min)
-    }
-
-    /// Whether a pointer to something is stepped along in parts of it.
-    fn strays(&self, g: &Game, x: &X) -> bool {
-        matches!(&x.t, T::Ptr(t) if stepped(x, &self.even) < align(g, t))
+        match &p.root {
+            Root::Raw(x) => self.along(p, self.sure_at(g, x)),
+            Root::Ptr(x) => align(g, &p.ty).min(self.along(p, self.stepped(x))),
+            Root::Global(a) if p.steps.is_empty() => even(*a),
+            // The stack is a whole number of words.
+            Root::Local(i) if p.steps.is_empty() => even(self.objs[*i].1 as u32),
+            _ => align(g, &p.ty),
+        }
     }
 
     fn sure_at(&self, g: &Game, x: &X) -> u32 {
@@ -111,9 +97,16 @@ impl Prog {
             (K::Int(a), _) => even(*a),
             (K::Addr(p), _) => self.sure(g, p),
             (K::Cast(x), _) => self.sure_at(g, x),
-            (_, T::Ptr(t)) => align(g, t).min(stepped(x, &self.even)),
+            (_, T::Ptr(t)) => align(g, t).min(self.stepped(x)),
             _ => 1,
         }
+    }
+
+    /// Whether a place is in what a pointer that is stepped along in parts
+    /// of it points at.
+    pub fn strays(&self, g: &Game, p: &Place) -> bool {
+        let Root::Ptr(x) = &p.root else { return false };
+        matches!(&x.t, T::Ptr(t) if self.stepped(x) < align(g, t))
     }
 
     pub fn way(&self, g: &Game, p: &Place) -> Way {
@@ -125,7 +118,7 @@ impl Prog {
             Root::Global(_) => Way::Any,
             // Off its alignment it is as the CPU has it, which no reference is.
             Root::Raw(_) if self.sure(g, p) < align(g, &p.ty) => Way::Any,
-            Root::Ptr(x) if p.bits.is_none() && self.strays(g, x) => Way::Any,
+            Root::Ptr(_) if self.strays(g, p) => Way::Any,
             Root::Ptr(x) | Root::Raw(x) if in_ram(x) => Way::Ram,
             Root::Ptr(_) | Root::Raw(_) => Way::Any,
         }
@@ -170,41 +163,49 @@ impl Prog {
     }
 }
 
-/// What a number is surely a multiple of, or a pointer by the steps taken
-/// along it: that it starts where its type says is the program's word.
-/// `even`: the variables'.
-fn stepped(x: &X, even: &[u32]) -> u32 {
-    let of = |x: &X| stepped(x, even);
-    let plain = if x.t.is_int() { 1 } else { 4 };
-    match &x.k {
-        K::Int(c) => self::even(*c),
-        K::Var(v) => even.get(*v).copied().unwrap_or(plain),
-        K::Addr(p) => match &p.root {
-            Root::Raw(b) => {
-                let steps = p.steps.iter().map(|s| match s {
-                    Step::Field(_, o) => self::even(*o),
-                    Step::Off(o) => self::even(*o as u32),
-                    Step::Idx(x, n) | Step::At(x, n) => (of(x) * self::even(*n)).min(4),
-                });
-                steps.fold(of(b), u32::min)
+impl Prog {
+    /// What a number is surely a multiple of, or a pointer by the steps taken
+    /// along it: that it starts where its type says is the program's word.
+    fn stepped(&self, x: &X) -> u32 {
+        let of = |x: &X| self.stepped(x);
+        let plain = if x.t.is_int() { 1 } else { 4 };
+        match &x.k {
+            K::Int(c) => even(*c),
+            K::Var(v) => self.even.get(*v).copied().unwrap_or(plain),
+            K::Addr(p) => {
+                let from = match &p.root {
+                    Root::Raw(b) | Root::Ptr(b) => of(b),
+                    Root::Global(a) => even(*a),
+                    Root::Local(i) => even(self.objs[*i].1 as u32),
+                };
+                self.along(p, from)
             }
+            K::Cast(y) if !x.t.is_int() && matches!(y.k, K::Read(_) | K::Call(..)) => plain,
+            K::Cast(y) => of(y),
+            K::Bin(Bin::Add | Bin::Sub, a, b) => of(a).min(of(b)),
+            K::Bin(Bin::Mul, a, b) => (of(a) * of(b)).min(4),
+            K::Bin(Bin::Shl, a, b) => match b.k {
+                K::Int(n) => (of(a) << n.min(2)).min(4),
+                _ => of(a),
+            },
+            K::If(_, a, b) => of(a).min(of(b)),
             _ => plain,
-        },
-        K::Cast(y) if !x.t.is_int() && matches!(y.k, K::Read(_) | K::Call(..)) => plain,
-        K::Cast(y) => of(y),
-        K::Bin(Bin::Add | Bin::Sub, a, b) => of(a).min(of(b)),
-        K::Bin(Bin::Mul, a, b) => (of(a) * of(b)).min(4),
-        K::Bin(Bin::Shl, a, b) => match b.k {
-            K::Int(n) => (of(a) << n.min(2)).min(4),
-            _ => of(a),
-        },
-        K::If(_, a, b) => of(a).min(of(b)),
-        _ => plain,
+        }
+    }
+
+    /// The same of a place, `from` being that of what it starts from.
+    fn along(&self, p: &Place, from: u32) -> u32 {
+        let steps = p.steps.iter().map(|s| match s {
+            Step::Field(_, o) => even(*o),
+            Step::Off(o) => even(*o as u32),
+            Step::Idx(x, n) | Step::At(x, n) => (self.stepped(x) * even(*n)).min(4),
+        });
+        steps.fold(from, u32::min)
     }
 }
 
-/// [`Prog::even`].
-pub fn evens(p: &Prog) -> Vec<u32> {
+/// Finds [`Prog::even`].
+pub fn evens(p: &mut Prog) {
     fn sets(s: &[S], f: &mut dyn FnMut(Var, Option<&X>)) {
         for s in s {
             match s {
@@ -230,15 +231,14 @@ pub fn evens(p: &Prog) -> Vec<u32> {
         true => 1,
         false => 4,
     };
-    let mut even: Vec<u32> = p.vars.iter().map(first).collect();
+    p.even = p.vars.iter().map(first).collect();
     loop {
-        let was = even.clone();
+        let mut next = p.even.clone();
         sets(&p.body, &mut |v, x| {
-            let n = x.map_or(1, |x| stepped(x, &even));
-            even[v] = even[v].min(n);
+            next[v] = next[v].min(x.map_or(1, |x| p.stepped(x)));
         });
-        if even == was {
-            return even;
+        if std::mem::replace(&mut p.even, next.clone()) == next {
+            return;
         }
     }
 }

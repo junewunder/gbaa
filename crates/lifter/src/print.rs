@@ -1046,10 +1046,34 @@ impl<'a> Printer<'a> {
         let s = match (self.p.way(self.w, p), &p.bits) {
             (Way::Any, None) => format!("{}.load(g)", self.pointer(p)),
             (_, None) => self.place(p),
+            (Way::Any, Some((_, lo, n))) if self.p.strays(self.w, p) => {
+                let got = format!("bits({}.load(g), {lo}, {n})", self.unit(p));
+                match n {
+                    1 => format!("({got} != 0)"),
+                    2..=8 => format!("({got} as u8)"),
+                    9..=16 => format!("({got} as u16)"),
+                    _ => got,
+                }
+            }
             (_, Some(_)) => format!("{}()", self.place(p)),
         };
         let u = if s.starts_with('*') { 11 } else { 12 };
         (s, u)
+    }
+
+    /// The pointer to the number that a bitfield is in, where no struct is.
+    fn unit(&self, p: &Place) -> String {
+        let (Root::Ptr(x), [Step::Field(_, o)]) = (&p.root, &p.steps[..]) else {
+            let what = "a bitfield further in than a pointer that strays";
+            self.faults.borrow_mut().insert(what.into());
+            return self.place(p);
+        };
+        format!(
+            "{}.{}({})",
+            self.base(p, x),
+            self.ty(&p.ty),
+            bytes(*o as i32)
+        )
     }
 
     /// Sets a place to `x`.
@@ -1060,6 +1084,17 @@ impl<'a> Printer<'a> {
         };
         if matches!(self.p.way(self.w, p), Way::Any | Way::Rom) && p.bits.is_none() {
             return format!("{}.store({}, g);", self.pointer(p), named());
+        }
+        if let Some((_, lo, n)) = &p.bits
+            && self.p.strays(self.w, p)
+        {
+            if self.p.use_of(self.w, x).holds {
+                let what = "a bitfield off its alignment is set to what a call gives";
+                self.faults.borrow_mut().insert(what.into());
+            }
+            let (to, t) = (self.unit(p), self.ty(&p.ty));
+            let all = format!("with_bits({to}.load(g), {lo}, {n}, {})", named());
+            return format!("{to}.store({all} as {t}, g);");
         }
         let l = self.place(p);
         match &p.bits {

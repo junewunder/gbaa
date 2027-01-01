@@ -1763,7 +1763,7 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
         l.origins.sort_by_key(|o| (o.join, *o));
     }
     crate::shape::finish(&mut p);
-    p.even = crate::reach::evens(&p);
+    crate::reach::evens(&mut p);
     p.lent = crate::reach::lent(&p.body, p.objs.len());
     for &i in &p.lent {
         p.frame = p.frame.max(p.objs[i].1.unsigned_abs());
