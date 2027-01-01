@@ -69,3 +69,4 @@ pub mod stuck;
 mod tests;
 pub mod tree;
 pub mod value;
+pub mod verdicts;

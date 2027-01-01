@@ -16,7 +16,9 @@
 //! `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
 //! it. Both keep the printed game in `$GBAA_DATA/cache/read`, so only the
-//! first to ask after an edit waits (about 15 seconds). `stuck` lists the things whose type
+//! first to ask after an edit waits (about 15 seconds, and a minute more where
+//! the edit touches most functions, or this program is new). On top of each
+//! function is what `check` says of it. `stuck` lists the things whose type
 //! would clear most, each with what is read and written through it. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
 //! agrees if a fact its code doesn't show is right (and which), differs, had no run that could be compared, or wasn't converted. A name
@@ -40,7 +42,7 @@ use lifter::{
     book::{Book, Page},
     faults,
     mem::Mem,
-    stuck,
+    stuck, verdicts,
 };
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -142,6 +144,7 @@ fn facts(g: &Game) -> bool {
 fn book(rom: &Path, a: &Args) -> Result<Book, String> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let mut all = read(&std::env::current_exe().map_err(|e| e.to_string())?)?;
+    let program = sha1_hex(&all);
     let bytes = read(rom)?;
     let sha = sha1_hex(&bytes);
     let mut files = files_for(&a.names, &sha).map_err(|e| e.to_string())?;
@@ -160,7 +163,13 @@ fn book(rom: &Path, a: &Args) -> Result<Book, String> {
     }
     let key = format!("{sha}-{}", sha1_hex(&all));
     Book::kept(&a.data.join("cache/read"), &key, || {
-        Ok(Book::print(&game(rom, a)?))
+        let g = game(rom, a)?;
+        let mut b = Book::print(&g);
+        let t = std::time::Instant::now();
+        let dir = a.data.join("cache/verdicts");
+        verdicts::head(&g, &mut b, &dir, &format!("{sha}-{program}"));
+        eprintln!("checked what changed in {:.1?}", t.elapsed());
+        Ok(b)
     })
 }
 
