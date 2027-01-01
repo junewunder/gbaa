@@ -1,0 +1,510 @@
+//! The stack: saved registers, spills and arguments become values; what
+//! has its address taken stays, as an object of its own.
+
+use crate::build::Joins;
+use crate::facts::Home;
+use crate::game::Game;
+use crate::simp::Rules;
+use crate::value::{Fun, Obj, Op, Term, To, V, W};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// How many words above its entry sp a function reads.
+pub fn incoming(f: &Fun) -> usize {
+    let mut n = 0;
+    for b in f.live_blocks() {
+        for &e in &f.blocks[b].effs {
+            if let Op::Load(_, a) = f.ops[e]
+                && let Some(o) = sp_of(f, a, 0)
+                && (0..64).contains(&o)
+            {
+                n = n.max(o as usize / 4 + 1);
+            }
+        }
+    }
+    n
+}
+
+fn sp_of(f: &Fun, v: V, depth: usize) -> Option<i32> {
+    match f.ops[v] {
+        Op::Sp(o) => Some(o),
+        Op::Bin(crate::value::Bin::Add, a, b) if depth < 20 => {
+            let (a, b) = if f.konst(a).is_some() { (b, a) } else { (a, b) };
+            Some(sp_of(f, a, depth + 1)? + konst_deep(f, b)? as i32)
+        }
+        _ => None,
+    }
+}
+fn konst_deep(f: &Fun, v: V) -> Option<u32> {
+    match f.ops[v] {
+        Op::Const(c) => Some(c),
+        Op::Bin(o, a, b) => crate::simp::eval_bin(o, konst_deep(f, a)?, konst_deep(f, b)?),
+        _ => None,
+    }
+}
+
+/// Why a stack address is needed as an address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Escape {
+    /// Passed to a call as argument `n`.
+    Arg(To, usize),
+    Stored,
+    Computed,
+}
+
+/// Every stack address used other than to load or store there.
+pub fn escapes(f: &Fun) -> BTreeMap<i32, Vec<Escape>> {
+    let live = f.live();
+    let mut out: BTreeMap<i32, Vec<Escape>> = BTreeMap::new();
+    for v in (0..f.ops.len()).filter(|&v| live[v]) {
+        let sp = |x: V| match f.ops[x] {
+            Op::Sp(o) => Some(o),
+            _ => None,
+        };
+        match &f.ops[v] {
+            Op::Load(..) => {}
+            Op::Store(_, _, x) => {
+                if let Some(o) = sp(*x) {
+                    out.entry(o).or_default().push(Escape::Stored);
+                }
+            }
+            Op::Call(to, args) => {
+                for (i, a) in args.iter().enumerate() {
+                    if let Some(o) = sp(*a) {
+                        out.entry(o).or_default().push(Escape::Arg(to.clone(), i));
+                    }
+                }
+            }
+            op => {
+                for u in op.uses() {
+                    if let Some(o) = sp(u) {
+                        out.entry(o).or_default().push(Escape::Computed);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The function's frame as values, objects and results.
+pub fn resolve(
+    w: &Game,
+    f: &mut Fun,
+    rules: &Rules,
+    sizes: &BTreeMap<i32, u32>,
+) -> Result<(), String> {
+    rules.run(f);
+    let esc = escapes(f);
+    if esc.keys().any(|&o| o >= 0) && !f.sig.params.iter().skip(4).any(|p| !p.name.is_empty()) {
+        // An address at or above the entry sp only as the restored sp.
+        if esc.iter().any(|(&o, e)| o > 0 || o == 0 && !e.is_empty()) {
+            return Err("takes an address in its caller's frame".into());
+        }
+    }
+    // The direct accesses: offset -> (width, is a store, of an entry value).
+    let mut acc: Vec<(i32, W, bool, bool)> = Vec::new();
+    for b in f.live_blocks() {
+        for &e in &f.blocks[b].effs {
+            match f.ops[e] {
+                Op::Load(wd, a) => {
+                    if let Op::Sp(o) = f.ops[a] {
+                        acc.push((o, wd, false, false));
+                    }
+                }
+                Op::Store(wd, a, x) => {
+                    if let Op::Sp(o) = f.ops[a] {
+                        acc.push((o, wd, true, matches!(f.ops[x], Op::Entry(_))));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let saved = acc
+        .iter()
+        .filter(|a| a.3 && a.0 < 0)
+        .map(|a| a.0)
+        .min()
+        .unwrap_or(0);
+    // Each escaping address starts an object.
+    let mut objs: Vec<Obj> = Vec::new();
+    let starts: Vec<i32> = esc.keys().copied().filter(|&o| o < 0).collect();
+    for (i, &o) in starts.iter().enumerate() {
+        if objs.last().is_some_and(|p: &Obj| o < p.off + p.size as i32) {
+            continue;
+        }
+        let mut end = starts
+            .get(i + 1)
+            .copied()
+            .unwrap_or(saved)
+            .min(saved)
+            .max(o + 1);
+        let mut elem = 0;
+        let mut known = sizes.get(&o).copied();
+        for e in &esc[&o] {
+            if let Escape::Arg(To::Fn(k), n) = e
+                && let Some(t) = w.param(*k, *n).and_then(|t| t.to())
+            {
+                let s = w.size(t);
+                if matches!(t, codegen::types::Ty::Named(_)) {
+                    known = known.or(Some(s));
+                } else {
+                    elem = s;
+                }
+            }
+        }
+        // Something that takes any memory (memcpy) may take it all.
+        let whole = esc[&o].iter().any(|e| match e {
+            Escape::Arg(To::Fn(k), n) => w.param(*k, *n).is_none_or(|t| t.to().is_none()),
+            Escape::Arg(..) => true,
+            // An array the code indexes.
+            Escape::Computed => true,
+            Escape::Stored => false,
+        }) && !sizes.contains_key(&o);
+        let guess = !sizes.contains_key(&o) && end - o > known.unwrap_or(elem) as i32;
+        if let Some(&s) = sizes.get(&o) {
+            end = o + s as i32;
+        } else if !whole {
+            // Up to the next word the code uses as a variable of its own.
+            let least = o + known.unwrap_or(1) as i32;
+            for a in acc.iter().filter(|a| a.0 >= least && a.0 > o) {
+                let part = if known.is_some() || elem == 0 {
+                    a.1 != W::W
+                } else {
+                    a.1.bytes() == elem && elem < 4
+                };
+                if !part {
+                    end = end.min(a.0);
+                }
+            }
+        }
+        objs.push(Obj {
+            off: o,
+            size: (end - o) as u32,
+            guess,
+        });
+    }
+    let in_obj = |o: i32| {
+        objs.iter()
+            .any(|b| (b.off..b.off + b.size as i32).contains(&o))
+    };
+    // Overlapping accesses that aren't one variable stay memory too.
+    let mut slot: BTreeMap<i32, W> = BTreeMap::new();
+    let mut mixed: BTreeSet<i32> = BTreeSet::new();
+    for a in &acc {
+        if in_obj(a.0) {
+            continue;
+        }
+        let e = slot.entry(a.0).or_insert(a.1);
+        if a.2 && *e != a.1 {
+            let stores: BTreeSet<W> = acc
+                .iter()
+                .filter(|x| x.0 == a.0 && x.2)
+                .map(|x| x.1)
+                .collect();
+            if stores.len() > 1 {
+                mixed.insert(a.0);
+            }
+        }
+        *e = (*e).max(a.1);
+    }
+    let mut last: Option<(i32, i32)> = None;
+    for (&o, wd) in &slot {
+        if let Some((p, end)) = last
+            && o < end
+        {
+            mixed.insert(p);
+            mixed.insert(o);
+        }
+        last = Some((o, o + wd.bytes() as i32));
+    }
+    if !mixed.is_empty() {
+        let (lo, hi) = (
+            *mixed.first().unwrap() & !3,
+            (*mixed.last().unwrap() | 3) + 1,
+        );
+        if lo >= 0 {
+            return Err("mixed-width accesses to its stack arguments".into());
+        }
+        // One object for each word they touch.
+        let mut words: BTreeSet<i32> = mixed.iter().map(|o| o & !3).collect();
+        words.retain(|o| !in_obj(*o));
+        let _ = hi;
+        for o in words {
+            objs.push(Obj {
+                off: o,
+                size: 4,
+                guess: false,
+            });
+        }
+        objs.sort_by_key(|o| o.off);
+    }
+    let in_obj = |o: i32| {
+        objs.iter()
+            .any(|b| (b.off..b.off + b.size as i32).contains(&o))
+    };
+
+    // Where calls find what they take on the stack: the frame's lowest
+    // words, written and never read back but by a call. A call to a function
+    // reads its own (`build::call`); through a pointer, nothing says how
+    // many, so it takes the words written for it.
+    let mut read: BTreeMap<i32, (bool, bool)> = BTreeMap::new();
+    let taken: BTreeSet<V> = f
+        .live_blocks()
+        .flat_map(|b| &f.blocks[b].effs)
+        .filter_map(|&e| match &f.ops[e] {
+            Op::Call(To::Fn(_), a) => Some(a.iter().skip(4).copied()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let mut by_ptr = false;
+    for b in f.live_blocks() {
+        for &e in &f.blocks[b].effs {
+            match f.ops[e] {
+                Op::Call(To::Ptr(_), _) => by_ptr = true,
+                Op::Load(_, a) if let Op::Sp(o) = f.ops[a] => {
+                    if !taken.contains(&e) && only_merged(f, e, o) {
+                        continue;
+                    }
+                    let r = read.entry(o).or_default();
+                    if taken.contains(&e) {
+                        r.0 = true;
+                    } else {
+                        r.1 = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut passed: Vec<i32> = vec![];
+    if by_ptr && let Some(low) = acc.iter().map(|a| a.0).min() {
+        let mut o = low;
+        while o < saved
+            && !in_obj(o)
+            && acc.iter().any(|a| a.0 == o && a.2)
+            && !read.get(&o).is_some_and(|r| r.1)
+        {
+            passed.push(o);
+            o += 4;
+        }
+    }
+    // A word written that nothing here reads: part of the object below it,
+    // which whoever has that one's address reads (`frame.size = n`, where
+    // only `&frame` goes anywhere).
+    let unread: BTreeSet<(i32, W)> = acc
+        .iter()
+        .filter(|a| a.2 && !a.3 && a.0 < 0 && !in_obj(a.0) && !passed.contains(&a.0))
+        .filter(|a| !read.contains_key(&a.0))
+        .map(|a| (a.0, a.1))
+        .collect();
+    for (o, wd) in unread {
+        let Some(i) = objs.iter().rposition(|b| b.off < o) else {
+            continue;
+        };
+        let end = objs[i].off + objs[i].size as i32;
+        let other = acc
+            .iter()
+            .any(|a| (end..o).contains(&a.0) && read.contains_key(&a.0));
+        if !other && !sizes.contains_key(&objs[i].off) && o >= end {
+            objs[i].size = (o + wd.bytes() as i32 - objs[i].off) as u32;
+            objs[i].guess = true;
+        }
+    }
+    let in_obj = |o: i32| {
+        objs.iter()
+            .any(|b| (b.off..b.off + b.size as i32).contains(&o))
+    };
+    let mut found: BTreeSet<i32> = BTreeSet::new();
+
+    let mut j = Joins::new(f.blocks.len());
+    for b in f.live_blocks().collect::<Vec<_>>() {
+        let mut fresh: BTreeMap<i32, V> = BTreeMap::new();
+        for e in std::mem::take(&mut f.blocks[b].effs) {
+            if let Op::Store(_, a, x) = f.ops[e]
+                && let Op::Sp(o) = f.ops[a]
+            {
+                fresh.insert(o, x);
+            }
+            if let Op::Call(to, args) = &mut f.ops[e] {
+                if matches!(to, To::Ptr(_)) {
+                    for o in &passed {
+                        let Some(&x) = fresh.get(o) else { break };
+                        args.push(x);
+                        found.insert(*o);
+                    }
+                }
+                fresh.clear();
+            }
+            match f.ops[e] {
+                Op::Load(wd, a) if matches!(f.ops[a], Op::Sp(o) if !in_obj(o)) => {
+                    let Op::Sp(o) = f.ops[a] else { unreachable!() };
+                    let v = j.read(f, b, o);
+                    f.ops[e] = if wd == W::W {
+                        Op::Copy(v)
+                    } else {
+                        Op::Bits {
+                            v,
+                            lo: 0,
+                            n: 8 * wd.bytes() as u8,
+                            signed: false,
+                        }
+                    };
+                }
+                Op::Store(_, a, x) if matches!(f.ops[a], Op::Sp(o) if !in_obj(o)) => {
+                    let Op::Sp(o) = f.ops[a] else { unreachable!() };
+                    j.write(b, o, x);
+                }
+                _ => f.blocks[b].effs.push(e),
+            }
+        }
+    }
+    if passed
+        .iter()
+        .any(|o| !found.contains(o) && !read.get(o).is_some_and(|r| r.0))
+    {
+        return Err("a stack argument no call takes".into());
+    }
+    let n = f.sig.params.len();
+    let home = |o: i32| u32::try_from(-o).ok().map(Home::Stack);
+    j.finish(f, &home, &|o| {
+        if o >= 0 && 4 + o as usize / 4 < n {
+            Op::Param(4 + o as usize / 4)
+        } else {
+            Op::Undef("a stack word nothing set")
+        }
+    });
+    f.objs = objs;
+    trailing(f);
+    rules.run(f);
+    // Leaving: to the caller, with its registers as they came.
+    for b in f.live_blocks().collect::<Vec<_>>() {
+        let Term::Leave(to, regs) = f.blocks[b].term.clone() else {
+            continue;
+        };
+        if f.ops[to] != Op::Entry(14) {
+            return Err(format!(
+                "leaves by a jump that isn't a return ({:?})",
+                f.ops[to]
+            ));
+        }
+        for (i, r) in (4..12).enumerate() {
+            if f.ops[regs[2 + i]] != Op::Entry(r) {
+                return Err(format!("doesn't give r{r} back"));
+            }
+        }
+        if f.ops[regs[10]] != Op::Sp(0) {
+            return Err("doesn't give sp back".into());
+        }
+        f.blocks[b].term = Term::Ret(regs[..f.sig.ret as usize].to_vec());
+    }
+    rules.run(f);
+    Ok(())
+}
+
+/// Whether what `v` loads from stack word `o` only goes back there: a
+/// field set in a word nothing has set.
+fn only_merged(f: &Fun, v: V, o: i32) -> bool {
+    let live = f.live();
+    let mut from = BTreeSet::from([v]);
+    loop {
+        let n = from.len();
+        for u in (0..f.ops.len()).filter(|&u| live[u]) {
+            if from.contains(&u) || !f.ops[u].uses().iter().any(|x| from.contains(x)) {
+                continue;
+            }
+            match f.ops[u] {
+                Op::Store(_, a, _) if matches!(f.ops[a], Op::Sp(p) if p == o) => {}
+                Op::Bin(..) | Op::Bits { .. } | Op::Copy(_) => {
+                    from.insert(u);
+                }
+                _ => return false,
+            }
+        }
+        if from.len() == n {
+            break;
+        }
+    }
+    !f.live_blocks()
+        .any(|b| f.blocks[b].term.uses().iter().any(|x| from.contains(x)))
+}
+
+/// Drop a call's last arguments where nothing set them: the callee has a
+/// form that takes fewer (C's `GetMonData2` and `GetMonData3` at one
+/// address), or takes them from a pointer's type nobody knows.
+fn trailing(f: &mut Fun) {
+    let undef: Vec<bool> = f.ops.iter().map(|o| matches!(o, Op::Undef(_))).collect();
+    let mut via_phi = undef.clone();
+    loop {
+        let mut again = false;
+        for v in 0..f.ops.len() {
+            if !via_phi[v]
+                && let Op::Phi(a) = &f.ops[v]
+                && a.iter().any(|x| via_phi[x.1])
+            {
+                via_phi[v] = true;
+                again = true;
+            }
+        }
+        if !again {
+            break;
+        }
+    }
+    for op in &mut f.ops {
+        if let Op::Call(to, args) = op {
+            // Through a pointer, a register only some paths set is nobody's
+            // argument.
+            let gone = if matches!(to, To::Ptr(_)) {
+                &via_phi
+            } else {
+                &undef
+            };
+            while args.last().is_some_and(|&a| gone[a]) {
+                args.pop();
+            }
+        }
+    }
+}
+
+/// Whether something live still needs a value nothing defines, or a
+/// register as it came.
+pub fn holes(w: &Game, f: &Fun) -> Option<String> {
+    let live = f.live();
+    // A phi may join an undefined value that nothing reads on that path.
+    for v in (0..f.ops.len()).filter(|&v| live[v]) {
+        match &f.ops[v] {
+            // What its callee never looks at may be anything.
+            Op::Call(To::Fn(k), args) => {
+                let reads = |i: usize| {
+                    let s = w.sigs.get(k).and_then(|s| s.params.get(i));
+                    s.is_none_or(|p| p.read)
+                };
+                for (i, &u) in args.iter().enumerate().filter(|a| reads(a.0)) {
+                    if let Op::Undef(w) = f.ops[u] {
+                        return Some(format!("passes argument {i} that nothing defines: {w}"));
+                    }
+                }
+            }
+            Op::Entry(r) => return Some(format!("reads r{r} as it came")),
+            Op::Phi(_) => {}
+            // An argument nothing set, at the end: a form of the callee
+            // that takes fewer (dropped by `trailing`).
+            op => {
+                for u in op.uses() {
+                    if let Op::Undef(w) = f.ops[u] {
+                        return Some(format!("uses a value nothing defines: {w}"));
+                    }
+                }
+            }
+        }
+    }
+    for b in f.live_blocks() {
+        for u in f.blocks[b].term.uses() {
+            if let Op::Undef(w) = f.ops[u] {
+                return Some(format!("uses a value nothing defines: {w}"));
+            }
+        }
+    }
+    None
+}

@@ -336,6 +336,30 @@ impl Facts {
         self.types.iter()
     }
 
+    /// The last global with a type at or before `a`.
+    pub fn global_under(&self, a: u32) -> Option<(u32, &Type)> {
+        let at = self.types.range(Spot::Global(0)..=Spot::Global(a));
+        at.rev().find_map(|(s, t)| match s {
+            Spot::Global(g) => Some((*g, t.is.as_ref()?)),
+            _ => None,
+        })
+    }
+
+    /// The types given for a function's locals.
+    pub fn locals(&self, k: Func) -> impl Iterator<Item = (Origin, &Type)> {
+        let zero = Origin {
+            at: 0,
+            join: false,
+            home: Home::Reg(0),
+        };
+        self.types
+            .range(Spot::Local(k, zero)..Spot::Local(k + 1, zero))
+            .filter_map(|(s, t)| match s {
+                Spot::Local(_, o) => Some((*o, t.is.as_ref()?)),
+                _ => None,
+            })
+    }
+
     /// The cases known for a function's result, as (argument, value, type).
     pub fn cases(&self, k: Func) -> impl Iterator<Item = (usize, u32, &Type)> {
         self.types

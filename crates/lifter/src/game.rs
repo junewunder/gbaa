@@ -1,0 +1,293 @@
+//! A game: its code, each function's decoded blocks, and what is known of
+//! them. Everything the levels ask about another function, a global or a
+//! type, they ask here.
+
+use crate::facts::{By, Facts, Spot, Thing, Type, file::Doc, file::read_type};
+use crate::proto::Proto;
+use crate::value::{Bin, Fun, Op, Par, Sig, To, V};
+use analysis::discovery::Discovery;
+use codegen::func::{Ctx, Func, build_func};
+use codegen::names::{Kind, SourceMap, files_for, sha1_hex};
+use codegen::saves::{Summaries, summarize};
+use codegen::types::Ty;
+use rayon::prelude::*;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+pub struct Game {
+    pub rom: &'static [u8],
+    pub ctx: &'static Ctx<'static>,
+    /// Every function's blocks, by key (its address, with the Thumb bit).
+    pub blocks: &'static BTreeMap<u32, Func>,
+    pub sums: &'static Summaries,
+    /// The names files' names and everyone's layouts of structs.
+    pub map: SourceMap,
+    /// Who says what about names and types.
+    pub facts: Facts,
+    /// How each function is called.
+    pub sigs: BTreeMap<u32, Sig>,
+    /// The bits a function's result can have, where not all.
+    pub bits: BTreeMap<u32, u32>,
+    /// How many arguments a call through this field or global passes.
+    pub slots: BTreeMap<String, usize>,
+    /// What in the facts files couldn't be read.
+    pub wrong: Vec<String>,
+}
+
+/// The libgcc routines that divide, by name.
+fn division(name: &str) -> Option<Bin> {
+    Some(match name.trim_start_matches('_') {
+        "divsi3" => Bin::SDiv,
+        "udivsi3" => Bin::UDiv,
+        "modsi3" => Bin::SRem,
+        "umodsi3" => Bin::URem,
+        _ => return None,
+    })
+}
+
+/// Whether `v` can be the address of something in RAM or ROM.
+pub fn pointer(v: u32) -> bool {
+    (0x0200_0000..0x0a00_0000).contains(&v)
+}
+
+/// Whether a word is a number with a sign, a width or neither: a type that
+/// says what it is, and not only how big.
+fn leak<T>(x: T) -> &'static T {
+    Box::leak(Box::new(x))
+}
+
+impl Game {
+    /// `names`: the folder of names files. `facts`: the game's facts files.
+    pub fn load(rom: &Path, names: &Path, facts: Option<&Path>) -> Result<Game, String> {
+        let err = |e: std::io::Error| e.to_string();
+        let rom = std::fs::read(rom).map_err(|e| format!("{}: {e}", rom.display()))?;
+        let sha = sha1_hex(&rom);
+        let mut texts = Vec::new();
+        for p in files_for(names, &sha).map_err(err)? {
+            texts.push(std::fs::read_to_string(&p).map_err(err)?);
+        }
+        let doc = match facts {
+            Some(d) => Doc::folder(d, &sha).map_err(err)?,
+            None => Doc::default(),
+        };
+        Game::of(rom, texts, doc)
+    }
+
+    /// The same from what is in memory.
+    pub fn of(rom: Vec<u8>, mut names: Vec<String>, doc: Doc) -> Result<Game, String> {
+        let sha = sha1_hex(&rom);
+        let given: usize = names.len();
+        names.push(doc.layouts(&sha));
+        let texts: Vec<&str> = names.iter().map(String::as_str).collect();
+        let map = SourceMap::from_texts(&sha, &texts)?;
+        let decomp = SourceMap::from_texts(&sha, &texts[..given])?;
+        let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
+        let disc: &Discovery = leak(analysis::discovery::discover(rom.to_vec()));
+        let ctx: &Ctx = leak(Ctx::new(rom, disc).with_library());
+        let fs: Vec<Func> = (ctx.entries.par_iter())
+            .map(|&e| build_func(ctx, e))
+            .collect();
+        let sums = leak(summarize(ctx, &fs));
+        let blocks = leak(fs.into_iter().map(|f| (f.entry, f)).collect());
+        let mut g = Game {
+            rom,
+            ctx,
+            blocks,
+            sums,
+            map,
+            facts: Facts::default(),
+            sigs: BTreeMap::new(),
+            bits: BTreeMap::new(),
+            slots: BTreeMap::new(),
+            wrong: vec![],
+        };
+        g.wrong = doc.tell(&g.map, &mut g.facts);
+        g.decompilation(&decomp);
+        for &k in g.blocks.keys() {
+            let s = g.sign(k);
+            g.sigs.insert(k, s);
+        }
+        g.stack_params();
+        Ok(g)
+    }
+
+    /// What the names files say, into the store.
+    fn decompilation(&mut self, d: &SourceMap) {
+        let by = By::Decompilation;
+        for (k, i) in &d.functions {
+            self.facts.call(Thing::Func(k & !1), &i.name, by, 100);
+        }
+        for (a, i) in &d.data {
+            self.facts
+                .call(Thing::Spot(Spot::Global(*a)), &i.name, by, 100);
+        }
+        for (name, t) in &d.types {
+            for f in t.fields.iter().filter(|f| f.bits.is_none()) {
+                if let Ok(t) = read_type(&self.map, &f.ty) {
+                    let at = Spot::Field(name.clone(), f.off);
+                    // A union's fields lie at one place: the first is it.
+                    if self.facts.said(&at).is_none_or(|s| s.by != by) {
+                        self.facts.say(at, Some(t), by, "");
+                    }
+                }
+            }
+        }
+        for k in self.blocks.keys() {
+            let Some(p) = self.proto(k) else { continue };
+            let f = k & !1;
+            for (n, p) in p.params.iter().enumerate() {
+                let t = p.c.as_ref().and_then(|c| read_type(&self.map, c).ok());
+                self.facts.say(Spot::Param(f, n), t, by, "");
+                let at = Thing::Spot(Spot::Param(f, n));
+                self.facts.call(at, &p.name, by, 100);
+            }
+            let t = read_type(&self.map, &p.ret_c).ok();
+            self.facts.say(Spot::Returns(f), t, by, "");
+        }
+    }
+
+    fn proto(&self, k: &u32) -> Option<Proto> {
+        let p = self.map.functions.get(k)?.proto.as_deref()?;
+        Proto::read(&self.map, p)
+    }
+
+    /// How `k` is called: as its prototype or a fact says, or else as its
+    /// code reads and leaves the registers.
+    fn sign(&self, k: u32) -> Sig {
+        let proto = self.proto(&k);
+        let sum = self.sums.get(k);
+        let takes = self.facts.takes.get(&(k & !1)).map(|t| t.0);
+        let given = takes.is_some() || proto.is_some();
+        let n = takes
+            .or(proto.as_ref().map(|p| p.params.len()))
+            .or(sum.map(|s| 8 - (s.params & 15).leading_zeros() as usize))
+            .unwrap_or(0);
+        let ret = match (self.facts.ty(&Spot::Returns(k & !1)), &proto, sum) {
+            (_, Some(p), _) => p.ret,
+            (Some(t), ..) if t.is_void() => 0,
+            (_, _, Some(s)) => {
+                let r = s.results as u8 | s.lr_left;
+                if s.results & 2 != 0 && s.defines() & 2 != 0 && r & 1 != 0 && s.lr_left & 1 == 0 {
+                    2
+                } else {
+                    (r & 1 != 0 && s.lr_left & 1 == 0) as u8
+                }
+            }
+            _ => 0,
+        };
+        Sig {
+            name: self.name(k).unwrap_or(format!("f_{:08x}", k & !1)),
+            params: (0..n).map(|i| self.par(k, i)).collect(),
+            ret,
+            given,
+        }
+    }
+
+    fn par(&self, k: u32, i: usize) -> Par {
+        let at = Thing::Spot(Spot::Param(k & !1, i));
+        Par {
+            name: self.facts.name(&at).map_or(format!("a{i}"), String::from),
+            read: true,
+        }
+    }
+
+    /// Without a prototype, a function's stack parameters are the words it
+    /// loads above its entry sp.
+    fn stack_params(&mut self) {
+        let found: Vec<(u32, usize)> = (self.blocks.par_iter())
+            .filter(|(k, _)| !self.sigs[k].given)
+            .filter_map(|(&k, _)| {
+                let f = crate::build::build(self, k).ok()?;
+                let n = crate::frame::incoming(&f);
+                (n > 0).then_some((k, n))
+            })
+            .collect();
+        for (k, n) in found {
+            let have = self.sigs[&k].params.len();
+            let more: Vec<Par> = (have..4 + n).map(|i| self.par(k, i)).collect();
+            self.sigs.get_mut(&k).unwrap().params.extend(more);
+        }
+    }
+
+    // ---- what the levels ask ----
+
+    pub fn name(&self, k: u32) -> Option<String> {
+        self.facts
+            .name(&Thing::Func(k & !1))
+            .filter(|_| self.blocks.contains_key(&k) || self.map.functions.contains_key(&k))
+            .or_else(|| self.facts.name(&Thing::Spot(Spot::Global(k))))
+            .map(String::from)
+    }
+
+    /// The function with this name or address.
+    pub fn find(&self, name: &str) -> Option<u32> {
+        let at = |a: u32| [a | 1, a].into_iter().find(|k| self.blocks.contains_key(k));
+        let hex = name.strip_prefix("0x").or_else(|| name.strip_prefix("f_"));
+        if let Some(a) = hex.and_then(|h| u32::from_str_radix(h, 16).ok()) {
+            return at(a);
+        }
+        if let Some((Kind::Func, k)) = self.map.resolve(name) {
+            return Some(k);
+        }
+        self.facts.names().find_map(|(t, n)| match t {
+            Thing::Func(a) if n.is == name => at(*a),
+            _ => None,
+        })
+    }
+
+    /// The type of a parameter, a result, ..: `None` if nobody knows.
+    pub fn ty(&self, at: Spot) -> Option<&Type> {
+        self.facts.ty(&at)
+    }
+    pub fn param(&self, k: u32, n: usize) -> Option<&Type> {
+        self.facts.ty(&Spot::Param(k & !1, n))
+    }
+    pub fn returns(&self, k: u32) -> Option<&Type> {
+        self.facts.ty(&Spot::Returns(k & !1))
+    }
+
+    /// The datum that holds address `c`: where it starts, and its type.
+    pub fn datum(&self, c: u32) -> Option<(u32, Ty)> {
+        if let Some((a, t)) = self.facts.global_under(c)
+            && let Some(ty) = &t.ty
+            && c - a < self.size(ty)
+        {
+            return Some((a, ty.clone()));
+        }
+        if !pointer(c) {
+            return None;
+        }
+        self.map.typed.global_at(c).map(|(a, t)| (a, t.clone()))
+    }
+
+    pub fn size(&self, t: &Ty) -> u32 {
+        self.map.typed.size(t)
+    }
+
+    /// The type of the field at `o` of struct `s`, whose layout says `t`:
+    /// what a rule found a plain word to be.
+    pub fn field(&self, s: &str, o: u32, t: &Ty) -> Ty {
+        match self.facts.ty(&Spot::Field(s.into(), o)) {
+            Some(Type { ty: Some(new), .. }) if *t == Ty::U32 && self.size(new) == 4 => new.clone(),
+            _ => t.clone(),
+        }
+    }
+
+    pub fn word(&self, a: u32) -> Option<u32> {
+        let o = a.checked_sub(0x0800_0000)? as usize;
+        Some(u32::from_le_bytes(self.rom.get(o..o + 4)?.try_into().ok()?))
+    }
+
+    /// The division a libgcc routine does.
+    pub fn division(&self, k: u32) -> Option<Bin> {
+        division(self.facts.name(&Thing::Func(k & !1))?)
+    }
+
+    /// The bits `v` can have, as far as the function it comes from says.
+    pub fn narrow(&self, f: &Fun, v: V) -> u32 {
+        match &f.ops[v] {
+            Op::Call(To::Fn(k), _) => self.bits.get(k).copied().unwrap_or(!0),
+            _ => !0,
+        }
+    }
+}
