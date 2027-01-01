@@ -5,7 +5,7 @@
 
 use crate::facts::{By, Func, Said, Spot, Thing, Type};
 use crate::game::Game;
-use crate::tree::Step;
+use crate::tree::{Step, T};
 use crate::value::{Bin, Fun, Op, To, V, W};
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -81,25 +81,59 @@ pub fn astray(g: &Game) -> Vec<String> {
         }
     }
     unused(g, &mut out);
-    // What is said of locals that the print doesn't have.
-    let named = g.facts.names().filter(|n| n.1.by.of_ours()).map(|n| n.0);
-    let named = named.chain(g.facts.abouts()).filter_map(|t| match t {
-        Thing::Spot(s) => Some(s),
+    unseen(g, &mut out);
+    out.into_iter().collect()
+}
+
+/// What is said of something inside a function that its print doesn't have,
+/// or that has no print: of one that isn't converted there is its name.
+fn unseen(g: &Game, out: &mut BTreeSet<String>) {
+    let inside = |t: &Thing| match t {
+        Thing::Module(f) | Thing::Spot(Spot::Param(f, _)) => Some((*f, false)),
+        Thing::Spot(Spot::Local(f, _) | Spot::Stack(f, _)) => Some((*f, true)),
         _ => None,
-    });
-    let typed = g.facts.types().filter(|t| t.1.by.of_ours()).map(|t| t.0);
-    let fs: BTreeSet<Func> = (typed.chain(named))
-        .filter_map(|s| match s {
-            Spot::Local(f, _) => Some(*f),
-            _ => None,
-        })
-        .collect();
-    for f in fs {
-        if let Some(l) = key(g, f).and_then(|k| crate::lift::lift(g, k).ok()) {
-            out.extend(crate::tree::unused(g, &l));
+    };
+    let mut of: BTreeMap<Func, (bool, BTreeSet<String>)> = BTreeMap::new();
+    let mut add = |f: Func, local: bool, what: String| {
+        let of = of.entry(f).or_default();
+        of.0 |= local;
+        of.1.insert(what);
+    };
+    for (s, _) in g.facts.types().filter(|t| t.1.by.of_ours()) {
+        // What an argument is its callers' print goes by, too.
+        if let Spot::Returns(f) = s
+            && g.returns(*f | 1).is_some_and(|t| crate::proto::wide(&t.c))
+        {
+            add(*f, false, format!("{s}"));
+        }
+        if let Some((f, true)) = inside(&Thing::Spot(s.clone())) {
+            add(f, true, format!("{s}"));
         }
     }
-    out.into_iter().collect()
+    for (t, _) in g.facts.names().filter(|n| n.1.by.of_ours()) {
+        if let Some((f, local)) = inside(t) {
+            add(f, local, format!("{t}"));
+        }
+    }
+    for t in g.facts.abouts() {
+        match t {
+            Thing::Func(f) => add(*f, false, format!("{t} about")),
+            t => _ = inside(t).map(|(f, local)| add(f, local, format!("{t}"))),
+        }
+    }
+    let one = |(f, (local, all)): (&Func, &(bool, BTreeSet<String>))| -> Vec<String> {
+        let Some(k) = key(g, *f) else {
+            return vec![];
+        };
+        match crate::lift::lift(g, k) {
+            Ok(l) if *local => crate::tree::unused(g, &l),
+            Ok(_) => vec![],
+            Err(_) => (all.iter())
+                .map(|t| format!("{t}: the function isn't converted, and only its name is printed"))
+                .collect(),
+        }
+    };
+    out.extend(of.par_iter().flat_map_iter(one).collect::<Vec<_>>());
 }
 
 /// What the code does otherwise than the decompilation says, which nobody
@@ -133,6 +167,13 @@ fn empty(g: &Game, s: &Spot, t: &Type) -> Option<String> {
         }
         Spot::Returns(_) if known && t.to().is_none() && g.size(t.ty.as_ref()?) > 8 => {
             format!("{c} is given in memory, whose address the function takes: param.0")
+        }
+        // Two words of one are given back, and nothing else is more than one.
+        Spot::Param(..) | Spot::Returns(_)
+            if t.ty.as_ref().is_some_and(|t| T::of(t).is_none())
+                && !(matches!(s, Spot::Returns(_)) && crate::proto::wide(c)) =>
+        {
+            format!("{c} is no one word, and that is what is passed and given back")
         }
         _ if !field && c.contains("(*)(") => {
             "the print has a number, and call.ADDR.passes says what calls through it pass".into()
@@ -263,6 +304,10 @@ fn unused(g: &Game, out: &mut BTreeSet<String>) {
     for t in named.chain(g.facts.abouts()) {
         if let Thing::Spot(Spot::Global(a)) = t {
             globals.insert(*a);
+            if let Some((at, _)) = g.datum(*a).filter(|d| d.0 != *a) {
+                let why = format!("it is inside global 0x{at:08x}, and printed as a part of that");
+                out.insert(format!("{t}: {why}"));
+            }
         }
     }
     for a in globals {
