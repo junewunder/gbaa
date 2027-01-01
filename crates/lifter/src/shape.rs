@@ -105,6 +105,129 @@ pub fn stores(s: &[S], f: &mut dyn FnMut(&Place)) {
     }
 }
 
+/// What a run of a statement or an expression does, in order.
+#[derive(Clone, Copy, PartialEq)]
+enum Did {
+    /// Read a variable; the second: only on some runs.
+    Var(Var, bool),
+    Set(Var),
+    /// Read memory.
+    Look,
+    /// Wrote memory, called, or read a device's register.
+    Act,
+}
+
+fn did(x: &X, some: bool, out: &mut Vec<Did>) {
+    use crate::tree::{Callee, Root, Step};
+    match &x.k {
+        K::Var(v) => out.push(Did::Var(*v, some)),
+        K::Read(p) => {
+            did_place(p, some, out);
+            let fixed = match &p.root {
+                Root::Global(a) => Some(*a),
+                Root::Raw(x) => match x.k {
+                    K::Int(c) => Some(c),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let device = fixed.is_some_and(|a| a >> 24 == 4);
+            out.push(if device { Did::Act } else { Did::Look });
+        }
+        K::And(a, b) | K::Or(a, b) => {
+            did(a, some, out);
+            did(b, true, out);
+        }
+        K::If(c, a, b) => {
+            did(c, some, out);
+            did(a, true, out);
+            did(b, true, out);
+        }
+        K::Call(c, a) => {
+            if let Callee::Ptr(p) = c {
+                did(p, some, out);
+            }
+            a.iter().for_each(|a| did(a, some, out));
+            out.push(Did::Act);
+        }
+        K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) => did(a, some, out),
+        K::Bin(_, a, b) | K::Rel(_, a, b) => {
+            did(a, some, out);
+            did(b, some, out);
+        }
+        K::Addr(p) => did_place(p, some, out),
+        K::Int(_) | K::Func(_) => {}
+    }
+    fn did_place(p: &Place, some: bool, out: &mut Vec<Did>) {
+        if let Root::Ptr(x) | Root::Raw(x) = &p.root {
+            did(x, some, out);
+        }
+        for s in &p.steps {
+            if let Step::Idx(x, _) | Step::At(x, _) = s {
+                did(x, some, out);
+            }
+        }
+    }
+}
+
+/// The same for lines without branches; `None` for others.
+fn did_all(s: &[S]) -> Option<Vec<Did>> {
+    let mut out = vec![];
+    for s in s {
+        match s {
+            S::Let(v, x) | S::Set(v, x) => {
+                did(x, false, &mut out);
+                out.push(Did::Set(*v));
+            }
+            S::Do(x) => did(x, false, &mut out),
+            S::Store(p, x) => {
+                // Which of the two is first is nothing to rely on.
+                let p = X {
+                    k: K::Addr(Box::new(p.clone())),
+                    t: T::U32,
+                };
+                for x in [&p, x, &p] {
+                    did(x, false, &mut out);
+                }
+                out.push(Did::Act);
+            }
+            S::Decl(_) => {}
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Whether what gives `x` can be done after `past` instead of before, and
+/// give the same: nothing it reads was changed, and nothing sees it late.
+fn passes(x: &X, past: &[Did]) -> bool {
+    let mut own = vec![];
+    did(x, false, &mut own);
+    let (looks, acts) = (own.contains(&Did::Look), own.contains(&Did::Act));
+    past.iter().all(|d| match d {
+        Did::Var(..) => true,
+        Did::Set(v) => !reads(x, *v),
+        Did::Look => !acts,
+        Did::Act => !acts && !looks,
+    })
+}
+
+/// Whether `x`, in `v` before `then`, can be written there in place of `v`.
+/// This alone decides if an expression of the tree may move to a later
+/// place.
+fn can_wait(v: Var, x: &X, then: &[Did]) -> bool {
+    let is = |d: &Did| matches!(d, Did::Var(w, _) if *w == v);
+    let Some(last) = then.iter().rposition(is) else {
+        // Nobody asks: only what it does counts.
+        return !calls(x);
+    };
+    let mut own = vec![];
+    did(x, false, &mut own);
+    // Done once, whatever happens.
+    let once = then.iter().filter(|d| is(d)).count() == 1 && then[last] == Did::Var(v, false);
+    (once || !own.contains(&Did::Act)) && passes(x, &then[..last])
+}
+
 fn reads(x: &X, v: Var) -> bool {
     let mut r = false;
     walk(x, &mut |x| r |= x.k == K::Var(v));
@@ -155,7 +278,10 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
                     None => None,
                     Some(x) => {
                         let mut x = x.clone();
-                        if e.set.iter().any(|(_, y)| calls(y)) && !matches!(x.k, K::Var(_)) {
+                        let mut then = vec![];
+                        did(&x, false, &mut then);
+                        let alone = e.set.len() == 1 || !e.set.iter().any(|s| calls(&s.1));
+                        if !alone || !e.set.iter().all(|(v, y)| can_wait(*v, y, &then)) {
                             continue;
                         }
                         // All the edge's copies at once.
@@ -1095,7 +1221,15 @@ pub fn loops(s: Vec<S>, vars: &[Local], total: &BTreeMap<Var, usize>) -> Vec<S> 
                     subst(&mut first, &|v| {
                         sets.iter().rev().find(|s| s.0 == v).map(|s| s.1.clone())
                     });
-                    if !sets.iter().any(|s| calls(&s.1)) && same_test(&c, &first) {
+                    // Set even where the loop never runs: nobody else may ask.
+                    let mut inside: BTreeMap<Var, usize> = BTreeMap::new();
+                    walk_all(&a, &mut |x| {
+                        if let K::Var(v) = x.k {
+                            *inside.entry(v).or_default() += 1;
+                        }
+                    });
+                    let own = |v: &Var| inside.get(v) == total.get(v);
+                    if sets.iter().all(|s| !calls(&s.1) && own(&s.0)) && same_test(&c, &first) {
                         let Some(S::Loop(_, mut body)) = a.pop() else {
                             unreachable!()
                         };
@@ -1173,16 +1307,11 @@ fn bottom(a: &mut Vec<S>, l: usize, _vars: &[Local], total: &BTreeMap<Var, usize
             *inside.entry(v).or_default() += 1;
         }
     });
-    let ok = a[i + 1..].iter().all(|s| match s {
-        S::Set(v, x) => {
-            let mut memory = false;
-            walk(x, &mut |x| {
-                memory |= matches!(x.k, K::Call(..) | K::Read(_))
-            });
-            !memory && !reads(c, *v) && inside.get(v) == total.get(v)
-        }
-        _ => false,
-    });
+    let steps = a[i + 1..]
+        .iter()
+        .all(|s| matches!(s, S::Set(v, _) if inside.get(v) == total.get(v)));
+    let past = did_all(&a[i + 1..]).unwrap_or_default();
+    let ok = steps && !past.contains(&Did::Act) && !past.contains(&Did::Look) && passes(c, &past);
     if ok {
         let t = a.remove(i);
         a.push(t);
@@ -1344,6 +1473,9 @@ fn counted(
         return;
     }
     let S::Set(_, start) = &out[i] else { return };
+    if !did_all(&out[i + 1..n - 1]).is_some_and(|past| passes(start, &past)) {
+        return;
+    }
     let start = start.clone();
     let t = vars[v].t.clone();
     let fixed = |x: &X| {

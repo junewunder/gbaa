@@ -204,6 +204,100 @@ fn a_locals_name_shows_by_how_sure_it_is() {
     }
 }
 
+/// What reads a counter's old value is printed before its step, whichever
+/// the code does first.
+#[test]
+fn a_counters_old_value_is_read_before_its_step() {
+    let t = read(
+        &[
+            0xb510, // push {r4, lr}
+            0x2200, // movs r2, #0
+            0x1c03, // adds r3, r0, #0
+            0x2900, // cmp r1, #0
+            0xd008, // beq end
+            0x00d3, // lsls r3, r2, #3
+            0x181b, // adds r3, r3, r0
+            0x3308, // adds r3, #8
+            0x3201, // adds r2, #1
+            0x4291, // cmp r1, r2
+            0xdd02, // ble end
+            0x881c, // ldrh r4, [r3]
+            0x2c07, // cmp r4, #7
+            0xd1f6, // bne back
+            0x885b, // ldrh r3, [r3, #2]
+            0x8003, // strh r3, [r0]
+            0xbc10, // pop {r4}
+            0xbc02, // pop {r1}
+            0x4708, // bx r1
+        ],
+        &[],
+        "",
+    );
+    let (old, step) = (t.find(" << 3) ").or(t.find(" * 8")), t.find(" += 1;"));
+    assert!(old.is_some() && old < step, "{t}");
+}
+
+/// What is read before a call is not printed after it: the call may change
+/// it. Here it does.
+#[test]
+fn a_load_stays_before_a_call() {
+    let g = game(
+        &[
+            0xb500, // push {lr}
+            0xf000, 0xf804, // bl q
+            0x4913, // ldr r1, =0x02000020
+            0x6008, // str r0, [r1]
+            0xbc01, // pop {r0}
+            0x4700, // bx r0
+            0xb530, // q: push {r4, r5, lr}
+            0x2800, // cmp r0, #0
+            0xd002, // beq other
+            0x790c, // ldrb r4, [r1, #4]
+            0x794d, // ldrb r5, [r1, #5]
+            0xe001, // b both
+            0x794c, // ldrb r4, [r1, #5]
+            0x790d, // ldrb r5, [r1, #4]
+            0x1c08, // adds r0, r1, #0
+            0xf000, 0xf812, // bl g
+            0x2800, // cmp r0, #0
+            0xd10b, // bne no
+            0x1c20, // adds r0, r4, #0
+            0xf000, 0xf80d, // bl g
+            0x2800, // cmp r0, #0
+            0xd106, // bne no
+            0x1c28, // adds r0, r5, #0
+            0xf000, 0xf808, // bl g
+            0x2800, // cmp r0, #0
+            0xd101, // bne no
+            0x2001, // movs r0, #1
+            0xe000, // b end
+            0x2000, // movs r0, #0
+            0xbc30, // pop {r4, r5}
+            0xbc02, // pop {r1}
+            0x4708, // bx r1
+            0x4903, // g: ldr r1, =0x02000010
+            0x7108, // strb r0, [r1, #4]
+            0x7148, // strb r0, [r1, #5]
+            0x6808, // ldr r0, [r1]
+            0x4770, // bx lr
+            0x0000, 0x0020, 0x0200, 0x0010, 0x0200, // the pool
+        ],
+        &[],
+        "",
+    );
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    assert_eq!(ks.len(), 3);
+    for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
+        let t = text(&g, &lift(&g, k).unwrap()).text;
+        assert!(matches!(said, Said::Agrees(_)), "{said:?}\n{t}");
+        // Made-up runs seldom change just these two bytes: by eye as well.
+        if let Some(load) = t.rfind(".u8(") {
+            let call = t.find("f_08000118(").unwrap();
+            assert!(load < call, "{t}");
+        }
+    }
+}
+
 /// Functions that touch memory in every way the print has a word for.
 const WAYS: &[u16] = &[
     0xb510, 0x4c0b, 0x1c20, 0xf000, 0xf815, 0x6220, 0x1c20, 0x2103, 0xf000, 0xf81e, 0x2004, 0xf000,
@@ -247,7 +341,9 @@ fn what_is_printed_compiles() {
     let g = game(WAYS, &[], WAYS_FACTS);
     let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
     let said = all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom));
-    let agree = said.iter().filter(|s| matches!(s.1, Said::Agrees(_)));
+    let agree = said
+        .iter()
+        .filter(|s| matches!(s.1, Said::Agrees(_) | Said::AgreesIf(_)));
     assert_eq!(agree.count(), ks.len(), "{said:?}");
     let print = |k: &u32| text(&g, &lift(&g, *k).unwrap()).text;
     let t: Vec<String> = ks.iter().map(print).collect();

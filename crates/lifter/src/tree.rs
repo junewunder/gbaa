@@ -1206,6 +1206,7 @@ impl Maker<'_> {
                 }
             }
         }
+        let users = uses_map(f);
         let mut at;
         loop {
             at = place(&named);
@@ -1217,112 +1218,63 @@ impl Maker<'_> {
                     {
                         continue;
                     }
-                    let mut u = uses[e][0];
-                    let mut fans = uses[e].len() > 1;
-                    while let U::Val(p) = u
-                        && !fans
-                        && !named.contains(&p)
-                    {
-                        fans = uses[p].len() > 1;
-                        u = uses[p][0];
-                    }
-                    if fans && again(e) {
-                        // Every statement that has it, before anything that
-                        // could change it.
-                        let mut last = 0;
-                        let mut work = uses[e].clone();
-                        while let Some(u) = work.pop() {
-                            let (ub, ui) = match u {
-                                U::At(b, i) if i != END => {
-                                    let g = f.blocks[b].effs[i];
-                                    if !named.contains(&g) && !uses[g].is_empty() {
-                                        work.extend(uses[g].iter().copied());
-                                    }
-                                    (b, i)
-                                }
-                                U::At(b, i) => (b, i),
-                                U::Val(p) if named.contains(&p) => at[&p],
-                                U::Val(p) => {
-                                    work.extend(uses[p].iter().copied());
-                                    continue;
-                                }
-                            };
-                            last = last.max(if ub == b {
-                                ui.min(effs.len())
-                            } else {
-                                usize::MAX
-                            });
-                        }
-                        if last == usize::MAX || !effs[i + 1..last].iter().all(|&g| swap(e, g)) {
-                            bad = Some(e);
-                            break;
-                        }
-                        continue;
-                    }
-                    // Up to the statement that has it.
-                    let mut u = uses[e][0];
                     let shy = matches!(f.ops[e], Op::Call(..)) || io(e);
-                    let (rb, ri) = loop {
-                        // Not where it might not run.
-                        if let U::Val(p) = u
-                            && shy
-                            && (matches!(f.ops[p], Op::Sel(..))
-                                || matches!(f.ops[p], Op::Bin(Bin::And | Bin::Or, ..))
-                                    && self.maybe[p] <= 1)
-                        {
-                            break (usize::MAX, 0);
-                        }
-                        match u {
-                            U::At(b, END)
-                                if shy
-                                    && f.blocks[b].term.succs().len() > 1
-                                    && !tested[b].contains(&e) =>
-                            {
-                                break (usize::MAX, 0);
-                            }
-                            U::At(b, i)
-                                if i != END
-                                    && !named.contains(&f.blocks[b].effs[i])
-                                    && !uses[f.blocks[b].effs[i]].is_empty() =>
-                            {
-                                u = uses[f.blocks[b].effs[i]][0];
-                            }
-                            U::At(b, i) => break (b, i),
-                            U::Val(p) if named.contains(&p) => break at[&p],
-                            U::Val(p) => {
-                                if uses[p].len() != 1 {
-                                    // Written twice: it would run twice.
-                                    break (usize::MAX, 0);
+                    let mut sites: Vec<(B, usize)> = vec![];
+                    // Each value it is written in, and whether that may be
+                    // written more than once.
+                    let mut work = vec![(e, again(e))];
+                    let mut ok = true;
+                    while let Some((v, often)) = work.pop() {
+                        ok &= uses[v].len() == 1 || often;
+                        for u in &uses[v] {
+                            match *u {
+                                U::At(b, END) => {
+                                    // Not where it might not run.
+                                    let forks = f.blocks[b].term.succs().len() > 1;
+                                    ok &= !(shy && forks) || tested[b].contains(&e);
+                                    sites.push((b, END));
                                 }
-                                u = uses[p][0]
+                                U::At(b, i) => {
+                                    let g = f.blocks[b].effs[i];
+                                    if named.contains(&g)
+                                        || uses[g].is_empty()
+                                        || matches!(f.ops[g], Op::Store(..))
+                                    {
+                                        sites.push((b, i));
+                                    } else {
+                                        work.push((g, often || !shy && again(g)));
+                                    }
+                                }
+                                U::Val(p) => {
+                                    let choice = match f.ops[p] {
+                                        Op::Sel(..) => true,
+                                        Op::Bin(Bin::And | Bin::Or, ..) => self.maybe[p] <= 1,
+                                        _ => false,
+                                    };
+                                    ok &= !(shy && choice);
+                                    match named.contains(&p) {
+                                        true => sites.push(at[&p]),
+                                        false => work.push((p, often)),
+                                    }
+                                }
                             }
                         }
-                    };
-                    if rb != b {
-                        bad = Some(e);
-                        break;
                     }
-                    let end = ri.min(effs.len());
-                    // Those in between that stay statements, or that are
-                    // written into the same one, before or after it.
-                    for (j, &g) in effs[i + 1..end].iter().enumerate() {
-                        let j = i + 1 + j;
-                        if swap(e, g) {
-                            continue;
-                        }
-                        let inner = !named.contains(&g)
-                            && !uses[g].is_empty()
-                            && !matches!(f.ops[g], Op::Store(..));
-                        if !inner {
-                            bad = Some(e);
-                            break;
-                        }
-                        // Both inline: in order only if printed in order.
-                        if !self.before(&uses_map(f), e, g) {
-                            bad = Some(e);
-                            break;
-                        }
-                        let _ = j;
+                    let end = sites.iter().map(|s| s.1).max().unwrap_or(0);
+                    ok &= sites.iter().all(|s| s.0 == b);
+                    // What is done before all of it is printed: statements,
+                    // or written into the same one and in order.
+                    ok = ok
+                        && effs[i + 1..end.min(effs.len())].iter().all(|&g| {
+                            swap(e, g)
+                                || sites.len() == 1
+                                    && !named.contains(&g)
+                                    && !uses[g].is_empty()
+                                    && !matches!(f.ops[g], Op::Store(..))
+                                    && self.before(&users, e, g)
+                        });
+                    if !ok {
+                        bad = Some(e);
                     }
                     if bad.is_some() {
                         break;
@@ -1356,7 +1308,7 @@ impl Maker<'_> {
                 self.var.insert(v, n);
             }
         }
-        let order: Vec<V> = {
+        let firsts: Vec<V> = {
             let mut o: Vec<V> = named.iter().copied().collect();
             let key = |v: V| -> (usize, usize) {
                 let (b, i) = pos
@@ -1378,7 +1330,7 @@ impl Maker<'_> {
         };
         // Phis first, so that what reads them knows their types.
         for pass in 0..2 {
-            for &v in &order {
+            for &v in &firsts {
                 if matches!(f.ops[v], Op::Phi(_)) == (pass == 0) {
                     self.forget();
                     let t = self.var_t(v);
@@ -1397,7 +1349,8 @@ impl Maker<'_> {
 
         // One variable for a phi and what flows into it, where both are
         // never needed at once.
-        self.merge(&named, &at);
+        let order = self.order(&at);
+        self.merge(&named, &order);
         self.settle_types(&named);
 
         // Each block's statements.
@@ -1412,29 +1365,7 @@ impl Maker<'_> {
             }
             let bl = &f.blocks[b];
             let mut s = vec![];
-            let mut pure: Vec<(usize, V)> = at
-                .iter()
-                .filter(|(_, x)| x.0 == b)
-                .map(|(&v, x)| (x.1, v))
-                .collect();
-            // A value another needs comes first.
-            pure.sort();
-            let depth = |v: V| -> usize {
-                fn go(f: &Fun, v: V, d: usize) -> usize {
-                    if f.ops[v].is_effect() || matches!(f.ops[v], Op::Phi(_)) || d > 40 {
-                        0
-                    } else {
-                        1 + f.ops[v]
-                            .uses()
-                            .iter()
-                            .map(|&u| go(f, u, d + 1))
-                            .max()
-                            .unwrap_or(0)
-                    }
-                }
-                go(f, v, 0)
-            };
-            pure.sort_by_key(|&(i, v)| (i, depth(v), v));
+            let pure = &order[b];
             let mut pi = 0;
             let mut flush = |upto: usize, s: &mut Vec<S>, me: &Maker| {
                 while pi < pure.len() && pure[pi].0 <= upto {
@@ -1516,8 +1447,54 @@ impl Maker<'_> {
         }
     }
 
+    /// Each block's pure values with a name, in the order they are made, each
+    /// with the effect it is in front of.
+    fn order(&self, at: &HashMap<V, (B, usize)>) -> Vec<Vec<(usize, V)>> {
+        let f = self.f;
+        let mut left: Vec<Vec<(usize, V)>> = vec![vec![]; f.blocks.len()];
+        for (&v, &(b, i)) in at {
+            left[b].push((i, v));
+        }
+        // A join's next value (`i + 1`): what reads the join's old value
+        // goes first, so that the two can be one variable.
+        let next: BTreeSet<V> = (0..f.ops.len())
+            .filter_map(|p| match &f.ops[p] {
+                Op::Phi(a) => Some(a.iter().map(move |x| (p, x.1))),
+                _ => None,
+            })
+            .flatten()
+            .filter(|&(p, v)| f.ops[v].uses().contains(&p))
+            .map(|x| x.1)
+            .collect();
+        // Whether `v` is made from `u` in the same place.
+        fn from(f: &Fun, v: V, u: V, d: usize) -> bool {
+            let own = |v: V| f.ops[v].is_effect() || matches!(f.ops[v], Op::Phi(_));
+            let uses = if own(v) || d > 40 {
+                vec![]
+            } else {
+                f.ops[v].uses()
+            };
+            uses.iter().any(|&x| x == u || from(f, x, u, d + 1))
+        }
+        for l in &mut left {
+            l.sort_by_key(|&(i, v)| (i, next.contains(&v), v));
+            let mut out: Vec<(usize, V)> = vec![];
+            while !l.is_empty() {
+                // The first that needs none of the others.
+                let ready = |&k: &usize| {
+                    let (i, v) = l[k];
+                    !l.iter().any(|&(j, u)| j <= i && u != v && from(f, v, u, 0))
+                };
+                let k = (0..l.len()).find(ready).unwrap_or(0);
+                out.push(l.remove(k));
+            }
+            *l = out;
+        }
+        left
+    }
+
     /// Join variables that are one in C: a phi and its arguments.
-    fn merge(&mut self, named: &BTreeSet<V>, at: &HashMap<V, (B, usize)>) {
+    fn merge(&mut self, named: &BTreeSet<V>, order: &[Vec<(usize, V)>]) {
         let f = self.f;
         // What each value reads, down to variables.
         fn reads(f: &Fun, named: &HashMap<V, Var>, v: V, out: &mut BTreeSet<V>, top: bool) {
@@ -1538,12 +1515,7 @@ impl Maker<'_> {
         let mut steps: Vec<Vec<(Option<V>, BTreeSet<V>)>> = vec![vec![]; nb];
         for b in f.live_blocks() {
             let bl = &f.blocks[b];
-            let mut pure: Vec<(usize, V)> = at
-                .iter()
-                .filter(|(_, x)| x.0 == b)
-                .map(|(&v, x)| (x.1, v))
-                .collect();
-            pure.sort();
+            let pure = &order[b];
             let mut pi = 0;
             for (i, &e) in bl.effs.iter().enumerate() {
                 while pi < pure.len() && pure[pi].0 <= i {
