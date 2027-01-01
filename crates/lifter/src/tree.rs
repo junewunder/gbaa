@@ -7,68 +7,9 @@ use crate::game::Game;
 use crate::order::{Asks, Moved, Order};
 use crate::shape::either_first;
 use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W, Wait};
+pub use crate::word::T;
 use codegen::types::Ty;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-
-/// A value's Rust type. A value's *word* is its extension to 32 bits.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum T {
-    Bool,
-    U8,
-    U16,
-    U32,
-    I8,
-    I16,
-    I32,
-    Ptr(Ty),
-}
-
-impl T {
-    pub fn bits(&self) -> u8 {
-        match self {
-            T::Bool => 1,
-            T::U8 | T::I8 => 8,
-            T::U16 | T::I16 => 16,
-            _ => 32,
-        }
-    }
-    pub fn signed(&self) -> bool {
-        matches!(self, T::I8 | T::I16 | T::I32)
-    }
-    pub fn of(t: &Ty) -> Option<T> {
-        Some(match t {
-            Ty::U8 => T::U8,
-            Ty::U16 => T::U16,
-            Ty::U32 => T::U32,
-            Ty::I8 => T::I8,
-            Ty::I16 => T::I16,
-            Ty::I32 => T::I32,
-            Ty::Ptr(t) => T::Ptr((**t).clone()),
-            _ => return None,
-        })
-    }
-    pub fn int(bits: u8, signed: bool) -> T {
-        match (bits, signed) {
-            (8, false) => T::U8,
-            (8, true) => T::I8,
-            (16, false) => T::U16,
-            (16, true) => T::I16,
-            (_, false) => T::U32,
-            (_, true) => T::I32,
-        }
-    }
-    /// The word of this type's value whose low bits are `x`'s.
-    pub fn wrap(&self, x: u32) -> u32 {
-        match self {
-            T::Bool => (x != 0) as u32,
-            T::U8 => x as u8 as u32,
-            T::U16 => x as u16 as u32,
-            T::I8 => x as i8 as i32 as u32,
-            T::I16 => x as i16 as i32 as u32,
-            _ => x,
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct X {

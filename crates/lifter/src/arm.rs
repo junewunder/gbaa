@@ -17,6 +17,7 @@ const SENTINEL: u32 = 0x00ff_ff00;
 const ABOVE: u32 = 16;
 
 /// What is known of a function's own code.
+#[derive(Debug)]
 pub struct Code {
     /// Its blocks: start and end.
     own: BTreeMap<u32, u32>,

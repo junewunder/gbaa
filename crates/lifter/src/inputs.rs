@@ -5,9 +5,10 @@
 //! ([`Learned`]).
 
 use crate::facts::Type;
-use crate::game::{Game, pointer};
+use crate::game::Game;
 use crate::mem::{Mem, stack};
 use crate::value::{Bin, Fun, Op, To, V, W};
+use crate::word::pointer;
 use codegen::types::Ty;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -358,20 +359,11 @@ impl<'a> Maker<'a> {
             };
         };
         // An object of that type the game has.
-        let mut have = vec![];
-        for (a, t) in self.w.map.typed.globals() {
-            if t == to {
-                have.push((a, 1, 0));
-            } else if let Ty::Array(e, n) = t
-                && **e == *to
-            {
-                have.push((a, *n, self.w.map.typed.size(e)));
-            }
-        }
+        let have = self.w.objects(to);
         if have.is_empty() || r.word() & 3 == 0 {
             return slot(r);
         }
-        let (a, n, s) = r.one(&have);
+        let (a, n, s) = r.one(have);
         a + s * (r.word() % n.max(1))
     }
 

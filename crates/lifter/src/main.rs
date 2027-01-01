@@ -60,13 +60,14 @@
 //! out.
 
 use codegen::names::{files_for, sha1_hex};
-use lifter::check::{Level, Said, all};
+use lifter::check::{Level, Said};
 use lifter::forms::{Form, Told};
 use lifter::game::Game;
 use lifter::lift::{lift, text, values};
 use lifter::{
     book::{Book, Page},
     faults,
+    kept::{self, Key},
     mem::Mem,
     stuck, verdicts,
     whole::Crate,
@@ -184,61 +185,62 @@ fn facts(g: &Game) -> bool {
     g.wrong.is_empty()
 }
 
-/// What a print is made of, as a name for it: this program, the ROM, the
-/// names and the facts. And the same of the first two alone.
-fn made_of(rom: &Path, a: &Args) -> Result<(String, String), String> {
+/// All that this program makes anything of, in one word: itself, the ROM,
+/// the names and the facts.
+fn given(rom: &Path, a: &Args) -> Result<Key, String> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
-    let mut all = read(&std::env::current_exe().map_err(|e| e.to_string())?)?;
-    let program = sha1_hex(&all);
-    let sha = sha1_hex(&read(rom)?);
-    let mut files = files_for(&a.names, &sha).map_err(|e| e.to_string())?;
+    let mut all = verdicts::Digest::default();
+    all.bytes(&read(&std::env::current_exe().map_err(|e| e.to_string())?)?);
+    let game = read(rom)?;
+    let sha = sha1_hex(&game);
+    all.bytes(&game);
+    for f in files_for(&a.names, &sha).map_err(|e| e.to_string())? {
+        all.bytes(&read(&f)?);
+    }
     if let Some(d) = &a.facts {
         let d = std::fs::read_dir(d).map_err(|e| e.to_string())?;
         let mut d: Vec<PathBuf> = d.filter_map(|e| Some(e.ok()?.path())).collect();
         d.retain(|p| p.extension().is_some_and(|e| e == "toml"));
         d.sort();
-        files.extend(d);
+        for f in d {
+            // What is wrong in one is told with its name.
+            all.bytes(f.file_name().unwrap_or_default().as_encoded_bytes());
+            all.bytes(&read(&f)?);
+        }
     }
-    for f in &files {
-        let text = read(f)?;
-        // Where one file ends counts too.
-        all.extend(text.len().to_le_bytes());
-        all.extend(text);
-    }
-    let of = |s: &str| format!("{sha}-{s}");
-    Ok((of(&sha1_hex(&all)), of(&program)))
+    Ok(all.key())
 }
 
 /// The game, if it is still what `key` was made of.
-fn same_game(rom: &Path, a: &Args, key: &str) -> Result<Game, String> {
+fn same_game(rom: &Path, a: &Args, key: Key) -> Result<Game, String> {
     let g = game(rom, a)?;
     // Someone edited the facts while they were read.
-    if made_of(rom, a)?.0 != key {
+    if given(rom, a)? != key {
         return Err("the facts changed meanwhile: ask again".into());
     }
     Ok(g)
 }
 
-/// The whole game printed, from disk if nothing it is made of changed, with
-/// what the check says on top of each page that `shown` picks.
+/// The whole game printed, kept for as long as nothing it is made of
+/// changes, with what the check says on top of each page that `shown` picks.
 fn book(
     rom: &Path,
     a: &Args,
     shown: impl FnOnce(&Book) -> Result<Vec<usize>, String>,
 ) -> Result<(Book, Vec<usize>), String> {
-    let (key, program) = made_of(rom, a)?;
+    let key = given(rom, a)?;
     let mut g = None;
-    let mut b = Book::kept(&a.data.join("cache/read"), &key, || {
-        let g = g.insert(same_game(rom, a, &key)?);
+    let shelf = format!("printed/{}", verdicts::name(&key));
+    let mut b = kept::get(&shelf, &[key], &mut |_| {
+        let g = g.insert(same_game(rom, a, key)?);
         let t = std::time::Instant::now();
         let b = Book::print(g);
         eprintln!("printed in {:.1?}", t.elapsed());
-        Ok(b)
+        Ok(vec![b])
     })?;
+    let mut b = b.remove(&key).ok_or("no book")?;
     let at = shown(&b)?;
-    let dir = a.data.join("cache/verdicts");
-    let load = || same_game(rom, a, &key);
-    verdicts::head(&mut b, &at, (&dir, &program), &mut g, load)?;
+    verdicts::head(&mut b, &at, &mut g, || same_game(rom, a, key))?;
     Ok((b, at))
 }
 
@@ -335,7 +337,7 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     let mut n = [0; 5];
     let (mut partly, mut short, mut resting) = (0, 0, 0);
     let few = ks.len() <= 20;
-    for (k, s) in all(g, ks, a.level, a.runs, &Mem::new(g.rom)) {
+    for (k, s) in verdicts::all(g, ks, a.level, a.runs) {
         let (i, v) = match &s {
             Said::Agrees(v) => (0, Some(v)),
             Said::AgreesIf(v) => (4, Some(v)),

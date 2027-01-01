@@ -546,7 +546,7 @@ impl Fun {
                     let (Some(l), Some(r)) = (first(l), first(r)) else {
                         continue;
                     };
-                    let not = if crate::simp::eval_rel(o, l, r) { y } else { x };
+                    let not = if crate::word::eval_rel(o, l, r) { y } else { x };
                     if x != y && self.only_past(p, b, not) {
                         gone.push((p, from));
                     }

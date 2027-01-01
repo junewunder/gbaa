@@ -15,4 +15,10 @@ armv4t = { path = "../armv4t" }
 # Nothing from `codegen::native`. What the factory keeps, by `codegen::pass_cache`.
 codegen = { path = "../codegen" }
 rayon = "1.12"
+blake3 = "1"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
 toml = "1"
+
+[build-dependencies]
+blake3 = "1"

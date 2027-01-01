@@ -1587,11 +1587,10 @@ fn what_a_verdict_goes_by_is_as_deep_as_a_local_is_lent() {
     let of = |n: u16| {
         let (g, k) = game(n);
         let lent = crate::frame::lent(&g, &values(&g, k[1]));
-        let b = crate::book::Book::print(&g);
         let text = |k: u32| values(&g, k).text(&|_| None);
         let near: Vec<String> = k[1..4].iter().map(|&k| text(k)).collect();
-        let goes_by = crate::verdicts::rests(&g, &b).remove(&k[1]);
-        (near, lent.unwrap(), goes_by.unwrap())
+        let goes_by = crate::verdicts::rests(&g, &[k[1]], Level::Tree).remove(&k[1]);
+        (near, lent.unwrap(), goes_by.unwrap().key.unwrap())
     };
     let (one, two) = (of(0), of(1));
     assert_eq!(one.0, two.0);

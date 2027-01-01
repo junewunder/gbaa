@@ -3,11 +3,13 @@
 //! `if` only what they reach.
 
 use crate::check::{BIOS, Bad, Checker, JUNK, Ran, Trace};
+use crate::game::Game;
 use crate::inputs::Input;
 use crate::mem::{Mem, REGIONS, real};
 use crate::reach::Way;
-use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, X};
+use crate::tree::{Callee, K, Place, Prog, Root, S, Step, X};
 use crate::value::{Bin, Rel, W};
+use crate::word::T;
 use codegen::types::Ty;
 
 /// How many statements and rounds of loops a run may be.
@@ -96,7 +98,7 @@ impl Run<'_, '_> {
                 let (a, w) = self.place(p, mem, t)?;
                 match &p.bits {
                     Some((_, lo, n)) => {
-                        let m = crate::simp::mask(*n) << lo;
+                        let m = crate::word::mask(*n) << lo;
                         let old = mem.load(w, a);
                         mem.store(w, a, old & !m | v << lo & m);
                     }
@@ -186,25 +188,14 @@ impl Run<'_, '_> {
         let (a, from, (lo, hi)) = self.address(p, mem, t)?;
         let own = matches!(p.root, Root::Local(i) if !self.p.lent.contains(&i));
         let all = room(from, mem.rom.len() as u32).filter(|_| !own);
-        let (o, all) = all.unwrap_or((0, self.size(p)));
+        let (o, all) = all.unwrap_or((0, size(self.c.w, self.p, p)));
         let (lo, hi) = (o as i64 + lo, o as i64 + hi.max(lo + w.bytes() as i64));
         mem.astray |= lo < 0 || hi > all as i64;
         // Only what is printed as the CPU's load or store can be off.
-        if p.bits.is_none() && a % w.bytes() != 0 && self.p.way(self.c.w, p) != Way::Any {
+        if p.bits.is_none() && a % w.bytes() != 0 && referred(self.c.w, self.p, p) {
             return Err(Bad::Misaligned(a));
         }
         Ok((a, w))
-    }
-
-    /// The bytes of what place `p` is in.
-    fn size(&self, p: &Place) -> u32 {
-        let w = self.c.w;
-        match &p.root {
-            Root::Global(a) => w.datum(*a).map_or(4, |d| w.size(&d.1)),
-            Root::Local(i) => w.size(&self.p.objs[*i].2),
-            Root::Ptr(x) if let T::Ptr(t) = &x.t => w.size(t),
-            Root::Ptr(_) | Root::Raw(_) => 4,
-        }
     }
 
     /// Where a place is, where the thing it is in is, and from where to where
@@ -249,9 +240,9 @@ impl Run<'_, '_> {
                 let v = mem.register(w, a, p.bits.is_none() && x.t == T::I16);
                 match &p.bits {
                     Some((_, lo, n)) => {
-                        let v = v >> lo & crate::simp::mask(*n);
+                        let v = v >> lo & crate::word::mask(*n);
                         if x.t.signed() && v >> (n - 1) & 1 != 0 {
-                            v | !crate::simp::mask(*n)
+                            v | !crate::word::mask(*n)
                         } else {
                             v
                         }
@@ -304,7 +295,7 @@ impl Run<'_, '_> {
                     }
                     (o, _) => *o,
                 };
-                crate::simp::eval_bin(o, p, q).ok_or(Bad::Other("divides by zero"))?
+                crate::word::eval_bin(o, p, q).ok_or(Bad::Other("divides by zero"))?
             }
             K::Rel(r, a, b) => {
                 let (p, q) = (self.x(a, mem, t)?, self.x(b, mem, t)?);
@@ -340,6 +331,21 @@ impl Run<'_, '_> {
         };
         Ok(x.t.wrap(r))
     }
+}
+
+/// The bytes of what place `at` is in.
+pub(crate) fn size(w: &Game, p: &Prog, at: &Place) -> u32 {
+    match &at.root {
+        Root::Global(a) => w.datum(*a).map_or(4, |d| w.size(&d.1)),
+        Root::Local(i) => w.size(&p.objs[*i].2),
+        Root::Ptr(x) if let T::Ptr(t) = &x.t => w.size(t),
+        Root::Ptr(_) | Root::Raw(_) => 4,
+    }
+}
+
+/// Whether the print has a reference there.
+pub(crate) fn referred(w: &Game, p: &Prog, at: &Place) -> bool {
+    p.way(w, at) != Way::Any
 }
 
 pub fn less(t: &T, a: u32, b: u32) -> bool {
