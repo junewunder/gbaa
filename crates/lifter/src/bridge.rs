@@ -40,7 +40,7 @@ pub fn bridge(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
             standins,
             "[[standin]]\nentry = {k:#010x}\nwhy = \"the new lifter's\"\ncode = '''\n\
              pub fn f_{k:08x}(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> {{\n\
-             {calls}    crate::bridge::enter(g, sp, a, game::entries::f_{k:08x})\n}}\n'''\n\n"
+             {calls}    crate::bridge::enter(g, sp, a, game::entries::e_{k:08x})\n}}\n'''\n\n"
         );
     }
     c.files.insert("src/entries.rs".into(), entries);
@@ -51,6 +51,7 @@ pub fn bridge(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
     Ok(c)
 }
 
+/// Not `f_`: they put a function's name for that wherever they see it.
 fn entry(g: &Game, k: u32) -> String {
     let f = Face::of(g, k);
     let mut args: Vec<String> = (f.takes.iter().enumerate())
@@ -69,7 +70,7 @@ fn entry(g: &Game, k: u32) -> String {
         None => (call, "a[0]".into()),
     };
     format!(
-        "\npub fn f_{k:08x}(a: [u32; 4], g: &mut Game) -> Result<[u32; 4], Exit> {{\n    \
+        "\npub fn e_{k:08x}(a: [u32; 4], g: &mut Game) -> Result<[u32; 4], Exit> {{\n    \
          {r};\n    Ok([{r0}, a[1], a[2], a[3]])\n}}\n"
     )
 }
