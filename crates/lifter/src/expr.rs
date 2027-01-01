@@ -8,6 +8,7 @@
 //! narrower than the register it was in.
 
 use crate::facts::{Spot, Type};
+use crate::game::Game;
 use crate::shape::walk_all;
 use crate::simp::{fits_signed, mask};
 use crate::tree::{Callee, K, Maker, Place, Root, S, Step, T, Var, X, address, int, not, read};
@@ -71,7 +72,7 @@ fn bytes(w: W, signed: bool) -> T {
 }
 
 impl T {
-    fn is_int(&self) -> bool {
+    pub fn is_int(&self) -> bool {
         !matches!(self, T::Bool | T::Ptr(_))
     }
     fn key(&self) -> Option<u8> {
@@ -95,6 +96,12 @@ pub(crate) fn to(x: X, t: &T) -> X {
             k: K::Int(t.wrap(c)),
             t: t.clone(),
         };
+    }
+    // A number as a pointer and back is the number.
+    if let K::Cast(y) = &x.k
+        && matches!((&x.t, t), (T::Ptr(_), t) if t.is_int())
+    {
+        return to(to((**y).clone(), &T::U32), t);
     }
     // A widening then a narrowing is the narrowing.
     if let K::Cast(y) = &x.k
@@ -715,8 +722,9 @@ impl Maker<'_> {
     fn call(&self, v: V, f: &To, args: &[V]) -> X {
         let (c, t) = match f {
             To::Fn(k) => (Callee::Fn(*k), self.ret_t(*k)),
-            To::Ptr(p) => (Callee::Ptr(Box::new(self.x(*p))), T::U32),
+            To::Ptr(p) => (Callee::Ptr(Box::new(self.at(*p, &T::U32))), T::U32),
             To::Swi(n) => (Callee::Bios(*n), T::U32),
+            To::Wait(w, at) => (Callee::Wait(*w, *at), T::U32),
         };
         let real = match f {
             To::Ptr(p) => self.arity(v, *p).unwrap_or(args.len()),
@@ -764,21 +772,20 @@ impl Maker<'_> {
     /// the C type says so *and* the body was seen to give 0 or 1; the
     /// caller can't tell here, so `bool8` and `bool32` stay integers.
     pub fn ret_t(&self, k: u32) -> T {
-        let t = self.w.returns(k);
-        if self.w.bits.get(&k) == Some(&1) && t.is_none_or(|t| t.c.starts_with("bool")) {
-            return T::Bool;
-        }
-        t.map_or(T::U32, |t| self.t_of(t))
+        Maker::ret_of(self.w, k)
     }
     pub fn param_t(&self, k: u32, n: usize) -> T {
-        self.w.param(k, n).map_or(T::U32, |t| self.t_of(t))
+        Maker::param_of(self.w, k, n)
     }
-    fn t_of(&self, t: &Type) -> T {
-        match &t.ty {
-            Some(Ty::Ptr(t)) if self.w.size(t) == 0 => T::U32,
-            Some(t) => T::of(t).unwrap_or(T::U32),
-            None => T::U32,
+    pub fn ret_of(w: &Game, k: u32) -> T {
+        let t = w.returns(k);
+        if w.bits.get(&k) == Some(&1) && t.is_none_or(|t| t.c.starts_with("bool")) {
+            return T::Bool;
         }
+        t.map_or(T::U32, |t| t_of(w, t))
+    }
+    pub fn param_of(w: &Game, k: u32, n: usize) -> T {
+        w.param(k, n).map_or(T::U32, |t| t_of(w, t))
     }
 
     // ---- the types of variables ----
@@ -844,6 +851,20 @@ impl Maker<'_> {
             }
         }
         n
+    }
+
+    /// `v`, known to point at a `t`: a call whose result's type hangs on an
+    /// argument gives a number.
+    pub(crate) fn pointing(&self, v: V, t: &Ty) -> X {
+        let x = self.x(v);
+        let to_ = match t {
+            Ty::Array(e, _) => T::Ptr((**e).clone()),
+            t => T::Ptr(t.clone()),
+        };
+        match x.t {
+            T::Ptr(_) => x,
+            _ => to(x, &to_),
+        }
     }
 
     /// The type a variable for `v` starts with: what is known, else one
@@ -1188,4 +1209,12 @@ fn plus(a: X, c: u32, t: &T) -> X {
         (Bin::Add, c)
     };
     op(o, a, to(int(c), t), t.clone())
+}
+
+fn t_of(w: &Game, t: &Type) -> T {
+    match &t.ty {
+        Some(Ty::Ptr(t)) if w.size(t) == 0 => T::U32,
+        Some(t) => T::of(t).unwrap_or(T::U32),
+        None => T::U32,
+    }
 }

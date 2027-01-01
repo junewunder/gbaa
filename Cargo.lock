@@ -1005,6 +1005,13 @@ dependencies = [
 [[package]]
 name = "guest"
 version = "0.1.0"
+dependencies = [
+ "guest-macros",
+]
+
+[[package]]
+name = "guest-macros"
+version = "0.1.0"
 
 [[package]]
 name = "guillotiere"

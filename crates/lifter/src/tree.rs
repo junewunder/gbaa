@@ -4,7 +4,7 @@
 
 use crate::facts::{Origin, Spot, Type};
 use crate::game::Game;
-use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W};
+use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W, Wait};
 use codegen::types::Ty;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -103,6 +103,7 @@ pub enum Callee {
     Fn(u32),
     Ptr(Box<X>),
     Bios(u8),
+    Wait(Wait, u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -173,6 +174,10 @@ pub struct Prog {
     pub name: String,
     pub vars: Vec<Local>,
     pub objs: Vec<(String, i32, Ty)>,
+    /// Those whose address goes somewhere: they are on the game's stack.
+    pub lent: BTreeSet<usize>,
+    /// How many bytes of that stack it takes.
+    pub frame: u32,
     pub ret: Option<T>,
     pub body: Vec<S>,
     pub nparams: usize,
@@ -612,7 +617,7 @@ impl<'a> Maker<'a> {
             if let Some(t) = self.points(p) {
                 let mut terms = s.terms.clone();
                 terms.remove(i);
-                let root = Root::Ptr(Box::new(self.x(p)));
+                let root = Root::Ptr(Box::new(self.pointing(p, &t)));
                 let size = types.size(&t) as i64;
                 if size == 0 {
                     continue;
@@ -1718,6 +1723,8 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
             .zip(m.obj_types())
             .map(|(o, t)| (String::new(), o.off, t.clone()))
             .collect(),
+        lent: BTreeSet::new(),
+        frame: f.frame.unwrap_or(0),
         ret: (f.sig.ret > 0).then(|| m.ret_t(f.key)),
         nparams: f.sig.params.len(),
         vars: std::mem::take(&mut m.vars),
@@ -1736,6 +1743,14 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
         l.origins.sort_by_key(|o| (o.join, *o));
     }
     crate::shape::finish(&mut p);
+    p.lent = crate::reach::lent(&p.body);
+    for &i in &p.lent {
+        p.frame = p.frame.max(p.objs[i].1.unsigned_abs());
+    }
+    if f.frame.is_none() && p.framed(w) {
+        return Err("calls from more than one depth of its stack".into());
+    }
+    crate::reach::apart(w, &mut p);
     Ok(p)
 }
 
