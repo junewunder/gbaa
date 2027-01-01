@@ -2693,3 +2693,52 @@ fn an_index_loaded_again_is_told() {
     let table = format!("jumps by the table at {:#010x}", at + 8);
     assert!(why.starts_with(&table), "{why}");
 }
+
+/// The short way to tell an address in memory says what the long one does,
+/// of whatever an address can be made of.
+#[test]
+fn an_address_is_judged_the_same_in_few_steps() {
+    use crate::inputs::Rng;
+    use crate::value::{Bin, Op, Where};
+    let g = crate::lift::tests::settled("");
+    let empty = crate::lift::values(&g, 0x0800_000d).unwrap();
+    let mut seen = std::collections::BTreeMap::new();
+    for seed in 0..3000 {
+        let (mut r, mut f) = (Rng(seed), empty.clone());
+        f.ops = [
+            0,
+            1,
+            0x40,
+            0x0200_0000,
+            0x0400_0000,
+            0x0800_1000,
+            0x0d00_0000,
+        ]
+        .map(Op::Const)
+        .into();
+        f.ops.extend([Op::Sp(-8), Op::Param(0), Op::Undef("")]);
+        for _ in 0..12 {
+            let n = f.ops.len();
+            let [a, b, c] = [(); 3].map(|()| r.below(n));
+            f.add(match r.below(8) {
+                0..3 => Op::Bin(Bin::Add, a, b),
+                3 => Op::Bin(Bin::Sub, a, b),
+                4 => Op::Copy(a),
+                5 => Op::Sel(c, a, b),
+                6 => Op::Bin(Bin::And, a, b),
+                // Some round a loop.
+                _ => Op::Phi(vec![(0, a), (1, r.below(n + 1))]),
+            });
+        }
+        for v in 0..f.ops.len() {
+            let all = f.in_memory(v, &|_, _| Where::Unknown);
+            let few = f.by_itself(v, 8);
+            assert!(few.is_none_or(|w| w == all), "{seed}: {few:?}, not {all:?}");
+            *seen.entry((few.is_some(), all)).or_insert(0) += 1;
+        }
+    }
+    assert!(
+        seen.len() == 6 && seen.values().all(|&n| n > 100),
+        "{seen:?}"
+    );
+}
