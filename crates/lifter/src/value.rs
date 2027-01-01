@@ -633,19 +633,28 @@ impl Fun {
         let Op::Load(_, a) = self.ops[e] else {
             return false;
         };
-        self.io_load(e) || !self.in_memory(a, &mut BTreeSet::new())
+        self.io_load(e) || !self.in_memory(a, &|_| false, &mut BTreeSet::new())
     }
 
-    /// Whether `a` is surely an address in RAM or the cartridge.
-    fn in_memory(&self, a: V, seen: &mut BTreeSet<V>) -> bool {
+    /// Whether `a` is surely an address in RAM or the cartridge; `too`: what
+    /// else is known to make one.
+    pub fn in_memory(&self, a: V, too: &dyn Fn(&Op) -> bool, seen: &mut BTreeSet<V>) -> bool {
+        let mut of = |a: V| self.in_memory(a, too, seen);
         match &self.ops[a] {
             Op::Sp(_) => true,
             Op::Const(c) => matches!(c >> 24, 2 | 3 | 5..0xd),
-            Op::Bin(Bin::Add, a, b) => self.in_memory(*a, seen) || self.in_memory(*b, seen),
-            Op::Bin(Bin::Sub, a, _) | Op::Copy(a) => self.in_memory(*a, seen),
-            Op::Sel(_, a, b) => self.in_memory(*a, seen) && self.in_memory(*b, seen),
-            Op::Phi(from) => !seen.insert(a) || from.iter().all(|f| self.in_memory(f.1, seen)),
-            _ => false,
+            Op::Bin(Bin::Add, a, b) => of(*a) || of(*b),
+            Op::Bin(Bin::Sub, a, _) | Op::Copy(a) => of(*a),
+            Op::Sel(_, a, b) => {
+                let none = |v: V| self.konst(v) == Some(0);
+                (none(*a) || of(*a)) && (none(*b) || of(*b))
+            }
+            Op::Phi(from) => {
+                let none = |v: V| self.konst(v) == Some(0);
+                !seen.insert(a)
+                    || (from.iter()).all(|f| none(f.1) || self.in_memory(f.1, too, seen))
+            }
+            o => too(o),
         }
     }
 

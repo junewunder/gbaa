@@ -201,7 +201,7 @@ impl Named {
         stores(&p.body, &mut root);
         walk_all(&p.body, &mut |x| match &x.k {
             K::Read(p) | K::Addr(p) => root(p),
-            K::Call(Callee::Fn(k), _) => {
+            K::Call(Callee::Fn(k), ..) => {
                 n.calls.insert(*k);
             }
             _ => {}

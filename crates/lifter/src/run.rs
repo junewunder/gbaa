@@ -324,7 +324,7 @@ impl Run<'_, '_> {
                     self.x(b, mem, t)?
                 }
             }
-            K::Call(c, args) => {
+            K::Call(c, args, _) => {
                 let to = match c {
                     Callee::Fn(k) => *k,
                     Callee::Ptr(x) => self.x(x, mem, t)?,
@@ -342,7 +342,7 @@ impl Run<'_, '_> {
     }
 }
 
-fn less(t: &T, a: u32, b: u32) -> bool {
+pub fn less(t: &T, a: u32, b: u32) -> bool {
     if t.signed() {
         (a as i32) < b as i32
     } else {

@@ -67,6 +67,7 @@ pub mod inputs;
 mod left;
 pub mod lift;
 pub mod mem;
+pub mod order;
 pub mod print;
 pub mod proto;
 pub mod prove;

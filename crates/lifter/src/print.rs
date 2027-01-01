@@ -166,7 +166,7 @@ fn named(n: &str) -> bool {
 fn called(w: &Game, x: &X) -> Option<String> {
     match &x.k {
         K::Cast(y) => called(w, y),
-        K::Call(Callee::Fn(k), args) => {
+        K::Call(Callee::Fn(k), args, _) => {
             let n = w.name(*k).filter(|n| named(n))?;
             // `GetMonData(mon, MON_DATA_HP)` is its hp.
             for (i, a) in args.iter().enumerate() {
@@ -394,7 +394,7 @@ impl<'a> Printer<'a> {
         // `gSprites[x]`: x is a sprite's id.
         let mut ids: BTreeMap<Var, String> = BTreeMap::new();
         walk_all(&p.body, &mut |x| {
-            if let K::Call(Callee::Fn(k), args) = &x.k
+            if let K::Call(Callee::Fn(k), args, _) = &x.k
                 && let Some(s) = self.w.sigs.get(k)
                 && s.given
             {
@@ -775,7 +775,7 @@ impl<'a> Printer<'a> {
                 ),
                 0,
             ),
-            K::Call(c, args) => {
+            K::Call(c, args, _) => {
                 let k = if let Callee::Fn(k) = c {
                     Some(*k)
                 } else {
@@ -865,7 +865,7 @@ impl<'a> Printer<'a> {
         match &x.k {
             K::Cast(y) => self.kind(y),
             K::Var(v) => self.kinds[*v].clone(),
-            K::Call(Callee::Fn(k), _) => self.kind_of_ret(*k),
+            K::Call(Callee::Fn(k), ..) => self.kind_of_ret(*k),
             K::Read(p) => self.kind_at(p),
             K::If(_, a, b) => self.kind(a).or_else(|| self.kind(b)),
             _ => None,

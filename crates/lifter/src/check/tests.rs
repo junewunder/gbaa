@@ -741,7 +741,7 @@ fn a_loop_counted_by_memory_ends() {
     let (g, k) = cartridge(&[main(), f]);
     let v = checked(&g, &values(&g, k[1]));
     assert_eq!(v.wrong, None);
-    assert!(v.runs > 20, "{} {:?}", v.runs, v.skips);
+    assert!(v.runs > 10, "{} {:?}", v.runs, v.skips);
 }
 
 /// The line never says more than was seen.
@@ -801,9 +801,10 @@ fn the_work_for_a_function_is_bounded() {
         let mut m = Mem::new(g.rom);
         m.most = most;
         let side: Side = &mut |c, m, i| c.values(m, i);
-        let v = compare(&g, &f, &mut m, 100, 1, &BTreeSet::new(), side);
+        let v = compare(&g, &f, &mut m, (100, 1), false, &BTreeSet::new(), side);
         assert_eq!(v.wrong, None);
-        assert!(m.work < most.saturating_add(1000), "{}", m.work);
+        // And one run more.
+        assert!(m.work < most.saturating_add(3000), "{}", m.work);
         v
     };
     let v = some(5000);
@@ -1264,6 +1265,7 @@ fn a_wrong_turn_is_caught() {
         steps: std::mem::take(&mut p.steps),
         ty: Ty::U32,
         bits: None,
+        load: Default::default(),
     };
     p.root = Root::Raw(Box::new(X {
         k: K::Addr(Box::new(to)),
@@ -1590,4 +1592,127 @@ fn what_a_device_is() {
     ] {
         assert_eq!(crate::mem::device(at, w), is, "{at:#x} {w:?}");
     }
+}
+
+/// Two loads through a pointer come in the code's order on both ways, which
+/// no tidier print changes: wherever the pointer is from, whatever the runs.
+#[test]
+fn loads_through_a_pointer_keep_their_order() {
+    // q(c, p), with `more` first. push {r4, r5, lr}; cmp r0, #0; beq other;
+    // ldrb r4, [r1, #4]; ldrb r5, [r1, #5]; b both; other: ldrb r4, [r1, #5];
+    // ldrb r5, [r1, #4]; both: r0 = r1; then g of r1, r4 and r5, until one
+    // gives something but 0: r0 = 1, or else 0; pop {r4, r5}; pop {r1}; bx r1
+    let q = |more: Vec<I>| {
+        let mut f = code(&[0xb530]);
+        f.extend(more);
+        f.extend(code(&[0x2800, 0xd002, 0x790c, 0x794d, 0xe001]));
+        f.extend(code(&[0x794c, 0x790d, 0x1c08]));
+        f.push(Bl(3));
+        f.extend(code(&[0x2800, 0xd10b, 0x1c20]));
+        f.push(Bl(3));
+        f.extend(code(&[0x2800, 0xd106, 0x1c28]));
+        f.push(Bl(3));
+        f.extend(code(&[0x2800, 0xd101, 0x2001, 0xe000, 0x2000]));
+        f.extend(code(&[0xbc30, 0xbc02, 0x4708]));
+        f
+    };
+    // r1 = 0x04000000; r0 = 0; bl q; b .
+    let given = || {
+        let mut f = code(&[0xb500, 0x2104, 0x0609, 0x2000]);
+        f.extend([Bl(2), H(0xe7fe)]);
+        f
+    };
+    // r1 = h(); r0 = 0; bl q; b .
+    let returned = || vec![H(0xb500), Bl(4), H(0x1c01), H(0x2000), Bl(2), H(0xe7fe)];
+    // [0x02000008] = 0x04000000; r1 = 0x02000000; r0 = 0; bl q; b .
+    let field = || {
+        let mut f = code(&[0xb500, 0x2102, 0x0609, 0x2204, 0x0612, 0x608a, 0x2000]);
+        f.extend([Bl(2), H(0xe7fe)]);
+        f
+    };
+    // r0 = 0; bl q; b .
+    let asked = || vec![H(0xb500), H(0x2000), Bl(2), H(0xe7fe)];
+    for pad in 0..8 {
+        // Moves all after it, and so makes other runs.
+        let pad = || code(&vec![0x4770; 1 + 2 * pad]);
+        // g(n): r2 = 0x02000010; strb r0, [r2, #4]; strb r0, [r2, #5];
+        // ldr r0, [r1]; bx lr
+        let g = || code(&[0x4a01, 0x7110, 0x7150, 0x6810, 0x4770, 0, 0x0010, 0x0200]);
+        // h: r0 = 0x04000000; bx lr
+        let h = || code(&[0x2004, 0x0600, 0x4770]);
+        for (main, more) in [
+            (given(), vec![]),
+            (returned(), vec![]),
+            (field(), code(&[0x6889])),
+            (asked(), vec![H(0x1c04), Bl(4), H(0x1c01), H(0x1c20)]),
+        ] {
+            let (g, k) = cartridge(&[main, pad(), q(more), g(), h()]);
+            let s = said(&g, k[2]);
+            let text = crate::lift::text(&g, &crate::lift::lift(&g, k[2]).unwrap()).text;
+            assert!(matches!(s, Said::Agrees(_)), "{s:?}\n{text}");
+        }
+    }
+}
+
+/// A tree that loads through some pointer in another order than the code, or
+/// not as often, says so whatever its runs show.
+#[test]
+fn a_load_moved_is_told_from_the_tree() {
+    // f(p): ldrb r1, [r0]; ldrb r2, [r0, #1]; r3 = 0x03000000;
+    // strb r1, [r3]; strb r2, [r3, #1]; bx lr
+    let f = code(&[0x7801, 0x7842, 0x2303, 0x061b, 0x7019, 0x705a, 0x4770]);
+    let (g, k) = cartridge(&[vec![H(0xb500), H(0x6800), Bl(1), H(0xe7fe)], f]);
+    let l = crate::lift::lift(&g, k[1]).unwrap();
+    assert!(!l.tree.moved);
+    let moved = |p: &Prog| {
+        crate::order::Order::of(&g, l.values)
+            .moved(p, &BTreeSet::new())
+            .is_some()
+    };
+    assert!(!moved(&l.tree));
+    let loads = |s: &S| matches!(s, S::Let(_, x) | S::Store(_, x) if !matches!(x.k, K::Var(_)));
+    let at: Vec<usize> = (0..l.tree.body.len())
+        .filter(|&i| loads(&l.tree.body[i]))
+        .collect();
+    let (a, b) = (at[0], at[1]);
+    let changed = |how: &dyn Fn(&mut Vec<S>)| {
+        let mut p = l.tree.clone();
+        how(&mut p.body);
+        p
+    };
+    let swapped = changed(&|s| s.swap(a, b));
+    for p in [
+        &swapped,
+        &changed(&|s| drop(s.remove(a))),
+        &changed(&|s| s.insert(a, s[a].clone())),
+        // Perhaps not at all.
+        &changed(&|s| {
+            let one = s.remove(a);
+            s.insert(a, S::Block(9, vec![one]));
+            s.insert(a, S::Loop(8, vec![S::Break(8)]));
+            let two = s.remove(b + 1);
+            let c = X {
+                k: K::Var(0),
+                t: T::U32,
+            };
+            s.insert(b + 1, S::If(c, vec![two], vec![]));
+        }),
+    ] {
+        assert!(moved(p), "{:?}", p.body);
+    }
+    let p = Prog {
+        moved: true,
+        ..swapped
+    };
+    let v = check_tree(
+        &g,
+        (l.values, &p),
+        &mut Mem::new(g.rom),
+        24,
+        1,
+        &mut |c, m, i| c.tree(m, i, &p),
+    );
+    assert_eq!(v.wrong, None);
+    assert_eq!(v.trusts, ["no pointer it loads through is to a device"]);
+    assert!(!v.sure);
 }

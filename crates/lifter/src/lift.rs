@@ -179,6 +179,7 @@ impl Game {
                 self.too_small();
                 self.borne = crate::callers::borne(self);
                 self.devices = crate::callers::Devices::of(self);
+                self.memory = crate::callers::Memory::of(self);
                 crate::reach::faces(self);
                 return round;
             }
@@ -186,6 +187,7 @@ impl Game {
         self.too_small();
         self.borne = crate::callers::borne(self);
         self.devices = crate::callers::Devices::of(self);
+        self.memory = crate::callers::Memory::of(self);
         crate::reach::faces(self);
         40
     }
@@ -358,7 +360,7 @@ field.4.type = { is = "u32", by = "person" }
             let l = crate::lift::lift(g, F | 1).unwrap();
             let mut n = None;
             crate::shape::walk_all(&l.tree.body, &mut |x| {
-                if let K::Call(Callee::Ptr(_), a) = &x.k {
+                if let K::Call(Callee::Ptr(_), a, _) = &x.k {
                     n = Some(a.len());
                 }
             });

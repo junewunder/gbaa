@@ -11,7 +11,9 @@ use crate::facts::{Spot, Type};
 use crate::game::Game;
 use crate::shape::walk_all;
 use crate::simp::{fits_signed, mask};
-use crate::tree::{Callee, K, Maker, Place, Root, S, Step, T, Var, X, address, int, not, read};
+use crate::tree::{
+    Callee, Did, K, Maker, Place, Root, S, Step, T, Var, X, address, int, not, read,
+};
 use crate::value::{B, Bin, Op, Rel, Term, To, V, W};
 use codegen::types::Ty;
 use std::collections::{BTreeMap, BTreeSet};
@@ -175,7 +177,14 @@ impl Maker<'_> {
             steps,
             ty: bytes(w, signed).ty(),
             bits: None,
+            load: Did::default(),
         }
+    }
+
+    /// What the load `e` of `p` gives.
+    fn read(&self, e: V, mut p: Place) -> X {
+        p.load = self.did(e);
+        read(p)
     }
 
     /// The struct and the offset of what is at `v`, where the struct is known
@@ -225,6 +234,7 @@ impl Maker<'_> {
                 steps,
                 ty: Ty::U8,
                 bits: None,
+                load: Did::default(),
             })),
             t: T::U32,
         };
@@ -255,6 +265,7 @@ impl Maker<'_> {
                 steps: vec![],
                 ty: self.obj_ty[i].clone(),
                 bits: None,
+                load: Did::default(),
             };
             return (address(whole), at - objs[i].off);
         }
@@ -429,7 +440,7 @@ impl Maker<'_> {
                 to(x, t)
             }
             Op::Load(w, a) if 8 * w.bytes() as u8 == n => {
-                to(read(self.access(a, w, t.signed())), t)
+                to(self.read(v, self.access(a, w, t.signed())), t)
             }
             Op::Bits {
                 v: x, lo: 0, n: k, ..
@@ -528,11 +539,11 @@ impl Maker<'_> {
                             && !matches!(p.ty, Ty::Ptr(_))
                             && as_wide(&p)
                         {
-                            return to(read(p), &bytes(*w, false));
+                            return to(self.read(v, p), &bytes(*w, false));
                         }
                     }
                 }
-                let r = read(self.access(*a, *w, false));
+                let r = self.read(v, self.access(*a, *w, false));
                 // A signed field read without its sign.
                 if r.t.signed() && r.t != T::I32 {
                     to(r.clone(), &T::int(r.t.bits(), false))
@@ -616,7 +627,7 @@ impl Maker<'_> {
                 && c & !m == 0
                 && let Some(p) = self.place(*addr, Some((*w, Some((lo, n)))))
             {
-                return against(r, read(p), c >> lo);
+                return against(r, self.read(*l, p), c >> lo);
             }
         }
         let (x, y) = (self.x(a), self.x(b));
@@ -688,10 +699,13 @@ impl Maker<'_> {
             && let Op::Load(w, a) = &self.f.ops[x]
         {
             if lo == 0 && n == 8 * w.bytes() as u8 {
-                return to(read(self.access(*a, *w, signed)), &T::int(n, signed));
+                return to(
+                    self.read(x, self.access(*a, *w, signed)),
+                    &T::int(n, signed),
+                );
             }
             if !signed && let Some(p) = self.place(*a, Some((*w, Some((lo, n))))) {
-                return read(p);
+                return self.read(x, p);
             }
         }
         if lo == 0 && matches!(n, 8 | 16) {
@@ -738,7 +752,14 @@ impl Maker<'_> {
             .map(|(i, &a)| self.at(a, &want(i)))
             .collect();
         X {
-            k: K::Call(c, args),
+            k: K::Call(
+                c,
+                args,
+                Did {
+                    of: Some(v),
+                    asks: false,
+                },
+            ),
             t,
         }
     }
@@ -1125,8 +1146,14 @@ impl Maker<'_> {
     /// `word = word & !mask | value << lo`, where the bits are a field's.
     pub(crate) fn bit_store(&self, w: W, a: V, v: V) -> Option<(Place, X)> {
         let f = self.f;
-        let same = |l: V| {
-            !self.var.contains_key(&l) && matches!(f.ops[l], Op::Load(w2, b) if w2 == w && b == a)
+        let mut load = Did::default();
+        let mut same = |l: V| {
+            let same = matches!(f.ops[l], Op::Load(w2, b) if w2 == w && b == a);
+            let here = same && !self.var.contains_key(&l);
+            if here {
+                load = self.did(l);
+            }
+            here
         };
         let v = match f.ops[v] {
             Op::Bits { v, lo: 0, n, .. } if n as u32 >= 8 * w.bytes() => v,
@@ -1146,7 +1173,7 @@ impl Maker<'_> {
             Op::Bin(Bin::And, l, k) if same(l) => (!f.konst(k)?, int(0)),
             Op::Bin(Bin::Or, l, k) if same(l) && f.konst(k).is_some() => (f.konst(k)?, int(!0)),
             Op::Bin(Bin::Or, x, y) => {
-                let masked = |x: V| matches!(f.ops[x], Op::Bin(Bin::And, l, k) if same(l) && f.konst(k).is_some());
+                let mut masked = |x: V| matches!(f.ops[x], Op::Bin(Bin::And, l, k) if same(l) && f.konst(k).is_some());
                 let (x, y) = if masked(x) { (x, y) } else { (y, x) };
                 let Op::Bin(Bin::And, l, k) = f.ops[x] else {
                     return None;
@@ -1190,7 +1217,7 @@ impl Maker<'_> {
             K::Cast(ref x) if n == 1 && x.t == T::Bool => (**x).clone(),
             _ => val,
         };
-        Some((p, val))
+        Some((Place { load, ..p }, val))
     }
 
     /// The type someone gave a stack object.

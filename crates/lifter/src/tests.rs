@@ -533,13 +533,7 @@ fn a_load_stays_before_a_call() {
     assert_eq!(ks.len(), 3);
     for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
         let t = text(&g, &lift(&g, k).unwrap()).text;
-        // The two loads change places, which a device would see.
-        let fine = match &said {
-            Said::Agrees(_) => true,
-            Said::AgreesIf(v) => v.trusts.iter().all(|t| t.ends_with("a device's address")),
-            _ => false,
-        };
-        assert!(fine, "{said:?}\n{t}");
+        assert!(matches!(said, Said::Agrees(_)), "{said:?}\n{t}");
         // Made-up runs seldom change just these two bytes: by eye as well.
         if let Some(load) = t.rfind(".u8(") {
             let call = t.find("f_08000118(").unwrap();
@@ -816,6 +810,7 @@ fn a_step_of_bytes_is_of_bytes() {
         steps: vec![Step::At(int(6), 1)],
         ty: Ty::U8,
         bits: None,
+        load: Default::default(),
     };
     l.tree.body = vec![S::Do(crate::tree::address(p))];
     let t = text(&g, &l);
@@ -839,7 +834,7 @@ fn a_call_is_not_added_in_place() {
                 t: T::U32,
             };
             let call = X {
-                k: K::Call(Callee::Fn(AT | 1), vec![]),
+                k: K::Call(Callee::Fn(AT | 1), vec![], Default::default()),
                 t: T::U32,
             };
             let sum = K::Bin(Bin::Add, Box::new(old), Box::new(call));
@@ -890,7 +885,7 @@ fn a_loop_that_waits_lets_time_pass() {
 fn a_lost_wait_differs() {
     fn without(s: &mut Vec<S>, lost: &mut usize) {
         s.retain(|s| {
-            let wait = matches!(s, S::Do(x) if matches!(x.k, K::Call(Callee::Wait(..), _)));
+            let wait = matches!(s, S::Do(x) if matches!(x.k, K::Call(Callee::Wait(..), ..)));
             *lost += wait as usize;
             !wait
         });
