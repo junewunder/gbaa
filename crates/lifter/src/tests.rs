@@ -395,6 +395,60 @@ fn a_byte_is_read_where_it_is() {
     assert!(t.contains("*a0.u8(0) + *a0.u8(2)"), "{t}");
 }
 
+/// An end the compiler shared is where each of its users has it, and no
+/// jump out of a block is left.
+#[test]
+fn a_shared_end_is_written_out() {
+    let t = read(
+        &[
+            0x6801, // ldr r1, [r0]
+            0x2900, // cmp r1, #0
+            0xdb04, // blt low
+            0x2905, // cmp r1, #5
+            0xdc04, // bgt high
+            0x2201, // mov r2, #1
+            0x6042, // str r2, [r0, #4]
+            0xe003, // b end
+            0x2207, // low: mov r2, #7
+            0xe000, // b put
+            0x2209, // high: mov r2, #9
+            0x6082, // put: str r2, [r0, #8]
+            0x68c1, // end: ldr r1, [r0, #12]
+            0x3101, // add r1, #1
+            0x60c1, // str r1, [r0, #12]
+            0x6103, // str r3, [r0, #16]
+            0x4770, // bx lr
+        ],
+        &[],
+        "",
+    );
+    assert!(!t.contains("'l1"), "{t}");
+    assert!(
+        t.contains("*a0.u32(8) = 7;") && t.contains("*a0.u32(8) = 9;"),
+        "{t}"
+    );
+}
+
+/// Tests that load what they look at are one condition.
+#[test]
+fn tests_that_load_are_joined() {
+    let t = read(
+        &[
+            0x7801, // ldrb r1, [r0]
+            0x2900, // cmp r1, #0
+            0xd003, // beq end
+            0x7841, // ldrb r1, [r0, #1]
+            0x2907, // cmp r1, #7
+            0xd000, // beq end
+            0x7082, // strb r2, [r0, #2]
+            0x4770, // end: bx lr
+        ],
+        &[],
+        "",
+    );
+    assert_eq!(t.matches("if ").count(), 1, "{t}");
+}
+
 /// What is read before a call is not printed after it: the call may change
 /// it. Here it does.
 #[test]

@@ -1707,6 +1707,7 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
         return Err(format!("no form for {u}"));
     }
     crate::shape::simplify(&mut g, &m.vars);
+    crate::shape::untangle(&mut g, &m.vars)?;
     let body = crate::shape::nest(&g)?;
     let mut p = Prog {
         key: f.key,

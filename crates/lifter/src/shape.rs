@@ -223,6 +223,9 @@ fn can_wait(v: Var, x: &X, then: &[Did]) -> bool {
     };
     let mut own = vec![];
     did(x, false, &mut own);
+    if then[..last].contains(&Did::Set(v)) {
+        return false;
+    }
     // Done once, whatever happens.
     let once = then.iter().filter(|d| is(d)).count() == 1 && then[last] == Did::Var(v, false);
     (once || !own.contains(&Did::Act)) && passes(x, &then[..last])
@@ -389,9 +392,10 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
                 }
                 continue;
             }
-            // `a || b`, `a && b`: the second test alone in its block.
+            // `a || b`, `a && b`: nothing but the second test in its block.
             let alone = |e: &Edge| {
-                e.set.is_empty() && e.to != b && g[e.to].s.is_empty() && p[e.to].len() == 1
+                let one = e.set.is_empty() && e.to != b && p[e.to].len() == 1;
+                if one { test(g, e.to) } else { None }
             };
             let and = |a: X, b: X| X {
                 k: K::And(Box::new(a), Box::new(b)),
@@ -402,9 +406,7 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
                 t: T::Bool,
             };
             let mut done = None;
-            if alone(&x)
-                && let Go::If(d, q, r) = g[x.to].to.clone()
-            {
+            if let Some((d, q, r)) = alone(&x) {
                 if r == y {
                     done = Some(Go::If(and(c.clone(), d), q, r));
                 } else if q == y {
@@ -412,8 +414,7 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
                 }
             }
             if done.is_none()
-                && alone(&y)
-                && let Go::If(d, q, r) = g[y.to].to.clone()
+                && let Some((d, q, r)) = alone(&y)
             {
                 if q == x {
                     done = Some(Go::If(or(c.clone(), d), q, r));
@@ -543,6 +544,208 @@ pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
             return n;
         }
     }
+}
+
+/// The test a block is, its variables written out where nothing else reads
+/// them and that makes it little longer.
+fn test(g: &[Node], b: usize) -> Option<(X, Edge, Edge)> {
+    let Go::If(c, x, y) = &g[b].to else {
+        return None;
+    };
+    let mut c = c.clone();
+    if g[b].s.is_empty() {
+        return Some((c, x.clone(), y.clone()));
+    }
+    let mut most = size(&c) + 8;
+    for s in g[b].s.iter().rev() {
+        let S::Set(v, x) = s else { return None };
+        let count = |x: &X| {
+            let mut n = 0;
+            walk(x, &mut |x| n += (x.k == K::Var(*v)) as usize);
+            n
+        };
+        let mut then = vec![];
+        did(&c, false, &mut then);
+        if count(&c) != uses(g, *v) || !can_wait(*v, x, &then) {
+            return None;
+        }
+        most += size(x);
+        subst(&mut c, &|w| (w == *v).then(|| x.clone()));
+        if size(&c) > most {
+            return None;
+        }
+    }
+    Some((c, x.clone(), y.clone()))
+}
+
+fn size(x: &X) -> usize {
+    let mut n = 0;
+    walk(x, &mut |_| n += 1);
+    n
+}
+
+/// Short ends that the compiler shared, written out where they were: where
+/// that leaves less to read, and a jump out of a block most of all.
+pub fn untangle(g: &mut Vec<Node>, vars: &[Local]) -> Result<(), String> {
+    let mut best = toll(g)?;
+    loop {
+        let before = best;
+        for t in 1..g.len() {
+            if let Some(mut new) = copied(g, t) {
+                simplify(&mut new, vars);
+                if let Ok(n) = toll(&new)
+                    && n < best
+                {
+                    (*g, best) = (new, n);
+                }
+            }
+        }
+        if best == before {
+            return Ok(());
+        }
+    }
+}
+
+/// How much there is to read in a graph: its lines, what is in them, and a
+/// good deal for each label.
+fn toll(g: &[Node]) -> Result<usize, String> {
+    fn labels(s: &[S]) -> usize {
+        let one = |s: &S| match s {
+            S::Block(_, a) => 1 + labels(a),
+            S::If(_, a, b) => labels(a) + labels(b),
+            S::Loop(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => labels(a),
+            S::Match(_, c, d) => c.iter().map(|c| labels(&c.1)).sum::<usize>() + labels(d),
+            _ => 0,
+        };
+        s.iter().map(one).sum()
+    }
+    const LINE: usize = 4;
+    let mut n = 8 * LINE * labels(&polish(nest(g)?));
+    let p = preds(g);
+    let mut joined: BTreeSet<Var> = BTreeSet::new();
+    for b in (0..g.len()).filter(|&b| b == 0 || !p[b].is_empty()) {
+        n += LINE * g[b].s.len();
+        walk_all(&g[b].s, &mut |_| n += 1);
+        for e in g[b].to.edges() {
+            n += LINE * e.set.len();
+            for (v, x) in &e.set {
+                n += size(x);
+                joined.insert(*v);
+            }
+        }
+        match &g[b].to {
+            Go::If(x, ..) | Go::Switch(x, ..) | Go::Ret(Some(x)) => n += LINE + size(x),
+            Go::Ret(None) | Go::Stop => n += LINE,
+            Go::To(_) => {}
+        }
+    }
+    Ok(n + LINE * joined.len())
+}
+
+/// The graph with a copy of the short block `t` for each way to it, what
+/// is set on the way written where it is read.
+fn copied(g: &[Node], t: usize) -> Option<Vec<Node>> {
+    let n = &g[t];
+    let short = match &n.to {
+        Go::To(e) => e.to != t && !n.s.is_empty(),
+        Go::Ret(_) => true,
+        _ => false,
+    };
+    if !short || n.s.len() > 2 {
+        return None;
+    }
+    let p = preds(g);
+    let (idom, _) = dominators(g.len(), &|b| g[b].to.edges().iter().map(|e| e.to).collect());
+    let under = |mut b: usize| {
+        while b != t && b != 0 {
+            b = idom[b];
+        }
+        b == t
+    };
+    let mut from = p[t].clone();
+    from.sort();
+    from.dedup();
+    let lines = n.s.len().max(1);
+    if p[t].len() < 2 || p[t].len() * lines > 8 || from.iter().any(|&b| under(b)) {
+        return None;
+    }
+    // What the block does.
+    let mut does = did_all(&n.s)?;
+    match &n.to {
+        Go::To(e) => e.set.iter().for_each(|s| did(&s.1, false, &mut does)),
+        Go::Ret(Some(x)) => did(x, false, &mut does),
+        _ => {}
+    }
+    let alone = [n.clone()];
+    let own = |v: Var| uses(&alone, v) == uses(g, v);
+    let mut new = g.to_vec();
+    for b in from {
+        let mut to = g[b].to.clone();
+        // Cases of one switch that come here alike stay one.
+        let mut made: Vec<(Edge, usize)> = vec![];
+        for e in to.edges_mut().into_iter().filter(|e| e.to == t) {
+            if let Some(m) = made.iter().find(|m| m.0 == *e) {
+                *e = Edge {
+                    to: m.1,
+                    set: vec![],
+                };
+                continue;
+            }
+            made.push((e.clone(), new.len()));
+            let set = std::mem::take(&mut e.set);
+            // As if all else set on the way were set before it is read.
+            let inner = |(v, x): &(Var, X)| {
+                let mut then = vec![];
+                for (w, y) in set.iter().filter(|s| s.0 != *v) {
+                    did(y, false, &mut then);
+                    then.push(Did::Set(*w));
+                }
+                then.extend(&does);
+                own(*v) && can_wait(*v, x, &then)
+            };
+            let (inline, rest): (Vec<_>, Vec<_>) = set.iter().cloned().partition(inner);
+            let put = |x: &mut X| {
+                subst(x, &|v| {
+                    let hit = inline.iter().find(|s| s.0 == v);
+                    hit.map(|s| s.1.clone())
+                })
+            };
+            let mut s = n.s.clone();
+            change(&mut s, &mut |x| put(x));
+            let mut end = n.to.clone();
+            match &mut end {
+                Go::To(e) => e.set.iter_mut().for_each(|s| put(&mut s.1)),
+                Go::Ret(Some(x)) => put(x),
+                _ => {}
+            }
+            let (mut all, aside) = sequence(&rest);
+            if aside {
+                return None;
+            }
+            all.extend(s);
+            e.to = new.len();
+            new.push(Node { s: all, to: end });
+        }
+        new[b].to = to;
+    }
+    Some(new)
+}
+
+/// How often the graph reads a variable.
+fn uses(g: &[Node], v: Var) -> usize {
+    let mut n = 0;
+    let mut count = |x: &X| n += (x.k == K::Var(v)) as usize;
+    for b in g {
+        walk_all(&b.s, &mut count);
+        for e in b.to.edges() {
+            e.set.iter().for_each(|s| walk(&s.1, &mut count));
+        }
+        match &b.to {
+            Go::If(x, ..) | Go::Switch(x, ..) | Go::Ret(Some(x)) => walk(x, &mut count),
+            _ => {}
+        }
+    }
+    n
 }
 
 /// Whether the test `c` in front of a switch is what its default does.
@@ -704,7 +907,10 @@ fn fold(x: &mut X) {
         K::Cast(y) => match (&y.k, &x.t) {
             (K::Int(c), T::Bool) => (*c != 0) as u32,
             (K::Int(c), t) => t.wrap(*c),
-            _ => return,
+            _ => {
+                *x = crate::expr::to((**y).clone(), &x.t);
+                return;
+            }
         },
         K::Rel(r, a, b) => match (&a.k, &b.k) {
             (K::Int(p), K::Int(q)) => crate::simp::eval_rel(signed_as(*r, &a.t), *p, *q) as u32,

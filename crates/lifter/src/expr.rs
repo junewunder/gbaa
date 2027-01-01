@@ -80,7 +80,7 @@ impl T {
 }
 
 /// `x` as a `t`: its low bits.
-fn to(x: X, t: &T) -> X {
+pub(crate) fn to(x: X, t: &T) -> X {
     if x.t == *t {
         return x;
     }
