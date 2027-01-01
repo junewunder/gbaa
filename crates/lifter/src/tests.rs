@@ -1097,7 +1097,9 @@ fn a_sum_of_numbers_is_a_number() {
 fn only_what_agrees_is_taken() {
     let form = |code: &[u16], facts: &str| {
         let g = game(code, &[0x0300_0010], facts);
-        crate::forms::forms(&g, &[AT | 1], 40)[0].stays.clone()
+        crate::forms::forms(&g, &[AT | 1], 40, &Default::default())[0]
+            .stays
+            .clone()
     };
     // adds r0, #1; bx lr
     assert_eq!(form(&[0x3001, 0x4770], ""), None);
@@ -1116,4 +1118,31 @@ fn only_what_agrees_is_taken() {
     assert_eq!(form(&clears, &void("person")), None);
     let why = form(&clears, &void("agents"));
     assert_eq!(why.as_deref(), Some("agrees only if a guess is right"));
+}
+
+/// Who reads a register as it came needs all its callers in today's form,
+/// which hands it on.
+#[test]
+fn who_hands_a_register_on_stays() {
+    let code = [
+        0xb500, // push {lr}
+        0xf000, 0xf802, // bl middle
+        0xbc01, // pop {r0}
+        0x4700, // bx r0
+        0xb500, // middle: push {lr}
+        0xf000, 0xf802, // bl reads
+        0xbc01, // pop {r0}
+        0x4700, // bx r0
+        0x4801, // reads: ldr r0, =0x03000010
+        0x6007, // str r7, [r0]
+        0x4770, // bx lr
+        0x0000, //
+    ];
+    let g = game(&code, &[0x0300_0010], "");
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    let all = crate::forms::forms(&g, &ks, 20, &Default::default());
+    let why: Vec<_> = all.iter().map(|f| f.stays.as_deref()).collect();
+    let between = Some("is between a register and who reads it as it came");
+    let reads = Some("not converted: reads r7 as it came");
+    assert_eq!(why, [between, between, reads]);
 }
