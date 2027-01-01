@@ -2,6 +2,7 @@
 //! has its address taken stays, as an object of its own.
 
 use crate::build::Joins;
+use crate::callers::Table;
 use crate::game::Game;
 use crate::simp::Rules;
 use crate::value::{Bin, Fun, Home, Obj, Op, Term, To, V, W};
@@ -981,11 +982,17 @@ pub fn unset(f: &Fun) -> Vec<bool> {
 ///
 /// Through a pointer, a register only some ways set is most often nobody's
 /// argument either, and had what it has for something else. But nothing shows
-/// that: unless someone says how many that call passes, what is dropped is
-/// noted in [`Fun::cut`].
+/// that, unless the pointer is from a table in the cartridge: there it is
+/// passed if something in the table takes it. Else, unless someone says how
+/// many that call passes, what is dropped is noted in [`Fun::cut`].
 fn trailing(w: &Game, f: &mut Fun) {
     let undef: Vec<bool> = f.ops.iter().map(|o| matches!(o, Op::Undef(_))).collect();
     let via_phi = unset(f);
+    let through = |o: &Op| match o {
+        Op::Call(To::Ptr(p), _) => crate::callers::table(w, f, *p),
+        _ => None,
+    };
+    let tables: Vec<Option<Table>> = f.ops.iter().map(through).collect();
     for v in 0..f.ops.len() {
         let Op::Call(to, args) = &mut f.ops[v] else {
             continue;
@@ -1009,8 +1016,13 @@ fn trailing(w: &Game, f: &mut Fun) {
         }
         let sure = set(args, &via_phi);
         let Some(&at) = f.at.get(&v) else { continue };
-        args.truncate(sure.max(w.facts.passes(at).unwrap_or(0)));
-        if args.len() < all {
+        let said = w.facts.passes(at);
+        let table = &tables[v];
+        let most = table.as_ref().map_or(0, |t| t.takes);
+        args.truncate(sure.max(said.unwrap_or(most)));
+        // All it may call is known, and none of it takes more.
+        let known = said.is_none() && table.as_ref().is_some_and(|t| t.near <= args.len());
+        if args.len() < all && !known {
             f.cut.insert(at, all);
         }
     }

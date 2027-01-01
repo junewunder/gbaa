@@ -7,6 +7,7 @@ use crate::game::Game;
 use crate::tree::{K, Place, Prog, Root, S, T, X};
 use crate::views::{all, check, check_tree, view, whole};
 
+#[derive(Clone, Copy)]
 pub(crate) enum I {
     H(u16),
     /// A call of the function so many on.
@@ -2256,6 +2257,68 @@ fn an_argument_set_on_some_ways_is_told() {
     let (g, k) = told(&all, passes(2, "person"));
     let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
     assert!(t.contains("&[1, v"), "{t}");
+}
+
+/// Where the pointer is from a table in the cartridge, all it may call is
+/// known, and so is whether any of it takes that argument.
+#[test]
+fn an_argument_is_what_a_table_has_take_it() {
+    // one(a), two(a, b) and one that goes who knows where.
+    let one = || code(&[0x2303, 0x061b, 0x6018, 0x4770]);
+    let two = || code(&[0x2303, 0x061b, 0x1840, 0x6018, 0x4770]);
+    // A table of `own`, then something else, which g mentions: `next`.
+    let game = |own: Vec<I>, next: Vec<I>, mentioned: bool| {
+        let n = own.len() as u32;
+        let make = |at: u32| {
+            // f(a, i): push {r4, r5, lr}; r4 = r0; r5 = r1; h(); r3 = table;
+            // r5 = [r3, r5 * 4]; if r4 isn't 0, r1 = 7; r0 = 1; r5(..);
+            // pop {r4, r5}; pop {r0}; bx r0. v: bx r5
+            let mut f = vec![H(0xb530), H(0x1c04), H(0x1c0d), Bl(2)];
+            f.extend(code(&[
+                0x4b06, 0x00ad, 0x595d, 0x2c00, 0xd000, 0x2107, 0x2001,
+            ]));
+            f.push(Bl(3));
+            f.extend(code(&[0xbc30, 0xbc01, 0x4700, 0]));
+            f.extend(code(&[at as u16, (at >> 16) as u16]));
+            // g(): r0 = `next`; bx lr
+            let to = at + 4 * n * mentioned as u32;
+            let g = code(&[0x4800, 0x4770, to as u16, (to >> 16) as u16]);
+            let table = own.iter().chain(&next).copied().collect();
+            let all = [main(), f, code(&[0x4770]), code(&[0x4728]), one(), two(), g];
+            cartridge(&[&all[..], &[table]].concat())
+        };
+        let at = make(0x0800_0000).1[7] & !1;
+        make(at)
+    };
+    const ONE: I = Word(4);
+    const TWO: I = Word(5);
+    let none = || vec![H(1), H(0)];
+    let cut = |(g, k): (Game, Vec<u32>)| {
+        let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+        match said(&g, k[1]) {
+            Said::Agrees(_) => (false, t),
+            Said::AgreesIf(v) => {
+                assert!(!v.sure, "{v:?}");
+                let all = v.trusts.iter();
+                (all.clone().any(|t| t.ends_with("passes no more than 1")), t)
+            }
+            s => panic!("{s:?}\n{t}"),
+        }
+    };
+    // None takes it: it is nobody's.
+    let (named, t) = cut(game(vec![ONE, ONE], none(), true));
+    assert!(!named && t.contains("&[1]") && !t.contains('7'), "{t}");
+    // One does, and it is passed.
+    let (named, t) = cut(game(vec![ONE, TWO], none(), true));
+    assert!(!named && t.contains("&[1, "), "{t}");
+    // Where it ends isn't told: another table of functions may be more of it,
+    // and what is no function isn't called.
+    let (named, t) = cut(game(vec![ONE, ONE], vec![TWO, H(1), H(0)], true));
+    assert!(named && t.contains("&[1]"), "{t}");
+    let (named, t) = cut(game(vec![ONE, ONE], vec![ONE, H(1), H(0)], true));
+    assert!(!named && t.contains("&[1]"), "{t}");
+    let (named, t) = cut(game(vec![ONE, ONE], none(), false));
+    assert!(named && t.contains("&[1]"), "{t}");
 }
 
 /// What is in an array on the stack that not every way fills gets out too,
