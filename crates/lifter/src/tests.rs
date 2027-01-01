@@ -2769,17 +2769,19 @@ fn who_reads_where_its_caller_goes_on_is_told() {
     crate::whole::write(&c.files, &dir).unwrap();
     // The console and the rest are another's.
     let game = "pub use crate::{code::*, externs::*};\npub struct Exit;\n\
+                use crate::real::vec::Vec;\n\
                 #[derive(Default)]\npub struct Game { pub lr: u32, pub calls: Vec<(u32, u32)> }\n\
                 pub fn call(_: u32, a: &[u32], g: &mut Game) -> Result<u32, Exit> {\n    \
                 g.calls.push((a[0], g.lr));\n    Ok(0)\n}\n";
     std::fs::write(dir.join("src/game.rs"), game).unwrap();
     let main = format!(
-        "mod code;\nmod externs;\nmod game;\nmod returns;\n\
+        "#![no_std] // as the game's crate\nextern crate std as real;\n\
+         mod code;\nmod externs;\nmod game;\nmod returns;\n\
          mod entries {{ pub const JUNK: [u32; 4] = [9; 4]; }}\n\
          #[unsafe(no_mangle)]\nfn gbaa_goes_on(at: u32, g: &mut game::Game) {{ g.lr = at; }}\n\
          fn main() {{\n    let mut g = game::Game::default();\n    \
          _ = code::f_{AT:08x}(1, &mut g);\n    _ = code::f_{AT:08x}(0, &mut g);\n    \
-         externs::f_{:08x}(4, &mut g);\n    println!(\"{{:x?}}\", g.calls);\n}}\n",
+         externs::f_{:08x}(4, &mut g);\n    real::println!(\"{{:x?}}\", g.calls);\n}}\n",
         AT + 28
     );
     std::fs::write(dir.join("src/main.rs"), main).unwrap();

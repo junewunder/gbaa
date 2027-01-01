@@ -4,7 +4,7 @@
 
 use crate::entries::JUNK;
 use crate::game::Game;
-use std::panic::Location;
+use core::panic::Location;
 
 unsafe extern "Rust" {
     #[link_name = "gbaa_goes_on"]
