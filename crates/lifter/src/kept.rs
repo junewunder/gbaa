@@ -20,6 +20,9 @@ use std::process::{Command, Stdio};
 
 pub type Key = [u8; 32];
 
+/// Makes what wasn't there, in the order it is asked for.
+pub type Make<'a, K, T> = &'a mut dyn FnMut(&[K]) -> Result<Vec<T>, String>;
+
 /// The most that goes in one page: what a run that is stopped loses.
 const PAGE: usize = 1000;
 /// Who wants no more than this makes it rather than wait for someone who is
@@ -40,7 +43,7 @@ enum Answer {
 pub fn get<T: Serialize + DeserializeOwned>(
     shelf: &str,
     want: &[Key],
-    make: &mut dyn FnMut(&[Key]) -> Result<Vec<T>, String>,
+    make: Make<Key, T>,
 ) -> Result<BTreeMap<Key, T>, String> {
     let mut have: BTreeMap<Key, T> = BTreeMap::new();
     let mut cached = factory().is_some();

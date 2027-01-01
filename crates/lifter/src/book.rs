@@ -59,7 +59,7 @@ impl Book {
             }
         };
         Book {
-            shelf: shelf(g, Level::Tree, RUNS),
+            shelf: shelf(g, RUNS),
             pages: keys.par_iter().zip(rest).map(page).collect(),
         }
     }

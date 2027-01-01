@@ -6,7 +6,7 @@ use crate::value::{Bin, Rel};
 use codegen::types::Ty;
 
 /// A value's Rust type. A value's *word* is its extension to 32 bits.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum T {
     Bool,
     U8,

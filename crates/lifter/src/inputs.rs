@@ -4,10 +4,9 @@
 //! ([`Roles`]), and a word found missing on the way is put in the input
 //! ([`Learned`]).
 
-use crate::facts::Type;
-use crate::game::Game;
 use crate::mem::{Mem, stack};
 use crate::value::{Bin, Fun, Op, To, V, W};
+use crate::view::{Typed, View, World};
 use crate::word::pointer;
 use codegen::types::Ty;
 use std::collections::{BTreeMap, BTreeSet};
@@ -264,7 +263,8 @@ pub struct Learned {
 /// Made-up words for one function.
 #[derive(Clone)]
 pub struct Maker<'a> {
-    pub w: &'a Game,
+    pub w: &'a World,
+    pub v: &'a View,
     pub roles: Roles,
     /// Numbers that matter to it: those in its code, and their like.
     pub own: Vec<u32>,
@@ -282,7 +282,8 @@ pub fn slot(r: &mut Rng) -> u32 {
 }
 
 impl<'a> Maker<'a> {
-    pub fn new(w: &'a Game, f: &Fun) -> Maker<'a> {
+    pub fn new(w: &'a World, v: &'a View) -> Maker<'a> {
+        let f = &v.fun;
         let mut own = vec![];
         let live = f.live();
         for (v, op) in f.ops.iter().enumerate() {
@@ -305,6 +306,7 @@ impl<'a> Maker<'a> {
         let dict = own.iter().chain(&any).chain(&wide).copied().collect();
         Maker {
             w,
+            v,
             roles: Roles::of(f),
             own,
             dict,
@@ -334,7 +336,7 @@ impl<'a> Maker<'a> {
     }
 
     /// `v` as a function returning C type `ty` leaves it in r0.
-    pub fn of_type(&self, r: &mut Rng, ty: &Type, v: u32) -> u32 {
+    pub fn of_type(&self, r: &mut Rng, ty: &Typed, v: u32) -> u32 {
         if ty.c.contains('*') {
             return self.pointer_to(r, ty);
         }
@@ -350,16 +352,16 @@ impl<'a> Maker<'a> {
         }
     }
 
-    fn pointer_to(&self, r: &mut Rng, ty: &Type) -> u32 {
-        let Some(to) = ty.to() else {
+    fn pointer_to(&self, r: &mut Rng, ty: &Typed) -> u32 {
+        if ty.to().is_none() {
             return if ty.c.contains("(*)(") {
                 0x0800_0401 + (r.word() & 0xff) * 4
             } else {
                 slot(r)
             };
-        };
+        }
         // An object of that type the game has.
-        let have = self.w.objects(to);
+        let have = &ty.have;
         if have.is_empty() || r.word() & 3 == 0 {
             return slot(r);
         }
@@ -377,7 +379,7 @@ impl<'a> Maker<'a> {
             return 0;
         }
         if role.of == Use::Base
-            && let Some(d) = self.w.devices.words.get(&a)
+            && let Some(d) = self.w.words.get(&a)
             && r.below(2) == 0
         {
             return r.one(&d.iter().copied().collect::<Vec<u32>>());
@@ -401,10 +403,10 @@ impl<'a> Maker<'a> {
             return (r.below(2) == 0).then(|| r.one(&d));
         }
         let role = self.roles.params.get(&n).filter(|p| p.of == Use::Base)?;
-        let ty = self.w.param(key, n).and_then(Type::to);
+        let ty = self.v.param(key, n).and_then(Typed::to);
         let plain = ty.is_none_or(|t| matches!(t, Ty::U8 | Ty::U16 | Ty::U32 | Ty::I16 | Ty::I32));
         let at = 0x0400_0000 + r.word() % 0x200 / role.align * role.align;
-        let sure = self.memory || self.w.memory.given(key, n);
+        let sure = self.memory || self.v.given.get(n).is_some_and(|g| g.memory);
         (plain && !sure && r.below(16) == 0).then_some(at)
     }
 
@@ -417,7 +419,7 @@ impl<'a> Maker<'a> {
 
     /// A pointer of type `ty`, where it is one: what it says of a value is
     /// a way to choose it here, and no promise, so not always.
-    pub fn maybe_pointer(&self, r: &mut Rng, ty: Option<&Type>) -> Option<u32> {
+    pub fn maybe_pointer(&self, r: &mut Rng, ty: Option<&Typed>) -> Option<u32> {
         let ty = ty.filter(|t| t.c.contains('*'))?;
         (r.below(4) != 0).then(|| self.pointer_to(r, ty))
     }
@@ -444,7 +446,7 @@ impl<'a> Maker<'a> {
         real: bool,
     ) -> Input {
         let param = |n: usize| {
-            if let Some(d) = self.device(r, self.w.devices.params.get(&(key, n)), n, key) {
+            if let Some(d) = self.device(r, self.v.given.get(n).map(|g| &g.devices), n, key) {
                 return d;
             }
             let v = match r.below(3) {
@@ -452,7 +454,7 @@ impl<'a> Maker<'a> {
                 1 => r.word() % 16,
                 _ => r.one(&self.dict),
             };
-            let ty = self.w.param(key, n);
+            let ty = self.v.param(key, n);
             let v = match (self.maybe_pointer(r, ty), ty) {
                 (Some(p), _) => p,
                 (_, Some(t)) if typed(n) => self.of_type(r, t, v),

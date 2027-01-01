@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::facts::file::Doc;
-use crate::tree::{K, Place, Root, S, T, X};
+use crate::game::Game;
+use crate::tree::{K, Place, Prog, Root, S, T, X};
+use crate::views::{all, check, check_tree, view, world};
 
 pub(crate) enum I {
     H(u16),
@@ -641,7 +643,8 @@ fn an_argument_a_callee_only_seems_to_read_is_not_asked_for() {
     let two = |k: &[u32]| format!("[function.0x{:08x}]\ntakes = {{ is = 2, {SURE}\n", k[1]);
     let (g, k) = told(&[main(), f, arm(0xe080_0003)], two);
     let f = values(&g, k[1]);
-    let c = Checker::new(&g, &f, &BTreeSet::new(), None);
+    let (w, v) = (world(&g), view(&g, &f, None));
+    let c = Checker::new(&w, &v, &BTreeSet::new(), None);
     assert_eq!(
         c.short.values().collect::<Vec<_>>(),
         [&BTreeSet::from([2, 3])]
@@ -832,7 +835,8 @@ fn the_work_for_a_function_is_bounded() {
         let mut m = Mem::new(g.rom);
         m.most = most;
         let side: Side = &mut |c, m, i| c.values(m, i);
-        let v = compare(&g, &f, &mut m, (100, 1), false, &BTreeSet::new(), side);
+        let of = (&world(&g), &view(&g, &f, None));
+        let v = compare(of, &mut m, (100, 1), false, &BTreeSet::new(), side);
         assert_eq!(v.wrong, None);
         // And one run more.
         assert!(m.work < most.saturating_add(3000), "{}", m.work);
@@ -1300,9 +1304,14 @@ fn a_wrong_turn_is_caught() {
         k: K::Addr(Box::new(to)),
         t: T::Ptr(Ty::U32),
     }));
-    let v = check(&g, l.values, &mut Mem::new(g.rom), 24, 1, &mut |c, m, i| {
-        c.tree(m, i, &l.tree)
-    });
+    let v = check_tree(
+        &g,
+        (l.values, &l.tree),
+        &mut Mem::new(g.rom),
+        24,
+        1,
+        &mut |c, m, i| c.tree(m, i),
+    );
     let d = v.wrong.expect("nothing caught");
     assert!(d.contains("off its alignment"), "{d}");
 }
@@ -1338,9 +1347,14 @@ fn a_register_read_back_stays() {
     let f = values(&g, k);
     agrees(&g, &f);
     let l = crate::lift::lift(&g, k).unwrap();
-    let v = check(&g, l.values, &mut Mem::new(g.rom), 40, 1, &mut |c, m, i| {
-        c.tree(m, i, &l.tree)
-    });
+    let v = check_tree(
+        &g,
+        (l.values, &l.tree),
+        &mut Mem::new(g.rom),
+        40,
+        1,
+        &mut |c, m, i| c.tree(m, i),
+    );
     assert_eq!(v.wrong, None);
 }
 
@@ -1624,7 +1638,7 @@ fn what_a_device_is() {
 
 /// q(c, p), with `more` first: loads two bytes of p, in an order that goes by
 /// c, and passes p and both to the fourth function.
-fn two_ways(more: Vec<I>) -> Vec<I> {
+pub(crate) fn two_ways(more: Vec<I>) -> Vec<I> {
     // `more`; push {r4, r5, lr}; cmp r0, #0; beq other;
     // ldrb r4, [r1, #4]; ldrb r5, [r1, #5]; b both; other: ldrb r4, [r1, #5];
     // ldrb r5, [r1, #4]; both: r0 = r1; then g of r1, r4 and r5, until one
@@ -1951,7 +1965,7 @@ fn a_load_moved_is_told_from_the_tree() {
         &mut Mem::new(g.rom),
         24,
         1,
-        &mut |c, m, i| c.tree(m, i, &p),
+        &mut |c, m, i| c.tree(m, i),
     );
     assert_eq!(v.wrong, None);
     assert_eq!(v.trusts, ["no pointer it loads through is to a device"]);
@@ -1989,7 +2003,7 @@ fn a_wider_load_is_told_from_the_tree() {
     let m = &p.moved;
     assert!(m.loads && !m.calls && !m.past, "{m:?}");
     let mut base = Mem::new(g.rom);
-    let side: Side = &mut |c, m, i| c.tree(m, i, &p);
+    let side: Side = &mut |c, m, i| c.tree(m, i);
     let v = check_tree(&g, (l.values, &p), &mut base, 24, 1, side);
     assert_eq!(v.wrong, None);
     assert_eq!(v.trusts, ["no pointer it loads through is to a device"]);

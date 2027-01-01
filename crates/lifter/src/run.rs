@@ -3,12 +3,11 @@
 //! `if` only what they reach.
 
 use crate::check::{BIOS, Bad, Checker, JUNK, Ran, Trace};
-use crate::game::Game;
 use crate::inputs::Input;
 use crate::mem::{Mem, REGIONS, real};
-use crate::reach::Way;
-use crate::tree::{Callee, K, Place, Prog, Root, S, Step, X};
+use crate::prog::{Callee, K, Place, Root, S, Step, X};
 use crate::value::{Bin, Rel, W};
+use crate::view::Tree;
 use crate::word::T;
 use codegen::types::Ty;
 
@@ -24,7 +23,7 @@ pub enum Flow {
 
 pub struct Run<'a, 'b> {
     pub c: &'a Checker<'b>,
-    pub p: &'a Prog,
+    pub p: &'a Tree,
     pub i: &'a Input,
     pub vars: Vec<u32>,
     pub steps: usize,
@@ -40,18 +39,19 @@ fn width(t: &Ty) -> W {
 
 impl Checker<'_> {
     /// The program level.
-    pub fn tree(&self, mem: &mut Mem, i: &Input, p: &Prog) -> Result<Ran, Bad> {
+    pub fn tree(&self, mem: &mut Mem, i: &Input) -> Result<Ran, Bad> {
+        let p = self.v.tree.as_ref().ok_or(Bad::Other("no tree"))?;
         let mut t = self.enter(mem, i);
         let ret = self.ret(mem, i, p, &mut t);
         self.ended(mem, i, t, ret.map(|x| x.into_iter().collect()))
     }
 
-    fn ret(&self, mem: &mut Mem, i: &Input, p: &Prog, t: &mut Trace) -> Result<Option<u32>, Bad> {
+    fn ret(&self, mem: &mut Mem, i: &Input, p: &Tree, t: &mut Trace) -> Result<Option<u32>, Bad> {
         // An unset variable is junk, not 0.
         let mut vars = vec![JUNK; p.vars.len()];
         for (n, l) in p.vars.iter().enumerate() {
-            if let Some(k) = l.param {
-                vars[n] = l.t.wrap(i.params.get(k).copied().unwrap_or(0));
+            if let Some(k) = l.1 {
+                vars[n] = l.0.wrap(i.params.get(k).copied().unwrap_or(0));
             }
         }
         let mut r = Run {
@@ -62,7 +62,7 @@ impl Checker<'_> {
             steps: 0,
         };
         match r.list(&p.body, mem, t)? {
-            Flow::Ret(None) | Flow::On if p.ret.is_some() => Err(Bad::Other("ends with no result")),
+            Flow::Ret(None) | Flow::On if p.ret => Err(Bad::Other("ends with no result")),
             Flow::Ret(x) => Ok(x),
             Flow::On => Ok(None),
             _ => Err(Bad::Other("a jump to no label")),
@@ -90,7 +90,7 @@ impl Run<'_, '_> {
         match s {
             S::Let(v, x) | S::Set(v, x) => {
                 let x = self.x(x, mem, t)?;
-                self.vars[*v] = self.p.vars[*v].t.wrap(x);
+                self.vars[*v] = self.p.vars[*v].0.wrap(x);
             }
             S::Decl(v) => self.vars[*v] = 0xbad0_bad2,
             S::Store(p, x) => {
@@ -140,7 +140,7 @@ impl Run<'_, '_> {
                 }
             },
             S::For(l, v, a, b, s) => {
-                let ty = self.p.vars[*v].t.clone();
+                let ty = self.p.vars[*v].0.clone();
                 let mut i = self.x(a, mem, t)?;
                 let end = self.x(b, mem, t)?;
                 while less(&ty, i, end) {
@@ -187,12 +187,14 @@ impl Run<'_, '_> {
         let w = width(&p.ty);
         let (a, from, (lo, hi)) = self.address(p, mem, t)?;
         let own = matches!(p.root, Root::Local(i) if !self.p.lent.contains(&i));
+        // Its size, and whether the print has a reference there.
+        let (size, referred) = self.c.places[&address(p)];
         let all = room(from, mem.rom.len() as u32).filter(|_| !own);
-        let (o, all) = all.unwrap_or((0, size(self.c.w, self.p, p)));
+        let (o, all) = all.unwrap_or((0, size));
         let (lo, hi) = (o as i64 + lo, o as i64 + hi.max(lo + w.bytes() as i64));
         mem.astray |= lo < 0 || hi > all as i64;
         // Only what is printed as the CPU's load or store can be off.
-        if p.bits.is_none() && a % w.bytes() != 0 && referred(self.c.w, self.p, p) {
+        if p.bits.is_none() && a % w.bytes() != 0 && referred {
             return Err(Bad::Misaligned(a));
         }
         Ok((a, w))
@@ -210,7 +212,7 @@ impl Run<'_, '_> {
         let mut a = match &p.root {
             Root::Global(a) => *a,
             Root::Ptr(x) | Root::Raw(x) => self.x(x, mem, t)?,
-            Root::Local(i) => self.c.sp().wrapping_add(self.p.objs[*i].1 as u32),
+            Root::Local(i) => self.c.sp().wrapping_add(self.p.objs[*i] as u32),
         };
         let (mut from, mut off, mut all) = (a, 0, (0, 0));
         for s in &p.steps {
@@ -333,19 +335,9 @@ impl Run<'_, '_> {
     }
 }
 
-/// The bytes of what place `at` is in.
-pub(crate) fn size(w: &Game, p: &Prog, at: &Place) -> u32 {
-    match &at.root {
-        Root::Global(a) => w.datum(*a).map_or(4, |d| w.size(&d.1)),
-        Root::Local(i) => w.size(&p.objs[*i].2),
-        Root::Ptr(x) if let T::Ptr(t) = &x.t => w.size(t),
-        Root::Ptr(_) | Root::Raw(_) => 4,
-    }
-}
-
-/// Whether the print has a reference there.
-pub(crate) fn referred(w: &Game, p: &Prog, at: &Place) -> bool {
-    p.way(w, at) != Way::Any
+/// What a place of a tree that stays where it is is known by.
+pub fn address(p: &Place) -> usize {
+    std::ptr::from_ref(p).addr()
 }
 
 pub fn less(t: &T, a: u32, b: u32) -> bool {

@@ -19,7 +19,7 @@
 //! What the facts say their structs, fields and globals are for comes first.
 //! `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
-//! it. Both keep the printed game in `$GBAA_DATA/cache/read`, so only the
+//! it. The factory keeps the printed game (see below), so only the
 //! first to ask after an edit waits for that. On top of each function is what
 //! `check` says of it: only those shown are checked, and what was said of them
 //! is kept too. `stuck` lists the things whose type
@@ -84,7 +84,6 @@ struct Args {
     facts: Option<PathBuf>,
     names: PathBuf,
     /// `$GBAA_DATA`.
-    data: PathBuf,
     values: bool,
     count: usize,
     level: Level,
@@ -105,7 +104,6 @@ fn args() -> Result<Args, String> {
         words: vec![],
         facts: None,
         names: data.join("names"),
-        data,
         values: false,
         count: 40,
         level: Level::Tree,
@@ -189,13 +187,13 @@ fn facts(g: &Game) -> bool {
 /// the names and the facts.
 fn given(rom: &Path, a: &Args) -> Result<Key, String> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
-    let mut all = verdicts::Digest::default();
-    all.bytes(&read(&std::env::current_exe().map_err(|e| e.to_string())?)?);
+    let mut all = vec![];
+    all.push(read(&std::env::current_exe().map_err(|e| e.to_string())?)?);
     let game = read(rom)?;
     let sha = sha1_hex(&game);
-    all.bytes(&game);
+    all.push(game.clone());
     for f in files_for(&a.names, &sha).map_err(|e| e.to_string())? {
-        all.bytes(&read(&f)?);
+        all.push(read(&f)?);
     }
     if let Some(d) = &a.facts {
         let d = std::fs::read_dir(d).map_err(|e| e.to_string())?;
@@ -204,11 +202,16 @@ fn given(rom: &Path, a: &Args) -> Result<Key, String> {
         d.sort();
         for f in d {
             // What is wrong in one is told with its name.
-            all.bytes(f.file_name().unwrap_or_default().as_encoded_bytes());
-            all.bytes(&read(&f)?);
+            all.push(
+                f.file_name()
+                    .unwrap_or_default()
+                    .as_encoded_bytes()
+                    .to_vec(),
+            );
+            all.push(read(&f)?);
         }
     }
-    Ok(all.key())
+    Ok(verdicts::of(&all))
 }
 
 /// The game, if it is still what `key` was made of.

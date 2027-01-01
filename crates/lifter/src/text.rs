@@ -25,6 +25,8 @@ use crate::mem::{Mem, REGIONS, device, real, stack};
 use crate::print::func_name;
 use crate::tree::Prog;
 use crate::value::W;
+use crate::view::World;
+use crate::views::{view, world};
 use crate::whole::{Crate, Face, of_word, whole, word};
 use rayon::prelude::*;
 use std::cell::Cell;
@@ -914,7 +916,7 @@ fn twice<H: Host>(
     let none = |w: &str| Not::Nowhere(w.into());
     m.astray = false;
     m.loads = Some(vec![]);
-    let first = c.tree(m, i, p);
+    let first = c.tree(m, i);
     let loads = m.loads.take().unwrap_or_default();
     let touched = loads.iter().map(|l| l.0).chain(m.undo.iter().map(|u| u.0));
     let at = place(c, p, &touched.collect::<Vec<u32>>());
@@ -924,7 +926,7 @@ fn twice<H: Host>(
     let i = moved(i, sp);
     c.put(sp, down);
     m.astray = false;
-    let tree = c.tree(m, &i, p);
+    let tree = c.tree(m, &i);
     m.reset();
     let tree = tree.map_err(|e| none(&no_run(&e)))?;
     if m.astray {
@@ -954,7 +956,7 @@ enum Said {
 }
 
 fn one<H: Host>(
-    g: &Game,
+    (g, w): (&Game, &World),
     k: u32,
     f: F<H>,
     runs: usize,
@@ -968,7 +970,7 @@ fn one<H: Host>(
     let mut out: BTreeMap<String, usize> = BTreeMap::new();
     let mut side = |c: &Checker, m: &mut Mem, i: &Input| {
         m.loads = Some(vec![]);
-        let r = c.tree(m, i, &l.tree);
+        let r = c.tree(m, i);
         let loads = m.loads.take().unwrap_or_default();
         let r = r?;
         m.reset();
@@ -1000,7 +1002,8 @@ fn one<H: Host>(
         }
         Ok(r)
     };
-    check::check_tree(g, (l.values, &l.tree), mem, runs.div_ceil(2), 1, &mut side);
+    let v = view(g, l.values, Some(&l.tree));
+    check::check((w, &v), mem, runs.div_ceil(2), 1, &mut side);
     mem.reset();
     match (wrong, same) {
         (Some(w), _) => Said::Differs(w),
@@ -1046,14 +1049,14 @@ pub fn main<H: Host>(all: &[&[(u32, F<H>)]]) -> Result<(), String> {
     crate::reach::hand(&mut g, &others);
     std::panic::set_hook(Box::new(|_| {}));
     crash::watch(&file);
-    let base = Mem::new(g.rom);
+    let (w, base) = (world(&g), Mem::new(g.rom));
     let todo = fs.par_iter().filter(|f| !had.contains(&*name(f.0)));
     let failed = todo.map_init(
         || (base.clone(), Box::new([0; RAM])),
         |(mem, ram), &(k, f)| {
             AT.set(k);
             let _late = crash::Late::new(k);
-            let said = match one::<H>(&g, k, f, runs, mem, ram) {
+            let said = match one::<H>((&g, &w), k, f, runs, mem, ram) {
                 Said::Same(n, out) if out.is_empty() => format!("same {n}"),
                 Said::Same(n, out) => {
                     let m: usize = out.values().sum();

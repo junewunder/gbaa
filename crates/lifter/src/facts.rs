@@ -10,6 +10,7 @@
 
 pub mod file;
 
+pub use crate::value::{Home, Origin};
 use codegen::types::Ty;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -57,25 +58,6 @@ impl fmt::Display for By {
             By::Person => "a person",
         })
     }
-}
-
-/// Where in the machine code a value was first put: what a local of a
-/// function is known by, whatever the rules make of the function later.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Origin {
-    /// The instruction, or for a value that joins several the first of the
-    /// block they join at.
-    pub at: u32,
-    pub join: bool,
-    pub home: Home,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Home {
-    Reg(u8),
-    /// The stack word this far below the stack pointer the function was
-    /// called with.
-    Stack(u32),
 }
 
 /// `08002d60-r4`; `08002d60-join-s24` is what the ways into the block at

@@ -1,7 +1,9 @@
 use super::*;
 use crate::facts::Spot;
 use crate::lift::tests::settled;
-use crate::value::{Bin, Op, V};
+use crate::tree::Prog;
+use crate::value::{Bin, Fun, Op, V};
+use crate::view::View;
 
 const MAIN: u32 = 0x0800_000d;
 const GET: u32 = 0x0800_0025;
@@ -9,7 +11,7 @@ const GET: u32 = 0x0800_0025;
 /// Every key there is, and the shelf's name.
 fn keys(g: &Game, level: Level) -> (String, BTreeMap<u32, Rests>) {
     let ks: Vec<u32> = g.blocks.keys().copied().collect();
-    (shelf(g, level, RUNS), rests(g, &ks, level))
+    (shelf(g, RUNS), rests(g, &ks, level))
 }
 
 /// Which of the two functions have another key after `change`, and whether
@@ -218,45 +220,32 @@ fn what_is_said_of_a_type_is_in_the_key() {
 }
 
 #[test]
-fn levels_and_runs_have_a_shelf_each() {
+fn levels_and_runs_are_kept_apart() {
     let g = settled("");
-    let all: BTreeSet<String> = [
-        shelf(&g, Level::Tree, 16),
-        shelf(&g, Level::Tree, 40),
-        shelf(&g, Level::Values, 16),
-    ]
-    .into();
-    assert_eq!(all.len(), 3);
-    let (v, t) = (
-        rests(&g, &[GET], Level::Values),
-        rests(&g, &[GET], Level::Tree),
-    );
-    assert_ne!(v[&GET].key, t[&GET].key);
+    assert_ne!(shelf(&g, 16), shelf(&g, 40));
+    let of = |level| rests(&g, &[GET], level)[&GET].key.clone();
+    assert_ne!(of(Level::Values), of(Level::Tree));
 }
 
 /// A change of the tree alone is seen, though the values are the same.
 #[test]
 fn a_tree_is_in_its_key() {
     let g = settled("");
-    let p = crate::lift::lift(&g, MAIN).unwrap().tree;
-    let of = |p: &Prog| {
-        let mut out = Digest::default();
-        tree(&g, p, &mut out).unwrap();
-        out.key()
-    };
-    let (is, mut q) = (of(&p), p.clone());
+    let l = crate::lift::lift(&g, MAIN).unwrap();
+    let key = |p: &Prog| of(&views::view(&g, l.values, Some(p)));
+    let (is, mut q) = (key(&l.tree), l.tree.clone());
     q.name = "other".into();
     q.vars.iter_mut().for_each(|v| v.name += "x");
-    assert_eq!(of(&q), is);
+    assert_eq!(key(&q), is);
     for change in [
         |p: &mut Prog| _ = p.body.pop(),
         |p: &mut Prog| p.moved.loads = true,
         |p: &mut Prog| p.ret = Some(crate::word::T::U8),
         |p: &mut Prog| _ = p.moved.unless.insert(Spot::Global(0x0200_0000)),
     ] {
-        let mut q = p.clone();
+        let mut q = l.tree.clone();
         change(&mut q);
-        assert_ne!(of(&q), is);
+        assert_ne!(key(&q), is);
     }
 }
 
@@ -267,7 +256,7 @@ fn a_verdict_is_the_same_alone_and_among_others() {
     let g = settled("");
     let base = Mem::new(g.rom);
     let say = |ks: &[u32], base: &Mem| -> Vec<String> {
-        let all = check::alone(&g, ks, Level::Tree, RUNS, base);
+        let all = views::each(&g, ks, Level::Tree, RUNS, base);
         all.iter().map(|s| format!("{s:?}")).collect()
     };
     let (main, get) = (say(&[MAIN], &base), say(&[GET], &base));
@@ -295,7 +284,7 @@ fn heads_are_put_on_what_is_shown_and_the_game_is_asked_for_if_need_be() {
     // As the check that keeps nothing says it.
     let g = settled("");
     let ks: Vec<u32> = g.blocks.keys().copied().collect();
-    let all = check::all(&g, &ks, Level::Tree, RUNS, &Mem::new(g.rom));
+    let all = views::all(&g, &ks, Level::Tree, RUNS, &Mem::new(g.rom));
     let (mut b, every) = (b.clone(), (0..=last).collect::<Vec<_>>());
     head(&mut b, &every, &mut None, || Ok(settled(""))).unwrap();
     for (p, (_, s)) in b.pages.iter().zip(all) {
@@ -309,107 +298,184 @@ fn heads_are_put_on_what_is_shown_and_the_game_is_asked_for_if_need_be() {
     }
 }
 
-/// What the sources of the check ask of files that aren't among them. Each
-/// is in the key as it came out; where, is beside it. If this fails, the
-/// check has come to go by something else: put that in [`runs`], [`face`],
-/// [`tree`] or [`shelf`] first, and then here.
-const ASKED: &[&str] = &[
-    // `runs`, by `Checker::made`.
-    "build::build",
-    "frame::uses",
-    "frame::unset",
-    "waits::all",
-    // `runs`.
-    "frame::lent",
-    // `face`, and of a callee that isn't converted `key`.
-    "lift::values",
-    "frame::missing",
-    // `key`.
-    "lift::lift",
-    // `tree`, by `in_memory` and `referred`.
-    "print::spell",
-    "reach::Way",
-    // Types, whose fields are written out where they are in a key.
-    "facts::By",
-    "facts::Func",
-    "facts::Spot",
-    "facts::Type",
-    "facts::Origin",
-    "game::Game",
-    "tree::Prog",
-    "tree::Callee",
-    "tree::K",
-    "tree::Place",
-    "tree::Root",
-    "tree::S",
-    "tree::Step",
-    "tree::X",
-];
-
-/// The same of what they ask of the [`Game`].
-const OF_GAME: &[&str] = &[
-    "bits", "blocks", "borne", "code", "ctx", "datum", "devices", "division", "facts", "kept",
-    "memory", "objects", "param", "result", "returns", "sigs", "size", "slots", "unread", "values",
-    "who",
-];
-
-/// The code of `text`: no remarks.
-fn code(text: &str) -> String {
-    let code = |l: &str| l.split("//").next().unwrap_or("").to_string() + "\n";
-    text.lines().map(code).collect()
+/// Each function's view and what is said of it, made anew.
+fn fresh(g: &Game) -> Vec<(Key, View, String)> {
+    let (w, mut m) = (views::world(g), Mem::new(g.rom));
+    let all = g.blocks.keys().filter_map(|&k| {
+        let v = views::at(g, k, Level::Tree).ok()?;
+        let said = format!("{:?}", check::one(&w, &v, 6, &mut m));
+        Some((of(&w), v, said))
+    });
+    all.collect()
 }
 
-fn word(s: &str) -> &str {
-    let end = s.find(|c: char| c != '_' && !c.is_alphanumeric());
-    &s[..end.unwrap_or(s.len())]
-}
-
-#[test]
-fn what_the_check_asks_of_others_is_known() {
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let (mut asked, mut of_game) = (BTreeSet::new(), BTreeSet::new());
-    for f in CHECK.iter().filter(|f| !f.starts_with("verdicts")) {
-        let text = code(&std::fs::read_to_string(src.join(f)).unwrap());
-        for (at, _) in text.match_indices("crate::") {
-            let rest = &text[at + 7..];
-            let file = word(rest);
-            if CHECK.contains(&&*format!("{file}.rs")) || file == "verdicts" {
-                continue;
-            }
-            let of = &rest[file.len()..].trim_start_matches(':');
-            let all = match of.strip_prefix('{') {
-                Some(list) => list.split('}').next().unwrap(),
-                None => word(of),
-            };
-            let all = all.split(',').map(str::trim).filter(|a| !a.is_empty());
-            asked.extend(all.map(|a| format!("{file}::{a}")));
-        }
-        // A width is a `w` too, and so is what a call gave a `g`.
-        let not = [
-            "bytes", "mask", "id", "run", "p", "clone", "puts", "r0", "r1", "to",
-        ];
-        for v in ["w.", "g."] {
-            for (at, _) in text.match_indices(v) {
-                let before = text[..at].chars().next_back();
-                let of = word(&text[at + 2..]);
-                let own = before.is_some_and(|c| c == '_' || c.is_alphanumeric());
-                if !own && !of.is_empty() && !not.contains(&of) && of.parse::<u32>().is_err() {
-                    of_game.insert(of.to_string());
-                }
-            }
-        }
-        // What `values` and `tree` leave out.
-        if *f != "value.rs" {
-            for out in [".origin", ".fired", ".small", ".assumed", ".name"] {
-                let used = |l: &str| l.contains(out) && !l.contains(&format!("{out}("));
-                assert_eq!(text.lines().find(|l| used(l)), None, "{f} uses {out}");
-            }
+/// Two of `all` that have one key, by what `less` leaves in a view, and not
+/// one verdict; and how often the key was one that was seen.
+fn stale(all: &[(Key, View, String)], less: impl Fn(&mut View)) -> (Option<String>, usize) {
+    let (mut had, mut again) = (BTreeMap::new(), 0);
+    for (w, v, said) in all {
+        let mut v = v.clone();
+        less(&mut v);
+        let kept: &String = had.entry((*w, of(&v))).or_insert(said);
+        again += !std::ptr::eq(kept, said) as usize;
+        if kept != said {
+            return (Some(format!("{:#x}: {kept}\nnow {said}", v.fun.key)), again);
         }
     }
-    let known = |all: &[&str]| -> BTreeSet<String> { all.iter().map(|a| a.to_string()).collect() };
-    assert_eq!(asked, known(ASKED));
-    assert_eq!(of_game, known(OF_GAME));
-    for f in THEIRS {
-        assert!(src.join("..").join(f).exists(), "{f}");
+    (None, again)
+}
+
+/// Two that were kept by a key that left something out.
+#[test]
+fn what_others_pass_and_who_says_so_is_gone_by() {
+    use crate::check::tests::{Bl, H, code, told, two_ways};
+    let of = |by: &str| format!("by = \"{by}\", sure = 90, why = \"w\" }}\n");
+    let a = |by: &str| {
+        "[struct.A]\nsize = { is = 16, by = \"person\" }\nfield.4.type = { is = \"u8\", "
+            .to_string()
+            + &of(by)
+            + "field.5.type = { is = \"u8\", "
+            + &of(by)
+    };
+    // q(0, h()); b .
+    let main = || {
+        let mut f = vec![H(0xb500), Bl(4), H(0x1c01), H(0x2000)];
+        f.extend([Bl(1), H(0xe7fe)]);
+        f
+    };
+    let h = || code(&[0x2002, 0x0600, 0x4770]);
+    let g = || code(&[0x4a02, 0x7110, 0x7150, 0x6810, 0x4770, 0, 0x0010, 0x0200]);
+    let see = |void: &str, by: &str| {
+        let game = [main(), two_ways(vec![]), code(&[0x4770]), g(), h()];
+        let (g, _) = told(&game, |k| {
+            let (q, h) = (k[1], k[4]);
+            let t = format!("[function.0x{q:08x}]\nparam.1.type = {{ is = \"struct A *\", ");
+            let void = void.replace('@', &format!("[function.0x{h:08x}]\nreturns"));
+            t + &of(by) + &a("person") + &void
+        });
+        fresh(&g)
+    };
+    let void = "@ = { is = \"void\", by = \"person\" }\n";
+    let all = [
+        see("", "person"),
+        see(void, "person"),
+        see(void, "agents"),
+        see("", "agents"),
+    ];
+    let said = |n: usize| all[n].iter().map(|x| &x.2).collect::<Vec<_>>();
+    assert_ne!(said(0), said(1));
+    assert_ne!(said(1), said(2));
+    let all = all.concat();
+    assert_eq!(stale(&all, |_| {}).0, None);
+    // What was left out of the key then.
+    let given = |v: &mut View| {
+        v.given.iter_mut().for_each(|g| g.memory = false);
+        v.tree.as_mut().unwrap().moved = Default::default();
+    };
+    assert_ne!(stale(&all, given).0, None);
+}
+
+/// Facts of every kind, with any value, said by anyone of anything: wherever
+/// the key is one that was seen, so is the verdict.
+#[test]
+fn no_change_of_the_facts_leaves_a_verdict_that_is_out_of_date() {
+    use crate::inputs::Rng;
+    let types = [
+        "u8",
+        "s8",
+        "u16",
+        "s16",
+        "u32",
+        "void",
+        "void *",
+        "u8 *",
+        "s16 *",
+        "struct A *",
+        "struct B *",
+        "struct A",
+        "struct A *[4]",
+        "bool8",
+        "not known",
+    ];
+    let places = [
+        "[@F]\nparam.0.type",
+        "[@F]\nparam.1.type",
+        "[@Q]\nparam.0.type",
+        "[@Q]\nparam.1.type",
+        "[@Q]\nreturns",
+        "[@G]\nreturns",
+        "[@A]\nreturns",
+        "[@A]\nparam.0.type",
+        "[@J]\nreturns",
+        "[@J]\nparam.0.type",
+        "[@J]\nparam.1.type",
+        "[global.0x02000000]\ntype",
+        "[global.0x02000004]\ntype",
+        "[global.0x02000008]\ntype",
+        "[global.0x03000000]\ntype",
+        "[global.0x03000010]\ntype",
+        "[@F]\nlocal.0x08000038-r4.type",
+    ];
+    let counts = ["[@F]\ntakes", "[@Q]\ntakes", "[@J]\ntakes", "[@A]\ntakes"];
+    let fields = ["type", "name"];
+    let by = ["person", "decompilation", "agents", "guess"];
+    let facts = |r: &mut Rng| {
+        let who = |r: &mut Rng| format!("by = \"{}\", sure = 90, why = \"w\" }}\n", r.one(&by));
+        let mut all = BTreeMap::new();
+        for _ in 0..1 + r.below(3) {
+            let is = format!(" = {{ is = \"{}\", ", r.one(&types));
+            all.insert(r.one(&places).to_string(), is + &who(r));
+        }
+        if r.below(3) == 0 {
+            let is = format!(" = {{ is = {}, ", r.below(4));
+            all.insert(r.one(&counts).to_string(), is + &who(r));
+        }
+        for s in ["A", "B"] {
+            let size = 16 + 16 * r.below(2);
+            all.insert(
+                format!("[struct.{s}]\nsize"),
+                format!(" = {{ is = {size}, ") + &who(r),
+            );
+            for o in [0, 4, 8] {
+                let (what, t) = (r.one(&fields), r.one(&types));
+                let is = if what == "name" { "n" } else { t };
+                let at = format!("[struct.{s}]\nfield.{o}.{what}");
+                all.insert(at, format!(" = {{ is = \"{is}\", ") + &who(r));
+            }
+        }
+        // A table is written once.
+        let mut tables: BTreeMap<String, String> = BTreeMap::new();
+        for (at, is) in all {
+            let (table, what) = at.split_once('\n').unwrap();
+            *tables.entry(table.into()).or_default() += &format!("{what}{is}");
+        }
+        let text = tables.iter().map(|(t, is)| format!("{t}\n{is}"));
+        text.collect::<String>()
+    };
+    // The same few again and again, and one thing other in many.
+    let mut r = Rng(5);
+    let mut all = vec![String::new()];
+    for _ in 0..12 {
+        let f = facts(&mut r);
+        for (a, b) in [("person", "agents"), ("agents", "person"), ("= 16", "= 32")] {
+            all.push(f.replacen(a, b, 1));
+        }
+        all.push(f);
+    }
+    let all: Vec<_> = (all.par_iter())
+        .flat_map_iter(|f| fresh(&crate::stated::with(f)))
+        .collect();
+    let (wrong, again) = stale(&all, |_| {});
+    assert_eq!(wrong, None);
+    // Else this would show nothing: keys do come again, and one that leaves
+    // something out is caught.
+    assert!(again > 50, "{again}");
+    type Less = fn(&mut View);
+    let less: [(&str, Less); 2] = [
+        ("who says so", |v| v.trust.clear()),
+        ("types of others", |v| v.faces.clear()),
+    ];
+    for (what, less) in less {
+        assert_ne!(stale(&all, less).0, None, "{what}");
     }
 }
