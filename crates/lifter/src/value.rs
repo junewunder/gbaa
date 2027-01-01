@@ -247,6 +247,9 @@ pub struct Fun {
     pub origin: BTreeMap<Origin, V>,
     /// How often each rule fired.
     pub fired: BTreeMap<&'static str, usize>,
+    /// Given sizes of stack objects (by offset) that leave words out, and
+    /// what the code shows instead.
+    pub small: Vec<(i32, u32, u32)>,
     /// Facts used that the code alone doesn't prove.
     pub assumed: BTreeSet<String>,
 }

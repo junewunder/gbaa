@@ -17,7 +17,7 @@
 //! first to ask after an edit waits (about 15 seconds). `stuck` lists the things whose type
 //! would clear most, each with what is read and written through it. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
-//! differs, had no run that could be compared, or wasn't converted.
+//! agrees if a fact its code doesn't show is right (and which), differs, had no run that could be compared, or wasn't converted.
 //!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
@@ -203,7 +203,7 @@ fn stuck(g: &Game, ks: &[u32], count: usize) {
 }
 
 fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
-    let mut n = [0; 4];
+    let mut n = [0; 5];
     let rs = all(g, ks, a.level, a.runs, &Mem::new(g.rom));
     for (k, s) in rs {
         let (i, say) = match s {
@@ -211,6 +211,7 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
             Said::Differs(d) => (1, format!("differs: {d}")),
             Said::NoRun(w) => (2, format!("no run compared: {w}")),
             Said::NotConverted(w) => (3, format!("not converted: {w}")),
+            Said::AgreesIf(t) => (4, format!("agrees if {}", t.join(" and "))),
         };
         n[i] += 1;
         if i > 0 {
@@ -218,9 +219,10 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
         }
     }
     println!(
-        "{} functions: {} agree, {} differ, {} had no run to compare, {} not converted",
+        "{} functions: {} agree, {} agree if a fact is right, {} differ, {} had no run to compare, {} not converted",
         ks.len(),
         n[0],
+        n[4],
         n[1],
         n[2],
         n[3]

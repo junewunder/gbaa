@@ -3,9 +3,9 @@
 
 use crate::check::{BIOS, Bad, Checker, End, LOW, Loose, Ran, SP, STEPS, bios, ran};
 use crate::game::Game;
-use crate::inputs::{Input, Rng};
+use crate::inputs::{Input, Rng, Role};
 use crate::mem::{Mem, stack};
-use crate::value::{Fun, Op, To, W};
+use crate::value::{Fun, W};
 use armv4t::interp::Cpu;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,8 +24,6 @@ pub struct Code {
     loads: BTreeSet<u32>,
     words: BTreeSet<u32>,
     direct: BTreeSet<u32>,
-    /// The functions it calls by name.
-    named: BTreeSet<u32>,
 }
 
 impl Code {
@@ -43,12 +41,6 @@ impl Code {
             words: u.stores.iter().map(word).chain(loads.clone()).collect(),
             loads,
             direct: u.at,
-            named: (f.ops.iter())
-                .filter_map(|o| match o {
-                    Op::Call(To::Fn(k), _) => Some(*k),
-                    _ => None,
-                })
-                .collect(),
         }
     }
 
@@ -66,6 +58,9 @@ impl Code {
         b.is_some_and(|(_, e)| pc < *e)
     }
 }
+
+/// The words already given, and the one that is missing.
+type Want<'a> = Option<(&'a BTreeSet<u32>, &'a mut Option<(u32, W, Role)>)>;
 
 /// The words the code has put on the stack that nothing has taken yet.
 struct Frame {
@@ -99,20 +94,23 @@ impl Frame {
 
     /// A call: what it takes, and what it can read that we don't have.
     fn call(&mut self, c: &Checker, t: &mut crate::check::Event, sp: u32) {
-        t.arm.by_pointer = !c.arm.named.contains(&t.to);
-        let sig = c.w.sigs.get(&t.to).filter(|_| !t.arm.by_pointer);
-        let params = sig.map_or(4, |s| s.params.len());
-        if t.arm.by_pointer {
-            while self.put.remove(&(sp + 4 * t.arm.passed as u32)) {
-                t.arm.passed += 1;
+        let callee = c.callee(t.to);
+        t.arm.by_pointer = callee.is_none();
+        match callee {
+            None => {
+                while self.put.remove(&(sp + 4 * t.arm.passed as u32)) {
+                    t.arm.passed += 1;
+                }
             }
-        } else {
-            for k in 4..params {
-                self.put.remove(&(sp + 4 * (k as u32 - 4)));
+            Some(s) => {
+                for k in 4..s.bits.len() {
+                    self.put.remove(&(sp + 4 * (k as u32 - 4)));
+                }
             }
         }
+        let params = callee.map_or(4, |s| s.bits.len());
         for (k, &a) in t.args.iter().enumerate().take(params) {
-            let read = sig.is_none_or(|s| s.params[k].read());
+            let read = callee.is_none_or(|s| s.bits[k] != 0);
             if read && (sp..SP).contains(&a) {
                 self.out = self.out.min(a);
             }
@@ -152,7 +150,7 @@ impl Checker<'_> {
         let mut a = loop {
             let mut want = None;
             mem.loads = Some(vec![]);
-            let r = self.arm(mem, i, &given, &mut want);
+            let r = self.arm(mem, i, Some((&given, &mut want)));
             let loads = mem.loads.take().unwrap();
             mem.reset();
             for (a, w) in loads {
@@ -171,7 +169,7 @@ impl Checker<'_> {
             junk: !i.junk,
             ..i.clone()
         };
-        let b = self.arm(mem, &other, &given, &mut None);
+        let b = self.arm(mem, &other, None);
         mem.reset();
         let b = b.map_err(|_| Bad::Other("goes by what nothing set"))?;
         let (n, m) = (a.0.events.len(), b.0.events.len());
@@ -198,16 +196,30 @@ impl Checker<'_> {
         Ok(a)
     }
 
-    /// One run. `want`: the word it needs to be an address, which isn't.
-    fn arm(
-        &self,
-        mem: &mut Mem,
-        i: &Input,
-        given: &BTreeSet<u32>,
-        want: &mut Option<(u32, W, crate::inputs::Role)>,
-    ) -> Result<Ran, Bad> {
+    /// Whether the code does as much as `a` did with other words in place
+    /// of the arguments, and the bits of them, that we say it doesn't look
+    /// at. `Some`: what it does instead.
+    pub fn unsaid(&self, mem: &mut Mem, i: &Input, a: &Ran) -> Option<String> {
+        let i = Input {
+            unsaid: i.seed | 1,
+            ..i.clone()
+        };
+        let b = self.arm(mem, &i, None);
+        mem.reset();
+        let d = match b {
+            Ok(b) => self.differ(a, &b, true)?,
+            Err(e) => format!("{e:?}"),
+        };
+        Some(format!(
+            "it looks at more of its arguments than we say: with others, {d}"
+        ))
+    }
+
+    /// One run. `want`: where to say which word it needs to be an address
+    /// and isn't, but for those given.
+    fn arm(&self, mem: &mut Mem, i: &Input, want: Want) -> Result<Ran, Bad> {
         let mut t = self.enter(mem, i);
-        let end = self.steps(mem, i, given, want, &mut t);
+        let end = self.steps(mem, i, want, &mut t);
         ran(t, end)
     }
 
@@ -215,8 +227,7 @@ impl Checker<'_> {
         &self,
         mem: &mut Mem,
         i: &Input,
-        given: &BTreeSet<u32>,
-        want: &mut Option<(u32, W, crate::inputs::Role)>,
+        mut want: Want,
         t: &mut crate::check::Trace,
     ) -> Result<End, Bad> {
         let mut r = Rng(i.junk ^ 0x55);
@@ -227,11 +238,17 @@ impl Checker<'_> {
         for x in cpu.r.iter_mut() {
             *x = r.word();
         }
-        for (n, &p) in i.params.iter().enumerate().take(4) {
+        for (n, p) in self.params(i).into_iter().enumerate().take(4) {
             cpu.r[n] = p;
         }
         cpu.r[13] = SP;
         cpu.r[14] = SENTINEL | 1;
+        if i.unsaid != 0 {
+            let mut r = Rng(i.unsaid);
+            for k in i.params.len()..4 {
+                cpu.r[k] = r.word();
+            }
+        }
         let saved = cpu.r;
         let mut frame = Frame {
             saved,
@@ -262,13 +279,14 @@ impl Checker<'_> {
                 if !x.sp && self.arm.past(at, x.at) && !self.in_obj(x.at) {
                     return Err(Bad::Other("runs past an object of its frame"));
                 }
-                if let Some(&role) = self.make.roles.loads.get(&at)
+                if let Some((given, want)) = &mut want
+                    && let Some(&role) = self.make.roles.loads.get(&at)
                     && x.load
                     && x.at >> 24 != 8
                     && !given.contains(&x.at)
                     && !role.fits(mem.load(x.w, x.at))
                 {
-                    *want = Some((x.at, x.w, role));
+                    **want = Some((x.at, x.w, role));
                     return Err(Bad::Steps);
                 }
             }
@@ -297,6 +315,7 @@ impl Checker<'_> {
             let n = t.events.len();
             let (x, y) = self.answer(t, mem, i, to, a)?;
             if let Some(e) = t.events.get_mut(n) {
+                e.arm.at = at;
                 frame.call(self, e, cpu.r[13]);
             }
             for k in [1, 2, 3, 12] {
@@ -305,12 +324,7 @@ impl Checker<'_> {
             // A result nobody gives is junk too, but what a real callee
             // leaves shows a wrong idea of it.
             // Through a pointer, one word is what the levels take.
-            let sig = self
-                .w
-                .sigs
-                .get(&to)
-                .filter(|_| self.arm.named.contains(&to));
-            let gives = sig.map_or(1, |s| s.ret);
+            let gives = self.callee(to).map_or(1, |c| c.ret);
             cpu.r[0] = if gives > 0 || i.real { x } else { r.word() };
             if gives == 2 {
                 cpu.r[1] = y;
@@ -345,7 +359,7 @@ impl Checker<'_> {
         if cpu.r[13] != SP {
             return Err(Bad::Other("the code moves sp"));
         }
-        Ok(self.end(mem, t, cpu.r[..self.f.sig.ret as usize].to_vec()))
+        Ok(self.end(mem, t, cpu.r[..self.ret as usize].to_vec()))
     }
 }
 
@@ -356,8 +370,8 @@ fn junk(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>) -> BTreeSet<u32> {
 }
 
 /// Runs function `to` for real, its stack at a place of its own, the same
-/// for both sides.
-pub fn callee(w: &Game, mem: &mut Mem, to: u32, args: &[u32]) -> Result<(u32, u32), Bad> {
+/// for both sides. It takes `n` words.
+pub fn callee(mem: &mut Mem, to: u32, n: usize, args: &[u32]) -> Result<(u32, u32), Bad> {
     let mut cpu = Cpu {
         cpsr: 0x1f | (to & 1) << 5,
         ..Cpu::default()
@@ -365,7 +379,6 @@ pub fn callee(w: &Game, mem: &mut Mem, to: u32, args: &[u32]) -> Result<(u32, u3
     for (k, x) in cpu.r.iter_mut().enumerate() {
         *x = 0x5a5a_0000 + k as u32;
     }
-    let n = w.sigs.get(&to).map_or(4, |s| s.params.len());
     let regs = n.min(4).min(args.len());
     cpu.r[..regs].copy_from_slice(&args[..regs]);
     for (k, &a) in args.iter().enumerate().take(n).skip(4) {

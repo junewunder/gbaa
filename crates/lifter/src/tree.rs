@@ -243,7 +243,9 @@ impl<'a> Maker<'a> {
         let o = &self.f.objs[i];
         let types = &self.w.map.typed;
         let at = Spot::Stack(self.f.key & !1, o.off.unsigned_abs());
-        if let Some(t) = self.w.ty(at).and_then(|t| t.ty.clone()) {
+        if let Some(t) = self.w.ty(at).and_then(|t| t.ty.clone())
+            && types.size(&t) >= o.size
+        {
             return t;
         }
         let esc = crate::frame::escapes(self.f);

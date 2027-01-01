@@ -63,7 +63,6 @@ pub fn maybe_bits(f: &Fun, narrow: &dyn Fn(&Fun, V) -> u32) -> Vec<u32> {
                 Op::Sel(_, a, b) => g(*a) | g(*b),
                 Op::Phi(a) => a.iter().fold(0, |s, x| s | g(x.1)),
                 Op::Copy(a) => g(*a),
-                Op::Undef(_) => 0,
                 _ => !0,
             } & narrow(f, v);
             let mut x = x | m[v];

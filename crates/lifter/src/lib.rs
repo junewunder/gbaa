@@ -20,8 +20,10 @@
 //! Beside them are the [`facts`]: what people, decompilations, agents and
 //! rules have said about names and types, all in one store. Levels read
 //! them; [`facts::Facts::say`] alone changes them, and never lets a rule
-//! overrule what was given. No fact changes what a function does, so a
-//! wrong one makes a worse print, never a wrong one.
+//! overrule what was given. A fact changes how a
+//! function prints. Where one also changes what it does (a narrow type, a
+//! count of arguments, `void`), the check says that it agrees only if the
+//! fact is right.
 //!
 //! [`game::Game`] is where a level asks about anything outside the function
 //! it has: another function's signature, a global, a type.

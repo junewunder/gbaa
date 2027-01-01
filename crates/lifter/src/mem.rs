@@ -98,13 +98,12 @@ impl Mem {
     }
     pub fn reset(&mut self) {
         while let Some((a, v)) = self.undo.pop() {
-            match Mem::at(a) {
-                Some((i, o)) => self.ram[i][o] = v,
-                None => {
-                    self.wild.insert(a, v);
-                }
+            if let Some((i, o)) = Mem::at(a) {
+                self.ram[i][o] = v;
             }
         }
+        // Forgotten, not put back: what was there goes by the run's salt.
+        self.wild.clear();
     }
     /// What is another than `from` writes into the run, of what is asked
     /// for: address and byte.

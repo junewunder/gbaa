@@ -207,6 +207,9 @@ pub struct Input {
     pub seed: u64,
     /// What is in registers and stack words nothing has set.
     pub junk: u64,
+    /// Not 0: what is in place of the arguments, and the bits of them, that
+    /// the function isn't said to look at.
+    pub unsaid: u64,
     /// Run callees for real, in the interpreter (else they give made-up
     /// results and change what the function read).
     pub real: bool,
@@ -364,18 +367,35 @@ impl<'a> Maker<'a> {
         i.pokes.push((a, w, self.lead(i.seed, a, role)));
     }
 
+    /// A pointer of type `ty`, where it is one: what it says of a value is
+    /// a way to choose it here, and no promise, so not always.
+    pub fn maybe_pointer(&self, r: &mut Rng, ty: Option<&Type>) -> Option<u32> {
+        let ty = ty.filter(|t| t.c.contains('*'))?;
+        (r.below(4) != 0).then(|| self.pointer_to(r, ty))
+    }
+
     /// Inputs for one run of the function at `key` with `n` parameters.
-    pub fn input(&self, key: u32, n: usize, r: &mut Rng, mem: &mut Mem, real: bool) -> Input {
+    /// `typed`: which are only ever what their type says.
+    pub fn input(
+        &self,
+        (key, n): (u32, usize),
+        typed: &dyn Fn(usize) -> bool,
+        r: &mut Rng,
+        mem: &mut Mem,
+        real: bool,
+    ) -> Input {
         let param = |n: usize| {
             let v = match r.below(3) {
                 0 => r.word(),
                 1 => r.word() % 16,
                 _ => r.one(&self.dict),
             };
-            let v = match self.w.param(key, n) {
-                Some(t) => self.of_type(r, t, v),
-                None if r.below(3) == 0 => slot(r),
-                None => v,
+            let ty = self.w.param(key, n);
+            let v = match (self.maybe_pointer(r, ty), ty) {
+                (Some(p), _) => p,
+                (_, Some(t)) if typed(n) => self.of_type(r, t, v),
+                (_, None) if r.below(3) == 0 => slot(r),
+                _ => v,
             };
             match self.roles.params.get(&n) {
                 Some(p) if p.of == Use::Base && r.below(10) == 0 => 0,
@@ -406,6 +426,7 @@ impl<'a> Maker<'a> {
             pokes,
             seed,
             junk: (r.word() as u64) << 32 | r.word() as u64,
+            unsaid: 0,
             real,
             calls: 300,
             gave: vec![],

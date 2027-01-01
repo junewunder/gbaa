@@ -3,12 +3,14 @@
 //! type, they ask here.
 
 use crate::facts::{By, Facts, Said, Spot, Thing, Type, file::Doc, file::read_type};
+use crate::inputs::Rng;
+use crate::mem::Mem;
 use crate::proto::Proto;
 use crate::value::{Bin, Fun, Op, Par, Sig, To, V};
 use analysis::discovery::Discovery;
 use codegen::func::{Ctx, Func, build_func};
 use codegen::names::{Kind, SourceMap, files_for, sha1_hex};
-use codegen::saves::{Summaries, summarize};
+use codegen::saves::{Summaries, Summary, summarize};
 use codegen::types::Ty;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +28,11 @@ pub struct Game {
     pub facts: Facts,
     /// How each function is called.
     pub sigs: BTreeMap<u32, Sig>,
+    /// The same by what its code and its callers' show, no word of anyone
+    /// else's in it, nor of the values': what the check holds `sigs` to.
+    pub code: BTreeMap<u32, Sig>,
+    /// The functions that divide, and how.
+    pub divides: BTreeMap<u32, Bin>,
     /// The bits a function's result can have, where not all.
     pub bits: BTreeMap<u32, u32>,
     /// Every function as values, or why not ([`Game::settle`] makes them).
@@ -45,6 +52,18 @@ fn division(name: &str) -> Option<Bin> {
         "umodsi3" => Bin::URem,
         _ => return None,
     })
+}
+
+/// How many words a function gives back, by its code and its callers'.
+fn words(s: &Summary) -> u8 {
+    let r = s.results as u8 | s.lr_left;
+    if r & 1 == 0 || s.lr_left & 1 != 0 {
+        0
+    } else if s.results & 2 != 0 && s.defines() & 2 != 0 {
+        2
+    } else {
+        1
+    }
 }
 
 /// Whether `v` can be the address of something in RAM or ROM.
@@ -97,6 +116,8 @@ impl Game {
             map,
             facts,
             sigs: BTreeMap::new(),
+            code: BTreeMap::new(),
+            divides: BTreeMap::new(),
             bits: BTreeMap::new(),
             values: BTreeMap::new(),
             slots: BTreeMap::new(),
@@ -106,8 +127,10 @@ impl Game {
         for &k in g.blocks.keys() {
             let s = g.sign(k);
             g.sigs.insert(k, s);
+            g.code.insert(k, g.code_sign(k));
         }
         g.stack_params();
+        g.divides = g.dividers();
         g.one_name_each();
         Ok(g)
     }
@@ -207,14 +230,7 @@ impl Game {
         let ret = match (self.facts.ty(&Spot::Returns(k & !1)), &proto, sum) {
             (_, Some(p), _) => p.ret,
             (Some(t), ..) if t.is_void() => 0,
-            (_, _, Some(s)) => {
-                let r = s.results as u8 | s.lr_left;
-                if s.results & 2 != 0 && s.defines() & 2 != 0 && r & 1 != 0 && s.lr_left & 1 == 0 {
-                    2
-                } else {
-                    (r & 1 != 0 && s.lr_left & 1 == 0) as u8
-                }
-            }
+            (_, _, Some(s)) => words(s),
             _ => 0,
         };
         Sig {
@@ -225,6 +241,48 @@ impl Game {
         }
     }
 
+    fn code_sign(&self, k: u32) -> Sig {
+        let sum = self.sums.get(k);
+        let params = sum.map_or(0, |s| s.params & 15);
+        let par = |i: u32| Par {
+            name: format!("a{i}"),
+            bits: if params >> i & 1 != 0 { !0 } else { 0 },
+        };
+        Sig {
+            name: format!("f_{:08x}", k & !1),
+            params: (0..8 - params.leading_zeros()).map(par).collect(),
+            ret: sum.map_or(0, words),
+            given: false,
+        }
+    }
+
+    /// The functions called like a library's division, where the code does
+    /// divide: a name alone may be wrong.
+    fn dividers(&self) -> BTreeMap<u32, Bin> {
+        let named = self.blocks.keys().filter_map(|&k| {
+            let name = self.facts.name(&Thing::Func(k & !1))?;
+            Some((k, division(name)?))
+        });
+        let named: Vec<(u32, Bin)> = named.collect();
+        if named.is_empty() {
+            return BTreeMap::new();
+        }
+        let mut mem = Mem::new(self.rom);
+        let mut does = |k: u32, o: Bin| {
+            let mut r = Rng(k as u64);
+            (0..32).all(|n| {
+                // Of all sizes, both signs, and a few that divide evenly.
+                let (a, b) = (r.word() >> (r.word() % 32), r.word() >> (r.word() % 32));
+                let a = if n % 3 == 0 { a.wrapping_neg() } else { a };
+                let b = if n % 5 == 0 { b.wrapping_neg() } else { b }.max(1);
+                let got = crate::arm::callee(&mut mem, k, 2, &[a, b]);
+                mem.reset();
+                got.ok().map(|x| x.0) == crate::simp::eval_bin(o, a, b)
+            })
+        };
+        named.into_iter().filter(|&(k, o)| does(k, o)).collect()
+    }
+
     fn par(&self, k: u32, i: usize) -> Par {
         let at = Thing::Spot(Spot::Param(k & !1, i));
         Par {
@@ -233,11 +291,10 @@ impl Game {
         }
     }
 
-    /// Without a prototype, a function's stack parameters are the words it
-    /// loads above its entry sp.
+    /// A function's stack parameters are the words it loads above its entry
+    /// sp, where no prototype says.
     fn stack_params(&mut self) {
         let found: Vec<(u32, usize)> = (self.blocks.par_iter())
-            .filter(|(k, _)| !self.sigs[k].given)
             .filter_map(|(&k, _)| {
                 let f = crate::build::build(self, k).ok()?;
                 let n = crate::frame::incoming(&f);
@@ -245,6 +302,18 @@ impl Game {
             })
             .collect();
         for (k, n) in found {
+            let code = self.code.get_mut(&k).unwrap();
+            code.params.resize_with(4, || Par {
+                name: String::new(),
+                bits: 0,
+            });
+            for i in 4..4 + n {
+                let name = format!("a{i}");
+                code.params.push(Par { name, bits: !0 });
+            }
+            if self.sigs[&k].given {
+                continue;
+            }
             let have = self.sigs[&k].params.len();
             let more: Vec<Par> = (have..4 + n).map(|i| self.par(k, i)).collect();
             self.sigs.get_mut(&k).unwrap().params.extend(more);
@@ -325,7 +394,7 @@ impl Game {
 
     /// The division a libgcc routine does.
     pub fn division(&self, k: u32) -> Option<Bin> {
-        division(self.facts.name(&Thing::Func(k & !1))?)
+        self.divides.get(&k).copied()
     }
 
     /// The bits `v` can have, as far as the function it comes from says.

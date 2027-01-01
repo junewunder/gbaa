@@ -125,7 +125,9 @@ pub fn escapes(f: &Fun) -> BTreeMap<i32, Vec<Escape>> {
     out
 }
 
-/// The function's frame as values, objects and results.
+/// The function's frame as values, objects and results. `sizes`: of the
+/// objects someone gave a type. One that leaves out a word the code sets
+/// for whoever has the object's address isn't used ([`Fun::small`]).
 pub fn resolve(
     w: &Game,
     f: &mut Fun,
@@ -222,6 +224,15 @@ pub fn resolve(
             size: (end - o) as u32,
             guess,
         });
+    }
+    if let Some(o) = too_small(&acc, &objs, sizes, saved) {
+        let mut rest = sizes.clone();
+        let given = rest.remove(&o).unwrap();
+        resolve(w, f, rules, &rest)?;
+        if let Some(b) = f.objs.iter().find(|b| b.off == o) {
+            f.small.push((o, given, b.size));
+        }
+        return Ok(());
     }
     let in_obj = |o: i32| {
         objs.iter()
@@ -440,6 +451,34 @@ pub fn resolve(
     }
     rules.run(f);
     Ok(())
+}
+
+/// An object whose given size can't be: the code goes over its end, or sets
+/// a word after it that nothing here reads, or reads one that nothing here
+/// sets, so it is somebody's who has the object's address.
+fn too_small(
+    acc: &[(i32, W, bool, bool)],
+    objs: &[Obj],
+    sizes: &BTreeMap<i32, u32>,
+    saved: i32,
+) -> Option<i32> {
+    let end = |b: &Obj| b.off + b.size as i32;
+    let mut mine = acc.iter().filter(|a| a.0 < saved && !a.3);
+    let bad = |a: &&(i32, W, bool, bool)| {
+        let b = objs.iter().rev().find(|b| b.off <= a.0)?;
+        if !sizes.contains_key(&b.off) {
+            return None;
+        }
+        let other = |x: &&(i32, W, bool, bool)| x.0 == a.0 && x.2 != a.2;
+        let over = a.0 < end(b) && a.0 + a.1.bytes() as i32 > end(b);
+        // What lies between is a variable, and this one after it.
+        let apart = |x: &(i32, W, bool, bool)| {
+            (end(b)..a.0).contains(&x.0) && acc.iter().any(|y| y.0 == x.0 && y.2 != x.2)
+        };
+        let alone = a.0 >= end(b) && !acc.iter().any(|x| other(&x)) && !acc.iter().any(apart);
+        (over || alone).then_some(b.off)
+    };
+    mine.find_map(|a| bad(&a))
 }
 
 /// Whether what `v` loads from stack word `o` only goes back there: a
