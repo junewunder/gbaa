@@ -35,8 +35,9 @@ enum Seen {
     Is(Spot, String),
     /// It holds a number that is no address.
     Number(Spot),
-    /// It is accessed this wide, and nothing else is known.
-    Wide(Spot, String),
+    /// It is accessed this wide, and nothing else is known but whether that
+    /// read its sign.
+    Wide(Spot, W, bool),
     /// A call through this field or global passes so many.
     Passes(String, usize),
 }
@@ -189,9 +190,7 @@ fn look(w: &Game, f: &Fun) -> Vec<Seen> {
                     } else if let Some((n, o)) = e.m.word_field(a) {
                         e.out.push(Seen::Number(Spot::Field(n, o)));
                     }
-                    continue;
-                }
-                if let Some(t) = e.m.points(x).and_then(elem) {
+                } else if let Some(t) = e.m.points(x).and_then(elem) {
                     e.slot(a, &format!("{t} *"));
                 } else if let Some(Ty::Ptr(t)) = to
                     && let Some(t) = elem(*t)
@@ -212,8 +211,13 @@ fn look(w: &Game, f: &Fun) -> Vec<Seen> {
             && (0x0200_0000..0x0400_0000).contains(&c)
             && w.datum(c).is_none()
         {
-            let t = ["u8", "u16", "u32"][wd as usize].to_string();
-            e.out.push(Seen::Wide(Spot::Global(c), t));
+            let sign = |u: V| {
+                let n = 8 * wd.bytes() as u8;
+                live[u]
+                    && matches!(f.ops[u], Op::Bits { v: x, lo: 0, n: m, signed: true } if x == v && m == n)
+            };
+            let signed = (0..f.ops.len()).any(sign);
+            e.out.push(Seen::Wide(Spot::Global(c), wd, signed));
         }
     }
     if w.sigs[&f.key].ret == 1 {
@@ -237,14 +241,14 @@ fn look(w: &Game, f: &Fun) -> Vec<Seen> {
 pub fn round(w: &mut Game, fs: &[&Fun]) -> usize {
     let all: Vec<Seen> = fs.par_iter().flat_map_iter(|f| look(w, f)).collect();
     let mut is: BTreeMap<Spot, BTreeSet<String>> = BTreeMap::new();
-    let mut wide: BTreeMap<Spot, BTreeSet<String>> = BTreeMap::new();
+    let mut wide: BTreeMap<Spot, BTreeSet<(W, bool)>> = BTreeMap::new();
     let mut numbers: BTreeSet<Spot> = BTreeSet::new();
     let mut new = 0;
     for s in all {
         match s {
             Seen::Number(at) => numbers.insert(at),
             Seen::Is(at, t) => is.entry(at).or_default().insert(t),
-            Seen::Wide(at, t) => wide.entry(at).or_default().insert(t),
+            Seen::Wide(at, w, s) => wide.entry(at).or_default().insert((w, s)),
             Seen::Passes(s, n) => {
                 new += w.slots.insert(s, n).is_none() as usize;
                 true
@@ -270,8 +274,10 @@ pub fn round(w: &mut Game, fs: &[&Fun]) -> usize {
         }
     }
     for (at, t) in wide {
-        if t.len() == 1 {
-            say(at, t.first().unwrap(), By::Width, "accessed this wide");
+        let (&(w, _), &(w2, signed)) = (t.first().unwrap(), t.last().unwrap());
+        if w == w2 {
+            let c = [["u8", "u16", "u32"], ["s8", "s16", "s32"]][signed as usize][w as usize];
+            say(at, c, By::Width, "accessed this wide");
         }
     }
     new
