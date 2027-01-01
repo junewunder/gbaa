@@ -269,6 +269,13 @@ impl<'a, G: Console> Frame<'a, G> {
     #[inline]
     pub fn new(g: &'a mut G, bytes: u32) -> Self {
         *g.sp() = g.sp().wrapping_sub(bytes);
+        #[cfg(feature = "fill")]
+        for a in 0..bytes {
+            let at = g.sp().wrapping_add(a);
+            if let Some(o) = in_ram::<u8>(at) {
+                g.ram_mut().0[o] = JUNK[a as usize % 4];
+            }
+        }
         Frame(g, bytes)
     }
 }
@@ -480,21 +487,18 @@ pub const fn at(a: u32) -> u32 {
     a
 }
 
+/// What is where nobody set anything.
+pub const JUNK: [u8; 4] = 0xbad0_0bad_u32.to_le_bytes();
+
 /// A local that the code sets before it reads it, or an argument that nobody
 /// set: who does read it gets nothing that would do by chance.
 pub fn uninit<T: Copy>() -> T {
-    const JUNK: u32 = 0xbad0_0bad;
     let mut x = MaybeUninit::<T>::zeroed();
     // Nothing else printed has a value that isn't one.
     if core::any::type_name::<T>() != "bool" {
         for k in 0..size_of::<T>() {
             // SAFETY: it is in `x`.
-            unsafe {
-                x.as_mut_ptr()
-                    .cast::<u8>()
-                    .add(k)
-                    .write(JUNK.to_le_bytes()[k % 4])
-            };
+            unsafe { x.as_mut_ptr().cast::<u8>().add(k).write(JUNK[k % 4]) };
         }
     }
     // SAFETY: printed locals are integers, pointers and structs of them, for

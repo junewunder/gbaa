@@ -12,6 +12,8 @@ armv4t = { path = "../armv4t" }
 disc-check = { path = "../disc-check" }
 # The source maps: names, struct layouts, value names, the text table.
 codegen = { path = "../codegen" }
+# What the new lifter's functions start with in their locals, for --replay.
+guest = { path = "../guest" }
 native-record = { path = "../native-record" }
 netplay = { path = "../netplay" }
 png = "0.18"
