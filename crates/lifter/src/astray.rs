@@ -320,13 +320,15 @@ mod tests {
             "[global.0x03001000]\nname = { is = \"x\", BY }",
             "[struct.A]\nsize = { is = 8, BY }",
             &format!("{get}case.1.6.returns = {{ is = \"u8 *\", BY }}"),
+            // It is written where it is used.
+            &format!("{get}local.0x08000024-r2.name = {{ is = \"x\", BY }}"),
         ] {
             assert_eq!(of(t).len(), 1, "{t}: {:?}", of(t));
         }
         let fine = format!(
             "{get}name = {{ is = \"get\", BY }}\nparam.1.type = {{ is = \"u32\", BY }}\n\
-             returns = {{ is = \"u32\", BY }}\nlocal.0x08000024-r2.name = {{ is = \"x\", BY }}\n\
-             case.1.5.returns = {{ is = \"u32\", BY }}\n[global.0x02000000]\n\
+             returns = {{ is = \"u32\", BY }}\n\
+             case.1.5.returns = {{ is = \"u8 *\", BY }}\n[global.0x02000000]\n\
              type = {{ is = \"struct A *\", BY }}\n[struct.A]\nsize = {{ is = 8, BY }}"
         );
         assert_eq!(of(&fine), Vec::<String>::new());

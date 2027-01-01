@@ -1714,3 +1714,27 @@ fn a_load_moved_is_told_from_the_tree() {
     assert_eq!(v.trusts, ["no pointer it loads through is to a device"]);
     assert!(!v.sure);
 }
+
+/// Code that stops at what is no instruction shows nothing but the calls it
+/// makes before.
+#[test]
+fn what_only_stops_is_not_checked() {
+    let none = [
+        // udf
+        code(&[0xde00]),
+        // cmp r0, #0; beq on; on: udf
+        code(&[0x2800, 0xd0ff, 0xde00]),
+        // str r1, [r0]; udf
+        code(&[0x6001, 0xde00]),
+    ];
+    for f in none {
+        let (g, k) = cartridge(&[main(), f]);
+        let s = said(&g, k[1]);
+        assert!(matches!(s, Said::NoRun(_)), "{s:?}");
+    }
+    // push {lr}; bl f; udf
+    let calls = vec![H(0xb500), Bl(2), H(0xde00)];
+    let (g, k) = cartridge(&[main(), calls, code(&[0x4770])]);
+    let line = said(&g, k[1]).line(&|_| String::new());
+    assert!(line.starts_with("agrees where it ran: "), "{line}");
+}

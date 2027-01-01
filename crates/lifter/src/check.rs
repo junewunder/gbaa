@@ -1744,6 +1744,10 @@ fn one(g: &Game, k: u32, level: Level, runs: usize, m: &mut Mem) -> Said {
     match v {
         Verdict { wrong: Some(d), .. } => Said::Differs(d),
         v if v.runs + v.parts == 0 => Said::NoRun(reasons(&v.skips)),
+        // Each was stopped before anything that could differ.
+        v if v.unreached.len() == v.stretches.len() => {
+            Said::NoRun("every run stops before it shows anything".into())
+        }
         v if !v.trusts.is_empty() => Said::AgreesIf(v),
         v => Said::Agrees(v),
     }
