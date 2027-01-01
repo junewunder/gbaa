@@ -8,7 +8,9 @@
 //! make it go the other ([`Path::turn`]). What comes of it is an input like
 //! any other: nothing here is believed, it is only run.
 
+use crate::arm::Turn;
 use crate::check::{BIOS, Bad, Checker, SP, STEPS};
+use crate::game::pointer;
 use crate::inputs::{Input, Rng, slot};
 use crate::mem::Mem;
 use crate::simp::{eval_bin, eval_rel, mask};
@@ -32,6 +34,8 @@ pub enum Leaf {
 enum Made {
     /// Of nothing that could be changed.
     Known,
+    /// What a real callee gave, or bytes that came to memory one by one.
+    Given,
     /// Which, and how many calls there had been.
     Leaf(Leaf, usize),
     /// Of other nodes: the operands are theirs.
@@ -82,8 +86,11 @@ enum Byte {
 pub struct Path {
     nodes: Vec<Node>,
     conds: Vec<Cond>,
-    /// The addresses used.
-    addrs: Vec<(N, W)>,
+    /// The addresses used, and how many calls had been made.
+    addrs: Vec<(N, W, usize)>,
+    /// Those of them that C has on their alignment whatever it does: half a
+    /// word's, and of a whole struct.
+    even: BTreeSet<N>,
     /// How many calls the run was compared for: nothing after the last
     /// was, if it was cut short there.
     calls: usize,
@@ -119,6 +126,7 @@ impl Path {
                 nodes: vec![],
                 conds: vec![],
                 addrs: vec![],
+                even: BTreeSet::new(),
                 calls: i.calls,
             },
         };
@@ -143,7 +151,7 @@ impl Path {
     pub fn turns(&self, seen: &BTreeSet<Way>, all: bool) -> Vec<(Way, usize)> {
         let mut at: BTreeMap<Way, (usize, usize)> = BTreeMap::new();
         for (n, c) in self.conds.iter().enumerate() {
-            if matches!(self.nodes[c.node].made, Made::Known) {
+            if matches!(self.nodes[c.node].made, Made::Known | Made::Given) {
                 continue;
             }
             let other = [1 - self.nodes[c.node].val.min(1)];
@@ -204,7 +212,7 @@ impl Path {
                 Err(_) => self.nodes[v].val,
             };
             let v = match &node.made {
-                Made::Known => node.val,
+                Made::Known | Made::Given => node.val,
                 Made::Leaf(l, at) => {
                     let new = change.iter().find(|c| c.0 == *l && *at >= c.1);
                     new.map_or(node.val, |c| c.2)
@@ -440,33 +448,122 @@ impl Path {
     ) -> Vec<Input> {
         let changes = self.turn(c, mem, k, to, r);
         let calls = self.conds[k].calls;
-        let one = |ch: Change| {
-            let mut i = i.clone();
-            i.calls = crate::inputs::CALLS;
-            i.gave.truncate(calls);
-            for (l, from, x) in ch {
-                match l {
-                    Leaf::Param(n) => i.params[n] = x,
-                    Leaf::Gave(n, _) => i.gave.get_mut(n)?.r0 = x,
-                    Leaf::Mem(a, w, by) => {
-                        i.held.insert(a);
-                        match by.max(from.checked_sub(1)) {
-                            None => i.pokes.push((a, w, x)),
-                            // Real callees do as they do.
-                            Some(_) if i.real => return None,
-                            Some(n) => {
-                                let bytes = x.to_le_bytes();
-                                let at = (0..w.bytes()).map(|k| (a + k, bytes[k as usize]));
-                                i.gave.get_mut(n)?.puts.extend(at);
-                            }
-                        }
+        let one = |ch: Change| changed(i, calls, ch);
+        changes.into_iter().filter_map(one).collect()
+    }
+
+    /// `i`, whose path this is, with a number it was given on its alignment
+    /// where the first access is off for that.
+    pub fn straight(&self, i: &Input) -> Straight {
+        let mut own = false;
+        for &(n, w, calls) in &self.addrs {
+            if self.nodes[n].val.is_multiple_of(w.bytes()) {
+                continue;
+            }
+            own = true;
+            match self.start(n, w) {
+                From::Leaf(l, x) => {
+                    let new = changed(i, calls, vec![(l, 0, x & !(w.bytes() - 1))]);
+                    return new.map_or(Straight::Lost, Straight::To);
+                }
+                From::Wild => return Straight::Lost,
+                From::Steps => {}
+            }
+        }
+        if own { Straight::Own } else { Straight::Lost }
+    }
+
+    /// Where it comes from that address `n` is off `w`'s alignment.
+    fn start(&self, n: N, w: W) -> From {
+        let off = |x: u32| !x.is_multiple_of(w.bytes());
+        let address = |x: u32| pointer(x) || crate::mem::stack(x);
+        let (mut fixed, mut wild, mut all) = (false, false, vec![]);
+        let mut todo = vec![n];
+        while let Some(n) = todo.pop() {
+            let val = self.nodes[n].val;
+            match &self.nodes[n].made {
+                Made::Known => fixed |= address(val),
+                Made::Leaf(l, _) => all.push((*l, val)),
+                Made::Op(Op::Bin(Bin::Add, a, b)) => todo.extend([*a, *b]),
+                Made::Op(Op::Bin(Bin::Sub, a, _) | Op::Copy(a)) => todo.push(*a),
+                Made::Op(Op::Bits { v, lo: 0, .. }) => todo.push(*v),
+                Made::Op(Op::Sel(c, a, b)) => {
+                    todo.push(if self.nodes[*c].val != 0 { *a } else { *b });
+                }
+                // Steps as long as it was told, an odd number of them: what
+                // has an odd size itself is read a byte at a time.
+                Made::Op(Op::Bin(Bin::Mul, a, b))
+                    if [*a, *b]
+                        .iter()
+                        .any(|n| !self.nodes[*n].val.is_multiple_of(2)) =>
+                {
+                    todo.extend([*a, *b]);
+                }
+                // So many times a number, or a part of one.
+                Made::Op(Op::Bin(Bin::Mul | Bin::Shl | Bin::And, ..)) => {}
+                // Put together, or out of a table by a number that may be
+                // past its end.
+                Made::Given | Made::Op(_) => wild |= off(val),
+            }
+        }
+        // A number added to an address may be off it for a word: the code
+        // has to go by what it is.
+        let based = fixed || all.iter().any(|x| address(x.1));
+        let any = !based || w == W::H || self.even.contains(&n);
+        let given = |x: &(Leaf, u32)| off(x.1) && (any || address(x.1));
+        match all.into_iter().find(given) {
+            Some((l, x)) => From::Leaf(l, x),
+            None if wild => From::Wild,
+            None => From::Steps,
+        }
+    }
+}
+
+/// Where an address off its alignment comes from.
+enum From {
+    /// Something the run was given, and what that is.
+    Leaf(Leaf, u32),
+    /// Something that nothing can be done about.
+    Wild,
+    /// What the function adds.
+    Steps,
+}
+
+/// What can be done about an access off its alignment.
+pub enum Straight {
+    /// This input has the pointer it came from on it.
+    To(Input),
+    /// Nothing: every pointer is, and the function goes off it.
+    Own,
+    /// It isn't known where it came from.
+    Lost,
+}
+
+/// `i` with other values, which goes as it did for `calls` calls.
+fn changed(i: &Input, calls: usize, ch: Change) -> Option<Input> {
+    let mut i = i.clone();
+    i.calls = crate::inputs::CALLS;
+    i.gave.truncate(calls);
+    for (l, from, x) in ch {
+        match l {
+            Leaf::Param(n) => i.params[n] = x,
+            Leaf::Gave(n, _) => i.gave.get_mut(n)?.r0 = x,
+            Leaf::Mem(a, w, by) => {
+                i.held.insert(a);
+                match by.max(from.checked_sub(1)) {
+                    None => i.pokes.push((a, w, x)),
+                    // Real callees do as they do.
+                    Some(_) if i.real => return None,
+                    Some(n) => {
+                        let bytes = x.to_le_bytes();
+                        let at = (0..w.bytes()).map(|k| (a + k, bytes[k as usize]));
+                        i.gave.get_mut(n)?.puts.extend(at);
                     }
                 }
             }
-            Some(i)
-        };
-        changes.into_iter().filter_map(one).collect()
+        }
     }
+    Some(i)
 }
 
 /// What a path to some condition takes: the conditions before it, and the
@@ -486,7 +583,7 @@ impl Before {
         let mut by: BTreeMap<Leaf, Vec<(What, Vec<N>)>> = BTreeMap::new();
         let mut seen = BTreeSet::new();
         let mut add = |what: What, n: N| {
-            if matches!(p.nodes[n].made, Made::Known) || !seen.insert(n) {
+            if matches!(p.nodes[n].made, Made::Known | Made::Given) || !seen.insert(n) {
                 return;
             }
             let s = p.slice(n);
@@ -498,7 +595,7 @@ impl Before {
         for (n, c) in conds.rev().take(150) {
             add(What::Cond(n), c.node);
         }
-        for &(n, w) in p.addrs[..p.conds[k].addrs].iter().rev().take(150) {
+        for &(n, w, _) in p.addrs[..p.conds[k].addrs].iter().rev().take(150) {
             add(What::Addr(w), n);
         }
         Before { by }
@@ -586,7 +683,7 @@ impl Walk<'_> {
 
     /// What else is asked of `op`, whose operands are nodes.
     fn asks(&mut self, v: V, op: &Op, n: N) {
-        if matches!(self.p.nodes[n].made, Made::Known) {
+        if matches!(self.p.nodes[n].made, Made::Known | Made::Given) {
             return;
         }
         let top = |v: N, lo: u8| Op::Bits {
@@ -673,8 +770,27 @@ impl Walk<'_> {
         Some(n)
     }
 
+    /// What the CPU makes of `n`, loaded at `a`, if that is off.
+    fn turned(&mut self, n: N, w: W, a: N, how: Turn) -> N {
+        let off = self.p.nodes[a].val % w.bytes();
+        let by = self.known(8 * off);
+        let op = match how {
+            _ if off == 0 => return n,
+            Turn::Below => return n,
+            Turn::Turned => Op::Bin(Bin::Ror, n, by),
+            Turn::Byte => Op::Bits {
+                v: n,
+                lo: 8,
+                n: 8,
+                signed: true,
+            },
+        };
+        let val = pure(&op, |n| self.p.nodes[n].val).unwrap();
+        self.node(val, Made::Op(op))
+    }
+
     fn load(&mut self, mem: &mut Mem, w: W, a: N) -> N {
-        self.p.addrs.push((a, w));
+        self.p.addrs.push((a, w, self.calls));
         let at = self.p.nodes[a].val & !(w.bytes() - 1);
         let val = mem.load(w, at);
         if at >> 24 == 8 || at >> 24 == 9 {
@@ -708,8 +824,14 @@ impl Walk<'_> {
         };
         match bytes[0] {
             Some(Byte::Stored(n, s)) if whole(s) => {
+                let known = matches!(self.p.nodes[n].made, Made::Known);
                 if s == 0 && self.p.nodes[n].val == val {
-                    return n;
+                    // A number the code put there is no address off its
+                    // alignment: two things were given one place.
+                    return match known && !val.is_multiple_of(4) && !crate::mem::stack(at) {
+                        true => self.node(val, Made::Given),
+                        false => n,
+                    };
                 }
                 match self.p.nodes[n].made {
                     Made::Known => self.known(val),
@@ -735,7 +857,7 @@ impl Walk<'_> {
                 }
                 self.node(val, Made::Leaf(l, self.calls))
             }
-            _ => self.known(val),
+            _ => self.node(val, Made::Given),
         }
     }
 
@@ -768,6 +890,11 @@ impl Walk<'_> {
                     Op::Load(w, a) => {
                         let a = get(*a)?;
                         let n = self.load(mem, *w, a);
+                        let how = c.arm.turn(f.at.get(&e));
+                        if how == Turn::Below {
+                            self.p.even.insert(a);
+                        }
+                        let n = self.turned(n, *w, a, how);
                         if *w != W::W {
                             let all = Op::Bits {
                                 v: n,
@@ -781,7 +908,7 @@ impl Walk<'_> {
                     }
                     Op::Store(w, a, v) => {
                         let (a, v) = (get(*a)?, get(*v)?);
-                        self.p.addrs.push((a, *w));
+                        self.p.addrs.push((a, *w, self.calls));
                         let at = self.p.nodes[a].val & !(w.bytes() - 1);
                         mem.store(*w, at, self.p.nodes[v].val);
                         for k in 0..w.bytes() {
@@ -821,8 +948,9 @@ impl Walk<'_> {
                                 let y = self.known(y);
                                 self.env.insert(h, y);
                             }
-                            let made = match self.i.real || to >> 24 == BIOS >> 24 {
+                            let made = match to >> 24 == BIOS >> 24 {
                                 true => Made::Known,
+                                false if self.i.real => Made::Given,
                                 false => Made::Leaf(Leaf::Gave(had, to), 0),
                             };
                             self.node(x, made)

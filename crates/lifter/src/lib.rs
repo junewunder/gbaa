@@ -53,6 +53,7 @@ pub mod astray;
 pub mod book;
 pub mod bridge;
 pub mod build;
+pub mod callers;
 pub mod check;
 pub mod consts;
 pub mod expr;
@@ -77,6 +78,7 @@ pub mod steer;
 pub mod stuck;
 #[cfg(test)]
 mod tests;
+pub mod text;
 pub mod tree;
 pub mod value;
 pub mod verdicts;

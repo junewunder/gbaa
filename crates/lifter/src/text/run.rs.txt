@@ -1,0 +1,84 @@
+//! Runs a print beside its trees: crates/lifter/src/text.rs, which has all
+//! of this.
+
+use game::game::{Exit, Game};
+use lifter::text;
+
+#[unsafe(export_name = "gbaa_rom")]
+fn rom() -> &'static [u8] {
+    text::rom()
+}
+#[unsafe(export_name = "gbaa_far")]
+fn far(_: &Game, a: u32, n: usize) -> *const u8 {
+    text::far(a, n)
+}
+#[unsafe(export_name = "gbaa_far_mut")]
+fn far_mut(_: &mut Game, a: u32, n: usize) -> *mut u8 {
+    text::far_mut(a, n)
+}
+#[unsafe(export_name = "gbaa_in_one")]
+fn in_one(a: *const u8, b: *const u8, n: usize) -> bool {
+    text::in_one(a, b, n)
+}
+#[unsafe(export_name = "gbaa_load")]
+fn load(_: &mut Game, a: u32, n: u32) -> u32 {
+    text::load(a, n)
+}
+#[unsafe(export_name = "gbaa_store")]
+fn store(_: &mut Game, a: u32, n: u32, x: u32) {
+    text::store(a, n, x)
+}
+#[unsafe(export_name = "gbaa_idle")]
+fn idle(_: &mut Game) -> Result<(), Exit> {
+    Ok(text::idle())
+}
+#[unsafe(export_name = "gbaa_waited")]
+fn waited(_: &mut Game) -> Result<(), Exit> {
+    Ok(text::waited())
+}
+#[unsafe(export_name = "gbaa_spin")]
+fn spin(_: &mut Game, at: u32) -> Result<(), Exit> {
+    Ok(text::spin(at))
+}
+#[unsafe(export_name = "gbaa_call")]
+fn call(f: u32, args: &[u32], _: &mut Game) -> Result<u32, Exit> {
+    Ok(text::hook(f, args))
+}
+#[unsafe(export_name = "gbaa_bios")]
+fn bios(n: u8, args: &[u32], _: &mut Game) -> u32 {
+    text::bios(n, args)
+}
+#[unsafe(export_name = "gbaa_long_bios")]
+fn long_bios(n: u8, args: &[u32], _: &mut Game) -> Result<u32, Exit> {
+    Ok(text::bios(n, args))
+}
+#[unsafe(export_name = "gbaa_hook")]
+fn hook(to: u32, args: &[u32]) -> u32 {
+    text::hook(to, args)
+}
+#[unsafe(export_name = "gbaa_tick")]
+fn tick() {
+    text::tick()
+}
+#[unsafe(export_name = "gbaa_left")]
+fn left(at: u32, to: &mut [u8]) {
+    text::left(at, to)
+}
+
+struct Host;
+impl text::Host for Host {
+    type Console = Game;
+    type Exit = Exit;
+    fn new(ram: *mut [u8; text::RAM], sp: u32) -> Game {
+        let host = std::ptr::null_mut();
+        Game { ram: ram.cast(), sp, host }
+    }
+    fn sp(g: &Game) -> u32 {
+        g.sp
+    }
+}
+
+fn main() -> Result<(), String> {
+    const { assert!(text::RAM == guest::RAM) };
+    text::main::<Host>(game::heard::ALL)
+}

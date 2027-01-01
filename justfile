@@ -953,6 +953,17 @@ lift-new rom forms out name *names:
     echo "mod bridge;" >> "$out/src/main.rs"
     sed -i "s|^\[dependencies\]$|&\ngame = { path = \"$(realpath "$out-game")\" }|" "$out/Cargo.toml"
 
+# Runs what the new lifter prints for ROM, built by the compiler, beside the trees it was printed from (gbaa-read text; crates/lifter/src/text.rs): a line a function in OUT, `0xADDRESS same N`, `differs: why` or `unseen: why`; fails if one differs. NAMES: only those. Heavy: Kirby 2 min, Emerald 6, 5 GB.
+[positional-arguments]
+text-check rom out *names:
+    #!/usr/bin/env bash
+    set -eu
+    rom={{quote(join(invocation_directory(), rom))}}
+    out=$2
+    shift 2
+    {{lock}} cargo build -q --release -p lifter --bin gbaa-read
+    {{cap}} MemoryMax=8G target/release/gbaa-read text "$rom" "$@" --runs 12 --out "$out"
+
 # Lists the lifted functions that write and read FIELD (gbaa-lift --find; codegen::native::find_field); with --route R --frames A-B, only those that stored to it on that stretch of the route (codegen::native::find_route). FLAGS go to gbaa-lift. Light.
 [positional-arguments]
 lift-find rom field *flags:

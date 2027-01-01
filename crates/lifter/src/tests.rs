@@ -15,11 +15,11 @@ use codegen::types::Ty;
 use std::path::Path;
 use std::process::Command;
 
-const AT: u32 = 0x0800_00d0;
+pub(crate) const AT: u32 = 0x0800_00d0;
 
 /// A ROM that starts the Thumb function `code`, then has `data`, and what
 /// a facts file says of it.
-fn game(code: &[u16], data: &[u32], facts: &str) -> Game {
+pub(crate) fn game(code: &[u16], data: &[u32], facts: &str) -> Game {
     let mut rom = vec![0u8; 0x400];
     let mut put = |at: usize, b: &[u8]| rom[at..at + b.len()].copy_from_slice(b);
     // b 0x080000c0; there: ldr r0, [pc]; bx r0; the function's address.

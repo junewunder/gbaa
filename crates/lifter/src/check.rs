@@ -29,8 +29,8 @@
 use crate::facts::{By, Func, Spot, Type};
 use crate::game::{Game, pointer};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
-use crate::mem::{Mem, STACK, stack};
-use crate::steer::{Leaf, Path, Way};
+use crate::mem::{Mem, STACK, Touch, device};
+use crate::steer::{Leaf, Path, Straight, Way};
 use crate::value::{Fun, Op, Term, To, V, W, Wait};
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -44,8 +44,24 @@ pub struct Event {
     pub args: Vec<u32>,
     /// What changed since the call before.
     pub mem: BTreeMap<u32, u8>,
+    /// What it did with devices since.
+    pub regs: Vec<Reg>,
     /// What only the ARM code's run says.
     pub arm: Seen,
+}
+
+/// An access to a device, which has to be the same, as often and as early or
+/// late as the code makes it: a register may change what it is by being
+/// read, and a store to one may set off what looks at memory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reg {
+    pub touch: Touch,
+    /// What changed since the access or call before.
+    pub mem: BTreeMap<u32, u8>,
+    /// Of the ARM code's run: that nothing set what it stores, and which of
+    /// those bytes nothing set.
+    pub junk: bool,
+    pub junk_mem: BTreeSet<u32>,
 }
 
 /// What a call of the ARM code shows beyond its arguments and memory.
@@ -74,6 +90,8 @@ pub struct End {
     pub back: bool,
     pub ret: Vec<u32>,
     pub mem: BTreeMap<u32, u8>,
+    /// What it did with devices since its last call.
+    pub regs: Vec<Reg>,
 }
 
 /// A run: its calls, and its end if it got there.
@@ -85,14 +103,16 @@ pub enum Bad {
     Steps,
     /// At a call that doesn't come back, or after as many as were asked for.
     Stopped,
-    /// An access its width doesn't divide, which C never makes and the
-    /// levels assume away: by the ARM instruction here, where known.
+    /// The print refers to what is at this address, which isn't a multiple
+    /// of its alignment.
     Misaligned(u32),
     Other(&'static str),
 }
 
 pub const BIOS: u32 = 0x1000_0000;
 pub const SP: u32 = STACK.0 + 0x7000;
+/// How far above it a run's stack goes: what its caller passed there.
+pub const UP: u32 = STACK.1 - (SP - STACK.0);
 /// Where callees run for real have theirs: below any frame.
 pub const LOW: u32 = STACK.0 + 0x4000;
 pub const STEPS: usize = 60_000;
@@ -125,6 +145,9 @@ pub struct Checker<'a> {
     /// The words it gives back, by its code or by us, whichever is more.
     pub ret: u8,
     trust: BTreeSet<Trust>,
+    /// Where its frame is ([`SP`], but for [`crate::text`]) and how far down
+    /// that stack goes.
+    frame: std::cell::Cell<(u32, u32)>,
 }
 
 /// What a function called by name looks at and gives.
@@ -218,7 +241,8 @@ impl Trust {
             let a = k & !1;
             for n in 0..sig.params.len() {
                 let at = Spot::Param(a, n);
-                if written(&at) && w.param(k, n).is_some_and(|t| bits_of(t) != !0) {
+                let borne = k == f.key && w.borne.contains(&(k, n));
+                if !borne && written(&at) && w.param(k, n).is_some_and(|t| bits_of(t) != !0) {
                     out.insert(Trust::Param(a, n));
                 }
             }
@@ -277,6 +301,11 @@ pub struct Trace {
     /// The stretches of code that run was in, and how many calls it had made
     /// when it first was.
     pub reached: BTreeMap<u32, usize>,
+    /// The instructions of that run that accessed something off its
+    /// alignment, and whether that is the function's own doing: no pointer it
+    /// was given was off.
+    pub off: Vec<u32>,
+    pub own: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -409,7 +438,26 @@ impl<'a> Checker<'a> {
                 code
             },
             trust: trust.clone(),
+            frame: std::cell::Cell::new((SP, SP - STACK.0)),
         }
+    }
+
+    /// Has the runs of ours from now on have their stack at `sp`, `down`
+    /// bytes of it.
+    pub fn put(&self, sp: u32, down: u32) {
+        self.frame.set((sp, down));
+    }
+    pub fn sp(&self) -> u32 {
+        self.frame.get().0
+    }
+    /// Whether `a` is on the stack of such a run.
+    pub fn stack(&self, a: u32) -> bool {
+        let (sp, down) = self.frame.get();
+        a.wrapping_sub(sp - down) < down + UP
+    }
+    /// Where `a` would be if its stack were at [`SP`].
+    fn home(&self, a: u32) -> u32 {
+        a.wrapping_sub(self.sp()).wrapping_add(SP)
     }
 
     /// The function at `to`, if `f` calls it by name.
@@ -438,7 +486,10 @@ impl<'a> Checker<'a> {
     }
 
     fn trusts(&self, t: Trust) -> bool {
-        self.trust.contains(&t)
+        let k = self.f.key;
+        // Nobody has to be trusted for what every caller shows.
+        let shown = |n| self.w.borne.contains(&(k, n));
+        self.trust.contains(&t) || matches!(t, Trust::Param(a, n) if a == k & !1 && shown(n))
     }
 
     /// The arguments as the ARM code finds them.
@@ -454,7 +505,7 @@ impl<'a> Checker<'a> {
     }
 
     pub fn in_obj(&self, a: u32) -> bool {
-        self.objs.iter().any(|o| o.contains(&a))
+        self.objs.iter().any(|o| o.contains(&self.home(a)))
     }
 
     /// The start state in `mem`, and no calls yet.
@@ -462,12 +513,12 @@ impl<'a> Checker<'a> {
         mem.salt = i.seed as u32;
         let mut r = Rng(i.junk);
         for k in 1..=self.arm.deep.div_ceil(4) {
-            mem.store(W::W, SP - 4 * k, r.word());
+            mem.store(W::W, self.sp() - 4 * k, r.word());
         }
         for &(a, w, v) in &i.pokes {
             mem.store(w, a, v);
         }
-        let above = |n: usize| SP + 4 * (n as u32 - 4);
+        let above = |n: usize| self.sp() + 4 * (n as u32 - 4);
         let params = self.params(i);
         for (n, &p) in params.iter().enumerate().skip(4) {
             mem.store(W::W, above(n), p);
@@ -477,6 +528,7 @@ impl<'a> Checker<'a> {
                 mem.store(W::W, above(n), r.word());
             }
         }
+        mem.touches.clear();
         Trace {
             events: vec![],
             waits: vec![],
@@ -486,13 +538,15 @@ impl<'a> Checker<'a> {
             ran: 0,
             steps: REAL_STEPS,
             reached: BTreeMap::new(),
+            off: vec![],
+            own: false,
         }
     }
 
     /// How a run of ours ended: with these results, or not.
     pub fn ended(
         &self,
-        mem: &Mem,
+        mem: &mut Mem,
         i: &Input,
         t: Trace,
         ret: Result<Vec<u32>, Bad>,
@@ -511,9 +565,42 @@ impl<'a> Checker<'a> {
     }
 
     /// The end of a run, here: the frame is nobody's any more.
-    pub fn end(&self, mem: &Mem, t: &Trace, back: bool, ret: Vec<u32>) -> End {
-        let mem = mem.written(t.from, |a| !stack(a));
-        End { back, ret, mem }
+    pub fn end(&self, mem: &mut Mem, t: &Trace, back: bool, ret: Vec<u32>) -> End {
+        let regs = self.regs(mem, t.from);
+        let mem = mem.written(t.from, |a| !self.stack(a));
+        End {
+            back,
+            ret,
+            mem,
+            regs,
+        }
+    }
+
+    /// What was done with devices since there were `from` writes.
+    fn regs(&self, mem: &mut Mem, from: usize) -> Vec<Reg> {
+        let touches = std::mem::take(&mut mem.touches);
+        // What was later written over, going back.
+        let mut was = HashMap::new();
+        let mut end = mem.undo.len();
+        let starts: Vec<usize> = (std::iter::once(from))
+            .chain(touches.iter().map(|t| t.undo))
+            .collect();
+        let of = touches.into_iter().zip(starts).rev().map(|(touch, start)| {
+            was.extend(mem.undo[touch.undo..end].iter().rev().copied());
+            end = touch.undo;
+            let at = mem.undo[start..end].iter().map(|u| u.0);
+            let at = at.filter(|&a| !device(a, W::B) && (!self.stack(a) || self.in_obj(a)));
+            let now = |a: u32| was.get(&a).copied().unwrap_or_else(|| mem.get(a));
+            Reg {
+                mem: at.map(|a| (a, now(a))).collect(),
+                touch,
+                junk: false,
+                junk_mem: BTreeSet::new(),
+            }
+        });
+        let mut all: Vec<Reg> = of.collect();
+        all.reverse();
+        all
     }
 
     /// A call: noted, then answered. The `n`th call of the first run makes
@@ -553,15 +640,29 @@ impl<'a> Checker<'a> {
         t.events.push(Event {
             to,
             args: args.clone(),
-            mem: mem.written(t.from, |a| !stack(a) || self.in_obj(a)),
+            regs: self.regs(mem, t.from),
+            mem: mem.written(t.from, |a| !self.stack(a) || self.in_obj(a)),
             arm: Seen::default(),
         });
         t.from = mem.undo.len();
+        mem.aside(|mem| self.given(t, mem, i, to, &args))
+    }
+
+    /// What a call gives, and does.
+    fn given(
+        &self,
+        t: &mut Trace,
+        mem: &mut Mem,
+        i: &Input,
+        to: u32,
+        args: &[u32],
+    ) -> Result<(u32, u32), Bad> {
+        let n = t.events.len() - 1;
         if i.real && self.w.blocks.contains_key(&to) {
             t.gave.push(Gave::default());
             let args = self
                 .callee(to)
-                .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(&args));
+                .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(args));
             let r = crate::arm::callee(mem, to, &args, &mut t.steps);
             if std::mem::take(&mut mem.touched) {
                 return Err(Bad::Other("a real callee goes past a local"));
@@ -580,7 +681,7 @@ impl<'a> Checker<'a> {
             t.gave.push(g.clone());
             return Ok(r);
         }
-        let (r0, r1) = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, &args)?;
+        let (r0, r1) = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, args)?;
         let puts: BTreeSet<u32> = mem.undo[t.from..].iter().map(|u| u.0).collect();
         let puts = puts.into_iter().map(|a| (a, mem.get(a))).collect();
         t.gave.push(Gave { to, r0, r1, puts });
@@ -649,15 +750,15 @@ impl<'a> Checker<'a> {
         };
         for (k, (&bits, &a)) in c.bits.iter().zip(args).enumerate() {
             let mut r = Rng(seed ^ (k as u64 + 1) << 40);
-            let ram = stack(a) || (0x0200_0000..0x0400_0000).contains(&a);
+            let ram = self.stack(a) || (0x0200_0000..0x0400_0000).contains(&a);
             if bits == 0 || !ram || r.word() & 1 == 0 {
                 continue;
             }
             let n = match self.w.param(to, k).and_then(Type::to) {
                 Some(t) => self.w.size(t).min(64),
                 // What is at a local's address is the callee's to change.
-                None => match self.objs.iter().find(|o| o.contains(&a)) {
-                    Some(o) => o.end - a,
+                None => match self.objs.iter().find(|o| o.contains(&self.home(a))) {
+                    Some(o) => o.end - self.home(a),
                     None => continue,
                 },
             };
@@ -756,7 +857,7 @@ impl Values<'_> {
         let x = match &f.ops[v] {
             Op::Const(c) => *c,
             Op::Param(n) => self.i.params.get(*n).copied().unwrap_or(0),
-            Op::Sp(o) => SP.wrapping_add(*o as u32),
+            Op::Sp(o) => self.c.sp().wrapping_add(*o as u32),
             Op::Undef(_) => JUNK,
             Op::Copy(a) => g(*a)?,
             Op::Not(a) => !g(*a)?,
@@ -835,7 +936,7 @@ impl Values<'_> {
                 let x = match &f.ops[e] {
                     Op::Load(w, a) => {
                         let a = self.get(*a, &mut memo)?;
-                        mem.load(*w, a)
+                        self.c.arm.turn(self.c.f.at.get(&e)).load(mem, *w, a)
                     }
                     Op::Store(w, a, v) => {
                         let (a, v) = (self.get(*a, &mut memo)?, self.get(*v, &mut memo)?);
@@ -907,6 +1008,10 @@ pub struct Verdict {
     /// those no run that was compared was in: of them it says nothing.
     pub stretches: usize,
     pub unreached: BTreeSet<u32>,
+    /// The runs left out because they differ and something in them is off its
+    /// alignment, nobody knows by whose doing: by the first instruction that
+    /// accesses something so.
+    pub off: BTreeMap<u32, usize>,
     /// Whether the runs ended because they had cost too much.
     pub spent: bool,
     /// Whether there was no work left to try it without some of `trusts`.
@@ -966,6 +1071,9 @@ impl Checker<'_> {
             if let Some(d) = memdiff(&x.mem, &y.mem, &x.arm.junk_mem) {
                 return Some(format!("memory at call {n} ({to:#x}): {d}"));
             }
+            if let Some(d) = touched(&x.regs, &y.regs, true) {
+                return Some(format!("before call {n} ({to:#x}), {d}"));
+            }
         }
         let (ours, code) = (&c.0.waits, &r.0.waits);
         let (mut a, mut b) = (ours.iter(), code.iter());
@@ -999,11 +1107,15 @@ impl Checker<'_> {
         }
         if !end.back {
             return memdiff(&end.mem, &ours.mem, &r.0.loose.mem)
-                .map(|d| format!("memory in its last loop: {d}"));
+                .map(|d| format!("memory in its last loop: {d}"))
+                .or_else(|| touched(&end.regs, &ours.regs, false));
         }
         let d = memdiff(&end.mem, &ours.mem, &r.0.loose.mem);
         if let Some(d) = d {
             return Some(format!("memory at the end: {d}"));
+        }
+        if let Some(d) = touched(&end.regs, &ours.regs, true) {
+            return Some(format!("after its last call, {d}"));
         }
         if r.0.loose.ret {
             return None;
@@ -1034,6 +1146,39 @@ impl Checker<'_> {
     }
 }
 
+/// How `ours` did something else with devices than the code. `all`: neither
+/// was stopped on the way.
+fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
+    let say = |r: Option<&Reg>| match r.map(|r| &r.touch) {
+        None => "none".to_string(),
+        Some(t) => match t.put {
+            Some(x) => format!("a store of {x:#x} ({:?}) at {:#x}", t.w, t.at),
+            None => format!("a load ({:?}) from {:#x}", t.w, t.at),
+        },
+    };
+    for n in 0..code.len().max(ours.len()) {
+        let (x, y) = (code.get(n), ours.get(n));
+        if let (Some(x), Some(y)) = (x, y) {
+            let (a, b) = (&x.touch, &y.touch);
+            let same = a.put == b.put || x.junk && b.put.is_some();
+            if (a.at, a.w) == (b.at, b.w) && same {
+                if let Some(d) = memdiff(&x.mem, &y.mem, &x.junk_mem) {
+                    return Some(format!("memory at {}: {d}", say(Some(x))));
+                }
+                continue;
+            }
+        } else if !all {
+            return None;
+        }
+        return Some(format!(
+            "access {n} to a device is {}, not {}",
+            say(y),
+            say(x)
+        ));
+    }
+    None
+}
+
 fn memdiff(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>, junk: &BTreeSet<u32>) -> Option<String> {
     let keys: BTreeSet<u32> = a.keys().chain(b.keys()).copied().collect();
     let d: Vec<String> = (keys.into_iter())
@@ -1046,6 +1191,8 @@ fn memdiff(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>, junk: &BTreeSet<u32>) -
 
 pub type Side<'x> = &'x mut dyn FnMut(&Checker, &mut Mem, &Input) -> Result<Ran, Bad>;
 
+/// How many pointers of an input are put on their alignment, one by one.
+const STRAIGHT: usize = 12;
 /// How many inputs are tried to get one run that can be compared.
 const TRIES: usize = 6;
 
@@ -1096,12 +1243,32 @@ enum Tried {
 /// The ARM code on `i`, if that is a run to compare with.
 fn arm(c: &mut Checker, base: &mut Mem, i: &mut Input) -> Result<Ran, String> {
     let on = || Err("runs on without a call".into());
-    let arm = match c.reference(base, i) {
-        Ok(a) if a.1.is_none() && a.0.events.is_empty() => return on(),
-        Ok(a) => a,
-        Err(Bad::Other(e)) => return Err(e.to_string()),
-        Err(Bad::Misaligned(at)) => return Err(format!("a misaligned access at {at:#x}")),
-        Err(_) => return on(),
+    let mut left = STRAIGHT;
+    let arm = loop {
+        let mut a = match c.reference(base, i) {
+            Ok(a) if a.1.is_none() && a.0.events.is_empty() => return on(),
+            Ok(a) => a,
+            Err(Bad::Other(e)) => return Err(e.to_string()),
+            Err(_) => return on(),
+        };
+        if a.0.off.is_empty() || left == 0 {
+            break a;
+        }
+        left -= 1;
+        // By the code as decoded: the values may be what is wrong.
+        match Path::of(c, &c.raw, base, i).straight(i) {
+            Straight::To(new) => *i = new,
+            Straight::Own => {
+                a.0.own = true;
+                break a;
+            }
+            // What a real callee gives can't be changed.
+            Straight::Lost if i.real => {
+                i.real = false;
+                i.gave.clear();
+            }
+            Straight::Lost => break a,
+        }
     };
     if arm.1.is_none() {
         i.calls = arm.0.events.len();
@@ -1131,6 +1298,7 @@ fn meet(
     base.reset();
     let wrong = match &ours {
         Ok(o) => c.differ(arm, o, false),
+        Err(Bad::Misaligned(a)) => Some(format!("refers to {a:#x}, off its alignment")),
         Err(e) => Some(format!("{e:?} where the code goes on")),
     };
     let takes = Trust::Takes(c.f.key & !1);
@@ -1139,6 +1307,11 @@ fn meet(
         false => c.unsaid(base, i, arm),
     });
     if base.spent() {
+        return Tried::Spent;
+    }
+    if let (Some(_), Some(at), false) = (&wrong, arm.0.off.first(), arm.0.own) {
+        // Whether the function or what it was given is at fault isn't known.
+        *v.off.entry(*at).or_default() += 1;
         return Tried::Spent;
     }
     if let Some(d) = wrong {
@@ -1174,7 +1347,8 @@ fn compare(
         ..Verdict::default()
     };
     let mut r = Rng(seed ^ f.key as u64);
-    let typed = |n: usize| trust.contains(&Trust::Param(f.key & !1, n));
+    let typed =
+        |n: usize| w.borne.contains(&(f.key, n)) || trust.contains(&Trust::Param(f.key & !1, n));
     let me = (f.key, f.sig.params.len());
     // Those that got somewhere new.
     let mut far = vec![];
@@ -1379,6 +1553,12 @@ impl Said {
         }
         if v.spent {
             s += "; stopped early, at the most work one function may be";
+        }
+        if let Some(at) = v.off.keys().next() {
+            let n: usize = v.off.values().sum();
+            s += &format!(
+                "; {n} runs left out, that differ with something off its alignment at {at:#010x}"
+            );
         }
         if v.untried {
             s += "; perhaps not all of these facts are needed";

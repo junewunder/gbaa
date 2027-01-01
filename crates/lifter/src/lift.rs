@@ -177,11 +177,13 @@ impl Game {
             self.values = values;
             if new == 0 && redo.is_empty() {
                 self.too_small();
+                self.borne = crate::callers::borne(self);
                 crate::reach::faces(self);
                 return round;
             }
         }
         self.too_small();
+        self.borne = crate::callers::borne(self);
         crate::reach::faces(self);
         40
     }

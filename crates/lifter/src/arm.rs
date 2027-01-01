@@ -1,7 +1,9 @@
 //! The reference: a function's ARM code, run by the interpreter, each call
 //! it makes answered by the [`Checker`].
 
-use crate::check::{BIOS, Bad, Checker, End, Event, LOW, Loose, Ran, SP, SPENT, STEPS, Seen, bios};
+use crate::check::{
+    BIOS, Bad, Checker, End, Event, LOW, Loose, Ran, Reg, SP, SPENT, STEPS, Seen, bios,
+};
 use crate::game::Game;
 use crate::inputs::{Input, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
@@ -30,6 +32,7 @@ pub struct Code {
     pub parts: BTreeMap<u32, u32>,
     /// The branches back at which time passes.
     waits: BTreeMap<u32, Wait>,
+    turns: BTreeMap<u32, Turn>,
 }
 
 /// The code of `k` from one branch to the next, in the blocks that can go on
@@ -74,7 +77,46 @@ fn parts(w: &Game, k: u32) -> BTreeMap<u32, u32> {
     parts
 }
 
+/// What a load makes of its address where that isn't a multiple of its
+/// width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// The word or half turned.
+    Turned,
+    /// `ldrsh`: the byte there.
+    Byte,
+    /// `ldm`: nothing, it loads from the multiple below.
+    Below,
+}
+
+impl Turn {
+    pub fn load(self, mem: &mut Mem, w: W, a: u32) -> u32 {
+        match self {
+            Turn::Turned => mem.register(w, a, false),
+            Turn::Byte => mem.register(w, a, true),
+            Turn::Below => mem.load(w, a),
+        }
+    }
+}
+
+fn turns(w: &Game, k: u32) -> BTreeMap<u32, Turn> {
+    use armv4t::decode::{Instr, MemSize};
+    let all = w.blocks[&k].blocks.values().flat_map(|b| &b.insns);
+    all.filter_map(|(at, i)| match i {
+        Instr::Block { load: true, .. } => Some((at & !1, Turn::Below)),
+        Instr::Load { size, .. } if *size == MemSize::SignedHalf => Some((at & !1, Turn::Byte)),
+        _ => None,
+    })
+    .collect()
+}
+
 impl Code {
+    /// How the load at `at` takes an address off its alignment.
+    pub fn turn(&self, at: Option<&u32>) -> Turn {
+        let t = at.and_then(|at| self.turns.get(at));
+        t.copied().unwrap_or(Turn::Turned)
+    }
+
     pub fn new(w: &Game, f: &Fun, raw: &Fun) -> Code {
         let blocks = w.blocks[&f.key].blocks.values();
         let u = crate::frame::uses(raw);
@@ -87,7 +129,10 @@ impl Code {
             loads,
             direct: u.at,
             parts: parts(w, f.key),
-            waits: (crate::waits::all(f).filter(|w| w.0 != Wait::Left))
+            turns: turns(w, f.key),
+            // As decoded: one a rule loses is missed.
+            waits: (crate::waits::all(raw))
+                .filter(|w| w.0 != Wait::Left)
                 .map(|(w, at)| (at, w))
                 .collect(),
         }
@@ -242,6 +287,11 @@ impl Checker<'_> {
             let args = x.args.iter().zip(&y.args).enumerate();
             x.arm.junk_args = args.filter(|(_, (p, q))| p != q).map(|a| a.0).collect();
             x.arm.junk_mem = junk(&x.mem, &y.mem);
+            if !unset(&mut x.regs, &y.regs) {
+                a.0.events.truncate(k);
+                a.1 = None;
+                return Ok(a);
+            }
             let used = |k: &usize| {
                 let c = self.callee(x.to);
                 c.is_some_and(|c| c.bits.get(*k).is_some_and(|b| *b != 0))
@@ -252,6 +302,11 @@ impl Checker<'_> {
         }
         if n != m {
             a.0.events.truncate(n.min(m));
+            a.1 = None;
+        }
+        if let (Some(x), Some(y)) = (&mut a.1, &b.1)
+            && !unset(&mut x.regs, &y.regs)
+        {
             a.1 = None;
         }
         if let (Some(x), Some(y)) = (&a.1, &b.1) {
@@ -369,7 +424,7 @@ impl Checker<'_> {
                 // What it loads by an argument it makes nothing of.
                 let idle = x.load && i.unsaid != 0;
                 if !x.at.is_multiple_of(x.w.bytes()) && !idle {
-                    return Err(Bad::Misaligned(at));
+                    t.off.push(at);
                 }
                 if !x.sp && self.arm.past(at, x.at) && !self.in_obj(x.at) {
                     return Err(Bad::Other("runs past an object of its frame"));
@@ -379,7 +434,7 @@ impl Checker<'_> {
                     && x.load
                     && x.at >> 24 != 8
                     && !given.contains(&x.at)
-                    && !role.fits(mem.load(x.w, x.at))
+                    && !role.fits(mem.aside(|m| m.load(x.w, x.at)))
                 {
                     **want = Some((x.at, x.w, role));
                     return Err(Bad::Steps);
@@ -425,7 +480,7 @@ impl Checker<'_> {
             }
             let n = t.events.len();
             let idle = match want {
-                Some(_) => self.idle(mem, at, to, &a),
+                Some(_) => mem.aside(|m| self.idle(m, at, to, &a)),
                 // The other runs are held to what the first one shows.
                 None => BTreeSet::new(),
             };
@@ -433,6 +488,7 @@ impl Checker<'_> {
                 to,
                 args: a.clone(),
                 mem: BTreeMap::new(),
+                regs: vec![],
                 arm: Seen {
                     at,
                     idle,
@@ -442,7 +498,7 @@ impl Checker<'_> {
             if self.w.division(to).is_none() {
                 frame.call(self, &mut call, cpu.r[13]);
             }
-            if want.is_some() && !call.arm.lost.is_empty() && self.misses(mem, &call) {
+            if want.is_some() && !call.arm.lost.is_empty() && mem.aside(|m| self.misses(m, &call)) {
                 call.arm.lost.clear();
             }
             if i.real {
@@ -487,6 +543,16 @@ impl Checker<'_> {
         let Some(c) = self.callee(call.to) else {
             return false;
         };
+        let lent = crate::frame::lent(self.w, self.f);
+        if lent.is_some_and(|l| {
+            !call
+                .arm
+                .lost
+                .iter()
+                .any(|o| l.iter().any(|l| reaches(l, *o)))
+        }) {
+            return true;
+        }
         let loads = mem.loads.take();
         let from = mem.undo.len();
         let lost = call.arm.lost.iter();
@@ -537,7 +603,7 @@ impl Checker<'_> {
         &self,
         cpu: &Cpu,
         saved: &[u32; 15],
-        mem: &Mem,
+        mem: &mut Mem,
         t: &crate::check::Trace,
     ) -> Result<End, Bad> {
         if cpu.r[4..12] != saved[4..12] {
@@ -554,6 +620,20 @@ impl Checker<'_> {
 fn junk(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>) -> BTreeSet<u32> {
     let keys = a.keys().chain(b.keys());
     keys.filter(|k| a.get(k) != b.get(k)).copied().collect()
+}
+
+/// Notes in `a` what two runs with other junk did otherwise with devices.
+/// Whether they went to the same ones.
+fn unset(a: &mut [Reg], b: &[Reg]) -> bool {
+    for (x, y) in a.iter_mut().zip(b) {
+        let (p, q) = (&x.touch, &y.touch);
+        if (p.at, p.w, p.put.is_some()) != (q.at, q.w, q.put.is_some()) {
+            return false;
+        }
+        x.junk = p.put != q.put;
+        x.junk_mem = junk(&x.mem, &y.mem);
+    }
+    a.len() == b.len()
 }
 
 /// Runs function `to` for real, for at most `steps`, which it takes from, its stack at a place of its own, the same
@@ -665,4 +745,9 @@ fn access(cpu: &Cpu, raw: u32) -> Option<Access> {
         }),
         _ => None,
     }
+}
+
+/// Whether `l` has some of the word at `o`.
+fn reaches(l: &std::ops::Range<i32>, o: i32) -> bool {
+    l.start < o + 4 && o < l.end
 }

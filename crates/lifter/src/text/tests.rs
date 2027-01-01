@@ -1,0 +1,143 @@
+//! A small made-up game through the whole of it: made, built and run.
+
+use super::{Asked, make, run};
+use crate::tests::{AT, game};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A local that a callee writes, a table in a loop, a narrow result, a wait,
+/// and a register read back.
+const CODE: &[u16] = &[
+    0xb510, // push {r4, lr}
+    0xb082, // sub sp, #8
+    0x0004, // movs r4, r0
+    0x9400, // str r4, [sp]
+    0x4668, // mov r0, sp
+    0x2103, // movs r1, #3
+    0xf000, 0xf80e, // bl sum
+    0xf000, 0xf822, // bl ask
+    0xf000, 0xf826, // bl copy
+    0x4668, // mov r0, sp
+    0xf000, 0xf817, // bl half
+    0x9901, // ldr r1, [sp, #4]
+    0x1808, // adds r0, r1, r0
+    0xb002, // add sp, #8
+    0xbc10, // pop {r4}
+    0xbc02, // pop {r1}
+    0x4708, // bx r1
+    0x46c0, // .
+    0xb530, // sum: push {r4, r5, lr}
+    0x2200, // movs r2, #0
+    0x2300, // movs r3, #0
+    0x4c10, // ldr r4, =table
+    0x428a, // cmp r2, r1
+    0xda04, // bge end
+    0x5ca5, // next: ldrb r5, [r4, r2]
+    0x195b, // adds r3, r5
+    0x3201, // adds r2, #1
+    0x428a, // cmp r2, r1
+    0xdbfa, // blt next
+    0x6043, // end: str r3, [r0, #4]
+    0xbc30, // pop {r4, r5}
+    0xbc02, // pop {r1}
+    0x4708, // bx r1
+    0x46c0, // .
+    0x8800, // half: ldrh r0, [r0]
+    0x3001, // adds r0, #1
+    0x0400, // lsls r0, #16
+    0x1400, // asrs r0, #16
+    0x4770, // bx lr
+    0x46c0, // .
+    0x4907, // ask: ldr r1, =0x03000010
+    0x7808, // back: ldrb r0, [r1]
+    0x2800, // cmp r0, #0
+    0xd0fc, // beq back
+    0x4770, // bx lr
+    0x0000, // .
+    0x4907, // copy: ldr r1, =0x040000d4
+    0x6008, // str r0, [r1]
+    0x2203, // movs r2, #3
+    0x608a, // str r2, [r1, #8]
+    0x688a, // ldr r2, [r1, #8]
+    0x4770, // bx lr
+    0x0000, 0x0000, // .
+];
+const DATA: &[u32] = &[
+    0x0800_014c,
+    0x0300_0010,
+    0x0807_0605,
+    0x0c0b_0a09,
+    0x0400_00d4,
+];
+const SUM: u32 = 0x0800_00fc;
+const HALF: u32 = 0x0800_011c;
+const ASK: u32 = 0x0800_0128;
+const COPY: u32 = 0x0800_0134;
+
+/// The crates are built where the workspace's are, so that what doesn't
+/// change is built once.
+fn place() -> PathBuf {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    here.join("../../target/text-test")
+}
+
+fn verdicts(dir: &Path) -> BTreeMap<u32, String> {
+    let to = dir.join("verdicts.txt");
+    let asked = Asked {
+        rom: &dir.join("rom.gba"),
+        names: &dir.join("names"),
+        facts: None,
+        runs: 12,
+        to: &to,
+    };
+    run(dir, Command::new(env!("CARGO")), "dev", &asked).unwrap();
+    let said = std::fs::read_to_string(&to).unwrap();
+    let line = |l: &str| {
+        let (k, v) = l.split_once(' ').unwrap();
+        let k = u32::from_str_radix(k.strip_prefix("0x").unwrap(), 16);
+        (k.unwrap(), v.to_string())
+    };
+    said.lines().map(line).collect()
+}
+
+/// What is printed does what its tree does, and each of these misprints is
+/// seen, in the function it is in and no other.
+#[test]
+fn a_misprint_differs() {
+    let dir = place();
+    std::fs::create_dir_all(dir.join("names")).unwrap();
+    let mut g = game(CODE, DATA, "");
+    std::fs::write(dir.join("rom.gba"), g.rom).unwrap();
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    make(&mut g, &ks, &dir).unwrap();
+    let said = verdicts(&dir);
+    assert_eq!(said.len(), 5, "{said:?}");
+    assert!(said.values().all(|v| v.starts_with("same ")), "{said:?}");
+
+    let code = dir.join("game/src/code/rom_08000000.rs");
+    let was = std::fs::read_to_string(&code).unwrap();
+    let mut t = was.clone();
+    for (old, new) in [
+        ("first(), 3, g)", "first(), 2, g)"),
+        ("i += 1;", "i += 2;"),
+        ("a0.i16(0)", "a0.u16(0)"),
+        ("        g.idle()?;\n", ""),
+        ("    REG_DMA3CNT.load(g);\n", ""),
+    ] {
+        assert_eq!(t.matches(old).count(), 1, "{old} in\n{was}");
+        t = t.replace(old, new);
+    }
+    std::fs::write(&code, t).unwrap();
+    let said = verdicts(&dir);
+    for (k, why) in [
+        (AT, "call 0 (0x80000fd) has"),
+        (SUM, "its end finds"),
+        (HALF, "returns"),
+        (ASK, ""),
+        (COPY, "doesn't use 0x40000dc"),
+    ] {
+        let v = &said[&k];
+        assert!(v.starts_with(&format!("differs: {why}")), "{k:#x}: {v}");
+    }
+}

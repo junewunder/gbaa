@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::facts::file::Doc;
+use crate::tree::{K, Place, Root, S, T, X};
 
 enum I {
     H(u16),
@@ -858,4 +859,449 @@ fn a_jump_to_ram_is_a_call() {
     let calls = f.ops.iter().any(|o| matches!(o, Op::Call(To::Ptr(_), _)));
     assert!(calls, "{}", f.text(&|_| None));
     agrees(&g, &f);
+}
+
+/// `a[i - 1]` is in `a`, though what is indexed starts before it.
+#[test]
+fn an_address_before_an_array_is_in_it() {
+    // f(i): push {lr}; sub sp, #8; r1 = sp; r2 = 0; strb r2, [r1, #4]; ..
+    // the bytes at sp+4 set by g(&sp[4]); r0 = sp + 3 + i; ldrb r0, [r0]
+    let mut f = code(&[0xb510, 0xb082, 0x1c04, 0xa801]);
+    f.push(Bl(2));
+    f.extend(code(&[
+        // r0 = sp; add r0, #3; add r0, r4; ldrb r0, [r0]
+        0x4668, 0x3003, 0x1900, 0x7800, // add sp, #8; pop {r4}; pop {r1}; bx r1
+        0xb002, 0xbc10, 0xbc02, 0x4708,
+    ]));
+    // g: r1 = 7; str r1, [r0]; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x2107, 0x6001, 0x4770])]);
+    let f = values(&g, k[1]);
+    let objs: Vec<(i32, u32)> = f.objs.iter().map(|o| (o.off, o.size)).collect();
+    assert_eq!(objs, [(-12, 4)], "{}", f.text(&|_| None));
+    agrees(&g, &f);
+}
+
+/// An argument that only an end the first round can't come to gives back is
+/// none.
+#[test]
+fn what_no_path_reads_is_no_argument() {
+    // f(a, b): push {lr}; r3 = 0; l: cmp r3, #2; bhi out; r1 = [r0];
+    // r3 += 1; b l; out: r0 = r1; pop {r1}; bx r1
+    let (g, k) = cartridge(&[
+        main(),
+        code(&[
+            0xb500, 0x2300, 0x2b02, 0xd802, 0x6801, 0x3301, 0xe7fa, 0x1c08, 0xbc02, 0x4708,
+        ]),
+    ]);
+    let f = values(&g, k[1]);
+    assert!(
+        f.sig.params.len() < 2 || !f.sig.params[1].read(),
+        "{}",
+        f.text(&|_| None)
+    );
+    agrees(&g, &f);
+}
+
+/// How far into its argument a function can get, and when nothing says.
+#[test]
+fn what_a_callee_can_get_at() {
+    let (g, k) = cartridge(&[
+        main(),
+        // ldr r1, [r0, #8]; str r1, [r0]; bx lr
+        code(&[0x6881, 0x6001, 0x4770]),
+        // str r0, [r1]; bx lr: it keeps the address
+        code(&[0x6008, 0x4770]),
+        // add r0, r1; ldrb r0, [r0]; bx lr: anywhere
+        code(&[0x1840, 0x7800, 0x4770]),
+    ]);
+    for (k, far) in [(k[1], Some(12)), (k[2], None), (k[3], None)] {
+        assert_eq!(crate::frame::within(&g, k, 0, 8), far);
+    }
+}
+
+/// A wait that is lost before there are values to compare is one the code
+/// still has.
+#[test]
+fn a_wait_lost_early_is_caught() {
+    // back: ldr r1, [r0]; cmp r1, #0; beq back; bx lr
+    let looks = code(&[0x6801, 0x2900, 0xd0fc, 0x4770]);
+    let (g, k) = cartridge(&[main(), looks]);
+    let mut f = values(&g, k[1]);
+    agrees(&g, &f);
+    let is = |f: &Fun, e: usize| matches!(f.ops[e], Op::Call(To::Wait(..), _));
+    for b in 0..f.blocks.len() {
+        let mut effs = std::mem::take(&mut f.blocks[b].effs);
+        effs.retain(|&e| !is(&f, e));
+        f.blocks[b].effs = effs;
+    }
+    caught(&g, &f, "wait");
+}
+
+/// f(): `a[1] = g(a[0]); return a[0]`, of `a` at 0x02000000, and what `g` is.
+fn keeps(g: &[u16]) -> (Game, Vec<u32>) {
+    // push {r4, lr}; r4 = 0x02000000; ldr r0, [r4]; bl g; str r0, [r4, #4];
+    // ldr r0, [r4]; pop {r4}; pop {r1}; bx r1
+    let mut f = code(&[0xb510, 0x2402, 0x0624, 0x6820]);
+    f.push(Bl(2));
+    f.extend(code(&[0x6060, 0x6820, 0xbc10, 0xbc02, 0x4708]));
+    cartridge(&[main(), f, code(g)])
+}
+
+/// Every run gets the answers that the ARM code's made up, whatever it has
+/// read until then. (If not, the ARM code's second run doesn't either, and
+/// what comes of it passes for junk: no verdict would show it.)
+#[test]
+fn an_answer_is_the_same_for_every_run() {
+    // g: ldr r1, [r0]; adds r0, r1, #1; bx lr
+    let (g, k) = keeps(&[0x6801, 0x1c48, 0x4770]);
+    let mut f = values(&g, k[1]);
+    // One that reads more than the code does before it calls.
+    for o in (0..32).step_by(4) {
+        let a = f.add(Op::Const(0x0200_0000 + o));
+        let l = f.add(Op::Load(W::W, a));
+        f.blocks[0].effs.insert(0, l);
+    }
+    agrees(&g, &f);
+    let mut wrote = 0;
+    let v = check(&g, &f, &mut Mem::new(g.rom), 40, 1, &mut |c, m, i| {
+        let r = c.values(m, i)?;
+        if !i.real {
+            let all = |g: &[Gave]| -> Vec<_> {
+                let one = |g: &Gave| (g.to, g.r0, g.r1, g.puts.clone());
+                g.iter().map(one).collect()
+            };
+            assert_eq!(all(&r.0.gave), all(&i.gave));
+            wrote += !i.gave[0].puts.is_empty() as usize;
+        }
+        Ok(r)
+    });
+    assert_eq!(v.wrong, None);
+    assert!(wrote > 0);
+}
+
+/// On another way through the function the same call may be another
+/// function's, and what the first gave is not for that.
+#[test]
+fn an_answer_is_for_who_gave_it() {
+    let (g, k) = keeps(&[0x2001, 0x4770]);
+    let f = values(&g, k[1]);
+    let mut seen = 0;
+    check(&g, &f, &mut Mem::new(g.rom), 8, 1, &mut |c, m, i| {
+        let mut gave = |to: u32| {
+            let given = Gave {
+                to,
+                r0: 0x1234_5678,
+                r1: 0,
+                puts: vec![(0x0200_0100, 0x5a)],
+            };
+            let i = Input {
+                gave: vec![given],
+                real: false,
+                ..i.clone()
+            };
+            let t = c.values(m, &i).unwrap().0;
+            m.reset();
+            (t.gave[0].to, t.gave[0].r0, t.gave[0].puts.len())
+        };
+        let to = k[2] | 1;
+        assert_eq!(gave(to), (to, 0x1234_5678, 1));
+        let other = gave(k[1] | 1);
+        assert_eq!(other.0, to);
+        assert_ne!(other.1, 0x1234_5678);
+        seen += 1;
+        c.values(m, i)
+    });
+    assert!(seen > 0);
+}
+
+/// A callee that writes past the local it is given, over what its caller
+/// saved, leaves nothing to compare.
+#[test]
+fn a_run_past_a_local_is_not_compared() {
+    // f(i): push {r4, lr}; sub sp, #8; r4 = r0; r1 = r0; r0 = sp; bl g;
+    // ldr r0, [sp]; r0 += r4; add sp, #8; pop {r4}; pop {r1}; bx r1
+    let mut f = code(&[0xb510, 0xb082, 0x1c04, 0x1c01, 0x4668]);
+    f.push(Bl(2));
+    f.extend(code(&[0x9800, 0x1900, 0xb002, 0xbc10, 0xbc02, 0x4708]));
+    // g(p, i): strb r1, [r0, r1]; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x5441, 0x4770])]);
+    let v = agrees(&g, &values(&g, k[1]));
+    let past = v.skips.keys().filter(|s| s.contains("goes past a local"));
+    assert_eq!(past.count(), 1, "{:?}", v.skips);
+}
+
+/// What only ever is what a call left is nothing, also round a loop with two
+/// ways through it.
+#[test]
+fn a_loop_variable_nothing_sets_is_undefined() {
+    // push {r4, r5, lr}; r4 = r0; bl g; r5 = 3; l: cmp r5, #1; beq skip;
+    // bl g; skip: r5 -= 1; bne l; r3 = [r4]; r0 = r4; bl (bx r3);
+    // pop {r4, r5}; pop {r0}; bx r0
+    let mut f = vec![H(0xb530), H(0x1c04), Bl(2), H(0x2503), H(0x2d01)];
+    f.extend([H(0xd001), Bl(2), H(0x3d01), H(0xd1f9), H(0x6823)]);
+    f.extend([H(0x1c20), Bl(3), H(0xbc30), H(0xbc01), H(0x4700)]);
+    let (g, k) = cartridge(&[main(), f, code(&[0x4770]), code(&[0x4718])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    // Else it would pass r1, too.
+    assert_eq!(by_pointer(&f).map(|c| c.1).collect::<Vec<_>>(), [1]);
+}
+
+/// `<` is `<=` of two values that an earlier branch told apart: no fault.
+#[test]
+fn no_fault_where_two_values_are_told_apart() {
+    use crate::faults::Fault;
+    // cmp r0, r1; (beq e); blt y; r0 = 1; bx lr; .; y: r0 = 2; bx lr;
+    // e: r0 = 3; bx lr
+    let places = |first: u16| {
+        let f = [
+            0x4288, first, 0xdb02, 0x2001, 0x4770, 0x46c0, 0x2002, 0x4770, 0x2003, 0x4770,
+        ];
+        let (g, k) = cartridge(&[main(), code(&f)]);
+        let f = values(&g, k[1]);
+        agrees(&g, &f);
+        Fault::LessOrEqual.places(&g, &f).len()
+    };
+    assert_eq!((places(0x46c0), places(0xd005)), (1, 0));
+}
+
+/// What every caller gives a function needs nobody's word.
+#[test]
+fn what_all_callers_give_is_so() {
+    // f: push {lr}; r0 = 0x02000000; r1 = 1; r1 = -r1; bl g; r0 = ..;
+    // r1 = `n`; bl g; pop {r0}; bx r0
+    let game = |n: u16, kept: bool| {
+        let mut f = code(&[0xb500, 0x2002, 0x0600, 0x2101, 0x4249]);
+        f.push(Bl(2));
+        f.extend(code(&[0x2002, 0x0600, 0x2100 | n]));
+        f.push(Bl(2));
+        f.extend(code(&[0xbc01, 0x4700]));
+        // g(p, n): str r1, [r0]; bx lr
+        let mut g = code(&[0x6001, 0x4770]);
+        if kept {
+            g.push(Word(2));
+        }
+        told(&[main(), f, g], |at| {
+            let g = at[2];
+            format!(
+                "[function.0x{g:08x}]\nparam.1.type = {{ is = \"s8\", by = \"decompilation\" }}\n"
+            )
+        })
+    };
+    let (g, k) = game(127, false);
+    fine(&g, k[2]);
+    for (n, kept) in [(128, false), (127, true)] {
+        let (g, k) = game(n, kept);
+        let fact = format!("function 0x{:08x} param.1 is s8", k[2] & !1);
+        only_if(&g, k[2], &fact);
+    }
+}
+
+/// What looks like a function's address in something packed isn't one.
+#[test]
+fn an_address_in_something_packed_is_none() {
+    let (g, k) = cartridge(&[main(), code(&[0x4770])]);
+    let at = k[1].to_le_bytes();
+    let holds = |head: u8, to: u32| {
+        let mut rom = g.rom.to_vec();
+        rom.resize(rom.len().next_multiple_of(4), 0);
+        let from = 0x0800_0004 + rom.len() as u32;
+        rom.extend((from + to).to_le_bytes());
+        // 32 bytes unpacked: 8 as they are, then 24 that are those again.
+        rom.extend([head, 32, 0, 0, 0, 1, 2, 3]);
+        rom.extend(at);
+        rom.extend([4, 0xff, 0xf0, 7, 0x30, 7]);
+        rom.resize(rom.len() + 32, 0);
+        crate::callers::held(&rom, g.blocks).contains(&k[1])
+    };
+    assert!(!holds(0x10, 0));
+    // No such thing, and one that nothing points to.
+    assert!(holds(0x11, 0));
+    assert!(holds(0x10, 4));
+}
+
+/// A load or store off its alignment does in every level what the CPU does,
+/// which the interpreter has from hardware tests.
+#[test]
+fn off_its_alignment_is_as_the_cpu_has_it() {
+    // f(i): r1 = =0x02000010; r0 <<= 0; r2 = [r1, r0]; ..: each access with
+    // `i` as it comes, so at every alignment.
+    for (op, w, sign) in [
+        (0x5808u16, W::W, false), // ldr r0, [r1, r0]
+        (0x5a08, W::H, false),    // ldrh
+        (0x5e08, W::H, true),     // ldrsh
+        (0x5c08, W::B, false),    // ldrb
+    ] {
+        let mut mem = Mem::new(&[]);
+        for a in 0x0200_0010..0x0200_0018 {
+            mem.put(a, 0x80 + (a as u8 & 15));
+        }
+        for i in 0..4 {
+            let mut cpu = armv4t::interp::Cpu {
+                cpsr: 0x3f,
+                ..Default::default()
+            };
+            (cpu.r[0], cpu.r[1], cpu.pc) = (i, 0x0200_0010, 0x0300_0000);
+            mem.store(W::H, cpu.pc, op as u32);
+            cpu.step(&mut mem);
+            let ours = mem.register(w, 0x0200_0010 + i, sign);
+            // The values widen it by themselves.
+            let ours = if sign { ours as i16 as u32 } else { ours };
+            assert_eq!(cpu.r[0], ours, "{op:#x} at {i}");
+        }
+    }
+}
+
+/// f(n, p): over `p`, which is in words, in steps of 2 bytes: `op` is a load
+/// into r3 or a store of r3 at r1.
+fn steps(op: u16) -> (Game, u32) {
+    // push {lr}; r2 = 0; l: op; r2 += r3; r1 += 2; r0 -= 1; bgt l;
+    // r0 = r2; pop {r1}; bx r1
+    let f = [
+        0xb500, 0x2200, op, 0x18d2, 0x3102, 0x3801, 0xdcfa, 0x1c10, 0xbc02, 0x4708,
+    ];
+    let (g, k) = told(&[main(), code(&f)], |at| {
+        format!(
+            "[function.0x{:08x}]\nparam.1.type = {{ is = \"u32 *\", by = \"person\" }}\n",
+            at[1]
+        )
+    });
+    (g, k[1])
+}
+
+/// Runs in which the function itself goes off the alignment are compared
+/// like any other, and none is left out.
+#[test]
+fn a_run_off_its_alignment_is_compared() {
+    // ldr r3, [r1]; ldrh; ldrb; str r2, [r1]; strh
+    for op in [0x680bu16, 0x880b, 0x780b, 0x600a, 0x800a] {
+        let (g, k) = steps(op);
+        let f = values(&g, k);
+        let mut off = 0;
+        for level in [Level::Values, Level::Tree] {
+            let v = match all(&g, &[k], level, 24, &Mem::new(g.rom)).remove(0).1 {
+                Said::Agrees(v) => v,
+                s => panic!("{op:#x}: {s:?}"),
+            };
+            assert!(v.off.is_empty(), "{op:#x}: {:?}", v.off);
+        }
+        let v = check(&g, &f, &mut Mem::new(g.rom), 24, 1, &mut |c, m, i| {
+            off += c.values(m, i)?.0.events.len();
+            c.values(m, i)
+        });
+        assert_eq!(v.wrong, None);
+    }
+}
+
+/// A word that comes unturned is caught, and so is what refers to one.
+#[test]
+fn a_wrong_turn_is_caught() {
+    let (g, k) = steps(0x680b);
+    let f = values(&g, k);
+    agrees(&g, &f);
+    // The multiple below, as it is there.
+    let mut cut = f.clone();
+    let at = |f: &Fun| (0..f.ops.len()).find(|&v| matches!(f.ops[v], Op::Load(..)));
+    let l = at(&cut).unwrap();
+    let Op::Load(w, a) = cut.ops[l] else {
+        unreachable!()
+    };
+    let m = cut.add(Op::Const(!3));
+    let down = cut.add(Op::Bin(crate::value::Bin::And, a, m));
+    cut.ops[l] = Op::Load(w, down);
+    caught(&g, &cut, "");
+    // A print that has a reference there: f(i, x) puts `x` `i` halves into a
+    // table in RAM.
+    // r2 = 0x03000000; lsls r0, r0, #1; str r1, [r2, r0]; bx lr
+    let half = code(&[0x2203, 0x0612, 0x0040, 0x5011, 0x4770]);
+    let (g, k) = told(&[main(), half], |_| {
+        "[global.0x03000000]\ntype = { is = \"u16 [8]\", by = \"person\" }\n".into()
+    });
+    fine(&g, k[1]);
+    let mut l = crate::lift::lift(&g, k[1]).unwrap();
+    let [S::Store(p, _)] = &mut l.tree.body[..] else {
+        unreachable!()
+    };
+    let to = Place {
+        root: Root::Global(0x0300_0000),
+        steps: std::mem::take(&mut p.steps),
+        ty: Ty::U32,
+        bits: None,
+    };
+    p.root = Root::Raw(Box::new(X {
+        k: K::Addr(Box::new(to)),
+        t: T::Ptr(Ty::U32),
+    }));
+    let v = check(&g, l.values, &mut Mem::new(g.rom), 24, 1, &mut |c, m, i| {
+        c.tree(m, i, &l.tree)
+    });
+    let d = v.wrong.expect("nothing caught");
+    assert!(d.contains("off its alignment"), "{d}");
+}
+
+/// Starts two transfers from a word of RAM and reads their register back
+/// after each, and again for as often as it is asked.
+fn transfers() -> (Game, u32) {
+    let (g, at) = cartridge(&[code(&[
+        0xb510, // push {r4, lr}
+        0x4c07, // ldr r4, =0x040000d4
+        0x4b07, // ldr r3, =0x03000010
+        0x2102, // again: movs r1, #2
+        0x6018, // back: str r0, [r3]
+        0x6023, // str r3, [r4]
+        0x2201, // movs r2, #1
+        0x60a2, // str r2, [r4, #8]
+        0x68a2, // ldr r2, [r4, #8]
+        0x3901, // subs r1, #1
+        0xdcf8, // bgt back
+        0x3801, // subs r0, #1
+        0xdcf5, // bgt again
+        0xbc10, // pop {r4}
+        0xbc01, // pop {r0}
+        0x4700, // bx r0
+        0x00d4, 0x0400, 0x0010, 0x0300,
+    ])]);
+    (g, at[0])
+}
+
+#[test]
+fn a_register_read_back_stays() {
+    let (g, k) = transfers();
+    let f = values(&g, k);
+    agrees(&g, &f);
+    let l = crate::lift::lift(&g, k).unwrap();
+    let v = check(&g, l.values, &mut Mem::new(g.rom), 40, 1, &mut |c, m, i| {
+        c.tree(m, i, &l.tree)
+    });
+    assert_eq!(v.wrong, None);
+}
+
+/// What is done with a device is done as often and in the same order, and
+/// with memory as it was then.
+#[test]
+fn what_a_device_sees_is_compared() {
+    let (g, k) = transfers();
+    let f = values(&g, k);
+    let (b, effs) = f
+        .live_blocks()
+        .map(|b| (b, f.blocks[b].effs.clone()))
+        .max_by_key(|b| b.1.len())
+        .unwrap();
+    // To RAM, the address, the start, the read.
+    assert_eq!(effs.len(), 4, "{}", f.text(&|_| None));
+    let [ram, from, start, read] = effs[..] else {
+        unreachable!()
+    };
+    for (effs, why) in [
+        (vec![ram, from, start], "a load"),
+        (vec![ram, from, start, read, read], "a load"),
+        (vec![ram, from, read, start], "access 1"),
+        (vec![ram, start, from, read], "access 0"),
+        (vec![from, start, ram, read], "memory at a store"),
+    ] {
+        let mut wrong = f.clone();
+        wrong.blocks[b].effs = effs;
+        let said = checked(&g, &wrong).wrong.expect(why);
+        assert!(said.contains(why), "{said}, not {why}");
+    }
 }

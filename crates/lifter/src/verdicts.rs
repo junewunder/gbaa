@@ -28,13 +28,15 @@ fn own(g: &Game, k: u32, text: &str) -> String {
     let mut face = |k: u32| {
         let f = k & !1;
         let sig = g.sigs.get(&k);
-        let _ = write!(s, "{k:x} {sig:?} {:?}", g.bits.get(&k));
+        let _ = write!(s, "{k:x} {sig:?} {:?} {}", g.bits.get(&k), g.unread(k));
         let of = |p| (g.facts.said(&p)).map(|t| (t.by, t.is.clone()));
         let n = sig.map_or(0, |s| s.params.len());
         for n in 0..n {
             // A made-up callee fills as much as its pointers point to.
             let size = g.param(k, n).and_then(|t| t.to()).map(|t| g.size(t));
-            let _ = write!(s, "{:?} {size:?}", of(crate::facts::Spot::Param(f, n)));
+            let borne = g.borne.contains(&(k, n));
+            let said = of(crate::facts::Spot::Param(f, n));
+            let _ = write!(s, "{said:?} {size:?} {borne}");
         }
         let (ret, takes) = (of(crate::facts::Spot::Returns(f)), g.facts.takes(f));
         let _ = write!(s, "{ret:?} {takes:?}");
@@ -142,8 +144,8 @@ mod tests {
         // A global neither mentions: nothing to do.
         let other = "[global.0x03001000]\nname = { is = \"x\", by = \"person\" }";
         assert_eq!(heads(&dir, other), (first, n));
-        // What `get` takes is its caller's business too.
-        let narrow = "[function.0x08000024]\nparam.1.type = { is = \"u8\", by = \"person\" }";
+        // What `get` gives is its caller's business too.
+        let narrow = "[function.0x08000024]\nreturns = { is = \"u8\", by = \"person\" }";
         let (now, more) = heads(&dir, narrow);
         // And its caller's: whether that one is right is in its verdict.
         assert_eq!(more, n + 3);
