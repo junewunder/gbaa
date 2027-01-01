@@ -53,12 +53,14 @@
 //! `--holes` is the game's holes file, which says what that form passes, and
 //! `--text` what `text` wrote: a function whose text differs stays, and one
 //! whose print is no longer the one that was run. The list starts with a
-//! digest of the facts it was made with.
+//! digest of the facts it was made with, and each that is taken has the
+//! digest of the print that was run, or `unrun` without `--text`.
 //!
 //! `bridge` writes the crate of those that `forms` took, with what a lift of
 //! today's (`gbaa-lift --replace DIR/standins.toml`) needs to call them
 //! (`bridge.rs`; `scripts/lift`). It checks them again, and says which of the
-//! list no longer pass and why: those stay in today's form. `--holes` is as
+//! list no longer pass and why, also those whose print is another than the
+//! one that was run: those stay in today's form. `--holes` is as
 //! for `forms`. The facts are those in `facts/` beside the list, if nothing
 //! else is said; a list made without any is refused where there are some, and
 //! the other way round.
@@ -529,11 +531,7 @@ fn forms(g: &Game, ks: &[u32], a: &Args, b: &Beside, to: &mut String) -> Result<
     }
     let all = lifter::forms::forms(g, ks, a.runs.unwrap_or(lifter::forms::RUNS), &told);
     let line = |f: &Form| {
-        let how = match &f.stays {
-            Some(why) => why.clone(),
-            None if f.unseen.is_empty() => "new".into(),
-            None => format!("new ({})", f.unseen.join(", ")),
-        };
+        let how = lifter::forms::how(f);
         format!("{:#010x} {}: {how}\n", f.k & !1, name(g, f.k))
     };
     let mut text = format!("{}{}\n", lifter::forms::FACTS, b.facts);

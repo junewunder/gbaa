@@ -23,6 +23,8 @@ pub struct Form {
     pub k: u32,
     /// `None` if it is taken.
     pub stays: Option<Why>,
+    /// Which print of it was run ([`print_of`]), or [`UNRUN`].
+    pub print: String,
     /// What the check didn't see of one that is taken. Should a build with it
     /// go wrong, these are the first to look at.
     pub unseen: Vec<String>,
@@ -49,8 +51,7 @@ impl Told {
             let line = l.split_once(' ').and_then(|(at, rest)| {
                 let k = u32::from_str_radix(at.strip_prefix("0x")?, 16).ok()?;
                 let (print, v) = rest.split_once(' ')?;
-                let hex = print.len() == PRINT && print.bytes().all(|b| b.is_ascii_hexdigit());
-                hex.then(|| (k & !1, (print.to_string(), v.to_string())))
+                is_print(print).then(|| (k & !1, (print.to_string(), v.to_string())))
             });
             let (k, said) = line.ok_or_else(|| format!("not `0xADDRESS PRINT said`: {l:?}"))?;
             text.insert(k, said);
@@ -62,6 +63,10 @@ impl Told {
 /// How long [`print_of`] is.
 const PRINT: usize = 16;
 
+fn is_print(p: &str) -> bool {
+    p.len() == PRINT && p.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Which print of a function one is: a digest of its text, and of the tree
 /// that the text is run beside, which has where each of its names is.
 pub fn print_of(g: &Game, k: u32) -> Option<String> {
@@ -70,6 +75,9 @@ pub fn print_of(g: &Game, k: u32) -> Option<String> {
     let id = verdicts::of(&(text, view(g, l.values, Some(&l.tree))));
     Some(verdicts::name(&id)[..PRINT].to_string())
 }
+
+/// What a list has for a print that nobody ran.
+pub const UNRUN: &str = "unrun";
 
 /// Which facts a folder has: a digest of its files, or [`NO_FACTS`].
 pub fn facts_of(dir: Option<&Path>) -> std::io::Result<String> {
@@ -94,18 +102,27 @@ pub const FACTS: &str = "facts: ";
 
 /// Each of `ks`.
 pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
+    held(g, ks, runs, told, None)
+}
+
+/// The same, where all that isn't on `list` stays, and what is another print
+/// now than the one it has there.
+fn held(g: &Game, ks: &[u32], runs: usize, told: &Told, list: Option<&List>) -> Vec<Form> {
     let said = verdicts::all(g, ks, Level::Tree, runs);
     let to = callees(g);
     let hands = hands_on(g, &told.passes, &to);
     let left = left(g);
     let spoiled = spoiled(g, &to);
+    let is = |k: u32, print: &str| print_of(g, k).is_some_and(|p| p == print);
     // What was said of another print than this is nothing said.
     let text = |k: u32| {
         let said = told.text.as_ref()?.get(&(k & !1));
-        let said = said.filter(|(print, _)| print_of(g, k).is_some_and(|p| p == *print));
-        Some(said.map_or("", |(_, said)| said))
+        let said = said.filter(|(print, _)| is(k, print));
+        Some(said.map_or(("", ""), |(print, said)| (print, said)))
     };
     let one = |(k, s): &(u32, Said)| {
+        let ran = text(*k);
+        let on = list.map(|l| l.get(&(k & !1)));
         let why = if hands.contains(k) {
             Some("is between a register and who reads it as it came")
         } else if left.gives.contains(k) {
@@ -116,10 +133,14 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
             Some("calls one that doesn't give a register back")
         } else if told.open.iter().any(|&a| holds(&g.blocks[k], a)) {
             Some("loads from where nothing is")
-        } else if text(*k).is_some_and(|t| t.starts_with("differs")) {
+        } else if ran.is_some_and(|t| t.1.starts_with("differs")) {
             Some("its text does otherwise than what was checked")
-        } else if text(*k).is_some_and(|t| !t.starts_with("same")) {
+        } else if ran.is_some_and(|t| !t.1.starts_with("same")) {
             Some("nobody ran its text")
+        } else if on == Some(None) {
+            Some("isn't listed")
+        } else if on.flatten().is_some_and(|p| p != UNRUN && !is(*k, p)) {
+            Some("its text was never run: it is another than when it was listed")
         } else {
             None
         };
@@ -128,8 +149,10 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
             form.unseen
                 .push("leaves a register that is passed on".into());
         }
-        if form.stays.is_none() && told.text.is_none() {
-            form.unseen.push("nobody ran its text".into());
+        match ran {
+            Some((print, _)) => form.print = print.into(),
+            None if form.stays.is_none() => form.unseen.push("nobody ran its text".into()),
+            None => {}
         }
         form
     };
@@ -157,13 +180,26 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
 /// How many runs a list of them is made with, and held to.
 pub const RUNS: usize = 16;
 
+/// The functions a list takes, and which print of each was run
+/// ([`print_of`]), or [`UNRUN`].
+pub type List = BTreeMap<u32, String>;
+
+/// How a list has one that is taken.
+pub fn how(f: &Form) -> String {
+    match &f.stays {
+        Some(why) => why.clone(),
+        None if f.unseen.is_empty() => format!("new {}", f.print),
+        None => format!("new {} ({})", f.print, f.unseen.join(", ")),
+    }
+}
+
 /// The facts that a list, one that `gbaa-read forms` wrote, was made with
-/// ([`facts_of`]), and the functions it takes.
-pub fn listed(list: &str) -> Result<(&str, BTreeSet<u32>), String> {
+/// ([`facts_of`]), and what it takes.
+pub fn listed(list: &str) -> Result<(&str, List), String> {
     let mut lines = list.lines();
     let facts = lines.next().and_then(|l| l.strip_prefix(FACTS));
     let facts = facts.ok_or(format!("it doesn't start with `{FACTS}`"))?;
-    let mut new = BTreeSet::new();
+    let mut new = List::new();
     for l in lines {
         let at = l.split_once(": ").and_then(|(f, how)| {
             let (at, name) = f.split_once(' ')?;
@@ -172,8 +208,13 @@ pub fn listed(list: &str) -> Result<(&str, BTreeSet<u32>), String> {
             (!name.is_empty() && !how.is_empty()).then_some((at, how))
         });
         let (at, how) = at.ok_or_else(|| format!("not `0xADDRESS NAME: how`: {l:?}"))?;
-        if how == "new" || how.starts_with("new (") {
-            new.insert(at);
+        if how == "new" || how.starts_with("new ") {
+            let print = how[3..].trim_start().split(' ').next();
+            let print = print.filter(|p| *p == UNRUN || is_print(p));
+            let print = print.ok_or_else(|| {
+                format!("it doesn't say which print was run: make it anew with `forms`: {l:?}")
+            })?;
+            new.insert(at, print.into());
         }
     }
     match new.is_empty() {
@@ -184,12 +225,12 @@ pub fn listed(list: &str) -> Result<(&str, BTreeSet<u32>), String> {
 
 /// Those of a list that this lifter would still take, and why not the others:
 /// a list is older than the lifter that reads it.
-pub fn still(g: &Game, list: &BTreeSet<u32>, told: &Told) -> (Vec<u32>, Vec<(u32, Why)>) {
+pub fn still(g: &Game, list: &List, told: &Told) -> (Vec<u32>, Vec<(u32, Why)>) {
     // One that isn't listed can keep another from being taken.
     let ks: Vec<u32> = g.blocks.keys().copied().collect();
-    let mut left: BTreeSet<u32> = list.clone();
+    let mut left: BTreeSet<u32> = list.keys().copied().collect();
     let (mut take, mut not) = (vec![], vec![]);
-    for f in forms(g, &ks, RUNS, told) {
+    for f in held(g, &ks, RUNS, told, Some(list)) {
         if left.remove(&(f.k & !1)) {
             match f.stays {
                 None => take.push(f.k),
@@ -363,6 +404,7 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
     let stays = |why: String| Form {
         k,
         stays: Some(why),
+        print: UNRUN.into(),
         unseen: vec![],
     };
     let v = match s {
@@ -411,6 +453,7 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
     Form {
         k,
         stays: None,
+        print: UNRUN.into(),
         unseen: (unseen.iter().filter(|x| x.0).map(|x| x.1))
             .chain(assumed.unwrap_or_default())
             .map(String::from)
