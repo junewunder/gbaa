@@ -1,0 +1,18 @@
+[package]
+name = "lifter"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "gbaa-read"
+path = "src/main.rs"
+
+[dependencies]
+analysis = { path = "../analysis" }
+armv4t = { path = "../armv4t" }
+# The names files and their types, and each function's decoded blocks.
+# Nothing from `codegen::native`.
+codegen = { path = "../codegen" }
+rayon = "1.12"
+toml = "1"

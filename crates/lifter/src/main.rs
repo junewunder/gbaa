@@ -1,0 +1,384 @@
+//! ```text
+//! gbaa-read facts ROM --facts DIR
+//! gbaa-read print ROM [NAME..] [--facts DIR] [--values]
+//! gbaa-read near ROM NAME [--facts DIR] [--count N]
+//! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
+//! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
+//! gbaa-read faults ROM [NAME..] [--facts DIR] [--runs N] [--count N]
+//! ```
+//!
+//! `facts` checks a folder of facts files (`docs/facts-file.md`): what in
+//! them can't be read, with where, and what says otherwise than someone
+//! trusted more. It fails if anything can't be read.
+//!
+//! `print` prints functions, by name or address (all, if none is named).
+//! What the facts say their structs, fields and globals are for comes first.
+//! `near` prints a function
+//! and its neighbours in the ROM (40 in all), each with the lines that call
+//! it. Both keep the printed game in `$GBAA_DATA/cache/read`, so only the
+//! first to ask after an edit waits (about 15 seconds). `stuck` lists the things whose type
+//! would clear most, each with what is read and written through it. `check` runs functions (all,
+//! if none is named) beside the ARM code, and says of each that it agrees,
+//! agrees if a fact its code doesn't show is right (and which), differs, had no run that could be compared, or wasn't converted. A name
+//! that stands for two things in one function's print is a fault too.
+//! What the runs don't get to isn't checked: it counts the functions with
+//! such code, and `--unreached` lists where. `faults` says how good that is:
+//! it puts faults of the kinds a lifter makes into functions, `--count` of
+//! each kind, and counts those `check` lets pass.
+//!
+//! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
+//! out.
+
+use codegen::names::{files_for, sha1_hex};
+use lifter::check::{Level, Said, all};
+use lifter::game::Game;
+use lifter::lift::{lift, text, values};
+use lifter::{
+    book::{Book, Page},
+    faults,
+    mem::Mem,
+    stuck,
+};
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const USAGE: &str = "gbaa-read facts|print|near|stuck|check|faults ROM [NAME..] [--facts DIR]";
+
+struct Args {
+    words: Vec<String>,
+    facts: Option<PathBuf>,
+    names: PathBuf,
+    /// `$GBAA_DATA`.
+    data: PathBuf,
+    values: bool,
+    count: usize,
+    level: Level,
+    runs: usize,
+    unreached: bool,
+}
+
+fn args() -> Result<Args, String> {
+    let data = std::env::var("GBAA_DATA").map(PathBuf::from).or_else(|_| {
+        let home = std::env::var("HOME").map_err(|_| "no $HOME")?;
+        Ok::<_, String>(PathBuf::from(home).join(".local/share/gbaa"))
+    })?;
+    let mut a = Args {
+        words: vec![],
+        facts: None,
+        names: data.join("names"),
+        data,
+        values: false,
+        count: 40,
+        level: Level::Tree,
+        runs: 40,
+        unreached: false,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(w) = it.next() {
+        let mut next = || it.next().ok_or(format!("{w} what?"));
+        let number = |s: String| s.parse().map_err(|_| format!("{s} is no number"));
+        match w.as_str() {
+            "--facts" => a.facts = Some(next()?.into()),
+            "--names" => a.names = next()?.into(),
+            "--values" => a.values = true,
+            "--unreached" => a.unreached = true,
+            "--count" => a.count = number(next()?)?,
+            "--runs" => a.runs = number(next()?)?,
+            "--level" => {
+                a.level = match next()?.as_str() {
+                    "values" => Level::Values,
+                    "tree" => Level::Tree,
+                    l => return Err(format!("no level {l}")),
+                }
+            }
+            _ if w.starts_with("--") => return Err(format!("no option {w}\n{USAGE}")),
+            _ => a.words.push(w),
+        }
+    }
+    Ok(a)
+}
+
+fn name(g: &Game, k: u32) -> String {
+    g.name(k).unwrap_or(format!("f_{:08x}", k & !1))
+}
+
+fn game(rom: &Path, a: &Args) -> Result<Game, String> {
+    let t = std::time::Instant::now();
+    let mut g = Game::load(rom, &a.names, a.facts.as_deref())?;
+    let loaded = t.elapsed();
+    let rounds = g.settle();
+    let lost = lifter::astray::astray(&g);
+    g.wrong.extend(lost);
+    eprintln!(
+        "read in {loaded:.1?}, settled after {rounds} rounds, {:.1?}",
+        t.elapsed()
+    );
+    Ok(g)
+}
+
+fn facts(g: &Game) -> bool {
+    for w in &g.wrong {
+        println!("{w}");
+    }
+    for c in g.facts.clashes() {
+        println!("{c}");
+    }
+    println!(
+        "{} types, {} names, {} that can't be read, {} contradicted",
+        g.facts.types().count(),
+        g.facts.names().count(),
+        g.wrong.len(),
+        g.facts.clashes().count()
+    );
+    g.wrong.is_empty()
+}
+
+/// The whole game printed: from disk, if nothing it is made of changed.
+fn book(rom: &Path, a: &Args) -> Result<Book, String> {
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let mut all = read(&std::env::current_exe().map_err(|e| e.to_string())?)?;
+    let bytes = read(rom)?;
+    let sha = sha1_hex(&bytes);
+    let mut files = files_for(&a.names, &sha).map_err(|e| e.to_string())?;
+    if let Some(d) = &a.facts {
+        let d = std::fs::read_dir(d).map_err(|e| e.to_string())?;
+        let mut d: Vec<PathBuf> = d.filter_map(|e| Some(e.ok()?.path())).collect();
+        d.retain(|p| p.extension().is_some_and(|e| e == "toml"));
+        d.sort();
+        files.extend(d);
+    }
+    for f in &files {
+        let text = read(f)?;
+        // Where one file ends counts too.
+        all.extend(text.len().to_le_bytes());
+        all.extend(text);
+    }
+    let key = format!("{sha}-{}", sha1_hex(&all));
+    Book::kept(&a.data.join("cache/read"), &key, || {
+        Ok(Book::print(&game(rom, a)?))
+    })
+}
+
+/// What the things these functions use are for, once for them all.
+fn uses<'a>(pages: impl Iterator<Item = &'a Page>) {
+    let all: BTreeSet<&String> = pages.flat_map(|p| &p.uses).collect();
+    for u in &all {
+        println!("// {u}");
+    }
+    if !all.is_empty() {
+        println!();
+    }
+}
+
+fn near(b: &Book, i: usize, count: usize) {
+    let calls = b.calls();
+    let from = i.saturating_sub(count / 2);
+    let from = from.min(b.pages.len().saturating_sub(count));
+    let pages = || b.pages.iter().skip(from).take(count);
+    uses(pages());
+    for p in pages() {
+        println!("// {:#010x}", p.at);
+        print!("{}", p.text);
+        let lines = &calls[p.name.as_str()];
+        if lines.is_empty() {
+            println!("// called by nothing seen: through a pointer, or never");
+        }
+        for (who, l) in lines.iter().take(12) {
+            println!("// called by {who}: {l}");
+        }
+        if lines.len() > 12 {
+            println!("// and {} more", lines.len() - 12);
+        }
+        println!();
+    }
+}
+
+/// What to find out next: the things with no type that most hangs on.
+fn stuck(g: &Game, ks: &[u32], count: usize) {
+    let each: Vec<_> = (ks.par_iter())
+        .filter_map(|&k| Some(stuck::of(g, values(g, k).ok()?)))
+        .collect();
+    let mut by: BTreeMap<stuck::Ask, stuck::Uses> = BTreeMap::new();
+    for (a, u) in each.into_iter().flatten() {
+        by.entry(a).or_default().add(u);
+    }
+    let total: usize = by.values().map(|u| u.count).sum();
+    let mut by: Vec<_> = by.into_iter().collect();
+    by.sort_by_key(|x| std::cmp::Reverse(x.1.count));
+    println!(
+        "{total} places have no type; {} things would clear them",
+        by.len()
+    );
+    for (a, u) in by.iter().take(count) {
+        print!("{:6} in {:4} functions: {a}", u.count, u.functions.len());
+        if !u.strides.is_empty() {
+            print!("; elements of {:x?}", u.strides);
+        }
+        println!();
+        let at: Vec<String> = (u.at.iter().take(48))
+            .map(|(o, w)| {
+                let w: Vec<String> = w.iter().map(|w| format!("u{}", 8 * w)).collect();
+                let sign = if *o < 0 { "-" } else { "" };
+                format!("{sign}{:#x} {}", o.unsigned_abs(), w.join("/"))
+            })
+            .collect();
+        if !at.is_empty() {
+            println!("         {}", at.join(", "));
+        }
+    }
+}
+
+/// Names that stand for two things in one function's print: what was run is
+/// the tree, and its text would say something else.
+fn alike(g: &Game, ks: &[u32]) -> bool {
+    let of = |&k: &u32| {
+        let two = lift(g, k).map_or(Default::default(), |l| text(g, &l).alike);
+        two.into_iter().map(move |t| (k, t))
+    };
+    let all: Vec<(u32, String)> = ks.par_iter().flat_map_iter(of).collect();
+    for (k, t) in &all {
+        println!("{:#010x} {}: two of one name, {t}", k & !1, name(g, *k));
+    }
+    all.is_empty()
+}
+
+fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
+    let mut n = [0; 5];
+    let mut partly = 0;
+    let rs = all(g, ks, a.level, a.runs, &Mem::new(g.rom));
+    for (k, s) in rs {
+        let (i, say, v) = match s {
+            Said::Agrees(v) => (0, "agrees".to_string(), Some(v)),
+            Said::Differs(d) => (1, format!("differs: {d}"), None),
+            Said::NoRun(w) => (2, format!("no run compared: {w}"), None),
+            Said::NotConverted(w) => (3, format!("not converted: {w}"), None),
+            Said::AgreesIf(v) => {
+                let say = format!("agrees if {}", v.trusts.join(" and "));
+                (4, say, Some(v))
+            }
+        };
+        n[i] += 1;
+        let v = v.filter(|v| !v.unreached.is_empty());
+        partly += v.is_some() as usize;
+        let missed = v.filter(|_| a.unreached).map(|v| {
+            let at: Vec<String> = v.unreached.iter().map(|b| format!("{b:#010x}")).collect();
+            let (n, of) = (at.len(), v.stretches);
+            format!(
+                "; no run reached {n} of its {of} stretches of code: {}",
+                at.join(" ")
+            )
+        });
+        if i > 0 || missed.is_some() {
+            let missed = missed.unwrap_or_default();
+            println!("{:#010x} {}: {say}{missed}", k & !1, name(g, k));
+        }
+    }
+    println!(
+        "{partly} of those that agree have code no compared run reached{}",
+        if a.unreached || partly == 0 {
+            ""
+        } else {
+            " (--unreached lists it)"
+        }
+    );
+    println!(
+        "{} functions: {} agree, {} agree if a fact is right, {} differ, {} had no run to compare, {} not converted",
+        ks.len(),
+        n[0],
+        n[4],
+        n[1],
+        n[2],
+        n[3]
+    );
+    n[1] == 0
+}
+
+/// How many faults of each kind the check lets pass.
+fn faults(g: &Game, ks: &[u32], a: &Args) {
+    let rs = faults::all(g, ks, a.count, a.runs, &Mem::new(g.rom));
+    for (f, k, _) in rs.iter().filter(|r| r.2) {
+        println!("{:#010x} {}: {} passes", k & !1, name(g, *k), f.name());
+    }
+    for f in faults::ALL {
+        let of: Vec<bool> = rs.iter().filter(|r| r.0 == f).map(|r| r.2).collect();
+        let pass = of.iter().filter(|p| **p).count();
+        println!("{pass:4} of {:4} pass: {}", of.len(), f.name());
+    }
+}
+
+fn run() -> Result<bool, String> {
+    let a = args()?;
+    let [what, rom, rest @ ..] = &a.words[..] else {
+        return Err(USAGE.into());
+    };
+    if let Some(d) = a.facts.as_ref().filter(|d| !d.is_dir()) {
+        return Err(format!("{}: no such folder", d.display()));
+    }
+    let path = Path::new(rom);
+    if matches!(what.as_str(), "print" | "near") && !a.values {
+        let b = book(path, &a)?;
+        let find = |n: &String| b.find(n).ok_or(format!("no function {n}"));
+        let at = rest.iter().map(find).collect::<Result<Vec<usize>, _>>()?;
+        match (what.as_str(), &at[..]) {
+            ("near", &[i]) => near(&b, i, a.count),
+            ("print", _) => {
+                let every = || (0..b.pages.len()).collect();
+                let at: Vec<usize> = if at.is_empty() { every() } else { at };
+                uses(at.iter().map(|&i| &b.pages[i]));
+                for i in at {
+                    println!("// {:#010x}", b.pages[i].at);
+                    println!("{}", b.pages[i].text);
+                }
+            }
+            _ => return Err(USAGE.into()),
+        }
+        return Ok(true);
+    }
+    let g = game(path, &a)?;
+    let find = |n: &String| g.find(n).ok_or(format!("no function {n}"));
+    let ks = rest.iter().map(find).collect::<Result<Vec<u32>, _>>()?;
+    let every = || match &ks[..] {
+        [] => g.blocks.keys().copied().collect(),
+        ks => ks.to_vec(),
+    };
+    Ok(match (what.as_str(), &ks[..]) {
+        ("facts", []) => facts(&g),
+        ("print", _) => {
+            for k in every() {
+                match values(&g, k) {
+                    Ok(f) => println!("{}", f.text(&|k| g.name(k))),
+                    Err(e) => println!("// {}: not converted: {e}", name(&g, k)),
+                }
+            }
+            true
+        }
+        ("stuck", _) => {
+            stuck(&g, &every(), a.count);
+            true
+        }
+        ("check", _) => {
+            let ks = every();
+            // Both, whatever the first says.
+            let names = a.level == Level::Values || alike(&g, &ks);
+            check(&g, &ks, &a) && names
+        }
+        ("faults", _) => {
+            faults(&g, &every(), &a);
+            true
+        }
+        _ => return Err(USAGE.into()),
+    })
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}

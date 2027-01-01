@@ -1,0 +1,619 @@
+//! A game: its code, each function's decoded blocks, and what is known of
+//! them. Everything the levels ask about another function, a global or a
+//! type, they ask here.
+
+use crate::facts::{By, Facts, Said, Spot, Thing, Type, file::Doc, file::read_type};
+use crate::inputs::Rng;
+use crate::mem::Mem;
+use crate::proto::Proto;
+use crate::value::{Bin, Fun, Op, Par, Sig, Term, To, V, W};
+use analysis::discovery::Discovery;
+use armv4t::decode::{Instr, Reg};
+use codegen::func::{Ctx, Func, GBlock, Plan, build_func, exits};
+use codegen::names::{Kind, SourceMap, files_for, sha1_hex};
+use codegen::saves::{Summaries, Summary, summarize};
+use codegen::types::Ty;
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::Path;
+
+pub struct Game {
+    pub rom: &'static [u8],
+    pub ctx: &'static Ctx<'static>,
+    /// Every function's blocks, by key (its address, with the Thumb bit).
+    pub blocks: &'static BTreeMap<u32, Func>,
+    pub sums: &'static Summaries,
+    /// The names files' names and everyone's layouts of structs.
+    pub map: SourceMap,
+    /// Who says what about names and types.
+    pub facts: Facts,
+    /// How each function is called.
+    pub sigs: BTreeMap<u32, Sig>,
+    /// The same by what its code and its callers' show, no word of anyone
+    /// else's in it, nor of the values': what the check holds `sigs` to.
+    pub code: BTreeMap<u32, Sig>,
+    /// The functions called by name.
+    pub called: BTreeSet<u32>,
+    /// Those whose address is somewhere in the cartridge, at any byte:
+    /// scripts pack theirs.
+    pub held: BTreeSet<u32>,
+    /// The functions that divide, and how.
+    pub divides: BTreeMap<u32, Bin>,
+    /// The bits a function's result can have, where not all.
+    pub bits: BTreeMap<u32, u32>,
+    /// Every function as values, or why not ([`Game::settle`] makes them).
+    pub values: BTreeMap<u32, Result<Fun, String>>,
+    /// How many arguments a call through this field or global passes.
+    pub slots: BTreeMap<String, usize>,
+    /// What is read with its sign at an offset of a struct where nobody has
+    /// said what is there.
+    pub signed: BTreeSet<(String, u32, W)>,
+    /// What in the facts files couldn't be read.
+    pub wrong: Vec<String>,
+}
+
+/// The libgcc routines that divide, by name.
+fn division(name: &str) -> Option<Bin> {
+    Some(match name.trim_start_matches('_') {
+        "divsi3" => Bin::SDiv,
+        "udivsi3" => Bin::UDiv,
+        "modsi3" => Bin::SRem,
+        "umodsi3" => Bin::URem,
+        _ => return None,
+    })
+}
+
+/// How a function goes back to its caller, where that shows whether it gives
+/// anything: agbcc and GCC pop the return address into r0 if r0 is free, and
+/// into another register if there is a result in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Out {
+    /// Over r0, every time.
+    OverR0,
+    /// Past it, some time.
+    PastR0,
+    /// It doesn't show: by `bx lr`, say.
+    Unsaid,
+}
+
+impl Out {
+    fn of(f: &Func) -> Out {
+        let way = |b: &GBlock| match b.insns[..] {
+            [
+                ..,
+                (
+                    _,
+                    Instr::Block {
+                        load: true,
+                        rn: Reg::Sp,
+                        regs,
+                        ..
+                    },
+                ),
+                (_, Instr::Bx { rm, .. }),
+            ] if regs == 1 << rm as u16 => Some(if rm == Reg::R0 {
+                Out::OverR0
+            } else {
+                Out::PastR0
+            }),
+            [.., (_, Instr::Bx { rm: Reg::Lr, .. })] => Some(Out::Unsaid),
+            _ => None,
+        };
+        let all: Vec<Out> = f.blocks.values().filter_map(way).collect();
+        if all.contains(&Out::PastR0) {
+            Out::PastR0
+        } else if !all.is_empty() && all.iter().all(|o| *o == Out::OverR0) {
+            Out::OverR0
+        } else {
+            Out::Unsaid
+        }
+    }
+}
+
+/// How many words a function can give back, by its code: those it leaves in
+/// r0 and, if somebody reads it, r1.
+fn leaves(s: &Summary, out: Out) -> u8 {
+    let read = s.results as u8 & 1;
+    if s.lr_left & 1 != 0 || out == Out::OverR0 {
+        0
+    } else if s.results & s.defines() & 2 != 0 && (read != 0 || s.read_by.contains_key(&1)) {
+        // A remainder may be all that anyone reads of two: then some
+        // instruction does, or r1 is only what was left there.
+        2
+    } else {
+        read | s.exit[0].def as u8
+    }
+}
+
+/// Whether r0 only ever holds, where `f` returns, what it had there for a use
+/// of its own: an address it stored to, a number it compared.
+fn scratch(f: &Fun) -> bool {
+    let live = f.live();
+    let mut used = BTreeSet::new();
+    for (v, op) in f.ops.iter().enumerate() {
+        match op {
+            Op::Phi(_) | Op::Copy(_) => {}
+            // It only hands them on.
+            Op::Sel(c, ..) if live[v] => used.extend([*c]),
+            _ if live[v] => used.extend(op.uses()),
+            _ => {}
+        }
+    }
+    let mut todo = vec![];
+    for b in f.live_blocks() {
+        match &f.blocks[b].term {
+            Term::Leave(_, regs) => todo.push(regs[0]),
+            t => used.extend(t.uses()),
+        }
+    }
+    // What is used is what it was handed on from.
+    let mut on: Vec<V> = used.iter().copied().collect();
+    while let Some(v) = on.pop() {
+        let from = match &f.ops[v] {
+            Op::Phi(a) => a.iter().map(|x| x.1).collect(),
+            Op::Copy(a) => vec![*a],
+            Op::Sel(_, a, b) => vec![*a, *b],
+            _ => continue,
+        };
+        on.extend(from.into_iter().filter(|&v| used.insert(v)));
+    }
+    let consts: BTreeSet<u32> = used.iter().filter_map(|&v| f.konst(v)).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(v) = todo.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        match &f.ops[v] {
+            Op::Phi(a) => todo.extend(a.iter().map(|x| x.1)),
+            Op::Copy(a) => todo.push(*a),
+            Op::Sel(_, a, b) => todo.extend([*a, *b]),
+            Op::Const(c) if consts.contains(c) => {}
+            _ if used.contains(&v) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether `v` can be the address of something in RAM or ROM.
+pub fn pointer(v: u32) -> bool {
+    (0x0200_0000..0x0a00_0000).contains(&v)
+}
+
+fn held(rom: &[u8], blocks: &BTreeMap<u32, Func>) -> BTreeSet<u32> {
+    let keys: HashSet<u32> = blocks.keys().copied().collect();
+    let words = rom.par_windows(4);
+    words
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+        .filter(|&w| w >> 24 == 8 && keys.contains(&w))
+        .collect()
+}
+
+fn leak<T>(x: T) -> &'static T {
+    Box::leak(Box::new(x))
+}
+
+impl Game {
+    /// `names`: the folder of names files. `facts`: the game's facts files.
+    pub fn load(rom: &Path, names: &Path, facts: Option<&Path>) -> Result<Game, String> {
+        let err = |e: std::io::Error| e.to_string();
+        let rom = std::fs::read(rom).map_err(|e| format!("{}: {e}", rom.display()))?;
+        let sha = sha1_hex(&rom);
+        let mut texts = Vec::new();
+        for p in files_for(names, &sha).map_err(err)? {
+            texts.push(std::fs::read_to_string(&p).map_err(err)?);
+        }
+        let doc = match facts {
+            Some(d) => Doc::folder(d, &sha).map_err(err)?,
+            None => Doc::default(),
+        };
+        Game::of(rom, texts, doc)
+    }
+
+    /// The same from what is in memory.
+    pub fn of(rom: Vec<u8>, names: Vec<String>, doc: Doc) -> Result<Game, String> {
+        let sha = sha1_hex(&rom);
+        let texts: Vec<&str> = names.iter().map(String::as_str).collect();
+        let decomp = SourceMap::from_texts(&sha, &texts)?;
+        let alone = SourceMap::from_texts(&sha, &texts)?;
+        let mut facts = Facts::default();
+        let (map, wrong) = doc.meet(&sha, &texts, alone, &mut facts)?;
+        let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
+        let disc: &Discovery = leak(analysis::discovery::discover(rom.to_vec()));
+        let ctx: &Ctx = leak(Ctx::new(rom, disc).with_library());
+        let fs: Vec<Func> = (ctx.entries.par_iter())
+            .map(|&e| build_func(ctx, e))
+            .collect();
+        let sums = leak(summarize(ctx, &fs));
+        let blocks = leak(fs.into_iter().map(|f| (f.entry, f)).collect());
+        let mut g = Game {
+            rom,
+            ctx,
+            blocks,
+            sums,
+            map,
+            facts,
+            sigs: BTreeMap::new(),
+            code: BTreeMap::new(),
+            called: (sums.by_entry.values())
+                .flat_map(|s| s.callees.iter().copied())
+                .collect(),
+            held: held(rom, blocks),
+            divides: BTreeMap::new(),
+            bits: BTreeMap::new(),
+            values: BTreeMap::new(),
+            slots: BTreeMap::new(),
+            signed: BTreeSet::new(),
+            wrong,
+        };
+        g.decompilation(&decomp);
+        let twice = g.facts.one_name_each(g.map.types.keys().cloned());
+        g.wrong.extend(twice);
+        for &k in g.blocks.keys() {
+            let s = g.sign(k);
+            g.sigs.insert(k, s);
+            g.code.insert(k, g.code_sign(k));
+        }
+        g.no_scratch();
+        g.hand_back();
+        g.stack_params();
+        g.divides = g.dividers();
+        Ok(g)
+    }
+
+    /// What the names files say, into the store.
+    fn decompilation(&mut self, d: &SourceMap) {
+        let by = By::Decompilation;
+        // A static inside a function is `name.12` to the C compiler.
+        let name = |n: &str| Said {
+            is: Some(n.replace('.', "_")),
+            by,
+            sure: 100,
+            why: String::new(),
+        };
+        for (k, i) in &d.functions {
+            self.facts.say_name(Thing::Func(k & !1), name(&i.name));
+        }
+        for (a, i) in &d.data {
+            let at = Thing::Spot(Spot::Global(*a));
+            self.facts.say_name(at, name(&i.name));
+        }
+        for (s, t) in &d.types {
+            let size = Said {
+                is: Some(t.size),
+                by,
+                sure: 100,
+                why: String::new(),
+            };
+            self.facts.say_size(s, size);
+            let mut seen = BTreeSet::new();
+            for f in &t.fields {
+                let Ok(ty) = read_type(&self.map, &f.ty) else {
+                    continue;
+                };
+                let at = match f.bits {
+                    _ if t.kind == "union" => Spot::Member(s.clone(), f.name.clone()),
+                    None => Spot::Field(s.clone(), f.off),
+                    Some((lo, n)) => Spot::Bits(s.clone(), f.off, lo, n),
+                };
+                if seen.insert(at.clone()) {
+                    self.facts.say(at, Some(ty), by, "");
+                }
+            }
+        }
+        for k in self.blocks.keys() {
+            let Some(p) = self.proto(k) else { continue };
+            let f = k & !1;
+            for (n, p) in p.params.iter().enumerate() {
+                let t = p.c.as_ref().and_then(|c| read_type(&self.map, c).ok());
+                self.facts.say(Spot::Param(f, n), t, by, "");
+                let at = Thing::Spot(Spot::Param(f, n));
+                self.facts.say_name(at, name(&p.name));
+            }
+            let t = read_type(&self.map, &p.ret_c).ok();
+            self.facts.say(Spot::Returns(f), t, by, "");
+        }
+    }
+
+    fn proto(&self, k: &u32) -> Option<Proto> {
+        let p = self.map.functions.get(k)?.proto.as_deref()?;
+        Proto::read(&self.map, p)
+    }
+
+    /// How `k` is called: as its prototype or a fact says, or else as its
+    /// code reads and leaves the registers.
+    fn sign(&self, k: u32) -> Sig {
+        let proto = self.proto(&k);
+        let sum = self.sums.get(k);
+        let takes = self.facts.takes(k & !1);
+        let given = takes.is_some() || proto.is_some();
+        let n = takes
+            .or(proto.as_ref().map(|p| p.params.len()))
+            .or(sum.map(|s| 8 - self.reads(k, s).leading_zeros() as usize))
+            .unwrap_or(0);
+        let ret = match (self.facts.ty(&Spot::Returns(k & !1)), &proto, sum) {
+            (_, Some(p), _) => p.ret,
+            (Some(t), ..) if t.is_void() => 0,
+            (_, _, Some(s)) => self.gives(k, s),
+            _ => 0,
+        };
+        Sig {
+            name: self.name(k).unwrap_or(format!("f_{:08x}", k & !1)),
+            params: (0..n).map(|i| self.par(k, i)).collect(),
+            ret,
+            given,
+        }
+    }
+
+    /// A function that ends in a jump to another gives what that one
+    /// leaves: what is read of the one is the other's to give, though
+    /// nobody reads it there.
+    fn hand_back(&mut self) {
+        let jumps: Vec<(u32, u32)> = (self.blocks.par_iter())
+            .flat_map_iter(|(&k, f)| {
+                let all = f.blocks.values().flat_map(|b| exits(self.ctx, b));
+                all.filter_map(move |e| match e.plan {
+                    Plan::Static(t) | Plan::Rekey(t) => Some(t),
+                    Plan::Dynamic {
+                        ret: None, target, ..
+                    } => target,
+                    _ => None,
+                })
+                .filter(|t| !f.blocks.contains_key(t) && self.blocks.contains_key(t))
+                .map(move |t| (k, t))
+                .collect::<Vec<_>>()
+            })
+            .collect();
+        // A call whose result is returned, on some path.
+        let returned: Vec<(u32, u32)> = (self.sums.by_entry.iter())
+            .flat_map(|(&k, s)| {
+                s.forwards
+                    .get(&0)
+                    .into_iter()
+                    .flatten()
+                    .map(move |&t| (k, t))
+            })
+            .filter(|(_, t)| self.code.get(t).is_some_and(|c| c.ret > 0))
+            .collect();
+        let mut again = true;
+        while std::mem::take(&mut again) {
+            for &(k, t) in &returned {
+                let from = self.sigs[&k].ret;
+                let void = self.facts.settled(&Spot::Returns(t & !1));
+                let t = self.sigs.get_mut(&t).unwrap();
+                if from > 0 && t.ret == 0 && !t.given && !void {
+                    t.ret = 1;
+                    again = true;
+                }
+            }
+            for &(k, t) in &jumps {
+                let leaves = self.sums.get(t).map_or(0, |s| s.defines());
+                let nothing = self.facts.settled(&Spot::Returns(t & !1));
+                for (sigs, told) in [(&mut self.sigs, nothing), (&mut self.code, false)] {
+                    let n = sigs[&k].ret.min((!leaves).trailing_zeros() as u8);
+                    let t = sigs.get_mut(&t).unwrap();
+                    if t.ret < n && !t.given && !told {
+                        t.ret = n;
+                        again = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The argument registers `k` makes something of. One that gives back r0
+    /// where a path left it alone gives back its argument.
+    fn reads(&self, k: u32, s: &Summary) -> u8 {
+        let as_it_came = s.exit[0].entry && s.exit[0].def && self.gives(k, s) > 0;
+        s.params & 15 | as_it_came as u8
+    }
+
+    /// How many words `k` gives back, where nobody says.
+    fn gives(&self, k: u32, s: &Summary) -> u8 {
+        let out = Out::of(&self.blocks[&k]);
+        let n = leaves(s, out);
+        if n == 1 && out != Out::PastR0 && self.unread(k) {
+            return 0;
+        }
+        n
+    }
+
+    /// Whether everything that calls `k` calls it by name, and reads no
+    /// result.
+    pub fn unread(&self, k: u32) -> bool {
+        let read = self.sums.get(k).is_none_or(|s| s.results & 1 != 0);
+        // The console starts the game at its first word, and reads nothing.
+        let start = k == 0x0800_0000;
+        start || !read && self.called.contains(&k) && !self.held.contains(&k)
+    }
+
+    /// Takes back the results that only show in what is left in r0, and are
+    /// only what was there for another use.
+    fn no_scratch(&mut self) {
+        let shown = |k: u32| {
+            let read = self.sums.get(k).is_none_or(|s| s.results & 1 != 0);
+            read || Out::of(&self.blocks[&k]) == Out::PastR0
+        };
+        let none: Vec<u32> = (self.sigs.par_iter())
+            .filter(|(k, s)| s.ret == 1 && !s.given && !shown(**k))
+            .filter(|(k, _)| !self.facts.settled(&Spot::Returns(**k & !1)))
+            .filter(|(k, _)| crate::build::build(self, **k).is_ok_and(|f| scratch(&f)))
+            .map(|(k, _)| *k)
+            .collect();
+        for k in none {
+            self.sigs.get_mut(&k).unwrap().ret = 0;
+        }
+    }
+
+    fn code_sign(&self, k: u32) -> Sig {
+        let sum = self.sums.get(k);
+        let params = sum.map_or(0, |s| self.reads(k, s));
+        let par = |i: u32| Par {
+            name: format!("a{i}"),
+            bits: if params >> i & 1 != 0 { !0 } else { 0 },
+        };
+        Sig {
+            name: format!("f_{:08x}", k & !1),
+            params: (0..8 - params.leading_zeros()).map(par).collect(),
+            ret: sum.map_or(0, |s| leaves(s, Out::of(&self.blocks[&k]))),
+            given: false,
+        }
+    }
+
+    /// The functions called like a library's division, where the code does
+    /// divide: a name alone may be wrong.
+    fn dividers(&self) -> BTreeMap<u32, Bin> {
+        let named = self.blocks.keys().filter_map(|&k| {
+            let name = self.facts.name(&Thing::Func(k & !1))?;
+            Some((k, division(name)?))
+        });
+        let named: Vec<(u32, Bin)> = named.collect();
+        if named.is_empty() {
+            return BTreeMap::new();
+        }
+        let mut mem = Mem::new(self.rom);
+        let mut does = |k: u32, o: Bin| {
+            let mut r = Rng(k as u64);
+            (0..32).all(|n| {
+                // Of all sizes, both signs, and a few that divide evenly.
+                let (a, b) = (r.word() >> (r.word() % 32), r.word() >> (r.word() % 32));
+                let a = if n % 3 == 0 { a.wrapping_neg() } else { a };
+                let b = if n % 5 == 0 { b.wrapping_neg() } else { b }.max(1);
+                let got = crate::arm::callee(&mut mem, k, &[a, b], &mut 400_000);
+                mem.reset();
+                got.ok().map(|x| x.0) == crate::simp::eval_bin(o, a, b)
+            })
+        };
+        named.into_iter().filter(|&(k, o)| does(k, o)).collect()
+    }
+
+    fn par(&self, k: u32, i: usize) -> Par {
+        let at = Thing::Spot(Spot::Param(k & !1, i));
+        Par {
+            name: self.facts.name(&at).map_or(format!("a{i}"), String::from),
+            bits: !0,
+        }
+    }
+
+    /// A function's stack parameters are the words it loads above its entry
+    /// sp, where no prototype says.
+    fn stack_params(&mut self) {
+        let found: Vec<(u32, usize)> = (self.blocks.par_iter())
+            .filter_map(|(&k, _)| {
+                let f = crate::build::build(self, k).ok()?;
+                let n = crate::frame::incoming(&f);
+                (n > 0).then_some((k, n))
+            })
+            .collect();
+        for (k, n) in found {
+            let code = self.code.get_mut(&k).unwrap();
+            code.params.resize_with(4, || Par {
+                name: String::new(),
+                bits: 0,
+            });
+            for i in 4..4 + n {
+                let name = format!("a{i}");
+                code.params.push(Par { name, bits: !0 });
+            }
+            if self.sigs[&k].given {
+                continue;
+            }
+            let have = self.sigs[&k].params.len();
+            let more: Vec<Par> = (have..4 + n).map(|i| self.par(k, i)).collect();
+            self.sigs.get_mut(&k).unwrap().params.extend(more);
+        }
+    }
+
+    // ---- what the levels ask ----
+
+    pub fn name(&self, k: u32) -> Option<String> {
+        if let Some(s) = self.sigs.get(&k) {
+            return Some(s.name.clone());
+        }
+        self.facts
+            .name(&Thing::Func(k & !1))
+            .filter(|_| self.blocks.contains_key(&k) || self.map.functions.contains_key(&k))
+            .or_else(|| self.facts.name(&Thing::Spot(Spot::Global(k))))
+            .map(String::from)
+    }
+
+    /// What someone called a struct, or one of an enum's values.
+    pub fn type_name(&self, t: &str) -> Option<&str> {
+        self.facts.name(&Thing::Type(t.into()))
+    }
+    pub fn value_name(&self, e: &str, c: u32) -> Option<&str> {
+        self.facts.name(&Thing::Value(e.into(), c))
+    }
+
+    /// The function with this name or address.
+    pub fn find(&self, name: &str) -> Option<u32> {
+        let at = |a: u32| [a | 1, a].into_iter().find(|k| self.blocks.contains_key(k));
+        let hex = name.strip_prefix("0x").or_else(|| name.strip_prefix("f_"));
+        if let Some(a) = hex.and_then(|h| u32::from_str_radix(h, 16).ok()) {
+            return at(a);
+        }
+        if let Some((Kind::Func, k)) = self.map.resolve(name) {
+            return Some(k);
+        }
+        self.facts.names().find_map(|(t, n)| match t {
+            Thing::Func(a) if n.is.as_deref() == Some(name) => at(*a),
+            _ => None,
+        })
+    }
+
+    /// The type of a parameter, a result, ..: `None` if nobody knows.
+    pub fn ty(&self, at: Spot) -> Option<&Type> {
+        self.facts.ty(&at)
+    }
+    pub fn param(&self, k: u32, n: usize) -> Option<&Type> {
+        self.facts.ty(&Spot::Param(k & !1, n))
+    }
+    pub fn returns(&self, k: u32) -> Option<&Type> {
+        self.facts.ty(&Spot::Returns(k & !1))
+    }
+
+    /// The datum that holds address `c`: where it starts, and its type.
+    pub fn datum(&self, c: u32) -> Option<(u32, Ty)> {
+        if let Some((a, t)) = self.facts.global_under(c)
+            && let Some(ty) = &t.ty
+            && c - a < self.size(ty)
+        {
+            return Some((a, ty.clone()));
+        }
+        if !pointer(c) {
+            return None;
+        }
+        self.map.typed.global_at(c).map(|(a, t)| (a, t.clone()))
+    }
+
+    pub fn size(&self, t: &Ty) -> u32 {
+        self.map.typed.size(t)
+    }
+
+    /// The type of the field at `o` of struct `s`, whose layout says `t`:
+    /// what a rule found a plain word to be.
+    pub fn field(&self, s: &str, o: u32, t: &Ty) -> Ty {
+        match self.facts.ty(&Spot::Field(s.into(), o)) {
+            Some(Type { ty: Some(new), .. }) if *t == Ty::U32 && self.size(new) == 4 => new.clone(),
+            _ => t.clone(),
+        }
+    }
+
+    pub fn word(&self, a: u32) -> Option<u32> {
+        let o = a.checked_sub(0x0800_0000)? as usize;
+        Some(u32::from_le_bytes(self.rom.get(o..o + 4)?.try_into().ok()?))
+    }
+
+    /// The division a libgcc routine does.
+    pub fn division(&self, k: u32) -> Option<Bin> {
+        self.divides.get(&k).copied()
+    }
+
+    /// The bits `v` can have, as far as the function it comes from says.
+    pub fn narrow(&self, f: &Fun, v: V) -> u32 {
+        match &f.ops[v] {
+            Op::Call(To::Fn(k), _) => self.bits.get(k).copied().unwrap_or(!0),
+            _ => !0,
+        }
+    }
+}

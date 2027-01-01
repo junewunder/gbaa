@@ -1,0 +1,599 @@
+//! The reference: a function's ARM code, run by the interpreter, each call
+//! it makes answered by the [`Checker`].
+
+use crate::check::{BIOS, Bad, Checker, End, LOW, Loose, Ran, SP, STEPS, bios};
+use crate::game::Game;
+use crate::inputs::{Input, Rng, Role};
+use crate::mem::{Mem, STACK, stack};
+use crate::value::{Fun, W};
+use armv4t::interp::Cpu;
+use codegen::func::{ExitInfo, Plan, exits};
+use std::collections::{BTreeMap, BTreeSet};
+
+const SENTINEL: u32 = 0x00ff_ff00;
+/// Words above sp a call's arguments are looked for in.
+const ABOVE: u32 = 16;
+
+/// What is known of a function's own code.
+pub struct Code {
+    /// Its blocks: start and end.
+    own: BTreeMap<u32, u32>,
+    /// How far its frame goes down.
+    pub deep: u32,
+    /// Stack words it loads itself, and those it uses at all, by their
+    /// address, and the instructions that do.
+    loads: BTreeSet<u32>,
+    words: BTreeSet<u32>,
+    direct: BTreeSet<u32>,
+    /// The stretches between its branches, start and end: not the padding
+    /// after a call that doesn't come back.
+    pub parts: BTreeMap<u32, u32>,
+}
+
+/// The code of `k` from one branch to the next, in the blocks that can go on
+/// to code, or leave.
+fn parts(w: &Game, k: u32) -> BTreeMap<u32, u32> {
+    let blocks = &w.blocks[&k].blocks;
+    let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for (&b, gb) in blocks {
+        let all = exits(w.ctx, gb);
+        let on = |e: &ExitInfo| match e.plan {
+            Plan::Static(t) | Plan::Rekey(t) => Some(t),
+            _ => None,
+        };
+        // Where a block does more than go on, it is real by that alone.
+        if let Some(ts) = all.iter().map(on).collect::<Option<Vec<u32>>>() {
+            next.insert(b, ts);
+        }
+    }
+    let mut real: BTreeSet<u32> = blocks.keys().copied().collect();
+    loop {
+        let n = real.len();
+        let known = |t: &u32| real.contains(t) || !blocks.contains_key(t) && w.sigs.contains_key(t);
+        let dead = next.iter().filter(|(_, ts)| !ts.iter().any(known));
+        let dead: Vec<u32> = dead.map(|(&b, _)| b).collect();
+        real.retain(|b| !dead.contains(b));
+        if real.len() == n {
+            break;
+        }
+    }
+    let mut parts = BTreeMap::new();
+    for b in real {
+        let (gb, size) = (&blocks[&b], if b & 1 != 0 { 2 } else { 4 });
+        let (mut from, end) = (b & !1, gb.end);
+        for to in exits(w.ctx, gb).iter().map(|e| e.at + size) {
+            if (from + 1..end).contains(&to) {
+                parts.insert(from, to);
+                from = to;
+            }
+        }
+        parts.insert(from, end);
+    }
+    parts
+}
+
+impl Code {
+    pub fn new(w: &Game, f: &Fun, raw: &Fun) -> Code {
+        let blocks = w.blocks[&f.key].blocks.values();
+        let u = crate::frame::uses(raw);
+        let word = |o: &i32| SP.wrapping_add_signed(*o) & !3;
+        let loads: BTreeSet<u32> = u.loads.iter().map(word).collect();
+        Code {
+            own: blocks.map(|b| (b.key & !1, b.end)).collect(),
+            deep: u.deep.min(SP - LOW - 0x100),
+            words: u.stores.iter().map(word).chain(loads.clone()).collect(),
+            loads,
+            direct: u.at,
+            parts: parts(w, f.key),
+        }
+    }
+
+    /// Whether the instruction at `pc` runs past an object of the frame to
+    /// access `a`: over a variable or a saved register, or the caller's.
+    /// C code doesn't; made-up sizes and indexes make it.
+    fn past(&self, pc: u32, a: u32) -> bool {
+        (SP - self.deep..SP + 0x1000).contains(&a)
+            && !self.direct.contains(&pc)
+            && (a >= SP || self.words.contains(&(a & !3)))
+    }
+
+    /// Whether a block starts here: where a call that comes back comes back
+    /// to.
+    fn starts(&self, pc: u32) -> bool {
+        self.own.contains_key(&pc)
+    }
+
+    fn has(&self, pc: u32) -> bool {
+        let b = self.own.range(..=pc).next_back();
+        b.is_some_and(|(_, e)| pc < *e)
+    }
+}
+
+/// The words already given, and the one that is missing.
+type Want<'a> = Option<(&'a BTreeSet<u32>, &'a mut Option<(u32, W, Role)>)>;
+
+/// The words the code has put on the stack that nothing has taken yet.
+struct Frame {
+    saved: [u32; 15],
+    put: BTreeSet<u32>,
+    /// The lowest stack address that somebody else has.
+    out: u32,
+}
+
+impl Frame {
+    /// The instruction just run wrote these.
+    fn wrote(&mut self, c: &Checker, mem: &Mem, from: usize) {
+        let mut at: Vec<u32> = mem.undo[from..].iter().map(|u| u.0).collect();
+        at.retain(|a| a % 4 == 0 || stack(*a));
+        for a in at {
+            let word = (0..4).fold(0, |s, i| s | (mem.get((a & !3) + i) as u32) << (8 * i));
+            if !stack(a) || c.in_obj(a) {
+                // Where others look: an address put here is out.
+                if stack(word) && a % 4 == 0 {
+                    self.out = self.out.min(word);
+                }
+            } else if !(SP - c.arm.deep..SP).contains(&a) {
+                // A wild pointer's doing, and no frame of ours.
+            } else if c.arm.loads.contains(&(a & !3)) || self.saved[4..].contains(&word) {
+                self.put.remove(&(a & !3));
+            } else {
+                self.put.insert(a & !3);
+            }
+        }
+    }
+
+    /// A call: what it takes, and what it can read that we don't have.
+    fn call(&mut self, c: &Checker, t: &mut crate::check::Event, sp: u32) {
+        let callee = c.callee(t.to);
+        t.arm.by_pointer = callee.is_none();
+        match callee {
+            None => {
+                while self.put.remove(&(sp + 4 * t.arm.passed as u32)) {
+                    t.arm.passed += 1;
+                }
+            }
+            Some(s) => {
+                for k in 4..s.bits.len() {
+                    self.put.remove(&(sp + 4 * (k as u32 - 4)));
+                }
+            }
+        }
+        let params = callee.map_or(4, |s| s.bits.len());
+        for (k, &a) in t.args.iter().enumerate().take(params) {
+            let read = callee.is_none_or(|s| s.bits[k] != 0);
+            if read && (sp..SP).contains(&a) {
+                self.out = self.out.min(a);
+            }
+        }
+        let lost = self.put.split_off(&self.out);
+        t.arm.lost = lost
+            .into_iter()
+            .map(|a| a.wrapping_sub(SP) as i32)
+            .collect();
+    }
+}
+
+/// A BIOS call's number, if the instruction is one.
+fn swi(cpu: &Cpu, raw: u32) -> Option<u8> {
+    if cpu.thumb() {
+        (raw >> 8 == 0xdf).then_some(raw as u8)
+    } else {
+        (raw >> 24 == 0xef).then_some((raw >> 16) as u8)
+    }
+}
+
+fn fetch(cpu: &Cpu, mem: &mut Mem) -> u32 {
+    let w = if cpu.thumb() { W::H } else { W::W };
+    mem.load(w, cpu.pc)
+}
+
+fn size(cpu: &Cpu) -> u32 {
+    if cpu.thumb() { 2 } else { 4 }
+}
+
+impl Checker<'_> {
+    /// The ARM code itself, on `i`. Where it loads a word for an address
+    /// and finds none, one is put in `i` and it starts again. Leaves the
+    /// memory as it was.
+    pub fn reference(&mut self, mem: &mut Mem, i: &mut Input) -> Result<Ran, Bad> {
+        let mut given = i.held.clone();
+        let mut a = loop {
+            let mut want = None;
+            mem.loads = Some(vec![]);
+            let r = self.arm(mem, i, Some((&given, &mut want)));
+            let loads = mem.loads.take().unwrap();
+            mem.reset();
+            for (a, w) in loads {
+                let hot = &mut self.make.seen.hot;
+                if (0x0200_0000..0x0800_0000).contains(&a) && hot.len() < 200 {
+                    hot.insert((a, w));
+                }
+            }
+            let Some((a, w, role)) = want else { break r? };
+            given.insert(a);
+            self.make.learn(i, a, w, role);
+        };
+        i.gave = std::mem::take(&mut a.0.gave);
+        // Once more with other junk: what differs is nothing's.
+        let other = Input {
+            junk: !i.junk,
+            ..i.clone()
+        };
+        let b = self.arm(mem, &other, None);
+        mem.reset();
+        let b = b.map_err(|_| Bad::Other("goes by what nothing set"))?;
+        let (n, m) = (a.0.events.len(), b.0.events.len());
+        for (k, (x, y)) in a.0.events.iter_mut().zip(&b.0.events).enumerate() {
+            if x.to != y.to {
+                a.0.events.truncate(k);
+                a.1 = None;
+                return Ok(a);
+            }
+            let args = x.args.iter().zip(&y.args).enumerate();
+            x.arm.junk_args = args.filter(|(_, (p, q))| p != q).map(|a| a.0).collect();
+            x.arm.junk_mem = junk(&x.mem, &y.mem);
+            let used = |k: &usize| {
+                let c = self.callee(x.to);
+                c.is_some_and(|c| c.bits.get(*k).is_some_and(|b| *b != 0))
+            };
+            if i.real && x.arm.junk_args.iter().any(used) {
+                return Err(Bad::Other("a real callee gets what nothing set"));
+            }
+        }
+        if n != m {
+            a.0.events.truncate(n.min(m));
+            a.1 = None;
+        }
+        if let (Some(x), Some(y)) = (&a.1, &b.1) {
+            a.0.loose = Loose {
+                ret: x.ret != y.ret,
+                mem: junk(&x.mem, &y.mem),
+            };
+        }
+        Ok(a)
+    }
+
+    /// Whether the code does as much as `a` did with other words in place
+    /// of the arguments, and the bits of them, that we say it doesn't look
+    /// at. `Some`: what it does instead.
+    pub fn unsaid(&self, mem: &mut Mem, i: &Input, a: &Ran) -> Option<String> {
+        let i = Input {
+            unsaid: i.seed | 1,
+            ..i.clone()
+        };
+        let b = self.arm(mem, &i, None);
+        mem.reset();
+        let d = match b {
+            Ok(b) => self.differ(a, &b, true)?,
+            Err(e) => format!("{e:?}"),
+        };
+        Some(format!(
+            "it looks at more of its arguments than we say: with others, {d}"
+        ))
+    }
+
+    /// One run. `want`: where to say which word it needs to be an address
+    /// and isn't, but for those given.
+    fn arm(&self, mem: &mut Mem, i: &Input, want: Want) -> Result<Ran, Bad> {
+        let mut t = self.enter(mem, i);
+        match self.steps(mem, i, want, &mut t) {
+            Ok(e) => Ok((t, Some(e))),
+            Err(Bad::Steps | Bad::Stopped) => Ok((t, None)),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn steps(
+        &self,
+        mem: &mut Mem,
+        i: &Input,
+        mut want: Want,
+        t: &mut crate::check::Trace,
+    ) -> Result<End, Bad> {
+        let mut r = Rng(i.junk ^ 0x55);
+        let mut cpu = Cpu {
+            cpsr: 0x1f | (self.f.key & 1) << 5,
+            ..Cpu::default()
+        };
+        for x in cpu.r.iter_mut() {
+            *x = r.word();
+        }
+        for (n, p) in self.params(i).into_iter().enumerate().take(4) {
+            cpu.r[n] = p;
+        }
+        cpu.r[13] = SP;
+        cpu.r[14] = SENTINEL | 1;
+        // Arguments we don't know of are no junk: whether the code looks at
+        // one is asked apart.
+        let mut others = Rng(i.seed ^ i.unsaid);
+        for x in cpu.r[..4].iter_mut().skip(i.params.len()) {
+            *x = others.word();
+        }
+        let saved = cpu.r;
+        let mut frame = Frame {
+            saved,
+            put: BTreeSet::new(),
+            out: SP,
+        };
+        cpu.pc = self.f.key & !1;
+        // The state some steps ago: if it comes again, it always will.
+        let mut then = None;
+        let mut here = 0..0;
+        for n in 0..STEPS {
+            t.ran += 1;
+            let now = Some((cpu.r, cpu.pc, cpu.cpsr, mem.undo.len()));
+            if now == then {
+                return Ok(self.end(mem, t, false, vec![]));
+            }
+            if n % 500 == 0 {
+                then = now;
+            }
+            let at = cpu.pc;
+            if !here.contains(&at)
+                && let Some((&b, &e)) = self.arm.parts.range(..=at).next_back()
+            {
+                here = b..e;
+                t.reached.insert(b);
+            }
+            let raw = fetch(&cpu, mem);
+            // A BIOS call is answered here, not taken.
+            if let Some(n) = swi(&cpu, raw) {
+                let a = cpu.r[..4].to_vec();
+                cpu.r[0] = self.answer(t, mem, i, BIOS | n as u32, a)?.0;
+                if !matches!(n, 6..=10) {
+                    cpu.r[0] = r.word();
+                }
+                for k in [1, 3] {
+                    cpu.r[k] = r.word();
+                }
+                cpu.pc = at + size(&cpu);
+                continue;
+            }
+            if let Some(x) = access(&cpu, raw) {
+                // What it loads by an argument it makes nothing of.
+                let idle = x.load && i.unsaid != 0;
+                if !x.at.is_multiple_of(x.w.bytes()) && !idle {
+                    return Err(Bad::Misaligned(at));
+                }
+                if !x.sp && self.arm.past(at, x.at) && !self.in_obj(x.at) {
+                    return Err(Bad::Other("runs past an object of its frame"));
+                }
+                if let Some((given, want)) = &mut want
+                    && let Some(&role) = self.make.roles.loads.get(&at)
+                    && x.load
+                    && x.at >> 24 != 8
+                    && !given.contains(&x.at)
+                    && !role.fits(mem.load(x.w, x.at))
+                {
+                    **want = Some((x.at, x.w, role));
+                    return Err(Bad::Steps);
+                }
+            }
+            let from = mem.undo.len();
+            cpu.step(mem);
+            if mem.undo.len() > from {
+                frame.wrote(self, mem, from);
+            }
+            if cpu.pc == SENTINEL {
+                return self.left(&cpu, &saved, mem, t);
+            }
+            let key = cpu.pc | cpu.thumb() as u32;
+            let linked = cpu.r[14] & !1 == at + size(&cpu);
+            if self.arm.has(cpu.pc) && !(linked && key == self.f.key) {
+                continue;
+            }
+            if cpu.pc == at + size(&cpu) && !linked && !self.w.sigs.contains_key(&key) {
+                // Off the end of the code: after a call that doesn't come
+                // back, say.
+                return Err(Bad::Stopped);
+            }
+            // A `bx rN` stub: on to where it goes.
+            let to = match self.w.ctx.stub_reg(key) {
+                Some(x) => cpu.r[x.index()],
+                None => key,
+            };
+            let mut a = cpu.r[..4].to_vec();
+            for k in 0..ABOVE {
+                a.push(mem.load(W::W, cpu.r[13] + 4 * k));
+            }
+            let n = t.events.len();
+            let idle = match want {
+                Some(_) => self.idle(mem, at, to, &a),
+                // The other runs are held to what the first one shows.
+                None => BTreeSet::new(),
+            };
+            let (x, y) = self.answer(t, mem, i, to, a)?;
+            if let Some(e) = t.events.get_mut(n) {
+                e.arm.at = at;
+                e.arm.idle = idle;
+                frame.call(self, e, cpu.r[13]);
+            }
+            for k in [1, 2, 3, 12] {
+                cpu.r[k] = r.word();
+            }
+            // What the code of a callee leaves in r0 is there to read, though
+            // we say it gives nothing; if it leaves nothing, that is junk.
+            // Through a pointer, one word is what the levels take.
+            let gives = self.callee(to).map_or(1, |c| c.ret);
+            cpu.r[0] = if gives > 0 { x } else { r.word() };
+            if gives == 2 {
+                cpu.r[1] = y;
+            }
+            let back = cpu.r[14];
+            cpu.r[14] = r.word();
+            cpu.cpsr = (cpu.cpsr & 0x0fff_ffff) | r.word() & 0xf000_0000;
+            if back & !1 == SENTINEL {
+                // A tail call's callee returned for us.
+                return self.left(&cpu, &saved, mem, t);
+            }
+            if !self.arm.starts(back & !1) {
+                return Err(Bad::Stopped);
+            }
+            cpu.pc = back & !1;
+            cpu.cpsr = (cpu.cpsr & !0x20) | (back & 1) << 5;
+        }
+        Err(Bad::Steps)
+    }
+
+    /// The argument registers that the call at `at` doesn't pass, of those
+    /// its callee's summary has it read, and that change nothing it does
+    /// here. A summary takes a register for read where it is only kept, or
+    /// set by two instructions of which one always runs.
+    fn idle(&self, mem: &mut Mem, at: u32, to: u32, args: &[u32]) -> BTreeSet<usize> {
+        let (Some(&n), Some(c)) = (self.short.get(&at), self.callee(to)) else {
+            return BTreeSet::new();
+        };
+        let loads = mem.loads.take();
+        let from = mem.undo.len();
+        let mut run = |args: &[u32]| {
+            let r = callee(mem, to, args, &mut 5_000).ok();
+            let wrote = mem.written(from, |a| !(STACK.0..LOW).contains(&a));
+            mem.back(from);
+            r.map(|(x, y)| ([x, y][..c.ret as usize].to_vec(), wrote))
+        };
+        let as_is = run(&args[..4]);
+        let same = |&k: &usize| {
+            let others = [!args[k], args[k] ^ 1, 0, 0x0200_4000];
+            as_is.is_some()
+                && others.iter().all(|&x| {
+                    let mut args = args[..4].to_vec();
+                    args[k] = x;
+                    run(&args) == as_is
+                })
+        };
+        let idle = (n..c.bits.len().min(4)).filter(|&k| c.bits[k] != 0);
+        let idle = idle.collect::<Vec<_>>();
+        let idle = idle.into_iter().filter(same).collect();
+        mem.loads = loads;
+        idle
+    }
+
+    /// Back at the caller.
+    fn left(
+        &self,
+        cpu: &Cpu,
+        saved: &[u32; 15],
+        mem: &Mem,
+        t: &crate::check::Trace,
+    ) -> Result<End, Bad> {
+        if cpu.r[4..12] != saved[4..12] {
+            return Err(Bad::Other("the code changes r4-r11"));
+        }
+        if cpu.r[13] != SP {
+            return Err(Bad::Other("the code moves sp"));
+        }
+        Ok(self.end(mem, t, true, cpu.r[..self.ret as usize].to_vec()))
+    }
+}
+
+/// The bytes two runs with other junk don't agree on.
+fn junk(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>) -> BTreeSet<u32> {
+    let keys = a.keys().chain(b.keys());
+    keys.filter(|k| a.get(k) != b.get(k)).copied().collect()
+}
+
+/// Runs function `to` for real, for at most `steps`, which it takes from, its stack at a place of its own, the same
+/// for both sides.
+pub fn callee(mem: &mut Mem, to: u32, args: &[u32], steps: &mut usize) -> Result<(u32, u32), Bad> {
+    let mut cpu = Cpu {
+        cpsr: 0x1f | (to & 1) << 5,
+        ..Cpu::default()
+    };
+    for (k, x) in cpu.r.iter_mut().enumerate() {
+        *x = 0x5a5a_0000 + k as u32;
+    }
+    let regs = args.len().min(4);
+    cpu.r[..regs].copy_from_slice(&args[..regs]);
+    for (k, &a) in args.iter().enumerate().skip(4) {
+        mem.store(W::W, LOW + 4 * (k as u32 - 4), a);
+    }
+    cpu.r[13] = LOW;
+    cpu.r[14] = SENTINEL | 1;
+    cpu.pc = to & !1;
+    while *steps > 0 {
+        *steps -= 1;
+        if !matches!(cpu.pc >> 24, 3 | 8) {
+            return Err(Bad::Other("a callee runs off"));
+        }
+        let raw = fetch(&cpu, mem);
+        if let Some(n) = swi(&cpu, raw) {
+            let a = cpu.r[..4].to_vec();
+            let x = bios(mem, n, &a)?.ok_or(Bad::Other("a callee's BIOS call"))?;
+            if n == 8 {
+                cpu.r[0] = x.0;
+            }
+            cpu.pc += size(&cpu);
+            continue;
+        }
+        cpu.step(mem);
+        if cpu.pc == SENTINEL {
+            return Ok((cpu.r[0], cpu.r[1]));
+        }
+    }
+    Err(Bad::Steps)
+}
+
+/// A load or store about to happen.
+struct Access {
+    at: u32,
+    w: W,
+    load: bool,
+    /// By sp itself.
+    sp: bool,
+}
+
+/// What the next instruction accesses, if it isn't a word of its own pool.
+fn access(cpu: &Cpu, raw: u32) -> Option<Access> {
+    use armv4t::decode::{Index, Instr, MemSize, Offset, Shift, decode_arm, decode_thumb};
+    let i = if cpu.thumb() {
+        decode_thumb(raw as u16, cpu.pc)
+    } else {
+        decode_arm(raw, cpu.pc)
+    };
+    let reg = |r: armv4t::decode::Reg| {
+        if r as usize == 15 {
+            cpu.pc
+        } else {
+            cpu.r[r as usize]
+        }
+    };
+    let load = matches!(i, Instr::Load { .. });
+    match i {
+        Instr::Load { size, addr, .. } | Instr::Store { size, addr, .. } => {
+            let w = match size {
+                MemSize::Word => W::W,
+                MemSize::Half | MemSize::SignedHalf => W::H,
+                _ => W::B,
+            };
+            if addr.rn as usize == 15 {
+                return None;
+            }
+            let o = match (addr.index, addr.offset) {
+                (Index::Post { .. }, _) => 0,
+                (_, Offset::Imm(x)) => x as u32,
+                (
+                    _,
+                    Offset::Reg {
+                        rm,
+                        shift: Shift::Lsl(k),
+                        subtract,
+                    },
+                ) => {
+                    let x = reg(rm) << k;
+                    if subtract { x.wrapping_neg() } else { x }
+                }
+                _ => return None,
+            };
+            let at = reg(addr.rn).wrapping_add(o);
+            let sp = addr.rn as usize == 13;
+            Some(Access { at, w, load, sp })
+        }
+        Instr::Block { rn, .. } => Some(Access {
+            at: reg(rn),
+            w: W::W,
+            load,
+            sp: rn as usize == 13,
+        }),
+        _ => None,
+    }
+}
