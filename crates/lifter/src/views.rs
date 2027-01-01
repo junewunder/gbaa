@@ -78,6 +78,7 @@ fn alone(g: &Game, f: &Fun) -> View {
         arm: code(g, f, &raw),
         unset: frame::unset(f),
         not_set: crate::unset::not_set(g, f),
+        cut: cut(g, f),
         lent: frame::lent(g, f),
         faces: of.map(|k| (k, face(g, k, f.sig.params.len()))).collect(),
         given: (0..f.sig.params.len()).map(given).collect(),
@@ -90,6 +91,25 @@ fn alone(g: &Game, f: &Fun) -> View {
     }
 }
 
+/// What has to be so for the calls whose last arguments `f` leaves out.
+fn cut(g: &Game, f: &Fun) -> Vec<(bool, String)> {
+    let some = by_pointer(f).filter(|c| f.cut.contains_key(&c.0));
+    let one = |(at, n): (u32, usize)| match g.facts.passes(at) {
+        Some(said) if said <= n => {
+            let t = Trust::Passes(at);
+            (by(t, g) >= By::Decompilation, say(t, g))
+        }
+        _ => {
+            // By the first half of a Thumb `bl`, as in the facts.
+            let half = |a: u32| g.rom.get((a & 0x1ff_ffff) as usize + 1).map(|b| b >> 3);
+            let bl = (half(at - 2), half(at)) == (Some(0x1e), Some(0x1f));
+            let at = if bl { at - 2 } else { at };
+            (false, format!("call.0x{at:08x} passes no more than {n}"))
+        }
+    };
+    some.map(one).collect()
+}
+
 /// Without what is only for the reader, and how it came to be.
 fn bare(mut f: Fun) -> Fun {
     f.sig.name.clear();
@@ -97,6 +117,7 @@ fn bare(mut f: Fun) -> Fun {
     f.origin.clear();
     f.fired.clear();
     f.small.clear();
+    f.cut.clear();
     f.assumed.clear();
     f
 }

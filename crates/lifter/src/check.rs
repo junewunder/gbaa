@@ -1253,9 +1253,10 @@ pub fn check(
     seed: u64,
     side: Side,
 ) -> Verdict {
-    let not_set = &v.not_set;
+    let (not_set, cuts) = (&v.not_set, &v.cut);
     let Some(t) = &v.tree else {
         let mut v = compared((w, v), base, runs, seed, false, side);
+        cut(cuts, &mut v);
         unset(not_set, &mut v);
         return v;
     };
@@ -1281,8 +1282,23 @@ pub fn check(
         rests.push(what.clone());
     }
     v.trusts.extend(rests);
+    cut(cuts, &mut v);
     unset(not_set, &mut v);
     v
+}
+
+/// Has the verdict rest on `all` that is said of how many arguments calls
+/// pass.
+fn cut(all: &[(bool, String)], v: &mut Verdict) {
+    if all.is_empty() || v.wrong.is_some() {
+        return;
+    }
+    v.sure = all.iter().all(|c| c.0) && (v.sure || v.trusts.is_empty());
+    for (_, what) in all {
+        if !v.trusts.contains(what) {
+            v.trusts.push(what.clone());
+        }
+    }
 }
 
 /// Has the verdict rest on that the variables `all`, which not every way

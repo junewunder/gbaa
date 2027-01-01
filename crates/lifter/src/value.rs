@@ -358,6 +358,10 @@ pub struct Fun {
     /// Given sizes of stack objects (by offset) that leave words out, and
     /// what the code shows instead.
     pub small: Vec<(i32, u32, u32)>,
+    /// The calls through a pointer that are taken not to pass the last of
+    /// what is in the registers, as only some ways set it, and how many that
+    /// would be with it.
+    pub cut: BTreeMap<u32, usize>,
     /// It counts on registers that C takes to be gone after a call: only
     /// code written by hand does.
     pub by_hand: bool,

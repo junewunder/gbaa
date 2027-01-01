@@ -788,7 +788,7 @@ fn objects(
             indexed(f, o, n);
         }
     }
-    trailing(f);
+    trailing(w, f);
     rules.run(f);
     // Leaving: to the caller, with its registers as they came.
     for b in f.live_blocks().collect::<Vec<_>>() {
@@ -978,30 +978,37 @@ pub fn unset(f: &Fun) -> Vec<bool> {
 /// Drop a call's last arguments where nothing set them: the callee has a
 /// form that takes fewer (C's `GetMonData2` and `GetMonData3` at one
 /// address), or takes them from a pointer's type nobody knows.
-fn trailing(f: &mut Fun) {
+///
+/// Through a pointer, a register only some ways set is most often nobody's
+/// argument either, and had what it has for something else. But nothing shows
+/// that: unless someone says how many that call passes, what is dropped is
+/// noted in [`Fun::cut`].
+fn trailing(w: &Game, f: &mut Fun) {
     let undef: Vec<bool> = f.ops.iter().map(|o| matches!(o, Op::Undef(_))).collect();
     let via_phi = unset(f);
-    for op in &mut f.ops {
-        if let Op::Call(to, args) = op {
-            // Through a pointer, a register only some paths set is nobody's
-            // argument.
-            let gone = if matches!(to, To::Ptr(_)) {
-                &via_phi
-            } else {
-                &undef
-            };
-            while args.last().is_some_and(|&a| gone[a]) {
-                args.pop();
-            }
-            // Arguments fill r0-r3 from the first on, and only a pair of
-            // words may leave r1 out: past a register nothing set is what
-            // the function itself had there, such as the callee's address.
-            if let To::Ptr(p) = to
-                && let Some(gap) = args.iter().take(4).position(|&a| undef[a])
-                && !(gap == 1 && args.len() >= 4 && !undef[args[2]] && args[3] != *p)
-            {
-                args.truncate(gap);
-            }
+    for v in 0..f.ops.len() {
+        let Op::Call(to, args) = &mut f.ops[v] else {
+            continue;
+        };
+        let set = |args: &[V], gone: &[bool]| {
+            let last = args.iter().rposition(|&a| !gone[a]);
+            last.map_or(0, |n| n + 1)
+        };
+        args.truncate(set(args, &undef));
+        let To::Ptr(p) = to else { continue };
+        // Arguments fill r0-r3 from the first on, and only a pair of
+        // words may leave r1 out: past a register nothing set is what
+        // the function itself had there, such as the callee's address.
+        if let Some(gap) = args.iter().take(4).position(|&a| undef[a])
+            && !(gap == 1 && args.len() >= 4 && !undef[args[2]] && args[3] != *p)
+        {
+            args.truncate(gap);
+        }
+        let (all, sure) = (args.len(), set(args, &via_phi));
+        let Some(&at) = f.at.get(&v) else { continue };
+        args.truncate(sure.max(w.facts.passes(at).unwrap_or(0)));
+        if args.len() < all {
+            f.cut.insert(at, all);
         }
     }
 }

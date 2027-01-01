@@ -2123,6 +2123,49 @@ fn what_a_call_left_on_some_way_is_told() {
     assert!(t.contains("uninit()"), "{t}");
 }
 
+/// A register that only some ways set, last before a call through a pointer,
+/// may be an argument: only who knows how many that passes knows.
+#[test]
+fn an_argument_set_on_some_ways_is_told() {
+    // f(a): push {r4, r5, lr}; r4 = r0; h(); r5 = [0x02000000]; if r4 isn't
+    // 0, r1 = 7; r0 = 1; lr = pc + 1 or so; r5(..); pop {r4, r5}; pop {r0};
+    // bx r0. And v: bx r5.
+    let mut f = vec![H(0xb530), H(0x1c04), Bl(2)];
+    f.extend(code(&[
+        0x2502, 0x062d, 0x682d, 0x2c00, 0xd000, 0x2107, 0x2001,
+    ]));
+    f.push(Bl(3));
+    f.extend(code(&[0xbc30, 0xbc01, 0x4700]));
+    let all = [main(), f, code(&[0x4770]), code(&[0x4728])];
+    let at = |k: &[u32]| (k[1] & !1) + 22;
+    let passes = |n: usize, by: &str| {
+        let (n, by) = (n, by.to_string());
+        move |k: &[u32]| {
+            format!(
+                "[function.0x{:08x}]\ncall.0x{:08x}.passes = {{ is = {n}, by = \"{by}\" }}\n",
+                k[1] & !1,
+                at(k)
+            )
+        }
+    };
+    let (g, k) = told(&all, |_| String::new());
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("a plain yes, or no");
+    };
+    let what = format!("call.0x{:08x} passes no more than 1", at(&k));
+    assert_eq!((v.trusts, v.sure), (vec![what], false));
+    let (g, k) = told(&all, passes(1, "person"));
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("a plain yes, or no");
+    };
+    let what = format!("call.0x{:08x} passes 1", at(&k));
+    assert_eq!((v.trusts, v.sure), (vec![what], true));
+    // It is passed where someone says so.
+    let (g, k) = told(&all, passes(2, "person"));
+    let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    assert!(t.contains("&[1, v"), "{t}");
+}
+
 /// A tree that loads more at once than the code does rests on that being
 /// memory, and is run on no other: what it is given by a callee that says
 /// otherwise is left out, and counted.
