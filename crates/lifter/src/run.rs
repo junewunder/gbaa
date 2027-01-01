@@ -199,6 +199,7 @@ impl Run<'_, '_> {
         for s in &p.steps {
             a = a.wrapping_add(match s {
                 Step::Field(_, o) => *o,
+                Step::Off(o) => *o as u32,
                 Step::Idx(x, n) | Step::At(x, n) => self.x(x, mem, t)?.wrapping_mul(*n),
             });
         }

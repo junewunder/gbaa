@@ -1,5 +1,13 @@
 //! The printer: Rust from a program tree. It chooses names and
 //! punctuation, nothing that changes what the program does.
+//!
+//! Memory nobody has described reads `*p.u16(0x3c)`: the u16 0x3c bytes past
+//! `p`, a number or a pointer. It can be set (`*p.u16(0x3c) += 1`), and a
+//! word there can be followed: `*p.u32(0x88).u8(4)`. `p.nth(i, 0x24)` is `i`
+//! times 0x24 bytes further, and `at(0x08001000)` an address in the ROM. In
+//! Rust these are a trait's methods on numbers and `Ptr` whose result
+//! derefs to what is there. They, a table (`Arr<u8, 4>`) and `Ptr::add`
+//! take an index of any integer type.
 
 use crate::facts::{Spot, Thing};
 use crate::game::Game;
@@ -89,6 +97,15 @@ fn single(s: &str) -> String {
     match s.strip_suffix('s') {
         Some(x) => x.to_string(),
         None => s,
+    }
+}
+
+/// A number of bytes, as struct offsets are written.
+fn bytes(n: i32) -> String {
+    let sign = if n < 0 { "-" } else { "" };
+    match n.unsigned_abs() {
+        n @ 0..10 => format!("{sign}{n}"),
+        n => format!("{sign}{n:#x}"),
     }
 }
 
@@ -467,9 +484,9 @@ impl<'a> Printer<'a> {
             Ty::I32 => "i32".into(),
             Ty::Ptr(t) if self.w.map.typed.size(t) == 0 => "u32".into(),
             Ty::Ptr(t) => format!("Ptr<{}>", self.ty(t)),
-            Ty::Array(t, n) => format!("[{}; {n}]", self.ty(t)),
+            Ty::Array(t, n) => format!("Arr<{}, {n}>", self.ty(t)),
             Ty::Named(n) => self.w.map.typed.marker(n).unwrap_or("Unknown").to_string(),
-            Ty::Bytes(n) => format!("[u8; {n}]"),
+            Ty::Bytes(n) => format!("Arr<u8, {n}>"),
         }
     }
     pub fn t(&self, t: &T) -> String {
@@ -550,7 +567,16 @@ impl<'a> Printer<'a> {
                     (s, u)
                 }
             },
-            K::Addr(p) => (self.addr(p, false), 11),
+            K::Addr(p) => match &p.root {
+                Root::Raw(b) => {
+                    let s = self.raw(p);
+                    match b.t {
+                        T::Ptr(_) => (format!("{s}.addr()"), 12),
+                        _ => (s, 12),
+                    }
+                }
+                _ => (self.addr(p, false), 11),
+            },
             K::Not(a) => (format!("!{}", self.x(a, 11)), 11),
             K::Neg(a) => (format!("-{}", self.x(a, 11)), 11),
             K::LNot(a) => (format!("!{}", self.x(a, 11)), 11),
@@ -562,19 +588,6 @@ impl<'a> Printer<'a> {
                 (_, T::Ptr(_)) => (format!("Ptr::at({} as u32)", self.x(a, 10)), 12),
                 _ => (format!("{} as {}", self.x(a, 10), self.t(&x.t)), 10),
             },
-            // `x + 255` in a byte is `x - 1`.
-            K::Bin(Bin::Add, a, b) if matches!(b.k, K::Int(c) if x.t.bits() < 32 && T::int(x.t.bits(), true).wrap(c) as i32 <= 0) =>
-            {
-                let K::Int(c) = b.k else { unreachable!() };
-                (
-                    format!(
-                        "{} - {}",
-                        self.x(a, 8),
-                        (T::int(x.t.bits(), true).wrap(c) as i32).unsigned_abs()
-                    ),
-                    8,
-                )
-            }
             K::Bin(o, a, b) => {
                 let (s, p) = match o {
                     Bin::Mul => ("*", 9),
@@ -602,11 +615,8 @@ impl<'a> Printer<'a> {
                     K::Int(c) if bits => self.int(c, &y.t, true),
                     _ => self.x(y, min),
                 };
-                // `a as u32 << 2` doesn't parse.
-                let mut l = side(a, p);
-                if p == 7 && tail_cast(&l) {
-                    l = format!("({l})");
-                }
+                // `a as u32 << 2` doesn't parse, and `a + b << 2` misleads.
+                let l = side(a, if p == 7 { 11 } else { p });
                 (format!("{l} {s} {}", side(b, p + 1)), p)
             }
             K::Rel(r, a, b) => {
@@ -704,12 +714,6 @@ impl<'a> Printer<'a> {
                     a.push(named.unwrap_or_else(|| match (&x.k, &x.t) {
                         (K::Addr(p), T::Ptr(_)) => self.addr(p, !shared),
                         (K::Int(0), T::Ptr(_)) => "NULL".into(),
-                        (K::Int(c), T::Ptr(t)) => format!("Ptr::<{}>::at({c:#x})", self.ty(t)),
-                        (K::Cast(y), T::Ptr(t)) => match y.t {
-                            T::Ptr(_) => format!("{}.cast::<{}>()", self.ptr(y, 12), self.ty(t)),
-                            T::U32 => format!("Ptr::<{}>::at({})", self.ty(t), self.x(y, 0)),
-                            _ => format!("Ptr::<{}>::at({} as u32)", self.ty(t), self.x(y, 10)),
-                        },
                         _ => self.x(x, 0),
                     }));
                 }
@@ -769,7 +773,7 @@ impl<'a> Printer<'a> {
                     .map(|b| codegen::types::Step::Field(b.0.clone())),
                 Step::Field(n, _) => Some(codegen::types::Step::Field(n.clone())),
                 Step::Idx(..) => Some(codegen::types::Step::Idx(0)),
-                Step::At(..) => None,
+                Step::At(..) | Step::Off(_) => None,
             })
             .collect();
         types.values_of(&t, &steps)
@@ -835,15 +839,38 @@ impl<'a> Printer<'a> {
     fn offset(&self, x: &X) -> String {
         match x.k {
             K::Int(c) => format!("{}", c as i32),
-            _ => format!("{} as isize", self.x(x, 10)),
+            _ => self.x(x, 0),
         }
     }
 
     fn index(&self, x: &X) -> String {
         match x.k {
             K::Int(c) => format!("{}", c as i32),
-            _ => format!("{} as usize", self.x(x, 10)),
+            _ => self.x(x, 0),
         }
+    }
+
+    /// So far off something nobody has described.
+    fn raw(&self, p: &Place) -> String {
+        let Root::Raw(x) = &p.root else {
+            return self.place(p);
+        };
+        let mut s = match &x.k {
+            K::Int(c) => format!("at({c:#010x})"),
+            K::Addr(g) if g.steps.is_empty() && matches!(g.root, Root::Global(_)) => {
+                format!("{}.ptr()", self.place(g).trim_start_matches('*'))
+            }
+            K::Addr(_) => self.ptr(x, 12),
+            _ => self.held(x),
+        };
+        for t in &p.steps {
+            let _ = match t {
+                Step::At(x, n) => write!(s, ".nth({}, {})", self.x(x, 0), bytes(*n as i32)),
+                Step::Off(o) => write!(s, ".{}({})", self.ty(&p.ty), bytes(*o)),
+                _ => Ok(()),
+            };
+        }
+        s
     }
 
     pub fn place(&self, p: &Place) -> String {
@@ -851,10 +878,11 @@ impl<'a> Printer<'a> {
             Root::Global(a) => self.global(*a),
             Root::Ptr(x) => match &x.k {
                 K::Addr(_) => format!("({})", self.ptr(x, 12)),
+                _ if matches!(p.steps.first(), Some(Step::Field(..))) => self.held(x),
                 _ => self.x(x, 12),
             },
             Root::Local(i) => self.objs[*i].clone(),
-            Root::Raw(x) => return format!("*Ptr::<{}>::at({})", self.ty(&p.ty), self.x(x, 0)),
+            Root::Raw(_) => return format!("*{}", self.raw(p)),
         };
         // What a pointer or a global is itself.
         if p.steps.is_empty() && !matches!(p.root, Root::Local(_)) {
@@ -874,6 +902,7 @@ impl<'a> Printer<'a> {
                 Step::Idx(x, _) => {
                     let _ = write!(s, "[{}]", self.index(x));
                 }
+                Step::Off(_) => {}
                 Step::At(x, _) => {
                     let _ = write!(s, ".add({})", self.offset(x));
                     if i + 1 == n {
@@ -883,6 +912,21 @@ impl<'a> Printer<'a> {
             }
         }
         s
+    }
+
+    /// A pointer or a number in front of a `.`: what is read from memory
+    /// needs no `*` there.
+    fn held(&self, x: &X) -> String {
+        let s = self.x(x, 11);
+        match &x.k {
+            K::Read(p)
+                if matches!(p.root, Root::Raw(_))
+                    || p.steps.is_empty() && matches!(p.root, Root::Global(_)) =>
+            {
+                s.trim_start_matches('*').to_string()
+            }
+            _ => self.x(x, 12),
+        }
     }
 
     fn val(&self, x: &X) -> String {
@@ -1081,14 +1125,6 @@ impl<'a> Printer<'a> {
         let K::Bin(o, a, b) = &x.k else { return None };
         if a.k != *at || a.t != x.t {
             return None;
-        }
-        if *o == Bin::Add
-            && let K::Int(c) = b.k
-        {
-            let c = T::int(x.t.bits(), true).wrap(c) as i32;
-            if c < 0 {
-                return Some(format!("-= {}", c.unsigned_abs()));
-            }
         }
         let s = match o {
             Bin::Add => "+=",
