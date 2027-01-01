@@ -939,9 +939,70 @@ fn a_loop_that_nothing_in_it_ends_is_told() {
     // back: strh r1, [r0]; ldrh r2, [r0, #2]
     assert_eq!(found(&polls(0x8001), &[]), [AT]);
     assert_eq!(found(&polls(0x8001), &[AT + 6]), []);
-    // strh r1, [r0, #2], or strh r1, [r1]: what it reads next.
+    // strh r1, [r0, #2]: what it reads next.
     assert_eq!(found(&polls(0x8041), &[]), []);
-    assert_eq!(found(&polls(0x8009), &[]), []);
+    // strh r1, [r1]: through another pointer.
+    assert_eq!(found(&polls(0x8009), &[]), [AT]);
+    // A flag in RAM, and a store through a pointer; then one to that flag.
+    let flag = |store: u16| {
+        let start = [0x2203, 0x0612]; // movs r2, #3; lsls r2, #24
+        let back = [
+            store, 0x88d3, // ldrh r3, [r2, #6]
+            0x2b11, // cmp r3, #17
+            0xd9fb, // bls back
+            0x4770,
+        ];
+        [&start[..], &back].concat()
+    };
+    assert_eq!(found(&flag(0x8001), &[]), [AT + 4]);
+    assert_eq!(found(&flag(0x80d1), &[]), []); // strh r1, [r2, #6]
+    // Through a pointer that is read anew for the store and for the look.
+    let anew = |from: u16| {
+        let start = [0x2203, 0x0612]; // movs r2, #3; lsls r2, #24
+        let back = [
+            0x6813, 0x8019, // ldr r3, [r2]; strh r1, [r3]
+            from, 0x881b, // ldr r3, [r2] or [r0]; ldrh r3, [r3]
+            0x2b11, // cmp r3, #17
+            0xd9f9, // bls back
+            0x4770,
+        ];
+        [&start[..], &back].concat()
+    };
+    assert_eq!(found(&anew(0x6813), &[]), []);
+    assert_eq!(found(&anew(0x6803), &[]), [AT + 4]);
+    // strh r1, [r0]; ldrh r2, [r0, #2]; gather it in r3, or add it up.
+    let gathers = |op: u16| [0x2300, 0x8001, 0x8842, op, 0x2b00, 0xd0fa, 0x4770];
+    assert_eq!(found(&gathers(0x4313), &[]), [AT + 2]); // orrs r3, r2
+    assert_eq!(found(&gathers(0x189b), &[]), []); // adds r3, r3, r2
+    // Two ways round, with a wait on one.
+    let two = [
+        0x8001, // back: strh r1, [r0]
+        0x8842, // ldrh r2, [r0, #2]
+        0x2a11, // cmp r2, #17
+        0xd9fb, // bls back
+        0x8883, // ldrh r3, [r0, #4]
+        0x2b00, // cmp r3, #0
+        0xd0f8, // beq back
+        0x4770, // bx lr
+    ];
+    assert_eq!(found(&two, &[AT + 6]), [AT]);
+    assert_eq!(found(&two, &[AT + 12]), [AT]);
+    assert_eq!(found(&two, &[AT + 6, AT + 12]), []);
+    // A whole game's: it has no way out, and the wait may be in what it calls.
+    let game = |call: [u16; 2]| {
+        let code = [
+            0xb510, 0x2404, 0x0624, // push {r4, lr}; movs r4, #4; lsls r4, #24
+            call[0], call[1], // back: bl there
+            0x88e2,  // ldrh r2, [r4, #6]
+            0x2a11,  // cmp r2, #17
+            0xd9fa,  // bls back
+            0xe7f9,  // b back
+            0x4770,  // there: bx lr
+        ];
+        found(&code, &[AT + 16])
+    };
+    assert_eq!(game([0xf000, 0xf804]), []);
+    assert_eq!(game([0x46c0, 0x46c0]), [AT + 6]);
     // Looked at once before it, and no more at what was read then.
     let first = [
         0x8842, // ldrh r2, [r0, #2]
@@ -2113,6 +2174,64 @@ fn a_sum_is_compared_with_nothing() {
     assert_eq!(staying(&code(0x6801, 0x6842), &[], ""), [true]);
 }
 
+/// A struct for one field of it where not all of it is in one memory.
+#[test]
+fn a_struct_past_the_end_of_a_memory_is_what_is_there() {
+    let (_, from) = (crate::bridge::THEIRS.split_once("/// Somewhere to read")).unwrap();
+    let (it, _) = from
+        .split_once("#[unsafe(no_mangle)]\nfn gbaa_load(")
+        .unwrap();
+    let around = r#"
+use std::cell::UnsafeCell;
+mod runtime { pub mod gpio { pub const DATA: u32 = 0xC4; pub const CONTROL: u32 = 0xC8; } }
+static ROM: [u8; 0x200] = [7; 0x200];
+struct Game { bios_latch: u32 }
+struct New { host: *mut () }
+/// Each byte tells where it is.
+fn ld8(_: &mut Game, a: u32) -> u32 {
+    match a >> 24 { 0 => 0xEE, 3 => a & 0x7FFF, _ => a + 1 }
+}
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut host = Game { bios_latch: 0x01020304 };
+    let mut g = New { host: (&raw mut host).cast() };
+    let bytes = |p: *const u8, n: usize| unsafe { std::slice::from_raw_parts(p, n) }.to_vec();
+    for n in [4, 7744, 0x4000, 2] {
+        let all = bytes(gbaa_far(&g, 0, n), n);
+        assert!((0..n).all(|i| all[i] == 4 - i as u8 % 4));
+        assert_eq!(bytes(gbaa_far_mut(&mut g, 0, n), n), all);
+    }
+    assert_eq!(bytes(gbaa_far(&g, 0x0800_0100, 8), 8), [7; 8]);
+    assert_eq!(bytes(gbaa_far(&g, 0x0800_01FE, 4), 4), [0xFF, 0, 1, 2]);
+    assert_eq!(bytes(gbaa_far(&g, 0x0800_00C6, 2), 2), [0xC7, 0xC8]);
+    assert_eq!(bytes(gbaa_far(&g, 0x0300_7FFE, 4), 4), [0xFE, 0xFF, 0, 1]);
+    let mut stops = |a: u32, n: usize, write: bool| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match write {
+            true => drop(gbaa_far_mut(&mut g, a, n)),
+            false => drop(gbaa_far(&g, a, n)),
+        })).is_err()
+    };
+    assert!(stops(0x0400_0000, 4, false) && stops(0x3FFC, 8, false));
+    assert!(stops(0x0300_7FFE, 4, true) && stops(0x0800_00C4, 2, true));
+    assert!(!stops(0x0800_0100, 8, true));
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("gbaa-far-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("far.rs"), format!("// {it}{around}")).unwrap();
+    let mut rustc = Command::new("rustc");
+    rustc.args([
+        "--edition=2024",
+        "-Adropping_copy_types",
+        "-o",
+        "far",
+        "far.rs",
+    ]);
+    assert!(rustc.current_dir(&dir).status().unwrap().success());
+    assert!(Command::new(dir.join("far")).status().unwrap().success());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 const ROWS: &str = r#"
 [function.0x080000d0]
 param.0.type = { is = "struct Row *", by = "person" }
@@ -2171,6 +2290,17 @@ fn a_wider_field_is_read_where_it_is_sure_to_be_aligned() {
     assert!(whole(&[0x8882, 0x8002, 0x7900, 0x4770]));
     assert!(whole(&[0x7901, 0x8882, 0x1888, 0x4770]));
     assert!(!whole(&[0x7900, 0x4770]));
+    // Before a loop without end, and before one that may be: ldrb r2, [r0, #4];
+    // strb r2, [r0]; then b .
+    assert!(!whole(&[0x7902, 0x7002, 0xe7fe]));
+    // back: ldrb r3, [r0, #1]; cmp r3, #0; bne back; strh r1, [r0, #4]
+    assert!(!whole(&[
+        0x7902, 0x7002, 0x7843, 0x2b00, 0xd1fc, 0x8081, 0x4770
+    ]));
+    // The same with the store in the loop.
+    assert!(whole(&[
+        0x7902, 0x7002, 0x8081, 0x7843, 0x2b00, 0xd1fb, 0x4770
+    ]));
     let either = |then: &[u16], other: &[u16], end: &[u16]| {
         let skip = 0xd100 | then.len() as u16; // bne other
         let over = 0xe000 | (other.len() as u16 - 1); // b end

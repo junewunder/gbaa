@@ -259,6 +259,8 @@ impl Maker<'_> {
                     false => preds[b].clone(),
                 },
                 &|b| effs(b).iter().rev().find_map(|&x| met(x)),
+                // It came in somewhere.
+                true,
             )
         };
         let on = || {
@@ -271,6 +273,8 @@ impl Maker<'_> {
                     true => Some(false),
                     false => effs(b).iter().find_map(|&x| met(x)),
                 },
+                // It may stay there.
+                false,
             )
         };
         back() || on()
@@ -278,34 +282,49 @@ impl Maker<'_> {
 
     /// Whether every way from `here` along `next` meets what is looked for;
     /// `first`: what the rest of `here` has; `has`: what a block has. A way
-    /// that has no next ends without.
+    /// that has no next ends without. `round`: whether one that goes round
+    /// without end is as good as one that meets it.
     fn always(
         &self,
         here: B,
         first: Option<bool>,
         next: &dyn Fn(B) -> Vec<B>,
         has: &dyn Fn(B) -> Option<bool>,
+        round: bool,
     ) -> bool {
         if let Some(met) = first {
             return met;
         }
-        let (mut seen, mut work) = (BTreeSet::new(), vec![here]);
+        // Each block that has nothing, and where it leads.
+        let (mut open, mut met) = (BTreeMap::new(), BTreeMap::new());
+        let mut work = next(here);
         while let Some(b) = work.pop() {
-            let to = next(b);
-            if to.is_empty() {
-                return false;
+            if open.contains_key(&b) || met.contains_key(&b) {
+                continue;
             }
-            for b in to {
-                if seen.insert(b) {
-                    match has(b) {
-                        Some(true) => {}
-                        Some(false) => return false,
-                        None => work.push(b),
-                    }
+            match has(b) {
+                Some(m) => {
+                    met.insert(b, m);
+                }
+                None => {
+                    let to = next(b);
+                    work.extend(&to);
+                    open.insert(b, to);
                 }
             }
         }
-        true
+        met.extend(open.keys().map(|&b| (b, round)));
+        let all = |met: &BTreeMap<B, bool>, to: &[B]| !to.is_empty() && to.iter().all(|b| met[b]);
+        loop {
+            let turned = open.iter().filter(|(b, to)| all(&met, to) != met[*b]);
+            let turned: Vec<B> = turned.map(|(&b, _)| b).collect();
+            if turned.is_empty() {
+                return all(&met, &next(here));
+            }
+            for b in turned {
+                met.insert(b, !round);
+            }
+        }
     }
 
     /// The struct that `v` is in, and how far, where it is found by an index:
