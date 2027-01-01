@@ -25,7 +25,21 @@
 //! count of arguments, `void`), the check says that it agrees only if the
 //! fact is right.
 //!
-//! [`game::Game`] is where a level asks about anything outside the function
+//! **What a narrow argument means.** `a0: u8` says that the function looks
+//! at the low 8 bits of that register and no others. It doesn't say that
+//! its callers clear the rest: compilers of the time left that to the
+//! function called, so the ARM code often passes a word with more in it,
+//! and the print's `x as u8` at the call is where those bits go. (`i8` is
+//! the same 8 bits, read with their sign.) So the check
+//!
+//! - compares an argument only on the bits the function called looks at, by
+//!   its own code and not by the type it was given;
+//! - gives a function arguments with anything in the upper bits, whatever
+//!   their types say. One that looks at a bit its type leaves out differs
+//!   then, and so does a call that cuts such a bit off: it "agrees if" the
+//!   type is right, and the verdict names it.
+//!
+//! //! [`game::Game`] is where a level asks about anything outside the function
 //! it has: another function's signature, a global, a type.
 //! [`lift`] runs them.
 

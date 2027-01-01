@@ -356,6 +356,47 @@ fn a_fact_the_code_does_not_show_is_named() {
     only_if(&g, k[1], &format!("function 0x{:08x} takes 1", k[2] & !1));
 }
 
+/// A narrow argument says what the function looks at, not what its callers
+/// leave in the register: nobody has to be trusted for it, unless the code
+/// looks at more.
+#[test]
+fn a_narrow_argument_is_what_the_function_looks_at() {
+    // caller: ldr r0, [r0]; r1 = 0x02000000; bl f. All of the word is passed.
+    let caller = || {
+        let mut f = code(&[0xb500, 0x6800, 0x2102, 0x0609]);
+        f.extend([Bl(2), H(0xbc01), H(0x4700)]);
+        f
+    };
+    // f: shifts left and right by `32 - bits`; str r0, [r1]; bx lr
+    let take = |bits: u16, signed: bool| {
+        let n = (32 - bits) << 6;
+        let right = if signed { 0x1000 } else { 0x0800 };
+        code(&[n, right | n, 0x6008, 0x4770])
+    };
+    for (bits, signed, is, holds) in [
+        (8, false, "u8", true),
+        (8, true, "s8", true),
+        (16, false, "u16", true),
+        (16, true, "s16", true),
+        (16, false, "u8", false),
+        (16, true, "s8", false),
+        (9, false, "u8", false),
+    ] {
+        let (g, k) = told(&[main(), caller(), take(bits, signed)], |at| {
+            let t = format!("param.0.type = {{ is = \"{is}\", {SURE}");
+            format!("[function.0x{:08x}]\n{t}", at[2])
+        });
+        let c = &g.param(k[2], 0).unwrap().c;
+        let fact = format!("function 0x{:08x} param.0 is {c}", k[2] & !1);
+        for k in &k[1..] {
+            match holds {
+                true => fine(&g, *k),
+                false => only_if(&g, *k, &fact),
+            }
+        }
+    }
+}
+
 #[test]
 fn a_result_said_not_to_be_is_named() {
     // main keeps what f gives: ldr r0, [r0]; bx lr

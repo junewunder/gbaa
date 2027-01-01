@@ -329,7 +329,7 @@ impl Path {
                     if self.eval(mem, &slice, &ch) != Some(to) {
                         continue;
                     }
-                    let (bad, first) = before.broken(self, mem, &way, &ch);
+                    let (bad, first) = before.broken(self, mem, way, &ch);
                     if bad > 0 && bad < best {
                         // The first it breaks may be mended by another.
                         best = bad;
@@ -402,7 +402,7 @@ impl Path {
                 ch.push((l, 0, x));
                 if self.eval(mem, &slice, &ch) == Some(was)
                     && self.eval(mem, goal, &ch) == Some(to)
-                    && before.broken(self, mem, &way, &ch).0 == 0
+                    && before.broken(self, mem, way, &ch).0 == 0
                 {
                     return Some(ch);
                 }

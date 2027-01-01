@@ -2,7 +2,7 @@
 //! width and sign are its type's, arguments run left to right, `&&` and
 //! `if` only what they reach.
 
-use crate::check::{BIOS, Bad, Checker, Ran, SP, Trace};
+use crate::check::{BIOS, Bad, Checker, JUNK, Ran, SP, Trace};
 use crate::inputs::Input;
 use crate::mem::Mem;
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, X};
@@ -42,7 +42,7 @@ impl Checker<'_> {
 
     fn ret(&self, mem: &mut Mem, i: &Input, p: &Prog, t: &mut Trace) -> Result<Option<u32>, Bad> {
         // An unset variable is junk, not 0.
-        let mut vars = vec![0xbad0_bad0; p.vars.len()];
+        let mut vars = vec![JUNK; p.vars.len()];
         for (n, l) in p.vars.iter().enumerate() {
             if let Some(k) = l.param {
                 vars[n] = l.t.wrap(i.params.get(k).copied().unwrap_or(0));
@@ -205,6 +205,7 @@ impl Run<'_, '_> {
         let r = match &x.k {
             K::Int(c) | K::Func(c) => *c,
             K::Var(v) => self.vars[*v],
+            K::Unset => JUNK,
             K::Read(p) => {
                 let (a, w) = self.place(p, mem, t)?;
                 let v = mem.load(w, a);

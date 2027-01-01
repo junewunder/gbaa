@@ -356,6 +356,104 @@ fn a_locals_type_that_cannot_be_is_told() {
     }
 }
 
+/// A variable one path never sets says so there, and isn't 0.
+#[test]
+fn what_nothing_sets_is_not_zero() {
+    let t = read(
+        &[
+            0xb082, // sub sp, #8
+            0x2900, // cmp r1, #0
+            0xd001, // beq on
+            0x6802, // ldr r2, [r0]
+            0x9200, // str r2, [sp]
+            0x6842, // on: ldr r2, [r0, #4]
+            0x3201, // add r2, #1
+            0x6042, // str r2, [r0, #4]
+            0x2900, // cmp r1, #0
+            0xd001, // beq end
+            0x9b00, // ldr r3, [sp]
+            0x6083, // str r3, [r0, #8]
+            0xb002, // end: add sp, #8
+            0x4770, // bx lr
+        ],
+        &[],
+        "",
+    );
+    assert!(t.contains(": u32 = uninit();"), "{t}");
+}
+
+/// A byte read through a pointer to halves is read as one byte: the pointer
+/// may be odd.
+#[test]
+fn a_byte_is_read_where_it_is() {
+    let t = read(
+        &[
+            0x7801, // ldrb r1, [r0]
+            0x7882, // ldrb r2, [r0, #2]
+            0x1889, // add r1, r1, r2
+            0x7101, // strb r1, [r0, #4]
+            0x4770, // bx lr
+        ],
+        &[],
+        "[function.0x080000d0]\nparam.0.type = { is = \"u16 *\", by = \"person\" }\n",
+    );
+    assert!(t.contains("*a0.u8(0) + *a0.u8(2)"), "{t}");
+}
+
+/// An end the compiler shared is where each of its users has it, and no
+/// jump out of a block is left.
+#[test]
+fn a_shared_end_is_written_out() {
+    let t = read(
+        &[
+            0x6801, // ldr r1, [r0]
+            0x2900, // cmp r1, #0
+            0xdb04, // blt low
+            0x2905, // cmp r1, #5
+            0xdc04, // bgt high
+            0x2201, // mov r2, #1
+            0x6042, // str r2, [r0, #4]
+            0xe003, // b end
+            0x2207, // low: mov r2, #7
+            0xe000, // b put
+            0x2209, // high: mov r2, #9
+            0x6082, // put: str r2, [r0, #8]
+            0x68c1, // end: ldr r1, [r0, #12]
+            0x3101, // add r1, #1
+            0x60c1, // str r1, [r0, #12]
+            0x6103, // str r3, [r0, #16]
+            0x4770, // bx lr
+        ],
+        &[],
+        "",
+    );
+    assert!(!t.contains("'l1"), "{t}");
+    assert!(
+        t.contains("*a0.u32(8) = 7;") && t.contains("*a0.u32(8) = 9;"),
+        "{t}"
+    );
+}
+
+/// Tests that load what they look at are one condition.
+#[test]
+fn tests_that_load_are_joined() {
+    let t = read(
+        &[
+            0x7801, // ldrb r1, [r0]
+            0x2900, // cmp r1, #0
+            0xd003, // beq end
+            0x7841, // ldrb r1, [r0, #1]
+            0x2907, // cmp r1, #7
+            0xd000, // beq end
+            0x7082, // strb r2, [r0, #2]
+            0x4770, // end: bx lr
+        ],
+        &[],
+        "",
+    );
+    assert_eq!(t.matches("if ").count(), 1, "{t}");
+}
+
 /// What is read before a call is not printed after it: the call may change
 /// it. Here it does.
 #[test]
