@@ -43,6 +43,9 @@ pub struct Prog {
     /// What it does in another order than the code, or not as often, for all
     /// that is known.
     pub moved: Moved,
+    /// Its calls and loads that are written once more in front of their loop,
+    /// for who jumps into that past its head.
+    pub ahead: BTreeSet<V>,
 }
 
 /// An address in parts: what it starts from, a constant, and scaled values.
@@ -73,6 +76,8 @@ pub struct Maker<'a> {
     /// Calls and loads that have to have one: written where they are used,
     /// they come in another order than the code's.
     apart: BTreeSet<V>,
+    /// The ways on which nothing set what may be read after ([`crate::unset`]).
+    pub(crate) unset: BTreeSet<(B, B, V)>,
     /// What is needed of the values ([`Fun::live`]).
     pub(crate) live: std::cell::OnceCell<Vec<bool>>,
     /// A value the tree has no form for.
@@ -104,6 +109,7 @@ impl<'a> Maker<'a> {
             making: Default::default(),
             asked: BTreeSet::new(),
             apart: BTreeSet::new(),
+            unset: BTreeSet::new(),
             live: Default::default(),
             unsaid: Default::default(),
             need: vec![32; f.ops.len()],
@@ -1814,12 +1820,15 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
     let mut m = Maker::new(w, f, maybe);
     m.asked = code.asked.clone();
     m.apart = apart.clone();
+    m.unset = crate::unset::ways(w, f);
     let mut g = m.graph()?;
     if let Some(u) = m.unsaid.take() {
         return Err(format!("no form for {u}"));
     }
+    crate::shape::unset(&mut g, f.sig.params.len());
     crate::shape::simplify(&mut g, &m.vars);
-    if crate::shape::one_way_in(&mut g) {
+    let ahead = crate::shape::one_way_in(&mut g);
+    if ahead.is_some() {
         crate::shape::simplify(&mut g, &m.vars);
     }
     crate::shape::untangle(&mut g, &m.vars)?;
@@ -1839,6 +1848,7 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
         ret: (f.sig.ret > 0).then(|| m.ret_t(f.key)),
         nparams: f.sig.params.len(),
         moved: Moved::default(),
+        ahead: ahead.unwrap_or_default(),
         vars: std::mem::take(&mut m.vars),
         body,
     };

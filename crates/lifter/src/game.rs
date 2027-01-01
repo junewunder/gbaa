@@ -257,9 +257,8 @@ impl Game {
         let sha = sha1_hex(&rom);
         let texts: Vec<&str> = names.iter().map(String::as_str).collect();
         let decomp = SourceMap::from_texts(&sha, &texts)?;
-        let alone = SourceMap::from_texts(&sha, &texts)?;
         let mut facts = Facts::default();
-        let (map, wrong) = doc.meet(&sha, &texts, alone, &mut facts)?;
+        let (map, wrong) = doc.meet(&sha, &texts, decomp.clone(), &mut facts)?;
         let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
         let disc: &Discovery = leak(codegen::pass_cache::discover(rom, &[]));
         let mut ctx = Ctx::new(rom, disc).with_library();
@@ -698,6 +697,14 @@ impl Game {
             (None, Spot::Global(a)) if self.datum(*a).is_some() => By::Decompilation,
             _ => By::Width,
         }
+    }
+
+    /// Where the global starts that somebody says something of besides a type
+    /// and that is at address `c`, or the datum that holds it.
+    pub fn global_at(&self, c: u32) -> Option<u32> {
+        let at = Thing::Spot(Spot::Global(c));
+        let said = self.facts.said_name(&at).is_some() || self.facts.about(&at).is_some();
+        said.then_some(c).or_else(|| Some(self.datum(c)?.0))
     }
 
     /// The datum that holds address `c`: where it starts, and its type.

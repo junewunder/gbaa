@@ -713,6 +713,7 @@ fn a_crate_compiles() {
     std::fs::create_dir_all(&dir).unwrap();
     let rustc = |args: &[&str], from: &Path| {
         let out = Command::new("rustc")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["--edition=2024", "-L"])
             .arg(&dir)
             .arg("--out-dir")
@@ -2345,6 +2346,7 @@ impl<T> std::ops::Index<Ptr<T>> for New {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("far.rs"), format!("// {it}{around}")).unwrap();
     let mut rustc = Command::new("rustc");
+    rustc.env("RUSTUP_AUTO_INSTALL", "0");
     rustc.args([
         "--edition=2024",
         "-Adropping_copy_types",
@@ -2622,8 +2624,18 @@ fn a_list_older_than_the_lifter_is_held_to_it() {
     // adds r0, #1; bx lr
     let g = game(&[0x3001, 0x4770], &[], "");
     let list = |ks: &[u32], print: &str| ks.iter().map(|&k| (k, print.to_string())).collect();
-    let of = |ks: &[u32]| still(&g, &list(ks, "unrun"), &Default::default());
+    let own = crate::forms::print_of(&g, AT | 1).unwrap();
+    let of = |ks: &[u32]| still(&g, &list(ks, &own), &Default::default());
     assert_eq!(of(&[AT]), (vec![AT | 1], vec![]));
+    // One that nobody ran has no print to hold it to, until someone does.
+    let unrun = list(&[AT], "unrun");
+    let (take, not) = still(&g, &unrun, &Default::default());
+    assert!(take.is_empty() && not[0].1 == "nobody ran its text");
+    let ran = crate::forms::Told {
+        text: Some([(AT, (own.clone(), "same 1".to_string()))].into()),
+        ..Default::default()
+    };
+    assert_eq!(still(&g, &unrun, &ran), (vec![AT | 1], vec![]));
     let gone = (AT + 0x100, "no function is there".to_string());
     assert_eq!(of(&[AT, AT + 0x100]), (vec![AT | 1], vec![gone]));
     // What is known by now and wasn't when the list was made.
@@ -2656,10 +2668,15 @@ fn what_lends_to_one_that_is_not_listed_stays() {
     let ks = vec![AT | 1, (AT + 20) | 1];
     assert!(ks.iter().all(|k| g.blocks.contains_key(k)));
     let line = |f: &crate::forms::Form| format!("{:#010x} A: {}\n", f.k & !1, crate::forms::how(f));
-    let all: Vec<String> = forms(&g, &ks, 20, &Default::default())
-        .iter()
-        .map(line)
-        .collect();
+    let ran = |k: &u32| {
+        let print = crate::forms::print_of(&g, *k).unwrap();
+        (k & !1, (print, "same 1".to_string()))
+    };
+    let told = crate::forms::Told {
+        text: Some(ks.iter().map(ran).collect()),
+        ..Default::default()
+    };
+    let all: Vec<String> = forms(&g, &ks, 20, &told).iter().map(line).collect();
     let of = |lines: &[String]| {
         let list = format!("facts: none\n{}", lines.concat());
         still(&g, &listed(&list).unwrap().1, &Default::default())
@@ -2879,4 +2896,125 @@ fn an_index_loaded_again_is_told() {
     let why = lift(&g, AT | 1).err().unwrap();
     let table = format!("jumps by the table at {:#010x}", at + 8);
     assert!(why.starts_with(&table), "{why}");
+}
+
+/// A variable that not every way sets: the code goes on with what its caller
+/// had in r4, which is nobody's, and whatever comes of it is no fault.
+#[test]
+fn a_variable_not_set_on_some_way_is_told() {
+    // push {r4, lr}; cmp r0, #0; beq 1f; movs r4, #1; 1: `then`;
+    // pop {r4}; pop {r1}; bx r1
+    let code = |then: &[u16]| {
+        let all = [
+            &[0xb510, 0x2800, 0xd000, 0x2401],
+            then,
+            &[0xbc10, 0xbc02, 0x4708],
+        ];
+        all.concat()
+    };
+    // r1 = 0x02000000
+    let base = [0x2102, 0x0609];
+    // [r1] = r4
+    let kept = [&base[..], &[0x600c]].concat();
+    // [r1, #8] = [r1, r4 & 3] & 1, a byte: two words out of four do the same.
+    let found = [0x2203, 0x4014, 0x5d08, 0x2201, 0x4010, 0x7208];
+    let found = [&base[..], &found].concat();
+    // r0 = [r1]; [r1] = r4 where r0 isn't 0: another r0 than where r4 is set.
+    let other = [&base[..], &[0x6808, 0x2800, 0xd000, 0x600c]].concat();
+    for (then, out) in [(kept, true), (found, true), (other, true)] {
+        let g = game(&code(&then), &[], "");
+        let said = all(&g, &[AT | 1], Level::Tree, 40);
+        let Said::AgreesIf(v) = &said[0].1 else {
+            panic!("{said:?}");
+        };
+        assert_eq!(v.trusts, ["0x080000d8-join-r4 is set wherever it is used"]);
+        assert_eq!(v.not_set.is_some_and(|n| n > 0), out, "{v:?}");
+        let t = text(&g, &lift(&g, AT | 1).unwrap()).text;
+        assert!(t.contains("= uninit();"), "{t}");
+        let all = crate::forms::forms(&g, &[AT | 1], 40, &Default::default());
+        let stays = all[0].stays.as_deref();
+        assert_eq!(stays, Some("uses what not every way sets"));
+    }
+    // [r1] = r4 where r0 isn't 0, as where r4 is set: no way leads from where
+    // it isn't to there. And the same by r3, which is 1 there, and else 0.
+    let set = code(&[&base[..], &[0x2800, 0xd000, 0x600c]].concat());
+    let by_flag = [
+        0xb510, 0x2300, 0x2800, 0xd001, 0x2401, 0x2301, 0x2102, 0x0609, 0x2b00, 0xd000, 0x600c,
+        0xbc10, 0xbc02, 0x4708,
+    ];
+    for code in [&set[..], &by_flag] {
+        let g = game(code, &[], "");
+        let said = all(&g, &[AT | 1], Level::Tree, 40);
+        assert!(matches!(said[0].1, Said::Agrees(_)), "{said:?}");
+        let all = crate::forms::forms(&g, &[AT | 1], 40, &Default::default());
+        assert_eq!(all[0].stays, None);
+    }
+    // push {r4, lr}; 1: cmp r1, r0; bne 2f; r4 = r1; 2: r1 -= 1; cmp r1, #0;
+    // bne 1b; r0 = r4; pop {r4}; pop {r1}; bx r1: set in a loop, or not.
+    let sought = [
+        0xb510, 0x4281, 0xd100, 0x1c0c, 0x3901, 0x2900, 0xd1f9, 0x1c20, 0xbc10, 0xbc02, 0x4708,
+    ];
+    let g = game(&sought, &[], "");
+    let t = text(&g, &lift(&g, AT | 1).unwrap()).text;
+    assert!(t.contains("= uninit();"), "{t}");
+    // r0 = r4; bx lr. And push {r4, lr}; 1: stm r1!, {r0}; r4 -= 1;
+    // cmp r4, #0; bne 1b; pop {r4}; pop {r0}; bx r0. Who reads r4 on every
+    // way was given it, and so was who counts it down.
+    let count = [
+        0xb510, 0xc101, 0x3c01, 0x2c00, 0xd1fb, 0xbc10, 0xbc01, 0x4700,
+    ];
+    for code in [&[0x1c20, 0x4770][..], &count] {
+        let g = game(code, &[], "");
+        let why = lift(&g, AT | 1).err().unwrap();
+        assert_eq!(why, "reads r4 as it came");
+    }
+}
+
+/// The short way to tell an address in memory says what the long one does,
+/// of whatever an address can be made of.
+#[test]
+fn an_address_is_judged_the_same_in_few_steps() {
+    use crate::inputs::Rng;
+    use crate::value::{Bin, Op, Where};
+    let g = crate::lift::tests::settled("");
+    let empty = crate::lift::values(&g, 0x0800_000d).unwrap();
+    let mut seen = std::collections::BTreeMap::new();
+    for seed in 0..3000 {
+        let (mut r, mut f) = (Rng(seed), empty.clone());
+        f.ops = [
+            0,
+            1,
+            0x40,
+            0x0200_0000,
+            0x0400_0000,
+            0x0800_1000,
+            0x0d00_0000,
+        ]
+        .map(Op::Const)
+        .into();
+        f.ops.extend([Op::Sp(-8), Op::Param(0), Op::Undef("")]);
+        for _ in 0..12 {
+            let n = f.ops.len();
+            let [a, b, c] = [(); 3].map(|()| r.below(n));
+            f.add(match r.below(8) {
+                0..3 => Op::Bin(Bin::Add, a, b),
+                3 => Op::Bin(Bin::Sub, a, b),
+                4 => Op::Copy(a),
+                5 => Op::Sel(c, a, b),
+                6 => Op::Bin(Bin::And, a, b),
+                // Some round a loop.
+                _ => Op::Phi(vec![(0, a), (1, r.below(n + 1))]),
+            });
+        }
+        for v in 0..f.ops.len() {
+            let all = f.in_memory(v, &|_, _| Where::Unknown);
+            let few = f.by_itself(v, 8);
+            assert!(few.is_none_or(|w| w == all), "{seed}: {few:?}, not {all:?}");
+            *seen.entry((few.is_some(), all)).or_insert(0) += 1;
+        }
+    }
+    assert!(
+        seen.len() == 6 && seen.values().all(|&n| n > 100),
+        "{seen:?}"
+    );
 }

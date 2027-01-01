@@ -14,6 +14,7 @@ const THEIRS: &[&str] = &[
     "Cargo.toml",
     // How it is compiled.
     "../../Cargo.toml",
+    "../../.cargo/config.toml",
     "../../Cargo.lock",
     "../armv4t/Cargo.toml",
     "../armv4t/src",

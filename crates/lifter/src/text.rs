@@ -215,6 +215,7 @@ pub fn run(dir: &Path, mut cargo: Command, profile: &str, a: &Asked) -> Result<(
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let target = dir.join("target");
     let built = (cargo.args(["build", "-q", "--profile", profile]))
+        .env("RUSTUP_AUTO_INSTALL", "0")
         .arg("--manifest-path")
         .arg(dir.join("run/Cargo.toml"))
         .arg("--target-dir")

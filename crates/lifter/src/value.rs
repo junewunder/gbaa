@@ -255,6 +255,18 @@ pub enum Where {
     Memory,
 }
 
+impl Where {
+    /// Of what is made from nothing else.
+    fn leaf(o: &Op) -> Where {
+        match o {
+            Op::Sp(_) => Where::Memory,
+            Op::Const(0) => Where::OrNone,
+            Op::Const(c) if matches!(c >> 24, 2 | 3 | 5..0xd) => Where::Memory,
+            _ => Where::Unknown,
+        }
+    }
+}
+
 /// A stack object that must stay addressable.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Obj {
@@ -314,6 +326,19 @@ pub enum Home {
     Stack(u32),
 }
 
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "0x{:08x}-", self.at)?;
+        if self.join {
+            f.write_str("join-")?;
+        }
+        match self.home {
+            Home::Reg(r) => write!(f, "r{r}"),
+            Home::Stack(o) => write!(f, "s{o}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Hash)]
 pub struct Fun {
     pub key: u32,
@@ -333,6 +358,10 @@ pub struct Fun {
     /// Given sizes of stack objects (by offset) that leave words out, and
     /// what the code shows instead.
     pub small: Vec<(i32, u32, u32)>,
+    /// The calls through a pointer that are taken not to pass the last of
+    /// what is in the registers, as only some ways set it, and how many that
+    /// would be with it.
+    pub cut: BTreeMap<u32, usize>,
     /// It counts on registers that C takes to be gone after a call: only
     /// code written by hand does.
     pub by_hand: bool,
@@ -707,7 +736,8 @@ impl Fun {
         let Op::Load(_, a) = self.ops[e] else {
             return false;
         };
-        self.io_load(e) || self.in_memory(a, &|_, _| Where::Unknown) == Where::Unknown
+        let all = || self.in_memory(a, &|_, _| Where::Unknown);
+        self.io_load(e) || self.by_itself(a, 8).unwrap_or_else(all) == Where::Unknown
     }
 
     /// Whether `a` is surely an address in RAM or the cartridge; `too`: what
@@ -742,9 +772,6 @@ impl Fun {
                 };
                 let now = match &self.ops[v] {
                     _ if known[&v] > Where::Unknown => known[&v],
-                    Op::Sp(_) => Where::Memory,
-                    Op::Const(0) => Where::OrNone,
-                    Op::Const(c) if matches!(c >> 24, 2 | 3 | 5..0xd) => Where::Memory,
                     Op::Bin(Bin::Add, a, b) => by(*a, *b).max(by(*b, *a)),
                     Op::Bin(Bin::Sub, a, b) => by(*a, *b),
                     Op::Copy(a) => is[a],
@@ -753,7 +780,7 @@ impl Fun {
                         let all = from.iter().map(|x| is[&x.1]);
                         all.min().unwrap_or(Where::Unknown)
                     }
-                    _ => Where::Unknown,
+                    o => Where::leaf(o),
                 };
                 again |= is.insert(v, now) != Some(now);
             }
@@ -761,6 +788,28 @@ impl Fun {
                 return is[&a];
             }
         }
+    }
+
+    /// What [`Fun::in_memory`] says of `a` where nothing else is known, if it
+    /// is made in few steps and by no loop: asked of every load after every
+    /// rule.
+    pub(crate) fn by_itself(&self, a: V, left: u8) -> Option<Where> {
+        let left = left.checked_sub(1)?;
+        let is = |v: V| self.by_itself(v, left);
+        let by = |p: V, n: V| {
+            Some(match is(p)? {
+                Where::OrNone if self.konst(n).is_none() => Where::Unknown,
+                p => p,
+            })
+        };
+        Some(match &self.ops[a] {
+            Op::Phi(_) => return None,
+            Op::Bin(Bin::Add, a, b) => by(*a, *b)?.max(by(*b, *a)?),
+            Op::Bin(Bin::Sub, a, b) => by(*a, *b)?,
+            Op::Copy(a) => is(*a)?,
+            Op::Sel(_, a, b) => is(*a)?.min(is(*b)?),
+            o => Where::leaf(o),
+        })
     }
 
     /// The table in the cartridge that the word `v` is loaded from by an

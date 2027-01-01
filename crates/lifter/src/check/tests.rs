@@ -1545,7 +1545,8 @@ fn what_is_left_out_is_told() {
     ]));
     // g(p): p[0] = p[1] = 7
     let (g, k) = cartridge(&[main(), f, code(&[0x2107, 0x6001, 0x6041, 0x4770])]);
-    let Said::Agrees(v) = said(&g, k[1]) else {
+    // An index below the local gets at what was on the stack before.
+    let (Said::Agrees(v) | Said::AgreesIf(v)) = said(&g, k[1]) else {
         panic!("{}", line(&g, k[1]))
     };
     let n: usize = v.skips.values().sum();
@@ -2018,7 +2019,14 @@ fn a_load_moved_is_told_from_the_tree() {
             _ => None,
         })
     }
-    let read = |s: &S| matches!(s, S::Let(_, x) | S::Set(_, x) if matches!(x.k, K::Read(_)));
+    let read = |s: &S| {
+        let mut any = false;
+        let mut is = |x: &X| any |= matches!(x.k, K::Read(_));
+        if let S::Let(_, x) | S::Set(_, x) = s {
+            crate::prog::walk(x, &mut is);
+        }
+        any
+    };
     let mut twice = l2.tree.clone();
     let a = round(&mut twice.body).unwrap();
     let at = a.iter().position(read).unwrap();
@@ -2028,6 +2036,33 @@ fn a_load_moved_is_told_from_the_tree() {
     gone.body.remove(at.unwrap());
     for p in [&twice, &gone] {
         let m = crate::order::Order::of(&g2, l2.values).moved(p);
+        assert!(m.loads && !m.calls && !m.past, "{m:?} {:?}", p.body);
+    }
+    // Once more in front of its loop, which makes one more than the code has.
+    let mut before = l2.tree.clone();
+    let one = round(&mut before.body).unwrap();
+    let one = one[one.iter().position(read).unwrap()].clone();
+    let at = before
+        .body
+        .iter()
+        .position(|s| round(&mut [s.clone()]).is_some());
+    before.body.insert(at.unwrap(), one.clone());
+    // f(p, n): the same loop, then m: sub r2, #1; cmp r2, #0; bne m; bx lr
+    let f = code(&[
+        0x2303, 0x061b, 0x7802, 0x701a, 0x3901, 0x2900, 0xd1fa, 0x3a01, 0x2a00, 0xd1fc, 0x4770,
+    ]);
+    let (g3, k) = cartridge(&[vec![H(0xb500), H(0x6800), Bl(1), H(0xe7fe)], f]);
+    let l3 = crate::lift::lift(&g3, k[1]).unwrap();
+    assert!(!l3.tree.moved.any());
+    // What is loaded in one loop, in each round of the next.
+    let mut next = l3.tree.clone();
+    let one = round(&mut next.body).unwrap();
+    let one = one[one.iter().position(read).unwrap()].clone();
+    let last = next.body.iter_mut().rev();
+    let mut last = last.filter_map(|s| round(std::slice::from_mut(s)));
+    last.next().unwrap().insert(0, one);
+    for (g, l, p) in [(&g2, &l2, &before), (&g3, &l3, &next)] {
+        let m = crate::order::Order::of(g, l.values).moved(p);
         assert!(m.loads && !m.calls && !m.past, "{m:?} {:?}", p.body);
     }
     let p = Prog {
@@ -2048,6 +2083,112 @@ fn a_load_moved_is_told_from_the_tree() {
     assert_eq!(v.wrong, None);
     assert_eq!(v.trusts, ["no pointer it loads through is to a device"]);
     assert!(!v.sure);
+}
+
+/// What a call leaves in r2 is as little a variable's as what its caller had
+/// in r4: who stores it where nothing set it only agrees if that never is, and
+/// is not fit for a build.
+#[test]
+fn what_a_call_left_on_some_way_is_told() {
+    // f(a): push {r4, lr}; r4 = r0; h(); if r4 isn't 0, r2 = 1;
+    // [0x03000000] = r2; pop {r4}; pop {r0}; bx r0
+    let mut f = vec![H(0xb510), H(0x1c04), Bl(2)];
+    let then = [
+        0x2c00, 0xd000, 0x2201, 0x2303, 0x061b, 0x601a, 0xbc10, 0xbc01, 0x4700,
+    ];
+    f.extend(code(&then));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4770])]);
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("a plain yes, or no");
+    };
+    assert_eq!(v.trusts.len(), 1, "{v:?}");
+    let at = (k[1] & !1) + 14;
+    assert_eq!(
+        v.trusts[0],
+        format!("0x{at:08x}-join-r2 is set wherever it is used")
+    );
+    assert!(v.not_set.is_some_and(|n| n > 0), "{v:?}");
+    let all = crate::forms::forms(&g, &[k[1]], 24, &Default::default());
+    let stays = all[0].stays.as_deref();
+    assert_eq!(stays, Some("uses what not every way sets"));
+    // f(a, b, c): push {lr}; if b isn't 0, h(); [0x03000000] = r2: c, or what
+    // h left. The print doesn't say that it is c there.
+    let mut f = vec![H(0xb500), H(0x2900), H(0xd001), Bl(2)];
+    f.extend(code(&[0x2303, 0x061b, 0x601a, 0xbc01, 0x4700]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4770])]);
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("a plain yes, or no");
+    };
+    assert!(v.not_set.is_some_and(|n| n > 0), "{v:?}");
+    let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    assert!(t.contains("uninit()"), "{t}");
+}
+
+/// A register that only some ways set, last before a call through a pointer,
+/// may be an argument: only who knows how many that passes knows.
+#[test]
+fn an_argument_set_on_some_ways_is_told() {
+    // f(a): push {r4, r5, lr}; r4 = r0; h(); r5 = [0x02000000]; if r4 isn't
+    // 0, r1 = 7; r0 = 1; lr = pc + 1 or so; r5(..); pop {r4, r5}; pop {r0};
+    // bx r0. And v: bx r5.
+    let mut f = vec![H(0xb530), H(0x1c04), Bl(2)];
+    f.extend(code(&[
+        0x2502, 0x062d, 0x682d, 0x2c00, 0xd000, 0x2107, 0x2001,
+    ]));
+    f.push(Bl(3));
+    f.extend(code(&[0xbc30, 0xbc01, 0x4700]));
+    let all = [main(), f, code(&[0x4770]), code(&[0x4728])];
+    let at = |k: &[u32]| (k[1] & !1) + 22;
+    let passes = |n: usize, by: &str| {
+        let (n, by) = (n, by.to_string());
+        move |k: &[u32]| {
+            format!(
+                "[function.0x{:08x}]\ncall.0x{:08x}.passes = {{ is = {n}, by = \"{by}\" }}\n",
+                k[1] & !1,
+                at(k)
+            )
+        }
+    };
+    let (g, k) = told(&all, |_| String::new());
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("a plain yes, or no");
+    };
+    let what = format!("call.0x{:08x} passes no more than 1", at(&k));
+    assert_eq!((v.trusts, v.sure), (vec![what], false));
+    let (g, k) = told(&all, passes(1, "person"));
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("a plain yes, or no");
+    };
+    let what = format!("call.0x{:08x} passes 1", at(&k));
+    assert_eq!((v.trusts, v.sure), (vec![what], true));
+    // It is passed where someone says so.
+    let (g, k) = told(&all, passes(2, "person"));
+    let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    assert!(t.contains("&[1, v"), "{t}");
+}
+
+/// What is in an array on the stack that not every way fills gets out too,
+/// and no variable says so.
+#[test]
+fn what_was_on_the_stack_before_is_told() {
+    // f(a): push {lr}; sub sp, #8; if a isn't 0, [sp] = a; r0 = sp; h(r0);
+    // r0 = [sp]; [0x03000000] = r0; add sp, #8; pop {r0}; bx r0.
+    // h(p): r1 = [p, #4]; [p, #4] = r1; bx lr
+    let mut f = vec![H(0xb500), H(0xb082), H(0x2800), H(0xd000), H(0x9000)];
+    f.extend([H(0x4668), Bl(2)]);
+    f.extend(code(&[
+        0x9800, 0x2303, 0x061b, 0x6018, 0xb002, 0xbc01, 0x4700,
+    ]));
+    let h = code(&[0x2105, 0x6041, 0x4770]);
+    let (g, k) = cartridge(&[main(), f, h]);
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("a plain yes, or no: {:?}", said(&g, k[1]));
+    };
+    assert_eq!(v.trusts, ["nothing goes by what was on the stack before"]);
+    assert!(v.not_set.is_some_and(|n| n > 0) && !v.sure, "{v:?}");
+    let all = crate::forms::forms(&g, &[k[1]], 24, &Default::default());
+    let stays = all[0].stays.as_deref();
+    assert_eq!(stays, Some("uses what not every way sets"));
 }
 
 /// A tree that loads more at once than the code does rests on that being
@@ -2113,4 +2254,73 @@ fn what_only_stops_is_not_checked() {
     let (g, k) = cartridge(&[main(), calls, code(&[0x4770])]);
     let line = said(&g, k[1]).line(&|_| String::new());
     assert!(line.starts_with("agrees where it ran: "), "{line}");
+}
+
+/// What a loop did last may be done once more right after it, or not at all:
+/// either may come after the other in the code too, but not as often.
+#[test]
+fn a_load_made_again_after_its_loop_is_told() {
+    // f(p, q): l: ldrb r2, [r0]; cmp r2, #0; beq end; ldrb r3, [r1];
+    // adds r0, #1; cmp r3, #0; bne l; end: bx lr
+    let f = code(&[
+        0x7802, 0x2a00, 0xd003, 0x780b, 0x3001, 0x2b00, 0xd1f8, 0x4770,
+    ]);
+    let (g, k) = cartridge(&[vec![H(0xb500), H(0x6800), Bl(1), H(0xe7fe)], f]);
+    let l = crate::lift::lift(&g, k[1]).unwrap();
+    let [S::While(at, c, a), S::Return(None)] = &l.tree.body[..] else {
+        panic!("{:?}", l.tree.body)
+    };
+    let K::And(one, two) = &c.k else {
+        panic!("{c:?}")
+    };
+    let made = |again: bool| {
+        let asks = |no| S::If((**two).clone(), vec![], no);
+        let mut round = vec![asks(vec![S::Break(9)])];
+        round.extend(a.clone());
+        let n = X {
+            k: K::Var(1),
+            t: T::U32,
+        };
+        let more = if again { vec![asks(vec![])] } else { vec![] };
+        let all = vec![
+            S::While(*at, (**one).clone(), round),
+            S::If(n, more, vec![]),
+        ];
+        let mut p = l.tree.clone();
+        p.body = vec![S::Block(9, all), S::Return(None)];
+        p
+    };
+    let order = crate::order::Order::of(&g, l.values);
+    assert!(!order.moved(&made(false)).any());
+    assert!(order.moved(&made(true)).loads);
+}
+
+/// A call that a way out of a loop makes before it returns isn't made before
+/// the same call after that loop.
+#[test]
+fn a_call_on_each_way_out_is_made_once() {
+    // f(p, n): push {lr}; l: ldrb r2, [r0]; adds r0, #1; cmp r2, #0; beq end;
+    // subs r1, #1; bne l; movs r2, #1; end: h(r2); pop {r1}; bx r1
+    let mut f = code(&[
+        0xb500, 0x7802, 0x3001, 0x2a00, 0xd002, 0x3901, 0xd1f9, 0x2201, 0x1c10,
+    ]);
+    f.extend([Bl(2), H(0xbc02), H(0x4708)]);
+    // h(n): [0x03000000] = n
+    let h = code(&[0x2103, 0x0609, 0x6008, 0x4770]);
+    let (g, k) = cartridge(&[vec![H(0xb500), H(0x6800), Bl(1), H(0xe7fe)], f, h]);
+    let l = crate::lift::lift(&g, k[1]).unwrap();
+    let mut p = l.tree.clone();
+    let [S::Loop(at, a)] = &mut p.body[..] else {
+        panic!("{:?}", p.body)
+    };
+    let (at, last) = (*at, a.split_off(a.len() - 2));
+    assert!(matches!(last[..], [S::Do(_), S::Return(_)]), "{last:?}");
+    let n = X {
+        k: K::Var(1),
+        t: T::U32,
+    };
+    a.push(S::If(n, last.clone(), vec![S::Break(at)]));
+    p.body.extend(last);
+    let order = crate::order::Order::of(&g, l.values);
+    assert!(!order.moved(&p).any(), "{:?}", p.body);
 }

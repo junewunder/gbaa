@@ -2,10 +2,9 @@
 //! has its address taken stays, as an object of its own.
 
 use crate::build::Joins;
-use crate::facts::Home;
 use crate::game::Game;
 use crate::simp::Rules;
-use crate::value::{Bin, Fun, Obj, Op, Term, To, V, W};
+use crate::value::{Bin, Fun, Home, Obj, Op, Term, To, V, W};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many words above its entry sp a function reads.
@@ -789,7 +788,7 @@ fn objects(
             indexed(f, o, n);
         }
     }
-    trailing(f);
+    trailing(w, f);
     rules.run(f);
     // Leaving: to the caller, with its registers as they came.
     for b in f.live_blocks().collect::<Vec<_>>() {
@@ -815,8 +814,66 @@ fn objects(
         }
         f.blocks[b].term = Term::Ret(regs[..f.sig.ret as usize].to_vec());
     }
+    nobodys(f);
     rules.run(f);
     Ok(())
+}
+
+/// What a variable has that not every way sets: in the code, what its caller
+/// had in the register.
+pub const NOT_SET: &str = "a variable not set on some way";
+
+/// Has r4-r11 as they came be nothing where only joins have them, each with
+/// what another way sets by itself: a variable that not every way sets. What
+/// else the register goes round a loop as is made of what it came as, which a
+/// caller gave.
+fn nobodys(f: &mut Fun) {
+    let live = f.live();
+    let mut read: BTreeSet<V> = BTreeSet::new();
+    for v in (0..f.ops.len()).filter(|&v| live[v]) {
+        match &f.ops[v] {
+            Op::Phi(a) => {
+                // All the joins it goes through, and what they are of.
+                let (mut joins, mut of) = (vec![v], BTreeSet::new());
+                let mut i = 0;
+                while let Some(&j) = joins.get(i) {
+                    i += 1;
+                    for x in f.ops[j].uses() {
+                        match f.ops[x] {
+                            Op::Phi(_) if joins.contains(&x) => {}
+                            Op::Phi(_) => joins.push(x),
+                            Op::Entry(_) => {}
+                            _ => _ = of.insert(x),
+                        }
+                    }
+                }
+                if of.iter().all(|&x| made_of(f, x, &joins)) {
+                    read.extend(a.iter().map(|x| x.1));
+                }
+            }
+            op => read.extend(op.uses()),
+        }
+    }
+    read.extend(f.live_blocks().flat_map(|b| f.blocks[b].term.uses()));
+    let gone = |v: V| matches!(f.ops[v], Op::Entry(4..=11)) && !read.contains(&v);
+    let gone: Vec<V> = (0..f.ops.len()).filter(|&v| gone(v)).collect();
+    for v in gone {
+        f.ops[v] = Op::Undef(NOT_SET);
+    }
+}
+
+/// Whether `x` is worked out from one of `all`.
+fn made_of(f: &Fun, x: V, all: &[V]) -> bool {
+    let (mut todo, mut seen) = (vec![x], BTreeSet::new());
+    while let Some(x) = todo.pop() {
+        if all.contains(&x) {
+            return true;
+        }
+        if seen.insert(x) {
+            todo.extend(f.ops[x].uses());
+        }
+    }
+    false
 }
 
 /// Has what adds an index to stack address `o` add it to local `n`, above it.
@@ -921,30 +978,37 @@ pub fn unset(f: &Fun) -> Vec<bool> {
 /// Drop a call's last arguments where nothing set them: the callee has a
 /// form that takes fewer (C's `GetMonData2` and `GetMonData3` at one
 /// address), or takes them from a pointer's type nobody knows.
-fn trailing(f: &mut Fun) {
+///
+/// Through a pointer, a register only some ways set is most often nobody's
+/// argument either, and had what it has for something else. But nothing shows
+/// that: unless someone says how many that call passes, what is dropped is
+/// noted in [`Fun::cut`].
+fn trailing(w: &Game, f: &mut Fun) {
     let undef: Vec<bool> = f.ops.iter().map(|o| matches!(o, Op::Undef(_))).collect();
     let via_phi = unset(f);
-    for op in &mut f.ops {
-        if let Op::Call(to, args) = op {
-            // Through a pointer, a register only some paths set is nobody's
-            // argument.
-            let gone = if matches!(to, To::Ptr(_)) {
-                &via_phi
-            } else {
-                &undef
-            };
-            while args.last().is_some_and(|&a| gone[a]) {
-                args.pop();
-            }
-            // Arguments fill r0-r3 from the first on, and only a pair of
-            // words may leave r1 out: past a register nothing set is what
-            // the function itself had there, such as the callee's address.
-            if let To::Ptr(p) = to
-                && let Some(gap) = args.iter().take(4).position(|&a| undef[a])
-                && !(gap == 1 && args.len() >= 4 && !undef[args[2]] && args[3] != *p)
-            {
-                args.truncate(gap);
-            }
+    for v in 0..f.ops.len() {
+        let Op::Call(to, args) = &mut f.ops[v] else {
+            continue;
+        };
+        let set = |args: &[V], gone: &[bool]| {
+            let last = args.iter().rposition(|&a| !gone[a]);
+            last.map_or(0, |n| n + 1)
+        };
+        args.truncate(set(args, &undef));
+        let To::Ptr(p) = to else { continue };
+        // Arguments fill r0-r3 from the first on, and only a pair of
+        // words may leave r1 out: past a register nothing set is what
+        // the function itself had there, such as the callee's address.
+        if let Some(gap) = args.iter().take(4).position(|&a| undef[a])
+            && !(gap == 1 && args.len() >= 4 && !undef[args[2]] && args[3] != *p)
+        {
+            args.truncate(gap);
+        }
+        let (all, sure) = (args.len(), set(args, &via_phi));
+        let Some(&at) = f.at.get(&v) else { continue };
+        args.truncate(sure.max(w.facts.passes(at).unwrap_or(0)));
+        if args.len() < all {
+            f.cut.insert(at, all);
         }
     }
 }
@@ -983,11 +1047,11 @@ pub fn missing(w: &Game, f: &Fun) -> Option<String> {
         match &f.ops[v] {
             // What its callee never looks at may be anything.
             Op::Call(To::Fn(k), args) => {
-                let reads = |i: usize| {
-                    let s = w.sigs.get(k).and_then(|s| s.params.get(i));
-                    s.is_none_or(|p| p.read())
-                };
-                for (i, &u) in args.iter().enumerate().filter(|a| reads(a.0)) {
+                for (i, &u) in args
+                    .iter()
+                    .enumerate()
+                    .filter(|a| crate::unset::looks(w, *k, a.0))
+                {
                     if let Op::Undef(w) = f.ops[u] {
                         return Some(format!("passes argument {i} that nothing defines: {w}"));
                     }

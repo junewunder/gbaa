@@ -179,8 +179,8 @@ impl Builder<'_> {
                     .ok_or_else(|| format!("calls {k:#x}, no function"))?;
                 (s.params.len(), s.ret)
             }
-            // What a pointer call passes is worked out later
-            // (`frame::pointer_calls`): all four until then.
+            // What a pointer call passes is worked out once the stack is
+            // (`frame::trailing`): all four until then.
             To::Ptr(_) => (4, 1),
             To::Wait(..) => unreachable!("a wait is made where its branch is"),
             To::Swi(n) => {
@@ -639,6 +639,7 @@ pub fn build(w: &Game, key: u32, by_hand: bool) -> Result<Fun, String> {
         origin: BTreeMap::new(),
         fired: BTreeMap::new(),
         small: vec![],
+        cut: BTreeMap::new(),
         by_hand,
         assumed: Default::default(),
     };

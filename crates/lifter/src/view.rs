@@ -197,6 +197,11 @@ pub struct View {
     pub arm: Code,
     /// Which of its values nothing may have set.
     pub unset: Vec<bool>,
+    /// The variables that may be read where nothing set them.
+    pub not_set: BTreeSet<String>,
+    /// How many arguments its calls through a pointer pass, where there may be
+    /// more; each with whether the decompilation or a person says so.
+    pub cut: Vec<(bool, String)>,
     /// The stretches of its frame its callees can get at, if all are known.
     pub lent: Option<Vec<Range<i32>>>,
     /// Its own, and of each it calls by name.

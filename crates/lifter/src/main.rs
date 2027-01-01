@@ -60,8 +60,8 @@
 //! today's (`gbaa-lift --replace DIR/standins.toml`) needs to call them
 //! (`bridge.rs`; `scripts/lift`). It checks them again, and says which of the
 //! list no longer pass and why, also those whose print is another than the
-//! one that was run: those stay in today's form. `--holes` is as
-//! for `forms`. The facts are those in `facts/` beside the list, if nothing
+//! one that was run, or that nobody ran: those stay in today's form. `--holes`
+//! is as for `forms`. The facts are those in `facts/` beside the list, if nothing
 //! else is said; a list made without any is refused where there are some, and
 //! the other way round.
 //!

@@ -4,6 +4,7 @@
 //! ([`Roles`]), and a word found missing on the way is put in the input
 //! ([`Learned`]).
 
+use crate::check::JUNK;
 use crate::mem::{Mem, stack};
 use crate::value::{Bin, Fun, Op, To, V, W};
 use crate::view::{Typed, View, World};
@@ -199,6 +200,17 @@ impl Roles {
 /// How many calls a run makes at most.
 pub const CALLS: usize = 300;
 
+/// Which word is where nothing has set one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Junk {
+    /// Any.
+    Drawn,
+    /// Every bit of that the other way.
+    Turned,
+    /// In a register, what a variable of ours has that nothing set.
+    Ours,
+}
+
 /// What a run starts from, and what its calls do.
 #[derive(Clone)]
 pub struct Input {
@@ -208,8 +220,9 @@ pub struct Input {
     pub seed: u64,
     /// What is in registers and stack words nothing has set.
     pub junk: u64,
-    /// Every bit of that the other way: what comes out otherwise goes by it.
-    pub turned: bool,
+    /// Another word in place of each of them: what comes out otherwise goes
+    /// by it.
+    pub junk_is: Junk,
     /// Not 0: what [`Mem::fresh`] is.
     pub fresh: u64,
     /// The code stays in a loop that does nothing more.
@@ -234,9 +247,24 @@ pub struct Input {
 }
 
 impl Input {
-    /// The next word that nothing has set.
+    /// The next word for a register that nothing has set.
     pub fn unset(&self, r: &mut Rng) -> u32 {
-        r.word() ^ if self.turned { !0 } else { 0 }
+        match self.junk_is {
+            Junk::Ours => {
+                r.word();
+                JUNK
+            }
+            _ => self.unset_stack(r),
+        }
+    }
+
+    /// The next one for the stack, where ours has what the code has.
+    pub fn unset_stack(&self, r: &mut Rng) -> u32 {
+        let x = r.word();
+        match self.junk_is {
+            Junk::Turned => !x,
+            Junk::Drawn | Junk::Ours => x,
+        }
     }
 }
 
@@ -490,7 +518,7 @@ impl<'a> Maker<'a> {
             pokes,
             seed,
             junk: (r.word() as u64) << 32 | r.word() as u64,
-            turned: false,
+            junk_is: Junk::Drawn,
             fresh: 0,
             stays: false,
             unsaid: 0,
