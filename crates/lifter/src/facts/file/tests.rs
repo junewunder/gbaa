@@ -134,6 +134,21 @@ field.0.type = { is = "struct C", by = "person" }"#]);
 }
 
 #[test]
+fn a_union_is_as_long_as_its_longest() {
+    let (map, f, wrong) = read(&[r#"[union.U]
+size = { is = 4, by = "person" }
+member.a.type = { is = "u32[4]", by = "person" }
+member.b.type = { is = "u32", by = "person" }"#]);
+    let of = |m: &str| f.ty(&Spot::Member("union U".into(), m.into()));
+    assert_eq!(
+        wrong,
+        ["union U member.a: 0x10 bytes, more than the union's 0x4"]
+    );
+    assert!(of("a").is_none() && of("b").is_some());
+    assert_eq!(map.typed.size(&Ty::Named("union U".into())), 4);
+}
+
+#[test]
 fn a_name_rust_cannot_take_is_an_error_and_unknown_settles_it() {
     let (_, mut f, wrong) = read(&[r#"[function.0x08000008]
 name = { is = "unknown", by = "agents", sure = 90, why = "w" }

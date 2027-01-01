@@ -18,6 +18,9 @@ pub const UNPASSED: &str = "a register its prototype doesn't pass";
 /// none. [`Fun::at`] has the function called.
 pub const MUTE: &str = "what a call gives that is said to give nothing";
 
+/// What nothing defines where a register is used that C takes to be gone.
+pub const GONE: &str = "left by a call";
+
 /// A variable while building: r0-r14, then N, Z, C, V; or a stack slot.
 pub type Var = i32;
 const FLAGS: Var = 16;
@@ -217,9 +220,16 @@ impl Builder<'_> {
             To::Fn(k) => self.w.returns(k).map(|_| k),
             _ => None,
         };
+        let (kept, result) = match to {
+            To::Fn(k) if self.f.by_hand => (self.w.kept(k), self.w.result(k)),
+            To::Fn(k) => (vec![], self.w.result(k)),
+            _ => (vec![], 0),
+        };
         let c = self.eff(b, at, Op::Call(to, args));
-        let gone = self.f.add(Op::Undef("left by a call"));
-        if ret >= 1 {
+        let gone = self.f.add(Op::Undef(GONE));
+        if ret >= 1 && result > 0 {
+            // Another than r0, which is as it was.
+        } else if ret >= 1 {
             let home = Home::Reg(0);
             let o = Origin {
                 at,
@@ -232,7 +242,7 @@ impl Builder<'_> {
             let gone = self.f.add(Op::Undef(MUTE));
             self.f.at.insert(gone, k);
             self.j.write(b, 0, gone);
-        } else {
+        } else if !kept.contains(&0) {
             self.j.write(b, 0, gone);
         }
         let hi = if ret == 2 {
@@ -240,12 +250,19 @@ impl Builder<'_> {
         } else {
             gone
         };
-        self.j.write(b, 1, hi);
+        if ret == 2 || !kept.contains(&1) {
+            self.j.write(b, 1, hi);
+        }
         for r in [2, 3, 12, 14, FLAGS, FLAGS + 1, FLAGS + 2, FLAGS + 3] {
             if swi && (r == 2 || r == 12 || r == 14) {
                 continue;
             }
-            self.j.write(b, r, gone);
+            if !kept.contains(&(r as usize)) {
+                self.j.write(b, r, gone);
+            }
+        }
+        if ret >= 1 && result > 0 {
+            self.j.write(b, result as Var, c);
         }
         Ok(())
     }
@@ -298,7 +315,8 @@ impl Builder<'_> {
         self.leave_to(b, lr);
     }
     fn leave_to(&mut self, b: usize, to: V) {
-        let regs = [0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 13]
+        let first = self.w.result(self.f.key) as Var;
+        let regs = [first, 1, 4, 5, 6, 7, 8, 9, 10, 11, 13]
             .iter()
             .map(|&r| self.reg(b, r))
             .collect();
@@ -606,8 +624,9 @@ impl Swi for codegen::func::Ctx<'_> {
     }
 }
 
-/// The function at `key` as SSA, its stack still memory.
-pub fn build(w: &Game, key: u32) -> Result<Fun, String> {
+/// The function at `key` as SSA, its stack still memory. `by_hand`: see
+/// [`Fun::by_hand`].
+pub fn build(w: &Game, key: u32, by_hand: bool) -> Result<Fun, String> {
     let func = w.blocks.get(&key).ok_or("no such function")?;
     let f = Fun {
         key,
@@ -620,6 +639,7 @@ pub fn build(w: &Game, key: u32) -> Result<Fun, String> {
         origin: BTreeMap::new(),
         fired: BTreeMap::new(),
         small: vec![],
+        by_hand,
         assumed: Default::default(),
     };
     let mut b = Builder {

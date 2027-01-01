@@ -2,9 +2,9 @@
 //! tree, made from the value level. Everything the printer needs is decided
 //! here; the tree can be run, so it is checked before any Rust exists.
 
-use crate::facts::{Origin, Spot, Thing, Type};
+use crate::facts::{By, Origin, Spot, Thing, Type};
 use crate::game::Game;
-use crate::order::Order;
+use crate::order::{Asks, Moved, Order};
 use crate::shape::either_first;
 use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W, Wait};
 use codegen::types::Ty;
@@ -204,9 +204,9 @@ pub struct Prog {
     pub ret: Option<T>,
     pub body: Vec<S>,
     pub nparams: usize,
-    /// It calls, or loads through some pointer, in another order than the
-    /// code, or not as often, for all that is known ([`crate::order`]).
-    pub moved: bool,
+    /// What it does in another order than the code, or not as often, for all
+    /// that is known.
+    pub moved: Moved,
 }
 
 /// An address in parts: what it starts from, a constant, and scaled values.
@@ -438,20 +438,71 @@ impl<'a> Maker<'a> {
         self.made.borrow_mut().clear();
     }
 
-    /// Whether `a` is surely an address in RAM or the cartridge: by how it is
-    /// made, or as part of a struct that a pointer is said to be to.
-    fn in_memory(&self, a: V) -> bool {
-        let handed = |p: V| matches!(self.f.ops[p], Op::Param(n) if self.w.devices.params.contains_key(&(self.f.key, n)));
-        let to_struct = |p: V| matches!(self.points(p), Some(Ty::Named(_)));
-        self.w.memory.has(self.f, a)
-            || (self.sum(a).terms.iter()).any(|&(p, k)| k == 1 && to_struct(p) && !handed(p))
+    /// Whether a device may see the load `e`, for all that is known. What is
+    /// part of a struct that a pointer is said to be to is in memory if that
+    /// is right, where no device's address is known to get there.
+    pub fn asks(&self, e: V) -> Asks {
+        let Op::Load(_, a) = self.f.ops[e] else {
+            return Asks::No;
+        };
+        if self.f.io_load(e) {
+            return Asks::Yes;
+        }
+        if self.w.memory.has(self.f, a) {
+            return Asks::No;
+        }
+        let of = self.sum(a).terms.into_iter().filter(|t| t.1 == 1);
+        let to_struct = |p: &V| matches!(self.points(*p), Some(Ty::Named(_)));
+        match of.map(|t| t.0).find(to_struct) {
+            Some(p) if self.w.devices.of_value(self.f, p).is_empty() => {
+                let mut by = BTreeSet::new();
+                self.said(p, &mut by, &mut BTreeSet::new());
+                // A guess at a type is none that nothing moves for.
+                match by.iter().all(|s| self.w.who(s) >= By::Decompilation) {
+                    true => Asks::Unless(by),
+                    false => Asks::Yes,
+                }
+            }
+            _ => Asks::Yes,
+        }
     }
 
-    /// Whether a device may see the load `e`, for all that is known.
-    pub fn asks(&self, e: V) -> bool {
-        match self.f.ops[e] {
-            Op::Load(_, a) => self.f.io_load(e) || !self.in_memory(a),
-            _ => false,
+    /// What says what `v` points at.
+    fn said(&self, v: V, by: &mut BTreeSet<Spot>, seen: &mut BTreeSet<V>) {
+        let me = self.f.key & !1;
+        if !seen.insert(v) || self.points(v).is_none() {
+            return;
+        }
+        if self.given.contains_key(&v) {
+            let locals = self.w.facts.locals(me).map(|l| l.0);
+            let known: BTreeSet<Origin> = locals.collect();
+            let here = self.f.known().into_iter().filter(|(_, vs)| vs.contains(&v));
+            by.extend(here.filter_map(|(o, _)| known.contains(&o).then_some(Spot::Local(me, o))));
+            return;
+        }
+        match &self.f.ops[v] {
+            Op::Param(n) => _ = by.insert(Spot::Param(me, *n)),
+            Op::Call(To::Fn(k), args) => {
+                let case = |(i, &a): (usize, &V)| Some(Spot::Case(*k & !1, i, self.f.konst(a)?));
+                let mut cases = args.iter().enumerate().filter_map(case);
+                let case = cases.find(|s| self.w.ty(s.clone()).is_some());
+                by.insert(case.unwrap_or(Spot::Returns(*k & !1)));
+            }
+            Op::Load(W::W, a) => {
+                if let Some(c) = self.f.konst(*a)
+                    && let Some((at, _)) = self.w.datum(c)
+                {
+                    by.insert(Spot::Global(at));
+                } else if let Some((s, o)) = self.field_of(*a) {
+                    by.insert(Spot::Field(s, o));
+                } else {
+                    (self.sum(*a).terms.iter()).for_each(|t| self.said(t.0, by, seen));
+                }
+            }
+            op @ (Op::Phi(_) | Op::Sel(..) | Op::Bin(Bin::Add, ..)) => {
+                op.uses().into_iter().for_each(|u| self.said(u, by, seen))
+            }
+            _ => {}
         }
     }
 
@@ -1846,11 +1897,9 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
     let mut apart = BTreeSet::new();
     loop {
         let mut p = written(w, f, &code, &apart)?;
-        let Some(late) = code.moved(&p, &apart) else {
-            return Ok(p);
-        };
+        let late = code.late(&p, &apart).unwrap_or_default();
         if late.is_empty() {
-            p.moved = true;
+            p.moved = code.moved(&p);
             return Ok(p);
         }
         apart.extend(late);
@@ -1884,7 +1933,7 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
         frame: f.frame.unwrap_or(0),
         ret: (f.sig.ret > 0).then(|| m.ret_t(f.key)),
         nparams: f.sig.params.len(),
-        moved: false,
+        moved: Moved::default(),
         vars: std::mem::take(&mut m.vars),
         body,
     };
@@ -1913,6 +1962,21 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
     Ok(p)
 }
 
+/// Whether `v` is used as an address may be, and not only for its bits.
+fn followed(f: &Fun, v: V) -> bool {
+    let live = f.live();
+    let ends = f.live_blocks().flat_map(|b| f.blocks[b].term.uses());
+    let by = |o: &Op| {
+        let on = matches!(o, Op::Bin(Bin::Add | Bin::Sub, ..) | Op::Phi(_));
+        on || matches!(
+            o,
+            Op::Sel(..) | Op::Copy(_) | Op::Load(..) | Op::Store(..) | Op::Call(..)
+        )
+    };
+    let mut ops = (0..f.ops.len()).filter(|&u| live[u] && by(&f.ops[u]));
+    ops.any(|u| f.ops[u].uses().contains(&v)) || ends.into_iter().any(|u| u == v)
+}
+
 /// Why the print doesn't have what someone says of a function's locals: each
 /// with the place and the kind of the fact.
 pub fn unused(w: &Game, l: &crate::lift::Lifted) -> Vec<String> {
@@ -1938,7 +2002,7 @@ pub fn unused(w: &Game, l: &crate::lift::Lifted) -> Vec<String> {
                 t => format!("the code holds {t:?} there").to_lowercase(),
             },
             // What a pointer points to shows where it is followed.
-            (None, Some(T::Ptr(_))) => continue,
+            (None, Some(T::Ptr(_))) if followed(l.values, l.values.origin[&o]) => continue,
             (None, Some(_)) => "it has no variable of its own in the print".into(),
         };
         out.push(format!("{} type: {why}", Spot::Local(me, o)));

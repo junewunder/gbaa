@@ -169,12 +169,16 @@ fn facts(g: &Game) -> bool {
     for c in g.facts.clashes() {
         println!("{c}");
     }
+    let theirs = lifter::astray::theirs(g);
+    for c in &theirs {
+        println!("{c}");
+    }
     println!(
         "{} types, {} names, {} that can't be read, {} contradicted",
         g.facts.types().count(),
         g.facts.names().count(),
         g.wrong.len(),
-        g.facts.clashes().count()
+        g.facts.clashes().count() + theirs.len()
     );
     g.wrong.is_empty()
 }

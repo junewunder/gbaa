@@ -410,7 +410,7 @@ impl<'a> Checker<'a> {
             .filter_map(|k| Some((k, Callee::of(w, k, trust, from)?)))
             .collect();
         // What was converted could be built.
-        let raw = crate::build::build(w, f.key).unwrap_or_else(|_| f.clone());
+        let raw = crate::build::build(w, f.key, f.by_hand).unwrap_or_else(|_| f.clone());
         let unset = crate::frame::unset(f);
         let short = (f.ops.iter().enumerate()).filter_map(|(v, o)| {
             let Op::Call(To::Fn(k), a) = o else {
@@ -660,12 +660,12 @@ impl<'a> Checker<'a> {
         args: &[u32],
     ) -> Result<(u32, u32), Bad> {
         let n = t.events.len() - 1;
-        if i.real && self.w.blocks.contains_key(&to) {
+        if i.real && n < i.until && self.w.blocks.contains_key(&to) {
             t.gave.push(Gave::default());
             let args = self
                 .callee(to)
                 .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(args));
-            let r = crate::arm::callee(mem, to, &args, &mut t.steps);
+            let r = crate::arm::callee(mem, to, &args, self.w.result(to), &mut t.steps);
             if std::mem::take(&mut mem.touched) {
                 return Err(Bad::Other("a real callee goes past a local"));
             }
@@ -1146,6 +1146,24 @@ impl Checker<'_> {
         self.more(r)
     }
 
+    /// Whether only one of these runs loads from some place of a device, and
+    /// from none that the code names itself: a pointer it was given is to
+    /// one.
+    fn strays(&self, arm: &Ran, ours: &Ran) -> bool {
+        let loads = |r: &Ran| -> BTreeSet<u32> {
+            let events = r.0.events.iter().map(|e| &e.regs);
+            let all = events.chain(r.1.iter().map(|e| &e.regs)).flatten();
+            let all = all.filter(|r| r.touch.put.is_none());
+            all.map(|r| r.touch.at).collect()
+        };
+        let named = |at: &u32| {
+            let near = |o: &Op| matches!(o, Op::Const(c) if c >> 10 == at >> 10);
+            self.f.ops.iter().any(near)
+        };
+        let (a, b) = (loads(arm), loads(ours));
+        a.symmetric_difference(&b).any(|at| !named(at))
+    }
+
     /// Whether a run of the ARM code gives bits that we say it doesn't.
     fn more(&self, r: &Ran) -> Option<String> {
         let bits = *self.w.bits.get(&self.f.key)?;
@@ -1230,12 +1248,35 @@ pub fn check_tree(
     seed: u64,
     side: Side,
 ) -> Verdict {
-    let mut v = compared(w, f, base, runs, seed, p.moved, side);
-    if p.moved && v.wrong.is_none() {
-        v.trusts
-            .push("no pointer it loads through is to a device".into());
-        v.sure = false;
+    let m = &p.moved;
+    let mut v = compared(w, f, base, runs, seed, m.any(), side);
+    if v.wrong.is_some() {
+        return v;
     }
+    if m.calls {
+        v.wrong = Some("it calls in another order than the code, or not as often".into());
+        return v;
+    }
+    let mut rests = vec![];
+    if m.past {
+        rests.push("no call changes what is loaded before or after it there".to_string());
+    }
+    if m.loads {
+        rests.push("no pointer it loads through is to a device".into());
+    }
+    v.sure = rests.is_empty() && (v.sure || v.trusts.is_empty());
+    for s in &m.unless {
+        v.sure &= w.who(s) >= By::Decompilation;
+        let c = match (w.facts.ty(s), s) {
+            (Some(t), _) => t.c.clone(),
+            (None, Spot::Global(a)) => w
+                .datum(*a)
+                .map_or("?".into(), |d| crate::print::spell(w, &d.1)),
+            _ => "?".into(),
+        };
+        rests.push(format!("{s} is {c}, in memory"));
+    }
+    v.trusts.extend(rests);
     v
 }
 
@@ -1340,6 +1381,22 @@ fn shows((t, end): &Ran) -> impl Iterator<Item = u32> + '_ {
     t.reached.iter().filter(shown).map(|x| *x.0)
 }
 
+/// Where the code goes off its alignment itself after the call that the run
+/// `arm` of it was cut short at, if it is the input's doing: then the input
+/// is none that it is ever given.
+fn off_later(c: &Checker, base: &mut Mem, i: &Input, arm: &Ran) -> Option<u32> {
+    let on = Input {
+        until: arm.0.events.len().checked_sub(1)?,
+        calls: crate::inputs::CALLS,
+        ..i.clone()
+    };
+    let later = c.arm(base, &on, None);
+    base.reset();
+    let at = *later.ok()?.0.off.first()?;
+    let own = matches!(Path::of(c, &c.raw, base, &on).straight(&on), Straight::Own);
+    (!own).then_some(at)
+}
+
 /// Compares `side` with the ARM code's run on `i`, `run`'s.
 fn meet(
     c: &Checker,
@@ -1365,9 +1422,28 @@ fn meet(
     if base.spent() {
         return Tried::Spent;
     }
-    if let (Some(_), Some(at), false) = (&wrong, arm.0.off.first(), arm.0.own) {
+    if wrong.is_some()
+        && c.make.memory
+        && let Ok(o) = &ours
+        && c.strays(arm, o)
+    {
+        let why = "it is given a pointer to a device, where one to memory is taken for it";
+        *v.skips.entry(why.into()).or_default() += 1;
+        return Tried::Spent;
+    }
+    let mut off = || {
+        let at = arm.0.off.first().copied();
+        at.or_else(|| match arm.1 {
+            Some(_) => None,
+            None => off_later(c, base, i, arm),
+        })
+    };
+    if wrong.is_some()
+        && !arm.0.own
+        && let Some(at) = off()
+    {
         // Whether the function or what it was given is at fault isn't known.
-        *v.off.entry(*at).or_default() += 1;
+        *v.off.entry(at).or_default() += 1;
         return Tried::Spent;
     }
     if let Some(d) = wrong {

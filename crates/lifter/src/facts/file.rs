@@ -638,6 +638,19 @@ impl<'a> Layouts<'a> {
             return;
         };
         if s.starts_with("union ") {
+            for p in &parts {
+                let Spot::Member(_, m) = p else { continue };
+                let f = l
+                    .fields
+                    .iter()
+                    .find(|f| self.name(p).as_ref().unwrap_or(m) == &f.name);
+                if let Some(f) = f.filter(|f| f.size > l.size) {
+                    let (n, all) = (f.size, l.size);
+                    let e = format!("{p}: {n:#x} bytes, more than the union's {all:#x}");
+                    self.wrong.push(e);
+                    self.bad.insert(Key::Type((*p).clone()));
+                }
+            }
             return;
         }
         let mut names: BTreeSet<&str> = BTreeSet::new();

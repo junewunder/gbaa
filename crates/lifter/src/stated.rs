@@ -79,12 +79,13 @@ fn print(mut g: Game) -> Vec<String> {
 
 fn listed(g: &Game) -> BTreeSet<String> {
     let clashes = g.facts.clashes().map(|c| c.to_string());
-    clashes.chain(crate::astray::astray(g)).collect()
+    let theirs = crate::astray::theirs(g);
+    (clashes.chain(crate::astray::astray(g)).chain(theirs)).collect()
 }
 
-/// Every kind of fact there is, a person's, each other than what the code or
-/// the print has it without: a line of the print goes by it, or it is listed
-/// just so, and nothing else is.
+/// Every kind of fact there is, each other than what the code or the print
+/// has it without: a line of the print goes by it, or it is listed just so,
+/// and nothing else is. A person's, and then the same by agents.
 #[test]
 fn what_a_person_says_holds_or_is_listed() {
     // `what = is` in a file, after the table it is in.
@@ -112,7 +113,7 @@ fn what_a_person_says_holds_or_is_listed() {
     let (f, g, q, a_, j) = ("[@F]\n", "[@G]\n", "[@Q]\n", "[@A]\n", "[@J]\n");
     let d = "[global.0x02000000]\n";
     // Where, what, a line that only then is printed, and what is listed.
-    let all: [(&str, &str, &str, &str, &str); 72] = [
+    let all: [(&str, &str, &str, &str, &str); 91] = [
         (f, "name", "\"jump\"", "jump(D_02000000, a1, a2, g)?;", ""),
         (f, "about", "\"Jumps.\"", "/// Jumps.", ""),
         (f, "module", "\"jumps.c\"", "// in jumps.c", ""),
@@ -526,20 +527,276 @@ fn what_a_person_says_holds_or_is_listed() {
             "pub fn f_08000068(a0: Ptr<u32>, a1: u8, g: &mut Game) -> bool {",
             "",
         ),
+        // What a function is passed is a number too, whatever it is called by.
+        (
+            g,
+            "returns",
+            "\"void (*)(u8)\"",
+            "",
+            "function 0x0800005c returns: the print has a number, and call.ADDR.passes says what calls through it pass",
+        ),
+        (
+            d,
+            "type",
+            "\"void (*)(u8)\"",
+            "",
+            "global 0x02000000: the print has a number, and call.ADDR.passes says what calls through it pass",
+        ),
+        (
+            f,
+            "param.1.type",
+            "\"void (*)(u8)\"",
+            "",
+            "function 0x08000034 param.1: the print has a number, and call.ADDR.passes says what calls through it pass",
+        ),
+        (
+            f,
+            "local.0x08000038-r4.type",
+            "\"void (*)(u8)\"",
+            "",
+            "function 0x08000034 local.0x08000038-r4: the print has a number, and call.ADDR.passes says what calls through it pass",
+        ),
+        (
+            &a,
+            "field.4.type",
+            "\"void (*)(u8)\"",
+            "let f4: u32 = g[a0].f4; // 0x08000038-r4",
+            "",
+        ),
+        // Only its bits are looked at.
+        (
+            q,
+            "local.0x08000068-r2.type",
+            "\"s16 *\"",
+            "",
+            "function 0x08000068 local.0x08000068-r2 type: it has no variable of its own in the print",
+        ),
+        // Nobody gave their types.
+        (
+            &a,
+            "field.4.name",
+            "\"speed\"",
+            "let v1: u32 = a0.u32(4).load(g); // 0x08000038-r4; A.4: speed",
+            "",
+        ),
+        (
+            &a,
+            "field.12.name",
+            "\"far\"",
+            "",
+            "struct A field.0xc: nobody says what type it is, and without one the print has no such thing",
+        ),
+        (
+            &a,
+            "field.12.about",
+            "\"Far.\"",
+            "",
+            "struct A field.0xc: nobody says what type it is, and without one the print has no such thing",
+        ),
+        (
+            &aq,
+            "field.8-3-2.name",
+            "\"way\"",
+            "",
+            "struct A field.0x8-3-2: nobody says what type it is, and without one the print has no such thing",
+        ),
+        (
+            &aq,
+            "field.8-3-2.about",
+            "\"Ways.\"",
+            "",
+            "struct A field.0x8-3-2: nobody says what type it is, and without one the print has no such thing",
+        ),
+        (
+            &u,
+            "member.m.about",
+            "\"Most.\"",
+            "",
+            "union U member.m: nobody says what type it is, and without one the print has no such thing",
+        ),
+        (
+            &eu,
+            "value.9.about",
+            "\"Nine.\"",
+            "",
+            "enum E value.9: nobody says what 9 of enum E is called",
+        ),
+        (
+            &eu,
+            "name",
+            "\"Ways\"",
+            "",
+            "enum E: none of its values has a name, and only those are printed",
+        ),
+        (
+            &eu,
+            "about",
+            "\"Ways.\"",
+            "",
+            "enum E: none of its values has a name, and only those are printed",
+        ),
+        (
+            "[enum.Z]\n",
+            "type",
+            "\"u8\"",
+            "",
+            "enum Z: nothing is said to be one",
+        ),
+        (
+            "[struct.Z]\n",
+            "field.0.type",
+            "\"u8\"",
+            "pub struct Z {",
+            "struct Z: nothing is said to be one",
+        ),
+        (
+            "[global.0x02000100]\n",
+            "about",
+            "\"Far.\"",
+            "",
+            "global 0x02000100: nothing mentions that address",
+        ),
+        // Who calls it has pushed lr there.
+        (
+            f,
+            "takes",
+            "5",
+            "/// reads r14 as it came, to pass it to 0x08000034 as argument 4",
+            "function 0x08000034 takes: function 0x0800000c has no such argument for it",
+        ),
     ];
+    let agents = |what: &str, is: &str| {
+        format!("{what} = {{ is = {is}, by = \"agents\", sure = 90, why = \"w\" }}\n")
+    };
     let mut wrong = String::new();
     for (at, what, is, line, list) in all {
-        // Without its type an enum is none, so there what is over it goes.
-        let before = if at == e { game("") } else { game(at) };
-        let after = game(&(at.to_string() + &fact(what, is)));
-        let (was, now) = (listed(&before), listed(&after));
-        let new: Vec<&str> = now.difference(&was).map(String::as_str).collect();
         assert!(!line.is_empty() || !list.is_empty());
+        // Without its type an enum is none, so there what is over it goes.
+        let before = || if at == e { game("") } else { game(at) };
+        let was = listed(&before());
         let has = |g: Game| print(g).iter().any(|l| l == line);
-        let shown = line.is_empty() || !has(before) && has(after);
-        if !shown || new.join("\n") != list {
-            wrong += &format!("{at}{what} = {is}: {shown} {new:?}\n");
+        let had = has(before());
+        for (who, fact) in [("a person", fact(what, is)), ("agents", agents(what, is))] {
+            let after = game(&(at.to_string() + &fact));
+            let now = listed(&after);
+            let new: Vec<&str> = now.difference(&was).map(String::as_str).collect();
+            let shown = line.is_empty() || !had && has(after);
+            if !shown || new.join("\n") != list.replace("(a person)", &format!("({who})")) {
+                wrong += &format!("{at}{fact}: {shown} {new:?}\n");
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// A name nobody is sure of is a remark, and nothing goes by it.
+#[test]
+fn an_unsure_name_is_a_remark() {
+    let by = |what: &str, is: &str| {
+        format!("{what} = {{ is = {is}, by = \"agents\", sure = 50, why = \"w\" }}\n")
+    };
+    let a = "[@F]\nparam.0.type = { is = \"struct A *\", by = \"person\" }\n\
+             [struct.A]\nsize = { is = 16, by = \"person\" }\n";
+    let e = "[@Q]\nparam.1.type = { is = \"enum E\", by = \"person\" }\n[enum.E]\n\
+             type = { is = \"u32\", by = \"person\" }\n";
+    let eg = e.to_string() + "value.5.name = { is = \"GO\", by = \"person\" }\n";
+    let (f, d) = ("[@F]\n", "[global.0x02000000]\n");
+    for (at, what, is, line) in [
+        (f, "name", "hop", "// f_08000034: hop?"),
+        (f, "module", "a.c", "a.c?"),
+        (f, "param.0.name", "from", "// a0: from?"),
+        (f, "local.0x08000038-r4.name", "n", "// 0x08000038-r4, n?"),
+        (f, "stack.0x10.name", "pair", "// buf: pair?; stack.0x10"),
+        (d, "name", "gOne", "// D_02000000: gOne?"),
+        (a, "name", "Act", "// A: Act?"),
+        (a, "field.4.name", "speed", "; A.4: speed?"),
+        (e, "value.5.name", "GO", "a1 == 5 // 5: GO?"),
+        (
+            &eg,
+            "name",
+            "Ways",
+            "pub const GO: u32 = 0x5; // enum E, Ways?",
+        ),
+    ] {
+        let t = at.to_string() + &by(what, &format!("{is:?}"));
+        let g = game(&t);
+        assert!(listed(&g).is_subset(&listed(&game(at))), "{t}");
+        let all = print(g);
+        assert!(all.iter().any(|l| l.ends_with(line)), "{t}{all:#?}");
+        assert!(
+            !all.iter().any(|l| l.contains(&format!("const {is}"))),
+            "{t}"
+        );
+    }
+}
+
+/// What someone looked for in vain nobody is asked for again, and no name
+/// that is trusted less is used in its place.
+#[test]
+fn what_nobody_can_know_is_settled() {
+    let asks = |g: &Game| -> BTreeSet<String> {
+        let fs = g.values.values().flatten();
+        let all = fs.flat_map(|f| crate::stuck::of(g, f).into_keys());
+        all.map(|a| a.to_string()).collect()
+    };
+    let fact = |what: &str, is: &str| format!("{what} = {{ is = \"{is}\", by = \"person\" }}\n");
+    for (at, what, before, of) in [
+        (
+            "[@F]\n",
+            "param.0.type",
+            "void *",
+            "function 0x08000034 param.0",
+        ),
+        (
+            "[@F]\n",
+            "stack.0x10.type",
+            "",
+            "function 0x08000034 stack.0x10",
+        ),
+        ("[@A]\n", "param.0.type", "", "function 0x08000080 param.0"),
+        (
+            "[global.0x02000000]\n",
+            "type",
+            "void *",
+            "global 0x02000000 (indexed)",
+        ),
+    ] {
+        let was = match before {
+            "" => at.to_string(),
+            t => at.to_string() + &fact(what, t),
+        };
+        assert!(asks(&game(&was)).contains(of), "{of}");
+        let now = game(&(at.to_string() + &fact(what, "not known")));
+        assert!(!asks(&now).contains(of), "{of}");
+    }
+}
+
+/// What the code has otherwise than the decompilation is told too.
+#[test]
+fn a_wrong_decompilation_is_told() {
+    let fact = |what: &str, is: &str| format!("{what} = {{ is = {is}, by = \"decompilation\" }}\n");
+    let a = "[@F]\n".to_string()
+        + &fact("param.0.type", "\"struct A *\"")
+        + "[struct.A]\n"
+        + &fact("size", "16");
+    for (t, why) in [
+        (
+            a + &fact("field.4.type", "\"u8\""),
+            "struct A field.0x4: function 0x08000034 uses 4 bytes there",
+        ),
+        (
+            "[@J]\n".to_string() + &fact("takes", "1"),
+            "function 0x08000088 takes: the code uses more registers as they came",
+        ),
+        (
+            "[@G]\n".to_string() + &fact("returns", "\"void\""),
+            "function 0x0800005c returns: function 0x08000034 uses what it gives",
+        ),
+    ] {
+        assert!(
+            listed(&game(&t)).contains(why),
+            "{t}{:?}",
+            listed(&game(&t))
+        );
+    }
 }

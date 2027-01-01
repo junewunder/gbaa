@@ -946,11 +946,24 @@ fn trailing(f: &mut Fun) {
 /// register as it came.
 pub fn holes(w: &Game, f: &Fun) -> Option<String> {
     let live = f.live();
-    let came = (f.ops.iter().enumerate()).find_map(|(v, o)| match o {
-        Op::Entry(r) if live[v] => Some(format!("reads r{r} as it came")),
+    let came = |v: V| match f.ops[v] {
+        Op::Entry(r) => Some(format!("reads r{r} as it came")),
         _ => None,
-    });
-    came.or_else(|| missing(w, f))
+    };
+    // A word of the stack that a callee is said to be given.
+    let passed = |v: V| match &f.ops[v] {
+        Op::Call(To::Fn(k), args) => (args.iter().enumerate().skip(4))
+            .find_map(|(i, &a)| Some(came(a)? + &handed(i, k & !1))),
+        _ => None,
+    };
+    let mut all = (0..f.ops.len()).filter(|&v| live[v]);
+    let found = all.clone().find_map(passed);
+    (found.or_else(|| all.find_map(came))).or_else(|| missing(w, f))
+}
+
+/// For what: argument `i` of function `k`.
+pub fn handed(i: usize, k: u32) -> String {
+    format!(", to pass it to 0x{k:08x} as argument {i}")
 }
 
 /// Whether something live needs a value nothing defines, so that what is

@@ -182,6 +182,22 @@ pub fn of(w: &Game, f: &Fun) -> BTreeMap<Ask, Uses> {
     for o in f.objs.iter().filter(|o| o.guess) {
         note(Ask::Size(f.key & !1, o.off.unsigned_abs()), None, None);
     }
+    // Somebody looked, and the code doesn't show it.
+    let settled = |s: Spot| {
+        w.facts
+            .said(&s)
+            .is_some_and(|t| t.is.is_none() && t.by.given())
+    };
+    fn of(a: &Ask) -> Option<Spot> {
+        Some(match a {
+            Ask::Type(s) => s.clone(),
+            Ask::Under(a, _) => return of(a),
+            Ask::Table(a) => Spot::Global(*a),
+            Ask::Size(k, o) => Spot::Stack(*k, *o),
+            Ask::Passes(_) | Ask::Nothing => return None,
+        })
+    }
+    out.retain(|a, _| !of(a).is_some_and(settled));
     out
 }
 
