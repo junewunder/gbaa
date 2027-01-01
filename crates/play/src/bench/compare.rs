@@ -7,7 +7,7 @@ use super::{
     build::{self, Failed},
     coverage::{self, Coverage, Named, Ran},
     edit,
-    replay::{self, Bins, Replay},
+    replay::{self, Bins, Replay, Stacks},
     runner::{self, Runner},
 };
 use crate::{
@@ -833,7 +833,7 @@ struct Bench<'a> {
     names: Names,
     bin: PathBuf,
     /// The new lifter's, to replay beside it.
-    replay: Option<Bins>,
+    replay: Option<(Bins, Stacks)>,
     rom: &'static [u8],
     spins: &'static [u32],
     look: bool,
@@ -885,7 +885,7 @@ impl Bench<'_> {
             }
         };
         let replay = match &self.replay {
-            Some(bins) => Some(Replay::start(bins, boot(), &save, &dir)?),
+            Some((bins, stacks)) => Some(Replay::start(bins, stacks, boot(), &save, &dir)?),
             None => None,
         };
         let mut pair = Pair {
@@ -1023,7 +1023,8 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         (None, base) => build::stock(base.unwrap_or(Path::new("out/lift-emerald")), &entry)?,
     };
     let known = replay::Known::load()?;
-    let replay = new.map(|new| build::replay(new, &entry)).transpose()?;
+    let both = |new| Ok::<_, Failed>((build::replay(new, &entry)?, Stacks::of(&entry.name)?));
+    let replay = new.map(both).transpose()?;
     let rom = Box::leak(book::read(&entry.rom())?.into_boxed_slice());
     let mut spins = Vec::new();
     runtime::spins::listed(&runtime::sha1::sha1(rom), |e| spins.push(e));
