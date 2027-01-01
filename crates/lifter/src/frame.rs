@@ -2,10 +2,9 @@
 //! has its address taken stays, as an object of its own.
 
 use crate::build::Joins;
-use crate::facts::{Home, Origin};
 use crate::game::Game;
 use crate::simp::Rules;
-use crate::value::{Bin, Fun, Obj, Op, Term, To, V, W};
+use crate::value::{Bin, Fun, Home, Obj, Op, Term, To, V, W};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many words above its entry sp a function reads.
@@ -815,7 +814,7 @@ fn objects(
         }
         f.blocks[b].term = Term::Ret(regs[..f.sig.ret as usize].to_vec());
     }
-    not_set(f);
+    nobodys(f);
     rules.run(f);
     Ok(())
 }
@@ -828,7 +827,7 @@ pub const NOT_SET: &str = "a variable not set on some way";
 /// what another way sets by itself: a variable that not every way sets. What
 /// else the register goes round a loop as is made of what it came as, which a
 /// caller gave.
-fn not_set(f: &mut Fun) {
+fn nobodys(f: &mut Fun) {
     let live = f.live();
     let mut read: BTreeSet<V> = BTreeSet::new();
     for v in (0..f.ops.len()).filter(|&v| live[v]) {
@@ -857,27 +856,10 @@ fn not_set(f: &mut Fun) {
     }
     read.extend(f.live_blocks().flat_map(|b| f.blocks[b].term.uses()));
     let gone = |v: V| matches!(f.ops[v], Op::Entry(4..=11)) && !read.contains(&v);
-    let mut not_set: BTreeSet<Origin> = BTreeSet::new();
-    let origins = f.origins();
-    for b in f.live_blocks() {
-        for &v in f.blocks[b].phis.iter().filter(|&&v| live[v]) {
-            let Op::Phi(a) = &f.ops[v] else { continue };
-            for &(_, x) in a.iter().filter(|x| gone(x.1)) {
-                let Op::Entry(r) = f.ops[x] else { continue };
-                let here = Origin {
-                    at: f.blocks[b].at,
-                    join: true,
-                    home: Home::Reg(r),
-                };
-                not_set.insert(origins.get(&v).copied().unwrap_or(here));
-            }
-        }
-    }
     let gone: Vec<V> = (0..f.ops.len()).filter(|&v| gone(v)).collect();
     for v in gone {
         f.ops[v] = Op::Undef(NOT_SET);
     }
-    f.not_set = not_set;
 }
 
 /// Whether `x` is worked out from one of `all`.
@@ -1058,11 +1040,11 @@ pub fn missing(w: &Game, f: &Fun) -> Option<String> {
         match &f.ops[v] {
             // What its callee never looks at may be anything.
             Op::Call(To::Fn(k), args) => {
-                let reads = |i: usize| {
-                    let s = w.sigs.get(k).and_then(|s| s.params.get(i));
-                    s.is_none_or(|p| p.read())
-                };
-                for (i, &u) in args.iter().enumerate().filter(|a| reads(a.0)) {
+                for (i, &u) in args
+                    .iter()
+                    .enumerate()
+                    .filter(|a| crate::unset::looks(w, *k, a.0))
+                {
                     if let Op::Undef(w) = f.ops[u] {
                         return Some(format!("passes argument {i} that nothing defines: {w}"));
                     }

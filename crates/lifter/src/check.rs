@@ -29,7 +29,7 @@
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
-use crate::value::{Fun, Op, Origin, Term, To, V, W, Wait};
+use crate::value::{Fun, Op, Term, To, V, W, Wait};
 use crate::view::{Called, Typed, View, World};
 use crate::word::pointer;
 use codegen::types::Ty;
@@ -1253,7 +1253,7 @@ pub fn check(
     seed: u64,
     side: Side,
 ) -> Verdict {
-    let not_set = &v.fun.not_set;
+    let not_set = &v.not_set;
     let Some(t) = &v.tree else {
         let mut v = compared((w, v), base, runs, seed, false, side);
         unset(not_set, &mut v);
@@ -1287,13 +1287,13 @@ pub fn check(
 
 /// Has the verdict rest on that the variables `all`, which not every way
 /// sets, are only used where one has.
-fn unset(all: &BTreeSet<Origin>, v: &mut Verdict) {
+fn unset(all: &BTreeSet<String>, v: &mut Verdict) {
     if all.is_empty() || v.wrong.is_some() {
         return;
     }
     v.sure = false;
     v.not_set.get_or_insert(0);
-    let of = |o: &Origin| format!("{o} is set wherever it is used");
+    let of = |o: &String| format!("{o} is set wherever it is used");
     v.trusts.extend(all.iter().map(of));
 }
 
@@ -1477,7 +1477,7 @@ fn meet(
         Some(_) => v.runs += 1,
         None => v.parts += 1,
     }
-    if !c.f.not_set.is_empty() && c.leaks(arm) {
+    if !c.v.not_set.is_empty() && c.leaks(arm) {
         *v.not_set.get_or_insert(0) += 1;
     }
     Tried::Fine(v.unreached.len() < had)
@@ -1735,7 +1735,7 @@ impl Said {
         }
         if let Some(n) = v.not_set.filter(|n| *n > 0) {
             s += &format!(
-                "; in {n} of them it stored, passed or gave back what its caller had in a register, for a variable nothing had set"
+                "; in {n} of them it stored, passed or gave back what was left where a variable is that nothing had set"
             );
         }
         if v.untried {

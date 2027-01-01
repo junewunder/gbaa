@@ -641,7 +641,6 @@ pub fn build(w: &Game, key: u32, by_hand: bool) -> Result<Fun, String> {
         small: vec![],
         by_hand,
         assumed: Default::default(),
-        not_set: BTreeSet::new(),
     };
     let mut b = Builder {
         w,
