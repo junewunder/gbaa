@@ -551,7 +551,7 @@ pub fn strays(
                     body[ls..s]
                         .trim_start()
                         .strip_suffix(" = ")
-                        .is_some_and(&other_var)
+                        .is_some_and(other_var)
                         && &body[e..le] == ";"
                 })
         })
