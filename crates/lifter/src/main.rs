@@ -20,9 +20,9 @@
 //! `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
 //! it. Both keep the printed game in `$GBAA_DATA/cache/read`, so only the
-//! first to ask after an edit waits (about 15 seconds, and a minute more where
-//! the edit touches most functions, or this program is new). On top of each
-//! function is what `check` says of it. `stuck` lists the things whose type
+//! first to ask after an edit waits for that. On top of each function is what
+//! `check` says of it: only those shown are checked, and what was said of them
+//! is kept too. `stuck` lists the things whose type
 //! would clear most, each with what is read and written through it. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
 //! agrees if a fact its code doesn't show is right (and which), differs, had
@@ -208,21 +208,37 @@ fn made_of(rom: &Path, a: &Args) -> Result<(String, String), String> {
     Ok((of(&sha1_hex(&all)), of(&program)))
 }
 
-/// The whole game printed: from disk, if nothing it is made of changed.
-fn book(rom: &Path, a: &Args) -> Result<Book, String> {
+/// The game, if it is still what `key` was made of.
+fn same_game(rom: &Path, a: &Args, key: &str) -> Result<Game, String> {
+    let g = game(rom, a)?;
+    // Someone edited the facts while they were read.
+    if made_of(rom, a)?.0 != key {
+        return Err("the facts changed meanwhile: ask again".into());
+    }
+    Ok(g)
+}
+
+/// The whole game printed, from disk if nothing it is made of changed, with
+/// what the check says on top of each page that `shown` picks.
+fn book(
+    rom: &Path,
+    a: &Args,
+    shown: impl FnOnce(&Book) -> Result<Vec<usize>, String>,
+) -> Result<(Book, Vec<usize>), String> {
     let (key, program) = made_of(rom, a)?;
-    Book::kept(&a.data.join("cache/read"), &key, || {
-        let g = game(rom, a)?;
-        // Someone edited the facts while they were read.
-        if made_of(rom, a)?.0 != key {
-            return Err("the facts changed meanwhile: ask again".into());
-        }
-        let mut b = Book::print(&g);
+    let mut g = None;
+    let mut b = Book::kept(&a.data.join("cache/read"), &key, || {
+        let g = g.insert(same_game(rom, a, &key)?);
         let t = std::time::Instant::now();
-        verdicts::head(&g, &mut b, &a.data.join("cache/verdicts"), &program);
-        eprintln!("checked what changed in {:.1?}", t.elapsed());
+        let b = Book::print(g);
+        eprintln!("printed in {:.1?}", t.elapsed());
         Ok(b)
-    })
+    })?;
+    let at = shown(&b)?;
+    let dir = a.data.join("cache/verdicts");
+    let load = || same_game(rom, a, &key);
+    verdicts::head(&mut b, &at, (&dir, &program), &mut g, load)?;
+    Ok((b, at))
 }
 
 /// What the things these functions use are for, once for them all.
@@ -236,11 +252,16 @@ fn uses<'a>(pages: impl Iterator<Item = &'a Page>) {
     }
 }
 
-fn near(b: &Book, i: usize, count: usize) {
-    let calls = b.calls();
+/// The `count` pages around page `i`.
+fn around(b: &Book, i: usize, count: usize) -> Vec<usize> {
     let from = i.saturating_sub(count / 2);
     let from = from.min(b.pages.len().saturating_sub(count));
-    let pages = || b.pages.iter().skip(from).take(count);
+    (from..b.pages.len()).take(count).collect()
+}
+
+fn near(b: &Book, at: &[usize]) {
+    let calls = b.calls();
+    let pages = || at.iter().map(|&i| &b.pages[i]);
     uses(pages());
     for p in pages() {
         println!("// {:#010x}", p.at);
@@ -467,21 +488,27 @@ fn run() -> Result<bool, String> {
     }
     let path = Path::new(rom);
     if matches!(what.as_str(), "print" | "near") && !a.values {
-        let b = book(path, &a)?;
-        let find = |n: &String| b.find(n).ok_or(format!("no function {n}"));
-        let at = rest.iter().map(find).collect::<Result<Vec<usize>, _>>()?;
-        match (what.as_str(), &at[..]) {
-            ("near", &[i]) => near(&b, i, a.count),
-            ("print", _) => {
-                let every = || (0..b.pages.len()).collect();
-                let at: Vec<usize> = if at.is_empty() { every() } else { at };
-                uses(at.iter().map(|&i| &b.pages[i]));
-                for i in at {
-                    println!("// {:#010x}", b.pages[i].at);
-                    println!("{}", b.pages[i].text);
-                }
+        let near_one = what == "near";
+        if near_one && rest.len() != 1 {
+            return Err(USAGE.into());
+        }
+        let (b, at) = book(path, &a, |b| {
+            let find = |n: &String| b.find(n).ok_or(format!("no function {n}"));
+            let at = rest.iter().map(find).collect::<Result<Vec<usize>, _>>()?;
+            Ok(match at[..] {
+                [] => (0..b.pages.len()).collect(),
+                [i] if near_one => around(b, i, a.count),
+                _ => at,
+            })
+        })?;
+        if near_one {
+            near(&b, &at);
+        } else {
+            uses(at.iter().map(|&i| &b.pages[i]));
+            for i in at {
+                println!("// {:#010x}", b.pages[i].at);
+                println!("{}", b.pages[i].text);
             }
-            _ => return Err(USAGE.into()),
         }
         return Ok(true);
     }
