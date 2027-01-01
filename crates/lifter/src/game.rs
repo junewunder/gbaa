@@ -257,9 +257,8 @@ impl Game {
         let sha = sha1_hex(&rom);
         let texts: Vec<&str> = names.iter().map(String::as_str).collect();
         let decomp = SourceMap::from_texts(&sha, &texts)?;
-        let alone = SourceMap::from_texts(&sha, &texts)?;
         let mut facts = Facts::default();
-        let (map, wrong) = doc.meet(&sha, &texts, alone, &mut facts)?;
+        let (map, wrong) = doc.meet(&sha, &texts, decomp.clone(), &mut facts)?;
         let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
         let disc: &Discovery = leak(codegen::pass_cache::discover(rom, &[]));
         let mut ctx = Ctx::new(rom, disc).with_library();
