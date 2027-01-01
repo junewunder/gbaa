@@ -1,6 +1,6 @@
 //! What the check says of each function, for the head of its print, kept on
-//! disk. Checking a whole game takes a minute, and an edit of the facts
-//! touches few functions: only what a verdict rests on makes a new one.
+//! disk. Checking a whole game takes minutes, so only those that are shown
+//! are checked, and only what a verdict rests on makes a new one.
 
 use crate::book::{Book, replace};
 use crate::check::{Level, all};
@@ -98,38 +98,56 @@ pub(crate) fn rests(g: &Game, b: &Book) -> BTreeMap<u32, String> {
     (keys.par_iter()).map(|k| with(k, &one, true)).collect()
 }
 
-/// Puts each function's verdict on top of its page. `dir` keeps them, for
-/// `key`: a ROM and a build of this program.
-pub fn head(g: &Game, b: &mut Book, dir: &Path, key: &str) {
-    let keys: Vec<u32> = g.blocks.keys().copied().collect();
-    let of = rests(g, b);
-    let at = dir.join(key);
-    let old = std::fs::read_to_string(&at).unwrap_or_default();
-    let mut known: BTreeMap<&str, String> = (old.lines())
+/// Puts its verdict on top of each of the pages `at`, and checks no others.
+/// `dir` keeps them, for `key`: a ROM and a build of this program. `load`
+/// gives the game, if `g` isn't it yet and something has to be checked.
+pub fn head(
+    b: &mut Book,
+    at: &[usize],
+    (dir, key): (&Path, &str),
+    g: &mut Option<Game>,
+    load: impl FnOnce() -> Result<Game, String>,
+) -> Result<(), String> {
+    let old = std::fs::read_to_string(dir.join(key)).unwrap_or_default();
+    let mut known: BTreeMap<String, String> = (old.lines())
         // What a crash cut off has no end.
         .filter_map(|l| l.strip_suffix(END)?.split_once(' '))
-        .map(|(k, l)| (k, l.to_string()))
+        .map(|(k, l)| (k.to_string(), l.to_string()))
         .collect();
-    let new: Vec<u32> = (keys.iter().copied())
-        .filter(|k| !known.contains_key(of[k].as_str()))
-        .collect();
+    let of = |i: &usize| b.pages[*i].rests.as_deref();
+    let new = at
+        .iter()
+        .filter(|i| of(i).is_some_and(|r| !known.contains_key(r)));
+    let new: BTreeSet<usize> = new.copied().collect();
     if !new.is_empty() {
+        let t = std::time::Instant::now();
+        let g = match g {
+            Some(g) => g,
+            None => g.insert(load()?),
+        };
         let name = |k: u32| g.name(k).unwrap_or(format!("f_{:08x}", k & !1));
-        for (k, s) in all(g, &new, Level::Tree, RUNS, &Mem::new(g.rom)) {
-            known.insert(&of[&k], s.line(&name).replace('\n', " "));
+        let keys: Vec<u32> = g.blocks.keys().copied().collect();
+        let ks: Vec<u32> = new.iter().map(|&i| keys[i]).collect();
+        let said = all(g, &ks, Level::Tree, RUNS, &Mem::new(g.rom));
+        for (i, (_, s)) in new.iter().zip(said) {
+            let line = s.line(&name).replace('\n', " ");
+            known.insert(of(i).unwrap().to_string(), line);
         }
-        let now: BTreeSet<&str> = of.values().map(String::as_str).collect();
+        let now: BTreeSet<&str> = b.pages.iter().filter_map(|p| p.rests.as_deref()).collect();
         let few = known.len() <= KEPT;
-        let keep = known.iter().filter(|k| few || now.contains(k.0));
+        let keep = known.iter().filter(|k| few || now.contains(k.0.as_str()));
         let text: String = keep.map(|(k, l)| format!("{k} {l}{END}\n")).collect();
         replace(dir, key, &text);
+        eprintln!("checked {} functions in {:.1?}", new.len(), t.elapsed());
     }
-    for (k, p) in keys.iter().zip(&mut b.pages) {
+    let heads: BTreeMap<usize, String> = (at.iter())
         // One that isn't converted says so itself.
-        if crate::lift::lift(g, *k).is_ok() {
-            p.text = format!("// {}\n{}", known[of[k].as_str()], p.text);
-        }
+        .filter_map(|i| Some((*i, known[of(i)?].clone())))
+        .collect();
+    for (i, h) in heads {
+        b.pages[i].text.insert_str(0, &format!("// {h}\n"));
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -142,10 +160,33 @@ mod tests {
     fn heads(dir: &Path, facts: &str) -> (Vec<String>, usize) {
         let g = settled(facts);
         let mut b = Book::print(&g);
-        head(&g, &mut b, dir, "k");
+        let all: Vec<usize> = (0..b.pages.len()).collect();
+        head(&mut b, &all, (dir, "k"), &mut Some(g), || {
+            Err("had it".into())
+        })
+        .unwrap();
         let first = |p: &crate::book::Page| p.text.lines().next().unwrap().to_string();
         let kept = std::fs::read_to_string(dir.join("k")).unwrap();
         (b.pages.iter().map(first).collect(), kept.lines().count())
+    }
+
+    #[test]
+    fn only_what_is_shown_is_checked_and_the_game_is_only_asked_for_then() {
+        let dir = std::env::temp_dir().join(format!("gbaa-shown-{}", std::process::id()));
+        let b = Book::print(&settled(""));
+        let heads = |at: &[usize], load: fn() -> Result<Game, String>| {
+            let mut b = b.clone();
+            head(&mut b, at, (&dir, "k"), &mut None, load).unwrap();
+            let pages = b.pages.iter().enumerate();
+            let with = pages.filter(|(_, p)| p.text.starts_with("// agrees"));
+            with.map(|x| x.0).collect::<Vec<_>>()
+        };
+        let last = b.pages.len() - 1;
+        assert_eq!(heads(&[last], || Ok(settled(""))), [last]);
+        assert_eq!(heads(&[last], || panic!("checked again")), [last]);
+        let all: Vec<usize> = (0..=last).collect();
+        assert!(heads(&all, || Ok(settled(""))).len() > 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
