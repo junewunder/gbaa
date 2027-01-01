@@ -57,7 +57,12 @@ fn read_all(code: &[u16], data: &[u32], facts: &str) -> Text {
     let k = AT | 1;
     let said = all(&g, &[k], Level::Tree, 40, &Mem::new(g.rom));
     let t = text(&g, &lift(&g, k).unwrap());
-    let agrees = matches!(said[0].1, Said::Agrees(_));
+    // Called through a pointer, what it leaves in r0 could be a result.
+    let agrees = match &said[0].1 {
+        Said::Agrees(_) => true,
+        Said::AgreesIf(v) => v.trusts.iter().all(|t| t.ends_with("returns nothing")),
+        _ => false,
+    };
     assert!(agrees, "{said:?}\n{}", t.text);
     t
 }

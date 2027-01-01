@@ -196,6 +196,9 @@ impl Roles {
     }
 }
 
+/// How many calls a run makes at most.
+pub const CALLS: usize = 300;
+
 /// What a run starts from, and what its calls do.
 #[derive(Clone)]
 pub struct Input {
@@ -211,11 +214,13 @@ pub struct Input {
     /// Run callees for real, in the interpreter (else they give made-up
     /// results and change what the function read).
     pub real: bool,
-    /// Made-up callees change little of what the function reads: the last
-    /// tries at a function that goes astray otherwise.
+    /// Made-up callees change little of what the function reads, and that
+    /// starts small: the last tries at one that goes astray otherwise.
     pub calm: bool,
     /// The run is over at the call after this many.
     pub calls: usize,
+    /// Words set on purpose: they stay even where an address is asked for.
+    pub held: BTreeSet<u32>,
     /// What its calls gave, once a run has made it up.
     pub gave: Vec<Gave>,
 }
@@ -375,6 +380,17 @@ impl<'a> Maker<'a> {
         (r.below(4) != 0).then(|| self.pointer_to(r, ty))
     }
 
+    /// Makes the calls of `i` change little, and what it is known to read
+    /// small where that is no address: loops counted by memory end.
+    pub fn calm(&self, i: &mut Input, r: &mut Rng, mem: &mut Mem) {
+        i.calm = true;
+        for &(a, w) in &self.seen.hot {
+            if !self.seen.roles.contains_key(&a) && !pointer(mem.load(w, a)) {
+                i.pokes.push((a, w, r.word() % 16));
+            }
+        }
+    }
+
     /// Inputs for one run of the function at `key` with `n` parameters.
     /// `typed`: which are only ever what their type says.
     pub fn input(
@@ -430,7 +446,8 @@ impl<'a> Maker<'a> {
             unsaid: 0,
             real,
             calm: false,
-            calls: 300,
+            calls: CALLS,
+            held: BTreeSet::new(),
             gave: vec![],
         }
     }

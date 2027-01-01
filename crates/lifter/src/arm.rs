@@ -73,12 +73,9 @@ fn parts(w: &Game, k: u32) -> BTreeMap<u32, u32> {
 }
 
 impl Code {
-    pub fn new(w: &Game, f: &Fun) -> Code {
+    pub fn new(w: &Game, f: &Fun, raw: &Fun) -> Code {
         let blocks = w.blocks[&f.key].blocks.values();
-        let u = match crate::build::build(w, f.key) {
-            Ok(f) => crate::frame::uses(&f),
-            Err(_) => Default::default(),
-        };
+        let u = crate::frame::uses(raw);
         let word = |o: &i32| SP.wrapping_add_signed(*o) & !3;
         let loads: BTreeSet<u32> = u.loads.iter().map(word).collect();
         Code {
@@ -199,7 +196,7 @@ impl Checker<'_> {
     /// and finds none, one is put in `i` and it starts again. Leaves the
     /// memory as it was.
     pub fn reference(&mut self, mem: &mut Mem, i: &mut Input) -> Result<Ran, Bad> {
-        let mut given = BTreeSet::new();
+        let mut given = i.held.clone();
         let mut a = loop {
             let mut want = None;
             mem.loads = Some(vec![]);
@@ -235,6 +232,13 @@ impl Checker<'_> {
             let args = x.args.iter().zip(&y.args).enumerate();
             x.arm.junk_args = args.filter(|(_, (p, q))| p != q).map(|a| a.0).collect();
             x.arm.junk_mem = junk(&x.mem, &y.mem);
+            let used = |k: &usize| {
+                let c = self.callee(x.to);
+                c.is_some_and(|c| c.bits.get(*k).is_some_and(|b| *b != 0))
+            };
+            if i.real && x.arm.junk_args.iter().any(used) {
+                return Err(Bad::Other("a real callee gets what nothing set"));
+            }
         }
         if n != m {
             a.0.events.truncate(n.min(m));
@@ -316,6 +320,7 @@ impl Checker<'_> {
         let mut then = None;
         let mut here = 0..0;
         for n in 0..STEPS {
+            t.ran += 1;
             let now = Some((cpu.r, cpu.pc, cpu.cpsr, mem.undo.len()));
             if now == then {
                 return Ok(self.end(mem, t, false, vec![]));
@@ -406,11 +411,11 @@ impl Checker<'_> {
             for k in [1, 2, 3, 12] {
                 cpu.r[k] = r.word();
             }
-            // A result nobody gives is junk too, but what a real callee
-            // leaves shows a wrong idea of it.
+            // What the code of a callee leaves in r0 is there to read, though
+            // we say it gives nothing; if it leaves nothing, that is junk.
             // Through a pointer, one word is what the levels take.
             let gives = self.callee(to).map_or(1, |c| c.ret);
-            cpu.r[0] = if gives > 0 || i.real { x } else { r.word() };
+            cpu.r[0] = if gives > 0 { x } else { r.word() };
             if gives == 2 {
                 cpu.r[1] = y;
             }
@@ -441,8 +446,8 @@ impl Checker<'_> {
         let loads = mem.loads.take();
         let from = mem.undo.len();
         let mut run = |args: &[u32]| {
-            let r = callee(mem, to, args, 5_000).ok();
-            let wrote = mem.changed(from, |a| !(STACK.0..LOW).contains(&a));
+            let r = callee(mem, to, args, &mut 5_000).ok();
+            let wrote = mem.written(from, |a| !(STACK.0..LOW).contains(&a));
             mem.back(from);
             r.map(|(x, y)| ([x, y][..c.ret as usize].to_vec(), wrote))
         };
@@ -487,9 +492,9 @@ fn junk(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>) -> BTreeSet<u32> {
     keys.filter(|k| a.get(k) != b.get(k)).copied().collect()
 }
 
-/// Runs function `to` for real, its stack at a place of its own, the same
+/// Runs function `to` for real, for at most `steps`, which it takes from, its stack at a place of its own, the same
 /// for both sides.
-pub fn callee(mem: &mut Mem, to: u32, args: &[u32], steps: usize) -> Result<(u32, u32), Bad> {
+pub fn callee(mem: &mut Mem, to: u32, args: &[u32], steps: &mut usize) -> Result<(u32, u32), Bad> {
     let mut cpu = Cpu {
         cpsr: 0x1f | (to & 1) << 5,
         ..Cpu::default()
@@ -505,7 +510,8 @@ pub fn callee(mem: &mut Mem, to: u32, args: &[u32], steps: usize) -> Result<(u32
     cpu.r[13] = LOW;
     cpu.r[14] = SENTINEL | 1;
     cpu.pc = to & !1;
-    for _ in 0..steps {
+    while *steps > 0 {
+        *steps -= 1;
         if !matches!(cpu.pc >> 24, 3 | 8) {
             return Err(Bad::Other("a callee runs off"));
         }

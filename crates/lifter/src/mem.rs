@@ -1,8 +1,9 @@
 //! The guest's memory for checking: flat RAM and ROM, nothing behind the
 //! I/O registers, and an undo log so that a run costs only what it wrote.
 
+use crate::inputs::Rng;
 use crate::value::W;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 /// Where runs have their stack: nothing else of a game is there, so what is
 /// in it is a frame's.
@@ -23,6 +24,23 @@ pub const REGIONS: [(u32, u32); 7] = [
     (0x0700_0000, 0x400),
 ];
 
+/// What is in `size` bytes at `at` before anything is put there: a word in
+/// four is 0, one in four has small numbers, the others anything. What
+/// reads the wrong place, or too little of it, shows.
+fn noise(at: u32, size: u32) -> Vec<u8> {
+    let mut r = Rng(at as u64);
+    let word = |_| {
+        let x = r.word();
+        match r.below(4) {
+            0 => 0,
+            1 => x & 0x000f_000f,
+            _ => x,
+        }
+        .to_le_bytes()
+    };
+    (0..size / 4).flat_map(word).collect()
+}
+
 #[derive(Clone)]
 pub struct Mem {
     pub ram: Vec<Vec<u8>>,
@@ -39,7 +57,7 @@ pub struct Mem {
 impl Mem {
     pub fn new(rom: &'static [u8]) -> Mem {
         Mem {
-            ram: REGIONS.iter().map(|r| vec![0; r.1 as usize]).collect(),
+            ram: REGIONS.iter().map(|r| noise(r.0, r.1)).collect(),
             rom,
             wild: HashMap::new(),
             undo: vec![],
@@ -117,20 +135,11 @@ impl Mem {
         // Forgotten, not put back: what was there goes by the run's salt.
         self.wild.clear();
     }
-    /// What is another than `from` writes into the run, of what is asked
-    /// for: address and byte.
-    pub fn changed(&self, from: usize, asked: impl Fn(u32) -> bool) -> BTreeMap<u32, u8> {
-        let mut first: BTreeMap<u32, u8> = BTreeMap::new();
-        for &(a, old) in &self.undo[from..] {
-            if asked(a) {
-                first.entry(a).or_insert(old);
-            }
-        }
-        let at: BTreeSet<u32> = first.keys().copied().collect();
-        at.into_iter()
-            .map(|a| (a, self.get(a)))
-            .filter(|(a, v)| first[a] != *v)
-            .collect()
+    /// What was written since `from` writes into the run, of what is asked
+    /// for: address and byte, though it is what was there before.
+    pub fn written(&self, from: usize, asked: impl Fn(u32) -> bool) -> BTreeMap<u32, u8> {
+        let at = self.undo[from..].iter().map(|u| u.0);
+        at.filter(|&a| asked(a)).map(|a| (a, self.get(a))).collect()
     }
 }
 

@@ -93,15 +93,7 @@ impl Book {
             return Ok(b);
         }
         let b = print()?;
-        // Whole or not at all: others read it meanwhile. A disk that is
-        // full costs only the time.
-        let part = dir.join(format!("{key}.{}", std::process::id()));
-        let kept = std::fs::create_dir_all(dir)
-            .and_then(|()| std::fs::write(&part, b.write()))
-            .and_then(|()| std::fs::rename(&part, &at));
-        if kept.is_ok() {
-            sweep(dir);
-        }
+        replace(dir, key, &b.write());
         Ok(b)
     }
 
@@ -146,7 +138,19 @@ impl Book {
     }
 }
 
-/// Leaves the newest books.
+/// Writes `key` in `dir`, whole or not at all: others read it meanwhile. A
+/// disk that is full costs only the time.
+pub(crate) fn replace(dir: &Path, key: &str, text: &str) {
+    let part = dir.join(format!("{key}.{}", std::process::id()));
+    let kept = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&part, text))
+        .and_then(|()| std::fs::rename(&part, dir.join(key)));
+    if kept.is_ok() {
+        sweep(dir);
+    }
+}
+
+/// Leaves the newest files.
 fn sweep(dir: &Path) {
     let Ok(all) = std::fs::read_dir(dir) else {
         return;

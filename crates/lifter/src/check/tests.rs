@@ -8,6 +8,8 @@ enum I {
     H(u16),
     /// A call of the function so many on.
     Bl(usize),
+    /// Its address.
+    Word(usize),
 }
 use I::*;
 
@@ -39,6 +41,7 @@ fn told(fs: &[Vec<I>], facts: impl Fn(&[u32]) -> String) -> (Game, Vec<u32>) {
         for i in f {
             match i {
                 H(h) => rom.extend(h.to_le_bytes()),
+                Word(n) => rom.extend((0x0800_0001 + at[*n]).to_le_bytes()),
                 Bl(n) => {
                     let d = at[*n].wrapping_sub(rom.len() as u32 + 4);
                     rom.extend((0xf000 | (d >> 12 & 0x7ff) as u16).to_le_bytes());
@@ -308,6 +311,7 @@ fn a_size_that_loses_a_store_is_refused_and_listed() {
             .map(|i| match i {
                 H(h) => H(*h),
                 Bl(n) => Bl(*n),
+                Word(n) => Word(*n),
             })
             .collect();
         told(&fs, |at| format!("[function.0x{:08x}]\n{t}", at[1]))
@@ -633,4 +637,133 @@ fn code_no_run_reached_is_listed() {
     let v = agrees(&g, &values(&g, k[1]));
     assert_eq!(v.stretches, 3);
     assert_eq!(v.unreached, BTreeSet::from([k[1] - 1 + 10]));
+}
+
+/// What a function leaves in r0 is its result unless every caller is known
+/// and none reads it, or its way out shows there is none.
+#[test]
+fn a_result_only_a_pointers_caller_can_read_is_kept() {
+    // push {lr}; ldr r3, =f; r0 = 1; bl (bx r3); b .; f's address
+    let main = || {
+        let mut m = code(&[0xb500, 0x4b02, 0x2001]);
+        m.extend([Bl(2), H(0xe7fe), Word(1)]);
+        m
+    };
+    // r0 += 5; bx lr
+    let (g, k) = cartridge(&[main(), code(&[0x3005, 0x4770]), code(&[0x4718])]);
+    let f = values(&g, k[1]);
+    assert_eq!((f.sig.params.len(), f.sig.ret), (1, 1));
+    agrees(&g, &f);
+    let mut cut = f.clone();
+    cut.sig.ret = 0;
+    for b in &mut cut.blocks {
+        if let Term::Ret(v) = &mut b.term {
+            v.clear();
+        }
+    }
+    caught(&g, &cut, "returns nothing");
+    let main_to = |n| vec![H(0xb500), Bl(n), H(0xe7fe)];
+    // The same called by name, and nobody reads it: nothing.
+    let (g, k) = cartridge(&[main_to(1), code(&[0x3005, 0x4770])]);
+    assert_eq!(values(&g, k[1]).sig.ret, 0);
+    fine(&g, k[1]);
+    // push {lr}; r0 += 5; pop {rN}; bx rN: over the result, or past it.
+    for (r, ret) in [(0, 0), (1, 1)] {
+        let out = [0xb500, 0x3005, 0xbc00 | 1 << r, 0x4700 | r << 3];
+        let (g, k) = cartridge(&[main_to(1), code(&out)]);
+        assert_eq!(values(&g, k[1]).sig.ret, ret);
+        fine(&g, k[1]);
+    }
+}
+
+/// Memory doesn't start as zeros, or a store of 0 could go unmissed.
+#[test]
+fn a_dropped_store_of_zero_is_caught() {
+    // r1 = 0; str r1, [r0]; bx lr
+    let (g, k) = cartridge(&[main(), code(&[0x2100, 0x6001, 0x4770])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    let mut cut = f.clone();
+    for b in &mut cut.blocks {
+        b.effs.clear();
+    }
+    caught(&g, &cut, "0x");
+}
+
+/// `if (p[1] == 0x12345678) p[0] = 7;`, which no made up input is likely to
+/// meet.
+fn rare() -> (Game, u32) {
+    // ldr r1, [r0, #4]; ldr r2, =0x12345678; cmp r1, r2; bne out; r1 = 7;
+    // str r1, [r0]; out: bx lr
+    let f = code(&[
+        0x6841, 0x4a03, 0x4291, 0xd101, 0x2107, 0x6001, 0x4770, 0, 0x5678, 0x1234,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    (g, k[1])
+}
+
+#[test]
+fn a_rare_condition_is_met() {
+    let (g, k) = rare();
+    let v = agrees(&g, &values(&g, k));
+    assert_eq!(v.unreached, BTreeSet::new());
+}
+
+/// The values no longer show the condition; the code they came from does.
+#[test]
+fn a_dropped_rare_side_is_caught() {
+    let (g, k) = rare();
+    let mut f = values(&g, k);
+    let (b, x, y) = (f.live_blocks())
+        .find_map(|b| match f.blocks[b].term {
+            Term::Br(_, x, y) => Some((b, x, y)),
+            _ => None,
+        })
+        .unwrap();
+    let stores = f.blocks[x]
+        .effs
+        .iter()
+        .any(|e| matches!(f.ops[*e], Op::Store(..)));
+    f.blocks[b].term = Term::Jump(if stores { y } else { x });
+    caught(&g, &f, "0x");
+}
+
+/// A loop as long as a word of memory says, which starts as anything.
+#[test]
+fn a_loop_counted_by_memory_ends() {
+    // ldr r1, [r0]; r2 = 0; l: add r2, #1; cmp r2, r1; blo l;
+    // str r2, [r0]; bx lr
+    let f = code(&[0x6801, 0x2200, 0x3201, 0x428a, 0xd3fc, 0x6002, 0x4770]);
+    let (g, k) = cartridge(&[main(), f]);
+    let v = checked(&g, &values(&g, k[1]));
+    assert_eq!(v.wrong, None);
+    assert!(v.runs > 20, "{} {:?}", v.runs, v.skips);
+}
+
+/// The line never says more than was seen.
+#[test]
+fn a_verdict_says_what_it_rests_on() {
+    let line = |g: &Game, k| said(g, k).line(&|k| format!("f_{k:x}"));
+    let (g, k) = rare();
+    let all = line(&g, k);
+    assert!(all.starts_with("agrees: "), "{all}");
+    assert!(all.ends_with(" runs, in all its code"), "{all}");
+
+    // A square is never 2 more than a multiple of 4. ldr r1, [r0];
+    // mul r1, r1; r2 = 3; and r1, r2; cmp r1, #2; beq never; bx lr;
+    // never: str r1, [r0]; bx lr
+    let f = code(&[
+        0x6801, 0x4349, 0x2203, 0x4011, 0x2902, 0xd000, 0x4770, 0x6001, 0x4770,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let part = line(&g, k[1]);
+    assert!(part.starts_with("agrees where it ran: "), "{part}");
+    assert!(part.contains("none in 1 of its"), "{part}");
+
+    // A function that calls one with a hole: add r0, r8; bx lr.
+    let f = vec![H(0xb500), Bl(2), H(0xbc02), H(0x4708)];
+    let (g, k) = cartridge(&[main(), f, code(&[0x4440, 0x4770])]);
+    let rests = line(&g, k[1]);
+    let on = format!("; calls f_{:x}, which isn't converted", k[2]);
+    assert!(rests.ends_with(&on), "{rests}");
 }

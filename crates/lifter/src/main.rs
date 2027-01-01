@@ -5,6 +5,7 @@
 //! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
 //! gbaa-read crate ROM [NAME..] --out DIR [--facts DIR]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
+//! gbaa-read faults ROM [NAME..] [--facts DIR] [--runs N] [--count N]
 //! ```
 //!
 //! `facts` checks a folder of facts files (`docs/facts-file.md`): what in
@@ -16,15 +17,22 @@
 //! `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
 //! it. Both keep the printed game in `$GBAA_DATA/cache/read`, so only the
-//! first to ask after an edit waits (about 15 seconds). `stuck` lists the things whose type
+//! first to ask after an edit waits (about 15 seconds, and a minute more where
+//! the edit touches most functions, or this program is new). On top of each
+//! function is what `check` says of it. `stuck` lists the things whose type
 //! would clear most, each with what is read and written through it. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
 //! agrees if a fact its code doesn't show is right (and which), differs, had
 //! no run that could be compared, or wasn't converted. A print that says
 //! something else than what was run is a fault too: a name that stands for
 //! two things in one function, a place that is elsewhere by its types.
+//! The line says how many runs that rests on, whether any got to the end, and
+//! which functions it calls don't agree themselves; those that just agree
+//! are only counted, unless 20 or fewer are named.
 //! What the runs don't get to isn't checked: it counts the functions with
-//! such code, and `--unreached` lists where.
+//! such code, and `--unreached` lists where. `faults` says how good that is:
+//! it puts faults of the kinds a lifter makes into functions, `--count` of
+//! each kind, and counts those `check` lets pass.
 //!
 //! `crate` writes functions (all, if none is named) as a Rust crate that
 //! says what they name (`whole.rs`), and lists what they call that isn't in
@@ -39,15 +47,17 @@ use lifter::game::Game;
 use lifter::lift::{lift, text, values};
 use lifter::{
     book::{Book, Page},
+    faults,
     mem::Mem,
-    stuck,
+    stuck, verdicts,
 };
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "gbaa-read facts|print|near|stuck|check|crate ROM [NAME..] [--facts DIR]";
+const USAGE: &str =
+    "gbaa-read facts|print|near|stuck|check|faults|crate ROM [NAME..] [--facts DIR]";
 
 struct Args {
     words: Vec<String>,
@@ -145,6 +155,7 @@ fn facts(g: &Game) -> bool {
 fn book(rom: &Path, a: &Args) -> Result<Book, String> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let mut all = read(&std::env::current_exe().map_err(|e| e.to_string())?)?;
+    let program = sha1_hex(&all);
     let bytes = read(rom)?;
     let sha = sha1_hex(&bytes);
     let mut files = files_for(&a.names, &sha).map_err(|e| e.to_string())?;
@@ -163,7 +174,13 @@ fn book(rom: &Path, a: &Args) -> Result<Book, String> {
     }
     let key = format!("{sha}-{}", sha1_hex(&all));
     Book::kept(&a.data.join("cache/read"), &key, || {
-        Ok(Book::print(&game(rom, a)?))
+        let g = game(rom, a)?;
+        let mut b = Book::print(&g);
+        let t = std::time::Instant::now();
+        let dir = a.data.join("cache/verdicts");
+        verdicts::head(&g, &mut b, &dir, &format!("{sha}-{program}"));
+        eprintln!("checked what changed in {:.1?}", t.elapsed());
+        Ok(b)
     })
 }
 
@@ -253,42 +270,37 @@ fn misprints(g: &Game, ks: &[u32]) -> bool {
 
 fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     let mut n = [0; 5];
-    let mut partly = 0;
-    let rs = all(g, ks, a.level, a.runs, &Mem::new(g.rom));
-    for (k, s) in rs {
-        let (i, say, v) = match s {
-            Said::Agrees(v) => (0, "agrees".to_string(), Some(v)),
-            Said::Differs(d) => (1, format!("differs: {d}"), None),
-            Said::NoRun(w) => (2, format!("no run compared: {w}"), None),
-            Said::NotConverted(w) => (3, format!("not converted: {w}"), None),
-            Said::AgreesIf(v) => {
-                let say = format!("agrees if {}", v.trusts.join(" and "));
-                (4, say, Some(v))
-            }
+    let (mut partly, mut short, mut resting) = (0, 0, 0);
+    let few = ks.len() <= 20;
+    for (k, s) in all(g, ks, a.level, a.runs, &Mem::new(g.rom)) {
+        let (i, v) = match &s {
+            Said::Agrees(v) => (0, Some(v)),
+            Said::AgreesIf(v) => (4, Some(v)),
+            Said::Differs(_) => (1, None),
+            Said::NoRun(_) => (2, None),
+            Said::NotConverted(_) => (3, None),
         };
         n[i] += 1;
-        let v = v.filter(|v| !v.unreached.is_empty());
-        partly += v.is_some() as usize;
-        let missed = v.filter(|_| a.unreached).map(|v| {
-            let at: Vec<String> = v.unreached.iter().map(|b| format!("{b:#010x}")).collect();
-            let (n, of) = (at.len(), v.stretches);
-            format!(
-                "; no run reached {n} of its {of} stretches of code: {}",
-                at.join(" ")
-            )
-        });
-        if i > 0 || missed.is_some() {
-            let missed = missed.unwrap_or_default();
-            println!("{:#010x} {}: {say}{missed}", k & !1, name(g, k));
+        let part = v.is_some_and(|v| !v.unreached.is_empty());
+        partly += part as usize;
+        short += v.is_some_and(|v| v.runs == 0 && v.ends) as usize;
+        resting += v.is_some_and(|v| !v.rests.is_empty()) as usize;
+        if few || i > 0 || a.unreached && part {
+            println!(
+                "{:#010x} {}: {}",
+                k & !1,
+                name(g, k),
+                s.line(&|k| name(g, k))
+            );
         }
     }
+    let how = if a.unreached || partly == 0 || few {
+        ""
+    } else {
+        " (--unreached lists it)"
+    };
     println!(
-        "{partly} of those that agree have code no compared run reached{}",
-        if a.unreached || partly == 0 {
-            ""
-        } else {
-            " (--unreached lists it)"
-        }
+        "of those that agree, {partly} have code no compared run reached{how}, {short} an end none got to, and {resting} call one that doesn't agree itself"
     );
     println!(
         "{} functions: {} agree, {} agree if a fact is right, {} differ, {} had no run to compare, {} not converted",
@@ -300,6 +312,19 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
         n[3]
     );
     n[1] == 0
+}
+
+/// How many faults of each kind the check lets pass.
+fn faults(g: &Game, ks: &[u32], a: &Args) {
+    let rs = faults::all(g, ks, a.count, a.runs, &Mem::new(g.rom));
+    for (f, k, _) in rs.iter().filter(|r| r.2) {
+        println!("{:#010x} {}: {} passes", k & !1, name(g, *k), f.name());
+    }
+    for f in faults::ALL {
+        let of: Vec<bool> = rs.iter().filter(|r| r.0 == f).map(|r| r.2).collect();
+        let pass = of.iter().filter(|p| **p).count();
+        println!("{pass:4} of {:4} pass: {}", of.len(), f.name());
+    }
 }
 
 fn run() -> Result<bool, String> {
@@ -361,6 +386,10 @@ fn run() -> Result<bool, String> {
         ("crate", _) => {
             let to = a.out.as_ref().ok_or("crate: no --out DIR")?;
             write(&g, &every(), to)?;
+            true
+        }
+        ("faults", _) => {
+            faults(&g, &every(), &a);
             true
         }
         _ => return Err(USAGE.into()),

@@ -30,6 +30,7 @@ use crate::facts::{Func, Spot, Type};
 use crate::game::{Game, pointer};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, stack};
+use crate::steer::{Leaf, Path, Way};
 use crate::value::{Fun, Op, Term, To, V, W};
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -95,11 +96,18 @@ pub const SP: u32 = STACK.0 + 0x7000;
 /// Where callees run for real have theirs: below any frame.
 pub const LOW: u32 = STACK.0 + 0x4000;
 pub const STEPS: usize = 60_000;
+/// How many steps all the real callees of a run take at most.
+const REAL_STEPS: usize = 2 * STEPS;
+/// How many steps the steered runs of a function take in all: what ends them
+/// must not go by the clock, or no two checks would say the same.
+const STEERED: usize = 3_000_000;
 
 pub struct Checker<'a> {
     pub w: &'a Game,
     pub f: &'a Fun,
     pub make: Maker<'a>,
+    /// Its blocks before any rule has been at them.
+    pub raw: Fun,
     /// The frame's objects, by address.
     objs: Vec<std::ops::Range<u32>>,
     pub arm: crate::arm::Code,
@@ -133,6 +141,9 @@ pub enum Trust {
     Param(Func, usize),
     /// So is a result, or there is none.
     Returns(Func),
+    /// It gives nothing, though its code leaves something in r0 and not
+    /// everyone who calls it is known.
+    Nothing(Func),
     /// It takes no more than this.
     Takes(Func),
     /// Nor does the call through a pointer here.
@@ -158,6 +169,7 @@ impl Trust {
         match self {
             Trust::Param(k, n) => is(Spot::Param(k, n)),
             Trust::Returns(k) => is(Spot::Returns(k)),
+            Trust::Nothing(k) => format!("function 0x{k:08x} returns nothing"),
             Trust::Takes(k) => {
                 let n = [k, k | 1].iter().find_map(|k| w.sigs.get(k));
                 let n = n.map_or(0, |s| s.params.len());
@@ -190,6 +202,9 @@ impl Trust {
             let t = w.returns(k).filter(|_| written(&Spot::Returns(a)));
             if t.is_some_and(|t| t.is_void() || bits_of(t) != !0) {
                 out.insert(Trust::Returns(a));
+            }
+            if k == f.key && sig.ret == 0 && !t.is_some_and(Type::is_void) {
+                out.insert(Trust::Nothing(a));
             }
             if sig.given {
                 out.insert(Trust::Takes(a));
@@ -230,6 +245,10 @@ pub struct Trace {
     pub gave: Vec<Gave>,
     /// What nothing had set at the end, of the ARM code's run.
     pub loose: Loose,
+    /// How many steps its own code took.
+    pub ran: usize,
+    /// How many steps its real callees have left.
+    pub steps: usize,
     /// The stretches of code that run was in.
     pub reached: BTreeSet<u32>,
 }
@@ -305,18 +324,20 @@ fn shown(w: &Game, k: u32, from: &Mem) -> bool {
 }
 
 impl Callee {
-    /// The arguments with only what it looks at.
+    /// The arguments with only what it looks at: 0 for one it is said not
+    /// to, passed or not.
     fn fit(&self, args: &[u32]) -> Vec<u32> {
-        let of = |((&a, &bits), &signed): ((&u32, &u32), &bool)| {
-            let above = bits.leading_zeros();
+        let of = |(k, (&bits, &signed)): (usize, (&u32, &bool))| {
+            let (a, above) = (args.get(k).copied().unwrap_or(0), bits.leading_zeros());
             match signed {
                 true => (((a & bits) << above) as i32 >> above) as u32,
                 false => a & bits,
             }
         };
-        args.iter()
-            .zip(&self.bits)
+        self.bits
+            .iter()
             .zip(&self.signed)
+            .enumerate()
             .map(of)
             .collect()
     }
@@ -326,10 +347,15 @@ impl<'a> Checker<'a> {
     fn new(w: &'a Game, f: &'a Fun, trust: &BTreeSet<Trust>, from: Option<&Mem>) -> Checker<'a> {
         let at = |o: i32| SP.wrapping_add_signed(o);
         let code = w.code.get(&f.key).map_or(0, |s| s.ret);
-        let void = trust.contains(&Trust::Returns(f.key & !1)) && f.sig.ret == 0;
+        let void = f.sig.ret == 0
+            && (w.unread(f.key)
+                || trust.contains(&Trust::Returns(f.key & !1))
+                || trust.contains(&Trust::Nothing(f.key & !1)));
         let callees: BTreeMap<u32, Callee> = named(f)
             .filter_map(|k| Some((k, Callee::of(w, k, trust, from)?)))
             .collect();
+        // What was converted could be built.
+        let raw = crate::build::build(w, f.key).unwrap_or_else(|_| f.clone());
         let short = (f.ops.iter().enumerate()).filter_map(|(v, o)| match o {
             Op::Call(To::Fn(k), a) if a.len() < callees.get(k)?.bits.len() => {
                 Some((*f.at.get(&v)?, a.len()))
@@ -343,7 +369,8 @@ impl<'a> Checker<'a> {
             objs: (f.objs.iter())
                 .map(|o| at(o.off)..at(o.off) + o.size)
                 .collect(),
-            arm: crate::arm::Code::new(w, f),
+            arm: crate::arm::Code::new(w, f, &raw),
+            raw,
             short: short.collect(),
             callees,
             passes: by_pointer(f).collect(),
@@ -359,6 +386,26 @@ impl<'a> Checker<'a> {
     /// The function at `to`, if `f` calls it by name.
     pub fn callee(&self, to: u32) -> Option<&Callee> {
         self.callees.get(&to)
+    }
+
+    /// Whether an argument or a callee's result can be `x`, as far as it is
+    /// known here.
+    pub fn may_be(&self, l: Leaf, x: u32) -> bool {
+        let fits = |t: Option<&Type>, trust| {
+            let t = t.filter(|_| self.trusts(trust));
+            t.is_none_or(|t| self.make.of_type(&mut Rng(0), t, x) == x)
+        };
+        match l {
+            Leaf::Param(n) => {
+                let k = self.f.key;
+                fits(self.w.param(k, n), Trust::Param(k & !1, n))
+            }
+            Leaf::Gave(_, to) => {
+                self.callee(to).is_none_or(|c| x & !c.gives == 0)
+                    && fits(self.w.returns(to), Trust::Returns(to & !1))
+            }
+            Leaf::Mem(..) => true,
+        }
     }
 
     fn trusts(&self, t: Trust) -> bool {
@@ -406,6 +453,8 @@ impl<'a> Checker<'a> {
             from: mem.undo.len(),
             gave: vec![],
             loose: Loose::default(),
+            ran: 0,
+            steps: REAL_STEPS,
             reached: BTreeSet::new(),
         }
     }
@@ -425,7 +474,7 @@ impl<'a> Checker<'a> {
 
     /// The end of a run, here: the frame is nobody's any more.
     pub fn end(&self, mem: &Mem, t: &Trace, back: bool, ret: Vec<u32>) -> End {
-        let mem = mem.changed(t.from, |a| !stack(a));
+        let mem = mem.written(t.from, |a| !stack(a));
         End { back, ret, mem }
     }
 
@@ -457,7 +506,7 @@ impl<'a> Checker<'a> {
         t.events.push(Event {
             to,
             args: args.clone(),
-            mem: mem.changed(t.from, |a| !stack(a) || self.in_obj(a)),
+            mem: mem.written(t.from, |a| !stack(a) || self.in_obj(a)),
             arm: Seen::default(),
         });
         t.from = mem.undo.len();
@@ -466,7 +515,7 @@ impl<'a> Checker<'a> {
             let args = self
                 .callee(to)
                 .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(&args));
-            let (r0, r1) = crate::arm::callee(mem, to, &args, 400_000)?;
+            let (r0, r1) = crate::arm::callee(mem, to, &args, &mut t.steps)?;
             let ty = self.w.returns(to);
             let ty = ty.filter(|_| self.trusts(Trust::Returns(to & !1)));
             let r0 = ty.map_or(r0, |t| self.make.of_type(&mut Rng(0), t, r0));
@@ -476,7 +525,9 @@ impl<'a> Checker<'a> {
             for &(a, v) in &g.puts {
                 mem.put(a, v);
             }
-            return Ok((g.r0, g.r1));
+            let r = (g.r0, g.r1);
+            t.gave.push(g.clone());
+            return Ok(r);
         }
         let (r0, r1) = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, &args)?;
         let puts: BTreeSet<u32> = mem.undo[t.from..].iter().map(|u| u.0).collect();
@@ -801,6 +852,12 @@ pub struct Verdict {
     /// those no run that was compared was in: of them it says nothing.
     pub stretches: usize,
     pub unreached: BTreeSet<u32>,
+    /// Whether it has an end for a run to get to.
+    pub ends: bool,
+    /// The functions it calls that don't agree themselves, and what is the
+    /// matter with each: what a made-up callee does is right only if the
+    /// lift is about the callee. Theirs aren't among them.
+    pub rests: Vec<(u32, &'static str)>,
 }
 
 impl Checker<'_> {
@@ -951,6 +1008,64 @@ pub fn check(w: &Game, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: Si
     v
 }
 
+/// What came of one input.
+enum Tried {
+    Wrong,
+    /// It was compared, and whether it was the first in some code.
+    Fine(bool),
+}
+
+/// The ARM code on `i`, if that is a run to compare with.
+fn arm(c: &mut Checker, base: &mut Mem, i: &mut Input) -> Result<Ran, String> {
+    let on = || Err("runs on without a call".into());
+    let arm = match c.reference(base, i) {
+        Ok(a) if a.1.is_none() && a.0.events.is_empty() => return on(),
+        Ok(a) => a,
+        Err(Bad::Other(e)) => return Err(e.to_string()),
+        Err(Bad::Misaligned(at)) => return Err(format!("a misaligned access at {at:#x}")),
+        Err(_) => return on(),
+    };
+    if arm.1.is_none() {
+        i.calls = arm.0.events.len();
+    }
+    Ok(arm)
+}
+
+/// Compares `side` with the ARM code's run on `i`, `run`'s.
+fn meet(
+    c: &Checker,
+    base: &mut Mem,
+    i: &Input,
+    arm: &Ran,
+    run: &str,
+    v: &mut Verdict,
+    side: &mut Side,
+) -> Tried {
+    let ours = side(c, base, i);
+    base.reset();
+    let wrong = match &ours {
+        Ok(o) => c.differ(arm, o, false),
+        Err(e) => Some(format!("{e:?} where the code goes on")),
+    };
+    let takes = Trust::Takes(c.f.key & !1);
+    let wrong = wrong.or_else(|| match c.trusts(takes) {
+        true => None,
+        false => c.unsaid(base, i, arm),
+    });
+    if let Some(d) = wrong {
+        let how = if i.real { "real" } else { "made-up" };
+        v.wrong = Some(format!("{run} ({how} callees): {d}"));
+        return Tried::Wrong;
+    }
+    let had = v.unreached.len();
+    v.unreached.retain(|b| !arm.0.reached.contains(b));
+    match arm.1 {
+        Some(_) => v.runs += 1,
+        None => v.parts += 1,
+    }
+    Tried::Fine(v.unreached.len() < had)
+}
+
 fn compare(
     w: &Game,
     f: &Fun,
@@ -958,67 +1073,147 @@ fn compare(
     runs: usize,
     seed: u64,
     trust: &BTreeSet<Trust>,
-    side: Side,
+    mut side: Side,
 ) -> Verdict {
     let mut c = Checker::new(w, f, trust, Some(base));
     let mut v = Verdict {
         stretches: c.arm.parts.len(),
         unreached: c.arm.parts.keys().copied().collect(),
+        ends: (f.live_blocks()).any(|b| matches!(f.blocks[b].term, Term::Ret(_))),
         ..Verdict::default()
     };
     let mut r = Rng(seed ^ f.key as u64);
     let typed = |n: usize| trust.contains(&Trust::Param(f.key & !1, n));
     let me = (f.key, f.sig.params.len());
+    // Those that got somewhere new.
+    let mut far = vec![];
+    // One that went astray, to turn from if none did better.
+    let mut astray = None;
     for n in 0..runs {
         // Every fourth run calls the real callees.
         let real = n % 4 == 3;
         for t in 0..TRIES {
+            // Most go astray here: turning them does more than luck.
+            if t > 0 && v.skips.values().sum::<usize>() > 4 * TRIES {
+                break;
+            }
             let mut i = c.make.input(me, &typed, &mut r, base, real);
-            i.calm = t >= TRIES / 2;
-            let arm = match c.reference(base, &mut i) {
-                Ok(a) if a.1.is_none() && a.0.events.is_empty() => {
-                    Err("runs on without a call".into())
-                }
-                Ok(a) => Ok(a),
-                Err(Bad::Other(e)) => Err(e.to_string()),
-                Err(Bad::Misaligned(at)) => Err(format!("a misaligned access at {at:#x}")),
-                Err(_) => Err("runs on without a call".into()),
-            };
-            let arm = match arm {
+            if t >= TRIES / 2 {
+                c.make.calm(&mut i, &mut r, base);
+            }
+            let a = match arm(&mut c, base, &mut i) {
                 Ok(a) => a,
                 Err(e) => {
                     *v.skips.entry(e).or_default() += 1;
+                    astray = Some(i);
                     continue;
                 }
             };
-            if arm.1.is_none() {
-                i.calls = arm.0.events.len();
-            }
-            let ours = side(&c, base, &i);
-            base.reset();
-            let wrong = match &ours {
-                Ok(o) => c.differ(&arm, o, false),
-                Err(e) => Some(format!("{e:?} where the code goes on")),
-            };
-            let takes = Trust::Takes(f.key & !1);
-            let wrong = wrong.or_else(|| match trust.contains(&takes) {
-                true => None,
-                false => c.unsaid(base, &i, &arm),
-            });
-            if let Some(d) = wrong {
-                let how = if real { "real" } else { "made-up" };
-                v.wrong = Some(format!("run {n} ({how} callees): {d}"));
-                return v;
-            }
-            v.unreached.retain(|b| !arm.0.reached.contains(b));
-            match arm.1 {
-                Some(_) => v.runs += 1,
-                None => v.parts += 1,
+            match meet(&c, base, &i, &a, &format!("run {n}"), &mut v, &mut side) {
+                Tried::Wrong => return v,
+                Tried::Fine(true) => far.push(i),
+                _ => {}
             }
             break;
         }
     }
+    if far.is_empty() {
+        far.extend(astray);
+    }
+    steer(&mut c, base, far, &mut r, &mut v, &mut side);
     v
+}
+
+/// Runs on inputs made for the code no run was in yet, and then for the
+/// conditions that only went one way, or went it without showing which
+/// condition they are.
+fn steer(
+    c: &mut Checker,
+    base: &mut Mem,
+    mut far: Vec<Input>,
+    r: &mut Rng,
+    v: &mut Verdict,
+    side: &mut Side,
+) {
+    let raw = c.raw.clone();
+    for (all, f) in [(false, c.f), (false, &raw), (true, c.f), (true, &raw)] {
+        if all || !v.unreached.is_empty() {
+            let left = if all { STEERED / 3 } else { STEERED };
+            if !turn(c, f, all, left, base, &mut far, r, v, side) {
+                return;
+            }
+        }
+    }
+}
+
+/// Turns the conditions of `f` on the paths of `far`, which gets the inputs
+/// that came of it, for `left` steps. Whether the code still agrees.
+#[allow(clippy::too_many_arguments)]
+fn turn(
+    c: &mut Checker,
+    f: &Fun,
+    all: bool,
+    mut left: usize,
+    base: &mut Mem,
+    far: &mut Vec<Input>,
+    r: &mut Rng,
+    v: &mut Verdict,
+    side: &mut Side,
+) -> bool {
+    // A call costs more than a step: what it does is made up and compared.
+    // Following it is as much again.
+    let each = if all { 2 } else { 1 };
+    let cost = |t: &Trace| each * (t.ran + 200 * t.events.len() + 1000) + (REAL_STEPS - t.steps);
+    let mut seen = BTreeSet::new();
+    let mut tries: BTreeMap<Way, usize> = BTreeMap::new();
+    let mut paths: Vec<(Input, Path)> = vec![];
+    for i in far.iter() {
+        let p = Path::of(c, f, base, i);
+        seen.extend(p.ways());
+        paths.push((i.clone(), p));
+    }
+    while let Some((i, p)) = paths.pop() {
+        let had = paths.len();
+        'way: for (way, k) in p.turns(&seen, all) {
+            let n = tries.entry(way).or_default();
+            if *n >= if all { 8 } else { 6 } || seen.contains(&way) {
+                continue;
+            }
+            *n += 1;
+            for mut i in p.inputs(c, base, &i, (k, way.2), r) {
+                if left == 0 || !all && v.unreached.is_empty() {
+                    return true;
+                }
+                let Ok(a) = arm(c, base, &mut i) else {
+                    left = left.saturating_sub(STEERED / 200);
+                    continue;
+                };
+                left = left.saturating_sub(cost(&a.0));
+                let new = !v.unreached.is_disjoint(&a.0.reached);
+                if !all && !new {
+                    continue;
+                }
+                if let Tried::Wrong = meet(c, base, &i, &a, "a steered run", v, side) {
+                    return false;
+                }
+                let p = Path::of(c, f, base, &i);
+                let before = seen.len();
+                seen.extend(p.ways());
+                if seen.len() > before || new {
+                    far.push(i.clone());
+                    paths.push((i, p));
+                }
+                if !all || seen.contains(&way) {
+                    continue 'way;
+                }
+            }
+        }
+        // Those it led to come next, and this one again after them.
+        if paths.len() > had && !all {
+            paths.insert(had, (i, p));
+        }
+    }
+    true
 }
 
 /// What a level reads where nothing was set: never 0, which would look
@@ -1045,44 +1240,111 @@ pub enum Said {
     NotConverted(String),
 }
 
-/// Checks functions beside the interpreter, `runs` inputs each, from the
-/// memory in `base`.
-pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(u32, Said)> {
-    let base = std::sync::Mutex::new(base.clone());
-    let one = |m: &mut Mem, k: u32| -> Result<Verdict, String> {
-        let l = match level {
-            Level::Values => (crate::lift::values(g, k)?, None),
-            Level::Tree => {
-                let l = crate::lift::lift(g, k)?;
-                (l.values, Some(l.tree))
+/// How many addresses a line of text lists at most.
+const LISTED: usize = 8;
+
+impl Said {
+    /// The verdict in one line, `name` naming functions. It never says more
+    /// than was seen: how many runs there were, and where none was.
+    pub fn line(&self, name: &dyn Fn(u32) -> String) -> String {
+        let (v, if_) = match self {
+            Said::Agrees(v) => (v, String::new()),
+            Said::AgreesIf(v) => (v, format!(" if {}", v.trusts.join(" and "))),
+            Said::Differs(d) => return format!("differs: {d}"),
+            Said::NoRun(w) => return format!("not checked, no run could be compared: {w}"),
+            Said::NotConverted(w) => return format!("not converted: {w}"),
+        };
+        let n = v.runs + v.parts;
+        let mut s = match v.unreached.len() {
+            0 => format!("agrees{if_}: {n} runs, in all its code"),
+            m => {
+                let at = v.unreached.iter().take(LISTED);
+                let at: Vec<String> = at.map(|b| format!("{b:#010x}")).collect();
+                let more = match m.saturating_sub(LISTED) {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                };
+                let (of, at) = (v.stretches, at.join(" "));
+                format!(
+                    "agrees where it ran{if_}: {n} runs, none in {m} of its {of} stretches of code: {at}{more}"
+                )
             }
         };
-        Ok(check(g, l.0, m, runs, 1, &mut |c, m, i| match &l.1 {
-            None => c.values(m, i),
-            Some(p) => c.tree(m, i, p),
-        }))
+        if v.runs == 0 && v.ends {
+            s += "; no run got to its end";
+        }
+        for (k, why) in &v.rests {
+            s += &format!("; calls {}, which {why}", name(*k));
+        }
+        s
+    }
+
+    /// What is the matter with it for those who call it.
+    fn matter(&self) -> Option<&'static str> {
+        match self {
+            Said::Agrees(_) => None,
+            Said::AgreesIf(_) => Some("only agrees if a fact is right"),
+            Said::Differs(_) => Some("differs"),
+            Said::NoRun(_) => Some("isn't checked"),
+            Said::NotConverted(_) => Some("isn't converted"),
+        }
+    }
+}
+
+/// Checks functions beside the interpreter, `runs` inputs each, from the
+/// memory in `base`. Those they call are checked too, if `ks` hasn't them,
+/// for [`Verdict::rests`]: all of a game's functions cost no more for it.
+pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(u32, Said)> {
+    let calls = |k: u32| -> Vec<u32> {
+        let f = crate::lift::values(g, k);
+        f.map_or(vec![], |f| named(f).filter(|c| *c != k).collect())
     };
-    ks.par_iter()
+    let mut todo: BTreeSet<u32> = ks.iter().copied().collect();
+    todo.extend(ks.iter().flat_map(|&k| calls(k)));
+    let base = std::sync::Mutex::new(base.clone());
+    let todo: Vec<u32> = todo.into_iter().collect();
+    let said: BTreeMap<u32, Said> = (todo.par_iter())
         .map_init(
             || base.lock().unwrap().clone(),
-            |m, &k| {
-                let said = match one(m, k) {
-                    Err(e) => Said::NotConverted(e),
-                    Ok(Verdict { wrong: Some(d), .. }) => Said::Differs(d),
-                    Ok(v) if v.runs + v.parts == 0 => {
-                        let mut why: Vec<_> = v.skips.into_iter().collect();
-                        why.sort_by_key(|w| std::cmp::Reverse(w.1));
-                        let why: Vec<String> =
-                            why.iter().map(|(w, n)| format!("{w} ({n})")).collect();
-                        Said::NoRun(why.join(", "))
-                    }
-                    Ok(v) if !v.trusts.is_empty() => Said::AgreesIf(v),
-                    Ok(v) => Said::Agrees(v),
-                };
-                (k, said)
-            },
+            |m, &k| (k, one(g, k, level, runs, m)),
         )
-        .collect()
+        .collect();
+    let rest = |&k: &u32| {
+        let mut s = said[&k].clone();
+        if let Said::Agrees(v) | Said::AgreesIf(v) = &mut s {
+            let of = |c: u32| Some((c, said[&c].matter()?));
+            v.rests = calls(k).into_iter().filter_map(of).collect();
+        }
+        (k, s)
+    };
+    ks.iter().map(rest).collect()
+}
+
+/// Checks one function, whatever those it calls are worth.
+fn one(g: &Game, k: u32, level: Level, runs: usize, m: &mut Mem) -> Said {
+    let l = match level {
+        Level::Values => crate::lift::values(g, k).map(|f| (f, None)),
+        Level::Tree => crate::lift::lift(g, k).map(|l| (l.values, Some(l.tree))),
+    };
+    let (f, tree) = match l {
+        Ok(l) => l,
+        Err(e) => return Said::NotConverted(e),
+    };
+    let v = check(g, f, m, runs, 1, &mut |c, m, i| match &tree {
+        None => c.values(m, i),
+        Some(p) => c.tree(m, i, p),
+    });
+    match v {
+        Verdict { wrong: Some(d), .. } => Said::Differs(d),
+        v if v.runs + v.parts == 0 => {
+            let mut why: Vec<_> = v.skips.into_iter().collect();
+            why.sort_by_key(|w| std::cmp::Reverse(w.1));
+            let why: Vec<String> = why.iter().map(|(w, n)| format!("{w} ({n})")).collect();
+            Said::NoRun(why.join(", "))
+        }
+        v if !v.trusts.is_empty() => Said::AgreesIf(v),
+        v => Said::Agrees(v),
+    }
 }
 
 #[cfg(test)]
