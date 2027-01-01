@@ -1043,13 +1043,37 @@ impl<'a> Printer<'a> {
 
     /// What is in a place, and how tight that binds.
     fn read(&self, p: &Place) -> (String, u8) {
-        let s = match (self.p.way(p), &p.bits) {
+        let s = match (self.p.way(self.w, p), &p.bits) {
             (Way::Any, None) => format!("{}.load(g)", self.pointer(p)),
             (_, None) => self.place(p),
+            (Way::Any, Some((_, lo, n))) if self.p.strays(self.w, p) => {
+                let got = format!("bits({}.load(g), {lo}, {n})", self.unit(p));
+                match n {
+                    1 => format!("({got} != 0)"),
+                    2..=8 => format!("({got} as u8)"),
+                    9..=16 => format!("({got} as u16)"),
+                    _ => got,
+                }
+            }
             (_, Some(_)) => format!("{}()", self.place(p)),
         };
         let u = if s.starts_with('*') { 11 } else { 12 };
         (s, u)
+    }
+
+    /// The pointer to the number that a bitfield is in, where no struct is.
+    fn unit(&self, p: &Place) -> String {
+        let (Root::Ptr(x), [Step::Field(_, o)]) = (&p.root, &p.steps[..]) else {
+            let what = "a bitfield further in than a pointer that strays";
+            self.faults.borrow_mut().insert(what.into());
+            return self.place(p);
+        };
+        format!(
+            "{}.{}({})",
+            self.base(p, x),
+            self.ty(&p.ty),
+            bytes(*o as i32)
+        )
     }
 
     /// Sets a place to `x`.
@@ -1058,8 +1082,19 @@ impl<'a> Printer<'a> {
             let named = self.valued(self.kind_at(p).as_ref(), x);
             named.unwrap_or_else(|| self.val(x))
         };
-        if matches!(self.p.way(p), Way::Any | Way::Rom) && p.bits.is_none() {
+        if matches!(self.p.way(self.w, p), Way::Any | Way::Rom) && p.bits.is_none() {
             return format!("{}.store({}, g);", self.pointer(p), named());
+        }
+        if let Some((_, lo, n)) = &p.bits
+            && self.p.strays(self.w, p)
+        {
+            if self.p.use_of(self.w, x).holds {
+                let what = "a bitfield off its alignment is set to what a call gives";
+                self.faults.borrow_mut().insert(what.into());
+            }
+            let (to, t) = (self.unit(p), self.ty(&p.ty));
+            let all = format!("with_bits({to}.load(g), {lo}, {n}, {})", named());
+            return format!("{to}.store({all} as {t}, g);");
         }
         let l = self.place(p);
         match &p.bits {
@@ -1230,7 +1265,7 @@ impl<'a> Printer<'a> {
             let _ = write!(s, ".add({})", self.index(x));
         }
         if n == first {
-            return match self.p.way(p) {
+            return match self.p.way(self.w, p) {
                 Way::Rom if n == 0 => s + ".ptr()",
                 _ => s,
             };
@@ -1269,7 +1304,7 @@ impl<'a> Printer<'a> {
     /// A place as Rust has one.
     fn place(&self, p: &Place) -> String {
         self.remark_fields(p);
-        let way = self.p.way(p);
+        let way = self.p.way(self.w, p);
         let holds = |x: &X| self.p.use_of(self.w, x).holds;
         if let Root::Raw(_) = p.root {
             let mut busy = false;

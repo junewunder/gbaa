@@ -62,6 +62,7 @@ mod console {
                 return self.device;
             }
             // As the CPU has it: off a multiple of 4, a word comes turned.
+            assert!(n != 2 || a & 1 == 0, "a halfword at {a:#x}");
             let at = ((a & !(n - 1)) - 0x0800_0000) as usize;
             let x = (0..n as usize).fold(0, |x, i| x | (ROM.0[at + i] as u32) << (8 * i));
             x.rotate_right(8 * (a & (n - 1)))
@@ -177,6 +178,20 @@ fn bytes_are_no_word() {
     let at = Ptr::<Arr<u8, 4>>::at(0x0800_01b3);
     assert_eq!(at.load(&mut g), Arr([0, 0, 0, 20]));
     assert_eq!(at.cast::<u32>().load(&mut g), 10 << 24);
+}
+
+/// No reference is to where its type can't lie, in the cartridge or in RAM.
+#[test]
+fn off_its_alignment_is_no_reference() {
+    for at in [0x0800_01b2, 0x0200_0100] {
+        let g = console::new();
+        assert_eq!(
+            g[Ptr::<u16>::at(at)] as u8,
+            if at >> 24 == 8 { 10 } else { 0 }
+        );
+        let odd = std::panic::AssertUnwindSafe(|| g[Ptr::<u16>::at(at + 1)]);
+        assert!(std::panic::catch_unwind(odd).is_err());
+    }
 }
 
 /// Fields over one another, and bits of a unit.

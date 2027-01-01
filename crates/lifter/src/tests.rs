@@ -1097,7 +1097,9 @@ fn a_sum_of_numbers_is_a_number() {
 fn only_what_agrees_is_taken() {
     let form = |code: &[u16], facts: &str| {
         let g = game(code, &[0x0300_0010], facts);
-        crate::forms::forms(&g, &[AT | 1], 40)[0].stays.clone()
+        crate::forms::forms(&g, &[AT | 1], 40, &Default::default())[0]
+            .stays
+            .clone()
     };
     // adds r0, #1; bx lr
     assert_eq!(form(&[0x3001, 0x4770], ""), None);
@@ -1116,4 +1118,301 @@ fn only_what_agrees_is_taken() {
     assert_eq!(form(&clears, &void("person")), None);
     let why = form(&clears, &void("agents"));
     assert_eq!(why.as_deref(), Some("agrees only if a guess is right"));
+}
+
+/// Who reads a register as it came needs all its callers in today's form,
+/// which hands it on.
+#[test]
+fn who_hands_a_register_on_stays() {
+    let code = [
+        0xb500, // push {lr}
+        0xf000, 0xf802, // bl middle
+        0xbc01, // pop {r0}
+        0x4700, // bx r0
+        0xb500, // middle: push {lr}
+        0xf000, 0xf802, // bl reads
+        0xbc01, // pop {r0}
+        0x4700, // bx r0
+        0x4801, // reads: ldr r0, =0x03000010
+        0x6007, // str r7, [r0]
+        0x4770, // bx lr
+        0x0000, //
+    ];
+    let g = game(&code, &[0x0300_0010], "");
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    let all = crate::forms::forms(&g, &ks, 20, &Default::default());
+    let why: Vec<_> = all.iter().map(|f| f.stays.as_deref()).collect();
+    let between = Some("is between a register and who reads it as it came");
+    let reads = Some("not converted: reads r7 as it came");
+    assert_eq!(why, [between, between, reads]);
+}
+
+/// A word at every second byte is the CPU's to load: off a multiple of 4 it
+/// comes turned, and no reference goes there.
+#[test]
+fn a_word_off_its_alignment_is_loaded() {
+    let facts = r#"
+[global.0x03000010]
+name = { is = "colors", by = "person" }
+type = { is = "u16 [8]", by = "person" }
+"#;
+    for (shift, has) in [(0x0040, ".load(g)"), (0x0080, "g[colors")] {
+        let t = read(
+            &[
+                shift,  // lsls r0, r0, #1 or #2
+                0x4902, // ldr r1, =0x03000010
+                0x5808, // ldr r0, [r1, r0]
+                0x211f, // movs r1, #31
+                0x4008, // ands r0, r1
+                0x4770, // bx lr
+            ],
+            &[0x0300_0010],
+            facts,
+        );
+        assert!(t.contains(has), "{t}");
+    }
+}
+
+/// Whether something is so is 0 or 1, which as an index shows no alignment.
+#[test]
+fn a_truth_value_is_no_multiple() {
+    let facts = r#"
+[global.0x03000010]
+name = { is = "colors", by = "person" }
+type = { is = "u16 [8]", by = "person" }
+"#;
+    let t = read(
+        &[
+            0x1a40, // subs r0, r0, r1
+            0x4241, // negs r1, r0
+            0x4148, // adcs r0, r1: whether it was 0
+            0x0040, // lsls r0, r0, #1
+            0x4901, // ldr r1, =0x03000010
+            0x5808, // ldr r0, [r1, r0]
+            0x4770, // bx lr
+            0x46c0, //
+        ],
+        &[0x0300_0010],
+        facts,
+    );
+    assert!(t.contains(".load(g)") && !t.contains("g["), "{t}");
+}
+
+/// Nor is a result in r3, which only code written by hand has, one that a
+/// function in the new form gives.
+#[test]
+fn what_gives_more_than_r0_stays() {
+    let code = [
+        0xb500, // push {lr}
+        0xf000, 0xf803, // bl next
+        0x1c18, // adds r0, r3, #0
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x680b, // next: ldr r3, [r1]
+        0x4770, // bx lr
+    ];
+    let g = game(&code, &[], "");
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    let all = crate::forms::forms(&g, &ks, 20, &Default::default());
+    let next = all.last().unwrap().stays.as_deref();
+    assert_eq!(next, Some("is called for more than a result in r0"));
+}
+
+/// Neither do those it calls in turn or goes on in, or whose reader has
+/// another fault; and a register goes down through what isn't converted.
+#[test]
+fn registers_are_followed_all_the_way() {
+    let stay = |code: &[u16]| {
+        let g = game(code, &[0x0300_0010], "");
+        let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+        let all = crate::forms::forms(&g, &ks, 20, &Default::default());
+        let taken = all.iter().filter(|f| f.stays.is_none()).map(|f| f.k);
+        assert_eq!(taken.collect::<Vec<_>>(), [0; 0]);
+    };
+    // r3, by a call in between.
+    stay(&[
+        0xb500, 0xf000, 0xf803, // push {lr}; bl mid
+        0x1c18, 0xbc02, 0x4708, // adds r0, r3, #0; pop {r1}; bx r1
+        0xb500, 0xf000, 0xf802, // mid: push {lr}; bl inner
+        0xbc02, 0x4708, // pop {r1}; bx r1
+        0x680b, 0x4770, // inner: ldr r3, [r1]; bx lr
+    ]);
+    // r3, by a jump in between.
+    stay(&[
+        0xb500, 0xf000, 0xf805, // push {lr}; bl mid
+        0x1c18, 0xbc02, 0x4708, // adds r0, r3, #0; pop {r1}; bx r1
+        0x46c0, 0x46c0, //
+        0x3101, 0xe003, // mid: adds r1, #1; b inner
+        0xb500, 0xf000, 0xf801, 0xbd00, // push {lr}; bl inner; pop {pc}
+        0x680b, 0x4770, // inner: ldr r3, [r1]; bx lr
+    ]);
+    // r3, read by what has another fault first.
+    stay(&[
+        0xb500, 0xf000, 0xf804, // push {lr}; bl next
+        0x1c18, 0xdf06, 0xbc02, 0x4708, // adds r0, r3, #0; swi 6; pop {r1}; bx r1
+        0x46c0, //
+        0x680b, 0x4770, // next: ldr r3, [r1]; bx lr
+    ]);
+    // r7, through what isn't converted.
+    stay(&[
+        0xb500, 0xf000, 0xf802, 0xbc01, 0x4700, // push {lr}; bl mid; pop {r0}; bx r0
+        0xb500, 0xdf06, 0xf000, 0xf803, 0xbc01, 0x4700, // mid: push {lr}; swi 6; bl reads; ..
+        0x46c0, //
+        0x4801, 0x6007, 0x4770, 0x0000, // reads: ldr r0, [pc, #4]; str r7, [r0]; bx lr
+    ]);
+    // r12.
+    stay(&[
+        0xb500, 0xf000, 0xf802, 0xbc01, 0x4700, // push {lr}; bl mid; pop {r0}; bx r0
+        0xb500, 0xf000, 0xf802, 0xbc01, 0x4700, // mid: push {lr}; bl reads; pop {r0}; bx r0
+        0x4801, 0x4661, 0x6001, 0x4770, // reads: ldr r0, [pc, #4]; mov r1, r12; str r1, [r0]
+    ]);
+}
+
+/// What an unconverted one calls for its result alone is taken.
+#[test]
+fn a_result_in_r0_is_no_more() {
+    let g = game(
+        &[
+            0xb500, // push {lr}
+            0xf000, 0xf806, // bl next
+            0x2103, // movs r1, #3
+            0x2200, // movs r2, #0
+            0x2300, // movs r3, #0
+            0xdf06, // swi 6
+            0xbc02, // pop {r1}
+            0x4708, // bx r1
+            0x3001, // next: adds r0, #1
+            0x4770, // bx lr
+        ],
+        &[],
+        "",
+    );
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    let all = crate::forms::forms(&g, &ks, 20, &Default::default());
+    let stays: Vec<bool> = all.iter().map(|f| f.stays.is_some()).collect();
+    assert_eq!(stays, [true, false]);
+}
+
+/// A pointer to a struct that is stepped along in halves of its words is at
+/// no such struct: what is there is loaded, also when it goes on from there
+/// in whole ones.
+#[test]
+fn a_struct_stepped_through_is_loaded() {
+    let two = r#"
+[function.0x080000d0]
+param.0.type = { is = "struct Two *", by = "person" }
+[struct.Two]
+size = { is = 8, by = "person" }
+field.0.type = { is = "u16", by = "person" }
+field.4.type = { is = "u32", by = "person" }
+"#;
+    let walk = [
+        0x2200, // movs r2, #0
+        0x8803, // back: ldrh r3, [r0]
+        0x18d2, // adds r2, r2, r3
+        0x3002, // adds r0, #2
+        0x3901, // subs r1, #1
+        0x2900, // cmp r1, #0
+        0xdaf9, // bge back
+    ];
+    let end = [0x1c10, 0x4770]; // adds r0, r2, #0; bx lr
+    let loads = |code: &[u16], facts: &str| {
+        let t = read(code, &[], facts);
+        assert!(t.contains(".load(g)") && !t.contains("g["), "{t}");
+    };
+    loads(&[&walk[..], &end].concat(), two);
+    // And on by 8 from there, n being how far it is to the first.
+    let on = |n: u16| {
+        let on = [
+            0x3000 | n, // adds r0, #n
+            0x2105,     // movs r1, #5
+            0x8803,     // back: ldrh r3, [r0]
+            0x18d2,     // adds r2, r2, r3
+            0x3008,     // adds r0, #8
+            0x3901,     // subs r1, #1
+            0x2900,     // cmp r1, #0
+            0xdaf9,     // bge back
+        ];
+        [&walk[..], &on, &end].concat()
+    };
+    for n in [8, 6] {
+        loads(&on(n), two);
+    }
+    // The same through an array in a struct.
+    let out = two.replace("struct Two *", "struct Out *")
+        + r#"
+[struct.Out]
+size = { is = 72, by = "person" }
+field.0.type = { is = "u16", by = "person" }
+field.4.type = { is = "u32", by = "person" }
+field.8.type = { is = "struct Two [8]", by = "person" }
+"#;
+    loads(&on(6), &out);
+}
+
+/// Nor is a reference to a bitfield there: the number it is in is loaded.
+#[test]
+fn a_bitfield_stepped_through_is_loaded() {
+    let facts = r#"
+[function.0x080000d0]
+param.0.type = { is = "struct Two *", by = "person" }
+[struct.Two]
+size = { is = 8, by = "person" }
+field.0-0-3.name = { is = "low", by = "person" }
+field.0-0-3.type = { is = "u16", by = "person" }
+field.4.type = { is = "u32", by = "person" }
+"#;
+    let t = read(
+        &[
+            0x8803, // back: ldrh r3, [r0]
+            0x2207, // movs r2, #7
+            0x4393, // bics r3, r2
+            0x2201, // movs r2, #1
+            0x4313, // orrs r3, r2
+            0x8003, // strh r3, [r0]
+            0x3002, // adds r0, #2
+            0x3901, // subs r1, #1
+            0x2900, // cmp r1, #0
+            0xdaf5, // bge back
+            0x2000, // movs r0, #0
+            0x4770, // bx lr
+        ],
+        &[],
+        facts,
+    );
+    assert!(t.contains("with_bits(") && !t.contains("g["), "{t}");
+    let t = read(
+        &[
+            0x2200, // movs r2, #0
+            0x8803, // back: ldrh r3, [r0]
+            0x075b, // lsls r3, r3, #29
+            0x0f5b, // lsrs r3, r3, #29
+            0x18d2, // adds r2, r2, r3
+            0x3002, // adds r0, #2
+            0x3901, // subs r1, #1
+            0x2900, // cmp r1, #0
+            0xdaf7, // bge back
+            0x1c10, // adds r0, r2, #0
+            0x4770, // bx lr
+        ],
+        &[],
+        facts,
+    );
+    assert!(t.contains("bits(") && !t.contains("g["), "{t}");
+}
+
+/// What the holes file of today's lift lets load from where nothing is
+/// stays there.
+#[test]
+fn what_loads_from_nowhere_stays() {
+    // ldr r0, [r0]; bx lr
+    let g = game(&[0x6800, 0x4770], &[], "");
+    for (at, stays) in [(AT, true), (AT + 8, false)] {
+        let holes = crate::forms::Holes {
+            open: [at].into(),
+            ..Default::default()
+        };
+        let form = &crate::forms::forms(&g, &[AT | 1], 20, &holes)[0];
+        assert_eq!(form.stays.is_some(), stays, "{:?}", form.stays);
+    }
 }

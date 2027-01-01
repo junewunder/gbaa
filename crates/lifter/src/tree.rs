@@ -177,6 +177,9 @@ pub struct Prog {
     pub objs: Vec<(String, i32, Ty)>,
     /// Those whose address goes somewhere: they are on the game's stack.
     pub lent: BTreeSet<usize>,
+    /// What each variable is surely a multiple of, as far as it is stepped
+    /// along here ([`crate::reach::evens`]).
+    pub even: Vec<u32>,
     /// How many bytes of that stack it takes.
     pub frame: u32,
     pub ret: Option<T>,
@@ -1740,6 +1743,7 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
             .map(|(o, t)| (String::new(), o.off, t.clone()))
             .collect(),
         lent: BTreeSet::new(),
+        even: vec![],
         frame: f.frame.unwrap_or(0),
         ret: (f.sig.ret > 0).then(|| m.ret_t(f.key)),
         nparams: f.sig.params.len(),
@@ -1759,6 +1763,7 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
         l.origins.sort_by_key(|o| (o.join, *o));
     }
     crate::shape::finish(&mut p);
+    crate::reach::evens(&mut p);
     p.lent = crate::reach::lent(&p.body, p.objs.len());
     for &i in &p.lent {
         p.frame = p.frame.max(p.objs[i].1.unsigned_abs());
