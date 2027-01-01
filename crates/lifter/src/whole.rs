@@ -474,7 +474,8 @@ fn values(g: &Game) -> String {
         if let Some((v, e)) = of.get(n.as_str()) {
             let e = Thing::Type(e.to_string());
             top = about(g, v, "");
-            let name = g.facts.name(&e);
+            let maybe = || Some(format!("{}?", g.facts.maybe(&e)?));
+            let name = g.facts.name(&e).map(String::from).or_else(maybe);
             end = name.map_or(format!(" // {e}"), |n| format!(" // {e}, {n}"));
             if let Some(a) = g.facts.about(&e) {
                 let _ = write!(end, ": {}", a.replace('\n', " "));

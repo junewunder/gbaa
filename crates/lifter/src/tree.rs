@@ -1933,6 +1933,19 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
     Ok(p)
 }
 
+/// Whether `v` is used as an address may be, and not only for its bits.
+fn followed(f: &Fun, v: V) -> bool {
+    let live = f.live();
+    let ends = f.live_blocks().flat_map(|b| f.blocks[b].term.uses());
+    let by = |o: &Op| match o {
+        Op::Bin(Bin::Add | Bin::Sub, ..) | Op::Phi(_) | Op::Sel(..) | Op::Copy(_) => true,
+        Op::Load(..) | Op::Store(..) | Op::Call(..) => true,
+        _ => false,
+    };
+    let mut ops = (0..f.ops.len()).filter(|&u| live[u] && by(&f.ops[u]));
+    ops.any(|u| f.ops[u].uses().contains(&v)) || ends.into_iter().any(|u| u == v)
+}
+
 /// Why the print doesn't have what someone says of a function's locals: each
 /// with the place and the kind of the fact.
 pub fn unused(w: &Game, l: &crate::lift::Lifted) -> Vec<String> {
@@ -1958,7 +1971,7 @@ pub fn unused(w: &Game, l: &crate::lift::Lifted) -> Vec<String> {
                 t => format!("the code holds {t:?} there").to_lowercase(),
             },
             // What a pointer points to shows where it is followed.
-            (None, Some(T::Ptr(_))) => continue,
+            (None, Some(T::Ptr(_))) if followed(l.values, l.values.origin[&o]) => continue,
             (None, Some(_)) => "it has no variable of its own in the print".into(),
         };
         out.push(format!("{} type: {why}", Spot::Local(me, o)));
