@@ -52,6 +52,10 @@ pub struct Recovery {
     /// joined over every root that reaches them (none known from a capped
     /// analysis: empty).
     pub transfers: BTreeMap<u32, Vec<Access>>,
+    /// The roots, in interworking form, that are part of other functions
+    /// ([`Engine::collect`]) and that none of those calls: a far jump's `bl`
+    /// to one looked like a call from where not the whole function was seen.
+    pub parts: BTreeSet<u32>,
 }
 
 impl Recovery {
@@ -316,6 +320,7 @@ impl Engine {
             .filter(|k| far(k) && whole.contains(k) && !called.contains(k))
             .copied()
             .collect();
+        rec.parts = part.iter().map(|&(a, t)| a | u32::from(t)).collect();
         // The parts' jump results, used only where no whole function's
         // analysis reaches the jump.
         let mut parts: BTreeMap<u32, JumpRes> = BTreeMap::new();

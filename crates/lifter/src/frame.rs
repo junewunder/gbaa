@@ -797,10 +797,13 @@ fn objects(
             continue;
         };
         if f.ops[to] != Op::Entry(14) {
-            return Err(format!(
-                "leaves by a jump that isn't a return ({:?})",
-                f.ops[to]
-            ));
+            return Err(match f.table_of(to) {
+                Some(t) => format!(
+                    "jumps by the table at {t:#010x}, and its index is seen to have no limit: \
+                     what was checked may be another load of it"
+                ),
+                None => format!("leaves by a jump that isn't a return ({:?})", f.ops[to]),
+            });
         }
         for (i, r) in (4..12).enumerate() {
             if f.ops[regs[2 + i]] != Op::Entry(r) {

@@ -736,6 +736,19 @@ impl Fun {
         }
     }
 
+    /// The table in the cartridge that the word `v` is loaded from by an
+    /// index.
+    pub fn table_of(&self, v: V) -> Option<u32> {
+        let Op::Load(W::W, a) = self.ops[v] else {
+            return None;
+        };
+        let Op::Bin(Bin::Add, a, b) = self.ops[a] else {
+            return None;
+        };
+        let at = self.konst(a).or_else(|| self.konst(b))?;
+        (at >> 25 == 4).then_some(at)
+    }
+
     /// The object that stack address `o` is past the end of, where no other
     /// lies above it.
     pub fn past(&self, o: i32) -> Option<usize> {
