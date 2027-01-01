@@ -290,7 +290,10 @@ pub fn boxed(
         bind("--ro-bind", &work.join("lift"), "/work/lift")?;
         bind("--ro-bind", &work.join("lib"), "/work/lib")?;
         bind("--ro-bind", &sibling("gbaa-mod")?, "/opt/solver/gbaa-mod")?;
-        let rust = Command::new("rustc").args(["--print", "sysroot"]).output();
+        let rust = Command::new("rustc")
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .args(["--print", "sysroot"])
+            .output();
         let rust = rust.map_err(|e| format!("rustc: {e}"))?.stdout;
         let rust = String::from_utf8_lossy(&rust);
         bind("--ro-bind", Path::new(rust.trim()), "/opt/rust")?;

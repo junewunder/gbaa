@@ -3,6 +3,9 @@
 # GBAA_BUILD_SLOTS slots (default 3), waiting while all are held. The first
 # slot is /tmp/gbaa-build.lock, which a bare `flock /tmp/gbaa-build.lock …`
 # still takes. The command inherits the lock and holds it until it exits.
+# rustup installs nothing by itself under it: for a missing component it
+# updates the whole toolchain, and one cut off leaves the machine with none.
+export RUSTUP_AUTO_INSTALL=${RUSTUP_AUTO_INSTALL:-0}
 n=${GBAA_BUILD_SLOTS:-3}
 while :; do
   for i in $(seq 1 "$n"); do

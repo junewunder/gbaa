@@ -713,6 +713,7 @@ fn a_crate_compiles() {
     std::fs::create_dir_all(&dir).unwrap();
     let rustc = |args: &[&str], from: &Path| {
         let out = Command::new("rustc")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["--edition=2024", "-L"])
             .arg(&dir)
             .arg("--out-dir")
@@ -2272,6 +2273,7 @@ impl<T> std::ops::Index<Ptr<T>> for New {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("far.rs"), format!("// {it}{around}")).unwrap();
     let mut rustc = Command::new("rustc");
+    rustc.env("RUSTUP_AUTO_INSTALL", "0");
     rustc.args([
         "--edition=2024",
         "-Adropping_copy_types",

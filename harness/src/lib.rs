@@ -168,7 +168,13 @@ pub fn crate_checks(crates: &[String]) -> Vec<RunCheck> {
     let mut clippy = locked(&["clippy", "-q", "--all-targets"], crates);
     clippy.extend(["--", "-D", "warnings"].map(String::from));
     vec![
-        check("fmt", &["cargo", "fmt", "--check"], 5, 2),
+        // Without the build lock, which keeps rustup from installing.
+        check(
+            "fmt",
+            &["env", "RUSTUP_AUTO_INSTALL=0", "cargo", "fmt", "--check"],
+            5,
+            2,
+        ),
         RunCheck {
             command: clippy,
             ..check("clippy", &[], 30, 8)

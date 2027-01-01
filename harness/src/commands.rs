@@ -94,10 +94,13 @@ impl Repo {
         command
     }
 
-    /// A plain command in the checkout.
+    /// A plain command in the checkout, for which rustup installs nothing by
+    /// itself (`scripts/build-lock` says why).
     pub fn plain(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
-        command.current_dir(&self.root);
+        command
+            .current_dir(&self.root)
+            .env("RUSTUP_AUTO_INSTALL", "0");
         command
     }
 
