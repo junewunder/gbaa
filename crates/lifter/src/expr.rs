@@ -138,18 +138,36 @@ fn against(r: Rel, x: X, c: u32) -> X {
 
 impl Maker<'_> {
     /// The place an access at `v` is: typed, or so far off something nobody
-    /// has described. `signed`: for the latter, how it is read.
+    /// has described. `signed`: for the latter, how it is read, if it isn't
+    /// in a struct: a field is one thing to the whole game.
     pub fn access(&self, v: V, w: W, signed: bool) -> Place {
         if let Some(p) = self.place(v, Some((w, None))) {
             return p;
         }
         let (base, mut steps, off) = self.parts_of(v);
         steps.push(Step::Off(off));
+        let signed = match self.bare_field(v, w) {
+            Some((s, o)) => self.w.signed.contains(&(s, o, w)),
+            None => signed,
+        };
         Place {
             root: Root::Raw(Box::new(base)),
             steps,
             ty: bytes(w, signed).ty(),
             bits: None,
+        }
+    }
+
+    /// The struct and the offset of what is at `v`, where the struct is known
+    /// and the field isn't.
+    pub(crate) fn bare_field(&self, v: V, w: W) -> Option<(String, u32)> {
+        let s = self.sum(v);
+        let ([(p, 1)], None, 0..0x1_0000) = (&s.terms[..], s.sp, s.c) else {
+            return None;
+        };
+        match self.points(*p)? {
+            Ty::Named(n) if self.place(v, Some((w, None))).is_none() => Some((n, s.c as u32)),
+            _ => None,
         }
     }
 
@@ -356,6 +374,7 @@ impl Maker<'_> {
         let x = self.whole(v);
         match t {
             T::Bool if x.t == T::Bool => x,
+            T::Bool if self.f.konst(v).is_some() => self.truth(v),
             T::Bool => against(Rel::Ne, x, 0),
             T::Ptr(_) => to(x, t),
             _ => {

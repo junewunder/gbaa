@@ -4,7 +4,7 @@
 
 use crate::facts::{By, Facts, Said, Spot, Thing, Type, file::Doc, file::read_type};
 use crate::proto::Proto;
-use crate::value::{Bin, Fun, Op, Par, Sig, To, V};
+use crate::value::{Bin, Fun, Op, Par, Sig, To, V, W};
 use analysis::discovery::Discovery;
 use codegen::func::{Ctx, Func, build_func};
 use codegen::names::{Kind, SourceMap, files_for, sha1_hex};
@@ -32,6 +32,9 @@ pub struct Game {
     pub values: BTreeMap<u32, Result<Fun, String>>,
     /// How many arguments a call through this field or global passes.
     pub slots: BTreeMap<String, usize>,
+    /// What is read with its sign at an offset of a struct where nobody has
+    /// said what is there.
+    pub signed: BTreeSet<(String, u32, W)>,
     /// What in the facts files couldn't be read.
     pub wrong: Vec<String>,
 }
@@ -100,6 +103,7 @@ impl Game {
             bits: BTreeMap::new(),
             values: BTreeMap::new(),
             slots: BTreeMap::new(),
+            signed: BTreeSet::new(),
             wrong,
         };
         g.decompilation(&decomp);

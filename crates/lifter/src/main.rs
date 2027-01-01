@@ -11,6 +11,7 @@
 //! trusted more. It fails if anything can't be read.
 //!
 //! `print` prints functions, by name or address (all, if none is named).
+//! What the facts say their structs, fields and globals are for comes first.
 //! `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
 //! it. Both keep the printed game in `$GBAA_DATA/cache/read`, so only the
@@ -26,9 +27,13 @@ use codegen::names::{files_for, sha1_hex};
 use lifter::check::{Level, Said, all};
 use lifter::game::Game;
 use lifter::lift::values;
-use lifter::{book::Book, mem::Mem, stuck};
+use lifter::{
+    book::{Book, Page},
+    mem::Mem,
+    stuck,
+};
 use rayon::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -146,11 +151,24 @@ fn book(rom: &Path, a: &Args) -> Result<Book, String> {
     })
 }
 
+/// What the things these functions use are for, once for them all.
+fn uses<'a>(pages: impl Iterator<Item = &'a Page>) {
+    let all: BTreeSet<&String> = pages.flat_map(|p| &p.uses).collect();
+    for u in &all {
+        println!("// {u}");
+    }
+    if !all.is_empty() {
+        println!();
+    }
+}
+
 fn near(b: &Book, i: usize, count: usize) {
     let calls = b.calls();
     let from = i.saturating_sub(count / 2);
     let from = from.min(b.pages.len().saturating_sub(count));
-    for p in b.pages.iter().skip(from).take(count) {
+    let pages = || b.pages.iter().skip(from).take(count);
+    uses(pages());
+    for p in pages() {
         println!("// {:#010x}", p.at);
         print!("{}", p.text);
         let lines = &calls[p.name.as_str()];
@@ -246,6 +264,7 @@ fn run() -> Result<bool, String> {
             ("print", _) => {
                 let every = || (0..b.pages.len()).collect();
                 let at: Vec<usize> = if at.is_empty() { every() } else { at };
+                uses(at.iter().map(|&i| &b.pages[i]));
                 for i in at {
                     println!("// {:#010x}", b.pages[i].at);
                     println!("{}", b.pages[i].text);

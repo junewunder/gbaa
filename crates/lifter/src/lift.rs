@@ -50,8 +50,8 @@ pub fn lift(g: &Game, k: u32) -> Result<Lifted<'_>, String> {
     })
 }
 
-pub fn text(g: &Game, l: &Lifted<'_>) -> String {
-    print::rust(g, l.values, &l.tree, None)
+pub fn text(g: &Game, l: &Lifted<'_>) -> print::Text {
+    print::rust(g, l.values, &l.tree)
 }
 
 /// What one function's values say of itself: the arguments it looks at and
