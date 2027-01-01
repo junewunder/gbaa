@@ -573,7 +573,11 @@ impl Names {
             // Where the clock ran out changes from run to run.
             Why::TimeLimit(t) => {
                 function = None;
-                format!("time limit {t}s")
+                let at = Some(record.at).filter(|at| !at.is_empty());
+                format!(
+                    "time limit {t}s{}",
+                    at.map_or(String::new(), |at| format!(" {at}"))
+                )
             }
         };
         (function, format!("{why} in {caller}"))
@@ -901,9 +905,10 @@ impl Bench<'_> {
         let replayed = pair.replay.take().map(|r| r.end(g.low_sp));
         let (bytes, wrong) = replayed.unwrap_or_default();
         let r = &mut pair.report;
+        let unmatched = unmatched(r.unmatched(), wrong.as_ref());
         let verdict = match result {
             // First: while one of its builds hangs, today's runs out of time.
-            _ if let Some(wrong) = wrong => Verdict::Unexpected(format!("replay: {wrong}")),
+            _ if let Some((_, wrong)) = wrong => Verdict::Unexpected(format!("replay: {wrong}")),
             Err(e) => Verdict::Unexpected(format!("route error: {e}")),
             Ok(()) => judge(route.known.as_ref(), r.picture.first, r.stop.as_ref())
                 .with_sound(judge_sound(route.known_sound.as_ref(), r.sound.first)),
@@ -938,11 +943,17 @@ impl Bench<'_> {
         Ok(Outcome {
             text: std::mem::take(&mut r.text),
             verdict,
-            unmatched: r.unmatched(),
+            unmatched,
             bytes,
             ran: pair.ran.map(|(_, ran)| ran),
         })
     }
+}
+
+/// The first frame a case checks nothing in any more: what runs after either
+/// build went `wrong` is checked by neither.
+fn unmatched(today: usize, wrong: Option<&(usize, String)>) -> usize {
+    wrong.map_or(today, |w| today.min(w.0))
 }
 
 /// The score's line, and whether every case did what its file says.
@@ -1095,6 +1106,13 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_case_checks_nothing_after_either_build_went_wrong() {
+        assert_eq!(unmatched(9, None), 9);
+        assert_eq!(unmatched(9, Some(&(4, String::new()))), 4);
+        assert_eq!(unmatched(3, Some(&(4, String::new()))), 3);
+    }
 
     #[test]
     fn single_bit_differences_at_the_edges_count() {

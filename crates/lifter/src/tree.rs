@@ -1819,6 +1819,9 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
         return Err(format!("no form for {u}"));
     }
     crate::shape::simplify(&mut g, &m.vars);
+    if crate::shape::one_way_in(&mut g) {
+        crate::shape::simplify(&mut g, &m.vars);
+    }
     crate::shape::untangle(&mut g, &m.vars)?;
     let body = crate::shape::nest(&g)?;
     let mut p = Prog {

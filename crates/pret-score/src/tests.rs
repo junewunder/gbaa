@@ -173,7 +173,10 @@ fn what_the_new_form_has_none_for_is_not_counted() {
     for none in NOT_IN_NEW {
         assert!(row(none).ends_with(NOT_COUNTED), "{t}");
     }
-    assert!(!row("functions named /").contains(NOT_COUNTED));
+    for counted in ["functions named /", "lines / decomp's C lines"] {
+        assert!(!row(counted).contains(NOT_COUNTED), "{t}");
+    }
+    assert!(row("proven ptr types").ends_with(NOT_COUNTED), "{t}");
     let t = leftover_table(&of(&new), Some(&of(&old)));
     let row = |has: &str| t.lines().find(|l| l.starts_with(has)).unwrap();
     assert!(row("C names held off").ends_with(NOT_COUNTED), "{t}");
@@ -863,6 +866,34 @@ pub fn B(g: &mut Game) {
     let map = "[functions]\n1 = { name = \"A\", proto = \"u8 A(u8)\" }\n2 = { name = \"B\", proto = \"void B(void)\" }\n";
     let r = crate::results(map, [text]).unwrap();
     assert_eq!((r.found, r.void_agree, r.one_agree), (2, 1, 1));
+}
+
+/// The lines are both forms', without the stand-ins; a head with no result
+/// gives none back, whatever it takes.
+#[test]
+fn the_new_forms_lines_are_counted() {
+    let dir = std::env::temp_dir().join(format!("pret-score-lines-{}", std::process::id()));
+    let put = |at: &str, text: &str| {
+        let at = dir.join(at);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    let standin = "pub fn A(g: &mut Game) {\n    crate::bridge::enter(g, 0)\n}\n";
+    put("src/fns.rs", &format!("{standin}pub fn B() {{\n}}\n"));
+    put(
+        "game/src/code/a.rs",
+        "pub fn A() {\n    b();\n    c();\n}\n",
+    );
+    assert_eq!(all_lines(&dir, 105).unwrap(), 105);
+    put("src/bridge.rs", "");
+    assert_eq!(all_lines(&dir, 105).unwrap(), 105 - 3 + 4);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let map = "[functions]\n0x08000101 = { name = \"A\", proto = \"void A(void)\" }\n";
+    for head in ["pub fn A() {", "pub fn A(x: u32, g: &mut Game) {"] {
+        let r = results(map, [format!("{head}\n}}\n").as_str()]).unwrap();
+        assert_eq!((r.found, r.void_agree), (1, 1), "{head}");
+    }
 }
 
 #[test]

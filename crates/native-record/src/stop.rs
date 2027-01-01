@@ -11,7 +11,7 @@
 //! ```
 //!
 //! `frames` is how many it presented, `asked` its `--frames`.
-//! `functions` are the lifted functions on the stack at a panic, innermost
+//! `functions` are the lifted functions on the stack at the stop, innermost
 //! first, as their keys (the address, bit 0 set for Thumb): read from the
 //! backtrace's symbol names ([`functions_in`]), so one the compiler
 //! inlined into its caller doesn't show, and a hand-written program has
@@ -46,7 +46,8 @@ pub struct Stop {
     pub functions: Vec<u32>,
     /// The guest address of the last block entered (`runtime::guest_pc`).
     pub pc: Option<u32>,
-    /// The panic's place in the Rust source, `file:line`.
+    /// The panic's place in the Rust source, `file:line`. At a time limit
+    /// `in` and the new lifter's function it was in.
     pub at: String,
     pub why: Why,
 }
