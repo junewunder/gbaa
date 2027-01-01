@@ -10,7 +10,7 @@
 
 use crate::facts::{Spot, Thing};
 use crate::game::Game;
-use crate::shape::{stores, walk, walk_all, walk_place};
+use crate::shape::{walk, walk_all, walk_place};
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, Var, X};
 use crate::value::{Bin, Fun, Rel};
 use codegen::types::Ty;
@@ -30,6 +30,13 @@ pub struct Printer<'a> {
     kinds: Vec<Option<Kind<'a>>>,
     /// Remarks for the line being printed.
     notes: RefCell<BTreeSet<String>>,
+    /// What each name printed so far stands for. Types (`true`) are apart:
+    /// where one can stand, nothing else can.
+    words: RefCell<BTreeMap<(bool, String), String>>,
+    /// Names that stand for two things.
+    alike: RefCell<BTreeSet<String>>,
+    /// What someone called a variable whose name here is another.
+    given: BTreeMap<String, String>,
     /// What the things the function uses are for.
     uses: RefCell<BTreeSet<String>>,
 }
@@ -42,6 +49,12 @@ enum Kind<'a> {
     /// An enum of the facts'.
     Enum(String),
 }
+
+/// The words of the print that are functions or types.
+const OWN: [&str; 14] = [
+    "at", "bool", "i16", "i32", "i8", "mul_hi", "u16", "u32", "u8", "uninit", "Arr", "Place",
+    "Ptr", "str",
+];
 
 const KEYWORDS: [&str; 40] = [
     "as", "box", "break", "const", "continue", "crate", "do", "dyn", "else", "enum", "extern",
@@ -210,36 +223,57 @@ impl<'a> Printer<'a> {
             kinds: vec![None; p.vars.len()],
             notes: RefCell::default(),
             uses: RefCell::default(),
+            words: RefCell::default(),
+            alike: RefCell::default(),
+            given: BTreeMap::new(),
         };
-        r.name(f);
         r.find_muts();
         r.find_kinds();
+        r.find_labels();
+        // What isn't a variable has its name whatever happens here: printed
+        // once to see what those are, and variables give way.
+        r.body();
+        let taken = r.words.take().into_keys().map(|k| k.1);
+        let taken = taken.chain(OWN.map(String::from)).collect();
+        r.name(f, taken);
+        r.forget();
         r
     }
 
-    fn name(&mut self, f: &Fun) {
+    /// Nothing so far was printed for anyone to read.
+    fn forget(&self) {
+        self.notes.take();
+        self.uses.take();
+        self.words.take();
+        self.alike.take();
+    }
+
+    /// Says what a name stands for, and gives it back.
+    fn word(&self, name: String, of: impl FnOnce() -> String) -> String {
+        self.word_in(false, name, of)
+    }
+    fn word_in(&self, types: bool, name: String, of: impl FnOnce() -> String) -> String {
+        if name.is_empty() {
+            return name;
+        }
+        let of = of();
+        let mut words = self.words.borrow_mut();
+        let old = words
+            .entry((types, name.clone()))
+            .or_insert_with(|| of.clone());
+        if *old != of {
+            let two = format!("{name}: {old} and {of}");
+            self.alike.borrow_mut().insert(two);
+        }
+        name
+    }
+
+    /// Chooses the variables' names, none of them one of `used`.
+    fn name(&mut self, f: &Fun, mut used: HashSet<String>) {
         let p = self.p;
-        // A variable named as a global or a function it is used beside would
-        // hide it.
-        let mut used: HashSet<String> = HashSet::new();
-        let place = |p: &Place, used: &mut HashSet<String>| {
-            if let Root::Global(a) = p.root {
-                used.insert(self.global(a));
-            }
-        };
-        stores(&p.body, &mut |p| place(p, &mut used));
-        walk_all(&p.body, &mut |x| match &x.k {
-            K::Read(p) | K::Addr(p) => place(p, &mut used),
-            K::Call(Callee::Fn(k), _) => {
-                used.insert(self.func(*k));
-            }
-            _ => {}
-        });
         for (n, v) in p.vars.iter().enumerate() {
             if let Some(k) = v.param {
-                let s = safe(&f.sig.params[k].name);
-                used.insert(s.clone());
-                self.vars[n] = s;
+                self.vars[n] = self.fresh(f.sig.params[k].name.clone(), true, &mut used);
             }
         }
         // What each is made from, and what it is passed or stored as.
@@ -345,24 +379,6 @@ impl<'a> Printer<'a> {
             }
         });
         // `v1`, `v2`: a name that says nothing has a number.
-        let fresh = |want: String, used: &mut HashSet<String>| -> String {
-            let first = if want.len() == 1 && "vp".contains(&want) {
-                1
-            } else {
-                2
-            };
-            let want = safe(&want);
-            if first == 2 && used.insert(want.clone()) {
-                return want;
-            }
-            for n in first.. {
-                let s = format!("{want}{n}");
-                if used.insert(s.clone()) {
-                    return s;
-                }
-            }
-            want
-        };
         let mut idx = ["i", "j", "k", "n", "m"].iter();
         // In the order they are met.
         let mut order = vec![];
@@ -395,6 +411,7 @@ impl<'a> Printer<'a> {
                     }
                 })
                 .collect();
+            let told = given.is_some();
             let want = given
                 .or_else(|| {
                     counters.contains(&n).then(|| {
@@ -413,11 +430,12 @@ impl<'a> Printer<'a> {
                     T::Ptr(_) => "p".into(),
                     _ => "v".into(),
                 });
-            self.vars[n] = fresh(want, &mut used);
+            self.vars[n] = self.fresh(want, told, &mut used);
         }
         for i in 0..p.objs.len() {
             let at = Spot::Stack(p.key & !1, p.objs[i].1.unsigned_abs());
             let given = self.w.facts.name(&Thing::Spot(at)).map(String::from);
+            let told = given.is_some();
             let want = given
                 .or_else(|| obj_passed.get(&i).cloned())
                 .unwrap_or_else(|| match &p.objs[i].2 {
@@ -425,7 +443,36 @@ impl<'a> Printer<'a> {
                     Ty::Array(..) => "buf".into(),
                     _ => "local".into(),
                 });
-            self.objs[i] = fresh(want, &mut used);
+            self.objs[i] = self.fresh(want, told, &mut used);
+        }
+    }
+
+    /// `want`, or where something else has that name, one like it. `told`:
+    /// someone gave it that name, and is told of another.
+    fn fresh(&mut self, want: String, told: bool, used: &mut HashSet<String>) -> String {
+        let name = safe(&want);
+        // `v1`, `v2`: a name that says nothing has a number.
+        let bare = !told && matches!(&want[..], "v" | "p");
+        if !bare && used.insert(name.clone()) {
+            return name;
+        }
+        let gap = if name.ends_with(|c: char| c.is_ascii_digit()) {
+            "_"
+        } else {
+            ""
+        };
+        let mut all = (if bare { 1 } else { 2 }..).map(|n| format!("{name}{gap}{n}"));
+        let new = all.find(|s| used.insert(s.clone())).unwrap();
+        if told {
+            self.given.insert(new.clone(), want);
+        }
+        new
+    }
+
+    /// The remark on a variable that couldn't have the name it was given.
+    fn remark_given(&self, name: &str) {
+        if let Some(g) = self.given.get(name) {
+            self.notes.borrow_mut().insert(format!("{name}: {g}"));
         }
     }
 
@@ -569,11 +616,12 @@ impl<'a> Printer<'a> {
 
     fn value(&self, kind: &Kind, c: u32) -> Option<String> {
         match kind {
-            Kind::Family(m) => m.get(&c).cloned(),
+            Kind::Family(m) => Some(self.word(m.get(&c)?.clone(), || format!("the value {c}"))),
             Kind::Enum(e) => {
                 let at = Thing::Value(e.clone(), c);
                 self.remark(&at, &format!("{c}"));
-                self.w.facts.name(&at).map(String::from)
+                let n = self.w.value_name(e, c)?.to_string();
+                Some(self.word(n, || at.to_string()))
             }
         }
     }
@@ -588,7 +636,7 @@ impl<'a> Printer<'a> {
                 (s, p)
             }
             K::Func(k) => (format!("func!({})", self.func(*k)), 12),
-            K::Var(v) => (self.vars[*v].clone(), 12),
+            K::Var(v) => (self.var(*v), 12),
             K::Read(p) => match p.root {
                 _ if p.bits.is_some() => {
                     let s = format!("{}()", self.place(p));
@@ -868,7 +916,21 @@ impl<'a> Printer<'a> {
 
     /// The remarks on the fields a place goes through.
     fn remark_fields(&self, p: &Place) {
-        for (called, at) in self.spots(p).1.into_iter().skip(1) {
+        let fields = (p.steps.iter()).filter_map(|s| match s {
+            Step::Field(_, o) => Some(*o as i32),
+            Step::Off(o) => Some(*o),
+            _ => None,
+        });
+        for ((called, at), off) in self.spots(p).1.into_iter().skip(1).zip(fields) {
+            let bits = p
+                .bits
+                .as_ref()
+                .filter(|b| called.ends_with(&format!(".{}", b.0)));
+            self.word(called.clone(), || match bits {
+                // The same bits are read from a word or from one of its bytes.
+                Some((_, lo, n)) => format!("{n} bits from bit {}", 8 * off + *lo as i32),
+                None => format!("the field at {}", bytes(off)),
+            });
             let Some(at) = at else { continue };
             let at = Thing::Spot(at);
             self.remark(&at, &called);
@@ -903,9 +965,7 @@ impl<'a> Printer<'a> {
                 });
             }
         }
-        // Nothing of this was printed.
-        self.notes.take();
-        self.uses.take();
+        self.forget();
     }
 
     /// A pointer where its methods or operators are used.
@@ -957,7 +1017,7 @@ impl<'a> Printer<'a> {
     fn func(&self, k: u32) -> String {
         let n = self.w.name(k).unwrap_or(format!("f_{:08x}", k & !1));
         self.remark(&Thing::Func(k & !1), &n);
-        n
+        self.word(n, || Thing::Func(k & !1).to_string())
     }
 
     /// A struct's name: what it was found to be, else what its uses say.
@@ -965,13 +1025,22 @@ impl<'a> Printer<'a> {
         let at = Thing::Type(n.to_string());
         let old = self.w.map.typed.marker(n).unwrap_or("Unknown");
         self.remark(&at, old);
-        self.w.facts.name(&at).unwrap_or(old).to_string()
+        let n = self.w.type_name(n).unwrap_or(old).to_string();
+        self.word_in(true, n, || at.to_string())
+    }
+
+    fn var(&self, v: Var) -> String {
+        self.word(self.vars[v].clone(), || format!("variable {v}"))
+    }
+    fn obj(&self, i: usize) -> String {
+        self.word(self.objs[i].clone(), || format!("stack object {i}"))
     }
 
     fn global(&self, a: u32) -> String {
         let n = self.w.name(a).unwrap_or(format!("D_{a:08x}"));
-        self.remark(&Thing::Spot(Spot::Global(a)), &n);
-        n
+        let at = Thing::Spot(Spot::Global(a));
+        self.remark(&at, &n);
+        self.word(n, || at.to_string())
     }
 
     fn offset(&self, x: &X) -> String {
@@ -1028,7 +1097,7 @@ impl<'a> Printer<'a> {
                 _ if matches!(p.steps.first(), Some(Step::Field(..))) => self.held(x),
                 _ => self.x(x, 12),
             },
-            Root::Local(i) => self.objs[*i].clone(),
+            Root::Local(i) => self.obj(*i),
             Root::Raw(_) => return format!("*{}", self.raw(p)),
         };
         // What a pointer or a global is itself.
@@ -1114,6 +1183,40 @@ impl<'a> Printer<'a> {
             .collect();
     }
 
+    /// The function, from `pub fn` to its last brace.
+    fn body(&self) -> String {
+        let p = self.p;
+        let me = p.key & !1;
+        let mut s = String::new();
+        let param = |n: usize| {
+            self.remark(&Thing::Spot(Spot::Param(me, n)), &self.vars[n]);
+            self.remark_given(&self.vars[n]);
+            let m = if self.muts.contains(&n) { "mut " } else { "" };
+            format!("{m}{}: {}", self.var(n), self.t(&p.vars[n].t))
+        };
+        let ps: Vec<String> = (0..p.nparams).map(param).collect();
+        let ret = (p.ret.as_ref()).map(|t| format!(" -> {}", self.t(t)));
+        let head = format!(
+            "pub fn {}({}){} {{",
+            self.func(p.key),
+            ps.join(", "),
+            ret.unwrap_or_default()
+        );
+        self.line(&mut s, 0, &head, None);
+        for (i, o) in p.objs.iter().enumerate() {
+            let (n, t) = (self.obj(i), self.ty(&o.2));
+            let at = o.1.unsigned_abs();
+            self.remark(&Thing::Spot(Spot::Stack(me, at)), &n);
+            self.remark_given(&n);
+            self.notes.borrow_mut().insert(format!("stack.{at:#x}"));
+            let t = format!("let mut {n}: {t} = uninit();");
+            self.line(&mut s, 1, &t, None);
+        }
+        self.list(&p.body, 1, None, &mut s);
+        s.push_str("}\n");
+        s
+    }
+
     fn list(&self, s: &[S], d: usize, inner: Option<usize>, out: &mut String) {
         for s in s {
             self.stmt(s, d, inner, out);
@@ -1141,7 +1244,8 @@ impl<'a> Printer<'a> {
     fn stmt(&self, s: &S, d: usize, inner: Option<usize>, out: &mut String) {
         let declare = |v: &Var| {
             let m = if self.muts.contains(v) { "mut " } else { "" };
-            format!("let {m}{}: {}", self.vars[*v], self.t(&self.p.vars[*v].t))
+            self.remark_given(&self.vars[*v]);
+            format!("let {m}{}: {}", self.var(*v), self.t(&self.p.vars[*v].t))
         };
         let label = |l: &usize| {
             let n = self.labels.get(l);
@@ -1160,11 +1264,11 @@ impl<'a> Printer<'a> {
             S::Decl(v) => self.line(out, d, &format!("{};", declare(v)), Some(*v)),
             S::Set(v, x) => {
                 let t = match self.compound(&K::Var(*v), x) {
-                    Some(s) => format!("{} {s};", self.vars[*v]),
+                    Some(s) => format!("{} {s};", self.var(*v)),
                     None => {
                         let named = self.valued(self.kinds[*v].as_ref(), x);
                         let x = named.unwrap_or_else(|| self.val(x));
-                        format!("{} = {x};", self.vars[*v])
+                        format!("{} = {x};", self.var(*v))
                     }
                 };
                 self.line(out, d, &t, None);
@@ -1216,7 +1320,8 @@ impl<'a> Printer<'a> {
             }
             S::For(l, v, a, b, s) => {
                 let (a, b) = (self.x(a, 4), self.x(b, 4));
-                let t = format!("{}for {} in {a}..{b} {{", label(l), self.vars[*v]);
+                self.remark_given(&self.vars[*v]);
+                let t = format!("{}for {} in {a}..{b} {{", label(l), self.var(*v));
                 self.line(out, d, &t, Some(*v));
                 self.list(s, d + 1, Some(*l), out);
                 self.line(out, d, "}", None);
@@ -1363,43 +1468,15 @@ pub struct Text {
     /// What the things it uses are for, a line each. Many functions use the
     /// same things: whoever shows several says it once.
     pub uses: BTreeSet<String>,
+    /// Names that stand for two things in it, which reads as another
+    /// program than the tree: there should be none.
+    pub alike: BTreeSet<String>,
 }
 
 pub fn rust(w: &Game, f: &Fun, p: &Prog) -> Text {
-    let mut r = Printer::new(w, f, p);
-    r.find_labels();
+    let r = Printer::new(w, f, p);
     let me = p.key & !1;
-    let mut s = String::new();
-    let ps: Vec<String> = (0..p.nparams)
-        .map(|n| {
-            r.remark(&Thing::Spot(Spot::Param(me, n)), &r.vars[n]);
-            format!(
-                "{}{}: {}",
-                if r.muts.contains(&n) { "mut " } else { "" },
-                r.vars[n],
-                r.t(&p.vars[n].t)
-            )
-        })
-        .collect();
-    let ret = p
-        .ret
-        .as_ref()
-        .map(|t| format!(" -> {}", r.t(t)))
-        .unwrap_or_default();
-    r.remark(&Thing::Func(me), &p.name);
-    let head = format!("pub fn {}({}){ret} {{", p.name, ps.join(", "));
-    r.line(&mut s, 0, &head, None);
-    for (i, o) in p.objs.iter().enumerate() {
-        let (n, t) = (&r.objs[i], r.ty(&o.2));
-        let at = Spot::Stack(me, o.1.unsigned_abs());
-        r.remark(&Thing::Spot(at), n);
-        let t = format!("let mut {n}: {t} = uninit();");
-        let at = format!("stack.{:#x}", o.1.unsigned_abs());
-        r.notes.borrow_mut().insert(at);
-        r.line(&mut s, 1, &t, None);
-    }
-    r.list(&p.body, 1, None, &mut s);
-    s.push_str("}\n");
+    let s = r.body();
     // What is known of it, on top.
     let mut top = String::new();
     let module = Thing::Module(me);
@@ -1414,5 +1491,6 @@ pub fn rust(w: &Game, f: &Fun, p: &Prog) -> Text {
     Text {
         text: top + &s,
         uses: r.uses.take(),
+        alike: r.alike.take(),
     }
 }
