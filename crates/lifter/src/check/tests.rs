@@ -935,3 +935,131 @@ fn a_wait_lost_early_is_caught() {
     }
     caught(&g, &f, "wait");
 }
+
+/// f(): `a[1] = g(a[0]); return a[0]`, of `a` at 0x02000000, and what `g` is.
+fn keeps(g: &[u16]) -> (Game, Vec<u32>) {
+    // push {r4, lr}; r4 = 0x02000000; ldr r0, [r4]; bl g; str r0, [r4, #4];
+    // ldr r0, [r4]; pop {r4}; pop {r1}; bx r1
+    let mut f = code(&[0xb510, 0x2402, 0x0624, 0x6820]);
+    f.push(Bl(2));
+    f.extend(code(&[0x6060, 0x6820, 0xbc10, 0xbc02, 0x4708]));
+    cartridge(&[main(), f, code(g)])
+}
+
+/// Every run gets the answers that the ARM code's made up, whatever it has
+/// read until then. (If not, the ARM code's second run doesn't either, and
+/// what comes of it passes for junk: no verdict would show it.)
+#[test]
+fn an_answer_is_the_same_for_every_run() {
+    // g: ldr r1, [r0]; adds r0, r1, #1; bx lr
+    let (g, k) = keeps(&[0x6801, 0x1c48, 0x4770]);
+    let mut f = values(&g, k[1]);
+    // One that reads more than the code does before it calls.
+    for o in (0..32).step_by(4) {
+        let a = f.add(Op::Const(0x0200_0000 + o));
+        let l = f.add(Op::Load(W::W, a));
+        f.blocks[0].effs.insert(0, l);
+    }
+    agrees(&g, &f);
+    let mut wrote = 0;
+    let v = check(&g, &f, &mut Mem::new(g.rom), 40, 1, &mut |c, m, i| {
+        let r = c.values(m, i)?;
+        if !i.real {
+            let all = |g: &[Gave]| -> Vec<_> {
+                let one = |g: &Gave| (g.to, g.r0, g.r1, g.puts.clone());
+                g.iter().map(one).collect()
+            };
+            assert_eq!(all(&r.0.gave), all(&i.gave));
+            wrote += !i.gave[0].puts.is_empty() as usize;
+        }
+        Ok(r)
+    });
+    assert_eq!(v.wrong, None);
+    assert!(wrote > 0);
+}
+
+/// On another way through the function the same call may be another
+/// function's, and what the first gave is not for that.
+#[test]
+fn an_answer_is_for_who_gave_it() {
+    let (g, k) = keeps(&[0x2001, 0x4770]);
+    let f = values(&g, k[1]);
+    let mut seen = 0;
+    check(&g, &f, &mut Mem::new(g.rom), 8, 1, &mut |c, m, i| {
+        let mut gave = |to: u32| {
+            let given = Gave {
+                to,
+                r0: 0x1234_5678,
+                r1: 0,
+                puts: vec![(0x0200_0100, 0x5a)],
+            };
+            let i = Input {
+                gave: vec![given],
+                real: false,
+                ..i.clone()
+            };
+            let t = c.values(m, &i).unwrap().0;
+            m.reset();
+            (t.gave[0].to, t.gave[0].r0, t.gave[0].puts.len())
+        };
+        let to = k[2] | 1;
+        assert_eq!(gave(to), (to, 0x1234_5678, 1));
+        let other = gave(k[1] | 1);
+        assert_eq!(other.0, to);
+        assert_ne!(other.1, 0x1234_5678);
+        seen += 1;
+        c.values(m, i)
+    });
+    assert!(seen > 0);
+}
+
+/// A callee that writes past the local it is given, over what its caller
+/// saved, leaves nothing to compare.
+#[test]
+fn a_run_past_a_local_is_not_compared() {
+    // f(i): push {r4, lr}; sub sp, #8; r4 = r0; r1 = r0; r0 = sp; bl g;
+    // ldr r0, [sp]; r0 += r4; add sp, #8; pop {r4}; pop {r1}; bx r1
+    let mut f = code(&[0xb510, 0xb082, 0x1c04, 0x1c01, 0x4668]);
+    f.push(Bl(2));
+    f.extend(code(&[0x9800, 0x1900, 0xb002, 0xbc10, 0xbc02, 0x4708]));
+    // g(p, i): strb r1, [r0, r1]; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x5441, 0x4770])]);
+    let v = agrees(&g, &values(&g, k[1]));
+    let past = v.skips.keys().filter(|s| s.contains("goes past a local"));
+    assert_eq!(past.count(), 1, "{:?}", v.skips);
+}
+
+/// What only ever is what a call left is nothing, also round a loop with two
+/// ways through it.
+#[test]
+fn a_loop_variable_nothing_sets_is_undefined() {
+    // push {r4, r5, lr}; r4 = r0; bl g; r5 = 3; l: cmp r5, #1; beq skip;
+    // bl g; skip: r5 -= 1; bne l; r3 = [r4]; r0 = r4; bl (bx r3);
+    // pop {r4, r5}; pop {r0}; bx r0
+    let mut f = vec![H(0xb530), H(0x1c04), Bl(2), H(0x2503), H(0x2d01)];
+    f.extend([H(0xd001), Bl(2), H(0x3d01), H(0xd1f9), H(0x6823)]);
+    f.extend([H(0x1c20), Bl(3), H(0xbc30), H(0xbc01), H(0x4700)]);
+    let (g, k) = cartridge(&[main(), f, code(&[0x4770]), code(&[0x4718])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    // Else it would pass r1, too.
+    assert_eq!(by_pointer(&f).map(|c| c.1).collect::<Vec<_>>(), [1]);
+}
+
+/// `<` is `<=` of two values that an earlier branch told apart: no fault.
+#[test]
+fn no_fault_where_two_values_are_told_apart() {
+    use crate::faults::Fault;
+    // cmp r0, r1; (beq e); blt y; r0 = 1; bx lr; .; y: r0 = 2; bx lr;
+    // e: r0 = 3; bx lr
+    let places = |first: u16| {
+        let f = [
+            0x4288, first, 0xdb02, 0x2001, 0x4770, 0x46c0, 0x2002, 0x4770, 0x2003, 0x4770,
+        ];
+        let (g, k) = cartridge(&[main(), code(&f)]);
+        let f = values(&g, k[1]);
+        agrees(&g, &f);
+        Fault::LessOrEqual.places(&g, &f).len()
+    };
+    assert_eq!((places(0x46c0), places(0xd005)), (1, 0));
+}
