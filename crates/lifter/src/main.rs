@@ -1,6 +1,6 @@
 //! ```text
 //! gbaa-read facts ROM --facts DIR
-//! gbaa-read print ROM NAME.. [--facts DIR] [--values]
+//! gbaa-read print ROM [NAME..] [--facts DIR] [--values]
 //! gbaa-read near ROM NAME [--facts DIR] [--count N]
 //! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N]
@@ -10,7 +10,8 @@
 //! them can't be read, with where, and what says otherwise than someone
 //! trusted more. It fails if anything can't be read.
 //!
-//! `print` prints functions, by name or address. `near` prints a function
+//! `print` prints functions, by name or address (all, if none is named).
+//! `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
 //! it. Both keep the printed game in `$GBAA_DATA/cache/read`, so only the
 //! first to ask after an edit waits (about 15 seconds). `stuck` lists the things whose type
@@ -240,8 +241,10 @@ fn run() -> Result<bool, String> {
         let at = rest.iter().map(find).collect::<Result<Vec<usize>, _>>()?;
         match (what.as_str(), &at[..]) {
             ("near", &[i]) => near(&b, i, a.count),
-            ("print", [_, ..]) => {
-                for &i in &at {
+            ("print", _) => {
+                let every = || (0..b.pages.len()).collect();
+                let at: Vec<usize> = if at.is_empty() { every() } else { at };
+                for i in at {
                     println!("// {:#010x}", b.pages[i].at);
                     println!("{}", b.pages[i].text);
                 }
@@ -259,8 +262,8 @@ fn run() -> Result<bool, String> {
     };
     Ok(match (what.as_str(), &ks[..]) {
         ("facts", []) => facts(&g),
-        ("print", [_, ..]) => {
-            for &k in &ks {
+        ("print", _) => {
+            for k in every() {
                 match values(&g, k) {
                     Ok(f) => println!("{}", f.text(&|k| g.name(k))),
                     Err(e) => println!("// {}: not converted: {e}", name(&g, k)),

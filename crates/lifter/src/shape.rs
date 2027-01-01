@@ -2,7 +2,7 @@
 //! branches arranged first, then the nesting, then loops in their usual
 //! forms.
 
-use crate::tree::{Edge, Go, K, Local, Node, Prog, S, T, Var, X, dominators, not};
+use crate::tree::{Edge, Go, K, Local, Node, Place, Prog, S, T, Var, X, dominators, not};
 use crate::value::Bin;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,6 +79,27 @@ pub fn walk_all(s: &[S], f: &mut dyn FnMut(&X)) {
                 walk_all(d, f);
             }
             S::Return(Some(x)) => walk(x, f),
+            _ => {}
+        }
+    }
+}
+
+/// Every place a list of statements writes.
+pub fn stores(s: &[S], f: &mut dyn FnMut(&Place)) {
+    for s in s {
+        match s {
+            S::Store(p, _) => f(p),
+            S::If(_, a, b) => {
+                stores(a, f);
+                stores(b, f);
+            }
+            S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
+                stores(a, f)
+            }
+            S::Match(_, c, d) => {
+                c.iter().for_each(|c| stores(&c.1, f));
+                stores(d, f);
+            }
             _ => {}
         }
     }
@@ -1446,6 +1467,7 @@ fn freshen(s: &mut [S], vars: &mut Vec<Local>) {
                             t: x.t.clone(),
                             param: None,
                             from: vec![],
+                            origins: vec![],
                         });
                         map.insert(*v, vars.len() - 1);
                         *v = vars.len() - 1;

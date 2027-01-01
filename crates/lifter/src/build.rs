@@ -4,6 +4,7 @@ use crate::facts::{Home, Origin};
 use crate::game::Game;
 use crate::value::{Bin, Block, Fun, Op, Rel, Term, To, V, W};
 use analysis::ir::{self, BinOp, BitOp, Exit};
+use armv4t::decode::{Instr, decode_arm, decode_thumb};
 use armv4t::sem::{Reg, ShiftType, Width};
 use codegen::func::{GBlock, Plan, exits};
 use std::collections::BTreeMap;
@@ -212,6 +213,19 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// The register the instruction at `at` loads.
+    fn loads(&self, at: u32, thumb: bool) -> Option<u8> {
+        let word = self.w.word(at & !3)?;
+        let i = match thumb {
+            true => decode_thumb((word >> (8 * (at & 2))) as u16, at),
+            false => decode_arm(word, at),
+        };
+        match i {
+            Instr::Load { rd, .. } => Some(rd as u8),
+            _ => None,
+        }
+    }
+
     fn goto(&mut self, b: usize, k: u32, at: u32) -> Result<(), String> {
         if let Some(&t) = self.of_key.get(&k) {
             self.f.blocks[b].term = Term::Jump(t);
@@ -366,6 +380,17 @@ impl Builder<'_> {
                         return Err("a conditional load (ARM code)".into());
                     }
                     let v = self.eff(b, at, Op::Load(width(w), m(addr)));
+                    // The block may not say where it goes: a write to a
+                    // register it writes again is dropped.
+                    if let Some(r) = self.loads(at, gb.block.thumb) {
+                        let home = Home::Reg(r);
+                        let o = Origin {
+                            at,
+                            join: false,
+                            home,
+                        };
+                        self.f.origin.insert(o, v);
+                    }
                     map.push(v);
                     continue;
                 }
