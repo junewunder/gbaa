@@ -283,6 +283,10 @@ fn unused(g: &Game, out: &mut BTreeSet<String>) {
         let live = f.live();
         for (op, _) in f.ops.iter().zip(live).filter(|o| o.1) {
             match op {
+                // How far something is from there.
+                Op::Bin(Bin::Add, _, c) if let Some(c) = f.konst(*c) => {
+                    consts.entry(c.wrapping_neg()).or_default().insert(f.key);
+                }
                 Op::Const(c) => {
                     consts.entry(*c).or_default().insert(f.key);
                 }
@@ -298,11 +302,17 @@ fn unused(g: &Game, out: &mut BTreeSet<String>) {
             }
         }
     }
-    let shown = RefCell::new(BTreeMap::new());
-    let shows = |k: &u32| {
+    // The globals that a function's print names, if it has one.
+    let shown: RefCell<BTreeMap<u32, Option<BTreeSet<u32>>>> = RefCell::default();
+    let names = |k: &u32, any: &[u32]| {
         let mut shown = shown.borrow_mut();
-        *(shown.entry(*k)).or_insert_with(|| crate::lift::lift(g, *k).is_ok())
+        let of = (shown.entry(*k)).or_insert_with(|| {
+            let l = crate::lift::lift(g, *k).ok()?;
+            Some(crate::lift::text(g, &l).globals)
+        });
+        (of.as_ref()).is_some_and(|of| any.is_empty() || any.iter().any(|a| of.contains(a)))
     };
+    let shows = |k: &u32| names(k, &[]);
     // Tables in the ROM mention some, and so does code not converted, which
     // the print has neither of.
     let words = g.rom.as_chunks::<4>().0.iter();
@@ -339,8 +349,14 @@ fn unused(g: &Game, out: &mut BTreeSet<String>) {
             .datum(a)
             .map_or(1, |(at, t)| (at + g.size(&t)).saturating_sub(a));
         let all = a..a + size.max(1);
+        // Of one that only has a type nobody knows that is told already.
+        let asked: Vec<u32> = (g.global_at(a).into_iter())
+            .chain(g.datum(a).map(|d| d.0))
+            .collect();
+        let mut by = consts.range(all.clone()).flat_map(|c| c.1);
         let why = match () {
-            _ if consts.range(all.clone()).any(|c| c.1.iter().any(shows)) => continue,
+            _ if by.clone().any(|k| names(k, &asked)) => continue,
+            _ if by.any(shows) => "the print has it only as a number, which may be no address",
             _ if consts.range(all.clone()).next().is_some()
                 || words.range(all).next().is_some() =>
             {

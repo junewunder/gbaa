@@ -26,6 +26,17 @@ struct Known {
 /// Those variables, by where they are joined: a way there leaves what was in
 /// the register or the stack word before.
 pub fn not_set(w: &Game, f: &Fun) -> BTreeSet<String> {
+    let origins = f.origins();
+    let name = |(_, b, v): (usize, usize, V)| match origins.get(&v) {
+        Some(o) => o.to_string(),
+        None => format!("what is joined at 0x{:08x}", f.blocks[b].at),
+    };
+    ways(w, f).into_iter().map(name).collect()
+}
+
+/// The ways on which nothing set what may be read after: from which block to
+/// which, and what is joined there.
+pub fn ways(w: &Game, f: &Fun) -> BTreeSet<(usize, usize, V)> {
     let undef = |v: V| matches!(f.ops[v], Op::Undef(_));
     let args = |v: V| match &f.ops[v] {
         Op::Phi(a) => &a[..],
@@ -42,13 +53,8 @@ pub fn not_set(w: &Game, f: &Fun) -> BTreeSet<String> {
         return BTreeSet::new();
     }
     let walk = Walk::new(w, f);
-    let origins = f.origins();
     let read = ways.into_iter().filter(|&(p, b, v)| walk.read(p, b, v));
-    let name = |(_, b, v): (usize, usize, V)| match origins.get(&v) {
-        Some(o) => o.to_string(),
-        None => format!("what is joined at 0x{:08x}", f.blocks[b].at),
-    };
-    read.map(name).collect()
+    read.collect()
 }
 
 /// Whether function `k` looks at its argument `i`, for all that is known.

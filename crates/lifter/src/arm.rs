@@ -234,7 +234,7 @@ impl Checker<'_> {
 
     /// Notes in `a` what `b`, a run that differs in its junk only, did
     /// otherwise. From where they part `a` is cut off.
-    fn nothings(&self, a: &mut Ran, b: &Ran, real: bool) -> Result<(), Bad> {
+    pub fn nothings(&self, a: &mut Ran, b: &Ran, real: bool) -> Result<(), Bad> {
         let (n, m) = (a.0.events.len(), b.0.events.len());
         for (k, (x, y)) in a.0.events.iter_mut().zip(&b.0.events).enumerate() {
             let args = x.args.iter().zip(&y.args).enumerate();

@@ -26,7 +26,7 @@
 //! - a made-up callee does only what its parameters' types let it, and keeps
 //!   r4-r11; one in four runs calls the real ones.
 
-use crate::inputs::{Gave, Input, Maker, Rng, slot};
+use crate::inputs::{Gave, Input, Junk, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
 use crate::value::{Fun, Op, Term, To, V, W, Wait};
@@ -146,6 +146,8 @@ pub struct Checker<'a> {
     /// The words it gives back, by its code or by us, whichever is more.
     pub ret: u8,
     trust: BTreeSet<Trust>,
+    /// How often [`lent`] has looked.
+    looked: std::cell::Cell<usize>,
     /// Where its frame is ([`SP`], but for [`crate::text`]) and how far down
     /// that stack goes.
     frame: std::cell::Cell<(u32, u32)>,
@@ -393,6 +395,7 @@ impl<'a> Checker<'a> {
             short: short.collect(),
             callees,
             passes: by_pointer(f).collect(),
+            looked: Default::default(),
             ret: if void || f.sig.ret > 0 {
                 f.sig.ret
             } else {
@@ -989,8 +992,9 @@ pub struct Verdict {
     pub trusts: Vec<String>,
     /// Whether all that is the decompilation's or a person's word.
     pub sure: bool,
-    /// Whether it has a variable that not every way sets, and in how many
-    /// runs what it has then got out of the function.
+    /// Whether it has a variable that not every way sets, or something else
+    /// of its stack that nothing had set got out, and in how many runs that
+    /// did.
     pub not_set: Option<usize>,
     /// The stretches of code its branches make of the function, start and
     /// end, and those no run that was compared was in: of them it says
@@ -1253,9 +1257,10 @@ pub fn check(
     seed: u64,
     side: Side,
 ) -> Verdict {
-    let not_set = &v.not_set;
+    let (not_set, cuts) = (&v.not_set, &v.cut);
     let Some(t) = &v.tree else {
         let mut v = compared((w, v), base, runs, seed, false, side);
+        cut(cuts, &mut v);
         unset(not_set, &mut v);
         return v;
     };
@@ -1281,20 +1286,40 @@ pub fn check(
         rests.push(what.clone());
     }
     v.trusts.extend(rests);
+    cut(cuts, &mut v);
     unset(not_set, &mut v);
     v
 }
 
-/// Has the verdict rest on that the variables `all`, which not every way
-/// sets, are only used where one has.
-fn unset(all: &BTreeSet<String>, v: &mut Verdict) {
+/// Has the verdict rest on `all` that is said of how many arguments calls
+/// pass.
+fn cut(all: &[(bool, String)], v: &mut Verdict) {
     if all.is_empty() || v.wrong.is_some() {
+        return;
+    }
+    v.sure = all.iter().all(|c| c.0) && (v.sure || v.trusts.is_empty());
+    for (_, what) in all {
+        if !v.trusts.contains(what) {
+            v.trusts.push(what.clone());
+        }
+    }
+}
+
+/// Has the verdict rest on that the variables `all`, which not every way
+/// sets, are only used where one has; and if something else that nothing set
+/// got out in a run, as what is in an array, on that it doesn't matter.
+fn unset(all: &BTreeSet<String>, v: &mut Verdict) {
+    if all.is_empty() && v.not_set.is_none() || v.wrong.is_some() {
         return;
     }
     v.sure = false;
     v.not_set.get_or_insert(0);
     let of = |o: &String| format!("{o} is set wherever it is used");
     v.trusts.extend(all.iter().map(of));
+    if all.is_empty() {
+        v.trusts
+            .push("nothing goes by what was on the stack before".into());
+    }
 }
 
 fn compared(
@@ -1416,6 +1441,41 @@ fn off_later(c: &Checker, base: &mut Mem, i: &Input, arm: &Ran) -> Option<u32> {
 }
 
 /// Compares `side` with the ARM code's run on `i`, `run`'s.
+/// Whether what was on the stack before, in an array of the function, gets out
+/// of it with input `i`. The code's own run doesn't tell: an index that was
+/// made up can go past the array, which ours never does, and a made-up callee
+/// may leave what it is lent as it was, where the real one always fills it.
+fn lent(c: &Checker, base: &mut Mem, i: &Input, side: &mut Side) -> bool {
+    let mut i = i.clone();
+    if !c.v.lent.as_ref().is_some_and(Vec::is_empty) {
+        if by_pointer(c.f).next().is_some() || c.looked.replace(c.looked.get() + 1) >= LOOKS {
+            return false;
+        }
+        if !i.real {
+            i.real = true;
+            i.gave.clear();
+        }
+    }
+    let other = Input {
+        junk_is: Junk::Turned,
+        ..i.clone()
+    };
+    let mut leaks = |run: &mut dyn FnMut(&mut Mem, &Input) -> Result<Ran, Bad>| {
+        let a = run(base, &i);
+        base.reset();
+        let b = run(base, &other);
+        base.reset();
+        let (Ok(mut a), Ok(b)) = (a, b) else {
+            return false;
+        };
+        c.nothings(&mut a, &b, false).is_ok() && c.leaks(&a)
+    };
+    leaks(&mut |m, i| c.arm(m, i, None)) && leaks(&mut |m, i| side(c, m, i))
+}
+
+/// How often that is looked at with real callees.
+const LOOKS: usize = 32;
+
 fn meet(
     c: &Checker,
     base: &mut Mem,
@@ -1477,7 +1537,7 @@ fn meet(
         Some(_) => v.runs += 1,
         None => v.parts += 1,
     }
-    if !c.v.not_set.is_empty() && c.leaks(arm) {
+    if c.leaks(arm) && (!c.v.not_set.is_empty() || v.not_set.is_none() && lent(c, base, i, side)) {
         *v.not_set.get_or_insert(0) += 1;
     }
     Tried::Fine(v.unreached.len() < had)
@@ -1735,7 +1795,7 @@ impl Said {
         }
         if let Some(n) = v.not_set.filter(|n| *n > 0) {
             s += &format!(
-                "; in {n} of them it stored, passed or gave back what was left where a variable is that nothing had set"
+                "; in {n} of them it stored, passed or gave back what was there before, where nothing had set it"
             );
         }
         if v.untried {

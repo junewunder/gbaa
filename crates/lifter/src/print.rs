@@ -45,6 +45,8 @@ pub struct Printer<'a> {
     given: BTreeMap<String, String>,
     /// What the things the function uses are for.
     uses: RefCell<BTreeSet<String>>,
+    /// The globals it names, in a remark or as what they are called.
+    globals: RefCell<BTreeSet<u32>>,
 }
 
 /// Where the names of a value come from.
@@ -277,6 +279,7 @@ impl<'a> Printer<'a> {
             kinds: vec![None; p.vars.len()],
             notes: RefCell::default(),
             uses: RefCell::default(),
+            globals: RefCell::default(),
             words: RefCell::default(),
             faults: RefCell::default(),
             given: BTreeMap::new(),
@@ -298,6 +301,7 @@ impl<'a> Printer<'a> {
     fn forget(&self) {
         self.notes.take();
         self.uses.take();
+        self.globals.take();
         self.words.take();
         self.faults.take();
     }
@@ -673,6 +677,9 @@ impl<'a> Printer<'a> {
         match &x.k {
             K::Int(c) => {
                 let s = self.int(*c, &x.t, false);
+                if x.t.bits() == 32 {
+                    self.remark_at(*c, &format!("{c:#x}"));
+                }
                 let p = if s.starts_with('-') { 11 } else { 12 };
                 (s, p)
             }
@@ -738,7 +745,8 @@ impl<'a> Printer<'a> {
                 };
                 let bits = matches!(o, Bin::And | Bin::Or | Bin::Xor);
                 let side = |y: &X, min: u8| match y.k {
-                    K::Int(c) if bits => self.int(c, &y.t, true),
+                    // No address, whatever is there.
+                    K::Int(c) if !matches!(o, Bin::Add | Bin::Sub) => self.int(c, &y.t, bits),
                     _ => self.x(y, min),
                 };
                 // `a as u32 << 2` doesn't parse, and `a + b << 2` misleads.
@@ -1029,8 +1037,8 @@ impl<'a> Printer<'a> {
     /// A number with its type, where nothing else gives it.
     fn told(&self, x: &X) -> String {
         match (&x.k, &x.t) {
-            (K::Int(_), T::U8 | T::U16 | T::U32 | T::I8 | T::I16 | T::I32) => {
-                let s = self.x(x, 0) + &self.t(&x.t);
+            (K::Int(c), T::U8 | T::U16 | T::U32 | T::I8 | T::I16 | T::I32) => {
+                let s = self.int(*c, &x.t, false) + &self.t(&x.t);
                 if s.starts_with('-') {
                     format!("({s})")
                 } else {
@@ -1176,9 +1184,31 @@ impl<'a> Printer<'a> {
         self.word(self.objs[i].clone(), || format!("stack object {i}"))
     }
 
+    /// What is at the address `c`, which the line has as the number `n`: a
+    /// name for it is a remark, since no type says how far it goes or what
+    /// is so far into it.
+    fn remark_at(&self, c: u32, n: &str) {
+        let Some(a) = self.w.global_at(c) else {
+            return;
+        };
+        let at = Thing::Spot(Spot::Global(c));
+        let name = if a == c {
+            self.remark(&at, n);
+            let typed = || self.w.datum(c).map(|_| global_name(self.w, c));
+            self.w.facts.name(&at).map(String::from).or_else(typed)
+        } else {
+            Some(format!("{} + {:#x}", global_name(self.w, a), c - a))
+        };
+        self.globals.borrow_mut().insert(a);
+        if let Some(name) = name {
+            self.notes.borrow_mut().insert(format!("{n}: {name}"));
+        }
+    }
+
     fn global(&self, a: u32) -> String {
         let n = global_name(self.w, a);
         let at = Thing::Spot(Spot::Global(a));
+        self.globals.borrow_mut().insert(a);
         self.remark(&at, &n);
         self.word(n, || at.to_string())
     }
@@ -1219,12 +1249,8 @@ impl<'a> Printer<'a> {
         }
         let mut s = match &x.k {
             K::Int(c) => {
-                // A name for it is a remark: no type says how far it goes.
-                let (at, n) = (Thing::Spot(Spot::Global(*c)), format!("{c:#010x}"));
-                self.remark(&at, &n);
-                if let Some(name) = self.w.facts.name(&at) {
-                    self.notes.borrow_mut().insert(format!("{n}: {name}"));
-                }
+                let n = format!("{c:#010x}");
+                self.remark_at(*c, &n);
                 format!("at({n})")
             }
             K::Addr(g) if g.steps.is_empty() && matches!(g.root, Root::Global(_)) => {
@@ -1371,7 +1397,10 @@ impl<'a> Printer<'a> {
                 format!("{}.cast::<{}>()", self.x(y, 12), to(&x.t))
             }
             K::Cast(y) => format!("Ptr::<{}>::at({})", to(&x.t), self.x(&num(y), 0)),
-            K::Int(c) => format!("Ptr::<{}>::at({c:#x})", to(&x.t)),
+            K::Int(c) => {
+                self.remark_at(*c, &format!("{c:#x}"));
+                format!("Ptr::<{}>::at({c:#x})", to(&x.t))
+            }
             _ => self.x(x, 12),
         };
         match (&x.t, p.steps.first()) {
@@ -1732,7 +1761,10 @@ impl<'a> Printer<'a> {
             return None;
         }
         let b = match b.k {
-            K::Int(c) if matches!(o, Bin::And | Bin::Or | Bin::Xor) => self.int(c, &b.t, true),
+            K::Int(c) if !matches!(o, Bin::Add | Bin::Sub) => {
+                let bits = matches!(o, Bin::And | Bin::Or | Bin::Xor);
+                self.int(c, &b.t, bits)
+            }
             _ => self.val(b),
         };
         Some(format!("{s} {b}"))
@@ -1831,6 +1863,8 @@ pub struct Text {
     /// What the things it uses are for, a line each. Many functions use the
     /// same things: whoever shows several says it once.
     pub uses: BTreeSet<String>,
+    /// The globals it names.
+    pub globals: BTreeSet<u32>,
     /// Where it reads as another program than the tree: a name for two
     /// things, a place that is elsewhere. There should be none.
     pub faults: BTreeSet<String>,
@@ -1854,6 +1888,7 @@ pub fn rust(w: &Game, f: &Fun, p: &Prog) -> Text {
     Text {
         text: top + &s,
         uses: r.uses.take(),
+        globals: r.globals.take(),
         faults: r.faults.take(),
     }
 }

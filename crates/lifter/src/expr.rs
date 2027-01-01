@@ -707,6 +707,11 @@ impl Maker<'_> {
             && let Some(c) = self.f.konst(b)
             && self.w.datum(c).is_none()
         {
+            // How far it is from where a global is.
+            let from = c.wrapping_neg();
+            if t.bits() == 32 && self.w.global_at(from).is_some() {
+                return op(Bin::Sub, self.at(a, t), to(self.konst(from), t), t.clone());
+            }
             return plus(self.at(a, t), c, t);
         }
         op(o, self.at(a, t), self.at(b, t), t.clone())
@@ -1337,7 +1342,7 @@ impl Maker<'_> {
         for &p in &self.f.blocks[t].phis {
             let Op::Phi(a) = &self.f.ops[p] else { continue };
             let v = a.iter().find(|x| x.0 == b).map_or(p, |x| x.1);
-            if matches!(self.f.ops[v], Op::Undef(_)) {
+            if matches!(self.f.ops[v], Op::Undef(_)) && !self.unset.contains(&(b, t, p)) {
                 continue;
             }
             let n = self.var[&p];

@@ -28,6 +28,8 @@ struct Last {
     /// What may have been done, in this round of the loops it is in, each with
     /// how many loops it was in there, at most.
     round: BTreeMap<V, usize>,
+    /// The same of earlier rounds, by the loop that went round since.
+    past: BTreeMap<(usize, V), usize>,
 }
 
 impl Last {
@@ -39,6 +41,7 @@ impl Last {
         self.all.extend(other.all);
         self.calls.extend(other.calls);
         self.did(other.round);
+        self.past.extend(other.past);
         self
     }
 
@@ -230,6 +233,7 @@ impl Order<'_> {
             loose,
             code: &self.deep,
             deep: 0,
+            loops: vec![],
             ahead: &p.ahead,
             order: Pass::default(),
             left: BTreeMap::new(),
@@ -324,6 +328,7 @@ impl Pass {
             },
             all: one,
             round,
+            past: last.past,
         }
     }
 
@@ -338,6 +343,7 @@ fn start() -> Last {
         all: one.clone(),
         calls: one,
         round: BTreeMap::new(),
+        past: BTreeMap::new(),
     }
 }
 
@@ -348,6 +354,8 @@ struct Tree<'a> {
     /// this is in here.
     code: &'a BTreeMap<V, usize>,
     deep: usize,
+    /// The loops this is in.
+    loops: Vec<usize>,
     /// What the printer wrote once more in front of its loop.
     ahead: &'a BTreeSet<V>,
     order: Pass,
@@ -404,7 +412,8 @@ impl Tree<'_> {
             }
             S::Block(l, a) => {
                 let on = self.inside(a, last);
-                on.or(self.left.remove(l).unwrap_or_default())
+                let left = self.left.remove(l).unwrap_or_default();
+                on.or(self.out(left))
             }
             S::Loop(l, a) => self.round(*l, None, a, last),
             S::While(l, c, a) => self.round(*l, Some(c), a, last),
@@ -417,7 +426,8 @@ impl Tree<'_> {
                 };
                 let on = self.round(*l, None, a, last.clone());
                 // It ends where it would go round again, or never starts.
-                let on = on.or(self.again.remove(l).unwrap_or_default());
+                let again = self.again.remove(l).unwrap_or_default();
+                let on = on.or(self.out(again));
                 if starts { on } else { on.or(last) }
             }
             S::Break(l) => self.goes(last, |t| t.left.entry(*l).or_default()),
@@ -443,11 +453,23 @@ impl Tree<'_> {
         Last::default()
     }
 
+    /// `last` where this is: all rounds of a loop that was left are the same
+    /// round of those it is in.
+    fn out(&self, mut last: Last) -> Last {
+        let past = std::mem::take(&mut last.past).into_iter();
+        let (past, done) = past.partition(|((l, _), _)| self.loops.contains(l));
+        last.past = past;
+        let done: BTreeMap<(usize, V), usize> = done;
+        last.did(done.into_iter().map(|((_, e), deep)| (e, deep)).collect());
+        last
+    }
+
     /// A loop, with what it asks first each time round. What it goes round
     /// again with stays in `again`.
     fn round(&mut self, l: usize, c: Option<&X>, a: &[S], mut from: Last) -> Last {
         self.again.remove(&l);
         self.deep += 1;
+        self.loops.push(l);
         // What was written once more in front of its loop was a round of it,
         // where this is that loop: one just as deep as the code has it in, and
         // it was in none like that yet.
@@ -467,15 +489,20 @@ impl Tree<'_> {
             let end = self.inside(a, on.clone());
             self.goes(end, |t| t.again.entry(l).or_default());
             // What is done in it is done anew from here.
-            let mut again = self.again[&l].clone();
-            again.round.retain(|e, _| !self.met.contains(e));
+            let mut again = self.out(self.again[&l].clone());
+            let (done, round) = (again.round.into_iter()).partition(|d| self.met.contains(&d.0));
+            again.round = round;
+            let done: BTreeMap<V, usize> = done;
+            (again.past).extend(done.into_iter().map(|(e, deep)| ((l, e), deep)));
             let (yes, no) = asks(self, again);
             out = out.or(no);
             let all = on.clone().or(yes);
             if all == on {
                 self.met.extend(out_there);
                 self.deep -= 1;
-                let mut out = out.or(self.left.remove(&l).unwrap_or_default());
+                self.loops.pop();
+                let out = out.or(self.left.remove(&l).unwrap_or_default());
+                let mut out = self.out(out);
                 out.did(before);
                 return out;
             }

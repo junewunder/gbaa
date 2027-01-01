@@ -139,6 +139,8 @@ fn held(g: &Game, ks: &[u32], runs: usize, told: &Told, list: Option<&List>) -> 
             Some("nobody ran its text")
         } else if on == Some(None) {
             Some("isn't listed")
+        } else if ran.is_none() && on.flatten().is_some_and(|p| p == UNRUN) {
+            Some("nobody ran its text")
         } else if on.flatten().is_some_and(|p| p != UNRUN && !is(*k, p)) {
             Some("its text was never run: it is another than when it was listed")
         } else {
@@ -412,7 +414,7 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
         Said::NoRun(_) => return stays("no run to compare".into()),
         Said::Differs(_) => return stays("differs".into()),
         Said::AgreesIf(v) if v.not_set.is_some() => {
-            return stays("has a variable that not every way sets".into());
+            return stays("uses what not every way sets".into());
         }
         Said::AgreesIf(v) if !v.sure => return stays("agrees only if a guess is right".into()),
         Said::AgreesIf(v) | Said::Agrees(v) => v,

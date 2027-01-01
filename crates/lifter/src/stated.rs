@@ -1049,3 +1049,102 @@ fn what_only_code_without_a_print_mentions_is_listed() {
         }
     }
 }
+
+/// What is said of a global is in the print whatever the code does with its
+/// address, or it is listed: where the print has it as a number that may be
+/// none.
+#[test]
+fn a_global_is_named_at_every_use_of_its_address() {
+    const AT: u32 = 0x0800_0081;
+    // Each is a(n) with 0x02000300 in its pool, in r1 unless it says so.
+    let (as_one, as_bits) = (true, false);
+    let all: [(&str, &[u16], bool); 17] = [
+        ("returned", &[0x4800, 0x4770], as_one),
+        ("stored", &[0x4901, 0x6001, 0x4770, 0], as_one),
+        // push {lr}; q(n, 0x02000300), or q(0x02000300, r1); pop {r1}; bx r1
+        (
+            "passed",
+            &[0xb500, 0x4902, 0xf7ff, 0xfff0, 0xbc02, 0x4708],
+            as_one,
+        ),
+        (
+            "passed as a pointer",
+            &[0xb500, 0x4802, 0xf7ff, 0xfff0, 0xbc02, 0x4708],
+            as_one,
+        ),
+        // r0 = r0 == r1
+        (
+            "compared",
+            &[0x4902, 0x4288, 0xd000, 0x2000, 0x4770, 0],
+            as_one,
+        ),
+        (
+            "ordered",
+            &[0x4902, 0x4288, 0xd300, 0x2000, 0x4770, 0],
+            as_one,
+        ),
+        // r0 = 0 or r1
+        (
+            "chosen",
+            &[0x2800, 0xd001, 0x4801, 0x4770, 0x4770, 0],
+            as_one,
+        ),
+        ("loaded", &[0x4901, 0x6808, 0x4770, 0], as_one),
+        ("set", &[0x4901, 0x6008, 0x4770, 0], as_one),
+        ("indexed", &[0x4901, 0x5c08, 0x4770, 0], as_one),
+        (
+            "indexed by words",
+            &[0x4901, 0x0080, 0x5808, 0x4770],
+            as_one,
+        ),
+        ("added", &[0x4901, 0x1840, 0x4770, 0], as_one),
+        ("taken off", &[0x4901, 0x1a40, 0x4770, 0], as_one),
+        ("masked", &[0x4901, 0x4008, 0x4770, 0], as_bits),
+        ("or", &[0x4901, 0x4308, 0x4770, 0], as_bits),
+        ("xor", &[0x4901, 0x4048, 0x4770, 0], as_bits),
+        ("multiplied", &[0x4901, 0x4348, 0x4770, 0], as_bits),
+    ];
+    let speakers = [
+        "by = \"person\"",
+        "by = \"agents\", sure = 90, why = \"w\"",
+        "by = \"agents\", sure = 30, why = \"w\"",
+    ];
+    let mut wrong = String::new();
+    for (used, code, as_one) in all {
+        // The pool is on a word, after what the loads count from.
+        let code = [code, &[0x0300, 0x0200]].concat();
+        for (what, is) in [
+            ("name", "far"),
+            ("about", "far"),
+            ("type", "u8"),
+            ("type", "s16[2]"),
+        ] {
+            for by in speakers {
+                let fact = format!("[global.0x02000300]\n{what} = {{ is = \"{is}\", {by} }}\n");
+                let g = with_a(&fact, &code);
+                let t = match crate::lift::lift(&g, AT) {
+                    Ok(l) => crate::lift::text(&g, &l),
+                    Err(e) => panic!("{used}: {e}"),
+                };
+                let as_type = what == "type" && !listed(&g).iter().any(|l| l.contains("02000300"));
+                let named = match what {
+                    "about" => t.uses.iter().any(|u| u.ends_with(": far")),
+                    "name" => t.text.contains("far"),
+                    _ => t.text.contains("D_02000300"),
+                };
+                let list = "global 0x02000300: the print has it only as a number, \
+                            which may be no address";
+                let told = listed(&g).contains(list);
+                let fine = match what {
+                    "type" => as_type && named || told,
+                    _ => named == as_one && told != as_one,
+                };
+                if !fine {
+                    let all = listed(&g);
+                    wrong += &format!("{used} {fact}{named} {all:?}\n{}\n", t.text);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
