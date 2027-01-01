@@ -30,7 +30,7 @@ use crate::facts::{Func, Spot, Type};
 use crate::game::{Game, pointer};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, stack};
-use crate::steer::{Leaf, Path};
+use crate::steer::{Leaf, Path, Way};
 use crate::value::{Fun, Op, Term, To, V, W};
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -96,11 +96,18 @@ pub const SP: u32 = STACK.0 + 0x7000;
 /// Where callees run for real have theirs: below any frame.
 pub const LOW: u32 = STACK.0 + 0x4000;
 pub const STEPS: usize = 60_000;
+/// How many steps all the real callees of a run take at most.
+const REAL_STEPS: usize = 2 * STEPS;
+/// How many steps the steered runs of a function take in all: what ends them
+/// must not go by the clock, or no two checks would say the same.
+const STEERED: usize = 3_000_000;
 
 pub struct Checker<'a> {
     pub w: &'a Game,
     pub f: &'a Fun,
     pub make: Maker<'a>,
+    /// Its blocks before any rule has been at them.
+    pub raw: Fun,
     /// The frame's objects, by address.
     objs: Vec<std::ops::Range<u32>>,
     pub arm: crate::arm::Code,
@@ -238,6 +245,10 @@ pub struct Trace {
     pub gave: Vec<Gave>,
     /// What nothing had set at the end, of the ARM code's run.
     pub loose: Loose,
+    /// How many steps its own code took.
+    pub ran: usize,
+    /// How many steps its real callees have left.
+    pub steps: usize,
     /// The stretches of code that run was in.
     pub reached: BTreeSet<u32>,
 }
@@ -341,6 +352,8 @@ impl<'a> Checker<'a> {
         let callees: BTreeMap<u32, Callee> = named(f)
             .filter_map(|k| Some((k, Callee::of(w, k, trust, from)?)))
             .collect();
+        // What was converted could be built.
+        let raw = crate::build::build(w, f.key).unwrap_or_else(|_| f.clone());
         let short = (f.ops.iter().enumerate()).filter_map(|(v, o)| match o {
             Op::Call(To::Fn(k), a) if a.len() < callees.get(k)?.bits.len() => {
                 Some((*f.at.get(&v)?, a.len()))
@@ -354,7 +367,8 @@ impl<'a> Checker<'a> {
             objs: (f.objs.iter())
                 .map(|o| at(o.off)..at(o.off) + o.size)
                 .collect(),
-            arm: crate::arm::Code::new(w, f),
+            arm: crate::arm::Code::new(w, f, &raw),
+            raw,
             short: short.collect(),
             callees,
             passes: by_pointer(f).collect(),
@@ -437,6 +451,8 @@ impl<'a> Checker<'a> {
             from: mem.undo.len(),
             gave: vec![],
             loose: Loose::default(),
+            ran: 0,
+            steps: REAL_STEPS,
             reached: BTreeSet::new(),
         }
     }
@@ -456,7 +472,7 @@ impl<'a> Checker<'a> {
 
     /// The end of a run, here: the frame is nobody's any more.
     pub fn end(&self, mem: &Mem, t: &Trace, back: bool, ret: Vec<u32>) -> End {
-        let mem = mem.changed(t.from, |a| !stack(a));
+        let mem = mem.written(t.from, |a| !stack(a));
         End { back, ret, mem }
     }
 
@@ -488,7 +504,7 @@ impl<'a> Checker<'a> {
         t.events.push(Event {
             to,
             args: args.clone(),
-            mem: mem.changed(t.from, |a| !stack(a) || self.in_obj(a)),
+            mem: mem.written(t.from, |a| !stack(a) || self.in_obj(a)),
             arm: Seen::default(),
         });
         t.from = mem.undo.len();
@@ -497,7 +513,7 @@ impl<'a> Checker<'a> {
             let args = self
                 .callee(to)
                 .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(&args));
-            let (r0, r1) = crate::arm::callee(mem, to, &args, 400_000)?;
+            let (r0, r1) = crate::arm::callee(mem, to, &args, &mut t.steps)?;
             let ty = self.w.returns(to);
             let ty = ty.filter(|_| self.trusts(Trust::Returns(to & !1)));
             let r0 = ty.map_or(r0, |t| self.make.of_type(&mut Rng(0), t, r0));
@@ -1062,16 +1078,23 @@ fn compare(
     let me = (f.key, f.sig.params.len());
     // Those that got somewhere new.
     let mut far = vec![];
+    // One that went astray, to turn from if none did better.
+    let mut astray = None;
     for n in 0..runs {
         // Every fourth run calls the real callees.
         let real = n % 4 == 3;
         for t in 0..TRIES {
+            // Most go astray here: turning them does more than luck.
+            if t > 0 && v.skips.values().sum::<usize>() > 4 * TRIES {
+                break;
+            }
             let mut i = c.make.input(me, &typed, &mut r, base, real);
             i.calm = t >= TRIES / 2;
             let a = match arm(&mut c, base, &mut i) {
                 Ok(a) => a,
                 Err(e) => {
                     *v.skips.entry(e).or_default() += 1;
+                    astray = Some(i);
                     continue;
                 }
             };
@@ -1083,11 +1106,16 @@ fn compare(
             break;
         }
     }
+    if far.is_empty() {
+        far.extend(astray);
+    }
     steer(&mut c, base, far, &mut r, &mut v, &mut side);
     v
 }
 
-/// Runs on inputs made for the code no run was in yet.
+/// Runs on inputs made for the code no run was in yet, and then for the
+/// conditions that only went one way, or went it without showing which
+/// condition they are.
 fn steer(
     c: &mut Checker,
     base: &mut Mem,
@@ -1096,47 +1124,87 @@ fn steer(
     v: &mut Verdict,
     side: &mut Side,
 ) {
-    let mut left = 40 + 12 * v.unreached.len().min(60);
-    let mut seen = BTreeSet::new();
-    let mut tries: BTreeMap<(V, u32), usize> = BTreeMap::new();
-    // What each has seen first, so that no work goes to what another did.
-    let mut paths: Vec<(Input, Path)> = vec![];
-    while !v.unreached.is_empty() && left > 0 {
-        for i in far.drain(..) {
-            let p = Path::of(c, base, &i);
-            seen.extend(p.ways());
-            paths.push((i, p));
+    let raw = c.raw.clone();
+    for (all, f) in [(false, c.f), (false, &raw), (true, c.f), (true, &raw)] {
+        if all || !v.unreached.is_empty() {
+            let left = if all { STEERED / 3 } else { STEERED };
+            if !turn(c, f, all, left, base, &mut far, r, v, side) {
+                return;
+            }
         }
-        let Some((i, p)) = paths.pop() else { return };
-        'way: for (way, k) in p.turns(&seen) {
+    }
+}
+
+/// Turns the conditions of `f` on the paths of `far`, which gets the inputs
+/// that came of it, for `left` steps. Whether the code still agrees.
+#[allow(clippy::too_many_arguments)]
+fn turn(
+    c: &mut Checker,
+    f: &Fun,
+    all: bool,
+    mut left: usize,
+    base: &mut Mem,
+    far: &mut Vec<Input>,
+    r: &mut Rng,
+    v: &mut Verdict,
+    side: &mut Side,
+) -> bool {
+    // A call costs more than a step: what it does is made up and compared.
+    // Following it is as much again.
+    let each = if all { 2 } else { 1 };
+    let cost = |t: &Trace| {
+        each * (t.ran + 200 * t.events.len() + 1000) + (REAL_STEPS - t.steps)
+    };
+    let mut seen = BTreeSet::new();
+    let mut tries: BTreeMap<Way, usize> = BTreeMap::new();
+    let mut paths: Vec<(Input, Path)> = vec![];
+    for i in far.iter() {
+        let p = Path::of(c, f, base, i);
+        seen.extend(p.ways());
+        paths.push((i.clone(), p));
+    }
+    while let Some((i, p)) = paths.pop() {
+        let had = paths.len();
+        'way: for (way, k) in p.turns(&seen, all) {
             let n = tries.entry(way).or_default();
-            if *n >= 6 || seen.contains(&way) {
+            if *n >= if all { 8 } else { 6 } || seen.contains(&way) {
                 continue;
             }
             *n += 1;
-            for mut i in p.inputs(c, base, &i, (k, way.1), r) {
-                if left == 0 || v.unreached.is_empty() {
-                    return;
+            for mut i in p.inputs(c, base, &i, (k, way.2), r) {
+                if left == 0 || !all && v.unreached.is_empty() {
+                    return true;
                 }
-                left -= 1;
                 let Ok(a) = arm(c, base, &mut i) else {
+                    left = left.saturating_sub(STEERED / 200);
                     continue;
                 };
-                if v.unreached.is_disjoint(&a.0.reached) {
+                left = left.saturating_sub(cost(&a.0));
+                let new = !v.unreached.is_disjoint(&a.0.reached);
+                if !all && !new {
                     continue;
                 }
-                match meet(c, base, &i, &a, "a steered run", v, side) {
-                    Tried::Wrong => return,
-                    _ => far.push(i),
+                if let Tried::Wrong = meet(c, base, &i, &a, "a steered run", v, side) {
+                    return false;
                 }
-                continue 'way;
+                let p = Path::of(c, f, base, &i);
+                let before = seen.len();
+                seen.extend(p.ways());
+                if seen.len() > before || new {
+                    far.push(i.clone());
+                    paths.push((i, p));
+                }
+                if !all || seen.contains(&way) {
+                    continue 'way;
+                }
             }
         }
         // Those it led to come next, and this one again after them.
-        if !far.is_empty() {
-            paths.push((i, p));
+        if paths.len() > had && !all {
+            paths.insert(had, (i, p));
         }
     }
+    true
 }
 
 /// Which level to check.

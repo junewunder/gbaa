@@ -8,7 +8,7 @@ use crate::check::check;
 use crate::game::Game;
 use crate::inputs::Rng;
 use crate::mem::Mem;
-use crate::simp::is_bool;
+use crate::simp::{maybe_bits, needed_bits};
 use crate::value::{Bin, Fun, Op, Rel, Term, V, W};
 use rayon::prelude::*;
 
@@ -48,7 +48,7 @@ impl Fault {
     }
 
     /// Where `f` can have it: an operation, or a block.
-    fn places(self, f: &Fun) -> Vec<usize> {
+    fn places(self, g: &Game, f: &Fun) -> Vec<usize> {
         if self == Fault::SideDropped {
             let preds = f.preds();
             let side = |&b: &usize| {
@@ -65,25 +65,29 @@ impl Fault {
             return f.live_blocks().filter(side).collect();
         }
         let live = f.live();
+        // Where the sign can't be set, or nobody looks, it is no fault.
+        let may = maybe_bits(f, &|f, v| g.narrow(f, v));
+        let needed = needed_bits(g, f);
         let effs = f.live_blocks().flat_map(|b| f.blocks[b].effs.iter());
         let effs: std::collections::BTreeSet<V> = effs.copied().collect();
-        let has = |&v: &V| {
-            let op = &f.ops[v];
-            if !(effs.contains(&v) || live[v] && !op.is_effect()) {
+        let has = |&x: &V| {
+            let op = &f.ops[x];
+            if !(effs.contains(&x) || live[x] && !op.is_effect()) {
                 return false;
             }
             let far = |a: V| !matches!(f.ops[a], Op::Sp(_));
             match (self, op) {
-                (Fault::StoreOfZeroDropped, Op::Store(_, a, x)) => {
-                    far(*a) && f.konst(*x) == Some(0)
+                (Fault::StoreOfZeroDropped, Op::Store(_, a, zero)) => {
+                    far(*a) && f.konst(*zero) == Some(0)
                 }
                 (Fault::StoreWidth, Op::Store(_, a, _)) => far(*a),
                 (Fault::FieldOffset, Op::Load(_, a) | Op::Store(_, a, _)) => far(*a),
-                (Fault::LessOrEqual | Fault::SignOfCompare, Op::Rel(r, ..)) => {
-                    !matches!(r, Rel::Eq | Rel::Ne)
+                (Fault::LessOrEqual, Op::Rel(r, ..)) => !matches!(r, Rel::Eq | Rel::Ne),
+                (Fault::SignOfCompare, Op::Rel(r, a, b)) => {
+                    !matches!(r, Rel::Eq | Rel::Ne) && (may[*a] | may[*b]) >> 31 != 0
                 }
                 (Fault::SignOfWidening, Op::Bits { lo: 0, n, v, .. }) => {
-                    matches!(n, 8 | 16) && !is_bool(f, *v)
+                    matches!(n, 8 | 16) && may[*v] >> (n - 1) & 1 != 0 && needed[x] >> n != 0
                 }
                 _ => false,
             }
@@ -159,7 +163,7 @@ pub fn all(g: &Game, ks: &[u32], count: usize, runs: usize, base: &Mem) -> Vec<T
     for fault in ALL {
         let mut at: Vec<(u32, usize)> = (ks.par_iter())
             .filter_map(|&k| Some((k, crate::lift::values(g, k).ok()?)))
-            .flat_map_iter(|(k, f)| fault.places(f).into_iter().map(move |p| (k, p)))
+            .flat_map_iter(|(k, f)| fault.places(g, f).into_iter().map(move |p| (k, p)))
             .collect();
         at.sort_by_key(|&(k, p)| Rng((k as u64) << 32 | p as u64).word());
         at.truncate(count);

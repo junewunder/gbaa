@@ -1,7 +1,9 @@
 //! Inputs for the code that made-up ones don't get to.
 //!
-//! A run of the values is followed with what every value was made from: the
-//! arguments, the words memory held, what the calls gave. Where a condition
+//! A run is followed with what every value was made from: the arguments, the
+//! words memory held, what the calls gave. That is done over the values, and
+//! over the decoded blocks before any rule has been at them
+//! ([`crate::build`]): a condition the values lost they would never ask for. Where a condition
 //! has only ever gone one way, those are changed, one or two at a time, to
 //! make it go the other ([`Path::turn`]). What comes of it is an input like
 //! any other: nothing here is believed, it is only run.
@@ -10,7 +12,7 @@ use crate::check::{BIOS, Bad, Checker, SP, STEPS};
 use crate::inputs::{Input, Rng, slot};
 use crate::mem::Mem;
 use crate::simp::{eval_bin, eval_rel, mask};
-use crate::value::{Op, Term, To, V, W};
+use crate::value::{Bin, Fun, Op, Rel, Term, To, V, W};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A value of the run, by its place in [`Path::nodes`].
@@ -41,12 +43,24 @@ struct Node {
     made: Made,
 }
 
-/// Which way a condition goes, or to which case a switch.
-pub type Way = (V, u32);
+/// What is asked of a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ask {
+    /// What it is: a condition, or which case of a switch.
+    Is,
+    /// Whether the two it compares are one: there `<` isn't `<=`.
+    Equal,
+    /// Whether their top bits differ, or its own is set: there signed isn't
+    /// unsigned.
+    Sign,
+}
+
+/// Which way a condition goes, or what else is seen of a value.
+pub type Way = (V, Ask, u32);
 
 /// A condition on the way.
 struct Cond {
-    way: V,
+    way: (V, Ask),
     node: N,
     /// Of a switch, its cases.
     cases: Option<Vec<u32>>,
@@ -77,6 +91,7 @@ type Change = Vec<(Leaf, usize, u32)>;
 
 struct Walk<'a> {
     c: &'a Checker<'a>,
+    f: &'a Fun,
     i: &'a Input,
     env: HashMap<V, N>,
     shadow: HashMap<u32, Byte>,
@@ -86,11 +101,12 @@ struct Walk<'a> {
 }
 
 impl Path {
-    /// The values run on `i`, which has been run before. Leaves the memory
+    /// `f`, one or the other, run on `i`, which has been run before. Leaves the memory
     /// as it was.
-    pub fn of(c: &Checker, mem: &mut Mem, i: &Input) -> Path {
+    pub fn of(c: &Checker, f: &Fun, mem: &mut Mem, i: &Input) -> Path {
         let mut w = Walk {
             c,
+            f,
             i,
             env: HashMap::new(),
             shadow: HashMap::new(),
@@ -110,12 +126,14 @@ impl Path {
 
     /// The ways its conditions went.
     pub fn ways(&self) -> impl Iterator<Item = Way> + '_ {
-        self.conds.iter().map(|c| (c.way, self.nodes[c.node].val))
+        let of = |c: &Cond| (c.way.0, c.way.1, self.nodes[c.node].val);
+        self.conds.iter().map(of)
     }
 
     /// The ways its conditions could have gone and `seen` hasn't, each where
-    /// it first and where it last came up.
-    pub fn turns(&self, seen: &BTreeSet<Way>) -> Vec<(Way, usize)> {
+    /// it first and where it last came up. `all`: what else is asked of
+    /// them, too.
+    pub fn turns(&self, seen: &BTreeSet<Way>, all: bool) -> Vec<(Way, usize)> {
         let mut at: BTreeMap<Way, (usize, usize)> = BTreeMap::new();
         for (n, c) in self.conds.iter().enumerate() {
             if matches!(self.nodes[c.node].made, Made::Known) {
@@ -123,8 +141,11 @@ impl Path {
             }
             let other = [1 - self.nodes[c.node].val.min(1)];
             for &to in c.cases.as_deref().unwrap_or(&other) {
-                if !seen.contains(&(c.way, to)) {
-                    at.entry((c.way, to)).or_insert((n, n)).1 = n;
+                let way = (c.way.0, c.way.1, to);
+                // That two differ, or a sign isn't there, tells nothing.
+                let tells = c.way.1 == Ask::Is || all && to == 1;
+                if tells && !seen.contains(&way) {
+                    at.entry(way).or_insert((n, n)).1 = n;
                 }
             }
         }
@@ -221,7 +242,7 @@ impl Path {
                     shifts.insert(*lo as u32);
                     fields.push((*lo as u32, mask(*n)));
                 }
-                Op::Bin(crate::value::Bin::And, a, b) => {
+                Op::Bin(Bin::And, a, b) => {
                     for m in [*a, *b].into_iter().filter(|&v| known(v)).map(val) {
                         if m != 0 {
                             let lo = m.trailing_zeros();
@@ -229,16 +250,28 @@ impl Path {
                         }
                     }
                 }
-                Op::Bin(crate::value::Bin::Shl | crate::value::Bin::Shr, _, b)
-                | Op::Bin(crate::value::Bin::Sar, _, b)
+                Op::Bin(Bin::Shl | Bin::Shr, _, b)
+                | Op::Bin(Bin::Sar, _, b)
                     if known(*b) =>
                 {
                     shifts.insert(val(*b) & 31);
                 }
                 Op::Rel(_, a, b) => gaps.push(val(*b).wrapping_sub(val(*a))),
+                Op::Carry(a, b, _) | Op::Over(a, b, _) => {
+                    gaps.push((!val(*b)).wrapping_sub(val(*a)));
+                }
                 _ => {}
             }
         }
+        // Up and down again is a field.
+        for &up in &shifts {
+            for &down in shifts.iter().filter(|&&d| d > up) {
+                fields.push((down - up, !0 >> down));
+            }
+        }
+        // What is taken from a number is added to it turned round.
+        let turned: Vec<u32> = consts.iter().map(|k| k.wrapping_neg()).collect();
+        consts.extend(turned);
         for &k in &consts {
             near(k);
             for &s in &shifts {
@@ -503,7 +536,8 @@ impl Before {
 
 /// An operation with no effect.
 fn pure(o: &Op, g: impl Fn(V) -> u32) -> Option<u32> {
-    use armv4t::sem::prim::add_with_carry;
+    use armv4t::decode::ShiftType;
+    use armv4t::sem::prim::{add_with_carry, shift};
     Some(match *o {
         Op::Copy(a) => g(a),
         Op::Not(a) => !g(a),
@@ -522,6 +556,15 @@ fn pure(o: &Op, g: impl Fn(V) -> u32) -> Option<u32> {
         }
         Op::Carry(a, b, c) => add_with_carry(g(a), g(b), g(c) != 0).1 as u32,
         Op::Over(a, b, c) => add_with_carry(g(a), g(b), g(c) != 0).2 as u32,
+        Op::ShCarry { kind, v, amt, cin } => {
+            let kind = [
+                ShiftType::Lsl,
+                ShiftType::Lsr,
+                ShiftType::Asr,
+                ShiftType::Ror,
+            ][kind as usize & 3];
+            shift(kind, g(v), g(amt), g(cin) != 0).1 as u32
+        }
         _ => return None,
     })
 }
@@ -536,7 +579,47 @@ impl Walk<'_> {
         self.node(val, Made::Known)
     }
 
-    fn cond(&mut self, way: V, node: N, cases: Option<Vec<u32>>, turned: bool) {
+    /// What else is asked of `op`, whose operands are nodes.
+    fn asks(&mut self, v: V, op: &Op, n: N) {
+        if matches!(self.p.nodes[n].made, Made::Known) {
+            return;
+        }
+        let top = |v: N, lo: u8| Op::Bits {
+            v,
+            lo,
+            n: 1,
+            signed: false,
+        };
+        let mut add = |op: Op| {
+            let val = pure(&op, |n| self.p.nodes[n].val).unwrap();
+            self.node(val, Made::Op(op))
+        };
+        match *op {
+            Op::Rel(r, a, b) if !matches!(r, Rel::Eq | Rel::Ne) => {
+                let same = add(Op::Rel(Rel::Eq, a, b));
+                let differ = add(Op::Bin(Bin::Xor, a, b));
+                let sign = add(top(differ, 31));
+                self.cond((v, Ask::Equal), same, None, false);
+                self.cond((v, Ask::Sign), sign, None, false);
+            }
+            // A comparison is a sum with the other's bits turned round.
+            Op::Carry(a, b, _) | Op::Over(a, b, _) => {
+                let b = add(Op::Not(b));
+                let same = add(Op::Rel(Rel::Eq, a, b));
+                let differ = add(Op::Bin(Bin::Xor, a, b));
+                let sign = add(top(differ, 31));
+                self.cond((v, Ask::Equal), same, None, false);
+                self.cond((v, Ask::Sign), sign, None, false);
+            }
+            Op::Bits { v: x, lo, n, .. } if n == 8 || n == 16 => {
+                let sign = add(top(x, lo + n - 1));
+                self.cond((v, Ask::Sign), sign, None, false);
+            }
+            _ => {}
+        }
+    }
+
+    fn cond(&mut self, way: (V, Ask), node: N, cases: Option<Vec<u32>>, turned: bool) {
         self.p.conds.push(Cond {
             way,
             node,
@@ -551,15 +634,14 @@ impl Walk<'_> {
         if let Some(&n) = self.env.get(&v).or_else(|| memo.get(&v)) {
             return Some(n);
         }
-        let c = self.c;
-        let n = match &c.f.ops[v] {
+        let n = match &self.f.ops[v] {
             Op::Const(c) => self.known(*c),
             Op::Param(n) => {
                 let x = self.i.params.get(*n).copied()?;
                 self.node(x, Made::Leaf(Leaf::Param(*n), 0))
             }
             Op::Sp(o) => self.known(SP.wrapping_add(*o as u32)),
-            Op::Undef(_) => self.known(0xbad0_bad0),
+            Op::Undef(_) | Op::Entry(_) => self.known(0xbad0_bad0),
             op => {
                 let mut op = op.clone();
                 for u in op.uses_mut() {
@@ -574,10 +656,11 @@ impl Walk<'_> {
                 };
                 let n = self.node(val, made);
                 match op {
-                    Op::Sel(c, ..) => self.cond(v, c, None, false),
-                    Op::Rel(..) => self.cond(v, n, None, false),
+                    Op::Sel(c, ..) => self.cond((v, Ask::Is), c, None, false),
+                    Op::Rel(..) => self.cond((v, Ask::Is), n, None, false),
                     _ => {}
                 }
+                self.asks(v, &op, n);
                 n
             }
         };
@@ -654,7 +737,7 @@ impl Walk<'_> {
     fn run(&mut self, mem: &mut Mem) -> Result<(), Bad> {
         let lost = Bad::Other("lost");
         let c = self.c;
-        let f = c.f;
+        let f = self.f;
         let mut t = c.enter(mem, self.i);
         let his: HashMap<V, V> = (f.ops.iter().enumerate())
             .filter_map(|(v, o)| match o {
@@ -679,7 +762,17 @@ impl Walk<'_> {
                 let n = match &f.ops[e] {
                     Op::Load(w, a) => {
                         let a = get(*a)?;
-                        self.load(mem, *w, a)
+                        let n = self.load(mem, *w, a);
+                        if *w != W::W {
+                            let all = Op::Bits {
+                                v: n,
+                                lo: 0,
+                                n: 8 * w.bytes() as u8,
+                                signed: false,
+                            };
+                            self.asks(e, &all, n);
+                        }
+                        n
                     }
                     Op::Store(w, a, v) => {
                         let (a, v) = (get(*a)?, get(*v)?);
@@ -737,7 +830,7 @@ impl Walk<'_> {
                 Term::Jump(t) => *t,
                 Term::Br(v, x, y) => {
                     let n = self.get(*v, &mut memo).ok_or(lost.clone())?;
-                    self.cond(*v, n, None, true);
+                    self.cond((*v, Ask::Is), n, None, true);
                     if self.p.nodes[n].val != 0 { *x } else { *y }
                 }
                 Term::Switch(v, cases, d) => {
@@ -748,7 +841,7 @@ impl Walk<'_> {
                         let top = all.iter().max().map_or(0, |m| m.wrapping_add(1));
                         all.push(top);
                     }
-                    self.cond(*v, n, Some(all), true);
+                    self.cond((*v, Ask::Is), n, Some(all), true);
                     let v = self.p.nodes[n].val;
                     let to = cases.iter().find(|c| c.0 == v).map(|c| c.1).or(*d);
                     to.ok_or(lost.clone())?
