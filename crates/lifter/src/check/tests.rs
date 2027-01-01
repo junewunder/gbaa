@@ -700,6 +700,73 @@ fn code_no_run_reached_is_listed() {
     let v = agrees(&g, &values(&g, k[1]));
     assert_eq!(v.stretches.len(), 3);
     assert_eq!(v.unreached, BTreeSet::from([k[1] - 1 + 10]));
+    // That the way there wasn't taken says no more.
+    assert_eq!(v.skipped().count(), 0);
+}
+
+/// Nor is the way past an `if`, which leads to no code of its own.
+#[test]
+fn a_way_no_run_took_is_listed() {
+    // The same, but beq on: it is never taken.
+    let f = code(&[0x4340, 0x2203, 0x4010, 0x2803, 0xd000, 0x6008, 0x4770]);
+    let (g, k) = cartridge(&[main(), f]);
+    let v = agrees(&g, &values(&g, k[1]));
+    let at = k[1] - 1;
+    assert_eq!(v.unreached, BTreeSet::new());
+    assert_eq!(v.untaken, BTreeSet::from([(at + 8, at + 12)]));
+    let line = said(&g, k[1]).line(&|k| format!("f_{k:x}"));
+    assert!(line.starts_with("agrees where it ran: "), "{line}");
+    let way = format!(
+        " runs, in all its code; none took 1 of the ways out of its branches: {:#010x}-{:#010x}",
+        at + 8,
+        at + 12
+    );
+    assert!(line.ends_with(&way), "{line}");
+}
+
+/// A way out of the function that none took is one, too.
+#[test]
+fn a_return_no_run_took_is_listed() {
+    // bx pc; nop; mul r2, r0, r0; and r2, r2, #3; cmp r2, #3; bxeq lr;
+    // str r2, [r1]; bx lr
+    let arm = [
+        0xe002_0090u32,
+        0xe202_2003,
+        0xe352_0003,
+        0x012f_ff1e,
+        0xe581_2000,
+        0xe12f_ff1e,
+    ];
+    let mut f = code(&[0x4778, 0x46c0]);
+    f.extend(arm.iter().flat_map(|&w| [H(w as u16), H((w >> 16) as u16)]));
+    let (g, k) = cartridge(&[main(), f]);
+    // The ARM code is a function of its own.
+    let at = k[1] - 1 + 4;
+    let v = agrees(&g, &values(&g, at));
+    assert_eq!(v.unreached, BTreeSet::new());
+    assert_eq!(v.untaken, BTreeSet::from([(at + 12, OUT)]));
+}
+
+/// `if (p[1] != 0x12345678) p[0] = 7;`: all of it runs at once, and only who
+/// looks for the way past the store finds it gone.
+#[test]
+fn a_rare_way_past_an_if_is_taken() {
+    // As `rare`, but beq out.
+    let f = code(&[
+        0x6841, 0x4a03, 0x4291, 0xd001, 0x2107, 0x6001, 0x4770, 0, 0x5678, 0x1234,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let mut f = values(&g, k[1]);
+    assert!(agrees(&g, &f).whole());
+    let (b, x, y) = (f.live_blocks())
+        .find_map(|b| match f.blocks[b].term {
+            Term::Br(_, x, y) => Some((b, x, y)),
+            _ => None,
+        })
+        .unwrap();
+    let stores = (f.blocks[x].effs.iter()).any(|e| matches!(f.ops[*e], Op::Store(..)));
+    f.blocks[b].term = Term::Jump(if stores { x } else { y });
+    caught(&g, &f, "0x");
 }
 
 /// What a function leaves in r0 is its result unless every caller is known

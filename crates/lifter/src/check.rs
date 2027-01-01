@@ -19,13 +19,16 @@
 //!
 //! - the decoded blocks, which both sides run, and the interpreter;
 //! - that the runs reach what matters: a path no input takes isn't checked
-//!   ([`Verdict::unreached`] has the code none was in);
+//!   ([`Verdict::unreached`] has the code none was in, [`Verdict::untaken`]
+//!   the ways out of a branch none took). What an ARM instruction does only
+//!   on a condition is no branch: of that nothing is said;
 //! - which argument registers a call through a pointer passes. What is on
 //!   the stack for it is seen, but a register may hold a leftover;
 //! - what the summaries say of functions that weren't converted;
 //! - a made-up callee does only what its parameters' types let it, and keeps
 //!   r4-r11; one in four runs calls the real ones.
 
+use crate::arm::OUT;
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
@@ -147,7 +150,7 @@ pub struct Checker<'a> {
     pub ret: u8,
     trust: BTreeSet<Trust>,
     /// How often [`crate::lent`] has looked at each way through it.
-    pub looked: std::cell::RefCell<BTreeMap<Edges, usize>>,
+    pub looked: std::cell::RefCell<BTreeMap<Ways, usize>>,
     /// Where its frame is ([`SP`], but for [`crate::text`]) and how far down
     /// that stack goes.
     frame: std::cell::Cell<(u32, u32)>,
@@ -214,8 +217,8 @@ pub(crate) fn by_pointer(f: &Fun) -> impl Iterator<Item = (u32, usize)> {
     })
 }
 
-/// From which stretch of code to which a run went.
-pub type Edges = BTreeSet<(u32, u32)>;
+/// Ways out of branches, from where to where.
+pub type Ways = BTreeSet<(u32, u32)>;
 
 /// One side's calls so far.
 pub struct Trace {
@@ -236,7 +239,8 @@ pub struct Trace {
     /// The stretches of code that run was in, and how many calls it had made
     /// when it first was.
     pub reached: BTreeMap<u32, usize>,
-    pub edges: Edges,
+    /// The same of the ways out of its branches, from where to where.
+    pub went: BTreeMap<(u32, u32), usize>,
     /// How many writes of `mem` are what the run starts from.
     pub start: usize,
     /// Where the code is that makes the call, and those that lend something,
@@ -515,10 +519,10 @@ impl<'a> Checker<'a> {
             ran: 0,
             steps: REAL_STEPS,
             reached: BTreeMap::new(),
-            edges: Edges::new(),
             start: mem.undo.len(),
             at: 0,
             lends: Default::default(),
+            went: BTreeMap::new(),
             off: vec![],
             own: false,
         }
@@ -1032,6 +1036,10 @@ pub struct Verdict {
     /// nothing.
     pub stretches: BTreeMap<u32, u32>,
     pub unreached: BTreeSet<u32>,
+    /// The ways out of its branches that none of those runs took, from where
+    /// to where ([`OUT`]: out of the function). One past an `if` leads to no
+    /// code of its own.
+    pub untaken: Ways,
     /// The runs left out because they differ and something in them is off its
     /// alignment, nobody knows by whose doing: by the first instruction that
     /// accesses something so.
@@ -1224,6 +1232,41 @@ impl Verdict {
     fn missed(&self, at: u32) -> bool {
         let part = self.stretches.range(..=at).next_back();
         part.is_some_and(|(b, e)| at < *e && self.unreached.contains(b))
+    }
+
+    /// Whether the runs that were compared were in all its code, and took
+    /// every way through it.
+    pub fn whole(&self) -> bool {
+        self.unreached.is_empty() && self.untaken.is_empty()
+    }
+
+    /// The ways not taken between code that was reached: of the others
+    /// `unreached` tells.
+    pub fn skipped(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let seen = |at: u32| !self.missed(at);
+        let all = self.untaken.iter().copied();
+        all.filter(move |&(at, to)| seen(at) && (to == OUT || seen(to)))
+    }
+
+    /// Notes what the run `arm` shows; whether any of it is new.
+    fn note(&mut self, arm: &Ran) -> bool {
+        let had = self.unreached.len() + self.untaken.len();
+        let seen = shows(arm);
+        arm.0.reached.iter().filter(|x| seen(x.1)).for_each(|x| {
+            self.unreached.remove(x.0);
+        });
+        arm.0.went.iter().filter(|x| seen(x.1)).for_each(|x| {
+            self.untaken.remove(x.0);
+        });
+        self.unreached.len() + self.untaken.len() < had
+    }
+
+    /// Whether the run `arm` shows something none has yet.
+    fn lacks(&self, arm: &Ran) -> bool {
+        let (t, seen) = (&arm.0, shows(arm));
+        let mut code = t.reached.iter().filter(|x| seen(x.1));
+        let mut ways = t.went.iter().filter(|x| seen(x.1));
+        code.any(|x| self.unreached.contains(x.0)) || ways.any(|x| self.untaken.contains(x.0))
     }
 }
 
@@ -1457,12 +1500,11 @@ fn arm(c: &mut Checker, base: &mut Mem, i: &mut Input) -> Result<Ran, String> {
     Ok(arm)
 }
 
-/// The stretches of code of which a run of the ARM code shows something to
-/// compare: of one that was cut short, those before its last call.
-fn shows((t, end): &Ran) -> impl Iterator<Item = u32> + '_ {
-    let n = t.events.len();
-    let shown = move |x: &(&u32, &usize)| end.is_some() || *x.1 < n;
-    t.reached.iter().filter(shown).map(|x| *x.0)
+/// Whether a run of the ARM code shows something to compare of what it got to
+/// after so many calls: of one that was cut short, what is before its last.
+fn shows((t, end): &Ran) -> impl Fn(&usize) -> bool + use<> {
+    let (n, all) = (t.events.len(), end.is_some());
+    move |calls| all || *calls < n
 }
 
 /// Where the code goes off its alignment after the call that the run `arm` of
@@ -1536,10 +1578,7 @@ fn meet(
         v.wrong = Some(format!("{run} ({how} callees): {d}"));
         return Tried::Wrong;
     }
-    let had = v.unreached.len();
-    for b in shows(arm) {
-        v.unreached.remove(&b);
-    }
+    let new = v.note(arm);
     match arm.1 {
         Some(_) => v.runs += 1,
         None => v.parts += 1,
@@ -1549,7 +1588,7 @@ fn meet(
         false if c.leaks(arm) => *v.not_set.get_or_insert(0) += 1,
         false => {}
     }
-    Tried::Fine(v.unreached.len() < had)
+    Tried::Fine(new)
 }
 
 fn compare(
@@ -1566,6 +1605,9 @@ fn compare(
     let mut v = Verdict {
         stretches: c.arm.parts.clone(),
         unreached: c.arm.parts.keys().copied().collect(),
+        untaken: (c.arm.ways.iter())
+            .flat_map(|(&at, to)| to.iter().map(move |&to| (at, to)))
+            .collect(),
         ends: (f.live_blocks()).any(|b| matches!(f.blocks[b].term, Term::Ret(_))),
         ..Verdict::default()
     };
@@ -1621,9 +1663,9 @@ fn compare(
     v
 }
 
-/// Runs on inputs made for the code no run was in yet, and then for the
-/// conditions that only went one way, or went it without showing which
-/// condition they are.
+/// Runs on inputs made for the code no run was in yet and the ways out of its
+/// branches none took, and then for the conditions that only went one way, or
+/// went it without showing which condition they are.
 fn steer(
     c: &mut Checker,
     base: &mut Mem,
@@ -1641,7 +1683,7 @@ fn steer(
         (true, false, c.f),
         (true, false, raw),
     ] {
-        if all || !v.unreached.is_empty() {
+        if all || !v.whole() {
             let left = if all { STEERED / 3 } else { STEERED };
             if !turn(c, f, (all, met), left, base, &mut far, r, v, side) {
                 return;
@@ -1687,7 +1729,7 @@ fn turn(
             }
             *n += 1;
             for mut i in p.inputs(c, base, &i, (k, way.2), r) {
-                if left == 0 || base.spent() || !all && v.unreached.is_empty() {
+                if left == 0 || base.spent() || !all && v.whole() {
                     return true;
                 }
                 let a = match arm(c, base, &mut i) {
@@ -1699,7 +1741,7 @@ fn turn(
                     }
                 };
                 left = left.saturating_sub(cost(&a.0));
-                let new = shows(&a).any(|b| v.unreached.contains(&b));
+                let new = v.lacks(&a);
                 if !all && !new {
                     continue;
                 }
@@ -1773,21 +1815,32 @@ impl Said {
             Said::NotConverted(w) => return format!("not converted: {w}"),
         };
         let n = v.runs + v.parts;
-        let mut s = match v.unreached.len() {
-            0 => format!("agrees{if_}: {n} runs, in all its code"),
+        let some = |all: Vec<String>| match all.len().saturating_sub(LISTED) {
+            0 => all.join(" "),
+            more => format!("{} and {more} more", all[..LISTED].join(" ")),
+        };
+        let code = v.unreached.iter().map(|b| format!("{b:#010x}"));
+        let ways = v.skipped().map(|(at, to)| match to {
+            OUT => format!("{at:#010x}-out"),
+            _ => format!("{at:#010x}-{to:#010x}"),
+        });
+        let (code, ways): (Vec<_>, Vec<_>) = (code.collect(), ways.collect());
+        let at = if v.whole() { "" } else { " where it ran" };
+        let mut s = format!("agrees{at}{if_}: {n} runs, ");
+        s += &match code.len() {
+            0 => "in all its code".into(),
             m => {
-                let at = v.unreached.iter().take(LISTED);
-                let at: Vec<String> = at.map(|b| format!("{b:#010x}")).collect();
-                let more = match m.saturating_sub(LISTED) {
-                    0 => String::new(),
-                    more => format!(" and {more} more"),
-                };
-                let (of, at) = (v.stretches.len(), at.join(" "));
-                format!(
-                    "agrees where it ran{if_}: {n} runs, none in {m} of its {of} stretches of code: {at}{more}"
-                )
+                let of = v.stretches.len();
+                format!("none in {m} of its {of} stretches of code: {}", some(code))
             }
         };
+        if !ways.is_empty() {
+            let m = ways.len();
+            s += &format!(
+                "; none took {m} of the ways out of its branches: {}",
+                some(ways)
+            );
+        }
         if v.runs == 0 && v.ends {
             s += "; no run got to its end";
         }

@@ -29,10 +29,17 @@ pub struct Code {
     /// The stretches between its branches, start and end: not the padding
     /// after a call that doesn't come back.
     pub parts: BTreeMap<u32, u32>,
+    /// Of each branch with more than one way out, where they go: to code, or
+    /// [`OUT`].
+    pub ways: BTreeMap<u32, BTreeSet<u32>>,
     /// The branches back at which time passes.
     pub waits: BTreeMap<u32, Wait>,
     pub turns: BTreeMap<u32, Turn>,
 }
+
+/// Where a way goes that leads to none of the function's blocks: back, or to
+/// another function.
+pub const OUT: u32 = 0;
 
 /// What a load makes of its address where that isn't a multiple of its
 /// width.
@@ -337,7 +344,7 @@ impl Checker<'_> {
         // The state some steps ago: if it comes again with nothing asked in
         // between, it always will.
         let (mut then, mut there) = (None, 0);
-        let (mut here, mut was, mut block) = (0..0, 0, 0..0);
+        let (mut here, mut block) = (0..0, 0..0);
         for n in 0..STEPS {
             if mem.spent() {
                 return Err(SPENT);
@@ -361,8 +368,6 @@ impl Checker<'_> {
                 here = b..e;
                 // A run that is cut short is only compared up to its last call.
                 t.reached.entry(b).or_insert(t.events.len());
-                t.edges.insert((was, b));
-                was = b;
             }
             let (instr, swi) = fetch(&cpu, mem);
             // A BIOS call is answered here, not taken.
@@ -402,7 +407,15 @@ impl Checker<'_> {
             if let Some(asks) = &mut mem.asks {
                 asks.before(at, &cpu.r, &instr);
             }
+            let next = at + size(&cpu);
             cpu.execute_decoded(mem, instr);
+            // Every branch ends a stretch.
+            if next >= here.end
+                && let Some(ways) = self.arm.ways.get(&at)
+            {
+                let to = if ways.contains(&cpu.pc) { cpu.pc } else { OUT };
+                t.went.entry((at, to)).or_insert(t.events.len());
+            }
             if cpu.cpsr & 0x1f == mode::UND {
                 // No instruction: nobody says what comes of it.
                 return Err(Bad::Stopped);

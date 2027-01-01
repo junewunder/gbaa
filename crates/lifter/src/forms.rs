@@ -452,6 +452,10 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
     let assumed = g.values[&k].as_ref().map(|f| f.assumed.clone());
     let unseen = [
         (!v.unreached.is_empty(), "code no run reached"),
+        (
+            v.skipped().next().is_some(),
+            "a way out of a branch no run took",
+        ),
         (v.spent, "stopped early"),
         (!v.ends, "never comes back"),
         (void, "a caller reads r0 of one said to return nothing"),

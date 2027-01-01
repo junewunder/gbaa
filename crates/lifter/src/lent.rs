@@ -121,7 +121,9 @@ pub fn look(c: &Checker, base: &mut Mem, i: &Input, arm: &Ran, v: &mut Verdict, 
     {
         let mut looked = c.looked.borrow_mut();
         let all: usize = looked.values().sum();
-        let n = looked.entry(arm.0.edges.clone()).or_default();
+        let n = looked
+            .entry(arm.0.went.keys().copied().collect())
+            .or_default();
         if all >= LOOKS || *n >= SAME {
             return;
         }
