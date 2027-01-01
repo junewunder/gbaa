@@ -1,17 +1,18 @@
 //! A function through the levels, and a whole game to where no rule has
 //! more to say.
 
+use crate::facts::Type;
 use crate::game::Game;
 use crate::tree::{self, Prog};
-use crate::value::{Fun, Op, Term};
+use crate::value::{Fun, Op, Sig, Term, To};
 use crate::{build, frame, infer, print, simp};
 use rayon::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The function at `k` as values.
-pub fn values(g: &Game, k: u32) -> Result<Fun, String> {
-    let f = settled(g, k)?;
-    match frame::holes(g, &f) {
+pub fn values(g: &Game, k: u32) -> Result<&Fun, String> {
+    let f = g.values.get(&k).ok_or("not settled")?.as_ref()?;
+    match frame::holes(g, f) {
         Some(h) => Err(h),
         None => Ok(f),
     }
@@ -36,21 +37,21 @@ fn safely<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 }
 
 /// A function through every level.
-pub struct Lifted {
-    pub values: Fun,
+pub struct Lifted<'a> {
+    pub values: &'a Fun,
     pub tree: Prog,
 }
 
-pub fn lift(g: &Game, k: u32) -> Result<Lifted, String> {
+pub fn lift(g: &Game, k: u32) -> Result<Lifted<'_>, String> {
     safely(|| {
         let values = values(g, k)?;
-        let tree = tree::program(g, &values)?;
+        let tree = tree::program(g, values)?;
         Ok(Lifted { values, tree })
     })
 }
 
-pub fn text(g: &Game, l: &Lifted) -> String {
-    print::rust(g, &l.values, &l.tree, None)
+pub fn text(g: &Game, l: &Lifted<'_>) -> String {
+    print::rust(g, l.values, &l.tree, None)
 }
 
 /// What one function's values say of itself: the arguments it looks at and
@@ -73,26 +74,40 @@ fn own(g: &Game, f: &Fun) -> (Vec<bool>, u32) {
     (read, bits)
 }
 
+/// What one function's lift depends on in another: how it is called and
+/// what its arguments and result are.
+fn face(g: &Game, k: u32) -> (Sig, Option<u32>, Vec<Option<Type>>) {
+    let s = g.sigs[&k].clone();
+    let types = (0..s.params.len()).map(|n| g.param(k, n).cloned());
+    let types = types.chain([g.returns(k).cloned()]).collect();
+    (s, g.bits.get(&k).copied(), types)
+}
+
 impl Game {
     /// Runs the rules that carry what one function shows to the others,
     /// until nothing is new. Gives the rounds it took.
     pub fn settle(&mut self) -> usize {
         let keys: Vec<u32> = self.blocks.keys().copied().collect();
-        for round in 1..=12 {
-            let fs: Vec<Fun> = (keys.par_iter())
-                .filter_map(|&k| safely(|| settled(self, k)).ok())
+        let mut redo = keys.clone();
+        for round in 1..=40 {
+            let done: Vec<(u32, Result<Fun, String>)> = (redo.par_iter())
+                .map(|&k| (k, safely(|| settled(self, k))))
                 .collect();
+            self.values.extend(done);
+            let before: BTreeMap<u32, _> = keys.iter().map(|&k| (k, face(self, k))).collect();
+            let values = std::mem::take(&mut self.values);
+            let fs: Vec<&Fun> = values.values().flatten().collect();
             let said: Vec<(u32, (Vec<bool>, u32))> =
                 fs.par_iter().map(|f| (f.key, own(self, f))).collect();
-            let mut new = infer::round(self, &fs);
-            let mut bits = BTreeMap::new();
+            let new = infer::round(self, &fs);
             for (k, (read, b)) in said {
                 let s = self.sigs.get_mut(&k).unwrap();
                 if s.ret == 1 && b != !0 {
-                    bits.insert(k, b);
+                    self.bits.insert(k, b);
+                } else {
+                    self.bits.remove(&k);
                 }
                 for (p, r) in s.params.iter_mut().zip(read) {
-                    new += (p.read != r) as usize;
                     p.read = r;
                 }
                 // Nobody said how many it takes: as many as it looks at.
@@ -100,12 +115,156 @@ impl Game {
                     while s.params.pop_if(|p| !p.read).is_some() {}
                 }
             }
-            new += (self.bits != bits) as usize;
-            self.bits = bits;
-            if new == 0 {
+            let moved: BTreeSet<u32> = (keys.iter().copied())
+                .filter(|&k| before[&k] != face(self, k))
+                .collect();
+            let calls = |f: &Fun| {
+                let mut ops = f.ops.iter();
+                ops.any(|o| matches!(o, Op::Call(To::Fn(k), _) if moved.contains(k)))
+            };
+            redo = (values.iter())
+                .filter(|(k, f)| moved.contains(k) || f.as_ref().map_or(!moved.is_empty(), calls))
+                .map(|(&k, _)| k)
+                .collect();
+            self.values = values;
+            if new == 0 && redo.is_empty() {
                 return round;
             }
         }
-        12
+        40
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::facts::{By, Spot, Thing, file::Doc};
+    use crate::game::Game;
+
+    /// A cartridge with two functions, in Thumb:
+    ///
+    /// ```text
+    /// main:  push {r4, lr}        get:  ldr r2, [r0, #4]
+    ///        ldr  r4, =0x02000000       add r0, r2, r1
+    ///        ldr  r0, [r4]              bx  lr
+    ///        mov  r1, #5
+    ///        bl   get
+    ///        str  r0, [r4, #8]
+    /// loop:  b    loop
+    /// ```
+    fn rom() -> Vec<u8> {
+        // ldr r0, [pc]; bx r0; .word main
+        let arm = [0xe59f_0000u32, 0xe12f_ff10, 0x0800_000d];
+        let thumb = [
+            0xb510u16, 0x4c04, 0x6820, 0x2105, 0xf000, 0xf806, 0x60a0, 0xe7fe, 0x46c0, 0x46c0,
+            0x0000, 0x0200, // =0x02000000
+            0x6842, 0x1850, 0x4770, 0x46c0,
+        ];
+        let arm = arm.iter().flat_map(|w| w.to_le_bytes());
+        let thumb = thumb.iter().flat_map(|h| h.to_le_bytes());
+        arm.chain(thumb).chain([0; 64]).collect()
+    }
+
+    fn settled(facts: &str) -> Game {
+        let rom = rom();
+        let sha = codegen::names::sha1_hex(&rom);
+        let mut d = Doc::default();
+        let text = format!("[facts]\nformat = 1\nrom_sha1 = \"{sha}\"\n{facts}");
+        d.add("t.toml", &text, &sha);
+        let mut g = Game::of(rom, vec![], d).unwrap();
+        assert_eq!(g.wrong, Vec::<String>::new());
+        g.settle();
+        g
+    }
+
+    const GET: u32 = 0x0800_0024;
+    const A: &str = r#"[struct.A]
+size = { is = 16, by = "person" }
+field.4.type = { is = "u32", by = "person" }
+"#;
+    const POINTER: &str = r#"{ is = "struct A *", by = "person" }"#;
+
+    /// Types do go from one function to the other where nobody gave any:
+    /// else the test below would hold for a lifter with no rules.
+    #[test]
+    fn a_type_is_carried_to_where_nobody_gave_one() {
+        let g = settled(&format!(
+            "{A}[function.0x08000024]\nparam.0.type = {POINTER}"
+        ));
+        let t = g.ty(Spot::Global(0x0200_0000)).expect("carried");
+        assert_eq!(t.c, "struct A *");
+        let g = settled(&format!("{A}[global.0x02000000]\ntype = {POINTER}"));
+        let t = g.ty(Spot::Param(GET, 0)).expect("carried");
+        assert_eq!(t.c, "struct A *");
+    }
+
+    /// Whatever the rules see, what was given is there when they are done,
+    /// and what they saw is listed.
+    #[test]
+    fn what_was_given_outlives_every_rule() {
+        let given = |is: &str| format!(r#"{{ is = "{is}", by = "agents", sure = 90, why = "w" }}"#);
+        let param = format!("{A}[function.0x08000024]\nparam.0.type = ");
+        let global = "[global.0x02000000]\ntype = ";
+        for is in ["u32", "not known"] {
+            let stays = |g: &Game, s: Spot| {
+                let said = g.facts.said(&s).unwrap();
+                assert_eq!(said.by, By::Agents, "{s}");
+                let t = said.is.as_ref().map_or("not known", |t| &t.c);
+                assert_eq!(t, is, "{s}");
+            };
+            let is_it = |g: &Game, s: Spot| {
+                stays(g, s.clone());
+                let about = format!("{s} type");
+                assert!(
+                    g.facts.clashes().any(|c| c.about == about),
+                    "{s} isn't listed"
+                );
+            };
+            let g = settled(&format!("{param}{POINTER}\n{global}{}", given(is)));
+            is_it(&g, Spot::Global(0x0200_0000));
+            let g = settled(&format!("{param}{}\n{global}{POINTER}", given(is)));
+            is_it(&g, Spot::Param(GET, 0));
+            // The result goes to a field that holds a pointer.
+            let whole = "[global.0x02000000]\ntype = { is = \"struct B\", by = \"person\" }\n\
+                [struct.B]\nsize = { is = 12, by = \"person\" }\nfield.8.type = ";
+            let g = settled(&format!(
+                "{A}{whole}{POINTER}\n[function.0x08000024]\nreturns = {}",
+                given(is)
+            ));
+            // Where its type isn't known, each constant argument may have
+            // its own, and that is no contradiction.
+            match is {
+                "u32" => is_it(&g, Spot::Returns(GET)),
+                _ => stays(&g, Spot::Returns(GET)),
+            }
+            // A field that a pointer is stored in.
+            let g = settled(&format!(
+                "{A}{whole}{}\n[function.0x08000024]\nreturns = {POINTER}",
+                given(is)
+            ));
+            // A field not known has no place in the struct to store to.
+            let field = Spot::Field("struct B".into(), 8);
+            match is {
+                "u32" => is_it(&g, field),
+                _ => stays(&g, field),
+            }
+            // One case of a function that returns anything.
+            let g = settled(&format!(
+                "{A}{whole}{POINTER}\n[function.0x08000024]\n\
+                 returns = {{ is = \"void *\", by = \"person\" }}\ncase.1.5.returns = {}",
+                given(is)
+            ));
+            is_it(&g, Spot::Case(GET, 1, 5));
+        }
+    }
+
+    #[test]
+    fn what_it_takes_and_a_name_outlive_the_rules() {
+        let g = settled(
+            r#"[function.0x08000024]
+name = { is = "unknown", by = "agents", sure = 90, why = "w" }
+takes = { is = 3, by = "agents", sure = 90, why = "w" }"#,
+        );
+        assert_eq!(g.sigs[&(GET | 1)].params.len(), 3);
+        assert_eq!(g.facts.name(&Thing::Func(GET)), None);
     }
 }

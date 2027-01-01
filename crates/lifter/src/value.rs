@@ -259,6 +259,38 @@ impl Fun {
         }
         v
     }
+    /// The values each origin names, the nearest first: a load, and its low
+    /// bits as the register got them, are one variable, whichever of the
+    /// two has it.
+    pub fn known(&self) -> Vec<(Origin, Vec<V>)> {
+        let mut outer: BTreeMap<V, Vec<V>> = BTreeMap::new();
+        for v in 0..self.ops.len() {
+            if let Some(x) = self.wider(v) {
+                outer.entry(x).or_default().push(v);
+            }
+        }
+        let one = |(&o, &v): (&Origin, &V)| {
+            let mut r = vec![self.now(v)];
+            r.extend(outer.get(&r[0]).into_iter().flatten());
+            let mut x = r[0];
+            while let Some(y) = self.wider(x) {
+                r.push(y);
+                x = y;
+            }
+            (o, r)
+        };
+        self.origin.iter().map(one).collect()
+    }
+    /// What `v` is the low bits of.
+    fn wider(&self, v: V) -> Option<V> {
+        match self.ops[v] {
+            Op::Bits { v, lo: 0, .. } => Some(self.now(v)),
+            Op::Bin(Bin::And, a, b) if self.konst(b).is_some_and(|m| m & (m + 1) == 0) => {
+                Some(self.now(a))
+            }
+            _ => None,
+        }
+    }
     /// What each value is known by: where it was made before where it was
     /// joined, and the first place of several.
     pub fn origins(&self) -> BTreeMap<V, Origin> {

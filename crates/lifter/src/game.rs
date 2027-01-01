@@ -2,7 +2,7 @@
 //! them. Everything the levels ask about another function, a global or a
 //! type, they ask here.
 
-use crate::facts::{By, Facts, Spot, Thing, Type, file::Doc, file::read_type};
+use crate::facts::{By, Facts, Said, Spot, Thing, Type, file::Doc, file::read_type};
 use crate::proto::Proto;
 use crate::value::{Bin, Fun, Op, Par, Sig, To, V};
 use analysis::discovery::Discovery;
@@ -11,7 +11,7 @@ use codegen::names::{Kind, SourceMap, files_for, sha1_hex};
 use codegen::saves::{Summaries, summarize};
 use codegen::types::Ty;
 use rayon::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub struct Game {
@@ -28,6 +28,8 @@ pub struct Game {
     pub sigs: BTreeMap<u32, Sig>,
     /// The bits a function's result can have, where not all.
     pub bits: BTreeMap<u32, u32>,
+    /// Every function as values, or why not ([`Game::settle`] makes them).
+    pub values: BTreeMap<u32, Result<Fun, String>>,
     /// How many arguments a call through this field or global passes.
     pub slots: BTreeMap<String, usize>,
     /// What in the facts files couldn't be read.
@@ -50,8 +52,6 @@ pub fn pointer(v: u32) -> bool {
     (0x0200_0000..0x0a00_0000).contains(&v)
 }
 
-/// Whether a word is a number with a sign, a width or neither: a type that
-/// says what it is, and not only how big.
 fn leak<T>(x: T) -> &'static T {
     Box::leak(Box::new(x))
 }
@@ -74,13 +74,13 @@ impl Game {
     }
 
     /// The same from what is in memory.
-    pub fn of(rom: Vec<u8>, mut names: Vec<String>, doc: Doc) -> Result<Game, String> {
+    pub fn of(rom: Vec<u8>, names: Vec<String>, doc: Doc) -> Result<Game, String> {
         let sha = sha1_hex(&rom);
-        let given: usize = names.len();
-        names.push(doc.layouts(&sha));
         let texts: Vec<&str> = names.iter().map(String::as_str).collect();
-        let map = SourceMap::from_texts(&sha, &texts)?;
-        let decomp = SourceMap::from_texts(&sha, &texts[..given])?;
+        let decomp = SourceMap::from_texts(&sha, &texts)?;
+        let alone = SourceMap::from_texts(&sha, &texts)?;
+        let mut facts = Facts::default();
+        let (map, wrong) = doc.meet(&sha, &texts, alone, &mut facts)?;
         let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
         let disc: &Discovery = leak(analysis::discovery::discover(rom.to_vec()));
         let ctx: &Ctx = leak(Ctx::new(rom, disc).with_library());
@@ -95,40 +95,59 @@ impl Game {
             blocks,
             sums,
             map,
-            facts: Facts::default(),
+            facts,
             sigs: BTreeMap::new(),
             bits: BTreeMap::new(),
+            values: BTreeMap::new(),
             slots: BTreeMap::new(),
-            wrong: vec![],
+            wrong,
         };
-        g.wrong = doc.tell(&g.map, &mut g.facts);
         g.decompilation(&decomp);
         for &k in g.blocks.keys() {
             let s = g.sign(k);
             g.sigs.insert(k, s);
         }
         g.stack_params();
+        g.one_name_each();
         Ok(g)
     }
 
     /// What the names files say, into the store.
     fn decompilation(&mut self, d: &SourceMap) {
         let by = By::Decompilation;
+        let name = |n: &str| Said {
+            is: Some(n.to_string()),
+            by,
+            sure: 100,
+            why: String::new(),
+        };
         for (k, i) in &d.functions {
-            self.facts.call(Thing::Func(k & !1), &i.name, by, 100);
+            self.facts.say_name(Thing::Func(k & !1), name(&i.name));
         }
         for (a, i) in &d.data {
-            self.facts
-                .call(Thing::Spot(Spot::Global(*a)), &i.name, by, 100);
+            let at = Thing::Spot(Spot::Global(*a));
+            self.facts.say_name(at, name(&i.name));
         }
-        for (name, t) in &d.types {
-            for f in t.fields.iter().filter(|f| f.bits.is_none()) {
-                if let Ok(t) = read_type(&self.map, &f.ty) {
-                    let at = Spot::Field(name.clone(), f.off);
-                    // A union's fields lie at one place: the first is it.
-                    if self.facts.said(&at).is_none_or(|s| s.by != by) {
-                        self.facts.say(at, Some(t), by, "");
-                    }
+        for (s, t) in &d.types {
+            let size = Said {
+                is: Some(t.size),
+                by,
+                sure: 100,
+                why: String::new(),
+            };
+            self.facts.say_size(s, size);
+            let mut seen = BTreeSet::new();
+            for f in &t.fields {
+                let Ok(ty) = read_type(&self.map, &f.ty) else {
+                    continue;
+                };
+                let at = match f.bits {
+                    _ if t.kind == "union" => Spot::Member(s.clone(), f.name.clone()),
+                    None => Spot::Field(s.clone(), f.off),
+                    Some((lo, n)) => Spot::Bits(s.clone(), f.off, lo, n),
+                };
+                if seen.insert(at.clone()) {
+                    self.facts.say(at, Some(ty), by, "");
                 }
             }
         }
@@ -139,10 +158,33 @@ impl Game {
                 let t = p.c.as_ref().and_then(|c| read_type(&self.map, c).ok());
                 self.facts.say(Spot::Param(f, n), t, by, "");
                 let at = Thing::Spot(Spot::Param(f, n));
-                self.facts.call(at, &p.name, by, 100);
+                self.facts.say_name(at, name(&p.name));
             }
             let t = read_type(&self.map, &p.ret_c).ok();
             self.facts.say(Spot::Returns(f), t, by, "");
+        }
+    }
+
+    /// Two functions of one name: each but the first gets its address too.
+    fn one_name_each(&mut self) {
+        let mut seen: BTreeMap<String, u32> = BTreeMap::new();
+        for (&k, s) in &mut self.sigs {
+            if let Some(first) = seen.get(&s.name) {
+                let (n, a) = (&s.name, k & !1);
+                let at = Thing::Func(a);
+                // A library's own name twice is nobody's mistake.
+                if self
+                    .facts
+                    .said_name(&at)
+                    .is_some_and(|n| n.by != By::Decompilation)
+                {
+                    self.wrong
+                        .push(format!("{at}: 0x{first:08x} is called {n} too"));
+                }
+                s.name = format!("{n}_{a:08x}");
+            } else {
+                seen.insert(s.name.clone(), k & !1);
+            }
         }
     }
 
@@ -156,7 +198,7 @@ impl Game {
     fn sign(&self, k: u32) -> Sig {
         let proto = self.proto(&k);
         let sum = self.sums.get(k);
-        let takes = self.facts.takes.get(&(k & !1)).map(|t| t.0);
+        let takes = self.facts.takes(k & !1);
         let given = takes.is_some() || proto.is_some();
         let n = takes
             .or(proto.as_ref().map(|p| p.params.len()))
@@ -212,6 +254,9 @@ impl Game {
     // ---- what the levels ask ----
 
     pub fn name(&self, k: u32) -> Option<String> {
+        if let Some(s) = self.sigs.get(&k) {
+            return Some(s.name.clone());
+        }
         self.facts
             .name(&Thing::Func(k & !1))
             .filter(|_| self.blocks.contains_key(&k) || self.map.functions.contains_key(&k))
@@ -230,7 +275,7 @@ impl Game {
             return Some(k);
         }
         self.facts.names().find_map(|(t, n)| match t {
-            Thing::Func(a) if n.is == name => at(*a),
+            Thing::Func(a) if n.is.as_deref() == Some(name) => at(*a),
             _ => None,
         })
     }

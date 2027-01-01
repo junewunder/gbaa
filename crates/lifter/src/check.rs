@@ -611,7 +611,7 @@ pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(
                 (l.values, Some(l.tree))
             }
         };
-        Ok(check(g, &l.0, m, runs, 1, &mut |c, m, i| match &l.1 {
+        Ok(check(g, l.0, m, runs, 1, &mut |c, m, i| match &l.1 {
             None => c.values(m, i),
             Some(p) => c.tree(m, i, p),
         }))

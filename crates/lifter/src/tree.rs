@@ -2,11 +2,11 @@
 //! tree, made from the value level. Everything the printer needs is decided
 //! here; the tree can be run, so it is checked before any Rust exists.
 
-use crate::facts::{Spot, Type};
+use crate::facts::{Origin, Spot, Type};
 use crate::game::Game;
 use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W};
 use codegen::types::Ty;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A value's Rust type. A value's *word* is its extension to 32 bits.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,6 +159,8 @@ pub struct Local {
     pub param: Option<usize>,
     /// Values it holds, in order.
     pub from: Vec<V>,
+    /// What a fact can name it by, the one to show first.
+    pub origins: Vec<Origin>,
 }
 
 pub struct Prog {
@@ -218,9 +220,17 @@ impl<'a> Maker<'a> {
             making: Default::default(),
             unsaid: Default::default(),
         };
-        for (o, t) in w.facts.locals(f.key & !1) {
-            if let Some(&v) = f.origin.get(&o) {
-                m.given.insert(f.now(v), t);
+        let given: BTreeMap<Origin, &Type> = w.facts.locals(f.key & !1).collect();
+        if !given.is_empty() {
+            let mut near = vec![];
+            for (o, vs) in f.known() {
+                if let Some(t) = given.get(&o) {
+                    near.extend(vs.into_iter().enumerate().map(|(n, v)| (n, v, *t)));
+                }
+            }
+            near.sort_by_key(|x| x.0);
+            for (_, v, t) in near {
+                m.given.entry(v).or_insert(t);
             }
         }
         m.obj_ty = (0..f.objs.len()).map(|i| m.object(i)).collect();
@@ -445,7 +455,7 @@ impl<'a> Maker<'a> {
     /// The struct and offset of a plain word at address `a`.
     pub fn word_field(&self, a: V) -> Option<(String, u32)> {
         let p = self.place(a, Some((W::W, None)))?;
-        if p.ty != Ty::U32 {
+        if !matches!(p.ty, Ty::U32 | Ty::Ptr(_)) {
             return None;
         }
         let Some(Step::Field(_, o)) = p.steps.last() else {
@@ -557,8 +567,8 @@ impl<'a> Maker<'a> {
     /// How many arguments the call `e` through `target` really passes, if
     /// something says.
     pub fn arity(&self, e: V, target: V) -> Option<usize> {
-        if let Some(n) = self.w.facts.passes.get(self.f.at.get(&e)?) {
-            return Some(n.0);
+        if let Some(n) = self.w.facts.passes(*self.f.at.get(&e)?) {
+            return Some(n);
         }
         self.w.slots.get(&self.slot(target)?).copied()
     }
@@ -1871,6 +1881,7 @@ impl Maker<'_> {
                 t: self.param_t(f.key, n),
                 param: Some(n),
                 from: vec![],
+                origins: vec![],
             });
         }
         for v in (0..f.ops.len()).filter(|&v| live[v]) {
@@ -1909,6 +1920,7 @@ impl Maker<'_> {
                         t,
                         param: None,
                         from: vec![v],
+                        origins: vec![],
                     });
                     self.var.insert(v, self.vars.len() - 1);
                 }
@@ -2410,6 +2422,18 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
         vars: std::mem::take(&mut m.vars),
         body,
     };
+    let of: HashMap<V, Var> = (p.vars.iter().enumerate())
+        .flat_map(|(n, l)| l.from.iter().map(move |&v| (v, n)))
+        .collect();
+    for (o, vs) in f.known() {
+        if let Some(&n) = vs.iter().find_map(|v| of.get(v)) {
+            p.vars[n].origins.push(o);
+        }
+    }
+    for l in &mut p.vars {
+        // Where it is made before where it is joined.
+        l.origins.sort_by_key(|o| (o.join, *o));
+    }
     crate::shape::finish(&mut p);
     Ok(p)
 }
