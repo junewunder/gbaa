@@ -7,8 +7,9 @@ use crate::game::Game;
 use crate::lift::{lift, text};
 use crate::mem::Mem;
 use crate::print::Text;
-use crate::tree::unused;
+use crate::tree::{K, Place, Root, S, Step, T, X, unused};
 use codegen::names::sha1_hex;
+use codegen::types::Ty;
 
 const AT: u32 = 0x0800_00d0;
 
@@ -567,4 +568,39 @@ fn what_is_printed_compiles() {
     let t = t.join("\n");
     let have = include_str!("../../guest/tests/printed/mod.rs");
     assert!(have.ends_with(&format!("// ----\n\n{t}")), "it prints\n{t}");
+}
+
+/// `add` counts whole things: a step of fewer bytes than what the pointer
+/// points at, or more, says what it is counted in.
+#[test]
+fn a_step_is_of_as_many_bytes_as_it_has() {
+    let g = game(NAMES, &[0x0300_0010], NAMES_FACTS);
+    let step = |to: Ty, n: u32, ty: Ty| {
+        let mut l = lift(&g, AT | 1).unwrap();
+        let (k, t) = (K::Var(0), T::Ptr(to));
+        l.tree.vars[0].t = t.clone();
+        let (root, by) = (Root::Ptr(Box::new(X { k, t })), K::Int(6));
+        let p = Place {
+            root,
+            steps: vec![Step::At(X { k: by, t: T::U32 }, n)],
+            ty,
+            bits: None,
+        };
+        let t = T::Ptr(p.ty.clone());
+        let addr = X {
+            k: K::Addr(Box::new(p)),
+            t,
+        };
+        l.tree.body = vec![S::Do(addr)];
+        text(&g, &l).text
+    };
+    for (to, n, ty, want) in [
+        (Ty::U32, 4, Ty::U32, "state.add(6);"),
+        (Ty::U32, 1, Ty::U8, "state.cast::<u8>().add(6);"),
+        (Ty::U32, 2, Ty::U8, "state.cast::<Arr<u8, 2>>().add(6);"),
+        (Ty::U16, 6, Ty::U16, "state.cast::<Arr<u16, 3>>().add(6);"),
+    ] {
+        let t = step(to, n, ty);
+        assert!(t.contains(want), "{t}");
+    }
 }
