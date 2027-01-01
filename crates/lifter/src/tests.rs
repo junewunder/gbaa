@@ -1747,3 +1747,44 @@ fn an_element_is_loaded_alone() {
     );
     assert!(t.contains(".load(g)][a1]).load(g)"), "{t}");
 }
+
+#[test]
+fn a_join_read_before_it_has_a_variable_is_no_fault() {
+    let code = [
+        0x2100, // movs r1, #0
+        0x2200, // movs r2, #0
+        0x2900, // loop: cmp r1, #0
+        0xd105, // bne out
+        0x0093, // lsls r3, r2, #2
+        0x4903, // ldr r1, =0x03000010
+        0x58c9, // ldr r1, [r1, r3]
+        0x3201, // adds r2, #1
+        0x2a04, // cmp r2, #4
+        0xd1f7, // bne loop
+        0x1c08, // out: adds r0, r1, #0
+        0x4770, // bx lr
+    ];
+    let facts = "[global.0x03000010]\ntype = { is = \"u8 *[4]\", by = \"person\" }\n";
+    assert_eq!(staying(&code, &[0x0300_0010], facts), [false]);
+}
+
+#[test]
+fn a_sum_is_compared_with_nothing() {
+    let code = |x: u16, y: u16| {
+        [
+            0x2100, // movs r1, #0
+            x,      // ldrsh r1, [r0, r1]
+            0x2202, // movs r2, #2
+            y,      // ldrsh r2, [r0, r2]
+            0x42d1, // cmn r1, r2
+            0xdc01, // bgt more
+            0x2000, // movs r0, #0
+            0x4770, // bx lr
+            0x2001, // more: movs r0, #1
+            0x4770, // bx lr
+        ]
+    };
+    assert_eq!(staying(&code(0x5e41, 0x5e82), &[], ""), [false]);
+    // ldr r1, [r0]; ldr r2, [r0, #4]: no `i32` is the smallest's negative.
+    assert_eq!(staying(&code(0x6801, 0x6842), &[], ""), [true]);
+}
