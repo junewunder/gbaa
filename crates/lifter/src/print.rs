@@ -982,7 +982,7 @@ impl<'a> Printer<'a> {
         if let [Step::At(i, _)] = &p.steps[..]
             && let Root::Ptr(b) = &p.root
         {
-            return format!("{}.add({})", self.x(b, 12), self.offset(i));
+            return format!("{}.add({})", self.counts(b, p), self.offset(i));
         }
         let s = self.place(p);
         let s = s.trim_start_matches('*');
@@ -1089,6 +1089,24 @@ impl<'a> Printer<'a> {
         s
     }
 
+    /// The pointer a place starts from, as one to what its first step is
+    /// counted in: `add` goes by whole things it points at, and the step may
+    /// be of fewer bytes or more.
+    fn counts(&self, x: &X, p: &Place) -> String {
+        let s = self.x(x, 12);
+        let (T::Ptr(t), Some(Step::At(_, n))) = (&x.t, p.steps.first()) else {
+            return s;
+        };
+        let size = self.w.size(t);
+        let of = match n / size.max(1) {
+            _ if size == *n => return s,
+            0 if self.w.size(&p.ty) == *n => self.ty(&p.ty),
+            k if k > 0 && k * size == *n => format!("Arr<{}, {k}>", self.ty(t)),
+            _ => format!("Arr<u8, {n}>"),
+        };
+        format!("{s}.cast::<{of}>()")
+    }
+
     pub fn place(&self, p: &Place) -> String {
         self.remark_fields(p);
         let mut s = match &p.root {
@@ -1096,7 +1114,7 @@ impl<'a> Printer<'a> {
             Root::Ptr(x) => match &x.k {
                 K::Addr(_) => format!("({})", self.ptr(x, 12)),
                 _ if matches!(p.steps.first(), Some(Step::Field(..))) => self.held(x),
-                _ => self.x(x, 12),
+                _ => self.counts(x, p),
             },
             Root::Local(i) => self.obj(*i),
             Root::Raw(_) => return format!("*{}", self.raw(p)),
