@@ -1,10 +1,8 @@
 //! The reference: a function's ARM code, run by the interpreter, each call
 //! it makes answered by the [`Checker`].
 
-use crate::check::{
-    BIOS, Bad, Checker, End, Event, LOW, Loose, Ran, Reg, SP, SPENT, STEPS, Seen, bios,
-};
-use crate::inputs::{Input, Rng, Role};
+use crate::check::{BIOS, Bad, Checker, End, Event, LOW, Ran, Reg, SP, SPENT, STEPS, Seen, bios};
+use crate::inputs::{Input, Junk, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
 use crate::value::{W, Wait};
 use armv4t::interp::{Cpu, mode};
@@ -213,34 +211,43 @@ impl Checker<'_> {
             self.make.learn(i, a, w, role);
         };
         i.gave = std::mem::take(&mut a.0.gave);
-        // Once more with other junk: what differs is nothing's.
-        let other = Input {
-            turned: true,
-            ..i.clone()
-        };
-        let b = self.arm(mem, &other, None);
-        mem.reset();
-        let b = b.map_err(|_| Bad::Other("goes by what nothing set"))?;
+        // Again with other junk: what differs is nothing's. Two words can do
+        // the same by chance (`x & 3`), so where a variable of ours has junk
+        // that one is tried too.
+        let ours = self.v.unset.iter().any(|u| *u);
+        let others = [Some(Junk::Turned), ours.then_some(Junk::Ours)];
+        for other in others.into_iter().flatten() {
+            let other = Input {
+                junk_is: other,
+                ..i.clone()
+            };
+            let b = self.arm(mem, &other, None);
+            mem.reset();
+            let b = b.map_err(|_| Bad::Other("goes by what nothing set"))?;
+            self.nothings(&mut a, &b, i.real)?;
+        }
+        Ok(a)
+    }
+
+    /// Notes in `a` what `b`, a run that differs in its junk only, did
+    /// otherwise. From where they part `a` is cut off.
+    fn nothings(&self, a: &mut Ran, b: &Ran, real: bool) -> Result<(), Bad> {
         let (n, m) = (a.0.events.len(), b.0.events.len());
         for (k, (x, y)) in a.0.events.iter_mut().zip(&b.0.events).enumerate() {
-            if x.to != y.to {
-                a.0.events.truncate(k);
-                a.1 = None;
-                return Ok(a);
-            }
             let args = x.args.iter().zip(&y.args).enumerate();
-            x.arm.junk_args = args.filter(|(_, (p, q))| p != q).map(|a| a.0).collect();
-            x.arm.junk_mem = junk(&x.mem, &y.mem);
-            if !unset(&mut x.regs, &y.regs) {
+            let args = args.filter(|(_, (p, q))| p != q).map(|a| a.0);
+            x.arm.junk_args.extend(args);
+            x.arm.junk_mem.extend(junk(&x.mem, &y.mem));
+            if x.to != y.to || !unset(&mut x.regs, &y.regs) {
                 a.0.events.truncate(k);
                 a.1 = None;
-                return Ok(a);
+                return Ok(());
             }
             let used = |k: &usize| {
                 let c = self.callee(x.to);
                 c.is_some_and(|c| c.bits.get(*k).is_some_and(|b| *b != 0))
             };
-            if i.real && x.arm.junk_args.iter().any(used) {
+            if real && x.arm.junk_args.iter().any(used) {
                 return Err(Bad::Other("a real callee gets what nothing set"));
             }
         }
@@ -254,12 +261,10 @@ impl Checker<'_> {
             a.1 = None;
         }
         if let (Some(x), Some(y)) = (&a.1, &b.1) {
-            a.0.loose = Loose {
-                ret: x.ret != y.ret,
-                mem: junk(&x.mem, &y.mem),
-            };
+            a.0.loose.ret |= x.ret != y.ret;
+            a.0.loose.mem.extend(junk(&x.mem, &y.mem));
         }
-        Ok(a)
+        Ok(())
     }
 
     /// Whether the code does as much as `a` did with other words in place
@@ -600,8 +605,8 @@ fn unset(a: &mut [Reg], b: &[Reg]) -> bool {
         if (p.at, p.w, p.put.is_some()) != (q.at, q.w, q.put.is_some()) {
             return false;
         }
-        x.junk = p.put != q.put;
-        x.junk_mem = junk(&x.mem, &y.mem);
+        x.junk |= p.put != q.put;
+        x.junk_mem.extend(junk(&x.mem, &y.mem));
     }
     a.len() == b.len()
 }

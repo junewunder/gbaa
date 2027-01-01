@@ -29,7 +29,7 @@
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
-use crate::value::{Fun, Op, Term, To, V, W, Wait};
+use crate::value::{Fun, Op, Origin, Term, To, V, W, Wait};
 use crate::view::{Called, Typed, View, World};
 use crate::word::pointer;
 use codegen::types::Ty;
@@ -968,6 +968,9 @@ pub struct Verdict {
     pub trusts: Vec<String>,
     /// Whether all that is the decompilation's or a person's word.
     pub sure: bool,
+    /// Whether it has a variable that not every way sets, and in how many
+    /// runs what it has then got out of the function.
+    pub not_set: Option<usize>,
     /// The stretches of code its branches make of the function, start and
     /// end, and those no run that was compared was in: of them it says
     /// nothing.
@@ -995,6 +998,24 @@ pub struct Verdict {
 }
 
 impl Checker<'_> {
+    /// Whether what nothing had set got out of the function in the run `r` of
+    /// its code.
+    fn leaks(&self, r: &Ran) -> bool {
+        let out = |m: &BTreeSet<u32>| m.iter().any(|&a| !crate::mem::stack(a));
+        let used = |x: &Event| {
+            let bits = self.callee(x.to).map(|c| &c.bits);
+            let used = |k: &usize| bits.is_some_and(|b| b.get(*k).is_some_and(|b| *b != 0));
+            x.arm.junk_args.iter().any(used)
+        };
+        let regs = |all: &[Reg]| all.iter().any(|x| x.junk || out(&x.junk_mem));
+        let all = &r.0.events;
+        all.iter()
+            .any(|x| used(x) || out(&x.arm.junk_mem) || regs(&x.regs))
+            || out(&r.0.loose.mem)
+            || r.0.loose.ret && self.f.sig.ret > 0
+            || r.1.as_ref().is_some_and(|e| regs(&e.regs))
+    }
+
     /// How run `c` differs from the ARM code's, `r`. `again`: it is another
     /// run of that code, and has all that it has.
     pub fn differ(&self, r: &Ran, c: &Ran, again: bool) -> Option<String> {
@@ -1208,8 +1229,11 @@ pub fn check(
     seed: u64,
     side: Side,
 ) -> Verdict {
+    let not_set = &v.fun.not_set;
     let Some(t) = &v.tree else {
-        return compared((w, v), base, runs, seed, false, side);
+        let mut v = compared((w, v), base, runs, seed, false, side);
+        unset(not_set, &mut v);
+        return v;
     };
     let m = &t.moved;
     let mut v = compared((w, v), base, runs, seed, m.any, side);
@@ -1233,7 +1257,20 @@ pub fn check(
         rests.push(what.clone());
     }
     v.trusts.extend(rests);
+    unset(not_set, &mut v);
     v
+}
+
+/// Has the verdict rest on that the variables `all`, which not every way
+/// sets, are only used where one has.
+fn unset(all: &BTreeSet<Origin>, v: &mut Verdict) {
+    if all.is_empty() || v.wrong.is_some() {
+        return;
+    }
+    v.sure = false;
+    v.not_set.get_or_insert(0);
+    let of = |o: &Origin| format!("{o} is set wherever it is used");
+    v.trusts.extend(all.iter().map(of));
 }
 
 fn compared(
@@ -1415,6 +1452,9 @@ fn meet(
     match arm.1 {
         Some(_) => v.runs += 1,
         None => v.parts += 1,
+    }
+    if !c.f.not_set.is_empty() && c.leaks(arm) {
+        *v.not_set.get_or_insert(0) += 1;
     }
     Tried::Fine(v.unreached.len() < had)
 }
@@ -1668,6 +1708,11 @@ impl Said {
         if !v.skips.is_empty() {
             let n: usize = v.skips.values().sum();
             s += &format!("; {n} more runs can't be compared: {}", reasons(&v.skips));
+        }
+        if let Some(n) = v.not_set.filter(|n| *n > 0) {
+            s += &format!(
+                "; in {n} of them it stored, passed or gave back what its caller had in a register, for a variable nothing had set"
+            );
         }
         if v.untried {
             s += "; perhaps not all of these facts are needed";

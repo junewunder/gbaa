@@ -2556,3 +2556,61 @@ fn an_index_loaded_again_is_told() {
     let table = format!("jumps by the table at {:#010x}", at + 8);
     assert!(why.starts_with(&table), "{why}");
 }
+
+/// A variable that not every way sets: the code goes on with what its caller
+/// had in r4, which is nobody's, and whatever comes of it is no fault.
+#[test]
+fn a_variable_not_set_on_some_way_is_told() {
+    // push {r4, lr}; cmp r0, #0; beq 1f; movs r4, #1; 1: `then`;
+    // pop {r4}; pop {r1}; bx r1
+    let code = |then: &[u16]| {
+        let all = [
+            &[0xb510, 0x2800, 0xd000, 0x2401],
+            then,
+            &[0xbc10, 0xbc02, 0x4708],
+        ];
+        all.concat()
+    };
+    // r1 = 0x02000000
+    let base = [0x2102, 0x0609];
+    // [r1] = r4
+    let kept = [&base[..], &[0x600c]].concat();
+    // [r1, #8] = [r1, r4 & 3] & 1, a byte: two words out of four do the same.
+    let found = [0x2203, 0x4014, 0x5d08, 0x2201, 0x4010, 0x7208];
+    let found = [&base[..], &found].concat();
+    // [r1] = r4 where r0 isn't 0, as where r4 is set.
+    let set = [&base[..], &[0x2800, 0xd000, 0x600c]].concat();
+    for (then, out) in [(kept, true), (found, true), (set, false)] {
+        let g = game(&code(&then), &[], "");
+        let said = all(&g, &[AT | 1], Level::Tree, 40, &Mem::new(g.rom));
+        let Said::AgreesIf(v) = &said[0].1 else {
+            panic!("{said:?}");
+        };
+        assert_eq!(v.trusts, ["0x080000d8-join-r4 is set wherever it is used"]);
+        assert_eq!(v.not_set.is_some_and(|n| n > 0), out, "{v:?}");
+        let t = text(&g, &lift(&g, AT | 1).unwrap()).text;
+        assert!(t.contains("= uninit();"), "{t}");
+        let all = crate::forms::forms(&g, &[AT | 1], 40, &Default::default());
+        let stays = all[0].stays.as_deref();
+        assert_eq!(stays, Some("has a variable that not every way sets"));
+    }
+    // push {r4, lr}; 1: cmp r1, r0; bne 2f; r4 = r1; 2: r1 -= 1; cmp r1, #0;
+    // bne 1b; r0 = r4; pop {r4}; pop {r1}; bx r1: set in a loop, or not.
+    let sought = [
+        0xb510, 0x4281, 0xd100, 0x1c0c, 0x3901, 0x2900, 0xd1f9, 0x1c20, 0xbc10, 0xbc02, 0x4708,
+    ];
+    let g = game(&sought, &[], "");
+    let t = text(&g, &lift(&g, AT | 1).unwrap()).text;
+    assert!(t.contains("= uninit();"), "{t}");
+    // r0 = r4; bx lr. And push {r4, lr}; 1: stm r1!, {r0}; r4 -= 1;
+    // cmp r4, #0; bne 1b; pop {r4}; pop {r0}; bx r0. Who reads r4 on every
+    // way was given it, and so was who counts it down.
+    let count = [
+        0xb510, 0xc101, 0x3c01, 0x2c00, 0xd1fb, 0xbc10, 0xbc01, 0x4700,
+    ];
+    for code in [&[0x1c20, 0x4770][..], &count] {
+        let g = game(code, &[], "");
+        let why = lift(&g, AT | 1).err().unwrap();
+        assert_eq!(why, "reads r4 as it came");
+    }
+}

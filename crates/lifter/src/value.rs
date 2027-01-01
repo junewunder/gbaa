@@ -288,6 +288,19 @@ pub enum Home {
     Stack(u32),
 }
 
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "0x{:08x}-", self.at)?;
+        if self.join {
+            f.write_str("join-")?;
+        }
+        match self.home {
+            Home::Reg(r) => write!(f, "r{r}"),
+            Home::Stack(o) => write!(f, "s{o}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Hash)]
 pub struct Fun {
     pub key: u32,
@@ -312,6 +325,9 @@ pub struct Fun {
     pub by_hand: bool,
     /// Facts used that the code alone doesn't prove.
     pub assumed: BTreeSet<&'static str>,
+    /// The variables that not every way sets: where none has, the code has
+    /// what its caller had in a register.
+    pub not_set: BTreeSet<Origin>,
 }
 
 impl Fun {

@@ -2,7 +2,7 @@
 //! has its address taken stays, as an object of its own.
 
 use crate::build::Joins;
-use crate::facts::Home;
+use crate::facts::{Home, Origin};
 use crate::game::Game;
 use crate::simp::Rules;
 use crate::value::{Bin, Fun, Obj, Op, Term, To, V, W};
@@ -815,8 +815,83 @@ fn objects(
         }
         f.blocks[b].term = Term::Ret(regs[..f.sig.ret as usize].to_vec());
     }
+    not_set(f);
     rules.run(f);
     Ok(())
+}
+
+/// What a variable has that not every way sets: in the code, what its caller
+/// had in the register.
+pub const NOT_SET: &str = "a variable not set on some way";
+
+/// Has r4-r11 as they came be nothing where only joins have them, each with
+/// what another way sets by itself: a variable that not every way sets. What
+/// else the register goes round a loop as is made of what it came as, which a
+/// caller gave.
+fn not_set(f: &mut Fun) {
+    let live = f.live();
+    let mut read: BTreeSet<V> = BTreeSet::new();
+    for v in (0..f.ops.len()).filter(|&v| live[v]) {
+        match &f.ops[v] {
+            Op::Phi(a) => {
+                // All the joins it goes through, and what they are of.
+                let (mut joins, mut of) = (vec![v], BTreeSet::new());
+                let mut i = 0;
+                while let Some(&j) = joins.get(i) {
+                    i += 1;
+                    for x in f.ops[j].uses() {
+                        match f.ops[x] {
+                            Op::Phi(_) if joins.contains(&x) => {}
+                            Op::Phi(_) => joins.push(x),
+                            Op::Entry(_) => {}
+                            _ => _ = of.insert(x),
+                        }
+                    }
+                }
+                if of.iter().all(|&x| made_of(f, x, &joins)) {
+                    read.extend(a.iter().map(|x| x.1));
+                }
+            }
+            op => read.extend(op.uses()),
+        }
+    }
+    read.extend(f.live_blocks().flat_map(|b| f.blocks[b].term.uses()));
+    let gone = |v: V| matches!(f.ops[v], Op::Entry(4..=11)) && !read.contains(&v);
+    let mut not_set: BTreeSet<Origin> = BTreeSet::new();
+    let origins = f.origins();
+    for b in f.live_blocks() {
+        for &v in f.blocks[b].phis.iter().filter(|&&v| live[v]) {
+            let Op::Phi(a) = &f.ops[v] else { continue };
+            for &(_, x) in a.iter().filter(|x| gone(x.1)) {
+                let Op::Entry(r) = f.ops[x] else { continue };
+                let here = Origin {
+                    at: f.blocks[b].at,
+                    join: true,
+                    home: Home::Reg(r),
+                };
+                not_set.insert(origins.get(&v).copied().unwrap_or(here));
+            }
+        }
+    }
+    let gone: Vec<V> = (0..f.ops.len()).filter(|&v| gone(v)).collect();
+    for v in gone {
+        f.ops[v] = Op::Undef(NOT_SET);
+    }
+    f.not_set = not_set;
+}
+
+/// Whether `x` is worked out from one of `all`.
+fn made_of(f: &Fun, x: V, all: &[V]) -> bool {
+    let (mut todo, mut seen) = (vec![x], BTreeSet::new());
+    while let Some(x) = todo.pop() {
+        if all.contains(&x) {
+            return true;
+        }
+        if seen.insert(x) {
+            todo.extend(f.ops[x].uses());
+        }
+    }
+    false
 }
 
 /// Has what adds an index to stack address `o` add it to local `n`, above it.
