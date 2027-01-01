@@ -48,6 +48,7 @@ impl Book {
                 Err(e) => Text {
                     text: format!("// {name}: not converted: {e}\n"),
                     uses: BTreeSet::new(),
+                    globals: BTreeSet::new(),
                     faults: BTreeSet::new(),
                 },
             };

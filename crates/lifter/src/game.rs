@@ -699,6 +699,14 @@ impl Game {
         }
     }
 
+    /// Where the global starts that somebody says something of besides a type
+    /// and that is at address `c`, or the datum that holds it.
+    pub fn global_at(&self, c: u32) -> Option<u32> {
+        let at = Thing::Spot(Spot::Global(c));
+        let said = self.facts.said_name(&at).is_some() || self.facts.about(&at).is_some();
+        said.then_some(c).or_else(|| Some(self.datum(c)?.0))
+    }
+
     /// The datum that holds address `c`: where it starts, and its type.
     pub fn datum(&self, c: u32) -> Option<(u32, Ty)> {
         if let Some((a, t)) = self.facts.global_under(c)
