@@ -1780,25 +1780,19 @@ fn a_stand_in_gives_every_register_back() {
     assert!(with[1].is_some());
 }
 
-/// A local that C reads before it is set is a register as it came, by the code.
-/// Today's form passes none to such a one, so who calls it needn't stay; to
-/// one that is meant to have it, it does.
+/// Where `-abs(x)` is returned on each way by itself, a minus of a minus is
+/// nothing.
 #[test]
-fn a_local_never_set_keeps_no_caller() {
-    let d = 0x0300_0010;
-    let [a, b] = bl(1, 6);
-    let caller = [0xb500, a, b, 0xbc01, 0x4700, 0x46c0]; // push {lr}; bl x; pop {r0}; bx r0
-    // push {r4, lr}; cmp r0, #0; beq over; movs r4, #1; over: ldr r1, =d;
-    // str r4, [r1]; pop {r4, pc}
-    let unset = [
-        0xb510, 0x2800, 0xd000, 0x2401, 0x4901, 0x600c, 0xbd10, 0x46c0,
+fn minus_twice_is_nothing() {
+    let code = [
+        0x2800, 0xdd04, // cmp r0, #0; ble other
+        0x1c08, 0x2900, 0xda06, 0xe004, 0x46c0, // movs r0, r1; if r1 >= 0 return; b neg
+        0x1c08, 0x2900, 0xda00, // other: movs r0, r1; cmp r1, #0; bge neg
+        0x4240, 0x4240, 0x4770, 0x46c0, // negs r0, r0; neg: negs r0, r0; bx lr
     ];
-    let code = [&caller[..], &unset].concat();
-    let g = game(&code, &[d], "");
-    let x = (AT + 12) | 1;
-    assert!(g.sums.get(x).is_some_and(|s| s.takes == 0 && !s.stopped));
-    assert!(lift(&g, x).is_err(), "it isn't about one that reads r4");
-    assert_eq!(staying(&code, &[d], ""), [false, true]);
+    let t = read(&code, &[], "");
+    assert!(!t.contains("--") && t.contains("return -("), "{t}");
+    assert!(t.contains("return a1;"), "{t}");
 }
 
 /// Code written by hand passes on what a call through a pointer left. One made
@@ -1806,25 +1800,24 @@ fn a_local_never_set_keeps_no_caller() {
 /// that stores it does.
 #[test]
 fn what_is_only_handed_on_is_not_read() {
-    let held = |uses: [u16; 4]| {
-        let ([a, b], [c, e]) = (bl(4, 16), bl(6, 18));
+    let held = |first: u16| {
+        let ([a, b], [c, e], [x, y]) = (bl(4, 10), bl(6, 14), bl(17, 12));
         let code = [
-            0xb510, 0xdf06, 0x4c08,
+            0xb510, 0xdf06, 0x4c09,
             0x6824, // push {r4, lr}; swi 6; ldr r4, =held; ldr r4, [r4]
-            a, b, c, e, // bl stub; bl uses
-            0xbd10, 0x46c0, 0x46c0, 0x46c0, 0x46c0, 0x46c0, 0x46c0, 0x46c0, //
+            a, b, c, e, 0xbd10, 0x46c0, // bl stub; bl uses; pop {r4, pc}
             0x4720, 0x46c0, // stub: bx r4
-            uses[0], uses[1], uses[2], uses[3], // uses
-            0x680b, 0x4770, 0x46c0, 0x46c0, // held: ldr r3, [r1]; bx lr
+            0x4710, 0x46c0, // by r2: bx r2
+            0xb500, first, 0x6802, x, y,
+            0xbd00, // uses: push {lr}; ..; ldr r2, [r0]; bl by r2; pop {pc}
+            0x680b, 0x4770, // held: ldr r3, [r1]; bx lr
         ];
-        let data = [AT + 56, (AT + 44) | 1];
+        let data = [AT + 48, (AT + 40) | 1];
         let g = game(&code, &data, "");
-        crate::left::left(&g).gives.contains(&((AT + 44) | 1))
+        crate::left::left(&g).gives.contains(&((AT + 40) | 1))
     };
-    // ldr r1, [r0]; bx r1
-    assert!(!held([0x6801, 0x4708, 0x46c0, 0x46c0]));
-    // str r3, [r0]; ldr r1, [r0]; bx r1
-    assert!(held([0x6003, 0x6801, 0x4708, 0x46c0]));
+    assert!(!held(0x46c0)); // nop
+    assert!(held(0x6003)); // str r3, [r0]
 }
 
 /// The same where its summary stopped before it knew, where it isn't converted

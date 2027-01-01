@@ -163,7 +163,7 @@ fn written<'a>(text: &'a str, lr: &BTreeMap<String, u32>) -> Vec<(&'a str, Vec<(
         }
         let l = l.split("//").next().unwrap();
         let mut from = 0;
-        while let Some(at) = l[from..].find(|c| word(c)).map(|n| n + from) {
+        while let Some(at) = l[from..].find(word).map(|n| n + from) {
             let end = l[at..].find(|c| !word(c)).map_or(l.len(), |n| n + at);
             from = end;
             if let Some(&t) = lr.get(&l[at..end]).filter(|_| l[end..].starts_with('(')) {

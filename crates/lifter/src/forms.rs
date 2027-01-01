@@ -390,11 +390,6 @@ fn reached(mut of: Vec<u32>, to: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeSet<u32>
 /// The functions that may call one which reads r4-r12 as its caller left
 /// them, or call one of these. Today's form passes the register all the way
 /// down; what is made here passes arguments only.
-///
-/// A C local that is read before it is set is its register as it came too, by
-/// the code alone. Where today's summary saw all of the function and has it
-/// take none, today's form passes none (`Summary::passed`, which it asks at
-/// each call), and its callers needn't either.
 fn hands_on(g: &Game, told: &Told, to: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeSet<u32> {
     let mut from: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     for (&k, all) in to {
@@ -412,12 +407,10 @@ fn hands_on(g: &Game, told: &Told, to: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeSe
         let takes = !told.standins.contains(&k) && sum.is_none_or(takes);
         takes
             || g.values[&k].as_ref().is_ok_and(|f| {
-                let came = |f: &Fun| {
-                    let live = f.live();
-                    let mut ops = f.ops.iter().zip(&live);
-                    ops.any(|(o, &live)| live && matches!(o, Op::Entry(4..=12)))
-                };
-                sum.is_none_or(|s| s.stopped) && came(f) || by_pointer(f).any(|c| passes(c.0))
+                let live = f.live();
+                let mut ops = f.ops.iter().zip(&live);
+                ops.any(|(o, &live)| live && matches!(o, Op::Entry(4..=12)))
+                    || by_pointer(f).any(|c| passes(c.0))
             })
     };
     let all = g.blocks.keys().copied();

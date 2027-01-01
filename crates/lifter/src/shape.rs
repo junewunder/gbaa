@@ -1090,7 +1090,7 @@ fn subst(x: &mut X, f: &dyn Fn(Var) -> Option<X>) {
     fold(x);
 }
 
-/// Constants worked out, once a variable became one.
+/// Constants worked out, and a minus of a minus, once a variable became one.
 fn fold(x: &mut X) {
     let c = match &x.k {
         K::Cast(y) => match (&y.k, &x.t) {
@@ -1107,6 +1107,13 @@ fn fold(x: &mut X) {
         },
         K::LNot(a) => match a.k {
             K::Int(c) => (c == 0) as u32,
+            _ => return,
+        },
+        K::Neg(a) => match &a.k {
+            K::Neg(y) if y.t == x.t && a.t == x.t => {
+                *x = (**y).clone();
+                return;
+            }
             _ => return,
         },
         _ => return,
