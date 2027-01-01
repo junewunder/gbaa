@@ -351,6 +351,50 @@ fn a_locals_type_that_cannot_be_is_told() {
     }
 }
 
+/// A variable one path never sets says so there, and isn't 0.
+#[test]
+fn what_nothing_sets_is_not_zero() {
+    let t = read(
+        &[
+            0xb082, // sub sp, #8
+            0x2900, // cmp r1, #0
+            0xd001, // beq on
+            0x6802, // ldr r2, [r0]
+            0x9200, // str r2, [sp]
+            0x6842, // on: ldr r2, [r0, #4]
+            0x3201, // add r2, #1
+            0x6042, // str r2, [r0, #4]
+            0x2900, // cmp r1, #0
+            0xd001, // beq end
+            0x9b00, // ldr r3, [sp]
+            0x6083, // str r3, [r0, #8]
+            0xb002, // end: add sp, #8
+            0x4770, // bx lr
+        ],
+        &[],
+        "",
+    );
+    assert!(t.contains(": u32 = uninit();"), "{t}");
+}
+
+/// A byte read through a pointer to halves is read as one byte: the pointer
+/// may be odd.
+#[test]
+fn a_byte_is_read_where_it_is() {
+    let t = read(
+        &[
+            0x7801, // ldrb r1, [r0]
+            0x7882, // ldrb r2, [r0, #2]
+            0x1889, // add r1, r1, r2
+            0x7101, // strb r1, [r0, #4]
+            0x4770, // bx lr
+        ],
+        &[],
+        "[function.0x080000d0]\nparam.0.type = { is = \"u16 *\", by = \"person\" }\n",
+    );
+    assert!(t.contains("*a0.u8(0) + *a0.u8(2)"), "{t}");
+}
+
 /// What is read before a call is not printed after it: the call may change
 /// it. Here it does.
 #[test]

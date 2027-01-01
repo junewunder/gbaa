@@ -635,6 +635,7 @@ impl<'a> Printer<'a> {
                 let p = if s.starts_with('-') { 11 } else { 12 };
                 (s, p)
             }
+            K::Unset => ("uninit()".into(), 12),
             K::Func(k) => (format!("func!({})", self.func(*k)), 12),
             K::Var(v) => (self.var(*v), 12),
             K::Read(p) => match p.root {

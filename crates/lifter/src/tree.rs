@@ -79,6 +79,8 @@ pub type Var = usize;
 #[derive(Clone, Debug, PartialEq)]
 pub enum K {
     Int(u32),
+    /// What nothing has set: junk, whatever was there.
+    Unset,
     /// A function's address.
     Func(u32),
     Var(Var),

@@ -84,6 +84,12 @@ fn to(x: X, t: &T) -> X {
     if x.t == *t {
         return x;
     }
+    if x.k == K::Unset {
+        return X {
+            k: K::Unset,
+            t: t.clone(),
+        };
+    }
     if let K::Int(c) = x.k {
         return X {
             k: K::Int(t.wrap(c)),
@@ -102,6 +108,13 @@ fn to(x: X, t: &T) -> X {
         k: K::Cast(Box::new(x)),
         t: t.clone(),
     }
+}
+
+/// Whether something read by its low bytes can be read whole. What a bare
+/// pointer points at may be at any address; a struct and a global are where
+/// their type may be.
+fn as_wide(p: &Place) -> bool {
+    !matches!(p.root, Root::Ptr(_)) || p.steps.iter().any(|s| matches!(s, Step::Field(..)))
 }
 
 /// A truth value or a pointer as a number.
@@ -462,7 +475,10 @@ impl Maker<'_> {
         let f = self.f;
         match &f.ops[v] {
             Op::Const(c) => self.konst(*c),
-            Op::Undef(_) => int(0),
+            Op::Undef(_) => X {
+                k: K::Unset,
+                t: T::U32,
+            },
             Op::Copy(a) => self.x(*a),
             Op::Not(a) => cheapest(self.types(&[*a], |t| t.bits() == 32).iter().map(|t| X {
                 k: K::Not(Box::new(self.at(*a, t))),
@@ -503,6 +519,7 @@ impl Maker<'_> {
                         if wide.bytes() > w.bytes()
                             && let Some(p) = self.place(*a, Some((wide, None)))
                             && !matches!(p.ty, Ty::Ptr(_))
+                            && as_wide(&p)
                         {
                             return to(read(p), &bytes(*w, false));
                         }

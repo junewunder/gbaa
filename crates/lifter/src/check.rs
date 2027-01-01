@@ -655,7 +655,7 @@ impl Values<'_> {
             Op::Const(c) => *c,
             Op::Param(n) => self.i.params.get(*n).copied().unwrap_or(0),
             Op::Sp(o) => SP.wrapping_add(*o as u32),
-            Op::Undef(_) => 0xbad0_bad0,
+            Op::Undef(_) => JUNK,
             Op::Copy(a) => g(*a)?,
             Op::Not(a) => !g(*a)?,
             Op::Neg(a) => g(*a)?.wrapping_neg(),
@@ -1020,6 +1020,10 @@ fn compare(
     }
     v
 }
+
+/// What a level reads where nothing was set: never 0, which would look
+/// like an answer.
+pub const JUNK: u32 = 0xbad0_bad0;
 
 /// Which level to check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

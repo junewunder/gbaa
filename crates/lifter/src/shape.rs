@@ -16,7 +16,7 @@ fn calls(x: &X) -> bool {
 pub fn walk(x: &X, f: &mut dyn FnMut(&X)) {
     f(x);
     match &x.k {
-        K::Int(_) | K::Func(_) | K::Var(_) => {}
+        K::Int(_) | K::Unset | K::Func(_) | K::Var(_) => {}
         K::Read(p) | K::Addr(p) => walk_place(p, f),
         K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) => walk(a, f),
         K::Bin(_, a, b) | K::Rel(_, a, b) | K::And(a, b) | K::Or(a, b) => {
@@ -156,7 +156,7 @@ fn did(x: &X, some: bool, out: &mut Vec<Did>) {
             did(b, some, out);
         }
         K::Addr(p) => did_place(p, some, out),
-        K::Int(_) | K::Func(_) => {}
+        K::Int(_) | K::Unset | K::Func(_) => {}
     }
     fn did_place(p: &Place, some: bool, out: &mut Vec<Did>) {
         if let Root::Ptr(x) | Root::Raw(x) = &p.root {
@@ -734,7 +734,7 @@ fn signed_as(r: crate::value::Rel, t: &T) -> crate::value::Rel {
 pub fn each_mut(x: &mut X, f: &mut dyn FnMut(&mut X)) {
     use crate::tree::{Callee, Root, Step};
     match &mut x.k {
-        K::Int(_) | K::Func(_) | K::Var(_) => {}
+        K::Int(_) | K::Unset | K::Func(_) | K::Var(_) => {}
         K::Read(p) | K::Addr(p) => {
             match &mut p.root {
                 Root::Ptr(x) | Root::Raw(x) => f(x),
@@ -1955,7 +1955,7 @@ fn place_let(list: &mut Vec<S>, v: Var, t: &T) {
         S::Let(
             v,
             X {
-                k: K::Int(0),
+                k: K::Unset,
                 t: t.clone(),
             },
         )
