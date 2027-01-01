@@ -1,7 +1,9 @@
 //! The reference: a function's ARM code, run by the interpreter, each call
 //! it makes answered by the [`Checker`].
 
-use crate::check::{BIOS, Bad, Checker, End, Event, LOW, Loose, Ran, SP, SPENT, STEPS, Seen, bios};
+use crate::check::{
+    BIOS, Bad, Checker, End, Event, LOW, Loose, Ran, Reg, SP, SPENT, STEPS, Seen, bios,
+};
 use crate::game::Game;
 use crate::inputs::{Input, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
@@ -285,6 +287,11 @@ impl Checker<'_> {
             let args = x.args.iter().zip(&y.args).enumerate();
             x.arm.junk_args = args.filter(|(_, (p, q))| p != q).map(|a| a.0).collect();
             x.arm.junk_mem = junk(&x.mem, &y.mem);
+            if !unset(&mut x.regs, &y.regs) {
+                a.0.events.truncate(k);
+                a.1 = None;
+                return Ok(a);
+            }
             let used = |k: &usize| {
                 let c = self.callee(x.to);
                 c.is_some_and(|c| c.bits.get(*k).is_some_and(|b| *b != 0))
@@ -295,6 +302,11 @@ impl Checker<'_> {
         }
         if n != m {
             a.0.events.truncate(n.min(m));
+            a.1 = None;
+        }
+        if let (Some(x), Some(y)) = (&mut a.1, &b.1)
+            && !unset(&mut x.regs, &y.regs)
+        {
             a.1 = None;
         }
         if let (Some(x), Some(y)) = (&a.1, &b.1) {
@@ -422,7 +434,7 @@ impl Checker<'_> {
                     && x.load
                     && x.at >> 24 != 8
                     && !given.contains(&x.at)
-                    && !role.fits(mem.load(x.w, x.at))
+                    && !role.fits(mem.aside(|m| m.load(x.w, x.at)))
                 {
                     **want = Some((x.at, x.w, role));
                     return Err(Bad::Steps);
@@ -468,7 +480,7 @@ impl Checker<'_> {
             }
             let n = t.events.len();
             let idle = match want {
-                Some(_) => self.idle(mem, at, to, &a),
+                Some(_) => mem.aside(|m| self.idle(m, at, to, &a)),
                 // The other runs are held to what the first one shows.
                 None => BTreeSet::new(),
             };
@@ -476,6 +488,7 @@ impl Checker<'_> {
                 to,
                 args: a.clone(),
                 mem: BTreeMap::new(),
+                regs: vec![],
                 arm: Seen {
                     at,
                     idle,
@@ -485,7 +498,7 @@ impl Checker<'_> {
             if self.w.division(to).is_none() {
                 frame.call(self, &mut call, cpu.r[13]);
             }
-            if want.is_some() && !call.arm.lost.is_empty() && self.misses(mem, &call) {
+            if want.is_some() && !call.arm.lost.is_empty() && mem.aside(|m| self.misses(m, &call)) {
                 call.arm.lost.clear();
             }
             if i.real {
@@ -590,7 +603,7 @@ impl Checker<'_> {
         &self,
         cpu: &Cpu,
         saved: &[u32; 15],
-        mem: &Mem,
+        mem: &mut Mem,
         t: &crate::check::Trace,
     ) -> Result<End, Bad> {
         if cpu.r[4..12] != saved[4..12] {
@@ -607,6 +620,20 @@ impl Checker<'_> {
 fn junk(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>) -> BTreeSet<u32> {
     let keys = a.keys().chain(b.keys());
     keys.filter(|k| a.get(k) != b.get(k)).copied().collect()
+}
+
+/// Notes in `a` what two runs with other junk did otherwise with devices.
+/// Whether they went to the same ones.
+fn unset(a: &mut [Reg], b: &[Reg]) -> bool {
+    for (x, y) in a.iter_mut().zip(b) {
+        let (p, q) = (&x.touch, &y.touch);
+        if (p.at, p.w, p.put.is_some()) != (q.at, q.w, q.put.is_some()) {
+            return false;
+        }
+        x.junk = p.put != q.put;
+        x.junk_mem = junk(&x.mem, &y.mem);
+    }
+    a.len() == b.len()
 }
 
 /// Runs function `to` for real, for at most `steps`, which it takes from, its stack at a place of its own, the same

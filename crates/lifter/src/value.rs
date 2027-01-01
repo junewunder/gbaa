@@ -6,6 +6,7 @@
 //! stores and calls are *effects*, in order in their block.
 
 use crate::facts::Origin;
+use crate::mem::device;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -624,12 +625,24 @@ impl Fun {
         live
     }
 
-    /// A load of a hardware register, which stays even if unused.
+    /// A load of a device's register, or from so far of one, which stays even
+    /// if unused.
     pub fn io_load(&self, e: V) -> bool {
-        let Op::Load(_, a) = self.ops[e] else {
+        let Op::Load(w, a) = self.ops[e] else {
             return false;
         };
-        self.konst(a).is_some_and(|c| c >> 24 == 4)
+        let (mut work, mut seen) = (vec![a], BTreeSet::new());
+        while let Some(v) = work.pop() {
+            match &self.ops[v] {
+                Op::Const(c) if device(*c, w) => return true,
+                Op::Bin(Bin::Add | Bin::Sub, a, b) | Op::Sel(_, a, b) => work.extend([*a, *b]),
+                Op::Copy(a) => work.push(*a),
+                // Round a loop, say.
+                Op::Phi(from) if seen.insert(v) => work.extend(from.iter().map(|f| f.1)),
+                _ => {}
+            }
+        }
+        false
     }
 
     pub fn dce(&mut self) -> bool {

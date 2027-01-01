@@ -1228,7 +1228,7 @@ fn a_wrong_turn_is_caught() {
         ty: Ty::U32,
         bits: None,
     };
-    p.root = Root::Ptr(Box::new(X {
+    p.root = Root::Raw(Box::new(X {
         k: K::Addr(Box::new(to)),
         t: T::Ptr(Ty::U32),
     }));
@@ -1237,4 +1237,71 @@ fn a_wrong_turn_is_caught() {
     });
     let d = v.wrong.expect("nothing caught");
     assert!(d.contains("off its alignment"), "{d}");
+}
+
+/// Starts two transfers from a word of RAM and reads their register back
+/// after each, and again for as often as it is asked.
+fn transfers() -> (Game, u32) {
+    let (g, at) = cartridge(&[code(&[
+        0xb510, // push {r4, lr}
+        0x4c07, // ldr r4, =0x040000d4
+        0x4b07, // ldr r3, =0x03000010
+        0x2102, // again: movs r1, #2
+        0x6018, // back: str r0, [r3]
+        0x6023, // str r3, [r4]
+        0x2201, // movs r2, #1
+        0x60a2, // str r2, [r4, #8]
+        0x68a2, // ldr r2, [r4, #8]
+        0x3901, // subs r1, #1
+        0xdcf8, // bgt back
+        0x3801, // subs r0, #1
+        0xdcf5, // bgt again
+        0xbc10, // pop {r4}
+        0xbc01, // pop {r0}
+        0x4700, // bx r0
+        0x00d4, 0x0400, 0x0010, 0x0300,
+    ])]);
+    (g, at[0])
+}
+
+#[test]
+fn a_register_read_back_stays() {
+    let (g, k) = transfers();
+    let f = values(&g, k);
+    agrees(&g, &f);
+    let l = crate::lift::lift(&g, k).unwrap();
+    let v = check(&g, l.values, &mut Mem::new(g.rom), 40, 1, &mut |c, m, i| {
+        c.tree(m, i, &l.tree)
+    });
+    assert_eq!(v.wrong, None);
+}
+
+/// What is done with a device is done as often and in the same order, and
+/// with memory as it was then.
+#[test]
+fn what_a_device_sees_is_compared() {
+    let (g, k) = transfers();
+    let f = values(&g, k);
+    let (b, effs) = f
+        .live_blocks()
+        .map(|b| (b, f.blocks[b].effs.clone()))
+        .max_by_key(|b| b.1.len())
+        .unwrap();
+    // To RAM, the address, the start, the read.
+    assert_eq!(effs.len(), 4, "{}", f.text(&|_| None));
+    let [ram, from, start, read] = effs[..] else {
+        unreachable!()
+    };
+    for (effs, why) in [
+        (vec![ram, from, start], "a load"),
+        (vec![ram, from, start, read, read], "a load"),
+        (vec![ram, from, read, start], "access 1"),
+        (vec![ram, start, from, read], "access 0"),
+        (vec![from, start, ram, read], "memory at a store"),
+    ] {
+        let mut wrong = f.clone();
+        wrong.blocks[b].effs = effs;
+        let said = checked(&g, &wrong).wrong.expect(why);
+        assert!(said.contains(why), "{said}, not {why}");
+    }
 }

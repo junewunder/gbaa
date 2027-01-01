@@ -29,7 +29,7 @@
 use crate::facts::{By, Func, Spot, Type};
 use crate::game::{Game, pointer};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
-use crate::mem::{Mem, STACK};
+use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
 use crate::value::{Fun, Op, Term, To, V, W, Wait};
 use codegen::types::Ty;
@@ -44,8 +44,24 @@ pub struct Event {
     pub args: Vec<u32>,
     /// What changed since the call before.
     pub mem: BTreeMap<u32, u8>,
+    /// What it did with devices since.
+    pub regs: Vec<Reg>,
     /// What only the ARM code's run says.
     pub arm: Seen,
+}
+
+/// An access to a device, which has to be the same, as often and as early or
+/// late as the code makes it: a register may change what it is by being
+/// read, and a store to one may set off what looks at memory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reg {
+    pub touch: Touch,
+    /// What changed since the access or call before.
+    pub mem: BTreeMap<u32, u8>,
+    /// Of the ARM code's run: that nothing set what it stores, and which of
+    /// those bytes nothing set.
+    pub junk: bool,
+    pub junk_mem: BTreeSet<u32>,
 }
 
 /// What a call of the ARM code shows beyond its arguments and memory.
@@ -74,6 +90,8 @@ pub struct End {
     pub back: bool,
     pub ret: Vec<u32>,
     pub mem: BTreeMap<u32, u8>,
+    /// What it did with devices since its last call.
+    pub regs: Vec<Reg>,
 }
 
 /// A run: its calls, and its end if it got there.
@@ -510,6 +528,7 @@ impl<'a> Checker<'a> {
                 mem.store(W::W, above(n), r.word());
             }
         }
+        mem.touches.clear();
         Trace {
             events: vec![],
             waits: vec![],
@@ -527,7 +546,7 @@ impl<'a> Checker<'a> {
     /// How a run of ours ended: with these results, or not.
     pub fn ended(
         &self,
-        mem: &Mem,
+        mem: &mut Mem,
         i: &Input,
         t: Trace,
         ret: Result<Vec<u32>, Bad>,
@@ -546,9 +565,42 @@ impl<'a> Checker<'a> {
     }
 
     /// The end of a run, here: the frame is nobody's any more.
-    pub fn end(&self, mem: &Mem, t: &Trace, back: bool, ret: Vec<u32>) -> End {
+    pub fn end(&self, mem: &mut Mem, t: &Trace, back: bool, ret: Vec<u32>) -> End {
+        let regs = self.regs(mem, t.from);
         let mem = mem.written(t.from, |a| !self.stack(a));
-        End { back, ret, mem }
+        End {
+            back,
+            ret,
+            mem,
+            regs,
+        }
+    }
+
+    /// What was done with devices since there were `from` writes.
+    fn regs(&self, mem: &mut Mem, from: usize) -> Vec<Reg> {
+        let touches = std::mem::take(&mut mem.touches);
+        // What was later written over, going back.
+        let mut was = HashMap::new();
+        let mut end = mem.undo.len();
+        let starts: Vec<usize> = (std::iter::once(from))
+            .chain(touches.iter().map(|t| t.undo))
+            .collect();
+        let of = touches.into_iter().zip(starts).rev().map(|(touch, start)| {
+            was.extend(mem.undo[touch.undo..end].iter().rev().copied());
+            end = touch.undo;
+            let at = mem.undo[start..end].iter().map(|u| u.0);
+            let at = at.filter(|&a| !device(a, W::B) && (!self.stack(a) || self.in_obj(a)));
+            let now = |a: u32| was.get(&a).copied().unwrap_or_else(|| mem.get(a));
+            Reg {
+                mem: at.map(|a| (a, now(a))).collect(),
+                touch,
+                junk: false,
+                junk_mem: BTreeSet::new(),
+            }
+        });
+        let mut all: Vec<Reg> = of.collect();
+        all.reverse();
+        all
     }
 
     /// A call: noted, then answered. The `n`th call of the first run makes
@@ -588,15 +640,29 @@ impl<'a> Checker<'a> {
         t.events.push(Event {
             to,
             args: args.clone(),
+            regs: self.regs(mem, t.from),
             mem: mem.written(t.from, |a| !self.stack(a) || self.in_obj(a)),
             arm: Seen::default(),
         });
         t.from = mem.undo.len();
+        mem.aside(|mem| self.given(t, mem, i, to, &args))
+    }
+
+    /// What a call gives, and does.
+    fn given(
+        &self,
+        t: &mut Trace,
+        mem: &mut Mem,
+        i: &Input,
+        to: u32,
+        args: &[u32],
+    ) -> Result<(u32, u32), Bad> {
+        let n = t.events.len() - 1;
         if i.real && self.w.blocks.contains_key(&to) {
             t.gave.push(Gave::default());
             let args = self
                 .callee(to)
-                .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(&args));
+                .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(args));
             let r = crate::arm::callee(mem, to, &args, &mut t.steps);
             if std::mem::take(&mut mem.touched) {
                 return Err(Bad::Other("a real callee goes past a local"));
@@ -615,7 +681,7 @@ impl<'a> Checker<'a> {
             t.gave.push(g.clone());
             return Ok(r);
         }
-        let (r0, r1) = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, &args)?;
+        let (r0, r1) = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, args)?;
         let puts: BTreeSet<u32> = mem.undo[t.from..].iter().map(|u| u.0).collect();
         let puts = puts.into_iter().map(|a| (a, mem.get(a))).collect();
         t.gave.push(Gave { to, r0, r1, puts });
@@ -1005,6 +1071,9 @@ impl Checker<'_> {
             if let Some(d) = memdiff(&x.mem, &y.mem, &x.arm.junk_mem) {
                 return Some(format!("memory at call {n} ({to:#x}): {d}"));
             }
+            if let Some(d) = touched(&x.regs, &y.regs, true) {
+                return Some(format!("before call {n} ({to:#x}), {d}"));
+            }
         }
         let (ours, code) = (&c.0.waits, &r.0.waits);
         let (mut a, mut b) = (ours.iter(), code.iter());
@@ -1038,11 +1107,15 @@ impl Checker<'_> {
         }
         if !end.back {
             return memdiff(&end.mem, &ours.mem, &r.0.loose.mem)
-                .map(|d| format!("memory in its last loop: {d}"));
+                .map(|d| format!("memory in its last loop: {d}"))
+                .or_else(|| touched(&end.regs, &ours.regs, false));
         }
         let d = memdiff(&end.mem, &ours.mem, &r.0.loose.mem);
         if let Some(d) = d {
             return Some(format!("memory at the end: {d}"));
+        }
+        if let Some(d) = touched(&end.regs, &ours.regs, true) {
+            return Some(format!("after its last call, {d}"));
         }
         if r.0.loose.ret {
             return None;
@@ -1071,6 +1144,39 @@ impl Checker<'_> {
         let x = *r.1.as_ref()?.ret.first()?;
         (x & !bits != 0 && !r.0.loose.ret).then(|| format!("returns {x:#x}, more bits than we say"))
     }
+}
+
+/// How `ours` did something else with devices than the code. `all`: neither
+/// was stopped on the way.
+fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
+    let say = |r: Option<&Reg>| match r.map(|r| &r.touch) {
+        None => "none".to_string(),
+        Some(t) => match t.put {
+            Some(x) => format!("a store of {x:#x} ({:?}) at {:#x}", t.w, t.at),
+            None => format!("a load ({:?}) from {:#x}", t.w, t.at),
+        },
+    };
+    for n in 0..code.len().max(ours.len()) {
+        let (x, y) = (code.get(n), ours.get(n));
+        if let (Some(x), Some(y)) = (x, y) {
+            let (a, b) = (&x.touch, &y.touch);
+            let same = a.put == b.put || x.junk && b.put.is_some();
+            if (a.at, a.w) == (b.at, b.w) && same {
+                if let Some(d) = memdiff(&x.mem, &y.mem, &x.junk_mem) {
+                    return Some(format!("memory at {}: {d}", say(Some(x))));
+                }
+                continue;
+            }
+        } else if !all {
+            return None;
+        }
+        return Some(format!(
+            "access {n} to a device is {}, not {}",
+            say(y),
+            say(x)
+        ));
+    }
+    None
 }
 
 fn memdiff(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>, junk: &BTreeSet<u32>) -> Option<String> {

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// A local that a callee writes, a table in a loop, a narrow result, and a
-/// wait.
+/// A local that a callee writes, a table in a loop, a narrow result, a wait,
+/// and a register read back.
 const CODE: &[u16] = &[
     0xb510, // push {r4, lr}
     0xb082, // sub sp, #8
@@ -15,8 +15,9 @@ const CODE: &[u16] = &[
     0x9400, // str r4, [sp]
     0x4668, // mov r0, sp
     0x2103, // movs r1, #3
-    0xf000, 0xf80c, // bl sum
-    0xf000, 0xf820, // bl ask
+    0xf000, 0xf80e, // bl sum
+    0xf000, 0xf822, // bl ask
+    0xf000, 0xf826, // bl copy
     0x4668, // mov r0, sp
     0xf000, 0xf817, // bl half
     0x9901, // ldr r1, [sp, #4]
@@ -29,7 +30,7 @@ const CODE: &[u16] = &[
     0xb530, // sum: push {r4, r5, lr}
     0x2200, // movs r2, #0
     0x2300, // movs r3, #0
-    0x4c0c, // ldr r4, =table
+    0x4c10, // ldr r4, =table
     0x428a, // cmp r2, r1
     0xda04, // bge end
     0x5ca5, // next: ldrb r5, [r4, r2]
@@ -48,17 +49,31 @@ const CODE: &[u16] = &[
     0x1400, // asrs r0, #16
     0x4770, // bx lr
     0x46c0, // .
-    0x4903, // ask: ldr r1, =0x03000010
+    0x4907, // ask: ldr r1, =0x03000010
     0x7808, // back: ldrb r0, [r1]
     0x2800, // cmp r0, #0
     0xd0fc, // beq back
     0x4770, // bx lr
     0x0000, // .
+    0x4907, // copy: ldr r1, =0x040000d4
+    0x6008, // str r0, [r1]
+    0x2203, // movs r2, #3
+    0x608a, // str r2, [r1, #8]
+    0x688a, // ldr r2, [r1, #8]
+    0x4770, // bx lr
+    0x0000, 0x0000, // .
 ];
-const DATA: &[u32] = &[0x0800_0138, 0x0300_0010, 0x0807_0605, 0x0c0b_0a09];
-const SUM: u32 = 0x0800_00f8;
-const HALF: u32 = 0x0800_0118;
-const ASK: u32 = 0x0800_0124;
+const DATA: &[u32] = &[
+    0x0800_014c,
+    0x0300_0010,
+    0x0807_0605,
+    0x0c0b_0a09,
+    0x0400_00d4,
+];
+const SUM: u32 = 0x0800_00fc;
+const HALF: u32 = 0x0800_011c;
+const ASK: u32 = 0x0800_0128;
+const COPY: u32 = 0x0800_0134;
 
 /// The crates are built where the workspace's are, so that what doesn't
 /// change is built once.
@@ -97,17 +112,18 @@ fn a_misprint_differs() {
     let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
     make(&mut g, &ks, &dir).unwrap();
     let said = verdicts(&dir);
-    assert_eq!(said.len(), 4, "{said:?}");
+    assert_eq!(said.len(), 5, "{said:?}");
     assert!(said.values().all(|v| v.starts_with("same ")), "{said:?}");
 
     let code = dir.join("game/src/code/rom_08000000.rs");
     let was = std::fs::read_to_string(&code).unwrap();
     let mut t = was.clone();
     for (old, new) in [
-        ("3, g)", "2, g)"),
+        ("first(), 3, g)", "first(), 2, g)"),
         ("i += 1;", "i += 2;"),
         ("a0.i16(0)", "a0.u16(0)"),
         ("        g.idle()?;\n", ""),
+        ("    REG_DMA3CNT.load(g);\n", ""),
     ] {
         assert_eq!(t.matches(old).count(), 1, "{old} in\n{was}");
         t = t.replace(old, new);
@@ -115,10 +131,11 @@ fn a_misprint_differs() {
     std::fs::write(&code, t).unwrap();
     let said = verdicts(&dir);
     for (k, why) in [
-        (AT, "call 0 (0x80000f9) has"),
+        (AT, "call 0 (0x80000fd) has"),
         (SUM, "its end finds"),
         (HALF, "returns"),
         (ASK, ""),
+        (COPY, "doesn't use 0x40000dc"),
     ] {
         let v = &said[&k];
         assert!(v.starts_with(&format!("differs: {why}")), "{k:#x}: {v}");

@@ -28,6 +28,25 @@ pub fn real(a: u32) -> u32 {
     a & 0xff00_0000 | o
 }
 
+/// Whether what is at `a` is a device's: a register of the console, or of what
+/// a cartridge has to save in and its clock, whose are halves where any
+/// other program has code. It sees every access.
+pub fn device(a: u32, w: W) -> bool {
+    let all = [0x0400_0000..0x0400_0400, 0x0e00_0000..0x0e01_0000];
+    all.iter().any(|r| r.contains(&a)) || w == W::H && (0x0800_00c4..0x0800_00ca).contains(&a)
+}
+
+/// An access to a [`device`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Touch {
+    pub at: u32,
+    pub w: W,
+    /// What it stores, if it does.
+    pub put: Option<u32>,
+    /// How many writes there were before it.
+    pub undo: usize,
+}
+
 /// The regions held as arrays: start, size.
 pub const REGIONS: [(u32, u32); 7] = [
     STACK,
@@ -66,6 +85,8 @@ pub struct Mem {
     pub undo: Vec<(u32, u8)>,
     /// Loaded addresses since the last reset, if asked for.
     pub loads: Option<Vec<(u32, W)>>,
+    /// The accesses to devices that are still to be looked at.
+    pub touches: Vec<Touch>,
     pub salt: u32,
     /// Words nobody is to use while there are any, and whether someone did.
     pub shut: BTreeSet<u32>,
@@ -88,6 +109,7 @@ impl Mem {
             wild: HashMap::new(),
             undo: vec![],
             loads: None,
+            touches: vec![],
             salt: 0,
             shut: BTreeSet::new(),
             touched: false,
@@ -141,9 +163,23 @@ impl Mem {
         if let Some(l) = &mut self.loads {
             l.push((a, w));
         }
+        self.touch(w, a, None);
         (0..w.bytes()).fold(0, |s, i| {
             s | (self.get(a.wrapping_add(i)) as u32) << (8 * i)
         })
+    }
+    fn touch(&mut self, w: W, at: u32, put: Option<u32>) {
+        if device(at, w) {
+            let undo = self.undo.len();
+            self.touches.push(Touch { at, w, put, undo });
+        }
+    }
+    /// What `f` does, which isn't the function's own doing.
+    pub fn aside<R>(&mut self, f: impl FnOnce(&mut Mem) -> R) -> R {
+        let n = self.touches.len();
+        let r = f(self);
+        self.touches.truncate(n);
+        r
     }
     /// What the CPU has in the register after its load: off its alignment
     /// a word or a half comes turned, and a half with its sign
@@ -159,6 +195,7 @@ impl Mem {
     /// A store off its alignment goes to the multiple below, as the CPU's.
     pub fn store(&mut self, w: W, a: u32, v: u32) {
         let a = a & !(w.bytes() - 1);
+        self.touch(w, a, Some(v & w.mask()));
         for i in 0..w.bytes() {
             self.put(a.wrapping_add(i), (v >> (8 * i)) as u8);
         }
@@ -187,6 +224,7 @@ impl Mem {
         }
         // Forgotten, not put back: what was there goes by the run's salt.
         self.wild.clear();
+        self.touches.clear();
     }
     /// What was written since `from` writes into the run, of what is asked
     /// for: address and byte, though it is what was there before.

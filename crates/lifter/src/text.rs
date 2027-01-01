@@ -9,16 +9,19 @@
 //! program of a few lines that has the console it asks for from here and
 //! does [`main`]. Both sides run on the check's own inputs, with the stack
 //! in work RAM where neither has anything else, and have to make the same
-//! calls with the same arguments and memory, wait at the same places, and
-//! end the same.
+//! calls with the same arguments and memory, use the same devices in the same
+//! order, wait at the same places, and end the same.
 //!
 //! The verdicts are a file, a line a function: its address and `same`,
-//! `differs: why` or `unseen: why`.
+//! `differs: why` or `unseen: why`. `same` is followed by how many runs were,
+//! and how many were left out because the program would end in them: at a
+//! pointer to where nothing of its kind can be, or a halfword at an odd
+//! address.
 
-use crate::check::{self, BIOS, Bad, Checker, End, JUNK, Ran, SP, Trace, UP};
+use crate::check::{self, BIOS, Bad, Checker, End, JUNK, Ran, Reg, SP, Trace, UP};
 use crate::game::Game;
 use crate::inputs::{Gave, Input};
-use crate::mem::{Mem, REGIONS, real, stack};
+use crate::mem::{Mem, REGIONS, device, real, stack};
 use crate::print::func_name;
 use crate::tree::Prog;
 use crate::value::W;
@@ -271,6 +274,10 @@ struct Now {
     /// Whether its locals are where both can see them.
     locals: bool,
     ticks: usize,
+    /// How often it used a device since its last call, and memory's writes up
+    /// to the last time, or that call.
+    used: usize,
+    from: usize,
     lent: Vec<Lent>,
 }
 
@@ -288,6 +295,16 @@ enum Stop {
     Astray,
     /// The tree's run was ended here.
     Over,
+    /// A reference to where there is no such thing, or what else no host
+    /// goes on from.
+    Nowhere(String),
+}
+
+/// What a run of the print that isn't the tree's comes to.
+enum Not {
+    Wrong(String),
+    /// Nothing: a host would end there. The tree had what it needs.
+    Nowhere(String),
 }
 
 fn stop(s: Stop) -> ! {
@@ -368,6 +385,63 @@ impl Now {
         self.lent.last_mut().unwrap().now.as_mut_ptr().cast()
     }
 
+    /// What the tree did with devices since as many calls, and whether it was
+    /// stopped after that.
+    fn regs(&self) -> (&[Reg], bool) {
+        // SAFETY: as in `get`.
+        let (t, tree) = unsafe { (&*self.t, &*self.tree) };
+        match (tree.0.events.get(t.events.len()), &tree.1) {
+            (Some(e), _) => (&e.regs, false),
+            (None, Some(e)) => (&e.regs, !e.back),
+            (None, None) => (&[], true),
+        }
+    }
+
+    /// The print uses what is at `a`, if that is a device: held to the
+    /// tree's.
+    fn uses(&mut self, a: u32, n: u32, put: Option<u32>) {
+        let w = match n {
+            1 => W::B,
+            2 => W::H,
+            _ => W::W,
+        };
+        if !device(a, w) {
+            return;
+        }
+        let (all, more) = self.regs();
+        let Some(r) = all.get(self.used).cloned() else {
+            if more {
+                return;
+            }
+            stop(Stop::Wrong(format!("uses {a:#x}, after the last device")));
+        };
+        if (r.touch.at, r.touch.w, r.touch.put) != (a, w, put) {
+            let (x, of) = (put, &r.touch);
+            stop(Stop::Wrong(format!(
+                "uses {a:#x} ({w:?}, {x:x?}), not {:#x} ({:?}, {:x?})",
+                of.at, of.w, of.put
+            )));
+        }
+        self.used += 1;
+        // A loop that looks at one for long writes nothing.
+        if self.used < 256 || !r.mem.is_empty() {
+            self.out();
+            // SAFETY: as in `get`.
+            let (c, mem) = unsafe { (&*self.c, &*self.mem) };
+            if let Some(d) = memory(c, self.from, mem, &r.mem, self.locals) {
+                stop(Stop::Wrong(format!("at {a:#x} {d}")));
+            }
+            self.from = mem.undo.len();
+        }
+    }
+
+    /// Whether it did less with devices than the tree by here.
+    fn unused(&self) -> Option<String> {
+        let (all, more) = self.regs();
+        let r = all.get(self.used).filter(|_| !more)?;
+        Some(format!("doesn't use {:#x}", r.touch.at))
+    }
+
     /// Notes in the check's memory what the print wrote in its RAM.
     fn out(&mut self) {
         self.back();
@@ -395,6 +469,7 @@ pub fn rom() -> &'static [u8] {
     unsafe { (*now().mem).rom }
 }
 pub fn far(a: u32, n: usize) -> *const u8 {
+    plain(a);
     let rom = rom();
     match a.checked_sub(0x0800_0000) {
         Some(o) if (o as usize) < rom.len() && o as usize + n <= rom.len() => {
@@ -404,21 +479,35 @@ pub fn far(a: u32, n: usize) -> *const u8 {
     }
 }
 pub fn far_mut(a: u32, n: usize) -> *mut u8 {
+    plain(a);
     now().lend(a, n, true)
+}
+/// No reference is to a device.
+fn plain(a: u32) {
+    if device(a, W::B) {
+        stop(Stop::Nowhere(format!("{a:#010x} is a device")));
+    }
 }
 /// The CPU's load: a word or a half off its alignment comes turned.
 pub fn load(a: u32, n: u32) -> u32 {
     let c = now();
     c.back();
     let at = a & !(n - 1);
+    if n == 2 && a != at {
+        // It has no room for all the CPU gives.
+        stop(Stop::Nowhere(format!("{a:#010x} has no halfword")));
+    }
+    c.uses(at, n, None);
     let x = (0..n).fold(0, |x, k| x | (c.get(at.wrapping_add(k)) as u32) << (8 * k));
     x.rotate_right(8 * (a - at))
 }
 pub fn store(a: u32, n: u32, x: u32) {
     let c = now();
     c.back();
+    let at = a & !(n - 1);
+    c.uses(at, n, Some(x & (!0 >> (32 - 8 * n))));
     for k in 0..n {
-        c.put((a & !(n - 1)).wrapping_add(k), (x >> (8 * k)) as u8);
+        c.put(at.wrapping_add(k), (x >> (8 * k)) as u8);
     }
 }
 /// What `guest` asks before it goes past a table's end.
@@ -495,7 +584,7 @@ pub fn hook(to: u32, mut args: &[u32]) -> u32 {
                 let differ = match () {
                     _ if e.to != to => Some(format!("goes to {to:#x}, not {:#x}", e.to)),
                     _ if e.args != args => Some(format!("has {args:x?}, not {:x?}", e.args)),
-                    _ => memory(c, t, mem, &e.mem, n.locals),
+                    _ => memory(c, t.from, mem, &e.mem, n.locals).or_else(|| n.unused()),
                 };
                 if let Some(d) = differ {
                     stop(Stop::Wrong(format!("call {nth} ({to:#x}) {d}")));
@@ -504,7 +593,11 @@ pub fn hook(to: u32, mut args: &[u32]) -> u32 {
         }
     }
     let had = mem.undo.len();
+    let calls = t.events.len();
     let r = c.answer(t, mem, i, to, args.to_vec());
+    if t.events.len() > calls {
+        (n.used, n.from) = (0, t.from);
+    }
     // SAFETY: as in `Now::get`.
     let ram = unsafe { &mut *n.ram };
     for &(a, _) in &mem.undo[had..] {
@@ -529,11 +622,11 @@ fn back(tree: &Ran) -> bool {
     tree.1.as_ref().is_some_and(|e| e.back)
 }
 
-/// Where memory isn't as the tree left it since the last call.
+/// Where memory isn't as the tree left it since there were `from` writes.
 /// `locals`: and on the stack.
 fn memory(
     c: &Checker,
-    t: &Trace,
+    from: usize,
     mem: &Mem,
     tree: &BTreeMap<u32, u8>,
     locals: bool,
@@ -544,8 +637,9 @@ fn memory(
     if let Some((a, x)) = wrong.next() {
         return Some(format!("finds {:#x} at {a:#x}, not {x:#x}", mem.get(a)));
     }
-    let mut wrote = mem.undo[t.from..].iter().map(|u| u.0);
-    let a = wrote.find(|a| !c.stack(*a) && !tree.contains_key(a))?;
+    let mut wrote = mem.undo[from..].iter().map(|u| u.0);
+    let ours = |a: u32| !c.stack(a) && !device(a, W::B);
+    let a = wrote.find(|a| ours(*a) && !tree.contains_key(a))?;
     Some(format!("finds {a:#x} written"))
 }
 
@@ -576,7 +670,7 @@ fn places() -> impl Iterator<Item = u32> {
 }
 
 /// The print's run on `i`, compared with the tree's, which is on the same
-/// stack. `None` if they are the same.
+/// stack.
 fn beside<H: Host>(
     c: &Checker,
     mem: &mut Mem,
@@ -584,7 +678,7 @@ fn beside<H: Host>(
     (p, tree): (&Prog, &Ran),
     f: F<H>,
     ram: &mut Box<[u8; RAM]>,
-) -> Option<String> {
+) -> Result<(), Not> {
     let mut t = c.enter(mem, i);
     ram[..EWRAM].copy_from_slice(&mem.ram[1]);
     ram[EWRAM..].copy_from_slice(&mem.ram[2]);
@@ -598,6 +692,8 @@ fn beside<H: Host>(
         tree,
         locals: !p.lent.is_empty(),
         ticks: 0,
+        used: 0,
+        from: t.from,
         lent: vec![],
     };
     NOW.set(&raw mut n);
@@ -607,9 +703,11 @@ fn beside<H: Host>(
         Ok(Ok(ret)) => {
             now().out();
             ended(c, mem, &t, tree, ret)
+                .or_else(|| now().unused())
                 .or_else(|| (H::sp(&g) != c.sp()).then(|| "leaves its stack".into()))
+                .map_or(Ok(()), |w| Err(Not::Wrong(w)))
         }
-        Ok(Err(_)) => Some("ends the program".into()),
+        Ok(Err(_)) => Err(Not::Wrong("ends the program".into())),
         Err(p) => stopped(p, tree),
     };
     NOW.set(null_mut());
@@ -626,7 +724,7 @@ fn ended(c: &Checker, mem: &Mem, t: &Trace, tree: &Ran, ret: Option<u32>) -> Opt
     if n != of {
         return Some(format!("makes {n} calls, not {of}"));
     }
-    if let Some(d) = memory(c, t, mem, &end.mem, false) {
+    if let Some(d) = memory(c, t.from, mem, &end.mem, false) {
         return Some(format!("its end {d}"));
     }
     let ret: Vec<u32> = ret.into_iter().collect();
@@ -643,7 +741,8 @@ fn ended(c: &Checker, mem: &Mem, t: &Trace, tree: &Ran, ret: Option<u32>) -> Opt
     (ours != trees).then(|| format!("waits at {ours:x?}, not {trees:x?}"))
 }
 
-fn stopped(p: Box<dyn std::any::Any + Send>, tree: &Ran) -> Option<String> {
+fn stopped(p: Box<dyn std::any::Any + Send>, tree: &Ran) -> Result<(), Not> {
+    let wrong = |w: String| Err(Not::Wrong(w));
     let s = match p.downcast::<Stop>() {
         Ok(s) => *s,
         Err(p) => {
@@ -651,15 +750,21 @@ fn stopped(p: Box<dyn std::any::Any + Send>, tree: &Ran) -> Option<String> {
             let m = m.or(p.downcast_ref::<&str>().copied()).unwrap_or("");
             // After a call that doesn't come back.
             let ends = m.contains("unreachable") && tree.1.is_none();
-            return (!ends).then(|| format!("panics: {m}"));
+            return match () {
+                _ if ends => Ok(()),
+                // What `guest` says of a reference.
+                _ if m.contains("is no multiple of") => Err(Not::Nowhere(m.into())),
+                _ => wrong(format!("panics: {m}")),
+            };
         }
     };
     match s {
-        Stop::Over => None,
-        Stop::Bad(Bad::Stopped | Bad::Steps) if !back(tree) => None,
-        Stop::Bad(b) => Some(format!("{b:?} where the tree goes on")),
-        Stop::Astray => Some("an index past its table, where the tree has none".into()),
-        Stop::Wrong(w) => Some(w),
+        Stop::Over => Ok(()),
+        Stop::Bad(Bad::Stopped | Bad::Steps) if !back(tree) => Ok(()),
+        Stop::Bad(b) => wrong(format!("{b:?} where the tree goes on")),
+        Stop::Astray => wrong("an index past its table, where the tree has none".into()),
+        Stop::Wrong(w) => wrong(w),
+        Stop::Nowhere(w) => Err(Not::Nowhere(w)),
     }
 }
 
@@ -748,7 +853,7 @@ fn twice<H: Host>(
     p: &Prog,
     f: F<H>,
     ram: &mut Box<[u8; RAM]>,
-) -> Option<Result<(), String>> {
+) -> Option<Result<(), Not>> {
     m.astray = false;
     m.loads = Some(vec![]);
     let first = c.tree(m, i, p);
@@ -764,14 +869,15 @@ fn twice<H: Host>(
     let tree = c.tree(m, &i, p);
     m.reset();
     let tree = tree.ok().filter(|_| !m.astray)?;
-    Some(beside::<H>(c, m, &i, (p, &tree), f, ram).map_or(Ok(()), Err))
+    Some(beside::<H>(c, m, &i, (p, &tree), f, ram))
 }
 
 /// What came of a function.
 enum Said {
-    Same(usize),
+    /// In so many runs, and how many were left out, with why one was.
+    Same(usize, Option<(usize, String)>),
     Differs(String),
-    Unseen(&'static str),
+    Unseen(String),
 }
 
 fn one<H: Host>(
@@ -783,9 +889,10 @@ fn one<H: Host>(
     ram: &mut Box<[u8; RAM]>,
 ) -> Said {
     let Ok(l) = crate::lift::lift(g, k) else {
-        return Said::Unseen("not converted");
+        return Said::Unseen("not converted".into());
     };
     let (mut same, mut wrong, mut astray) = (0, None, 0);
+    let mut out: Option<(usize, String)> = None;
     let mut side = |c: &Checker, m: &mut Mem, i: &Input| {
         m.loads = Some(vec![]);
         let r = c.tree(m, i, &l.tree);
@@ -802,7 +909,8 @@ fn one<H: Host>(
             let went = astray;
             match twice::<H>(c, m, &i, &l.tree, f, ram) {
                 Some(Ok(())) => same += 1,
-                Some(Err(w)) => wrong = Some(w),
+                Some(Err(Not::Wrong(w))) => wrong = Some(w),
+                Some(Err(Not::Nowhere(w))) => out.get_or_insert((0, w)).0 += 1,
                 None => astray += m.astray as usize,
             }
             m.reset();
@@ -821,9 +929,13 @@ fn one<H: Host>(
     mem.reset();
     match (wrong, same) {
         (Some(w), _) => Said::Differs(w),
-        (_, 0) if astray > 0 => Said::Unseen("every run goes past the end of something"),
-        (_, 0) => Said::Unseen("no run to compare"),
-        (_, n) => Said::Same(n),
+        (_, 0) if out.is_some() => {
+            let (n, w) = out.unwrap();
+            Said::Unseen(format!("{n} runs left out, and no other: {w}"))
+        }
+        (_, 0) if astray > 0 => Said::Unseen("every run goes past the end of something".into()),
+        (_, 0) => Said::Unseen("no run to compare".into()),
+        (_, n) => Said::Same(n, out),
     }
 }
 
@@ -860,7 +972,8 @@ pub fn main<H: Host>(all: &[&[(u32, F<H>)]]) -> Result<(), String> {
             AT.set(k);
             let _late = crash::Late::new(k);
             let said = match one::<H>(&g, k, f, runs, mem, ram) {
-                Said::Same(n) => format!("same {n}"),
+                Said::Same(n, None) => format!("same {n}"),
+                Said::Same(n, Some((m, w))) => format!("same {n}, {m} left out: {w}"),
                 Said::Differs(w) => format!("differs: {}", w.replace('\n', " ")),
                 Said::Unseen(w) => format!("unseen: {w}"),
             };
