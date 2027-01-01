@@ -11,7 +11,9 @@
 //!
 //! Not followed:
 //! - what a call through a pointer takes of what one made from C left, but a
-//!   result of two words;
+//!   result of two words; nor where one made from C only hands it on to such
+//!   a call, as it came, who counts all that a call may take (`ClearChain` of
+//!   the sound driver `m4a`, called with one argument);
 //! - what a call through a pointer left, where it is there still at another,
 //!   or is passed to one whose summary stopped early. Who may have left it
 //!   would be every function that a pointer is to. Known of today:
@@ -23,6 +25,7 @@
 
 use crate::build::Swi;
 use crate::game::Game;
+use crate::value::{self, Fun, To, V};
 use analysis::ir::{Inst, Op};
 use analysis::program::ROM_BASE;
 use armv4t::decode::{Cond, Instr, Reg};
@@ -351,6 +354,9 @@ struct Takes {
     guess: Regs,
     /// As an argument that it looks at.
     args: Regs,
+    /// As one that it has no use for but a call through a pointer, where it
+    /// came.
+    on: Regs,
 }
 
 /// What of r1-r3 and r12 is still as it came where a function goes on in code
@@ -365,8 +371,72 @@ fn goes_on(g: &Game, k: u32) -> Regs {
     walk.live.get(&k).copied().unwrap_or(0)
 }
 
+/// The arguments each function made from C only hands on, where they came, to
+/// a call through a pointer, itself or by others that do no more.
+fn handed_on(g: &Game) -> BTreeMap<u32, Regs> {
+    // Of each too which it hands to whom it knows.
+    let one = |(&k, f): (&u32, &Result<Fun, String>)| {
+        let f = f.as_ref().ok().filter(|_| !by_hand(g, k))?;
+        let live = f.live();
+        let (mut on, mut looked, mut to) = (0, 0, vec![]);
+        let param = |v: V| match f.ops[v] {
+            value::Op::Param(i @ 0..4) => Some(i),
+            _ => None,
+        };
+        let bits = |all: &[V]| {
+            all.iter()
+                .filter_map(|&v| param(v))
+                .fold(0, |n, i| n | 1 << i)
+        };
+        for b in f.live_blocks() {
+            looked |= bits(&f.blocks[b].term.uses());
+        }
+        for (op, _) in f.ops.iter().zip(&live).filter(|x| *x.1) {
+            let value::Op::Call(callee, args) = op else {
+                looked |= bits(&op.uses());
+                continue;
+            };
+            if let To::Ptr(p) = callee {
+                looked |= bits(&[*p]);
+            }
+            for (i, &a) in args.iter().enumerate() {
+                match (param(a), callee) {
+                    (Some(j), To::Ptr(_)) if i == j => on |= 1 << i,
+                    (Some(j), To::Fn(t)) if i == j => {
+                        on |= 1 << i;
+                        to.push((*t, 1 << i));
+                    }
+                    (Some(j), _) => looked |= 1 << j,
+                    (None, _) => {}
+                }
+            }
+        }
+        Some((k, (on & !looked, to)))
+    };
+    let mut all: BTreeMap<u32, (Regs, Vec<(u32, Regs)>)> =
+        g.values.par_iter().filter_map(one).collect();
+    loop {
+        let on: BTreeMap<u32, Regs> = all.iter().map(|(&k, x)| (k, x.0)).collect();
+        let mut less = false;
+        for (on_here, to) in all.values_mut() {
+            for (t, r) in to.iter() {
+                let read = g.sigs[t].params.get(r.trailing_zeros() as usize);
+                let ends = on.get(t).unwrap_or(&0) & r != 0 || !read.is_none_or(|p| p.read());
+                if !ends && *on_here & r != 0 {
+                    *on_here &= !r;
+                    less = true;
+                }
+            }
+        }
+        if !less {
+            return on;
+        }
+    }
+}
+
 /// Those of each function.
 fn takes(g: &Game) -> BTreeMap<u32, Takes> {
+    let handed = handed_on(g);
     let one = |&k: &u32| {
         let Some(s) = g.sums.get(k).filter(|_| by_hand(g, k)) else {
             let all = g.sigs[&k].params.iter().take(4).enumerate();
@@ -379,8 +449,17 @@ fn takes(g: &Game) -> BTreeMap<u32, Takes> {
                 false if stopped => goes_on(g, k),
                 false => 0,
             };
-            let hand = 0;
-            return (k, Takes { hand, guess, args });
+            let on = handed.get(&k).unwrap_or(&0) & args;
+            let (hand, args) = (0, args & !on);
+            return (
+                k,
+                Takes {
+                    hand,
+                    guess,
+                    args,
+                    on,
+                },
+            );
         };
         let ip = if s.ip.is_some() { 1 << 12 } else { 0 };
         // What it reads past where it isn't followed, a prototype may say.
@@ -390,8 +469,16 @@ fn takes(g: &Game) -> BTreeMap<u32, Takes> {
             _ => MORE,
         };
         let hand = s.params as Regs | ip;
-        let args = 0;
-        (k, Takes { hand, guess, args })
+        let (args, on) = (0, 0);
+        (
+            k,
+            Takes {
+                hand,
+                guess,
+                args,
+                on,
+            },
+        )
     };
     let ks: Vec<u32> = g.blocks.keys().copied().collect();
     let mut out: BTreeMap<u32, Takes> = ks.par_iter().map(one).collect();
@@ -578,7 +665,8 @@ impl<'a> Walk<'a> {
     fn takes(&self, t: u32) -> Regs {
         match self.takes.get(&t) {
             Some(t) => {
-                self.reads.hand & t.hand | self.reads.guess & t.guess | self.reads.args & t.args
+                let by_code = self.reads.hand & t.hand | self.reads.guess & t.guess;
+                by_code | self.reads.args & t.args | self.reads.blind & t.on
             }
             None => self.reads.blind,
         }

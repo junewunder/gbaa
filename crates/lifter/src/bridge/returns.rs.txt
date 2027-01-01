@@ -1,0 +1,32 @@
+//! Where the machine goes on after a call of one that reads that: by where in
+//! this crate the call is. Written by gbaa-read (crates/lifter/src/bridge.rs)
+//! with the print: a call that is moved by hand isn't here, and has junk.
+
+use crate::entries::JUNK;
+use crate::game::Game;
+use std::panic::Location;
+
+unsafe extern "Rust" {
+    #[link_name = "gbaa_goes_on"]
+    safe fn goes_on(at: u32, g: &mut Game);
+}
+
+/// The lines and columns of a file where such calls are, in order, and the
+/// address of each.
+type Calls = (&'static str, &'static [(u32, u32, u32)]);
+static ALL: &[Calls] = &[
+    // All.
+];
+
+/// Tells the one that is called where who called it goes on.
+#[track_caller]
+pub fn tell(g: &mut Game) {
+    goes_on(of(Location::caller()).unwrap_or(JUNK[0]), g);
+}
+
+fn of(at: &Location) -> Option<u32> {
+    let here = (at.line(), at.column());
+    let (_, calls) = ALL.iter().find(|f| at.file().ends_with(f.0))?;
+    let i = calls.binary_search_by_key(&here, |c| (c.0, c.1)).ok()?;
+    Some(calls[i].2)
+}

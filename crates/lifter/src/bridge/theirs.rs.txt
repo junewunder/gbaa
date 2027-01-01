@@ -170,6 +170,11 @@ fn gbaa_spin(g: &mut New, at: u32) -> Result<(), Stop> {
 }
 
 #[unsafe(no_mangle)]
+fn gbaa_goes_on(at: u32, g: &mut New) {
+    theirs(g).lr = at;
+}
+
+#[unsafe(no_mangle)]
 fn gbaa_call(f: u32, args: &[u32], g: &mut New) -> Result<u32, Stop> {
     forget(g);
     let mut a = game::entries::JUNK;

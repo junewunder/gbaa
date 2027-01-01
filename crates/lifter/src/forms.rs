@@ -38,6 +38,10 @@ pub struct Told {
     pub passes: BTreeSet<u32>,
     /// The loads it lets read where nothing is, which only today's form can.
     pub open: BTreeSet<u32>,
+    /// The functions it has code written by hand for, and those of them that
+    /// read where their caller goes on.
+    pub standins: BTreeSet<u32>,
+    pub lr: BTreeSet<u32>,
     /// What [`crate::text`] said of each function's print, by its address, if
     /// it was asked, and of which print ([`print_of`]).
     pub text: Option<BTreeMap<u32, (String, String)>>,
@@ -110,9 +114,9 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
 fn held(g: &Game, ks: &[u32], runs: usize, told: &Told, list: Option<&List>) -> Vec<Form> {
     let said = verdicts::all(g, ks, Level::Tree, runs);
     let to = callees(g);
-    let hands = hands_on(g, &told.passes, &to);
+    let hands = hands_on(g, told, &to);
     let left = left(g);
-    let spoiled = spoiled(g, &to);
+    let spoiled = spoiled(g, &told.standins, &to);
     let is = |k: u32, print: &str| print_of(g, k).is_some_and(|p| p == print);
     // What was said of another print than this is nothing said.
     let text = |k: u32| {
@@ -123,7 +127,9 @@ fn held(g: &Game, ks: &[u32], runs: usize, told: &Told, list: Option<&List>) -> 
     let one = |(k, s): &(u32, Said)| {
         let ran = text(*k);
         let on = list.map(|l| l.get(&(k & !1)));
-        let why = if hands.contains(k) {
+        let why = if told.standins.contains(k) {
+            Some("has a stand-in")
+        } else if hands.contains(k) {
             Some("is between a register and who reads it as it came")
         } else if left.gives.contains(k) {
             Some("is called for more than a result in r0")
@@ -314,9 +320,15 @@ fn lent(g: &Game) -> BTreeSet<u32> {
 /// Who calls one that may not give r4-r11 or sp back. What is made here counts
 /// on them. One that isn't converted gives them back if today's summary says
 /// so and saw all of it; one that is, unless it has called such a one and
-/// may pass that on.
-fn spoiled(g: &Game, to: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeSet<u32> {
-    let keeps = |k: u32| g.sums.get(k).is_some_and(|s| s.keeps && !s.stopped);
+/// may pass that on. One with a stand-in gives them back whatever its code
+/// does: a build runs the stand-in, which is given r0-r3 and a copy of sp and
+/// has no more than r0-r3 to give, so its caller's others are out of its
+/// reach. That is the machine's way too where it switches stacks: a task has
+/// them back when it is resumed, from its own stack, and who resumed it when
+/// the task yields or ends. A task that ends never comes back to ask.
+fn spoiled(g: &Game, standins: &BTreeSet<u32>, to: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeSet<u32> {
+    let seen = |k: u32| g.sums.get(k).is_some_and(|s| s.keeps && !s.stopped);
+    let keeps = |k: u32| standins.contains(&k) || seen(k);
     let all = |(&k, to): (&u32, &BTreeSet<u32>)| (k, to | &calls(g, k));
     let to: Vec<(u32, BTreeSet<u32>)> = to.par_iter().map(all).collect();
     let of = g.values.iter().filter(|(k, f)| f.is_err() && !keeps(**k));
@@ -376,24 +388,34 @@ fn reached(mut of: Vec<u32>, to: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeSet<u32>
 /// The functions that may call one which reads r4-r12 as its caller left
 /// them, or call one of these. Today's form passes the register all the way
 /// down; what is made here passes arguments only.
-fn hands_on(g: &Game, sites: &BTreeSet<u32>, to: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeSet<u32> {
+///
+/// A C local that is read before it is set is its register as it came too, by
+/// the code alone. Where today's summary saw all of the function and has it
+/// take none, today's form passes none (`Summary::passed`, which it asks at
+/// each call), and its callers needn't either.
+fn hands_on(g: &Game, told: &Told, to: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeSet<u32> {
     let mut from: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     for (&k, all) in to {
         for &t in all {
             from.entry(t).or_default().insert(k);
         }
     }
-    let passes = |at: u32| sites.contains(&at) || sites.contains(&(at + 2));
+    let passes = |at: u32| told.passes.contains(&at) || told.passes.contains(&(at + 2));
     // Code in RAM that it jumps into has its callers' registers.
     let in_ram = |s: &Summary| s.foreign.iter().any(|(t, r)| t >> 24 < 8 && *r != 0);
     let reads = |k: u32| {
         let sum = g.sums.get(k);
-        sum.is_none_or(|s| s.takes != 0 || s.ip.is_some() || in_ram(s))
+        // A stand-in is passed none either.
+        let takes = |s: &Summary| s.takes != 0 || s.ip.is_some() || in_ram(s);
+        let takes = !told.standins.contains(&k) && sum.is_none_or(takes);
+        takes
             || g.values[&k].as_ref().is_ok_and(|f| {
-                let live = f.live();
-                let mut ops = f.ops.iter().zip(&live);
-                ops.any(|(o, &live)| live && matches!(o, Op::Entry(4..=12)))
-                    || by_pointer(f).any(|c| passes(c.0))
+                let came = |f: &Fun| {
+                    let live = f.live();
+                    let mut ops = f.ops.iter().zip(&live);
+                    ops.any(|(o, &live)| live && matches!(o, Op::Entry(4..=12)))
+                };
+                sum.is_none_or(|s| s.stopped) && came(f) || by_pointer(f).any(|c| passes(c.0))
             })
     };
     let all = g.blocks.keys().copied();

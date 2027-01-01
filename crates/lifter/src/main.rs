@@ -519,6 +519,10 @@ fn holes(t: &str) -> Result<Told, String> {
     Ok(Told {
         passes: sites.flatten().filter_map(at).collect(),
         open: all("open_bus").filter_map(|t| at(t.get("at")?)).collect(),
+        standins: all("standin").filter_map(|t| at(t.get("entry")?)).collect(),
+        lr: (all("standin").filter(|t| t.get("lr").and_then(|x| x.as_bool()) == Some(true)))
+            .filter_map(|t| at(t.get("entry")?))
+            .collect(),
         ..Told::default()
     })
 }
@@ -739,8 +743,9 @@ fn make(what: &str, g: &mut Game, ks: &[u32], a: &Args, b: &Beside) -> Result<Ou
             files = c.files;
         }
         "bridge" => {
-            let ks = taken(g, b, to)?;
-            let c = lifter::bridge::bridge(g, &ks, &guest())?;
+            let told = b.holes.as_deref().map_or(Ok(Told::default()), holes)?;
+            let ks = taken(g, b, &told, to)?;
+            let c = lifter::bridge::bridge(g, &ks, &guest(), &told.lr)?;
             missing(g, &c, ks.len(), to);
             files = c.files;
         }
@@ -776,9 +781,8 @@ fn missing(g: &Game, c: &Crate, of: usize, to: &mut String) {
 
 /// The functions that the list `forms` wrote takes, without those that no
 /// longer pass, each of which is told of. Where the list is is `{forms}`.
-fn taken(g: &Game, b: &Beside, to: &mut String) -> Result<Vec<u32>, String> {
+fn taken(g: &Game, b: &Beside, told: &Told, to: &mut String) -> Result<Vec<u32>, String> {
     let list = b.forms.as_ref().ok_or("bridge: no --forms FILE")?;
-    let told = b.holes.as_deref().map_or(Ok(Told::default()), holes)?;
     let say = |e: String| format!("--forms: {e}");
     let (made, list) = lifter::forms::listed(list).map_err(say)?;
     let (facts, none) = (&b.facts, lifter::forms::NO_FACTS);
@@ -793,7 +797,7 @@ fn taken(g: &Game, b: &Beside, to: &mut String) -> Result<Vec<u32>, String> {
             "the facts were changed after the list was made: it is checked with them as they are"
         );
     }
-    let (take, not) = lifter::forms::still(g, &list, &told);
+    let (take, not) = lifter::forms::still(g, &list, told);
     for (k, why) in &not {
         let _ = writeln!(
             to,

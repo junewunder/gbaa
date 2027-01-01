@@ -737,7 +737,7 @@ fn a_crate_compiles() {
     );
     assert_eq!(wrong, "");
     for (ks, missing) in [(&ks[..], 0), (&ks[..1], 1)] {
-        let c = bridge(&mut g, ks, &guest).unwrap();
+        let c = bridge(&mut g, ks, &guest, &[].into()).unwrap();
         assert_eq!((c.calls.len(), c.missing.len()), (ks.len(), missing));
         // What isn't here is in their table, as they are told.
         let told = c.files["standins.toml"].contains("// Calls 0x");
@@ -1753,6 +1753,79 @@ fn who_calls_one_that_changes_r4_stays() {
     assert_eq!(staying(&code, &[], ""), [true, true]);
 }
 
+/// But where a build has a stand-in for who is called: that can't reach the
+/// registers. The stand-in's own function stays.
+#[test]
+fn a_stand_in_gives_every_register_back() {
+    let [a, b] = bl(2, 8);
+    let code = [
+        0xb510, 0x1c04, a, b, // push {r4, lr}; adds r4, r0, #0; bl sets4
+        0x1c20, 0xbd10, 0x46c0, 0x46c0, // adds r0, r4, #0; pop {r4, pc}
+        0x2401, 0x4770, // sets4: movs r4, #1; bx lr
+    ];
+    let g = game(&code, &[], "");
+    let of = |standins: &[u32]| {
+        let told = crate::forms::Told {
+            standins: standins.iter().copied().collect(),
+            ..Default::default()
+        };
+        let all = crate::forms::forms(&g, &[AT | 1, (AT + 16) | 1], 20, &told);
+        all.into_iter().map(|f| f.stays).collect::<Vec<_>>()
+    };
+    let without = of(&[]);
+    assert!(without.iter().all(|s| s.is_some()), "{without:?}");
+    let with = of(&[(AT + 16) | 1]);
+    assert_eq!(with[0], None);
+    assert!(with[1].is_some());
+}
+
+/// A local that C reads before it is set is a register as it came, by the code.
+/// Today's form passes none to such a one, so who calls it needn't stay; to
+/// one that is meant to have it, it does.
+#[test]
+fn a_local_never_set_keeps_no_caller() {
+    let d = 0x0300_0010;
+    let [a, b] = bl(1, 6);
+    let caller = [0xb500, a, b, 0xbc01, 0x4700, 0x46c0]; // push {lr}; bl x; pop {r0}; bx r0
+    // push {r4, lr}; cmp r0, #0; beq over; movs r4, #1; over: ldr r1, =d;
+    // str r4, [r1]; pop {r4, pc}
+    let unset = [
+        0xb510, 0x2800, 0xd000, 0x2401, 0x4901, 0x600c, 0xbd10, 0x46c0,
+    ];
+    let code = [&caller[..], &unset].concat();
+    let g = game(&code, &[d], "");
+    let x = (AT + 12) | 1;
+    assert!(g.sums.get(x).is_some_and(|s| s.takes == 0 && !s.stopped));
+    assert!(lift(&g, x).is_err(), "it isn't about one that reads r4");
+    assert_eq!(staying(&code, &[d], ""), [false, true]);
+}
+
+/// Code written by hand passes on what a call through a pointer left. One made
+/// from C that only hands it to a call through a pointer doesn't read it; one
+/// that stores it does.
+#[test]
+fn what_is_only_handed_on_is_not_read() {
+    let held = |uses: [u16; 4]| {
+        let ([a, b], [c, e]) = (bl(4, 16), bl(6, 18));
+        let code = [
+            0xb510, 0xdf06, 0x4c08,
+            0x6824, // push {r4, lr}; swi 6; ldr r4, =held; ldr r4, [r4]
+            a, b, c, e, // bl stub; bl uses
+            0xbd10, 0x46c0, 0x46c0, 0x46c0, 0x46c0, 0x46c0, 0x46c0, 0x46c0, //
+            0x4720, 0x46c0, // stub: bx r4
+            uses[0], uses[1], uses[2], uses[3], // uses
+            0x680b, 0x4770, 0x46c0, 0x46c0, // held: ldr r3, [r1]; bx lr
+        ];
+        let data = [AT + 56, (AT + 44) | 1];
+        let g = game(&code, &data, "");
+        crate::left::left(&g).gives.contains(&((AT + 44) | 1))
+    };
+    // ldr r1, [r0]; bx r1
+    assert!(!held([0x6801, 0x4708, 0x46c0, 0x46c0]));
+    // str r3, [r0]; ldr r1, [r0]; bx r1
+    assert!(held([0x6003, 0x6801, 0x4708, 0x46c0]));
+}
+
 /// The same where its summary stopped before it knew, where it isn't converted
 /// for another reason, and where it is one of two that are called.
 #[test]
@@ -1856,7 +1929,7 @@ fn a_register_left_alone_is_as_it_came() {
     let code = [0xb500, 0x2105, a, b, 0x6001, 0xbd00, 0x3004, 0x4770];
     let mut g = game(&code, &[], "");
     let guest = std::path::PathBuf::from("../guest");
-    let c = crate::bridge::bridge(&mut g, &[AT + 13], &guest).unwrap();
+    let c = crate::bridge::bridge(&mut g, &[AT + 13], &guest, &[].into()).unwrap();
     let entries = &c.files["src/entries.rs"];
     assert!(entries.contains("Ok([r, a[1], a[2], a[3]])"), "{entries}");
 }
@@ -2608,6 +2681,7 @@ fn a_lift_with_our_crate_in_it_is_one_cargo_builds() {
         &mut game(&[0x1840, 0x4770], &[], ""),
         &[AT | 1],
         &repo.join("crates/guest"),
+        &[].into(),
     );
     crate::whole::write(&ours.unwrap().files, &dir.join("ours")).unwrap();
     let put = |at: &str, text: &str| {
@@ -2660,6 +2734,65 @@ fn a_lift_with_our_crate_in_it_is_one_cargo_builds() {
     // In today's form again, ours is gone; a folder that isn't ours is not.
     run("scripts/lift rom out --forms list && rm out/src/bridge.rs && scripts/lift rom out");
     run("! test -e out/game && mkdir out/game && scripts/lift rom out && test -e out/game");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One that reads where its caller goes on is told, at each call, what the
+/// machine has in lr.
+#[test]
+fn who_reads_where_its_caller_goes_on_is_told() {
+    let ([a, b], [c, d], [e, f]) = (bl(4, 14), bl(7, 14), bl(10, 14));
+    let code = [
+        0xb510, // push {r4, lr}
+        0x1c04, // adds r4, r0, #0
+        0xd002, // beq over
+        0x2001, a, b, // movs r0, #1; bl y
+        0x2002, c, d, // over: movs r0, #2; bl y
+        0x2003, e, f, // movs r0, #3; bl y
+        0xbd10, 0x46c0, // pop {r4, pc}
+        0x4901, 0x6008, 0x4770, 0x46c0, // y: ldr r1, =0x03000010; str r0, [r1]; bx lr
+    ];
+    let (mut g, y) = (game(&code, &[0x0300_0010], ""), (AT + 28) | 1);
+    let c = bridge(&mut g, &[AT | 1], Path::new("guest"), &[y].into()).unwrap();
+    let dir = std::env::temp_dir().join(format!("gbaa-lr-test-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    crate::whole::write(&c.files, &dir).unwrap();
+    // The console and the rest are another's.
+    let game = "pub use crate::{code::*, externs::*};\npub struct Exit;\n\
+                #[derive(Default)]\npub struct Game { pub lr: u32, pub calls: Vec<(u32, u32)> }\n\
+                pub fn call(_: u32, a: &[u32], g: &mut Game) -> Result<u32, Exit> {\n    \
+                g.calls.push((a[0], g.lr));\n    Ok(0)\n}\n";
+    std::fs::write(dir.join("src/game.rs"), game).unwrap();
+    let main = format!(
+        "mod code;\nmod externs;\nmod game;\nmod returns;\n\
+         mod entries {{ pub const JUNK: [u32; 4] = [9; 4]; }}\n\
+         #[unsafe(no_mangle)]\nfn gbaa_goes_on(at: u32, g: &mut game::Game) {{ g.lr = at; }}\n\
+         fn main() {{\n    let mut g = game::Game::default();\n    \
+         _ = code::f_{AT:08x}(1, &mut g);\n    _ = code::f_{AT:08x}(0, &mut g);\n    \
+         externs::f_{:08x}(4, &mut g);\n    println!(\"{{:x?}}\", g.calls);\n}}\n",
+        AT + 28
+    );
+    std::fs::write(dir.join("src/main.rs"), main).unwrap();
+    for f in std::fs::read_dir(dir.join("src/code")).unwrap() {
+        let f = f.unwrap().path();
+        let t = std::fs::read_to_string(&f).unwrap();
+        std::fs::write(f, t.replace("#[stack(", "// ")).unwrap();
+    }
+    let mut rustc = Command::new("rustc");
+    rustc.args(["--edition=2024", "-Awarnings", "-o", "told", "src/main.rs"]);
+    let out = rustc.current_dir(&dir).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = Command::new(dir.join("told")).output().unwrap();
+    let [one, two, three] = [12, 18, 24].map(|n| (AT + n) | 1);
+    let want = [(1, one), (2, two), (3, three), (2, two), (3, three), (4, 9)];
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("{want:x?}")
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
