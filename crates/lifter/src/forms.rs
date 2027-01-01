@@ -33,7 +33,8 @@ pub struct Told {
     pub passes: BTreeSet<u32>,
     /// The loads it lets read where nothing is, which only today's form can.
     pub open: BTreeSet<u32>,
-    /// What [`crate::text`] said of each function's print, by its address.
+    /// What [`crate::text`] said of each function's print, by its address;
+    /// none of any if it wasn't asked.
     pub text: BTreeMap<u32, String>,
 }
 
@@ -66,19 +67,20 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
             Some("is called for more than a result in r0")
         } else if left.reads.contains(k) {
             Some("reads more of what a call leaves than a result in r0")
+        } else if to[k].iter().any(|&t| spoils(g, t)) {
+            Some("calls one that doesn't give a register back")
         } else if told.open.iter().any(|&a| holds(&g.blocks[k], a)) {
             Some("loads from where nothing is")
         } else if text(*k).starts_with("differs") {
             Some("its text does otherwise than what was checked")
+        } else if !told.text.is_empty() && !text(*k).starts_with("same") {
+            Some("nobody ran its text")
         } else {
             None
         };
         let mut form = form(g, *k, s, why);
         if form.stays.is_none() && left.passed.contains(k) {
             form.unseen.push("leaves a register that is passed on");
-        }
-        if form.stays.is_none() && !text(*k).starts_with("same") {
-            form.unseen.push("nobody ran its text");
         }
         form
     };
@@ -169,6 +171,17 @@ fn lent(g: &Game) -> BTreeSet<u32> {
     }
 }
 
+/// Whether a caller's r4-r11 or sp may be other after a call of `k`. What is
+/// made here counts on them.
+fn spoils(g: &Game, k: u32) -> bool {
+    let changes = g.sums.get(k).is_some_and(|s| s.changes & 0xff0 != 0);
+    let says = |f: &Result<Fun, String>| {
+        f.as_ref()
+            .is_err_and(|why| why.starts_with("doesn't give "))
+    };
+    changes || g.values.get(&k).is_some_and(says)
+}
+
 /// Whether the instruction at `a` is the function's.
 fn holds(f: &Func, a: u32) -> bool {
     f.blocks.values().any(|b| b.insns.iter().any(|i| i.0 == a))
@@ -231,6 +244,9 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
     if let Some(why) = needs {
         return stays(why.into());
     }
+    if v.runs == 0 && v.ends {
+        return stays("no run to its end".into());
+    }
     if g.values[&k].as_ref().is_ok_and(unpacks) {
         return stays("takes as long as its place in the cartridge says".into());
     }
@@ -246,16 +262,18 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
         return stays("reads an argument that today's form doesn't pass".into());
     }
     let void = g.sigs[&k].ret == 0 && g.sums.get(k).is_some_and(|s| s.read_after & 1 != 0);
+    let assumed = g.values[&k].as_ref().map(|f| f.assumed.clone());
     let unseen = [
         (!v.unreached.is_empty(), "code no run reached"),
-        (v.runs == 0 && v.ends, "no run to its end"),
         (v.spent, "stopped early"),
         (void, "a caller reads r0 of one said to return nothing"),
     ];
     Form {
         k,
         stays: None,
-        unseen: unseen.iter().filter(|x| x.0).map(|x| x.1).collect(),
+        unseen: (unseen.iter().filter(|x| x.0).map(|x| x.1))
+            .chain(assumed.unwrap_or_default())
+            .collect(),
     }
 }
 

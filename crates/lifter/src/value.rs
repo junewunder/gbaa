@@ -275,7 +275,7 @@ pub struct Fun {
     /// what the code shows instead.
     pub small: Vec<(i32, u32, u32)>,
     /// Facts used that the code alone doesn't prove.
-    pub assumed: BTreeSet<String>,
+    pub assumed: BTreeSet<&'static str>,
 }
 
 impl Fun {

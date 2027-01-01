@@ -1098,31 +1098,29 @@ fn what_all_callers_give_is_so() {
     }
 }
 
-/// What looks like a function's address in something packed isn't one, but a
-/// whole word is: a struct can look packed.
+/// A function's address is one at every byte, also in what could be packed
+/// (LZ77): a struct or a script can look so.
 #[test]
-fn an_address_in_something_packed_is_none() {
+fn an_address_at_any_byte_is_one() {
     let (g, k) = cartridge(&[main(), code(&[0x4770])]);
-    let at = k[1].to_le_bytes();
-    let holds = |head: u8, to: u32, before: usize| {
+    let holds = |before: usize, at: u32| {
         let mut rom = g.rom.to_vec();
         rom.resize(rom.len().next_multiple_of(4), 0);
         let from = 0x0800_0004 + rom.len() as u32;
-        rom.extend((from + to).to_le_bytes());
+        rom.extend(from.to_le_bytes());
         // 32 bytes unpacked: 8 as they are, then 24 that are those again.
-        rom.extend([head, 32, 0, 0, 0]);
+        rom.extend([0x10, 32, 0, 0, 0]);
         rom.extend(&[1, 2, 3][..before]);
-        rom.extend(at);
-        rom.extend(&[4, 5, 6][..4 - before]);
+        rom.extend(at.to_le_bytes());
+        rom.extend(&[4, 5, 6][..4 - before.max(1)]);
         rom.extend([0xff, 0xf0, 7, 0x30, 7]);
         rom.resize(rom.len() + 32, 0);
         crate::callers::held(&rom, g.blocks).contains(&k[1])
     };
-    assert!(!holds(0x10, 0, 2));
-    assert!(holds(0x10, 0, 3));
-    // No such thing, and one that nothing points to.
-    assert!(holds(0x11, 0, 2));
-    assert!(holds(0x10, 4, 2));
+    for before in 0..4 {
+        assert!(holds(before, k[1]), "{before}");
+    }
+    assert!(!holds(0, k[1] + 2));
 }
 
 /// A load or store off its alignment does in every level what the CPU does,

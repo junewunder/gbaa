@@ -1234,3 +1234,34 @@ fn a_script_can_name_the_function_after_an_unreached_helper() {
     assert!(d.funcs.contains_key(&thumb(0x10c)));
     assert!(d.funcs.contains_key(&thumb(0x104)));
 }
+
+/// A branch no path takes is told from one into what was taken for data.
+#[test]
+fn a_branch_cut_short_is_recorded() {
+    let run = |cmp: u16, literal: bool| {
+        let mut a = Asm::new();
+        a.entry(0x100)
+            // main: ldr r1, [pc, #12] (x's word) or movs r1, #0; movs or ldrb r0
+            .h(0x100, if literal { 0x4903 } else { 0x2100 })
+            .h(0x102, cmp)
+            .h(0x104, 0x2800) // cmp r0, #0
+            .bcond(0x106, 0, 0x110) // beq x
+            .h(0x108, 0x4770) // bx lr
+            .h(0x110, 0x2001) // x: movs r0, #1
+            .h(0x112, 0x4770); // bx lr
+        a.run()
+    };
+    let x = thumb(0x110);
+    // movs r0, #1: never equal to 0.
+    let d = run(0x2001, false);
+    assert!(d.never(x) && !d.cut.contains(&x));
+    // ldrb r0, [r0]: it may be.
+    let d = run(0x7800, false);
+    assert!(d.code.contains_key(&(x & !1)) && !d.never(x));
+    // The same, and x is a literal.
+    let d = run(0x7800, true);
+    assert!(!d.code.contains_key(&(x & !1)) && !d.never(x));
+    assert!(d.cut.contains(&x));
+    let d = run(0x2001, true);
+    assert!(d.never(x));
+}
