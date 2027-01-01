@@ -242,6 +242,10 @@ separately. Each pass hashes its actual inputs and
 the version of the analysis compiled into the generator. Discovery is
 shared with the play generator, the route checker and the new lifter
 (`gbaa-read`) when their roots match.
+`gbaa-read` keeps more there, from any work tree and run by hand too
+(`just read --help`): printed games, whole outputs, and verdicts function
+by function. Its helper is `--pages` (`harness/src/pages.rs`): a wf entry
+is a page of up to 1,000 of them.
 The private `--pass-cache` helper holds the wf claim while the caller
 computes a miss. A truncated result is discarded. A tool run by itself
 or without a working helper computes the pass locally.

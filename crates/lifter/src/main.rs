@@ -19,7 +19,7 @@
 //! What the facts say their structs, fields and globals are for comes first.
 //! `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
-//! it. The factory keeps the printed game (see below), so only the
+//! it. The printed game is kept (see below), so only the
 //! first to ask after an edit waits for that. On top of each function is what
 //! `check` says of it: only those shown are checked, and what was said of them
 //! is kept too. `stuck` lists the things whose type
@@ -58,6 +58,25 @@
 //!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
+//!
+//! # What is kept
+//!
+//! `just read ARGS` builds this and runs it, from any work tree of a checkout
+//! that has the factory, and then nothing is worked out twice: the factory's
+//! cache has it, for everyone, and who asks for what someone is making waits
+//! for it. Without a factory all is computed, and `--no-cache` does that too.
+//!
+//! - What a command gives, for the same program, ROM, names, facts and
+//!   options. (Not `text`, which goes by what the compiler builds, nor
+//!   `print --values`.)
+//! - The printed game, for the same program, ROM, names and facts.
+//! - What `check` says of a function, for the same function and the same
+//!   check: an edit of a rule, of the printer or of a fact has only those
+//!   functions checked again that come out otherwise (`verdicts.rs`,
+//!   `view.rs`).
+//! - Where a ROM's code is (`gbaa-lift`'s too).
+//!
+//! Each file says what its key has and why that is all.
 
 use codegen::names::{files_for, sha1_hex};
 use lifter::check::{Level, Said};
@@ -79,7 +98,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "gbaa-read facts|print|near|stuck|check|text|faults|forms|crate|bridge ROM [NAME..] [--facts DIR]";
+const USAGE: &str = "gbaa-read facts|print|near|stuck|check|text|faults|forms|crate|bridge ROM [NAME..] [--facts DIR] [--no-cache], or --help";
 
 struct Args {
     words: Vec<String>,
@@ -127,6 +146,13 @@ fn args() -> Result<Args, String> {
             "--holes" => a.holes = Some(next()?.into()),
             "--names" => a.names = next()?.into(),
             "--values" => a.values = true,
+            "--help" => {
+                let doc = include_str!("main.rs").lines();
+                for l in doc.map_while(|l| l.strip_prefix("//!")) {
+                    println!("{}", l.strip_prefix(' ').unwrap_or(l));
+                }
+                std::process::exit(0);
+            }
             "--no-cache" => codegen::pass_cache::off(),
             "--unreached" => a.unreached = true,
             "--count" => a.count = number(next()?)?,
