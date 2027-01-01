@@ -1,5 +1,6 @@
 //! Build only in out/. An attempt can be a whole pret tree, a unified
 //! diff against the built tree, or a lift cut.
+use super::replay::Bins;
 use crate::book::{GameEntry, data};
 use play::cuts::{self, put};
 use std::fs;
@@ -147,7 +148,7 @@ pub fn lift(game: &GameEntry, attempt: &Path) -> Result<PathBuf, Failed> {
         edit("Cargo.toml", &|src| Ok(profiled(src, "bench")))?;
         put(&dir.join("src/bench_host.rs"), HOST.as_bytes())?;
     }
-    compile(&dir, "bench")
+    compile(&dir, "bench", &[])
 }
 
 /// Use an existing stock guest-layout crate without modifying it.
@@ -157,7 +158,24 @@ pub fn stock(base: &Path, game: &GameEntry) -> Result<PathBuf, Failed> {
     }
     let dir = Path::new(OUT).join("stock");
     copy_crate(base, &dir, "compare", Vec::new())?;
-    compile(&dir, "compare")
+    compile(&dir, "compare", &[])
+}
+
+/// The new lifter's crate (`just lift-new`), and the same with junk in the
+/// locals of its functions.
+pub fn replay(new: &Path, game: &GameEntry) -> Result<Bins, Failed> {
+    if crate::book::read(&new.join("rom.gba"))? != crate::book::read(&game.rom())? {
+        return Err("new lift and game ROM differ".into());
+    }
+    let one = |kind: &str, features: &[&str]| {
+        let dir = Path::new(OUT).join(kind);
+        copy_crate(new, &dir, kind, Vec::new())?;
+        compile(&dir, kind, features)
+    };
+    Ok(Bins {
+        new: one("new", &[])?,
+        filled: one("filled", &["--features", "fill"])?,
+    })
 }
 
 const HOST: &str = include_str!("host.rs");
@@ -183,11 +201,12 @@ pub fn profiled(cargo: &str, name: &str) -> String {
 
 /// The justfile's `build-recompiled`, without just: the harness runs this
 /// where there may be none.
-fn compile(dir: &Path, name: &str) -> Result<PathBuf, Failed> {
+fn compile(dir: &Path, name: &str, features: &[&str]) -> Result<PathBuf, Failed> {
     run(capped(7)?
         .args(["cargo", "build", "-q", "--release", "--manifest-path"])
         .arg(dir.join("Cargo.toml"))
         .args(["--target-dir", "target/recompiled"])
+        .args(features)
         // `compare-lift --score` prints one line.
         .stdout(std::io::stderr()))?;
     Ok(format!("target/recompiled/release/gbaa-native-{name}").into())

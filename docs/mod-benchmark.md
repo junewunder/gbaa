@@ -229,6 +229,28 @@ those alone. The file table is where to look for a new case, but a case
 can't reach link play from one machine's save, nor code the game no longer
 uses.
 
+### The new lifter's build beside it
+
+`just replay out/lift-NEW` takes the crate that `just lift-new` made, plays
+the same cases on it beside today's lift, and compares all of RAM after
+every frame, with the picture and the sound
+(`crates/play/src/bench/replay.rs`; `gbaa compare-lift --replay out/lift-NEW`
+is the same after a fresh lift of today's). The stack isn't compared.
+
+C copies bytes that it never set, and the two builds leave different things
+on the stack, so some bytes differ with nothing wrong. The replay proves
+that for each: it builds the new crate a second time with junk in every new
+function's locals, and a byte that differs has to hold that junk there. One
+that doesn't fails the check. The list at the end names the store of each,
+where `mods/emerald/leftovers.toml` has it. Being on that list excuses
+nothing.
+
+To compare their speed, count instructions (`perf stat -e instructions:u`)
+of each program on the input of one case, as this machine is shared. **A
+run that hits its time limit gives no number**: two programs cut off at the
+same moment have done different amounts of the case. Count only runs that
+sent every frame: the same bytes out of both.
+
 ## Running it
 
 - One model for both sides, three tries for each mod and side: 90 sessions.

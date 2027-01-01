@@ -22,6 +22,14 @@ fn offset(addr: u32) -> Option<usize> {
     }
 }
 
+/// The address of a byte of [`Runner::ram`].
+pub fn address(offset: usize) -> u32 {
+    match offset.checked_sub(EWRAM_SIZE) {
+        None => 0x0200_0000 + offset as u32,
+        Some(i) => 0x0300_0000 + i as u32,
+    }
+}
+
 /// MB a host of compare-lift may take. Cases run side by side, so this is
 /// what each is counted at; one takes about 35.
 pub const COMPARE_MB: u64 = 512;
@@ -137,6 +145,14 @@ impl Runner {
             }
         }
         Ok(())
+    }
+
+    /// EWRAM and IWRAM as a lift last sent them, at [`address`].
+    pub fn ram(&self) -> &[u8] {
+        match self {
+            Self::C(_) => unreachable!("only a lift sends its RAM"),
+            Self::Lift(l) => &l.ram,
+        }
     }
 
     pub fn picture(&self) -> &Frame {
