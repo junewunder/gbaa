@@ -1622,7 +1622,7 @@ fn turn(
 pub const JUNK: u32 = 0xbad0_bad0;
 
 /// Which level to check.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Level {
     Values,
     Tree,

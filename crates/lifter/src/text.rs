@@ -27,7 +27,7 @@ use crate::tree::Prog;
 use crate::value::W;
 use crate::view::{Whole, World};
 use crate::views::{view, whole as whole_of};
-use crate::whole::{Crate, Face, of_word, whole, word};
+use crate::whole::{Crate, Face, of_word, whole, word, write};
 use rayon::prelude::*;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -179,7 +179,8 @@ fn entry(g: &Game, k: u32) -> String {
 /// Writes both crates in `dir`, for the functions `ks`.
 pub fn make(g: &mut Game, ks: &[u32], dir: &Path) -> Result<(), String> {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    heard(g, ks, &here.join("../guest"))?.write(&dir.join("game"))?;
+    let game = heard(g, ks, &here.join("../guest"))?;
+    write(&game.files, &dir.join("game"))?;
     let mut run = Crate::default();
     let toml = format!(
         "[package]\nname = \"run\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
@@ -194,7 +195,7 @@ pub fn make(g: &mut Game, ks: &[u32], dir: &Path) -> Result<(), String> {
     );
     run.files.insert("Cargo.toml".into(), toml);
     run.files.insert("src/main.rs".into(), RUN.into());
-    run.write(&dir.join("run"))
+    write(&run.files, &dir.join("run"))
 }
 
 /// What the program is given.

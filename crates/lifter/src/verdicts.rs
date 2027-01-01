@@ -123,7 +123,7 @@ pub fn said<'a>(
         let key = |k: u32| nth(who(k).key.as_ref().unwrap(), n);
         let want: Vec<Key> = todo.iter().map(|&k| key(k)).collect();
         let of: BTreeMap<Key, u32> = todo.iter().map(|&k| (key(k), k)).collect();
-        let have = kept::get(shelf, &want, &mut |new| {
+        let have = kept::get(shelf, &want, kept::Few::Make, &mut |new| {
             let ks: Vec<u32> = new.iter().map(|k| of[k]).collect();
             make(&ks)
         })?;

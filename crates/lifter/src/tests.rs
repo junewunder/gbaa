@@ -756,7 +756,7 @@ fn a_crate_compiles() {
         ] {
             assert!(code.contains(has), "no {has:?} in\n{code}");
         }
-        c.write(&dir).unwrap();
+        crate::whole::write(&c.files, &dir).unwrap();
         let wrong = rustc(
             &[&["--crate-name=game", "--extern=guest"], &META[..]].concat(),
             &dir.join("src/lib.rs"),
