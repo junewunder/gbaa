@@ -211,6 +211,8 @@ pub enum Junk {
     Below,
     /// The same with 0.
     Zeros,
+    /// Another.
+    Other,
     /// In a register, what a variable of ours has that nothing set.
     Ours,
 }
@@ -272,6 +274,7 @@ impl Input {
         match self.junk_is {
             Junk::Turned | Junk::Below => !x,
             Junk::Zeros => 0,
+            Junk::Other => Rng(x as u64 | 1 << 40).word(),
             Junk::Drawn | Junk::Ours => x,
         }
     }

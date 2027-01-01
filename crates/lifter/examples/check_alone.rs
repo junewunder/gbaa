@@ -8,6 +8,8 @@
 
 #[path = "../src/arm.rs"]
 mod arm;
+#[path = "../src/carried.rs"]
+mod carried;
 #[path = "../src/check.rs"]
 mod check;
 #[path = "../src/inputs.rs"]

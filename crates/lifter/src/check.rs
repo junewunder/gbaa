@@ -492,7 +492,8 @@ impl<'a> Checker<'a> {
         mem.salt = i.seed as u32;
         let mut r = Rng(i.junk);
         for k in 1..=self.arm.deep.div_ceil(4) {
-            mem.store(W::W, self.sp() - 4 * k, i.unset_stack(&mut r));
+            let x = mem.given(i.unset_stack(&mut r));
+            mem.store(W::W, self.sp() - 4 * k, x);
         }
         for &(a, w, v) in &i.pokes {
             mem.store(w, a, v);
@@ -1031,6 +1032,9 @@ pub struct Verdict {
     /// Whether looking for that ended because it cost too much.
     #[serde(skip)]
     pub cut: bool,
+    /// How many bytes of its stack that nothing had set it carried out in a
+    /// run, at most, where that was all it did with any ([`crate::carried`]).
+    pub carries: usize,
     /// The stretches of code its branches make of the function, start and
     /// end, and those no run that was compared was in: of them it says
     /// nothing.
@@ -1861,6 +1865,10 @@ impl Said {
             s += &format!(
                 "; in {n} of them it stored, passed or gave back what was there before, where nothing had set it"
             );
+        }
+        if v.not_set.is_none() && v.carries > 0 {
+            let n = v.carries;
+            s += &format!("; carries {n} bytes nobody set, as the code does, and goes by none");
         }
         if v.untried {
             s += "; perhaps not all of these facts are needed";

@@ -161,6 +161,8 @@ pub struct Mem {
     pub most: u64,
     /// What ARM code decides by, if asked for.
     pub asks: Option<crate::lent::Asks>,
+    /// What ARM code goes through, if asked for.
+    pub steps: Option<crate::carried::Steps>,
     decoded: Decoded,
 }
 
@@ -191,6 +193,7 @@ impl Mem {
             work: 0,
             most: u64::MAX,
             asks: None,
+            steps: None,
             decoded: Decoded(vec![(u32::MAX, decode_thumb(0, 0), 0); DECODED]),
         }
     }
@@ -202,6 +205,7 @@ impl Mem {
         self.reset();
         self.loads = None;
         self.asks = None;
+        self.steps = None;
         self.salt = 0;
         self.shut.clear();
         self.touched = false;
@@ -362,6 +366,13 @@ impl Mem {
         for i in 0..w.bytes() {
             self.put(a.wrapping_add(i), (v >> (8 * i)) as u8);
         }
+    }
+    /// `x`, which is a word that nothing set.
+    pub fn given(&mut self, x: u32) -> u32 {
+        if let Some(s) = &mut self.steps {
+            s.give(x);
+        }
+        x
     }
     /// Whether there was as much work as there may be.
     pub fn spent(&self) -> bool {

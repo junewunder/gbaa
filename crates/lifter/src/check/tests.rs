@@ -2321,28 +2321,114 @@ fn an_argument_is_what_a_table_has_take_it() {
     assert!(named && t.contains("&[1]"), "{t}");
 }
 
+/// f(a), which fills an array on one way only, lends it to h and stores what
+/// is there, after `more` has r0 = that: h is `h`.
+fn lends(more: &[u16], h: &[u16]) -> (Game, u32) {
+    // f(a): push {lr}; sub sp, #8; if a is odd, [sp] = a; r0 = sp; h(r0);
+    // r0 = [sp]; `more`; [0x03000000] = r0; add sp, #8; pop {r0}; bx r0.
+    let mut f = code(&[0xb500, 0xb082, 0x2101, 0x4208, 0xd000, 0x9000, 0x4668]);
+    f.extend([Bl(2), H(0x9800)]);
+    f.extend(code(more));
+    f.extend(code(&[0x2303, 0x061b, 0x6018, 0xb002, 0xbc01, 0x4700]));
+    let (g, k) = cartridge(&[main(), f, code(h)]);
+    (g, k[1])
+}
+
+/// h(p): r1 = 5; [p, #4] = r1; bx lr
+const LEAVES: &[u16] = &[0x2105, 0x6041, 0x4770];
+
 /// What is in an array on the stack that not every way fills gets out too,
-/// and no variable says so.
+/// and no variable says so. That something goes by it is told.
 #[test]
 fn what_was_on_the_stack_before_is_told() {
-    // f(a): push {lr}; sub sp, #8; if a isn't 0, [sp] = a; r0 = sp; h(r0);
-    // r0 = [sp]; [0x03000000] = r0; add sp, #8; pop {r0}; bx r0.
-    // h(p): r1 = [p, #4]; [p, #4] = r1; bx lr
-    let mut f = vec![H(0xb500), H(0xb082), H(0x2800), H(0xd000), H(0x9000)];
-    f.extend([H(0x4668), Bl(2)]);
-    f.extend(code(&[
-        0x9800, 0x2303, 0x061b, 0x6018, 0xb002, 0xbc01, 0x4700,
-    ]));
-    let h = code(&[0x2105, 0x6041, 0x4770]);
-    let (g, k) = cartridge(&[main(), f, h]);
-    let Said::AgreesIf(v) = said(&g, k[1]) else {
-        panic!("a plain yes, or no: {:?}", said(&g, k[1]));
-    };
-    assert_eq!(v.trusts, ["nothing goes by what was on the stack before"]);
-    assert!(v.not_set.is_some_and(|n| n > 0) && !v.sure, "{v:?}");
-    let all = crate::forms::forms(&g, &[k[1]], 24, &Default::default());
-    let stays = all[0].stays.as_deref();
-    assert_eq!(stays, Some("uses what not every way sets"));
+    let all: [(&str, &[u16], &[u16]); 8] = [
+        ("added to", &[0x3001], LEAVES),
+        // movs r1, #15; ands r0, r1
+        ("masked", &[0x210f, 0x4008], LEAVES),
+        // lsls r0, r0, #4
+        ("shifted by half a byte", &[0x0100], LEAVES),
+        // cmp r0, #5; bne to the next: nothing it does shows that.
+        ("compared", &[0x2805, 0xd1ff], LEAVES),
+        // r1 = 0x04000000; strh r0, [r1]
+        ("given to a device", &[0x2104, 0x0609, 0x8008], LEAVES),
+        // ldrb r1, [p]; lsls r1, #24; lsrs r1, #24; cmp r1, #7; bne to the
+        // next; and the rest
+        (
+            "compared by its callee",
+            &[],
+            &[
+                0x7801, 0x0609, 0x0e09, 0x2907, 0xd1ff, 0x2105, 0x6041, 0x4770,
+            ],
+        ),
+        // ldr r1, [p]; lsrs r1, #31; str r1, [p, #4]
+        ("cut by its callee", &[], &[0x6801, 0x0fc9, 0x6041, 0x4770]),
+        // ldr r1, [p]; lsls r1, #2; cpsr's carry: bcs to the next
+        (
+            "turned by its callee",
+            &[],
+            &[0x6801, 0x0089, 0xd2ff, 0x4770],
+        ),
+    ];
+    for (what, more, h) in all {
+        let (g, k) = lends(more, h);
+        let Said::AgreesIf(v) = said(&g, k) else {
+            panic!("{what}: a plain yes, or no: {:?}", said(&g, k));
+        };
+        let why = ["nothing goes by what was on the stack before"];
+        assert_eq!(v.trusts, why, "{what}");
+        assert!(v.not_set.is_some_and(|n| n > 0) && !v.sure, "{what} {v:?}");
+        let all = crate::forms::forms(&g, &[k], 24, &Default::default());
+        let stays = all[0].stays.as_deref();
+        assert_eq!(stays, Some("uses what not every way sets"), "{what}");
+    }
+}
+
+/// What is only carried along from there is the game's own doing: it is said,
+/// with how many bytes, and a build may have it.
+#[test]
+fn what_is_only_carried_is_told_and_no_more() {
+    let all: [(&str, &[u16], &[u16], usize); 4] = [
+        ("as it is", &[], LEAVES, 4),
+        // lsls r0, r0, #16; lsrs r0, r0, #16
+        ("half of it", &[0x0400, 0x0c00], LEAVES, 2),
+        // ldr r1, [p]; str r1, [p, #4]
+        ("by its callee", &[], &[0x6801, 0x6041, 0x4770], 4),
+        // ldrb r1, [p]; r2 = 0x02000000; strb r1, [r2]
+        (
+            "out by its callee",
+            &[0x2000],
+            &[0x7801, 0x2202, 0x0612, 0x7011, 0x4770],
+            1,
+        ),
+    ];
+    for (what, more, h, n) in all {
+        let (g, k) = lends(more, h);
+        let Said::Agrees(v) = said(&g, k) else {
+            panic!("{what}: {:?}", said(&g, k));
+        };
+        assert_eq!((v.carries, v.not_set), (n, None), "{what}");
+        let told = format!("; carries {n} bytes nobody set, as the code does");
+        assert!(line(&g, k).contains(&told), "{what} {}", line(&g, k));
+        let all = crate::forms::forms(&g, &[k], 24, &Default::default());
+        assert_eq!(all[0].stays, None, "{what}");
+        let unseen = &all[0].unseen;
+        assert!(unseen.iter().any(|u| u == "carries bytes nobody set"));
+    }
+    // A print that brings out something else there than the code.
+    let (g, k) = lends(&[], LEAVES);
+    let mut f = values(&g, k);
+    assert!(agrees(&g, &f).carries > 0);
+    let (at, to, x) = (0..f.ops.len())
+        .find_map(|v| match f.ops[v] {
+            Op::Store(W::W, a, x) if f.konst(a) == Some(0x0300_0000) => Some((v, a, x)),
+            _ => None,
+        })
+        .unwrap();
+    let one = f.add(Op::Const(1));
+    let more = f.add(Op::Bin(crate::value::Bin::Add, x, one));
+    f.ops[at] = Op::Store(W::W, to, more);
+    let v = checked(&g, &f);
+    assert!(v.wrong.is_some() || v.not_set.is_some(), "{v:?}");
 }
 
 /// So it does whatever the callees made up do with it: the game's own show it,
@@ -2379,23 +2465,25 @@ fn what_real_callees_leave_unset_is_told() {
     let is = &[0x9800, 0x2303, 0x061b, 0x2101, 0x2805, 0xd100, 0x6019][..];
     let below = &[0x9800, 0x2303, 0x061b, 0x2101, 0x2805, 0xd200, 0x6019][..];
     let all = [
-        ("only read", out, reads, true),
-        ("is 5", is, reads, true),
-        ("is below 5", below, reads, true),
-        ("stored", &[], stores, true),
-        ("given back", given, gives, true),
-        ("filled", out, fills, false),
-        ("filled and is 5", is, fills, false),
-        ("read for nothing", &[], reads, false),
+        ("only read", out, reads, false, true),
+        ("is 5", is, reads, true, false),
+        ("is below 5", below, reads, true, false),
+        ("stored", &[], stores, false, true),
+        ("given back", given, gives, false, true),
+        ("filled", out, fills, false, false),
+        ("filled and is 5", is, fills, false, false),
+        ("read for nothing", &[], reads, false, false),
     ];
     let mut wrong = String::new();
-    for (what, then, h, told) in all {
+    for (what, then, h, told, carried) in all {
         for more in [false, true] {
             let fs = [main(), f(then, more), code(h), code(&[0x4718])];
             let (g, k) = cartridge(&fs);
             let all = crate::forms::forms(&g, &[k[1]], 16, &Default::default());
             let why = told.then_some("uses what not every way sets");
-            if all[0].stays.as_deref() != why {
+            let unseen = |u: &String| u == "carries bytes nobody set";
+            let along = all[0].unseen.iter().any(unseen);
+            if all[0].stays.as_deref() != why || along != carried {
                 let line = said(&g, k[1]).line(&|_| String::new());
                 wrong += &format!("{what}, {more}: {:?}, {line}\n", all[0].stays);
             }
@@ -2433,8 +2521,9 @@ fn what_is_lent_through_a_pointer_is_followed_or_told() {
         (all[0].stays.clone(), s.line(&|_| String::new()))
     };
     assert_eq!(why(&known, &fills).0, None);
-    let unset = Some("uses what not every way sets".to_string());
-    assert_eq!(why(&known, &reads).0, unset);
+    let (stays, line) = why(&known, &reads);
+    assert_eq!(stays, None);
+    assert!(line.contains("; carries 4 bytes nobody set"), "{line}");
     let (stays, line) = why(&ram, &fills);
     let lends = "lends through a pointer what not every way fills";
     assert_eq!(stays.as_deref(), Some(lends), "{line}");

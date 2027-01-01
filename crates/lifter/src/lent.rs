@@ -5,7 +5,8 @@
 //! does with what it is lent, and that fills it or leaves it as luck has it.
 //! So the function runs again with the game's own code in place of every
 //! callee that is lent something, more than once, each time with other words
-//! on the stack: what it or they then do otherwise goes by those.
+//! on the stack: what it or they then do otherwise goes by those, or only
+//! carries them along ([`crate::carried`]).
 
 use crate::check::{Checker, Ran, Side, Verdict};
 use crate::inputs::{Input, Junk, Rng};
@@ -200,8 +201,16 @@ fn gets(c: &Checker, base: &mut Mem, i: &mut Input, v: &mut Verdict, side: &mut 
             Err(_) => !base.spent(),
         };
     }
-    if does && !base.spent() {
-        *v.not_set.get_or_insert(0) += 1;
+    if !does || base.spent() {
+        return true;
+    }
+    let carries = match led {
+        true => None,
+        false => crate::carried::carried(c, base, i, side),
+    };
+    match carries {
+        Some(all) => v.carries = v.carries.max(all.len()),
+        None => *v.not_set.get_or_insert(0) += 1,
     }
     true
 }

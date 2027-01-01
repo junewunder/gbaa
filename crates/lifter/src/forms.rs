@@ -458,6 +458,7 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
         ),
         (v.spent, "stopped early"),
         (!v.ends, "never comes back"),
+        (v.carries > 0, "carries bytes nobody set"),
         (void, "a caller reads r0 of one said to return nothing"),
     ];
     let endless = g.values[&k].as_ref().map_or(vec![], waits::endless);
