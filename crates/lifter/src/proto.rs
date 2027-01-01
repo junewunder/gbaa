@@ -92,6 +92,14 @@ fn declared(p: &str) -> Option<(&str, String)> {
     Some((n, plain(&format!("{t}{star}"))))
 }
 
+/// Whether it is one of C's types of 64 bits.
+pub fn wide(t: &str) -> bool {
+    let word = |w: &str| matches!(w, "long" | "int" | "signed" | "unsigned");
+    let words = || t.split(' ');
+    matches!(t, "u64" | "s64" | "f64" | "double")
+        || words().all(word) && words().filter(|w| *w == "long").count() == 2
+}
+
 /// Words a C type takes; `None` if nobody laid it out.
 fn words(names: &SourceMap, t: &str) -> Option<u32> {
     if t.contains(['*', '(']) {
@@ -99,14 +107,7 @@ fn words(names: &SourceMap, t: &str) -> Option<u32> {
     }
     match t {
         "void" => return Some(0),
-        "u64"
-        | "s64"
-        | "f64"
-        | "double"
-        | "long long"
-        | "unsigned long long"
-        | "long long int"
-        | "long long unsigned int" => return Some(2),
+        _ if wide(t) => return Some(2),
         _ => {}
     }
     match names.types.get(t) {

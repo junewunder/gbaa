@@ -366,14 +366,24 @@ impl Game {
         }
     }
 
+    /// How many words the type has that someone says `k` returns.
+    fn said(&self, k: u32) -> Option<u8> {
+        crate::proto::returned(&self.map, &self.returns(k)?.c)
+    }
+
+    /// The same, where whoever says so is right whatever the code shows.
+    pub fn words(&self, k: u32) -> Option<u8> {
+        self.said(k)
+            .filter(|_| self.facts.settled(&Spot::Returns(k & !1)))
+    }
+
     /// How many words `k` gives back, where someone says: whatever its code
     /// shows, unless who says so is trusted less than that.
     fn told(&self, k: u32) -> Option<u8> {
-        let said = self.facts.said(&Spot::Returns(k & !1))?;
-        let n = crate::proto::returned(&self.map, &said.is.as_ref()?.c)?;
-        if said.by.given() {
+        if let Some(n) = self.words(k) {
             return Some(n);
         }
+        let n = self.said(k)?;
         // That nobody reads a result says nothing against one; that its code
         // leaves none does, and so does who reads one of nothing.
         let s = self.sums.get(k)?;

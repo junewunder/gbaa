@@ -391,11 +391,13 @@ pub fn reg_params(rust: &str, c: &str) -> u64 {
     let (Some(rp), Some(cp)) = (params(rust), params(c)) else {
         return 0;
     };
-    let rp: Vec<&String> = rp
-        .iter()
-        .skip(usize::from(rp.first().is_some_and(|p| p.starts_with("g:"))))
-        .skip(1)
-        .collect();
+    // The new lifter's have `g` last, and no stack word.
+    let rp: &[String] = match rp.as_slice() {
+        [all @ .., g] if g == "g: &mut Game" => all,
+        [g, _, all @ ..] if g.starts_with("g:") => all,
+        [_, all @ ..] => all,
+        [] => &[],
+    };
     let named: Vec<bool> = cp.iter().map(|p| c_param_name(p).is_some()).collect();
     let mut n = 0;
     for (i, p) in rp.iter().enumerate() {
@@ -450,10 +452,10 @@ pub fn in_arm(t: &[Tok], i: usize) -> bool {
 const COMPARE: [&str; 6] = ["==", "!=", "<", ">", "<=", ">="];
 
 /// Calls whose numbers aren't a reader's: memory and cell accessors,
-/// constructors, a sign extension's width.
-const NOT_CALLS: [&str; 20] = [
+/// constructors, a sign extension's width, a shift's.
+const NOT_CALLS: [&str; 23] = [
     "ld8", "ld16", "ld32", "st8", "st16", "st32", "new", "to", "idx", "rix", "Some", "Ok", "Err",
-    "sext", "zext", "if", "while", "for", "switch", "sizeof",
+    "sext", "zext", "shl", "shr", "at", "if", "while", "for", "switch", "sizeof",
 ];
 
 /// `unnamed_numbers`: numbers other than 0 and 1 (and code addresses) in

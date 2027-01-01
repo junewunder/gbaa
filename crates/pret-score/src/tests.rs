@@ -784,3 +784,62 @@ fn nesting_after_statement_macros_without_semicolons() {
     assert_eq!(depth("M(if (a) if (b) f();, b[default]) while (c) g();"), 1);
     assert_eq!(depth("else f(); int a[] = {1, 2}; if (c) g();"), 1);
 }
+
+/// What the new lifter prints counts as what today's does: an address with an
+/// offset, a pointer's type, a register's name, its one result.
+#[test]
+fn the_new_form_counts_as_the_old() {
+    use leftovers::{Func, score, wrong_types};
+    let rust = "let mon: Ptr<t::Mon> = p.cast(); let v1: u32 = at(0x0e005555).u8(0).load(g);
+        mon.u16(8).store(v1 as u16, g); g[gMain].state.store(shl(v1, 24), g); f(24);";
+    assert_eq!(left("raw_addr", rust, "{ }").0, 2);
+    assert_eq!(left("unnamed_numbers", rust, "{ }").0, 1);
+    assert_eq!(wrong_types(rust, "{ u32 mon; u8 *v1; }"), (1, 1));
+    // C's `s16 x;` whose address is taken.
+    let x = "let x: Ptr<i16> = g.local(0);";
+    assert_eq!(wrong_types(x, "{ s16 x; }"), (0, 0));
+    let text = "\
+#[stack(0x8)]
+pub fn A(a0: u8, str2: Ptr<u8>, g: &mut Game) -> Result<u8, Exit> { // str2: str
+    return Ok(0);
+}
+
+pub fn B(g: &mut Game) {
+    A(1, g);
+}
+";
+    let names: Vec<String> = crate::lift_functions([text])
+        .into_iter()
+        .map(|f| f.0)
+        .collect();
+    assert_eq!(names, ["A", "B"]);
+    let heads = crate::lift_heads([text]);
+    let of = |name: &str, head: &str| Func {
+        name: name.into(),
+        head: head.into(),
+        body: "{ }".into(),
+        file: String::new(),
+    };
+    let lift = [of("A", &heads["A"]), of("B", &heads["B"])];
+    let c = [of("A", "u8 A(u8 id, u8 *str)"), of("B", "void B(void)")];
+    let s = score(&lift, &c, &Default::default());
+    assert_eq!(s.kinds["reg_params"].total, 1);
+    let map = "[functions]\n1 = { name = \"A\", proto = \"u8 A(u8)\" }\n2 = { name = \"B\", proto = \"void B(void)\" }\n";
+    let r = crate::results(map, [text]).unwrap();
+    assert_eq!((r.found, r.void_agree, r.one_agree), (2, 1, 1));
+}
+
+#[test]
+fn a_stand_in_is_no_code() {
+    let text = "pub fn A(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> {
+    // Calls 0x08000201.
+    crate::bridge::enter(g, sp, a, game::entries::e_08000101)
+}
+
+pub fn B(g: &mut Game) {
+    g.x();
+}
+";
+    let own = crate::without_standins(text);
+    assert_eq!(own, "\npub fn B(g: &mut Game) {\n    g.x();\n}\n");
+}
