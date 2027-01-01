@@ -3,7 +3,7 @@
 //! gbaa-read print ROM [NAME..] [--facts DIR] [--values]
 //! gbaa-read near ROM NAME [--facts DIR] [--count N]
 //! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
-//! gbaa-read forms ROM [NAME..] --out FILE [--facts DIR] [--runs N] [--holes FILE]
+//! gbaa-read forms ROM [NAME..] --out FILE [--facts DIR] [--runs N] [--holes FILE] [--text FILE]
 //! gbaa-read crate ROM [NAME..] --out DIR [--facts DIR]
 //! gbaa-read bridge ROM [NAME..] --forms FILE --out DIR [--facts DIR]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
@@ -49,7 +49,8 @@
 //!
 //! `forms` checks functions and writes which of them a build can take from
 //! here, a line each, and why the rest stay in today's form (`forms.rs`).
-//! `--holes` is the game's holes file, which says what that form passes.
+//! `--holes` is the game's holes file, which says what that form passes, and
+//! `--text` what `text` wrote: a function whose text differs stays.
 //!
 //! `bridge` writes the crate of those that `forms` took, with what a lift of
 //! today's (`gbaa-lift --replace DIR/standins.toml`) needs to call them
@@ -60,7 +61,7 @@
 
 use codegen::names::{files_for, sha1_hex};
 use lifter::check::{Level, Said, all};
-use lifter::forms::{Form, Holes};
+use lifter::forms::{Form, Told};
 use lifter::game::Game;
 use lifter::lift::{lift, text, values};
 use lifter::{
@@ -91,6 +92,7 @@ struct Args {
     out: Option<PathBuf>,
     forms: Option<PathBuf>,
     holes: Option<PathBuf>,
+    text: Option<PathBuf>,
 }
 
 fn args() -> Result<Args, String> {
@@ -111,6 +113,7 @@ fn args() -> Result<Args, String> {
         out: None,
         forms: None,
         holes: None,
+        text: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(w) = it.next() {
@@ -120,6 +123,7 @@ fn args() -> Result<Args, String> {
             "--facts" => a.facts = Some(next()?.into()),
             "--out" => a.out = Some(next()?.into()),
             "--forms" => a.forms = Some(next()?.into()),
+            "--text" => a.text = Some(next()?.into()),
             "--holes" => a.holes = Some(next()?.into()),
             "--names" => a.names = next()?.into(),
             "--values" => a.values = true,
@@ -348,22 +352,28 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
 }
 
 /// What a holes file of today's lift says of places in the code.
-fn holes(path: &Path) -> Result<Holes, String> {
+fn holes(path: &Path) -> Result<Told, String> {
     let say = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let t = std::fs::read_to_string(path).map_err(|e| say(&e))?;
     let t: toml::Table = t.parse().map_err(|e| say(&e))?;
     let all = |kind: &str| t.get(kind).and_then(|t| t.as_array()).into_iter().flatten();
     let at = |a: &toml::Value| Some(a.as_integer()? as u32);
     let sites = all("takes").filter_map(|t| t.get("sites")?.as_array());
-    Ok(Holes {
+    Ok(Told {
         passes: sites.flatten().filter_map(at).collect(),
         open: all("open_bus").filter_map(|t| at(t.get("at")?)).collect(),
+        ..Told::default()
     })
 }
 
 fn forms(g: &Game, ks: &[u32], a: &Args, to: &Path) -> Result<(), String> {
-    let holes = a.holes.as_deref().map_or(Ok(Holes::default()), holes)?;
-    let all = lifter::forms::forms(g, ks, a.runs, &holes);
+    let mut told = a.holes.as_deref().map_or(Ok(Told::default()), holes)?;
+    if let Some(text) = &a.text {
+        let say = |e: &dyn std::fmt::Display| format!("{}: {e}", text.display());
+        let said = std::fs::read_to_string(text).map_err(|e| say(&e))?;
+        told.read_text(&said).map_err(|e| say(&e))?;
+    }
+    let all = lifter::forms::forms(g, ks, a.runs, &told);
     let line = |f: &Form| {
         let how = match &f.stays {
             Some(why) => why.clone(),

@@ -1624,11 +1624,52 @@ fn what_loads_from_nowhere_stays() {
     // ldr r0, [r0]; bx lr
     let g = game(&[0x6800, 0x4770], &[], "");
     for (at, stays) in [(AT, true), (AT + 8, false)] {
-        let holes = crate::forms::Holes {
+        let holes = crate::forms::Told {
             open: [at].into(),
             ..Default::default()
         };
         let form = &crate::forms::forms(&g, &[AT | 1], 20, &holes)[0];
         assert_eq!(form.stays.is_some(), stays, "{:?}", form.stays);
     }
+}
+
+/// What the run of the print found to differ stays, and who wasn't run is
+/// said to be.
+#[test]
+fn what_differs_in_print_stays() {
+    // adds r0, #1; bx lr
+    let g = game(&[0x3001, 0x4770], &[], "");
+    for (said, stays, unseen) in [
+        ("same 12", false, false),
+        ("differs: returns 1, not 2", true, false),
+        ("unseen: takes too long", false, true),
+    ] {
+        let mut told = crate::forms::Told::default();
+        told.read_text(&format!("0x080000d0 {said}\n")).unwrap();
+        let form = &crate::forms::forms(&g, &[AT | 1], 20, &told)[0];
+        assert_eq!(form.stays.is_some(), stays, "{said}: {:?}", form.stays);
+        assert_eq!(form.unseen.contains(&"nobody ran its text"), unseen);
+    }
+    assert!(crate::forms::Told::default().read_text("same 12").is_err());
+}
+
+/// An element found with what only the console can load is loaded alone, and
+/// not its row: the index after it may go past that.
+#[test]
+fn an_element_is_loaded_alone() {
+    let t = read(
+        &[
+            0x7800, // ldrb r0, [r0]
+            0x0082, // lsls r2, r0, #2
+            0x1810, // adds r0, r2, r0
+            0x4a02, // ldr r2, =0x03000010
+            0x1810, // adds r0, r2, r0
+            0x5c40, // ldrb r0, [r0, r1]
+            0x4770, // bx lr
+            0x0000, // .
+        ],
+        &[0x0300_0010],
+        "[global.0x03000010]\ntype = { is = \"u8 [4][5]\", by = \"person\" }\n",
+    );
+    assert!(t.contains(".load(g)][a1]).load(g)"), "{t}");
 }

@@ -25,21 +25,40 @@ pub struct Form {
     pub unseen: Vec<&'static str>,
 }
 
-/// What the holes file of today's lift says of places in the code.
+/// What is known of a game from elsewhere.
 #[derive(Default)]
-pub struct Holes {
-    /// The calls through a pointer that it gives a register to pass.
+pub struct Told {
+    /// The calls through a pointer that the holes file of today's lift gives
+    /// a register to pass.
     pub passes: BTreeSet<u32>,
     /// The loads it lets read where nothing is, which only today's form can.
     pub open: BTreeSet<u32>,
+    /// What [`crate::text`] said of each function's print, by its address.
+    pub text: BTreeMap<u32, String>,
+}
+
+impl Told {
+    /// Adds what the file of [`crate::text`] says.
+    pub fn read_text(&mut self, said: &str) -> Result<(), String> {
+        for l in said.lines() {
+            let (at, v) = l.split_once(' ').unwrap_or((l, ""));
+            let k = at.strip_prefix("0x").map(|k| u32::from_str_radix(k, 16));
+            let Some(Ok(k)) = k else {
+                return Err(format!("no address in {l:?}"));
+            };
+            self.text.insert(k & !1, v.to_string());
+        }
+        Ok(())
+    }
 }
 
 /// Each of `ks`.
-pub fn forms(g: &Game, ks: &[u32], runs: usize, holes: &Holes) -> Vec<Form> {
+pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
     let said = all(g, ks, Level::Tree, runs, &Mem::new(g.rom));
     let to = callees(g);
-    let hands = hands_on(g, &holes.passes, &to);
+    let hands = hands_on(g, &told.passes, &to);
     let left = left(g);
+    let text = |k: u32| told.text.get(&(k & !1)).map_or("", |v| v);
     let one = |(k, s): &(u32, Said)| {
         let why = if hands.contains(k) {
             Some("is between a register and who reads it as it came")
@@ -47,14 +66,19 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, holes: &Holes) -> Vec<Form> {
             Some("is called for more than a result in r0")
         } else if left.reads.contains(k) {
             Some("reads more of what a call leaves than a result in r0")
-        } else if holes.open.iter().any(|&a| holds(&g.blocks[k], a)) {
+        } else if told.open.iter().any(|&a| holds(&g.blocks[k], a)) {
             Some("loads from where nothing is")
+        } else if text(*k).starts_with("differs") {
+            Some("its text does otherwise than what was checked")
         } else {
             None
         };
         let mut form = form(g, *k, s, why);
         if form.stays.is_none() && left.passed.contains(k) {
             form.unseen.push("leaves a register that is passed on");
+        }
+        if form.stays.is_none() && !text(*k).starts_with("same") {
+            form.unseen.push("nobody ran its text");
         }
         form
     };

@@ -1099,6 +1099,11 @@ impl<'a> Printer<'a> {
         let l = self.place(p);
         match &p.bits {
             Some((n, ..)) => {
+                let way = self.p.way(self.w, p);
+                if way == Way::Any || way != Way::Own && self.busy(p) {
+                    let what = "a bitfield is set in a copy of what it is in";
+                    self.faults.borrow_mut().insert(what.into());
+                }
                 let head = l.rsplit_once('.').map_or(&l[..], |x| x.0);
                 format!("{head}.set_{n}({});", named())
             }
@@ -1301,15 +1306,20 @@ impl<'a> Printer<'a> {
         s
     }
 
+    /// Whether finding a place takes the console for itself, so that it can't
+    /// be borrowed for what is there.
+    fn busy(&self, p: &Place) -> bool {
+        let mut busy = false;
+        walk_place(p, &mut |x| busy |= self.p.use_of(self.w, x).holds);
+        busy
+    }
+
     /// A place as Rust has one.
     fn place(&self, p: &Place) -> String {
         self.remark_fields(p);
         let way = self.p.way(self.w, p);
-        let holds = |x: &X| self.p.use_of(self.w, x).holds;
         if let Root::Raw(_) = p.root {
-            let mut busy = false;
-            walk_place(p, &mut |x| busy |= holds(x));
-            return match busy {
+            return match self.busy(p) {
                 true => format!("{}.load(g)", self.raw(p)),
                 false => format!("g[{}]", self.raw(p)),
             };
@@ -1325,21 +1335,16 @@ impl<'a> Printer<'a> {
                 (format!("{star}{}", self.global(*a)), 0)
             }
             _ => {
-                // The console is asked for the last of the place that needs
-                // it on the way, and has the rest to look at.
-                let late = p
-                    .steps
-                    .iter()
-                    .rposition(|s| matches!(s, Step::Idx(x, _) | Step::At(x, _) if holds(x)));
                 let first = hops(p, &under);
-                let upto = late.map_or(first, |i| (i + 1).max(first));
-                let busy = late.is_some() || matches!(&p.root, Root::Ptr(x) if holds(x));
-                let at = self.up_to(p, upto, &under);
-                let s = match busy || way == Way::Any {
-                    true => format!("{at}.load(g)"),
-                    false => format!("g[{at}]"),
-                };
-                (s, upto)
+                match way == Way::Any || self.busy(p) {
+                    // No more than is asked for: the pointer goes all the
+                    // way, but that bits are asked of what they are in.
+                    true => {
+                        let upto = (all - p.bits.is_some() as usize).max(first);
+                        (format!("{}.load(g)", self.up_to(p, upto, &under)), upto)
+                    }
+                    false => (format!("g[{}]", self.up_to(p, first, &under)), first),
+                }
             }
         };
         let star = match self.in_part(p, all, &under) && done < all {

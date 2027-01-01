@@ -1193,6 +1193,39 @@ fn a_run_off_its_alignment_is_compared() {
     }
 }
 
+/// Halves read at every byte: one with its sign is the byte there with its,
+/// and of one without the low bits of what the CPU has are the print's. A
+/// function that looks at the others differs.
+#[test]
+fn a_half_at_an_odd_address_is_a_byte() {
+    // f(n, p): push {r4, lr}; r4 = r2 = 0; l: load r3 from r1; cut; r2 += r3;
+    // r1 += 1; r0 -= 1; bgt l; r0 = r2; pop {r4}; pop {r1}; bx r1
+    let f = |op: u16, cut: [u16; 2], t: &str| {
+        let f = [
+            0xb510, 0x2400, 0x2200, op, cut[0], cut[1], 0x18d2, 0x3101, 0x3801, 0xdcf8, 0x1c10,
+            0xbc10, 0xbc02, 0x4708,
+        ];
+        let (g, k) = told(&[main(), code(&f)], |at| {
+            format!(
+                "[function.0x{:08x}]\nparam.1.type = {{ is = \"{t} *\", by = \"person\" }}\n",
+                at[1]
+            )
+        });
+        all(&g, &[k[1]], Level::Tree, 24, &Mem::new(g.rom))
+            .remove(0)
+            .1
+    };
+    const NOP: u16 = 0x46c0;
+    // ldrsh r3, [r1, r4]; ldrh r3, [r1]; lsls r3, r3, #16; lsrs r3, r3, #16
+    let (signed, plain, low) = (0x5f0b, 0x880b, [0x041b, 0x0c1b]);
+    for (op, cut, t) in [(signed, [NOP; 2], "s16"), (plain, low, "u16")] {
+        let said = f(op, cut, t);
+        assert!(matches!(said, Said::Agrees(_)), "{op:#x}: {said:?}");
+    }
+    let said = f(plain, [NOP; 2], "u16");
+    assert!(matches!(said, Said::Differs(..)), "{said:?}");
+}
+
 /// A word that comes unturned is caught, and so is what refers to one.
 #[test]
 fn a_wrong_turn_is_caught() {

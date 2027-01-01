@@ -36,8 +36,8 @@ pub trait Console: Sized {
     /// The same to write, which may be for nothing.
     fn far_mut(&mut self, a: u32, n: usize) -> *mut u8;
     /// The CPU's loads and stores of 1, 2 or 4 bytes, outside work RAM or
-    /// off their alignment. Two bytes loaded from an odd address come in all
-    /// four of a register, which isn't what this is asked for: it panics.
+    /// off their alignment: a store drops the address's low bits, and a load
+    /// comes turned, two bytes as the four of a register.
     fn load(&mut self, a: u32, n: u32) -> u32;
     fn store(&mut self, a: u32, n: u32, x: u32);
     /// The lowest address of the game's stack in use.
@@ -149,7 +149,12 @@ impl<T: Copy> Ptr<T> {
         match size_of::<T>() {
             // Anything else than a number is its bytes.
             n @ (1 | 2 | 4) if n == align_of::<T>() || self.0.is_multiple_of(n as u32) => {
-                let x = g.load(self.0, n as u32);
+                let mut x = g.load(self.0, n as u32);
+                // Two bytes with their sign at an odd address are the one
+                // byte there, with its.
+                if n == 2 && self.0 & 1 != 0 && core::any::type_name::<T>() == "i16" {
+                    x = x as i8 as i32 as u32;
+                }
                 // SAFETY: as above, of its low bytes.
                 unsafe { *(&raw const x).cast::<T>() }
             }
