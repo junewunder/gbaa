@@ -36,7 +36,7 @@ opt-level = 2
 [profile.test.package.codegen]
 opt-level = 1
 
-# Its tests are printed game code, whose arithmetic wraps as the ARM's does.
+# Its tests are made-up functions as the lifter prints them: arithmetic wraps, as the ARM's does.
 [profile.test.package.guest]
 overflow-checks = false
 
