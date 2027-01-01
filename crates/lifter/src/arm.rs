@@ -7,6 +7,7 @@ use crate::inputs::{Input, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
 use crate::value::{Fun, W};
 use armv4t::interp::Cpu;
+use codegen::func::{ExitInfo, Plan, exits};
 use std::collections::{BTreeMap, BTreeSet};
 
 const SENTINEL: u32 = 0x00ff_ff00;
@@ -24,6 +25,51 @@ pub struct Code {
     loads: BTreeSet<u32>,
     words: BTreeSet<u32>,
     direct: BTreeSet<u32>,
+    /// The stretches between its branches, start and end: not the padding
+    /// after a call that doesn't come back.
+    pub parts: BTreeMap<u32, u32>,
+}
+
+/// The code of `k` from one branch to the next, in the blocks that can go on
+/// to code, or leave.
+fn parts(w: &Game, k: u32) -> BTreeMap<u32, u32> {
+    let blocks = &w.blocks[&k].blocks;
+    let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for (&b, gb) in blocks {
+        let all = exits(w.ctx, gb);
+        let on = |e: &ExitInfo| match e.plan {
+            Plan::Static(t) | Plan::Rekey(t) => Some(t),
+            _ => None,
+        };
+        // Where a block does more than go on, it is real by that alone.
+        if let Some(ts) = all.iter().map(on).collect::<Option<Vec<u32>>>() {
+            next.insert(b, ts);
+        }
+    }
+    let mut real: BTreeSet<u32> = blocks.keys().copied().collect();
+    loop {
+        let n = real.len();
+        let known = |t: &u32| real.contains(t) || !blocks.contains_key(t) && w.sigs.contains_key(t);
+        let dead = next.iter().filter(|(_, ts)| !ts.iter().any(known));
+        let dead: Vec<u32> = dead.map(|(&b, _)| b).collect();
+        real.retain(|b| !dead.contains(b));
+        if real.len() == n {
+            break;
+        }
+    }
+    let mut parts = BTreeMap::new();
+    for b in real {
+        let (gb, size) = (&blocks[&b], if b & 1 != 0 { 2 } else { 4 });
+        let (mut from, end) = (b & !1, gb.end);
+        for to in exits(w.ctx, gb).iter().map(|e| e.at + size) {
+            if (from + 1..end).contains(&to) {
+                parts.insert(from, to);
+                from = to;
+            }
+        }
+        parts.insert(from, end);
+    }
+    parts
 }
 
 impl Code {
@@ -41,6 +87,7 @@ impl Code {
             words: u.stores.iter().map(word).chain(loads.clone()).collect(),
             loads,
             direct: u.at,
+            parts: parts(w, f.key),
         }
     }
 
@@ -267,6 +314,7 @@ impl Checker<'_> {
         cpu.pc = self.f.key & !1;
         // The state some steps ago: if it comes again, it always will.
         let mut then = None;
+        let mut here = 0..0;
         for n in 0..STEPS {
             let now = Some((cpu.r, cpu.pc, cpu.cpsr, mem.undo.len()));
             if now == then {
@@ -276,6 +324,12 @@ impl Checker<'_> {
                 then = now;
             }
             let at = cpu.pc;
+            if !here.contains(&at)
+                && let Some((&b, &e)) = self.arm.parts.range(..=at).next_back()
+            {
+                here = b..e;
+                t.reached.insert(b);
+            }
             let raw = fetch(&cpu, mem);
             // A BIOS call is answered here, not taken.
             if let Some(n) = swi(&cpu, raw) {

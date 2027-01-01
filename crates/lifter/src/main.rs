@@ -3,7 +3,7 @@
 //! gbaa-read print ROM [NAME..] [--facts DIR] [--values]
 //! gbaa-read near ROM NAME [--facts DIR] [--count N]
 //! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
-//! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N]
+//! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
 //! ```
 //!
 //! `facts` checks a folder of facts files (`docs/facts-file.md`): what in
@@ -19,6 +19,8 @@
 //! would clear most, each with what is read and written through it. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
 //! agrees if a fact its code doesn't show is right (and which), differs, had no run that could be compared, or wasn't converted.
+//! What the runs don't get to isn't checked: it counts the functions with
+//! such code, and `--unreached` lists where.
 //!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
@@ -49,6 +51,7 @@ struct Args {
     count: usize,
     level: Level,
     runs: usize,
+    unreached: bool,
 }
 
 fn args() -> Result<Args, String> {
@@ -65,6 +68,7 @@ fn args() -> Result<Args, String> {
         count: 40,
         level: Level::Tree,
         runs: 40,
+        unreached: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(w) = it.next() {
@@ -74,6 +78,7 @@ fn args() -> Result<Args, String> {
             "--facts" => a.facts = Some(next()?.into()),
             "--names" => a.names = next()?.into(),
             "--values" => a.values = true,
+            "--unreached" => a.unreached = true,
             "--count" => a.count = number(next()?)?,
             "--runs" => a.runs = number(next()?)?,
             "--level" => {
@@ -222,20 +227,43 @@ fn stuck(g: &Game, ks: &[u32], count: usize) {
 
 fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     let mut n = [0; 5];
+    let mut partly = 0;
     let rs = all(g, ks, a.level, a.runs, &Mem::new(g.rom));
     for (k, s) in rs {
-        let (i, say) = match s {
-            Said::Agrees(_) => (0, String::new()),
-            Said::Differs(d) => (1, format!("differs: {d}")),
-            Said::NoRun(w) => (2, format!("no run compared: {w}")),
-            Said::NotConverted(w) => (3, format!("not converted: {w}")),
-            Said::AgreesIf(t) => (4, format!("agrees if {}", t.join(" and "))),
+        let (i, say, v) = match s {
+            Said::Agrees(v) => (0, "agrees".to_string(), Some(v)),
+            Said::Differs(d) => (1, format!("differs: {d}"), None),
+            Said::NoRun(w) => (2, format!("no run compared: {w}"), None),
+            Said::NotConverted(w) => (3, format!("not converted: {w}"), None),
+            Said::AgreesIf(v) => {
+                let say = format!("agrees if {}", v.trusts.join(" and "));
+                (4, say, Some(v))
+            }
         };
         n[i] += 1;
-        if i > 0 {
-            println!("{:#010x} {}: {say}", k & !1, name(g, k));
+        let v = v.filter(|v| !v.unreached.is_empty());
+        partly += v.is_some() as usize;
+        let missed = v.filter(|_| a.unreached).map(|v| {
+            let at: Vec<String> = v.unreached.iter().map(|b| format!("{b:#010x}")).collect();
+            let (n, of) = (at.len(), v.stretches);
+            format!(
+                "; no run reached {n} of its {of} stretches of code: {}",
+                at.join(" ")
+            )
+        });
+        if i > 0 || missed.is_some() {
+            let missed = missed.unwrap_or_default();
+            println!("{:#010x} {}: {say}{missed}", k & !1, name(g, k));
         }
     }
+    println!(
+        "{partly} of those that agree have code no compared run reached{}",
+        if a.unreached || partly == 0 {
+            ""
+        } else {
+            " (--unreached lists it)"
+        }
+    );
     println!(
         "{} functions: {} agree, {} agree if a fact is right, {} differ, {} had no run to compare, {} not converted",
         ks.len(),

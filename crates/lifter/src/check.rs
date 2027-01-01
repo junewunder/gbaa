@@ -18,7 +18,8 @@
 //! On trust:
 //!
 //! - the decoded blocks, which both sides run, and the interpreter;
-//! - that the runs reach what matters: a path no input takes isn't checked;
+//! - that the runs reach what matters: a path no input takes isn't checked
+//!   ([`Verdict::unreached`] has the code none was in);
 //! - which argument registers a call through a pointer passes. What is on
 //!   the stack for it is seen, but a register may hold a leftover;
 //! - what the summaries say of functions that weren't converted;
@@ -229,6 +230,8 @@ pub struct Trace {
     pub gave: Vec<Gave>,
     /// What nothing had set at the end, of the ARM code's run.
     pub loose: Loose,
+    /// The stretches of code that run was in.
+    pub reached: BTreeSet<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -403,6 +406,7 @@ impl<'a> Checker<'a> {
             from: mem.undo.len(),
             gave: vec![],
             loose: Loose::default(),
+            reached: BTreeSet::new(),
         }
     }
 
@@ -793,6 +797,10 @@ pub struct Verdict {
     pub wrong: Option<String>,
     /// What has to be right for it to agree, where the code doesn't show it.
     pub trusts: Vec<String>,
+    /// How many stretches of code its branches make of the function, and
+    /// those no run that was compared was in: of them it says nothing.
+    pub stretches: usize,
+    pub unreached: BTreeSet<u32>,
 }
 
 impl Checker<'_> {
@@ -953,7 +961,11 @@ fn compare(
     side: Side,
 ) -> Verdict {
     let mut c = Checker::new(w, f, trust, Some(base));
-    let mut v = Verdict::default();
+    let mut v = Verdict {
+        stretches: c.arm.parts.len(),
+        unreached: c.arm.parts.keys().copied().collect(),
+        ..Verdict::default()
+    };
     let mut r = Rng(seed ^ f.key as u64);
     let typed = |n: usize| trust.contains(&Trust::Param(f.key & !1, n));
     let me = (f.key, f.sig.params.len());
@@ -998,6 +1010,7 @@ fn compare(
                 v.wrong = Some(format!("run {n} ({how} callees): {d}"));
                 return v;
             }
+            v.unreached.retain(|b| !arm.0.reached.contains(b));
             match arm.1 {
                 Some(_) => v.runs += 1,
                 None => v.parts += 1,
@@ -1021,7 +1034,7 @@ pub enum Said {
     /// It did what the ARM code did, in every run that could be compared.
     Agrees(Verdict),
     /// So it does if these facts are right, which its code doesn't show.
-    AgreesIf(Vec<String>),
+    AgreesIf(Verdict),
     Differs(String),
     /// No run could be compared, and why not.
     NoRun(String),
@@ -1059,7 +1072,7 @@ pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(
                             why.iter().map(|(w, n)| format!("{w} ({n})")).collect();
                         Said::NoRun(why.join(", "))
                     }
-                    Ok(v) if !v.trusts.is_empty() => Said::AgreesIf(v.trusts),
+                    Ok(v) if !v.trusts.is_empty() => Said::AgreesIf(v),
                     Ok(v) => Said::Agrees(v),
                 };
                 (k, said)

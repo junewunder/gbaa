@@ -227,7 +227,7 @@ fn said(g: &Game, k: u32) -> Said {
 /// It agrees if this is right, and only then.
 fn only_if(g: &Game, k: u32, fact: &str) {
     match said(g, k) {
-        Said::AgreesIf(t) => assert_eq!(t, [fact]),
+        Said::AgreesIf(v) => assert_eq!(v.trusts, [fact]),
         s => panic!("{s:?}"),
     }
 }
@@ -372,7 +372,7 @@ fn a_result_said_not_to_be_is_named() {
         only_if(&g, k[1], &fact);
         match said(&g, k[0]) {
             Said::NotConverted(_) if lost => {}
-            Said::AgreesIf(t) if !lost => assert_eq!(t, [fact]),
+            Said::AgreesIf(v) if !lost => assert_eq!(v.trusts, [fact]),
             s => panic!("{s:?}"),
         }
     }
@@ -458,4 +458,138 @@ fn a_function_that_misses_a_value_says_nothing_of_itself() {
     assert_eq!(ours.params.len(), code.params.len());
     assert!(ours.params.iter().all(|p| p.bits == !0));
     assert!(!g.bits.contains_key(&k[1]));
+}
+
+/// The registers and words as they come back: each function gets two of
+/// this one's words by address.
+#[test]
+fn two_words_passed_by_address_are_both_kept() {
+    // swap: r2 = [r0]; r3 = [r1]; [r0] = r3; [r1] = r2; bx lr
+    let swap = [0x6802, 0x680b, 0x6003, 0x600a, 0x4770];
+    // set: r2 = 1; r3 = 2; [r0] = r2; [r1] = r3; bx lr
+    let set = [0x2201, 0x2302, 0x6002, 0x600b, 0x4770];
+    for (args, to) in [
+        ([0x4668, 0xa901], &swap),
+        ([0xa801, 0x4669], &swap),
+        ([0x4668, 0xa901], &set),
+        ([0xa801, 0x4669], &set),
+    ] {
+        // push {lr}; sub sp, #8; [sp] = r0; [sp, #4] = r1; the addresses;
+        // bl; r0 = [sp]; r1 = [sp, #4]; r0 -= r1; add sp, #8; pop {r1}; bx r1
+        let mut f = code(&[0xb500, 0xb082, 0x9000, 0x9101]);
+        f.extend(code(&args));
+        f.push(Bl(2));
+        f.extend(code(&[0x9800, 0x9901, 0x1a40, 0xb002, 0xbc02, 0x4708]));
+        let (g, k) = cartridge(&[main(), f, code(to)]);
+        agrees(&g, &values(&g, k[1]));
+        fine(&g, k[1]);
+    }
+}
+
+/// A load goes before the call it stands before: what it reads may be what
+/// the callee writes.
+#[test]
+fn a_load_moved_past_a_call_is_caught() {
+    // push {r4, lr}; r4 = [r0]; bl; r1 = 0x02000000; [r1] = r4; pop {r4};
+    // pop {r0}; bx r0
+    let mut f = vec![H(0xb510), H(0x6804), Bl(2)];
+    f.extend(code(&[0x2102, 0x0609, 0x600c, 0xbc10, 0xbc01, 0x4700]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4770])]);
+    let mut f = values(&g, k[1]);
+    agrees(&g, &f);
+    let b = f.blocks.iter_mut().find(|b| b.effs.len() == 3).unwrap();
+    b.effs.swap(0, 1);
+    let v = check(&g, &f, &mut Mem::new(g.rom), 12, 1, &mut |c, m, i| {
+        c.values(m, i)
+    });
+    assert!(v.wrong.is_some(), "{v:?}");
+}
+
+/// After a call that doesn't come back there is padding, not code.
+#[test]
+fn what_follows_a_call_that_never_returns_is_not_run() {
+    // push {lr}; cmp r0, #0; beq on; bl stop; 0; .word; on: r0 = the word;
+    // pop {r1}; bx r1
+    let mut f = code(&[0xb500, 0x2800, 0xd004]);
+    f.push(Bl(2));
+    f.extend(code(&[
+        0, 0x1234, 0x0300, 0x4801, 0xbc02, 0x4708, 0, 0x5678, 0,
+    ]));
+    let (g, k) = cartridge(&[main(), f, code(&[0xe7fe])]);
+    agrees(&g, &values(&g, k[1]));
+    fine(&g, k[1]);
+}
+
+/// What only a jump hands back, and a second result read alone.
+#[test]
+fn a_result_is_given_through_a_jump_and_in_r1() {
+    // push {lr}; bl last; r0 = 1; bl jump; pop {r1}; bx r1
+    let f = vec![H(0xb500), Bl(3), H(0x2001), Bl(2), H(0xbc02), H(0x4708)];
+    // jump: b last. last: r0 += 1; bx lr
+    let last = code(&[0x1c40, 0x4770]);
+    let (g, k) = cartridge(&[main(), f, code(&[0xe000]), last]);
+    for &k in &k[1..] {
+        agrees(&g, &values(&g, k));
+    }
+    // push {lr}; bl two; r0 = r1; pop {r1}; bx r1
+    let f = vec![H(0xb500), Bl(2), H(0x1c08), H(0xbc02), H(0x4708)];
+    // two: r1 = r0 + 1; r0 = 0; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x1c41, 0x2000, 0x4770])]);
+    for &k in &k[1..] {
+        agrees(&g, &values(&g, k));
+    }
+}
+
+/// A register its callee's summary has it read and its code makes nothing
+/// of needn't be passed.
+#[test]
+fn an_argument_a_callee_only_seems_to_read_is_not_asked_for() {
+    // push {lr}; bl; pop {r1}; bx r1
+    let f = vec![H(0xb500), Bl(2), H(0xbc02), H(0x4708)];
+    // bx pc; nop; cmp r0, #0; strne r0, [r1]; movne r3, #1; moveq r3, #2;
+    // add r0, r0, r3; bx lr
+    let arm = |last: u32| {
+        let arm = [
+            0xe350_0000u32,
+            0x1581_0000,
+            0x13a0_3001,
+            0x03a0_3002,
+            last,
+            0xe12f_ff1e,
+        ];
+        let mut c = code(&[0x4778, 0x46c0]);
+        c.extend(arm.iter().flat_map(|&w| [H(w as u16), H((w >> 16) as u16)]));
+        c
+    };
+    let two = |k: &[u32]| format!("[function.0x{:08x}]\ntakes = {{ is = 2, {SURE}\n", k[1]);
+    let (g, k) = told(&[main(), f, arm(0xe080_0003)], two);
+    let f = values(&g, k[1]);
+    let c = Checker::new(&g, &f, &BTreeSet::new(), None);
+    assert_eq!(c.short.values().collect::<Vec<_>>(), [&2]);
+    fine(&g, k[1]);
+}
+
+/// A call through a pointer takes nothing past a register nobody set.
+#[test]
+fn a_pointer_call_ends_at_a_register_nothing_set() {
+    // push {r4, lr}; r4 = r0; bl g; r3 = [r4]; r0 = r4; bl (bx r3);
+    // pop {r4}; pop {r0}; bx r0
+    let mut f = vec![H(0xb510), H(0x1c04), Bl(2), H(0x6823), H(0x1c20), Bl(3)];
+    f.extend(code(&[0xbc10, 0xbc01, 0x4700]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4770]), code(&[0x4718])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    assert_eq!(by_pointer(&f).map(|c| c.1).collect::<Vec<_>>(), [1]);
+}
+
+/// What no input gets to is said.
+#[test]
+fn code_no_run_reached_is_listed() {
+    // r0 *= r0; r2 = 3; r0 &= r2; cmp r0, #3; bne on; [r1] = r0; on: bx lr.
+    // No square is 3 more than a multiple of 4.
+    let f = code(&[0x4340, 0x2203, 0x4010, 0x2803, 0xd100, 0x6008, 0x4770]);
+    let (g, k) = cartridge(&[main(), f]);
+    let v = agrees(&g, &values(&g, k[1]));
+    assert_eq!(v.stretches, 3);
+    assert_eq!(v.unreached, BTreeSet::from([k[1] - 1 + 10]));
 }
