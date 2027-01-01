@@ -134,6 +134,9 @@ pub enum Trust {
     Param(Func, usize),
     /// So is a result, or there is none.
     Returns(Func),
+    /// It gives nothing, though its code leaves something in r0 and not
+    /// everyone who calls it is known.
+    Nothing(Func),
     /// It takes no more than this.
     Takes(Func),
     /// Nor does the call through a pointer here.
@@ -159,6 +162,7 @@ impl Trust {
         match self {
             Trust::Param(k, n) => is(Spot::Param(k, n)),
             Trust::Returns(k) => is(Spot::Returns(k)),
+            Trust::Nothing(k) => format!("function 0x{k:08x} returns nothing"),
             Trust::Takes(k) => {
                 let n = [k, k | 1].iter().find_map(|k| w.sigs.get(k));
                 let n = n.map_or(0, |s| s.params.len());
@@ -191,6 +195,9 @@ impl Trust {
             let t = w.returns(k).filter(|_| written(&Spot::Returns(a)));
             if t.is_some_and(|t| t.is_void() || bits_of(t) != !0) {
                 out.insert(Trust::Returns(a));
+            }
+            if k == f.key && sig.ret == 0 && !t.is_some_and(Type::is_void) {
+                out.insert(Trust::Nothing(a));
             }
             if sig.given {
                 out.insert(Trust::Takes(a));
@@ -327,7 +334,10 @@ impl<'a> Checker<'a> {
     fn new(w: &'a Game, f: &'a Fun, trust: &BTreeSet<Trust>, from: Option<&Mem>) -> Checker<'a> {
         let at = |o: i32| SP.wrapping_add_signed(o);
         let code = w.code.get(&f.key).map_or(0, |s| s.ret);
-        let void = trust.contains(&Trust::Returns(f.key & !1)) && f.sig.ret == 0;
+        let void = f.sig.ret == 0
+            && (w.unread(f.key)
+                || trust.contains(&Trust::Returns(f.key & !1))
+                || trust.contains(&Trust::Nothing(f.key & !1)));
         let callees: BTreeMap<u32, Callee> = named(f)
             .filter_map(|k| Some((k, Callee::of(w, k, trust, from)?)))
             .collect();

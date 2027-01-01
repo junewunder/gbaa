@@ -406,11 +406,11 @@ impl Checker<'_> {
             for k in [1, 2, 3, 12] {
                 cpu.r[k] = r.word();
             }
-            // A result nobody gives is junk too, but what a real callee
-            // leaves shows a wrong idea of it.
+            // What the code of a callee leaves in r0 is there to read, though
+            // we say it gives nothing; if it leaves nothing, that is junk.
             // Through a pointer, one word is what the levels take.
             let gives = self.callee(to).map_or(1, |c| c.ret);
-            cpu.r[0] = if gives > 0 || i.real { x } else { r.word() };
+            cpu.r[0] = if gives > 0 { x } else { r.word() };
             if gives == 2 {
                 cpu.r[1] = y;
             }

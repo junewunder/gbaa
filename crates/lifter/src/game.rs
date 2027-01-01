@@ -6,14 +6,15 @@ use crate::facts::{By, Facts, Said, Spot, Thing, Type, file::Doc, file::read_typ
 use crate::inputs::Rng;
 use crate::mem::Mem;
 use crate::proto::Proto;
-use crate::value::{Bin, Fun, Op, Par, Sig, To, V, W};
+use crate::value::{Bin, Fun, Op, Par, Sig, Term, To, V, W};
 use analysis::discovery::Discovery;
-use codegen::func::{Ctx, Func, Plan, build_func, exits};
+use armv4t::decode::{Instr, Reg};
+use codegen::func::{Ctx, Func, GBlock, Plan, build_func, exits};
 use codegen::names::{Kind, SourceMap, files_for, sha1_hex};
 use codegen::saves::{Summaries, Summary, summarize};
 use codegen::types::Ty;
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 pub struct Game {
@@ -31,6 +32,11 @@ pub struct Game {
     /// The same by what its code and its callers' show, no word of anyone
     /// else's in it, nor of the values': what the check holds `sigs` to.
     pub code: BTreeMap<u32, Sig>,
+    /// The functions called by name.
+    pub called: BTreeSet<u32>,
+    /// Those whose address is somewhere in the cartridge, at any byte:
+    /// scripts pack theirs.
+    pub held: BTreeSet<u32>,
     /// The functions that divide, and how.
     pub divides: BTreeMap<u32, Bin>,
     /// The bits a function's result can have, where not all.
@@ -57,23 +63,130 @@ fn division(name: &str) -> Option<Bin> {
     })
 }
 
-/// How many words a function gives back, by its code and its callers'. A
-/// remainder may be all that anyone reads of two: then some instruction
-/// does, or r1 is only what was left there.
-fn words(s: &Summary) -> u8 {
-    let first = (s.results as u8 | s.lr_left) & 1;
-    if s.lr_left & 1 != 0 {
+/// How a function goes back to its caller, where that shows whether it gives
+/// anything: agbcc and GCC pop the return address into r0 if r0 is free, and
+/// into another register if there is a result in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Out {
+    /// Over r0, every time.
+    OverR0,
+    /// Past it, some time.
+    PastR0,
+    /// It doesn't show: by `bx lr`, say.
+    Unsaid,
+}
+
+impl Out {
+    fn of(f: &Func) -> Out {
+        let way = |b: &GBlock| match b.insns[..] {
+            [
+                ..,
+                (
+                    _,
+                    Instr::Block {
+                        load: true,
+                        rn: Reg::Sp,
+                        regs,
+                        ..
+                    },
+                ),
+                (_, Instr::Bx { rm, .. }),
+            ] if regs == 1 << rm as u16 => Some(if rm == Reg::R0 {
+                Out::OverR0
+            } else {
+                Out::PastR0
+            }),
+            [.., (_, Instr::Bx { rm: Reg::Lr, .. })] => Some(Out::Unsaid),
+            _ => None,
+        };
+        let all: Vec<Out> = f.blocks.values().filter_map(way).collect();
+        if all.contains(&Out::PastR0) {
+            Out::PastR0
+        } else if !all.is_empty() && all.iter().all(|o| *o == Out::OverR0) {
+            Out::OverR0
+        } else {
+            Out::Unsaid
+        }
+    }
+}
+
+/// How many words a function can give back, by its code: those it leaves in
+/// r0 and, if somebody reads it, r1.
+fn leaves(s: &Summary, out: Out) -> u8 {
+    let read = s.results as u8 & 1;
+    if s.lr_left & 1 != 0 || out == Out::OverR0 {
         0
-    } else if s.results & s.defines() & 2 != 0 && (first != 0 || s.read_by.contains_key(&1)) {
+    } else if s.results & s.defines() & 2 != 0 && (read != 0 || s.read_by.contains_key(&1)) {
+        // A remainder may be all that anyone reads of two: then some
+        // instruction does, or r1 is only what was left there.
         2
     } else {
-        first
+        read | s.exit[0].def as u8
     }
+}
+
+/// Whether r0 only ever holds, where `f` returns, what it had there for a use
+/// of its own: an address it stored to, a number it compared.
+fn scratch(f: &Fun) -> bool {
+    let live = f.live();
+    let mut used = BTreeSet::new();
+    for (v, op) in f.ops.iter().enumerate() {
+        match op {
+            Op::Phi(_) | Op::Copy(_) => {}
+            // It only hands them on.
+            Op::Sel(c, ..) if live[v] => used.extend([*c]),
+            _ if live[v] => used.extend(op.uses()),
+            _ => {}
+        }
+    }
+    let mut todo = vec![];
+    for b in f.live_blocks() {
+        match &f.blocks[b].term {
+            Term::Leave(_, regs) => todo.push(regs[0]),
+            t => used.extend(t.uses()),
+        }
+    }
+    // What is used is what it was handed on from.
+    let mut on: Vec<V> = used.iter().copied().collect();
+    while let Some(v) = on.pop() {
+        let from = match &f.ops[v] {
+            Op::Phi(a) => a.iter().map(|x| x.1).collect(),
+            Op::Copy(a) => vec![*a],
+            Op::Sel(_, a, b) => vec![*a, *b],
+            _ => continue,
+        };
+        on.extend(from.into_iter().filter(|&v| used.insert(v)));
+    }
+    let consts: BTreeSet<u32> = used.iter().filter_map(|&v| f.konst(v)).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(v) = todo.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        match &f.ops[v] {
+            Op::Phi(a) => todo.extend(a.iter().map(|x| x.1)),
+            Op::Copy(a) => todo.push(*a),
+            Op::Sel(_, a, b) => todo.extend([*a, *b]),
+            Op::Const(c) if consts.contains(c) => {}
+            _ if used.contains(&v) => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Whether `v` can be the address of something in RAM or ROM.
 pub fn pointer(v: u32) -> bool {
     (0x0200_0000..0x0a00_0000).contains(&v)
+}
+
+fn held(rom: &[u8], blocks: &BTreeMap<u32, Func>) -> BTreeSet<u32> {
+    let keys: HashSet<u32> = blocks.keys().copied().collect();
+    let words = rom.par_windows(4);
+    words
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+        .filter(|&w| w >> 24 == 8 && keys.contains(&w))
+        .collect()
 }
 
 fn leak<T>(x: T) -> &'static T {
@@ -122,6 +235,10 @@ impl Game {
             facts,
             sigs: BTreeMap::new(),
             code: BTreeMap::new(),
+            called: (sums.by_entry.values())
+                .flat_map(|s| s.callees.iter().copied())
+                .collect(),
+            held: held(rom, blocks),
             divides: BTreeMap::new(),
             bits: BTreeMap::new(),
             values: BTreeMap::new(),
@@ -135,6 +252,7 @@ impl Game {
             g.sigs.insert(k, s);
             g.code.insert(k, g.code_sign(k));
         }
+        g.no_scratch();
         g.hand_back();
         g.stack_params();
         g.divides = g.dividers();
@@ -232,12 +350,12 @@ impl Game {
         let given = takes.is_some() || proto.is_some();
         let n = takes
             .or(proto.as_ref().map(|p| p.params.len()))
-            .or(sum.map(|s| 8 - (s.params & 15).leading_zeros() as usize))
+            .or(sum.map(|s| 8 - self.reads(k, s).leading_zeros() as usize))
             .unwrap_or(0);
         let ret = match (self.facts.ty(&Spot::Returns(k & !1)), &proto, sum) {
             (_, Some(p), _) => p.ret,
             (Some(t), ..) if t.is_void() => 0,
-            (_, _, Some(s)) => words(s),
+            (_, _, Some(s)) => self.gives(k, s),
             _ => 0,
         };
         Sig {
@@ -267,8 +385,22 @@ impl Game {
                 .collect::<Vec<_>>()
             })
             .collect();
+        // A call whose result is returned, on some path.
+        let returned: Vec<(u32, u32)> = (self.sums.by_entry.iter())
+            .flat_map(|(&k, s)| s.forwards.get(&0).into_iter().flatten().map(move |&t| (k, t)))
+            .filter(|(_, t)| self.code.get(t).is_some_and(|c| c.ret > 0))
+            .collect();
         let mut again = true;
         while std::mem::take(&mut again) {
+            for &(k, t) in &returned {
+                let from = self.sigs[&k].ret;
+                let void = self.facts.settled(&Spot::Returns(t & !1));
+                let t = self.sigs.get_mut(&t).unwrap();
+                if from > 0 && t.ret == 0 && !t.given && !void {
+                    t.ret = 1;
+                    again = true;
+                }
+            }
             for &(k, t) in &jumps {
                 let leaves = self.sums.get(t).map_or(0, |s| s.defines());
                 let nothing = self.facts.settled(&Spot::Returns(t & !1));
@@ -284,9 +416,53 @@ impl Game {
         }
     }
 
+    /// The argument registers `k` makes something of. One that gives back r0
+    /// where a path left it alone gives back its argument.
+    fn reads(&self, k: u32, s: &Summary) -> u8 {
+        let as_it_came = s.exit[0].entry && s.exit[0].def && self.gives(k, s) > 0;
+        s.params & 15 | as_it_came as u8
+    }
+
+    /// How many words `k` gives back, where nobody says.
+    fn gives(&self, k: u32, s: &Summary) -> u8 {
+        let out = Out::of(&self.blocks[&k]);
+        let n = leaves(s, out);
+        if n == 1 && out != Out::PastR0 && self.unread(k) {
+            return 0;
+        }
+        n
+    }
+
+    /// Whether everything that calls `k` calls it by name, and reads no
+    /// result.
+    pub fn unread(&self, k: u32) -> bool {
+        let read = self.sums.get(k).is_none_or(|s| s.results & 1 != 0);
+        // The console starts the game at its first word, and reads nothing.
+        let start = k == 0x0800_0000;
+        start || !read && self.called.contains(&k) && !self.held.contains(&k)
+    }
+
+    /// Takes back the results that only show in what is left in r0, and are
+    /// only what was there for another use.
+    fn no_scratch(&mut self) {
+        let shown = |k: u32| {
+            let read = self.sums.get(k).is_none_or(|s| s.results & 1 != 0);
+            read || Out::of(&self.blocks[&k]) == Out::PastR0
+        };
+        let none: Vec<u32> = (self.sigs.par_iter())
+            .filter(|(k, s)| s.ret == 1 && !s.given && !shown(**k))
+            .filter(|(k, _)| !self.facts.settled(&Spot::Returns(**k & !1)))
+            .filter(|(k, _)| crate::build::build(self, **k).is_ok_and(|f| scratch(&f)))
+            .map(|(k, _)| *k)
+            .collect();
+        for k in none {
+            self.sigs.get_mut(&k).unwrap().ret = 0;
+        }
+    }
+
     fn code_sign(&self, k: u32) -> Sig {
         let sum = self.sums.get(k);
-        let params = sum.map_or(0, |s| s.params & 15);
+        let params = sum.map_or(0, |s| self.reads(k, s));
         let par = |i: u32| Par {
             name: format!("a{i}"),
             bits: if params >> i & 1 != 0 { !0 } else { 0 },
@@ -294,7 +470,7 @@ impl Game {
         Sig {
             name: format!("f_{:08x}", k & !1),
             params: (0..8 - params.leading_zeros()).map(par).collect(),
-            ret: sum.map_or(0, words),
+            ret: sum.map_or(0, |s| leaves(s, Out::of(&self.blocks[&k]))),
             given: false,
         }
     }

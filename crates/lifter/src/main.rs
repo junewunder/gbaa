@@ -31,6 +31,7 @@ use lifter::game::Game;
 use lifter::lift::values;
 use lifter::{
     book::{Book, Page},
+    faults,
     mem::Mem,
     stuck,
 };
@@ -276,6 +277,19 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     n[1] == 0
 }
 
+/// How many faults of each kind the check lets pass.
+fn faults(g: &Game, ks: &[u32], a: &Args) {
+    let rs = faults::all(g, ks, a.count, a.runs, &Mem::new(g.rom));
+    for (f, k, _) in rs.iter().filter(|r| r.2) {
+        println!("{:#010x} {}: {} passes", k & !1, name(g, *k), f.name());
+    }
+    for f in faults::ALL {
+        let of: Vec<bool> = rs.iter().filter(|r| r.0 == f).map(|r| r.2).collect();
+        let pass = of.iter().filter(|p| **p).count();
+        println!("{pass:4} of {:4} pass: {}", of.len(), f.name());
+    }
+}
+
 fn run() -> Result<bool, String> {
     let a = args()?;
     let [what, rom, rest @ ..] = &a.words[..] else {
@@ -327,6 +341,10 @@ fn run() -> Result<bool, String> {
             true
         }
         ("check", _) => check(&g, &every(), &a),
+        ("faults", _) => {
+            faults(&g, &every(), &a);
+            true
+        }
         _ => return Err(USAGE.into()),
     })
 }

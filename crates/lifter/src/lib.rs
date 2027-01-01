@@ -36,6 +36,7 @@ pub mod build;
 pub mod check;
 pub mod expr;
 pub mod facts;
+pub mod faults;
 pub mod frame;
 pub mod game;
 pub mod infer;

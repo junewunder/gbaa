@@ -8,6 +8,8 @@ enum I {
     H(u16),
     /// A call of the function so many on.
     Bl(usize),
+    /// Its address.
+    Word(usize),
 }
 use I::*;
 
@@ -39,6 +41,7 @@ fn told(fs: &[Vec<I>], facts: impl Fn(&[u32]) -> String) -> (Game, Vec<u32>) {
         for i in f {
             match i {
                 H(h) => rom.extend(h.to_le_bytes()),
+                Word(n) => rom.extend((0x0800_0001 + at[*n]).to_le_bytes()),
                 Bl(n) => {
                     let d = at[*n].wrapping_sub(rom.len() as u32 + 4);
                     rom.extend((0xf000 | (d >> 12 & 0x7ff) as u16).to_le_bytes());
@@ -308,6 +311,7 @@ fn a_size_that_loses_a_store_is_refused_and_listed() {
             .map(|i| match i {
                 H(h) => H(*h),
                 Bl(n) => Bl(*n),
+                Word(n) => Word(*n),
             })
             .collect();
         told(&fs, |at| format!("[function.0x{:08x}]\n{t}", at[1]))
@@ -592,4 +596,41 @@ fn code_no_run_reached_is_listed() {
     let v = agrees(&g, &values(&g, k[1]));
     assert_eq!(v.stretches, 3);
     assert_eq!(v.unreached, BTreeSet::from([k[1] - 1 + 10]));
+}
+
+/// What a function leaves in r0 is its result unless every caller is known
+/// and none reads it, or its way out shows there is none.
+#[test]
+fn a_result_only_a_pointers_caller_can_read_is_kept() {
+    // push {lr}; ldr r3, =f; r0 = 1; bl (bx r3); b .; f's address
+    let main = || {
+        let mut m = code(&[0xb500, 0x4b02, 0x2001]);
+        m.extend([Bl(2), H(0xe7fe), Word(1)]);
+        m
+    };
+    // r0 += 5; bx lr
+    let (g, k) = cartridge(&[main(), code(&[0x3005, 0x4770]), code(&[0x4718])]);
+    let f = values(&g, k[1]);
+    assert_eq!((f.sig.params.len(), f.sig.ret), (1, 1));
+    agrees(&g, &f);
+    let mut cut = f.clone();
+    cut.sig.ret = 0;
+    for b in &mut cut.blocks {
+        if let Term::Ret(v) = &mut b.term {
+            v.clear();
+        }
+    }
+    caught(&g, &cut, "returns nothing");
+    let main_to = |n| vec![H(0xb500), Bl(n), H(0xe7fe)];
+    // The same called by name, and nobody reads it: nothing.
+    let (g, k) = cartridge(&[main_to(1), code(&[0x3005, 0x4770])]);
+    assert_eq!(values(&g, k[1]).sig.ret, 0);
+    fine(&g, k[1]);
+    // push {lr}; r0 += 5; pop {rN}; bx rN: over the result, or past it.
+    for (r, ret) in [(0, 0), (1, 1)] {
+        let out = [0xb500, 0x3005, 0xbc00 | 1 << r, 0x4700 | r << 3];
+        let (g, k) = cartridge(&[main_to(1), code(&out)]);
+        assert_eq!(values(&g, k[1]).sig.ret, ret);
+        fine(&g, k[1]);
+    }
 }
