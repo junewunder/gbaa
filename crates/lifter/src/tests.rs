@@ -1471,6 +1471,82 @@ fn what_a_call_left_is_followed() {
     assert!(!staying(&copies, &[d, d], "")[1]);
 }
 
+/// So is an argument that goes on into RAM, or that is passed by one that isn't
+/// converted; and two words of a result, whatever is said of the arguments.
+#[test]
+fn what_a_call_left_is_followed_where_code_ends() {
+    let d = 0x0300_0100;
+    let ([a, b], [c, e]) = (bl(1, 6), bl(3, 8));
+    let ram = [
+        0xb500, a, b, c, e, 0xbd00, // push {lr}; bl first; bl goes_on; pop {pc}
+        0x680b, 0x4770, // first: ldr r3, [r1]; bx lr
+        0x4a01, 0x4710, 0x46c0, 0x46c0, // goes_on: ldr r2, =d; bx r2
+    ];
+    assert!(staying(&ram, &[d, d], "")[1]);
+    // A branch past every value there is goes nowhere.
+    let tree = [
+        0xb500, a, b, c, e, 0xbd00, // push {lr}; bl first; bl tests; pop {pc}
+        0x680b, 0x4770, // first: ldr r3, [r1]; bx lr
+        0x7800, 0x2801, 0xd005, // tests: ldrb r0, [r0]; cmp r0, #1; beq out
+        0x2801, 0xdc03, 0x2800, 0xd001, // cmp r0, #1; bgt out; cmp r0, #0; beq out
+        0xe001, 0x46c0, // b on; nop
+        0x4770, 0x46c0, // out: bx lr; nop
+        0x4770, // on: bx lr
+    ];
+    assert!(!staying(&tree, &[], "")[1]);
+    // An inline division keeps the caller from being converted.
+    let ([a, b], [c, e]) = (bl(1, 8), bl(3, 12));
+    let divides = [
+        0xb500, a, b, c, e, // push {lr}; bl first; bl uses
+        0x2103, 0xdf06, 0xbd00, // movs r1, #3; swi 6; pop {pc}
+        0x2205, 0x600a, 0x4770, 0x46c0, // first: movs r2, #5; str r2, [r1]; bx lr
+        0x6002, 0x4770, // uses: str r2, [r0]; bx lr
+    ];
+    assert!(staying(&divides, &[], "")[1]);
+    // Two words that are looked at too, to a call by a pointer.
+    let ([a, b], [c, e]) = (bl(1, 10), bl(5, 14));
+    let two = [
+        0xb500, a, b, // push {lr}; bl makes
+        0x4a05, 0x6812, c, e, 0xbd00, 0x46c0, 0x46c0, // ldr r2, =d; ldr r2, [r2]; bl stub
+        0x6801, 0x6041, 0x1c48, 0x4770, // makes: ldr r1, [r0]; str r1, [r0, #4]; ..
+        0x4710, 0x46c0, // stub: bx r2
+    ];
+    let says = |what: &str| format!("[function.0x{:08x}]\n{what}, by = \"person\" }}\n", AT + 20);
+    for (what, stays) in [
+        ("takes = { is = 1", true),
+        ("returns = { is = \"u32\"", false),
+    ] {
+        assert_eq!(staying(&two, &[d, d], &says(what))[1], stays, "{what}");
+    }
+}
+
+/// What a call by a pointer may change: all, where one it may be to isn't
+/// known; and a BIOS call, what it works with.
+#[test]
+fn what_is_changed_is_all_that_may_be() {
+    let arm = [
+        0xe92d_4010, // push {r4, lr}
+        0xe59f_4020, // ldr r4, =a
+        0xe350_0000, // cmp r0, #0
+        0x059f_401c, // ldreq r4, =0x03000100
+        0xeb00_0001, // bl stub
+        0xe8bd_4010, // pop {r4, lr}
+        0xe12f_ff1e, // bx lr
+        0xe12f_ff14, // stub: bx r4
+        0xe1a0_0000, // nop
+        0xe280_0001, // a: add r0, r0, #1
+        0xe12f_ff1e, // bx lr
+        AT + 4 + 9 * 4,
+        0x0300_0100,
+        0xe1a0_0000, // nop
+    ];
+    let more = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 12;
+    let either = crate::left::changed(&game(&[0x4778, 0x46c0], &arm, ""));
+    assert_eq!(either[&(AT + 4)] & more, more);
+    let copies = crate::left::changed(&game(&[0xdf0b, 0x4770], &[], "")); // swi 0x0b; bx lr
+    assert_eq!(copies[&(AT + 1)] & more, 0b1110);
+}
+
 /// A register that a function leaves alone is there after it: its caller may
 /// have put it there.
 #[test]

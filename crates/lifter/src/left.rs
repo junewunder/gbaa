@@ -24,6 +24,7 @@
 use crate::build::Swi;
 use crate::game::Game;
 use analysis::ir::{Inst, Op};
+use analysis::program::ROM_BASE;
 use armv4t::decode::{Cond, Instr, Reg};
 use armv4t::idle::regs;
 use codegen::func::{Func, GBlock, Plan, exits};
@@ -76,15 +77,20 @@ struct End {
 
 fn ends(g: &Game, f: &Func, gb: &GBlock) -> Vec<End> {
     let insts = &gb.block.insts;
+    // A branch to code that nobody read: discovery proved it never taken.
+    let never = |t: u32, at: u32| {
+        let read = f.blocks.contains_key(&t) || g.blocks.contains_key(&t);
+        let branch =
+            |i: &(u32, Instr)| i.0 == at && matches!(i.1, Instr::Branch { link: false, .. });
+        !read && t >= ROM_BASE && gb.insns.iter().any(branch)
+    };
     let way = |e: &codegen::func::ExitInfo| match (e.plan, e.ret) {
         (Plan::Call { target, ret }, _) => Way::Call(vec![target], false, ret),
         (Plan::CallVia { reg, ret, .. }, _) => {
-            let (to, all) = addresses(&insts[..e.index], reg);
-            let to: Vec<u32> = to
-                .into_iter()
-                .filter(|t| g.blocks.contains_key(t))
-                .collect();
-            let all = all && !to.is_empty();
+            let (mut to, all) = addresses(&insts[..e.index], reg);
+            let found = to.len();
+            to.retain(|t| g.blocks.contains_key(t));
+            let all = all && found > 0 && to.len() == found;
             Way::Call(to, !all, ret)
         }
         (Plan::Dynamic { target, .. }, Some(ret)) => {
@@ -96,7 +102,10 @@ fn ends(g: &Game, f: &Func, gb: &GBlock) -> Vec<End> {
                 target: Some(t), ..
             },
             _,
-        ) => Way::On(vec![t]),
+        ) => match never(t, e.at) {
+            true => Way::Nowhere,
+            false => Way::On(vec![t]),
+        },
         (Plan::Dynamic { .. }, None) => match g.ctx.table_targets(e.at, e.thumb) {
             Some(all) => Way::On(all),
             None if returns(g, f, gb, e.at) => Way::Return,
@@ -172,13 +181,24 @@ pub fn callees(g: &Game) -> BTreeMap<u32, BTreeSet<u32>> {
     g.blocks.iter().map(of).collect()
 }
 
-/// What a BIOS call leaves besides its result: its division's rest, and the
-/// quotient without a sign.
+/// What a BIOS call leaves to be read besides its result: its division's
+/// rest, and the quotient without a sign.
 fn divided(n: u8) -> Regs {
     if matches!(n, 6 | 7) {
         1 << 1 | 1 << 3
     } else {
         0
+    }
+}
+
+/// What a BIOS call may leave changed of r1-r3: its copies and what unpacks
+/// use them to work with.
+fn clobbers(n: u8) -> Regs {
+    match n {
+        0x06 | 0x07 | 0x0b | 0x0c | 0x0e..=0x18 => 1 << 1 | 1 << 2 | 1 << 3,
+        0x05 => 1 << 1,
+        0x0a => 1 << 1 | 1 << 3,
+        _ => 0,
     }
 }
 
@@ -274,9 +294,9 @@ fn sets(g: &Game, f: &Func) -> Own {
             for (at, i) in gb.insns.iter().rev() {
                 for e in ends.iter().rev().filter(|e| e.at == *at) {
                     if let Way::Bios(n, next) = e.way {
-                        let sets = (divided(n) | 1) & back.on(next);
-                        set |= sets;
-                        meant |= sets & !read.on(next);
+                        let then = back.on(next);
+                        set |= (clobbers(n) | 1) & then;
+                        meant |= (divided(n) | 1) & then & !read.on(next);
                     }
                     let or = |x: Regs| if e.may { x } else { 0 };
                     now = back.before(&e.way) | or(now);
@@ -316,8 +336,10 @@ struct Reads {
     guess: Regs,
     /// As an argument of any other.
     args: Regs,
-    /// Where it goes on in what isn't known.
+    /// Where it goes on in what isn't known, or calls it.
     blind: Regs,
+    /// The same, but not of what it calls.
+    on: Regs,
 }
 
 /// What a function reads of r1-r3 and r12 as they come to it.
@@ -332,6 +354,18 @@ struct Takes {
     args: Regs,
 }
 
+/// What of r1-r3 and r12 is still as it came where a function goes on in code
+/// that isn't followed, as in RAM.
+fn goes_on(g: &Game, k: u32) -> Regs {
+    let reads = Reads {
+        on: MORE,
+        ..Reads::default()
+    };
+    let nobody = BTreeMap::new();
+    let walk = Walk::new(g, &g.blocks[&k], &nobody, reads, 0).run();
+    walk.live.get(&k).copied().unwrap_or(0)
+}
+
 /// Those of each function.
 fn takes(g: &Game) -> BTreeMap<u32, Takes> {
     let one = |&k: &u32| {
@@ -340,7 +374,12 @@ fn takes(g: &Game) -> BTreeMap<u32, Takes> {
             let args = all
                 .filter(|(_, p)| p.read())
                 .fold(0, |n, (i, _)| n | 1 << i);
-            let guess = if by_hand(g, k) { MORE } else { 0 };
+            let stopped = g.sums.get(k).is_none_or(|s| s.stopped);
+            let guess = match by_hand(g, k) {
+                true => MORE,
+                false if stopped => goes_on(g, k),
+                false => 0,
+            };
             let hand = 0;
             return (k, Takes { hand, guess, args });
         };
@@ -363,7 +402,8 @@ fn takes(g: &Game) -> BTreeMap<u32, Takes> {
             from.entry(t).or_default().insert(k);
         });
     }
-    let mut new: BTreeSet<u32> = out.keys().copied().filter(|&k| by_hand(g, k)).collect();
+    let first = |(k, t): (&u32, &Takes)| (by_hand(g, *k) || t.guess != 0).then_some(*k);
+    let mut new: BTreeSet<u32> = out.iter().filter_map(first).collect();
     while !new.is_empty() {
         let all: BTreeSet<u32> = (new.iter().filter_map(|t| from.get(t)).flatten())
             .copied()
@@ -495,7 +535,7 @@ impl<'a> Walk<'a> {
             Way::Return => self.after,
             Way::Away => {
                 self.unknown |= self.after;
-                self.after | self.reads.blind
+                self.after | self.reads.blind | self.reads.on
             }
             Way::Nowhere => 0,
         }
@@ -507,7 +547,8 @@ impl<'a> Walk<'a> {
             return self.live.get(&t).copied().unwrap_or(0);
         }
         *self.left.entry(t).or_default() |= self.after;
-        self.takes(t)
+        let known = self.g.blocks.contains_key(&t);
+        self.takes(t) | if known { 0 } else { self.reads.on }
     }
 
     /// From a call on.
@@ -567,7 +608,7 @@ pub fn left(g: &Game) -> Left {
     let (mut reads, mut scratch, mut unknown) = (BTreeSet::new(), BTreeSet::new(), 0);
     for (k, [own, hand, guess, args, blind]) in &each {
         let asked = match args.unknown {
-            _ if !from_c(g, *k) => args.unknown & MORE,
+            _ if by_hand(g, *k) => args.unknown & MORE,
             r if r & 0b11 == 0b11 => 0b10,
             _ => 0,
         };
@@ -590,8 +631,10 @@ pub fn left(g: &Game) -> Left {
         }
         for (w, is_args) in [(args, true), (blind, false)] {
             for (&t, &r) in &w.left {
-                // C means two words of one result, or nothing.
-                let sure = match from_c(g, *k) {
+                // C means two words of one result, or nothing. That what
+                // isn't converted is C is good enough for what nobody knows.
+                let c = !by_hand(g, *k) || !is_args && from_c(g, *k);
+                let sure = match c {
                     false => may(t, r & MORE),
                     true => {
                         let pair = r & 0b11 == 0b11 && may_be_two(g, t);
@@ -623,7 +666,7 @@ pub fn left(g: &Game) -> Left {
 
 /// Whether what `t` returns may be two words, for all that is said of it.
 fn may_be_two(g: &Game, t: u32) -> bool {
-    g.sigs.get(&t).is_none_or(|s| !s.given || s.ret > 1)
+    g.words(t).is_none_or(|n| n > 1)
 }
 
 /// What a function reads of what its calls leave: by its own code; by code

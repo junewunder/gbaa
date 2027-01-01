@@ -337,6 +337,17 @@ impl Game {
         Proto::read(&self.map, p)
     }
 
+    /// How many words `k` returns, if a prototype or a given fact says.
+    pub fn words(&self, k: u32) -> Option<u8> {
+        let given = self.facts.settled(&Spot::Returns(k & !1));
+        let said = self.returns(k).filter(|_| given);
+        let fact = said.and_then(|t| match &t.ty {
+            _ if t.is_void() => Some(0),
+            t => Some(self.size(t.as_ref()?).div_ceil(4) as u8),
+        });
+        self.proto(&k).map(|p| p.ret).or(fact)
+    }
+
     /// How `k` is called: as its prototype or a fact says, or else as its
     /// code reads and leaves the registers.
     fn sign(&self, k: u32) -> Sig {
