@@ -3,7 +3,7 @@ use crate::facts::Spot;
 use crate::lift::tests::settled;
 use crate::tree::Prog;
 use crate::value::{Bin, Fun, Op, V};
-use crate::view::View;
+use crate::view::{View, World};
 
 const MAIN: u32 = 0x0800_000d;
 const GET: u32 = 0x0800_0025;
@@ -125,7 +125,7 @@ fn whatever_a_verdict_goes_by_makes_another_key() {
         (
             "a device in a word",
             g(|g| _ = g.devices.words.insert(0x0200_0000, [0x0400_0000].into())),
-            SHELF,
+            NONE,
         ),
         (
             "what is known to be memory",
@@ -193,6 +193,19 @@ fn what_is_said_of_a_type_is_in_the_key() {
     assert_eq!(plain, key(&with(16, "person", "")));
     let big = key(&with(64, "person", ""));
     assert!(plain.0 != big.0 && plain.1 != big.1);
+    // What a field is called is for the reader.
+    let called = |name: &str| {
+        let field = format!(
+            "field.0x4.type = {{ is = \"u32\", by = \"person\" }}\n\
+             field.0x4.name = {{ is = \"{name}\", by = \"person\" }}"
+        );
+        let facts = with(16, "person", &field);
+        let g = settled(&facts);
+        let text = crate::lift::text(&g, &crate::lift::lift(&g, GET).unwrap()).text;
+        assert!(text.contains(name), "{text}");
+        key(&facts)
+    };
+    assert_eq!(called("health"), called("armour"));
     let takes = |by: &str| {
         let sure = if by == "person" {
             ""
@@ -254,18 +267,26 @@ fn a_tree_is_in_its_key() {
 #[test]
 fn a_verdict_is_the_same_alone_and_among_others() {
     let g = settled("");
-    let base = Mem::new(g.rom);
-    let say = |ks: &[u32], base: &Mem| -> Vec<String> {
-        let all = views::each(&g, ks, Level::Tree, RUNS, base);
-        all.iter().map(|s| format!("{s:?}")).collect()
+    let say = |ks: &[u32]| -> Vec<String> {
+        let all = views::each(&g, ks, Level::Tree, RUNS);
+        all.iter().map(|s| format!("{:?}", s.said)).collect()
     };
-    let (main, get) = (say(&[MAIN], &base), say(&[GET], &base));
-    assert_eq!(say(&[MAIN, GET], &base), [&main[..], &get].concat());
-    let mut used = base.clone();
-    (used.salt, used.work, used.most) = (77, 1 << 40, 1 << 40);
-    (used.touched, used.astray) = (true, true);
-    used.shut.insert(0x0100_0000);
-    assert_eq!(say(&[GET, MAIN], &used), [&get[..], &main].concat());
+    let (main, get) = (say(&[MAIN]), say(&[GET]));
+    assert_eq!(say(&[MAIN, GET]), [&main[..], &get].concat());
+    // One after the other in one memory, whatever the last one left there.
+    let all = views::whole(&g);
+    let mut room = check::Room::default();
+    let mut next = |k: u32, level, runs| {
+        let w = World::new(&all, &g.devices.words);
+        let v = views::at(&g, k, level).unwrap();
+        format!("{:?}", check::one(&w, &v, runs, &mut room))
+    };
+    for (level, runs) in [(Level::Tree, 1), (Level::Values, 40), (Level::Tree, 200)] {
+        next(MAIN, level, runs);
+        assert_eq!(next(GET, Level::Tree, RUNS), get[0]);
+        next(GET, level, runs);
+        assert_eq!(next(MAIN, Level::Tree, RUNS), main[0]);
+    }
 }
 
 #[test]
@@ -284,7 +305,7 @@ fn heads_are_put_on_what_is_shown_and_the_game_is_asked_for_if_need_be() {
     // As the check that keeps nothing says it.
     let g = settled("");
     let ks: Vec<u32> = g.blocks.keys().copied().collect();
-    let all = views::all(&g, &ks, Level::Tree, RUNS, &Mem::new(g.rom));
+    let all = views::all(&g, &ks, Level::Tree, RUNS);
     let (mut b, every) = (b.clone(), (0..=last).collect::<Vec<_>>());
     head(&mut b, &every, &mut None, || Ok(settled(""))).unwrap();
     for (p, (_, s)) in b.pages.iter().zip(all) {
@@ -299,30 +320,76 @@ fn heads_are_put_on_what_is_shown_and_the_game_is_asked_for_if_need_be() {
 }
 
 /// Each function's view and what is said of it, made anew.
-fn fresh(g: &Game) -> Vec<(Key, View, String)> {
-    let (w, mut m) = (views::world(g), Mem::new(g.rom));
-    let all = g.blocks.keys().filter_map(|&k| {
-        let v = views::at(g, k, Level::Tree).ok()?;
-        let said = format!("{:?}", check::one(&w, &v, 6, &mut m));
-        Some((of(&w), v, said))
+struct Fresh {
+    whole: Key,
+    view: View,
+    words: Words,
+    kept: Kept,
+}
+
+fn fresh(g: &Game) -> Vec<Fresh> {
+    let ks: Vec<u32> = g.blocks.keys().copied().collect();
+    let all = views::each(g, &ks, Level::Tree, 6);
+    let all = ks.iter().zip(all).filter_map(|(&k, kept)| {
+        Some(Fresh {
+            whole: of(&views::whole(g)),
+            view: views::at(g, k, Level::Tree).ok()?,
+            words: g.devices.words.clone(),
+            kept,
+        })
     });
     all.collect()
 }
 
-/// Two of `all` that have one key, by what `less` leaves in a view, and not
-/// one verdict; and how often the key was one that was seen.
-fn stale(all: &[(Key, View, String)], less: impl Fn(&mut View)) -> (Option<String>, usize) {
-    let (mut had, mut again) = (BTreeMap::new(), 0);
-    for (w, v, said) in all {
-        let mut v = v.clone();
+/// One of `all` that would have got a verdict made for another before it that
+/// isn't its own, by what `less` leaves in a view; and how often one got
+/// another's.
+fn stale(all: &[Fresh], less: impl Fn(&mut View)) -> (Option<String>, usize) {
+    let (mut had, mut again): (BTreeMap<_, Vec<&Kept>>, _) = (BTreeMap::new(), 0);
+    for f in all {
+        let mut v = f.view.clone();
         less(&mut v);
-        let kept: &String = had.entry((*w, of(&v))).or_insert(said);
-        again += !std::ptr::eq(kept, said) as usize;
-        if kept != said {
-            return (Some(format!("{:#x}: {kept}\nnow {said}", v.fun.key)), again);
+        let kept = had.entry((f.whole, of(&v))).or_default();
+        let good = kept.iter().find(|k| holds(&k.asked, &f.words));
+        let Some(good) = good else {
+            kept.push(&f.kept);
+            continue;
+        };
+        again += 1;
+        let (was, now) = (format!("{:?}", good.said), format!("{:?}", f.kept.said));
+        if was != now {
+            return (Some(format!("{:#x}: {was}\nnow {now}", v.fun.key)), again);
         }
     }
     (None, again)
+}
+
+/// A device's address in a word of RAM is gone by where a check asks for that
+/// word, and nowhere else.
+#[test]
+fn a_word_with_a_device_is_noted_where_it_is_asked_for() {
+    use crate::check::tests::{Bl, H, code, told, two_ways};
+    // q loads through what the word at 0x02000008 holds
+    let main = vec![H(0xb500), H(0x2000), Bl(1), H(0xe7fe)];
+    let q = two_ways(code(&[0x2102, 0x0609, 0x6889]));
+    let last = code(&[0x4a02, 0x7110, 0x7150, 0x6810, 0x4770, 0, 0x0010, 0x0200]);
+    let (mut g, _) = told(&[main, q, code(&[0x4770]), last], |_| String::new());
+    let ks: Vec<u32> = g.blocks.keys().copied().collect();
+    let each = |g: &Game| views::each(g, &ks, Level::Tree, RUNS);
+    let was = each(&g);
+    let asked: BTreeSet<u32> = was.iter().flat_map(|k| k.asked.keys().copied()).collect();
+    assert!(!asked.is_empty());
+    for at in asked.into_iter().chain([0x0203_0000]) {
+        g.devices.words = [(at, [0x0400_0000].into())].into();
+        for (was, now) in was.iter().zip(each(&g)) {
+            let good = holds(&was.asked, &g.devices.words);
+            assert_eq!(good, !was.asked.contains_key(&at));
+            assert!(holds(&now.asked, &g.devices.words));
+            if good {
+                assert_eq!(format!("{:?}", was.said), format!("{:?}", now.said));
+            }
+        }
+    }
 }
 
 /// Two that were kept by a key that left something out.
@@ -362,10 +429,15 @@ fn what_others_pass_and_who_says_so_is_gone_by() {
         see(void, "agents"),
         see("", "agents"),
     ];
-    let said = |n: usize| all[n].iter().map(|x| &x.2).collect::<Vec<_>>();
+    let said = |n: usize| {
+        all[n]
+            .iter()
+            .map(|x| format!("{:?}", x.kept.said))
+            .collect::<Vec<_>>()
+    };
     assert_ne!(said(0), said(1));
     assert_ne!(said(1), said(2));
-    let all = all.concat();
+    let all: Vec<Fresh> = all.into_iter().flatten().collect();
     assert_eq!(stale(&all, |_| {}).0, None);
     // What was left out of the key then.
     let given = |v: &mut View| {

@@ -12,6 +12,8 @@ const ALONE: &str = "examples/check_alone.rs";
 const THEIRS: &[&str] = &[
     "build.rs",
     "Cargo.toml",
+    // How it is compiled.
+    "../../Cargo.toml",
     "../../Cargo.lock",
     "../armv4t/Cargo.toml",
     "../armv4t/src",
@@ -43,6 +45,12 @@ fn after<'a>(text: &'a str, of: &str) -> Vec<&'a str> {
     all.map(word).collect()
 }
 
+/// The words of the code of `text`, remarks left out.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    let code = text.lines().map(|l| l.split("//").next().unwrap());
+    code.flat_map(|l| l.split(|c: char| c != '_' && !c.is_alphanumeric()))
+}
+
 fn main() {
     let mut h = blake3::Hasher::new();
     let rustc = Command::new(env::var_os("RUSTC").unwrap())
@@ -58,6 +66,15 @@ fn main() {
     let list = fs::read_to_string(ALONE).unwrap();
     let files: Vec<&str> = after(&list, "#[path = \"../src/");
     assert!(files.len() > 5, "{ALONE} lists no files");
+    // Those of this repo that no verdict goes by: the lock file says nothing
+    // of what is in them.
+    let all = fs::read_to_string("Cargo.toml").unwrap();
+    let ours = all.lines().filter(|l| l.contains("path = \"../"));
+    let crates: Vec<&str> = ours
+        .map(|l| l.split('=').next().unwrap().trim())
+        .filter(|c| !["armv4t", "codegen"].contains(c))
+        .collect();
+    assert!(crates.contains(&"analysis"), "how are crates listed?");
     // That example finds these too, but only when it is built.
     for f in &files {
         let text = fs::read_to_string(format!("src/{f}.rs")).unwrap();
@@ -66,6 +83,10 @@ fn main() {
         }
         for m in after(&text, "codegen::") {
             assert_eq!(m, "types", "{f}.rs uses codegen::{m}: see build.rs");
+        }
+        for c in &crates {
+            let used = words(&text).any(|w| w == *c);
+            assert!(!used, "{f}.rs uses the crate {c}: see build.rs");
         }
     }
     let ours = files.iter().map(|f| format!("src/{f}.rs"));

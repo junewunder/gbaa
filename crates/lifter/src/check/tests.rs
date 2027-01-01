@@ -5,7 +5,7 @@ use super::*;
 use crate::facts::file::Doc;
 use crate::game::Game;
 use crate::tree::{K, Place, Prog, Root, S, T, X};
-use crate::views::{all, check, check_tree, view, world};
+use crate::views::{all, check, check_tree, view, whole};
 
 pub(crate) enum I {
     H(u16),
@@ -233,7 +233,7 @@ fn only_the_bits_a_callee_reads_count() {
 
 /// What `gbaa-read check` says of a function.
 fn said(g: &Game, k: u32) -> Said {
-    all(g, &[k], Level::Tree, 24, &Mem::new(g.rom)).remove(0).1
+    all(g, &[k], Level::Tree, 24).remove(0).1
 }
 
 /// It agrees if this is right, and only then.
@@ -643,7 +643,8 @@ fn an_argument_a_callee_only_seems_to_read_is_not_asked_for() {
     let two = |k: &[u32]| format!("[function.0x{:08x}]\ntakes = {{ is = 2, {SURE}\n", k[1]);
     let (g, k) = told(&[main(), f, arm(0xe080_0003)], two);
     let f = values(&g, k[1]);
-    let (w, v) = (world(&g), view(&g, &f, None));
+    let (w, v) = (whole(&g), view(&g, &f, None));
+    let w = World::new(&w, &g.devices.words);
     let c = Checker::new(&w, &v, &BTreeSet::new(), None);
     assert_eq!(
         c.short.values().collect::<Vec<_>>(),
@@ -835,7 +836,8 @@ fn the_work_for_a_function_is_bounded() {
         let mut m = Mem::new(g.rom);
         m.most = most;
         let side: Side = &mut |c, m, i| c.values(m, i);
-        let of = (&world(&g), &view(&g, &f, None));
+        let w = whole(&g);
+        let of = (&World::new(&w, &g.devices.words), &view(&g, &f, None));
         let v = compare(of, &mut m, (100, 1), false, &BTreeSet::new(), side);
         assert_eq!(v.wrong, None);
         // And one run more.
@@ -1217,7 +1219,7 @@ fn a_run_off_its_alignment_is_compared() {
         let f = values(&g, k);
         let mut off = 0;
         for level in [Level::Values, Level::Tree] {
-            let v = match all(&g, &[k], level, 24, &Mem::new(g.rom)).remove(0).1 {
+            let v = match all(&g, &[k], level, 24).remove(0).1 {
                 Said::Agrees(v) => v,
                 s => panic!("{op:#x}: {s:?}"),
             };
@@ -1249,9 +1251,7 @@ fn a_half_at_an_odd_address_is_a_byte() {
                 at[1]
             )
         });
-        all(&g, &[k[1]], Level::Tree, 24, &Mem::new(g.rom))
-            .remove(0)
-            .1
+        all(&g, &[k[1]], Level::Tree, 24).remove(0).1
     };
     const NOP: u16 = 0x46c0;
     // ldrsh r3, [r1, r4]; ldrh r3, [r1]; lsls r3, r3, #16; lsrs r3, r3, #16
@@ -1406,7 +1406,7 @@ fn a_result_someone_states_is_one() {
     ] {
         let (g, k) = of(&format!("returns = {{ is = \"{by} }}\n"));
         assert_eq!(g.sigs[&k[1]].ret, 1, "{by}");
-        let said = all(&g, &k[1..], Level::Tree, 24, &Mem::new(g.rom));
+        let said = all(&g, &k[1..], Level::Tree, 24);
         assert!(matches!(said[0].1, Said::Agrees(_) | Said::AgreesIf(_)));
     }
 }

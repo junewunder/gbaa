@@ -4,23 +4,27 @@
 
 use crate::arm::{Code, Turn};
 use crate::check::{
-    self, LOW, Level, Others, SP, Said, Side, Trust, Verdict, bits_of, by_pointer, named, told,
+    self, LOW, Level, Others, Room, SP, Said, Side, Trust, Verdict, bits_of, by_pointer, named,
+    told,
 };
 use crate::facts::{By, Spot, Type};
 use crate::frame;
 use crate::game::Game;
 use crate::mem::Mem;
+use crate::prog::{K, S, Step, X};
 use crate::reach::Way;
+use crate::shape::{change, each_mut};
 use crate::tree::{Place, Prog, Root, T};
 use crate::value::{Fun, Op, Sig, To, Wait};
-use crate::view::{Any, Called, Face, Given, Moves, Told, Tree, Typed, View, World};
+use crate::view::{Any, Called, Face, Given, Moves, Told, Tree, Typed, View, Whole, Words, World};
 use armv4t::decode::{Instr, MemSize};
 use codegen::func::{ExitInfo, Plan, exits};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What every check is given.
-pub fn world(g: &Game) -> World {
+pub fn whole(g: &Game) -> Whole {
     let of = |&k: &u32| Any {
         called: g.sigs.contains_key(&k),
         code: g.blocks.contains_key(&k),
@@ -29,10 +33,9 @@ pub fn world(g: &Game) -> World {
         divides: g.division(k),
     };
     let all = g.sigs.keys().chain(g.blocks.keys()).chain(g.divides.keys());
-    World {
+    Whole {
         rom: g.rom,
         functions: all.map(|k| (*k, of(k))).collect(),
-        words: g.devices.words.clone(),
     }
 }
 
@@ -139,7 +142,11 @@ fn tree(g: &Game, p: &Prog) -> Tree {
         objs: p.objs.iter().map(|o| o.1).collect(),
         lent: p.lent.clone(),
         ret: p.ret.is_some(),
-        body: p.body.clone(),
+        body: {
+            let mut body = p.body.clone();
+            unnamed(&mut body);
+            body
+        },
         places,
         moved: Moves {
             any: m.any(),
@@ -149,6 +156,48 @@ fn tree(g: &Game, p: &Prog) -> Tree {
             unless: m.unless.iter().map(|s| in_memory(g, s)).collect(),
         },
     }
+}
+
+/// Takes the names of fields out of a tree: a run goes by where they are, and
+/// a new name is the commonest thing anyone says.
+fn unnamed(body: &mut [S]) {
+    fn place(p: &mut Place) {
+        for s in &mut p.steps {
+            if let Step::Field(name, _) = s {
+                name.clear();
+            }
+        }
+        if let Some((name, ..)) = &mut p.bits {
+            name.clear();
+        }
+    }
+    fn inside(x: &mut X) {
+        if let K::Read(p) | K::Addr(p) = &mut x.k {
+            place(p);
+        }
+        each_mut(x, &mut inside);
+    }
+    fn stored(s: &mut [S]) {
+        for s in s {
+            match s {
+                S::Store(p, _) => place(p),
+                S::If(_, a, b) => {
+                    stored(a);
+                    stored(b);
+                }
+                S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
+                    stored(a);
+                }
+                S::Match(_, c, d) => {
+                    c.iter_mut().for_each(|c| stored(&mut c.1));
+                    stored(d);
+                }
+                _ => {}
+            }
+        }
+    }
+    change(body, &mut inside);
+    stored(body);
 }
 
 /// The bytes of what place `at` is in.
@@ -360,26 +409,41 @@ pub fn others(g: &Game, ks: &[u32]) -> BTreeMap<u32, Others> {
 /// memory in `base`. Those they call are checked too, if `ks` hasn't them,
 /// for [`Verdict::rests`]: all of a game's functions cost no more for it.
 /// It computes all of it; [`crate::verdicts::all`] keeps what it can.
-pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(u32, Said)> {
+pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize) -> Vec<(u32, Said)> {
     let others = others(g, ks);
     let mut todo: BTreeSet<u32> = ks.iter().copied().collect();
     todo.extend(others.values().flat_map(Others::all));
     let todo: Vec<u32> = todo.into_iter().collect();
-    let said = each(g, &todo, level, runs, base);
+    let said = each(g, &todo, level, runs);
+    let said = said.into_iter().map(|s| s.said);
     let said = todo.into_iter().zip(said).collect();
     (ks.iter().map(|&k| (k, told(k, &others[&k], &said)))).collect()
 }
 
+/// A function's own verdict, and the words that it goes by
+/// ([`crate::view::holds`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Kept {
+    pub said: Said,
+    pub asked: Words,
+}
+
 /// Checks each of `ks`, whatever those it calls are worth.
-pub fn each(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<Said> {
-    let (w, base) = (world(g), std::sync::Mutex::new(base.clone()));
-    let one = |m: &mut Mem, &k: &u32| match at(g, k, level) {
-        Ok(v) => check::one(&w, &v, runs, m),
-        Err(e) => Said::NotConverted(e),
+pub fn each(g: &Game, ks: &[u32], level: Level, runs: usize) -> Vec<Kept> {
+    let w = whole(g);
+    let one = |room: &mut Room, &k: &u32| match at(g, k, level) {
+        Ok(v) => {
+            let w = World::new(&w, &g.devices.words);
+            let said = check::one(&w, &v, runs, room);
+            let asked = w.asked();
+            Kept { said, asked }
+        }
+        Err(e) => Kept {
+            said: Said::NotConverted(e),
+            asked: Words::new(),
+        },
     };
-    (ks.par_iter())
-        .map_init(|| base.lock().unwrap().clone(), one)
-        .collect()
+    (ks.par_iter()).map_init(Room::default, one).collect()
 }
 
 /// What the check of `k` is given at `level`, or why it isn't converted.
@@ -395,7 +459,9 @@ pub fn at(g: &Game, k: u32, level: Level) -> Result<View, String> {
 
 /// [`check::check`] of one function alone.
 pub fn check(g: &Game, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: Side) -> Verdict {
-    check::check((&world(g), &view(g, f, None)), base, runs, seed, side)
+    let w = whole(g);
+    let w = World::new(&w, &g.devices.words);
+    check::check((&w, &view(g, f, None)), base, runs, seed, side)
 }
 
 /// The same of its tree.
@@ -407,5 +473,7 @@ pub fn check_tree(
     seed: u64,
     side: Side,
 ) -> Verdict {
-    check::check((&world(g), &view(g, f, Some(p))), base, runs, seed, side)
+    let w = whole(g);
+    let w = World::new(&w, &g.devices.words);
+    check::check((&w, &view(g, f, Some(p))), base, runs, seed, side)
 }

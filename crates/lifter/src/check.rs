@@ -129,7 +129,7 @@ const REAL_STEPS: usize = 2 * STEPS;
 const STEERED: usize = 3_000_000;
 
 pub struct Checker<'a> {
-    pub w: &'a World,
+    pub w: &'a World<'a>,
     pub v: &'a View,
     pub f: &'a Fun,
     pub make: Maker<'a>,
@@ -151,6 +151,8 @@ pub struct Checker<'a> {
     frame: std::cell::Cell<(u32, u32)>,
     /// What the view says of each place of its tree.
     pub places: HashMap<usize, (u32, bool)>,
+    /// The value that is each call's r1, if anything uses it.
+    pub seconds: HashMap<V, V>,
 }
 
 /// What a function called by name looks at and gives.
@@ -339,7 +341,7 @@ impl Callee {
 
 impl<'a> Checker<'a> {
     pub(crate) fn new(
-        w: &'a World,
+        w: &'a World<'a>,
         v: &'a View,
         trust: &BTreeSet<Trust>,
         from: Option<&Mem>,
@@ -376,6 +378,12 @@ impl<'a> Checker<'a> {
             v,
             f,
             places,
+            seconds: (f.ops.iter().enumerate())
+                .filter_map(|(v, o)| match o {
+                    Op::Hi(c) => Some((*c, v)),
+                    _ => None,
+                })
+                .collect(),
             make: Maker::new(w, v),
             objs: (f.objs.iter())
                 .map(|o| at(o.off)..at(o.off) + o.size)
@@ -484,7 +492,7 @@ impl<'a> Checker<'a> {
         }
         mem.touches.clear();
         mem.fresh = i.fresh;
-        mem.reads.clear();
+        mem.forget_asked();
         Trace {
             events: vec![],
             waits: vec![],
@@ -748,7 +756,7 @@ impl<'a> Checker<'a> {
         let ret = Values {
             c: self,
             i,
-            env: HashMap::new(),
+            env: Env::new(self.f),
             steps: 0,
         }
         .run(mem, &mut t);
@@ -803,25 +811,48 @@ fn just_read(mem: &Mem) -> Vec<(u32, W)> {
     out
 }
 
+/// What the values of a function are in a run: of a phi or an effect the
+/// latest, of any other until the next effect.
+pub(crate) struct Env<T>(Vec<(u32, T)>, u32);
+
+impl<T: Copy + Default> Env<T> {
+    pub fn new(f: &Fun) -> Env<T> {
+        Env(vec![(0, T::default()); f.ops.len()], 1)
+    }
+    pub fn get(&self, v: V) -> Option<T> {
+        let (at, x) = self.0[v];
+        (at == u32::MAX || at == self.1).then_some(x)
+    }
+    /// Until [`Env::next`].
+    pub fn now(&mut self, v: V, x: T) {
+        self.0[v] = (self.1, x);
+    }
+    pub fn stays(&mut self, v: V, x: T) {
+        self.0[v] = (u32::MAX, x);
+    }
+    pub fn next(&mut self) {
+        self.1 += 1;
+    }
+}
+
 struct Values<'a> {
     c: &'a Checker<'a>,
     i: &'a Input,
-    /// The latest value of each phi and effect.
-    env: HashMap<V, u32>,
+    env: Env<u32>,
     steps: usize,
 }
 
 impl Values<'_> {
-    fn get(&self, v: V, memo: &mut HashMap<V, u32>) -> Result<u32, Bad> {
-        if let Some(&x) = self.env.get(&v).or_else(|| memo.get(&v)) {
+    fn get(&mut self, v: V) -> Result<u32, Bad> {
+        if let Some(x) = self.env.get(v) {
             return Ok(x);
         }
-        let f = self.c.f;
-        let mut g = |v: V| self.get(v, memo);
+        let (f, c, i) = (self.c.f, self.c, self.i);
+        let mut g = |v: V| self.get(v);
         let x = match &f.ops[v] {
             Op::Const(c) => *c,
-            Op::Param(n) => self.i.params.get(*n).copied().unwrap_or(0),
-            Op::Sp(o) => self.c.sp().wrapping_add(*o as u32),
+            Op::Param(n) => i.params.get(*n).copied().unwrap_or(0),
+            Op::Sp(o) => c.sp().wrapping_add(*o as u32),
             Op::Undef(_) => JUNK,
             Op::Copy(a) => g(*a)?,
             Op::Not(a) => !g(*a)?,
@@ -857,25 +888,12 @@ impl Values<'_> {
                 return Err(Bad::Other("read before it is made"));
             }
         };
-        memo.insert(v, x);
+        self.env.now(v, x);
         Ok(x)
     }
 
     fn run(&mut self, mem: &mut Mem, t: &mut Trace) -> Result<Vec<u32>, Bad> {
         let f = self.c.f;
-        // Each effect's r1, by the call.
-        let his: HashMap<V, V> = f
-            .ops
-            .iter()
-            .enumerate()
-            .filter_map(|(v, o)| {
-                if let Op::Hi(c) = o {
-                    Some((*c, v))
-                } else {
-                    None
-                }
-            })
-            .collect();
         let (mut b, mut from) = (0, usize::MAX);
         loop {
             self.steps += 1;
@@ -892,60 +910,63 @@ impl Values<'_> {
                     .find(|x| x.0 == from)
                     .ok_or(Bad::Other("a phi with no way in"))?
                     .1;
-                next.push((p, self.get(v, &mut HashMap::new())?));
+                self.env.next();
+                next.push((p, self.get(v)?));
             }
-            self.env.extend(next);
+            for (p, x) in next {
+                self.env.stays(p, x);
+            }
             for &e in &bl.effs {
-                let mut memo = HashMap::new();
+                self.env.next();
                 let x = match &f.ops[e] {
                     Op::Load(w, a) => {
-                        let a = self.get(*a, &mut memo)?;
+                        let a = self.get(*a)?;
                         self.c.arm.turn(self.c.f.at.get(&e)).load(mem, *w, a)
                     }
                     Op::Store(w, a, v) => {
-                        let (a, v) = (self.get(*a, &mut memo)?, self.get(*v, &mut memo)?);
+                        let (a, v) = (self.get(*a)?, self.get(*v)?);
                         mem.store(*w, a, v);
                         continue;
                     }
                     Op::Call(to, args) => {
                         let args = args
                             .iter()
-                            .map(|&a| self.get(a, &mut memo))
+                            .map(|&a| self.get(a))
                             .collect::<Result<Vec<_>, _>>()?;
                         let to = match to {
                             To::Fn(k) => *k,
-                            To::Ptr(p) => self.get(*p, &mut memo)?,
+                            To::Ptr(p) => self.get(*p)?,
                             To::Swi(n) => BIOS | *n as u32,
                             To::Wait(w, at) => w.id(*at),
                         };
                         let (x, y) = self.c.answer(t, mem, self.i, to, args)?;
-                        if let Some(&h) = his.get(&e) {
-                            self.env.insert(h, y);
+                        if let Some(&h) = self.c.seconds.get(&e) {
+                            self.env.stays(h, y);
                         }
                         x
                     }
                     _ => continue,
                 };
-                self.env.insert(e, x);
+                self.env.stays(e, x);
             }
-            let mut memo = HashMap::new();
+            self.env.next();
             let to = match &bl.term {
                 Term::Jump(t) => *t,
                 Term::Br(c, x, y) => {
-                    if self.get(*c, &mut memo)? != 0 {
+                    if self.get(*c)? != 0 {
                         *x
                     } else {
                         *y
                     }
                 }
                 Term::Switch(v, cases, d) => {
-                    let v = self.get(*v, &mut memo)?;
+                    let v = self.get(*v)?;
                     match cases.iter().find(|c| c.0 == v).map(|c| c.1).or(*d) {
                         Some(t) => t,
                         None => return Err(Bad::Other("past a jump table")),
                     }
                 }
-                Term::Ret(v) => return v.iter().map(|&v| self.get(v, &mut memo)).collect(),
+                Term::Ret(v) => return v.iter().map(|&v| self.get(v)).collect(),
                 Term::Stop => return Err(Bad::Stopped),
                 Term::Leave(..) => return Err(Bad::Other("leaves")),
             };
@@ -1200,6 +1221,9 @@ fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
 }
 
 fn memdiff(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>, junk: &BTreeSet<u32>) -> Option<String> {
+    if a == b {
+        return None;
+    }
     let keys: BTreeSet<u32> = a.keys().chain(b.keys()).copied().collect();
     let d: Vec<String> = (keys.into_iter())
         .filter(|k| a.get(k) != b.get(k) && !junk.contains(k))
@@ -1636,7 +1660,7 @@ fn turn(
 pub const JUNK: u32 = 0xbad0_bad0;
 
 /// Which level to check.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Level {
     Values,
     Tree,
@@ -1776,9 +1800,17 @@ pub fn told(k: u32, others: &Others, said: &BTreeMap<u32, Said>) -> Said {
     s
 }
 
-/// Checks one function, whatever those it calls are worth, in memory that
-/// others may have been checked in.
-pub fn one(w: &World, v: &View, runs: usize, m: &mut Mem) -> Said {
+/// Memory that one function after another is checked in. Only a check fills
+/// it, from the ROM alone, so there is nothing of it that a key could miss.
+#[derive(Default)]
+pub struct Room(Option<Mem>);
+
+/// Checks one function, whatever those it calls are worth.
+pub fn one(w: &World, v: &View, runs: usize, room: &mut Room) -> Said {
+    if (room.0.as_ref()).is_some_and(|m| !std::ptr::eq(m.rom, w.rom)) {
+        room.0 = None;
+    }
+    let m = room.0.get_or_insert_with(|| Mem::new(w.rom));
     m.begin();
     let v = match &v.tree {
         None => check((w, v), m, runs, 1, &mut |c, m, i| c.values(m, i)),

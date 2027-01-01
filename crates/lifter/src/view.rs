@@ -1,5 +1,5 @@
-//! All that a check is given: of every function of the game ([`World`]) and
-//! of the one it checks ([`View`]).
+//! All that a check is given: of the whole game ([`World`]) and of the function
+//! it checks ([`View`]).
 //!
 //! A kept verdict ([`crate::verdicts`]) is only good if its key has all it
 //! went by, and a key written by hand as a list of that goes wrong, in
@@ -7,6 +7,12 @@
 //! The check never has the [`crate::game`] or the facts, only these two; they
 //! hold nothing but data; and the key is all of both, by `derive(Hash)`.
 //! What isn't here can't be read, and what is here can't be left out.
+//!
+//! One thing is not in the key, for it changes when any function does and few
+//! checks go by it: which words of RAM hold a device's address. It can only
+//! be asked word by word ([`World::word`]), and each question is noted with
+//! its answer. A kept verdict is good while all of those are still so
+//! ([`holds`]).
 //!
 //! The same of the code. A check is done by the files that
 //! `examples/check_alone.rs` lists, and by no others of ours: that example is
@@ -22,15 +28,62 @@ use crate::prog::S;
 use crate::value::{Bin, Fun};
 use crate::word::T;
 use codegen::types::Ty;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+/// The words of RAM that hold a device's address, and which.
+pub type Words = BTreeMap<u32, BTreeSet<u32>>;
+
+/// What a check asks of a game beyond its function.
+pub struct World<'a> {
+    all: &'a Whole,
+    words: &'a Words,
+    asked: RefCell<Words>,
+}
+
+impl<'a> World<'a> {
+    pub fn new(all: &'a Whole, words: &'a Words) -> World<'a> {
+        World {
+            all,
+            words,
+            asked: RefCell::default(),
+        }
+    }
+    /// The devices whose address the word at `a` may hold.
+    pub fn word(&self, a: u32) -> Option<&BTreeSet<u32>> {
+        let is = self.words.get(&a);
+        let mut asked = self.asked.borrow_mut();
+        asked
+            .entry(a)
+            .or_insert_with(|| is.cloned().unwrap_or_default());
+        is
+    }
+    /// What was asked, with the answers: of a word that holds none, nothing.
+    pub fn asked(self) -> Words {
+        self.asked.into_inner()
+    }
+}
+
+/// Whether all that was `asked` would be answered the same by `now`.
+pub fn holds(asked: &Words, now: &Words) -> bool {
+    let none = BTreeSet::new();
+    (asked.iter()).all(|(a, is)| now.get(a).unwrap_or(&none) == is)
+}
+
+impl std::ops::Deref for World<'_> {
+    type Target = Whole;
+    fn deref(&self) -> &Whole {
+        self.all
+    }
+}
+
+/// What is so of the whole game by its code alone: in the key of every
+/// verdict, so nothing belongs here that an edit of a rule or a fact changes.
 #[derive(Hash)]
-pub struct World {
+pub struct Whole {
     pub rom: &'static [u8],
     pub functions: BTreeMap<u32, Any>,
-    /// The words of RAM that hold a device's address, and which.
-    pub words: BTreeMap<u32, BTreeSet<u32>>,
 }
 
 /// What may be asked of any function there is: a pointer may lead to it.
@@ -47,7 +100,7 @@ pub struct Any {
     pub divides: Option<Bin>,
 }
 
-impl World {
+impl Whole {
     pub fn is(&self, k: u32) -> bool {
         self.functions.get(&k).is_some_and(|f| f.called)
     }
