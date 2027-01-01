@@ -457,6 +457,10 @@ impl Facts {
         n.is.as_deref()
     }
 
+    pub fn said_name(&self, at: &Thing) -> Option<&Said<String>> {
+        self.names.get(at)
+    }
+
     pub fn names(&self) -> impl Iterator<Item = (&Thing, &Said<String>)> {
         self.names.iter()
     }

@@ -13,7 +13,8 @@
 //! `print` prints functions, by name or address (all, if none is named).
 //! `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
-//! it. `stuck` lists the things whose type
+//! it. Both keep the printed game in `$GBAA_DATA/cache/read`, so only the
+//! first to ask after an edit waits (about 15 seconds). `stuck` lists the things whose type
 //! would clear most, each with what is read and written through it. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
 //! differs, had no run that could be compared, or wasn't converted.
@@ -21,12 +22,13 @@
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
 
+use codegen::names::{files_for, sha1_hex};
 use lifter::check::{Level, Said, all};
 use lifter::game::Game;
-use lifter::lift::{lift, text, values};
-use lifter::{mem::Mem, print, stuck};
+use lifter::lift::values;
+use lifter::{book::Book, mem::Mem, stuck};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -36,6 +38,8 @@ struct Args {
     words: Vec<String>,
     facts: Option<PathBuf>,
     names: PathBuf,
+    /// `$GBAA_DATA`.
+    data: PathBuf,
     values: bool,
     count: usize,
     level: Level,
@@ -51,6 +55,7 @@ fn args() -> Result<Args, String> {
         words: vec![],
         facts: None,
         names: data.join("names"),
+        data,
         values: false,
         count: 40,
         level: Level::Tree,
@@ -84,6 +89,18 @@ fn name(g: &Game, k: u32) -> String {
     g.name(k).unwrap_or(format!("f_{:08x}", k & !1))
 }
 
+fn game(rom: &Path, a: &Args) -> Result<Game, String> {
+    let t = std::time::Instant::now();
+    let mut g = Game::load(rom, &a.names, a.facts.as_deref())?;
+    let loaded = t.elapsed();
+    let rounds = g.settle();
+    eprintln!(
+        "read in {loaded:.1?}, settled after {rounds} rounds, {:.1?}",
+        t.elapsed()
+    );
+    Ok(g)
+}
+
 fn facts(g: &Game) -> bool {
     for w in &g.wrong {
         println!("{w}");
@@ -101,67 +118,50 @@ fn facts(g: &Game) -> bool {
     g.wrong.is_empty()
 }
 
-/// Every line that calls each function, by the function called.
-fn callers(g: &Game, of: &BTreeSet<u32>) -> BTreeMap<u32, Vec<String>> {
-    let all: Vec<(u32, String)> = (g.blocks.par_iter())
-        .filter_map(|(&k, _)| Some((k, text(g, &lift(g, k).ok()?))))
-        .flat_map_iter(|(k, t)| {
-            let who = name(g, k);
-            let call = |l: &str| {
-                let hit = of.iter().filter(|&&c| {
-                    let n = format!("{}(", print::safe(&name(g, c)));
-                    l.match_indices(&n)
-                        .any(|(i, _)| !l[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
-                });
-                hit.map(|&c| (c, format!("{who}: {}", l.trim())))
-                    .collect::<Vec<_>>()
-            };
-            // Not the function's own first line.
-            t.lines().skip(1).flat_map(call).collect::<Vec<_>>()
-        })
-        .collect();
-    let mut by: BTreeMap<u32, Vec<String>> = BTreeMap::new();
-    for (k, l) in all {
-        by.entry(k).or_default().push(l);
+/// The whole game printed: from disk, if nothing it is made of changed.
+fn book(rom: &Path, a: &Args) -> Result<Book, String> {
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let mut all = read(&std::env::current_exe().map_err(|e| e.to_string())?)?;
+    let bytes = read(rom)?;
+    let sha = sha1_hex(&bytes);
+    let mut files = files_for(&a.names, &sha).map_err(|e| e.to_string())?;
+    if let Some(d) = &a.facts {
+        let d = std::fs::read_dir(d).map_err(|e| e.to_string())?;
+        let mut d: Vec<PathBuf> = d.filter_map(|e| Some(e.ok()?.path())).collect();
+        d.retain(|p| p.extension().is_some_and(|e| e == "toml"));
+        d.sort();
+        files.extend(d);
     }
-    by
+    for f in &files {
+        let text = read(f)?;
+        // Where one file ends counts too.
+        all.extend(text.len().to_le_bytes());
+        all.extend(text);
+    }
+    let key = format!("{sha}-{}", sha1_hex(&all));
+    Book::kept(&a.data.join("cache/read"), &key, || {
+        Ok(Book::print(&game(rom, a)?))
+    })
 }
 
-fn near(g: &Game, k: u32, count: usize) {
-    let keys: Vec<u32> = g.blocks.keys().copied().collect();
-    let i = keys.iter().position(|&x| x == k).unwrap();
-    let from = i
-        .saturating_sub(count / 2)
-        .min(keys.len().saturating_sub(count));
-    let set: BTreeSet<u32> = keys.iter().skip(from).take(count).copied().collect();
-    let calls = callers(g, &set);
-    for &k in &set {
-        show(g, k, false);
-        let lines = calls.get(&k).map_or(&[][..], |v| v);
-        for l in lines.iter().take(12) {
-            println!("// called by {l}");
+fn near(b: &Book, i: usize, count: usize) {
+    let calls = b.calls();
+    let from = i.saturating_sub(count / 2);
+    let from = from.min(b.pages.len().saturating_sub(count));
+    for p in b.pages.iter().skip(from).take(count) {
+        println!("// {:#010x}", p.at);
+        print!("{}", p.text);
+        let lines = &calls[p.name.as_str()];
+        if lines.is_empty() {
+            println!("// called by nothing seen: through a pointer, or never");
+        }
+        for (who, l) in lines.iter().take(12) {
+            println!("// called by {who}: {l}");
         }
         if lines.len() > 12 {
             println!("// and {} more", lines.len() - 12);
         }
         println!();
-    }
-}
-
-fn show(g: &Game, k: u32, as_values: bool) {
-    print!("{}", shown(g, k, as_values));
-}
-
-fn shown(g: &Game, k: u32, as_values: bool) -> String {
-    let head = format!("// {:#010x}\n", k & !1);
-    let r = if as_values {
-        values(g, k).map(|f| f.text(&|k| g.name(k)))
-    } else {
-        lift(g, k).map(|l| text(g, &l))
-    };
-    match r {
-        Ok(t) => head + &t,
-        Err(e) => format!("{head}// {}: not converted: {e}\n", name(g, k)),
     }
 }
 
@@ -234,14 +234,26 @@ fn run() -> Result<bool, String> {
     if let Some(d) = a.facts.as_ref().filter(|d| !d.is_dir()) {
         return Err(format!("{}: no such folder", d.display()));
     }
-    let t = std::time::Instant::now();
-    let mut g = Game::load(Path::new(rom), &a.names, a.facts.as_deref())?;
-    let loaded = t.elapsed();
-    let rounds = g.settle();
-    eprintln!(
-        "read in {loaded:.1?}, settled after {rounds} rounds, {:.1?}",
-        t.elapsed()
-    );
+    let path = Path::new(rom);
+    if matches!(what.as_str(), "print" | "near") && !a.values {
+        let b = book(path, &a)?;
+        let find = |n: &String| b.find(n).ok_or(format!("no function {n}"));
+        let at = rest.iter().map(find).collect::<Result<Vec<usize>, _>>()?;
+        match (what.as_str(), &at[..]) {
+            ("near", &[i]) => near(&b, i, a.count),
+            ("print", _) => {
+                let every = || (0..b.pages.len()).collect();
+                let at: Vec<usize> = if at.is_empty() { every() } else { at };
+                for i in at {
+                    println!("// {:#010x}", b.pages[i].at);
+                    println!("{}", b.pages[i].text);
+                }
+            }
+            _ => return Err(USAGE.into()),
+        }
+        return Ok(true);
+    }
+    let g = game(path, &a)?;
     let find = |n: &String| g.find(n).ok_or(format!("no function {n}"));
     let ks = rest.iter().map(find).collect::<Result<Vec<u32>, _>>()?;
     let every = || match &ks[..] {
@@ -251,13 +263,12 @@ fn run() -> Result<bool, String> {
     Ok(match (what.as_str(), &ks[..]) {
         ("facts", []) => facts(&g),
         ("print", _) => {
-            let ks: Vec<u32> = every();
-            let all: Vec<String> = ks.par_iter().map(|&k| shown(&g, k, a.values)).collect();
-            all.iter().for_each(|t| print!("{t}"));
-            true
-        }
-        ("near", [k]) => {
-            near(&g, *k, a.count);
+            for k in every() {
+                match values(&g, k) {
+                    Ok(f) => println!("{}", f.text(&|k| g.name(k))),
+                    Err(e) => println!("// {}: not converted: {e}", name(&g, k)),
+                }
+            }
             true
         }
         ("stuck", _) => {

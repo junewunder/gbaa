@@ -26,6 +26,7 @@
 //! it has: another function's signature, a global, a type.
 //! [`lift`] runs them.
 
+pub mod book;
 pub mod build;
 pub mod check;
 pub mod expr;

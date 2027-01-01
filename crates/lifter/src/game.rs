@@ -108,6 +108,7 @@ impl Game {
             g.sigs.insert(k, s);
         }
         g.stack_params();
+        g.one_name_each();
         Ok(g)
     }
 
@@ -161,6 +162,29 @@ impl Game {
             }
             let t = read_type(&self.map, &p.ret_c).ok();
             self.facts.say(Spot::Returns(f), t, by, "");
+        }
+    }
+
+    /// Two functions of one name: each but the first gets its address too.
+    fn one_name_each(&mut self) {
+        let mut seen: BTreeMap<String, u32> = BTreeMap::new();
+        for (&k, s) in &mut self.sigs {
+            if let Some(first) = seen.get(&s.name) {
+                let (n, a) = (&s.name, k & !1);
+                let at = Thing::Func(a);
+                // A library's own name twice is nobody's mistake.
+                if self
+                    .facts
+                    .said_name(&at)
+                    .is_some_and(|n| n.by != By::Decompilation)
+                {
+                    self.wrong
+                        .push(format!("{at}: 0x{first:08x} is called {n} too"));
+                }
+                s.name = format!("{n}_{a:08x}");
+            } else {
+                seen.insert(s.name.clone(), k & !1);
+            }
         }
     }
 
@@ -230,6 +254,9 @@ impl Game {
     // ---- what the levels ask ----
 
     pub fn name(&self, k: u32) -> Option<String> {
+        if let Some(s) = self.sigs.get(&k) {
+            return Some(s.name.clone());
+        }
         self.facts
             .name(&Thing::Func(k & !1))
             .filter(|_| self.blocks.contains_key(&k) || self.map.functions.contains_key(&k))

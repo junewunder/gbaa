@@ -467,7 +467,7 @@ impl<'a> Maker<'a> {
     /// The struct and offset of a plain word at address `a`.
     pub fn word_field(&self, a: V) -> Option<(String, u32)> {
         let p = self.place(a, Some((W::W, None)))?;
-        if p.ty != Ty::U32 {
+        if !matches!(p.ty, Ty::U32 | Ty::Ptr(_)) {
             return None;
         }
         let Some(Step::Field(_, o)) = p.steps.last() else {
