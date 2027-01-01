@@ -31,9 +31,8 @@ binaries; link them from outside the repo.
 ## Layout and commands
 
 Crates live in `crates/`: `armv4t`, `analysis`, `codegen`, `runtime`
-(`#![no_std]`), `desktop`, `native-host` (the native programs' front end), `interp` (headless), `hole-report` (`gbaa-holes`), and the `disc-check`, `jt-check`, `aw-check` and `mgba-dump` tools; `gbaa-dis` (`just dis`) disassembles ROM code.
+(`#![no_std]`), `desktop`, `native-host` (the native programs' front end), `interp` (headless), `hole-report` (`gbaa-holes`), `lifter` (the new one: `gbaa-read`), and the `disc-check`, `jt-check`, `aw-check` and `mgba-dump` tools; `gbaa-dis` (`just dis`) disassembles ROM code.
 C test programs (agbcc and modern GCC builds of each) live in `c/` (`just c-tests`, `c/README.md`).
-`lifter` is the new lifter (decisions.md, 17; `gbaa-read`, its use on top of `main.rs`, facts files in `docs/facts-file.md`), `guest` the words its print is written with.
 `codegen`'s `gbaa-lift` is the stage-A lifter (`just lift`, `just
 lift-check`; `just lift` ends by running the build and recording where it stops, `just first-stop`); `holes/<game>.toml` are its stand-ins (a commercial game's
 are game-derived: `mods/<game>/holes.toml`), `helpers/<game>.toml` its helpers
