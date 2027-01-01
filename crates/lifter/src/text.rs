@@ -15,8 +15,7 @@
 //! The verdicts are a file, a line a function: its address and `same`,
 //! `differs: why` or `unseen: why`. `same` is followed by how many runs were,
 //! and how many were left out because the program would end in them: at a
-//! pointer to where nothing of its kind can be, or a halfword at an odd
-//! address.
+//! pointer to where nothing of its kind can be.
 
 use crate::check::{self, BIOS, Bad, Checker, End, JUNK, Ran, Reg, SP, Trace, UP};
 use crate::game::Game;
@@ -488,15 +487,12 @@ fn plain(a: u32) {
         stop(Stop::Nowhere(format!("{a:#010x} is a device")));
     }
 }
-/// The CPU's load: a word or a half off its alignment comes turned.
+/// The CPU's load: a word or a half off its alignment comes turned. `guest`
+/// has room for the low bits of that.
 pub fn load(a: u32, n: u32) -> u32 {
     let c = now();
     c.back();
     let at = a & !(n - 1);
-    if n == 2 && a != at {
-        // It has no room for all the CPU gives.
-        stop(Stop::Nowhere(format!("{a:#010x} has no halfword")));
-    }
     c.uses(at, n, None);
     let x = (0..n).fold(0, |x, k| x | (c.get(at.wrapping_add(k)) as u32) << (8 * k));
     x.rotate_right(8 * (a - at))

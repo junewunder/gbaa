@@ -246,7 +246,7 @@ impl Run<'_, '_> {
             K::Unset => JUNK,
             K::Read(p) => {
                 let (a, w) = self.place(p, mem, t)?;
-                let v = mem.register(w, a, false);
+                let v = mem.register(w, a, p.bits.is_none() && x.t == T::I16);
                 match &p.bits {
                     Some((_, lo, n)) => {
                         let v = v >> lo & crate::simp::mask(*n);

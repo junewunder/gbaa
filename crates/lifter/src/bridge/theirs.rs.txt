@@ -94,11 +94,8 @@ fn gbaa_load(g: &mut New, a: u32, n: u32) -> u32 {
     let g = theirs(g);
     match n {
         1 => ld8(g, a),
-        // Off its alignment it comes back turned as a word, more than it has
-        // room for.
-        2 if a & 1 != 0 => panic!("a halfword is loaded from {a:#010x}"),
-        2 => ld16(g, a),
-        // A word off its alignment comes back turned.
+        // Off their alignment both come back turned, a half as a word.
+        2 => ld16(g, a & !1).rotate_right(8 * (a & 1)),
         _ => ld32(g, a & !3).rotate_right(8 * (a & 3)),
     }
 }
@@ -128,7 +125,7 @@ fn gbaa_spin(g: &mut New, at: u32) -> Result<(), Stop> {
 
 #[unsafe(no_mangle)]
 fn gbaa_call(f: u32, args: &[u32], g: &mut New) -> Result<u32, Stop> {
-    let mut a = [0; 4];
+    let mut a = game::entries::JUNK;
     let sp = g.sp;
     let g = theirs(g);
     for (i, &x) in args.iter().enumerate() {

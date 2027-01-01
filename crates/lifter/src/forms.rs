@@ -4,12 +4,10 @@
 
 use crate::check::{Level, Said, all, by_pointer};
 use crate::game::Game;
+use crate::left::{callees, left};
 use crate::mem::Mem;
 use crate::value::{Bin, Fun, Op, To, V};
-use analysis::ir::Op as Code;
-use armv4t::decode::Cond;
-use armv4t::idle::regs;
-use codegen::func::{ExitInfo, Func, GBlock, Plan, exits};
+use codegen::func::Func;
 use codegen::saves::Summary;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,34 +25,62 @@ pub struct Form {
     pub unseen: Vec<&'static str>,
 }
 
-/// What the holes file of today's lift says of places in the code.
+/// What is known of a game from elsewhere.
 #[derive(Default)]
-pub struct Holes {
-    /// The calls through a pointer that it gives a register to pass.
+pub struct Told {
+    /// The calls through a pointer that the holes file of today's lift gives
+    /// a register to pass.
     pub passes: BTreeSet<u32>,
     /// The loads it lets read where nothing is, which only today's form can.
     pub open: BTreeSet<u32>,
+    /// What [`crate::text`] said of each function's print, by its address.
+    pub text: BTreeMap<u32, String>,
+}
+
+impl Told {
+    /// Adds what the file of [`crate::text`] says.
+    pub fn read_text(&mut self, said: &str) -> Result<(), String> {
+        for l in said.lines() {
+            let (at, v) = l.split_once(' ').unwrap_or((l, ""));
+            let k = at.strip_prefix("0x").map(|k| u32::from_str_radix(k, 16));
+            let Some(Ok(k)) = k else {
+                return Err(format!("no address in {l:?}"));
+            };
+            self.text.insert(k & !1, v.to_string());
+        }
+        Ok(())
+    }
 }
 
 /// Each of `ks`.
-pub fn forms(g: &Game, ks: &[u32], runs: usize, holes: &Holes) -> Vec<Form> {
+pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
     let said = all(g, ks, Level::Tree, runs, &Mem::new(g.rom));
     let to = callees(g);
-    let hands = hands_on(g, &holes.passes, &to);
-    let (gives, reads) = gives_more(g);
+    let hands = hands_on(g, &told.passes, &to);
+    let left = left(g);
+    let text = |k: u32| told.text.get(&(k & !1)).map_or("", |v| v);
     let one = |(k, s): &(u32, Said)| {
         let why = if hands.contains(k) {
             Some("is between a register and who reads it as it came")
-        } else if gives.contains(k) {
+        } else if left.gives.contains(k) {
             Some("is called for more than a result in r0")
-        } else if reads.contains(k) {
+        } else if left.reads.contains(k) {
             Some("reads more of what a call leaves than a result in r0")
-        } else if holes.open.iter().any(|&a| holds(&g.blocks[k], a)) {
+        } else if told.open.iter().any(|&a| holds(&g.blocks[k], a)) {
             Some("loads from where nothing is")
+        } else if text(*k).starts_with("differs") {
+            Some("its text does otherwise than what was checked")
         } else {
             None
         };
-        form(g, *k, s, why)
+        let mut form = form(g, *k, s, why);
+        if form.stays.is_none() && left.passed.contains(k) {
+            form.unseen.push("leaves a register that is passed on");
+        }
+        if form.stays.is_none() && !text(*k).starts_with("same") {
+            form.unseen.push("nobody ran its text");
+        }
+        form
     };
     let mut out: Vec<Form> = said.par_iter().map(one).collect();
     // Today's form borrows a caller's local where it can, which no address
@@ -127,10 +153,11 @@ fn lent(g: &Game) -> BTreeSet<u32> {
             }
         }
     }
+    let called: BTreeSet<Param> = args.keys().copied().collect();
     args.retain(|x, of| of.is_some() && !gone.contains(x) && !g.held.contains(&x.0));
     loop {
         let out: BTreeSet<Param> = args.keys().copied().collect();
-        let is = |x: &Param| out.contains(x) || g.values[&x.0].is_err();
+        let is = |x: &Param| out.contains(x) || !called.contains(x) || g.values[&x.0].is_err();
         args.retain(|_, of| of.as_ref().is_some_and(|of| of.iter().all(is)));
         if args.len() == out.len() {
             return out.into_iter().map(|x| x.0).collect();
@@ -141,44 +168,6 @@ fn lent(g: &Game) -> BTreeSet<u32> {
 /// Whether the instruction at `a` is the function's.
 fn holds(f: &Func, a: u32) -> bool {
     f.blocks.values().any(|b| b.insns.iter().any(|i| i.0 == a))
-}
-
-/// The exits of a block, a call through a register that it sets to a
-/// function's address as one of that function.
-fn ends(g: &Game, gb: &GBlock) -> Vec<ExitInfo> {
-    let mut out = exits(g.ctx, gb);
-    for e in &mut out {
-        let Plan::CallVia { reg, ret, .. } = e.plan else {
-            continue;
-        };
-        let insts = &gb.block.insts;
-        let set = insts[..e.index].iter().rev().find_map(|x| match x.op {
-            Code::SetReg(r, v) if r == reg => Some(v),
-            _ => None,
-        });
-        if let Some(Code::Const(c) | Code::Pool(c)) = set.map(|v| insts[v.index()].op)
-            && g.blocks.contains_key(&c)
-        {
-            e.plan = Plan::Call { target: c, ret };
-        }
-    }
-    out
-}
-
-/// Whom each function calls or goes on in, by its code: what isn't converted
-/// calls too.
-fn callees(g: &Game) -> BTreeMap<u32, BTreeSet<u32>> {
-    let of = |(&k, f): (&u32, &Func)| {
-        let ends = f.blocks.values().flat_map(|b| ends(g, b));
-        let to = ends.filter_map(|e| match e.plan {
-            Plan::Call { target, .. } | Plan::Static(target) | Plan::Rekey(target) => Some(target),
-            Plan::Dynamic { target, .. } => target,
-            _ => None,
-        });
-        let to = to.filter(|t| !f.blocks.contains_key(t) || *t == k);
-        (k, to.filter(|t| g.blocks.contains_key(t)).collect())
-    };
-    g.blocks.iter().map(of).collect()
 }
 
 /// `of` and all that `to` leads to from there.
@@ -217,278 +206,6 @@ fn hands_on(g: &Game, sites: &BTreeSet<u32>, to: &BTreeMap<u32, BTreeSet<u32>>) 
     };
     let all = g.blocks.keys().copied();
     reached(all.filter(|&k| reads(k)).collect(), &from)
-}
-
-/// r1-r3 and r12, a bit each: what a call may leave besides its result.
-const MORE: u16 = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 12;
-
-/// The registers of [`MORE`] that each function gives for someone to read:
-/// it sets one, or calls who does, doesn't look at it again, and returns.
-/// One that isn't converted gives all it sets.
-fn gives(g: &Game) -> BTreeMap<u32, u16> {
-    let all: Vec<(u32, u16, BTreeMap<u32, u16>)> = (g.blocks.par_iter())
-        .map(|(&k, f)| {
-            let (sets, calls) = sets(g, k, f);
-            (k, sets, calls)
-        })
-        .collect();
-    let mut out: BTreeMap<u32, u16> = all.iter().map(|x| (x.0, x.1)).collect();
-    loop {
-        let was = out.clone();
-        for (k, _, calls) in &all {
-            let from = calls.iter().map(|(t, r)| r & was.get(t).unwrap_or(&0));
-            *out.get_mut(k).expect("each has an entry") |= from.fold(0, |a, b| a | b);
-        }
-        if out == was {
-            return out;
-        }
-    }
-}
-
-/// What `k` sets itself for [`gives`], and what comes back from it as each
-/// of those it calls left it.
-fn sets(g: &Game, k: u32, f: &Func) -> (u16, BTreeMap<u32, u16>) {
-    let mut back = Ends::new(g, f, Reads::default(), MORE);
-    let reads = Reads {
-        own: MORE,
-        passes: MORE,
-        blind: 0,
-    };
-    let mut read = Ends::new(g, f, reads, 0);
-    let hand = crate::lift::values(g, k).is_err();
-    let all: Vec<_> = f
-        .blocks
-        .iter()
-        .map(|(b, gb)| (b, gb, ends(g, gb)))
-        .collect();
-    loop {
-        let was = (back.live.clone(), read.live.clone());
-        let mut sets = 0;
-        for (b, gb, outs) in all.iter().rev() {
-            let (mut now, mut then) = (0, 0);
-            for (at, i) in gb.insns.iter().rev() {
-                for e in outs.iter().rev().filter(|e| e.at == *at) {
-                    let may = gb.block.insts[e.index].guard.is_some();
-                    let or = |x: u16| if may { x } else { 0 };
-                    now = back.before(e) | or(now);
-                    then = read.before(e) | or(then);
-                }
-                let (uses, defs) = regs(i);
-                sets |= defs & now & if hand { !0 } else { !then };
-                if i.cond() == Cond::Al {
-                    (now, then) = (now & !defs, then & !defs);
-                }
-                then |= uses & MORE;
-            }
-            back.live.insert(**b, now);
-            read.live.insert(**b, then);
-        }
-        if was == (back.live.clone(), read.live.clone()) {
-            return (sets, back.left);
-        }
-    }
-}
-
-/// The functions that are called for what they leave in other registers
-/// than r0, which is all that one made here gives: those that a caller reads
-/// one from, or passes one on from that was meant to be read, and whom they
-/// have it from in turn. And those who read one: here it would be a value
-/// that nothing sets.
-fn gives_more(g: &Game) -> (BTreeSet<u32>, BTreeSet<u32>) {
-    // Each function's registers that are read after it returns, and those
-    // that are only passed on.
-    let mut read: BTreeMap<u32, u16> = BTreeMap::new();
-    let mut passed: BTreeMap<u32, u16> = BTreeMap::new();
-    for (&k, s) in &g.sums.by_entry {
-        *read.entry(k).or_default() |=
-            (s.read_after | s.forwarded_after) & MORE | (s.gives as u16) << 4;
-        for (&t, &r) in &s.read_foreign {
-            *read.entry(t).or_default() |= r as u16 & MORE;
-        }
-        for (&t, &r) in &s.gives_foreign {
-            *read.entry(t).or_default() |= (r as u16) << 4;
-        }
-    }
-    // What is passed on may be what the other never looks at: only what was
-    // left to be read counts.
-    let gives = gives(g);
-    let meant = |t: u32, r: u16| r & gives.get(&t).unwrap_or(&MORE);
-    let own = |k: u32| {
-        let reads = |own, passes, blind| Reads { own, passes, blind };
-        let read = left(g, k, 0, reads(MORE, 0, 0)).into_iter();
-        let passed = left(g, k, 0, reads(0, MORE, MORE)).into_iter();
-        let some = |x: &(u32, u16)| x.1 != 0;
-        let read: Vec<_> = read.filter(some).collect();
-        let passed: Vec<_> = passed.map(|(t, r)| (t, meant(t, r))).filter(some).collect();
-        (k, read, passed)
-    };
-    let own: Vec<_> = g.blocks.par_iter().map(|(&k, _)| own(k)).collect();
-    let mut who = BTreeSet::new();
-    for (k, r, p) in own {
-        if !r.is_empty() || !p.is_empty() {
-            who.insert(k);
-        }
-        for (t, r) in r {
-            *read.entry(t).or_default() |= r;
-        }
-        for (t, r) in p {
-            *passed.entry(t).or_default() |= r;
-        }
-    }
-    comes_from(g, &mut read, &|_, r| r);
-    comes_from(g, &mut passed, &meant);
-    let of = read.into_iter().chain(passed);
-    (of.filter(|x| x.1 != 0).map(|x| x.0).collect(), who)
-}
-
-/// Adds whom each has the registers from that are wanted of it, as far as
-/// `counts`.
-fn comes_from(g: &Game, of: &mut BTreeMap<u32, u16>, counts: &dyn Fn(u32, u16) -> u16) {
-    let mut todo: Vec<u32> = of.keys().copied().collect();
-    while let Some(k) = todo.pop() {
-        let after = of[&k];
-        if after == 0 || !g.blocks.contains_key(&k) {
-            continue;
-        }
-        for (t, r) in left(g, k, after, Reads::default()) {
-            let was = of.entry(t).or_default();
-            let r = counts(t, r);
-            if r & !*was != 0 {
-                *was |= r;
-                todo.push(t);
-            }
-        }
-    }
-}
-
-/// Whom `k` calls or goes on in, and the registers it has from each that
-/// are read after: by its callers, who read `after`, and as `reads` says.
-fn left(g: &Game, k: u32, after: u16, reads: Reads) -> BTreeMap<u32, u16> {
-    let f = &g.blocks[&k];
-    let mut of = Ends::new(g, f, reads, after);
-    let all = f.blocks.iter().rev();
-    let all: Vec<_> = all.map(|(&b, gb)| (b, gb, ends(g, gb))).collect();
-    loop {
-        let was = of.live.clone();
-        for (b, gb, out) in &all {
-            let (mut now, mut out) = (0, out.iter().rev());
-            for x in gb.block.insts.iter().rev() {
-                match x.op {
-                    Code::SetReg(r, _) if x.guard.is_none() => now &= !(1 << r.index()),
-                    Code::GetReg(r) => now |= 1 << r.index() & reads.own,
-                    Code::Exit(_) => {
-                        let then = of.before(out.next().expect("as many exits"));
-                        now = then | if x.guard.is_some() { now } else { 0 };
-                    }
-                    _ => {}
-                }
-            }
-            of.live.insert(*b, now);
-        }
-        if of.live == was {
-            return of.left;
-        }
-    }
-}
-
-/// Which registers count as read, of those that a call left.
-#[derive(Clone, Copy, Default)]
-struct Reads {
-    /// By its own code.
-    own: u16,
-    /// By a function that it then calls.
-    passes: u16,
-    /// Where it goes on in what isn't known.
-    blind: u16,
-}
-
-/// What [`left`] finds.
-struct Ends<'a> {
-    g: &'a Game,
-    f: &'a Func,
-    reads: Reads,
-    /// What is read after it returns.
-    after: u16,
-    /// What is read from each block on.
-    live: BTreeMap<u32, u16>,
-    left: BTreeMap<u32, u16>,
-}
-
-impl<'a> Ends<'a> {
-    fn new(g: &'a Game, f: &'a Func, reads: Reads, after: u16) -> Self {
-        let (live, left) = Default::default();
-        Ends {
-            g,
-            f,
-            reads,
-            after,
-            live,
-            left,
-        }
-    }
-
-    /// The registers read from an exit on.
-    fn before(&mut self, e: &ExitInfo) -> u16 {
-        match (e.plan, e.ret) {
-            (Plan::Call { target, ret }, _) => self.call(Some(target), ret),
-            (Plan::CallVia { ret, .. }, _) => self.call(None, ret),
-            (Plan::Dynamic { target, .. }, Some(ret)) => self.call(target, ret),
-            (Plan::Static(t) | Plan::Rekey(t), _)
-            | (
-                Plan::Dynamic {
-                    target: Some(t), ..
-                },
-                _,
-            ) => self.on(t),
-            (Plan::Dynamic { .. }, None) => {
-                if let Some(all) = self.g.ctx.table_targets(e.at, e.thumb) {
-                    return all.iter().fold(0, |n, &t| n | self.on(t));
-                }
-                let sum = self.g.sums.get(self.f.entry);
-                match sum.is_some_and(|s| s.lr_returns.contains(&e.at)) {
-                    true => self.after,
-                    // Into what isn't known.
-                    false => self.after | self.reads.blind,
-                }
-            }
-            (Plan::Swi { next }, _) => self.on(next) | self.reads.blind & 0b1110,
-            (Plan::Undefined { .. } | Plan::Unwind, _) => 0,
-        }
-    }
-
-    /// From `t` on, which may be another function.
-    fn on(&mut self, t: u32) -> u16 {
-        if self.f.blocks.contains_key(&t) {
-            return self.live.get(&t).copied().unwrap_or(0);
-        }
-        *self.left.entry(t).or_default() |= self.after;
-        self.takes(Some(t))
-    }
-
-    /// From a call on.
-    fn call(&mut self, to: Option<u32>, ret: u32) -> u16 {
-        let then = self.on(ret);
-        let sum = to.and_then(|t| self.g.sums.get(t));
-        if let Some(t) = to {
-            let sets = sum.map_or(!0, |s| s.changes) | MORE;
-            *self.left.entry(t).or_default() |= then & sets;
-        }
-        // What it leaves as it came was there before.
-        let kept = sum.map_or(self.reads.blind, |s| {
-            let kept = |i: usize| s.exit[i].entry as u16;
-            kept(1) << 1 | kept(2) << 2 | kept(3) << 3 | kept(4) << 12
-        });
-        then & (!(MORE | 1) | kept) | self.takes(to)
-    }
-
-    /// What it may pass on to `to`.
-    fn takes(&self, to: Option<u32>) -> u16 {
-        let sum = to.and_then(|t| self.g.sums.get(t));
-        sum.map_or(self.reads.blind, |s| {
-            let ip = if s.ip.is_some() { 1 << 12 } else { 0 };
-            (s.params as u16 | ip) & self.reads.passes
-        })
-    }
 }
 
 fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {

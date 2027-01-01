@@ -579,7 +579,7 @@ impl Builder<'_> {
 }
 
 /// A BIOS call's number, from the code.
-trait Swi {
+pub(crate) trait Swi {
     fn read_swi(&self, at: u32, thumb: bool) -> u8;
 }
 impl Swi for codegen::func::Ctx<'_> {

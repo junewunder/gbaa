@@ -1347,6 +1347,109 @@ fn what_reads_a_register_a_call_left_stays() {
     assert_eq!(staying(&stub, &[], "")[..2], [true, true]);
 }
 
+/// `bl` at halfword `at` of a program to halfword `to`.
+fn bl(at: i32, to: i32) -> [u16; 2] {
+    let off = to - at - 2;
+    [
+        0xf000 | (off >> 11) as u16 & 0x7ff,
+        0xf800 | off as u16 & 0x7ff,
+    ]
+}
+
+/// Nor is a register of a call through a pointer, of the BIOS's division, or
+/// of code written by hand, or the flags, ever junk where it is read.
+#[test]
+fn what_else_a_call_leaves_stays() {
+    let d = 0x0300_0000;
+    // By a pointer nobody knows: ldr r1, [r0]; adds r0, #1; bx lr.
+    let [a, b] = bl(3, 10);
+    let by_pointer = [
+        0xb510, // push {r4, lr}
+        0x4c07, // ldr r4, =held
+        0x6824, // ldr r4, [r4]
+        a, b,      // bl stub
+        0x1840, // adds r0, r0, r1
+        0xbc10, // pop {r4}
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x46c0, // nop
+        0x4720, // stub: bx r4
+        0x46c0, // nop
+        0x6801, // held: ldr r1, [r0]
+        0x3001, // adds r0, #1
+        0x4770, // bx lr
+        0x46c0, // nop
+    ];
+    let data = [AT + 36, AT + 25];
+    assert!(staying(&by_pointer, &data, "").iter().all(|x| *x));
+    // The division's r3, passed on.
+    for swi in [0xdf06, 0xdf07] {
+        let ([a, b], [c, d]) = (bl(1, 6), bl(3, 8));
+        let code = [
+            0xb500, a, b, c, d,      // push {lr}; bl divides; bl uses
+            0xbd00, // pop {pc}
+            swi, 0x4770, // divides: swi 6; bx lr
+            0x6003, 0x4770, // uses: str r3, [r0]; bx lr
+        ];
+        assert_eq!(staying(&code, &[], "")[..2], [true, true]);
+    }
+    // The flags: adds r0, #1; cmp r0, #5; bx lr.
+    let [a, b] = bl(1, 8);
+    let flags = [
+        0xb500, a, b,      // push {lr}; bl compares
+        0xd001, // beq over
+        0x4b03, // ldr r3, =0x03000000
+        0x6018, // str r0, [r3]
+        0xbd00, // over: pop {pc}
+        0x46c0, // nop
+        0x3001, 0x2805, 0x4770, 0x46c0,
+    ];
+    assert_eq!(staying(&flags, &[d, d], ""), [true, true]);
+    // One that unconverted code reads after its own use: movs r3, #5;
+    // str r3, [r1]; bx lr.
+    let ([a, b], [c, e]) = (bl(1, 7), bl(3, 10));
+    let by_hand = [
+        0xb500, a, b, c, e,      // push {lr}; bl first; bl uses
+        0xbd00, // pop {pc}
+        0x46c0, // nop
+        0x2305, 0x600b, 0x4770, // first
+        0x6003, // uses: str r3, [r0]
+        0x2103, 0xdf06, 0x4770, // movs r1, #3; swi 6; bx lr
+    ];
+    assert_eq!(staying(&by_hand, &[], "")[..2], [true, true]);
+}
+
+/// A stub's register that only some paths set again is to either.
+#[test]
+fn a_call_by_either_of_two_addresses_is_of_both() {
+    let arm = [
+        0xe92d_4010, // push {r4, lr}
+        0xe59f_4024, // ldr r4, =a
+        0xe350_0000, // cmp r0, #0
+        0x059f_4020, // ldreq r4, =b
+        0xeb00_0002, // bl stub
+        0xe080_0001, // add r0, r0, r1
+        0xe8bd_4010, // pop {r4, lr}
+        0xe12f_ff1e, // bx lr
+        0xe12f_ff14, // stub: bx r4
+        0xe590_1000, // a: ldr r1, [r0]
+        0xe12f_ff1e, // bx lr
+        0xe1a0_0000, // nop
+        AT + 4 + 9 * 4,
+        AT + 4 + 15 * 4,
+        0xe1a0_0000, // nop
+        0xe590_1004, // b: ldr r1, [r0, #4]
+        0xe12f_ff1e, // bx lr
+    ];
+    // bx pc; nop; and there is the ARM code.
+    let g = game(&[0x4778, 0x46c0], &arm, "");
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    let all = crate::forms::forms(&g, &ks, 20, &Default::default());
+    for f in all {
+        assert!(f.stays.is_some(), "{:#x}", f.k);
+    }
+}
+
 /// One that is passed on where the one before used it for itself is junk in
 /// C too: a prototype that is too wide, an argument left out.
 #[test]
@@ -1527,11 +1630,52 @@ fn what_loads_from_nowhere_stays() {
     // ldr r0, [r0]; bx lr
     let g = game(&[0x6800, 0x4770], &[], "");
     for (at, stays) in [(AT, true), (AT + 8, false)] {
-        let holes = crate::forms::Holes {
+        let holes = crate::forms::Told {
             open: [at].into(),
             ..Default::default()
         };
         let form = &crate::forms::forms(&g, &[AT | 1], 20, &holes)[0];
         assert_eq!(form.stays.is_some(), stays, "{:?}", form.stays);
     }
+}
+
+/// What the run of the print found to differ stays, and who wasn't run is
+/// said to be.
+#[test]
+fn what_differs_in_print_stays() {
+    // adds r0, #1; bx lr
+    let g = game(&[0x3001, 0x4770], &[], "");
+    for (said, stays, unseen) in [
+        ("same 12", false, false),
+        ("differs: returns 1, not 2", true, false),
+        ("unseen: takes too long", false, true),
+    ] {
+        let mut told = crate::forms::Told::default();
+        told.read_text(&format!("0x080000d0 {said}\n")).unwrap();
+        let form = &crate::forms::forms(&g, &[AT | 1], 20, &told)[0];
+        assert_eq!(form.stays.is_some(), stays, "{said}: {:?}", form.stays);
+        assert_eq!(form.unseen.contains(&"nobody ran its text"), unseen);
+    }
+    assert!(crate::forms::Told::default().read_text("same 12").is_err());
+}
+
+/// An element found with what only the console can load is loaded alone, and
+/// not its row: the index after it may go past that.
+#[test]
+fn an_element_is_loaded_alone() {
+    let t = read(
+        &[
+            0x7800, // ldrb r0, [r0]
+            0x0082, // lsls r2, r0, #2
+            0x1810, // adds r0, r2, r0
+            0x4a02, // ldr r2, =0x03000010
+            0x1810, // adds r0, r2, r0
+            0x5c40, // ldrb r0, [r0, r1]
+            0x4770, // bx lr
+            0x0000, // .
+        ],
+        &[0x0300_0010],
+        "[global.0x03000010]\ntype = { is = \"u8 [4][5]\", by = \"person\" }\n",
+    );
+    assert!(t.contains(".load(g)][a1]).load(g)"), "{t}");
 }

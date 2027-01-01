@@ -23,7 +23,10 @@ pub fn bridge(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
     let mut c = whole(g, ks, guest)?;
     let mut entries = String::from(
         "//! Each function as the machine calls it: with r0 to r3, and the rest of its\n\
-         //! arguments up from the stack's lowest address.\n\nuse crate::game::*;\n",
+         //! arguments up from the stack's lowest address.\n\nuse crate::game::*;\n\n\
+         /// What r0 to r3 have where C says nothing of them: none that reads one\n\
+         /// gets what would do by chance.\n\
+         pub const JUNK: [u32; 4] = [0xbad0_0bad, 0xbad1_1bad, 0xbad2_2bad, 0xbad3_3bad];\n",
     );
     let mut standins = String::new();
     for (&k, calls) in &c.calls {
@@ -67,10 +70,10 @@ fn entry(g: &Game, k: u32) -> String {
     let call = call + if f.stops { "?" } else { "" };
     let (r, r0) = match &f.gives {
         Some(t) => (format!("let r = {call}"), word(t, "r")),
-        None => (call, "a[0]".into()),
+        None => (call, "JUNK[0]".into()),
     };
     format!(
         "\npub fn e_{k:08x}(a: [u32; 4], g: &mut Game) -> Result<[u32; 4], Exit> {{\n    \
-         {r};\n    Ok([{r0}, a[1], a[2], a[3]])\n}}\n"
+         {r};\n    Ok([{r0}, JUNK[1], JUNK[2], JUNK[3]])\n}}\n"
     )
 }
