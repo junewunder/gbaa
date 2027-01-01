@@ -1173,6 +1173,31 @@ type = { is = "u16 [8]", by = "person" }
     }
 }
 
+/// Whether something is so is 0 or 1, which as an index shows no alignment.
+#[test]
+fn a_truth_value_is_no_multiple() {
+    let facts = r#"
+[global.0x03000010]
+name = { is = "colors", by = "person" }
+type = { is = "u16 [8]", by = "person" }
+"#;
+    let t = read(
+        &[
+            0x1a40, // subs r0, r0, r1
+            0x4241, // negs r1, r0
+            0x4148, // adcs r0, r1: whether it was 0
+            0x0040, // lsls r0, r0, #1
+            0x4901, // ldr r1, =0x03000010
+            0x5808, // ldr r0, [r1, r0]
+            0x4770, // bx lr
+            0x46c0, //
+        ],
+        &[0x0300_0010],
+        facts,
+    );
+    assert!(t.contains(".load(g)") && !t.contains("g["), "{t}");
+}
+
 /// Nor is a result in r3, which only code written by hand has, one that a
 /// function in the new form gives.
 #[test]
