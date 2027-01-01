@@ -94,6 +94,8 @@ fn game(rom: &Path, a: &Args) -> Result<Game, String> {
     let mut g = Game::load(rom, &a.names, a.facts.as_deref())?;
     let loaded = t.elapsed();
     let rounds = g.settle();
+    let lost = lifter::astray::astray(&g);
+    g.wrong.extend(lost);
     eprintln!(
         "read in {loaded:.1?}, settled after {rounds} rounds, {:.1?}",
         t.elapsed()

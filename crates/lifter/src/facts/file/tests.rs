@@ -235,6 +235,14 @@ fn nothing_is_lost_in_silence() {
         "[function.0x08001234.param]\n0.kind = { is = \"a\", BY }",
         "[function.0x08001234.param.0]",
         "[union.U]\nfield.0.type = { is = \"u8\", BY }",
+        "[struct.0x03001000]\nsize = { is = 8, BY }",
+        "[struct.\"a\\u0007\"]\nsize = { is = 8, BY }",
+        "[union.U]\nmember.2x.type = { is = \"u8\", BY }",
+        "[struct.A]\nfield.0.type = { is = \"void\", BY }",
+        "[enum.E]\ntype = { is = \"s8\", BY }",
+        "[global.0x03001000]\ntype = { is = \"void (*)(u8)[8]\", BY }",
+        "[struct.A]\nfield.0.type = { is = \"u8\", BY }\nfield.0.name = { is = \"type\", BY }\n\
+         field.1.type = { is = \"u8\", BY }\nfield.1.name = { is = \"type_\", BY }",
     ] {
         assert_eq!(one(t).len(), 1, "{t}: {:?}", one(t));
     }
@@ -262,4 +270,36 @@ member.bytes.type = { is = "u8[4]", by = "person" }"#]);
     );
     let low = Thing::Spot(Spot::Bits("struct A".into(), 4, 0, 2));
     assert_eq!(f.name(&low), Some("low"));
+}
+
+/// Two who agree agree, however each spells it.
+#[test]
+fn one_type_has_one_spelling() {
+    let of = |c: &str| format!("[global.0x03001000]\ntype = {{ is = \"{c}\", by = \"person\" }}");
+    for (a, b) in [
+        ("u8 *", "u8*"),
+        ("unsigned char", "u8"),
+        ("const u8 * *", "u8 **"),
+        ("int [0x10]", "s32[16]"),
+        ("struct A * [2]", "struct A*[2]"),
+    ] {
+        let a_struct = "[struct.A]\nsize = { is = 8, by = \"person\" }";
+        let (_, f, wrong) = read(&[&of(a), &of(b), a_struct]);
+        assert_eq!(wrong, Vec::<String>::new(), "{a}, {b}");
+        assert_eq!(f.clashes().count(), 0, "{a}, {b}");
+    }
+}
+
+#[test]
+fn an_array_of_callbacks_is_an_array() {
+    let (map, f, wrong) = read(&[r#"[global.0x03001000]
+type = { is = "void (*[8])(u8)", by = "person" }
+[struct.A]
+field.0.type = { is = "void (*[2])(void)", by = "person" }
+field.8.type = { is = "u8", by = "person" }"#]);
+    assert_eq!(wrong, Vec::<String>::new());
+    let t = f.ty(&Spot::Global(0x0300_1000)).unwrap();
+    assert_eq!(map.typed.size(t.ty.as_ref().unwrap()), 32);
+    let a = &map.types["struct A"];
+    assert_eq!((a.fields[0].size, a.fields[1].off, a.size), (8, 8, 12));
 }

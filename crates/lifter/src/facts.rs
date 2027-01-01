@@ -17,7 +17,9 @@ use std::fmt;
 /// Who says so, from the least trusted up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum By {
-    /// One agent alone, or a rule that isn't sure.
+    /// A rule that isn't sure: how wide an access is.
+    Width,
+    /// One agent alone.
     Guess,
     /// Worked out from the code by a fixed rule.
     Rule,
@@ -33,11 +35,17 @@ impl By {
     pub fn given(self) -> bool {
         self > By::Rule
     }
+    /// Whether it was written down, and not worked out by a rule: whoever
+    /// wrote it hears when it isn't used.
+    pub fn written(self) -> bool {
+        !matches!(self, By::Width | By::Rule)
+    }
 }
 
 impl fmt::Display for By {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
+            By::Width => "an access",
             By::Guess => "a guess",
             By::Rule => "a rule",
             By::Agents => "agents",
@@ -304,7 +312,7 @@ fn put<K: Ord, T: PartialEq>(
     };
     // Two rules that see different things leave it open; that is no news
     // to anyone.
-    if old.by.given() {
+    if old.by.written() || lost.by.written() {
         let text = |s: &Said<T>| s.is.as_ref().map_or("not known".into(), &show);
         let c = Clash {
             about,
@@ -441,8 +449,21 @@ impl Facts {
     }
 
     /// How many the call through a pointer at `at` passes, if someone said.
+    /// A Thumb `bl` is two halves and makes its call in the second; a
+    /// disassembly shows the first.
     pub fn passes(&self, at: u32) -> Option<usize> {
-        self.passes.get(&at)?.is
+        let n = self.passes.get(&at).or_else(|| self.passes.get(&(at - 2)));
+        n?.is
+    }
+
+    /// The functions whose count of arguments someone gave.
+    pub fn counted(&self) -> impl Iterator<Item = Func> {
+        self.takes.keys().copied()
+    }
+
+    /// The calls whose count someone gave.
+    pub fn calls(&self) -> impl Iterator<Item = u32> {
+        self.passes.keys().copied()
     }
 
     /// Its name, if someone is sure enough of one.
@@ -468,6 +489,11 @@ impl Facts {
     /// What something is for, in a sentence.
     pub fn about(&self, at: &Thing) -> Option<&str> {
         self.about.get(at)?.is.as_deref()
+    }
+
+    /// What someone wrote a sentence on.
+    pub fn abouts(&self) -> impl Iterator<Item = &Thing> {
+        self.about.keys()
     }
 
     /// Where what was given and what something else says don't agree.
@@ -512,7 +538,7 @@ mod tests {
                 for given in [t("u32", Ty::U32), None] {
                     let mut f = Facts::default();
                     f.say(s.clone(), given.clone(), by, "");
-                    for rule in [By::Rule, By::Guess] {
+                    for rule in [By::Rule, By::Width] {
                         assert_eq!(f.say(s.clone(), ptr(), rule, "10 is added"), Heard::Refused);
                     }
                     assert_eq!(f.said(&s).unwrap().is, given);
@@ -534,6 +560,14 @@ mod tests {
             );
             assert_eq!(f.ty(&s).unwrap().c, "s8");
             assert_eq!(f.clashes().count(), 1);
+            // A lone agent is told that a rule sees something else.
+            let mut f = Facts::default();
+            f.say(s.clone(), t("u8", Ty::U8), By::Width, "");
+            f.say(s.clone(), t("u32", Ty::U32), By::Guess, "");
+            assert_eq!(f.ty(&s).unwrap().c, "u32");
+            f.say(s.clone(), t("s8", Ty::I8), By::Rule, "");
+            assert_eq!(f.ty(&s).unwrap().c, "s8");
+            assert_eq!(f.clashes().count(), 2);
         }
     }
 

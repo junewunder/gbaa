@@ -136,7 +136,7 @@ impl Game {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::facts::{By, Spot, Thing, file::Doc};
     use crate::game::Game;
 
@@ -164,7 +164,7 @@ mod tests {
         arm.chain(thumb).chain([0; 64]).collect()
     }
 
-    fn settled(facts: &str) -> Game {
+    pub fn settled(facts: &str) -> Game {
         let rom = rom();
         let sha = codegen::names::sha1_hex(&rom);
         let mut d = Doc::default();

@@ -271,7 +271,7 @@ pub fn round(w: &mut Game, fs: &[&Fun]) -> usize {
     }
     for (at, t) in wide {
         if t.len() == 1 {
-            say(at, t.first().unwrap(), By::Guess, "accessed this wide");
+            say(at, t.first().unwrap(), By::Width, "accessed this wide");
         }
     }
     new
