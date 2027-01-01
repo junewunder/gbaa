@@ -2551,8 +2551,18 @@ fn a_list_older_than_the_lifter_is_held_to_it() {
     // adds r0, #1; bx lr
     let g = game(&[0x3001, 0x4770], &[], "");
     let list = |ks: &[u32], print: &str| ks.iter().map(|&k| (k, print.to_string())).collect();
-    let of = |ks: &[u32]| still(&g, &list(ks, "unrun"), &Default::default());
+    let own = crate::forms::print_of(&g, AT | 1).unwrap();
+    let of = |ks: &[u32]| still(&g, &list(ks, &own), &Default::default());
     assert_eq!(of(&[AT]), (vec![AT | 1], vec![]));
+    // One that nobody ran has no print to hold it to, until someone does.
+    let unrun = list(&[AT], "unrun");
+    let (take, not) = still(&g, &unrun, &Default::default());
+    assert!(take.is_empty() && not[0].1 == "nobody ran its text");
+    let ran = crate::forms::Told {
+        text: Some([(AT, (own.clone(), "same 1".to_string()))].into()),
+        ..Default::default()
+    };
+    assert_eq!(still(&g, &unrun, &ran), (vec![AT | 1], vec![]));
     let gone = (AT + 0x100, "no function is there".to_string());
     assert_eq!(of(&[AT, AT + 0x100]), (vec![AT | 1], vec![gone]));
     // What is known by now and wasn't when the list was made.
@@ -2585,10 +2595,15 @@ fn what_lends_to_one_that_is_not_listed_stays() {
     let ks = vec![AT | 1, (AT + 20) | 1];
     assert!(ks.iter().all(|k| g.blocks.contains_key(k)));
     let line = |f: &crate::forms::Form| format!("{:#010x} A: {}\n", f.k & !1, crate::forms::how(f));
-    let all: Vec<String> = forms(&g, &ks, 20, &Default::default())
-        .iter()
-        .map(line)
-        .collect();
+    let ran = |k: &u32| {
+        let print = crate::forms::print_of(&g, *k).unwrap();
+        (k & !1, (print, "same 1".to_string()))
+    };
+    let told = crate::forms::Told {
+        text: Some(ks.iter().map(ran).collect()),
+        ..Default::default()
+    };
+    let all: Vec<String> = forms(&g, &ks, 20, &told).iter().map(line).collect();
     let of = |lines: &[String]| {
         let list = format!("facts: none\n{}", lines.concat());
         still(&g, &listed(&list).unwrap().1, &Default::default())

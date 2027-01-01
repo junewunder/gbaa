@@ -139,6 +139,8 @@ fn held(g: &Game, ks: &[u32], runs: usize, told: &Told, list: Option<&List>) -> 
             Some("nobody ran its text")
         } else if on == Some(None) {
             Some("isn't listed")
+        } else if ran.is_none() && on.flatten().is_some_and(|p| p == UNRUN) {
+            Some("nobody ran its text")
         } else if on.flatten().is_some_and(|p| p != UNRUN && !is(*k, p)) {
             Some("its text was never run: it is another than when it was listed")
         } else {
