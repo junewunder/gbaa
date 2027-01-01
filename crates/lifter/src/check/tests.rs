@@ -1097,27 +1097,31 @@ fn what_all_callers_give_is_so() {
     }
 }
 
-/// What looks like a function's address in something packed isn't one.
+/// What looks like a function's address in something packed isn't one, but a
+/// whole word is: a struct can look packed.
 #[test]
 fn an_address_in_something_packed_is_none() {
     let (g, k) = cartridge(&[main(), code(&[0x4770])]);
     let at = k[1].to_le_bytes();
-    let holds = |head: u8, to: u32| {
+    let holds = |head: u8, to: u32, before: usize| {
         let mut rom = g.rom.to_vec();
         rom.resize(rom.len().next_multiple_of(4), 0);
         let from = 0x0800_0004 + rom.len() as u32;
         rom.extend((from + to).to_le_bytes());
         // 32 bytes unpacked: 8 as they are, then 24 that are those again.
-        rom.extend([head, 32, 0, 0, 0, 1, 2, 3]);
+        rom.extend([head, 32, 0, 0, 0]);
+        rom.extend(&[1, 2, 3][..before]);
         rom.extend(at);
-        rom.extend([4, 0xff, 0xf0, 7, 0x30, 7]);
+        rom.extend(&[4, 5, 6][..4 - before]);
+        rom.extend([0xff, 0xf0, 7, 0x30, 7]);
         rom.resize(rom.len() + 32, 0);
         crate::callers::held(&rom, g.blocks).contains(&k[1])
     };
-    assert!(!holds(0x10, 0));
+    assert!(!holds(0x10, 0, 2));
+    assert!(holds(0x10, 0, 3));
     // No such thing, and one that nothing points to.
-    assert!(holds(0x11, 0));
-    assert!(holds(0x10, 4));
+    assert!(holds(0x11, 0, 2));
+    assert!(holds(0x10, 4, 2));
 }
 
 /// A load or store off its alignment does in every level what the CPU does,
@@ -1304,4 +1308,81 @@ fn what_a_device_sees_is_compared() {
         let said = checked(&g, &wrong).wrong.expect(why);
         assert!(said.contains(why), "{said}, not {why}");
     }
+}
+
+/// Whoever says what a function returns is believed, though nobody reads it.
+#[test]
+fn a_result_someone_states_is_one() {
+    // ldr r1, [r0]; adds r0, r1, #1; bx lr
+    let of = |fact: &str| {
+        told(&[main(), code(&[0x6801, 0x1c48, 0x4770])], |at| {
+            format!("[function.0x{:08x}]\n{fact}", at[1])
+        })
+    };
+    let (g, k) = of("");
+    assert_eq!(g.sigs[&k[1]].ret, 0);
+    for by in [
+        "u32\", by = \"person\"",
+        "u8\", by = \"decompilation\"",
+        "u32\", by = \"agents\", sure = 90, why = \"w\"",
+    ] {
+        let (g, k) = of(&format!("returns = {{ is = \"{by} }}\n"));
+        assert_eq!(g.sigs[&k[1]].ret, 1, "{by}");
+        let said = all(&g, &k[1..], Level::Tree, 24, &Mem::new(g.rom));
+        assert!(matches!(said[0].1, Said::Agrees(_) | Said::AgreesIf(_)));
+    }
+}
+
+/// A device's address may come in an argument, or from memory: what is read
+/// through one that nobody knows to be in RAM is read for what reading does.
+#[test]
+fn a_read_through_an_argument_stays() {
+    // main: r0 = 0x04000006; bl f; stays. f: ldrh r1, [r0]; bx lr
+    let m = [H(0xb500), H(0x2004), H(0x0600), H(0x3006), Bl(1), H(0xe7fe)];
+    let (g, k) = cartridge(&[m.into(), code(&[0x8801, 0x4770])]);
+    let given = BTreeSet::from([0x0400_0006]);
+    assert_eq!(g.devices.params.get(&(k[1], 0)), Some(&given));
+    // f: r0 = [0x03000000]; ldrh r1, [r0]; ldrh r1, [r0]; bx lr
+    let by_ram = code(&[0x2003, 0x0600, 0x6800, 0x8801, 0x8801, 0x4770]);
+    let (ram, at) = cartridge(&[main(), by_ram]);
+    for (g, k, reads) in [(&g, k[1], 1), (&ram, at[1], 2)] {
+        let f = values(g, k);
+        let load = |f: &Fun, e: &V| matches!(f.ops[*e], Op::Load(W::H, _));
+        let kept = f.blocks.iter().flat_map(|b| &b.effs);
+        assert_eq!(kept.filter(|e| load(&f, e)).count(), reads);
+        fine(g, k);
+    }
+    // Dropped where a caller passes one.
+    let mut cut = values(&g, k[1]);
+    cut.blocks.iter_mut().for_each(|b| b.effs.clear());
+    caught(&g, &cut, "a device is none");
+}
+
+/// A register read in a loop without end.
+#[test]
+fn a_read_dropped_from_an_endless_loop_is_caught() {
+    // r1 = 0x04000000; l: adds r2, r3, #0; ldrh r3, [r1, #6]; b l
+    let (g, k) = cartridge(&[main(), code(&[0x2104, 0x0609, 0x1c1a, 0x88cb, 0xe7fc])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    let mut cut = f.clone();
+    cut.blocks.iter_mut().for_each(|b| b.effs.clear());
+    caught(&g, &cut, "a device is none");
+}
+
+/// What is left on the stack in the half nothing wrote is told from what was
+/// written in every run, whatever was there.
+#[test]
+fn what_nothing_set_never_looks_set() {
+    // sub sp, #4; mov r1, sp; strh r0, [r1]; ldr r1, [sp]; r0 = 0x03000000;
+    // str r1, [r0]; add sp, #4; bx lr
+    let half = [
+        0xb081, 0x4669, 0x8008, 0x9900, 0x2003, 0x0600, 0x6001, 0xb001, 0x4770,
+    ];
+    let (g, k) = cartridge(&[main(), code(&half)]);
+    let f = values(&g, k[1]);
+    let v = check(&g, &f, &mut Mem::new(g.rom), 2000, 1, &mut |c, m, i| {
+        c.values(m, i)
+    });
+    assert_eq!(v.wrong, None);
 }

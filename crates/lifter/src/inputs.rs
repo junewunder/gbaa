@@ -208,6 +208,8 @@ pub struct Input {
     pub seed: u64,
     /// What is in registers and stack words nothing has set.
     pub junk: u64,
+    /// Every bit of that the other way: what comes out otherwise goes by it.
+    pub turned: bool,
     /// Not 0: what is in place of the arguments, and the bits of them, that
     /// the function isn't said to look at.
     pub unsaid: u64,
@@ -223,6 +225,13 @@ pub struct Input {
     pub held: BTreeSet<u32>,
     /// What its calls gave, once a run has made it up.
     pub gave: Vec<Gave>,
+}
+
+impl Input {
+    /// The next word that nothing has set.
+    pub fn unset(&self, r: &mut Rng) -> u32 {
+        r.word() ^ if self.turned { !0 } else { 0 }
+    }
 }
 
 /// What a made-up callee gives and does.
@@ -255,6 +264,9 @@ pub struct Maker<'a> {
     /// Those and the ones that matter to any code.
     pub dict: Vec<u32>,
     pub seen: Learned,
+    /// Whether no argument is a device's address that no caller is seen to
+    /// make one.
+    pub memory: bool,
 }
 
 /// One of a few places, so that what one run finds the next run hits.
@@ -290,6 +302,7 @@ impl<'a> Maker<'a> {
             own,
             dict,
             seen: Learned::default(),
+            memory: false,
         }
     }
 
@@ -365,8 +378,35 @@ impl<'a> Maker<'a> {
         if role.of == Use::Base && r.below(8) < null {
             return 0;
         }
+        if role.of == Use::Base
+            && let Some(d) = self.w.devices.words.get(&a)
+            && r.below(2) == 0
+        {
+            return r.one(&d.iter().copied().collect::<Vec<u32>>());
+        }
         let v = r.one(&self.dict);
         self.play(&mut r, role, v)
+    }
+
+    /// A device's address for argument `n`: one that a caller gives it
+    /// (`known`), or now and then any, where it is one to something nobody
+    /// says is in RAM.
+    fn device(
+        &self,
+        r: &mut Rng,
+        known: Option<&BTreeSet<u32>>,
+        n: usize,
+        key: u32,
+    ) -> Option<u32> {
+        if let Some(d) = known.filter(|d| !d.is_empty()) {
+            let d: Vec<u32> = d.iter().copied().collect();
+            return (r.below(2) == 0).then(|| r.one(&d));
+        }
+        let role = self.roles.params.get(&n).filter(|p| p.of == Use::Base)?;
+        let ty = self.w.param(key, n).and_then(Type::to);
+        let plain = ty.is_none_or(|t| matches!(t, Ty::U8 | Ty::U16 | Ty::U32 | Ty::I16 | Ty::I32));
+        let at = 0x0400_0000 + r.word() % 0x200 / role.align * role.align;
+        (plain && !self.memory && r.below(16) == 0).then_some(at)
     }
 
     /// A run loaded a word for an address and it was none.
@@ -405,6 +445,9 @@ impl<'a> Maker<'a> {
         real: bool,
     ) -> Input {
         let param = |n: usize| {
+            if let Some(d) = self.device(r, self.w.devices.params.get(&(key, n)), n, key) {
+                return d;
+            }
             let v = match r.below(3) {
                 0 => r.word(),
                 1 => r.word() % 16,
@@ -446,6 +489,7 @@ impl<'a> Maker<'a> {
             pokes,
             seed,
             junk: (r.word() as u64) << 32 | r.word() as u64,
+            turned: false,
             unsaid: 0,
             real,
             calm: false,

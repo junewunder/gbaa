@@ -177,6 +177,9 @@ pub enum Trust {
     Takes(Func),
     /// Nor does the call through a pointer here.
     Passes(u32),
+    /// No argument is a device's address but where its callers are seen to
+    /// give it one.
+    Memory(Func),
 }
 
 /// The bits a value of this type has of its word.
@@ -212,6 +215,7 @@ impl Trust {
                 }
                 None => format!("the call at 0x{at:08x} passes what others to its field do"),
             },
+            Trust::Memory(k) => format!("no argument of 0x{k:08x} is a device's address"),
         }
     }
 
@@ -221,20 +225,15 @@ impl Trust {
         match self {
             Trust::Param(k, n) => said(Spot::Param(k, n)),
             Trust::Returns(k) => said(Spot::Returns(k)),
-            Trust::Nothing(_) => By::Rule,
-            // By its prototype, or else by a count the facts don't say whose
-            // it is.
-            Trust::Takes(k) => match w.facts.takes(k) {
-                None => By::Decompilation,
-                Some(_) => By::Guess,
-            },
-            Trust::Passes(_) => By::Guess,
+            Trust::Nothing(_) | Trust::Memory(_) => By::Rule,
+            Trust::Takes(k) => w.facts.takes_by(k).unwrap_or(By::Rule),
+            Trust::Passes(at) => w.facts.passes_by(at).unwrap_or(By::Rule),
         }
     }
 
     /// What is written that bears on `f`.
     fn all(w: &Game, f: &Fun) -> BTreeSet<Trust> {
-        let mut out = BTreeSet::new();
+        let mut out = BTreeSet::from([Trust::Memory(f.key & !1)]);
         let written = |s: &Spot| w.facts.said(s).is_some_and(|t| t.by.written());
         for k in named(f).chain([f.key]) {
             let Some(sig) = w.sigs.get(&k) else { continue };
@@ -513,7 +512,7 @@ impl<'a> Checker<'a> {
         mem.salt = i.seed as u32;
         let mut r = Rng(i.junk);
         for k in 1..=self.arm.deep.div_ceil(4) {
-            mem.store(W::W, self.sp() - 4 * k, r.word());
+            mem.store(W::W, self.sp() - 4 * k, i.unset(&mut r));
         }
         for &(a, w, v) in &i.pokes {
             mem.store(w, a, v);
@@ -1147,7 +1146,8 @@ impl Checker<'_> {
 }
 
 /// How `ours` did something else with devices than the code. `all`: neither
-/// was stopped on the way.
+/// was stopped on the way; else ours went on for longer, and did at least
+/// as much.
 fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
     let say = |r: Option<&Reg>| match r.map(|r| &r.touch) {
         None => "none".to_string(),
@@ -1167,7 +1167,7 @@ fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
                 }
                 continue;
             }
-        } else if !all {
+        } else if !all && x.is_none() {
             return None;
         }
         return Some(format!(
@@ -1206,9 +1206,6 @@ pub fn check(w: &Game, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: Si
         return strict;
     }
     let mut trust = Trust::all(w, f);
-    if trust.is_empty() {
-        return strict;
-    }
     most(base);
     let mut v = compare(w, f, base, runs, seed, &trust, side);
     if v.wrong.is_some() {
@@ -1340,6 +1337,7 @@ fn compare(
     mut side: Side,
 ) -> Verdict {
     let mut c = Checker::new(w, f, trust, Some(base));
+    c.make.memory = trust.contains(&Trust::Memory(f.key & !1));
     let mut v = Verdict {
         stretches: c.arm.parts.len(),
         unreached: c.arm.parts.keys().copied().collect(),

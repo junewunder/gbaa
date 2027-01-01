@@ -271,7 +271,7 @@ impl Checker<'_> {
         i.gave = std::mem::take(&mut a.0.gave);
         // Once more with other junk: what differs is nothing's.
         let other = Input {
-            junk: !i.junk,
+            turned: true,
             ..i.clone()
         };
         let b = self.arm(mem, &other, None);
@@ -361,7 +361,7 @@ impl Checker<'_> {
             ..Cpu::default()
         };
         for x in cpu.r.iter_mut() {
-            *x = r.word();
+            *x = i.unset(&mut r);
         }
         for (n, p) in self.params(i).into_iter().enumerate().take(4) {
             cpu.r[n] = p;
@@ -412,10 +412,10 @@ impl Checker<'_> {
                 let a = cpu.r[..4].to_vec();
                 cpu.r[0] = self.answer(t, mem, i, BIOS | n as u32, a)?.0;
                 if !matches!(n, 6..=10) {
-                    cpu.r[0] = r.word();
+                    cpu.r[0] = i.unset(&mut r);
                 }
                 for k in [1, 3] {
-                    cpu.r[k] = r.word();
+                    cpu.r[k] = i.unset(&mut r);
                 }
                 cpu.pc = at + size(&cpu);
                 continue;
@@ -511,19 +511,19 @@ impl Checker<'_> {
                 e.arm = call.arm;
             }
             for k in [1, 2, 3, 12] {
-                cpu.r[k] = r.word();
+                cpu.r[k] = i.unset(&mut r);
             }
             // What the code of a callee leaves in r0 is there to read, though
             // we say it gives nothing; if it leaves nothing, that is junk.
             // Through a pointer, one word is what the levels take.
             let gives = self.callee(to).map_or(1, |c| c.ret);
-            cpu.r[0] = if gives > 0 { x } else { r.word() };
+            cpu.r[0] = if gives > 0 { x } else { i.unset(&mut r) };
             if gives == 2 {
                 cpu.r[1] = y;
             }
             let back = cpu.r[14];
-            cpu.r[14] = r.word();
-            cpu.cpsr = (cpu.cpsr & 0x0fff_ffff) | r.word() & 0xf000_0000;
+            cpu.r[14] = i.unset(&mut r);
+            cpu.cpsr = (cpu.cpsr & 0x0fff_ffff) | i.unset(&mut r) & 0xf000_0000;
             if back & !1 == SENTINEL {
                 // A tail call's callee returned for us.
                 return self.left(&cpu, &saved, mem, t);

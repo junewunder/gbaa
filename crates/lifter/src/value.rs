@@ -613,9 +613,11 @@ impl Fun {
         for b in self.live_blocks() {
             let bl = &self.blocks[b];
             work.extend(bl.term.uses());
-            work.extend(bl.effs.iter().copied().filter(|&e| {
-                matches!(self.ops[e], Op::Store(..) | Op::Call(..)) || self.io_load(e)
-            }));
+            work.extend(
+                bl.effs.iter().copied().filter(|&e| {
+                    matches!(self.ops[e], Op::Store(..) | Op::Call(..)) || self.stays(e)
+                }),
+            );
         }
         while let Some(v) = work.pop() {
             if !std::mem::replace(&mut live[v], true) {
@@ -625,8 +627,29 @@ impl Fun {
         live
     }
 
-    /// A load of a device's register, or from so far of one, which stays even
-    /// if unused.
+    /// A load that stays even if unused: no compiler writes one but for what
+    /// it does to a device, and only of memory it is known to do nothing.
+    fn stays(&self, e: V) -> bool {
+        let Op::Load(_, a) = self.ops[e] else {
+            return false;
+        };
+        self.io_load(e) || !self.in_memory(a, &mut BTreeSet::new())
+    }
+
+    /// Whether `a` is surely an address in RAM or the cartridge.
+    fn in_memory(&self, a: V, seen: &mut BTreeSet<V>) -> bool {
+        match &self.ops[a] {
+            Op::Sp(_) => true,
+            Op::Const(c) => (2..0xe).contains(&(c >> 24)),
+            Op::Bin(Bin::Add, a, b) => self.in_memory(*a, seen) || self.in_memory(*b, seen),
+            Op::Bin(Bin::Sub, a, _) | Op::Copy(a) => self.in_memory(*a, seen),
+            Op::Sel(_, a, b) => self.in_memory(*a, seen) && self.in_memory(*b, seen),
+            Op::Phi(from) => !seen.insert(a) || from.iter().all(|f| self.in_memory(f.1, seen)),
+            _ => false,
+        }
+    }
+
+    /// A load of a device's register, or from so far of one.
     pub fn io_load(&self, e: V) -> bool {
         let Op::Load(w, a) = self.ops[e] else {
             return false;

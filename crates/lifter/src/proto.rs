@@ -116,19 +116,25 @@ fn words(names: &SourceMap, t: &str) -> Option<u32> {
     }
 }
 
+/// How many words a function that returns C type `c` leaves in registers.
+/// What doesn't fit them comes back through a pointer. `None` if nobody laid
+/// it out.
+pub fn returned(names: &SourceMap, c: &str) -> Option<u8> {
+    let n = words(names, c)?;
+    let whole = names.types.get(c).is_some_and(|d| d.kind != "enum");
+    Some(if whole && n > 1 || n > 2 { 0 } else { n as u8 })
+}
+
 impl Proto {
     pub fn read(names: &SourceMap, proto: &str) -> Option<Proto> {
         let open = proto.find('(')?;
         let head = proto[..open].trim();
         let ret_c = plain(&head[..head.rfind(|c| !word(c))? + 1]);
         let mut params = Vec::new();
-        let mut ret = words(names, &ret_c)?;
-        let whole = names.types.get(&ret_c).is_some_and(|d| d.kind != "enum");
-        // What doesn't fit its registers comes back through a pointer.
-        if whole && ret > 1 || ret > 2 {
+        let ret = returned(names, &ret_c)?;
+        if ret == 0 && ret_c != "void" {
             let (name, c) = ("result".into(), Some(format!("{ret_c} *")));
             params.push(Param { name, c });
-            ret = 0;
         }
         let ps = commas(bracketed(&proto[open..])?);
         for (i, p) in ps.into_iter().map(str::trim).enumerate() {
@@ -158,7 +164,6 @@ impl Proto {
                 })),
             }
         }
-        let ret = ret as u8;
         Some(Proto { params, ret, ret_c })
     }
 }
