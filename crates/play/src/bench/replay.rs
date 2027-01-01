@@ -177,8 +177,9 @@ pub struct Replay {
     rom: Runner,
     hosts: [(&'static str, Runner); 2],
     bytes: Bytes,
-    /// What else went differently first: a picture, a sound, a stop.
-    wrong: Option<String>,
+    /// What else went differently first, a picture, a sound or a stop, and in
+    /// which frame.
+    wrong: Option<(usize, String)>,
 }
 
 impl Replay {
@@ -215,7 +216,7 @@ impl Replay {
             if let Some(k) = keys
                 && let Err(e) = host.play(&[k])
             {
-                self.wrong = Some(format!("the {name} build stops in frame {n}: {e}"));
+                self.wrong = Some((n, format!("the {name} build stops in frame {n}: {e}")));
                 return;
             }
             let same = host.take_sound().is_some_and(|s| s == *today.1);
@@ -224,7 +225,7 @@ impl Replay {
                 true if !same => "sound",
                 true => continue,
             };
-            self.wrong = Some(format!("the {name} build's {what} differs in frame {n}"));
+            self.wrong = Some((n, format!("the {name} build's {what} differs in frame {n}")));
             return;
         }
         let (Runner::C(rom), Runner::C(was)) = (&mut self.rom, plain.0) else {
@@ -239,7 +240,7 @@ impl Replay {
         let same = rom.platform.picture[..] == was.platform.picture[..];
         if rom.fault.is_some() || !same || sound.as_ref() != Some(plain.1) {
             let why = "the ROM goes another way with junk in its locals";
-            self.wrong = Some(format!("{why}, in frame {n}"));
+            self.wrong = Some((n, format!("{why}, in frame {n}")));
             return;
         }
         let ram = |g: &Game| [&g.bus.ewram[..], &g.bus.iwram[..]].concat();
@@ -250,24 +251,31 @@ impl Replay {
 
     /// Today's build stopped.
     pub fn stop(&mut self, n: usize) {
-        let why = || format!("today's build stops in frame {n}: nothing to compare with");
+        let why = "nothing to compare with";
+        let why = || (n, format!("today's build stops in frame {n}: {why}"));
         self.wrong.get_or_insert_with(why);
     }
 
     /// The bytes that differ outside the stacks, whose lowest address was
-    /// `low_sp`, and what is wrong, if anything.
-    pub fn end(mut self, low_sp: u32) -> (Bytes, Option<String>) {
+    /// `low_sp`, and what is wrong first, if anything, and in which frame.
+    pub fn end(mut self, low_sp: u32) -> (Bytes, Option<(usize, String)>) {
         self.bytes.retain(|&a, _| a < low_sp || a >= STACKS_END);
-        let wrong = self.bytes.iter().find_map(|(a, b)| Some((a, b.wrong?)));
-        let wrong = wrong.map(|(a, (n, [t, w, f, r, j]))| {
-            format!(
-                "{a:#010x} in frame {n} is {t:#04x} in today's build, {w:#04x} in the new one \
-                 and {f:#04x} there with junk in locals, {r:#04x} in the ROM and {j:#04x} there \
-                 with junk: not a local that nobody set"
-            )
-        });
-        (self.bytes, self.wrong.or(wrong))
+        let wrong = first_wrong(&self.bytes).into_iter().chain(self.wrong);
+        let wrong = wrong.min_by_key(|w| w.0);
+        (self.bytes, wrong)
     }
+}
+
+/// The byte that is wrong first.
+fn first_wrong(bytes: &Bytes) -> Option<(usize, String)> {
+    let wrong = bytes.iter().filter_map(|(a, b)| Some((a, b.wrong?)));
+    let (a, (n, [t, w, f, r, j])) = wrong.min_by_key(|w| w.1.0)?;
+    let why = format!(
+        "{a:#010x} in frame {n} is {t:#04x} in today's build, {w:#04x} in the new one \
+         and {f:#04x} there with junk in locals, {r:#04x} in the ROM and {j:#04x} there \
+         with junk: not a local that nobody set"
+    );
+    Some((n, why))
 }
 
 /// A byte of some cases: how many have it, if any has it wrong, and if in all
@@ -419,6 +427,11 @@ mod tests {
         compare(&mut bytes, 3, [&[1], &[2], &[j], &[1], &[j]]);
         let b = bytes[&0x0200_0000];
         assert_eq!((b.first.0, b.wrong), (1, Some((2, [1, 2, 2, 1, j]))));
+        // What is wrong first is told, not what comes first in memory.
+        compare(&mut bytes, 1, [&[1, 1], &[1, 2], &[j, 2], &[1, 1], &[j, j]]);
+        assert_eq!(first_wrong(&bytes).unwrap().0, 1);
+        bytes.remove(&0x0200_0001);
+        assert_eq!(first_wrong(&bytes).unwrap().0, 2);
         let mut all = BTreeMap::new();
         add(&mut all, &bytes);
         let fine = Byte { wrong: None, ..b };

@@ -759,7 +759,8 @@ fn sources_under(
 fn lift_sources(checkout: &Checkout<'_>, lift: &str) -> Result<Vec<(String, String)>, String> {
     let dir = in_tree(checkout.root, lift)?;
     let new = dir.join("game/src/code");
-    let mut all = match new.is_dir() {
+    // A lift in today's form alone may lie over one that had them.
+    let mut all = match dir.join("src/bridge.rs").is_file() {
         true => sources_under(checkout, &new, "rs")?,
         false => Vec::new(),
     };

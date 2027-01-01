@@ -418,13 +418,55 @@ fn stop_at_a_panic() {
 }
 
 /// Stop the program [`TIME_LIMIT_EXIT`] with a stop line if it is still
-/// running after `seconds`.
+/// running after `seconds`. The line says where the thread this is called on is, if that can say so.
 fn stop_after(seconds: u64) {
+    LIMIT.store(seconds, Ordering::Relaxed);
+    #[cfg(unix)]
+    // SAFETY: both are as the system's headers have them.
+    let program = unsafe {
+        signal(SIGALRM, say_where);
+        pthread_self()
+    };
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(seconds));
+        #[cfg(unix)]
+        // SAFETY: the process ends with that thread, if not before.
+        if unsafe { pthread_kill(program, SIGALRM) } == 0 {
+            // It may have been stopped where it can't look.
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            // And with what this needs to say it: then it ends unsaid.
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                // SAFETY: as above.
+                unsafe { _exit(TIME_LIMIT_EXIT) }
+            });
+        }
         say_stop(Vec::new(), String::new(), Why::TimeLimit(seconds));
         std::process::exit(TIME_LIMIT_EXIT);
     });
+}
+
+/// `--time-limit`'s seconds.
+static LIMIT: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+const SIGALRM: i32 = 14;
+#[cfg(unix)]
+unsafe extern "C" {
+    fn _exit(code: i32) -> !;
+    fn pthread_self() -> usize;
+    fn pthread_kill(thread: usize, signal: i32) -> i32;
+    fn signal(signal: i32, then: extern "C" fn(i32)) -> usize;
+}
+
+/// The program's own thread, wherever it was when its time was up.
+#[cfg(unix)]
+extern "C" fn say_where(_: i32) {
+    let bt = std::backtrace::Backtrace::force_capture().to_string();
+    let at = printed_in(&bt).map_or(String::new(), |f| format!("in {f}"));
+    let limit = LIMIT.load(Ordering::Relaxed);
+    say_stop(functions_in(&bt), at, Why::TimeLimit(limit));
+    std::process::exit(TIME_LIMIT_EXIT);
 }
 
 /// Start `--native-record`'s file, if asked for, on the thread the
@@ -541,4 +583,40 @@ fn run<G: Native<Host = AnyHost> + 'static>(
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    mod game {
+        pub mod code {
+            pub mod m_wait {
+                #[inline(never)]
+                #[allow(non_snake_case)]
+                pub fn Waits() -> ! {
+                    loop {
+                        std::hint::spin_loop();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Run once more, as the program that is stopped.
+    #[test]
+    fn a_time_limit_names_the_function() {
+        const ONCE_MORE: &str = "GBAA_TEST_WAITS";
+        if std::env::var_os(ONCE_MORE).is_some() {
+            stop_after(1);
+            game::code::m_wait::Waits();
+        }
+        let me = std::env::current_exe().unwrap();
+        let mut it = std::process::Command::new(me);
+        it.args(["a_time_limit_names_the_function", "--nocapture"]);
+        let out = it.env(ONCE_MORE, "1").output().unwrap();
+        let said = Stop::find(&String::from_utf8_lossy(&out.stderr)).unwrap();
+        assert_eq!(out.status.code(), Some(TIME_LIMIT_EXIT));
+        assert_eq!((&*said.at, said.why), ("in Waits", Why::TimeLimit(1)));
+    }
 }

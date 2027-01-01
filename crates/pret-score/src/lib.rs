@@ -181,7 +181,7 @@ pub fn results<'a>(map: &str, files: impl IntoIterator<Item = &'a str>) -> Resul
                 continue;
             }
             let l = head(l);
-            if l.ends_with("g: &mut Game) {") {
+            if l.contains(") {") && !l.contains(") -> ") {
                 seen.insert(n, 0);
                 continue;
             }
@@ -255,10 +255,10 @@ pub struct Score {
 
 /// The rows that a build with functions of the new lifter's (`scripts/lift`)
 /// has no number for. All but the last are what today's lifter counts as it
-/// writes, so only the functions it still has are in them. The last goes by
+/// writes, so only the functions it still has are in them ([`all_lines`] counts
+/// the lines anew). The last goes by
 /// the notes of source lines (`// file:line`), which the new form hasn't.
 const NOT_IN_NEW: [&str; 9] = [
-    "lines / decomp's C lines",
     "line notes / [lines]",
     "locals named + noted / [locals]",
     "values_named / [values] names",
@@ -266,6 +266,7 @@ const NOT_IN_NEW: [&str; 9] = [
     "texts: statics, left",
     "loops: for, loop",
     "fn words proven / all",
+    "proven ptr types: agree/not/none",
     "lines per source line (median)",
 ];
 
@@ -378,22 +379,38 @@ pub fn new_form(dir: &Path) -> bool {
 /// (`scripts/lift`), theirs is in `DIR/game`, and it has only a stand-in for
 /// each, which is left out. Goes with the bridge.
 pub fn sources(dir: &Path) -> Result<Vec<String>, String> {
-    let all = |d: &std::path::Path| {
-        let files = std::fs::read_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
-        let mut files: Vec<_> = files.filter_map(|e| e.ok().map(|e| e.path())).collect();
-        files.retain(|p| p.extension().is_some_and(|x| x == "rs"));
-        files.sort();
-        let read = |p: &std::path::PathBuf| {
-            std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))
-        };
-        files.iter().map(read).collect::<Result<Vec<_>, _>>()
-    };
-    let mut out = all(&dir.join("src"))?;
+    let mut out = files(&dir.join("src"))?;
     if new_form(dir) {
         out.iter_mut().for_each(|t| *t = without_standins(t));
-        out.extend(all(&dir.join("game/src/code"))?);
+        out.extend(files(&dir.join("game/src/code"))?);
     }
     Ok(out)
+}
+
+/// The text of each `.rs` file in `dir`, by name.
+fn files(dir: &Path) -> Result<Vec<String>, String> {
+    let files = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut files: Vec<_> = files.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    files.retain(|p| p.extension().is_some_and(|x| x == "rs"));
+    files.sort();
+    let read =
+        |p: &PathBuf| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+    files.iter().map(read).collect()
+}
+
+/// The lines of the lift at `dir`, of which today's lifter counted `counted`:
+/// with functions of the new lifter's in it, theirs are in place of their
+/// stand-ins. Goes with the bridge.
+pub fn all_lines(dir: &Path, counted: u64) -> Result<u64, String> {
+    if !new_form(dir) {
+        return Ok(counted);
+    }
+    let lines = |t: &[String]| t.iter().map(|t| t.lines().count() as u64).sum::<u64>();
+    let with = files(&dir.join("src"))?;
+    let without: Vec<String> = with.iter().map(|t| without_standins(t)).collect();
+    let standins = lines(&with) - lines(&without);
+    let new = lines(&files(&dir.join("game/src/code"))?);
+    Ok(counted.saturating_sub(standins) + new)
 }
 
 fn without_standins(text: &str) -> String {

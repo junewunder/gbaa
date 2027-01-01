@@ -186,7 +186,8 @@ impl Loop<'_> {
         }
         let may = |v: V| own.contains(&v) && effs().any(|&e| self.meets(e, v));
         // Worked out from what it was: a count, a pointer that goes along.
-        // What only gathers bits, or loses them, gets nowhere by itself.
+        // What only gathers bits, loses them or turns them over and back gets
+        // nowhere by itself: a second round has seen all that it can be.
         let counted = |v: V| {
             let (mut work, mut seen) = (from(v), BTreeSet::new());
             while let Some(u) = work.pop() {
@@ -200,7 +201,7 @@ impl Loop<'_> {
                     | Op::Copy(_)
                     | Op::Sel(..)
                     | Op::Bits { lo: 0, .. }
-                    | Op::Bin(Bin::Or | Bin::And, ..)
+                    | Op::Bin(Bin::Or | Bin::And | Bin::Xor, ..)
             );
             !stays && seen.contains(&v)
         };

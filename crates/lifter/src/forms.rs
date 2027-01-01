@@ -115,6 +115,49 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
     }
 }
 
+/// How many runs a list of them is made with, and held to.
+pub const RUNS: usize = 16;
+
+/// The functions that a list, one that `gbaa-read forms` wrote, takes.
+pub fn listed(list: &str) -> Result<BTreeSet<u32>, String> {
+    let mut new = BTreeSet::new();
+    for l in list.lines() {
+        let at = l.split_once(": ").and_then(|(f, how)| {
+            let (at, name) = f.split_once(' ')?;
+            let at = at.strip_prefix("0x").filter(|a| a.len() == 8)?;
+            let at = u32::from_str_radix(at, 16).ok()?;
+            (!name.is_empty() && !how.is_empty()).then_some((at, how))
+        });
+        let (at, how) = at.ok_or_else(|| format!("not `0xADDRESS NAME: how`: {l:?}"))?;
+        if how == "new" || how.starts_with("new (") {
+            new.insert(at);
+        }
+    }
+    match new.is_empty() {
+        true => Err("it takes no function".into()),
+        false => Ok(new),
+    }
+}
+
+/// Those of a list that this lifter would still take, and why not the others:
+/// a list is older than the lifter that reads it.
+pub fn still(g: &Game, list: &BTreeSet<u32>, told: &Told) -> (Vec<u32>, Vec<(u32, Why)>) {
+    // One that isn't listed can keep another from being taken.
+    let ks: Vec<u32> = g.blocks.keys().copied().collect();
+    let mut left: BTreeSet<u32> = list.clone();
+    let (mut take, mut not) = (vec![], vec![]);
+    for f in forms(g, &ks, RUNS, told) {
+        if left.remove(&(f.k & !1)) {
+            match f.stays {
+                None => take.push(f.k),
+                Some(why) => not.push((f.k, why)),
+            }
+        }
+    }
+    not.extend(left.into_iter().map(|k| (k, "no function is there".into())));
+    (take, not)
+}
+
 /// How a loop of [`waits::endless`] is told of.
 pub const ENDLESS: &str = "on what only time changes, with no wait";
 

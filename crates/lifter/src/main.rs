@@ -5,7 +5,7 @@
 //! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
 //! gbaa-read forms ROM [NAME..] --out FILE [--facts DIR] [--runs N] [--holes FILE] [--text FILE]
 //! gbaa-read crate ROM [NAME..] --out DIR [--facts DIR]
-//! gbaa-read bridge ROM [NAME..] --forms FILE --out DIR [--facts DIR]
+//! gbaa-read bridge ROM --forms FILE --out DIR [--facts DIR] [--holes FILE]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
 //! gbaa-read text ROM [NAME..] --out FILE [--facts DIR] [--runs N]
 //! gbaa-read faults ROM [NAME..] [--facts DIR] [--runs N] [--count N]
@@ -54,7 +54,9 @@
 //!
 //! `bridge` writes the crate of those that `forms` took, with what a lift of
 //! today's (`gbaa-lift --replace DIR/standins.toml`) needs to call them
-//! (`bridge.rs`; `scripts/lift`).
+//! (`bridge.rs`; `scripts/lift`). It checks them again, and says which of the
+//! list no longer pass and why: those stay in today's form. `--holes` is as
+//! for `forms`.
 //!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
@@ -87,12 +89,18 @@ struct Args {
     values: bool,
     count: usize,
     level: Level,
-    runs: usize,
+    runs: Option<usize>,
     unreached: bool,
     out: Option<PathBuf>,
     forms: Option<PathBuf>,
     holes: Option<PathBuf>,
     text: Option<PathBuf>,
+}
+
+impl Args {
+    fn runs(&self) -> usize {
+        self.runs.unwrap_or(40)
+    }
 }
 
 fn args() -> Result<Args, String> {
@@ -107,7 +115,7 @@ fn args() -> Result<Args, String> {
         values: false,
         count: 40,
         level: Level::Tree,
-        runs: 40,
+        runs: None,
         unreached: false,
         out: None,
         forms: None,
@@ -129,7 +137,7 @@ fn args() -> Result<Args, String> {
             "--no-cache" => codegen::pass_cache::off(),
             "--unreached" => a.unreached = true,
             "--count" => a.count = number(next()?)?,
-            "--runs" => a.runs = number(next()?)?,
+            "--runs" => a.runs = Some(number(next()?)?),
             "--level" => {
                 a.level = match next()?.as_str() {
                     "values" => Level::Values,
@@ -340,7 +348,7 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     let mut n = [0; 5];
     let (mut partly, mut short, mut resting) = (0, 0, 0);
     let few = ks.len() <= 20;
-    for (k, s) in verdicts::all(g, ks, a.level, a.runs) {
+    for (k, s) in verdicts::all(g, ks, a.level, a.runs()) {
         let (i, v) = match &s {
             Said::Agrees(v) => (0, Some(v)),
             Said::AgreesIf(v) => (4, Some(v)),
@@ -404,7 +412,7 @@ fn forms(g: &Game, ks: &[u32], a: &Args, to: &Path) -> Result<(), String> {
         let said = std::fs::read_to_string(text).map_err(|e| say(&e))?;
         told.read_text(&said).map_err(|e| say(&e))?;
     }
-    let all = lifter::forms::forms(g, ks, a.runs, &told);
+    let all = lifter::forms::forms(g, ks, a.runs.unwrap_or(lifter::forms::RUNS), &told);
     let line = |f: &Form| {
         let how = match &f.stays {
             Some(why) => why.clone(),
@@ -456,7 +464,7 @@ fn check_text(mut g: Game, ks: &[u32], a: &Args, rom: &Path, to: &Path) -> Resul
         rom,
         names: &a.names,
         facts: a.facts.as_deref(),
-        runs: a.runs,
+        runs: a.runs(),
         to,
     };
     lifter::text::run(&dir, cargo, "release", &asked)?;
@@ -476,7 +484,7 @@ fn check_text(mut g: Game, ks: &[u32], a: &Args, rom: &Path, to: &Path) -> Resul
 
 /// How many faults of each kind the check lets pass.
 fn faults(g: &Game, ks: &[u32], a: &Args) {
-    let rs = faults::all(g, ks, a.count, a.runs, &Mem::new(g.rom));
+    let rs = faults::all(g, ks, a.count, a.runs(), &Mem::new(g.rom));
     for (f, k, _) in rs.iter().filter(|r| r.2) {
         println!("{:#010x} {}: {} passes", k & !1, name(g, *k), f.name());
     }
@@ -558,9 +566,11 @@ fn run() -> Result<bool, String> {
             write(&g, &c, ks.len(), to)?;
             true
         }
-        ("bridge", _) => {
+        ("bridge", []) => {
             let to = a.out.as_ref().ok_or("bridge: no --out DIR")?;
-            let ks = taken(&every(), a.forms.as_ref().ok_or("bridge: no --forms FILE")?)?;
+            let list = a.forms.as_ref().ok_or("bridge: no --forms FILE")?;
+            let told = a.holes.as_deref().map_or(Ok(Told::default()), holes)?;
+            let ks = taken(&g, list, &told)?;
             let c = lifter::bridge::bridge(&mut g, &ks, &guest())?;
             write(&g, &c, ks.len(), to)?;
             true
@@ -607,13 +617,27 @@ fn write(g: &Game, c: &Crate, of: usize, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Those of `ks` that `forms`' file `from` says are taken.
-fn taken(ks: &[u32], from: &Path) -> Result<Vec<u32>, String> {
-    let t = std::fs::read_to_string(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    let new = (t.lines()).filter(|l| l.split(": ").nth(1).is_some_and(|w| w.starts_with("new")));
-    let new: BTreeSet<&str> = new.filter_map(|l| l.split(' ').next()).collect();
-    let is = |k: &u32| new.contains(format!("{:#010x}", k & !1).as_str());
-    Ok(ks.iter().copied().filter(is).collect())
+/// The functions that `forms`' file `from` takes, without those that no longer
+/// pass, each of which is told of.
+fn taken(g: &Game, from: &Path, told: &Told) -> Result<Vec<u32>, String> {
+    let say = |e: &dyn std::fmt::Display| format!("{}: {e}", from.display());
+    let list = std::fs::read_to_string(from).map_err(|e| say(&e))?;
+    let list = lifter::forms::listed(&list).map_err(|e| say(&e))?;
+    let (take, not) = lifter::forms::still(g, &list, told);
+    for (k, why) in &not {
+        println!(
+            "left out, though {} takes it: {:#010x} {}: {why}",
+            from.display(),
+            k & !1,
+            name(g, *k)
+        );
+    }
+    println!(
+        "{} of the {} functions listed still pass",
+        take.len(),
+        list.len()
+    );
+    Ok(take)
 }
 
 fn main() -> ExitCode {
