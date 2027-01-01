@@ -2018,7 +2018,14 @@ fn a_load_moved_is_told_from_the_tree() {
             _ => None,
         })
     }
-    let read = |s: &S| matches!(s, S::Let(_, x) | S::Set(_, x) if matches!(x.k, K::Read(_)));
+    let read = |s: &S| {
+        let mut any = false;
+        let mut is = |x: &X| any |= matches!(x.k, K::Read(_));
+        if let S::Let(_, x) | S::Set(_, x) = s {
+            crate::prog::walk(x, &mut is);
+        }
+        any
+    };
     let mut twice = l2.tree.clone();
     let a = round(&mut twice.body).unwrap();
     let at = a.iter().position(read).unwrap();
@@ -2028,6 +2035,33 @@ fn a_load_moved_is_told_from_the_tree() {
     gone.body.remove(at.unwrap());
     for p in [&twice, &gone] {
         let m = crate::order::Order::of(&g2, l2.values).moved(p);
+        assert!(m.loads && !m.calls && !m.past, "{m:?} {:?}", p.body);
+    }
+    // Once more in front of its loop, which makes one more than the code has.
+    let mut before = l2.tree.clone();
+    let one = round(&mut before.body).unwrap();
+    let one = one[one.iter().position(read).unwrap()].clone();
+    let at = before
+        .body
+        .iter()
+        .position(|s| round(&mut [s.clone()]).is_some());
+    before.body.insert(at.unwrap(), one.clone());
+    // f(p, n): the same loop, then m: sub r2, #1; cmp r2, #0; bne m; bx lr
+    let f = code(&[
+        0x2303, 0x061b, 0x7802, 0x701a, 0x3901, 0x2900, 0xd1fa, 0x3a01, 0x2a00, 0xd1fc, 0x4770,
+    ]);
+    let (g3, k) = cartridge(&[vec![H(0xb500), H(0x6800), Bl(1), H(0xe7fe)], f]);
+    let l3 = crate::lift::lift(&g3, k[1]).unwrap();
+    assert!(!l3.tree.moved.any());
+    // What is loaded in one loop, in each round of the next.
+    let mut next = l3.tree.clone();
+    let one = round(&mut next.body).unwrap();
+    let one = one[one.iter().position(read).unwrap()].clone();
+    let last = next.body.iter_mut().rev();
+    let mut last = last.filter_map(|s| round(std::slice::from_mut(s)));
+    last.next().unwrap().insert(0, one);
+    for (g, l, p) in [(&g2, &l2, &before), (&g3, &l3, &next)] {
+        let m = crate::order::Order::of(g, l.values).moved(p);
         assert!(m.loads && !m.calls && !m.past, "{m:?} {:?}", p.body);
     }
     let p = Prog {

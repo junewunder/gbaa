@@ -43,6 +43,9 @@ pub struct Prog {
     /// What it does in another order than the code, or not as often, for all
     /// that is known.
     pub moved: Moved,
+    /// Its calls and loads that are written once more in front of their loop,
+    /// for who jumps into that past its head.
+    pub ahead: BTreeSet<V>,
 }
 
 /// An address in parts: what it starts from, a constant, and scaled values.
@@ -1819,7 +1822,8 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
         return Err(format!("no form for {u}"));
     }
     crate::shape::simplify(&mut g, &m.vars);
-    if crate::shape::one_way_in(&mut g) {
+    let ahead = crate::shape::one_way_in(&mut g);
+    if ahead.is_some() {
         crate::shape::simplify(&mut g, &m.vars);
     }
     crate::shape::untangle(&mut g, &m.vars)?;
@@ -1839,6 +1843,7 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
         ret: (f.sig.ret > 0).then(|| m.ret_t(f.key)),
         nparams: f.sig.params.len(),
         moved: Moved::default(),
+        ahead: ahead.unwrap_or_default(),
         vars: std::mem::take(&mut m.vars),
         body,
     };

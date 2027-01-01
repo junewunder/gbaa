@@ -6,7 +6,7 @@ use crate::expr::ring;
 pub use crate::prog::{stores, walk, walk_all, walk_place};
 use crate::simp::eval_bin;
 use crate::tree::{Edge, Go, K, Local, Node, Place, Prog, Root, S, T, Var, X, dominators, not};
-use crate::value::Bin;
+use crate::value::{Bin, V};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Whether running `x` can be seen (or can see what others did).
@@ -532,9 +532,10 @@ fn size(x: &X) -> usize {
 /// Every loop with one way in. Of one that is jumped into past its head, as
 /// where the compiler knew how the first round's test comes out, what is from
 /// there to the head is written once more, for who jumps there. Its head is
-/// the way in that leaves the least to write twice. Says if there was one.
-pub fn one_way_in(g: &mut Vec<Node>) -> bool {
-    let was = g.len();
+/// the way in that leaves the least to write twice. Gives the calls and loads
+/// in what was, if there was one.
+pub fn one_way_in(g: &mut Vec<Node>) -> Option<BTreeSet<V>> {
+    let mut ahead = None;
     while let Some((ring, ins)) = entered_twice(g) {
         // What is run from the other ways in before it comes to `head`.
         let before = |head: usize| {
@@ -552,6 +553,8 @@ pub fn one_way_in(g: &mut Vec<Node>) -> bool {
         let least = all.min_by_key(|t| t.iter().map(|&b| bulk(&g[b])).sum::<usize>());
         let twice: Vec<usize> = least.unwrap().into_iter().collect();
         let at = g.len();
+        let done = twice.iter().flat_map(|&b| done(&g[b]));
+        ahead.get_or_insert_with(BTreeSet::new).extend(done);
         g.extend(twice.iter().map(|&b| g[b].clone()).collect::<Vec<_>>());
         for b in (0..g.len()).filter(|b| !ring.contains(b)) {
             for e in g[b].to.edges_mut() {
@@ -561,7 +564,26 @@ pub fn one_way_in(g: &mut Vec<Node>) -> bool {
             }
         }
     }
-    g.len() > was
+    ahead
+}
+
+/// The calls and loads in a block.
+fn done(n: &Node) -> BTreeSet<V> {
+    let mut all = BTreeSet::new();
+    let mut of = |x: &X| match &x.k {
+        K::Read(p) => all.extend(p.load.of),
+        K::Call(_, _, e) => all.extend(e.of),
+        _ => {}
+    };
+    walk_all(&n.s, &mut of);
+    for e in n.to.edges() {
+        e.set.iter().for_each(|s| walk(&s.1, &mut of));
+    }
+    if let Go::If(x, ..) | Go::Switch(x, ..) | Go::Ret(Some(x)) = &n.to {
+        walk(x, &mut of);
+    }
+    stores(&n.s, &mut |p| all.extend(p.load.of));
+    all
 }
 
 /// A loop with more than one way in, and those: none around it has more.
