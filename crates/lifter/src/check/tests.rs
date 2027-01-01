@@ -1835,7 +1835,7 @@ fn a_struct_from_a_table_is_in_memory_if_that_is_so() {
     let bp = "struct B field.0x4 is struct A *, in memory";
     type Facts<'a> = &'a dyn Fn(u32) -> String;
     type Row<'a> = (Vec<I>, Vec<I>, Facts<'a>, Vec<String>);
-    let all: [Row; 13] = [
+    let all: [Row; 16] = [
         (
             plain(),
             entry(),
@@ -1875,7 +1875,39 @@ fn a_struct_from_a_table_is_in_memory_if_that_is_so() {
                 bp.to_string(),
             ],
         ),
+        // Given 0x02000000, which is in memory: what is in it is still by what
+        // the argument is said to be to.
+        (
+            vec![
+                H(0xb500),
+                H(0x2102),
+                H(0x0609),
+                H(0x2000),
+                H(0x2201),
+                Bl(1),
+                H(0xe7fe),
+            ],
+            field(),
+            &|k| param(k, "person"),
+            vec![
+                "param.1 is struct B *, in memory".to_string(),
+                bp.to_string(),
+            ],
+        ),
         (plain(), field(), &|k| param(k, "agents"), vec![]),
+        // (r0 ? r1 : 0) + r2 * 16 may be anywhere; + 16 isn't a device's.
+        (
+            plain(),
+            code(&[0x2800, 0xd100, 0x2100, 0x0113, 0x18c9]),
+            &|k| args(k, &[(1, "person")]),
+            vec![],
+        ),
+        (
+            plain(),
+            code(&[0x2800, 0xd100, 0x2100, 0x3110]),
+            &|k| args(k, &[(1, "person")]),
+            vec![ap(1)],
+        ),
         // The same of the first field: what it is at is p itself.
         (
             plain(),

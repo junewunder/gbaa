@@ -9,6 +9,7 @@ use crate::tree::{Step, T};
 use crate::value::{Bin, Fun, Op, To, V, W};
 use codegen::types::Ty;
 use rayon::prelude::*;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Each such fact, and why, once the game has settled.
@@ -274,22 +275,34 @@ fn against(g: &Game, who: &(dyn Fn(By) -> bool + Sync)) -> BTreeSet<String> {
 /// Globals the game never mentions, constant arguments no call passes, and
 /// structs nothing is said to be.
 fn unused(g: &Game, out: &mut BTreeSet<String>) {
-    let mut consts: BTreeSet<u32> = BTreeSet::new();
-    let mut passed: BTreeSet<(Func, usize, u32)> = BTreeSet::new();
+    // By whom, of what the print could have of a function: what nothing goes
+    // by isn't in it, nor is all of one that it has no form for.
+    let mut consts: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut passed: BTreeMap<(Func, usize, u32), BTreeSet<u32>> = BTreeMap::new();
     for f in g.values.values().flatten() {
-        for op in &f.ops {
+        let live = f.live();
+        for (op, _) in f.ops.iter().zip(live).filter(|o| o.1) {
             match op {
                 Op::Const(c) => {
-                    consts.insert(*c);
+                    consts.entry(*c).or_default().insert(f.key);
                 }
                 Op::Call(To::Fn(k), args) => {
-                    let args = args.iter().enumerate();
-                    passed.extend(args.filter_map(|(i, &a)| Some((k & !1, i, f.konst(a)?))));
+                    for (i, &a) in args.iter().enumerate() {
+                        if let Some(c) = f.konst(a) {
+                            let of = passed.entry((k & !1, i, c)).or_default();
+                            of.insert(f.key);
+                        }
+                    }
                 }
                 _ => {}
             }
         }
     }
+    let shown = RefCell::new(BTreeMap::new());
+    let shows = |k: &u32| {
+        let mut shown = shown.borrow_mut();
+        *(shown.entry(*k)).or_insert_with(|| crate::lift::lift(g, *k).is_ok())
+    };
     // Tables in the ROM mention some, and so does code not converted, which
     // the print has neither of.
     let words = g.rom.as_chunks::<4>().0.iter();
@@ -300,8 +313,13 @@ fn unused(g: &Game, out: &mut BTreeSet<String>) {
             Spot::Global(a) => {
                 globals.insert(*a);
             }
-            Spot::Case(f, n, c) if spot(g, s).is_none() && !passed.contains(&(*f, *n, *c)) => {
-                out.insert(format!("{s}: no call passes that"));
+            Spot::Case(f, n, c) if spot(g, s).is_none() => {
+                let why = match passed.get(&(*f, *n, *c)) {
+                    None => "no call passes that",
+                    Some(by) if by.iter().any(shows) => continue,
+                    _ => "only code that isn't converted passes that",
+                };
+                out.insert(format!("{s}: {why}"));
             }
             _ => {}
         }
@@ -322,8 +340,10 @@ fn unused(g: &Game, out: &mut BTreeSet<String>) {
             .map_or(1, |(at, t)| (at + g.size(&t)).saturating_sub(a));
         let all = a..a + size.max(1);
         let why = match () {
-            _ if consts.range(all.clone()).next().is_some() => continue,
-            _ if words.range(all).next().is_some() => {
+            _ if consts.range(all.clone()).any(|c| c.1.iter().any(shows)) => continue,
+            _ if consts.range(all.clone()).next().is_some()
+                || words.range(all).next().is_some() =>
+            {
                 "only data, or code that isn't converted, mentions that address"
             }
             _ => "nothing mentions that address",
