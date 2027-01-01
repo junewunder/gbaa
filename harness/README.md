@@ -240,7 +240,8 @@ the tools also ask wf for discovery, patch observations, function flow,
 heap analysis and the play build's observed overlays and block variants
 separately. Each pass hashes its actual inputs and
 the version of the analysis compiled into the generator. Discovery is
-shared with the play generator and route checker when their roots match.
+shared with the play generator, the route checker and the new lifter
+(`gbaa-read`) when their roots match.
 The private `--pass-cache` helper holds the wf claim while the caller
 computes a miss. A truncated result is discarded. A tool run by itself
 or without a working helper computes the pass locally.

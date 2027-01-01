@@ -10,6 +10,7 @@ use crate::mem::Mem;
 use crate::proto::Proto;
 use crate::value::{Bin, Fun, Op, Par, Sig, Term, To, V, W};
 use crate::whole;
+pub use crate::word::pointer;
 use analysis::discovery::Discovery;
 use armv4t::decode::{Instr, Reg};
 use codegen::func::{Ctx, Func, GBlock, Plan, build_func, exits};
@@ -17,7 +18,7 @@ use codegen::names::{Kind, SourceMap, files_for, sha1_hex};
 use codegen::saves::{Summaries, Summary, summarize};
 use codegen::types::Ty;
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 pub struct Game {
@@ -74,7 +75,12 @@ pub struct Game {
     pub stops: BTreeSet<u32>,
     /// What in the facts files couldn't be read.
     pub wrong: Vec<String>,
+    objects: std::sync::OnceLock<HashMap<Ty, Vec<Object>>>,
 }
+
+/// Objects of a type that the game has: where, how many in a row, and how far
+/// apart.
+pub type Object = (u32, u32, u32);
 
 /// The libgcc routines that divide, by name.
 fn division(name: &str) -> Option<Bin> {
@@ -225,11 +231,6 @@ fn scratch(f: &Fun) -> bool {
     true
 }
 
-/// Whether `v` can be the address of something in RAM or ROM.
-pub fn pointer(v: u32) -> bool {
-    (0x0200_0000..0x0a00_0000).contains(&v)
-}
-
 fn leak<T>(x: T) -> &'static T {
     Box::leak(Box::new(x))
 }
@@ -260,7 +261,7 @@ impl Game {
         let mut facts = Facts::default();
         let (map, wrong) = doc.meet(&sha, &texts, alone, &mut facts)?;
         let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
-        let disc: &Discovery = leak(analysis::discovery::discover(rom.to_vec()));
+        let disc: &Discovery = leak(codegen::pass_cache::discover(rom, &[]));
         let ctx: &Ctx = leak(Ctx::new(rom, disc).with_library());
         let fs: Vec<Func> = (ctx.entries.par_iter())
             .map(|&e| build_func(ctx, e))
@@ -295,6 +296,7 @@ impl Game {
             quiet: BTreeSet::new(),
             stops: BTreeSet::new(),
             wrong,
+            objects: Default::default(),
         };
         if let Some(at) = crate::waits::no_loop(&g) {
             return Err(format!("spins.toml: no branch goes back at {at:#010x}"));
@@ -704,6 +706,22 @@ impl Game {
 
     pub fn size(&self, t: &Ty) -> u32 {
         self.map.typed.size(t)
+    }
+
+    /// The globals that are a `t` or several.
+    pub fn objects(&self, t: &Ty) -> &[Object] {
+        let all = self.objects.get_or_init(|| {
+            let mut all: HashMap<Ty, Vec<Object>> = HashMap::new();
+            for (a, t) in self.map.typed.globals() {
+                all.entry(t.clone()).or_default().push((a, 1, 0));
+                if let Ty::Array(e, n) = t {
+                    let of = all.entry((**e).clone()).or_default();
+                    of.push((a, *n, self.map.typed.size(e)));
+                }
+            }
+            all
+        });
+        all.get(t).map_or(&[], |v| v)
     }
 
     /// The type of the field at `o` of struct `s`, whose layout says `t`:

@@ -84,7 +84,7 @@ pub fn borne(g: &Game) -> BTreeSet<(u32, usize)> {
 /// cartridge, or none: every caller is seen to give one, every way out to.
 #[derive(Default)]
 pub struct Memory {
-    params: BTreeMap<(u32, usize), Where>,
+    pub(crate) params: BTreeMap<(u32, usize), Where>,
     results: BTreeMap<u32, Where>,
 }
 

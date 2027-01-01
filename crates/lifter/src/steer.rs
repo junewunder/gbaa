@@ -10,11 +10,11 @@
 
 use crate::arm::Turn;
 use crate::check::{BIOS, Bad, Checker, SP, STEPS};
-use crate::game::pointer;
 use crate::inputs::{Input, Rng, slot};
 use crate::mem::Mem;
-use crate::simp::{eval_bin, eval_rel, mask};
 use crate::value::{Bin, Fun, Op, Rel, Term, To, V, W};
+use crate::word::pointer;
+use crate::word::{eval_bin, eval_rel, mask};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A value of the run, by its place in [`Path::nodes`].

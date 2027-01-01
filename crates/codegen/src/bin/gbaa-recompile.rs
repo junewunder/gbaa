@@ -893,7 +893,7 @@ fn recompile(rom_path: &Path, out: Option<&Path>, o: Opts) {
         load_names(&rom, &names)
     };
     let t = std::time::Instant::now();
-    let disc = codegen::native::pass_cache::discover(&rom, &[]);
+    let disc = codegen::pass_cache::discover(&rom, &[]);
     eprintln!(
         "discovery: {} functions, {} instructions in {:.1?}",
         disc.funcs.len(),

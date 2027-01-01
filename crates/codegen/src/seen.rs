@@ -41,7 +41,7 @@ struct Found {
 /// in that none of `known` covers, each discovered at its destination.
 pub fn overlays(rom: &[u8], known: &[Overlay], frames: u32) -> Vec<Overlay> {
     use std::hash::Hash;
-    let found = crate::native::pass_cache::cached(
+    let found = crate::pass_cache::cached(
         "overlays",
         env!("DISCOVERY_VERSION"),
         |h| {

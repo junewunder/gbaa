@@ -10,6 +10,7 @@ use crate::inputs::Rng;
 use crate::mem::Mem;
 use crate::simp::{maybe_bits, needed_bits};
 use crate::value::{Bin, Fun, Op, Rel, Term, V, W};
+use crate::views::{view, world};
 use rayon::prelude::*;
 
 /// A kind of fault.
@@ -229,10 +230,12 @@ pub fn all(g: &Game, ks: &[u32], count: usize, runs: usize, base: &Mem) -> Vec<T
         at.truncate(count);
         todo.extend(at.into_iter().map(|(k, p)| (fault, k, p)));
     }
-    let base = std::sync::Mutex::new(base.clone());
+    let (w, base) = (world(g), std::sync::Mutex::new(base.clone()));
     let one = |m: &mut Mem, &(fault, k, p): &(Fault, u32, usize)| {
         let f = fault.put(crate::lift::values(g, k).unwrap(), p);
-        let v = check(g, &f, m, runs, 1, &mut |c, m, i| c.values(m, i));
+        let v = check((&w, &view(g, &f, None)), m, runs, 1, &mut |c, m, i| {
+            c.values(m, i)
+        });
         (fault, k, v.wrong.is_none())
     };
     todo.par_iter()

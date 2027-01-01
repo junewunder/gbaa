@@ -3,6 +3,7 @@
 //! forms.
 
 use crate::expr::ring;
+pub use crate::prog::{stores, walk, walk_all, walk_place};
 use crate::simp::eval_bin;
 use crate::tree::{Edge, Go, K, Local, Node, Place, Prog, Root, S, T, Var, X, dominators, not};
 use crate::value::Bin;
@@ -13,98 +14,6 @@ fn calls(x: &X) -> bool {
     let mut c = false;
     walk(x, &mut |x| c |= matches!(x.k, K::Call(..)));
     c
-}
-
-pub fn walk(x: &X, f: &mut dyn FnMut(&X)) {
-    f(x);
-    match &x.k {
-        K::Int(_) | K::Unset | K::Func(_) | K::Var(_) => {}
-        K::Read(p) | K::Addr(p) => walk_place(p, f),
-        K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) => walk(a, f),
-        K::Bin(_, a, b) | K::Rel(_, a, b) | K::And(a, b) | K::Or(a, b) => {
-            walk(a, f);
-            walk(b, f);
-        }
-        K::If(a, b, c) => {
-            walk(a, f);
-            walk(b, f);
-            walk(c, f);
-        }
-        K::Call(c, a, _) => {
-            if let crate::tree::Callee::Ptr(p) = c {
-                walk(p, f);
-            }
-            a.iter().for_each(|a| walk(a, f));
-        }
-    }
-}
-pub fn walk_place(p: &crate::tree::Place, f: &mut dyn FnMut(&X)) {
-    use crate::tree::{Root, Step};
-    match &p.root {
-        Root::Ptr(x) | Root::Raw(x) => walk(x, f),
-        _ => {}
-    }
-    for s in &p.steps {
-        if let Step::Idx(x, _) | Step::At(x, _) = s {
-            walk(x, f);
-        }
-    }
-}
-
-/// Every expression in a list of statements.
-pub fn walk_all(s: &[S], f: &mut dyn FnMut(&X)) {
-    for s in s {
-        match s {
-            S::Let(_, x) | S::Set(_, x) | S::Do(x) => walk(x, f),
-            S::Store(p, x) => {
-                walk_place(p, f);
-                walk(x, f);
-            }
-            S::If(c, a, b) => {
-                walk(c, f);
-                walk_all(a, f);
-                walk_all(b, f);
-            }
-            S::Loop(_, a) | S::Block(_, a) => walk_all(a, f),
-            S::While(_, c, a) => {
-                walk(c, f);
-                walk_all(a, f);
-            }
-            S::For(_, _, a, b, s) => {
-                walk(a, f);
-                walk(b, f);
-                walk_all(s, f);
-            }
-            S::Match(x, c, d) => {
-                walk(x, f);
-                c.iter().for_each(|c| walk_all(&c.1, f));
-                walk_all(d, f);
-            }
-            S::Return(Some(x)) => walk(x, f),
-            _ => {}
-        }
-    }
-}
-
-/// Every place a list of statements writes.
-pub fn stores(s: &[S], f: &mut dyn FnMut(&Place)) {
-    for s in s {
-        match s {
-            S::Store(p, _) => f(p),
-            S::If(_, a, b) => {
-                stores(a, f);
-                stores(b, f);
-            }
-            S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
-                stores(a, f)
-            }
-            S::Match(_, c, d) => {
-                c.iter().for_each(|c| stores(&c.1, f));
-                stores(d, f);
-            }
-            _ => {}
-        }
-    }
 }
 
 /// What a run of a statement or an expression does, in order.

@@ -4,6 +4,7 @@
 
 use crate::game::Game;
 use crate::value::{Bin, Fun, Obj, Op, Rel, Term, To, V, W};
+pub use crate::word::{eval_bin, eval_rel, mask};
 use std::collections::{BTreeSet, HashMap};
 
 /// Which bits of each value may be set: the least fixed point, so a loop's
@@ -149,10 +150,6 @@ pub fn needed_bits(g: &Game, f: &Fun) -> Vec<u32> {
     m
 }
 
-pub fn mask(n: u8) -> u32 {
-    if n >= 32 { !0 } else { (1 << n) - 1 }
-}
-
 /// Whether `v` fits a signed `n`-bit integer.
 pub fn fits_signed(f: &Fun, m: &[u32], v: V, n: u8, seen: &mut Vec<V>) -> bool {
     if seen.contains(&v) {
@@ -186,53 +183,6 @@ pub fn is_bool(f: &Fun, v: V) -> bool {
         Op::Sel(_, a, b) => is_bool(f, *a) && is_bool(f, *b),
         Op::Const(c) => *c < 2,
         _ => false,
-    }
-}
-
-pub fn eval_bin(o: Bin, a: u32, b: u32) -> Option<u32> {
-    Some(match o {
-        Bin::Add => a.wrapping_add(b),
-        Bin::Sub => a.wrapping_sub(b),
-        Bin::Mul => a.wrapping_mul(b),
-        Bin::And => a & b,
-        Bin::Or => a | b,
-        Bin::Xor => a ^ b,
-        // As the ARM's shifts by a register: the low byte, 32 and over
-        // shifts everything out.
-        Bin::Shl => {
-            if b & 0xff < 32 {
-                a << (b & 0xff)
-            } else {
-                0
-            }
-        }
-        Bin::Shr => {
-            if b & 0xff < 32 {
-                a >> (b & 0xff)
-            } else {
-                0
-            }
-        }
-        Bin::Sar => ((a as i32) >> (b & 0xff).min(31)) as u32,
-        Bin::Ror => a.rotate_right(b & 31),
-        Bin::SDiv if b != 0 => (a as i32).wrapping_div(b as i32) as u32,
-        Bin::UDiv if b != 0 => a / b,
-        Bin::SRem if b != 0 => (a as i32).wrapping_rem(b as i32) as u32,
-        Bin::URem if b != 0 => a % b,
-        Bin::MulHiU => ((a as u64 * b as u64) >> 32) as u32,
-        Bin::MulHiS => ((a as i32 as i64 * b as i32 as i64) >> 32) as u32,
-        _ => return None,
-    })
-}
-
-pub fn eval_rel(o: Rel, a: u32, b: u32) -> bool {
-    match o {
-        Rel::Eq => a == b,
-        Rel::Ne => a != b,
-        Rel::Ult => a < b,
-        Rel::Ule => a <= b,
-        Rel::Slt => (a as i32) < b as i32,
-        Rel::Sle => (a as i32) <= b as i32,
     }
 }
 
