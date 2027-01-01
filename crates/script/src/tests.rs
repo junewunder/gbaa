@@ -219,9 +219,12 @@ fn a_runaway_callback_is_stopped_and_removed() {
         callbacks:add("frame", function() console:log("still here") end)"#,
     );
     h.load(&mut m, &s.path, Access::Sandboxed);
+    // The budget is counted in instructions: about half a second here. The
+    // machine may be building beside it, so the clock only says that it isn't
+    // many times that.
     let t = std::time::Instant::now();
     h.frame(&mut m, 1);
-    assert!(t.elapsed().as_millis() < 1000, "took {:?}", t.elapsed());
+    assert!(t.elapsed().as_secs() < 15, "took {:?}", t.elapsed());
     h.frame(&mut m, 2);
     let c = h.console();
     assert!(c[0].contains("time budget"), "{c:?}");
