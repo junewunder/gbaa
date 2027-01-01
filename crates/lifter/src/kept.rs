@@ -29,6 +29,15 @@ const PAGE: usize = 1000;
 /// at a whole game.
 const FEW: usize = 64;
 
+/// What one who wants only a few things does if someone is at the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Few {
+    /// Makes them: each costs little, and the page may take long.
+    Make,
+    /// Waits: they are most likely the same.
+    Wait,
+}
+
 /// What came of asking.
 enum Answer {
     /// There is no more to be had, and why not.
@@ -43,6 +52,7 @@ enum Answer {
 pub fn get<T: Serialize + DeserializeOwned>(
     shelf: &str,
     want: &[Key],
+    few: Few,
     make: Make<Key, T>,
 ) -> Result<BTreeMap<Key, T>, String> {
     let mut have: BTreeMap<Key, T> = BTreeMap::new();
@@ -59,7 +69,7 @@ pub fn get<T: Serialize + DeserializeOwned>(
         }
         let mut page = None;
         if cached {
-            match ask(shelf, &left, &mut have) {
+            match ask(shelf, &left, few, &mut have) {
                 Ok(Answer::All) => {}
                 Ok(Answer::Ours(c)) => page = Some(c),
                 Ok(Answer::None(why)) => {
@@ -96,13 +106,17 @@ pub fn get<T: Serialize + DeserializeOwned>(
 fn ask<T: DeserializeOwned>(
     shelf: &str,
     want: &[Key],
+    few: Few,
     have: &mut BTreeMap<Key, T>,
 ) -> Result<Answer, String> {
     let f = factory().ok_or("no factory")?;
     let say = |e: std::io::Error| e.to_string();
     let mut c = Command::new(&f.program)
         .args(["--pages", shelf])
-        .arg(if want.len() > FEW { "wait" } else { "now" })
+        .arg(match few {
+            Few::Make if want.len() <= FEW => "now",
+            _ => "wait",
+        })
         .env("WF_GBAA_PASS_STATE", &f.state)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

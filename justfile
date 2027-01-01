@@ -707,6 +707,13 @@ dis rom addr *args:
     @{{lock}} cargo build -q --release --manifest-path {{quote(justfile_directory() / "Cargo.toml")}} -p codegen --bin gbaa-dis
     @{{quote(justfile_directory() / "target/release/gbaa-dis")}} "$@"
 
+# The new lifter's tool on a game (`just read --help`): prints functions, checks them, checks facts. The factory's cache keeps what it makes, so from any work tree only what an edit changed is worked out again. Paths are from where it's run. A whole game is heavy the first time.
+[no-cd]
+[positional-arguments]
+read *args:
+    @{{lock}} cargo build -q --release --manifest-path {{quote(justfile_directory() / "Cargo.toml")}} -p lifter --bin gbaa-read
+    @{{quote(justfile_directory() / "target/release/gbaa-read")}} "$@"
+
 # Rewrites FILE with the smallest structured function of each shape (gbaa-recompile --snapshots); rerun after a printer change and commit the diff.
 snapshots rom=(roms / "Pokemon - Emerald Version.gba") file="mods/emerald/snapshots/emerald.rs":
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile

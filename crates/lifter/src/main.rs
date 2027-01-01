@@ -19,7 +19,7 @@
 //! What the facts say their structs, fields and globals are for comes first.
 //! `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
-//! it. The factory keeps the printed game (see below), so only the
+//! it. The printed game is kept (see below), so only the
 //! first to ask after an edit waits for that. On top of each function is what
 //! `check` says of it: only those shown are checked, and what was said of them
 //! is kept too. `stuck` lists the things whose type
@@ -65,6 +65,25 @@
 //!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
+//!
+//! # What is kept
+//!
+//! `just read ARGS` builds this and runs it, from any work tree of a checkout
+//! that has the factory, and then nothing is worked out twice: the factory's
+//! cache has it, for everyone, and who asks for what someone is making waits
+//! for it. Without a factory all is computed, and `--no-cache` does that too.
+//!
+//! - What a command gives, for the same program, ROM, names, facts and
+//!   options. (Not `text`, which goes by what the compiler builds, nor
+//!   `print --values`.)
+//! - The printed game, for the same program, ROM, names and facts.
+//! - What `check` says of a function, for the same function and the same
+//!   check: an edit of a rule, of the printer or of a fact has only those
+//!   functions checked again that come out otherwise (`verdicts.rs`,
+//!   `view.rs`).
+//! - Where a ROM's code is (`gbaa-lift`'s too).
+//!
+//! Each file says what its key has and why that is all.
 
 use codegen::names::{files_for, sha1_hex};
 use lifter::check::{Level, Said};
@@ -74,23 +93,24 @@ use lifter::lift::{lift, text, values};
 use lifter::{
     book::{Book, Page},
     faults,
-    kept::{self, Key},
+    kept::{self, Few, Key},
     mem::Mem,
     stuck, verdicts,
     whole::Crate,
 };
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "gbaa-read facts|print|near|stuck|check|text|faults|forms|crate|bridge ROM [NAME..] [--facts DIR]";
+const USAGE: &str = "gbaa-read facts|print|near|stuck|check|text|faults|forms|crate|bridge ROM [NAME..] [--facts DIR] [--no-cache], or --help";
 
 struct Args {
     words: Vec<String>,
     facts: Option<PathBuf>,
     names: PathBuf,
-    /// `$GBAA_DATA`.
     values: bool,
     count: usize,
     level: Level,
@@ -108,7 +128,7 @@ impl Args {
     }
 }
 
-fn args() -> Result<Args, String> {
+fn args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let data = std::env::var("GBAA_DATA").map(PathBuf::from).or_else(|_| {
         let home = std::env::var("HOME").map_err(|_| "no $HOME")?;
         Ok::<_, String>(PathBuf::from(home).join(".local/share/gbaa"))
@@ -127,7 +147,6 @@ fn args() -> Result<Args, String> {
         holes: None,
         text: None,
     };
-    let mut it = std::env::args().skip(1);
     while let Some(w) = it.next() {
         let mut next = || it.next().ok_or(format!("{w} what?"));
         let number = |s: String| s.parse().map_err(|_| format!("{s} is no number"));
@@ -139,6 +158,13 @@ fn args() -> Result<Args, String> {
             "--holes" => a.holes = Some(next()?.into()),
             "--names" => a.names = next()?.into(),
             "--values" => a.values = true,
+            "--help" => {
+                let doc = include_str!("main.rs").lines();
+                for l in doc.map_while(|l| l.strip_prefix("//!")) {
+                    println!("{}", l.strip_prefix(' ').unwrap_or(l));
+                }
+                std::process::exit(0);
+            }
             "--no-cache" => codegen::pass_cache::off(),
             "--unreached" => a.unreached = true,
             "--count" => a.count = number(next()?)?,
@@ -175,18 +201,19 @@ fn game(rom: &Path, a: &Args) -> Result<Game, String> {
     Ok(g)
 }
 
-fn facts(g: &Game) -> bool {
+fn facts(g: &Game, to: &mut String) -> bool {
     for w in &g.wrong {
-        println!("{w}");
+        let _ = writeln!(to, "{w}");
     }
     for c in g.facts.clashes() {
-        println!("{c}");
+        let _ = writeln!(to, "{c}");
     }
     let theirs = lifter::astray::theirs(g);
     for c in &theirs {
-        println!("{c}");
+        let _ = writeln!(to, "{c}");
     }
-    println!(
+    let _ = writeln!(
+        to,
         "{} types, {} names, {} that can't be read, {} contradicted",
         g.facts.types().count(),
         g.facts.names().count(),
@@ -227,6 +254,83 @@ fn given(rom: &Path, a: &Args) -> Result<Key, String> {
     Ok(verdicts::of(&all))
 }
 
+/// What a command gives: what it says, whether all is well, and its files.
+/// Where it writes them to is `{out}` in what it says.
+#[derive(Default, Serialize, Deserialize)]
+struct Output {
+    said: String,
+    fine: bool,
+    files: BTreeMap<String, String>,
+}
+
+/// The files a command is given besides the game: what is in each.
+struct Beside {
+    holes: Option<String>,
+    text: Option<String>,
+    forms: Option<String>,
+    /// Which facts there are ([`lifter::forms::facts_of`]).
+    facts: String,
+}
+
+impl Beside {
+    fn read(a: &Args) -> Result<Beside, String> {
+        let of = |p: &Option<PathBuf>| {
+            let Some(p) = p else { return Ok(None) };
+            let t = std::fs::read_to_string(p);
+            t.map(Some).map_err(|e| format!("{}: {e}", p.display()))
+        };
+        Ok(Beside {
+            holes: of(&a.holes)?,
+            text: of(&a.text)?,
+            forms: of(&a.forms)?,
+            facts: lifter::forms::facts_of(a.facts.as_deref()).map_err(|e| e.to_string())?,
+        })
+    }
+}
+
+/// What a command gives goes by: what the game does (`game`, by [`given`]),
+/// the command with its names and options, and the files it is given.
+fn asks(a: &Args, game: Key, b: &Beside) -> Key {
+    let Args {
+        words,
+        // In `game`; `b` has which files they are.
+        facts: _,
+        names: _,
+        // No command that is kept.
+        values: _,
+        count,
+        level,
+        runs,
+        unreached,
+        // Not in what is kept: where a file is is put in when it is shown.
+        out: _,
+        // What is in them is in `b`.
+        forms: _,
+        holes: _,
+        text: _,
+    } = a;
+    let Beside {
+        holes,
+        text,
+        forms,
+        facts,
+    } = b;
+    // Where the ROM is doesn't count; it is in `game`.
+    let asked = (&words[..1], &words[2..], count, level, runs, unreached);
+    verdicts::of(&(game, asked, holes, text, forms, facts, guest()))
+}
+
+/// What `make` gives for what `key` asks ([`asks`]), kept for as long as that
+/// stays the same.
+fn output(key: Key, make: impl FnOnce() -> Result<Output, String>) -> Result<Output, String> {
+    let shelf = format!("outputs/{}", verdicts::name(&key));
+    let mut make = Some(make);
+    let mut all = kept::get(&shelf, &[key], Few::Wait, &mut |_| {
+        Ok(vec![make.take().ok_or("it couldn't be kept")?()?])
+    })?;
+    all.remove(&key).ok_or("no output".into())
+}
+
 /// The game, if it is still what `key` was made of.
 fn same_game(rom: &Path, a: &Args, key: Key) -> Result<Game, String> {
     let g = game(rom, a)?;
@@ -247,7 +351,7 @@ fn book(
     let key = given(rom, a)?;
     let mut g = None;
     let shelf = format!("printed/{}", verdicts::name(&key));
-    let mut b = kept::get(&shelf, &[key], &mut |_| {
+    let mut b = kept::get(&shelf, &[key], Few::Wait, &mut |_| {
         let g = g.insert(same_game(rom, a, key)?);
         let t = std::time::Instant::now();
         let b = Book::print(g);
@@ -300,7 +404,7 @@ fn near(b: &Book, at: &[usize]) {
 }
 
 /// What to find out next: the things with no type that most hangs on.
-fn stuck(g: &Game, ks: &[u32], count: usize) {
+fn stuck(g: &Game, ks: &[u32], count: usize, to: &mut String) {
     let each: Vec<_> = (ks.par_iter())
         .filter_map(|&k| Some(stuck::of(g, values(g, k).ok()?)))
         .collect();
@@ -311,16 +415,22 @@ fn stuck(g: &Game, ks: &[u32], count: usize) {
     let total: usize = by.values().map(|u| u.count).sum();
     let mut by: Vec<_> = by.into_iter().collect();
     by.sort_by_key(|x| std::cmp::Reverse(x.1.count));
-    println!(
+    let _ = writeln!(
+        to,
         "{total} places have no type; {} things would clear them",
         by.len()
     );
     for (a, u) in by.iter().take(count) {
-        print!("{:6} in {:4} functions: {a}", u.count, u.functions.len());
+        let _ = write!(
+            to,
+            "{:6} in {:4} functions: {a}",
+            u.count,
+            u.functions.len()
+        );
         if !u.strides.is_empty() {
-            print!("; elements of {:x?}", u.strides);
+            let _ = write!(to, "; elements of {:x?}", u.strides);
         }
-        println!();
+        let _ = writeln!(to);
         let at: Vec<String> = (u.at.iter().take(48))
             .map(|(o, w)| {
                 let w: Vec<String> = w.iter().map(|w| format!("u{}", 8 * w)).collect();
@@ -329,7 +439,7 @@ fn stuck(g: &Game, ks: &[u32], count: usize) {
             })
             .collect();
         if !at.is_empty() {
-            println!("         {}", at.join(", "));
+            let _ = writeln!(to, "         {}", at.join(", "));
         }
     }
 }
@@ -337,19 +447,19 @@ fn stuck(g: &Game, ks: &[u32], count: usize) {
 /// Where a print says something else than the tree, which is what was run:
 /// a name that stands for two things, or a place that is elsewhere by the
 /// types declared.
-fn misprints(g: &Game, ks: &[u32]) -> bool {
+fn misprints(g: &Game, ks: &[u32], to: &mut String) -> bool {
     let of = |&k: &u32| {
         let two = lift(g, k).map_or(Default::default(), |l| text(g, &l).faults);
         two.into_iter().map(move |t| (k, t))
     };
     let all: Vec<(u32, String)> = ks.par_iter().flat_map_iter(of).collect();
     for (k, t) in &all {
-        println!("{:#010x} {}: {t}", k & !1, name(g, *k));
+        let _ = writeln!(to, "{:#010x} {}: {t}", k & !1, name(g, *k));
     }
     all.is_empty()
 }
 
-fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
+fn check(g: &Game, ks: &[u32], a: &Args, to: &mut String) -> bool {
     let mut n = [0; 5];
     let (mut partly, mut short, mut resting) = (0, 0, 0);
     let few = ks.len() <= 20;
@@ -367,7 +477,8 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
         short += v.is_some_and(|v| v.runs == 0 && v.ends) as usize;
         resting += v.is_some_and(|v| !v.rests.is_empty()) as usize;
         if few || i > 0 || a.unreached && part {
-            println!(
+            let _ = writeln!(
+                to,
                 "{:#010x} {}: {}",
                 k & !1,
                 name(g, k),
@@ -380,10 +491,12 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     } else {
         " (--unreached lists it)"
     };
-    println!(
+    let _ = writeln!(
+        to,
         "of those that agree, {partly} have code no compared run reached{how}, {short} an end none got to, and {resting} call one that doesn't agree itself"
     );
-    println!(
+    let _ = writeln!(
+        to,
         "{} functions: {} agree, {} agree if a fact is right, {} differ, {} had no run to compare, {} not converted",
         ks.len(),
         n[0],
@@ -396,10 +509,8 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
 }
 
 /// What a holes file of today's lift says of places in the code.
-fn holes(path: &Path) -> Result<Told, String> {
-    let say = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    let t = std::fs::read_to_string(path).map_err(|e| say(&e))?;
-    let t: toml::Table = t.parse().map_err(|e| say(&e))?;
+fn holes(t: &str) -> Result<Told, String> {
+    let t: toml::Table = t.parse().map_err(|e| format!("--holes: {e}"))?;
     let all = |kind: &str| t.get(kind).and_then(|t| t.as_array()).into_iter().flatten();
     let at = |a: &toml::Value| Some(a.as_integer()? as u32);
     let sites = all("takes").filter_map(|t| t.get("sites")?.as_array());
@@ -410,12 +521,11 @@ fn holes(path: &Path) -> Result<Told, String> {
     })
 }
 
-fn forms(g: &Game, ks: &[u32], a: &Args, to: &Path) -> Result<(), String> {
-    let mut told = a.holes.as_deref().map_or(Ok(Told::default()), holes)?;
-    if let Some(text) = &a.text {
-        let say = |e: &dyn std::fmt::Display| format!("{}: {e}", text.display());
-        let said = std::fs::read_to_string(text).map_err(|e| say(&e))?;
-        told.read_text(&said).map_err(|e| say(&e))?;
+/// The lines of the file, and what it says of them in `to`.
+fn forms(g: &Game, ks: &[u32], a: &Args, b: &Beside, to: &mut String) -> Result<String, String> {
+    let mut told = b.holes.as_deref().map_or(Ok(Told::default()), holes)?;
+    if let Some(text) = &b.text {
+        told.read_text(text).map_err(|e| format!("--text: {e}"))?;
     }
     let all = lifter::forms::forms(g, ks, a.runs.unwrap_or(lifter::forms::RUNS), &told);
     let line = |f: &Form| {
@@ -426,13 +536,11 @@ fn forms(g: &Game, ks: &[u32], a: &Args, to: &Path) -> Result<(), String> {
         };
         format!("{:#010x} {}: {how}\n", f.k & !1, name(g, f.k))
     };
-    let facts = lifter::forms::facts_of(a.facts.as_deref()).map_err(|e| e.to_string())?;
-    let mut text = format!("{}{facts}\n", lifter::forms::FACTS);
+    let mut text = format!("{}{}\n", lifter::forms::FACTS, b.facts);
     text.extend(all.iter().map(line));
-    std::fs::write(to, text).map_err(|e| format!("{}: {e}", to.display()))?;
     let stay = all.iter().filter_map(|x| x.stays.as_ref());
     for (why, n) in lifter::forms::counts(stay.clone()) {
-        println!("{n:6} {why}");
+        let _ = writeln!(to, "{n:6} {why}");
     }
     let stay = stay.count();
     let unseen = all
@@ -441,17 +549,21 @@ fn forms(g: &Game, ks: &[u32], a: &Args, to: &Path) -> Result<(), String> {
         .map(|u| format!("new, but {u}"));
     let unseen: Vec<String> = unseen.collect();
     for (why, n) in lifter::forms::counts(unseen.iter()) {
-        println!("{n:6} {why}");
+        let _ = writeln!(to, "{n:6} {why}");
     }
     if !unseen.iter().any(|u| u.contains(lifter::forms::ENDLESS)) {
-        println!("       no loop on what only time changes of the kind looked for");
+        let _ = writeln!(
+            to,
+            "       no loop on what only time changes of the kind looked for"
+        );
     }
-    println!(
+    let _ = writeln!(
+        to,
         "{} of {} functions in the new form, {stay} in today's",
         ks.len() - stay,
         ks.len()
     );
-    Ok(())
+    Ok(text)
 }
 
 /// The print itself: whether none of it differs from its trees.
@@ -503,20 +615,20 @@ fn check_text(mut g: Game, ks: &[u32], a: &Args, rom: &Path, to: &Path) -> Resul
 }
 
 /// How many faults of each kind the check lets pass.
-fn faults(g: &Game, ks: &[u32], a: &Args) {
+fn faults(g: &Game, ks: &[u32], a: &Args, to: &mut String) {
     let rs = faults::all(g, ks, a.count, a.runs(), &Mem::new(g.rom));
     for (f, k, _) in rs.iter().filter(|r| r.2) {
-        println!("{:#010x} {}: {} passes", k & !1, name(g, *k), f.name());
+        let _ = writeln!(to, "{:#010x} {}: {} passes", k & !1, name(g, *k), f.name());
     }
     for f in faults::ALL {
         let of: Vec<bool> = rs.iter().filter(|r| r.0 == f).map(|r| r.2).collect();
         let pass = of.iter().filter(|p| **p).count();
-        println!("{pass:4} of {:4} pass: {}", of.len(), f.name());
+        let _ = writeln!(to, "{pass:4} of {:4} pass: {}", of.len(), f.name());
     }
 }
 
 fn run() -> Result<bool, String> {
-    let mut a = args()?;
+    let mut a = args(std::env::args().skip(1))?;
     codegen::pass_cache::look(&root());
     // A game's facts are beside its list.
     if a.facts.is_none() {
@@ -555,67 +667,90 @@ fn run() -> Result<bool, String> {
         }
         return Ok(true);
     }
-    let mut g = game(path, &a)?;
-    let find = |n: &String| g.find(n).ok_or(format!("no function {n}"));
-    let ks = rest.iter().map(find).collect::<Result<Vec<u32>, _>>()?;
-    let all: Vec<u32> = match &ks[..] {
-        [] => g.blocks.keys().copied().collect(),
-        ks => ks.to_vec(),
-    };
-    let every = || all.clone();
-    Ok(match (what.as_str(), &ks[..]) {
-        ("facts", []) => facts(&g),
-        ("print", _) => {
-            for k in every() {
-                match values(&g, k) {
-                    Ok(f) => println!("{}", f.text(&|k| g.name(k))),
-                    Err(e) => println!("// {}: not converted: {e}", name(&g, k)),
-                }
+    if what == "text" {
+        let g = game(path, &a)?;
+        let to = a.out.as_ref().ok_or("text: no --out FILE")?;
+        let ks = asked(&g, rest)?;
+        return check_text(g, &ks, &a, path, to);
+    }
+    if what == "print" {
+        let g = game(path, &a)?;
+        for k in asked(&g, rest)? {
+            match values(&g, k) {
+                Ok(f) => println!("{}", f.text(&|k| g.name(k))),
+                Err(e) => println!("// {}: not converted: {e}", name(&g, k)),
             }
-            true
         }
-        ("stuck", _) => {
-            stuck(&g, &every(), a.count);
-            true
-        }
-        ("check", _) => {
-            let ks = every();
-            // Both, whatever the first says.
-            let names = a.level == Level::Values || misprints(&g, &ks);
-            check(&g, &ks, &a) && names
-        }
-        ("crate", _) => {
-            let to = a.out.as_ref().ok_or("crate: no --out DIR")?;
-            let ks = every();
-            let c = lifter::whole::whole(&mut g, &ks, &guest())?;
-            write(&g, &c, ks.len(), to)?;
-            true
-        }
-        ("bridge", []) => {
-            let to = a.out.as_ref().ok_or("bridge: no --out DIR")?;
-            let list = a.forms.as_ref().ok_or("bridge: no --forms FILE")?;
-            let told = a.holes.as_deref().map_or(Ok(Told::default()), holes)?;
-            let ks = taken(&g, list, a.facts.as_deref(), &told)?;
-            let c = lifter::bridge::bridge(&mut g, &ks, &guest())?;
-            write(&g, &c, ks.len(), to)?;
-            true
-        }
-        ("forms", _) => {
-            let to = a.out.as_ref().ok_or("forms: no --out FILE")?;
-            forms(&g, &every(), &a, to)?;
-            true
-        }
-        ("text", _) => {
-            let to = a.out.as_ref().ok_or("text: no --out FILE")?;
-            let ks = every();
-            check_text(g, &ks, &a, path, to)?
-        }
-        ("faults", _) => {
-            faults(&g, &every(), &a);
-            true
-        }
+        return Ok(true);
+    }
+    let needs = match what.as_str() {
+        "facts" | "stuck" | "check" | "faults" => None,
+        "forms" => Some("forms: no --out FILE"),
+        "crate" => Some("crate: no --out DIR"),
+        "bridge" => Some("bridge: no --out DIR"),
         _ => return Err(USAGE.into()),
-    })
+    };
+    let out = needs.map(|e| a.out.as_ref().ok_or(e)).transpose()?;
+    if matches!(what.as_str(), "facts" | "bridge") && !rest.is_empty() {
+        return Err(USAGE.into());
+    }
+    let b = Beside::read(&a)?;
+    let key = given(path, &a)?;
+    let all = output(asks(&a, key, &b), || {
+        let mut g = same_game(path, &a, key)?;
+        let ks = asked(&g, rest)?;
+        make(what, &mut g, &ks, &a, &b)
+    })?;
+    if let Some(out) = out {
+        let say = |e: std::io::Error| format!("{}: {e}", out.display());
+        match what == "forms" {
+            true => std::fs::write(out, &all.files[""]).map_err(say)?,
+            false => lifter::whole::write(&all.files, out)?,
+        }
+    }
+    let at = |p: Option<&PathBuf>| p.map_or(String::new(), |p| p.display().to_string());
+    let said = all.said.replace("{forms}", &at(a.forms.as_ref()));
+    print!("{}", said.replace("{out}", &at(out)));
+    Ok(all.fine)
+}
+
+/// The functions named, or all.
+fn asked(g: &Game, names: &[String]) -> Result<Vec<u32>, String> {
+    let find = |n: &String| g.find(n).ok_or(format!("no function {n}"));
+    match names {
+        [] => Ok(g.blocks.keys().copied().collect()),
+        all => all.iter().map(find).collect(),
+    }
+}
+
+fn make(what: &str, g: &mut Game, ks: &[u32], a: &Args, b: &Beside) -> Result<Output, String> {
+    let (mut said, mut files) = (String::new(), BTreeMap::new());
+    let to = &mut said;
+    let mut fine = true;
+    match what {
+        "facts" => fine = facts(g, to),
+        "stuck" => stuck(g, ks, a.count, to),
+        "check" => {
+            // Both, whatever the first says.
+            fine = a.level == Level::Values || misprints(g, ks, to);
+            fine &= check(g, ks, a, to);
+        }
+        "crate" => {
+            let c = lifter::whole::whole(g, ks, &guest())?;
+            missing(g, &c, ks.len(), to);
+            files = c.files;
+        }
+        "bridge" => {
+            let ks = taken(g, b, to)?;
+            let c = lifter::bridge::bridge(g, &ks, &guest())?;
+            missing(g, &c, ks.len(), to);
+            files = c.files;
+        }
+        "forms" => files = [(String::new(), forms(g, ks, a, b, to)?)].into(),
+        "faults" => faults(g, ks, a, to),
+        _ => return Err(USAGE.into()),
+    }
+    Ok(Output { said, fine, files })
 }
 
 /// The checkout this was built in.
@@ -628,48 +763,49 @@ fn guest() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest")
 }
 
-fn write(g: &Game, c: &Crate, of: usize, to: &Path) -> Result<(), String> {
-    c.write(to)?;
+/// What a crate calls that isn't in it.
+fn missing(g: &Game, c: &Crate, of: usize, to: &mut String) {
     for (k, why) in &c.missing {
-        println!("{}: {why}", name(g, *k));
+        let _ = writeln!(to, "{}: {why}", name(g, *k));
     }
-    println!(
-        "{} of {of} functions in {}; they call {} that aren't",
+    let _ = writeln!(
+        to,
+        "{} of {of} functions in {{out}}; they call {} that aren't",
         c.calls.len(),
-        to.display(),
         c.missing.len()
     );
-    Ok(())
 }
 
-/// The functions that `forms`' file `from` takes, without those that no longer
-/// pass, each of which is told of.
-fn taken(g: &Game, from: &Path, facts: Option<&Path>, told: &Told) -> Result<Vec<u32>, String> {
-    let say = |e: &dyn std::fmt::Display| format!("{}: {e}", from.display());
-    let list = std::fs::read_to_string(from).map_err(|e| say(&e))?;
-    let (made, list) = lifter::forms::listed(&list).map_err(|e| say(&e))?;
-    let facts = lifter::forms::facts_of(facts).map_err(|e| say(&e))?;
-    let none = lifter::forms::NO_FACTS;
+/// The functions that the list `forms` wrote takes, without those that no
+/// longer pass, each of which is told of. Where the list is is `{forms}`.
+fn taken(g: &Game, b: &Beside, to: &mut String) -> Result<Vec<u32>, String> {
+    let list = b.forms.as_ref().ok_or("bridge: no --forms FILE")?;
+    let told = b.holes.as_deref().map_or(Ok(Told::default()), holes)?;
+    let say = |e: String| format!("--forms: {e}");
+    let (made, list) = lifter::forms::listed(list).map_err(say)?;
+    let (facts, none) = (&b.facts, lifter::forms::NO_FACTS);
     if (made == none) != (facts == none) {
-        return Err(say(&format!(
+        return Err(say(format!(
             "it was made with facts {made}, and here they are {facts}: make it anew"
         )));
     }
     if made != facts {
-        println!(
+        let _ = writeln!(
+            to,
             "the facts were changed after the list was made: it is checked with them as they are"
         );
     }
-    let (take, not) = lifter::forms::still(g, &list, told);
+    let (take, not) = lifter::forms::still(g, &list, &told);
     for (k, why) in &not {
-        println!(
-            "left out, though {} takes it: {:#010x} {}: {why}",
-            from.display(),
+        let _ = writeln!(
+            to,
+            "left out, though {{forms}} takes it: {:#010x} {}: {why}",
             k & !1,
             name(g, *k)
         );
     }
-    println!(
+    let _ = writeln!(
+        to,
         "{} of the {} functions listed still pass",
         take.len(),
         list.len()
@@ -685,5 +821,50 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whatever_a_command_goes_by_makes_another_key() {
+        let key = |line: &str, game: u8, change: fn(&mut Beside)| {
+            let mut b = Beside {
+                holes: None,
+                text: None,
+                forms: Some("facts: none\n".into()),
+                facts: "none".into(),
+            };
+            change(&mut b);
+            let a = args(line.split(' ').map(String::from)).unwrap();
+            asks(&a, [game; 32], &b)
+        };
+        const SAME: fn(&mut Beside) = |_| {};
+        let is = key("bridge a.gba --out x --forms l", 0, SAME);
+        // Where things are is no matter, what is in them is.
+        assert_eq!(key("bridge b.gba --forms m --out y", 0, SAME), is);
+        let others = [
+            key("forms a.gba", 0, SAME),
+            key("bridge a.gba f", 0, SAME),
+            key("bridge a.gba --runs 40", 0, SAME),
+            key("bridge a.gba --runs 41", 0, SAME),
+            key("bridge a.gba --count 3", 0, SAME),
+            key("bridge a.gba --level values", 0, SAME),
+            key("bridge a.gba --unreached", 0, SAME),
+            key("bridge a.gba", 1, SAME),
+            key("bridge a.gba", 0, |b| b.holes = Some(String::new())),
+            key("bridge a.gba", 0, |b| b.text = Some(String::new())),
+            key("bridge a.gba", 0, |b| b.forms = None),
+            // Its first line, and its others.
+            key("bridge a.gba", 0, |b| b.forms = Some("facts: x\n".into())),
+            key("bridge a.gba", 0, |b| {
+                b.forms.as_mut().unwrap().push_str("0x08000000 f: new\n")
+            }),
+            key("bridge a.gba", 0, |b| b.facts = "x".into()),
+        ];
+        let all: BTreeSet<Key> = others.into_iter().chain([is]).collect();
+        assert_eq!(all.len(), 15);
     }
 }

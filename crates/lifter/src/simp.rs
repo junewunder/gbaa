@@ -3,6 +3,7 @@
 //! addresses) and counted by name in [`Fun::fired`].
 
 use crate::game::Game;
+use crate::mem::Quick;
 use crate::value::{Bin, Fun, Obj, Op, Rel, Term, To, V, W};
 pub use crate::word::{eval_bin, eval_rel, mask};
 use std::collections::{BTreeSet, HashMap};
@@ -332,8 +333,8 @@ impl Rules<'_> {
         let mut changed = false;
         loop {
             let live = f.live();
-            let mut seen: HashMap<Op, V> = HashMap::new();
-            let mut again = false;
+            let mut seen: HashMap<&Op, V, Quick> = HashMap::default();
+            let mut same_as: Vec<(V, V)> = vec![];
             for v in 0..f.ops.len() {
                 if !live[v]
                     || f.ops[v].is_effect()
@@ -352,14 +353,16 @@ impl Rules<'_> {
                             continue;
                         }
                     }
-                    f.ops[v] = Op::Copy(o);
-                    again = true;
+                    same_as.push((v, o));
                 } else {
-                    seen.insert(f.ops[v].clone(), v);
+                    seen.insert(&f.ops[v], v);
                 }
             }
-            if !again {
+            if same_as.is_empty() {
                 break;
+            }
+            for (v, o) in same_as {
+                f.ops[v] = Op::Copy(o);
             }
             changed = true;
             f.resolve();

@@ -1,6 +1,6 @@
 //! What a person writes in the facts holds or is listed, kind by kind.
 
-use crate::check::tests::{Bl, H, I, Word, code, tried};
+use crate::check::tests::{Bl, H, I, code, tried};
 use crate::game::Game;
 use rayon::prelude::*;
 use std::collections::BTreeSet;
@@ -21,6 +21,12 @@ fn game(facts: &str) -> Game {
 
 /// The same, where some of the facts may be none.
 pub(crate) fn with(facts: &str) -> Game {
+    // a(n): r1 = 0x02000000; r0 = [r1, n]; bx lr
+    with_a(facts, &[0x2102, 0x0609, 0x5808, 0x4770])
+}
+
+/// The same with another function for `a`.
+fn with_a(facts: &str, a: &[u16]) -> Game {
     // main: r4 = 0x02000000; f(r4); [r4, #12] = q(r4, 5); [r4, #4] = a(5);
     // j(7, 9); stays
     let mut main = code(&[0xb500, 0x2402, 0x0624, 0x1c20]);
@@ -50,18 +56,14 @@ pub(crate) fn with(facts: &str) -> Game {
     let q = code(&[
         0x6882, 0x2318, 0x401a, 0x2a00, 0xd001, 0x2905, 0xd001, 0x2000, 0x4770, 0x2001, 0x4770,
     ]);
-    // a(n): r1 = 0x02000000; r0 = [r1, n]; bx lr
-    let a = code(&[0x2102, 0x0609, 0x5808, 0x4770]);
     // j(a, b): the larger; r2 = 0x03000000; [r2] = it; [r2, #4] = it; bx lr
     let mut j = code(&[
         0x4288, 0xda00, 0x1c08, 0x2203, 0x0612, 0x6010, 0x6050, 0x4770,
     ]);
-    // Data: 0x02000200, and the address of the last.
-    j.extend([H(0x0200), H(0x0200), Word(7)]);
+    // Data: 0x02000200.
+    j.extend([H(0x0200), H(0x0200)]);
     let by_r3: Vec<I> = code(&[0x4718]);
-    // Not converted, for it gets r4 from nobody: r0 = 0x02000300 + r4; bx lr
-    let stays = code(&[0x4801, 0x1900, 0x4770, 0, 0x0300, 0x0200]);
-    let fs = [main, f, g, by_r3, q, a, j, stays];
+    let fs = [main, f, g, by_r3, q, code(a), j];
     tried(&fs, |at| {
         let mut t = facts.to_string();
         for (n, a) in "MFGPQAJ".chars().zip(at) {
@@ -125,7 +127,7 @@ fn what_a_person_says_holds_or_is_listed() {
     let (f, g, q, a_, j) = ("[@F]\n", "[@G]\n", "[@Q]\n", "[@A]\n", "[@J]\n");
     let d = "[global.0x02000000]\n";
     // Where, what, a line that only then is printed, and what is listed.
-    let all: [(&str, &str, &str, &str, &str); 93] = [
+    let all: [(&str, &str, &str, &str, &str); 92] = [
         (f, "name", "\"jump\"", "jump(D_02000000, a1, a2, g)?;", ""),
         (f, "about", "\"Jumps.\"", "/// Jumps.", ""),
         (f, "module", "\"jumps.c\"", "// in jumps.c", ""),
@@ -675,13 +677,6 @@ fn what_a_person_says_holds_or_is_listed() {
             "",
             "global 0x02000200: only data, or code that isn't converted, mentions that address",
         ),
-        (
-            "[global.0x02000300]\n",
-            "about",
-            "\"Far.\"",
-            "",
-            "global 0x02000300: only data, or code that isn't converted, mentions that address",
-        ),
         // Who calls it has pushed lr there.
         (
             f,
@@ -873,9 +868,8 @@ fn no_fact_vanishes_wherever_it_is() {
         ("[global.0x02000004]\n", ""),
         ("[global.0x02000100]\n", ""),
         ("[global.0x03000010]\n", ""),
-        // Only data mentions it, or only what isn't converted.
+        // Only data mentions it.
         ("[global.0x02000200]\n", ""),
-        ("[global.0x02000300]\n", ""),
     ]
     .map(|(a, b)| (a.to_string(), b))
     .into_iter()
@@ -977,4 +971,48 @@ fn no_fact_vanishes_wherever_it_is() {
         .flat_map_iter(|p| speakers.map(|by| (p, by)));
     let silent: String = all.map(one).collect();
     assert!(silent.is_empty(), "{silent}");
+}
+
+/// What only code without a print mentions is listed, whatever it has none
+/// for, and so is what nothing goes by in one that has.
+#[test]
+fn what_only_code_without_a_print_mentions_is_listed() {
+    // Where `a` is, which main calls.
+    const AT: u32 = 0x0800_0081;
+    // Each has r0 = 0x02000300 and ends in that word.
+    let all: [(&[u16], &str); 8] = [
+        // swi 5; [r0] = r0; bx lr
+        (&[0x4801, 0xdf05, 0x6000, 0x4770], "BIOS wait 0x5"),
+        // r4 = r0; [r0] = r4; bx lr
+        (&[0x4801, 0x1c04, 0x6004, 0x4770], "doesn't give r4 back"),
+        // sub sp, #4; [r0] = r0; bx lr
+        (&[0x4801, 0xb081, 0x6000, 0x4770], "doesn't give sp back"),
+        // r1 = [r0]; mov pc, r1
+        (&[0x4801, 0x6801, 0x468f, 0x4770], "leaves by a jump"),
+        // [r0] = r4; bx lr
+        (&[0x4801, 0x6004, 0x4770, 0], "reads r4 as it came"),
+        // r1 = r12; [r0] = r1; bx lr
+        (&[0x4801, 0x4661, 0x6001, 0x4770], "reads r12 as it came"),
+        // r1 += r2; bvs 1f; [r0] = r1; 1: bx lr
+        (&[0x4802, 0x1889, 0xd600, 0x6001, 0x4770, 0], "no form for"),
+        // r0 = 1; bx lr
+        (&[0x4801, 0x2001, 0x4770, 0], ""),
+    ];
+    for (code, why) in all {
+        let code = [code, &[0x0300, 0x0200]].concat();
+        for what in ["name", "about", "type"] {
+            let is = if what == "type" { "u8" } else { "far" };
+            let fact =
+                format!("[global.0x02000300]\n{what} = {{ is = \"{is}\", by = \"person\" }}\n");
+            let g = with_a(&fact, &code);
+            let is = crate::lift::lift(&g, AT).err().unwrap_or_default();
+            assert!(
+                is.starts_with(why) && is.is_empty() == why.is_empty(),
+                "{why}: {is:?}"
+            );
+            let list =
+                "global 0x02000300: only data, or code that isn't converted, mentions that address";
+            assert!(listed(&g).contains(list), "{why} {what}: {:?}", listed(&g));
+        }
+    }
 }

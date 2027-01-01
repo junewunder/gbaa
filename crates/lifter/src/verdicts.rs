@@ -8,20 +8,23 @@
 //! ([`check::told`]). It is the same whoever asks, for which functions, and
 //! on however many threads ([`crate::mem::Mem::begin`]).
 //!
-//! **What one goes by** is a [`World`] and a [`View`], which are all that the
+//! **What one goes by** is a [`Whole`] and a [`View`], which are all that the
 //! check is given, and the code that does it; its key is the hash of both, as
 //! they are, and of that code ([`crate::view`] says why nothing is left out).
-//! The world is the same for a whole game, so it is in the name of their
+//! The whole is the same for all of a game, so it is in the name of their
 //! shelf ([`shelf`]), with the code and the number of runs: then no page of
 //! another one is ever looked at.
+//!
+//! And it goes by which words hold devices' addresses, of those it asked for.
+//! They are kept with it ([`Kept`]). Where one is otherwise now, it isn't
+//! good, and another is made under the key that comes after ([`nth`]).
 
 use crate::book::Book;
 use crate::check::{self, Level, Others, Said};
 use crate::game::Game;
 use crate::kept::{self, Key};
-use crate::mem::Mem;
-use crate::view::{View, World};
-use crate::views;
+use crate::view::{View, Whole, Words, holds};
+use crate::views::{self, Kept};
 use codegen::pass_cache::factory;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -78,10 +81,7 @@ pub fn rests(g: &Game, ks: &[u32], level: Level) -> BTreeMap<u32, Rests> {
 /// Where the verdicts on this game are kept, with all that every one of them
 /// goes by.
 pub fn shelf(g: &Game, runs: usize) -> String {
-    shelf_of(&views::world(g), runs)
-}
-
-fn shelf_of(w: &World, runs: usize) -> String {
+    let w: Whole = views::whole(g);
     format!("verdicts/{}", name(&of(&(env!("CHECK_VERSION"), runs, w))))
 }
 
@@ -90,40 +90,61 @@ pub fn name(k: &Key) -> String {
     k.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The key of the verdict that is made where `n` were kept under `k` and none
+/// of them is good any more.
+fn nth(k: &Key, n: usize) -> Key {
+    match n {
+        0 => *k,
+        n => of(&(k, n)),
+    }
+}
+
 /// The verdicts on `ks`, of which `who` says what they rest on, from `shelf`.
 /// `make` checks those that aren't there.
 pub fn said<'a>(
     shelf: &str,
+    words: &Words,
     ks: &[u32],
     who: &dyn Fn(u32) -> &'a Rests,
-    make: kept::Make<u32, Said>,
+    make: kept::Make<u32, Kept>,
 ) -> Result<Vec<(u32, Said)>, String> {
     let mut todo: BTreeSet<u32> = ks.iter().copied().collect();
     todo.extend(ks.iter().flat_map(|&k| who(k).others.all()));
-    let of: BTreeMap<Key, u32> = (todo.iter())
-        .filter_map(|&k| Some((*who(k).key.as_ref().ok()?, k)))
-        .collect();
-    let want: Vec<Key> = (todo.iter())
-        .filter_map(|&k| who(k).key.as_ref().ok().copied())
-        .collect();
-    let have = kept::get(shelf, &want, &mut |new| {
-        let ks: Vec<u32> = new.iter().map(|k| of[k]).collect();
-        make(&ks)
-    })?;
-    let said = |k: u32| match &who(k).key {
-        Ok(key) => have[key].clone(),
-        Err(e) => Said::NotConverted(e.clone()),
-    };
-    let said: BTreeMap<u32, Said> = todo.into_iter().map(|k| (k, said(k))).collect();
+    let mut said: BTreeMap<u32, Said> = BTreeMap::new();
+    todo.retain(|&k| match &who(k).key {
+        Ok(_) => true,
+        Err(e) => {
+            said.insert(k, Said::NotConverted(e.clone()));
+            false
+        }
+    });
+    for n in 0.. {
+        let key = |k: u32| nth(who(k).key.as_ref().unwrap(), n);
+        let want: Vec<Key> = todo.iter().map(|&k| key(k)).collect();
+        let of: BTreeMap<Key, u32> = todo.iter().map(|&k| (key(k), k)).collect();
+        let have = kept::get(shelf, &want, kept::Few::Make, &mut |new| {
+            let ks: Vec<u32> = new.iter().map(|k| of[k]).collect();
+            make(&ks)
+        })?;
+        for (key, kept) in have {
+            if holds(&kept.asked, words) {
+                let k = of[&key];
+                todo.remove(&k);
+                said.insert(k, kept.said);
+            }
+        }
+        if todo.is_empty() {
+            break;
+        }
+    }
     let told = |&k: &u32| (k, check::told(k, &who(k).others, &said));
     Ok(ks.iter().map(told).collect())
 }
 
 /// [`views::all`], with only those checked that nobody has checked yet.
 pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize) -> Vec<(u32, Said)> {
-    let base = Mem::new(g.rom);
     if factory().is_none() {
-        return views::all(g, ks, level, runs, &base);
+        return views::all(g, ks, level, runs);
     }
     let mut rest = rests(g, ks, level);
     let others: BTreeSet<u32> = rest.values().flat_map(|r| r.others.all()).collect();
@@ -132,8 +153,15 @@ pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize) -> Vec<(u32, Said)> 
         .filter(|k| !rest.contains_key(k))
         .collect();
     rest.extend(rests(g, &more, level));
-    let mut make = |ks: &[u32]| Ok(views::each(g, ks, level, runs, &base));
-    said(&shelf(g, runs), ks, &|k| &rest[&k], &mut make).expect("a check doesn't fail")
+    let mut make = |ks: &[u32]| Ok(views::each(g, ks, level, runs));
+    said(
+        &shelf(g, runs),
+        &g.devices.words,
+        ks,
+        &|k| &rest[&k],
+        &mut make,
+    )
+    .expect("a check doesn't fail")
 }
 
 /// Puts its verdict on top of each of the pages `at`, and checks no others.
@@ -157,18 +185,24 @@ pub fn head(
             None => g.insert(load.take().ok_or("no game")?()?),
         };
         let t = std::time::Instant::now();
-        let said = views::each(g, ks, Level::Tree, RUNS, &Mem::new(g.rom));
+        let said = views::each(g, ks, Level::Tree, RUNS);
         eprintln!("checked {} functions in {:.1?}", ks.len(), t.elapsed());
         Ok(said)
     };
     let name =
         |k: u32| (by.get(&k)).map_or(format!("f_{:08x}", k & !1), |&i| b.pages[i].name.clone());
-    let heads: Vec<(usize, String)> = said(&b.shelf, &ks, &|k| &b.pages[by[&k]].rests, &mut make)?
-        .into_iter()
-        // One that isn't converted says so itself.
-        .filter(|(_, s)| !matches!(s, Said::NotConverted(_)))
-        .map(|(k, s)| (by[&k], s.line(&name).replace('\n', " ")))
-        .collect();
+    let heads: Vec<(usize, String)> = said(
+        &b.shelf,
+        &b.words,
+        &ks,
+        &|k| &b.pages[by[&k]].rests,
+        &mut make,
+    )?
+    .into_iter()
+    // One that isn't converted says so itself.
+    .filter(|(_, s)| !matches!(s, Said::NotConverted(_)))
+    .map(|(k, s)| (by[&k], s.line(&name).replace('\n', " ")))
+    .collect();
     for (i, h) in heads {
         b.pages[i].text.insert_str(0, &format!("// {h}\n"));
     }

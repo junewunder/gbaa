@@ -158,7 +158,7 @@ impl Loop<'_> {
         // What a value is made from that isn't from before the loop.
         let from = |v: V| match &f.ops[v] {
             o if (o.is_effect() || matches!(o, Op::Phi(_))) && !own.contains(&v) => vec![],
-            o => o.uses(),
+            o => o.uses().to_vec(),
         };
         // All that decides whether it goes on.
         let out = |l: &BTreeSet<B>| -> Vec<&Term> {

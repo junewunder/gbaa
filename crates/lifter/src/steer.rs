@@ -9,9 +9,9 @@
 //! any other: nothing here is believed, it is only run.
 
 use crate::arm::Turn;
-use crate::check::{BIOS, Bad, Checker, SP, STEPS};
+use crate::check::{BIOS, Bad, Checker, Env, SP, STEPS};
 use crate::inputs::{Input, Rng, slot};
-use crate::mem::Mem;
+use crate::mem::{Mem, Quick};
 use crate::value::{Bin, Fun, Op, Rel, Term, To, V, W};
 use crate::word::pointer;
 use crate::word::{eval_bin, eval_rel, mask};
@@ -103,9 +103,9 @@ struct Walk<'a> {
     c: &'a Checker<'a>,
     f: &'a Fun,
     i: &'a Input,
-    env: HashMap<V, N>,
-    shadow: HashMap<u32, Byte>,
-    wrote: HashMap<u32, usize>,
+    env: Env<N>,
+    shadow: HashMap<u32, Byte, Quick>,
+    wrote: HashMap<u32, usize, Quick>,
     calls: usize,
     p: Path,
 }
@@ -118,9 +118,9 @@ impl Path {
             c,
             f,
             i,
-            env: HashMap::new(),
-            shadow: HashMap::new(),
-            wrote: HashMap::new(),
+            env: Env::new(f),
+            shadow: HashMap::default(),
+            wrote: HashMap::default(),
             calls: 0,
             p: Path {
                 nodes: vec![],
@@ -732,8 +732,8 @@ impl Walk<'_> {
         });
     }
 
-    fn get(&mut self, v: V, memo: &mut HashMap<V, N>) -> Option<N> {
-        if let Some(&n) = self.env.get(&v).or_else(|| memo.get(&v)) {
+    fn get(&mut self, v: V) -> Option<N> {
+        if let Some(n) = self.env.get(v) {
             return Some(n);
         }
         let n = match &self.f.ops[v] {
@@ -747,7 +747,7 @@ impl Walk<'_> {
             op => {
                 let mut op = op.clone();
                 for u in op.uses_mut() {
-                    *u = self.get(*u, memo)?;
+                    *u = self.get(*u)?;
                 }
                 let nodes = &self.p.nodes;
                 let val = pure(&op, |n| nodes[n].val)?;
@@ -766,7 +766,7 @@ impl Walk<'_> {
                 n
             }
         };
-        memo.insert(v, n);
+        self.env.now(v, n);
         Some(n)
     }
 
@@ -869,12 +869,6 @@ impl Walk<'_> {
         let c = self.c;
         let f = self.f;
         let mut t = c.enter(mem, self.i);
-        let his: HashMap<V, V> = (f.ops.iter().enumerate())
-            .filter_map(|(v, o)| match o {
-                Op::Hi(c) => Some((*c, v)),
-                _ => None,
-            })
-            .collect();
         let (mut b, mut from) = (0, usize::MAX);
         for _ in 0..STEPS / 4 {
             let bl = &f.blocks[b];
@@ -882,13 +876,16 @@ impl Walk<'_> {
             for &p in &bl.phis {
                 let Op::Phi(a) = &f.ops[p] else { continue };
                 let v = a.iter().find(|x| x.0 == from).ok_or(lost.clone())?.1;
-                let n = self.get(v, &mut HashMap::new()).ok_or(lost.clone())?;
+                self.env.next();
+                let n = self.get(v).ok_or(lost.clone())?;
                 next.push((p, n));
             }
-            self.env.extend(next);
+            for (p, n) in next {
+                self.env.stays(p, n);
+            }
             for &e in &bl.effs {
-                let mut memo = HashMap::new();
-                let mut get = |v: V| self.get(v, &mut memo).ok_or(lost.clone());
+                self.env.next();
+                let mut get = |v: V| self.get(v).ok_or(lost.clone());
                 let n = match &f.ops[e] {
                     Op::Load(w, a) => {
                         let a = get(*a)?;
@@ -947,9 +944,9 @@ impl Walk<'_> {
                                 self.wrote.insert(u.0, had);
                             }
                             self.calls = had + 1;
-                            if let Some(&h) = his.get(&e) {
+                            if let Some(&h) = c.seconds.get(&e) {
                                 let y = self.known(y);
-                                self.env.insert(h, y);
+                                self.env.stays(h, y);
                             }
                             let made = match to >> 24 == BIOS >> 24 {
                                 true => Made::Known,
@@ -963,18 +960,18 @@ impl Walk<'_> {
                     }
                     _ => continue,
                 };
-                self.env.insert(e, n);
+                self.env.stays(e, n);
             }
-            let mut memo = HashMap::new();
+            self.env.next();
             let to = match &bl.term {
                 Term::Jump(t) => *t,
                 Term::Br(v, x, y) => {
-                    let n = self.get(*v, &mut memo).ok_or(lost.clone())?;
+                    let n = self.get(*v).ok_or(lost.clone())?;
                     self.cond((*v, Ask::Is), n, None, true);
                     if self.p.nodes[n].val != 0 { *x } else { *y }
                 }
                 Term::Switch(v, cases, d) => {
-                    let n = self.get(*v, &mut memo).ok_or(lost.clone())?;
+                    let n = self.get(*v).ok_or(lost.clone())?;
                     let mut all: Vec<u32> = cases.iter().map(|c| c.0).collect();
                     if d.is_some() {
                         // One that is none of them, if there is one near.

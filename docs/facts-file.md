@@ -95,7 +95,7 @@ contradicts: another source, or the code. Of what the decompilation says only
 the contradicted is listed.
 
 ```sh
-cargo run -q --release -p lifter -- facts ROM --facts mods/<game>/facts
+just read facts ROM --facts mods/<game>/facts
 ```
 
 ## What can be said

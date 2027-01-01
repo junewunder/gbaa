@@ -66,7 +66,7 @@ fn read_all(code: &[u16], data: &[u32], facts: &str) -> Text {
 
 fn checked(g: &Game) -> Text {
     let k = AT | 1;
-    let said = all(g, &[k], Level::Tree, 40, &Mem::new(g.rom));
+    let said = all(g, &[k], Level::Tree, 40);
     let t = text(g, &lift(g, k).unwrap());
     // Called through a pointer, what it leaves in r0 could be a result. And a
     // field may be read whole, or twice, where it is none of a device.
@@ -290,7 +290,7 @@ fn a_shift_by_a_counter_is_before_its_step() {
     );
     let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
     assert_eq!(ks.len(), 2);
-    for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
+    for (k, said) in all(&g, &ks, Level::Tree, 40) {
         let t = text(&g, &lift(&g, k).unwrap()).text;
         assert!(matches!(said, Said::Agrees(_)), "{said:?}\n{t}");
         if let Some(shift) = t.find("shl(1u32, i)") {
@@ -542,7 +542,7 @@ fn a_load_stays_before_a_call() {
     );
     let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
     assert_eq!(ks.len(), 3);
-    for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
+    for (k, said) in all(&g, &ks, Level::Tree, 40) {
         let t = text(&g, &lift(&g, k).unwrap()).text;
         assert!(matches!(said, Said::Agrees(_)), "{said:?}\n{t}");
         // Made-up runs seldom change just these two bytes: by eye as well.
@@ -595,7 +595,7 @@ value.2.name = { is = "DYING", by = "person" }
 fn what_is_printed_compiles() {
     let g = game(WAYS, &[], WAYS_FACTS);
     let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
-    let said = all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom));
+    let said = all(&g, &ks, Level::Tree, 40);
     let agree = said
         .iter()
         .filter(|s| matches!(s.1, Said::Agrees(_) | Said::AgreesIf(_)));
@@ -703,7 +703,7 @@ fn a_crate_compiles() {
     let mut g = game(PARTS, &[], PARTS_FACTS);
     let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
     assert_eq!(ks.len(), 2);
-    for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
+    for (k, said) in all(&g, &ks, Level::Tree, 40) {
         // `put` stores all of what is said to be a byte.
         let agrees = matches!(said, Said::Agrees(_) | Said::AgreesIf(_));
         assert!(agrees, "{k:#x}: {said:?}");
@@ -756,7 +756,7 @@ fn a_crate_compiles() {
         ] {
             assert!(code.contains(has), "no {has:?} in\n{code}");
         }
-        c.write(&dir).unwrap();
+        crate::whole::write(&c.files, &dir).unwrap();
         let wrong = rustc(
             &[&["--crate-name=game", "--extern=guest"], &META[..]].concat(),
             &dir.join("src/lib.rs"),
@@ -911,7 +911,7 @@ fn a_loop_on_the_games_list_lets_time_pass() {
     let print = |g: &Game| text(g, &lift(g, AT | 1).unwrap()).text;
     let g = with(&[0x0800_00d6]);
     // Few runs: one that goes round to the end of its work is slow.
-    let said = all(&g, &[AT | 1], Level::Tree, 2, &Mem::new(g.rom));
+    let said = all(&g, &[AT | 1], Level::Tree, 2);
     assert!(matches!(said[0].1, Said::Agrees(_)), "{said:?}");
     let t = print(&g);
     assert!(t.contains("g.spin(0x80000d6)?;"), "{t}");
@@ -1107,7 +1107,7 @@ fn a_wait_for_a_register_has_an_end() {
         0x0000, //
     ];
     let g = game(&code, &[0x0400_0006], "");
-    let said = all(&g, &[AT | 1], Level::Tree, 40, &Mem::new(g.rom));
+    let said = all(&g, &[AT | 1], Level::Tree, 40);
     let fine = matches!(said[0].1, Said::Agrees(_) | Said::AgreesIf(_));
     assert!(fine, "{said:?}");
 }
@@ -2320,7 +2320,7 @@ fn a_wider_field_is_read_where_it_is_sure_to_be_aligned() {
     let facts = ROWS.replace("s16 [4]", "u16");
     let whole = |code: &[u16]| {
         let g = game(code, &[], &facts);
-        let said = all(&g, &[AT | 1], Level::Tree, 24, &Mem::new(g.rom));
+        let said = all(&g, &[AT | 1], Level::Tree, 24);
         assert!(!matches!(said[0].1, Said::Differs(_)), "{said:?}");
         let t = text(&g, &lift(&g, AT | 1).unwrap()).text;
         assert_ne!(t.contains(".u8(4)"), t.contains(".f4 as u8"), "{t}");
@@ -2555,7 +2555,7 @@ fn a_lift_with_our_crate_in_it_is_one_cargo_builds() {
         &[AT | 1],
         &repo.join("crates/guest"),
     );
-    ours.unwrap().write(&dir.join("ours")).unwrap();
+    crate::whole::write(&ours.unwrap().files, &dir.join("ours")).unwrap();
     let put = |at: &str, text: &str| {
         let at = dir.join(at);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
