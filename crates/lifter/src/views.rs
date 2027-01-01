@@ -4,7 +4,8 @@
 
 use crate::arm::{Code, Turn};
 use crate::check::{
-    self, LOW, Level, Others, SP, Said, Side, Trust, Verdict, bits_of, by_pointer, named, told,
+    self, LOW, Level, Others, Room, SP, Said, Side, Trust, Verdict, bits_of, by_pointer, named,
+    told,
 };
 use crate::facts::{By, Spot, Type};
 use crate::frame;
@@ -408,12 +409,12 @@ pub fn others(g: &Game, ks: &[u32]) -> BTreeMap<u32, Others> {
 /// memory in `base`. Those they call are checked too, if `ks` hasn't them,
 /// for [`Verdict::rests`]: all of a game's functions cost no more for it.
 /// It computes all of it; [`crate::verdicts::all`] keeps what it can.
-pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(u32, Said)> {
+pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize) -> Vec<(u32, Said)> {
     let others = others(g, ks);
     let mut todo: BTreeSet<u32> = ks.iter().copied().collect();
     todo.extend(others.values().flat_map(Others::all));
     let todo: Vec<u32> = todo.into_iter().collect();
-    let said = each(g, &todo, level, runs, base);
+    let said = each(g, &todo, level, runs);
     let said = said.into_iter().map(|s| s.said);
     let said = todo.into_iter().zip(said).collect();
     (ks.iter().map(|&k| (k, told(k, &others[&k], &said)))).collect()
@@ -428,12 +429,12 @@ pub struct Kept {
 }
 
 /// Checks each of `ks`, whatever those it calls are worth.
-pub fn each(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<Kept> {
-    let (w, base) = (whole(g), std::sync::Mutex::new(base.clone()));
-    let one = |m: &mut Mem, &k: &u32| match at(g, k, level) {
+pub fn each(g: &Game, ks: &[u32], level: Level, runs: usize) -> Vec<Kept> {
+    let w = whole(g);
+    let one = |room: &mut Room, &k: &u32| match at(g, k, level) {
         Ok(v) => {
             let w = World::new(&w, &g.devices.words);
-            let said = check::one(&w, &v, runs, m);
+            let said = check::one(&w, &v, runs, room);
             let asked = w.asked();
             Kept { said, asked }
         }
@@ -442,9 +443,7 @@ pub fn each(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<
             asked: Words::new(),
         },
     };
-    (ks.par_iter())
-        .map_init(|| base.lock().unwrap().clone(), one)
-        .collect()
+    (ks.par_iter()).map_init(Room::default, one).collect()
 }
 
 /// What the check of `k` is given at `level`, or why it isn't converted.

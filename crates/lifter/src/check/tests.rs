@@ -233,7 +233,7 @@ fn only_the_bits_a_callee_reads_count() {
 
 /// What `gbaa-read check` says of a function.
 fn said(g: &Game, k: u32) -> Said {
-    all(g, &[k], Level::Tree, 24, &Mem::new(g.rom)).remove(0).1
+    all(g, &[k], Level::Tree, 24).remove(0).1
 }
 
 /// It agrees if this is right, and only then.
@@ -1219,7 +1219,7 @@ fn a_run_off_its_alignment_is_compared() {
         let f = values(&g, k);
         let mut off = 0;
         for level in [Level::Values, Level::Tree] {
-            let v = match all(&g, &[k], level, 24, &Mem::new(g.rom)).remove(0).1 {
+            let v = match all(&g, &[k], level, 24).remove(0).1 {
                 Said::Agrees(v) => v,
                 s => panic!("{op:#x}: {s:?}"),
             };
@@ -1251,9 +1251,7 @@ fn a_half_at_an_odd_address_is_a_byte() {
                 at[1]
             )
         });
-        all(&g, &[k[1]], Level::Tree, 24, &Mem::new(g.rom))
-            .remove(0)
-            .1
+        all(&g, &[k[1]], Level::Tree, 24).remove(0).1
     };
     const NOP: u16 = 0x46c0;
     // ldrsh r3, [r1, r4]; ldrh r3, [r1]; lsls r3, r3, #16; lsrs r3, r3, #16
@@ -1408,7 +1406,7 @@ fn a_result_someone_states_is_one() {
     ] {
         let (g, k) = of(&format!("returns = {{ is = \"{by} }}\n"));
         assert_eq!(g.sigs[&k[1]].ret, 1, "{by}");
-        let said = all(&g, &k[1..], Level::Tree, 24, &Mem::new(g.rom));
+        let said = all(&g, &k[1..], Level::Tree, 24);
         assert!(matches!(said[0].1, Said::Agrees(_) | Said::AgreesIf(_)));
     }
 }

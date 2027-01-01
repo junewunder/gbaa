@@ -1755,9 +1755,17 @@ pub fn told(k: u32, others: &Others, said: &BTreeMap<u32, Said>) -> Said {
     s
 }
 
-/// Checks one function, whatever those it calls are worth, in memory that
-/// others may have been checked in.
-pub fn one(w: &World, v: &View, runs: usize, m: &mut Mem) -> Said {
+/// Memory that one function after another is checked in. Only a check fills
+/// it, from the ROM alone, so there is nothing of it that a key could miss.
+#[derive(Default)]
+pub struct Room(Option<Mem>);
+
+/// Checks one function, whatever those it calls are worth.
+pub fn one(w: &World, v: &View, runs: usize, room: &mut Room) -> Said {
+    if (room.0.as_ref()).is_some_and(|m| !std::ptr::eq(m.rom, w.rom)) {
+        room.0 = None;
+    }
+    let m = room.0.get_or_insert_with(|| Mem::new(w.rom));
     m.begin();
     let v = match &v.tree {
         None => check((w, v), m, runs, 1, &mut |c, m, i| c.values(m, i)),

@@ -3,7 +3,7 @@ use crate::facts::Spot;
 use crate::lift::tests::settled;
 use crate::tree::Prog;
 use crate::value::{Bin, Fun, Op, V};
-use crate::view::View;
+use crate::view::{View, World};
 
 const MAIN: u32 = 0x0800_000d;
 const GET: u32 = 0x0800_0025;
@@ -267,18 +267,26 @@ fn a_tree_is_in_its_key() {
 #[test]
 fn a_verdict_is_the_same_alone_and_among_others() {
     let g = settled("");
-    let base = Mem::new(g.rom);
-    let say = |ks: &[u32], base: &Mem| -> Vec<String> {
-        let all = views::each(&g, ks, Level::Tree, RUNS, base);
-        all.iter().map(|s| format!("{s:?}")).collect()
+    let say = |ks: &[u32]| -> Vec<String> {
+        let all = views::each(&g, ks, Level::Tree, RUNS);
+        all.iter().map(|s| format!("{:?}", s.said)).collect()
     };
-    let (main, get) = (say(&[MAIN], &base), say(&[GET], &base));
-    assert_eq!(say(&[MAIN, GET], &base), [&main[..], &get].concat());
-    let mut used = base.clone();
-    (used.salt, used.work, used.most) = (77, 1 << 40, 1 << 40);
-    (used.touched, used.astray) = (true, true);
-    used.shut.insert(0x0100_0000);
-    assert_eq!(say(&[GET, MAIN], &used), [&get[..], &main].concat());
+    let (main, get) = (say(&[MAIN]), say(&[GET]));
+    assert_eq!(say(&[MAIN, GET]), [&main[..], &get].concat());
+    // One after the other in one memory, whatever the last one left there.
+    let all = views::whole(&g);
+    let mut room = check::Room::default();
+    let mut next = |k: u32, level, runs| {
+        let w = World::new(&all, &g.devices.words);
+        let v = views::at(&g, k, level).unwrap();
+        format!("{:?}", check::one(&w, &v, runs, &mut room))
+    };
+    for (level, runs) in [(Level::Tree, 1), (Level::Values, 40), (Level::Tree, 200)] {
+        next(MAIN, level, runs);
+        assert_eq!(next(GET, Level::Tree, RUNS), get[0]);
+        next(GET, level, runs);
+        assert_eq!(next(MAIN, Level::Tree, RUNS), main[0]);
+    }
 }
 
 #[test]
@@ -297,7 +305,7 @@ fn heads_are_put_on_what_is_shown_and_the_game_is_asked_for_if_need_be() {
     // As the check that keeps nothing says it.
     let g = settled("");
     let ks: Vec<u32> = g.blocks.keys().copied().collect();
-    let all = views::all(&g, &ks, Level::Tree, RUNS, &Mem::new(g.rom));
+    let all = views::all(&g, &ks, Level::Tree, RUNS);
     let (mut b, every) = (b.clone(), (0..=last).collect::<Vec<_>>());
     head(&mut b, &every, &mut None, || Ok(settled(""))).unwrap();
     for (p, (_, s)) in b.pages.iter().zip(all) {
@@ -321,7 +329,7 @@ struct Fresh {
 
 fn fresh(g: &Game) -> Vec<Fresh> {
     let ks: Vec<u32> = g.blocks.keys().copied().collect();
-    let all = views::each(g, &ks, Level::Tree, 6, &Mem::new(g.rom));
+    let all = views::each(g, &ks, Level::Tree, 6);
     let all = ks.iter().zip(all).filter_map(|(&k, kept)| {
         Some(Fresh {
             whole: of(&views::whole(g)),
@@ -367,7 +375,7 @@ fn a_word_with_a_device_is_noted_where_it_is_asked_for() {
     let last = code(&[0x4a02, 0x7110, 0x7150, 0x6810, 0x4770, 0, 0x0010, 0x0200]);
     let (mut g, _) = told(&[main, q, code(&[0x4770]), last], |_| String::new());
     let ks: Vec<u32> = g.blocks.keys().copied().collect();
-    let each = |g: &Game| views::each(g, &ks, Level::Tree, RUNS, &Mem::new(g.rom));
+    let each = |g: &Game| views::each(g, &ks, Level::Tree, RUNS);
     let was = each(&g);
     let asked: BTreeSet<u32> = was.iter().flat_map(|k| k.asked.keys().copied()).collect();
     assert!(!asked.is_empty());

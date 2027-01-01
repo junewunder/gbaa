@@ -23,7 +23,6 @@ use crate::book::Book;
 use crate::check::{self, Level, Others, Said};
 use crate::game::Game;
 use crate::kept::{self, Key};
-use crate::mem::Mem;
 use crate::view::{View, Whole, Words, holds};
 use crate::views::{self, Kept};
 use codegen::pass_cache::factory;
@@ -144,9 +143,8 @@ pub fn said<'a>(
 
 /// [`views::all`], with only those checked that nobody has checked yet.
 pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize) -> Vec<(u32, Said)> {
-    let base = Mem::new(g.rom);
     if factory().is_none() {
-        return views::all(g, ks, level, runs, &base);
+        return views::all(g, ks, level, runs);
     }
     let mut rest = rests(g, ks, level);
     let others: BTreeSet<u32> = rest.values().flat_map(|r| r.others.all()).collect();
@@ -155,7 +153,7 @@ pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize) -> Vec<(u32, Said)> 
         .filter(|k| !rest.contains_key(k))
         .collect();
     rest.extend(rests(g, &more, level));
-    let mut make = |ks: &[u32]| Ok(views::each(g, ks, level, runs, &base));
+    let mut make = |ks: &[u32]| Ok(views::each(g, ks, level, runs));
     said(
         &shelf(g, runs),
         &g.devices.words,
@@ -187,7 +185,7 @@ pub fn head(
             None => g.insert(load.take().ok_or("no game")?()?),
         };
         let t = std::time::Instant::now();
-        let said = views::each(g, ks, Level::Tree, RUNS, &Mem::new(g.rom));
+        let said = views::each(g, ks, Level::Tree, RUNS);
         eprintln!("checked {} functions in {:.1?}", ks.len(), t.elapsed());
         Ok(said)
     };
