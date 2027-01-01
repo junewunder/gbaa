@@ -20,7 +20,7 @@ fn game(facts: &str) -> Game {
 }
 
 /// The same, where some of the facts may be none.
-fn with(facts: &str) -> Game {
+pub(crate) fn with(facts: &str) -> Game {
     // main: r4 = 0x02000000; f(r4); [r4, #12] = q(r4, 5); [r4, #4] = a(5);
     // j(7, 9); stays
     let mut main = code(&[0xb500, 0x2402, 0x0624, 0x1c20]);

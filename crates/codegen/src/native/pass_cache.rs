@@ -1,96 +1,10 @@
-//! The factory can reuse individual analyses across edits to the printer.
-//! The helper holds wf's per-key claim until we send a complete result.
-//! A standalone lift, a diagnostic run, or an unavailable helper computes
-//! normally. The pass implementations are fingerprinted by build.rs.
+//! The analyses of today's lift that the factory keeps
+//! ([`crate::pass_cache`]), but for discovery, which others use too.
 use super::fnref;
-use analysis::discovery::{self, Discovery, Overlay};
+use crate::pass_cache::cached;
+use analysis::discovery::{Discovery, Overlay};
 use std::collections::{BTreeMap, BTreeSet};
-use std::hash::{Hash, Hasher};
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
-
-pub(crate) struct Digest(blake3::Hasher);
-impl Hasher for Digest {
-    fn write(&mut self, bytes: &[u8]) {
-        self.0.update(bytes);
-    }
-    fn finish(&self) -> u64 {
-        u64::from_le_bytes(self.0.finalize().as_bytes()[..8].try_into().unwrap())
-    }
-}
-
-pub(crate) fn cached<T: serde::Serialize + serde::de::DeserializeOwned>(
-    name: &str,
-    version: &str,
-    inputs: impl FnOnce(&mut Digest),
-    run: impl FnOnce() -> T,
-) -> T {
-    let Some(helper) = std::env::var_os("WF_GBAA_PASS_CACHE") else {
-        return run();
-    };
-    let mut hash = Digest(blake3::Hasher::new());
-    version.hash(&mut hash);
-    inputs(&mut hash);
-    let key = hash.0.finalize().to_hex();
-    let mut child = match Command::new(helper)
-        .args(["--pass-cache", name, &key])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(e) => {
-            eprintln!("gbaa-lift: {name} cache unavailable: {e}");
-            return run();
-        }
-    };
-    let mut output = child.stdout.take().unwrap();
-    let mut tag = [0];
-    let _ = output.read_exact(&mut tag);
-    if tag == *b"M" {
-        let value = run();
-        // Length framing keeps a cancelled lift from publishing a partial result.
-        let mut input = child.stdin.take().unwrap();
-        let sent = postcard::to_allocvec(&value).is_ok_and(|bytes| {
-            input
-                .write_all(&(bytes.len() as u64).to_le_bytes())
-                .and_then(|_| input.write_all(&bytes))
-                .is_ok()
-        });
-        drop(input);
-        let ok = child.wait().is_ok_and(|s| s.success());
-        if !ok || !sent {
-            eprintln!("gbaa-lift: could not cache {name}");
-        }
-        return value;
-    }
-    drop(child.stdin.take());
-    let mut data = Vec::new();
-    let read = output.read_to_end(&mut data);
-    let ok = child.wait().is_ok_and(|s| s.success());
-    if tag == *b"H"
-        && ok
-        && read.is_ok()
-        && let Ok(value) = postcard::from_bytes(&data)
-    {
-        return value;
-    }
-    eprintln!("gbaa-lift: {name} cache unavailable, recomputing");
-    run()
-}
-
-pub fn discover(rom: &[u8], roots: &[u32]) -> Discovery {
-    let run = || discovery::discover_with(rom.to_vec(), roots);
-    if std::env::var_os("GBAA_DISC_LOG").is_some() {
-        return run();
-    }
-    cached(
-        "discovery",
-        env!("DISCOVERY_VERSION"),
-        |h| (rom, roots).hash(h),
-        run,
-    )
-}
+use std::hash::Hash;
 
 pub(super) fn patches(rom: &[u8], copies: &[Overlay]) -> BTreeMap<u32, (bool, BTreeSet<u32>)> {
     let frames = crate::patches::FRAMES;

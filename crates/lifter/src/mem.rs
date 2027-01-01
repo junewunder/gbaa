@@ -132,6 +132,20 @@ impl Mem {
             most: u64::MAX,
         }
     }
+    /// As new, for another function: no verdict goes by which were checked
+    /// before it, or how many at once. (What is in memory [`Mem::reset`]
+    /// puts back after every run.)
+    pub fn begin(&mut self) {
+        debug_assert!(self.undo.is_empty() && self.wild.is_empty());
+        self.reset();
+        self.loads = None;
+        self.salt = 0;
+        self.shut.clear();
+        self.touched = false;
+        self.astray = false;
+        self.work = 0;
+        self.most = u64::MAX;
+    }
     fn at(a: u32) -> Option<(usize, usize)> {
         let a = real(a);
         let i = (a >> 24).checked_sub(1)? as usize;

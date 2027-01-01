@@ -2,7 +2,7 @@
 //! interpreter, and read as they print.
 
 use crate::bridge::bridge;
-use crate::check::{Level, Said, all, check};
+use crate::check::{Level, Said};
 use crate::facts::file::Doc;
 use crate::game::Game;
 use crate::lift::{lift, text};
@@ -10,6 +10,7 @@ use crate::mem::Mem;
 use crate::print::Text;
 use crate::tree::{Callee, K, Place, Root, S, Step, T, X, int, unused};
 use crate::value::Bin;
+use crate::views::{all, check_tree};
 use codegen::names::sha1_hex;
 use codegen::types::Ty;
 use std::path::Path;
@@ -1080,9 +1081,8 @@ fn a_lost_wait_differs() {
         let mut l = lift(&g, AT | 1).unwrap();
         let differs = |tree: &crate::tree::Prog| {
             let mut mem = Mem::new(g.rom);
-            let v = check(&g, l.values, &mut mem, 20, 1, &mut |c, m, i| {
-                c.tree(m, i, tree)
-            });
+            let of = (l.values, tree);
+            let v = check_tree(&g, of, &mut mem, 20, 1, &mut |c, m, i| c.tree(m, i));
             v.wrong
         };
         assert_eq!(differs(&l.tree), None);

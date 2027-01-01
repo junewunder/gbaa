@@ -6,3 +6,8 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+
+# The tests run whole programs in an interpreter: this is worth more than it
+# costs to build, and overflows still panic.
+[profile.dev]
+opt-level = 1

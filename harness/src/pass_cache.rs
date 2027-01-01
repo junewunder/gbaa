@@ -39,7 +39,7 @@ fn exchange() -> Result<(), Box<dyn std::error::Error>> {
             hit.copy_to(tmp.path())?;
             out.write_all(b"H")?;
             io::copy(&mut std::fs::File::open(path)?, &mut out)?;
-            eprintln!("gbaa-lift: {name} cache hit");
+            eprintln!("gbaa: {name} cache hit");
         }
         Entry::Miss(writer) => {
             out.write_all(b"M")?;
@@ -52,7 +52,7 @@ fn exchange() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("incomplete pass result".into());
             }
             writer.commit(tmp.path())?;
-            eprintln!("gbaa-lift: {name} cache miss");
+            eprintln!("gbaa: {name} cache miss");
         }
     }
     Ok(())

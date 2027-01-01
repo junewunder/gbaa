@@ -5,9 +5,10 @@
 use crate::check::{BIOS, Bad, Checker, JUNK, Ran, Trace};
 use crate::inputs::Input;
 use crate::mem::{Mem, REGIONS, real};
-use crate::reach::Way;
-use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, X};
+use crate::prog::{Callee, K, Place, Root, S, Step, X};
 use crate::value::{Bin, Rel, W};
+use crate::view::Tree;
+use crate::word::T;
 use codegen::types::Ty;
 
 /// How many statements and rounds of loops a run may be.
@@ -22,7 +23,7 @@ pub enum Flow {
 
 pub struct Run<'a, 'b> {
     pub c: &'a Checker<'b>,
-    pub p: &'a Prog,
+    pub p: &'a Tree,
     pub i: &'a Input,
     pub vars: Vec<u32>,
     pub steps: usize,
@@ -38,18 +39,19 @@ fn width(t: &Ty) -> W {
 
 impl Checker<'_> {
     /// The program level.
-    pub fn tree(&self, mem: &mut Mem, i: &Input, p: &Prog) -> Result<Ran, Bad> {
+    pub fn tree(&self, mem: &mut Mem, i: &Input) -> Result<Ran, Bad> {
+        let p = self.v.tree.as_ref().ok_or(Bad::Other("no tree"))?;
         let mut t = self.enter(mem, i);
         let ret = self.ret(mem, i, p, &mut t);
         self.ended(mem, i, t, ret.map(|x| x.into_iter().collect()))
     }
 
-    fn ret(&self, mem: &mut Mem, i: &Input, p: &Prog, t: &mut Trace) -> Result<Option<u32>, Bad> {
+    fn ret(&self, mem: &mut Mem, i: &Input, p: &Tree, t: &mut Trace) -> Result<Option<u32>, Bad> {
         // An unset variable is junk, not 0.
         let mut vars = vec![JUNK; p.vars.len()];
         for (n, l) in p.vars.iter().enumerate() {
-            if let Some(k) = l.param {
-                vars[n] = l.t.wrap(i.params.get(k).copied().unwrap_or(0));
+            if let Some(k) = l.1 {
+                vars[n] = l.0.wrap(i.params.get(k).copied().unwrap_or(0));
             }
         }
         let mut r = Run {
@@ -60,7 +62,7 @@ impl Checker<'_> {
             steps: 0,
         };
         match r.list(&p.body, mem, t)? {
-            Flow::Ret(None) | Flow::On if p.ret.is_some() => Err(Bad::Other("ends with no result")),
+            Flow::Ret(None) | Flow::On if p.ret => Err(Bad::Other("ends with no result")),
             Flow::Ret(x) => Ok(x),
             Flow::On => Ok(None),
             _ => Err(Bad::Other("a jump to no label")),
@@ -88,7 +90,7 @@ impl Run<'_, '_> {
         match s {
             S::Let(v, x) | S::Set(v, x) => {
                 let x = self.x(x, mem, t)?;
-                self.vars[*v] = self.p.vars[*v].t.wrap(x);
+                self.vars[*v] = self.p.vars[*v].0.wrap(x);
             }
             S::Decl(v) => self.vars[*v] = 0xbad0_bad2,
             S::Store(p, x) => {
@@ -96,7 +98,7 @@ impl Run<'_, '_> {
                 let (a, w) = self.place(p, mem, t)?;
                 match &p.bits {
                     Some((_, lo, n)) => {
-                        let m = crate::simp::mask(*n) << lo;
+                        let m = crate::word::mask(*n) << lo;
                         let old = mem.load(w, a);
                         mem.store(w, a, old & !m | v << lo & m);
                     }
@@ -138,7 +140,7 @@ impl Run<'_, '_> {
                 }
             },
             S::For(l, v, a, b, s) => {
-                let ty = self.p.vars[*v].t.clone();
+                let ty = self.p.vars[*v].0.clone();
                 let mut i = self.x(a, mem, t)?;
                 let end = self.x(b, mem, t)?;
                 while less(&ty, i, end) {
@@ -185,26 +187,17 @@ impl Run<'_, '_> {
         let w = width(&p.ty);
         let (a, from, (lo, hi)) = self.address(p, mem, t)?;
         let own = matches!(p.root, Root::Local(i) if !self.p.lent.contains(&i));
+        // Its size, and whether the print has a reference there.
+        let (size, referred) = self.c.places[&address(p)];
         let all = room(from, mem.rom.len() as u32).filter(|_| !own);
-        let (o, all) = all.unwrap_or((0, self.size(p)));
+        let (o, all) = all.unwrap_or((0, size));
         let (lo, hi) = (o as i64 + lo, o as i64 + hi.max(lo + w.bytes() as i64));
         mem.astray |= lo < 0 || hi > all as i64;
         // Only what is printed as the CPU's load or store can be off.
-        if p.bits.is_none() && a % w.bytes() != 0 && self.p.way(self.c.w, p) != Way::Any {
+        if p.bits.is_none() && a % w.bytes() != 0 && referred {
             return Err(Bad::Misaligned(a));
         }
         Ok((a, w))
-    }
-
-    /// The bytes of what place `p` is in.
-    fn size(&self, p: &Place) -> u32 {
-        let w = self.c.w;
-        match &p.root {
-            Root::Global(a) => w.datum(*a).map_or(4, |d| w.size(&d.1)),
-            Root::Local(i) => w.size(&self.p.objs[*i].2),
-            Root::Ptr(x) if let T::Ptr(t) = &x.t => w.size(t),
-            Root::Ptr(_) | Root::Raw(_) => 4,
-        }
     }
 
     /// Where a place is, where the thing it is in is, and from where to where
@@ -219,7 +212,7 @@ impl Run<'_, '_> {
         let mut a = match &p.root {
             Root::Global(a) => *a,
             Root::Ptr(x) | Root::Raw(x) => self.x(x, mem, t)?,
-            Root::Local(i) => self.c.sp().wrapping_add(self.p.objs[*i].1 as u32),
+            Root::Local(i) => self.c.sp().wrapping_add(self.p.objs[*i] as u32),
         };
         let (mut from, mut off, mut all) = (a, 0, (0, 0));
         for s in &p.steps {
@@ -249,9 +242,9 @@ impl Run<'_, '_> {
                 let v = mem.register(w, a, p.bits.is_none() && x.t == T::I16);
                 match &p.bits {
                     Some((_, lo, n)) => {
-                        let v = v >> lo & crate::simp::mask(*n);
+                        let v = v >> lo & crate::word::mask(*n);
                         if x.t.signed() && v >> (n - 1) & 1 != 0 {
-                            v | !crate::simp::mask(*n)
+                            v | !crate::word::mask(*n)
                         } else {
                             v
                         }
@@ -304,7 +297,7 @@ impl Run<'_, '_> {
                     }
                     (o, _) => *o,
                 };
-                crate::simp::eval_bin(o, p, q).ok_or(Bad::Other("divides by zero"))?
+                crate::word::eval_bin(o, p, q).ok_or(Bad::Other("divides by zero"))?
             }
             K::Rel(r, a, b) => {
                 let (p, q) = (self.x(a, mem, t)?, self.x(b, mem, t)?);
@@ -340,6 +333,11 @@ impl Run<'_, '_> {
         };
         Ok(x.t.wrap(r))
     }
+}
+
+/// What a place of a tree that stays where it is is known by.
+pub fn address(p: &Place) -> usize {
+    std::ptr::from_ref(p).addr()
 }
 
 pub fn less(t: &T, a: u32, b: u32) -> bool {
