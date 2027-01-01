@@ -10,69 +10,17 @@ use codegen::func::{Func, Plan, exits};
 use codegen::types::Ty;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ops::Range;
 
 /// Those of `blocks` whose address is somewhere in the cartridge, at any
-/// byte: scripts pack theirs. Packed pictures and the like have bytes that
-/// look like one; but what only could be packed may be a struct, so a whole
-/// word that looks like one is.
+/// byte: scripts pack theirs. Bytes of a picture can look like one by
+/// chance, which costs that function what its callers show and no more:
+/// what only looks packed may be a struct or a script.
 pub fn held(rom: &[u8], blocks: &BTreeMap<u32, Func>) -> BTreeSet<u32> {
     let keys: HashSet<u32> = blocks.keys().copied().collect();
-    let packed = packed(rom);
-    let inside = |at: usize| {
-        let before = packed.range(..=at).next_back();
-        before.is_some_and(|(_, &end)| at + 4 <= end)
-    };
-    let word = |at: usize| u32::from_le_bytes(rom[at..at + 4].try_into().unwrap());
-    (0..rom.len().saturating_sub(3))
-        .into_par_iter()
-        .map(|at| (at, word(at)))
-        .filter(|&(at, w)| w >> 24 == 8 && keys.contains(&w) && (at % 4 == 0 || !inside(at)))
-        .map(|x| x.1)
+    (rom.par_windows(4))
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+        .filter(|w| w >> 24 == 8 && keys.contains(w))
         .collect()
-}
-
-/// What the BIOS can unpack (LZ77) and a word of the cartridge points to:
-/// where each starts and ends.
-fn packed(rom: &[u8]) -> BTreeMap<usize, usize> {
-    let words = rom.par_chunks_exact(4);
-    let words = words.map(|w| u32::from_le_bytes(w.try_into().unwrap()));
-    let at: BTreeSet<usize> = words
-        .filter(|w| w >> 25 == 4 && w % 4 == 0)
-        .map(|w| w as usize - 0x0800_0000)
-        .collect();
-    let of = |&at: &usize| Some((at, unpacks(rom, at)?.end));
-    at.par_iter().filter_map(of).collect()
-}
-
-/// What is unpacked from `at`, if all of it can be.
-fn unpacks(rom: &[u8], at: usize) -> Option<Range<usize>> {
-    let head = rom.get(at..at + 4)?;
-    let size = u32::from_le_bytes(head.try_into().unwrap()) as usize >> 8;
-    // Less could be anything, and more fits no memory.
-    if head[0] != 0x10 || !(0x20..=0x4_0000).contains(&size) {
-        return None;
-    }
-    let (mut from, mut made) = (at + 4, 0);
-    while made < size {
-        let flags = *rom.get(from)?;
-        from += 1;
-        for bit in (0..8).rev() {
-            if made >= size {
-                break;
-            }
-            if flags >> bit & 1 == 0 {
-                (from, made) = (from + 1, made + 1);
-                continue;
-            }
-            let (a, b) = (*rom.get(from)? as usize, *rom.get(from + 1)? as usize);
-            if (a & 15) << 8 | b >= made {
-                return None;
-            }
-            (from, made) = (from + 2, made + (a >> 4) + 3);
-        }
-    }
-    (from <= rom.len()).then_some(at..from)
 }
 
 /// The arguments said to be of a narrow type that no caller gives anything
