@@ -335,6 +335,7 @@ impl Doc {
         self.check(|k, f| match k {
             Key::Name(Thing::Module(_)) | Key::About(_) => f.text().map(|_| ()),
             Key::Name(_) => match f.text()? {
+                n if stands_for_an_address(n) => Err(format!("{n} is what has no name")),
                 n if n == UNKNOWN || ident(n) => Ok(()),
                 n => Err(format!("{n:?} is no name for Rust")),
             },
@@ -742,6 +743,12 @@ fn ident(n: &str) -> bool {
     n.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
         && n.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
         && n.chars().any(|c| c != '_')
+}
+
+/// `f_08001234`, `D_03001000`: what the print calls things nobody named.
+fn stands_for_an_address(n: &str) -> bool {
+    let hex = n.strip_prefix("f_").or_else(|| n.strip_prefix("D_"));
+    hex.is_some_and(|h| h.len() == 8 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// How many pointers to functions an array of them has: `void (*[8])(u8)`.

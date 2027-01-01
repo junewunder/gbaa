@@ -1735,3 +1735,31 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
     crate::shape::finish(&mut p);
     Ok(p)
 }
+
+/// The types someone gave a function's locals that its print doesn't have,
+/// each with why.
+pub fn unused(w: &Game, l: &crate::lift::Lifted) -> Vec<(Origin, String)> {
+    let mut out = vec![];
+    for (o, t) in w.facts.locals(l.tree.key & !1) {
+        // One that isn't made at all is another fault.
+        if !l.values.origin.contains_key(&o) {
+            continue;
+        }
+        let want = t.ty.as_ref().and_then(T::of);
+        let var = l.tree.vars.iter().find(|v| v.origins.contains(&o));
+        let why = match (var, want) {
+            (_, None) => "no variable can have that type".to_string(),
+            (Some(v), Some(t)) if v.t == t => continue,
+            (Some(v), Some(_)) => match &v.t {
+                T::Bool => "the code holds a truth value there".into(),
+                T::Ptr(_) => "the code holds a pointer there".into(),
+                t => format!("the code holds {t:?} there").to_lowercase(),
+            },
+            // What a pointer points to shows where it is followed.
+            (None, Some(T::Ptr(_))) => continue,
+            (None, Some(_)) => "it has no variable of its own in the print".into(),
+        };
+        out.push((o, why));
+    }
+    out
+}

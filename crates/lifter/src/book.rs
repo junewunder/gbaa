@@ -39,6 +39,7 @@ impl Book {
                 Err(e) => Text {
                     text: format!("// {name}: not converted: {e}\n"),
                     uses: BTreeSet::new(),
+                    alike: BTreeSet::new(),
                 },
             };
             Page {

@@ -7,6 +7,7 @@ use crate::game::Game;
 use crate::lift::{lift, text};
 use crate::mem::Mem;
 use crate::print::Text;
+use crate::tree::unused;
 use codegen::names::sha1_hex;
 
 const AT: u32 = 0x0800_00d0;
@@ -121,7 +122,7 @@ fn stages_are_flat() {
 /// Each kind of fact that can't be seen in the types shows as a word.
 #[test]
 fn every_word_of_the_facts_shows() {
-    let Text { text: t, uses } = read_all(
+    let Text { text: t, uses, .. } = read_all(
         &[
             0x7941, // ldrb r1, [r0, #5]
             0x2902, // cmp r1, #2
@@ -240,6 +241,119 @@ fn a_counters_old_value_is_read_before_its_step() {
     );
     let (old, step) = (t.find(" << 3) ").or(t.find(" * 8")), t.find(" += 1;"));
     assert!(old.is_some() && old < step, "{t}");
+}
+
+/// A sum of shifts: the shift is by the counter before its step, which the
+/// code does after it.
+#[test]
+fn a_shift_by_a_counter_is_before_its_step() {
+    let g = game(
+        &[
+            0xb500, // push {lr}
+            0xf000, 0xf807, // bl sum
+            0x4902, // ldr r1, =0x02000020
+            0x6008, // str r0, [r1]
+            0xbc01, // pop {r0}
+            0x4700, // bx r0
+            0x0000, 0x0020, 0x0200, // the pool
+            0x0740, // sum: lsl r0, #29
+            0x0f40, // lsr r0, #29
+            0x2200, // mov r2, #0
+            0x2100, // mov r1, #0
+            0x2301, // back: mov r3, #1
+            0x408b, // lsl r3, r1
+            0x18d2, // add r2, r3
+            0x3101, // add r1, #1
+            0x4281, // cmp r1, r0
+            0xdbf9, // blt back
+            0x1c10, // mov r0, r2
+            0x4770, // bx lr
+        ],
+        &[],
+        "",
+    );
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    assert_eq!(ks.len(), 2);
+    for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
+        let t = text(&g, &lift(&g, k).unwrap()).text;
+        assert!(matches!(said, Said::Agrees(_)), "{said:?}\n{t}");
+        if let Some(shift) = t.find("1 << ") {
+            assert!(shift < t.find("i += 1").unwrap(), "{t}");
+        } else {
+            assert_ne!(k, ks[1], "{t}");
+        }
+    }
+}
+
+/// Three words stored, one of them in a global.
+const NAMES: &[u16] = &[
+    0x6001, // str r1, [r0]
+    0x6042, // str r2, [r0, #4]
+    0x4b01, // ldr r3, =0x03000010
+    0x6018, // str r0, [r3]
+    0x4770, // bx lr
+    0x0000,
+];
+const NAMES_FACTS: &str = r#"
+[function.0x080000d0]
+param.0.name = { is = "state", by = "person" }
+param.1.name = { is = "x", by = "person" }
+param.2.name = { is = "x", by = "person" }
+[global.0x03000010]
+type = { is = "u32", by = "person" }
+name = { is = "state", by = "person" }
+"#;
+
+/// A parameter named as another or as a global gives way, and says what it
+/// was named.
+#[test]
+fn no_two_things_print_alike() {
+    let got = read_all(NAMES, &[0x0300_0010], NAMES_FACTS);
+    for word in [
+        "(state2: u32, x: u32, x2: u32) { // state2: state; x2: x\n",
+        "*state2.u32(0) = x;",
+        "*state2.u32(4) = x2;",
+        "*state = state2;",
+    ] {
+        assert!(got.text.contains(word), "no {word:?} in\n{}", got.text);
+    }
+    assert!(got.alike.is_empty(), "{:?}", got.alike);
+}
+
+/// Two that can't give way are told of.
+#[test]
+fn two_of_one_name_are_seen() {
+    let mut g = game(NAMES, &[0x0300_0010], NAMES_FACTS);
+    g.sigs.get_mut(&(AT | 1)).unwrap().name = "state".into();
+    let got = text(&g, &lift(&g, AT | 1).unwrap());
+    assert_eq!(got.alike.len(), 1, "{:?}\n{}", got.alike, got.text);
+}
+
+/// A type the code can't hold isn't dropped in silence.
+#[test]
+fn a_locals_type_that_cannot_be_is_told() {
+    let code = [
+        0x6801, // ldr r1, [r0]
+        0x3101, // add r1, #1
+        0x6001, // str r1, [r0]
+        0x6041, // str r1, [r0, #4]
+        0x4770, // bx lr
+    ];
+    for (c, none) in [("u8", false), ("s32", true)] {
+        let facts = format!(
+            "[function.0x080000d0]\nlocal.0x080000d2-r1.type = \
+             {{ is = \"{c}\", by = \"person\" }}\n"
+        );
+        let g = game(&code, &[], &facts);
+        let l = lift(&g, AT | 1).unwrap();
+        let said = unused(&g, &l);
+        assert_eq!(
+            said.is_empty(),
+            none,
+            "{c}: {said:?}\n{}",
+            text(&g, &l).text
+        );
+    }
 }
 
 /// What is read before a call is not printed after it: the call may change

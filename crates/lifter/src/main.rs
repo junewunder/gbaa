@@ -18,7 +18,8 @@
 //! first to ask after an edit waits (about 15 seconds). `stuck` lists the things whose type
 //! would clear most, each with what is read and written through it. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
-//! agrees if a fact its code doesn't show is right (and which), differs, had no run that could be compared, or wasn't converted.
+//! agrees if a fact its code doesn't show is right (and which), differs, had no run that could be compared, or wasn't converted. A name
+//! that stands for two things in one function's print is a fault too.
 //! What the runs don't get to isn't checked: it counts the functions with
 //! such code, and `--unreached` lists where.
 //!
@@ -28,7 +29,7 @@
 use codegen::names::{files_for, sha1_hex};
 use lifter::check::{Level, Said, all};
 use lifter::game::Game;
-use lifter::lift::values;
+use lifter::lift::{lift, text, values};
 use lifter::{
     book::{Book, Page},
     faults,
@@ -226,6 +227,20 @@ fn stuck(g: &Game, ks: &[u32], count: usize) {
     }
 }
 
+/// Names that stand for two things in one function's print: what was run is
+/// the tree, and its text would say something else.
+fn alike(g: &Game, ks: &[u32]) -> bool {
+    let of = |&k: &u32| {
+        let two = lift(g, k).map_or(Default::default(), |l| text(g, &l).alike);
+        two.into_iter().map(move |t| (k, t))
+    };
+    let all: Vec<(u32, String)> = ks.par_iter().flat_map_iter(of).collect();
+    for (k, t) in &all {
+        println!("{:#010x} {}: two of one name, {t}", k & !1, name(g, *k));
+    }
+    all.is_empty()
+}
+
 fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     let mut n = [0; 5];
     let mut partly = 0;
@@ -340,7 +355,12 @@ fn run() -> Result<bool, String> {
             stuck(&g, &every(), a.count);
             true
         }
-        ("check", _) => check(&g, &every(), &a),
+        ("check", _) => {
+            let ks = every();
+            // Both, whatever the first says.
+            let names = a.level == Level::Values || alike(&g, &ks);
+            check(&g, &ks, &a) && names
+        }
         ("faults", _) => {
             faults(&g, &every(), &a);
             true
