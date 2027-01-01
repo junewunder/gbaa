@@ -25,6 +25,13 @@ fn cartridge(fs: &[Vec<I>]) -> (Game, Vec<u32>) {
 
 /// The same with facts, which may need the functions' addresses.
 pub(crate) fn told(fs: &[Vec<I>], facts: impl Fn(&[u32]) -> String) -> (Game, Vec<u32>) {
+    let (g, k) = tried(fs, facts);
+    assert_eq!(g.wrong, Vec::<String>::new());
+    (g, k)
+}
+
+/// The same, where some of the facts may be none.
+pub(crate) fn tried(fs: &[Vec<I>], facts: impl Fn(&[u32]) -> String) -> (Game, Vec<u32>) {
     let size = |i: &I| if matches!(i, H(_)) { 2 } else { 4 };
     let mut at = vec![];
     let mut end = 12u32;
@@ -59,7 +66,6 @@ pub(crate) fn told(fs: &[Vec<I>], facts: impl Fn(&[u32]) -> String) -> (Game, Ve
     let head = format!("[facts]\nformat = 1\nrom_sha1 = \"{sha}\"\n");
     d.add("t.toml", &format!("{head}{text}"), &sha);
     let mut g = Game::of(rom, vec![], d).unwrap();
-    assert_eq!(g.wrong, Vec::<String>::new());
     g.settle();
     (g, at.iter().map(|a| a | 1).collect())
 }
@@ -1756,6 +1762,110 @@ fn a_struct_is_in_memory_if_that_is_so() {
                 assert!(v.sure);
             }
             s => panic!("{n}: {s:?}"),
+        }
+    }
+}
+
+/// The same of a pointer loaded from a table or a field: each that says what
+/// it is to is named, and where nobody does, or one only guesses, or the
+/// code puts a device's address there, the loads keep their order.
+#[test]
+fn a_struct_from_a_table_is_in_memory_if_that_is_so() {
+    let is = |t: &str, by: &str| {
+        format!("type = {{ is = \"{t}\", by = \"{by}\", sure = 90, why = \"w\" }}\n")
+    };
+    let a = "[struct.A]\nsize = { is = 16, by = \"person\" }\nfield.4.".to_string()
+        + &is("u8", "person")
+        + "field.5."
+        + &is("u8", "person");
+    let table = |t: &str, by: &str| "[global.0x02000010]\n".to_string() + &is(t, by) + &a;
+    let b = "[struct.B]\nsize = { is = 8, by = \"person\" }\nfield.4.".to_string()
+        + &is("struct A *", "person");
+    let param = |k: u32, by: &str| {
+        format!("[function.0x{k:08x}]\nparam.1.") + &is("struct B *", by) + &b + &a
+    };
+    // q(0, 1); b .; the same with 0x04000000 put in the table's third first.
+    let plain = || {
+        vec![
+            H(0xb500),
+            H(0x2102),
+            H(0x0609),
+            H(0x6809),
+            H(0x2000),
+            H(0x2201),
+            Bl(1),
+            H(0xe7fe),
+        ]
+    };
+    let put = || {
+        let mut f = code(&[0xb500, 0x2102, 0x0609, 0x3118, 0x2204, 0x0612, 0x600a]);
+        f.extend([H(0x2000), H(0x2202), Bl(1), H(0xe7fe)]);
+        f
+    };
+    // r3 = 0x02000010; r1 = [r3, r2 * 4]
+    let entry = || code(&[0x2302, 0x061b, 0x3310, 0x0092, 0x5899]);
+    // The same of 8 bytes each, and 4 on.
+    let inside = || code(&[0x2302, 0x061b, 0x3310, 0x00d2, 0x189b, 0x6859]);
+    // r1 = [r1, #4]
+    let field = || code(&[0x6849]);
+    let t = "global 0x02000010 is";
+    let bp = "struct B field.0x4 is struct A *, in memory";
+    type Facts<'a> = &'a dyn Fn(u32) -> String;
+    type Row<'a> = (Vec<I>, Vec<I>, Facts<'a>, Vec<String>);
+    let all: [Row; 7] = [
+        (
+            plain(),
+            entry(),
+            &|_| table("struct A *[4]", "person"),
+            vec![format!("{t} struct A *[4], in memory")],
+        ),
+        (
+            plain(),
+            entry(),
+            &|_| table("struct A *[4]", "guess"),
+            vec![],
+        ),
+        (
+            put(),
+            entry(),
+            &|_| table("struct A *[4]", "person"),
+            vec![],
+        ),
+        (
+            plain(),
+            inside(),
+            &|_| table("struct B[4]", "person") + &b,
+            vec![format!("{t} struct B[4], in memory"), bp.to_string()],
+        ),
+        (
+            put(),
+            inside(),
+            &|_| table("struct B[4]", "person") + &b,
+            vec![],
+        ),
+        (
+            plain(),
+            field(),
+            &|k| param(k, "person"),
+            vec![
+                "param.1 is struct B *, in memory".to_string(),
+                bp.to_string(),
+            ],
+        ),
+        (plain(), field(), &|k| param(k, "agents"), vec![]),
+    ];
+    for (n, (main, more, facts, trusts)) in all.into_iter().enumerate() {
+        let g = code(&[0x4a02, 0x7110, 0x7150, 0x6810, 0x4770, 0, 0x0010, 0x0200]);
+        let q = two_ways(more);
+        let (g, k) = told(&[main, q, code(&[0x4770]), g], |k| facts(k[1]));
+        let v = match said(&g, k[1]) {
+            Said::Agrees(_) => vec![],
+            Said::AgreesIf(v) => v.trusts,
+            s => panic!("{n}: {s:?}"),
+        };
+        assert_eq!(v.len(), trusts.len(), "{n}: {v:?}");
+        for t in &trusts {
+            assert!(v.iter().any(|v| v.ends_with(t.as_str())), "{n}: {v:?}");
         }
     }
 }

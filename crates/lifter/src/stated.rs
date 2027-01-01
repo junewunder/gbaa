@@ -1,7 +1,8 @@
 //! What a person writes in the facts holds or is listed, kind by kind.
 
-use crate::check::tests::{Bl, H, I, code, told};
+use crate::check::tests::{Bl, H, I, code, tried};
 use crate::game::Game;
+use rayon::prelude::*;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -13,6 +14,13 @@ const A: usize = 5;
 const J: usize = 6;
 
 fn game(facts: &str) -> Game {
+    let g = with(facts);
+    assert_eq!(g.wrong, Vec::<String>::new());
+    g
+}
+
+/// The same, where some of the facts may be none.
+fn with(facts: &str) -> Game {
     // main: r4 = 0x02000000; f(r4); [r4, #12] = q(r4, 5); [r4, #4] = a(5);
     // j(7, 9); stays
     let mut main = code(&[0xb500, 0x2402, 0x0624, 0x1c20]);
@@ -50,7 +58,7 @@ fn game(facts: &str) -> Game {
     ]);
     let by_r3: Vec<I> = code(&[0x4718]);
     let fs = [main, f, g, by_r3, q, a, j];
-    told(&fs, |at| {
+    tried(&fs, |at| {
         let mut t = facts.to_string();
         for (n, a) in "MFGPQAJ".chars().zip(at) {
             t = t.replace(&format!("@{n}"), &format!("function.{a:#010x}"));
@@ -799,4 +807,140 @@ fn a_wrong_decompilation_is_told() {
             listed(&game(&t))
         );
     }
+}
+
+/// Every kind of fact at every place it can be put: what it says is so
+/// without it, or it changes the print, or it is refused or listed.
+#[test]
+fn no_fact_vanishes_wherever_it_is() {
+    let fact = |what: &str, is: &str| format!("{what} = {{ is = \"{is}\", by = \"person\" }}\n");
+    let sa = "[struct.A]\n".to_string() + "size = { is = 16, by = \"person\" }\n";
+    let to_a = |at: &str| at.to_string() + &fact("param.0.type", "struct A *") + &sa;
+    // A call more than is there leaves it with what nobody passes.
+    let gone = "[@Q]\ntakes = { is = 1, by = \"person\" }\n";
+    let union = "[@F]\n".to_string()
+        + &fact("param.0.type", "union U *")
+        + "[union.U]\nsize = { is = 16, by = \"person\" }\n";
+    let all = "[global.0x02000000]\n".to_string() + &fact("type", "u32[4]");
+    let e = "[@Q]\n".to_string()
+        + &fact("param.1.type", "enum E")
+        + "[enum.E]\n"
+        + &fact("type", "u32");
+    let places: Vec<(String, &str)> = [
+        // The pointer, one that is only passed on, one the other reads.
+        ("[@F]\n", "param.0."),
+        ("[@F]\n", "param.1."),
+        ("[@Q]\n", "param.1."),
+        ("[@Q]\n", "param.7."),
+        // A variable, and none of its own.
+        ("[@F]\n", "local.0x08000038-r4."),
+        ("[@Q]\n", "local.0x08000068-r2."),
+        ("[@F]\n", "local.0x08000038-r5."),
+        ("[@F]\n", "stack.0x10."),
+        ("[@F]\n", "stack.0xc."),
+        // Not converted.
+        (gone, ""),
+        (gone, "param.0."),
+        (gone, "local.0x08000068-r2."),
+        (gone, "stack.0x10."),
+        // No function.
+        ("[function.0x08000100]\n", ""),
+        ("[function.0x08000100]\n", "param.0."),
+        ("[@F]\n", ""),
+        ("[@A]\n", ""),
+        ("[@G]\n", ""),
+        ("[@J]\n", ""),
+        // Its own, inside another, between two of that, and nobody's.
+        ("[global.0x02000000]\n", ""),
+        ("[global.0x02000004]\n", ""),
+        ("[global.0x02000100]\n", ""),
+        ("[global.0x03000010]\n", ""),
+    ]
+    .map(|(a, b)| (a.to_string(), b))
+    .into_iter()
+    .chain([
+        (all.clone() + "[global.0x02000004]\n", ""),
+        (all.clone() + "[global.0x02000006]\n", ""),
+        (all + "[global.0x0200000c]\n", ""),
+        (to_a("[@F]\n"), "field.4."),
+        (to_a("[@F]\n"), "field.6."),
+        (to_a("[@F]\n"), "field.12."),
+        (to_a("[@Q]\n"), "field.8-3-2."),
+        (to_a("[@Q]\n"), "field.4-3-2."),
+        (union, "member.m."),
+        ("[struct.Z]\n".into(), ""),
+        ("[struct.Z]\n".into(), "field.0."),
+        ("[enum.Z]\n".into(), ""),
+        (e.clone(), ""),
+        (e.clone(), "value.5."),
+        (e, "value.9."),
+    ])
+    .collect();
+    let types = [
+        "u8",
+        "s8",
+        "u16",
+        "s16",
+        "u32",
+        "s32",
+        "bool8",
+        "bool32",
+        "u8 *",
+        "s16 *",
+        "void *",
+        "struct B",
+        "struct B *",
+        "struct No *",
+        "u8[4]",
+        "u32[2]",
+        "struct B (*)[8]",
+        "void (*)(u8)",
+        "void (*[8])(u8)",
+        "enum F",
+        "u64",
+        "not known",
+    ];
+    let more = "[struct.B]\nsize = { is = 8, by = \"person\" }\n[enum.F]\n".to_string()
+        + &fact("type", "u8");
+    let one = |(at, what): &(String, &str)| -> String {
+        let all = more.clone() + at;
+        let was = with(&all);
+        let toml = was.wrong.iter().any(|w| w.contains("TOML"));
+        assert!(!toml, "{all}{:?}", was.wrong);
+        let (wrong, list, lines) = (was.wrong.clone(), listed(&was), print(was));
+        let of_type = |k: &'static str| types.map(|t| (k, format!("\"{t}\"")));
+        let mut facts = ["name", "about"]
+            .map(|k| (k, "\"x_y\"".to_string()))
+            .to_vec();
+        facts.extend(of_type("type"));
+        if what.is_empty() && at.starts_with("[@") | at.starts_with("[function") {
+            facts.extend(of_type("returns"));
+            facts.extend([("module", "\"x.c\"".into()), ("takes", "3".into())]);
+        }
+        if at.starts_with("[@A]") {
+            facts.extend(of_type("case.0.5.returns"));
+        }
+        if at.contains("[struct.Z]") || at.contains("[union") {
+            facts.push(("size", "12".into()));
+        }
+        let mut silent = String::new();
+        for (k, is) in facts {
+            // That nobody knows is seen where it is asked for; a word is one
+            // without a type, and the others are what the code shows.
+            let what = format!("{what}{k}");
+            let said = [("takes", "3"), ("stack.0x10.type", "\"u32[2]\"")];
+            let same = ["\"not known\"", "\"u32\"", "\"bool32\""].contains(&is.as_str());
+            if same || said.contains(&(&what, &is)) {
+                continue;
+            }
+            let f = format!("{what} = {{ is = {is}, by = \"person\" }}\n");
+            let now = with(&(all.clone() + &f));
+            if now.wrong == wrong && listed(&now) == list && print(now) == lines {
+                silent += &format!("{at}{f}\n");
+            }
+        }
+        silent
+    };
+    let silent: String = places.par_iter().map(one).collect();
+    assert!(silent.is_empty(), "{silent}");
 }

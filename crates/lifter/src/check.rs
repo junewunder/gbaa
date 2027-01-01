@@ -660,7 +660,15 @@ impl<'a> Checker<'a> {
         args: &[u32],
     ) -> Result<(u32, u32), Bad> {
         let n = t.events.len() - 1;
-        if i.real && n < i.until && self.w.blocks.contains_key(&to) {
+        if n >= i.until {
+            let gave = Gave {
+                to,
+                ..Gave::default()
+            };
+            t.gave.push(gave);
+            return Ok((0, 0));
+        }
+        if i.real && self.w.blocks.contains_key(&to) {
             t.gave.push(Gave::default());
             let args = self
                 .callee(to)
@@ -1381,9 +1389,10 @@ fn shows((t, end): &Ran) -> impl Iterator<Item = u32> + '_ {
     t.reached.iter().filter(shown).map(|x| *x.0)
 }
 
-/// Where the code goes off its alignment itself after the call that the run
-/// `arm` of it was cut short at, if it is the input's doing: then the input
-/// is none that it is ever given.
+/// Where the code goes off its alignment after the call that the run `arm` of
+/// it was cut short at, if not by its own doing: then the input is none that
+/// it is ever given. That call and those after it give 0 and do nothing, so
+/// that it is by none of them.
 fn off_later(c: &Checker, base: &mut Mem, i: &Input, arm: &Ran) -> Option<u32> {
     let on = Input {
         until: arm.0.events.len().checked_sub(1)?,
@@ -1706,7 +1715,7 @@ impl Said {
         if let Some(at) = v.off.keys().next() {
             let n: usize = v.off.values().sum();
             s += &format!(
-                "; {n} runs left out, that differ with something off its alignment at {at:#010x}"
+                "; {n} runs left out, that differ where something given is off its alignment at {at:#010x}"
             );
         }
         if !v.skips.is_empty() {
