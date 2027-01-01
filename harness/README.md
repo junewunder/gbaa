@@ -130,7 +130,8 @@ and untrusted comments are omitted.
 `gbaa compare-lift` lifts Emerald and plays every case in
 `crates/play/cases/emerald` on the lift and on the ROM (see
 `docs/mod-benchmark.md`). It fails if a passing case breaks or a known
-failure changes, better or worse. The unit's `crates` decide whether it
+failure changes, better or worse. With `--replay out/lift-NEW` it also plays
+the new lifter's build and compares all of RAM. The unit's `crates` decide whether it
 runs, so a card says nothing about it:
 
 - `analysis`, `codegen` or `runtime`: always.

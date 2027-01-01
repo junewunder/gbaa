@@ -245,7 +245,7 @@ pub struct Maker<'a> {
     pub(crate) made: std::cell::RefCell<HashMap<(V, u8), X>>,
 }
 
-const DEEP: u32 = 1 << 20;
+pub(crate) const DEEP: u32 = 1 << 20;
 
 /// Where a value is made: its block, and before which effect there.
 type Site = (B, usize);
@@ -1158,10 +1158,42 @@ impl Maker<'_> {
         // `p.x += 1`.
         // Nor one that a device may be behind, for all that is known.
         let io = |e: V| self.asked.contains(&e);
-        let again = |e: V| -> bool {
-            let Op::Load(_, a) = f.ops[e] else {
+        // Or the word that a field of its own is set in by what it was.
+        let updated = |e: V, w: W, a: V| {
+            let (mut work, mut store) = (vec![e], None);
+            for i in 0.. {
+                let Some(&v) = work.get(i) else { break };
+                for u in &uses[v] {
+                    match *u {
+                        U::At(b, i) if i != END => {
+                            let s = f.blocks[b].effs[i];
+                            if store.is_some_and(|x| x != (s, v)) {
+                                return false;
+                            }
+                            store = Some((s, v));
+                        }
+                        U::Val(p) if work.contains(&p) => {}
+                        U::Val(p) if work.len() < 12 && !matches!(f.ops[p], Op::Phi(_)) => {
+                            work.push(p)
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+            let Some((Op::Store(to, at, x), v)) = store.map(|(s, v)| (&f.ops[s], v)) else {
                 return false;
             };
+            let set = self.update(w, a, v).filter(|u| u.0 == e);
+            (*to, *at, *x) == (w, a, v)
+                && set.is_some_and(|(_, m, _)| self.bits_at(w, a, m).is_some())
+        };
+        let again = |e: V| -> bool {
+            let Op::Load(w, a) = f.ops[e] else {
+                return false;
+            };
+            if !io(e) && uses[e].len() == 2 && updated(e, w, a) {
+                return true;
+            }
             let mut at = BTreeSet::new();
             let mut work = vec![e];
             while let Some(v) = work.pop() {

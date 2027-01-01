@@ -166,7 +166,10 @@ impl Maker<'_> {
         if let Some(p) = self.place(v, Some((w, None))) {
             return p;
         }
-        let (base, mut steps, off) = self.parts_of(v);
+        let (base, mut steps, off) = match self.near(v) {
+            Some((p, off)) => (address(p), vec![], off),
+            None => self.parts_of(v),
+        };
         steps.push(Step::Off(off));
         let signed = match self.bare_field(v, w) {
             Some((s, o)) => self.w.signed.contains(&(s, o, w)),
@@ -178,6 +181,127 @@ impl Maker<'_> {
             ty: bytes(w, signed).ty(),
             bits: None,
             load: Did::default(),
+        }
+    }
+
+    /// Something wider that is at `v`, whose low part is what is read there.
+    fn part(&self, e: V, v: V, w: W) -> Option<X> {
+        if self.place(v, Some((w, None))).is_some() {
+            return None;
+        }
+        let wide = [W::H, W::W].into_iter().filter(|x| x.bytes() > w.bytes());
+        let mut all = wide.filter_map(|x| self.place(v, Some((x, None))));
+        let p = all.find(|p| !matches!(p.ty, Ty::Ptr(_)))?;
+        (self.even(v, self.w.size(&p.ty)) && as_wide(&p)).then(|| self.read(e, p))
+    }
+
+    /// Whether the code shows that so much at once may be at `v`: it reads or
+    /// writes as much from each pointer `v` is made from.
+    fn even(&self, v: V, size: u32) -> bool {
+        let f = self.f;
+        let shown = |p: V| {
+            f.ops.iter().any(|o| match *o {
+                Op::Load(w, a) | Op::Store(w, a, _) => {
+                    w.bytes() >= size && self.sum(a).terms.contains(&(p, 1))
+                }
+                _ => false,
+            })
+        };
+        let s = self.sum(v);
+        s.terms.iter().all(|&(p, k)| k % size == 0 || shown(p))
+    }
+
+    /// The struct that `v` is in, and how far, where it is found by an index:
+    /// what scales each has to be the size of an array's elements.
+    fn near(&self, v: V) -> Option<(Place, i32)> {
+        let s = self.sum(v);
+        if s.sp.is_some() || s.terms.is_empty() {
+            return None;
+        }
+        for (i, &(p, k)) in s.terms.iter().enumerate() {
+            if k != 1 || p == v {
+                continue;
+            }
+            let Some(t) = self.points(p).filter(|t| self.w.size(t) > 0) else {
+                continue;
+            };
+            let mut terms = s.terms.clone();
+            terms.remove(i);
+            if terms.is_empty() {
+                return None;
+            }
+            let size = self.w.size(&t);
+            let root = Root::Ptr(Box::new(self.pointing(p, &t)));
+            return match terms.iter().any(|t| t.1 % size == 0) {
+                true => {
+                    let all = Ty::Array(Box::new(t), crate::tree::DEEP);
+                    let (mut p, off) = self.nearest(root, all, s.c, terms)?;
+                    if let Some(Step::Idx(x, n)) = p.steps.first().cloned() {
+                        p.steps[0] = Step::At(x, n);
+                    }
+                    Some((p, off))
+                }
+                false => self.nearest(root, t, s.c, terms),
+            };
+        }
+        let c = u32::try_from(s.c).ok()?;
+        let (a, t) = self.w.datum(c)?;
+        self.nearest(Root::Global(a), t, (c - a) as i64, s.terms)
+    }
+
+    /// The struct that is so far into a `t`, by the last of the indexes.
+    fn nearest(
+        &self,
+        root: Root,
+        mut t: Ty,
+        mut off: i64,
+        mut terms: Vec<(V, u32)>,
+    ) -> Option<(Place, i32)> {
+        let types = &self.w.map.typed;
+        let mut steps = vec![];
+        loop {
+            match &t {
+                Ty::Named(_) if terms.is_empty() => {
+                    let (ty, bits) = (t, None);
+                    let p = Place {
+                        root,
+                        steps,
+                        ty,
+                        bits,
+                        load: Did::default(),
+                    };
+                    return Some((p, off as i32));
+                }
+                Ty::Named(n) => {
+                    let (_, all) = types.fields_of(n)?;
+                    let mut at = all.iter().filter(|f| {
+                        let size = types.size(&self.w.field(n, f.1, f.2)) as i64;
+                        !f.3 && (f.1 as i64..f.1 as i64 + size).contains(&off)
+                    });
+                    // Of a union's nobody knows which.
+                    let (f, None) = (at.next()?, at.next()) else {
+                        return None;
+                    };
+                    steps.push(Step::Field(f.0.to_string(), f.1));
+                    off -= f.1 as i64;
+                    t = self.w.field(n, f.1, f.2);
+                }
+                Ty::Array(e, n) => {
+                    let size = types.size(e);
+                    let by = |x: &(V, u32)| size > 0 && x.1.is_multiple_of(size);
+                    let (here, rest): (Vec<_>, Vec<_>) = terms.into_iter().partition(by);
+                    let c = off.checked_div_euclid(size as i64)?;
+                    if here.is_empty() && !(0..*n as i64).contains(&c) {
+                        return None;
+                    }
+                    let here: Vec<_> = here.iter().map(|&(v, k)| (v, k / size)).collect();
+                    steps.push(Step::Idx(self.total(&here, c as u32), size));
+                    off = off.rem_euclid(size as i64);
+                    terms = rest;
+                    t = (**e).clone();
+                }
+                _ => return None,
+            }
         }
     }
 
@@ -440,6 +564,9 @@ impl Maker<'_> {
                 to(x, t)
             }
             Op::Load(w, a) if 8 * w.bytes() as u8 == n => {
+                if let Some(x) = self.part(v, a, w) {
+                    return Some(to(x, t));
+                }
                 to(self.read(v, self.access(a, w, t.signed())), t)
             }
             Op::Bits {
@@ -531,17 +658,8 @@ impl Maker<'_> {
                 signed,
             } => self.bits(*x, *lo, *n, *signed),
             Op::Load(w, a) => {
-                // The low part of something wider.
-                if self.place(*a, Some((*w, None))).is_none() {
-                    for wide in [W::H, W::W] {
-                        if wide.bytes() > w.bytes()
-                            && let Some(p) = self.place(*a, Some((wide, None)))
-                            && !matches!(p.ty, Ty::Ptr(_))
-                            && as_wide(&p)
-                        {
-                            return to(self.read(v, p), &bytes(*w, false));
-                        }
-                    }
+                if let Some(x) = self.part(v, *a, *w) {
+                    return to(x, &bytes(*w, false));
                 }
                 let r = self.read(v, self.access(*a, *w, false));
                 // A signed field read without its sign.
@@ -699,6 +817,9 @@ impl Maker<'_> {
             && let Op::Load(w, a) = &self.f.ops[x]
         {
             if lo == 0 && n == 8 * w.bytes() as u8 {
+                if let Some(x) = self.part(x, *a, *w) {
+                    return to(x, &T::int(n, signed));
+                }
                 return to(
                     self.read(x, self.access(*a, *w, signed)),
                     &T::int(n, signed),
@@ -1146,70 +1267,83 @@ impl Maker<'_> {
         S::Store(p, x)
     }
 
-    /// `word = word & !mask | value << lo`, where the bits are a field's.
-    pub(crate) fn bit_store(&self, w: W, a: V, v: V) -> Option<(Place, X)> {
+    /// What `word = word & !mask | value << lo` loads, its bits' mask, and
+    /// what it puts there, in place: a value, or that number.
+    pub(crate) fn update(&self, w: W, a: V, v: V) -> Option<(V, u32, Result<V, u32>)> {
         let f = self.f;
-        let mut load = Did::default();
-        let mut same = |l: V| {
-            let same = matches!(f.ops[l], Op::Load(w2, b) if w2 == w && b == a);
-            let here = same && !self.var.contains_key(&l);
-            if here {
-                load = self.did(l);
-            }
-            here
-        };
+        let same = |l: V| matches!(f.ops[l], Op::Load(w2, b) if w2 == w && b == a);
         let v = match f.ops[v] {
             Op::Bits { v, lo: 0, n, .. } if n as u32 >= 8 * w.bytes() => v,
             _ => v,
         };
-        let top = w.mask();
-        let field = |m: u32| -> Option<(u8, u8)> {
-            let m = m & top;
-            let (lo, n) = (m.trailing_zeros() as u8, m.count_ones() as u8);
-            (m != 0 && m >> lo == mask(n)).then_some((lo, n))
+        // What is left of the loaded word.
+        let kept = |x: V| match f.ops[x] {
+            Op::Bin(Bin::And, l, k) if same(l) => Some((l, f.konst(k)?)),
+            Op::Bits {
+                v: l,
+                lo: 0,
+                n,
+                signed: false,
+            } if same(l) => Some((l, mask(n))),
+            _ => None,
         };
-        let down = |y: V, lo: u8| match lo {
-            0 => self.at(y, &T::U32),
-            _ => op(Bin::Shr, self.at(y, &T::U32), int(lo as u32), T::U32),
+        if let Some((l, k)) = kept(v) {
+            return Some((l, !k, Err(0)));
+        }
+        let Op::Bin(Bin::Or, x, y) = f.ops[v] else {
+            return None;
         };
-        let (bits, val): (u32, X) = match f.ops[v] {
-            Op::Bin(Bin::And, l, k) if same(l) => (!f.konst(k)?, int(0)),
-            Op::Bin(Bin::Or, l, k) if same(l) && f.konst(k).is_some() => (f.konst(k)?, int(!0)),
-            Op::Bin(Bin::Or, x, y) => {
-                let mut masked = |x: V| matches!(f.ops[x], Op::Bin(Bin::And, l, k) if same(l) && f.konst(k).is_some());
-                let (x, y) = if masked(x) { (x, y) } else { (y, x) };
-                let Op::Bin(Bin::And, l, k) = f.ops[x] else {
-                    return None;
-                };
-                if !same(l) {
-                    return None;
-                }
-                let m = !f.konst(k)? & top;
-                let (lo, _) = field(m)?;
-                // The value, in place.
-                if self.maybe.get(y).copied().unwrap_or(!0) & !m & top != 0 {
-                    return None;
-                }
-                let val = match f.ops[y] {
-                    Op::Const(c) => int(c >> lo),
-                    // One with a variable: what is in it was read then.
-                    _ if lo > 0 && self.var.contains_key(&y) => down(y, lo),
-                    Op::Bin(Bin::Shl, z, k) if f.konst(k) == Some(lo as u32) => {
-                        let x = self.x(z);
-                        if x.t == T::Bool {
-                            to(x, &T::U32)
-                        } else {
-                            self.at(z, &T::U32)
-                        }
+        if same(x)
+            && let Some(k) = f.konst(y)
+        {
+            return Some((x, k, Err(!0)));
+        }
+        let ((l, k), y) = match kept(x) {
+            Some(k) => (k, y),
+            None => (kept(y)?, x),
+        };
+        let m = !k & w.mask();
+        let inside = self.maybe.get(y).copied().unwrap_or(!0) & !m & w.mask() == 0;
+        inside.then_some((l, m, f.konst(y).map_or(Ok(y), Err)))
+    }
+
+    /// The field that these bits at `a` are.
+    pub(crate) fn bits_at(&self, w: W, a: V, bits: u32) -> Option<Place> {
+        let m = bits & w.mask();
+        let (lo, n) = (m.trailing_zeros() as u8, m.count_ones() as u8);
+        if m == 0 || m >> lo != mask(n) {
+            return None;
+        }
+        self.place(a, Some((w, Some((lo, n)))))
+    }
+
+    /// An [`Self::update`] of a field's bits.
+    pub(crate) fn bit_store(&self, w: W, a: V, v: V) -> Option<(Place, X)> {
+        let f = self.f;
+        let (l, bits, put) = self.update(w, a, v)?;
+        if self.var.contains_key(&l) {
+            return None;
+        }
+        let p = self.bits_at(w, a, bits)?;
+        let &(_, lo, n) = p.bits.as_ref()?;
+        let val = match put {
+            Err(c) => int(c >> lo),
+            // One with a variable: what is in it was read then.
+            Ok(y) => match f.ops[y] {
+                Op::Bin(Bin::Shl, z, k)
+                    if f.konst(k) == Some(lo as u32) && !self.var.contains_key(&y) =>
+                {
+                    let x = self.x(z);
+                    if x.t == T::Bool {
+                        to(x, &T::U32)
+                    } else {
+                        self.at(z, &T::U32)
                     }
-                    _ => down(y, lo),
-                };
-                (m, val)
-            }
-            _ => return None,
+                }
+                _ if lo == 0 => self.at(y, &T::U32),
+                _ => op(Bin::Shr, self.at(y, &T::U32), int(lo as u32), T::U32),
+            },
         };
-        let (lo, n) = field(bits)?;
-        let p = self.place(a, Some((w, Some((lo, n)))))?;
         let val = match val.k {
             K::Int(c) if n == 1 => X {
                 k: K::Int(c & 1),
@@ -1220,6 +1354,7 @@ impl Maker<'_> {
             K::Cast(ref x) if n == 1 && x.t == T::Bool => (**x).clone(),
             _ => val,
         };
+        let load = self.did(l);
         Some((Place { load, ..p }, val))
     }
 

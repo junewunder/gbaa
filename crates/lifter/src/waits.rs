@@ -2,7 +2,8 @@
 //! ours has to be told to let it. Which they are is read from the code alone
 //! (`armv4t::idle`), and is the same for every build of a game: a loop that
 //! only looks, and one that calls and could be waiting through what it
-//! calls. One that goes by a count is marked like the others: passes are
+//! calls, and the few that a game's list adds
+//! (`crates/runtime/spins.toml`). One that goes by a count is marked like the others: passes are
 //! counted till time has to go on, and every build has to count the same.
 //! The branch back is a call to a [`Wait`], so nothing moves across
 //! it, no loop loses it, and the check sees it where the ARM code has it.
@@ -25,7 +26,8 @@ pub fn back(w: &Game, at: u32, k: u32, thumb: bool) -> Option<Wait> {
     if is_idle_edge(fetch, at, to, thumb) {
         return Some(Wait::Idle);
     }
-    is_spin_edge(fetch, at, to, thumb).then_some(Wait::Spin)
+    let listed = to <= at && w.spins.contains(&at);
+    (listed || is_spin_edge(fetch, at, to, thumb)).then_some(Wait::Spin)
 }
 
 /// The waits a function has, each with its branch's address.

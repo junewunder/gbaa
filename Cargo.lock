@@ -1741,6 +1741,7 @@ dependencies = [
  "armv4t",
  "codegen",
  "disc-check",
+ "guest",
  "native-record",
  "netplay",
  "png",

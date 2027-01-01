@@ -951,7 +951,17 @@ lift-new rom forms out name *names:
     # Their crate and ours, each other's.
     cp "$out-game/bridge.rs" "$out/src/bridge.rs"
     echo "mod bridge;" >> "$out/src/main.rs"
-    sed -i "s|^\[dependencies\]$|&\ngame = { path = \"$(realpath "$out-game")\" }|" "$out/Cargo.toml"
+    sed -i "s|^\[dependencies\]$|&\ngame = { path = \"$(realpath "$out-game")\" }|; s|^\[features\]$|&\nfill = [\"game/fill\"]|" "$out/Cargo.toml"
+
+# The playthrough cases on NEW (Emerald's, from `just lift-new`) beside today's lift BASE and the ROM, with all of RAM compared (gbaa-play compare-lift --replay; docs/mod-benchmark.md): a byte may differ only if it is from a local that nobody set, which a third build proves. Fails on any other. ARGS: cases, --jobs N. Goes with the bridge. Heavy: three builds of 5 min, then 5 min.
+[positional-arguments]
+replay new base="out/lift-emerald" *args:
+    #!/usr/bin/env bash
+    set -eu
+    new=$1 base=${2:-out/lift-emerald}
+    shift 2 || shift $#
+    {{lock}} cargo build -q --release -p play --bin gbaa-play
+    {{cap}} MemoryMax=16G target/release/gbaa-play compare-lift --base "$base" --replay "$new" "$@"
 
 # Runs what the new lifter prints for ROM, built by the compiler, beside the trees it was printed from (gbaa-read text; crates/lifter/src/text.rs): a line a function in OUT, `0xADDRESS same N`, `differs: why` or `unseen: why`; fails if one differs. NAMES: only those. Heavy: Kirby 2 min, Emerald 6, 5 GB.
 [positional-arguments]
