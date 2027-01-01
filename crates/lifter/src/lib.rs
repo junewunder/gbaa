@@ -57,6 +57,7 @@ pub mod consts;
 pub mod expr;
 pub mod facts;
 pub mod faults;
+pub mod forms;
 pub mod frame;
 pub mod game;
 pub mod infer;

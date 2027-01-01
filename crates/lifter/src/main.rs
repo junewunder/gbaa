@@ -3,6 +3,7 @@
 //! gbaa-read print ROM [NAME..] [--facts DIR] [--values]
 //! gbaa-read near ROM NAME [--facts DIR] [--count N]
 //! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
+//! gbaa-read forms ROM [NAME..] --out FILE [--facts DIR] [--runs N]
 //! gbaa-read crate ROM [NAME..] --out DIR [--facts DIR]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
 //! gbaa-read faults ROM [NAME..] [--facts DIR] [--runs N] [--count N]
@@ -38,6 +39,9 @@
 //! says what they name (`whole.rs`), and lists what they call that isn't in
 //! it. It is the game's code: keep it in `out/`.
 //!
+//! `forms` checks functions and writes which of them a build can take from
+//! here, a line each, and why the rest stay in today's form (`forms.rs`).
+//!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
 
@@ -57,7 +61,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "gbaa-read facts|print|near|stuck|check|faults|crate ROM [NAME..] [--facts DIR]";
+    "gbaa-read facts|print|near|stuck|check|faults|forms|crate ROM [NAME..] [--facts DIR]";
 
 struct Args {
     words: Vec<String>,
@@ -323,6 +327,27 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     n[1] == 0
 }
 
+fn forms(g: &Game, ks: &[u32], runs: usize, to: &Path) -> Result<(), String> {
+    let all = lifter::forms::forms(g, ks, runs);
+    let line = |(k, why): &(u32, Option<String>)| {
+        let why = why.as_deref().unwrap_or("new");
+        format!("{:#010x} {}: {why}\n", k & !1, name(g, *k))
+    };
+    let text: String = all.iter().map(line).collect();
+    std::fs::write(to, text).map_err(|e| format!("{}: {e}", to.display()))?;
+    let stay = all.iter().filter_map(|x| x.1.as_ref());
+    for (why, n) in lifter::forms::counts(stay.clone()) {
+        println!("{n:6} {why}");
+    }
+    let stay = stay.count();
+    println!(
+        "{} of {} functions in the new form, {stay} in today's",
+        ks.len() - stay,
+        ks.len()
+    );
+    Ok(())
+}
+
 /// How many faults of each kind the check lets pass.
 fn faults(g: &Game, ks: &[u32], a: &Args) {
     let rs = faults::all(g, ks, a.count, a.runs, &Mem::new(g.rom));
@@ -395,6 +420,11 @@ fn run() -> Result<bool, String> {
         ("crate", _) => {
             let to = a.out.as_ref().ok_or("crate: no --out DIR")?;
             write(&g, &every(), to)?;
+            true
+        }
+        ("forms", _) => {
+            let to = a.out.as_ref().ok_or("forms: no --out FILE")?;
+            forms(&g, &every(), a.runs, to)?;
             true
         }
         ("faults", _) => {

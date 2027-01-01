@@ -950,3 +950,17 @@ fn a_wait_for_a_register_has_an_end() {
     let fine = matches!(said[0].1, Said::Agrees(_) | Said::AgreesIf(_));
     assert!(fine, "{said:?}");
 }
+
+/// A build takes what agrees, and not what agrees only if something is so.
+#[test]
+fn only_what_agrees_is_taken() {
+    let form = |code: &[u16]| {
+        let g = game(code, &[0x0300_0010], "");
+        crate::forms::forms(&g, &[AT | 1], 40)[0].1.clone()
+    };
+    // adds r0, #1; bx lr
+    assert_eq!(form(&[0x3001, 0x4770]), None);
+    // ldr r0, =0x03000010; movs r1, #0; str r1, [r0]; bx lr
+    let why = form(&[0x4801, 0x2100, 0x6001, 0x4770, 0x0000, 0x0000]);
+    assert_eq!(why.as_deref(), Some("agrees only if a fact is right"));
+}
