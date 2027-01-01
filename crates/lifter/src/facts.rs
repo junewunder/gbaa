@@ -119,6 +119,12 @@ pub enum Spot {
     Local(Func, Origin),
     /// An addressable local, by how far below the frame's top it starts.
     Stack(Func, u32),
+    /// Bits of the integer at an offset: offset, lowest bit, width.
+    Bits(String, u32, u32, u32),
+    /// A union's member, by name: they all start at 0.
+    Member(String, String),
+    /// The integer an enum is stored as.
+    Enum(String),
 }
 
 impl fmt::Display for Spot {
@@ -131,6 +137,9 @@ impl fmt::Display for Spot {
             Spot::Field(s, o) => write!(f, "{s} field.{o:#x}"),
             Spot::Local(k, o) => write!(f, "function 0x{k:08x} local.{o}"),
             Spot::Stack(k, o) => write!(f, "function 0x{k:08x} stack.{o:#x}"),
+            Spot::Bits(s, o, lo, n) => write!(f, "{s} field.{o:#x}-{lo}-{n}"),
+            Spot::Member(s, m) => write!(f, "{s} member.{m}"),
+            Spot::Enum(s) => write!(f, "{s}"),
         }
     }
 }
@@ -174,16 +183,18 @@ impl Type {
     }
 }
 
-/// What someone says a type is; `None`: they looked, and the code doesn't
-/// show it.
+/// What someone says something is; `None`: they looked, and the code
+/// doesn't show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Said {
-    pub is: Option<Type>,
+pub struct Said<T = Type> {
+    pub is: Option<T>,
     pub by: By,
+    /// 0 to 100.
+    pub sure: u8,
     pub why: String,
 }
 
-/// Something one source says that another, more or as trusted, doesn't.
+/// Something one source says that another, as trusted or more, doesn't.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Clash {
     pub about: String,
@@ -213,7 +224,7 @@ impl fmt::Display for Clash {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Heard {
     New,
-    /// It was known, from someone trusted as much or more.
+    /// It was known.
     Known,
     /// Someone trusted as much or more says otherwise; that stays.
     Refused,
@@ -235,86 +246,130 @@ pub enum Thing {
 impl fmt::Display for Thing {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Thing::Func(k) => write!(f, "function 0x{k:08x} name"),
+            Thing::Func(k) => write!(f, "function 0x{k:08x}"),
             Thing::Module(k) => write!(f, "function 0x{k:08x} module"),
-            Thing::Spot(s) => write!(f, "{s} name"),
-            Thing::Type(s) => write!(f, "{s} name"),
-            Thing::Value(s, v) => write!(f, "{s} value.{v} name"),
+            Thing::Spot(s) => write!(f, "{s}"),
+            Thing::Type(s) => write!(f, "{s}"),
+            Thing::Value(s, v) => write!(f, "{s} value.{v}"),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Named {
-    pub is: String,
-    pub by: By,
-    /// 0 to 100.
-    pub sure: u8,
 }
 
 /// Below this a name is a remark beside the code, not a name in it.
 pub const SURE: u8 = 60;
 
+type Shelf<K, T> = BTreeMap<K, Said<T>>;
+type Clashes = BTreeMap<(String, By, String), Clash>;
+
+/// Everything said of a game, each kind on its shelf. [`put`] is the one
+/// way onto any of them.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
-    types: BTreeMap<Spot, Said>,
-    names: BTreeMap<Thing, Named>,
+    types: Shelf<Spot, Type>,
+    names: Shelf<Thing, String>,
     /// A sentence on what something is for.
-    pub about: BTreeMap<Thing, String>,
+    about: Shelf<Thing, String>,
     /// How many arguments a function takes, where someone gave it.
-    pub takes: BTreeMap<Func, (usize, By)>,
+    takes: Shelf<Func, usize>,
     /// How many the call through a pointer at this address passes.
-    pub passes: BTreeMap<u32, (usize, By)>,
-    clashes: BTreeMap<(String, By), Clash>,
+    passes: Shelf<u32, usize>,
+    /// The sizes of structs and unions.
+    sizes: Shelf<String, u32>,
+    clashes: Clashes,
+}
+
+/// Whoever is trusted more is kept. Of two trusted alike the first is, and
+/// what the other says is listed. Two who agree are as sure as the surer.
+fn put<K: Ord, T: PartialEq>(
+    shelf: &mut Shelf<K, T>,
+    clashes: &mut Clashes,
+    (at, about): (K, String),
+    new: Said<T>,
+    show: impl Fn(&T) -> String,
+) -> Heard {
+    let Some(old) = shelf.get_mut(&at) else {
+        shelf.insert(at, new);
+        return Heard::New;
+    };
+    if old.is == new.is {
+        if (new.by, new.sure) > (old.by, old.sure) {
+            *old = new;
+        }
+        return Heard::Known;
+    }
+    let (heard, lost) = if new.by > old.by {
+        (Heard::New, std::mem::replace(old, new))
+    } else {
+        (Heard::Refused, new)
+    };
+    // Two rules that see different things leave it open; that is no news
+    // to anyone.
+    if old.by.given() {
+        let text = |s: &Said<T>| s.is.as_ref().map_or("not known".into(), &show);
+        let c = Clash {
+            about,
+            kept: text(old),
+            kept_by: old.by,
+            other: text(&lost),
+            other_by: lost.by,
+            why: lost.why,
+        };
+        clashes.insert((c.about.clone(), c.other_by, c.other.clone()), c);
+    }
+    heard
 }
 
 impl Facts {
-    /// The one way in for a type. Whoever is trusted more is kept; of two
-    /// trusted alike the first is, and what the other says is listed.
+    /// A type. What a rule says it says like this.
     pub fn say(&mut self, at: Spot, is: Option<Type>, by: By, why: &str) -> Heard {
-        let new = Said {
+        let why = why.to_string();
+        let said = Said {
             is,
             by,
-            why: why.to_string(),
+            sure: 100,
+            why,
         };
-        let Some(old) = self.types.get(&at) else {
-            self.types.insert(at, new);
-            return Heard::New;
-        };
-        let same = old.is == new.is;
-        if new.by > old.by {
-            let lost = std::mem::replace(self.types.get_mut(&at).unwrap(), new.clone());
-            if !same {
-                self.clash(at.to_string(), &new, &lost);
-            }
-            return if same { Heard::Known } else { Heard::New };
-        }
-        if same {
-            return Heard::Known;
-        }
-        let old = old.clone();
-        self.clash(at.to_string(), &old, &new);
-        Heard::Refused
+        self.say_type(at, said)
     }
-
-    fn clash(&mut self, about: String, kept: &Said, other: &Said) {
-        // Two rules that see different things leave it open; that is no
-        // news to anyone.
-        if !kept.by.given() {
-            return;
-        }
-        let text = |s: &Said| s.is.as_ref().map_or("not known".into(), |t| t.c.clone());
-        self.clashes.insert(
-            (about.clone(), other.by),
-            Clash {
-                about,
-                kept: text(kept),
-                kept_by: kept.by,
-                other: text(other),
-                other_by: other.by,
-                why: other.why.clone(),
-            },
-        );
+    pub fn say_type(&mut self, at: Spot, said: Said) -> Heard {
+        let key = (at.clone(), format!("{at} type"));
+        put(&mut self.types, &mut self.clashes, key, said, |t| {
+            t.c.clone()
+        })
+    }
+    pub fn say_name(&mut self, at: Thing, said: Said<String>) -> Heard {
+        let key = (at.clone(), format!("{at} name"));
+        put(&mut self.names, &mut self.clashes, key, said, String::clone)
+    }
+    pub fn say_about(&mut self, at: Thing, said: Said<String>) -> Heard {
+        let key = (at.clone(), format!("{at} about"));
+        put(&mut self.about, &mut self.clashes, key, said, String::clone)
+    }
+    pub fn say_takes(&mut self, at: Func, said: Said<usize>) -> Heard {
+        let key = (at, format!("function 0x{at:08x} takes"));
+        put(
+            &mut self.takes,
+            &mut self.clashes,
+            key,
+            said,
+            usize::to_string,
+        )
+    }
+    pub fn say_passes(&mut self, at: u32, said: Said<usize>) -> Heard {
+        let key = (at, format!("call.0x{at:08x} passes"));
+        put(
+            &mut self.passes,
+            &mut self.clashes,
+            key,
+            said,
+            usize::to_string,
+        )
+    }
+    pub fn say_size(&mut self, at: &str, said: Said<u32>) -> Heard {
+        let key = (at.to_string(), format!("{at} size"));
+        put(&mut self.sizes, &mut self.clashes, key, said, |n| {
+            format!("{n:#x}")
+        })
     }
 
     /// The type of something, if anyone says.
@@ -380,63 +435,35 @@ impl Facts {
             })
     }
 
-    /// The one way in for a name, by the same order of trust.
-    pub fn call(&mut self, at: Thing, is: &str, by: By, sure: u8) -> Heard {
-        let new = Named {
-            is: is.to_string(),
-            by,
-            sure,
-        };
-        let Some(old) = self.names.get(&at) else {
-            self.names.insert(at, new);
-            return Heard::New;
-        };
-        if old.is == new.is {
-            if new.by > old.by {
-                self.names.insert(at, new);
-            }
-            return Heard::Known;
-        }
-        let (kept, other) = if new.by > old.by {
-            (new.clone(), old.clone())
-        } else {
-            (old.clone(), new.clone())
-        };
-        if kept.by.given() {
-            let about = at.to_string();
-            self.clashes.insert(
-                (about.clone(), other.by),
-                Clash {
-                    about,
-                    kept: kept.is.clone(),
-                    kept_by: kept.by,
-                    other: other.is,
-                    other_by: other.by,
-                    why: String::new(),
-                },
-            );
-        }
-        if new.by > old.by {
-            self.names.insert(at, new);
-            Heard::New
-        } else {
-            Heard::Refused
-        }
+    /// How many arguments a function takes, if someone said.
+    pub fn takes(&self, k: Func) -> Option<usize> {
+        self.takes.get(&k)?.is
+    }
+
+    /// How many the call through a pointer at `at` passes, if someone said.
+    pub fn passes(&self, at: u32) -> Option<usize> {
+        self.passes.get(&at)?.is
     }
 
     /// Its name, if someone is sure enough of one.
     pub fn name(&self, at: &Thing) -> Option<&str> {
-        let n = self.names.get(at)?;
-        (n.sure >= SURE).then_some(n.is.as_str())
+        let n = self.names.get(at).filter(|n| n.sure >= SURE)?;
+        n.is.as_deref()
     }
 
     /// A name nobody is sure enough of, for a remark.
-    pub fn maybe(&self, at: &Thing) -> Option<&Named> {
-        self.names.get(at).filter(|n| n.sure < SURE)
+    pub fn maybe(&self, at: &Thing) -> Option<&str> {
+        let n = self.names.get(at).filter(|n| n.sure < SURE)?;
+        n.is.as_deref()
     }
 
-    pub fn names(&self) -> impl Iterator<Item = (&Thing, &Named)> {
+    pub fn names(&self) -> impl Iterator<Item = (&Thing, &Said<String>)> {
         self.names.iter()
+    }
+
+    /// What something is for, in a sentence.
+    pub fn about(&self, at: &Thing) -> Option<&str> {
+        self.about.get(at)?.is.as_deref()
     }
 
     /// Where what was given and what something else says don't agree.
@@ -465,6 +492,9 @@ mod tests {
             Spot::Field("struct A".into(), 4),
             Spot::Local(8, at),
             Spot::Stack(8, 0x18),
+            Spot::Bits("struct A".into(), 4, 3, 2),
+            Spot::Member("union U".into(), "x".into()),
+            Spot::Enum("enum E".into()),
         ]
     }
 
@@ -503,16 +533,61 @@ mod tests {
         }
     }
 
+    fn name(n: Option<&str>, by: By, sure: u8) -> Said<String> {
+        let (is, why) = (n.map(String::from), String::new());
+        Said { is, by, sure, why }
+    }
+
     #[test]
     fn a_name_below_the_bar_is_a_remark() {
         let mut f = Facts::default();
-        f.call(Thing::Func(8), "jump", By::Agents, 59);
-        assert_eq!(f.name(&Thing::Func(8)), None);
-        assert_eq!(f.maybe(&Thing::Func(8)).unwrap().is, "jump");
-        f.call(Thing::Func(8), "leap", By::Person, 100);
-        assert_eq!(f.name(&Thing::Func(8)), Some("leap"));
-        f.call(Thing::Func(8), "hop", By::Agents, 100);
-        assert_eq!(f.name(&Thing::Func(8)), Some("leap"));
+        let at = || Thing::Func(8);
+        f.say_name(at(), name(Some("jump"), By::Agents, 59));
+        assert_eq!((f.name(&at()), f.maybe(&at())), (None, Some("jump")));
+        // Someone who agrees and is surer makes it a name.
+        f.say_name(at(), name(Some("jump"), By::Agents, 70));
+        assert_eq!(f.name(&at()), Some("jump"));
+        f.say_name(at(), name(Some("leap"), By::Person, 100));
+        f.say_name(at(), name(Some("hop"), By::Agents, 100));
+        assert_eq!(f.name(&at()), Some("leap"));
+    }
+
+    /// Names, remarks and counts go the way types do: given stays, an
+    /// "unknown" too, and who agrees raises the trust.
+    #[test]
+    fn every_kind_of_fact_is_kept_from_a_rule() {
+        let mut f = Facts::default();
+        let n = |is, by| Said {
+            is,
+            by,
+            sure: 90,
+            why: String::new(),
+        };
+        let t = |s: Option<&str>, by| name(s, by, 90);
+        for is in [Some("x"), None] {
+            let at = || Thing::Value("enum E".into(), is.is_some() as u32);
+            f.say_name(at(), t(is, By::Agents));
+            f.say_about(at(), t(is, By::Agents));
+            for by in [By::Rule, By::Guess] {
+                assert_eq!(f.say_name(at(), t(Some("y"), by)), Heard::Refused);
+                assert_eq!(f.say_about(at(), t(Some("y"), by)), Heard::Refused);
+            }
+            assert_eq!((f.name(&at()), f.about(&at())), (is, is));
+        }
+        f.say_takes(8, n(Some(2), By::Guess));
+        assert_eq!(f.say_takes(8, n(Some(2), By::Agents)), Heard::Known);
+        assert_eq!(f.say_takes(8, n(Some(3), By::Rule)), Heard::Refused);
+        f.say_passes(8, n(Some(1), By::Person));
+        assert_eq!(f.say_passes(8, n(Some(4), By::Rule)), Heard::Refused);
+        assert_eq!((f.takes(8), f.passes(8)), (Some(2), Some(1)));
+        let size = |is, by| Said {
+            is: Some(is),
+            by,
+            sure: 90,
+            why: String::new(),
+        };
+        f.say_size("struct A", size(8, By::Agents));
+        assert_eq!(f.say_size("struct A", size(12, By::Rule)), Heard::Refused);
     }
 
     #[test]

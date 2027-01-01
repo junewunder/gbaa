@@ -175,10 +175,10 @@ fn look(w: &Game, f: &Fun) -> Vec<Seen> {
             }
             Op::Call(To::Ptr(t), _) => {
                 if let Some(at) = f.at.get(&v)
-                    && let Some(n) = w.facts.passes.get(at)
+                    && let Some(n) = w.facts.passes(*at)
                     && let Some(s) = e.m.slot(t)
                 {
-                    e.out.push(Seen::Passes(s, n.0));
+                    e.out.push(Seen::Passes(s, n));
                 }
             }
             Op::Store(W::W, a, x) => {

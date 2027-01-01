@@ -50,6 +50,10 @@ size = { is = 8, by = "person" }
 field.0x0.type = { is = "s32", by = "person" }
 field.0x4.type = { is = "s32", by = "person" }
 
+[union.Slot]
+member.word.type = { is = "u32", by = "agents", sure = 80, why = "cleared whole" }
+member.at.type = { is = "struct Point *", by = "agents", sure = 80, why = "0x08003000 follows it" }
+
 [enum.ActorState]
 type = { is = "u8", by = "agents", sure = 90, why = "stored as a byte" }
 value.0.name = { is = "ACTOR_IDLE", by = "agents", sure = 80, why = "nothing moves" }
@@ -76,7 +80,8 @@ person, decompilation, agents, a rule of the lifter, guess: the first that says
 something is believed. **A rule never replaces what a person, a decompilation
 or agents gave**, a "not known" included. Where a rule sees something else, it
 is listed, and someone settles it by editing the file. Two files that say
-different things with the same `by` are an error.
+different things with the same `by` are an error, unless someone trusted more
+settles it.
 
 Check a game's files after editing them; it says what can't be read, and where:
 
@@ -100,10 +105,11 @@ Thumb bit or not.
 | | `call.ADDR.passes` | how many arguments the call through a pointer at ADDR passes |
 | | `case.N.VALUE.returns` | the result's type where argument N is VALUE |
 | `[global.ADDR]` | `name`, `type`, `about` | |
-| `[struct.NAME]`, `[union.NAME]` | `size`, `name`, `about` | |
+| `[struct.NAME]`, `[union.NAME]` | `size`, `name`, `about` | with no `size`, it ends after its last field known |
 | | `field.OFFSET.type`, `.name`, `.about` | |
 | | `field.OFFSET-LOW-WIDTH.type`, `.name` | a bitfield: WIDTH bits from bit LOW of the integer at OFFSET |
-| `[enum.NAME]` | `type`, `name`, `about` | `type` is the integer it is stored as |
+| `[union.NAME]` | `member.X.type`, `.about` | a member called X |
+| `[enum.NAME]` | `type`, `name`, `about` | `type` is the integer it is stored as; needed |
 | | `value.N.name`, `.about` | |
 
 A struct or enum may be used under the name its table has before anyone knows

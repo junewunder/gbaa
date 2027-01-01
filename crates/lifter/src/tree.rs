@@ -557,8 +557,8 @@ impl<'a> Maker<'a> {
     /// How many arguments the call `e` through `target` really passes, if
     /// something says.
     pub fn arity(&self, e: V, target: V) -> Option<usize> {
-        if let Some(n) = self.w.facts.passes.get(self.f.at.get(&e)?) {
-            return Some(n.0);
+        if let Some(n) = self.w.facts.passes(*self.f.at.get(&e)?) {
+            return Some(n);
         }
         self.w.slots.get(&self.slot(target)?).copied()
     }

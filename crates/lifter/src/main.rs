@@ -2,7 +2,7 @@
 //! gbaa-read facts ROM --facts DIR
 //! gbaa-read print ROM NAME.. [--facts DIR] [--values]
 //! gbaa-read near ROM NAME [--facts DIR] [--count N]
-//! gbaa-read stuck ROM [NAME..] [--facts DIR]
+//! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N]
 //! ```
 //!
@@ -12,7 +12,8 @@
 //!
 //! `print` prints functions, by name or address. `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
-//! it. `stuck` lists what a type would clear. `check` runs functions (all,
+//! it. `stuck` lists the things whose type
+//! would clear most, each with what is read and written through it. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
 //! differs, had no run that could be compared, or wasn't converted.
 //!
@@ -159,6 +160,41 @@ fn show(g: &Game, k: u32, as_values: bool) {
     }
 }
 
+/// What to find out next: the things with no type that most hangs on.
+fn stuck(g: &Game, ks: &[u32], count: usize) {
+    let each: Vec<_> = (ks.par_iter())
+        .filter_map(|&k| Some(stuck::of(g, values(g, k).ok()?)))
+        .collect();
+    let mut by: BTreeMap<stuck::Ask, stuck::Uses> = BTreeMap::new();
+    for (a, u) in each.into_iter().flatten() {
+        by.entry(a).or_default().add(u);
+    }
+    let total: usize = by.values().map(|u| u.count).sum();
+    let mut by: Vec<_> = by.into_iter().collect();
+    by.sort_by_key(|x| std::cmp::Reverse(x.1.count));
+    println!(
+        "{total} places have no type; {} things would clear them",
+        by.len()
+    );
+    for (a, u) in by.iter().take(count) {
+        print!("{:6} in {:4} functions: {a}", u.count, u.functions.len());
+        if !u.strides.is_empty() {
+            print!("; elements of {:x?}", u.strides);
+        }
+        println!();
+        let at: Vec<String> = (u.at.iter().take(48))
+            .map(|(o, w)| {
+                let w: Vec<String> = w.iter().map(|w| format!("u{}", 8 * w)).collect();
+                let sign = if *o < 0 { "-" } else { "" };
+                format!("{sign}{:#x} {}", o.unsigned_abs(), w.join("/"))
+            })
+            .collect();
+        if !at.is_empty() {
+            println!("         {}", at.join(", "));
+        }
+    }
+}
+
 fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     let mut n = [0; 4];
     let rs = all(g, ks, a.level, a.runs, &Mem::new(g.rom));
@@ -218,19 +254,7 @@ fn run() -> Result<bool, String> {
             true
         }
         ("stuck", _) => {
-            let ks: Vec<u32> = every();
-            let all: Vec<_> = (ks.par_iter())
-                .filter_map(|&k| {
-                    let l = lift(&g, k).ok()?;
-                    Some(stuck::of(&g, l.values, &l.tree))
-                })
-                .collect();
-            let mut n: BTreeMap<&str, usize> = BTreeMap::new();
-            for s in all.iter().flatten() {
-                *n.entry(s.kind).or_default() += 1;
-                println!("{} {:#x} in {}: {}", s.kind, s.at, name(&g, s.f), s.say);
-            }
-            println!("{n:?}");
+            stuck(&g, &every(), a.count);
             true
         }
         ("check", _) => check(&g, &every(), &a),
