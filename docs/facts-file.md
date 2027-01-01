@@ -12,6 +12,8 @@ address, and each fact on one line, so that git can merge two people's work.
 A game's builds read them too, for its functions in the new lifter's form: the
 list of those, `mods/<game>/forms.txt`, starts with a digest of the facts it
 was made with. One made without facts is refused once there are some.
+Each function it takes has the digest of the print that was run. A build
+leaves out one that is printed otherwise now.
 
 ```toml
 [facts]

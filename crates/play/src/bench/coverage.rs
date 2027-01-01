@@ -62,8 +62,8 @@ impl<'a> Named<'a> {
     }
 }
 
-/// A line of `gbaa-read forms`: `0xADDRESS NAME: new`, or why the function
-/// stays in today's form.
+/// A line of `gbaa-read forms`: `0xADDRESS NAME: new PRINT`, or why the
+/// function stays in today's form.
 pub struct Form<'a> {
     at: u32,
     line: &'a str,
@@ -76,7 +76,7 @@ fn form(line: &str) -> Option<Form<'_>> {
     Some(Form {
         at: u32::from_str_radix(at, 16).ok()?,
         line,
-        stays: (how != "new" && !how.starts_with("new (")).then_some(how),
+        stays: (!how.starts_with("new ")).then_some(how),
     })
 }
 
@@ -315,8 +315,8 @@ rom_sha1 = "00"
     fn the_new_forms_that_no_case_checked_are_listed() {
         let map = map();
         let mut named = Named::new(&map, &HashSet::new());
-        let text = "facts: none\n0x08000200 Small: new\n0x08000300 Large: new (a: b)\n\
-                    0x08000400 Late: new\n0x08000500 f_08000500: new\n\
+        let text = "facts: none\n0x08000200 Small: new 01\n0x08000300 Large: new 02 (a: b)\n\
+                    0x08000400 Late: new unrun\n0x08000500 f_08000500: new 03\n\
                     0x08000600 A: no run\n0x08000700 B: no run\n";
         let all = forms(text).unwrap();
         named.also(&all);
@@ -328,7 +328,10 @@ rom_sha1 = "00"
         assert!(said.starts_with("forms: 4 of 6 functions in the new form, 2 in today's:\n"));
         assert!(said.contains("      2  no run\n"), "{said}");
         assert!(said.contains("no case checked 2; 1 of them"), "{said}");
-        let (large, late) = ("0x08000300 Large: new (a: b)", "0x08000400 Late: new");
+        let (large, late) = (
+            "0x08000300 Large: new 02 (a: b)",
+            "0x08000400 Late: new unrun",
+        );
         assert_eq!(list, format!("{large}\n{late} (ran after a failure)\n"));
         assert!(forms("Small: new").is_err());
     }
