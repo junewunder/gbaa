@@ -53,6 +53,8 @@ pub struct Game {
     /// How far past each pointer it is given a function surely gets
     /// ([`crate::frame::reach`]).
     pub reach: BTreeMap<u32, Vec<u32>>,
+    /// The waiting loops that no rule finds ([`crate::waits`]).
+    pub spins: Vec<u32>,
     /// Every function as values, or why not ([`Game::settle`] makes them).
     pub values: BTreeMap<u32, Result<Fun, String>>,
     /// How many arguments a call through this field or global passes.
@@ -284,6 +286,7 @@ impl Game {
             divides: BTreeMap::new(),
             bits: BTreeMap::new(),
             reach: BTreeMap::new(),
+            spins: ctx.spin_list().to_vec(),
             values: BTreeMap::new(),
             slots: BTreeMap::new(),
             signed: BTreeSet::new(),
@@ -293,6 +296,9 @@ impl Game {
             stops: BTreeSet::new(),
             wrong,
         };
+        if let Some(at) = crate::waits::no_loop(&g) {
+            return Err(format!("spins.toml: no branch goes back at {at:#010x}"));
+        }
         g.decompilation(&decomp);
         let twice = g.facts.one_name_each(g.map.types.keys().cloned());
         g.wrong.extend(twice);

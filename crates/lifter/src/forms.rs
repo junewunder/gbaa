@@ -7,6 +7,7 @@ use crate::game::Game;
 use crate::left::{callees, left};
 use crate::mem::Mem;
 use crate::value::{Bin, Fun, Op, To, V};
+use crate::waits;
 use codegen::func::Func;
 use codegen::saves::Summary;
 use rayon::prelude::*;
@@ -22,7 +23,7 @@ pub struct Form {
     pub stays: Option<Why>,
     /// What the check didn't see of one that is taken. Should a build with it
     /// go wrong, these are the first to look at.
-    pub unseen: Vec<&'static str>,
+    pub unseen: Vec<String>,
 }
 
 /// What is known of a game from elsewhere.
@@ -86,10 +87,11 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
         };
         let mut form = form(g, *k, s, why);
         if form.stays.is_none() && left.passed.contains(k) {
-            form.unseen.push("leaves a register that is passed on");
+            form.unseen
+                .push("leaves a register that is passed on".into());
         }
         if form.stays.is_none() && told.text.is_none() {
-            form.unseen.push("nobody ran its text");
+            form.unseen.push("nobody ran its text".into());
         }
         form
     };
@@ -313,11 +315,16 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
         (!v.ends, "never comes back"),
         (void, "a caller reads r0 of one said to return nothing"),
     ];
+    let endless = g.values[&k].as_ref().map_or(vec![], waits::endless);
+    let endless = (endless.iter())
+        .map(|at| format!("loops at {at:#010x} on what only time changes, with no wait"));
     Form {
         k,
         stays: None,
         unseen: (unseen.iter().filter(|x| x.0).map(|x| x.1))
             .chain(assumed.unwrap_or_default())
+            .map(String::from)
+            .chain(endless)
             .collect(),
     }
 }

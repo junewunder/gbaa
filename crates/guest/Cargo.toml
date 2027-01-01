@@ -4,5 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+# What nobody sets in a function's locals is JUNK, for a check that it never
+# shows (`gbaa-play compare-lift --replay`). Goes with the bridge.
+fill = []
+
 [dependencies]
 guest-macros = { path = "../guest-macros" }
