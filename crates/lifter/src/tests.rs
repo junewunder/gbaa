@@ -1173,6 +1173,31 @@ type = { is = "u16 [8]", by = "person" }
     }
 }
 
+/// Whether something is so is 0 or 1, which as an index shows no alignment.
+#[test]
+fn a_truth_value_is_no_multiple() {
+    let facts = r#"
+[global.0x03000010]
+name = { is = "colors", by = "person" }
+type = { is = "u16 [8]", by = "person" }
+"#;
+    let t = read(
+        &[
+            0x1a40, // subs r0, r0, r1
+            0x4241, // negs r1, r0
+            0x4148, // adcs r0, r1: whether it was 0
+            0x0040, // lsls r0, r0, #1
+            0x4901, // ldr r1, =0x03000010
+            0x5808, // ldr r0, [r1, r0]
+            0x4770, // bx lr
+            0x46c0, //
+        ],
+        &[0x0300_0010],
+        facts,
+    );
+    assert!(t.contains(".load(g)") && !t.contains("g["), "{t}");
+}
+
 /// Nor is a result in r3, which only code written by hand has, one that a
 /// function in the new form gives.
 #[test]
@@ -1241,6 +1266,119 @@ fn registers_are_followed_all_the_way() {
         0xb500, 0xf000, 0xf802, 0xbc01, 0x4700, // mid: push {lr}; bl reads; pop {r0}; bx r0
         0x4801, 0x4661, 0x6001, 0x4770, // reads: ldr r0, [pc, #4]; mov r1, r12; str r1, [r0]
     ]);
+}
+
+/// Which functions of a program stay, from the first on.
+fn staying(code: &[u16], data: &[u32], facts: &str) -> Vec<bool> {
+    let g = game(code, data, facts);
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    let all = crate::forms::forms(&g, &ks, 20, &Default::default());
+    all.iter().map(|f| f.stays.is_some()).collect()
+}
+
+/// What reads a register that a call left stays, as does who left it, also
+/// where it is so on one path only, or only passed on.
+#[test]
+fn what_reads_a_register_a_call_left_stays() {
+    let one_path = [
+        0xb510, // push {r4, lr}
+        0x1c0c, // adds r4, r1, #0
+        0x2305, // movs r3, #5
+        0x2800, // cmp r0, #0
+        0xd001, // beq over
+        0xf000, 0xf803, // bl sets
+        0x6023, // over: str r3, [r4]
+        0xbd10, // pop {r4, pc}
+        0x46c0, // nop
+        0x680b, // sets: ldr r3, [r1]
+        0x4770, // bx lr
+    ];
+    assert_eq!(staying(&one_path, &[], ""), [true, true]);
+    let passed = [
+        0xb500, // push {lr}
+        0xf000, 0xf803, // bl sets
+        0xf000, 0xf804, // bl uses
+        0xbd00, // pop {pc}
+        0x680b, // sets: ldr r3, [r1]
+        0x4770, // bx lr
+        0x46c0, // nop
+        0x6003, // uses: str r3, [r0]
+        0x4770, // bx lr
+    ];
+    assert_eq!(staying(&passed, &[], "")[..2], [true, true]);
+    // Past one that leaves it alone.
+    let past = [
+        0xb500, // push {lr}
+        0xf000, 0xf805, // bl sets
+        0xf000, 0xf805, // bl other
+        0x1c18, // adds r0, r3, #0
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x680b, // sets: ldr r3, [r1]
+        0x4770, // bx lr
+        0x3001, // other: adds r0, #1
+        0x4770, // bx lr
+    ];
+    assert_eq!(staying(&past, &[], "")[..2], [true, true]);
+    // By a stub, to an address the code has.
+    let stub = [
+        0xb510, // push {r4, lr}
+        0x4c03, // ldr r4, =sets
+        0xf000, 0xf806, // bl stub
+        0x1c18, // adds r0, r3, #0
+        0xbc10, // pop {r4}
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x00ed, 0x0800, // sets
+        0x4720, // stub: bx r4
+        0x46c0, 0x46c0, 0x46c0, // nop
+        0x680b, // sets: ldr r3, [r1]
+        0x4770, // bx lr
+        0xb500, // push {lr}
+        0xf7ff, 0xfffb, // bl sets
+        0xbd00, // pop {pc}
+    ];
+    assert_eq!(staying(&stub, &[], "")[..2], [true, true]);
+}
+
+/// One that is passed on where the one before used it for itself is junk in
+/// C too: a prototype that is too wide, an argument left out.
+#[test]
+fn scratch_passed_on_is_no_result() {
+    let code = [
+        0xb500, // push {lr}
+        0xf000, 0xf803, // bl first
+        0xf000, 0xf804, // bl uses
+        0xbd00, // pop {pc}
+        0x2305, // first: movs r3, #5
+        0x600b, // str r3, [r1]
+        0x4770, // bx lr
+        0x6003, // uses: str r3, [r0]
+        0x4770, // bx lr
+    ];
+    assert!(!staying(&code, &[], "")[1]);
+}
+
+/// Today's form borrows a caller's local, which one made here has no way to
+/// lend: who calls a function that stays and is given one stays too.
+#[test]
+fn who_lends_a_local_to_one_that_stays_stays() {
+    let call = |arg: u16| {
+        let code = [
+            0xb500, // push {lr}
+            0xb081, // sub sp, #4
+            arg, 0xf000, 0xf803, // bl next
+            0xb001, // add sp, #4
+            0xbc02, // pop {r1}
+            0x4708, // bx r1
+            0x2103, // next: movs r1, #3
+            0xdf06, // swi 6
+            0x4770, // bx lr
+        ];
+        staying(&code, &[], "")
+    };
+    assert_eq!(call(0x2005), [false, true]); // movs r0, #5
+    assert_eq!(call(0x4668), [true, true]); // mov r0, sp
 }
 
 /// What an unconverted one calls for its result alone is taken.
