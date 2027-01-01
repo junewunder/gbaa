@@ -859,3 +859,61 @@ fn a_jump_to_ram_is_a_call() {
     assert!(calls, "{}", f.text(&|_| None));
     agrees(&g, &f);
 }
+
+/// `a[i - 1]` is in `a`, though what is indexed starts before it.
+#[test]
+fn an_address_before_an_array_is_in_it() {
+    // f(i): push {lr}; sub sp, #8; r1 = sp; r2 = 0; strb r2, [r1, #4]; ..
+    // the bytes at sp+4 set by g(&sp[4]); r0 = sp + 3 + i; ldrb r0, [r0]
+    let mut f = code(&[0xb510, 0xb082, 0x1c04, 0xa801]);
+    f.push(Bl(2));
+    f.extend(code(&[
+        // r0 = sp; add r0, #3; add r0, r4; ldrb r0, [r0]
+        0x4668, 0x3003, 0x1900, 0x7800, // add sp, #8; pop {r4}; pop {r1}; bx r1
+        0xb002, 0xbc10, 0xbc02, 0x4708,
+    ]));
+    // g: r1 = 7; str r1, [r0]; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x2107, 0x6001, 0x4770])]);
+    let f = values(&g, k[1]);
+    let objs: Vec<(i32, u32)> = f.objs.iter().map(|o| (o.off, o.size)).collect();
+    assert_eq!(objs, [(-12, 4)], "{}", f.text(&|_| None));
+    agrees(&g, &f);
+}
+
+/// An argument that only an end the first round can't come to gives back is
+/// none.
+#[test]
+fn what_no_path_reads_is_no_argument() {
+    // f(a, b): push {lr}; r3 = 0; l: cmp r3, #2; bhi out; r1 = [r0];
+    // r3 += 1; b l; out: r0 = r1; pop {r1}; bx r1
+    let (g, k) = cartridge(&[
+        main(),
+        code(&[
+            0xb500, 0x2300, 0x2b02, 0xd802, 0x6801, 0x3301, 0xe7fa, 0x1c08, 0xbc02, 0x4708,
+        ]),
+    ]);
+    let f = values(&g, k[1]);
+    assert!(
+        f.sig.params.len() < 2 || !f.sig.params[1].read(),
+        "{}",
+        f.text(&|_| None)
+    );
+    agrees(&g, &f);
+}
+
+/// How far into its argument a function can get, and when nothing says.
+#[test]
+fn what_a_callee_can_get_at() {
+    let (g, k) = cartridge(&[
+        main(),
+        // ldr r1, [r0, #8]; str r1, [r0]; bx lr
+        code(&[0x6881, 0x6001, 0x4770]),
+        // str r0, [r1]; bx lr: it keeps the address
+        code(&[0x6008, 0x4770]),
+        // add r0, r1; ldrb r0, [r0]; bx lr: anywhere
+        code(&[0x1840, 0x7800, 0x4770]),
+    ]);
+    for (k, far) in [(k[1], Some(12)), (k[2], None), (k[3], None)] {
+        assert_eq!(crate::frame::within(&g, k, 0, 8), far);
+    }
+}

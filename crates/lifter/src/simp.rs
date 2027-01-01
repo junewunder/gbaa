@@ -3,7 +3,7 @@
 //! addresses) and counted by name in [`Fun::fired`].
 
 use crate::game::Game;
-use crate::value::{Bin, Fun, Op, Rel, Term, To, V, W};
+use crate::value::{Bin, Fun, Obj, Op, Rel, Term, To, V, W};
 use std::collections::{BTreeSet, HashMap};
 
 /// Which bits of each value may be set: the least fixed point, so a loop's
@@ -1092,7 +1092,13 @@ impl Rules<'_> {
                     (y, x)
                 };
                 let Op::Sp(o) = f.ops[s] else { unreachable!() };
-                let s = f.add(Op::Sp(o + c as i32));
+                let c = c as i32;
+                // Not out of the local it is in, once those are known.
+                let hit = |b: &Obj, o| (b.off..b.off + b.size as i32).contains(&o);
+                if f.objs.iter().any(|b| hit(b, o) && !hit(b, o + c)) {
+                    return None;
+                }
+                let s = f.add(Op::Sp(o + c));
                 return Some(("stack address", Op::Bin(Add, s, i)));
             }
             // (x + c) + y: constants outside, so an address ends in them.

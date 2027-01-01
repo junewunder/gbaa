@@ -408,7 +408,7 @@ impl Fun {
     pub fn clean(&mut self) {
         loop {
             self.resolve();
-            let mut changed = self.unreachable() | self.nothings();
+            let mut changed = self.unreachable() | self.nothings() | self.never();
             for b in 0..self.blocks.len() {
                 if self.blocks[b].dead {
                     continue;
@@ -484,6 +484,92 @@ impl Fun {
             b.phis.retain(|p| !all.contains(p));
         }
         !all.is_empty()
+    }
+
+    /// What a loop's variable came with, where only the way out reads it and
+    /// the first time round doesn't leave: a register as the caller had it,
+    /// for a variable the loop always sets.
+    fn never(&mut self) -> bool {
+        let mut gone = vec![];
+        for b in self.live_blocks() {
+            let Term::Br(c, x, y) = self.blocks[b].term else {
+                continue;
+            };
+            let came = |v: V| matches!(self.ops[v], Op::Param(_) | Op::Entry(_));
+            let args = |p: V| match &self.ops[p] {
+                Op::Phi(a) => &a[..],
+                _ => &[],
+            };
+            for &p in &self.blocks[b].phis {
+                for &(from, _) in args(p).iter().filter(|a| came(a.1)) {
+                    let first = |v: V| {
+                        let v = match self.blocks[b].phis.contains(&v) {
+                            true => args(v).iter().find(|a| a.0 == from)?.1,
+                            false => v,
+                        };
+                        self.konst(v)
+                    };
+                    let Op::Rel(o, l, r) = self.ops[c] else {
+                        continue;
+                    };
+                    let (Some(l), Some(r)) = (first(l), first(r)) else {
+                        continue;
+                    };
+                    let not = if crate::simp::eval_rel(o, l, r) { y } else { x };
+                    if x != y && self.only_past(p, b, not) {
+                        gone.push((p, from));
+                    }
+                }
+            }
+        }
+        for &(p, from) in &gone {
+            let u = self.add(Op::Undef("nothing the function ever reads"));
+            if let Op::Phi(a) = &mut self.ops[p] {
+                for a in a.iter_mut().filter(|a| a.0 == from) {
+                    a.1 = u;
+                }
+            }
+        }
+        !gone.is_empty()
+    }
+
+    /// Whether `v` is read only past the edge from `b` to `to`.
+    fn only_past(&self, v: V, b: usize, to: usize) -> bool {
+        let mut seen = vec![false; self.blocks.len()];
+        let mut work = vec![0];
+        while let Some(n) = work.pop() {
+            if !std::mem::replace(&mut seen[n], true) {
+                let out = self.blocks[n].term.succs();
+                work.extend(out.into_iter().filter(|&s| (n, s) != (b, to)));
+            }
+        }
+        // What is made of it may be read where it is made or anywhere after.
+        let live = self.live();
+        let mut of = BTreeSet::from([v]);
+        loop {
+            let n = of.len();
+            for u in (0..self.ops.len()).filter(|&u| live[u]) {
+                let pure = !self.ops[u].is_effect() && !matches!(self.ops[u], Op::Phi(_));
+                if pure && self.ops[u].uses().iter().any(|x| of.contains(x)) {
+                    of.insert(u);
+                }
+            }
+            if of.len() == n {
+                break;
+            }
+        }
+        self.live_blocks().all(|n| {
+            let bl = &self.blocks[n];
+            let joins = bl.phis.iter().all(|&p| match &self.ops[p] {
+                Op::Phi(a) => a
+                    .iter()
+                    .all(|a| !of.contains(&a.1) || !seen[a.0] || (a.0, n) == (b, to)),
+                _ => true,
+            });
+            let effs = bl.effs.iter().filter(|&&e| live[e]);
+            let reads = effs.flat_map(|&e| self.ops[e].uses());
+            joins && (!seen[n] || !reads.chain(bl.term.uses()).any(|x| of.contains(&x)))
+        })
     }
 
     fn unreachable(&mut self) -> bool {

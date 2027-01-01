@@ -487,6 +487,16 @@ impl Checker<'_> {
         let Some(c) = self.callee(call.to) else {
             return false;
         };
+        let lent = crate::frame::lent(self.w, self.f);
+        if lent.is_some_and(|l| {
+            !call
+                .arm
+                .lost
+                .iter()
+                .any(|o| l.iter().any(|l| reaches(l, *o)))
+        }) {
+            return true;
+        }
         let loads = mem.loads.take();
         let from = mem.undo.len();
         let lost = call.arm.lost.iter();
@@ -665,4 +675,9 @@ fn access(cpu: &Cpu, raw: u32) -> Option<Access> {
         }),
         _ => None,
     }
+}
+
+/// Whether `l` has some of the word at `o`.
+fn reaches(l: &std::ops::Range<i32>, o: i32) -> bool {
+    l.start < o + 4 && o < l.end
 }
