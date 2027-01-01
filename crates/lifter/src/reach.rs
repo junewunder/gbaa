@@ -129,17 +129,18 @@ pub fn hands(g: &Game, c: &Callee) -> bool {
     !matches!(c, Callee::Fn(k) if g.quiet.contains(k))
 }
 
-/// The locals whose address goes somewhere.
-pub fn lent(body: &[S]) -> BTreeSet<usize> {
-    let mut out = BTreeSet::new();
+/// Which of a function's `n` locals are on the game's stack: all of them if
+/// the address of one goes somewhere. Whoever has it may reach the next.
+pub fn lent(body: &[S], n: usize) -> BTreeSet<usize> {
+    let mut any = false;
     walk_all(body, &mut |x| {
-        if let K::Addr(p) = &x.k
-            && let Root::Local(i) = p.root
-        {
-            out.insert(i);
-        }
+        any |= matches!(&x.k, K::Addr(p) if matches!(p.root, Root::Local(_)));
     });
-    out
+    if any {
+        (0..n).collect()
+    } else {
+        BTreeSet::new()
+    }
 }
 
 /// The functions in which time can pass: in a loop that waits, through a
@@ -157,6 +158,7 @@ fn stops(g: &Game) -> BTreeSet<u32> {
                 Op::Call(To::Fn(c), _) if g.division(*c).is_some() => {}
                 Op::Call(To::Fn(c), _) => of.entry(*c).or_default().push(k),
                 Op::Call(To::Ptr(_) | To::Wait(..), _) => todo.push(k),
+                Op::Call(To::Swi(n), _) if takes_time(*n) => todo.push(k),
                 _ => {}
             }
         }
@@ -175,14 +177,30 @@ pub fn may_stop(g: &Game, c: &Callee) -> bool {
     match c {
         Callee::Fn(k) => g.stops.contains(k) || !g.values.contains_key(k),
         Callee::Ptr(_) | Callee::Wait(..) => true,
-        Callee::Bios(_) => false,
+        Callee::Bios(n) => takes_time(*n),
     }
+}
+
+/// Whether time passes in a BIOS function, or the program starts again:
+/// resets, waits, copies and what unpacks.
+pub fn takes_time(n: u8) -> bool {
+    matches!(n, 0 | 2..=5 | 0xb | 0xc | 0x11 | 0x12)
 }
 
 /// Finds who is handed the console and who may not come back.
 pub fn faces(g: &mut Game) {
     g.stops = stops(g);
     quiet(g);
+}
+
+/// Hands the console to `ks`, which are made elsewhere, and to all who call
+/// them.
+pub fn hand(g: &mut Game, ks: &[u32]) {
+    let had = g.quiet.len();
+    g.quiet.retain(|k| !ks.contains(k));
+    if g.quiet.len() < had {
+        only_quiet(g);
+    }
 }
 
 /// The functions that have nothing to do with the console, nor call one
@@ -215,6 +233,11 @@ fn quiet(g: &mut Game) {
         .filter(|(_, f)| f.as_ref().is_ok_and(may))
         .map(|(&k, _)| k)
         .collect();
+    only_quiet(g);
+}
+
+/// Takes out those that call one that isn't quiet.
+fn only_quiet(g: &mut Game) {
     loop {
         let gone: Vec<u32> = (g.quiet.par_iter().copied())
             .filter(|&k| crate::lift::lift(g, k).map_or(true, |l| l.tree.takes(g)))

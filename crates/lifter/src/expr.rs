@@ -60,7 +60,7 @@ fn op(o: Bin, a: X, b: X, t: T) -> X {
 }
 
 /// The low bits of a sum, a product, .. are those of its operands' low bits.
-fn ring(o: Bin) -> bool {
+pub(crate) fn ring(o: Bin) -> bool {
     matches!(
         o,
         Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor

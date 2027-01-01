@@ -13,7 +13,8 @@ mod printed;
 /// A console with one device: a word at 0x04000000 that counts its loads.
 mod console {
     use super::printed::{f_0800013e, functions};
-    use guest::RAM;
+    use guest::{RAM, Ram};
+    use std::cell::Cell;
 
     #[derive(Debug)]
     pub struct Exit;
@@ -41,11 +42,11 @@ mod console {
         fn rom() -> &'static [u8] {
             &ROM.0
         }
-        fn ram(&self) -> &[u8; RAM] {
+        fn ram(&self) -> &Ram {
             // SAFETY: as many bytes.
             unsafe { &*self.ram.as_ptr().cast() }
         }
-        fn ram_mut(&mut self) -> &mut [u8; RAM] {
+        fn ram_mut(&mut self) -> &mut Ram {
             // SAFETY: as above.
             unsafe { &mut *self.ram.as_mut_ptr().cast() }
         }
@@ -60,8 +61,10 @@ mod console {
                 self.device += 1;
                 return self.device;
             }
-            let at = (a - 0x0800_0000) as usize;
-            (0..n as usize).fold(0, |x, i| x | (ROM.0[at + i] as u32) << (8 * i))
+            // As the CPU has it: off a multiple of 4, a word comes turned.
+            let at = ((a & !(n - 1)) - 0x0800_0000) as usize;
+            let x = (0..n as usize).fold(0, |x, i| x | (ROM.0[at + i] as u32) << (8 * i));
+            x.rotate_right(8 * (a & (n - 1)))
         }
         fn store(&mut self, a: u32, _: u32, x: u32) {
             assert_eq!(a, 0x0400_0000);
@@ -82,12 +85,22 @@ mod console {
         }
     }
 
+    thread_local!(static RAM_AT: Cell<usize> = const { Cell::new(0) });
+    #[unsafe(no_mangle)]
+    fn gbaa_in_one(a: *const u8, b: *const u8, bytes: usize) -> bool {
+        let ram = RAM_AT.get();
+        let all = ram..ram + RAM + 1;
+        all.contains(&a.addr()) && all.contains(&b.addr()) && all.contains(&(b.addr() + bytes))
+    }
+
     pub fn new() -> Game {
-        Game {
+        let g = Game {
             ram: vec![0; RAM / 4],
             sp: 0x0300_7f00,
             device: 0,
-        }
+        };
+        RAM_AT.set(g.ram.as_ptr().addr());
+        g
     }
 
     pub fn call(f: u32, a: &[u32], g: &mut Game) -> Result<u32, Exit> {
@@ -122,6 +135,21 @@ fn words() {
     assert_eq!((rem(7, -2), rem(7u32, 0), rem(i32::MIN, -1)), (1, 0, 0));
 }
 
+/// An index goes past a table's end as far as the memory it is in does.
+#[test]
+fn past_a_table() {
+    let p = Ptr::<Arr<u16, 2>>::at(0x0200_0100);
+    let mut g = console::new();
+    g[p.cast::<u16>().add(-3)] = 7;
+    g[p][5] = 9;
+    assert_eq!((g[p][-3], g[p.cast::<u16>().add(5)]), (7, 9));
+    assert_eq!(ptr!(p[-3]).addr(), 0x0200_00fa);
+    for wild in [0x10_0000, -0x81] {
+        let all = std::panic::AssertUnwindSafe(&g);
+        assert!(std::panic::catch_unwind(|| all[p][wild]).is_err());
+    }
+}
+
 /// Where the parts of a struct are, and what is anywhere.
 #[test]
 fn addresses() {
@@ -139,6 +167,16 @@ fn addresses() {
     let device = Ptr::<u16>::at(0x0400_0000);
     device.store(7, &mut g);
     assert_eq!((device.load(&mut g), device.load(&mut g)), (8, 9));
+}
+
+/// Four bytes are where they are, a word off a multiple of 4 is as the CPU
+/// has it.
+#[test]
+fn bytes_are_no_word() {
+    let mut g = console::new();
+    let at = Ptr::<Arr<u8, 4>>::at(0x0800_01b3);
+    assert_eq!(at.load(&mut g), Arr([0, 0, 0, 20]));
+    assert_eq!(at.cast::<u32>().load(&mut g), 10 << 24);
 }
 
 /// Fields over one another, and bits of a unit.
@@ -165,9 +203,6 @@ fn shared_bytes() {
     assert_eq!((bits(0xabcdu16, 4, 8), bits(!0u32, 0, 32)), (0xbc, !0));
     assert_eq!(with_bits(0xffffu16, 4, 3, 0x1au32), 0xffaf);
     assert_eq!(with_bits(0u8, 7, 1, true), 0x80);
-    // Past the end of a table, as C's code goes.
-    let t = [Arr([1u16, 2]), Arr([3, 4])];
-    assert_eq!((t[0][3u8], t[1][-1]), (4, 2));
 }
 
 /// The compiled print run from its start: what the ARM code's comments say

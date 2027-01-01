@@ -28,10 +28,8 @@ pub use guest_macros::stack;
 pub trait Console: Sized {
     /// The cartridge, from a multiple of 4.
     fn rom() -> &'static [u8];
-    /// Work RAM: the 256 KB at 0x02000000, then the 32 KB at 0x03000000,
-    /// from a multiple of 4.
-    fn ram(&self) -> &[u8; RAM];
-    fn ram_mut(&mut self) -> &mut [u8; RAM];
+    fn ram(&self) -> &Ram;
+    fn ram_mut(&mut self) -> &mut Ram;
     /// What is at `a`, outside work RAM, to read `n` bytes of: a program
     /// reads a struct in the cartridge, or through a null pointer.
     fn far(&self, a: u32, n: usize) -> *const u8;
@@ -60,6 +58,10 @@ pub trait Console: Sized {
 }
 const EWRAM: usize = 0x4_0000;
 pub const RAM: usize = EWRAM + 0x8000;
+
+/// Work RAM: the 256 KB at 0x02000000, then the 32 KB at 0x03000000.
+#[repr(C, align(4))]
+pub struct Ram(pub [u8; RAM]);
 
 /// Where `a` is in [`Console::ram`], if all of a `T` can be there.
 fn in_ram<T>(a: u32) -> Option<usize> {
@@ -118,10 +120,12 @@ impl<T> Ptr<T> {
     }
     /// This and something laid out as what is here: see [`ptr!`].
     pub fn part(self) -> (Ptr<T>, &'static T) {
-        const { assert!(size_of::<T>() <= size_of_val(&SOME)) };
+        const { assert!(size_of::<T>() <= EWRAM) };
         // SAFETY: what is printed is integers and structs of them, for which
         // zeros are a value. Only the distance from it is looked at.
-        (self, unsafe { &*(&raw const SOME).cast::<T>() })
+        (self, unsafe {
+            &*SOME.as_ptr().add(SOME.len() / 2).cast::<T>()
+        })
     }
     /// The pointer as far from this one as `part` is from `some`.
     pub fn at_part<U>(self, some: &T, part: *const U) -> Ptr<U> {
@@ -129,7 +133,8 @@ impl<T> Ptr<T> {
         Ptr::at(self.0.wrapping_add(off as u32))
     }
 }
-static SOME: [u64; EWRAM / 8] = [0; EWRAM / 8];
+/// As much in front of its middle as after it: an index may be negative.
+static SOME: [u64; 2 * EWRAM / 8] = [0; 2 * EWRAM / 8];
 
 impl<T: Copy> Ptr<T> {
     /// What is there, wherever that is.
@@ -137,11 +142,12 @@ impl<T: Copy> Ptr<T> {
     pub fn load(self, g: &mut impl Console) -> T {
         if let Some(o) = in_ram::<T>(self.0) {
             // SAFETY: `in_ram`, and any bytes are a printed type's.
-            return unsafe { *g.ram().as_ptr().add(o).cast::<T>() };
+            return unsafe { *g.ram().0.as_ptr().add(o).cast::<T>() };
         }
         const { assert!(cfg!(target_endian = "little")) };
         match size_of::<T>() {
-            n @ (1 | 2 | 4) => {
+            // Anything else than a number is its bytes.
+            n @ (1 | 2 | 4) if n == align_of::<T>() || self.0.is_multiple_of(n as u32) => {
                 let x = g.load(self.0, n as u32);
                 // SAFETY: as above, of its low bytes.
                 unsafe { *(&raw const x).cast::<T>() }
@@ -153,14 +159,19 @@ impl<T: Copy> Ptr<T> {
     pub fn store(self, x: T, g: &mut impl Console) {
         if let Some(o) = in_ram::<T>(self.0) {
             // SAFETY: as in `load`.
-            unsafe { *g.ram_mut().as_mut_ptr().add(o).cast::<T>() = x };
+            unsafe { *g.ram_mut().0.as_mut_ptr().add(o).cast::<T>() = x };
             return;
         }
         const { assert!(size_of::<T>() <= 4) };
         let mut w = 0u32;
         // SAFETY: as in `load`.
         unsafe { *(&raw mut w).cast::<T>() = x };
-        g.store(self.0, size_of::<T>() as u32, w);
+        let n = size_of::<T>();
+        if n != align_of::<T>() && !self.0.is_multiple_of(n as u32) {
+            // SAFETY: as in `load`.
+            return unsafe { g.far_mut(self.0, n).cast::<T>().write_unaligned(x) };
+        }
+        g.store(self.0, n as u32, w);
     }
 }
 
@@ -169,7 +180,7 @@ impl<T: Copy> Ptr<T> {
 pub fn index<T, G: Console>(g: &G, p: Ptr<T>) -> *const T {
     match in_ram::<T>(p.0) {
         // SAFETY: `in_ram`.
-        Some(o) => unsafe { g.ram().as_ptr().add(o).cast() },
+        Some(o) => unsafe { g.ram().0.as_ptr().add(o).cast() },
         None => g.far(p.0, size_of::<T>()).cast(),
     }
 }
@@ -177,7 +188,7 @@ pub fn index<T, G: Console>(g: &G, p: Ptr<T>) -> *const T {
 pub fn index_mut<T, G: Console>(g: &mut G, p: Ptr<T>) -> *mut T {
     match in_ram::<T>(p.0) {
         // SAFETY: `in_ram`.
-        Some(o) => unsafe { g.ram_mut().as_mut_ptr().add(o).cast() },
+        Some(o) => unsafe { g.ram_mut().0.as_mut_ptr().add(o).cast() },
         None => g.far_mut(p.0, size_of::<T>()).cast(),
     }
 }
@@ -335,21 +346,53 @@ impl<T, const N: usize> Ptr<Arr<T, N>> {
 }
 impl<T, const N: usize, I: Int> Index<I> for Arr<T, N> {
     type Output = T;
+    #[inline]
     fn index(&self, i: I) -> &T {
-        // SAFETY: C's tables say how long they are only now and then, and
-        // its code goes past the end of those that do.
-        unsafe { &*element(self.0.as_ptr(), i) }
+        let n = i.word() as usize;
+        match self.0.get(n) {
+            Some(x) => x,
+            // SAFETY: as `past` says.
+            None => unsafe { &*past(self.0.as_ptr(), n) },
+        }
     }
 }
 impl<T, const N: usize, I: Int> IndexMut<I> for Arr<T, N> {
+    #[inline]
     fn index_mut(&mut self, i: I) -> &mut T {
-        // SAFETY: as above.
-        unsafe { &mut *element(self.0.as_ptr(), i).cast_mut() }
+        let n = i.word() as usize;
+        let first = self.0.as_mut_ptr();
+        match n < N {
+            // SAFETY: it is one of them, or as `past` says.
+            true => unsafe { &mut *first.add(n) },
+            false => unsafe { &mut *past(first, n).cast_mut() },
+        }
     }
 }
 
-fn element<T>(first: *const T, i: impl Int) -> *const T {
-    first.wrapping_offset(i.word() as i32 as isize)
+unsafe extern "Rust" {
+    /// Whether the `bytes` at both addresses are in one and the same of the
+    /// memories that [`Console`] gives of this thread's console. The
+    /// console's maker has it.
+    #[link_name = "gbaa_in_one"]
+    safe fn in_one(a: *const u8, b: *const u8, bytes: usize) -> bool;
+}
+
+/// What is `i` elements from a table's first, and not in the table: C says
+/// how long its tables are only now and then, and its code goes past the end
+/// of those that do. It is in the memory the table is in, or this panics.
+/// Where only an address is asked for that memory is [`SOME`].
+#[cold]
+#[inline(never)]
+fn past<T>(first: *const T, i: usize) -> *const T {
+    let at = first.wrapping_offset(i as u32 as i32 as isize);
+    let some = SOME.as_ptr_range();
+    let has = |p: *const T| some.contains(&p.cast()) && p.wrapping_add(1).cast() <= some.end;
+    assert!(
+        has(first) && has(at) || in_one(first.cast(), at.cast(), size_of::<T>()),
+        "element {} of a table is outside the memory the table is in",
+        i as u32 as i32
+    );
+    at
 }
 
 /// An integer, as the register that holds it.

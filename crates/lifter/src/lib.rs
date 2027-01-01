@@ -51,6 +51,7 @@
 pub mod arm;
 pub mod astray;
 pub mod book;
+pub mod bridge;
 pub mod build;
 pub mod check;
 pub mod consts;
