@@ -207,7 +207,7 @@ pub enum Junk {
     Drawn,
     /// Every bit of that the other way.
     Turned,
-    /// What a variable of ours has that nothing set.
+    /// In a register, what a variable of ours has that nothing set.
     Ours,
 }
 
@@ -247,13 +247,23 @@ pub struct Input {
 }
 
 impl Input {
-    /// The next word that nothing has set.
+    /// The next word for a register that nothing has set.
     pub fn unset(&self, r: &mut Rng) -> u32 {
+        match self.junk_is {
+            Junk::Ours => {
+                r.word();
+                JUNK
+            }
+            _ => self.unset_stack(r),
+        }
+    }
+
+    /// The next one for the stack, where ours has what the code has.
+    pub fn unset_stack(&self, r: &mut Rng) -> u32 {
         let x = r.word();
         match self.junk_is {
-            Junk::Drawn => x,
             Junk::Turned => !x,
-            Junk::Ours => JUNK,
+            Junk::Drawn | Junk::Ours => x,
         }
     }
 }

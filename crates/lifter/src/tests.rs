@@ -2582,7 +2582,7 @@ fn a_variable_not_set_on_some_way_is_told() {
     let set = [&base[..], &[0x2800, 0xd000, 0x600c]].concat();
     for (then, out) in [(kept, true), (found, true), (set, false)] {
         let g = game(&code(&then), &[], "");
-        let said = all(&g, &[AT | 1], Level::Tree, 40, &Mem::new(g.rom));
+        let said = all(&g, &[AT | 1], Level::Tree, 40);
         let Said::AgreesIf(v) = &said[0].1 else {
             panic!("{said:?}");
         };

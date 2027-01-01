@@ -475,7 +475,7 @@ impl<'a> Checker<'a> {
         mem.salt = i.seed as u32;
         let mut r = Rng(i.junk);
         for k in 1..=self.arm.deep.div_ceil(4) {
-            mem.store(W::W, self.sp() - 4 * k, i.unset(&mut r));
+            mem.store(W::W, self.sp() - 4 * k, i.unset_stack(&mut r));
         }
         for &(a, w, v) in &i.pokes {
             mem.store(w, a, v);
