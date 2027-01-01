@@ -20,8 +20,9 @@ done
 # A lift with holes fails, and is there to read.
 lifted=0
 "$bin/gbaa-lift" "$rom" "$out" "${flags[@]}" --replace "$out/game/standins.toml" || lifted=$?
-# Their crate and ours, each other's.
+# Their crate and ours, each other's, and each its own workspace: cargo builds
+# neither where one in the other's folder is not excluded.
 cp "$out/game/bridge.rs" "$out/src/bridge.rs"
 echo "mod bridge;" >>"$out/src/main.rs"
-sed -i 's|^\[dependencies\]$|&\ngame = { path = "game" }|; s|^\[features\]$|&\nfill = ["game/fill"]|' "$out/Cargo.toml"
+sed -i 's|^\[workspace\]$|&\nexclude = ["game"]|; s|^\[dependencies\]$|&\ngame = { path = "game" }|; s|^\[features\]$|&\nfill = ["game/fill"]|' "$out/Cargo.toml"
 exit $lifted

@@ -2423,3 +2423,51 @@ fn a_loop_with_two_ways_round_keeps_what_it_has() {
     crate::lift::values(&g, AT | 1).unwrap();
     assert_eq!(lift(&g, AT | 1).err().unwrap(), "a loop with two ways in");
 }
+
+/// What `scripts/lift` makes of their crate and ours is one that cargo builds
+/// where it lies. The two programs are made-up ones that copy what is there.
+#[test]
+fn a_lift_with_our_crate_in_it_is_one_cargo_builds() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = std::env::temp_dir().join(format!("gbaa-lift-test-{}", std::process::id()));
+    let ours = bridge(
+        &mut game(&[0x1840, 0x4770], &[], ""),
+        &[AT | 1],
+        &repo.join("crates/guest"),
+    );
+    ours.unwrap().write(&dir.join("ours")).unwrap();
+    let put = |at: &str, text: &str| {
+        let at = dir.join(at);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    put("theirs/src/main.rs", "fn main() {}\n");
+    let theirs = "[package]\nname = \"theirs\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+                  [workspace]\n\n[dependencies]\n\n[features]\nguest-pc = []\n";
+    put("theirs/Cargo.toml", theirs);
+    // bridge ROM --forms LIST --out OUT/game, then ROM OUT --replace FILE.
+    let copy = "#!/bin/sh\nhere=$(dirname \"$0\")/../..\n";
+    put(
+        "target/release/gbaa-read",
+        &format!("{copy}mkdir -p \"$6\"; cp -r \"$here\"/ours/. \"$6\"\n"),
+    );
+    put(
+        "target/release/gbaa-lift",
+        &format!("{copy}cp -r \"$here\"/theirs/. \"$2\"\n"),
+    );
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::copy(repo.join("scripts/lift"), dir.join("scripts/lift")).unwrap();
+    let run = |cmd: &str| {
+        let mut sh = Command::new("sh");
+        let out = sh.current_dir(&dir).args(["-c", cmd]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{cmd}: {said}");
+    };
+    run("chmod +x target/release/*; mkdir out; scripts/lift rom out --forms list");
+    for of in ["out", "out/game"] {
+        run(&format!(
+            "cargo metadata --offline --no-deps --format-version 1 --manifest-path {of}/Cargo.toml"
+        ));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
