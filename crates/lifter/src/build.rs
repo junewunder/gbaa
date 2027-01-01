@@ -103,6 +103,21 @@ fn width(w: Width) -> W {
     }
 }
 
+/// What a load does to what it got where the address isn't its width's
+/// multiple is in [`Op::Load`]: `op`, of the instruction that loaded `l`, if it
+/// is that.
+fn turned(f: &Fun, op: &Op, l: V) -> Option<Op> {
+    match *op {
+        Op::Bin(Bin::Ror, a, _) if a == l => Some(Op::Copy(l)),
+        // `ldrsh`'s.
+        Op::Bin(Bin::Sar, a, _) => match f.ops[a] {
+            Op::Bits { v, signed, .. } if signed && v == l => Some(Op::Copy(a)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn shift_bin(k: ShiftType) -> Bin {
     match k {
         ShiftType::Lsl => Bin::Shl,
@@ -278,6 +293,8 @@ impl Builder<'_> {
         let mut b = self.of_key[&gb.key];
         let mut map: Vec<V> = Vec::with_capacity(gb.block.insts.len());
         let mut at = gb.key & !1;
+        // What this instruction loaded, if more than a byte.
+        let mut last = None;
         for (i, inst) in gb.block.insts.iter().enumerate() {
             let m = |v: ir::ValueId| map[v.index()];
             let guard = inst.guard.map(m);
@@ -285,6 +302,7 @@ impl Builder<'_> {
             let op = match inst.op {
                 ir::Op::Insn(a) => {
                     at = a & !1;
+                    last = None;
                     Op::Undef("marker")
                 }
                 ir::Op::Const(c) | ir::Op::Pool(c) => Op::Const(c),
@@ -393,6 +411,7 @@ impl Builder<'_> {
                         return Err("a conditional load (ARM code)".into());
                     }
                     let v = self.eff(b, at, Op::Load(width(w), m(addr)));
+                    last = (width(w) != W::B).then_some(v);
                     // The block may not say where it goes: a write to a
                     // register it writes again is dropped.
                     if let Some(r) = self.loads(at, gb.block.thumb) {
@@ -466,6 +485,7 @@ impl Builder<'_> {
                     return Err("reads or writes the CPU's mode".into());
                 }
             };
+            let op = last.and_then(|l| turned(&self.f, &op, l)).unwrap_or(op);
             let v = self.f.add(op);
             map.push(v);
         }
@@ -559,7 +579,7 @@ impl Builder<'_> {
 }
 
 /// A BIOS call's number, from the code.
-trait Swi {
+pub(crate) trait Swi {
     fn read_swi(&self, at: u32, thumb: bool) -> u8;
 }
 impl Swi for codegen::func::Ctx<'_> {

@@ -8,6 +8,7 @@ use crate::game::Game;
 use crate::mem::Mem;
 use crate::value::{Op, To};
 use codegen::names::sha1_hex;
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
@@ -28,13 +29,16 @@ fn own(g: &Game, k: u32, text: &str) -> String {
     let mut face = |k: u32| {
         let f = k & !1;
         let sig = g.sigs.get(&k);
-        let _ = write!(s, "{k:x} {sig:?} {:?}", g.bits.get(&k));
+        let _ = write!(s, "{k:x} {sig:?} {:?} {}", g.bits.get(&k), g.unread(k));
         let of = |p| (g.facts.said(&p)).map(|t| (t.by, t.is.clone()));
         let n = sig.map_or(0, |s| s.params.len());
         for n in 0..n {
             // A made-up callee fills as much as its pointers point to.
             let size = g.param(k, n).and_then(|t| t.to()).map(|t| g.size(t));
-            let _ = write!(s, "{:?} {size:?}", of(crate::facts::Spot::Param(f, n)));
+            let borne = g.borne.contains(&(k, n));
+            let said = of(crate::facts::Spot::Param(f, n));
+            let devices = g.devices.params.get(&(k, n));
+            let _ = write!(s, "{said:?} {size:?} {borne} {devices:?}");
         }
         let (ret, takes) = (of(crate::facts::Spot::Returns(f)), g.facts.takes(f));
         let _ = write!(s, "{ret:?} {takes:?}");
@@ -54,6 +58,8 @@ fn own(g: &Game, k: u32, text: &str) -> String {
             for (o, t) in g.facts.stack(k & !1) {
                 let _ = write!(s, "stack {o:x} {t:?}");
             }
+            // How far what it lends gets, through any number of calls.
+            let _ = write!(s, "{:?} {:?}", crate::frame::lent(g, f), g.devices.words);
             s + &f.text(&|_| None)
         }
         Err(e) => s + &e,
@@ -68,23 +74,35 @@ fn calls(f: &crate::value::Fun) -> BTreeSet<u32> {
     f.ops.iter().filter_map(to).collect()
 }
 
-/// Puts each function's verdict on top of its page. `dir` keeps them, for
-/// `key`: a ROM and a build of this program.
-pub fn head(g: &Game, b: &mut Book, dir: &Path, key: &str) {
-    use rayon::prelude::*;
+/// What each function's verdict goes by, all of it, in one word: a kept one
+/// is good for the same.
+pub(crate) fn rests(g: &Game, b: &Book) -> BTreeMap<u32, String> {
     let keys: Vec<u32> = g.blocks.keys().copied().collect();
     let own: BTreeMap<u32, String> = (keys.par_iter().zip(&b.pages))
         .map(|(&k, p)| (k, sha1_hex(own(g, k, &p.text).as_bytes())))
         .collect();
-    let whole = |k: &u32| {
-        let mut s = own[k].clone();
-        if let Ok(f) = crate::lift::values(g, *k) {
-            // Whether those it calls are right is in its verdict.
-            s.extend(calls(f).iter().filter_map(|c| own.get(c)).cloned());
+    let givers = crate::check::givers(g, &keys);
+    // Whether those it calls are right is in its verdict, and whether those
+    // are whose arguments it takes for all there are: each goes by those it
+    // calls in turn.
+    let with = |k: &u32, each: &BTreeMap<u32, String>, callers: bool| {
+        let mut who = crate::lift::values(g, *k).map_or(BTreeSet::new(), calls);
+        if callers {
+            who.extend(givers.get(k).into_iter().flatten().map(|c| c.0));
         }
+        let all = std::iter::once(k).chain(&who);
+        let s: String = all.filter_map(|k| each.get(k)).cloned().collect();
         (*k, sha1_hex(s.as_bytes()))
     };
-    let of: BTreeMap<u32, String> = keys.par_iter().map(whole).collect();
+    let one: BTreeMap<u32, String> = (keys.par_iter()).map(|k| with(k, &own, false)).collect();
+    (keys.par_iter()).map(|k| with(k, &one, true)).collect()
+}
+
+/// Puts each function's verdict on top of its page. `dir` keeps them, for
+/// `key`: a ROM and a build of this program.
+pub fn head(g: &Game, b: &mut Book, dir: &Path, key: &str) {
+    let keys: Vec<u32> = g.blocks.keys().copied().collect();
+    let of = rests(g, b);
     let at = dir.join(key);
     let old = std::fs::read_to_string(&at).unwrap_or_default();
     let mut known: BTreeMap<&str, String> = (old.lines())
@@ -142,8 +160,8 @@ mod tests {
         // A global neither mentions: nothing to do.
         let other = "[global.0x03001000]\nname = { is = \"x\", by = \"person\" }";
         assert_eq!(heads(&dir, other), (first, n));
-        // What `get` takes is its caller's business too.
-        let narrow = "[function.0x08000024]\nparam.1.type = { is = \"u8\", by = \"person\" }";
+        // What `get` gives is its caller's business too.
+        let narrow = "[function.0x08000024]\nreturns = { is = \"u8\", by = \"person\" }";
         let (now, more) = heads(&dir, narrow);
         // And its caller's: whether that one is right is in its verdict.
         assert_eq!(more, n + 3);

@@ -18,7 +18,7 @@ pub fn astray(g: &Game) -> Vec<String> {
         }
         if let Spot::Returns(f) = s
             && let Some(k) = key(g, *f)
-            && g.sigs[&k].ret == 0
+            && g.code[&k].ret == 0
             && g.returns(k).is_some_and(|t| !t.is_void())
         {
             out.insert(format!("{s}: the code returns nothing"));

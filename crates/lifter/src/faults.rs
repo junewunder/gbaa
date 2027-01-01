@@ -48,7 +48,7 @@ impl Fault {
     }
 
     /// Where `f` can have it: an operation, or a block.
-    fn places(self, g: &Game, f: &Fun) -> Vec<usize> {
+    pub(crate) fn places(self, g: &Game, f: &Fun) -> Vec<usize> {
         if self == Fault::SideDropped {
             let preds = f.preds();
             let side = |&b: &usize| {

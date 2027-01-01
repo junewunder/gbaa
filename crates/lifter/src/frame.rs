@@ -162,6 +162,66 @@ pub fn reach(w: &Game, f: &Fun) -> Vec<u32> {
     out
 }
 
+/// How far past its argument `n` function `k` can get at all: nowhere else
+/// does the address go, as far as its values show. Nothing if it may.
+pub fn within(w: &Game, k: u32, n: usize, depth: usize) -> Option<u32> {
+    let f = w.values.get(&k)?.as_ref().ok()?;
+    if depth == 0 {
+        return None;
+    }
+    let live = f.live();
+    let mut of: BTreeMap<V, u32> = (0..f.ops.len())
+        .filter(|&v| live[v] && f.ops[v] == Op::Param(n))
+        .map(|v| (v, 0))
+        .collect();
+    let mut work: Vec<V> = of.keys().copied().collect();
+    let mut far = 0;
+    while let Some(v) = work.pop() {
+        let at = of[&v];
+        if f.live_blocks()
+            .any(|b| f.blocks[b].term.uses().contains(&v))
+        {
+            return None;
+        }
+        for u in (0..f.ops.len()).filter(|&u| live[u] && f.ops[u].uses().contains(&v)) {
+            match &f.ops[u] {
+                Op::Load(wd, _) => far = far.max(at + wd.bytes()),
+                Op::Store(wd, _, x) if *x != v => far = far.max(at + wd.bytes()),
+                Op::Bin(Bin::Add, _, c) => {
+                    let c = f.konst(*c).filter(|c| *c < FAR && at < FAR)?;
+                    of.insert(u, at + c);
+                    work.push(u);
+                }
+                Op::Call(To::Fn(k), args) => {
+                    for i in (0..args.len()).filter(|&i| args[i] == v) {
+                        far = far.max(at + within(w, *k, i, depth - 1)?);
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(far)
+}
+
+/// The stretches of its frame that what a function calls can get at, where
+/// they are all known.
+pub fn lent(w: &Game, f: &Fun) -> Option<Vec<std::ops::Range<i32>>> {
+    let mut out = vec![];
+    for (o, e) in escapes(f) {
+        for e in e {
+            let Escape::Arg(To::Fn(k), n) = e else {
+                return None;
+            };
+            out.push(o..o + within(w, k, n, DEEP)? as i32);
+        }
+    }
+    Some(out)
+}
+
+/// How many calls deep [`within`] goes.
+const DEEP: usize = 8;
+
 /// No reach is followed further.
 const FAR: u32 = 0x4000;
 
@@ -192,6 +252,154 @@ fn through(w: &Game, f: &Fun, to: &To, args: &[V], i: usize) -> u32 {
         _ => 0,
     };
     n.min(FAR)
+}
+
+/// What every index added to a stack address is a multiple of, and whether
+/// to add one is all it is used for.
+struct Steps {
+    by: u32,
+    only: bool,
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// What `v` is a multiple of, a stack address in it left out. `over`: the
+/// loop variables it is in the middle of.
+fn multiple(f: &Fun, v: V, over: &mut Vec<V>) -> u32 {
+    match &f.ops[v] {
+        Op::Sp(_) => 0,
+        Op::Const(c) => (*c as i32).unsigned_abs(),
+        _ if over.contains(&v) => 0,
+        _ if over.len() > 8 => 1,
+        Op::Bin(o, a, b) => {
+            over.push(v);
+            let m = multiple(f, *a, over);
+            let m = match (o, f.konst(*b)) {
+                (Bin::Shl, Some(c @ 0..16)) => m.saturating_mul(1 << c),
+                (Bin::Mul, Some(c @ 1..0x1_0000)) => m.saturating_mul(c),
+                (Bin::Add | Bin::Sub, _) => gcd(m, multiple(f, *b, over)),
+                _ => 1,
+            };
+            over.pop();
+            m
+        }
+        Op::Phi(a) => {
+            over.push(v);
+            let m = a.iter().fold(0, |m, x| gcd(m, multiple(f, x.1, over)));
+            over.pop();
+            m
+        }
+        _ => 1,
+    }
+}
+
+fn steps(f: &Fun) -> BTreeMap<i32, Steps> {
+    fn base(f: &Fun, v: V, depth: usize) -> Option<i32> {
+        match f.ops[v] {
+            Op::Sp(o) => Some(o),
+            Op::Bin(Bin::Add, a, b) if depth > 0 => {
+                base(f, a, depth - 1).or_else(|| base(f, b, depth - 1))
+            }
+            _ => None,
+        }
+    }
+    let live = f.live();
+    let mut out: BTreeMap<i32, Steps> = BTreeMap::new();
+    let none = || Steps { by: 0, only: true };
+    for v in (0..f.ops.len()).filter(|&v| live[v]) {
+        let uses = match &f.ops[v] {
+            Op::Load(..) => continue,
+            Op::Store(_, _, x) => vec![*x],
+            Op::Bin(Bin::Add, ..) => {
+                if let Some(o) = base(f, v, 4) {
+                    let s = out.entry(o).or_insert_with(none);
+                    s.by = gcd(s.by, multiple(f, v, &mut vec![]));
+                }
+                continue;
+            }
+            op => op.uses(),
+        };
+        for o in uses.iter().filter_map(|&x| match f.ops[x] {
+            Op::Sp(o) => Some(o),
+            _ => None,
+        }) {
+            let s = out.entry(o).or_insert_with(none);
+            s.only = false;
+            if matches!(f.ops[v], Op::Phi(_)) {
+                s.by = gcd(s.by, multiple(f, v, &mut vec![]));
+            }
+        }
+    }
+    out.retain(|_, s| s.by > 0);
+    out
+}
+
+/// The stack addresses that are no local's start, but inside one or just
+/// before it. What a compiler adds an index to has the index's constant part
+/// in it: `a[i - 1]` starts an element before `a`, `a[i + 1]` and
+/// `a[i].second` inside it. Gives the start each is inside of, which is below
+/// it, or an element before.
+fn astray(
+    f: &Fun,
+    starts: &[i32],
+    used: &dyn Fn(i32, i32, W) -> bool,
+    given: &dyn Fn(i32) -> bool,
+) -> BTreeMap<i32, i32> {
+    let steps = steps(f);
+    let of = |o: i32| steps.get(&o).filter(|_| !given(o));
+    let mut out: BTreeMap<i32, i32> = BTreeMap::new();
+    // Parts of a row.
+    let mut row: Option<(i32, u32)> = None;
+    for &o in starts {
+        let s = of(o);
+        match (s, row) {
+            (Some(s), Some((r, by))) if ((o - r) as u32) < s.by && (o % 4 != 0 || by == s.by) => {
+                out.insert(o, r);
+            }
+            _ => row = s.map(|s| (o, s.by)),
+        }
+    }
+    // One before the first, and the second.
+    for &o in starts {
+        let Some(s) = of(o).filter(|s| s.only) else {
+            continue;
+        };
+        if let Some(r) = out.get(&o) {
+            // A row goes as its start does.
+            if out.get(r).is_none_or(|n| n < r) {
+                continue;
+            }
+            out.remove(&o);
+        }
+        let Some(&n) = starts.iter().find(|n| **n - o == s.by as i32) else {
+            continue;
+        };
+        if used(o, o + s.by.min(4) as i32, W::B) {
+            if of(n).is_some_and(|t| t.by == s.by && t.only) {
+                out.insert(n, o);
+            }
+        } else if out.get(&n).map_or(n % 4 == 0, |r| *r != o) {
+            // An array starts at a word.
+            out.insert(o, n);
+        }
+    }
+    // What starts elsewhere is further on in the one below, with no variable
+    // (a word) between them.
+    let mut below: Option<i32> = None;
+    for &o in starts {
+        if out.contains_key(&o) {
+            continue;
+        }
+        match below {
+            Some(p) if o % 4 != 0 && of(o).is_some_and(|s| s.only) && !used(p + 1, o, W::W) => {
+                out.insert(o, p);
+            }
+            _ => below = of(o).map(|_| o),
+        }
+    }
+    out
 }
 
 /// The function's frame as values, objects and results. `sizes`: of the
@@ -261,7 +469,10 @@ fn objects(
     }
     // Each escaping address starts an object.
     let mut objs: Vec<Obj> = Vec::new();
-    let starts: Vec<i32> = esc.keys().copied().filter(|&o| o < 0).collect();
+    let mut starts: Vec<i32> = esc.keys().copied().filter(|&o| o < 0).collect();
+    let used = |o: i32, end: i32, w: W| acc.iter().any(|a| (o..end).contains(&a.0) && a.1 >= w);
+    let inside = astray(f, &starts, &used, &|o| sizes.contains_key(&o));
+    starts.retain(|o| !inside.contains_key(o));
     for (i, &o) in starts.iter().enumerate() {
         if objs.last().is_some_and(|p: &Obj| o < p.off + p.size as i32) {
             continue;
@@ -569,6 +780,11 @@ fn objects(
         }
     });
     f.objs = objs;
+    for (o, n) in inside {
+        if n > o {
+            indexed(f, o, n);
+        }
+    }
     trailing(f);
     rules.run(f);
     // Leaving: to the caller, with its registers as they came.
@@ -594,6 +810,24 @@ fn objects(
     }
     rules.run(f);
     Ok(())
+}
+
+/// Has what adds an index to stack address `o` add it to local `n`, above it.
+fn indexed(f: &mut Fun, o: i32, n: i32) {
+    for v in 0..f.ops.len() {
+        let Op::Bin(Bin::Add, a, b) = f.ops[v] else {
+            continue;
+        };
+        let x = match (&f.ops[a], &f.ops[b]) {
+            (Op::Sp(p), _) if *p == o => b,
+            (_, Op::Sp(p)) if *p == o => a,
+            _ => continue,
+        };
+        let s = f.add(Op::Sp(n));
+        let s = f.add(Op::Bin(Bin::Add, s, x));
+        let c = f.add(Op::Const((o - n) as u32));
+        f.ops[v] = Op::Bin(Bin::Add, s, c);
+    }
 }
 
 /// An object whose given size can't be: the code goes over its end, or sets

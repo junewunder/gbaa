@@ -27,7 +27,7 @@ mod console {
 
     #[repr(align(4))]
     struct Rom([u8; 0x200]);
-    /// 10, 20, 30 and 40, a word each, at 0x080001b2.
+    /// 10, 20, 30 and 40, a word each, at 0x080001b2, and a byte at 0x080001a1.
     static ROM: Rom = {
         let mut rom = [0; 0x200];
         let mut i = 0;
@@ -35,6 +35,7 @@ mod console {
             rom[0x1b2 + 4 * i] = 10 * (i as u8 + 1);
             i += 1;
         }
+        rom[0x1a1] = 0x94;
         Rom(rom)
     };
 
@@ -61,10 +62,13 @@ mod console {
                 self.device += 1;
                 return self.device;
             }
-            // As the CPU has it: off a multiple of 4, a word comes turned.
-            assert!(n != 2 || a & 1 == 0, "a halfword at {a:#x}");
-            let at = ((a & !(n - 1)) - 0x0800_0000) as usize;
-            let x = (0..n as usize).fold(0, |x, i| x | (ROM.0[at + i] as u32) << (8 * i));
+            // As the CPU has it: off its alignment it comes turned.
+            let at = a & !(n - 1);
+            let byte = |a: u32| match a >> 24 {
+                2 => self.ram().0[a as usize % 0x4_0000],
+                _ => ROM.0[(a - 0x0800_0000) as usize],
+            };
+            let x = (0..n).fold(0, |x, i| x | (byte(at + i) as u32) << (8 * i));
             x.rotate_right(8 * (a & (n - 1)))
         }
         fn store(&mut self, a: u32, _: u32, x: u32) {
@@ -122,7 +126,10 @@ fn words() {
     assert_eq!((-0x10i32).nth(3u8, 8), 8);
     assert!(p.cast::<u8>().add(4i8) > Ptr::at(0x103));
     let t = Arr([1u8, 2, 3]);
-    assert_eq!((t[2], t[0u8], uninit::<u16>()), (3, 1, 0));
+    assert_eq!((t[2], t[0u8]), (3, 1));
+    // Nothing that does by chance.
+    assert!(uninit::<u16>() != 0 && uninit::<Arr<u8, 5>>()[4] != 0);
+    assert!(!uninit::<bool>());
     // As the ARM shifts and its routines divide.
     assert_eq!(
         (shl(1u32, 31), shl(1u32, 32), shl(3u8, 7u8)),
@@ -178,6 +185,18 @@ fn bytes_are_no_word() {
     let at = Ptr::<Arr<u8, 4>>::at(0x0800_01b3);
     assert_eq!(at.load(&mut g), Arr([0, 0, 0, 20]));
     assert_eq!(at.cast::<u32>().load(&mut g), 10 << 24);
+}
+
+/// Two bytes at an odd address: the one there, with its sign or none.
+#[test]
+fn a_half_at_an_odd_address() {
+    let mut g = console::new();
+    let ram = Ptr::<Arr<u8, 4>>::at(0x0200_0100);
+    g[ram] = Arr([1, 0x85, 3, 4]);
+    for (at, byte) in [(0x0200_0101, 0x85u8), (0x0200_0103, 4), (0x0800_01a1, 0x94)] {
+        assert_eq!(at.u16(0).load(&mut g), byte as u16, "{at:#x}");
+        assert_eq!(at.i16(0).load(&mut g), byte as i8 as i16, "{at:#x}");
+    }
 }
 
 /// No reference is to where its type can't lie, in the cartridge or in RAM.

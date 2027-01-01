@@ -1,0 +1,41 @@
+//! Who hears what the print does (crates/lifter/src/text.rs), and the
+//! functions it calls, all of which go there.
+
+use crate::game::*;
+use crate::code;
+
+unsafe extern "Rust" {
+    #[link_name = "gbaa_hook"]
+    safe fn hook(to: u32, args: &[u32]) -> u32;
+    /// Round again in a loop.
+    #[link_name = "gbaa_tick"]
+    pub safe fn tick();
+    #[link_name = "gbaa_left"]
+    safe fn there(at: u32, to: &mut [u8]);
+}
+
+/// What every one starts as is in the tree, too.
+pub fn uninit<T: Copy>() -> T {
+    let junk = (JUNKu32).to_le_bytes();
+    filled(|k| junk[k % 4])
+}
+/// A local that is in memory where nobody has to see it.
+pub fn left<T: Copy>(at: u32) -> T {
+    let mut all = [0; 0x1000];
+    there(at, &mut all[..size_of::<T>()]);
+    filled(|k| all[k])
+}
+fn filled<T: Copy>(byte: impl Fn(usize) -> u8) -> T {
+    let mut x = core::mem::MaybeUninit::<T>::zeroed();
+    let is_bool = core::any::type_name::<T>() == "bool";
+    for k in 0..size_of::<T>() {
+        let b = if is_bool { (byte(k) != 0) as u8 } else { byte(k) };
+        // SAFETY: it is in `x`, and any bytes are a printed type's.
+        unsafe { x.as_mut_ptr().cast::<u8>().add(k).write(b) };
+    }
+    // SAFETY: as above.
+    unsafe { x.assume_init() }
+}
+
+pub type F = fn(&[u32], &mut Game) -> Result<Option<u32>, Exit>;
+

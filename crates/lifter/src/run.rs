@@ -2,12 +2,16 @@
 //! width and sign are its type's, arguments run left to right, `&&` and
 //! `if` only what they reach.
 
-use crate::check::{BIOS, Bad, Checker, JUNK, Ran, SP, Trace};
+use crate::check::{BIOS, Bad, Checker, JUNK, Ran, Trace};
 use crate::inputs::Input;
-use crate::mem::Mem;
+use crate::mem::{Mem, REGIONS, real};
+use crate::reach::Way;
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, X};
 use crate::value::{Bin, Rel, W};
 use codegen::types::Ty;
+
+/// How many statements and rounds of loops a run may be.
+pub const STEPS: usize = 200_000;
 
 pub enum Flow {
     On,
@@ -78,7 +82,7 @@ impl Run<'_, '_> {
     fn one(&mut self, s: &S, mem: &mut Mem, t: &mut Trace) -> Result<Flow, Bad> {
         self.steps += 1;
         mem.work += 1;
-        if self.steps > 200_000 {
+        if self.steps > STEPS {
             return Err(Bad::Steps);
         }
         match s {
@@ -108,7 +112,7 @@ impl Run<'_, '_> {
             }
             S::Loop(l, a) => loop {
                 self.steps += 1;
-                if self.steps > 200_000 {
+                if self.steps > STEPS {
                     return Err(Bad::Steps);
                 }
                 match self.list(a, mem, t)? {
@@ -120,7 +124,7 @@ impl Run<'_, '_> {
             },
             S::While(l, c, a) => loop {
                 self.steps += 1;
-                if self.steps > 200_000 {
+                if self.steps > STEPS {
                     return Err(Bad::Steps);
                 }
                 if self.x(c, mem, t)? == 0 {
@@ -147,7 +151,7 @@ impl Run<'_, '_> {
                     }
                     i = ty.wrap(i.wrapping_add(1));
                     self.steps += 1;
-                    if self.steps > 200_000 {
+                    if self.steps > STEPS {
                         return Err(Bad::Steps);
                     }
                 }
@@ -178,28 +182,61 @@ impl Run<'_, '_> {
     }
 
     fn place(&mut self, p: &Place, mem: &mut Mem, t: &mut Trace) -> Result<(u32, W), Bad> {
-        let a = self.address(p, mem, t)?;
         let w = width(&p.ty);
-        if p.bits.is_none() && a % w.bytes() != 0 {
+        let (a, from, (lo, hi)) = self.address(p, mem, t)?;
+        let own = matches!(p.root, Root::Local(i) if !self.p.lent.contains(&i));
+        let all = room(from, mem.rom.len() as u32).filter(|_| !own);
+        let (o, all) = all.unwrap_or((0, self.size(p)));
+        let (lo, hi) = (o as i64 + lo, o as i64 + hi.max(lo + w.bytes() as i64));
+        mem.astray |= lo < 0 || hi > all as i64;
+        // Only what is printed as the CPU's load or store can be off.
+        if p.bits.is_none() && a % w.bytes() != 0 && self.p.way(self.c.w, p) != Way::Any {
             return Err(Bad::Misaligned(a));
         }
         Ok((a, w))
     }
 
-    fn address(&mut self, p: &Place, mem: &mut Mem, t: &mut Trace) -> Result<u32, Bad> {
+    /// The bytes of what place `p` is in.
+    fn size(&self, p: &Place) -> u32 {
+        let w = self.c.w;
+        match &p.root {
+            Root::Global(a) => w.datum(*a).map_or(4, |d| w.size(&d.1)),
+            Root::Local(i) => w.size(&self.p.objs[*i].2),
+            Root::Ptr(x) if let T::Ptr(t) = &x.t => w.size(t),
+            Root::Ptr(_) | Root::Raw(_) => 4,
+        }
+    }
+
+    /// Where a place is, where the thing it is in is, and from where to where
+    /// in that the elements are that the print goes through to it. It has
+    /// more bits for that than an address.
+    fn address(
+        &mut self,
+        p: &Place,
+        mem: &mut Mem,
+        t: &mut Trace,
+    ) -> Result<(u32, u32, (i64, i64)), Bad> {
         let mut a = match &p.root {
             Root::Global(a) => *a,
             Root::Ptr(x) | Root::Raw(x) => self.x(x, mem, t)?,
-            Root::Local(i) => SP.wrapping_add(self.p.objs[*i].1 as u32),
+            Root::Local(i) => self.c.sp().wrapping_add(self.p.objs[*i].1 as u32),
         };
+        let (mut from, mut off, mut all) = (a, 0, (0, 0));
         for s in &p.steps {
-            a = a.wrapping_add(match s {
-                Step::Field(_, o) => *o,
-                Step::Off(o) => *o as u32,
-                Step::Idx(x, n) | Step::At(x, n) => self.x(x, mem, t)?.wrapping_mul(*n),
-            });
+            let by = match s {
+                Step::Field(_, o) => *o as i64,
+                Step::Off(o) => *o as i64,
+                Step::Idx(x, n) | Step::At(x, n) => self.x(x, mem, t)? as i32 as i64 * *n as i64,
+            };
+            a = a.wrapping_add(by as u32);
+            off += by;
+            match s {
+                Step::Idx(_, n) => all = (all.0.min(off), all.1.max(off + *n as i64)),
+                Step::At(..) | Step::Off(_) => (from, off, all) = (a, 0, (0, 0)),
+                Step::Field(..) => {}
+            }
         }
-        Ok(a)
+        Ok((a, from, (all.0.min(off), all.1.max(off))))
     }
 
     fn x(&mut self, x: &X, mem: &mut Mem, t: &mut Trace) -> Result<u32, Bad> {
@@ -209,7 +246,7 @@ impl Run<'_, '_> {
             K::Unset => JUNK,
             K::Read(p) => {
                 let (a, w) = self.place(p, mem, t)?;
-                let v = mem.load(w, a);
+                let v = mem.register(w, a, p.bits.is_none() && x.t == T::I16);
                 match &p.bits {
                     Some((_, lo, n)) => {
                         let v = v >> lo & crate::simp::mask(*n);
@@ -222,7 +259,14 @@ impl Run<'_, '_> {
                     None => x.t.wrap(v),
                 }
             }
-            K::Addr(p) => self.address(p, mem, t)?,
+            K::Addr(p) => {
+                let (a, _, (lo, hi)) = self.address(p, mem, t)?;
+                // The print works it out in the middle of as much as twice the
+                // RAM.
+                let most = REGIONS[1].1 as i64;
+                mem.astray |= lo < -most || hi > most;
+                a
+            }
             K::Not(a) => !self.x(a, mem, t)?,
             K::Neg(a) => self.x(a, mem, t)?.wrapping_neg(),
             K::LNot(a) => (self.x(a, mem, t)? == 0) as u32,
@@ -304,4 +348,16 @@ fn less(t: &T, a: u32, b: u32) -> bool {
     } else {
         a < b
     }
+}
+
+/// Where in its memory `a` is, and how big that is: what goes on from it
+/// stays in it. RAM and the cartridge, which the program has as a whole.
+fn room(a: u32, rom: u32) -> Option<(u32, u32)> {
+    let (start, size) = match a >> 24 {
+        2 | 3 => REGIONS[(a >> 24) as usize - 1],
+        8 | 9 => (0x0800_0000, rom),
+        _ => return None,
+    };
+    let o = real(a) - start;
+    (o < size).then_some((o, size))
 }
