@@ -331,7 +331,7 @@ impl Checker<'_> {
         cpu.pc = self.f.key & !1;
         // The state some steps ago: if it comes again with nothing asked in
         // between, it always will.
-        let mut then = None;
+        let (mut then, mut there) = (None, 0);
         let (mut here, mut block) = (0..0, 0..0);
         for n in 0..STEPS {
             if mem.spent() {
@@ -339,14 +339,15 @@ impl Checker<'_> {
             }
             t.ran += 1;
             // A device that gives something else each time may end it.
-            let asked: u32 = mem.reads.values().sum();
-            let done = (mem.undo.len(), t.events.len(), asked);
-            let now = Some((cpu.r, cpu.pc, cpu.cpsr, done));
-            if now == then {
+            let now = || {
+                let done = (mem.undo.len(), t.events.len(), mem.asked);
+                (cpu.pc, cpu.cpsr, cpu.r, done)
+            };
+            if there == cpu.pc && then == Some(now()) {
                 return Ok(self.end(mem, t, false, vec![]));
             }
             if n % 500 == 0 {
-                then = now;
+                (then, there) = (Some(now()), cpu.pc);
             }
             let at = cpu.pc;
             if !here.contains(&at)
@@ -591,6 +592,9 @@ impl Checker<'_> {
 
 /// The bytes two runs with other junk don't agree on.
 fn junk(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>) -> BTreeSet<u32> {
+    if a == b {
+        return BTreeSet::new();
+    }
     let keys = a.keys().chain(b.keys());
     keys.filter(|k| a.get(k) != b.get(k)).copied().collect()
 }

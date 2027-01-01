@@ -151,6 +151,8 @@ pub struct Checker<'a> {
     frame: std::cell::Cell<(u32, u32)>,
     /// What the view says of each place of its tree.
     pub places: HashMap<usize, (u32, bool)>,
+    /// The value that is each call's r1, if anything uses it.
+    pub seconds: HashMap<V, V>,
 }
 
 /// What a function called by name looks at and gives.
@@ -376,6 +378,12 @@ impl<'a> Checker<'a> {
             v,
             f,
             places,
+            seconds: (f.ops.iter().enumerate())
+                .filter_map(|(v, o)| match o {
+                    Op::Hi(c) => Some((*c, v)),
+                    _ => None,
+                })
+                .collect(),
             make: Maker::new(w, v),
             objs: (f.objs.iter())
                 .map(|o| at(o.off)..at(o.off) + o.size)
@@ -484,7 +492,7 @@ impl<'a> Checker<'a> {
         }
         mem.touches.clear();
         mem.fresh = i.fresh;
-        mem.reads.clear();
+        mem.forget_asked();
         Trace {
             events: vec![],
             waits: vec![],
@@ -886,19 +894,6 @@ impl Values<'_> {
 
     fn run(&mut self, mem: &mut Mem, t: &mut Trace) -> Result<Vec<u32>, Bad> {
         let f = self.c.f;
-        // Each effect's r1, by the call.
-        let his: HashMap<V, V> = f
-            .ops
-            .iter()
-            .enumerate()
-            .filter_map(|(v, o)| {
-                if let Op::Hi(c) = o {
-                    Some((*c, v))
-                } else {
-                    None
-                }
-            })
-            .collect();
         let (mut b, mut from) = (0, usize::MAX);
         loop {
             self.steps += 1;
@@ -945,7 +940,7 @@ impl Values<'_> {
                             To::Wait(w, at) => w.id(*at),
                         };
                         let (x, y) = self.c.answer(t, mem, self.i, to, args)?;
-                        if let Some(&h) = his.get(&e) {
+                        if let Some(&h) = self.c.seconds.get(&e) {
                             self.env.stays(h, y);
                         }
                         x
@@ -1205,6 +1200,9 @@ fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
 }
 
 fn memdiff(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>, junk: &BTreeSet<u32>) -> Option<String> {
+    if a == b {
+        return None;
+    }
     let keys: BTreeSet<u32> = a.keys().chain(b.keys()).copied().collect();
     let d: Vec<String> = (keys.into_iter())
         .filter(|k| a.get(k) != b.get(k) && !junk.contains(k))

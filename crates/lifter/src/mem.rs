@@ -5,6 +5,7 @@ use crate::inputs::Rng;
 use crate::value::W;
 use armv4t::decode::{Instr, decode_arm, decode_thumb};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{BuildHasher, Hasher};
 
 /// Where runs have their stack: nothing else of a game is there, so what is
 /// in it is a frame's.
@@ -86,6 +87,40 @@ fn noise(at: u32, size: u32) -> Vec<u8> {
     (0..size / 4).flat_map(word).collect()
 }
 
+/// Hashes addresses, and values of a function: nobody picks them to clash, and
+/// there are very many. The order of such a map is never gone by.
+#[derive(Clone, Copy, Default)]
+pub struct Quick(u64);
+
+impl Hasher for Quick {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|b| self.write_u32(*b as u32));
+    }
+    fn write_u32(&mut self, x: u32) {
+        let y = (self.0 ^ x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = y ^ y >> 32;
+    }
+    fn write_u8(&mut self, x: u8) {
+        self.write_u32(x as u32);
+    }
+    fn write_usize(&mut self, x: usize) {
+        self.write_u32(x as u32);
+        if x >> 32 != 0 {
+            self.write_u32((x >> 32) as u32);
+        }
+    }
+}
+
+impl BuildHasher for Quick {
+    type Hasher = Quick;
+    fn build_hasher(&self) -> Quick {
+        Quick(0)
+    }
+}
+
 fn decode(pc: u32, thumb: bool, raw: u32) -> Instr {
     match thumb {
         true => decode_thumb(raw as u16, pc),
@@ -99,7 +134,7 @@ pub struct Mem {
     pub rom: &'static [u8],
     /// Bytes anywhere else that were written: a wild pointer still behaves
     /// the same for both sides.
-    pub wild: HashMap<u32, u8>,
+    pub wild: HashMap<u32, u8, Quick>,
     pub undo: Vec<(u32, u8)>,
     /// Loaded addresses since the last reset, if asked for.
     pub loads: Option<Vec<(u32, W)>>,
@@ -109,7 +144,9 @@ pub struct Mem {
     /// did, by this and by how many there were from its address, which are
     /// counted. What is there is a register's that stands still.
     pub fresh: u64,
-    pub reads: HashMap<u32, u32>,
+    reads: HashMap<u32, u32, Quick>,
+    /// How many they are in all.
+    pub asked: u32,
     pub salt: u32,
     /// Words nobody is to use while there are any, and whether someone did.
     pub shut: BTreeSet<u32>,
@@ -138,12 +175,13 @@ impl Mem {
         Mem {
             ram: REGIONS.iter().map(|r| noise(r.0, r.1)).collect(),
             rom,
-            wild: HashMap::new(),
+            wild: HashMap::default(),
             undo: vec![],
             loads: None,
             touches: vec![],
             fresh: 0,
-            reads: HashMap::new(),
+            reads: HashMap::default(),
+            asked: 0,
             salt: 0,
             shut: BTreeSet::new(),
             touched: false,
@@ -269,10 +307,16 @@ impl Mem {
         }
         (d.1, d.2)
     }
+    /// Devices start over with what they give.
+    pub fn forget_asked(&mut self) {
+        self.reads.clear();
+        self.asked = 0;
+    }
     /// What a device gives this time where `there` is what it stands at.
     fn next(&mut self, w: W, a: u32, there: u32) -> u32 {
         let n = self.reads.entry(a).or_default();
         *n += 1;
+        self.asked += 1;
         let mut r = Rng(self.fresh ^ (a as u64) << 32 ^ *n as u64);
         let x = match r.below(4) {
             0 => there,
@@ -341,7 +385,7 @@ impl Mem {
         self.wild.clear();
         self.touches.clear();
         self.fresh = 0;
-        self.reads.clear();
+        self.forget_asked();
     }
     /// What was written since `from` writes into the run, of what is asked
     /// for: address and byte, though it is what was there before.

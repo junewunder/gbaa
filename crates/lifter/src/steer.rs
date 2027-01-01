@@ -11,7 +11,7 @@
 use crate::arm::Turn;
 use crate::check::{BIOS, Bad, Checker, Env, SP, STEPS};
 use crate::inputs::{Input, Rng, slot};
-use crate::mem::Mem;
+use crate::mem::{Mem, Quick};
 use crate::value::{Bin, Fun, Op, Rel, Term, To, V, W};
 use crate::word::pointer;
 use crate::word::{eval_bin, eval_rel, mask};
@@ -104,8 +104,8 @@ struct Walk<'a> {
     f: &'a Fun,
     i: &'a Input,
     env: Env<N>,
-    shadow: HashMap<u32, Byte>,
-    wrote: HashMap<u32, usize>,
+    shadow: HashMap<u32, Byte, Quick>,
+    wrote: HashMap<u32, usize, Quick>,
     calls: usize,
     p: Path,
 }
@@ -119,8 +119,8 @@ impl Path {
             f,
             i,
             env: Env::new(f),
-            shadow: HashMap::new(),
-            wrote: HashMap::new(),
+            shadow: HashMap::default(),
+            wrote: HashMap::default(),
             calls: 0,
             p: Path {
                 nodes: vec![],
@@ -869,12 +869,6 @@ impl Walk<'_> {
         let c = self.c;
         let f = self.f;
         let mut t = c.enter(mem, self.i);
-        let his: HashMap<V, V> = (f.ops.iter().enumerate())
-            .filter_map(|(v, o)| match o {
-                Op::Hi(c) => Some((*c, v)),
-                _ => None,
-            })
-            .collect();
         let (mut b, mut from) = (0, usize::MAX);
         for _ in 0..STEPS / 4 {
             let bl = &f.blocks[b];
@@ -950,7 +944,7 @@ impl Walk<'_> {
                                 self.wrote.insert(u.0, had);
                             }
                             self.calls = had + 1;
-                            if let Some(&h) = his.get(&e) {
+                            if let Some(&h) = c.seconds.get(&e) {
                                 let y = self.known(y);
                                 self.env.stays(h, y);
                             }

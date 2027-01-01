@@ -157,6 +157,20 @@ impl Op {
             Phi(a) => a.iter().map(|a| a.1).collect(),
         }
     }
+    /// Whether `is` holds for any of them.
+    pub fn any_use(&self, is: impl Fn(V) -> bool) -> bool {
+        use Op::*;
+        match self {
+            Const(_) | Param(_) | Entry(_) | Sp(_) | Undef(_) => false,
+            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Hi(a) => is(*a),
+            Bits { v, .. } => is(*v),
+            Bin(_, a, b) | Rel(_, a, b) | Store(_, a, b) => is(*a) || is(*b),
+            Sel(a, b, c) | Carry(a, b, c) | Over(a, b, c) => is(*a) || is(*b) || is(*c),
+            ShCarry { v, amt, cin, .. } => is(*v) || is(*amt) || is(*cin),
+            Call(to, args) => matches!(to, To::Ptr(p) if is(*p)) || args.iter().any(|a| is(*a)),
+            Phi(a) => a.iter().any(|a| is(a.1)),
+        }
+    }
     /// The same, in the same order, to be changed.
     pub fn uses_mut(&mut self) -> SmallVec<[&mut V; 4]> {
         use Op::*;
@@ -400,28 +414,23 @@ impl Fun {
 
     /// Follow copies in every operand.
     pub fn resolve(&mut self) {
-        let n = self.ops.len();
-        let mut to: Vec<V> = (0..n).collect();
-        for (v, t) in to.iter_mut().enumerate() {
-            let mut x = v;
-            let mut left = n;
-            while let Op::Copy(y) = self.ops[x] {
-                x = y;
-                left -= 1;
-                if left == 0 {
-                    break;
+        let copy = |ops: &[Op], u: &V| matches!(ops[*u], Op::Copy(_));
+        // Few are, so look first: this is asked after every rule.
+        for v in 0..self.ops.len() {
+            if self.ops[v].any_use(|u| copy(&self.ops, &u)) {
+                let mut op = self.ops[v].clone();
+                for u in op.uses_mut() {
+                    *u = self.now(*u);
                 }
-            }
-            *t = x;
-        }
-        for op in &mut self.ops {
-            for u in op.uses_mut() {
-                *u = to[*u];
+                self.ops[v] = op;
             }
         }
-        for b in &mut self.blocks {
-            for u in b.term.uses_mut() {
-                *u = to[*u];
+        for b in 0..self.blocks.len() {
+            let mut of = self.blocks[b].term.uses();
+            if of.iter().any(|u| copy(&self.ops, u)) {
+                of.iter_mut().for_each(|u| *u = self.now(*u));
+                let all = self.blocks[b].term.uses_mut().into_iter();
+                all.zip(of).for_each(|(u, now)| *u = now);
             }
         }
     }
@@ -698,6 +707,9 @@ impl Fun {
     /// Whether `a` is surely an address in RAM or the cartridge; `too`: what
     /// else is known to make one.
     pub fn in_memory(&self, a: V, too: &dyn Fn(&Op) -> Where) -> Where {
+        if let Some(is) = self.in_memory_by(a, too, 8) {
+            return is;
+        }
         let (mut all, mut i) = (vec![a], 0);
         while let Some(&v) = all.get(i) {
             i += 1;
@@ -721,9 +733,6 @@ impl Fun {
                     p => p,
                 };
                 let now = match &self.ops[v] {
-                    Op::Sp(_) => Where::Memory,
-                    Op::Const(0) => Where::OrNone,
-                    Op::Const(c) if matches!(c >> 24, 2 | 3 | 5..0xd) => Where::Memory,
                     Op::Bin(Bin::Add, a, b) => by(*a, *b).max(by(*b, *a)),
                     Op::Bin(Bin::Sub, a, b) => by(*a, *b),
                     Op::Copy(a) => is[a],
@@ -732,13 +741,42 @@ impl Fun {
                         let all = from.iter().map(|x| is[&x.1]);
                         all.min().unwrap_or(Where::Unknown)
                     }
-                    o => too(o),
+                    o => self.in_memory_leaf(o, too),
                 };
                 again |= is.insert(v, now) != Some(now);
             }
             if !again {
                 return is[&a];
             }
+        }
+    }
+
+    /// The same, if `a` is made in few steps and by no loop.
+    fn in_memory_by(&self, a: V, too: &dyn Fn(&Op) -> Where, left: u8) -> Option<Where> {
+        let left = left.checked_sub(1)?;
+        let is = |v: V| self.in_memory_by(v, too, left);
+        let by = |p: V, n: V| {
+            Some(match is(p)? {
+                Where::OrNone if self.konst(n).is_none() => Where::Unknown,
+                p => p,
+            })
+        };
+        Some(match &self.ops[a] {
+            Op::Phi(_) => return None,
+            Op::Bin(Bin::Add, a, b) => by(*a, *b)?.max(by(*b, *a)?),
+            Op::Bin(Bin::Sub, a, b) => by(*a, *b)?,
+            Op::Copy(a) => is(*a)?,
+            Op::Sel(_, a, b) => is(*a)?.min(is(*b)?),
+            o => self.in_memory_leaf(o, too),
+        })
+    }
+
+    fn in_memory_leaf(&self, o: &Op, too: &dyn Fn(&Op) -> Where) -> Where {
+        match o {
+            Op::Sp(_) => Where::Memory,
+            Op::Const(0) => Where::OrNone,
+            Op::Const(c) if matches!(c >> 24, 2 | 3 | 5..0xd) => Where::Memory,
+            o => too(o),
         }
     }
 
