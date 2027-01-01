@@ -329,7 +329,7 @@ impl<'a> Maker<'a> {
             Op::Phi(_) | Op::Sel(..) => {
                 let ways = match &self.f.ops[v] {
                     Op::Sel(_, a, b) => vec![*a, *b],
-                    op => op.uses(),
+                    op => op.uses().to_vec(),
                 };
                 return ways.into_iter().all(|u| self.said(u, by, seen));
             }

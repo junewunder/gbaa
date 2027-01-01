@@ -10,7 +10,9 @@ use crate::facts::{By, Spot, Type};
 use crate::frame;
 use crate::game::Game;
 use crate::mem::Mem;
+use crate::prog::{K, S, Step, X};
 use crate::reach::Way;
+use crate::shape::{change, each_mut};
 use crate::tree::{Place, Prog, Root, T};
 use crate::value::{Fun, Op, Sig, To, Wait};
 use crate::view::{Any, Called, Face, Given, Moves, Told, Tree, Typed, View, Whole, Words, World};
@@ -139,7 +141,11 @@ fn tree(g: &Game, p: &Prog) -> Tree {
         objs: p.objs.iter().map(|o| o.1).collect(),
         lent: p.lent.clone(),
         ret: p.ret.is_some(),
-        body: p.body.clone(),
+        body: {
+            let mut body = p.body.clone();
+            unnamed(&mut body);
+            body
+        },
         places,
         moved: Moves {
             any: m.any(),
@@ -149,6 +155,48 @@ fn tree(g: &Game, p: &Prog) -> Tree {
             unless: m.unless.iter().map(|s| in_memory(g, s)).collect(),
         },
     }
+}
+
+/// Takes the names of fields out of a tree: a run goes by where they are, and
+/// a new name is the commonest thing anyone says.
+fn unnamed(body: &mut [S]) {
+    fn place(p: &mut Place) {
+        for s in &mut p.steps {
+            if let Step::Field(name, _) = s {
+                name.clear();
+            }
+        }
+        if let Some((name, ..)) = &mut p.bits {
+            name.clear();
+        }
+    }
+    fn inside(x: &mut X) {
+        if let K::Read(p) | K::Addr(p) = &mut x.k {
+            place(p);
+        }
+        each_mut(x, &mut inside);
+    }
+    fn stored(s: &mut [S]) {
+        for s in s {
+            match s {
+                S::Store(p, _) => place(p),
+                S::If(_, a, b) => {
+                    stored(a);
+                    stored(b);
+                }
+                S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
+                    stored(a);
+                }
+                S::Match(_, c, d) => {
+                    c.iter_mut().for_each(|c| stored(&mut c.1));
+                    stored(d);
+                }
+                _ => {}
+            }
+        }
+    }
+    change(body, &mut inside);
+    stored(body);
 }
 
 /// The bytes of what place `at` is in.

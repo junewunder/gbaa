@@ -304,8 +304,9 @@ fn output(
     // Where the ROM is doesn't count; it is in `game`.
     let asked = (&words[..1], &words[2..], count, level, runs, unreached);
     let key = verdicts::of(&(game, asked, holes, text, forms, guest()));
+    let shelf = format!("outputs/{}", verdicts::name(&key));
     let mut make = Some(make);
-    let mut all = kept::get("outputs", &[key], Few::Wait, &mut |_| {
+    let mut all = kept::get(&shelf, &[key], Few::Wait, &mut |_| {
         Ok(vec![make.take().ok_or("it couldn't be kept")?()?])
     })?;
     all.remove(&key).ok_or("no output".into())

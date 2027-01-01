@@ -193,6 +193,19 @@ fn what_is_said_of_a_type_is_in_the_key() {
     assert_eq!(plain, key(&with(16, "person", "")));
     let big = key(&with(64, "person", ""));
     assert!(plain.0 != big.0 && plain.1 != big.1);
+    // What a field is called is for the reader.
+    let called = |name: &str| {
+        let field = format!(
+            "field.0x4.type = {{ is = \"u32\", by = \"person\" }}\n\
+             field.0x4.name = {{ is = \"{name}\", by = \"person\" }}"
+        );
+        let facts = with(16, "person", &field);
+        let g = settled(&facts);
+        let text = crate::lift::text(&g, &crate::lift::lift(&g, GET).unwrap()).text;
+        assert!(text.contains(name), "{text}");
+        key(&facts)
+    };
+    assert_eq!(called("health"), called("armour"));
     let takes = |by: &str| {
         let sure = if by == "person" {
             ""
