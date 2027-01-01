@@ -177,6 +177,9 @@ pub enum Trust {
     Takes(Func),
     /// Nor does the call through a pointer here.
     Passes(u32),
+    /// No argument is a device's address but where its callers are seen to
+    /// give it one.
+    Memory(Func),
 }
 
 /// The bits a value of this type has of its word.
@@ -212,6 +215,7 @@ impl Trust {
                 }
                 None => format!("the call at 0x{at:08x} passes what others to its field do"),
             },
+            Trust::Memory(k) => format!("no argument of 0x{k:08x} is a device's address"),
         }
     }
 
@@ -221,20 +225,15 @@ impl Trust {
         match self {
             Trust::Param(k, n) => said(Spot::Param(k, n)),
             Trust::Returns(k) => said(Spot::Returns(k)),
-            Trust::Nothing(_) => By::Rule,
-            // By its prototype, or else by a count the facts don't say whose
-            // it is.
-            Trust::Takes(k) => match w.facts.takes(k) {
-                None => By::Decompilation,
-                Some(_) => By::Guess,
-            },
-            Trust::Passes(_) => By::Guess,
+            Trust::Nothing(_) | Trust::Memory(_) => By::Rule,
+            Trust::Takes(k) => w.facts.takes_by(k).unwrap_or(By::Rule),
+            Trust::Passes(at) => w.facts.passes_by(at).unwrap_or(By::Rule),
         }
     }
 
     /// What is written that bears on `f`.
     fn all(w: &Game, f: &Fun) -> BTreeSet<Trust> {
-        let mut out = BTreeSet::new();
+        let mut out = BTreeSet::from([Trust::Memory(f.key & !1)]);
         let written = |s: &Spot| w.facts.said(s).is_some_and(|t| t.by.written());
         for k in named(f).chain([f.key]) {
             let Some(sig) = w.sigs.get(&k) else { continue };
@@ -286,8 +285,9 @@ pub(crate) fn by_pointer(f: &Fun) -> impl Iterator<Item = (u32, usize)> {
 /// One side's calls so far.
 pub struct Trace {
     pub events: Vec<Event>,
-    /// Where time passed unseen, each after so many events.
-    pub waits: Vec<(usize, u32)>,
+    /// Where time passed unseen, each after so many events and accesses to
+    /// devices since the last.
+    pub waits: Vec<(usize, usize, u32)>,
     /// Memory's writes up to the last call.
     pub from: usize,
     /// What the calls gave, where this run made it up.
@@ -513,7 +513,7 @@ impl<'a> Checker<'a> {
         mem.salt = i.seed as u32;
         let mut r = Rng(i.junk);
         for k in 1..=self.arm.deep.div_ceil(4) {
-            mem.store(W::W, self.sp() - 4 * k, r.word());
+            mem.store(W::W, self.sp() - 4 * k, i.unset(&mut r));
         }
         for &(a, w, v) in &i.pokes {
             mem.store(w, a, v);
@@ -529,6 +529,8 @@ impl<'a> Checker<'a> {
             }
         }
         mem.touches.clear();
+        mem.fresh = i.fresh;
+        mem.reads.clear();
         Trace {
             events: vec![],
             waits: vec![],
@@ -627,7 +629,7 @@ impl<'a> Checker<'a> {
             .iter()
             .any(|w| w.id(0) == to >> 28 << 28)
         {
-            t.waits.push((n, to));
+            t.waits.push((n, mem.touches.len(), to));
             return Ok((0, 0));
         }
         if n >= i.calls {
@@ -1004,9 +1006,10 @@ pub struct Verdict {
     pub trusts: Vec<String>,
     /// Whether all that is the decompilation's or a person's word.
     pub sure: bool,
-    /// How many stretches of code its branches make of the function, and
-    /// those no run that was compared was in: of them it says nothing.
-    pub stretches: usize,
+    /// The stretches of code its branches make of the function, start and
+    /// end, and those no run that was compared was in: of them it says
+    /// nothing.
+    pub stretches: BTreeMap<u32, u32>,
     pub unreached: BTreeSet<u32>,
     /// The runs left out because they differ and something in them is off its
     /// alignment, nobody knows by whose doing: by the first instruction that
@@ -1022,6 +1025,9 @@ pub struct Verdict {
     /// matter with each: what a made-up callee does is right only if the
     /// lift is about the callee. Theirs aren't among them.
     pub rests: Vec<(u32, &'static str)>,
+    /// The same of those that call it, where what they pass is taken for all
+    /// it can be given.
+    pub given: Vec<(u32, &'static str)>,
 }
 
 impl Checker<'_> {
@@ -1075,14 +1081,16 @@ impl Checker<'_> {
                 return Some(format!("before call {n} ({to:#x}), {d}"));
             }
         }
-        let (ours, code) = (&c.0.waits, &r.0.waits);
-        let (mut a, mut b) = (ours.iter(), code.iter());
+        // Those after the last call that is compared aren't.
+        let code = r.0.waits.iter().filter(|w| w.0 <= r.0.events.len());
+        let (mut a, mut b) = (c.0.waits.iter(), code);
         loop {
             match (a.next(), b.next()) {
                 (Some(x), Some(y)) if x == y => {}
                 (None, None) => break,
-                // One was stopped, or was a while in a loop with no end.
-                (None, _) | (_, None) if !back(&r.1) || !back(&c.1) => break,
+                // The code was stopped, or is in a loop with no end: ours
+                // went on for longer.
+                (_, None) if !back(&r.1) => break,
                 (x, y) => return Some(format!("waits at {x:x?}, not {y:x?}")),
             }
         }
@@ -1146,8 +1154,17 @@ impl Checker<'_> {
     }
 }
 
+impl Verdict {
+    /// Whether no run that was compared was at `at`.
+    fn missed(&self, at: u32) -> bool {
+        let part = self.stretches.range(..=at).next_back();
+        part.is_some_and(|(b, e)| at < *e && self.unreached.contains(b))
+    }
+}
+
 /// How `ours` did something else with devices than the code. `all`: neither
-/// was stopped on the way.
+/// was stopped on the way; else ours went on for longer, and did at least
+/// as much.
 fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
     let say = |r: Option<&Reg>| match r.map(|r| &r.touch) {
         None => "none".to_string(),
@@ -1167,7 +1184,7 @@ fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
                 }
                 continue;
             }
-        } else if !all {
+        } else if !all && x.is_none() {
             return None;
         }
         return Some(format!(
@@ -1206,9 +1223,6 @@ pub fn check(w: &Game, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: Si
         return strict;
     }
     let mut trust = Trust::all(w, f);
-    if trust.is_empty() {
-        return strict;
-    }
     most(base);
     let mut v = compare(w, f, base, runs, seed, &trust, side);
     if v.wrong.is_some() {
@@ -1273,6 +1287,7 @@ fn arm(c: &mut Checker, base: &mut Mem, i: &mut Input) -> Result<Ran, String> {
     if arm.1.is_none() {
         i.calls = arm.0.events.len();
     }
+    i.stays = arm.1.as_ref().is_some_and(|e| !e.back);
     Ok(arm)
 }
 
@@ -1340,8 +1355,9 @@ fn compare(
     mut side: Side,
 ) -> Verdict {
     let mut c = Checker::new(w, f, trust, Some(base));
+    c.make.memory = trust.contains(&Trust::Memory(f.key & !1));
     let mut v = Verdict {
-        stretches: c.arm.parts.len(),
+        stretches: c.arm.parts.clone(),
         unreached: c.arm.parts.keys().copied().collect(),
         ends: (f.live_blocks()).any(|b| matches!(f.blocks[b].term, Term::Ret(_))),
         ..Verdict::default()
@@ -1366,6 +1382,10 @@ fn compare(
                 break 'runs;
             }
             let mut i = c.make.input(me, &typed, &mut r, base, real);
+            // Not where that had it run on: a loop may end by what is there.
+            if n % 2 == 1 && t == 0 {
+                i.fresh = i.seed | 1;
+            }
             if t >= TRIES / 2 {
                 c.make.calm(&mut i, &mut r, base);
             }
@@ -1462,9 +1482,13 @@ fn turn(
                 if left == 0 || base.spent() || !all && v.unreached.is_empty() {
                     return true;
                 }
-                let Ok(a) = arm(c, base, &mut i) else {
-                    left = left.saturating_sub(STEERED / 200);
-                    continue;
+                let a = match arm(c, base, &mut i) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        *v.skips.entry(e).or_default() += 1;
+                        left = left.saturating_sub(STEERED / 200);
+                        continue;
+                    }
                 };
                 left = left.saturating_sub(cost(&a.0));
                 let new = shows(&a).any(|b| v.unreached.contains(&b));
@@ -1518,6 +1542,14 @@ pub enum Said {
     NotConverted(String),
 }
 
+/// Why runs were left out, and how many, the most frequent first.
+pub fn reasons(all: &BTreeMap<String, usize>) -> String {
+    let mut why: Vec<_> = all.iter().collect();
+    why.sort_by_key(|w| std::cmp::Reverse(w.1));
+    let why: Vec<String> = why.iter().map(|(w, n)| format!("{w} ({n})")).collect();
+    why.join(", ")
+}
+
 /// How many addresses a line of text lists at most.
 const LISTED: usize = 8;
 
@@ -1542,7 +1574,7 @@ impl Said {
                     0 => String::new(),
                     more => format!(" and {more} more"),
                 };
-                let (of, at) = (v.stretches, at.join(" "));
+                let (of, at) = (v.stretches.len(), at.join(" "));
                 format!(
                     "agrees where it ran{if_}: {n} runs, none in {m} of its {of} stretches of code: {at}{more}"
                 )
@@ -1560,11 +1592,21 @@ impl Said {
                 "; {n} runs left out, that differ with something off its alignment at {at:#010x}"
             );
         }
+        if !v.skips.is_empty() {
+            let n: usize = v.skips.values().sum();
+            s += &format!("; {n} more runs can't be compared: {}", reasons(&v.skips));
+        }
         if v.untried {
             s += "; perhaps not all of these facts are needed";
         }
         for (k, why) in &v.rests {
             s += &format!("; calls {}, which {why}", name(*k));
+        }
+        for (k, why) in v.given.iter().take(LISTED) {
+            s += &format!("; takes what {} passes, which {why}", name(*k));
+        }
+        if v.given.len() > LISTED {
+            s += &format!(", and so {} more", v.given.len() - LISTED);
         }
         s
     }
@@ -1581,6 +1623,25 @@ impl Said {
     }
 }
 
+/// Who calls those of `ks` whose arguments are taken to be what all callers
+/// pass ([`Game::borne`]), and where.
+pub fn givers(g: &Game, ks: &[u32]) -> BTreeMap<u32, Vec<(u32, u32)>> {
+    let of: BTreeSet<u32> = g.borne.iter().map(|b| b.0).collect();
+    let of: BTreeSet<u32> = ks.iter().copied().filter(|k| of.contains(k)).collect();
+    let mut out: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+    for f in g.values.values().flatten().filter(|_| !of.is_empty()) {
+        for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
+            if let (Op::Call(To::Fn(k), _), Some(&at)) = (&f.ops[e], f.at.get(&e))
+                && of.contains(k)
+                && f.key != *k
+            {
+                out.entry(*k).or_default().push((f.key, at));
+            }
+        }
+    }
+    out
+}
+
 /// Checks functions beside the interpreter, `runs` inputs each, from the
 /// memory in `base`. Those they call are checked too, if `ks` hasn't them,
 /// for [`Verdict::rests`]: all of a game's functions cost no more for it.
@@ -1589,8 +1650,10 @@ pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(
         let f = crate::lift::values(g, k);
         f.map_or(vec![], |f| named(f).filter(|c| *c != k).collect())
     };
+    let from = givers(g, ks);
     let mut todo: BTreeSet<u32> = ks.iter().copied().collect();
     todo.extend(ks.iter().flat_map(|&k| calls(k)));
+    todo.extend(from.values().flatten().map(|c| c.0));
     let base = std::sync::Mutex::new(base.clone());
     let todo: Vec<u32> = todo.into_iter().collect();
     let said: BTreeMap<u32, Said> = (todo.par_iter())
@@ -1604,6 +1667,19 @@ pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(
         if let Said::Agrees(v) | Said::AgreesIf(v) = &mut s {
             let of = |c: u32| Some((c, said[&c].matter()?));
             v.rests = calls(k).into_iter().filter_map(of).collect();
+            let given = |&(c, at): &(u32, u32)| match &said[&c] {
+                Said::Agrees(v) | Said::AgreesIf(v) if v.missed(at) => {
+                    Some((c, "no compared run got to"))
+                }
+                s => Some((c, s.matter()?)),
+            };
+            v.given = from
+                .get(&k)
+                .into_iter()
+                .flatten()
+                .filter_map(given)
+                .collect();
+            v.given.dedup();
         }
         (k, s)
     };
@@ -1626,12 +1702,7 @@ fn one(g: &Game, k: u32, level: Level, runs: usize, m: &mut Mem) -> Said {
     });
     match v {
         Verdict { wrong: Some(d), .. } => Said::Differs(d),
-        v if v.runs + v.parts == 0 => {
-            let mut why: Vec<_> = v.skips.into_iter().collect();
-            why.sort_by_key(|w| std::cmp::Reverse(w.1));
-            let why: Vec<String> = why.iter().map(|(w, n)| format!("{w} ({n})")).collect();
-            Said::NoRun(why.join(", "))
-        }
+        v if v.runs + v.parts == 0 => Said::NoRun(reasons(&v.skips)),
         v if !v.trusts.is_empty() => Said::AgreesIf(v),
         v => Said::Agrees(v),
     }

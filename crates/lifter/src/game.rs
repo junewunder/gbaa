@@ -2,6 +2,7 @@
 //! them. Everything the levels ask about another function, a global or a
 //! type, they ask here.
 
+use crate::callers::Devices;
 use crate::consts::Consts;
 use crate::facts::{By, Facts, Said, Spot, Thing, Type, file::Doc, file::read_type};
 use crate::inputs::Rng;
@@ -41,6 +42,8 @@ pub struct Game {
     /// The arguments whose narrow type all callers bear out
     /// ([`crate::callers::borne`]).
     pub borne: BTreeSet<(u32, usize)>,
+    /// The devices it hands the addresses of around.
+    pub devices: Devices,
     /// The functions that divide, and how.
     pub divides: BTreeMap<u32, Bin>,
     /// The bits a function's result can have, where not all.
@@ -248,6 +251,7 @@ impl Game {
                 .collect(),
             held: crate::callers::held(rom, blocks),
             borne: BTreeSet::new(),
+            devices: Devices::default(),
             divides: BTreeMap::new(),
             bits: BTreeMap::new(),
             reach: BTreeMap::new(),
@@ -321,6 +325,13 @@ impl Game {
         for k in self.blocks.keys() {
             let Some(p) = self.proto(k) else { continue };
             let f = k & !1;
+            let takes = Said {
+                is: Some(p.params.len()),
+                by,
+                sure: 100,
+                why: String::new(),
+            };
+            self.facts.say_takes(f, takes);
             for (n, p) in p.params.iter().enumerate() {
                 let t = p.c.as_ref().and_then(|c| read_type(&self.map, c).ok());
                 self.facts.say(Spot::Param(f, n), t, by, "");
@@ -337,40 +348,48 @@ impl Game {
         Proto::read(&self.map, p)
     }
 
-    /// How many words `k` returns, if a prototype or a given fact says.
-    pub fn words(&self, k: u32) -> Option<u8> {
-        let given = self.facts.settled(&Spot::Returns(k & !1));
-        let said = self.returns(k).filter(|_| given);
-        let fact = said.and_then(|t| match &t.ty {
-            _ if t.is_void() => Some(0),
-            t => Some(self.size(t.as_ref()?).div_ceil(4) as u8),
-        });
-        self.proto(&k).map(|p| p.ret).or(fact)
-    }
-
     /// How `k` is called: as its prototype or a fact says, or else as its
     /// code reads and leaves the registers.
     fn sign(&self, k: u32) -> Sig {
-        let proto = self.proto(&k);
         let sum = self.sums.get(k);
         let takes = self.facts.takes(k & !1);
-        let given = takes.is_some() || proto.is_some();
+        let given = takes.is_some();
         let n = takes
-            .or(proto.as_ref().map(|p| p.params.len()))
             .or(sum.map(|s| 8 - self.reads(k, s).leading_zeros() as usize))
             .unwrap_or(0);
-        let ret = match (self.facts.ty(&Spot::Returns(k & !1)), &proto, sum) {
-            (_, Some(p), _) => p.ret,
-            (Some(t), ..) if t.is_void() => 0,
-            (_, _, Some(s)) => self.gives(k, s),
-            _ => 0,
-        };
+        let ret = self.told(k).or(sum.map(|s| self.gives(k, s))).unwrap_or(0);
         Sig {
             name: self.name(k).unwrap_or(format!("f_{:08x}", k & !1)),
             params: (0..n).map(|i| self.par(k, i)).collect(),
             ret,
             given,
         }
+    }
+
+    /// How many words the type has that someone says `k` returns.
+    fn said(&self, k: u32) -> Option<u8> {
+        crate::proto::returned(&self.map, &self.returns(k)?.c)
+    }
+
+    /// The same, where whoever says so is right whatever the code shows.
+    pub fn words(&self, k: u32) -> Option<u8> {
+        self.said(k)
+            .filter(|_| self.facts.settled(&Spot::Returns(k & !1)))
+    }
+
+    /// How many words `k` gives back, where someone says: whatever its code
+    /// shows, unless who says so is trusted less than that.
+    fn told(&self, k: u32) -> Option<u8> {
+        if let Some(n) = self.words(k) {
+            return Some(n);
+        }
+        let n = self.said(k)?;
+        // That nobody reads a result says nothing against one; that its code
+        // leaves none does, and so does who reads one of nothing.
+        let s = self.sums.get(k)?;
+        let has = leaves(s, Out::of(&self.blocks[&k]));
+        let fits = if n == 0 { s.results & 1 == 0 } else { has > 0 };
+        fits.then_some(n)
     }
 
     /// A function that ends in a jump to another gives what that one

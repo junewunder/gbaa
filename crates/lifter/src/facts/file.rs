@@ -809,6 +809,9 @@ pub fn read_type(map: &SourceMap, c: &str) -> Result<Type, String> {
     if c.is_empty() {
         return Err("no type".into());
     }
+    if crate::proto::wide(&c) {
+        return Ok(said(Some(Ty::Bytes(8))));
+    }
     let to = c.trim_end_matches(['*', ' ']);
     if to == "void" {
         return Ok(said(None));

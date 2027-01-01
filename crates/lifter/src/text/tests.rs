@@ -141,3 +141,86 @@ fn a_misprint_differs() {
         assert!(v.starts_with(&format!("differs: {why}")), "{k:#x}: {v}");
     }
 }
+
+/// The function that is printed wrong, the misprint, and what is said.
+type Wrong<'a> = (u32, (&'a str, &'a str), &'a str);
+
+/// Loops without end, which only their calls and what they do with devices
+/// show: a print that hangs before one, crashes, or does less isn't the same,
+/// nor is one that comes back.
+#[test]
+fn a_loop_without_end_shows_what_it_does() {
+    let code: &[u16] = &[
+        0xb500, // push {lr}
+        0x2801, // cmp r0, #1
+        0xd003, // beq a
+        0xdc04, // bgt b
+        0xf000, 0xf808, // bl calls
+        0x46c0, // .
+        0xf000, 0xf80b, // a: bl looks
+        0xf000, 0xf80f, // b: bl rests
+        0xbc01, // pop {r0}
+        0x4700, // bx r0
+        0x46c0, // .
+        0xb500, // calls: push {lr}
+        0xf000, 0xf80b, // l: bl g
+        0xf000, 0xf80d, // bl h
+        0xe7fa, // b l
+        0x2104, // looks: movs r1, #4
+        0x0609, // lsls r1, #24
+        0x1c1a, // l: adds r2, r3, #0
+        0x88cb, // ldrh r3, [r1, #6]
+        0xe7fc, // b l
+        0x46c0, // .
+        0xe7fe, // rests: b rests
+        0x46c0, // .
+        0x2003, // g: movs r0, #3
+        0x0600, // lsls r0, #24
+        0x6001, // str r1, [r0]
+        0x4770, // bx lr
+        0x4770, // h: bx lr
+        0x46c0, // .
+    ];
+    let (calls, looks, rests) = (AT + 28, AT + 40, AT + 52);
+    let dir = place().with_file_name("text-endless");
+    std::fs::create_dir_all(dir.join("names")).unwrap();
+    let mut g = game(code, &[], "");
+    std::fs::write(dir.join("rom.gba"), g.rom).unwrap();
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    make(&mut g, &ks, &dir).unwrap();
+    let said = verdicts(&dir);
+    assert_eq!(said.len(), 6, "{said:?}");
+    assert!(said.values().all(|v| v.starts_with("same ")), "{said:?}");
+
+    let at = dir.join("game/src/code/rom_08000000.rs");
+    let was = std::fs::read_to_string(&at).unwrap();
+    let l = "loop { crate::heard::tick();";
+    let hangs = format!("loop {{ crate::heard::tick(); }}\n{l}");
+    let (crashes, ends) = (format!("unreachable!(); {l}"), format!("{l} break;"));
+    let late = format!("let mut n = 0;\n{l} n += 1; if n > 150_000 {{ break; }}");
+    let read = "REG_VCOUNT.load(g);";
+    let first: [Wrong; 3] = [
+        (calls, (l, &hangs), "stays in a loop"),
+        (looks, (l, &ends), "doesn't use 0x4000006"),
+        (rests, (l, &ends), "comes back where the tree"),
+    ];
+    let then: [Wrong; 2] = [
+        (calls, (l, &crashes), "makes 0 calls"),
+        (looks, (l, &late), "goes on, and the tree stays"),
+    ];
+    let last: [Wrong; 1] = [(looks, (read, ""), "doesn't use 0x4000006")];
+    for all in [&first[..], &then, &last] {
+        let mut t = was.clone();
+        for (k, (old, new), _) in all {
+            let from = t.find(&format!("fn t_f_{k:08x}(")).unwrap();
+            let to = from + t[from..].find(old).expect(old);
+            t.replace_range(to..to + old.len(), new);
+        }
+        std::fs::write(&at, t).unwrap();
+        let said = verdicts(&dir);
+        for (k, (_, new), why) in all {
+            let v = &said[k];
+            assert!(v.starts_with(&format!("differs: {why}")), "{new}: {v}");
+        }
+    }
+}

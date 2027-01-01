@@ -463,17 +463,32 @@ impl Facts {
         self.takes.get(&k)?.is
     }
 
+    /// Who says so.
+    pub fn takes_by(&self, k: Func) -> Option<By> {
+        Some(self.takes.get(&k)?.by)
+    }
+
     /// How many the call through a pointer at `at` passes, if someone said.
     /// A Thumb `bl` is two halves and makes its call in the second; a
     /// disassembly shows the first.
     pub fn passes(&self, at: u32) -> Option<usize> {
-        let n = self.passes.get(&at).or_else(|| self.passes.get(&(at - 2)));
-        n?.is
+        self.passing(at)?.is
     }
 
-    /// The functions whose count of arguments someone gave.
+    /// Who says so.
+    pub fn passes_by(&self, at: u32) -> Option<By> {
+        Some(self.passing(at)?.by)
+    }
+
+    fn passing(&self, at: u32) -> Option<&Said<usize>> {
+        let n = self.passes.get(&at);
+        n.or_else(|| self.passes.get(&(at - 2)))
+    }
+
+    /// The functions whose count of arguments someone here wrote.
     pub fn counted(&self) -> impl Iterator<Item = Func> {
-        self.takes.keys().copied()
+        let ours = self.takes.iter().filter(|t| t.1.by.of_ours());
+        ours.map(|t| *t.0)
     }
 
     /// The calls whose count someone gave.

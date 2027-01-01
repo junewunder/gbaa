@@ -533,7 +533,13 @@ fn a_load_stays_before_a_call() {
     assert_eq!(ks.len(), 3);
     for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
         let t = text(&g, &lift(&g, k).unwrap()).text;
-        assert!(matches!(said, Said::Agrees(_)), "{said:?}\n{t}");
+        // The two loads change places, which a device would see.
+        let fine = match &said {
+            Said::Agrees(_) => true,
+            Said::AgreesIf(v) => v.trusts.iter().all(|t| t.ends_with("a device's address")),
+            _ => false,
+        };
+        assert!(fine, "{said:?}\n{t}");
         // Made-up runs seldom change just these two bytes: by eye as well.
         if let Some(load) = t.rfind(".u8(") {
             let call = t.find("f_08000118(").unwrap();

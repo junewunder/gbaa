@@ -3,74 +3,24 @@
 
 use crate::facts::Type;
 use crate::game::Game;
+use crate::mem::device;
 use crate::simp::{mask, maybe_bits};
-use crate::value::{Fun, Op, To, V};
+use crate::value::{Bin, Fun, Op, To, V, W};
 use codegen::func::{Func, Plan, exits};
 use codegen::types::Ty;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ops::Range;
 
 /// Those of `blocks` whose address is somewhere in the cartridge, at any
-/// byte: scripts pack theirs. Packed pictures and the like have bytes that
-/// look like one.
+/// byte: scripts pack theirs. Bytes of a picture can look like one by
+/// chance, which costs that function what its callers show and no more:
+/// what only looks packed may be a struct or a script.
 pub fn held(rom: &[u8], blocks: &BTreeMap<u32, Func>) -> BTreeSet<u32> {
     let keys: HashSet<u32> = blocks.keys().copied().collect();
-    let packed = packed(rom);
-    let inside = |at: usize| {
-        let before = packed.range(..=at).next_back();
-        before.is_some_and(|(_, &end)| at + 4 <= end)
-    };
-    let word = |at: usize| u32::from_le_bytes(rom[at..at + 4].try_into().unwrap());
-    (0..rom.len().saturating_sub(3))
-        .into_par_iter()
-        .map(|at| (at, word(at)))
-        .filter(|&(at, w)| w >> 24 == 8 && keys.contains(&w) && !inside(at))
-        .map(|x| x.1)
+    (rom.par_windows(4))
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+        .filter(|w| w >> 24 == 8 && keys.contains(w))
         .collect()
-}
-
-/// What the BIOS can unpack (LZ77) and a word of the cartridge points to:
-/// where each starts and ends.
-fn packed(rom: &[u8]) -> BTreeMap<usize, usize> {
-    let words = rom.par_chunks_exact(4);
-    let words = words.map(|w| u32::from_le_bytes(w.try_into().unwrap()));
-    let at: BTreeSet<usize> = words
-        .filter(|w| w >> 25 == 4 && w % 4 == 0)
-        .map(|w| w as usize - 0x0800_0000)
-        .collect();
-    let of = |&at: &usize| Some((at, unpacks(rom, at)?.end));
-    at.par_iter().filter_map(of).collect()
-}
-
-/// What is unpacked from `at`, if all of it can be.
-fn unpacks(rom: &[u8], at: usize) -> Option<Range<usize>> {
-    let head = rom.get(at..at + 4)?;
-    let size = u32::from_le_bytes(head.try_into().unwrap()) as usize >> 8;
-    // Less could be anything, and more fits no memory.
-    if head[0] != 0x10 || !(0x20..=0x4_0000).contains(&size) {
-        return None;
-    }
-    let (mut from, mut made) = (at + 4, 0);
-    while made < size {
-        let flags = *rom.get(from)?;
-        from += 1;
-        for bit in (0..8).rev() {
-            if made >= size {
-                break;
-            }
-            if flags >> bit & 1 == 0 {
-                (from, made) = (from + 1, made + 1);
-                continue;
-            }
-            let (a, b) = (*rom.get(from)? as usize, *rom.get(from + 1)? as usize);
-            if (a & 15) << 8 | b >= made {
-                return None;
-            }
-            (from, made) = (from + 2, made + (a >> 4) + 3);
-        }
-    }
-    (from <= rom.len()).then_some(at..from)
 }
 
 /// The arguments said to be of a narrow type that no caller gives anything
@@ -129,6 +79,91 @@ pub fn borne(g: &Game) -> BTreeSet<(u32, usize)> {
         all.retain(|x| !not.contains(x));
     }
 }
+
+/// The devices whose addresses the game's code passes, by function and
+/// argument, and puts in the words of RAM that it knows the address of.
+#[derive(Default)]
+pub struct Devices {
+    pub params: BTreeMap<(u32, usize), BTreeSet<u32>>,
+    pub words: BTreeMap<u32, BTreeSet<u32>>,
+}
+
+/// An argument of a function, or a word of RAM.
+type Spot = Result<(u32, usize), u32>;
+
+impl Devices {
+    pub fn of(g: &Game) -> Devices {
+        let fs: Vec<&Fun> = g.values.values().flatten().collect();
+        let mut d = Devices::default();
+        loop {
+            let found = |f: &&Fun| -> Vec<(Spot, BTreeSet<u32>)> {
+                let mut out = vec![];
+                for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
+                    match &f.ops[e] {
+                        Op::Call(To::Fn(k), args) => out.extend(
+                            (args.iter().enumerate())
+                                .map(|(n, &a)| (Ok((*k, n)), d.at(f, a, &mut BTreeSet::new()))),
+                        ),
+                        Op::Store(W::W, a, x) if let Some(a) = f.konst(*a) => {
+                            out.push((Err(a), d.at(f, *x, &mut BTreeSet::new())));
+                        }
+                        _ => {}
+                    }
+                }
+                out.retain(|x| !x.1.is_empty());
+                out
+            };
+            let all: Vec<_> = fs.par_iter().flat_map_iter(found).collect();
+            let mut new = false;
+            for (to, which) in all {
+                let has = match to {
+                    Ok(p) => d.params.entry(p).or_default(),
+                    Err(a) => d.words.entry(a).or_default(),
+                };
+                for x in which {
+                    new |= has.len() < MOST && has.insert(x);
+                }
+            }
+            if !new {
+                return d;
+            }
+        }
+    }
+
+    /// Those that `v` may be the address of.
+    fn at(&self, f: &Fun, v: V, seen: &mut BTreeSet<V>) -> BTreeSet<u32> {
+        let mut all = BTreeSet::new();
+        if !seen.insert(v) {
+            return all;
+        }
+        match &f.ops[v] {
+            Op::Const(c) if device(*c, W::B) => {
+                all.insert(*c);
+            }
+            Op::Param(n) => all.extend(self.params.get(&(f.key, *n)).into_iter().flatten()),
+            Op::Load(W::W, a) if let Some(a) = f.konst(*a) => {
+                all.extend(self.words.get(&a).into_iter().flatten());
+            }
+            Op::Copy(a) => return self.at(f, *a, seen),
+            Op::Bin(Bin::Add, a, b) => {
+                let by = f.konst(*b).unwrap_or(0);
+                let from = self.at(f, *a, seen).into_iter().map(|x| x.wrapping_add(by));
+                all.extend(from.filter(|&x| device(x, W::B)));
+                all.extend(self.at(f, *b, seen));
+            }
+            Op::Sel(_, a, b) => {
+                all = self.at(f, *a, seen);
+                all.extend(self.at(f, *b, seen));
+            }
+            Op::Phi(from) => from.iter().for_each(|x| all.extend(self.at(f, x.1, seen))),
+            _ => {}
+        }
+        all
+    }
+}
+
+/// How many of them one argument or word is tried with.
+const MOST: usize = 8;
 
 /// How many bits a narrow type has, and whether the top one is its sign.
 type Narrow = (u8, bool);

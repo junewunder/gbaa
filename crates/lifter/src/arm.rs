@@ -271,7 +271,7 @@ impl Checker<'_> {
         i.gave = std::mem::take(&mut a.0.gave);
         // Once more with other junk: what differs is nothing's.
         let other = Input {
-            junk: !i.junk,
+            turned: true,
             ..i.clone()
         };
         let b = self.arm(mem, &other, None);
@@ -361,7 +361,7 @@ impl Checker<'_> {
             ..Cpu::default()
         };
         for x in cpu.r.iter_mut() {
-            *x = r.word();
+            *x = i.unset(&mut r);
         }
         for (n, p) in self.params(i).into_iter().enumerate().take(4) {
             cpu.r[n] = p;
@@ -391,7 +391,10 @@ impl Checker<'_> {
                 return Err(SPENT);
             }
             t.ran += 1;
-            let now = Some((cpu.r, cpu.pc, cpu.cpsr, mem.undo.len(), t.events.len()));
+            // A device that gives something else each time may end it.
+            let asked: u32 = mem.reads.values().sum();
+            let done = (mem.undo.len(), t.events.len(), asked);
+            let now = Some((cpu.r, cpu.pc, cpu.cpsr, done));
             if now == then {
                 return Ok(self.end(mem, t, false, vec![]));
             }
@@ -412,10 +415,10 @@ impl Checker<'_> {
                 let a = cpu.r[..4].to_vec();
                 cpu.r[0] = self.answer(t, mem, i, BIOS | n as u32, a)?.0;
                 if !matches!(n, 6..=10) {
-                    cpu.r[0] = r.word();
+                    cpu.r[0] = i.unset(&mut r);
                 }
                 for k in [1, 3] {
-                    cpu.r[k] = r.word();
+                    cpu.r[k] = i.unset(&mut r);
                 }
                 cpu.pc = at + size(&cpu);
                 continue;
@@ -511,19 +514,19 @@ impl Checker<'_> {
                 e.arm = call.arm;
             }
             for k in [1, 2, 3, 12] {
-                cpu.r[k] = r.word();
+                cpu.r[k] = i.unset(&mut r);
             }
             // What the code of a callee leaves in r0 is there to read, though
             // we say it gives nothing; if it leaves nothing, that is junk.
             // Through a pointer, one word is what the levels take.
             let gives = self.callee(to).map_or(1, |c| c.ret);
-            cpu.r[0] = if gives > 0 { x } else { r.word() };
+            cpu.r[0] = if gives > 0 { x } else { i.unset(&mut r) };
             if gives == 2 {
                 cpu.r[1] = y;
             }
             let back = cpu.r[14];
-            cpu.r[14] = r.word();
-            cpu.cpsr = (cpu.cpsr & 0x0fff_ffff) | r.word() & 0xf000_0000;
+            cpu.r[14] = i.unset(&mut r);
+            cpu.cpsr = (cpu.cpsr & 0x0fff_ffff) | i.unset(&mut r) & 0xf000_0000;
             if back & !1 == SENTINEL {
                 // A tail call's callee returned for us.
                 return self.left(&cpu, &saved, mem, t);
@@ -557,7 +560,8 @@ impl Checker<'_> {
         let from = mem.undo.len();
         let lost = call.arm.lost.iter();
         mem.shut = lost.map(|o| SP.wrapping_add_signed(*o)).collect();
-        let r = callee(mem, call.to, &c.fit(&call.args), &mut 120_000);
+        let args = c.fit(&call.args);
+        let r = mem.aside(|mem| callee(mem, call.to, &args, &mut 120_000));
         mem.shut.clear();
         let touched = std::mem::take(&mut mem.touched);
         mem.back(from);
@@ -576,7 +580,7 @@ impl Checker<'_> {
         let loads = mem.loads.take();
         let from = mem.undo.len();
         let mut run = |args: &[u32]| {
-            let r = callee(mem, to, args, &mut 5_000).ok();
+            let r = mem.aside(|mem| callee(mem, to, args, &mut 5_000)).ok();
             let wrote = mem.written(from, |a| !(STACK.0..LOW).contains(&a));
             mem.back(from);
             r.map(|(x, y)| ([x, y][..c.ret as usize].to_vec(), wrote))
