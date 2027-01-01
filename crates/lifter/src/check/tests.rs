@@ -2084,6 +2084,34 @@ fn a_load_moved_is_told_from_the_tree() {
     assert!(!v.sure);
 }
 
+/// What a call leaves in r2 is as little a variable's as what its caller had
+/// in r4: who stores it where nothing set it only agrees if that never is, and
+/// is not fit for a build.
+#[test]
+fn what_a_call_left_on_some_way_is_told() {
+    // f(a): push {r4, lr}; r4 = r0; h(); if r4 isn't 0, r2 = 1;
+    // [0x03000000] = r2; pop {r4}; pop {r0}; bx r0
+    let mut f = vec![H(0xb510), H(0x1c04), Bl(2)];
+    let then = [
+        0x2c00, 0xd000, 0x2201, 0x2303, 0x061b, 0x601a, 0xbc10, 0xbc01, 0x4700,
+    ];
+    f.extend(code(&then));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4770])]);
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("a plain yes, or no");
+    };
+    assert_eq!(v.trusts.len(), 1, "{v:?}");
+    let at = (k[1] & !1) + 14;
+    assert_eq!(
+        v.trusts[0],
+        format!("0x{at:08x}-join-r2 is set wherever it is used")
+    );
+    assert!(v.not_set.is_some_and(|n| n > 0), "{v:?}");
+    let all = crate::forms::forms(&g, &[k[1]], 24, &Default::default());
+    let stays = all[0].stays.as_deref();
+    assert_eq!(stays, Some("has a variable that not every way sets"));
+}
+
 /// A tree that loads more at once than the code does rests on that being
 /// memory, and is run on no other: what it is given by a callee that says
 /// otherwise is left out, and counted.

@@ -77,6 +77,7 @@ fn alone(g: &Game, f: &Fun) -> View {
     View {
         arm: code(g, f, &raw),
         unset: frame::unset(f),
+        not_set: crate::unset::not_set(g, f),
         lent: frame::lent(g, f),
         faces: of.map(|k| (k, face(g, k, f.sig.params.len()))).collect(),
         given: (0..f.sig.params.len()).map(given).collect(),

@@ -363,9 +363,6 @@ pub struct Fun {
     pub by_hand: bool,
     /// Facts used that the code alone doesn't prove.
     pub assumed: BTreeSet<&'static str>,
-    /// The variables that not every way sets: where none has, the code has
-    /// what its caller had in a register.
-    pub not_set: BTreeSet<Origin>,
 }
 
 impl Fun {

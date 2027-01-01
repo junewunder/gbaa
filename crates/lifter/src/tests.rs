@@ -2769,9 +2769,9 @@ fn a_variable_not_set_on_some_way_is_told() {
     // [r1, #8] = [r1, r4 & 3] & 1, a byte: two words out of four do the same.
     let found = [0x2203, 0x4014, 0x5d08, 0x2201, 0x4010, 0x7208];
     let found = [&base[..], &found].concat();
-    // [r1] = r4 where r0 isn't 0, as where r4 is set.
-    let set = [&base[..], &[0x2800, 0xd000, 0x600c]].concat();
-    for (then, out) in [(kept, true), (found, true), (set, false)] {
+    // r0 = [r1]; [r1] = r4 where r0 isn't 0: another r0 than where r4 is set.
+    let other = [&base[..], &[0x6808, 0x2800, 0xd000, 0x600c]].concat();
+    for (then, out) in [(kept, true), (found, true), (other, true)] {
         let g = game(&code(&then), &[], "");
         let said = all(&g, &[AT | 1], Level::Tree, 40);
         let Said::AgreesIf(v) = &said[0].1 else {
@@ -2784,6 +2784,20 @@ fn a_variable_not_set_on_some_way_is_told() {
         let all = crate::forms::forms(&g, &[AT | 1], 40, &Default::default());
         let stays = all[0].stays.as_deref();
         assert_eq!(stays, Some("has a variable that not every way sets"));
+    }
+    // [r1] = r4 where r0 isn't 0, as where r4 is set: no way leads from where
+    // it isn't to there. And the same by r3, which is 1 there, and else 0.
+    let set = code(&[&base[..], &[0x2800, 0xd000, 0x600c]].concat());
+    let by_flag = [
+        0xb510, 0x2300, 0x2800, 0xd001, 0x2401, 0x2301, 0x2102, 0x0609, 0x2b00, 0xd000, 0x600c,
+        0xbc10, 0xbc02, 0x4708,
+    ];
+    for code in [&set[..], &by_flag] {
+        let g = game(code, &[], "");
+        let said = all(&g, &[AT | 1], Level::Tree, 40);
+        assert!(matches!(said[0].1, Said::Agrees(_)), "{said:?}");
+        let all = crate::forms::forms(&g, &[AT | 1], 40, &Default::default());
+        assert_eq!(all[0].stays, None);
     }
     // push {r4, lr}; 1: cmp r1, r0; bne 2f; r4 = r1; 2: r1 -= 1; cmp r1, #0;
     // bne 1b; r0 = r4; pop {r4}; pop {r1}; bx r1: set in a loop, or not.

@@ -85,6 +85,7 @@ pub mod stuck;
 mod tests;
 pub mod text;
 pub mod tree;
+pub mod unset;
 pub mod value;
 pub mod verdicts;
 pub mod view;
