@@ -222,8 +222,15 @@ pub struct Sig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Par {
     pub name: String,
+    /// The bits of it the function looks at: all, until its code is known.
+    pub bits: u32,
+}
+
+impl Par {
     /// Whether the function looks at it.
-    pub read: bool,
+    pub fn read(&self) -> bool {
+        self.bits != 0
+    }
 }
 
 #[derive(Clone, Debug)]

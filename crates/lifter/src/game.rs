@@ -229,7 +229,7 @@ impl Game {
         let at = Thing::Spot(Spot::Param(k & !1, i));
         Par {
             name: self.facts.name(&at).map_or(format!("a{i}"), String::from),
-            read: true,
+            bits: !0,
         }
     }
 

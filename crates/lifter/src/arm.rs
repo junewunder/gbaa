@@ -19,8 +19,11 @@ pub struct Code {
     own: BTreeMap<u32, u32>,
     /// How far its frame goes down.
     pub deep: u32,
-    /// Stack words it loads itself, by their address.
+    /// Stack words it loads itself, and those it uses at all, by their
+    /// address, and the instructions that do.
     loads: BTreeSet<u32>,
+    words: BTreeSet<u32>,
+    direct: BTreeSet<u32>,
     /// The functions it calls by name.
     named: BTreeSet<u32>,
 }
@@ -28,16 +31,18 @@ pub struct Code {
 impl Code {
     pub fn new(w: &Game, f: &Fun) -> Code {
         let blocks = w.blocks[&f.key].blocks.values();
-        let (deep, loads) = match crate::build::build(w, f.key) {
+        let u = match crate::build::build(w, f.key) {
             Ok(f) => crate::frame::uses(&f),
-            Err(_) => (0, BTreeSet::new()),
+            Err(_) => Default::default(),
         };
+        let word = |o: &i32| SP.wrapping_add_signed(*o) & !3;
+        let loads: BTreeSet<u32> = u.loads.iter().map(word).collect();
         Code {
             own: blocks.map(|b| (b.key & !1, b.end)).collect(),
-            deep: deep.min(SP - LOW - 0x100),
-            loads: (loads.iter())
-                .map(|&o| SP.wrapping_add_signed(o) & !3)
-                .collect(),
+            deep: u.deep.min(SP - LOW - 0x100),
+            words: u.stores.iter().map(word).chain(loads.clone()).collect(),
+            loads,
+            direct: u.at,
             named: (f.ops.iter())
                 .filter_map(|o| match o {
                     Op::Call(To::Fn(k), _) => Some(*k),
@@ -45,6 +50,15 @@ impl Code {
                 })
                 .collect(),
         }
+    }
+
+    /// Whether the instruction at `pc` runs past an object of the frame to
+    /// access `a`: over a variable or a saved register, or the caller's.
+    /// C code doesn't; made-up sizes and indexes make it.
+    fn past(&self, pc: u32, a: u32) -> bool {
+        (SP - self.deep..SP + 0x1000).contains(&a)
+            && !self.direct.contains(&pc)
+            && (a >= SP || self.words.contains(&(a & !3)))
     }
 
     fn has(&self, pc: u32) -> bool {
@@ -98,7 +112,7 @@ impl Frame {
             }
         }
         for (k, &a) in t.args.iter().enumerate().take(params) {
-            let read = sig.is_none_or(|s| s.params[k].read);
+            let read = sig.is_none_or(|s| s.params[k].read());
             if read && (sp..SP).contains(&a) {
                 self.out = self.out.min(a);
             }
@@ -136,17 +150,22 @@ impl Checker<'_> {
     pub fn reference(&mut self, mem: &mut Mem, i: &mut Input) -> Result<Ran, Bad> {
         let mut given = BTreeSet::new();
         let mut a = loop {
-            self.make.seen.take();
             let mut want = None;
             mem.loads = Some(vec![]);
             let r = self.arm(mem, i, &given, &mut want);
             let loads = mem.loads.take().unwrap();
             mem.reset();
-            self.make.seen.loaded = loads;
+            for (a, w) in loads {
+                let hot = &mut self.make.seen.hot;
+                if (0x0200_0000..0x0800_0000).contains(&a) && hot.len() < 200 {
+                    hot.insert((a, w));
+                }
+            }
             let Some((a, w, role)) = want else { break r? };
             given.insert(a);
             self.make.learn(i, a, w, role);
         };
+        i.gave = std::mem::take(&mut a.0.gave);
         // Once more with other junk: what differs is nothing's.
         let other = Input {
             junk: !i.junk,
@@ -239,6 +258,9 @@ impl Checker<'_> {
             if let Some(x) = access(&cpu, raw) {
                 if !x.at.is_multiple_of(x.w.bytes()) {
                     return Err(Bad::Misaligned(at));
+                }
+                if !x.sp && self.arm.past(at, x.at) && !self.in_obj(x.at) {
+                    return Err(Bad::Other("runs past an object of its frame"));
                 }
                 if let Some(&role) = self.make.roles.loads.get(&at)
                     && x.load
@@ -379,6 +401,8 @@ struct Access {
     at: u32,
     w: W,
     load: bool,
+    /// By sp itself.
+    sp: bool,
 }
 
 /// What the next instruction accesses, if it isn't a word of its own pool.
@@ -424,12 +448,14 @@ fn access(cpu: &Cpu, raw: u32) -> Option<Access> {
                 _ => return None,
             };
             let at = reg(addr.rn).wrapping_add(o);
-            Some(Access { at, w, load })
+            let sp = addr.rn as usize == 13;
+            Some(Access { at, w, load, sp })
         }
         Instr::Block { rn, .. } => Some(Access {
             at: reg(rn),
             w: W::W,
             load,
+            sp: rn as usize == 13,
         }),
         _ => None,
     }

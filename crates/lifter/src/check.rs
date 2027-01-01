@@ -7,7 +7,7 @@
 
 use crate::facts::Type;
 use crate::game::{Game, pointer};
-use crate::inputs::{Input, Maker, Rng};
+use crate::inputs::{Gave, Input, Maker, Rng};
 use crate::mem::{Mem, STACK, stack};
 use crate::value::{Fun, Op, Term, To, V, W};
 use rayon::prelude::*;
@@ -82,6 +82,8 @@ pub struct Trace {
     pub events: Vec<Event>,
     /// Memory's writes up to the last call.
     pub from: usize,
+    /// What the calls gave, where this run made it up.
+    pub gave: Vec<Gave>,
     /// What nothing had set at the end, of the ARM code's run.
     pub loose: Loose,
 }
@@ -135,6 +137,7 @@ impl<'a> Checker<'a> {
         Trace {
             events: vec![],
             from: mem.undo.len(),
+            gave: vec![],
             loose: Loose::default(),
         }
     }
@@ -145,8 +148,8 @@ impl<'a> Checker<'a> {
         End { ret, mem }
     }
 
-    /// A call: noted, then answered. Both sides come here, so the `n`th
-    /// call gets the same answer on both.
+    /// A call: noted, then answered. The `n`th call of the first run makes
+    /// its answer up, and every other run gets the same.
     pub fn answer(
         &self,
         t: &mut Trace,
@@ -166,7 +169,8 @@ impl<'a> Checker<'a> {
         if n >= i.calls {
             return Err(Bad::Stopped);
         }
-        if mem.undo.len() > 400_000 {
+        // Where the first run stopped, `calls` stops the others.
+        if i.gave.len() <= n && mem.undo.len() > 400_000 {
             return Err(Bad::Steps);
         }
         t.events.push(Event {
@@ -176,14 +180,31 @@ impl<'a> Checker<'a> {
             arm: Seen::default(),
         });
         t.from = mem.undo.len();
-        let mut r = Rng(i.seed ^ (n as u64) << 32 ^ to as u64);
-        if to >> 24 == BIOS >> 24 {
-            return Ok(bios(mem, to as u8, &args)?.unwrap_or_else(|| (r.word(), r.word())));
-        }
         if i.real && self.w.blocks.contains_key(&to) {
+            t.gave.push(Gave::default());
             return crate::arm::callee(self.w, mem, to, &args);
         }
-        self.fill(mem, i.seed ^ (n as u64) << 32 ^ to as u64, to, &args);
+        if let Some(g) = i.gave.get(n) {
+            for &(a, v) in &g.puts {
+                mem.put(a, v);
+            }
+            return Ok((g.r0, g.r1));
+        }
+        let (r0, r1) = self.make_up(mem, i.seed ^ (n as u64) << 32 ^ to as u64, to, &args)?;
+        let puts: BTreeSet<u32> = mem.undo[t.from..].iter().map(|u| u.0).collect();
+        let puts = puts.into_iter().map(|a| (a, mem.get(a))).collect();
+        t.gave.push(Gave { r0, r1, puts });
+        Ok((r0, r1))
+    }
+
+    /// What the call gives, and does to memory.
+    fn make_up(&self, mem: &mut Mem, seed: u64, to: u32, args: &[u32]) -> Result<(u32, u32), Bad> {
+        let mut r = Rng(seed);
+        if to >> 24 == BIOS >> 24 {
+            let known = bios(mem, to as u8, args)?;
+            return Ok(known.unwrap_or_else(|| (r.word(), r.word())));
+        }
+        self.fill(mem, seed, to, args);
         // It may change what the function reads again.
         for &(a, w) in &self.make.seen.hot {
             if r.word() & 15 != 0 {
@@ -200,10 +221,7 @@ impl<'a> Checker<'a> {
                 None => mem.store(w, a, v),
             }
         }
-        let mut v = match r.below(4) {
-            0 => r.word(),
-            _ => r.one(&self.make.dict),
-        };
+        let mut v = self.make.any(&mut r);
         if let Some(t) = self.w.returns(to) {
             v = self.make.of_type(&mut r, t, v);
         }
@@ -225,7 +243,7 @@ impl<'a> Checker<'a> {
         for (k, (p, &a)) in s.params.iter().zip(args).enumerate() {
             let mut r = Rng(seed ^ (k as u64 + 1) << 40);
             let ram = stack(a) || (0x0200_0000..0x0400_0000).contains(&a);
-            if !p.read || !ram || r.word() & 1 == 0 {
+            if !p.read() || !ram || r.word() & 1 == 0 {
                 continue;
             }
             let n = match self.w.param(to, k).and_then(Type::to) {
@@ -468,12 +486,15 @@ pub fn differ(w: &Game, r: &Ran, c: &Ran) -> Option<String> {
         }
         let to = x.to;
         let sig = w.sigs.get(&to);
-        let counts = |k: usize| {
-            let read = sig.is_none_or(|s| s.params.get(k).is_none_or(|p| p.read));
-            read && !x.arm.junk_args.contains(&k)
+        // The bits of an argument that matter: those the function looks at,
+        // where the code says which function that is.
+        let bits = |k: usize| match sig.and_then(|s| s.params.get(k)) {
+            _ if x.arm.junk_args.contains(&k) => 0,
+            Some(p) if !x.arm.by_pointer => p.bits,
+            _ => !0,
         };
         for (k, (p, q)) in x.args.iter().zip(&y.args).enumerate() {
-            if p != q && counts(k) {
+            if (p ^ q) & bits(k) != 0 {
                 return Some(format!(
                     "call {n} ({to:#x}) argument {k} is {q:#x}, not {p:#x}"
                 ));
@@ -486,7 +507,7 @@ pub fn differ(w: &Game, r: &Ran, c: &Ran) -> Option<String> {
             Some(s) if !x.arm.by_pointer => s.params.len(),
             _ => 0,
         };
-        if let Some(k) = (have..takes).find(|&k| counts(k)) {
+        if let Some(k) = (have..takes).find(|&k| bits(k) != 0) {
             return Some(format!("call {n} ({to:#x}) argument {k} isn't passed"));
         }
         if let Some(o) = x.arm.lost.first() {
@@ -636,4 +657,213 @@ pub fn all(g: &Game, ks: &[u32], level: Level, runs: usize, base: &Mem) -> Vec<(
             },
         )
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facts::file::Doc;
+
+    enum I {
+        H(u16),
+        /// A call of the function so many on.
+        Bl(usize),
+    }
+    use I::*;
+
+    fn code(h: &[u16]) -> Vec<I> {
+        h.iter().map(|&h| H(h)).collect()
+    }
+
+    /// A cartridge of Thumb functions, the first its main. Gives their keys.
+    fn cartridge(fs: &[Vec<I>]) -> (Game, Vec<u32>) {
+        let size = |i: &I| if matches!(i, H(_)) { 2 } else { 4 };
+        let mut at = vec![];
+        let mut end = 12u32;
+        for f in fs {
+            at.push(end);
+            end = (end + f.iter().map(size).sum::<u32>()).next_multiple_of(4);
+        }
+        // ldr r0, [pc]; bx r0; .word main
+        let mut rom: Vec<u8> = [0xe59f_0000u32, 0xe12f_ff10, 0x0800_000d]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        for (f, &a) in fs.iter().zip(&at) {
+            rom.resize(a as usize, 0);
+            for i in f {
+                match i {
+                    H(h) => rom.extend(h.to_le_bytes()),
+                    Bl(n) => {
+                        let d = at[*n].wrapping_sub(rom.len() as u32 + 4);
+                        rom.extend((0xf000 | (d >> 12 & 0x7ff) as u16).to_le_bytes());
+                        rom.extend((0xf800 | (d >> 1 & 0x7ff) as u16).to_le_bytes());
+                    }
+                }
+            }
+        }
+        rom.resize(end as usize + 64, 0);
+        let mut g = Game::of(rom, vec![], Doc::default()).unwrap();
+        g.settle();
+        (g, at.iter().map(|a| 0x0800_0001 + a).collect())
+    }
+
+    fn values(g: &Game, k: u32) -> Fun {
+        crate::lift::values(g, k).unwrap().clone()
+    }
+
+    fn checked(g: &Game, f: &Fun) -> Verdict {
+        check(g, f, &mut Mem::new(g.rom), 40, 1, &mut |c, m, i| {
+            c.values(m, i)
+        })
+    }
+
+    fn agrees(g: &Game, f: &Fun) -> Verdict {
+        let v = checked(g, f);
+        assert_eq!(v.wrong, None, "{}", f.text(&|_| None));
+        assert!(v.runs + v.parts > 30, "{:?}", v.skips);
+        v
+    }
+
+    fn caught(g: &Game, f: &Fun, by: &str) {
+        let d = checked(g, f).wrong.expect("nothing caught");
+        assert!(d.contains(by), "{d}");
+    }
+
+    /// Takes the stores to this stack offset out.
+    fn without_store(f: &Fun, o: i32) -> Fun {
+        let mut f = f.clone();
+        let Fun { ops, blocks, .. } = &mut f;
+        let to = |e: &V| matches!(ops[*e], Op::Store(_, a, _) if ops[a] == Op::Sp(o));
+        let n: usize = blocks.iter().map(|b| b.effs.len()).sum();
+        for b in blocks.iter_mut() {
+            b.effs.retain(|e| !to(e));
+        }
+        assert!(blocks.iter().map(|b| b.effs.len()).sum::<usize>() < n);
+        f
+    }
+
+    /// main: r0 = 0x02000000, calls the second function, stays.
+    fn main() -> Vec<I> {
+        vec![H(0xb500), H(0x2002), H(0x0600), Bl(1), H(0xe7fe)]
+    }
+
+    /// The fifth argument of a call through a pointer, which only the stack
+    /// shows.
+    #[test]
+    fn a_fifth_argument_not_passed_is_caught() {
+        // push {r4, lr}; sub sp, #4; ldr r4, [r0]; r1 = 9; str r1, [sp];
+        // r0..r3 = 1..4; bl (bx r4); add sp, #4; pop {r4}; pop {r0}; bx r0
+        let mut f = code(&[
+            0xb510, 0xb081, 0x6804, 0x2109, 0x9100, 0x2001, 0x2102, 0x2203, 0x2304,
+        ]);
+        f.push(Bl(2));
+        f.extend(code(&[0xb001, 0xbc10, 0xbc01, 0x4700]));
+        let (g, k) = cartridge(&[main(), f, code(&[0x4720])]);
+        let f = values(&g, k[1]);
+        agrees(&g, &f);
+        let mut cut = f.clone();
+        for op in &mut cut.ops {
+            if let Op::Call(To::Ptr(_), a) = op {
+                assert_eq!(a.len(), 5);
+                a.pop();
+            }
+        }
+        caught(&g, &cut, "argument 4 isn't passed");
+    }
+
+    /// The second word of a local struct whose address a callee gets.
+    #[test]
+    fn a_dropped_word_of_a_local_is_caught() {
+        // push {lr}; sub sp, #8; r1 = 1; str r1, [sp]; r1 = 2;
+        // str r1, [sp, #4]; mov r0, sp; bl sum; add sp, #8; pop {r0}; bx r0
+        let mut f = code(&[0xb500, 0xb082, 0x2101, 0x9100, 0x2102, 0x9101, 0x4668]);
+        f.push(Bl(2));
+        f.extend(code(&[0xb002, 0xbc01, 0x4700]));
+        // sum: ldr r1, [r0]; ldr r2, [r0, #4]; add r1, r2; str r1, [r0]; bx lr
+        let (g, k) = cartridge(&[main(), f, code(&[0x6801, 0x6842, 0x1889, 0x6001, 0x4770])]);
+        let f = values(&g, k[1]);
+        agrees(&g, &f);
+        // The word is the object's, and isn't written.
+        let cut = without_store(&f, -8);
+        caught(&g, &cut, "memory at call 0");
+        // The object ends before it.
+        let mut cut = cut;
+        assert_eq!(cut.objs.len(), 1);
+        cut.objs[0].size = 4;
+        caught(&g, &cut, "the word put at stack[-8]");
+    }
+
+    /// An argument a named function takes.
+    #[test]
+    fn an_argument_not_passed_is_caught() {
+        // push {lr}; r1 = 5; bl f; pop {r0}; bx r0
+        let f = vec![H(0xb500), H(0x2105), Bl(2), H(0xbc01), H(0x4700)];
+        // str r1, [r0]; bx lr
+        let (g, k) = cartridge(&[main(), f, code(&[0x6001, 0x4770])]);
+        let f = values(&g, k[1]);
+        agrees(&g, &f);
+        let mut cut = f.clone();
+        for op in &mut cut.ops {
+            if let Op::Call(_, a) = op {
+                a.pop();
+            }
+        }
+        caught(&g, &cut, "argument 1 isn't passed");
+    }
+
+    /// A task: a loop round a call, with no end to compare.
+    #[test]
+    fn a_loop_without_end_is_compared_on_its_calls() {
+        // push {r4, lr}; r4 = r0; l: ldr r0, [r4]; bl f; str r0, [r4, #4]; b l
+        let task = |o: u16| {
+            vec![
+                H(0xb510),
+                H(0x1c04),
+                H(0x6820),
+                Bl(2),
+                H(0x6060 + o * 0x40),
+                H(0xe7fa),
+            ]
+        };
+        // f: add r0, #1; bx lr
+        let callee = || code(&[0x3001, 0x4770]);
+        let (g, k) = cartridge(&[main(), task(0), callee()]);
+        let f = values(&g, k[1]);
+        let v = agrees(&g, &f);
+        assert!(v.runs == 0 && v.parts > 30);
+        let (other, k) = cartridge(&[main(), task(1), callee()]);
+        caught(&g, &values(&other, k[1]), "memory at call 1");
+    }
+
+    /// The high half of an argument whose low half is all that's read.
+    #[test]
+    fn only_the_bits_a_callee_reads_count() {
+        // push {lr}; r1 = r0 (add #0); bl f; pop {r0}; bx r0
+        let f = vec![H(0xb500), H(0x6801), Bl(2), H(0xbc01), H(0x4700)];
+        // strh r1, [r0]; bx lr
+        let (g, k) = cartridge(&[main(), f, code(&[0x8001, 0x4770])]);
+        assert_eq!(g.sigs[&k[2]].params[1].bits, 0xffff);
+        let f = values(&g, k[1]);
+        agrees(&g, &f);
+        let narrow = |n: u8| {
+            let mut cut = f.clone();
+            let call = cut.ops.iter().position(|o| matches!(o, Op::Call(..)));
+            let Op::Call(_, a) = cut.ops[call.unwrap()].clone() else {
+                unreachable!()
+            };
+            let low = cut.add(Op::Bits {
+                v: a[1],
+                lo: 0,
+                n,
+                signed: false,
+            });
+            if let Op::Call(_, a) = &mut cut.ops[call.unwrap()] {
+                a[1] = low;
+            }
+            cut
+        };
+        agrees(&g, &narrow(16));
+        caught(&g, &narrow(8), "argument 1 is");
+    }
 }

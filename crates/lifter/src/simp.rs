@@ -85,6 +85,71 @@ pub fn maybe_bits(f: &Fun, narrow: &dyn Fn(&Fun, V) -> u32) -> Vec<u32> {
     m
 }
 
+/// Which bits of each value something looks at.
+pub fn needed_bits(g: &Game, f: &Fun) -> Vec<u32> {
+    let live = f.live();
+    let mut m = vec![0u32; f.ops.len()];
+    let mut work: Vec<(V, u32)> = vec![];
+    for b in f.live_blocks() {
+        work.extend(f.blocks[b].term.uses().iter().map(|&v| (v, !0)));
+        for &e in f.blocks[b].effs.iter().filter(|&&e| live[e]) {
+            match &f.ops[e] {
+                Op::Store(w, a, x) => work.extend([(*a, !0), (*x, w.mask())]),
+                Op::Call(To::Fn(k), args) => {
+                    let ps = g.sigs.get(k).map_or(&[][..], |s| &s.params);
+                    let bits = |i: usize| ps.get(i).map_or(!0, |p| p.bits);
+                    work.extend(args.iter().enumerate().map(|(i, &a)| (a, bits(i))));
+                }
+                op => work.extend(op.uses().iter().map(|&v| (v, !0))),
+            }
+        }
+    }
+    while let Some((v, n)) = work.pop() {
+        let new = n & !m[v];
+        if new == 0 {
+            continue;
+        }
+        m[v] |= n;
+        let n = m[v];
+        // Carries go up only.
+        let below = !0u32 >> n.leading_zeros();
+        let k = |x: V| f.konst(x);
+        match f.ops[v] {
+            Op::Copy(a) | Op::Not(a) => work.push((a, n)),
+            Op::Neg(a) => work.push((a, below)),
+            Op::Phi(ref a) => work.extend(a.iter().map(|x| (x.1, n))),
+            Op::Sel(c, a, b) => work.extend([(c, !0), (a, n), (b, n)]),
+            Op::Bits {
+                v: a,
+                lo,
+                n: wide,
+                signed,
+            } => {
+                let sign = signed && n & !mask(wide) != 0;
+                let top = (sign as u32) << (wide - 1);
+                work.push((a, (n & mask(wide) | top) << lo));
+            }
+            Op::Bin(o, a, b) => match (o, k(b)) {
+                (Bin::And, Some(c)) => work.push((a, n & c)),
+                (Bin::Or, Some(c)) => work.push((a, n & !c)),
+                (Bin::And | Bin::Or | Bin::Xor, _) => work.extend([(a, n), (b, n)]),
+                (Bin::Add | Bin::Sub | Bin::Mul, _) => work.extend([(a, below), (b, below)]),
+                (Bin::Shl, Some(c)) if c < 32 => work.push((a, n >> c)),
+                (Bin::Shr, Some(c)) if c < 32 => work.push((a, n << c)),
+                (Bin::Sar, Some(c)) if c < 32 => {
+                    let sign = n & !(!0u32 >> c) != 0;
+                    work.push((a, n << c | (sign as u32) << 31));
+                }
+                _ => work.extend([(a, !0), (b, !0)]),
+            },
+            // What it uses is asked for already.
+            ref op if op.is_effect() => {}
+            ref op => work.extend(op.uses().iter().map(|&v| (v, !0))),
+        }
+    }
+    m
+}
+
 pub fn mask(n: u8) -> u32 {
     if n >= 32 { !0 } else { (1 << n) - 1 }
 }

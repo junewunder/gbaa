@@ -54,16 +54,16 @@ pub fn text(g: &Game, l: &Lifted<'_>) -> String {
     print::rust(g, l.values, &l.tree, None)
 }
 
-/// What one function's values say of itself: the arguments it looks at and
-/// the bits of its result.
-fn own(g: &Game, f: &Fun) -> (Vec<bool>, u32) {
-    let live = f.live();
-    let mut read = vec![false; f.sig.params.len()];
-    for v in (0..f.ops.len()).filter(|&v| live[v]) {
-        if let Op::Param(n) = f.ops[v]
+/// What one function's values say of itself: the bits of its arguments it
+/// looks at and those of its result.
+fn own(g: &Game, f: &Fun) -> (Vec<u32>, u32) {
+    let needed = simp::needed_bits(g, f);
+    let mut read = vec![0; f.sig.params.len()];
+    for (op, b) in f.ops.iter().zip(needed) {
+        if let Op::Param(n) = *op
             && let Some(r) = read.get_mut(n)
         {
-            *r = true;
+            *r |= b;
         }
     }
     let m = simp::maybe_bits(f, &|f, v| g.narrow(f, v));
@@ -97,7 +97,7 @@ impl Game {
             let before: BTreeMap<u32, _> = keys.iter().map(|&k| (k, face(self, k))).collect();
             let values = std::mem::take(&mut self.values);
             let fs: Vec<&Fun> = values.values().flatten().collect();
-            let said: Vec<(u32, (Vec<bool>, u32))> =
+            let said: Vec<(u32, (Vec<u32>, u32))> =
                 fs.par_iter().map(|f| (f.key, own(self, f))).collect();
             let new = infer::round(self, &fs);
             for (k, (read, b)) in said {
@@ -108,11 +108,11 @@ impl Game {
                     self.bits.remove(&k);
                 }
                 for (p, r) in s.params.iter_mut().zip(read) {
-                    p.read = r;
+                    p.bits = r;
                 }
                 // Nobody said how many it takes: as many as it looks at.
                 if !s.given {
-                    while s.params.pop_if(|p| !p.read).is_some() {}
+                    while s.params.pop_if(|p| !p.read()).is_some() {}
                 }
             }
             let moved: BTreeSet<u32> = (keys.iter().copied())

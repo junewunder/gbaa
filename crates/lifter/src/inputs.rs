@@ -212,6 +212,16 @@ pub struct Input {
     pub real: bool,
     /// The run is over at the call after this many.
     pub calls: usize,
+    /// What its calls gave, once a run has made it up.
+    pub gave: Vec<Gave>,
+}
+
+/// What a made-up callee gives and does.
+#[derive(Clone, Debug, Default)]
+pub struct Gave {
+    pub r0: u32,
+    pub r1: u32,
+    pub puts: Vec<(u32, u8)>,
 }
 
 /// What earlier runs of a function found out about the memory it uses.
@@ -221,19 +231,6 @@ pub struct Learned {
     pub hot: BTreeSet<(u32, W)>,
     /// Words it makes addresses from.
     pub roles: BTreeMap<u32, (W, Role)>,
-    /// What the last run loaded: for the next, as calls are answered by
-    /// what is in `hot`, and both sides' must be answered alike.
-    pub loaded: Vec<(u32, W)>,
-}
-
-impl Learned {
-    pub fn take(&mut self) {
-        for (a, w) in std::mem::take(&mut self.loaded) {
-            if (0x0200_0000..0x0800_0000).contains(&a) && self.hot.len() < 200 {
-                self.hot.insert((a, w));
-            }
-        }
-    }
 }
 
 /// Made-up words for one function.
@@ -241,7 +238,9 @@ impl Learned {
 pub struct Maker<'a> {
     pub w: &'a Game,
     pub roles: Roles,
-    /// Numbers that matter to it: those it compares with, and their like.
+    /// Numbers that matter to it: those in its code, and their like.
+    pub own: Vec<u32>,
+    /// Those and the ones that matter to any code.
     pub dict: Vec<u32>,
     pub seen: Learned,
 }
@@ -253,51 +252,40 @@ fn slot(r: &mut Rng) -> u32 {
 
 impl<'a> Maker<'a> {
     pub fn new(w: &'a Game, f: &Fun) -> Maker<'a> {
-        let mut dict = vec![
-            0,
-            1,
-            2,
-            3,
-            4,
-            7,
-            8,
-            0x10,
-            0x7f,
-            0x80,
-            0xff,
-            0x7fff,
-            0x8000,
-            0xffff,
-            0xffff_ffff,
-            0x8000_0000,
-        ];
+        let mut own = vec![];
         let live = f.live();
         for (v, op) in f.ops.iter().enumerate() {
             if live[v]
                 && let Op::Const(c) = op
                 && !pointer(*c)
             {
-                dict.extend([*c, c.wrapping_add(1), c.wrapping_sub(1)]);
+                own.extend([*c, c.wrapping_add(1), c.wrapping_sub(1)]);
             }
         }
         for b in f.live_blocks() {
             if let crate::value::Term::Switch(_, c, _) = &f.blocks[b].term {
-                dict.extend(c.iter().map(|c| c.0));
+                own.extend(c.iter().map(|c| c.0));
             }
         }
-        dict.sort();
-        dict.dedup();
+        own.sort();
+        own.dedup();
+        let any = [0, 1, 2, 3, 4, 7, 8, 0x10, 0x7f, 0x80, 0xff];
+        let wide = [0x7fff, 0x8000, 0xffff, 0xffff_ffff, 0x8000_0000];
+        let dict = own.iter().chain(&any).chain(&wide).copied().collect();
         Maker {
             w,
             roles: Roles::of(f),
+            own,
             dict,
             seen: Learned::default(),
         }
     }
 
-    fn any(&self, r: &mut Rng) -> u32 {
+    /// A number worth trying.
+    pub fn any(&self, r: &mut Rng) -> u32 {
         match r.below(4) {
             0 => r.word(),
+            1 if !self.own.is_empty() => r.one(&self.own),
             _ => r.one(&self.dict),
         }
     }
@@ -420,6 +408,7 @@ impl<'a> Maker<'a> {
             junk: (r.word() as u64) << 32 | r.word() as u64,
             real,
             calls: 300,
+            gave: vec![],
         }
     }
 }

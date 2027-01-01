@@ -24,11 +24,23 @@ pub fn incoming(f: &Fun) -> usize {
     n
 }
 
-/// How deep a function's frame goes, and the offsets from its entry sp that
-/// it loads itself (not for a call to take).
-pub fn uses(f: &Fun) -> (u32, BTreeSet<i32>) {
+/// How a function's code, before any rule, uses its stack.
+#[derive(Clone, Debug, Default)]
+pub struct Uses {
+    /// How far the frame goes down.
+    pub deep: u32,
+    /// Offsets from the entry sp it loads itself (not for a call to take),
+    /// and those it stores to.
+    pub loads: BTreeSet<i32>,
+    pub stores: BTreeSet<i32>,
+    /// The instructions that do.
+    pub at: BTreeSet<u32>,
+}
+
+pub fn uses(f: &Fun) -> Uses {
+    let mut u = Uses::default();
     let offs = (0..f.ops.len()).filter_map(|v| sp_of(f, v, 0));
-    let deep = -offs.min().unwrap_or(0).min(0);
+    u.deep = -offs.min().unwrap_or(0).min(0) as u32;
     let effs = || f.live_blocks().flat_map(|b| &f.blocks[b].effs);
     let args: BTreeSet<V> = effs()
         .filter_map(|&e| match &f.ops[e] {
@@ -37,12 +49,18 @@ pub fn uses(f: &Fun) -> (u32, BTreeSet<i32>) {
         })
         .flatten()
         .collect();
-    let loads = effs().filter(|e| !args.contains(e));
-    let loads = loads.filter_map(|&e| match f.ops[e] {
-        Op::Load(_, a) => sp_of(f, a, 0),
-        _ => None,
-    });
-    (deep as u32, loads.collect())
+    for e in effs().filter(|e| !args.contains(e)) {
+        let (to, a) = match f.ops[*e] {
+            Op::Load(_, a) => (&mut u.loads, a),
+            Op::Store(_, a, _) => (&mut u.stores, a),
+            _ => continue,
+        };
+        if let Some(o) = sp_of(f, a, 0) {
+            to.insert(o);
+            u.at.extend(f.at.get(e));
+        }
+    }
+    u
 }
 
 fn sp_of(f: &Fun, v: V, depth: usize) -> Option<i32> {
@@ -499,7 +517,7 @@ pub fn holes(w: &Game, f: &Fun) -> Option<String> {
             Op::Call(To::Fn(k), args) => {
                 let reads = |i: usize| {
                     let s = w.sigs.get(k).and_then(|s| s.params.get(i));
-                    s.is_none_or(|p| p.read)
+                    s.is_none_or(|p| p.read())
                 };
                 for (i, &u) in args.iter().enumerate().filter(|a| reads(a.0)) {
                     if let Op::Undef(w) = f.ops[u] {
