@@ -2,12 +2,13 @@
 
 use crate::facts::{Home, Origin};
 use crate::game::Game;
-use crate::value::{Bin, Block, Fun, Op, Rel, Term, To, V, W};
+use crate::value::{Bin, Block, Fun, Op, Rel, Term, To, V, W, Wait};
+use crate::waits;
 use analysis::ir::{self, BinOp, BitOp, Exit};
 use armv4t::decode::{Instr, decode_arm, decode_thumb};
 use armv4t::sem::{Reg, ShiftType, Width};
 use codegen::func::{GBlock, Plan, exits};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A variable while building: r0-r14, then N, Z, C, V; or a stack slot.
 pub type Var = i32;
@@ -116,6 +117,8 @@ struct Builder<'a> {
     f: Fun,
     j: Joins,
     of_key: BTreeMap<u32, usize>,
+    /// The stack pointer at each call.
+    sps: Vec<V>,
 }
 
 impl Builder<'_> {
@@ -153,6 +156,7 @@ impl Builder<'_> {
             // What a pointer call passes is worked out later
             // (`frame::pointer_calls`): all four until then.
             To::Ptr(_) => (4, 1),
+            To::Wait(..) => unreachable!("a wait is made where its branch is"),
             To::Swi(n) => {
                 // What each BIOS call reads and gives (GBATEK).
                 let s = match n {
@@ -183,6 +187,8 @@ impl Builder<'_> {
             let a = self.f.add(Op::Bin(Bin::Add, sp, o));
             args.push(self.eff(b, at, Op::Load(W::W, a)));
         }
+        let sp = self.reg(b, 13);
+        self.sps.push(sp);
         let swi = matches!(to, To::Swi(_));
         let c = self.eff(b, at, Op::Call(to, args));
         let gone = self.f.add(Op::Undef("left by a call"));
@@ -229,6 +235,13 @@ impl Builder<'_> {
     fn goto(&mut self, b: usize, k: u32, at: u32) -> Result<(), String> {
         if let Some(&t) = self.of_key.get(&k) {
             self.f.blocks[b].term = Term::Jump(t);
+            return Ok(());
+        }
+        if k >> 25 != 0x0800_0000 >> 25 {
+            // Code the game has put in RAM.
+            let p = self.f.add(Op::Const(k));
+            self.call(b, at, To::Ptr(p))?;
+            self.leave(b);
             return Ok(());
         }
         if !self.w.sigs.contains_key(&k) {
@@ -429,6 +442,14 @@ impl Builder<'_> {
                         }
                         _ => None,
                     };
+                    if let Plan::Static(k) = x.plan
+                        && let Some(w) = waits::back(self.w, x.at, k, gb.block.thumb)
+                    {
+                        self.eff(t, x.at, Op::Call(To::Wait(w, x.at), vec![]));
+                        if let (Wait::Idle, Some(c)) = (w, cont) {
+                            self.eff(c, x.at, Op::Call(To::Wait(Wait::Left, x.at), vec![]));
+                        }
+                    }
                     self.exit(t, x.at, x.plan, target, gb.block.thumb)?;
                     match cont {
                         Some(c) => b = c,
@@ -557,6 +578,7 @@ pub fn build(w: &Game, key: u32) -> Result<Fun, String> {
         ops: vec![],
         blocks: vec![],
         objs: vec![],
+        frame: Some(0),
         at: BTreeMap::new(),
         origin: BTreeMap::new(),
         fired: BTreeMap::new(),
@@ -568,6 +590,7 @@ pub fn build(w: &Game, key: u32) -> Result<Fun, String> {
         f,
         j: Joins::new(0),
         of_key: BTreeMap::new(),
+        sps: vec![],
     };
     // A block of its own at the entry, so that no loop comes back to it.
     b.block(key & !1);
@@ -579,7 +602,7 @@ pub fn build(w: &Game, key: u32) -> Result<Fun, String> {
     for gb in func.blocks.values() {
         b.gblock(gb)?;
     }
-    let Builder { mut f, j, .. } = b;
+    let Builder { mut f, j, sps, .. } = b;
     let n = f.sig.params.len() as Var;
     let home = |x: Var| match x {
         0..=14 => Some(Home::Reg(x as u8)),
@@ -593,5 +616,21 @@ pub fn build(w: &Game, key: u32) -> Result<Fun, String> {
         _ => Op::Undef("a flag as it came"),
     });
     f.clean();
+    // Through joins: where loops nest, each can be of another and the same.
+    let (mut todo, mut seen, mut down) = (sps, BTreeSet::new(), BTreeSet::new());
+    while let Some(v) = todo.pop().map(|v| f.now(v)) {
+        match &f.ops[v] {
+            _ if !seen.insert(v) => {}
+            Op::Phi(all) => todo.extend(all.iter().map(|x| x.1)),
+            _ => {
+                down.insert(crate::frame::sp_of(&f, v, 0));
+            }
+        }
+    }
+    f.frame = match down.into_iter().collect::<Vec<_>>()[..] {
+        [] => Some(0),
+        [Some(o)] if o <= 0 => Some(-o as u32),
+        _ => None,
+    };
     Ok(f)
 }

@@ -1,15 +1,19 @@
 //! Small made-up functions through every level: checked beside the ARM
 //! interpreter, and read as they print.
 
-use crate::check::{Level, Said, all};
+use crate::bridge::bridge;
+use crate::check::{Level, Said, all, check};
 use crate::facts::file::Doc;
 use crate::game::Game;
 use crate::lift::{lift, text};
 use crate::mem::Mem;
 use crate::print::Text;
-use crate::tree::{K, Place, Root, S, Step, T, X, unused};
+use crate::tree::{Callee, K, Place, Root, S, Step, T, X, int, unused};
+use crate::value::Bin;
 use codegen::names::sha1_hex;
 use codegen::types::Ty;
+use std::path::Path;
+use std::process::Command;
 
 const AT: u32 = 0x0800_00d0;
 
@@ -89,7 +93,7 @@ fn a_counter_is_one_signed_variable() {
     );
     assert!(!t.contains(" as "), "{t}");
     assert!(
-        t.contains(": i16 = *v1.i16(0x3c) + 1; // 0x080000dc-r0"),
+        t.contains(": i16 = v1.i16(0x3c).load(g) + 1; // 0x080000dc-r0"),
         "{t}"
     );
     assert!(t.contains("> 1 {"), "{t}");
@@ -170,11 +174,11 @@ value.2.name = { is = "DYING", by = "agents", sure = 30, why = "x" }
         "/// Lets an actor live on.\npub fn f_080000d0(",
         "f_080000d0: stop_dying?",
         "a0: whom?",
-        ": Ptr<Actor>)",
-        "a0.state == 2 { // 2: DYING?\n",
-        "a0.state = IDLE;\n",
-        "a0.u16(8); // Actor.8: timer; Actor.fa: before?\n",
-        "D_03000010 = 3; // D_03000010: lives?\n",
+        ": Ptr<Actor>, g: &mut Game)",
+        "g[a0].state == 2 { // 2: DYING?\n",
+        "g[a0].state = IDLE;\n",
+        "g[a0.u16(8)]; // Actor.8: timer; Actor.fa: before?\n",
+        "g[D_03000010] = 3; // D_03000010: lives?\n",
     ] {
         assert!(t.contains(word), "no {word:?} in\n{t}");
     }
@@ -278,7 +282,7 @@ fn a_shift_by_a_counter_is_before_its_step() {
     for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
         let t = text(&g, &lift(&g, k).unwrap()).text;
         assert!(matches!(said, Said::Agrees(_)), "{said:?}\n{t}");
-        if let Some(shift) = t.find("1 << ") {
+        if let Some(shift) = t.find("shl(1u32, i)") {
             assert!(shift < t.find("i += 1").unwrap(), "{t}");
         } else {
             assert_ne!(k, ks[1], "{t}");
@@ -311,14 +315,36 @@ name = { is = "state", by = "person" }
 fn no_two_things_print_alike() {
     let got = read_all(NAMES, &[0x0300_0010], NAMES_FACTS);
     for word in [
-        "(state2: u32, x: u32, x2: u32) { // state2: state; x2: x\n",
-        "*state2.u32(0) = x;",
-        "*state2.u32(4) = x2;",
-        "*state = state2;",
+        "(state2: u32, x: u32, x2: u32, g: &mut Game) { // state2: state; x2: x\n",
+        "state2.u32(0).store(x, g);",
+        "state2.u32(4).store(x2, g);",
+        "g[state] = state2;",
     ] {
         assert!(got.text.contains(word), "no {word:?} in\n{}", got.text);
     }
-    assert!(got.alike.is_empty(), "{:?}", got.alike);
+    assert!(got.faults.is_empty(), "{:?}", got.faults);
+}
+
+/// A global where ARM code starts has its own name, not the code's: an ARM
+/// function's key is its bare address.
+#[test]
+fn a_global_where_code_starts_has_its_own_name() {
+    let sure = "by = \"agents\", sure = 90, why = \"w\" }";
+    let facts = format!(
+        "[function.0x080000c0]\nname = {{ is = \"boot\", {sure}\n\
+         [global.0x080000c0]\nname = {{ is = \"table\", {sure}\n\
+         type = {{ is = \"u32 [4]\", {sure}\n"
+    );
+    let code = [
+        0x4802, // ldr r0, =0x080000c0
+        0x0089, // lsl r1, #2
+        0x5840, // ldr r0, [r0, r1]
+        0x6010, // str r0, [r2]
+        0x4770, // bx lr
+        0x0000,
+    ];
+    let got = read_all(&code, &[0x0800_00c0], &facts);
+    assert!(got.text.contains("= table[a1]"), "{}", got.text);
 }
 
 /// Two that can't give way are told of.
@@ -327,7 +353,7 @@ fn two_of_one_name_are_seen() {
     let mut g = game(NAMES, &[0x0300_0010], NAMES_FACTS);
     g.sigs.get_mut(&(AT | 1)).unwrap().name = "state".into();
     let got = text(&g, &lift(&g, AT | 1).unwrap());
-    assert_eq!(got.alike.len(), 1, "{:?}\n{}", got.alike, got.text);
+    assert_eq!(got.faults.len(), 1, "{:?}\n{}", got.faults, got.text);
 }
 
 /// A type the code can't hold isn't dropped in silence.
@@ -398,7 +424,7 @@ fn a_byte_is_read_where_it_is() {
         &[],
         "[function.0x080000d0]\nparam.0.type = { is = \"u16 *\", by = \"person\" }\n",
     );
-    assert!(t.contains("*a0.u8(0) + *a0.u8(2)"), "{t}");
+    assert!(t.contains("a0.u8(0).load(g) + a0.u8(2).load(g)"), "{t}");
 }
 
 /// An end the compiler shared is where each of its users has it, and no
@@ -430,7 +456,7 @@ fn a_shared_end_is_written_out() {
     );
     assert!(!t.contains("'l1"), "{t}");
     assert!(
-        t.contains("*a0.u32(8) = 7;") && t.contains("*a0.u32(8) = 9;"),
+        t.contains("a0.u32(8).store(7, g);") && t.contains("a0.u32(8).store(9, g);"),
         "{t}"
     );
 }
@@ -570,37 +596,524 @@ fn what_is_printed_compiles() {
     assert!(have.ends_with(&format!("// ----\n\n{t}")), "it prints\n{t}");
 }
 
-/// `add` counts whole things: a step of fewer bytes than what the pointer
-/// points at, or more, says what it is counted in.
+/// A place whose types, as they are declared, put it elsewhere than the
+/// tree has it is told of: it may well compile.
 #[test]
-fn a_step_is_of_as_many_bytes_as_it_has() {
-    let g = game(NAMES, &[0x0300_0010], NAMES_FACTS);
-    let step = |to: Ty, n: u32, ty: Ty| {
-        let mut l = lift(&g, AT | 1).unwrap();
-        let (k, t) = (K::Var(0), T::Ptr(to));
-        l.tree.vars[0].t = t.clone();
-        let (root, by) = (Root::Ptr(Box::new(X { k, t })), K::Int(6));
-        let p = Place {
-            root,
-            steps: vec![Step::At(X { k: by, t: T::U32 }, n)],
-            ty,
-            bits: None,
-        };
-        let t = T::Ptr(p.ty.clone());
-        let addr = X {
-            k: K::Addr(Box::new(p)),
-            t,
-        };
-        l.tree.body = vec![S::Do(addr)];
-        text(&g, &l).text
-    };
-    for (to, n, ty, want) in [
-        (Ty::U32, 4, Ty::U32, "state.add(6);"),
-        (Ty::U32, 1, Ty::U8, "state.cast::<u8>().add(6);"),
-        (Ty::U32, 2, Ty::U8, "state.cast::<Arr<u8, 2>>().add(6);"),
-        (Ty::U16, 6, Ty::U16, "state.cast::<Arr<u16, 3>>().add(6);"),
-    ] {
-        let t = step(to, n, ty);
-        assert!(t.contains(want), "{t}");
+fn a_place_that_is_elsewhere_is_told() {
+    let facts = r#"
+[function.0x080000d0]
+param.0.type = { is = "struct Pair *", by = "person" }
+[struct.Pair]
+size = { is = 8, by = "person" }
+field.0.type = { is = "u32", by = "person" }
+field.4.type = { is = "u32", by = "person" }
+"#;
+    // ldr r1, [r0, #4]; str r1, [r0]; bx lr
+    let g = game(&[0x6841, 0x6001, 0x4770], &[], facts);
+    let mut l = lift(&g, AT | 1).unwrap();
+    assert!(text(&g, &l).faults.is_empty());
+    let mut moved = 0;
+    for s in &mut l.tree.body {
+        if let S::Store(p, _) = s {
+            p.steps = vec![Step::Field("f0".into(), 4)];
+            moved += 1;
+        }
     }
+    assert_eq!(moved, 1);
+    let t = text(&g, &l);
+    assert_eq!(t.faults.len(), 1, "{:?}\n{}", t.faults, t.text);
+}
+
+/// Structs, a union, bitfields, named numbers of two types, a pointer read
+/// while it is written through, and a call to what isn't there.
+const PARTS: &[u16] = &[
+    0xb510, // push {r4, lr}
+    0x1c04, // adds r4, r0, #0
+    0x6821, // ldr r1, [r4]
+    0x0089, // lsls r1, #2
+    0x1909, // adds r1, r1, r4
+    0x6862, // ldr r2, [r4, #4]
+    0x608a, // str r2, [r1, #8]: who.list[who.now] = who.any.word
+    0x7d20, // ldrb r0, [r4, #20]
+    0x2107, // movs r1, #7
+    0x4008, // ands r0, r1
+    0x2802, // cmp r0, #2
+    0xd102, // bne plain
+    0x2003, // movs r0, #3
+    0x7560, // strb r0, [r4, #21]: who.state = BUSY
+    0xe001, // b end
+    0x2000, // plain: movs r0, #0
+    0x7560, // strb r0, [r4, #21]
+    0x1d20, // end: adds r0, r4, #4
+    0x2103, // movs r1, #3
+    0xf000, 0xf803, // bl g
+    0xbc10, // pop {r4}
+    0xbc01, // pop {r0}
+    0x4700, // bx r0
+    0x0000, // .
+    0x8802, // g: ldrh r2, [r0]
+    0x3201, // adds r2, #1
+    0x8002, // strh r2, [r0]
+    0x6041, // str r1, [r0, #4]
+    0x4770, // bx lr
+];
+const PARTS_FACTS: &str = r#"
+[function.0x080000d0]
+param.0.type = { is = "struct Who *", by = "person" }
+param.0.name = { is = "who", by = "person" }
+[function.0x08000100]
+name = { is = "put", by = "person" }
+param.0.type = { is = "union Any *", by = "person" }
+param.1.type = { is = "enum State", by = "person" }
+[struct.Who]
+size = { is = 24, by = "person" }
+field.0.type = { is = "u32", by = "person" }
+field.0.name = { is = "now", by = "person" }
+field.4.type = { is = "union Any", by = "person" }
+field.4.name = { is = "any", by = "person" }
+field.8.type = { is = "u32[3]", by = "person" }
+field.8.name = { is = "list", by = "person" }
+field.20-0-3.type = { is = "u8", by = "person" }
+field.20-0-3.name = { is = "way", by = "person" }
+field.21.type = { is = "enum State", by = "person" }
+field.21.name = { is = "state", by = "person" }
+[union.Any]
+member.word.type = { is = "u32", by = "person" }
+member.half.type = { is = "u16", by = "person" }
+[enum.State]
+type = { is = "u8", by = "person" }
+value.3.name = { is = "BUSY", by = "person" }
+"#;
+
+/// A whole game's crate is Rust to the compiler, with all of its functions
+/// and with only some.
+#[test]
+fn a_crate_compiles() {
+    let mut g = game(PARTS, &[], PARTS_FACTS);
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    assert_eq!(ks.len(), 2);
+    for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
+        // `put` stores all of what is said to be a byte.
+        let agrees = matches!(said, Said::Agrees(_) | Said::AgreesIf(_));
+        assert!(agrees, "{k:#x}: {said:?}");
+    }
+    let guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest");
+    let dir = std::env::temp_dir().join(format!("gbaa-crate-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rustc = |args: &[&str], from: &Path| {
+        let out = Command::new("rustc")
+            .args(["--edition=2024", "-L"])
+            .arg(&dir)
+            .arg("--out-dir")
+            .arg(&dir)
+            .args(args)
+            .arg(from)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    const META: [&str; 2] = ["--crate-type=rlib", "--emit=metadata"];
+    let of = |name: &str| guest.join("..").join(name).join("src/lib.rs");
+    let word = ["--crate-type=proc-macro", "--extern=proc_macro"];
+    let wrong = rustc(
+        &[&["--crate-name=guest_macros"], &word[..]].concat(),
+        &of("guest-macros"),
+    );
+    assert_eq!(wrong, "");
+    let wrong = rustc(
+        &[&["--crate-name=guest", "--extern=guest_macros"], &META[..]].concat(),
+        &of("guest"),
+    );
+    assert_eq!(wrong, "");
+    for (ks, missing) in [(&ks[..], 0), (&ks[..1], 1)] {
+        let c = bridge(&mut g, ks, &guest).unwrap();
+        assert_eq!((c.calls.len(), c.missing.len()), (ks.len(), missing));
+        // What isn't here is in their table, as they are told.
+        let told = c.files["standins.toml"].contains("// Calls 0x");
+        assert_eq!(told, missing == 1);
+        let code: String = (c.files.iter())
+            .filter(|f| f.0.starts_with("src/code/rom"))
+            .map(|f| f.1.as_str())
+            .collect();
+        for has in [
+            "let now: u32 = g[who].now;",
+            "g[who].list[now] = *g[any].word;",
+            "g[who].way() != 2",
+            "g[who].state = BUSY;",
+            "= ptr!(who.any);",
+            "put(any, BUSY, g)",
+        ] {
+            assert!(code.contains(has), "no {has:?} in\n{code}");
+        }
+        c.write(&dir).unwrap();
+        let wrong = rustc(
+            &[&["--crate-name=game", "--extern=guest"], &META[..]].concat(),
+            &dir.join("src/lib.rs"),
+        );
+        assert_eq!(wrong, "", "{code}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A device's register reads by its name, and is never a reference.
+#[test]
+fn a_register_has_its_name() {
+    let t = read(
+        &[
+            0x4802, // ldr r0, =0x04000000
+            0x8001, // strh r1, [r0]
+            0x8881, // ldrh r1, [r0, #4]
+            0x8011, // strh r1, [r2]
+            0x4770, // bx lr
+            0x0000,
+        ],
+        &[0x0400_0000],
+        "",
+    );
+    assert!(t.contains("REG_DISPCNT.store(a1 as u16, g);"), "{t}");
+    assert!(
+        t.contains("a2.u16(0).store(REG_DISPSTAT.load(g), g);"),
+        "{t}"
+    );
+}
+
+/// What only looks in the cartridge isn't handed the console.
+#[test]
+fn a_table_needs_no_console() {
+    let by = "by = \"person\" }";
+    let facts = format!(
+        "[function.0x080000d0]\nreturns = {{ is = \"u32\", {by}\n\
+         [global.0x080000c0]\nname = {{ is = \"table\", {by}\ntype = {{ is = \"u32 [4]\", {by}\n"
+    );
+    // lsl r0, #2; ldr r1, =0x080000c0; ldr r0, [r1, r0]; bx lr
+    let t = read(
+        &[0x0080, 0x4902, 0x5808, 0x4770, 0, 0],
+        &[0x0800_00c0],
+        &facts,
+    );
+    assert!(t.contains("(a0: u32) -> u32 {\n    table[a0]\n}"), "{t}");
+}
+
+/// A step of bytes along a pointer to something larger is one of bytes, not
+/// of none of the larger.
+#[test]
+fn a_step_of_bytes_is_of_bytes() {
+    let g = game(NAMES, &[0x0300_0010], NAMES_FACTS);
+    let mut l = lift(&g, AT | 1).unwrap();
+    let to = T::Ptr(Ty::U32);
+    l.tree.vars[0].t = to.clone();
+    let p = Place {
+        root: Root::Ptr(Box::new(X {
+            k: K::Var(0),
+            t: to,
+        })),
+        steps: vec![Step::At(int(6), 1)],
+        ty: Ty::U8,
+        bits: None,
+    };
+    l.tree.body = vec![S::Do(crate::tree::address(p))];
+    let t = text(&g, &l);
+    let want = "state.cast::<u8>().add(6);";
+    assert!(t.faults.is_empty() && t.text.contains(want), "{}", t.text);
+}
+
+/// What a sum reads before its call is read before it: not `x += f()`, which
+/// reads `x` after.
+#[test]
+fn a_call_is_not_added_in_place() {
+    let g = game(NAMES, &[0x0300_0010], NAMES_FACTS);
+    let mut l = lift(&g, AT | 1).unwrap();
+    let mut added = 0;
+    for s in &mut l.tree.body {
+        if let S::Store(p, x) = s
+            && matches!(p.root, Root::Global(_))
+        {
+            let old = X {
+                k: K::Read(Box::new(p.clone())),
+                t: T::U32,
+            };
+            let call = X {
+                k: K::Call(Callee::Fn(AT | 1), vec![]),
+                t: T::U32,
+            };
+            let sum = K::Bin(Bin::Add, Box::new(old), Box::new(call));
+            *x = X { k: sum, t: T::U32 };
+            added += 1;
+        }
+    }
+    let t = text(&g, &l).text;
+    assert!(
+        added == 1 && t.contains("g[state] = g[state] + f_080000d0("),
+        "{t}"
+    );
+}
+
+/// A function that the checks of waits are about: a loop that looks at a
+/// flag, or calls until it is told that it is done.
+const LOOKS: &[u16] = &[
+    0x6801, // back: ldr r1, [r0]
+    0x2900, // cmp r1, #0
+    0xd0fc, // beq back
+    0x4770, // bx lr
+];
+const ASKS: &[u16] = &[
+    0xb500, // push {lr}
+    0xf000, 0xf803, // back: bl done
+    0x2800, // cmp r0, #0
+    0xd0fb, // beq back
+    0xbd00, // pop {pc}
+    0x4801, // done: ldr r0, =0x03000010
+    0x6800, // ldr r0, [r0]
+    0x4770, // bx lr
+    0x0000,
+];
+
+/// Time passes where a loop goes back to look again, and the program can be
+/// told to end there.
+#[test]
+fn a_loop_that_waits_lets_time_pass() {
+    let t = read(LOOKS, &[], "");
+    let want = "while a0.u32(0).load(g) == 0 {\n        g.idle()?;\n    }\n    g.waited()?;\n    Ok(())\n}";
+    assert!(t.contains(want), "{t}");
+    let t = read(ASKS, &[0x0300_0010], "");
+    assert!(t.contains("g.spin(0x80000d8)?;"), "{t}");
+}
+
+/// The check sees a wait that is gone.
+#[test]
+fn a_lost_wait_differs() {
+    fn without(s: &mut Vec<S>, lost: &mut usize) {
+        s.retain(|s| {
+            let wait = matches!(s, S::Do(x) if matches!(x.k, K::Call(Callee::Wait(..), _)));
+            *lost += wait as usize;
+            !wait
+        });
+        for s in s {
+            if let S::Loop(_, a) | S::While(_, _, a) = s {
+                without(a, lost);
+            }
+        }
+    }
+    for (code, data) in [(LOOKS, 0), (ASKS, 0x0300_0010)] {
+        let g = game(code, &[data], "");
+        let mut l = lift(&g, AT | 1).unwrap();
+        let differs = |tree: &crate::tree::Prog| {
+            let mut mem = Mem::new(g.rom);
+            let v = check(&g, l.values, &mut mem, 20, 1, &mut |c, m, i| {
+                c.tree(m, i, tree)
+            });
+            v.wrong
+        };
+        assert_eq!(differs(&l.tree), None);
+        let mut lost = 0;
+        without(&mut l.tree.body, &mut lost);
+        assert!(lost > 0);
+        assert!(differs(&l.tree).is_some());
+    }
+}
+
+/// A wait for a device's own count is over when time has passed, however
+/// often the count looks the same: no run of it is taken to have no end.
+#[test]
+fn a_wait_for_a_register_has_an_end() {
+    let code = [
+        0x4902, // ldr r1, =0x04000006
+        0x8808, // back: ldrh r0, [r1]
+        0x28a0, // cmp r0, #160
+        0xd1fc, // bne back
+        0x4770, // bx lr
+        0x0000, //
+    ];
+    let g = game(&code, &[0x0400_0006], "");
+    let said = all(&g, &[AT | 1], Level::Tree, 40, &Mem::new(g.rom));
+    let fine = matches!(said[0].1, Said::Agrees(_) | Said::AgreesIf(_));
+    assert!(fine, "{said:?}");
+}
+
+/// Adds one to a word and gives it: what two calls do shows in which comes
+/// first.
+const NEXT: [u16; 6] = [
+    0x4902, // ldr r1, =0x03000010
+    0x6808, // ldr r0, [r1]
+    0x3001, // adds r0, #1
+    0x6008, // str r0, [r1]
+    0x4770, // bx lr
+    0x0000,
+];
+
+/// Two calls that are compared stay in their order, whichever way the
+/// comparison is said.
+#[test]
+fn a_comparison_keeps_its_calls_in_order() {
+    for skip in [0xd902, 0xd802, 0xd302, 0xd202] {
+        let code = [
+            0xb510, // push {r4, lr}
+            0x2800, // cmp r0, #0
+            0xd009, // beq end
+            0xf000, 0xf80b, // bl next
+            0x1c04, // adds r4, r0, #0
+            0xf000, 0xf808, // bl next
+            0x4284, // cmp r4, r0
+            skip,   // bls, bhi, bcc or bcs end
+            0x2000, // movs r0, #0
+            0x4905, // ldr r1, =0x03000010
+            0x6008, // str r0, [r1]
+            0xbc10, // end: pop {r4}
+            0xbc01, // pop {r0}
+            0x4700, // bx r0
+        ];
+        read(&[&code[..], &NEXT].concat(), &[0x0300_0010], "");
+    }
+}
+
+/// A word read before a call is read before it, also where what the call
+/// gave has a name before both are used.
+#[test]
+fn a_read_stays_before_a_call_with_a_name() {
+    let code = [
+        0xb530, // push {r4, r5, lr}
+        0x4c0b, // ldr r4, =0x03000010
+        0x6824, // ldr r4, [r4]
+        0xf000, 0xf80d, // bl next
+        0x1c05, // adds r5, r0, #0
+        0x062d, // lsls r5, r5, #24
+        0x0e2d, // lsrs r5, r5, #24
+        0x1c29, // adds r1, r5, #0
+        0x1c20, // adds r0, r4, #0
+        0xf000, 0xf804, // bl less
+        0x4068, // eors r0, r5
+        0xbc30, // pop {r4, r5}
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x1a40, // less: subs r0, r0, r1
+        0x4770, // bx lr
+    ];
+    read(&[&code[..], &NEXT].concat(), &[0x0300_0010], "");
+}
+
+/// What is read through a pointer only where there is something to do isn't
+/// read before the loop that finds there is nothing.
+#[test]
+fn a_loop_not_entered_reads_nothing() {
+    let t = read(
+        &[
+            0x6801, // ldr r1, [r0]
+            0x2900, // cmp r1, #0
+            0xd007, // beq end
+            0x6842, // ldr r2, [r0, #4]
+            0x6812, // ldr r2, [r2]
+            0x2300, // movs r3, #0
+            0x6082, // back: str r2, [r0, #8]
+            0x3301, // adds r3, #1
+            0x6801, // ldr r1, [r0]
+            0x428b, // cmp r3, r1
+            0xd3fa, // bcc back
+            0x60c0, // end: str r0, [r0, #12]
+            0x4770, // bx lr
+        ],
+        &[],
+        "",
+    );
+    let (test, read) = (t.find("if ").unwrap(), t.find("u32(4)").unwrap());
+    assert!(test < read, "{t}");
+}
+
+/// The ARM code is stopped in a long loop. What ours does after it, as the
+/// ARM code would have, is no difference.
+#[test]
+fn a_long_loop_hides_no_fault() {
+    let code = [
+        0xb500, // push {lr}
+        0xf000, 0xf807, // bl next
+        0x4807, // ldr r0, =31000
+        0x3801, // back: subs r0, #1
+        0xd1fd, // bne back
+        0x2001, // movs r0, #1
+        0x8800, // ldrh r0, [r0]
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+    ];
+    read(&[&code[..], &NEXT].concat(), &[0x0300_0010, 31_000], "");
+}
+
+/// Who has the address of one local may reach the next: both are where the
+/// machine has them.
+#[test]
+fn locals_lie_together() {
+    let t = read(
+        &[
+            0xb500, // push {lr}
+            0xb082, // sub sp, #8
+            0x9000, // str r0, [sp]
+            0x466b, // mov r3, sp
+            0x1d1b, // adds r3, r3, #4
+            0x2001, // movs r0, #1
+            0x4001, // ands r1, r0
+            0x545a, // strb r2, [r3, r1]
+            0x4668, // mov r0, sp
+            0xf000, 0xf804, // bl more
+            0x466b, // mov r3, sp
+            0x7918, // ldrb r0, [r3, #4]
+            0xb002, // add sp, #8
+            0xbc02, // pop {r1}
+            0x4708, // bx r1
+            0x6801, // more: ldr r1, [r0]
+            0x3101, // adds r1, #1
+            0x6001, // str r1, [r0]
+            0x4770, // bx lr
+        ],
+        &[],
+        "",
+    );
+    assert_eq!(t.matches("= g.local(").count(), 2, "{t}");
+    assert!(!t.contains("uninit()"), "{t}");
+}
+
+/// Numbers added are their sum, which their type can hold.
+#[test]
+fn a_sum_of_numbers_is_a_number() {
+    let t = read(
+        &[
+            0x2800, // cmp r0, #0
+            0xd001, // beq one
+            0x2080, // movs r0, #128
+            0xe000, // b end
+            0x2084, // one: movs r0, #132
+            0x2190, // end: movs r1, #0x90
+            0x0209, // lsls r1, #8
+            0x1840, // adds r0, r0, r1
+            0x0400, // lsls r0, #16
+            0x0c00, // lsrs r0, #16
+            0x4770, // bx lr
+        ],
+        &[],
+        "[function.0x080000d0]\nreturns = { is = \"u16\", by = \"person\" }\n",
+    );
+    assert!(!t.contains(" - ") && !t.contains(" + "), "{t}");
+}
+
+/// A build takes what agrees, and not what agrees only if a guess is right.
+#[test]
+fn only_what_agrees_is_taken() {
+    let form = |code: &[u16], facts: &str| {
+        let g = game(code, &[0x0300_0010], facts);
+        crate::forms::forms(&g, &[AT | 1], 40)[0].stays.clone()
+    };
+    // adds r0, #1; bx lr
+    assert_eq!(form(&[0x3001, 0x4770], ""), None);
+    // ldr r0, =0x03000010; movs r1, #0; str r1, [r0]; bx lr
+    let clears = [0x4801, 0x2100, 0x6001, 0x4770, 0x0000, 0x0000];
+    let why = form(&clears, "");
+    assert_eq!(why.as_deref(), Some("agrees only if a guess is right"));
+    let void = |by: &str| {
+        let sure = if by == "person" {
+            ""
+        } else {
+            ", sure = 90, why = \"x\""
+        };
+        format!("[function.0x080000d0]\nreturns = {{ is = \"void\", by = \"{by}\"{sure} }}\n")
+    };
+    assert_eq!(form(&clears, &void("person")), None);
+    let why = form(&clears, &void("agents"));
+    assert_eq!(why.as_deref(), Some("agrees only if a guess is right"));
 }

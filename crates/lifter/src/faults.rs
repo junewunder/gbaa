@@ -87,6 +87,10 @@ impl Fault {
         }
         let effs = f.live_blocks().flat_map(|b| f.blocks[b].effs.iter());
         let effs: std::collections::BTreeSet<V> = effs.copied().collect();
+        let apart = match self {
+            Fault::LessOrEqual => apart(f),
+            _ => Default::default(),
+        };
         let has = |&x: &V| {
             let op = &f.ops[x];
             if !(effs.contains(&x) || live[x] && !op.is_effect()) {
@@ -99,7 +103,9 @@ impl Fault {
                 }
                 (Fault::StoreWidth, Op::Store(_, a, _)) => far(*a),
                 (Fault::FieldOffset, Op::Load(_, a) | Op::Store(_, a, _)) => far(*a),
-                (Fault::LessOrEqual, Op::Rel(r, ..)) => !matches!(r, Rel::Eq | Rel::Ne),
+                (Fault::LessOrEqual, Op::Rel(r, ..)) => {
+                    !matches!(r, Rel::Eq | Rel::Ne) && !apart.contains(&x)
+                }
                 (Fault::SignOfCompare, Op::Rel(r, a, b)) => {
                     !matches!(r, Rel::Eq | Rel::Ne) && (may[*a] | may[*b]) >> 31 != 0
                 }
@@ -171,6 +177,40 @@ impl Fault {
         };
         f
     }
+}
+
+/// The branches' conditions on two values that an earlier branch told apart:
+/// with those, `<` is `<=`.
+fn apart(f: &Fun) -> std::collections::BTreeSet<V> {
+    let preds = f.preds();
+    let sides = |v: V| match f.ops[v] {
+        Op::Rel(r, a, b) => Some((r, [a, b])),
+        _ => None,
+    };
+    // One number is one value or another.
+    let same = |a: V, b: V| a == b || f.konst(a).is_some() && f.konst(a) == f.konst(b);
+    let told = |b: usize, of: [V; 2]| {
+        let (mut at, mut seen) = (b, 0);
+        while let [p] = preds[at][..]
+            && seen < f.blocks.len()
+        {
+            if let Term::Br(c, yes, no) = f.blocks[p].term
+                && let Some((r @ (Rel::Eq | Rel::Ne), [x, y])) = sides(c)
+                && at == (if r == Rel::Eq { no } else { yes })
+                && yes != no
+                && (same(x, of[0]) && same(y, of[1]) || same(x, of[1]) && same(y, of[0]))
+            {
+                return true;
+            }
+            (at, seen) = (p, seen + 1);
+        }
+        false
+    };
+    let of = |b: usize| match f.blocks[b].term {
+        Term::Br(c, ..) => sides(c).filter(|s| told(b, s.1)).map(|_| c),
+        _ => None,
+    };
+    f.live_blocks().filter_map(of).collect()
 }
 
 /// What came of one: the fault, the function, and whether it passed.

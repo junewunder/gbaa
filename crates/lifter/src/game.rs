@@ -2,11 +2,13 @@
 //! them. Everything the levels ask about another function, a global or a
 //! type, they ask here.
 
+use crate::consts::Consts;
 use crate::facts::{By, Facts, Said, Spot, Thing, Type, file::Doc, file::read_type};
 use crate::inputs::Rng;
 use crate::mem::Mem;
 use crate::proto::Proto;
 use crate::value::{Bin, Fun, Op, Par, Sig, Term, To, V, W};
+use crate::whole;
 use analysis::discovery::Discovery;
 use armv4t::decode::{Instr, Reg};
 use codegen::func::{Ctx, Func, GBlock, Plan, build_func, exits};
@@ -41,6 +43,9 @@ pub struct Game {
     pub divides: BTreeMap<u32, Bin>,
     /// The bits a function's result can have, where not all.
     pub bits: BTreeMap<u32, u32>,
+    /// How far past each pointer it is given a function surely gets
+    /// ([`crate::frame::reach`]).
+    pub reach: BTreeMap<u32, Vec<u32>>,
     /// Every function as values, or why not ([`Game::settle`] makes them).
     pub values: BTreeMap<u32, Result<Fun, String>>,
     /// How many arguments a call through this field or global passes.
@@ -48,6 +53,16 @@ pub struct Game {
     /// What is read with its sign at an offset of a struct where nobody has
     /// said what is there.
     pub signed: BTreeSet<(String, u32, W)>,
+    /// The types of numbers with names.
+    pub consts: Consts,
+    /// The structs and unions whose fields share bytes.
+    pub parts: BTreeSet<String>,
+    /// The functions that have nothing to do with the console: no memory but
+    /// tables in the cartridge, and no call to one that has.
+    pub quiet: BTreeSet<u32>,
+    /// The functions that may not come back: the program can be told to end
+    /// wherever time passes.
+    pub stops: BTreeSet<u32>,
     /// What in the facts files couldn't be read.
     pub wrong: Vec<String>,
 }
@@ -241,9 +256,14 @@ impl Game {
             held: held(rom, blocks),
             divides: BTreeMap::new(),
             bits: BTreeMap::new(),
+            reach: BTreeMap::new(),
             values: BTreeMap::new(),
             slots: BTreeMap::new(),
             signed: BTreeSet::new(),
+            consts: Consts::default(),
+            parts: BTreeSet::new(),
+            quiet: BTreeSet::new(),
+            stops: BTreeSet::new(),
             wrong,
         };
         g.decompilation(&decomp);
@@ -258,6 +278,9 @@ impl Game {
         g.hand_back();
         g.stack_params();
         g.divides = g.dividers();
+        g.consts = Consts::of(&g);
+        let all = g.map.types.keys();
+        g.parts = all.filter(|n| whole::in_parts(&g, n)).cloned().collect();
         Ok(g)
     }
 
@@ -526,6 +549,7 @@ impl Game {
 
     // ---- what the levels ask ----
 
+    /// A function's name, by its key.
     pub fn name(&self, k: u32) -> Option<String> {
         if let Some(s) = self.sigs.get(&k) {
             return Some(s.name.clone());
@@ -533,7 +557,13 @@ impl Game {
         self.facts
             .name(&Thing::Func(k & !1))
             .filter(|_| self.blocks.contains_key(&k) || self.map.functions.contains_key(&k))
-            .or_else(|| self.facts.name(&Thing::Spot(Spot::Global(k))))
+            .map(String::from)
+    }
+    /// A global's, which may be where ARM code starts too: that the code
+    /// there is called something says nothing of the global.
+    pub fn global_name(&self, a: u32) -> Option<String> {
+        self.facts
+            .name(&Thing::Spot(Spot::Global(a)))
             .map(String::from)
     }
 

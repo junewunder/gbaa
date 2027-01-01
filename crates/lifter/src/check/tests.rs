@@ -610,7 +610,10 @@ fn an_argument_a_callee_only_seems_to_read_is_not_asked_for() {
     let (g, k) = told(&[main(), f, arm(0xe080_0003)], two);
     let f = values(&g, k[1]);
     let c = Checker::new(&g, &f, &BTreeSet::new(), None);
-    assert_eq!(c.short.values().collect::<Vec<_>>(), [&2]);
+    assert_eq!(
+        c.short.values().collect::<Vec<_>>(),
+        [&BTreeSet::from([2, 3])]
+    );
     fine(&g, k[1]);
 }
 
@@ -807,4 +810,52 @@ fn the_work_for_a_function_is_bounded() {
     let line = Said::Agrees(v).line(&|_| String::new());
     assert!(line.contains("; stopped early"), "{line}");
     assert!(!some(u64::MAX).spent);
+}
+
+/// A local is as long as what the callee does with its address.
+#[test]
+fn a_local_reaches_as_far_as_its_callee() {
+    // push {lr}; sub sp, #16; r1 = 1; str r1, [sp]; str r1, [sp, #8];
+    // ldr r2, [sp, #8]; str r2, [sp, #4]; r0 = sp; bl g; add sp, #16;
+    // pop {r0}; bx r0: its third word looks like a variable of its own
+    let mut f = code(&[
+        0xb500, 0xb084, 0x2101, 0x9100, 0x9102, 0x9a02, 0x9201, 0x4668,
+    ]);
+    f.push(Bl(2));
+    f.extend(code(&[0xb004, 0xbc01, 0x4700]));
+    // g: ldr r1, [r0, #8]; str r1, [r0]; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x6881, 0x6001, 0x4770])]);
+    let f = values(&g, k[1]);
+    assert!(f.objs[0].size >= 12, "{:?}", f.objs);
+    agrees(&g, &f);
+}
+
+/// An address kept in a word of the frame is still that local's.
+#[test]
+fn a_local_whose_address_is_kept_is_as_long() {
+    // push {lr}; sub sp, #12; r0 = sp; str r0, [sp, #8]; r1 = 1;
+    // str r1, [sp, #4]; ldr r0, [sp, #8]; bl g; ldr r0, [sp, #4];
+    // r1 = 0x02000000; str r0, [r1]; add sp, #12; pop {r0}; bx r0
+    let mut f = code(&[0xb500, 0xb083, 0x4668, 0x9002, 0x2101, 0x9101, 0x9802]);
+    f.push(Bl(2));
+    f.extend(code(&[
+        0x9801, 0x2102, 0x0609, 0x6008, 0xb003, 0xbc01, 0x4700,
+    ]));
+    // g: r1 = 7; str r1, [r0]; str r1, [r0, #4]; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x2107, 0x6001, 0x6041, 0x4770])]);
+    let f = values(&g, k[1]);
+    let sizes: Vec<u32> = f.objs.iter().map(|o| o.size).collect();
+    assert_eq!(sizes, [8]);
+    agrees(&g, &f);
+}
+
+/// Code put in RAM is called, not an end.
+#[test]
+fn a_jump_to_ram_is_a_call() {
+    // r1 = 0x02000000; bx r1
+    let (g, k) = cartridge(&[main(), code(&[0x2102, 0x0609, 0x4708])]);
+    let f = values(&g, k[1]);
+    let calls = f.ops.iter().any(|o| matches!(o, Op::Call(To::Ptr(_), _)));
+    assert!(calls, "{}", f.text(&|_| None));
+    agrees(&g, &f);
 }

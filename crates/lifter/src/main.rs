@@ -3,6 +3,9 @@
 //! gbaa-read print ROM [NAME..] [--facts DIR] [--values]
 //! gbaa-read near ROM NAME [--facts DIR] [--count N]
 //! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
+//! gbaa-read forms ROM [NAME..] --out FILE [--facts DIR] [--runs N]
+//! gbaa-read crate ROM [NAME..] --out DIR [--facts DIR]
+//! gbaa-read bridge ROM [NAME..] --forms FILE --out DIR [--facts DIR]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
 //! gbaa-read faults ROM [NAME..] [--facts DIR] [--runs N] [--count N]
 //! ```
@@ -21,8 +24,10 @@
 //! function is what `check` says of it. `stuck` lists the things whose type
 //! would clear most, each with what is read and written through it. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
-//! agrees if a fact its code doesn't show is right (and which), differs, had no run that could be compared, or wasn't converted. A name
-//! that stands for two things in one function's print is a fault too.
+//! agrees if a fact its code doesn't show is right (and which), differs, had
+//! no run that could be compared, or wasn't converted. A print that says
+//! something else than what was run is a fault too: a name that stands for
+//! two things in one function, a place that is elsewhere by its types.
 //! The line says how many runs that rests on, whether any got to the end, and
 //! which functions it calls don't agree themselves; those that just agree
 //! are only counted, unless 20 or fewer are named.
@@ -31,11 +36,23 @@
 //! it puts faults of the kinds a lifter makes into functions, `--count` of
 //! each kind, and counts those `check` lets pass.
 //!
+//! `crate` writes functions (all, if none is named) as a Rust crate that
+//! says what they name (`whole.rs`), and lists what they call that isn't in
+//! it. It is the game's code: keep it in `out/`.
+//!
+//! `forms` checks functions and writes which of them a build can take from
+//! here, a line each, and why the rest stay in today's form (`forms.rs`).
+//!
+//! `bridge` writes the crate of those that `forms` took, with what a lift of
+//! today's (`gbaa-lift --replace DIR/standins.toml`) needs to call them
+//! (`bridge.rs`; `just lift-new`).
+//!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
 
 use codegen::names::{files_for, sha1_hex};
 use lifter::check::{Level, Said, all};
+use lifter::forms::Form;
 use lifter::game::Game;
 use lifter::lift::{lift, text, values};
 use lifter::{
@@ -43,13 +60,15 @@ use lifter::{
     faults,
     mem::Mem,
     stuck, verdicts,
+    whole::Crate,
 };
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "gbaa-read facts|print|near|stuck|check|faults ROM [NAME..] [--facts DIR]";
+const USAGE: &str =
+    "gbaa-read facts|print|near|stuck|check|faults|forms|crate|bridge ROM [NAME..] [--facts DIR]";
 
 struct Args {
     words: Vec<String>,
@@ -62,6 +81,8 @@ struct Args {
     level: Level,
     runs: usize,
     unreached: bool,
+    out: Option<PathBuf>,
+    forms: Option<PathBuf>,
 }
 
 fn args() -> Result<Args, String> {
@@ -79,6 +100,8 @@ fn args() -> Result<Args, String> {
         level: Level::Tree,
         runs: 40,
         unreached: false,
+        out: None,
+        forms: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(w) = it.next() {
@@ -86,6 +109,8 @@ fn args() -> Result<Args, String> {
         let number = |s: String| s.parse().map_err(|_| format!("{s} is no number"));
         match w.as_str() {
             "--facts" => a.facts = Some(next()?.into()),
+            "--out" => a.out = Some(next()?.into()),
+            "--forms" => a.forms = Some(next()?.into()),
             "--names" => a.names = next()?.into(),
             "--values" => a.values = true,
             "--unreached" => a.unreached = true,
@@ -251,16 +276,17 @@ fn stuck(g: &Game, ks: &[u32], count: usize) {
     }
 }
 
-/// Names that stand for two things in one function's print: what was run is
-/// the tree, and its text would say something else.
-fn alike(g: &Game, ks: &[u32]) -> bool {
+/// Where a print says something else than the tree, which is what was run:
+/// a name that stands for two things, or a place that is elsewhere by the
+/// types declared.
+fn misprints(g: &Game, ks: &[u32]) -> bool {
     let of = |&k: &u32| {
-        let two = lift(g, k).map_or(Default::default(), |l| text(g, &l).alike);
+        let two = lift(g, k).map_or(Default::default(), |l| text(g, &l).faults);
         two.into_iter().map(move |t| (k, t))
     };
     let all: Vec<(u32, String)> = ks.par_iter().flat_map_iter(of).collect();
     for (k, t) in &all {
-        println!("{:#010x} {}: two of one name, {t}", k & !1, name(g, *k));
+        println!("{:#010x} {}: {t}", k & !1, name(g, *k));
     }
     all.is_empty()
 }
@@ -311,6 +337,39 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     n[1] == 0
 }
 
+fn forms(g: &Game, ks: &[u32], runs: usize, to: &Path) -> Result<(), String> {
+    let all = lifter::forms::forms(g, ks, runs);
+    let line = |f: &Form| {
+        let how = match &f.stays {
+            Some(why) => why.clone(),
+            None if f.unseen.is_empty() => "new".into(),
+            None => format!("new ({})", f.unseen.join(", ")),
+        };
+        format!("{:#010x} {}: {how}\n", f.k & !1, name(g, f.k))
+    };
+    let text: String = all.iter().map(line).collect();
+    std::fs::write(to, text).map_err(|e| format!("{}: {e}", to.display()))?;
+    let stay = all.iter().filter_map(|x| x.stays.as_ref());
+    for (why, n) in lifter::forms::counts(stay.clone()) {
+        println!("{n:6} {why}");
+    }
+    let stay = stay.count();
+    let unseen = all
+        .iter()
+        .flat_map(|x| &x.unseen)
+        .map(|u| format!("new, but {u}"));
+    let unseen: Vec<String> = unseen.collect();
+    for (why, n) in lifter::forms::counts(unseen.iter()) {
+        println!("{n:6} {why}");
+    }
+    println!(
+        "{} of {} functions in the new form, {stay} in today's",
+        ks.len() - stay,
+        ks.len()
+    );
+    Ok(())
+}
+
 /// How many faults of each kind the check lets pass.
 fn faults(g: &Game, ks: &[u32], a: &Args) {
     let rs = faults::all(g, ks, a.count, a.runs, &Mem::new(g.rom));
@@ -352,13 +411,14 @@ fn run() -> Result<bool, String> {
         }
         return Ok(true);
     }
-    let g = game(path, &a)?;
+    let mut g = game(path, &a)?;
     let find = |n: &String| g.find(n).ok_or(format!("no function {n}"));
     let ks = rest.iter().map(find).collect::<Result<Vec<u32>, _>>()?;
-    let every = || match &ks[..] {
+    let all: Vec<u32> = match &ks[..] {
         [] => g.blocks.keys().copied().collect(),
         ks => ks.to_vec(),
     };
+    let every = || all.clone();
     Ok(match (what.as_str(), &ks[..]) {
         ("facts", []) => facts(&g),
         ("print", _) => {
@@ -377,8 +437,27 @@ fn run() -> Result<bool, String> {
         ("check", _) => {
             let ks = every();
             // Both, whatever the first says.
-            let names = a.level == Level::Values || alike(&g, &ks);
+            let names = a.level == Level::Values || misprints(&g, &ks);
             check(&g, &ks, &a) && names
+        }
+        ("crate", _) => {
+            let to = a.out.as_ref().ok_or("crate: no --out DIR")?;
+            let ks = every();
+            let c = lifter::whole::whole(&mut g, &ks, &guest())?;
+            write(&g, &c, ks.len(), to)?;
+            true
+        }
+        ("bridge", _) => {
+            let to = a.out.as_ref().ok_or("bridge: no --out DIR")?;
+            let ks = taken(&every(), a.forms.as_ref().ok_or("bridge: no --forms FILE")?)?;
+            let c = lifter::bridge::bridge(&mut g, &ks, &guest())?;
+            write(&g, &c, ks.len(), to)?;
+            true
+        }
+        ("forms", _) => {
+            let to = a.out.as_ref().ok_or("forms: no --out FILE")?;
+            forms(&g, &every(), a.runs, to)?;
+            true
         }
         ("faults", _) => {
             faults(&g, &every(), &a);
@@ -386,6 +465,34 @@ fn run() -> Result<bool, String> {
         }
         _ => return Err(USAGE.into()),
     })
+}
+
+/// The crate that what we print is written in, beside this one.
+fn guest() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest")
+}
+
+fn write(g: &Game, c: &Crate, of: usize, to: &Path) -> Result<(), String> {
+    c.write(to)?;
+    for (k, why) in &c.missing {
+        println!("{}: {why}", name(g, *k));
+    }
+    println!(
+        "{} of {of} functions in {}; they call {} that aren't",
+        c.calls.len(),
+        to.display(),
+        c.missing.len()
+    );
+    Ok(())
+}
+
+/// Those of `ks` that `forms`' file `from` says are taken.
+fn taken(ks: &[u32], from: &Path) -> Result<Vec<u32>, String> {
+    let t = std::fs::read_to_string(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let new = (t.lines()).filter(|l| l.split(": ").nth(1).is_some_and(|w| w.starts_with("new")));
+    let new: BTreeSet<&str> = new.filter_map(|l| l.split(' ').next()).collect();
+    let is = |k: &u32| new.contains(format!("{:#010x}", k & !1).as_str());
+    Ok(ks.iter().copied().filter(is).collect())
 }
 
 fn main() -> ExitCode {

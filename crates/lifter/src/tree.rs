@@ -4,7 +4,8 @@
 
 use crate::facts::{Origin, Spot, Type};
 use crate::game::Game;
-use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W};
+use crate::shape::either_first;
+use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W, Wait};
 use codegen::types::Ty;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -103,6 +104,7 @@ pub enum Callee {
     Fn(u32),
     Ptr(Box<X>),
     Bios(u8),
+    Wait(Wait, u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -173,6 +175,10 @@ pub struct Prog {
     pub name: String,
     pub vars: Vec<Local>,
     pub objs: Vec<(String, i32, Ty)>,
+    /// Those whose address goes somewhere: they are on the game's stack.
+    pub lent: BTreeSet<usize>,
+    /// How many bytes of that stack it takes.
+    pub frame: u32,
     pub ret: Option<T>,
     pub body: Vec<S>,
     pub nparams: usize,
@@ -612,7 +618,7 @@ impl<'a> Maker<'a> {
             if let Some(t) = self.points(p) {
                 let mut terms = s.terms.clone();
                 terms.remove(i);
-                let root = Root::Ptr(Box::new(self.x(p)));
+                let root = Root::Ptr(Box::new(self.pointing(p, &t)));
                 let size = types.size(&t) as i64;
                 if size == 0 {
                     continue;
@@ -806,6 +812,14 @@ pub fn int(c: u32) -> X {
 pub fn not(x: X) -> X {
     match x.k {
         K::LNot(y) => *y,
+        // To say the opposite of an order is to change sides.
+        K::Rel(r, a, b) if !matches!(r, Rel::Eq | Rel::Ne) && !either_first(&a, &b) => X {
+            k: K::LNot(Box::new(X {
+                k: K::Rel(r, a, b),
+                t: T::Bool,
+            })),
+            t: T::Bool,
+        },
         K::Rel(r, a, b) => {
             let (r, a, b) = match r {
                 Rel::Eq => (Rel::Ne, a, b),
@@ -1273,7 +1287,7 @@ impl Maker<'_> {
                                     && !named.contains(&g)
                                     && !uses[g].is_empty()
                                     && !matches!(f.ops[g], Op::Store(..))
-                                    && self.before(&users, e, g)
+                                    && self.before(&users, &named, e, g)
                         });
                     if !ok {
                         bad = Some(e);
@@ -1413,7 +1427,7 @@ impl Maker<'_> {
     }
 
     /// Whether, written into one statement, `a` runs before `b`.
-    fn before(&self, users: &HashMap<V, Vec<V>>, a: V, b: V) -> bool {
+    fn before(&self, users: &HashMap<V, Vec<V>>, named: &BTreeSet<V>, a: V, b: V) -> bool {
         // `b` contains `a`: an argument runs first.
         let ups = |mut v: V| {
             let mut r = vec![v];
@@ -1437,8 +1451,15 @@ impl Maker<'_> {
         let Some(&c) = ua.iter().find(|x| ub.contains(x)) else {
             return false;
         };
-        let ia = ua[ua.iter().position(|&x| x == c).unwrap() - 1];
-        let ib = ub[ub.iter().position(|&x| x == c).unwrap() - 1];
+        let (na, nb) = (
+            ua.iter().position(|&x| x == c).unwrap(),
+            ub.iter().position(|&x| x == c).unwrap(),
+        );
+        // What has a name on the way is a statement before.
+        if ua[..na].iter().chain(&ub[..nb]).any(|v| named.contains(v)) {
+            return false;
+        }
+        let (ia, ib) = (ua[na - 1], ub[nb - 1]);
         match &self.f.ops[c] {
             Op::Call(To::Fn(_), args) => {
                 args.iter().position(|&x| x == ia) < args.iter().position(|&x| x == ib)
@@ -1718,6 +1739,8 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
             .zip(m.obj_types())
             .map(|(o, t)| (String::new(), o.off, t.clone()))
             .collect(),
+        lent: BTreeSet::new(),
+        frame: f.frame.unwrap_or(0),
         ret: (f.sig.ret > 0).then(|| m.ret_t(f.key)),
         nparams: f.sig.params.len(),
         vars: std::mem::take(&mut m.vars),
@@ -1736,6 +1759,14 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
         l.origins.sort_by_key(|o| (o.join, *o));
     }
     crate::shape::finish(&mut p);
+    p.lent = crate::reach::lent(&p.body, p.objs.len());
+    for &i in &p.lent {
+        p.frame = p.frame.max(p.objs[i].1.unsigned_abs());
+    }
+    if f.frame.is_none() && p.framed(w) {
+        return Err("calls from more than one depth of its stack".into());
+    }
+    crate::reach::apart(w, &mut p);
     Ok(p)
 }
 

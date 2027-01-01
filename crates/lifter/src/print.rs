@@ -1,18 +1,24 @@
 //! The printer: Rust from a program tree. It chooses names and
 //! punctuation, nothing that changes what the program does.
 //!
-//! Memory nobody has described reads `*p.u16(0x3c)`: the u16 0x3c bytes past
-//! `p`, a number or a pointer. It can be set (`*p.u16(0x3c) += 1`), and a
-//! word there can be followed: `*p.u32(0x88).u8(4)`. `p.nth(i, 0x24)` is `i`
-//! times 0x24 bytes further, and `at(0x08001000)` an address in the ROM.
+//! `g` is the console, handed to whoever needs it. `g[who].health` is a field
+//! of what `who` points at, `g[D_03001000]` a global; a table in the cartridge
+//! needs no console (`sTable[i]`). What may be a device's register is loaded
+//! and stored: `REG_DISPCNT.load(g)`, `p.store(5, g)`. Memory nobody has
+//! described is so many bytes past something: `p.u16(0x3c)` points to the u16
+//! 0x3c bytes past `p`, a number or a pointer, `p.nth(i, 0x24)` is `i` times
+//! 0x24 bytes further, and `at(0x08001000)` an address by its number.
 //! `crates/guest` has these and the rest of the words as Rust, and compiles
 //! and runs a few printed functions as its tests.
 
+use crate::consts;
 use crate::facts::{Spot, Thing};
 use crate::game::Game;
+use crate::reach::{Way, hands, may_stop, takes_time};
 use crate::shape::{walk, walk_all, walk_place};
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, Var, X};
-use crate::value::{Bin, Fun, Rel};
+use crate::value::{Bin, Fun, Rel, Wait};
+use codegen::io_regs;
 use codegen::types::Ty;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -33,8 +39,8 @@ pub struct Printer<'a> {
     /// What each name printed so far stands for. Types (`true`) are apart:
     /// where one can stand, nothing else can.
     words: RefCell<BTreeMap<(bool, String), String>>,
-    /// Names that stand for two things.
-    alike: RefCell<BTreeSet<String>>,
+    /// What reads as another program than the tree.
+    faults: RefCell<BTreeSet<String>>,
     /// What someone called a variable whose name here is another.
     given: BTreeMap<String, String>,
     /// What the things the function uses are for.
@@ -50,10 +56,20 @@ enum Kind<'a> {
     Enum(String),
 }
 
+impl Kind<'_> {
+    /// The type of its name for `c`, which another family may have too.
+    fn t(&self, w: &Game, c: u32) -> Option<T> {
+        Some(match self {
+            Kind::Family(m) => w.consts.of_family(consts::family(w, m.get(&c)?)?),
+            Kind::Enum(e) => w.consts.of_family(e),
+        })
+    }
+}
+
 /// The words of the print that are functions or types.
-const OWN: [&str; 14] = [
-    "at", "bool", "i16", "i32", "i8", "mul_hi", "u16", "u32", "u8", "uninit", "Arr", "Place",
-    "Ptr", "str",
+const OWN: [&str; 25] = [
+    "at", "bios", "bool", "call", "div", "g", "i16", "i32", "i8", "mul_hi", "rem", "shl", "shr",
+    "u16", "u32", "u8", "uninit", "Arr", "Data", "Err", "Exit", "Ok", "Ptr", "Result", "str",
 ];
 
 const KEYWORDS: [&str; 40] = [
@@ -203,11 +219,49 @@ fn called(w: &Game, x: &X) -> Option<String> {
                 }
             }
             match &p.root {
-                Root::Global(a) => Some(single(&w.name(*a).filter(|n| named(n))?)),
+                Root::Global(a) => Some(single(&w.global_name(*a).filter(|n| named(n))?)),
                 _ => None,
             }
         }
         _ => None,
+    }
+}
+
+/// A function's name, or its address without the Thumb bit.
+pub fn func_name(w: &Game, k: u32) -> String {
+    w.name(k).unwrap_or(format!("f_{:08x}", k & !1))
+}
+pub fn global_name(w: &Game, a: u32) -> String {
+    w.global_name(a).unwrap_or(format!("D_{a:08x}"))
+}
+/// A struct's name: what it was found to be, else what its uses say.
+pub fn struct_name(w: &Game, n: &str) -> String {
+    let old = || w.map.typed.marker(n).unwrap_or("Unknown");
+    w.type_name(n).unwrap_or_else(old).to_string()
+}
+/// A type as Rust has it.
+pub fn spell(w: &Game, t: &Ty) -> String {
+    spelled(w, t, &|n| struct_name(w, n))
+}
+pub fn spell_t(w: &Game, t: &T) -> String {
+    match t {
+        T::Bool => "bool".into(),
+        t => spell(w, &t.ty()),
+    }
+}
+fn spelled(w: &Game, t: &Ty, name: &dyn Fn(&str) -> String) -> String {
+    match t {
+        Ty::U8 => "u8".into(),
+        Ty::U16 => "u16".into(),
+        Ty::U32 => "u32".into(),
+        Ty::I8 => "i8".into(),
+        Ty::I16 => "i16".into(),
+        Ty::I32 => "i32".into(),
+        Ty::Ptr(t) if w.size(t) == 0 => "u32".into(),
+        Ty::Ptr(t) => format!("Ptr<{}>", spelled(w, t, name)),
+        Ty::Array(t, n) => format!("Arr<{}, {n}>", spelled(w, t, name)),
+        Ty::Named(n) => name(n),
+        Ty::Bytes(n) => format!("Arr<u8, {n}>"),
     }
 }
 
@@ -224,7 +278,7 @@ impl<'a> Printer<'a> {
             notes: RefCell::default(),
             uses: RefCell::default(),
             words: RefCell::default(),
-            alike: RefCell::default(),
+            faults: RefCell::default(),
             given: BTreeMap::new(),
         };
         r.find_muts();
@@ -245,7 +299,7 @@ impl<'a> Printer<'a> {
         self.notes.take();
         self.uses.take();
         self.words.take();
-        self.alike.take();
+        self.faults.take();
     }
 
     /// Says what a name stands for, and gives it back.
@@ -262,8 +316,8 @@ impl<'a> Printer<'a> {
             .entry((types, name.clone()))
             .or_insert_with(|| of.clone());
         if *old != of {
-            let two = format!("{name}: {old} and {of}");
-            self.alike.borrow_mut().insert(two);
+            let two = format!("two of one name, {name}: {old} and {of}");
+            self.faults.borrow_mut().insert(two);
         }
         name
     }
@@ -370,7 +424,7 @@ impl<'a> Printer<'a> {
                     if let Step::Idx(X { k: K::Var(v), .. }, _) = s {
                         index.insert(*v);
                         if let (Root::Global(a), true) = (&p.root, std::ptr::eq(s, &p.steps[0]))
-                            && let Some(n) = self.w.name(*a).filter(|n| named(n))
+                            && let Some(n) = self.w.global_name(*a).filter(|n| named(n))
                         {
                             ids.entry(*v).or_insert(format!("{}_id", single(&n)));
                         }
@@ -476,7 +530,7 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// Variables that need `mut`: set again, or written through.
+    /// Variables that need `mut`: those set again.
     fn find_muts(&mut self) {
         fn list(
             s: &[S],
@@ -499,7 +553,6 @@ impl<'a> Printer<'a> {
                             m.insert(*v);
                         }
                     }
-                    S::Store(p, _) => m.extend(through(p)),
                     S::If(_, a, b) => {
                         let mut t = seen.clone();
                         list(a, seen, m, depth, at);
@@ -528,35 +581,15 @@ impl<'a> Printer<'a> {
         let mut at = seen.iter().map(|&v| (v, 0)).collect();
         let mut m = HashSet::new();
         list(&self.p.body, &mut seen, &mut m, 0, &mut at);
-        // `&mut p.x`, through a pointer.
-        let mut deref = |x: &X| {
-            if let K::Addr(p) = &x.k {
-                m.extend(through(p));
-            }
-        };
-        walk_all(&self.p.body, &mut deref);
         self.muts = m;
     }
 
     pub fn ty(&self, t: &Ty) -> String {
-        match t {
-            Ty::U8 => "u8".into(),
-            Ty::U16 => "u16".into(),
-            Ty::U32 => "u32".into(),
-            Ty::I8 => "i8".into(),
-            Ty::I16 => "i16".into(),
-            Ty::I32 => "i32".into(),
-            Ty::Ptr(t) if self.w.map.typed.size(t) == 0 => "u32".into(),
-            Ty::Ptr(t) => format!("Ptr<{}>", self.ty(t)),
-            Ty::Array(t, n) => format!("Arr<{}, {n}>", self.ty(t)),
-            Ty::Named(n) => self.type_name(n),
-            Ty::Bytes(n) => format!("Arr<u8, {n}>"),
-        }
+        spelled(self.w, t, &|n| self.type_name(n))
     }
     pub fn t(&self, t: &T) -> String {
         match t {
             T::Bool => "bool".into(),
-            T::Ptr(t) => format!("Ptr<{}>", self.ty(t)),
             t => self.ty(&t.ty()),
         }
     }
@@ -601,7 +634,7 @@ impl<'a> Printer<'a> {
     fn valued(&self, kind: Option<&Kind>, x: &X) -> Option<String> {
         let kind = kind?;
         match &x.k {
-            K::Int(c) => self.value(kind, *c),
+            K::Int(c) => self.value(kind, *c, &x.t),
             K::If(c, a, b) => {
                 let (p, q) = (self.valued(Some(kind), a), self.valued(Some(kind), b));
                 if p.is_none() && q.is_none() {
@@ -614,8 +647,15 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn value(&self, kind: &Kind, c: u32) -> Option<String> {
-        match kind {
+    /// `c` by its name, as a `t`.
+    fn value(&self, kind: &Kind, c: u32, t: &T) -> Option<String> {
+        let own = kind.t(self.w, c)?;
+        let cast = match t {
+            T::Bool | T::Ptr(_) => return None,
+            t if *t == own => String::new(),
+            t => format!(" as {}", self.t(t)),
+        };
+        let name = match kind {
             Kind::Family(m) => Some(self.word(m.get(&c)?.clone(), || format!("the value {c}"))),
             Kind::Enum(e) => {
                 let at = Thing::Value(e.clone(), c);
@@ -623,7 +663,8 @@ impl<'a> Printer<'a> {
                 let n = self.w.value_name(e, c)?.to_string();
                 Some(self.word(n, || at.to_string()))
             }
-        }
+        };
+        Some(name? + &cast)
     }
 
     /// 12 atom, 11 unary, 10 `as`, 9 `*`, 8 `+`, 7 `<<`, 6 `&`, 5 `^`, 4
@@ -638,21 +679,7 @@ impl<'a> Printer<'a> {
             K::Unset => ("uninit()".into(), 12),
             K::Func(k) => (format!("func!({})", self.func(*k)), 12),
             K::Var(v) => (self.var(*v), 12),
-            K::Read(p) => match p.root {
-                _ if p.bits.is_some() => {
-                    let s = format!("{}()", self.place(p));
-                    if x.t.signed() {
-                        (format!("{s} as i32"), 10)
-                    } else {
-                        (s, 12)
-                    }
-                }
-                _ => {
-                    let s = self.place(p);
-                    let u = if s.starts_with('*') { 11 } else { 12 };
-                    (s, u)
-                }
-            },
+            K::Read(p) => self.read(p),
             K::Addr(p) => match &p.root {
                 Root::Raw(b) => {
                     let s = self.raw(p);
@@ -666,16 +693,30 @@ impl<'a> Printer<'a> {
             },
             K::Not(a) => (format!("!{}", self.x(a, 11)), 11),
             K::Neg(a) => (format!("-{}", self.x(a, 11)), 11),
+            // Sides that can't change: each does something.
+            K::LNot(a) if let K::Rel(Rel::Ult | Rel::Slt, x, y) = &a.k => self.rel(">=", x, y),
+            K::LNot(a) if let K::Rel(Rel::Ule | Rel::Sle, x, y) = &a.k => self.rel(">", x, y),
             K::LNot(a) => (format!("!{}", self.x(a, 11)), 11),
             K::Cast(a) => match (&a.t, &x.t) {
-                (T::Ptr(_), T::Ptr(_)) => (format!("{}.cast()", self.ptr(a, 12)), 12),
-                (T::Ptr(_), T::U32) => (format!("{}.addr()", self.ptr(a, 12)), 12),
-                (T::Ptr(_), t) => (format!("{}.addr() as {}", self.ptr(a, 12), self.t(t)), 10),
+                (T::Ptr(_), T::Ptr(_)) => (format!("{}.cast()", self.x(a, 12)), 12),
+                (T::Ptr(_), T::U32) => (format!("{}.addr()", self.x(a, 12)), 12),
+                (T::Ptr(_), t) => (format!("{}.addr() as {}", self.x(a, 12), self.t(t)), 10),
                 (T::U32, T::Ptr(_)) => (format!("Ptr::at({})", self.x(a, 0)), 12),
                 (_, T::Ptr(_)) => (format!("Ptr::at({} as u32)", self.x(a, 10)), 12),
                 _ => (format!("{} as {}", self.x(a, 10), self.t(&x.t)), 10),
             },
             K::Bin(o, a, b) => {
+                let word = match o {
+                    Bin::Shl if !below(b, a.t.bits()) => "shl",
+                    Bin::Shr | Bin::Sar if !below(b, a.t.bits()) => "shr",
+                    Bin::SDiv | Bin::UDiv if !divides(b) => "div",
+                    Bin::SRem | Bin::URem if !divides(b) => "rem",
+                    Bin::MulHiU | Bin::MulHiS => "mul_hi",
+                    _ => "",
+                };
+                if !word.is_empty() {
+                    return (format!("{word}({}, {})", self.told(a), self.told(b)), 12);
+                }
                 let (s, p) = match o {
                     Bin::Mul => ("*", 9),
                     Bin::SDiv | Bin::UDiv => ("/", 9),
@@ -693,9 +734,7 @@ impl<'a> Printer<'a> {
                             12,
                         );
                     }
-                    Bin::MulHiU | Bin::MulHiS => {
-                        return (format!("mul_hi({}, {})", self.x(a, 0), self.x(b, 0)), 12);
-                    }
+                    Bin::MulHiU | Bin::MulHiS => unreachable!(),
                 };
                 let bits = matches!(o, Bin::And | Bin::Or | Bin::Xor);
                 let side = |y: &X, min: u8| match y.k {
@@ -713,35 +752,7 @@ impl<'a> Printer<'a> {
                     Rel::Ult | Rel::Slt => "<",
                     Rel::Ule | Rel::Sle => "<=",
                 };
-                // A number on the right.
-                let (a, b, s) = if matches!(a.k, K::Int(_)) && !matches!(b.k, K::Int(_)) {
-                    (
-                        b,
-                        a,
-                        match s {
-                            "<" => ">",
-                            "<=" => ">=",
-                            s => s,
-                        },
-                    )
-                } else {
-                    (a, b, s)
-                };
-                let ptr = |y: &X| {
-                    if matches!(y.t, T::Ptr(_)) {
-                        self.ptr(y, 4)
-                    } else {
-                        self.x(y, 4)
-                    }
-                };
-                let mut l = ptr(a);
-                if s == "<" && tail_cast(&l) {
-                    l = format!("({l})");
-                }
-                let r = self
-                    .valued(self.kind(a).as_ref(), b)
-                    .unwrap_or_else(|| ptr(b));
-                (format!("{l} {s} {r}"), 3)
+                self.rel(s, a, b)
             }
             K::And(a, b) => (format!("{} && {}", self.x(a, 2), self.x(b, 3)), 2),
             K::Or(a, b) => {
@@ -779,30 +790,74 @@ impl<'a> Printer<'a> {
                     });
                     a.push(named.unwrap_or_else(|| self.val(x)));
                 }
-                match c {
+                let mut s = match c {
                     Callee::Fn(k) => {
                         // What the callee takes and nothing set.
                         let takes = self.w.sigs.get(k).map_or(0, |s| s.params.len());
                         a.resize(takes.max(a.len()), "uninit()".into());
-                        (format!("{}({})", self.func(*k), a.join(", ")), 12)
+                        if hands(self.w, c) {
+                            a.push("g".into());
+                        }
+                        format!("{}({})", self.func(*k), a.join(", "))
                     }
-                    Callee::Ptr(p) => {
-                        a.insert(0, self.x(p, 0));
-                        (format!("call!({})", a.join(", ")), 12)
-                    }
+                    Callee::Ptr(p) => format!("call({}, &[{}], g)", self.x(p, 0), a.join(", ")),
                     Callee::Bios(n) => {
-                        a.insert(0, format!("{n:#x}"));
-                        (format!("bios!({})", a.join(", ")), 12)
+                        let f = if takes_time(*n) { "long_bios" } else { "bios" };
+                        format!("{f}({n:#x}, &[{}], g)", a.join(", "))
                     }
+                    Callee::Wait(w, at) => match w {
+                        Wait::Idle => "g.idle()".into(),
+                        Wait::Left => "g.waited()".into(),
+                        Wait::Spin => format!("g.spin({at:#x})"),
+                    },
+                };
+                if may_stop(self.w, c) {
+                    s.push('?');
                 }
+                (s, 12)
             }
         }
     }
 
+    /// `a s b`.
+    fn rel(&self, s: &str, a: &X, b: &X) -> (String, u8) {
+        // A number on the right.
+        let (a, b, s) = if matches!(a.k, K::Int(_)) && !matches!(b.k, K::Int(_)) {
+            (
+                b,
+                a,
+                match s {
+                    "<" => ">",
+                    "<=" => ">=",
+                    ">" => "<",
+                    ">=" => "<=",
+                    s => s,
+                },
+            )
+        } else {
+            (a, b, s)
+        };
+        // Pointers are compared where they are: one in memory would be
+        // held while the other is made.
+        let held =
+            matches!((&a.k, &a.t), (K::Read(_), T::Ptr(_))) && self.p.use_of(self.w, b).holds;
+        let one = |y: &X| match held {
+            true => format!("{}.addr()", self.x(y, 12)),
+            false => self.x(y, 4),
+        };
+        let mut l = one(a);
+        if s == "<" && tail_cast(&l) {
+            l = format!("({l})");
+        }
+        let r = self
+            .valued(self.kind(a).as_ref(), b)
+            .unwrap_or_else(|| one(b));
+        (format!("{l} {s} {r}"), 3)
+    }
+
     /// The enum that `at` is given as, or is an array of.
     fn an_enum(&self, at: &Spot) -> Option<Kind<'a>> {
-        let c = self.w.facts.ty(at)?.c.split('[').next()?.trim();
-        (c.starts_with("enum ") && !c.contains('*')).then(|| Kind::Enum(c.to_string()))
+        Some(Kind::Enum(consts::an_enum(self.w, at)?.to_string()))
     }
 
     /// The names of the values `x` takes.
@@ -868,6 +923,8 @@ impl<'a> Printer<'a> {
             let next = match (s, &t) {
                 (Step::Idx(..), Some(Ty::Array(e, _))) => Some((**e).clone()),
                 (Step::At(..), t) => t.clone(),
+                // `p[i]`, where `p` points at an array's first.
+                (Step::Idx(..), t) if out.len() == 1 => t.clone(),
                 (Step::Field(n, off), Some(Ty::Named(c))) if n.is_empty() => {
                     // A fact counts a field's bits from whichever integer
                     // holds them.
@@ -969,26 +1026,66 @@ impl<'a> Printer<'a> {
         self.forget();
     }
 
-    /// A pointer where its methods or operators are used.
-    fn ptr(&self, x: &X, min: u8) -> String {
-        match &x.k {
-            K::Addr(p) => self.addr(p),
-            _ => self.x(x, min),
+    /// A number with its type, where nothing else gives it.
+    fn told(&self, x: &X) -> String {
+        match (&x.k, &x.t) {
+            (K::Int(_), T::U8 | T::U16 | T::U32 | T::I8 | T::I16 | T::I32) => {
+                let s = self.x(x, 0) + &self.t(&x.t);
+                if s.starts_with('-') {
+                    format!("({s})")
+                } else {
+                    s
+                }
+            }
+            _ => self.x(x, 0),
+        }
+    }
+
+    /// What is in a place, and how tight that binds.
+    fn read(&self, p: &Place) -> (String, u8) {
+        let s = match (self.p.way(p), &p.bits) {
+            (Way::Any, None) => format!("{}.load(g)", self.pointer(p)),
+            (_, None) => self.place(p),
+            (_, Some(_)) => format!("{}()", self.place(p)),
+        };
+        let u = if s.starts_with('*') { 11 } else { 12 };
+        (s, u)
+    }
+
+    /// Sets a place to `x`.
+    fn store(&self, p: &Place, x: &X) -> String {
+        let named = || {
+            let named = self.valued(self.kind_at(p).as_ref(), x);
+            named.unwrap_or_else(|| self.val(x))
+        };
+        if matches!(self.p.way(p), Way::Any | Way::Rom) && p.bits.is_none() {
+            return format!("{}.store({}, g);", self.pointer(p), named());
+        }
+        let l = self.place(p);
+        match &p.bits {
+            Some((n, ..)) => {
+                let head = l.rsplit_once('.').map_or(&l[..], |x| x.0);
+                format!("{head}.set_{n}({});", named())
+            }
+            None => match self.compound(&K::Read(Box::new(p.clone())), x) {
+                Some(s) => format!("{l} {s};"),
+                None => format!("{l} = {};", named()),
+            },
         }
     }
 
     /// A place's address: of an array's first element, or of it all.
     fn addr(&self, p: &Place) -> String {
-        if let [Step::At(i, _)] = &p.steps[..]
-            && let Root::Ptr(b) = &p.root
-        {
-            return format!("{}.add({})", self.counts(b, p), self.offset(i));
-        }
-        let s = self.place(p);
-        let s = s.trim_start_matches('*');
+        let s = self.pointer(p);
         match p.ty {
-            Ty::Array(..) => format!("{s}.first()"),
-            _ => format!("{s}.ptr()"),
+            // `ptr!(*x.half)`, a part, is looked through by an index.
+            Ty::Array(..) if s.starts_with("ptr!(") => {
+                let s = s.strip_suffix(')').unwrap().replacen("ptr!(*", "ptr!(", 1);
+                s + "[0])"
+            }
+            // A table has its first's too.
+            Ty::Array(..) => s.trim_end_matches(".ptr()").to_string() + ".first()",
+            _ => s,
         }
     }
 
@@ -1014,19 +1111,17 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// A function's name, or its address without the Thumb bit.
     fn func(&self, k: u32) -> String {
-        let n = self.w.name(k).unwrap_or(format!("f_{:08x}", k & !1));
+        let n = func_name(self.w, k);
         self.remark(&Thing::Func(k & !1), &n);
         self.word(n, || Thing::Func(k & !1).to_string())
     }
 
-    /// A struct's name: what it was found to be, else what its uses say.
     fn type_name(&self, n: &str) -> String {
         let at = Thing::Type(n.to_string());
         let old = self.w.map.typed.marker(n).unwrap_or("Unknown");
         self.remark(&at, old);
-        let n = self.w.type_name(n).unwrap_or(old).to_string();
+        let n = struct_name(self.w, n);
         self.word_in(true, n, || at.to_string())
     }
 
@@ -1038,17 +1133,10 @@ impl<'a> Printer<'a> {
     }
 
     fn global(&self, a: u32) -> String {
-        let n = self.w.name(a).unwrap_or(format!("D_{a:08x}"));
+        let n = global_name(self.w, a);
         let at = Thing::Spot(Spot::Global(a));
         self.remark(&at, &n);
         self.word(n, || at.to_string())
-    }
-
-    fn offset(&self, x: &X) -> String {
-        match x.k {
-            K::Int(c) => format!("{}", c as i32),
-            _ => self.x(x, 0),
-        }
     }
 
     fn index(&self, x: &X) -> String {
@@ -1058,11 +1146,33 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// So far off something nobody has described.
+    /// A device's register, where all of `p` is one.
+    fn register(&self, p: &Place) -> Option<String> {
+        let (Root::Raw(x), [Step::Off(o)]) = (&p.root, &p.steps[..]) else {
+            return None;
+        };
+        let K::Int(c) = x.k else { return None };
+        let a = c.wrapping_add_signed(*o);
+        let (n, None) = io_regs::at(a, self.w.size(&p.ty))? else {
+            return None;
+        };
+        let signed = matches!(p.ty, Ty::I8 | Ty::I16 | Ty::I32);
+        let n = self.word(io_regs::ident(n), || format!("the register {a:#010x}"));
+        Some(match signed {
+            true => format!("{n}.cast::<{}>()", self.ty(&p.ty)),
+            false => n,
+        })
+    }
+
+    /// So far off something nobody has described: a pointer, or without a
+    /// last [`Step::Off`] a number.
     fn raw(&self, p: &Place) -> String {
         let Root::Raw(x) = &p.root else {
-            return self.place(p);
+            unreachable!("only what nobody has described");
         };
+        if let Some(r) = self.register(p) {
+            return r;
+        }
         let mut s = match &x.k {
             K::Int(c) => {
                 // A name for it is a remark: no type says how far it goes.
@@ -1074,10 +1184,14 @@ impl<'a> Printer<'a> {
                 format!("at({n})")
             }
             K::Addr(g) if g.steps.is_empty() && matches!(g.root, Root::Global(_)) => {
-                format!("{}.ptr()", self.place(g).trim_start_matches('*'))
+                self.pointer(g)
             }
-            K::Addr(_) => self.ptr(x, 12),
-            _ => self.held(x),
+            // So many bytes on from a number or any pointer.
+            K::Cast(y) if !p.steps.is_empty() && matches!(x.t, T::Ptr(_)) => match y.t {
+                T::Ptr(_) | T::U32 | T::I32 => self.x(y, 12),
+                _ => self.x(&num(y), 12),
+            },
+            _ => self.x(x, 12),
         };
         for t in &p.steps {
             let _ = match t {
@@ -1089,79 +1203,186 @@ impl<'a> Printer<'a> {
         s
     }
 
-    /// The pointer a place starts from, as one to what its first step is
-    /// counted in: `add` goes by whole things it points at, and the step may
-    /// be of fewer bytes or more.
-    fn counts(&self, x: &X, p: &Place) -> String {
-        let s = self.x(x, 12);
-        let (T::Ptr(t), Some(Step::At(_, n))) = (&x.t, p.steps.first()) else {
-            return s;
-        };
-        let size = self.w.size(t);
-        let of = match n / size.max(1) {
-            _ if size == *n => return s,
-            0 if self.w.size(&p.ty) == *n => self.ty(&p.ty),
-            k if k > 0 && k * size == *n => format!("Arr<{}, {k}>", self.ty(t)),
-            _ => format!("Arr<u8, {n}>"),
-        };
-        format!("{s}.cast::<{of}>()")
+    /// The pointer to a place.
+    fn pointer(&self, p: &Place) -> String {
+        self.remark_fields(p);
+        match &p.root {
+            Root::Raw(_) => self.raw(p),
+            _ => match self.under(p) {
+                Some(under) => self.up_to(p, p.steps.len(), &under),
+                None => self.astray(p),
+            },
+        }
     }
 
-    pub fn place(&self, p: &Place) -> String {
-        self.remark_fields(p);
+    /// The pointer to a place's first `n` steps.
+    fn up_to(&self, p: &Place, n: usize, under: &[Ty]) -> String {
         let mut s = match &p.root {
             Root::Global(a) => self.global(*a),
-            Root::Ptr(x) => match &x.k {
-                K::Addr(_) => format!("({})", self.ptr(x, 12)),
-                _ if matches!(p.steps.first(), Some(Step::Field(..))) => self.held(x),
-                _ => self.counts(x, p),
-            },
+            Root::Ptr(x) => self.base(p, x),
             Root::Local(i) => self.obj(*i),
-            Root::Raw(_) => return format!("*{}", self.raw(p)),
+            Root::Raw(_) => unreachable!("raw"),
         };
-        // What a pointer or a global is itself.
-        if p.steps.is_empty() && !matches!(p.root, Root::Local(_)) {
-            return format!("*{s}");
+        let first = hops(p, under);
+        if first == 1
+            && let Some(Step::Idx(x, _) | Step::At(x, _)) = p.steps.first()
+        {
+            let _ = write!(s, ".add({})", self.index(x));
         }
-        let n = p.steps.len();
-        for (i, t) in p.steps.iter().enumerate() {
-            match t {
-                Step::Field(f, _) if f.is_empty() => {
-                    if let Some((b, ..)) = &p.bits {
-                        let _ = write!(s, ".{}", safe(b));
-                    }
-                }
-                Step::Field(f, _) => {
-                    let _ = write!(s, ".{f}");
-                }
-                Step::Idx(x, _) => {
-                    let _ = write!(s, "[{}]", self.index(x));
-                }
-                Step::Off(_) => {}
-                Step::At(x, _) => {
-                    let _ = write!(s, ".add({})", self.offset(x));
-                    if i + 1 == n {
-                        s = format!("*{s}");
-                    }
-                }
-            }
+        if n == first {
+            return match self.p.way(p) {
+                Way::Rom if n == 0 => s + ".ptr()",
+                _ => s,
+            };
+        }
+        if s.contains(|c: char| !c.is_alphanumeric() && c != '_') {
+            s = format!("({s})");
+        }
+        let star = if self.in_part(p, n, under) { "*" } else { "" };
+        format!("ptr!({star}{s}{})", self.path(p, first, n))
+    }
+
+    /// A place's steps from one to another, as Rust has them.
+    fn path(&self, p: &Place, from: usize, to: usize) -> String {
+        let mut s = String::new();
+        for t in &p.steps[from..to] {
+            let _ = match t {
+                Step::Field(f, _) if f.is_empty() => match &p.bits {
+                    Some((b, ..)) => write!(s, ".{}", safe(b)),
+                    None => Ok(()),
+                },
+                Step::Field(f, _) => write!(s, ".{f}"),
+                Step::Idx(x, _) => write!(s, "[{}]", self.index(x)),
+                Step::Off(_) | Step::At(..) => Ok(()),
+            };
         }
         s
     }
 
-    /// A pointer or a number in front of a `.`: what is read from memory
-    /// needs no `*` there.
-    fn held(&self, x: &X) -> String {
-        let s = self.x(x, 11);
-        match &x.k {
-            K::Read(p)
-                if matches!(p.root, Root::Raw(_))
-                    || p.steps.is_empty() && matches!(p.root, Root::Global(_)) =>
-            {
-                s.trim_start_matches('*').to_string()
-            }
-            _ => self.x(x, 12),
+    fn astray(&self, p: &Place) -> String {
+        let s = format!("{}{}", self.ty(&p.ty), self.path(p, 0, p.steps.len()));
+        let what = format!("{s} isn't the place the tree has");
+        self.faults.borrow_mut().insert(what);
+        s
+    }
+
+    /// A place as Rust has one.
+    fn place(&self, p: &Place) -> String {
+        self.remark_fields(p);
+        let way = self.p.way(p);
+        let holds = |x: &X| self.p.use_of(self.w, x).holds;
+        if let Root::Raw(_) = p.root {
+            let mut busy = false;
+            walk_place(p, &mut |x| busy |= holds(x));
+            return match busy {
+                true => format!("{}.load(g)", self.raw(p)),
+                false => format!("g[{}]", self.raw(p)),
+            };
         }
+        let Some(under) = self.under(p) else {
+            return self.astray(p);
+        };
+        let all = p.steps.len();
+        let (s, done) = match (way, &p.root) {
+            (Way::Own, Root::Local(i)) => (self.obj(*i), 0),
+            (Way::Rom, Root::Global(a)) => {
+                let star = if all == 0 { "*" } else { "" };
+                (format!("{star}{}", self.global(*a)), 0)
+            }
+            _ => {
+                // The console is asked for the last of the place that needs
+                // it on the way, and has the rest to look at.
+                let late = p
+                    .steps
+                    .iter()
+                    .rposition(|s| matches!(s, Step::Idx(x, _) | Step::At(x, _) if holds(x)));
+                let first = hops(p, &under);
+                let upto = late.map_or(first, |i| (i + 1).max(first));
+                let busy = late.is_some() || matches!(&p.root, Root::Ptr(x) if holds(x));
+                let at = self.up_to(p, upto, &under);
+                let s = match busy || way == Way::Any {
+                    true => format!("{at}.load(g)"),
+                    false => format!("g[{at}]"),
+                };
+                (s, upto)
+            }
+        };
+        let star = match self.in_part(p, all, &under) && done < all {
+            true => "*",
+            false => "",
+        };
+        format!("{star}{s}{}", self.path(p, done, all))
+    }
+
+    /// The pointer a place starts from, as one to what its first step is
+    /// counted in.
+    fn base(&self, p: &Place, x: &X) -> String {
+        let to = |t: &T| match t {
+            T::Ptr(t) => self.ty(t),
+            _ => "_".into(),
+        };
+        // Nothing after it says what it points at.
+        let s = match &x.k {
+            K::Cast(y) if matches!(y.t, T::Ptr(_)) => {
+                format!("{}.cast::<{}>()", self.x(y, 12), to(&x.t))
+            }
+            K::Cast(y) => format!("Ptr::<{}>::at({})", to(&x.t), self.x(&num(y), 0)),
+            K::Int(c) => format!("Ptr::<{}>::at({c:#x})", to(&x.t)),
+            _ => self.x(x, 12),
+        };
+        match (&x.t, p.steps.first()) {
+            // A pointer to an array's first, counted in whole arrays.
+            (T::Ptr(t), Some(Step::At(_, n))) if self.w.size(t) != *n => {
+                let of = counted(t, self.w.size(t), *n, &p.ty);
+                format!("{s}.cast::<{}>()", self.ty(&of))
+            }
+            _ => s,
+        }
+    }
+
+    /// What there is before each of a place's steps and after the last, by
+    /// the types its names are declared with. `None` if that isn't where the
+    /// tree has it: it would compile, and be another place.
+    fn under(&self, p: &Place) -> Option<Vec<Ty>> {
+        let size = |t: &Ty| self.w.size(t);
+        let mut t = match &p.root {
+            Root::Global(a) => self.w.datum(*a).filter(|d| d.0 == *a)?.1,
+            Root::Local(i) => self.p.objs[*i].2.clone(),
+            Root::Ptr(x) | Root::Raw(x) => match (&x.t, p.steps.first()) {
+                (T::Ptr(t), Some(Step::At(_, n))) if size(t) != *n => {
+                    let of = counted(t, size(t), *n, &p.ty);
+                    (size(&of) == *n).then_some(of)?
+                }
+                (T::Ptr(t), _) => t.clone(),
+                _ => return None,
+            },
+        };
+        let mut out = vec![t.clone()];
+        for (i, s) in p.steps.iter().enumerate() {
+            let first = i == 0 && matches!(p.root, Root::Ptr(_));
+            t = match (s, t) {
+                (Step::Idx(_, n), Ty::Array(e, _)) if size(&e) == *n => *e,
+                (Step::Idx(_, n) | Step::At(_, n), t) if first && size(&t) == *n => t,
+                (Step::Field(f, _), Ty::Named(_)) if f.is_empty() => return Some(out),
+                (Step::Field(f, o), Ty::Named(n)) => {
+                    let (_, all) = self.w.map.typed.fields_of(&n)?;
+                    let of = all.iter().find(|x| x.0 == f && x.1 == *o)?.2;
+                    self.w.field(&n, *o, of)
+                }
+                _ => return None,
+            };
+            out.push(t.clone());
+        }
+        (size(&t) == size(&p.ty)).then_some(out)
+    }
+
+    /// Whether the last of a place's first `n` steps is to a field that shares
+    /// its bytes: a `Part`.
+    fn in_part(&self, p: &Place, n: usize, under: &[Ty]) -> bool {
+        (p.bits.is_none() || n < p.steps.len())
+            && n > 0
+            && matches!(p.steps[n - 1], Step::Field(..))
+            && matches!(under.get(n - 1), Some(Ty::Named(n)) if self.w.parts.contains(n))
     }
 
     fn val(&self, x: &X) -> String {
@@ -1213,8 +1434,19 @@ impl<'a> Printer<'a> {
             let m = if self.muts.contains(&n) { "mut " } else { "" };
             format!("{m}{}: {}", self.var(n), self.t(&p.vars[n].t))
         };
-        let ps: Vec<String> = (0..p.nparams).map(param).collect();
-        let ret = (p.ret.as_ref()).map(|t| format!(" -> {}", self.t(t)));
+        let mut ps: Vec<String> = (0..p.nparams).map(param).collect();
+        if !self.w.quiet.contains(&p.key) {
+            ps.push("g: &mut Game".into());
+        }
+        if p.framed(self.w) {
+            let _ = writeln!(s, "#[stack({:#x})]", p.frame);
+        }
+        let ret = (p.ret.as_ref()).map(|t| self.t(t));
+        let ret = match self.stops() {
+            true => Some(format!("Result<{}, Exit>", ret.unwrap_or("()".into()))),
+            false => ret,
+        };
+        let ret = ret.map(|t| format!(" -> {t}"));
         let head = format!(
             "pub fn {}({}){} {{",
             self.func(p.key),
@@ -1228,12 +1460,32 @@ impl<'a> Printer<'a> {
             self.remark(&Thing::Spot(Spot::Stack(me, at)), &n);
             self.remark_given(&n);
             self.notes.borrow_mut().insert(format!("stack.{at:#x}"));
-            let t = format!("let mut {n}: {t} = uninit();");
+            let t = match p.lent.contains(&i) {
+                true => format!(
+                    "let {n}: Ptr<{t}> = g.local({});",
+                    bytes((p.frame - at) as i32)
+                ),
+                false => format!("let mut {n}: {t} = uninit();"),
+            };
             self.line(&mut s, 1, &t, None);
         }
         self.list(&p.body, 1, None, &mut s);
+        let over = matches!(p.body.last(), Some(S::Return(_) | S::Stop));
+        if self.stops() && p.ret.is_none() && !over {
+            self.line(&mut s, 1, "Ok(())", None);
+        }
         s.push_str("}\n");
         s
+    }
+
+    /// Whether a statement is the function's very last.
+    fn last(&self, s: &S) -> bool {
+        self.p.body.last().is_some_and(|l| std::ptr::eq(l, s))
+    }
+
+    /// Whether the function may not come back.
+    fn stops(&self) -> bool {
+        self.w.stops.contains(&self.p.key)
     }
 
     fn list(&self, s: &[S], d: usize, inner: Option<usize>, out: &mut String) {
@@ -1292,24 +1544,7 @@ impl<'a> Printer<'a> {
                 };
                 self.line(out, d, &t, None);
             }
-            S::Store(p, x) => {
-                let l = self.place(p);
-                let named = || {
-                    let named = self.valued(self.kind_at(p).as_ref(), x);
-                    named.unwrap_or_else(|| self.val(x))
-                };
-                let t = match &p.bits {
-                    Some((n, ..)) => {
-                        let head = l.rsplit_once('.').map_or(&l[..], |x| x.0);
-                        format!("{head}.set_{n}({});", named())
-                    }
-                    None => match self.compound(&K::Read(Box::new(p.clone())), x) {
-                        Some(s) => format!("{l} {s};"),
-                        None => format!("{l} = {};", named()),
-                    },
-                };
-                self.line(out, d, &t, None);
-            }
+            S::Store(p, x) => self.line(out, d, &self.store(p, x), None),
             S::Do(x) => self.line(out, d, &format!("{};", self.val(x)), None),
             S::If(c, a, b) => {
                 self.line(out, d, &format!("if {} {{", self.x(c, 0)), None);
@@ -1346,12 +1581,25 @@ impl<'a> Printer<'a> {
                 self.line(out, d, "}", None);
             }
             S::Match(x, c, e) => {
-                self.line(out, d, &format!("match {} {{", self.x(x, 0)), None);
+                // Names are of one type: where theirs holds all of `x`, `x` is
+                // looked at as that, and elsewhere they can't stand.
+                let holds = |t: &T| *t == x.t || t.bits() > x.t.bits() && !x.t.signed();
                 let kind = self.kind(x);
+                let named = |c: &u32| kind.as_ref()?.t(self.w, *c);
+                let t = (c.iter().flat_map(|c| &c.0)).find_map(named);
+                let t = t.filter(holds).unwrap_or(x.t.clone());
+                let on = match t == x.t {
+                    true => self.x(x, 0),
+                    false => format!("{} as {}", self.x(x, 10), self.t(&t)),
+                };
+                self.line(out, d, &format!("match {on} {{"), None);
                 for (k, a) in c {
                     let one = |k: &u32| {
-                        let named = kind.as_ref().and_then(|n| self.value(n, *k));
-                        named.unwrap_or_else(|| self.int(*k, &x.t, false))
+                        // No cast in a pattern.
+                        let own = named(k).is_some_and(|own| own == t);
+                        let kind = kind.as_ref().filter(|_| own);
+                        let named = kind.and_then(|n| self.value(n, *k, &t));
+                        named.unwrap_or_else(|| self.int(*k, &t, false))
                     };
                     let k: Vec<String> = k.iter().map(one).collect();
                     self.line(out, d + 1, &format!("{} => {{", k.join(" | ")), None);
@@ -1374,13 +1622,29 @@ impl<'a> Printer<'a> {
             }
             S::Break(l) => self.line(out, d, &jump("break", l), None),
             S::Continue(l) => self.line(out, d, &jump("continue", l), None),
+            S::Return(None) if self.last(s) => {
+                if self.stops() {
+                    self.line(out, d, "Ok(())", None);
+                }
+            }
+            S::Return(None) if self.stops() => self.line(out, d, "return Ok(());", None),
             S::Return(None) => self.line(out, d, "return;", None),
-            S::Return(Some(x)) => {
-                let named = self.valued(self.kind_of_ret(self.p.key).as_ref(), x);
-                let x = named.unwrap_or_else(|| self.val(x));
+            S::Return(Some(call)) => {
+                let named = self.valued(self.kind_of_ret(self.p.key).as_ref(), call);
+                let mut x = named.unwrap_or_else(|| self.val(call));
+                if self.stops() {
+                    // A call's own.
+                    let own = x
+                        .strip_suffix('?')
+                        .filter(|_| matches!(call.k, K::Call(..)));
+                    x = own.map_or(format!("Ok({x})"), String::from);
+                }
                 // At the very end it is the function's value.
-                let last = self.p.body.last().is_some_and(|l| std::ptr::eq(l, s));
-                let t = if last { x } else { format!("return {x};") };
+                let t = if self.last(s) {
+                    x
+                } else {
+                    format!("return {x};")
+                };
                 self.line(out, d, &t, None);
             }
             S::Stop => self.line(out, d, "unreachable!();", None),
@@ -1406,13 +1670,17 @@ impl<'a> Printer<'a> {
             Bin::SRem | Bin::URem => "%=",
             _ => return None,
         };
-        // Its place must be the same twice: no call in it.
+        // Its place must be the same twice, and what is there the same when
+        // `y` is made: no call in either.
         let mut calls = false;
         if let K::Read(p) = at {
             walk_place(p, &mut |x| calls |= matches!(x.k, K::Call(..)));
+            walk(b, &mut |x| calls |= matches!(x.k, K::Call(..)));
         }
-        walk(b, &mut |_| ());
-        if calls {
+        if calls || matches!(o, Bin::Shl | Bin::Shr | Bin::Sar) && !below(b, x.t.bits()) {
+            return None;
+        }
+        if matches!(o, Bin::SDiv | Bin::UDiv | Bin::SRem | Bin::URem) && !divides(b) {
             return None;
         }
         let b = match b.k {
@@ -1423,16 +1691,44 @@ impl<'a> Printer<'a> {
     }
 }
 
-/// The variable whose pointer a place is in: to change what it points to, it
-/// must be `mut`. `p.add(i)` is another pointer.
-fn through(p: &Place) -> Option<Var> {
-    let Root::Ptr(x) = &p.root else { return None };
-    match &x.k {
-        _ if matches!(p.steps.first(), Some(Step::At(..))) => None,
-        K::Var(v) => Some(*v),
-        K::Read(q) => through(q),
-        _ => None,
+/// How many of a place's first steps are further along what its pointer is
+/// in, not into what is there: one or none.
+fn hops(p: &Place, under: &[Ty]) -> usize {
+    match (&p.root, p.steps.first()) {
+        (_, Some(Step::At(..))) => 1,
+        (Root::Ptr(_), Some(Step::Idx(..))) if !matches!(under[0], Ty::Array(..)) => 1,
+        _ => 0,
     }
+}
+
+/// What a pointer to `t`s goes `n` bytes at a time in: rows of them, or
+/// smaller things of its own.
+fn counted(t: &Ty, size: u32, n: u32, there: &Ty) -> Ty {
+    match n / size.max(1) {
+        0 => there.clone(),
+        k => Ty::Array(Box::new(t.clone()), k),
+    }
+}
+
+/// Whether a shift by `x` is sure to be one of fewer than `n` bits.
+fn below(x: &X, n: u8) -> bool {
+    let n = n as u32;
+    match &x.k {
+        K::Int(c) => *c < n,
+        K::Cast(y) => below(y, n as u8),
+        K::Bin(Bin::And, a, b) => below(a, n as u8) || below(b, n as u8),
+        K::Bin(Bin::URem, _, b) => matches!(b.k, K::Int(c) if (1..=n).contains(&c)),
+        _ => false,
+    }
+}
+/// Whether Rust's own `/` by `x` is the ARM's.
+fn divides(x: &X) -> bool {
+    matches!(x.k, K::Int(c) if c != 0 && c != !0)
+}
+
+/// A number as the word it is.
+fn num(x: &X) -> X {
+    crate::expr::to(x.clone(), &T::U32)
 }
 
 /// The variables, in the order of their `let`s.
@@ -1487,9 +1783,9 @@ pub struct Text {
     /// What the things it uses are for, a line each. Many functions use the
     /// same things: whoever shows several says it once.
     pub uses: BTreeSet<String>,
-    /// Names that stand for two things in it, which reads as another
-    /// program than the tree: there should be none.
-    pub alike: BTreeSet<String>,
+    /// Where it reads as another program than the tree: a name for two
+    /// things, a place that is elsewhere. There should be none.
+    pub faults: BTreeSet<String>,
 }
 
 pub fn rust(w: &Game, f: &Fun, p: &Prog) -> Text {
@@ -1510,6 +1806,6 @@ pub fn rust(w: &Game, f: &Fun, p: &Prog) -> Text {
     Text {
         text: top + &s,
         uses: r.uses.take(),
-        alike: r.alike.take(),
+        faults: r.faults.take(),
     }
 }

@@ -11,7 +11,12 @@
 //! 3. **The program tree** ([`tree::Prog`]): the same as statements, loops
 //!    and variables with types. Every choice is made here ([`shape`] for
 //!    the loops and branches).
+//!    [`reach`] says how each place in memory is got at, and who is handed
+//!    the console for it.
 //! 4. **The print** ([`print`]): the tree's text. It only prints.
+//!
+//! [`whole`] makes a Rust crate of a game's print, for the compiler to read
+//! ([`consts`] has the types its named numbers get).
 //!
 //! [`check`] runs a level on made-up [`inputs`] beside the ARM interpreter
 //! ([`arm`]);
@@ -39,18 +44,21 @@
 //!   then, and so does a call that cuts such a bit off: it "agrees if" the
 //!   type is right, and the verdict names it.
 //!
-//! //! [`game::Game`] is where a level asks about anything outside the function
+//! [`game::Game`] is where a level asks about anything outside the function
 //! it has: another function's signature, a global, a type.
 //! [`lift`] runs them.
 
 pub mod arm;
 pub mod astray;
 pub mod book;
+pub mod bridge;
 pub mod build;
 pub mod check;
+pub mod consts;
 pub mod expr;
 pub mod facts;
 pub mod faults;
+pub mod forms;
 pub mod frame;
 pub mod game;
 pub mod infer;
@@ -60,6 +68,7 @@ pub mod mem;
 pub mod print;
 pub mod proto;
 pub mod prove;
+pub mod reach;
 pub mod run;
 pub mod shape;
 pub mod simp;
@@ -70,3 +79,5 @@ mod tests;
 pub mod tree;
 pub mod value;
 pub mod verdicts;
+pub mod waits;
+pub mod whole;

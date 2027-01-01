@@ -37,7 +37,7 @@ impl Checker<'_> {
     pub fn tree(&self, mem: &mut Mem, i: &Input, p: &Prog) -> Result<Ran, Bad> {
         let mut t = self.enter(mem, i);
         let ret = self.ret(mem, i, p, &mut t);
-        self.ended(mem, t, ret.map(|x| x.into_iter().collect()))
+        self.ended(mem, i, t, ret.map(|x| x.into_iter().collect()))
     }
 
     fn ret(&self, mem: &mut Mem, i: &Input, p: &Prog, t: &mut Trace) -> Result<Option<u32>, Bad> {
@@ -181,7 +181,7 @@ impl Run<'_, '_> {
         let a = self.address(p, mem, t)?;
         let w = width(&p.ty);
         if p.bits.is_none() && a % w.bytes() != 0 {
-            return Err(Bad::Misaligned(0));
+            return Err(Bad::Misaligned(a));
         }
         Ok((a, w))
     }
@@ -285,6 +285,7 @@ impl Run<'_, '_> {
                     Callee::Fn(k) => *k,
                     Callee::Ptr(x) => self.x(x, mem, t)?,
                     Callee::Bios(n) => BIOS | *n as u32,
+                    Callee::Wait(w, at) => w.id(*at),
                 };
                 let mut v = vec![];
                 for a in args {

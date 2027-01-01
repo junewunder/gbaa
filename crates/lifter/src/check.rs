@@ -26,12 +26,12 @@
 //! - a made-up callee does only what its parameters' types let it, and keeps
 //!   r4-r11; one in four runs calls the real ones.
 
-use crate::facts::{Func, Spot, Type};
+use crate::facts::{By, Func, Spot, Type};
 use crate::game::{Game, pointer};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, stack};
 use crate::steer::{Leaf, Path, Way};
-use crate::value::{Fun, Op, Term, To, V, W};
+use crate::value::{Fun, Op, Term, To, V, W, Wait};
 use codegen::types::Ty;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -121,7 +121,7 @@ pub struct Checker<'a> {
     /// How many arguments the values pass at each call through a pointer.
     passes: BTreeMap<u32, usize>,
     /// How many they pass where the callee's summary has it read more.
-    pub short: BTreeMap<u32, usize>,
+    pub short: BTreeMap<u32, BTreeSet<usize>>,
     /// The words it gives back, by its code or by us, whichever is more.
     pub ret: u8,
     trust: BTreeSet<Trust>,
@@ -192,6 +192,23 @@ impl Trust {
         }
     }
 
+    /// Who says so.
+    fn by(self, w: &Game) -> By {
+        let said = |s: Spot| w.facts.said(&s).map_or(By::Rule, |t| t.by);
+        match self {
+            Trust::Param(k, n) => said(Spot::Param(k, n)),
+            Trust::Returns(k) => said(Spot::Returns(k)),
+            Trust::Nothing(_) => By::Rule,
+            // By its prototype, or else by a count the facts don't say whose
+            // it is.
+            Trust::Takes(k) => match w.facts.takes(k) {
+                None => By::Decompilation,
+                Some(_) => By::Guess,
+            },
+            Trust::Passes(_) => By::Guess,
+        }
+    }
+
     /// What is written that bears on `f`.
     fn all(w: &Game, f: &Fun) -> BTreeSet<Trust> {
         let mut out = BTreeSet::new();
@@ -245,6 +262,8 @@ fn by_pointer(f: &Fun) -> impl Iterator<Item = (u32, usize)> {
 /// One side's calls so far.
 pub struct Trace {
     pub events: Vec<Event>,
+    /// Where time passed unseen, each after so many events.
+    pub waits: Vec<(usize, u32)>,
     /// Memory's writes up to the last call.
     pub from: usize,
     /// What the calls gave, where this run made it up.
@@ -333,7 +352,7 @@ fn shown(w: &Game, k: u32, from: &Mem) -> bool {
 impl Callee {
     /// The arguments with only what it looks at: 0 for one it is said not
     /// to, passed or not.
-    fn fit(&self, args: &[u32]) -> Vec<u32> {
+    pub fn fit(&self, args: &[u32]) -> Vec<u32> {
         let of = |(k, (&bits, &signed)): (usize, (&u32, &bool))| {
             let (a, above) = (args.get(k).copied().unwrap_or(0), bits.leading_zeros());
             match signed {
@@ -363,11 +382,14 @@ impl<'a> Checker<'a> {
             .collect();
         // What was converted could be built.
         let raw = crate::build::build(w, f.key).unwrap_or_else(|_| f.clone());
-        let short = (f.ops.iter().enumerate()).filter_map(|(v, o)| match o {
-            Op::Call(To::Fn(k), a) if a.len() < callees.get(k)?.bits.len() => {
-                Some((*f.at.get(&v)?, a.len()))
-            }
-            _ => None,
+        let unset = crate::frame::unset(f);
+        let short = (f.ops.iter().enumerate()).filter_map(|(v, o)| {
+            let Op::Call(To::Fn(k), a) = o else {
+                return None;
+            };
+            let not = |n: &usize| a.get(*n).is_none_or(|x| unset[*x]);
+            let not: BTreeSet<usize> = (0..callees.get(k)?.bits.len().min(4)).filter(not).collect();
+            (!not.is_empty()).then_some((*f.at.get(&v)?, not))
         });
         Checker {
             w,
@@ -457,6 +479,7 @@ impl<'a> Checker<'a> {
         }
         Trace {
             events: vec![],
+            waits: vec![],
             from: mem.undo.len(),
             gave: vec![],
             loose: Loose::default(),
@@ -467,13 +490,21 @@ impl<'a> Checker<'a> {
     }
 
     /// How a run of ours ended: with these results, or not.
-    pub fn ended(&self, mem: &Mem, t: Trace, ret: Result<Vec<u32>, Bad>) -> Result<Ran, Bad> {
+    pub fn ended(
+        &self,
+        mem: &Mem,
+        i: &Input,
+        t: Trace,
+        ret: Result<Vec<u32>, Bad>,
+    ) -> Result<Ran, Bad> {
         let end = match ret {
             Ok(ret) => Some(self.end(mem, &t, true, ret)),
             // It may be in a loop that does nothing more. If it isn't, it
             // is compared with a run that isn't either.
             Err(Bad::Steps) => Some(self.end(mem, &t, false, vec![])),
             Err(Bad::Stopped) => None,
+            // Past where the ARM code was stopped: it would come to it too.
+            Err(Bad::Misaligned(_)) if t.events.len() >= i.calls => None,
             Err(e) => return Err(e),
         };
         Ok((t, end))
@@ -503,6 +534,15 @@ impl<'a> Checker<'a> {
                 None => Err(Bad::Other("divides by zero")),
             };
         }
+        // In a loop that only looks, what it looks at is what changes; the
+        // others just have to be where the code has them.
+        if [Wait::Left, Wait::Spin]
+            .iter()
+            .any(|w| w.id(0) == to >> 28 << 28)
+        {
+            t.waits.push((n, to));
+            return Ok((0, 0));
+        }
         if n >= i.calls {
             return Err(Bad::Stopped);
         }
@@ -522,13 +562,17 @@ impl<'a> Checker<'a> {
             let args = self
                 .callee(to)
                 .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(&args));
-            let (r0, r1) = crate::arm::callee(mem, to, &args, &mut t.steps)?;
+            let r = crate::arm::callee(mem, to, &args, &mut t.steps);
+            if std::mem::take(&mut mem.touched) {
+                return Err(Bad::Other("a real callee goes past a local"));
+            }
+            let (r0, r1) = r?;
             let ty = self.w.returns(to);
             let ty = ty.filter(|_| self.trusts(Trust::Returns(to & !1)));
             let r0 = ty.map_or(r0, |t| self.make.of_type(&mut Rng(0), t, r0));
             return Ok((r0, r1));
         }
-        if let Some(g) = i.gave.get(n) {
+        if let Some(g) = i.gave.get(n).filter(|g| g.to == to) {
             for &(a, v) in &g.puts {
                 mem.put(a, v);
             }
@@ -539,7 +583,7 @@ impl<'a> Checker<'a> {
         let (r0, r1) = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, &args)?;
         let puts: BTreeSet<u32> = mem.undo[t.from..].iter().map(|u| u.0).collect();
         let puts = puts.into_iter().map(|a| (a, mem.get(a))).collect();
-        t.gave.push(Gave { r0, r1, puts });
+        t.gave.push(Gave { to, r0, r1, puts });
         Ok((r0, r1))
     }
 
@@ -643,7 +687,7 @@ impl<'a> Checker<'a> {
             steps: 0,
         }
         .run(mem, &mut t);
-        self.ended(mem, t, ret)
+        self.ended(mem, i, t, ret)
     }
 }
 
@@ -807,6 +851,7 @@ impl Values<'_> {
                             To::Fn(k) => *k,
                             To::Ptr(p) => self.get(*p, &mut memo)?,
                             To::Swi(n) => BIOS | *n as u32,
+                            To::Wait(w, at) => w.id(*at),
                         };
                         let (x, y) = self.c.answer(t, mem, self.i, to, args)?;
                         if let Some(&h) = his.get(&e) {
@@ -856,6 +901,8 @@ pub struct Verdict {
     pub wrong: Option<String>,
     /// What has to be right for it to agree, where the code doesn't show it.
     pub trusts: Vec<String>,
+    /// Whether all that is the decompilation's or a person's word.
+    pub sure: bool,
     /// How many stretches of code its branches make of the function, and
     /// those no run that was compared was in: of them it says nothing.
     pub stretches: usize,
@@ -876,6 +923,7 @@ impl Checker<'_> {
     /// How run `c` differs from the ARM code's, `r`. `again`: it is another
     /// run of that code, and has all that it has.
     pub fn differ(&self, r: &Ran, c: &Ran, again: bool) -> Option<String> {
+        let back = |e: &Option<End>| e.as_ref().is_some_and(|e| e.back);
         for (n, (x, y)) in r.0.events.iter().zip(&c.0.events).enumerate() {
             if x.to != y.to {
                 return Some(format!("call {n} goes to {:#x}, not {:#x}", y.to, x.to));
@@ -917,6 +965,17 @@ impl Checker<'_> {
             }
             if let Some(d) = memdiff(&x.mem, &y.mem, &x.arm.junk_mem) {
                 return Some(format!("memory at call {n} ({to:#x}): {d}"));
+            }
+        }
+        let (ours, code) = (&c.0.waits, &r.0.waits);
+        let (mut a, mut b) = (ours.iter(), code.iter());
+        loop {
+            match (a.next(), b.next()) {
+                (Some(x), Some(y)) if x == y => {}
+                (None, None) => break,
+                // One was stopped, or was a while in a loop with no end.
+                (None, _) | (_, None) if !back(&r.1) || !back(&c.1) => break,
+                (x, y) => return Some(format!("waits at {x:x?}, not {y:x?}")),
             }
         }
         let (have, want) = (c.0.events.len(), r.0.events.len());
@@ -1021,6 +1080,7 @@ pub fn check(w: &Game, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: Si
         }
     }
     v.trusts = trust.iter().map(|t| t.say(w)).collect();
+    v.sure = trust.iter().all(|t| t.by(w) >= By::Decompilation);
     v
 }
 

@@ -349,6 +349,7 @@ impl Side<'_> {
                             To::Fn(k) => X::C(k),
                             To::Ptr(v) => self.get(v, &mut p)?,
                             To::Swi(n) => X::C(0x1000_0000 | n as u32),
+                            To::Wait(w, at) => X::C(w.id(at)),
                         };
                         for x in a.iter().chain([&t]) {
                             text(x)?;

@@ -3,3 +3,6 @@ name = "guest"
 version.workspace = true
 edition.workspace = true
 publish = false
+
+[dependencies]
+guest-macros = { path = "../guest-macros" }

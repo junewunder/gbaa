@@ -71,6 +71,26 @@ pub enum To {
     Fn(u32),
     Ptr(V),
     Swi(u8),
+    /// Not a call in the code: time passes at the branch there.
+    Wait(Wait, u32),
+}
+
+/// Where a program lets time pass ([`crate::waits`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Wait {
+    /// Round again in a loop that only looks.
+    Idle,
+    /// Out of such a loop.
+    Left,
+    /// Round again in a loop that may be waiting through what it calls.
+    Spin,
+}
+
+impl Wait {
+    /// What a run knows one by, as it knows a function by its address.
+    pub fn id(self, at: u32) -> u32 {
+        (self as u32 + 2) << 28 | at
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -240,6 +260,8 @@ pub struct Fun {
     pub ops: Vec<Op>,
     pub blocks: Vec<Block>,
     pub objs: Vec<Obj>,
+    /// How many bytes of stack it has when it calls, if always as many.
+    pub frame: Option<u32>,
     /// Where an effect came from, for messages.
     pub at: BTreeMap<V, u32>,
     /// Where values were first put in a register or a stack word: what a
@@ -386,7 +408,7 @@ impl Fun {
     pub fn clean(&mut self) {
         loop {
             self.resolve();
-            let mut changed = self.unreachable();
+            let mut changed = self.unreachable() | self.nothings();
             for b in 0..self.blocks.len() {
                 if self.blocks[b].dead {
                     continue;
@@ -437,6 +459,31 @@ impl Fun {
                 break;
             }
         }
+    }
+
+    /// Joins that only ever have what nothing set, round a loop or not.
+    fn nothings(&mut self) -> bool {
+        let undef = |v: V| matches!(self.ops[v], Op::Undef(_));
+        let joins = self.live_blocks().flat_map(|b| &self.blocks[b].phis);
+        let mut all: BTreeSet<V> = joins.copied().collect();
+        loop {
+            let n = all.len();
+            let has = |v: &V| match &self.ops[*v] {
+                Op::Phi(a) => a.iter().all(|x| undef(x.1) || all.contains(&x.1)),
+                _ => false,
+            };
+            all = all.iter().copied().filter(has).collect();
+            if all.len() == n {
+                break;
+            }
+        }
+        for &v in &all {
+            self.ops[v] = Op::Undef("nothing on any path");
+        }
+        for b in &mut self.blocks {
+            b.phis.retain(|p| !all.contains(p));
+        }
+        !all.is_empty()
     }
 
     fn unreachable(&mut self) -> bool {
@@ -568,6 +615,7 @@ impl Fun {
                 ),
                 Op::Call(To::Ptr(p), a) => format!("call *{}({})", r(*p), rs(a)),
                 Op::Call(To::Swi(n), a) => format!("bios {n:#x}({})", rs(a)),
+                Op::Call(To::Wait(w, at), _) => format!("{w:?} at {at:#x}"),
                 Op::Phi(a) => {
                     let a: Vec<String> =
                         a.iter().map(|(b, v)| format!("b{b}: {}", r(*v))).collect();
