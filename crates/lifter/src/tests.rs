@@ -67,10 +67,12 @@ fn checked(g: &Game) -> Text {
     let k = AT | 1;
     let said = all(g, &[k], Level::Tree, 40, &Mem::new(g.rom));
     let t = text(g, &lift(g, k).unwrap());
-    // Called through a pointer, what it leaves in r0 could be a result.
+    // Called through a pointer, what it leaves in r0 could be a result. And a
+    // field may be read whole, or twice, where it is none of a device.
+    let fine = |t: &String| t.ends_with("returns nothing") || t.ends_with(", in memory");
     let agrees = match &said[0].1 {
         Said::Agrees(_) => true,
-        Said::AgreesIf(v) => v.trusts.iter().all(|t| t.ends_with("returns nothing")),
+        Said::AgreesIf(v) => v.trusts.iter().all(fine),
         _ => false,
     };
     assert!(agrees, "{said:?}\n{}", t.text);
