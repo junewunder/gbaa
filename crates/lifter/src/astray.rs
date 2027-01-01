@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 /// Each such fact, and why, once the game has settled.
 pub fn astray(g: &Game) -> Vec<String> {
     let mut out = BTreeSet::new();
-    let types = (g.facts.types()).filter_map(|(s, t)| t.by.written().then_some(s));
+    let types = (g.facts.types()).filter_map(|(s, t)| t.by.of_ours().then_some(s));
     let named = g.facts.names().map(|n| n.0).chain(g.facts.abouts());
     for s in types {
         if let Some(why) = spot(g, s) {
@@ -48,7 +48,67 @@ pub fn astray(g: &Game) -> Vec<String> {
             out.insert(format!("call.0x{c:08x}: no call through a pointer there"));
         }
     }
+    unused(g, &mut out);
     out.into_iter().collect()
+}
+
+/// Globals the game never mentions, constant arguments no call passes, and
+/// structs nothing is said to be.
+fn unused(g: &Game, out: &mut BTreeSet<String>) {
+    let mut consts: BTreeSet<u32> = BTreeSet::new();
+    let mut passed: BTreeSet<(Func, usize, u32)> = BTreeSet::new();
+    for f in g.values.values().flatten() {
+        for op in &f.ops {
+            match op {
+                Op::Const(c) => {
+                    consts.insert(*c);
+                }
+                Op::Call(To::Fn(k), args) => {
+                    let args = args.iter().enumerate();
+                    passed.extend(args.filter_map(|(i, &a)| Some((k & !1, i, f.konst(a)?))));
+                }
+                _ => {}
+            }
+        }
+    }
+    // Tables in the ROM mention some, and so does code not converted.
+    let words = g.rom.as_chunks::<4>().0.iter();
+    consts.extend(words.map(|w| u32::from_le_bytes(*w)));
+    let mut globals: BTreeSet<u32> = BTreeSet::new();
+    let mut text = String::new();
+    for (s, t) in g.facts.types().filter(|t| t.1.by.of_ours()) {
+        match s {
+            Spot::Global(a) => {
+                globals.insert(*a);
+            }
+            Spot::Case(f, n, c) if spot(g, s).is_none() && !passed.contains(&(*f, *n, *c)) => {
+                out.insert(format!("{s}: no call passes that"));
+            }
+            _ => {}
+        }
+        text += t.is.as_ref().map_or("", |t| &t.c);
+        text.push(';');
+    }
+    for (t, n) in g.facts.names() {
+        if let (Thing::Spot(Spot::Global(a)), true) = (t, n.by.of_ours()) {
+            globals.insert(*a);
+        }
+    }
+    for a in globals {
+        let size = g
+            .datum(a)
+            .map_or(1, |(at, t)| (at + g.size(&t)).saturating_sub(a));
+        if consts.range(a..a + size.max(1)).next().is_none() {
+            out.insert(format!("global 0x{a:08x}: nothing mentions that address"));
+        }
+    }
+    let word = |c: char| c == '_' || c.is_ascii_alphanumeric();
+    for s in g.facts.sized() {
+        let mut at = text.match_indices(s);
+        if !at.any(|(i, _)| !text[i + s.len()..].starts_with(word)) {
+            out.insert(format!("{s}: nothing is said to be one"));
+        }
+    }
 }
 
 fn key(g: &Game, f: Func) -> Option<u32> {
@@ -118,12 +178,17 @@ mod tests {
             &format!("{get}stack.0x8.type = {{ is = \"u8[8]\", BY }}"),
             &format!("{get}call.0x08000026.passes = {{ is = 1, BY }}"),
             "[function.0x0800000c]\nreturns = { is = \"u32\", BY }",
+            "[global.0x03001000]\nname = { is = \"x\", BY }",
+            "[struct.A]\nsize = { is = 8, BY }",
+            &format!("{get}case.1.6.returns = {{ is = \"u32\", BY }}"),
         ] {
             assert_eq!(of(t).len(), 1, "{t}: {:?}", of(t));
         }
         let fine = format!(
             "{get}name = {{ is = \"get\", BY }}\nparam.1.type = {{ is = \"u32\", BY }}\n\
-             returns = {{ is = \"u32\", BY }}\nlocal.0x08000024-r2.name = {{ is = \"x\", BY }}"
+             returns = {{ is = \"u32\", BY }}\nlocal.0x08000024-r2.name = {{ is = \"x\", BY }}\n\
+             case.1.5.returns = {{ is = \"u32\", BY }}\n[global.0x02000000]\n\
+             type = {{ is = \"struct A *\", BY }}\n[struct.A]\nsize = {{ is = 8, BY }}"
         );
         assert_eq!(of(&fine), Vec::<String>::new());
     }

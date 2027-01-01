@@ -40,6 +40,10 @@ impl By {
     pub fn written(self) -> bool {
         !matches!(self, By::Width | By::Rule)
     }
+    /// Whether it is from the facts files, which someone here can mend.
+    pub fn of_ours(self) -> bool {
+        self.written() && self != By::Decompilation
+    }
 }
 
 impl fmt::Display for By {
@@ -249,6 +253,17 @@ pub enum Thing {
     Type(String),
     /// A value of an enum.
     Value(String, u32),
+}
+
+impl Thing {
+    /// Whether its name is seen all over the game.
+    fn wide(&self) -> bool {
+        use Thing::*;
+        matches!(
+            self,
+            Func(_) | Spot(self::Spot::Global(_)) | Type(_) | Value(..)
+        )
+    }
 }
 
 impl fmt::Display for Thing {
@@ -482,6 +497,53 @@ impl Facts {
         self.names.get(at)
     }
 
+    /// Gives no two things of the game one name: of two the less trusted
+    /// gets its place added. What was written of them is told. Types are
+    /// apart, as in Rust; `tags` are those nobody renamed.
+    pub fn one_name_each(&mut self, tags: impl Iterator<Item = String>) -> Vec<String> {
+        let mut seen: BTreeMap<(bool, String), Thing> = BTreeMap::new();
+        for t in tags {
+            let (_, tag) = t.split_once(' ').unwrap_or(("", &t));
+            let tag = tag.to_string();
+            let at = Thing::Type(t);
+            if self.name(&at).is_none_or(|n| n == tag) {
+                seen.insert((true, tag), at);
+            }
+        }
+        let mut all: Vec<(By, u8, Thing, String)> = (self.names.iter())
+            .filter(|(t, n)| n.sure >= SURE && t.wide())
+            .filter_map(|(t, n)| Some((n.by, n.sure, t.clone(), n.is.clone()?)))
+            .collect();
+        all.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(&b.2)));
+        let mut out = vec![];
+        for (by, _, at, name) in all {
+            let ty = matches!(at, Thing::Type(_));
+            let free = |n: &String| seen.get(&(ty, n.clone())).is_none_or(|t| *t == at);
+            let new = if free(&name) {
+                name
+            } else {
+                // A library's own name twice is nobody's mistake.
+                if by != By::Decompilation {
+                    let other = &seen[&(ty, name.clone())];
+                    out.push(format!("{at} name: {other} is called {name} too"));
+                }
+                let place = match &at {
+                    Thing::Func(a) | Thing::Spot(Spot::Global(a)) => format!("{a:08x}"),
+                    Thing::Value(_, v) => v.to_string(),
+                    _ => "2".into(),
+                };
+                let first = format!("{name}_{place}");
+                let more = (2..).map(|i| format!("{first}_{i}"));
+                let mut tries = std::iter::once(first.clone()).chain(more);
+                let new = tries.find(free).unwrap();
+                self.names.get_mut(&at).unwrap().is = Some(new.clone());
+                new
+            };
+            seen.insert((ty, new), at);
+        }
+        out
+    }
+
     pub fn names(&self) -> impl Iterator<Item = (&Thing, &Said<String>)> {
         self.names.iter()
     }
@@ -489,6 +551,12 @@ impl Facts {
     /// What something is for, in a sentence.
     pub fn about(&self, at: &Thing) -> Option<&str> {
         self.about.get(at)?.is.as_deref()
+    }
+
+    /// The structs and unions someone wrote a size of.
+    pub fn sized(&self) -> impl Iterator<Item = &str> {
+        let some = self.sizes.iter().filter(|s| s.1.by.of_ours());
+        some.map(|s| s.0.as_str())
     }
 
     /// What someone wrote a sentence on.
@@ -588,6 +656,34 @@ mod tests {
         f.say_name(at(), name(Some("leap"), By::Person, 100));
         f.say_name(at(), name(Some("hop"), By::Agents, 100));
         assert_eq!(f.name(&at()), Some("leap"));
+    }
+
+    #[test]
+    fn no_two_things_of_the_game_have_one_name() {
+        let mut f = Facts::default();
+        let global = |a| Thing::Spot(Spot::Global(a));
+        let value = |v| Thing::Value("enum E".into(), v);
+        let ty = |s: &str| Thing::Type(format!("struct {s}"));
+        f.say_name(Thing::Func(8), name(Some("state"), By::Guess, 90));
+        f.say_name(global(0x0300_0000), name(Some("state"), By::Agents, 90));
+        f.say_name(global(0x0300_0004), name(Some("state"), By::Agents, 80));
+        f.say_name(value(0), name(Some("GO"), By::Agents, 90));
+        f.say_name(value(1), name(Some("GO"), By::Agents, 90));
+        // A remark takes no name from anyone, and types are apart.
+        f.say_name(value(2), name(Some("GO"), By::Agents, 50));
+        f.say_name(ty("S_1"), name(Some("state"), By::Agents, 90));
+        f.say_name(ty("S_2"), name(Some("Actor"), By::Agents, 90));
+        let tags = ["struct Actor", "struct S_1"].map(String::from);
+        assert_eq!(f.one_name_each(tags.into_iter()).len(), 4);
+        let n = |t: &Thing| f.name(t).unwrap().to_string();
+        assert_eq!(n(&global(0x0300_0000)), "state");
+        assert_eq!(n(&global(0x0300_0004)), "state_03000004");
+        assert_eq!(n(&Thing::Func(8)), "state_00000008");
+        assert_eq!((n(&value(0)), n(&value(1))), ("GO".into(), "GO_1".into()));
+        assert_eq!(
+            (n(&ty("S_1")), n(&ty("S_2"))),
+            ("state".into(), "Actor_2".into())
+        );
     }
 
     /// Names, remarks and counts go the way types do: given stays, an

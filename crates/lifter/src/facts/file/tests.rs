@@ -240,6 +240,7 @@ fn nothing_is_lost_in_silence() {
         "[union.U]\nmember.2x.type = { is = \"u8\", BY }",
         "[struct.A]\nfield.0.type = { is = \"void\", BY }",
         "[enum.E]\ntype = { is = \"s8\", BY }",
+        "[global.0x03001000]\nname = { is = \"D_03002000\", BY }",
         "[global.0x03001000]\ntype = { is = \"void (*)(u8)[8]\", BY }",
         "[struct.A]\nfield.0.type = { is = \"u8\", BY }\nfield.0.name = { is = \"type\", BY }\n\
          field.1.type = { is = \"u8\", BY }\nfield.1.name = { is = \"type_\", BY }",

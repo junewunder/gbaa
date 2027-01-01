@@ -130,6 +130,8 @@ impl Game {
             wrong,
         };
         g.decompilation(&decomp);
+        let twice = g.facts.one_name_each(g.map.types.keys().cloned());
+        g.wrong.extend(twice);
         for &k in g.blocks.keys() {
             let s = g.sign(k);
             g.sigs.insert(k, s);
@@ -138,7 +140,6 @@ impl Game {
         g.hand_back();
         g.stack_params();
         g.divides = g.dividers();
-        g.one_name_each();
         Ok(g)
     }
 
@@ -192,29 +193,6 @@ impl Game {
             }
             let t = read_type(&self.map, &p.ret_c).ok();
             self.facts.say(Spot::Returns(f), t, by, "");
-        }
-    }
-
-    /// Two functions of one name: each but the first gets its address too.
-    fn one_name_each(&mut self) {
-        let mut seen: BTreeMap<String, u32> = BTreeMap::new();
-        for (&k, s) in &mut self.sigs {
-            if let Some(first) = seen.get(&s.name) {
-                let (n, a) = (&s.name, k & !1);
-                let at = Thing::Func(a);
-                // A library's own name twice is nobody's mistake.
-                if self
-                    .facts
-                    .said_name(&at)
-                    .is_some_and(|n| n.by != By::Decompilation)
-                {
-                    self.wrong
-                        .push(format!("{at}: 0x{first:08x} is called {n} too"));
-                }
-                s.name = format!("{n}_{a:08x}");
-            } else {
-                seen.insert(s.name.clone(), k & !1);
-            }
         }
     }
 
