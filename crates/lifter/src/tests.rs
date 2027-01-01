@@ -6,6 +6,7 @@ use crate::facts::file::Doc;
 use crate::game::Game;
 use crate::lift::{lift, text};
 use crate::mem::Mem;
+use crate::print::Text;
 use codegen::names::sha1_hex;
 
 const AT: u32 = 0x0800_00d0;
@@ -44,11 +45,16 @@ fn game(code: &[u16], data: &[u32], facts: &str) -> Game {
 
 /// How it prints, once it has been seen to do what its code does.
 fn read(code: &[u16], data: &[u32], facts: &str) -> String {
+    read_all(code, data, facts).text
+}
+
+fn read_all(code: &[u16], data: &[u32], facts: &str) -> Text {
     let g = game(code, data, facts);
     let k = AT | 1;
     let said = all(&g, &[k], Level::Tree, 40, &Mem::new(g.rom));
     let t = text(&g, &lift(&g, k).unwrap());
-    assert!(matches!(said[0].1, Said::Agrees(_)), "{said:?}\n{t}");
+    let agrees = matches!(said[0].1, Said::Agrees(_));
+    assert!(agrees, "{said:?}\n{}", t.text);
     t
 }
 
@@ -76,7 +82,7 @@ fn a_counter_is_one_signed_variable() {
     );
     assert!(!t.contains(" as "), "{t}");
     assert!(
-        t.contains(": i16 = *value.i16(0x3c) + 1; // 0x080000dc-r0"),
+        t.contains(": i16 = *v1.i16(0x3c) + 1; // 0x080000dc-r0"),
         "{t}"
     );
     assert!(t.contains("> 1 {"), "{t}");
@@ -110,7 +116,7 @@ fn stages_are_flat() {
 /// Each kind of fact that can't be seen in the types shows as a word.
 #[test]
 fn every_word_of_the_facts_shows() {
-    let t = read(
+    let Text { text: t, uses } = read_all(
         &[
             0x7941, // ldrb r1, [r0, #5]
             0x2902, // cmp r1, #2
@@ -154,9 +160,6 @@ value.2.name = { is = "DYING", by = "agents", sure = 30, why = "x" }
     );
     for word in [
         "// in actor.c\n",
-        "// Actor: Who acts.\n",
-        "// Actor.state: What it does.\n",
-        "// D_03000010: Tries left.\n",
         "/// Lets an actor live on.\npub fn f_080000d0(",
         "f_080000d0: stop_dying?",
         "a0: whom?",
@@ -168,6 +171,13 @@ value.2.name = { is = "DYING", by = "agents", sure = 30, why = "x" }
     ] {
         assert!(t.contains(word), "no {word:?} in\n{t}");
     }
+    // These aren't this function's alone: said once for all that are shown.
+    let want = [
+        "Actor.state: What it does.",
+        "Actor: Who acts.",
+        "D_03000010: Tries left.",
+    ];
+    assert!(uses.iter().eq(want), "{uses:?}");
 }
 
 /// A local's name that nobody is sure of is a remark too, one they are sure
@@ -192,4 +202,152 @@ fn a_locals_name_shows_by_how_sure_it_is() {
         );
         assert!(t.contains(want), "no {want:?} in\n{t}");
     }
+}
+
+/// What reads a counter's old value is printed before its step, whichever
+/// the code does first.
+#[test]
+fn a_counters_old_value_is_read_before_its_step() {
+    let t = read(
+        &[
+            0xb510, // push {r4, lr}
+            0x2200, // movs r2, #0
+            0x1c03, // adds r3, r0, #0
+            0x2900, // cmp r1, #0
+            0xd008, // beq end
+            0x00d3, // lsls r3, r2, #3
+            0x181b, // adds r3, r3, r0
+            0x3308, // adds r3, #8
+            0x3201, // adds r2, #1
+            0x4291, // cmp r1, r2
+            0xdd02, // ble end
+            0x881c, // ldrh r4, [r3]
+            0x2c07, // cmp r4, #7
+            0xd1f6, // bne back
+            0x885b, // ldrh r3, [r3, #2]
+            0x8003, // strh r3, [r0]
+            0xbc10, // pop {r4}
+            0xbc02, // pop {r1}
+            0x4708, // bx r1
+        ],
+        &[],
+        "",
+    );
+    let (old, step) = (t.find(" << 3) ").or(t.find(" * 8")), t.find(" += 1;"));
+    assert!(old.is_some() && old < step, "{t}");
+}
+
+/// What is read before a call is not printed after it: the call may change
+/// it. Here it does.
+#[test]
+fn a_load_stays_before_a_call() {
+    let g = game(
+        &[
+            0xb500, // push {lr}
+            0xf000, 0xf804, // bl q
+            0x4913, // ldr r1, =0x02000020
+            0x6008, // str r0, [r1]
+            0xbc01, // pop {r0}
+            0x4700, // bx r0
+            0xb530, // q: push {r4, r5, lr}
+            0x2800, // cmp r0, #0
+            0xd002, // beq other
+            0x790c, // ldrb r4, [r1, #4]
+            0x794d, // ldrb r5, [r1, #5]
+            0xe001, // b both
+            0x794c, // ldrb r4, [r1, #5]
+            0x790d, // ldrb r5, [r1, #4]
+            0x1c08, // adds r0, r1, #0
+            0xf000, 0xf812, // bl g
+            0x2800, // cmp r0, #0
+            0xd10b, // bne no
+            0x1c20, // adds r0, r4, #0
+            0xf000, 0xf80d, // bl g
+            0x2800, // cmp r0, #0
+            0xd106, // bne no
+            0x1c28, // adds r0, r5, #0
+            0xf000, 0xf808, // bl g
+            0x2800, // cmp r0, #0
+            0xd101, // bne no
+            0x2001, // movs r0, #1
+            0xe000, // b end
+            0x2000, // movs r0, #0
+            0xbc30, // pop {r4, r5}
+            0xbc02, // pop {r1}
+            0x4708, // bx r1
+            0x4903, // g: ldr r1, =0x02000010
+            0x7108, // strb r0, [r1, #4]
+            0x7148, // strb r0, [r1, #5]
+            0x6808, // ldr r0, [r1]
+            0x4770, // bx lr
+            0x0000, 0x0020, 0x0200, 0x0010, 0x0200, // the pool
+        ],
+        &[],
+        "",
+    );
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    assert_eq!(ks.len(), 3);
+    for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
+        let t = text(&g, &lift(&g, k).unwrap()).text;
+        assert!(matches!(said, Said::Agrees(_)), "{said:?}\n{t}");
+        // Made-up runs seldom change just these two bytes: by eye as well.
+        if let Some(load) = t.rfind(".u8(") {
+            let call = t.find("f_08000118(").unwrap();
+            assert!(load < call, "{t}");
+        }
+    }
+}
+
+/// Functions that touch memory in every way the print has a word for.
+const WAYS: &[u16] = &[
+    0xb510, 0x4c0b, 0x1c20, 0xf000, 0xf815, 0x6220, 0x1c20, 0x2103, 0xf000, 0xf81e, 0x2004, 0xf000,
+    0xf82a, 0x6260, 0xf000, 0xf839, 0x62a0, 0xf000, 0xf84b, 0x62e0, 0xbc10, 0xbc01, 0x4700, 0x0000,
+    0x0100, 0x0200, 0x6901, 0x8f8a, 0x3201, 0x878a, 0x0412, 0x1412, 0x2a05, 0xdd03, 0x2200, 0x878a,
+    0x2001, 0x4770, 0x2000, 0x4770, 0x2304, 0x5ec2, 0x1a52, 0x8082, 0x2a00, 0xdc07, 0x2202, 0x7182,
+    0x6881, 0x2900, 0xd002, 0x718a, 0x2200, 0x6082, 0x4770, 0xb510, 0x1c04, 0x2100, 0x2200, 0x42a1,
+    0xda07, 0x4b16, 0x0088, 0x18c0, 0x8840, 0x1812, 0x3101, 0x42a1, 0xdbf8, 0x1c10, 0xbc10, 0xbc02,
+    0x4708, 0xb500, 0xb082, 0x2007, 0x9000, 0x2009, 0x9001, 0x4668, 0xf000, 0xf807, 0x9800, 0x9901,
+    0x0209, 0x4308, 0xb002, 0xbc02, 0x4708, 0x6801, 0x6842, 0x6002, 0x6041, 0x4770, 0xb500, 0x4906,
+    0x4806, 0x6048, 0x6849, 0x2002, 0xf000, 0xf802, 0xbc02, 0x4708, 0x4708, 0x0000, 0x01b0, 0x0800,
+    0x0200, 0x0200, 0x013f, 0x0800, 0x0001, 0x000a, 0x0002, 0x0014, 0x0003, 0x001e, 0x0004, 0x0028,
+];
+const WAYS_FACTS: &str = r#"
+[function.0x08000104]
+param.0.type = { is = "struct Actor *", by = "person" }
+[function.0x08000120]
+param.0.type = { is = "struct Actor *", by = "person" }
+param.0.name = { is = "who", by = "person" }
+[function.0x0800018c]
+call.0x08000198.passes = { is = 1, by = "person" }
+[function.0x08000162]
+stack.0xc.type = { is = "u32[2]", by = "person" }
+[struct.Actor]
+size = { is = 20, by = "person" }
+field.4.type = { is = "s16", by = "person" }
+field.4.name = { is = "health", by = "person" }
+field.6.type = { is = "enum State", by = "person" }
+field.6.name = { is = "state", by = "person" }
+field.8.type = { is = "struct Actor *", by = "person" }
+field.8.name = { is = "friend", by = "person" }
+[enum.State]
+type = { is = "u8", by = "person" }
+value.2.name = { is = "DYING", by = "person" }
+"#;
+
+/// The print is Rust: `crates/guest` has this one word for word among its
+/// tests, where it is compiled, and run on real memory.
+#[test]
+fn what_is_printed_compiles() {
+    let g = game(WAYS, &[], WAYS_FACTS);
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    let said = all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom));
+    let agree = said
+        .iter()
+        .filter(|s| matches!(s.1, Said::Agrees(_) | Said::AgreesIf(_)));
+    assert_eq!(agree.count(), ks.len(), "{said:?}");
+    let print = |k: &u32| text(&g, &lift(&g, *k).unwrap()).text;
+    let t: Vec<String> = ks.iter().map(print).collect();
+    let t = t.join("\n");
+    let have = include_str!("../../guest/tests/printed/mod.rs");
+    assert!(have.ends_with(&format!("// ----\n\n{t}")), "it prints\n{t}");
 }

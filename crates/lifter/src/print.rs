@@ -4,10 +4,9 @@
 //! Memory nobody has described reads `*p.u16(0x3c)`: the u16 0x3c bytes past
 //! `p`, a number or a pointer. It can be set (`*p.u16(0x3c) += 1`), and a
 //! word there can be followed: `*p.u32(0x88).u8(4)`. `p.nth(i, 0x24)` is `i`
-//! times 0x24 bytes further, and `at(0x08001000)` an address in the ROM. In
-//! Rust these are a trait's methods on numbers and `Ptr` whose result
-//! derefs to what is there. They, a table (`Arr<u8, 4>`) and `Ptr::add`
-//! take an index of any integer type.
+//! times 0x24 bytes further, and `at(0x08001000)` an address in the ROM.
+//! `crates/guest` has these and the rest of the words as Rust, and compiles
+//! and runs a few printed functions as its tests.
 
 use crate::facts::{Spot, Thing};
 use crate::game::Game;
@@ -27,9 +26,6 @@ pub struct Printer<'a> {
     pub muts: HashSet<Var>,
     /// Labels something jumps to by name.
     pub labels: BTreeMap<usize, String>,
-    /// To be compiled: numbers for C's named values (whose type goes by
-    /// where they are), and each callee's form by its argument count.
-    compile: Option<&'a BTreeMap<u32, usize>>,
     /// The values each variable takes, where they have names.
     kinds: Vec<Option<Kind<'a>>>,
     /// Remarks for the line being printed.
@@ -131,12 +127,18 @@ fn tail_cast(s: &str) -> bool {
         .is_some_and(|x| x.1.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
+/// Whether someone named it: a name that ends in its address says nothing.
+fn named(n: &str) -> bool {
+    let end = n.trim_end_matches(|c: char| c.is_ascii_hexdigit());
+    n.len() - end.len() < 6
+}
+
 /// What a value would be called by where it comes from.
 fn called(w: &Game, x: &X) -> Option<String> {
     match &x.k {
         K::Cast(y) => called(w, y),
         K::Call(Callee::Fn(k), args) => {
-            let n = w.name(*k)?;
+            let n = w.name(*k).filter(|n| named(n))?;
             // `GetMonData(mon, MON_DATA_HP)` is its hp.
             for (i, a) in args.iter().enumerate() {
                 if let K::Int(c) = a.k
@@ -188,7 +190,7 @@ fn called(w: &Game, x: &X) -> Option<String> {
                 }
             }
             match &p.root {
-                Root::Global(a) => Some(single(&w.name(*a)?)),
+                Root::Global(a) => Some(single(&w.name(*a).filter(|n| named(n))?)),
                 _ => None,
             }
         }
@@ -205,7 +207,6 @@ impl<'a> Printer<'a> {
             objs: vec![String::new(); p.objs.len()],
             muts: HashSet::new(),
             labels: BTreeMap::new(),
-            compile: None,
             kinds: vec![None; p.vars.len()],
             notes: RefCell::default(),
             uses: RefCell::default(),
@@ -335,7 +336,7 @@ impl<'a> Printer<'a> {
                     if let Step::Idx(X { k: K::Var(v), .. }, _) = s {
                         index.insert(*v);
                         if let (Root::Global(a), true) = (&p.root, std::ptr::eq(s, &p.steps[0]))
-                            && let Some(n) = self.w.name(*a)
+                            && let Some(n) = self.w.name(*a).filter(|n| named(n))
                         {
                             ids.entry(*v).or_insert(format!("{}_id", single(&n)));
                         }
@@ -343,12 +344,18 @@ impl<'a> Printer<'a> {
                 }
             }
         });
+        // `v1`, `v2`: a name that says nothing has a number.
         let fresh = |want: String, used: &mut HashSet<String>| -> String {
+            let first = if want.len() == 1 && "vp".contains(&want) {
+                1
+            } else {
+                2
+            };
             let want = safe(&want);
-            if used.insert(want.clone()) {
+            if first == 2 && used.insert(want.clone()) {
                 return want;
             }
-            for n in 2.. {
+            for n in first.. {
                 let s = format!("{want}{n}");
                 if used.insert(s.clone()) {
                     return s;
@@ -357,10 +364,11 @@ impl<'a> Printer<'a> {
             want
         };
         let mut idx = ["i", "j", "k", "n", "m"].iter();
-        for (n, v) in p.vars.iter().enumerate() {
-            if v.param.is_some() {
-                continue;
-            }
+        // In the order they are met.
+        let mut order = vec![];
+        declared(&p.body, &mut order);
+        for n in order {
+            let v = &p.vars[n];
             let given = v.origins.iter().find_map(|o| {
                 let at = Spot::Local(p.key & !1, *o);
                 self.w.facts.name(&Thing::Spot(at)).map(String::from)
@@ -401,10 +409,9 @@ impl<'a> Printer<'a> {
                 .or_else(|| stored.get(&n).cloned())
                 .or_else(|| passed.get(&n).cloned())
                 .unwrap_or_else(|| match &v.t {
-                    T::Bool => "flag".into(),
                     T::Ptr(Ty::Named(s)) => snake(&self.type_name(s)),
                     T::Ptr(_) => "p".into(),
-                    _ => "value".into(),
+                    _ => "v".into(),
                 });
             self.vars[n] = fresh(want, &mut used);
         }
@@ -445,13 +452,7 @@ impl<'a> Printer<'a> {
                             m.insert(*v);
                         }
                     }
-                    S::Store(p, _) => {
-                        if let Root::Ptr(x) = &p.root
-                            && let K::Var(v) = x.k
-                        {
-                            m.insert(v);
-                        }
-                    }
+                    S::Store(p, _) => m.extend(through(p)),
                     S::If(_, a, b) => {
                         let mut t = seen.clone();
                         list(a, seen, m, depth, at);
@@ -482,12 +483,8 @@ impl<'a> Printer<'a> {
         list(&self.p.body, &mut seen, &mut m, 0, &mut at);
         // `&mut p.x`, through a pointer.
         let mut deref = |x: &X| {
-            if let K::Addr(p) = &x.k
-                && let Root::Ptr(y) = &p.root
-                && let K::Var(v) = y.k
-                && !matches!(p.steps[..], [Step::At(..)])
-            {
-                m.insert(v);
+            if let K::Addr(p) = &x.k {
+                m.extend(through(p));
             }
         };
         walk_all(&self.p.body, &mut deref);
@@ -555,7 +552,7 @@ impl<'a> Printer<'a> {
 
     /// `x`, its constants by the names `kind` has for them.
     fn valued(&self, kind: Option<&Kind>, x: &X) -> Option<String> {
-        let kind = kind.filter(|_| self.compile.is_none())?;
+        let kind = kind?;
         match &x.k {
             K::Int(c) => self.value(kind, *c),
             K::If(c, a, b) => {
@@ -611,11 +608,12 @@ impl<'a> Printer<'a> {
                 Root::Raw(b) => {
                     let s = self.raw(p);
                     match b.t {
-                        T::Ptr(_) => (format!("{s}.addr()"), 12),
+                        // `nth` gives a number.
+                        T::Ptr(_) if p.steps.is_empty() => (format!("{s}.addr()"), 12),
                         _ => (s, 12),
                     }
                 }
-                _ => (self.addr(p, false), 11),
+                _ => (self.addr(p), 12),
             },
             K::Not(a) => (format!("!{}", self.x(a, 11)), 11),
             K::Neg(a) => (format!("-{}", self.x(a, 11)), 11),
@@ -691,13 +689,9 @@ impl<'a> Printer<'a> {
                 if s == "<" && tail_cast(&l) {
                     l = format!("({l})");
                 }
-                let r = self.valued(self.kind(a).as_ref(), b).unwrap_or_else(|| {
-                    if matches!((&b.k, &b.t), (K::Int(0), T::Ptr(_))) {
-                        "NULL".into()
-                    } else {
-                        ptr(b)
-                    }
-                });
+                let r = self
+                    .valued(self.kind(a).as_ref(), b)
+                    .unwrap_or_else(|| ptr(b));
                 (format!("{l} {s} {r}"), 3)
             }
             K::And(a, b) => (format!("{} && {}", self.x(a, 2), self.x(b, 3)), 2),
@@ -728,50 +722,20 @@ impl<'a> Printer<'a> {
                     None
                 };
                 let mut a = vec![];
-                // Two borrows of one thing in a call: as pointers.
-                let mut roots: BTreeMap<String, usize> = BTreeMap::new();
-                for x in args {
-                    let mut own = BTreeSet::new();
-                    walk(x, &mut |x| match &x.k {
-                        K::Read(p) | K::Addr(p) => {
-                            if let Root::Local(i) = p.root {
-                                own.insert(self.objs[i].clone());
-                            }
-                        }
-                        K::Var(v) if matches!(x.t, T::Ptr(_)) => {
-                            own.insert(self.vars[*v].clone());
-                        }
-                        _ => {}
-                    });
-                    for o in own {
-                        *roots.entry(o).or_default() += 1;
-                    }
-                }
-                let shared = roots.values().any(|n| *n > 1);
                 for (i, x) in args.iter().enumerate() {
                     let named = k.and_then(|k| {
                         let old = self.w.map.typed.values_of_arg(k, i).map(Kind::Family);
                         let kind = old.or_else(|| self.an_enum(&Spot::Param(k & !1, i)));
                         self.valued(kind.as_ref(), x)
                     });
-                    a.push(named.unwrap_or_else(|| match (&x.k, &x.t) {
-                        (K::Addr(p), T::Ptr(_)) => self.addr(p, !shared),
-                        (K::Int(0), T::Ptr(_)) => "NULL".into(),
-                        _ => self.x(x, 0),
-                    }));
+                    a.push(named.unwrap_or_else(|| self.val(x)));
                 }
                 match c {
                     Callee::Fn(k) => {
-                        let mut n = self.func(*k);
-                        if let Some(c) = self.compile {
-                            if *k == self.p.key {
-                                n = "again".into();
-                            }
-                            if c.get(k).is_some_and(|c| *c != a.len()) {
-                                n = format!("{n}_{}", a.len());
-                            }
-                        }
-                        (format!("{n}({})", a.join(", ")), 12)
+                        // What the callee takes and nothing set.
+                        let takes = self.w.sigs.get(k).map_or(0, |s| s.params.len());
+                        a.resize(takes.max(a.len()), "uninit()".into());
+                        (format!("{}({})", self.func(*k), a.join(", ")), 12)
                     }
                     Callee::Ptr(p) => {
                         a.insert(0, self.x(p, 0));
@@ -947,40 +911,23 @@ impl<'a> Printer<'a> {
     /// A pointer where its methods or operators are used.
     fn ptr(&self, x: &X, min: u8) -> String {
         match &x.k {
-            K::Addr(p) => self.addr(p, false),
+            K::Addr(p) => self.addr(p),
             _ => self.x(x, min),
         }
     }
 
-    /// `&mut place`, or as a `Ptr`.
-    fn addr(&self, p: &Place, arg: bool) -> String {
+    /// A place's address: of an array's first element, or of it all.
+    fn addr(&self, p: &Place) -> String {
         if let [Step::At(i, _)] = &p.steps[..]
             && let Root::Ptr(b) = &p.root
         {
             return format!("{}.add({})", self.x(b, 12), self.offset(i));
         }
-        if p.steps.is_empty()
-            && let Root::Global(a) = p.root
-        {
-            // A whole table: its name.
-            let n = self.global(a);
-            return if matches!(p.ty, Ty::Array(..)) {
-                format!("{n}.first()")
-            } else {
-                n
-            };
-        }
-        // An array's address.
         let s = self.place(p);
-        let s = s.strip_prefix('*').map(String::from).unwrap_or(s);
-        let s = match p.ty {
-            Ty::Array(..) => format!("{s}[0]"),
-            _ => s,
-        };
-        if arg {
-            format!("&mut {s}")
-        } else {
-            format!("Ptr::to(&mut {s})")
+        let s = s.trim_start_matches('*');
+        match p.ty {
+            Ty::Array(..) => format!("{s}.first()"),
+            _ => format!("{s}.ptr()"),
         }
     }
 
@@ -1000,7 +947,9 @@ impl<'a> Printer<'a> {
             );
             let name = self.w.facts.name(at).filter(|_| !field);
             let called = name.unwrap_or(called);
-            self.uses.borrow_mut().insert(format!("{called}: {a}"));
+            self.uses
+                .borrow_mut()
+                .insert(format!("{called}: {}", a.replace('\n', " ")));
         }
     }
 
@@ -1274,7 +1223,7 @@ impl<'a> Printer<'a> {
             }
             S::Match(x, c, e) => {
                 self.line(out, d, &format!("match {} {{", self.x(x, 0)), None);
-                let kind = self.kind(x).filter(|_| self.compile.is_none());
+                let kind = self.kind(x);
                 for (k, a) in c {
                     let one = |k: &u32| {
                         let named = kind.as_ref().and_then(|n| self.value(n, *k));
@@ -1350,6 +1299,41 @@ impl<'a> Printer<'a> {
     }
 }
 
+/// The variable whose pointer a place is in: to change what it points to, it
+/// must be `mut`. `p.add(i)` is another pointer.
+fn through(p: &Place) -> Option<Var> {
+    let Root::Ptr(x) = &p.root else { return None };
+    match &x.k {
+        _ if matches!(p.steps.first(), Some(Step::At(..))) => None,
+        K::Var(v) => Some(*v),
+        K::Read(q) => through(q),
+        _ => None,
+    }
+}
+
+/// The variables, in the order of their `let`s.
+fn declared(s: &[S], out: &mut Vec<Var>) {
+    for s in s {
+        match s {
+            S::Let(v, _) | S::Decl(v) => out.push(*v),
+            S::For(_, v, _, _, a) => {
+                out.push(*v);
+                declared(a, out);
+            }
+            S::If(_, a, b) => {
+                declared(a, out);
+                declared(b, out);
+            }
+            S::Loop(_, a) | S::While(_, _, a) | S::Block(_, a) => declared(a, out),
+            S::Match(_, c, d) => {
+                c.iter().for_each(|c| declared(&c.1, out));
+                declared(d, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Each time a variable is set.
 fn sets<'x>(s: &'x [S], f: &mut dyn FnMut(Var, &'x X)) {
     for s in s {
@@ -1373,9 +1357,16 @@ fn sets<'x>(s: &'x [S], f: &mut dyn FnMut(Var, &'x X)) {
     }
 }
 
-pub fn rust(w: &Game, f: &Fun, p: &Prog, compile: Option<&BTreeMap<u32, usize>>) -> String {
+/// A function's text.
+pub struct Text {
+    pub text: String,
+    /// What the things it uses are for, a line each. Many functions use the
+    /// same things: whoever shows several says it once.
+    pub uses: BTreeSet<String>,
+}
+
+pub fn rust(w: &Game, f: &Fun, p: &Prog) -> Text {
     let mut r = Printer::new(w, f, p);
-    r.compile = compile;
     r.find_labels();
     let me = p.key & !1;
     let mut s = String::new();
@@ -1402,24 +1393,14 @@ pub fn rust(w: &Game, f: &Fun, p: &Prog, compile: Option<&BTreeMap<u32, usize>>)
         let (n, t) = (&r.objs[i], r.ty(&o.2));
         let at = Spot::Stack(me, o.1.unsigned_abs());
         r.remark(&Thing::Spot(at), n);
-        // What was on the stack before, which the ARM code may read.
-        let sp = crate::check::SP.wrapping_add(o.1 as u32);
-        let (made, at) = match compile {
-            Some(_) => (format!("stale({sp:#x})"), String::new()),
-            None => (
-                "uninit()".into(),
-                format!("stack.{:#x}", o.1.unsigned_abs()),
-            ),
-        };
-        let t = format!("let mut {n}: {t} = {made};");
-        if !at.is_empty() {
-            r.notes.borrow_mut().insert(at);
-        }
+        let t = format!("let mut {n}: {t} = uninit();");
+        let at = format!("stack.{:#x}", o.1.unsigned_abs());
+        r.notes.borrow_mut().insert(at);
         r.line(&mut s, 1, &t, None);
     }
     r.list(&p.body, 1, None, &mut s);
     s.push_str("}\n");
-    // What is known of it and of what it uses, on top.
+    // What is known of it, on top.
     let mut top = String::new();
     let module = Thing::Module(me);
     if let Some(m) = w.facts.name(&module) {
@@ -1427,11 +1408,11 @@ pub fn rust(w: &Game, f: &Fun, p: &Prog, compile: Option<&BTreeMap<u32, usize>>)
     } else if let Some(m) = w.facts.maybe(&module) {
         let _ = writeln!(top, "// in {m}?");
     }
-    for u in r.uses.take() {
-        let _ = writeln!(top, "// {}", u.replace('\n', " "));
-    }
     for l in w.facts.about(&Thing::Func(me)).unwrap_or("").lines() {
         let _ = writeln!(top, "/// {l}");
     }
-    top + &s
+    Text {
+        text: top + &s,
+        uses: r.uses.take(),
+    }
 }

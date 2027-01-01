@@ -4,8 +4,9 @@
 
 use crate::game::Game;
 use crate::lift::{lift, text};
+use crate::print::Text;
 use rayon::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// One function, printed.
@@ -16,6 +17,8 @@ pub struct Page {
     pub name: String,
     /// Its text, or a remark that says why there is none.
     pub text: String,
+    /// What the things it uses are for ([`crate::print::Text::uses`]).
+    pub uses: BTreeSet<String>,
 }
 
 /// Every function of a game, in the order of their addresses.
@@ -25,19 +28,24 @@ pub struct Book {
 }
 
 const PAGE: char = '\u{c}';
+const USE: char = '\u{b}';
 
 impl Book {
     pub fn print(g: &Game) -> Book {
         let page = |&k: &u32| {
             let name = g.sigs[&k].name.clone();
-            let text = match lift(g, k) {
+            let print = match lift(g, k) {
                 Ok(l) => text(g, &l),
-                Err(e) => format!("// {name}: not converted: {e}\n"),
+                Err(e) => Text {
+                    text: format!("// {name}: not converted: {e}\n"),
+                    uses: BTreeSet::new(),
+                },
             };
             Page {
                 at: k & !1,
                 name,
-                text,
+                text: print.text,
+                uses: print.uses,
             }
         };
         let keys: Vec<u32> = g.blocks.keys().copied().collect();
@@ -47,7 +55,10 @@ impl Book {
     }
 
     fn write(&self) -> String {
-        let page = |p: &Page| format!("{PAGE}{:08x} {}\n{}", p.at, p.name, p.text);
+        let page = |p: &Page| {
+            let uses: String = p.uses.iter().map(|u| format!("{USE}{u}")).collect();
+            format!("{PAGE}{:08x} {}\n{}{uses}", p.at, p.name, p.text)
+        };
         self.pages.iter().map(page).collect()
     }
 
@@ -55,10 +66,12 @@ impl Book {
         let page = |p: &str| {
             let (head, text) = p.split_once('\n')?;
             let (at, name) = head.split_once(' ')?;
+            let mut parts = text.split(USE).map(String::from);
             Some(Page {
                 at: u32::from_str_radix(at, 16).ok()?,
                 name: name.into(),
-                text: text.into(),
+                text: parts.next()?,
+                uses: parts.collect(),
             })
         };
         let pages = s.split(PAGE).skip(1).map(page).collect::<Option<_>>()?;
@@ -160,6 +173,7 @@ mod tests {
             at,
             name: name.into(),
             text: text.into(),
+            uses: ["Actor: who acts".to_string()].into(),
         };
         Book {
             pages: vec![

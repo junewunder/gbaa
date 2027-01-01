@@ -8,7 +8,7 @@
 use crate::facts::{By, Heard, Spot, file::read_type};
 use crate::game::{Game, pointer};
 use crate::tree::Maker;
-use crate::value::{Fun, Op, Term, To, V, W};
+use crate::value::{Bin, Fun, Op, Rel, Term, To, V, W};
 use codegen::types::Ty;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,6 +38,9 @@ enum Seen {
     /// It is accessed this wide, and nothing else is known but whether that
     /// read its sign.
     Wide(Spot, W, bool),
+    /// Code reads the sign of what is at this offset of a struct, where
+    /// nobody has said what it is.
+    Signed(String, u32, W),
     /// A call through this field or global passes so many.
     Passes(String, usize),
 }
@@ -147,6 +150,31 @@ fn narrow(f: &Fun, v: V, live: &[bool]) -> Option<&'static str> {
     ty.first().copied()
 }
 
+/// The values whose sign something reads, as so wide.
+fn signs(f: &Fun, live: &[bool]) -> BTreeSet<(V, u8)> {
+    let mut all = BTreeSet::new();
+    for op in (0..f.ops.len()).filter(|&u| live[u]).map(|u| &f.ops[u]) {
+        match *op {
+            Op::Bits {
+                v,
+                lo: 0,
+                n,
+                signed: true,
+            } => {
+                all.insert((v, n));
+            }
+            Op::Bin(Bin::Sar, v, _) => {
+                all.insert((v, 32));
+            }
+            Op::Bin(Bin::SDiv | Bin::SRem, a, b) | Op::Rel(Rel::Slt | Rel::Sle, a, b) => {
+                all.extend([(a, 32), (b, 32)]);
+            }
+            _ => {}
+        }
+    }
+    all
+}
+
 fn look(w: &Game, f: &Fun) -> Vec<Seen> {
     let mut e = Eye {
         w,
@@ -155,6 +183,7 @@ fn look(w: &Game, f: &Fun) -> Vec<Seen> {
         out: vec![],
     };
     let live = f.live();
+    let signs = signs(f, &live);
     let me = f.key & !1;
     for v in (0..f.ops.len()).filter(|&v| live[v]) {
         match f.ops[v].clone() {
@@ -205,19 +234,19 @@ fn look(w: &Game, f: &Fun) -> Vec<Seen> {
             }
             _ => {}
         }
-        // A variable at a fixed address.
-        if let Op::Load(wd, a) | Op::Store(wd, a, _) = f.ops[v]
-            && let Some(c) = f.konst(a)
-            && (0x0200_0000..0x0400_0000).contains(&c)
-            && w.datum(c).is_none()
-        {
-            let sign = |u: V| {
-                let n = 8 * wd.bytes() as u8;
-                live[u]
-                    && matches!(f.ops[u], Op::Bits { v: x, lo: 0, n: m, signed: true } if x == v && m == n)
-            };
-            let signed = (0..f.ops.len()).any(sign);
-            e.out.push(Seen::Wide(Spot::Global(c), wd, signed));
+        // A variable at a fixed address, or a field nobody has described.
+        let (wd, a, x) = match f.ops[v] {
+            Op::Load(wd, a) => (wd, a, v),
+            Op::Store(wd, a, x) => (wd, a, x),
+            _ => continue,
+        };
+        let signed = signs.contains(&(x, 8 * wd.bytes() as u8));
+        if let Some(c) = f.konst(a) {
+            if (0x0200_0000..0x0400_0000).contains(&c) && w.datum(c).is_none() {
+                e.out.push(Seen::Wide(Spot::Global(c), wd, signed));
+            }
+        } else if signed && let Some((s, o)) = e.m.bare_field(a, wd) {
+            e.out.push(Seen::Signed(s, o, wd));
         }
     }
     if w.sigs[&f.key].ret == 1 {
@@ -244,11 +273,13 @@ pub fn round(w: &mut Game, fs: &[&Fun]) -> usize {
     let mut wide: BTreeMap<Spot, BTreeSet<(W, bool)>> = BTreeMap::new();
     let mut numbers: BTreeSet<Spot> = BTreeSet::new();
     let mut new = 0;
+    w.signed.clear();
     for s in all {
         match s {
             Seen::Number(at) => numbers.insert(at),
             Seen::Is(at, t) => is.entry(at).or_default().insert(t),
             Seen::Wide(at, w, s) => wide.entry(at).or_default().insert((w, s)),
+            Seen::Signed(s, o, wd) => w.signed.insert((s, o, wd)),
             Seen::Passes(s, n) => {
                 new += w.slots.insert(s, n).is_none() as usize;
                 true
