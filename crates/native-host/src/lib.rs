@@ -48,7 +48,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use desktop::sav_file::SavFile;
 use desktop::{Desktop, Script};
-use native_record::stop::{Stop, Why, functions_in};
+use native_record::stop::{Stop, Why, functions_in, printed_in};
 use native_record::{Frame as Record, Region, Writer};
 use runtime::Platform;
 use runtime::hw::{Exit, Host, Hw, Native};
@@ -412,7 +412,8 @@ fn stop_at_a_panic() {
             .map(|l| format!("{}:{}", l.file(), l.line()))
             .unwrap_or_default();
         let message = info.payload_as_str().unwrap_or("a panic with no message");
-        say_stop(functions_in(&bt), at, Why::Panic(message.to_string()));
+        let who = printed_in(&bt).map_or(String::new(), |f| format!(" (in {f})"));
+        say_stop(functions_in(&bt), at, Why::Panic(format!("{message}{who}")));
     }));
 }
 

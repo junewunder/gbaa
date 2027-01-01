@@ -5,7 +5,6 @@
 //! (they belong to no block and are computed where they are used); loads,
 //! stores and calls are *effects*, in order in their block.
 
-use crate::facts::Origin;
 use crate::mem::device;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -168,7 +167,7 @@ impl Op {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Term {
     Jump(B),
     Br(V, B, B),
@@ -212,7 +211,7 @@ impl Term {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Hash)]
 pub struct Block {
     pub at: u32,
     pub phis: Vec<V>,
@@ -231,7 +230,7 @@ pub enum Where {
 }
 
 /// A stack object that must stay addressable.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Obj {
     pub off: i32,
     pub size: u32,
@@ -240,7 +239,7 @@ pub struct Obj {
 }
 
 /// What a call passes and gives back.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Sig {
     pub name: String,
     pub params: Vec<Par>,
@@ -250,7 +249,7 @@ pub struct Sig {
     pub given: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Par {
     pub name: String,
     /// The bits of it the function looks at: all, until its code is known.
@@ -264,7 +263,26 @@ impl Par {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Where in the machine code a value was first put: what a local of a
+/// function is known by, whatever the rules make of the function later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Origin {
+    /// The instruction, or for a value that joins several the first of the
+    /// block they join at.
+    pub at: u32,
+    pub join: bool,
+    pub home: Home,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Home {
+    Reg(u8),
+    /// The stack word this far below the stack pointer the function was
+    /// called with.
+    Stack(u32),
+}
+
+#[derive(Clone, Debug, Hash)]
 pub struct Fun {
     pub key: u32,
     pub sig: Sig,
@@ -546,7 +564,7 @@ impl Fun {
                     let (Some(l), Some(r)) = (first(l), first(r)) else {
                         continue;
                     };
-                    let not = if crate::simp::eval_rel(o, l, r) { y } else { x };
+                    let not = if crate::word::eval_rel(o, l, r) { y } else { x };
                     if x != y && self.only_past(p, b, not) {
                         gone.push((p, from));
                     }

@@ -3,7 +3,7 @@
 //! A private staging directory keeps session edits, Cargo.lock, and the
 //! first-stop additions to metrics and report out of the published entry.
 
-use crate::commands::{Done, Failed, Repo, code_of, failed};
+use crate::commands::{Done, Failed, Repo, code_of, failed, run};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
@@ -27,6 +27,9 @@ impl Generator {
         }
     }
 }
+
+/// Lifts with functions of the new lifter's.
+const LIFT: &str = "scripts/lift";
 
 struct Inputs<'a> {
     repo: &'a Repo,
@@ -70,6 +73,10 @@ impl Inputs<'_> {
                 if flag != "--name" {
                     key = key.file(repo.root.join(value));
                 }
+            }
+            if self.forms() {
+                let bin = repo.bin("gbaa-read");
+                key = key.file(bin).file(repo.root.join(LIFT));
             }
             let bars = repo.root.join("crates/codegen/lift-check.toml");
             if bars.try_exists().map_err(error)? {
@@ -123,7 +130,16 @@ impl Inputs<'_> {
         key.build().map_err(error)
     }
 
+    /// Whether some functions are the new lifter's.
+    fn forms(&self) -> bool {
+        self.flags.iter().any(|f| f == "--forms")
+    }
+
     fn generate(&self, out: &Path) -> Result<i32, Failed> {
+        let program = match self.forms() {
+            true => self.repo.root.join(LIFT),
+            false => self.repo.bin(self.generator.program()),
+        };
         let cap = if self.generator == Generator::Lift {
             "16G"
         } else {
@@ -131,7 +147,7 @@ impl Inputs<'_> {
         };
         code_of(
             self.repo
-                .capped(cap, self.repo.bin(self.generator.program()))
+                .capped(cap, program)
                 .env(
                     "WF_GBAA_PASS_CACHE",
                     std::env::current_exe().map_err(error)?,
@@ -223,6 +239,17 @@ pub(crate) fn lift(repo: &Repo, rom: &Path, out: &Path, flags: &[OsString]) -> R
         rom,
         flags,
     };
+    if inputs.forms() {
+        run(&mut repo.cargo(&[
+            "build",
+            "-q",
+            "--release",
+            "-p",
+            "lifter",
+            "--bin",
+            "gbaa-read",
+        ]))?;
+    }
     // Only the normal checks' flags are pure and exhaustively keyed here.
     // Custom runs can cut mods, inspect other files, or write no crate.
     let (pairs, rest) = flags.as_chunks::<2>();
@@ -230,7 +257,7 @@ pub(crate) fn lift(repo: &Repo, rom: &Path, out: &Path, flags: &[OsString]) -> R
         || pairs.iter().any(|p| {
             !matches!(
                 p[0].to_str(),
-                Some("--name" | "--holes" | "--helpers" | "--protos" | "--bars")
+                Some("--name" | "--holes" | "--helpers" | "--protos" | "--bars" | "--forms")
             )
         })
         || !pairs.iter().any(|p| p[0] == "--name")
@@ -280,9 +307,13 @@ fn install(src: &Path, dst: &Path, generator: Generator) -> std::io::Result<()> 
         for dir in ["src", "base", "parts", "modded"] {
             let old = dst.join(dir);
             if old.is_dir() && !old.is_symlink() {
-                prune_play(&src.join(dir), &old)?;
+                prune(&src.join(dir), &old)?;
             }
         }
+    }
+    // The new lifter's functions.
+    if src.join("game/src").is_dir() {
+        prune(&src.join("game/src"), &dst.join("game/src"))?;
     }
     if generator == Generator::Lift && src.join("src").is_dir() {
         for entry in fs::read_dir(dst.join("src"))? {
@@ -297,12 +328,12 @@ fn install(src: &Path, dst: &Path, generator: Generator) -> std::io::Result<()> 
     Ok(())
 }
 
-fn prune_play(src: &Path, dst: &Path) -> std::io::Result<()> {
+fn prune(src: &Path, dst: &Path) -> std::io::Result<()> {
     for entry in fs::read_dir(dst)? {
         let entry = entry?;
         let current = src.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            prune_play(&current, &entry.path())?;
+            prune(&current, &entry.path())?;
             if fs::read_dir(entry.path())?.next().is_none() {
                 fs::remove_dir(entry.path())?;
             }
@@ -362,6 +393,9 @@ mod tests {
             "mods/game/helpers.toml",
             "mods/game/protos.toml",
             "mods/game/bars.toml",
+            "mods/game/forms.txt",
+            "target/release/gbaa-read",
+            "scripts/lift",
             "data/names/map.toml",
             "data/charmap.txt",
             "names/map.toml",
@@ -406,6 +440,9 @@ mod tests {
             "mods/game/helpers.toml",
             "mods/game/protos.toml",
             "mods/game/bars.toml",
+            "mods/game/forms.txt",
+            "target/release/gbaa-read",
+            "scripts/lift",
             "data/names/map.toml",
             "data/charmap.txt",
             "names/map.toml",

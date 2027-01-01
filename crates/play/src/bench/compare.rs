@@ -5,7 +5,7 @@
 use super::{
     Value,
     build::{self, Failed},
-    coverage::{Coverage, Named, Ran},
+    coverage::{self, Coverage, Named, Ran},
     edit,
     replay::{self, Bins, Replay},
     runner::{self, Runner},
@@ -634,7 +634,7 @@ impl Pair<'_> {
                 .compare(&self.dir, lift.picture(), self.rom.picture())?;
             self.report.compare_sound(&sound, &rom_sound);
             if let Some(replay) = &mut self.replay {
-                replay.frame(n, keys, [lift, &self.rom], &sound);
+                replay.frame(n, keys, [(lift, &sound), (&self.rom, &rom_sound)]);
             }
         }
         Ok(())
@@ -954,6 +954,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut look = false;
     let mut quiet = false;
     let mut coverage = None;
+    let mut forms = None;
     let mut jobs = None;
     let mut only = Vec::new();
     while let Some(arg) = args.next() {
@@ -961,6 +962,10 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
             "--look" => look = true,
             "--score" => quiet = true,
             "--coverage" => coverage = Some(Coverage::default()),
+            "--forms" => {
+                forms = Some(Path::new(args.next().ok_or("--forms needs a list")?));
+                coverage.get_or_insert_default();
+            }
             "--jobs" => {
                 let n = args.next().and_then(|n| n.parse().ok());
                 jobs = Some(
@@ -995,6 +1000,12 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         }
     }
     let names = Names::load(&entry)?;
+    let forms = forms.map(book::read).transpose()?;
+    let forms = forms
+        .map(String::from_utf8)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let forms = forms.as_deref().map(coverage::forms).transpose()?;
     let bin = match (bin, base) {
         (Some(_), Some(_)) => return Err("choose either --base or --bin".into()),
         (Some(path), None) => path,
@@ -1033,9 +1044,12 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         spins,
         look,
     };
-    let named = coverage
+    let mut named = coverage
         .is_some()
         .then(|| Named::new(&bench.names.map, &bench.names.labels));
+    if let (Some(named), Some(forms)) = (&mut named, &forms) {
+        named.also(forms);
+    }
     let mut score = Score::default();
     let mut unexpected = Vec::new();
     let mut bytes = BTreeMap::new();
@@ -1059,6 +1073,12 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     )?;
     if let (Some(all), Some(named)) = (&coverage, &named) {
         println!("{}", all.report(named, bench.names.missed.len()));
+        if let Some(forms) = &forms {
+            let (said, list) = all.forms(forms);
+            let to = Path::new(build::OUT).join("unchecked.txt");
+            std::fs::write(&to, list).map_err(|e| format!("{}: {e}", to.display()))?;
+            println!("{said}  which: {}", to.display());
+        }
     }
     if bench.replay.is_some() && !quiet {
         print!("{}", replay::report(&bytes, &known, &bench.names.map));

@@ -161,7 +161,7 @@ pub fn stock(base: &Path, game: &GameEntry) -> Result<PathBuf, Failed> {
     compile(&dir, "compare", &[])
 }
 
-/// The new lifter's crate (`just lift-new`), and the same with junk in the
+/// A crate with the new lifter's functions (`scripts/lift`), and the same with junk in the
 /// locals of its functions.
 pub fn replay(new: &Path, game: &GameEntry) -> Result<Bins, Failed> {
     if crate::book::read(&new.join("rom.gba"))? != crate::book::read(&game.rom())? {
@@ -223,6 +223,9 @@ fn copy_crate(base: &Path, dir: &Path, kind: &str, edits: cuts::Edits) -> Result
     put(&dir.join("src/bench_host.rs"), HOST.as_bytes())?;
     let src = fs::read_to_string(base.join("Cargo.toml")).map_err(|e| e.to_string())?;
     let cargo = src.replace(crate_name(&src)?, &format!("gbaa-native-{kind}"));
+    // The new lifter's functions, which stay where they are.
+    let game = std::path::absolute(base.join("game")).map_err(|e| e.to_string())?;
+    let cargo = cargo.replace("path = \"game\"", &format!("path = \"{}\"", game.display()));
     put(&dir.join("Cargo.toml"), profiled(&cargo, kind).as_bytes())
 }
 
@@ -245,7 +248,10 @@ mod tests {
             ("rom.gba", "rom"),
             ("build.rs", "fn main() {}"),
             ("pcs.txt", ""),
-            ("Cargo.toml", "name = \"gbaa-native-emerald\"\n"),
+            (
+                "Cargo.toml",
+                "name = \"gbaa-native-emerald\"\ngame = { path = \"game\" }\n",
+            ),
             (
                 "src/main.rs",
                 "fn main() { native_host::main(NAME, true, Game::new, 0) }",
@@ -287,6 +293,8 @@ mod tests {
         assert_eq!(read("src/a.rs"), "two");
         assert!(read("src/main.rs").contains("bench_host::make"));
         assert!(read("Cargo.toml").contains("release.package.gbaa-native-compare]"));
+        let game = format!("path = \"{}\"", base.join("game").display());
+        assert!(read("Cargo.toml").contains(&game));
         fs::remove_dir_all(root).unwrap();
     }
 }

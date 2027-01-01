@@ -35,7 +35,7 @@ const USAGE: &str = "\
 usage: gbaa-play COMMAND ...
 
   compare-lift [--base DIR | --bin PATH] [--jobs N] [--look] [--score]
-               [--coverage] [--replay NEW] [CASE...]
+               [--coverage] [--forms LIST] [--replay NEW] [CASE...]
                                play the cases of crates/play/cases/emerald on
                                the lift and the ROM, and compare every picture
                                and every sample of sound,
@@ -44,6 +44,9 @@ usage: gbaa-play COMMAND ...
                                --score prints only the last line, the count;
                                --coverage adds the game's functions the cases
                                check, by source file, and the largest they miss;
+                               --forms adds what LIST (gbaa-read forms) leaves in
+                               today's form and why, and which of the new form
+                               no case checks;
                                --replay plays the new lifter's crate beside the
                                lift, and compares all RAM too: a byte may differ
                                only if it is from a local that nobody set

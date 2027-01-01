@@ -15,7 +15,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 /// Their side: a module of their crate.
-const THEIRS: &str = include_str!("bridge/theirs.rs.txt");
+pub(crate) const THEIRS: &str = include_str!("bridge/theirs.rs.txt");
 
 /// The functions `ks` of `g` as a crate, with what their lift takes in to
 /// call them: `standins.toml`, and `bridge.rs`, a module for it.

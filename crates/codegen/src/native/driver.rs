@@ -14,7 +14,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     };
     // The holes file's roots: function starts only data reaches.
     let roots: Vec<u32> = holes.roots.keys().copied().collect();
-    let mut disc = pass_cache::discover(rom, &roots);
+    let mut disc = crate::pass_cache::discover(rom, &roots);
     timed("discovery");
     fn build(ctx: &Ctx) -> Vec<Func> {
         let entries: Vec<_> = ctx.entries.iter().copied().collect();

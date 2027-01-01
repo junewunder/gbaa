@@ -90,7 +90,7 @@ fn record(rom: &[u8], ram: &[RamCode], frames: u32) -> BTreeMap<At, BTreeSet<Vec
         }
     }
     use std::hash::Hash;
-    crate::native::pass_cache::cached(
+    crate::pass_cache::cached(
         "variants",
         env!("DISCOVERY_VERSION"),
         |h| {
