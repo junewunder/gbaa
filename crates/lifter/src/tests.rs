@@ -7,9 +7,11 @@ use crate::game::Game;
 use crate::lift::{lift, text};
 use crate::mem::Mem;
 use crate::print::Text;
-use crate::tree::{S, Step, unused};
+use crate::tree::{Callee, K, Place, Root, S, Step, T, X, int, unused};
+use crate::value::Bin;
 use crate::whole::whole;
 use codegen::names::sha1_hex;
+use codegen::types::Ty;
 use std::path::Path;
 use std::process::Command;
 
@@ -91,7 +93,7 @@ fn a_counter_is_one_signed_variable() {
     );
     assert!(!t.contains(" as "), "{t}");
     assert!(
-        t.contains(": i16 = *v1.i16(0x3c) + 1; // 0x080000dc-r0"),
+        t.contains(": i16 = v1.i16(0x3c).load(g) + 1; // 0x080000dc-r0"),
         "{t}"
     );
     assert!(t.contains("> 1 {"), "{t}");
@@ -172,11 +174,11 @@ value.2.name = { is = "DYING", by = "agents", sure = 30, why = "x" }
         "/// Lets an actor live on.\npub fn f_080000d0(",
         "f_080000d0: stop_dying?",
         "a0: whom?",
-        ": Ptr<Actor>)",
-        "a0.state == 2 { // 2: DYING?\n",
-        "a0.state = IDLE;\n",
-        "a0.u16(8); // Actor.8: timer; Actor.fa: before?\n",
-        "D_03000010 = 3; // D_03000010: lives?\n",
+        ": Ptr<Actor>, g: &mut Game)",
+        "g[a0].state == 2 { // 2: DYING?\n",
+        "g[a0].state = IDLE;\n",
+        "g[a0.u16(8)]; // Actor.8: timer; Actor.fa: before?\n",
+        "g[D_03000010] = 3; // D_03000010: lives?\n",
     ] {
         assert!(t.contains(word), "no {word:?} in\n{t}");
     }
@@ -280,7 +282,7 @@ fn a_shift_by_a_counter_is_before_its_step() {
     for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
         let t = text(&g, &lift(&g, k).unwrap()).text;
         assert!(matches!(said, Said::Agrees(_)), "{said:?}\n{t}");
-        if let Some(shift) = t.find("1 << ") {
+        if let Some(shift) = t.find("shl(1u32, i)") {
             assert!(shift < t.find("i += 1").unwrap(), "{t}");
         } else {
             assert_ne!(k, ks[1], "{t}");
@@ -313,10 +315,10 @@ name = { is = "state", by = "person" }
 fn no_two_things_print_alike() {
     let got = read_all(NAMES, &[0x0300_0010], NAMES_FACTS);
     for word in [
-        "(state2: u32, x: u32, x2: u32) { // state2: state; x2: x\n",
-        "*state2.u32(0) = x;",
-        "*state2.u32(4) = x2;",
-        "*state = state2;",
+        "(state2: u32, x: u32, x2: u32, g: &mut Game) { // state2: state; x2: x\n",
+        "state2.u32(0).store(x, g);",
+        "state2.u32(4).store(x2, g);",
+        "g[state] = state2;",
     ] {
         assert!(got.text.contains(word), "no {word:?} in\n{}", got.text);
     }
@@ -422,7 +424,7 @@ fn a_byte_is_read_where_it_is() {
         &[],
         "[function.0x080000d0]\nparam.0.type = { is = \"u16 *\", by = \"person\" }\n",
     );
-    assert!(t.contains("*a0.u8(0) + *a0.u8(2)"), "{t}");
+    assert!(t.contains("a0.u8(0).load(g) + a0.u8(2).load(g)"), "{t}");
 }
 
 /// An end the compiler shared is where each of its users has it, and no
@@ -454,7 +456,7 @@ fn a_shared_end_is_written_out() {
     );
     assert!(!t.contains("'l1"), "{t}");
     assert!(
-        t.contains("*a0.u32(8) = 7;") && t.contains("*a0.u32(8) = 9;"),
+        t.contains("a0.u32(8).store(7, g);") && t.contains("a0.u32(8).store(9, g);"),
         "{t}"
     );
 }
@@ -700,12 +702,7 @@ fn a_crate_compiles() {
     std::fs::create_dir_all(&dir).unwrap();
     let rustc = |args: &[&str], from: &Path| {
         let out = Command::new("rustc")
-            .args([
-                "--edition=2024",
-                "--crate-type=rlib",
-                "--emit=metadata",
-                "-L",
-            ])
+            .args(["--edition=2024", "-L"])
             .arg(&dir)
             .arg("--out-dir")
             .arg(&dir)
@@ -715,10 +712,19 @@ fn a_crate_compiles() {
             .unwrap();
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
-    assert_eq!(
-        rustc(&["--crate-name=guest"], &guest.join("src/lib.rs")),
-        ""
+    const META: [&str; 2] = ["--crate-type=rlib", "--emit=metadata"];
+    let of = |name: &str| guest.join("..").join(name).join("src/lib.rs");
+    let word = ["--crate-type=proc-macro", "--extern=proc_macro"];
+    let wrong = rustc(
+        &[&["--crate-name=guest_macros"], &word[..]].concat(),
+        &of("guest-macros"),
     );
+    assert_eq!(wrong, "");
+    let wrong = rustc(
+        &[&["--crate-name=guest", "--extern=guest_macros"], &META[..]].concat(),
+        &of("guest"),
+    );
+    assert_eq!(wrong, "");
     for (ks, missing) in [(&ks[..], 0), (&ks[..1], 1)] {
         let c = whole(&g, ks, &guest).unwrap();
         assert_eq!((c.functions, c.missing.len()), (ks.len(), missing));
@@ -727,19 +733,114 @@ fn a_crate_compiles() {
             .map(|f| f.1.as_str())
             .collect();
         for has in [
-            "{ who }.list[who.now] = *any.word;",
-            "who.way() != 2",
-            "who.state = BUSY;",
-            "put(any, BUSY)",
+            "let now: u32 = g[who].now;",
+            "g[who].list[now] = *g[any].word;",
+            "g[who].way() != 2",
+            "g[who].state = BUSY;",
+            "= ptr!(who.any);",
+            "put(any, BUSY, g)",
         ] {
             assert!(code.contains(has), "no {has:?} in\n{code}");
         }
         c.write(&dir).unwrap();
         let wrong = rustc(
-            &["--crate-name=game", "--extern=guest"],
+            &[&["--crate-name=game", "--extern=guest"], &META[..]].concat(),
             &dir.join("src/lib.rs"),
         );
         assert_eq!(wrong, "", "{code}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A device's register reads by its name, and is never a reference.
+#[test]
+fn a_register_has_its_name() {
+    let t = read(
+        &[
+            0x4802, // ldr r0, =0x04000000
+            0x8001, // strh r1, [r0]
+            0x8881, // ldrh r1, [r0, #4]
+            0x8011, // strh r1, [r2]
+            0x4770, // bx lr
+            0x0000,
+        ],
+        &[0x0400_0000],
+        "",
+    );
+    assert!(t.contains("REG_DISPCNT.store(a1 as u16, g);"), "{t}");
+    assert!(
+        t.contains("a2.u16(0).store(REG_DISPSTAT.load(g), g);"),
+        "{t}"
+    );
+}
+
+/// What only looks in the cartridge isn't handed the console.
+#[test]
+fn a_table_needs_no_console() {
+    let by = "by = \"person\" }";
+    let facts = format!(
+        "[function.0x080000d0]\nreturns = {{ is = \"u32\", {by}\n\
+         [global.0x080000c0]\nname = {{ is = \"table\", {by}\ntype = {{ is = \"u32 [4]\", {by}\n"
+    );
+    // lsl r0, #2; ldr r1, =0x080000c0; ldr r0, [r1, r0]; bx lr
+    let t = read(
+        &[0x0080, 0x4902, 0x5808, 0x4770, 0, 0],
+        &[0x0800_00c0],
+        &facts,
+    );
+    assert!(t.contains("(a0: u32) -> u32 {\n    table[a0]\n}"), "{t}");
+}
+
+/// A step of bytes along a pointer to something larger is one of bytes, not
+/// of none of the larger.
+#[test]
+fn a_step_of_bytes_is_of_bytes() {
+    let g = game(NAMES, &[0x0300_0010], NAMES_FACTS);
+    let mut l = lift(&g, AT | 1).unwrap();
+    let to = T::Ptr(Ty::U32);
+    l.tree.vars[0].t = to.clone();
+    let p = Place {
+        root: Root::Ptr(Box::new(X {
+            k: K::Var(0),
+            t: to,
+        })),
+        steps: vec![Step::At(int(6), 1)],
+        ty: Ty::U8,
+        bits: None,
+    };
+    l.tree.body = vec![S::Do(crate::tree::address(p))];
+    let t = text(&g, &l);
+    let want = "state.cast::<u8>().add(6);";
+    assert!(t.faults.is_empty() && t.text.contains(want), "{}", t.text);
+}
+
+/// What a sum reads before its call is read before it: not `x += f()`, which
+/// reads `x` after.
+#[test]
+fn a_call_is_not_added_in_place() {
+    let g = game(NAMES, &[0x0300_0010], NAMES_FACTS);
+    let mut l = lift(&g, AT | 1).unwrap();
+    let mut added = 0;
+    for s in &mut l.tree.body {
+        if let S::Store(p, x) = s
+            && matches!(p.root, Root::Global(_))
+        {
+            let old = X {
+                k: K::Read(Box::new(p.clone())),
+                t: T::U32,
+            };
+            let call = X {
+                k: K::Call(Callee::Fn(AT | 1), vec![]),
+                t: T::U32,
+            };
+            let sum = K::Bin(Bin::Add, Box::new(old), Box::new(call));
+            *x = X { k: sum, t: T::U32 };
+            added += 1;
+        }
+    }
+    let t = text(&g, &l).text;
+    assert!(
+        added == 1 && t.contains("g[state] = g[state] + f_080000d0("),
+        "{t}"
+    );
 }

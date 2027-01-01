@@ -54,6 +54,9 @@ pub struct Game {
     pub consts: Consts,
     /// The structs and unions whose fields share bytes.
     pub parts: BTreeSet<String>,
+    /// The functions that have nothing to do with the console: no memory but
+    /// tables in the cartridge, and no call to one that has.
+    pub quiet: BTreeSet<u32>,
     /// What in the facts files couldn't be read.
     pub wrong: Vec<String>,
 }
@@ -252,6 +255,7 @@ impl Game {
             signed: BTreeSet::new(),
             consts: Consts::default(),
             parts: BTreeSet::new(),
+            quiet: BTreeSet::new(),
             wrong,
         };
         g.decompilation(&decomp);

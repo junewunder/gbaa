@@ -1,19 +1,24 @@
 //! The printer: Rust from a program tree. It chooses names and
 //! punctuation, nothing that changes what the program does.
 //!
-//! Memory nobody has described reads `*p.u16(0x3c)`: the u16 0x3c bytes past
-//! `p`, a number or a pointer. It can be set (`*p.u16(0x3c) += 1`), and a
-//! word there can be followed: `*p.u32(0x88).u8(4)`. `p.nth(i, 0x24)` is `i`
-//! times 0x24 bytes further, and `at(0x08001000)` an address in the ROM.
+//! `g` is the console, handed to whoever needs it. `g[who].health` is a field
+//! of what `who` points at, `g[D_03001000]` a global; a table in the cartridge
+//! needs no console (`sTable[i]`). What may be a device's register is loaded
+//! and stored: `REG_DISPCNT.load(g)`, `p.store(5, g)`. Memory nobody has
+//! described is so many bytes past something: `p.u16(0x3c)` points to the u16
+//! 0x3c bytes past `p`, a number or a pointer, `p.nth(i, 0x24)` is `i` times
+//! 0x24 bytes further, and `at(0x08001000)` an address by its number.
 //! `crates/guest` has these and the rest of the words as Rust, and compiles
 //! and runs a few printed functions as its tests.
 
 use crate::consts;
 use crate::facts::{Spot, Thing};
 use crate::game::Game;
+use crate::reach::{Way, hands};
 use crate::shape::{walk, walk_all, walk_place};
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, Var, X};
 use crate::value::{Bin, Fun, Rel};
+use codegen::io_regs;
 use codegen::types::Ty;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -62,9 +67,9 @@ impl Kind<'_> {
 }
 
 /// The words of the print that are functions or types.
-const OWN: [&str; 14] = [
-    "at", "bool", "i16", "i32", "i8", "mul_hi", "u16", "u32", "u8", "uninit", "Arr", "Place",
-    "Ptr", "str",
+const OWN: [&str; 21] = [
+    "at", "bios", "bool", "call", "div", "g", "i16", "i32", "i8", "mul_hi", "rem", "shl", "shr",
+    "u16", "u32", "u8", "uninit", "Arr", "Data", "Ptr", "str",
 ];
 
 const KEYWORDS: [&str; 40] = [
@@ -525,7 +530,7 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// Variables that need `mut`: set again, or written through.
+    /// Variables that need `mut`: those set again.
     fn find_muts(&mut self) {
         fn list(
             s: &[S],
@@ -548,7 +553,6 @@ impl<'a> Printer<'a> {
                             m.insert(*v);
                         }
                     }
-                    S::Store(p, x) if held_up(p, x).is_none() => m.extend(through(p)),
                     S::If(_, a, b) => {
                         let mut t = seen.clone();
                         list(a, seen, m, depth, at);
@@ -675,14 +679,7 @@ impl<'a> Printer<'a> {
             K::Unset => ("uninit()".into(), 12),
             K::Func(k) => (format!("func!({})", self.func(*k)), 12),
             K::Var(v) => (self.var(*v), 12),
-            K::Read(p) => match p.root {
-                _ if p.bits.is_some() => (format!("{}()", self.place(p)), 12),
-                _ => {
-                    let s = self.place(p);
-                    let u = if s.starts_with('*') { 11 } else { 12 };
-                    (s, u)
-                }
-            },
+            K::Read(p) => self.read(p),
             K::Addr(p) => match &p.root {
                 Root::Raw(b) => {
                     let s = self.raw(p);
@@ -698,14 +695,25 @@ impl<'a> Printer<'a> {
             K::Neg(a) => (format!("-{}", self.x(a, 11)), 11),
             K::LNot(a) => (format!("!{}", self.x(a, 11)), 11),
             K::Cast(a) => match (&a.t, &x.t) {
-                (T::Ptr(_), T::Ptr(_)) => (format!("{}.cast()", self.ptr(a, 12)), 12),
-                (T::Ptr(_), T::U32) => (format!("{}.addr()", self.ptr(a, 12)), 12),
-                (T::Ptr(_), t) => (format!("{}.addr() as {}", self.ptr(a, 12), self.t(t)), 10),
+                (T::Ptr(_), T::Ptr(_)) => (format!("{}.cast()", self.x(a, 12)), 12),
+                (T::Ptr(_), T::U32) => (format!("{}.addr()", self.x(a, 12)), 12),
+                (T::Ptr(_), t) => (format!("{}.addr() as {}", self.x(a, 12), self.t(t)), 10),
                 (T::U32, T::Ptr(_)) => (format!("Ptr::at({})", self.x(a, 0)), 12),
                 (_, T::Ptr(_)) => (format!("Ptr::at({} as u32)", self.x(a, 10)), 12),
                 _ => (format!("{} as {}", self.x(a, 10), self.t(&x.t)), 10),
             },
             K::Bin(o, a, b) => {
+                let word = match o {
+                    Bin::Shl if !below(b, a.t.bits()) => "shl",
+                    Bin::Shr | Bin::Sar if !below(b, a.t.bits()) => "shr",
+                    Bin::SDiv | Bin::UDiv if !divides(b) => "div",
+                    Bin::SRem | Bin::URem if !divides(b) => "rem",
+                    Bin::MulHiU | Bin::MulHiS => "mul_hi",
+                    _ => "",
+                };
+                if !word.is_empty() {
+                    return (format!("{word}({}, {})", self.told(a), self.told(b)), 12);
+                }
                 let (s, p) = match o {
                     Bin::Mul => ("*", 9),
                     Bin::SDiv | Bin::UDiv => ("/", 9),
@@ -723,9 +731,7 @@ impl<'a> Printer<'a> {
                             12,
                         );
                     }
-                    Bin::MulHiU | Bin::MulHiS => {
-                        return (format!("mul_hi({}, {})", self.x(a, 0), self.x(b, 0)), 12);
-                    }
+                    Bin::MulHiU | Bin::MulHiS => unreachable!(),
                 };
                 let bits = matches!(o, Bin::And | Bin::Or | Bin::Xor);
                 let side = |y: &X, min: u8| match y.k {
@@ -757,20 +763,21 @@ impl<'a> Printer<'a> {
                 } else {
                     (a, b, s)
                 };
-                let ptr = |y: &X| {
-                    if matches!(y.t, T::Ptr(_)) {
-                        self.ptr(y, 4)
-                    } else {
-                        self.x(y, 4)
-                    }
+                // Pointers are compared where they are: one in memory would be
+                // held while the other is made.
+                let held = matches!((&a.k, &a.t), (K::Read(_), T::Ptr(_)))
+                    && self.p.use_of(self.w, b).holds;
+                let one = |y: &X| match held {
+                    true => format!("{}.addr()", self.x(y, 12)),
+                    false => self.x(y, 4),
                 };
-                let mut l = ptr(a);
+                let mut l = one(a);
                 if s == "<" && tail_cast(&l) {
                     l = format!("({l})");
                 }
                 let r = self
                     .valued(self.kind(a).as_ref(), b)
-                    .unwrap_or_else(|| ptr(b));
+                    .unwrap_or_else(|| one(b));
                 (format!("{l} {s} {r}"), 3)
             }
             K::And(a, b) => (format!("{} && {}", self.x(a, 2), self.x(b, 3)), 2),
@@ -809,22 +816,20 @@ impl<'a> Printer<'a> {
                     });
                     a.push(named.unwrap_or_else(|| self.val(x)));
                 }
-                match c {
+                let s = match c {
                     Callee::Fn(k) => {
                         // What the callee takes and nothing set.
                         let takes = self.w.sigs.get(k).map_or(0, |s| s.params.len());
                         a.resize(takes.max(a.len()), "uninit()".into());
-                        (format!("{}({})", self.func(*k), a.join(", ")), 12)
+                        if hands(self.w, c) {
+                            a.push("g".into());
+                        }
+                        format!("{}({})", self.func(*k), a.join(", "))
                     }
-                    Callee::Ptr(p) => {
-                        a.insert(0, self.x(p, 0));
-                        (format!("call!({})", a.join(", ")), 12)
-                    }
-                    Callee::Bios(n) => {
-                        a.insert(0, format!("{n:#x}"));
-                        (format!("bios!({})", a.join(", ")), 12)
-                    }
-                }
+                    Callee::Ptr(p) => format!("call({}, &[{}], g)", self.x(p, 0), a.join(", ")),
+                    Callee::Bios(n) => format!("bios({n:#x}, &[{}], g)", a.join(", ")),
+                };
+                (s, 12)
             }
         }
     }
@@ -1000,30 +1005,66 @@ impl<'a> Printer<'a> {
         self.forget();
     }
 
-    /// A pointer where its methods or operators are used.
-    fn ptr(&self, x: &X, min: u8) -> String {
-        match &x.k {
-            K::Addr(p) => self.addr(p),
-            _ => self.x(x, min),
+    /// A number with its type, where nothing else gives it.
+    fn told(&self, x: &X) -> String {
+        match (&x.k, &x.t) {
+            (K::Int(_), T::U8 | T::U16 | T::U32 | T::I8 | T::I16 | T::I32) => {
+                let s = self.x(x, 0) + &self.t(&x.t);
+                if s.starts_with('-') {
+                    format!("({s})")
+                } else {
+                    s
+                }
+            }
+            _ => self.x(x, 0),
+        }
+    }
+
+    /// What is in a place, and how tight that binds.
+    fn read(&self, p: &Place) -> (String, u8) {
+        let s = match (self.p.way(p), &p.bits) {
+            (Way::Any, None) => format!("{}.load(g)", self.pointer(p)),
+            (_, None) => self.place(p),
+            (_, Some(_)) => format!("{}()", self.place(p)),
+        };
+        let u = if s.starts_with('*') { 11 } else { 12 };
+        (s, u)
+    }
+
+    /// Sets a place to `x`.
+    fn store(&self, p: &Place, x: &X) -> String {
+        let named = || {
+            let named = self.valued(self.kind_at(p).as_ref(), x);
+            named.unwrap_or_else(|| self.val(x))
+        };
+        if matches!(self.p.way(p), Way::Any | Way::Rom) && p.bits.is_none() {
+            return format!("{}.store({}, g);", self.pointer(p), named());
+        }
+        let l = self.place(p);
+        match &p.bits {
+            Some((n, ..)) => {
+                let head = l.rsplit_once('.').map_or(&l[..], |x| x.0);
+                format!("{head}.set_{n}({});", named())
+            }
+            None => match self.compound(&K::Read(Box::new(p.clone())), x) {
+                Some(s) => format!("{l} {s};"),
+                None => format!("{l} = {};", named()),
+            },
         }
     }
 
     /// A place's address: of an array's first element, or of it all.
     fn addr(&self, p: &Place) -> String {
-        if let [Step::At(i, _)] = &p.steps[..]
-            && let Root::Ptr(b) = &p.root
-        {
-            let s = format!("{}.add({})", self.base(p, b), self.offset(i));
-            return match p.ty {
-                Ty::Array(..) => s + ".first()",
-                _ => s,
-            };
-        }
-        let s = self.place(p);
-        let s = s.trim_start_matches('*');
+        let s = self.pointer(p);
         match p.ty {
-            Ty::Array(..) => format!("{s}.first()"),
-            _ => format!("{s}.ptr()"),
+            // `ptr!(*x.half)`, a part, is looked through by an index.
+            Ty::Array(..) if s.starts_with("ptr!(") => {
+                let s = s.strip_suffix(')').unwrap().replacen("ptr!(*", "ptr!(", 1);
+                s + "[0])"
+            }
+            // A table has its first's too.
+            Ty::Array(..) => s.trim_end_matches(".ptr()").to_string() + ".first()",
+            _ => s,
         }
     }
 
@@ -1077,13 +1118,6 @@ impl<'a> Printer<'a> {
         self.word(n, || at.to_string())
     }
 
-    fn offset(&self, x: &X) -> String {
-        match x.k {
-            K::Int(c) => format!("{}", c as i32),
-            _ => self.x(x, 0),
-        }
-    }
-
     fn index(&self, x: &X) -> String {
         match x.k {
             K::Int(c) => format!("{}", c as i32),
@@ -1091,11 +1125,33 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// So far off something nobody has described.
+    /// A device's register, where all of `p` is one.
+    fn register(&self, p: &Place) -> Option<String> {
+        let (Root::Raw(x), [Step::Off(o)]) = (&p.root, &p.steps[..]) else {
+            return None;
+        };
+        let K::Int(c) = x.k else { return None };
+        let a = c.wrapping_add_signed(*o);
+        let (n, None) = io_regs::at(a, self.w.size(&p.ty))? else {
+            return None;
+        };
+        let signed = matches!(p.ty, Ty::I8 | Ty::I16 | Ty::I32);
+        let n = self.word(io_regs::ident(n), || format!("the register {a:#010x}"));
+        Some(match signed {
+            true => format!("{n}.cast::<{}>()", self.ty(&p.ty)),
+            false => n,
+        })
+    }
+
+    /// So far off something nobody has described: a pointer, or without a
+    /// last [`Step::Off`] a number.
     fn raw(&self, p: &Place) -> String {
         let Root::Raw(x) = &p.root else {
-            return self.place(p);
+            unreachable!("only what nobody has described");
         };
+        if let Some(r) = self.register(p) {
+            return r;
+        }
         let mut s = match &x.k {
             K::Int(c) => {
                 // A name for it is a remark: no type says how far it goes.
@@ -1107,16 +1163,14 @@ impl<'a> Printer<'a> {
                 format!("at({n})")
             }
             K::Addr(g) if g.steps.is_empty() && matches!(g.root, Root::Global(_)) => {
-                format!("{}.ptr()", self.place(g).trim_start_matches('*'))
+                self.pointer(g)
             }
-            K::Addr(_) => self.ptr(x, 12),
             // So many bytes on from a number or any pointer.
             K::Cast(y) if !p.steps.is_empty() && matches!(x.t, T::Ptr(_)) => match y.t {
-                T::Ptr(_) => self.ptr(y, 12),
-                T::U32 | T::I32 => self.x(y, 12),
+                T::Ptr(_) | T::U32 | T::I32 => self.x(y, 12),
                 _ => self.x(&num(y), 12),
             },
-            _ => self.held(x),
+            _ => self.x(x, 12),
         };
         for t in &p.steps {
             let _ = match t {
@@ -1128,52 +1182,115 @@ impl<'a> Printer<'a> {
         s
     }
 
-    pub fn place(&self, p: &Place) -> String {
+    /// The pointer to a place.
+    fn pointer(&self, p: &Place) -> String {
         self.remark_fields(p);
+        match &p.root {
+            Root::Raw(_) => self.raw(p),
+            _ => match self.under(p) {
+                Some(under) => self.up_to(p, p.steps.len(), &under),
+                None => self.astray(p),
+            },
+        }
+    }
+
+    /// The pointer to a place's first `n` steps.
+    fn up_to(&self, p: &Place, n: usize, under: &[Ty]) -> String {
         let mut s = match &p.root {
             Root::Global(a) => self.global(*a),
             Root::Ptr(x) => self.base(p, x),
             Root::Local(i) => self.obj(*i),
-            Root::Raw(_) => return format!("*{}", self.raw(p)),
+            Root::Raw(_) => unreachable!("raw"),
         };
-        // What a pointer or a global is itself.
-        if p.steps.is_empty() && !matches!(p.root, Root::Local(_)) {
-            return format!("*{s}");
+        let first = hops(p, under);
+        if first == 1
+            && let Some(Step::Idx(x, _) | Step::At(x, _)) = p.steps.first()
+        {
+            let _ = write!(s, ".add({})", self.index(x));
         }
-        for (i, t) in p.steps.iter().enumerate() {
-            match t {
-                Step::Field(f, _) if f.is_empty() => {
-                    if let Some((b, ..)) = &p.bits {
-                        let _ = write!(s, ".{}", safe(b));
-                    }
-                }
-                Step::Field(f, _) => {
-                    let _ = write!(s, ".{f}");
-                }
-                Step::Idx(x, _) => {
-                    let _ = write!(s, "[{}]", self.index(x));
-                }
-                Step::Off(_) => {}
-                Step::At(x, _) => {
-                    let _ = write!(s, ".add({})", self.offset(x));
-                    match p.steps.get(i + 1) {
-                        None => s = format!("*{s}"),
-                        Some(Step::Idx(..)) => s = format!("(*{s})"),
-                        _ => {}
-                    }
-                }
-            }
+        if n == first {
+            return match self.p.way(p) {
+                Way::Rom if n == 0 => s + ".ptr()",
+                _ => s,
+            };
+        }
+        if s.contains(|c: char| !c.is_alphanumeric() && c != '_') {
+            s = format!("({s})");
+        }
+        let star = if self.in_part(p, n, under) { "*" } else { "" };
+        format!("ptr!({star}{s}{})", self.path(p, first, n))
+    }
+
+    /// A place's steps from one to another, as Rust has them.
+    fn path(&self, p: &Place, from: usize, to: usize) -> String {
+        let mut s = String::new();
+        for t in &p.steps[from..to] {
+            let _ = match t {
+                Step::Field(f, _) if f.is_empty() => match &p.bits {
+                    Some((b, ..)) => write!(s, ".{}", safe(b)),
+                    None => Ok(()),
+                },
+                Step::Field(f, _) => write!(s, ".{f}"),
+                Step::Idx(x, _) => write!(s, "[{}]", self.index(x)),
+                Step::Off(_) | Step::At(..) => Ok(()),
+            };
+        }
+        s
+    }
+
+    fn astray(&self, p: &Place) -> String {
+        let s = format!("{}{}", self.ty(&p.ty), self.path(p, 0, p.steps.len()));
+        let what = format!("{s} isn't the place the tree has");
+        self.faults.borrow_mut().insert(what);
+        s
+    }
+
+    /// A place as Rust has one.
+    fn place(&self, p: &Place) -> String {
+        self.remark_fields(p);
+        let way = self.p.way(p);
+        let holds = |x: &X| self.p.use_of(self.w, x).holds;
+        if let Root::Raw(_) = p.root {
+            let mut busy = false;
+            walk_place(p, &mut |x| busy |= holds(x));
+            return match busy {
+                true => format!("{}.load(g)", self.raw(p)),
+                false => format!("g[{}]", self.raw(p)),
+            };
         }
         let Some(under) = self.under(p) else {
-            let what = format!("{s} isn't the place the tree has");
-            self.faults.borrow_mut().insert(what);
-            return s;
+            return self.astray(p);
         };
-        // What shares its bytes with other fields is a `Part`.
-        match self.in_part(p, &under) {
-            true => format!("*{s}"),
-            false => s,
-        }
+        let all = p.steps.len();
+        let (s, done) = match (way, &p.root) {
+            (Way::Own, Root::Local(i)) => (self.obj(*i), 0),
+            (Way::Rom, Root::Global(a)) => {
+                let star = if all == 0 { "*" } else { "" };
+                (format!("{star}{}", self.global(*a)), 0)
+            }
+            _ => {
+                // The console is asked for the last of the place that needs
+                // it on the way, and has the rest to look at.
+                let late = p
+                    .steps
+                    .iter()
+                    .rposition(|s| matches!(s, Step::Idx(x, _) | Step::At(x, _) if holds(x)));
+                let first = hops(p, &under);
+                let upto = late.map_or(first, |i| (i + 1).max(first));
+                let busy = late.is_some() || matches!(&p.root, Root::Ptr(x) if holds(x));
+                let at = self.up_to(p, upto, &under);
+                let s = match busy || way == Way::Any {
+                    true => format!("{at}.load(g)"),
+                    false => format!("g[{at}]"),
+                };
+                (s, upto)
+            }
+        };
+        let star = match self.in_part(p, all, &under) && done < all {
+            true => "*",
+            false => "",
+        };
+        format!("{star}{s}{}", self.path(p, done, all))
     }
 
     /// The pointer a place starts from, as one to what its first step is
@@ -1183,25 +1300,21 @@ impl<'a> Printer<'a> {
             T::Ptr(t) => self.ty(t),
             _ => "_".into(),
         };
+        // Nothing after it says what it points at.
         let s = match &x.k {
-            _ if p.steps.is_empty() => self.x(x, 12),
-            K::Addr(_) => format!("({})", self.ptr(x, 12)),
-            // Nothing after it says what it points at.
             K::Cast(y) if matches!(y.t, T::Ptr(_)) => {
-                format!("{}.cast::<{}>()", self.ptr(y, 12), to(&x.t))
+                format!("{}.cast::<{}>()", self.x(y, 12), to(&x.t))
             }
             K::Cast(y) => format!("Ptr::<{}>::at({})", to(&x.t), self.x(&num(y), 0)),
             K::Int(c) => format!("Ptr::<{}>::at({c:#x})", to(&x.t)),
-            _ if matches!(p.steps[0], Step::Field(..)) => self.held(x),
             _ => self.x(x, 12),
         };
         match (&x.t, p.steps.first()) {
             // A pointer to an array's first, counted in whole arrays.
             (T::Ptr(t), Some(Step::At(_, n))) if self.w.size(t) != *n => {
-                let whole = Ty::Array(Box::new(t.clone()), n / self.w.size(t).max(1));
-                format!("{s}.cast::<{}>()", self.ty(&whole))
+                let of = counted(t, self.w.size(t), *n, &p.ty);
+                format!("{s}.cast::<{}>()", self.ty(&of))
             }
-            (T::Ptr(Ty::Array(..)), Some(Step::Idx(..))) => format!("(*{s})"),
             _ => s,
         }
     }
@@ -1216,8 +1329,8 @@ impl<'a> Printer<'a> {
             Root::Local(i) => self.p.objs[*i].2.clone(),
             Root::Ptr(x) | Root::Raw(x) => match (&x.t, p.steps.first()) {
                 (T::Ptr(t), Some(Step::At(_, n))) if size(t) != *n => {
-                    let whole = Ty::Array(Box::new(t.clone()), n / size(t).max(1));
-                    (size(&whole) == *n).then_some(whole)?
+                    let of = counted(t, size(t), *n, &p.ty);
+                    (size(&of) == *n).then_some(of)?
                 }
                 (T::Ptr(t), _) => t.clone(),
                 _ => return None,
@@ -1242,41 +1355,13 @@ impl<'a> Printer<'a> {
         (size(&t) == size(&p.ty)).then_some(out)
     }
 
-    /// Whether a place's last step is to a field that shares its bytes.
-    fn in_part(&self, p: &Place, under: &[Ty]) -> bool {
-        p.bits.is_none()
-            && matches!(p.steps.last(), Some(Step::Field(..)))
-            && matches!(under.iter().nth_back(1), Some(Ty::Named(n)) if self.w.parts.contains(n))
-    }
-
-    /// A place to write to. Where its pointer is read on the way, by an
-    /// index or for a bitfield's new value, a copy of it is written through:
-    /// Rust has the pointer itself in use.
-    fn changed(&self, p: &Place, x: &X) -> String {
-        let s = self.place(p);
-        let Some(v) = held_up(p, x) else { return s };
-        let v = self.var(v);
-        let at = s.trim_start_matches(['*', '(']);
-        let (stars, rest) = s.split_at(s.len() - at.len());
-        match rest.strip_prefix(&v) {
-            Some(rest) => format!("{stars}{{ {v} }}{rest}"),
-            None => s,
-        }
-    }
-
-    /// A pointer or a number in front of a `.`: what is read from memory
-    /// needs no `*` there.
-    fn held(&self, x: &X) -> String {
-        let s = self.x(x, 11);
-        match &x.k {
-            K::Read(p)
-                if matches!(p.root, Root::Raw(_))
-                    || p.steps.is_empty() && matches!(p.root, Root::Global(_)) =>
-            {
-                s.trim_start_matches('*').to_string()
-            }
-            _ => self.x(x, 12),
-        }
+    /// Whether the last of a place's first `n` steps is to a field that shares
+    /// its bytes: a `Part`.
+    fn in_part(&self, p: &Place, n: usize, under: &[Ty]) -> bool {
+        (p.bits.is_none() || n < p.steps.len())
+            && n > 0
+            && matches!(p.steps[n - 1], Step::Field(..))
+            && matches!(under.get(n - 1), Some(Ty::Named(n)) if self.w.parts.contains(n))
     }
 
     fn val(&self, x: &X) -> String {
@@ -1328,7 +1413,13 @@ impl<'a> Printer<'a> {
             let m = if self.muts.contains(&n) { "mut " } else { "" };
             format!("{m}{}: {}", self.var(n), self.t(&p.vars[n].t))
         };
-        let ps: Vec<String> = (0..p.nparams).map(param).collect();
+        let mut ps: Vec<String> = (0..p.nparams).map(param).collect();
+        if !self.w.quiet.contains(&p.key) {
+            ps.push("g: &mut Game".into());
+        }
+        if p.framed(self.w) {
+            let _ = writeln!(s, "#[stack({:#x})]", p.frame);
+        }
         let ret = (p.ret.as_ref()).map(|t| format!(" -> {}", self.t(t)));
         let head = format!(
             "pub fn {}({}){} {{",
@@ -1343,7 +1434,13 @@ impl<'a> Printer<'a> {
             self.remark(&Thing::Spot(Spot::Stack(me, at)), &n);
             self.remark_given(&n);
             self.notes.borrow_mut().insert(format!("stack.{at:#x}"));
-            let t = format!("let mut {n}: {t} = uninit();");
+            let t = match p.lent.contains(&i) {
+                true => format!(
+                    "let {n}: Ptr<{t}> = g.local({});",
+                    bytes((p.frame - at) as i32)
+                ),
+                false => format!("let mut {n}: {t} = uninit();"),
+            };
             self.line(&mut s, 1, &t, None);
         }
         self.list(&p.body, 1, None, &mut s);
@@ -1407,24 +1504,7 @@ impl<'a> Printer<'a> {
                 };
                 self.line(out, d, &t, None);
             }
-            S::Store(p, x) => {
-                let l = self.changed(p, x);
-                let named = || {
-                    let named = self.valued(self.kind_at(p).as_ref(), x);
-                    named.unwrap_or_else(|| self.val(x))
-                };
-                let t = match &p.bits {
-                    Some((n, ..)) => {
-                        let head = l.rsplit_once('.').map_or(&l[..], |x| x.0);
-                        format!("{head}.set_{n}({});", named())
-                    }
-                    None => match self.compound(&K::Read(Box::new(p.clone())), x) {
-                        Some(s) => format!("{l} {s};"),
-                        None => format!("{l} = {};", named()),
-                    },
-                };
-                self.line(out, d, &t, None);
-            }
+            S::Store(p, x) => self.line(out, d, &self.store(p, x), None),
             S::Do(x) => self.line(out, d, &format!("{};", self.val(x)), None),
             S::If(c, a, b) => {
                 self.line(out, d, &format!("if {} {{", self.x(c, 0)), None);
@@ -1534,13 +1614,17 @@ impl<'a> Printer<'a> {
             Bin::SRem | Bin::URem => "%=",
             _ => return None,
         };
-        // Its place must be the same twice: no call in it.
+        // Its place must be the same twice, and what is there the same when
+        // `y` is made: no call in either.
         let mut calls = false;
         if let K::Read(p) = at {
             walk_place(p, &mut |x| calls |= matches!(x.k, K::Call(..)));
+            walk(b, &mut |x| calls |= matches!(x.k, K::Call(..)));
         }
-        walk(b, &mut |_| ());
-        if calls {
+        if calls || matches!(o, Bin::Shl | Bin::Shr | Bin::Sar) && !below(b, x.t.bits()) {
+            return None;
+        }
+        if matches!(o, Bin::SDiv | Bin::UDiv | Bin::SRem | Bin::URem) && !divides(b) {
             return None;
         }
         let b = match b.k {
@@ -1551,39 +1635,39 @@ impl<'a> Printer<'a> {
     }
 }
 
-/// The variable whose pointer a place is in: to change what it points to, it
-/// must be `mut`. `p.add(i)` is another pointer.
-fn through(p: &Place) -> Option<Var> {
-    let Root::Ptr(x) = &p.root else { return None };
-    match &x.k {
-        _ if matches!(p.steps.first(), Some(Step::At(..))) => None,
-        K::Var(v) => Some(*v),
-        K::Read(q) => through(q),
-        _ => None,
+/// How many of a place's first steps are further along what its pointer is
+/// in, not into what is there: one or none.
+fn hops(p: &Place, under: &[Ty]) -> usize {
+    match (&p.root, p.steps.first()) {
+        (_, Some(Step::At(..))) => 1,
+        (Root::Ptr(_), Some(Step::Idx(..))) if !matches!(under[0], Ty::Array(..)) => 1,
+        _ => 0,
     }
 }
 
-/// The variable whose pointer is read while `x` is being put through it.
-fn held_up(p: &Place, x: &X) -> Option<Var> {
-    let v = through(p)?;
-    let mut reads = false;
-    let mut look = |x: &X| walk(x, &mut |x| reads |= x.k == K::Var(v));
-    // A method's argument is made once what it is called on is held.
-    if p.bits.is_some() {
-        look(x);
+/// What a pointer to `t`s goes `n` bytes at a time in: rows of them, or
+/// smaller things of its own.
+fn counted(t: &Ty, size: u32, n: u32, there: &Ty) -> Ty {
+    match n / size.max(1) {
+        0 => there.clone(),
+        k => Ty::Array(Box::new(t.clone()), k),
     }
-    let mut q = p;
-    loop {
-        for s in &q.steps {
-            if let Step::Idx(x, _) | Step::At(x, _) = s {
-                look(x);
-            }
-        }
-        match &q.root {
-            Root::Ptr(x) if let K::Read(r) = &x.k => q = r,
-            _ => return reads.then_some(v),
-        }
+}
+
+/// Whether a shift by `x` is sure to be one of fewer than `n` bits.
+fn below(x: &X, n: u8) -> bool {
+    let n = n as u32;
+    match &x.k {
+        K::Int(c) => *c < n,
+        K::Cast(y) => below(y, n as u8),
+        K::Bin(Bin::And, a, b) => below(a, n as u8) || below(b, n as u8),
+        K::Bin(Bin::URem, _, b) => matches!(b.k, K::Int(c) if (1..=n).contains(&c)),
+        _ => false,
     }
+}
+/// Whether Rust's own `/` by `x` is the ARM's.
+fn divides(x: &X) -> bool {
+    matches!(x.k, K::Int(c) if c != 0 && c != !0)
 }
 
 /// A number as the word it is.

@@ -63,8 +63,8 @@ pub fn uses(f: &Fun) -> Uses {
     u
 }
 
-fn sp_of(f: &Fun, v: V, depth: usize) -> Option<i32> {
-    match f.ops[v] {
+pub fn sp_of(f: &Fun, v: V, depth: usize) -> Option<i32> {
+    match f.ops[f.now(v)] {
         Op::Sp(o) => Some(o),
         Op::Bin(crate::value::Bin::Add, a, b) if depth < 20 => {
             let (a, b) = if f.konst(a).is_some() { (b, a) } else { (a, b) };

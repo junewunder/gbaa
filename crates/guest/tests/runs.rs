@@ -1,12 +1,90 @@
 //! Printed functions are Rust that runs.
-#![cfg(target_os = "linux")]
 
-use guest::{Arr, At, Part, Ptr, at, bits, mul_hi, uninit, with_bits};
+use console::Game;
+use guest::{
+    Arr, At, Console, Part, Ptr, bits, div, mul_hi, ptr, rem, shl, shr, uninit, with_bits,
+};
 use printed::{Actor, D_02000100, DYING};
 
-#[allow(unused, const_item_mutation, non_upper_case_globals, clippy::all)]
+#[allow(unused, non_upper_case_globals, clippy::all)]
 #[rustfmt::skip]
 mod printed;
+
+/// A console with one device: a word at 0x04000000 that counts its loads.
+mod console {
+    use super::printed::{f_0800013e, functions};
+    use guest::RAM;
+
+    pub struct Game {
+        ram: Vec<u32>,
+        sp: u32,
+        pub device: u32,
+    }
+    guest::game!(Game);
+
+    #[repr(align(4))]
+    struct Rom([u8; 0x200]);
+    /// 10, 20, 30 and 40, a word each, at 0x080001b2.
+    static ROM: Rom = {
+        let mut rom = [0; 0x200];
+        let mut i = 0;
+        while i < 4 {
+            rom[0x1b2 + 4 * i] = 10 * (i as u8 + 1);
+            i += 1;
+        }
+        Rom(rom)
+    };
+
+    impl guest::Console for Game {
+        fn rom() -> &'static [u8] {
+            &ROM.0
+        }
+        fn ram(&self) -> &[u8; RAM] {
+            // SAFETY: as many bytes.
+            unsafe { &*self.ram.as_ptr().cast() }
+        }
+        fn ram_mut(&mut self) -> &mut [u8; RAM] {
+            // SAFETY: as above.
+            unsafe { &mut *self.ram.as_mut_ptr().cast() }
+        }
+        fn far(&self, a: u32, n: usize) -> *const u8 {
+            ROM.0[(a - 0x0800_0000) as usize..][..n].as_ptr()
+        }
+        fn far_mut(&mut self, a: u32, _: usize) -> *mut u8 {
+            panic!("no struct to write at {a:#x}")
+        }
+        fn load(&mut self, a: u32, n: u32) -> u32 {
+            if a == 0x0400_0000 {
+                self.device += 1;
+                return self.device;
+            }
+            let at = (a - 0x0800_0000) as usize;
+            (0..n as usize).fold(0, |x, i| x | (ROM.0[at + i] as u32) << (8 * i))
+        }
+        fn store(&mut self, a: u32, _: u32, x: u32) {
+            assert_eq!(a, 0x0400_0000);
+            self.device = x;
+        }
+        fn sp(&mut self) -> &mut u32 {
+            &mut self.sp
+        }
+    }
+
+    pub fn new() -> Game {
+        Game {
+            ram: vec![0; RAM / 4],
+            sp: 0x0300_7f00,
+            device: 0,
+        }
+    }
+
+    pub fn call(f: u32, a: &[u32], g: &mut Game) -> u32 {
+        match f {
+            functions::f_0800013e::AT => f_0800013e(a[0], g),
+            _ => panic!("no function at {f:#x}"),
+        }
+    }
+}
 
 #[test]
 fn words() {
@@ -14,11 +92,41 @@ fn words() {
     assert_eq!(mul_hi(-0x8000_0000i32, 6), -3);
     let p = Ptr::<Actor>::at(0x100);
     assert_eq!(p.add(-1).addr(), 0x100 - 20);
-    assert_eq!(p.u16(-4).ptr().addr(), 0xfc);
+    assert_eq!(p.u16(-4).addr(), 0xfc);
     assert_eq!((-0x10i32).nth(3u8, 8), 8);
     assert!(p.cast::<u8>().add(4i8) > Ptr::at(0x103));
     let t = Arr([1u8, 2, 3]);
     assert_eq!((t[2], t[0u8], uninit::<u16>()), (3, 1, 0));
+    // As the ARM shifts and its routines divide.
+    assert_eq!(
+        (shl(1u32, 31), shl(1u32, 32), shl(3u8, 7u8)),
+        (1 << 31, 0, 0x80)
+    );
+    assert_eq!((shr(-8i32, 1), shr(-8i32, 99), shr(!0u32, 32)), (-4, -1, 0));
+    assert_eq!(
+        (div(7, -2), div(7, 0), div(i32::MIN, -1)),
+        (-3, 0, i32::MIN)
+    );
+    assert_eq!((rem(7, -2), rem(7u32, 0), rem(i32::MIN, -1)), (1, 0, 0));
+}
+
+/// Where the parts of a struct are, and what is anywhere.
+#[test]
+fn addresses() {
+    let p = Ptr::<Actor>::at(0x0200_0100);
+    assert_eq!(ptr!(p.friend).addr(), 0x0200_0108);
+    let mut g = console::new();
+    g[p].state = 1;
+    assert_eq!(ptr!(p.fc[g[p].state]).addr(), 0x0200_0110);
+    let all = Ptr::<Arr<Actor, 4>>::at(0x0200_0100);
+    assert_eq!(ptr!(all[2].fc[-1]).addr(), 0x0200_0100 + 40 + 8);
+    // RAM is there again every 256 KB, and a store there is one.
+    Ptr::<u16>::at(0x0204_0104).store(0xfffe, &mut g);
+    assert_eq!(g[p].health, -2);
+    assert_eq!(p.load(&mut g).health, -2);
+    let device = Ptr::<u16>::at(0x0400_0000);
+    device.store(7, &mut g);
+    assert_eq!((device.load(&mut g), device.load(&mut g)), (8, 9));
 }
 
 /// Fields over one another, and bits of a unit.
@@ -31,14 +139,17 @@ fn shared_bytes() {
         all: [u32; 2],
     }
     let mut x = Any {
-        half: unsafe { std::mem::zeroed() },
-        bytes: unsafe { std::mem::zeroed() },
+        half: uninit(),
+        bytes: uninit(),
         all: [0x1122_3344, 5],
     };
     assert_eq!((size_of::<Any>(), *x.half, x.bytes[0]), (8, 0x1122, 0x44));
     *x.half = 0xaabb;
     x.bytes[1] = 7;
     assert_eq!(x.all, [0xaabb_0744, 5]);
+    let p = Ptr::<Any>::at(0x100);
+    assert_eq!(ptr!(*p.half).addr(), 0x102);
+    assert_eq!(ptr!(p.bytes[3]).addr(), 0x103);
     assert_eq!((bits(0xabcdu16, 4, 8), bits(!0u32, 0, 32)), (0xbc, !0));
     assert_eq!(with_bits(0xffffu16, 4, 3, 0x1au32), 0xffaf);
     assert_eq!(with_bits(0u8, 7, 1, true), 0x80);
@@ -47,85 +158,34 @@ fn shared_bytes() {
     assert_eq!((t[0][3u8], t[1][-1]), (4, 2));
 }
 
-/// Runs `f` as the game would be: the ROM and its work RAM at their own
-/// addresses, and a stack below 4 GB.
-mod low {
-    use std::ffi::{c_int, c_long, c_void};
-    use std::ptr::null_mut;
-
-    unsafe extern "C" {
-        fn mmap(at: *mut c_void, n: usize, p: c_int, f: c_int, fd: c_int, o: c_long)
-        -> *mut c_void;
-        fn pthread_attr_init(a: *mut c_void) -> c_int;
-        fn pthread_attr_setstack(a: *mut c_void, at: *mut c_void, n: usize) -> c_int;
-        fn pthread_create(
-            t: *mut usize,
-            a: *const c_void,
-            f: extern "C" fn(*mut c_void) -> *mut c_void,
-            x: *mut c_void,
-        ) -> c_int;
-        fn pthread_join(t: usize, r: *mut *mut c_void) -> c_int;
-    }
-
-    /// `n` bytes of zeros at `at`, where nothing else is.
-    fn map(at: usize, n: usize) {
-        // Private, anonymous, at this address or not at all; to read and write.
-        let p = unsafe { mmap(at as *mut c_void, n, 3, 0x10_0022, -1, 0) };
-        assert_eq!(p as usize, at, "no memory at {at:#x}");
-    }
-
-    pub fn run(f: extern "C" fn(*mut c_void) -> *mut c_void) {
-        const STACK: (usize, usize) = (0x1000_0000, 0x10_0000);
-        map(0x0200_0000, 0x4_0000);
-        map(0x0800_0000, 0x1_0000);
-        map(STACK.0, STACK.1);
-        let mut attr = [0u64; 16];
-        let attr = attr.as_mut_ptr().cast();
-        let (mut thread, mut bad) = (0, null_mut());
-        // SAFETY: the thread has the stack to itself and is waited for.
-        unsafe {
-            assert_eq!(pthread_attr_init(attr), 0);
-            assert_eq!(
-                pthread_attr_setstack(attr, STACK.0 as *mut c_void, STACK.1),
-                0
-            );
-            assert_eq!(pthread_create(&mut thread, attr, f, null_mut()), 0);
-            assert_eq!(pthread_join(thread, &mut bad), 0);
-        }
-        assert!(bad.is_null(), "the printed code panicked");
-    }
-}
-
 /// The compiled print run from its start: what the ARM code's comments say
 /// it does, it does.
 #[test]
 fn what_is_printed_runs() {
-    extern "C" fn run(_: *mut std::ffi::c_void) -> *mut std::ffi::c_void {
-        let done = std::panic::catch_unwind(|| {
-            let (mut friend, counter) = (Ptr::<Actor>::at(0x0200_1000), 0x0200_2000u32);
-            let mut who = D_02000100.ptr();
-            who.health = 3;
-            who.friend = friend;
-            *who.u32(0x10) = counter;
-            *counter.i16(0x3c) = 4;
-            friend.state = 1;
-            for (i, x) in [10, 20, 30, 40].into_iter().enumerate() {
-                *at(0x0800_01b2).nth(i as u32, 4).u16(0) = x;
-            }
-            printed::f_080000d0();
-            // Counted to 5, not yet over.
-            assert_eq!((*counter.i16(0x3c), *0x0200_0120u32.u32(0)), (5, 0));
-            // Its health is gone, and with it its friend.
-            assert_eq!((who.health, who.state), (0, DYING));
-            assert_eq!(friend.state, DYING);
-            assert!(who.friend == Ptr::NULL);
-            // The table's sum, the swapped words, the sum of two.
-            let sums = [0x124, 0x128, 0x12c].map(|o| *0x0200_0000u32.u32(o));
-            assert_eq!(sums, [100, 0x709, 30]);
-            printed::f_080000d0();
-            assert_eq!((*counter.i16(0x3c), *0x0200_0120u32.u32(0)), (0, 1));
-        });
-        done.is_err() as usize as *mut _
-    }
-    low::run(run);
+    let mut g = console::new();
+    let g: &mut Game = &mut g;
+    let (friend, counter) = (Ptr::<Actor>::at(0x0200_1000), 0x0200_2000u32);
+    let who = D_02000100;
+    g[who].health = 3;
+    g[who].friend = friend;
+    g[who.u32(0x10)] = counter;
+    g[counter.i16(0x3c)] = 4;
+    g[friend].state = 1;
+    printed::f_080000d0(g);
+    // Counted to 5, not yet over.
+    assert_eq!((g[counter.i16(0x3c)], g[0x0200_0120u32.u32(0)]), (5, 0));
+    // Its health is gone, and with it its friend.
+    assert_eq!((g[who].health, g[who].state), (0, DYING));
+    assert_eq!(g[friend].state, DYING);
+    assert!(g[who].friend == Ptr::NULL);
+    // The table's sum, the swapped words, the sum of two.
+    let sums = [0x124, 0x128, 0x12c].map(|o| g[0x0200_0000u32.u32(o)]);
+    assert_eq!(sums, [100, 0x709, 30]);
+    printed::f_080000d0(g);
+    assert_eq!((g[counter.i16(0x3c)], g[0x0200_0120u32.u32(0)]), (0, 1));
+    // Its stack is given back, and the local was where the machine has it:
+    // under the 8 bytes of its caller's and the 4 of its own return address.
+    assert_eq!(*g.sp(), 0x0300_7f00);
+    let buf = Ptr::<[u32; 2]>::at(0x0300_7f00 - 8 - 12);
+    assert_eq!(g[buf], [9, 7]);
 }

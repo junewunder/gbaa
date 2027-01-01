@@ -4,9 +4,10 @@
 //! ```text
 //! src/lib.rs        what every file here starts from
 //! src/types.rs      structs and unions, their sizes asserted
-//! src/globals.rs    what is at a fixed address, as `Place`s
+//! src/globals.rs    what is at a fixed address: globals, tables, registers
 //! src/values.rs     numbers with names
 //! src/functions.rs  every function's address, for `func!`
+//! src/game.rs       the console
 //! src/externs.rs    what is called and isn't here, and why it isn't
 //! src/code/*.rs     the functions
 //! ```
@@ -17,8 +18,10 @@
 use crate::facts::Thing;
 use crate::game::Game;
 use crate::print;
-use crate::shape::walk_all;
-use crate::tree::{Callee, K, Maker, Place, Prog, Root, S, T};
+use crate::reach::{hands, rom};
+use crate::shape::{stores, walk_all};
+use crate::tree::{Callee, K, Maker, Place, Prog, Root, T};
+use codegen::io_regs;
 use codegen::types::{Layout, Ty};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,20 +45,27 @@ const NEAR: u32 = 0x4000;
 
 /// Words every file has from `guest`, or from here. A glob's name gives
 /// way to them in silence, so nothing of a game's may have one.
-const OURS: [&str; 15] = [
+const OURS: [&str; 22] = [
     "Arr",
+    "Console",
+    "Data",
+    "Game",
     "Part",
-    "Place",
     "Ptr",
     "at",
     "bios",
     "bits",
     "call",
     "code",
+    "div",
     "func",
     "functions",
     "game",
     "mul_hi",
+    "rem",
+    "shl",
+    "shr",
+    "stack",
     "uninit",
     "with_bits",
 ];
@@ -64,7 +74,6 @@ const LIB: &str = "\
 //! A game as the lifter prints it (crates/lifter/src/whole.rs): generated.
 #![no_std]
 #![allow(
-    const_item_mutation,
     dead_code,
     non_camel_case_types,
     non_snake_case,
@@ -77,16 +86,60 @@ const LIB: &str = "\
 pub mod code;
 pub mod externs;
 pub mod functions;
+mod game;
 pub mod globals;
 pub mod types;
 pub mod values;
-
-mod game {
-    pub use crate::{code::*, externs::*, functions, globals::*, types::*, values::*};
-    pub use guest::{Addr as _, Arr, At as _, Part, Place, Ptr};
-    pub use guest::{at, bios, bits, call, func, mul_hi, uninit, with_bits};
-}
 ";
+
+const GAME: &str = r#"//! What every file here starts from, and the console as far as it is the same
+//! for everyone: whoever links this has the rest.
+
+pub use crate::{code::*, externs::*, functions, globals::*, types::*, values::*};
+pub use guest::{Arr, At as _, Console as _, Part, Ptr, stack};
+pub use guest::{at, bits, div, func, mul_hi, ptr, rem, shl, shr, uninit, with_bits};
+
+pub struct Game {
+    pub ram: [u8; guest::RAM],
+    pub sp: u32,
+}
+guest::game!(Game);
+
+unsafe extern "Rust" {
+    safe fn rom() -> &'static [u8];
+    safe fn far(g: &Game, a: u32, n: usize) -> *const u8;
+    safe fn far_mut(g: &mut Game, a: u32, n: usize) -> *mut u8;
+    safe fn load(g: &mut Game, a: u32, n: u32) -> u32;
+    safe fn store(g: &mut Game, a: u32, n: u32, x: u32);
+}
+
+impl guest::Console for Game {
+    fn rom() -> &'static [u8] {
+        rom()
+    }
+    fn ram(&self) -> &[u8; guest::RAM] {
+        &self.ram
+    }
+    fn ram_mut(&mut self) -> &mut [u8; guest::RAM] {
+        &mut self.ram
+    }
+    fn far(&self, a: u32, n: usize) -> *const u8 {
+        far(self, a, n)
+    }
+    fn far_mut(&mut self, a: u32, n: usize) -> *mut u8 {
+        far_mut(self, a, n)
+    }
+    fn load(&mut self, a: u32, n: u32) -> u32 {
+        load(self, a, n)
+    }
+    fn store(&mut self, a: u32, n: u32, x: u32) {
+        store(self, a, n, x)
+    }
+    fn sp(&mut self) -> &mut u32 {
+        &mut self.sp
+    }
+}
+"#;
 
 /// What the functions of a game name.
 #[derive(Default)]
@@ -112,24 +165,6 @@ impl Named {
             _ => {}
         });
         n
-    }
-}
-
-fn stores(s: &[S], f: &mut dyn FnMut(&Place)) {
-    for s in s {
-        match s {
-            S::Store(p, _) => f(p),
-            S::If(_, a, b) => {
-                stores(a, f);
-                stores(b, f);
-            }
-            S::Loop(_, a) | S::While(_, _, a) | S::For(.., a) | S::Block(_, a) => stores(a, f),
-            S::Match(_, c, d) => {
-                c.iter().for_each(|c| stores(&c.1, f));
-                stores(d, f);
-            }
-            _ => {}
-        }
     }
 }
 
@@ -165,6 +200,7 @@ pub fn whole(g: &Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
         ),
     );
     c.put("src/lib.rs", LIB.into());
+    c.put("src/game.rs", GAME.into());
     c.code(code);
     c.put("src/types.rs", types(g));
     c.put("src/globals.rs", globals(g, &named.globals)?);
@@ -177,9 +213,9 @@ pub fn whole(g: &Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
     let mut out = String::from(
         "use crate::game::*;\n\nunsafe extern \"Rust\" {\n    \
          /// The function at an address, whoever has it.\n    \
-         pub safe fn call(f: u32, args: &[u32]) -> u32;\n    \
+         pub safe fn call(f: u32, args: &[u32], g: &mut Game) -> u32;\n    \
          /// The BIOS function of a number.\n    \
-         pub safe fn bios(n: u8, args: &[u32]) -> u32;\n",
+         pub safe fn bios(n: u8, args: &[u32], g: &mut Game) -> u32;\n",
     );
     for &k in &named.calls {
         let why = match all.get(&k) {
@@ -278,9 +314,12 @@ fn declared(g: &Game, k: u32) -> String {
     let sig = g.sigs.get(&k);
     let n = sig.map_or(0, |s| s.params.len());
     let t = |t: T| print::spell_t(g, &t);
-    let ps: Vec<String> = (0..n)
+    let mut ps: Vec<String> = (0..n)
         .map(|i| format!("a{i}: {}", t(Maker::param_of(g, k, i))))
         .collect();
+    if hands(g, &Callee::Fn(k)) {
+        ps.push("g: &mut Game".into());
+    }
     let ret = match sig.is_some_and(|s| s.ret > 0) {
         true => format!(" -> {}", t(Maker::ret_of(g, k))),
         false => String::new(),
@@ -291,10 +330,23 @@ fn declared(g: &Game, k: u32) -> String {
 
 fn globals(g: &Game, at: &BTreeSet<u32>) -> Result<String, String> {
     let mut out = String::from("use crate::game::*;\n\n");
+    let mut named = BTreeSet::new();
     for &a in at {
         let (_, t) = (g.datum(a).filter(|d| d.0 == a)).ok_or(format!("no type at {a:#x}"))?;
         let (n, t) = (print::global_name(g, a), print::spell(g, &t));
-        let _ = writeln!(out, "pub const {n}: Place<{t}> = Place::at({a:#010x});");
+        let kind = match rom(a) {
+            true => "Data",
+            false => "Ptr",
+        };
+        let _ = writeln!(out, "pub const {n}: {kind}<{t}> = {kind}::at({a:#010x});");
+        named.insert(n);
+    }
+    out += "\n// The devices' registers.\n";
+    for &(n, a, bytes) in io_regs::REGS {
+        let (n, t) = (io_regs::ident(n), 8 * bytes);
+        if !named.contains(&n) {
+            let _ = writeln!(out, "pub const {n}: Ptr<u{t}> = Ptr::at({a:#010x});");
+        }
     }
     Ok(out)
 }

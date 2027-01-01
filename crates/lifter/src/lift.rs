@@ -164,10 +164,12 @@ impl Game {
             self.values = values;
             if new == 0 && redo.is_empty() {
                 self.too_small();
+                crate::reach::quiet(self);
                 return round;
             }
         }
         self.too_small();
+        crate::reach::quiet(self);
         40
     }
 }

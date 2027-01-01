@@ -1,34 +1,73 @@
-//! What a function printed by the lifter is written with: pointers of 32
-//! bits, memory nobody has described, tables, calls by address.
-//!
-//! An address is the machine's own: the game's memory is where the game has
-//! it, and locals whose address is taken are below 4 GB. Arithmetic wraps,
-//! as the ARM's does.
+//! What a function printed by the lifter is written with. `g`, the last
+//! argument of whoever needs it, is the console: its memory, its devices and
+//! the game's stack. An address is the machine's own; arithmetic wraps, as
+//! the ARM's does.
 //!
 //! ```text
-//! *p.u16(0x3c) += 1          the u16 0x3c bytes past `p`, a number or a Ptr
-//! *p.u32(0x88).u8(4)         followed: a word read is a number
-//! *p.nth(i, 0x24).u8(2)      `i` times 0x24 bytes further
-//! at(0x08001000)             an address in the ROM
-//! D_03001000                 something at a fixed address: a Place
-//! x.field.ptr()              the address of what `x.field` is
-//! p[i]                       the `T` `i` past the one at `p`
-//! table.first()              the address of a table's first element
+//! g[who].health              what is at a pointer, in work RAM
+//! g[D_03001000] += 1         a global is the pointer to it
+//! sTable[i]                  a table in the cartridge: no console needed
+//! p.load(g)                  what may be anywhere, a device too
+//! p.store(5, g)
+//! REG_DISPCNT.load(g)        a device's register
+//! who.add(i)                 the pointer `i` further
+//! ptr!(who.list[i])          the address of a part of what `who` is at
+//! p.u16(0x3c)                that of the u16 0x3c bytes past a Ptr or a number
+//! p.nth(i, 0x24).u8(2)       `i` times 0x24 bytes further
+//! at(0x08001000)             an address by its number
+//! g.local(8)                 the local 8 bytes up this function's stack
 //! ```
 #![no_std]
 
 use core::marker::PhantomData;
-use core::mem::size_of;
 use core::ops::{Deref, DerefMut, Index, IndexMut};
+
+pub use guest_macros::stack;
+
+/// A game's console, as [`game!`] asks for it.
+pub trait Console: Sized {
+    /// The cartridge, from a multiple of 4.
+    fn rom() -> &'static [u8];
+    /// Work RAM: the 256 KB at 0x02000000, then the 32 KB at 0x03000000,
+    /// from a multiple of 4.
+    fn ram(&self) -> &[u8; RAM];
+    fn ram_mut(&mut self) -> &mut [u8; RAM];
+    /// What is at `a`, outside work RAM, to read `n` bytes of: a program
+    /// reads a struct in the cartridge, or through a null pointer.
+    fn far(&self, a: u32, n: usize) -> *const u8;
+    /// The same to write, which may be for nothing.
+    fn far_mut(&mut self, a: u32, n: usize) -> *mut u8;
+    /// The CPU's loads and stores of 1, 2 or 4 bytes, outside work RAM or
+    /// off their alignment.
+    fn load(&mut self, a: u32, n: u32) -> u32;
+    fn store(&mut self, a: u32, n: u32, x: u32);
+    /// The lowest address of the game's stack in use.
+    fn sp(&mut self) -> &mut u32;
+
+    /// The local `n` bytes up from there.
+    fn local<T>(&mut self, n: u32) -> Ptr<T> {
+        Ptr::at(self.sp().wrapping_add(n))
+    }
+}
+const EWRAM: usize = 0x4_0000;
+pub const RAM: usize = EWRAM + 0x8000;
+
+/// Where `a` is in [`Console::ram`], if all of a `T` can be there.
+fn in_ram<T>(a: u32) -> Option<usize> {
+    let o = match a >> 24 {
+        2 => a as usize % EWRAM,
+        3 => EWRAM + a as usize % (RAM - EWRAM),
+        _ => return None,
+    };
+    (o + size_of::<T>() <= RAM && (a as usize).is_multiple_of(align_of::<T>())).then_some(o)
+}
 
 /// The address of a `T`.
 #[repr(transparent)]
 pub struct Ptr<T>(u32, PhantomData<*const T>);
 
-/// A `T` in memory. Unlike a [`Ptr`] it stands for what is there, so that
-/// `place.u8(4)` is 4 past the address it holds, not 4 past its own.
-#[repr(transparent)]
-pub struct Place<T>(Ptr<T>);
+/// A table in the cartridge, which never changes.
+pub struct Data<T, G>(Ptr<T>, PhantomData<G>);
 
 /// `N` of `T` in a row, with an index of any integer type.
 #[repr(transparent)]
@@ -68,56 +107,155 @@ impl<T> Ptr<T> {
     pub fn add(self, i: impl Int) -> Ptr<T> {
         Ptr::at(self.nth(i, size_of::<T>() as i32))
     }
+    /// Of what is here, the address of a part: see [`ptr!`].
+    pub fn part<U>(self, of: impl FnOnce(&T) -> *const U) -> Ptr<U> {
+        const { assert!(size_of::<T>() <= size_of_val(&SOME)) };
+        // SAFETY: what is printed is integers and structs of them, for which
+        // zeros are a value. Only the distance from it is looked at.
+        let some = unsafe { &*(&raw const SOME).cast::<T>() };
+        let off = (of(some) as usize).wrapping_sub(&raw const *some as usize);
+        Ptr::at(self.0.wrapping_add(off as u32))
+    }
+}
+static SOME: [u64; EWRAM / 8] = [0; EWRAM / 8];
+
+impl<T: Copy> Ptr<T> {
+    /// What is there, wherever that is.
+    #[inline]
+    pub fn load(self, g: &mut impl Console) -> T {
+        if let Some(o) = in_ram::<T>(self.0) {
+            // SAFETY: `in_ram`, and any bytes are a printed type's.
+            return unsafe { *g.ram().as_ptr().add(o).cast::<T>() };
+        }
+        const { assert!(cfg!(target_endian = "little")) };
+        match size_of::<T>() {
+            n @ (1 | 2 | 4) => {
+                let x = g.load(self.0, n as u32);
+                // SAFETY: as above, of its low bytes.
+                unsafe { *(&raw const x).cast::<T>() }
+            }
+            n => unsafe { g.far(self.0, n).cast::<T>().read_unaligned() },
+        }
+    }
+    #[inline]
+    pub fn store(self, x: T, g: &mut impl Console) {
+        if let Some(o) = in_ram::<T>(self.0) {
+            // SAFETY: as in `load`.
+            unsafe { *g.ram_mut().as_mut_ptr().add(o).cast::<T>() = x };
+            return;
+        }
+        const { assert!(size_of::<T>() <= 4) };
+        let mut w = 0u32;
+        // SAFETY: as in `load`.
+        unsafe { *(&raw mut w).cast::<T>() = x };
+        g.store(self.0, size_of::<T>() as u32, w);
+    }
 }
 
-impl<T> Deref for Ptr<T> {
+/// What `g[p]` is: see [`game!`].
+#[inline]
+pub fn index<T, G: Console>(g: &G, p: Ptr<T>) -> *const T {
+    match in_ram::<T>(p.0) {
+        // SAFETY: `in_ram`.
+        Some(o) => unsafe { g.ram().as_ptr().add(o).cast() },
+        None => g.far(p.0, size_of::<T>()).cast(),
+    }
+}
+#[inline]
+pub fn index_mut<T, G: Console>(g: &mut G, p: Ptr<T>) -> *mut T {
+    match in_ram::<T>(p.0) {
+        // SAFETY: `in_ram`.
+        Some(o) => unsafe { g.ram_mut().as_mut_ptr().add(o).cast() },
+        None => g.far_mut(p.0, size_of::<T>()).cast(),
+    }
+}
+
+/// Makes a [`Console`] what printed functions take: `g[p]`, and `Data` for
+/// its cartridge's tables.
+#[macro_export]
+macro_rules! game {
+    ($g:ident) => {
+        pub type Data<T> = $crate::Data<T, $g>;
+        impl<T> core::ops::Index<$crate::Ptr<T>> for $g {
+            type Output = T;
+            #[inline]
+            fn index(&self, p: $crate::Ptr<T>) -> &T {
+                // SAFETY: all of a `T` is there, and any bytes are a printed
+                // type's.
+                unsafe { &*$crate::index(self, p) }
+            }
+        }
+        impl<T> core::ops::IndexMut<$crate::Ptr<T>> for $g {
+            #[inline]
+            fn index_mut(&mut self, p: $crate::Ptr<T>) -> &mut T {
+                // SAFETY: as above.
+                unsafe { &mut *$crate::index_mut(self, p) }
+            }
+        }
+    };
+}
+
+impl<T, G> Data<T, G> {
+    pub const fn at(a: u32) -> Self {
+        Data(Ptr::at(a), PhantomData)
+    }
+    pub fn ptr(self) -> Ptr<T> {
+        self.0
+    }
+    pub fn part<U>(self, of: impl FnOnce(&T) -> *const U) -> Ptr<U> {
+        self.0.part(of)
+    }
+}
+impl<T, G, const N: usize> Data<Arr<T, N>, G> {
+    /// That of its first element.
+    pub fn first(self) -> Ptr<T> {
+        self.0.first()
+    }
+}
+impl<T, G: Console> Deref for Data<T, G> {
     type Target = T;
     fn deref(&self) -> &T {
-        // SAFETY: whoever made it says a `T` is there, as C's code does.
-        unsafe { &*(self.0 as usize as *const T) }
-    }
-}
-/// `p[i]` is the `T` `i` further, as in C.
-impl<T, I: Int> Index<I> for Ptr<T> {
-    type Output = T;
-    fn index(&self, i: I) -> &T {
-        let p = self.add(i);
-        // SAFETY: as above.
-        unsafe { &*(p.0 as usize as *const T) }
-    }
-}
-impl<T, I: Int> IndexMut<I> for Ptr<T> {
-    fn index_mut(&mut self, i: I) -> &mut T {
-        let p = self.add(i);
-        // SAFETY: as above; the game has one thread.
-        unsafe { &mut *(p.0 as usize as *mut T) }
-    }
-}
-impl<T> DerefMut for Ptr<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        // SAFETY: as above; the game has one thread.
-        unsafe { &mut *(self.0 as usize as *mut T) }
+        let o = self.0.0 as usize % 0x200_0000;
+        let all = &G::rom()[o..o + size_of::<T>()];
+        assert!(o.is_multiple_of(align_of::<T>()));
+        // SAFETY: it is all there, and any bytes are a printed type's.
+        unsafe { &*all.as_ptr().cast() }
     }
 }
 
-impl<T> Place<T> {
-    pub const fn at(a: u32) -> Place<T> {
-        Place(Ptr::at(a))
+/// Some of the game's stack, till this is dropped.
+pub struct Frame<'a, G: Console>(&'a mut G, u32);
+impl<'a, G: Console> Frame<'a, G> {
+    #[inline]
+    pub fn new(g: &'a mut G, bytes: u32) -> Self {
+        *g.sp() = g.sp().wrapping_sub(bytes);
+        Frame(g, bytes)
     }
-    pub fn ptr(&self) -> Ptr<T> {
+}
+impl<G: Console> Drop for Frame<'_, G> {
+    #[inline]
+    fn drop(&mut self) {
+        *self.0.sp() = self.0.sp().wrapping_add(self.1);
+    }
+}
+impl<G: Console> Deref for Frame<'_, G> {
+    type Target = G;
+    fn deref(&self) -> &G {
         self.0
     }
 }
-impl<T> Deref for Place<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        &self.0
+impl<G: Console> DerefMut for Frame<'_, G> {
+    fn deref_mut(&mut self) -> &mut G {
+        self.0
     }
 }
-impl<T> DerefMut for Place<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.0
-    }
+
+/// The address of a part of what is at a pointer: `ptr!(who.list[i])`, and
+/// `ptr!(*any.half)` of what shares its bytes ([`Part`]).
+#[macro_export]
+macro_rules! ptr {
+    (* $p:tt $($part:tt)+) => { $p.part(|x| &raw const *x $($part)+) };
+    ($p:tt $($part:tt)+) => { $p.part(|x| &raw const x $($part)+) };
 }
 
 /// What of a struct or union is `OFF` bytes from its start, where others
@@ -131,24 +269,19 @@ impl<T, const OFF: usize> Clone for Part<T, OFF> {
     }
 }
 impl<T, const OFF: usize> Copy for Part<T, OFF> {}
-impl<T, const OFF: usize> Part<T, OFF> {
-    pub fn ptr(&self) -> Ptr<T> {
-        Addr::ptr(self).cast::<u8>().add(OFF as u32).cast()
-    }
-}
 impl<T, const OFF: usize> Deref for Part<T, OFF> {
     type Target = T;
     fn deref(&self) -> &T {
-        let a = self as *const Self as usize + OFF;
+        let a = (&raw const *self).cast::<u8>().wrapping_add(OFF);
         // SAFETY: what holds it has a `T` there.
-        unsafe { &*(a as *const T) }
+        unsafe { &*a.cast() }
     }
 }
 impl<T, const OFF: usize> DerefMut for Part<T, OFF> {
     fn deref_mut(&mut self) -> &mut T {
-        let a = self as *mut Self as usize + OFF;
+        let a = (&raw mut *self).cast::<u8>().wrapping_add(OFF);
         // SAFETY: as above.
-        unsafe { &mut *(a as *mut T) }
+        unsafe { &mut *a.cast() }
     }
 }
 
@@ -176,9 +309,10 @@ pub fn with_bits(unit: impl Int, lo: u32, n: u32, to: impl Bits) -> u32 {
     unit.word() & !mask | to.bits() << lo & mask
 }
 
-impl<T, const N: usize> Arr<T, N> {
-    pub fn first(&self) -> Ptr<T> {
-        self.ptr().cast()
+impl<T, const N: usize> Ptr<Arr<T, N>> {
+    /// That of its first element.
+    pub fn first(self) -> Ptr<T> {
+        self.cast()
     }
 }
 impl<T, const N: usize, I: Int> Index<I> for Arr<T, N> {
@@ -200,23 +334,21 @@ fn element<T>(first: *const T, i: impl Int) -> *const T {
     first.wrapping_offset(i.word() as i32 as isize)
 }
 
-/// The address of a field, an element or a local.
-pub trait Addr: Sized {
-    fn ptr(&self) -> Ptr<Self> {
-        let a = self as *const Self as usize;
-        Ptr::at(u32::try_from(a).expect("an address below 4 GB"))
-    }
-}
-impl<T> Addr for T {}
-
 /// An integer, as the register that holds it.
 pub trait Int: Copy {
+    const SIGNED: bool;
     fn word(self) -> u32;
+    /// The low bits of `x`.
+    fn of(x: u32) -> Self;
 }
 macro_rules! ints {
     ($($t:ty)*) => { $(impl Int for $t {
+        const SIGNED: bool = <$t>::MIN != 0;
         fn word(self) -> u32 {
             self as i32 as u32
+        }
+        fn of(x: u32) -> Self {
+            x as $t
         }
     })* };
 }
@@ -225,23 +357,23 @@ ints!(u8 u16 u32 i8 i16 i32);
 /// An address: what is so many bytes past it.
 pub trait At: Copy {
     fn address(self) -> u32;
-    fn u8(self, off: i32) -> Place<u8> {
-        Place::at(self.nth(off, 1))
+    fn u8(self, off: i32) -> Ptr<u8> {
+        Ptr::at(self.nth(off, 1))
     }
-    fn u16(self, off: i32) -> Place<u16> {
-        Place::at(self.nth(off, 1))
+    fn u16(self, off: i32) -> Ptr<u16> {
+        Ptr::at(self.nth(off, 1))
     }
-    fn u32(self, off: i32) -> Place<u32> {
-        Place::at(self.nth(off, 1))
+    fn u32(self, off: i32) -> Ptr<u32> {
+        Ptr::at(self.nth(off, 1))
     }
-    fn i8(self, off: i32) -> Place<i8> {
-        Place::at(self.nth(off, 1))
+    fn i8(self, off: i32) -> Ptr<i8> {
+        Ptr::at(self.nth(off, 1))
     }
-    fn i16(self, off: i32) -> Place<i16> {
-        Place::at(self.nth(off, 1))
+    fn i16(self, off: i32) -> Ptr<i16> {
+        Ptr::at(self.nth(off, 1))
     }
-    fn i32(self, off: i32) -> Place<i32> {
-        Place::at(self.nth(off, 1))
+    fn i32(self, off: i32) -> Ptr<i32> {
+        Ptr::at(self.nth(off, 1))
     }
     /// `i` times `size` bytes further.
     fn nth(self, i: impl Int, size: i32) -> u32 {
@@ -277,6 +409,35 @@ pub fn uninit<T: Copy>() -> T {
     unsafe { core::mem::zeroed() }
 }
 
+/// The ARM's arithmetic where Rust's is another: a shift by as many bits as
+/// there are, or more, and a division by 0, which gives 0.
+pub fn shl<T: Int>(a: T, n: impl Int) -> T {
+    T::of(a.word().checked_shl(n.word() & 0xff).unwrap_or(0))
+}
+pub fn shr<T: Int>(a: T, n: impl Int) -> T {
+    let (a, n) = (a.word(), n.word() & 0xff);
+    T::of(match T::SIGNED {
+        true => (a as i32 >> n.min(31)) as u32,
+        false => a.checked_shr(n).unwrap_or(0),
+    })
+}
+pub fn div<T: Int>(a: T, b: T) -> T {
+    let (a, b) = (a.word(), b.word());
+    T::of(match T::SIGNED {
+        _ if b == 0 => 0,
+        true => (a as i32).wrapping_div(b as i32) as u32,
+        false => a / b,
+    })
+}
+pub fn rem<T: Int>(a: T, b: T) -> T {
+    let (a, b) = (a.word(), b.word());
+    T::of(match T::SIGNED {
+        _ if b == 0 => 0,
+        true => (a as i32).wrapping_rem(b as i32) as u32,
+        false => a % b,
+    })
+}
+
 /// The high word of a product.
 pub trait MulHi {
     fn mul_hi(self, by: Self) -> Self;
@@ -302,15 +463,4 @@ macro_rules! func {
     ($f:ident) => {
         functions::$f::AT
     };
-}
-/// A call through an address. The caller has a `call(address, &[u32]) -> u32`.
-#[macro_export]
-macro_rules! call {
-    ($f:expr $(, $a:expr)*) => { call($f, &[$($a),*]) };
-}
-/// A call to the BIOS, by its number. The caller has a
-/// `bios(number, &[u32]) -> u32`.
-#[macro_export]
-macro_rules! bios {
-    ($n:expr $(, $a:expr)*) => { bios($n, &[$($a),*]) };
 }
