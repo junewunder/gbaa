@@ -425,17 +425,25 @@ impl Facts {
 
     /// The types given for a function's locals.
     pub fn locals(&self, k: Func) -> impl Iterator<Item = (Origin, &Type)> {
+        (self.said_locals(k)).filter_map(|(o, t)| Some((o, t.is.as_ref()?)))
+    }
+
+    /// Those nobody knows the type of, as someone says.
+    pub fn unknown_locals(&self, k: Func) -> impl Iterator<Item = Origin> {
+        (self.said_locals(k)).filter_map(|(o, t)| t.is.is_none().then_some(o))
+    }
+
+    fn said_locals(&self, k: Func) -> impl Iterator<Item = (Origin, &Said<Type>)> {
         let zero = Origin {
             at: 0,
             join: false,
             home: Home::Reg(0),
         };
-        self.types
-            .range(Spot::Local(k, zero)..Spot::Local(k + 1, zero))
-            .filter_map(|(s, t)| match s {
-                Spot::Local(_, o) => Some((*o, t.is.as_ref()?)),
-                _ => None,
-            })
+        let all = (self.types).range(Spot::Local(k, zero)..Spot::Local(k + 1, zero));
+        all.filter_map(|(s, t)| match s {
+            Spot::Local(_, o) => Some((*o, t)),
+            _ => None,
+        })
     }
 
     /// The cases known for a function's result, as (argument, value, type).

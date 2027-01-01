@@ -533,13 +533,7 @@ fn a_load_stays_before_a_call() {
     assert_eq!(ks.len(), 3);
     for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
         let t = text(&g, &lift(&g, k).unwrap()).text;
-        // The two loads change places, which a device would see.
-        let fine = match &said {
-            Said::Agrees(_) => true,
-            Said::AgreesIf(v) => v.trusts.iter().all(|t| t.ends_with("a device's address")),
-            _ => false,
-        };
-        assert!(fine, "{said:?}\n{t}");
+        assert!(matches!(said, Said::Agrees(_)), "{said:?}\n{t}");
         // Made-up runs seldom change just these two bytes: by eye as well.
         if let Some(load) = t.rfind(".u8(") {
             let call = t.find("f_08000118(").unwrap();
@@ -816,6 +810,7 @@ fn a_step_of_bytes_is_of_bytes() {
         steps: vec![Step::At(int(6), 1)],
         ty: Ty::U8,
         bits: None,
+        load: Default::default(),
     };
     l.tree.body = vec![S::Do(crate::tree::address(p))];
     let t = text(&g, &l);
@@ -839,7 +834,7 @@ fn a_call_is_not_added_in_place() {
                 t: T::U32,
             };
             let call = X {
-                k: K::Call(Callee::Fn(AT | 1), vec![]),
+                k: K::Call(Callee::Fn(AT | 1), vec![], Default::default()),
                 t: T::U32,
             };
             let sum = K::Bin(Bin::Add, Box::new(old), Box::new(call));
@@ -890,7 +885,7 @@ fn a_loop_that_waits_lets_time_pass() {
 fn a_lost_wait_differs() {
     fn without(s: &mut Vec<S>, lost: &mut usize) {
         s.retain(|s| {
-            let wait = matches!(s, S::Do(x) if matches!(x.k, K::Call(Callee::Wait(..), _)));
+            let wait = matches!(s, S::Do(x) if matches!(x.k, K::Call(Callee::Wait(..), ..)));
             *lost += wait as usize;
             !wait
         });
@@ -1999,4 +1994,36 @@ fn a_sum_is_compared_with_nothing() {
     assert_eq!(staying(&code(0x5e41, 0x5e82), &[], ""), [false]);
     // ldr r1, [r0]; ldr r2, [r0, #4]: no `i32` is the smallest's negative.
     assert_eq!(staying(&code(0x6801, 0x6842), &[], ""), [true]);
+}
+
+/// A loop with two ways in and two round: what it keeps for its caller is
+/// still that after it.
+#[test]
+fn a_loop_with_two_ways_round_keeps_what_it_has() {
+    let g = game(
+        &[
+            0xb510, // push {r4, lr}
+            0x2300, // movs r3, #0
+            0x2900, // cmp r1, #0
+            0xd005, // beq m
+            0x3301, // l: adds r3, #1
+            0x4293, // cmp r3, r2
+            0xda05, // bge end
+            0x5cc4, // ldrb r4, [r0, r3]
+            0x2c00, // cmp r4, #0
+            0xd0f9, // beq l
+            0x5cc4, // m: ldrb r4, [r0, r3]
+            0x2c05, // cmp r4, #5
+            0xdbf6, // blt l
+            0x1c18, // end: adds r0, r3, #0
+            0xbc10, // pop {r4}
+            0xbc02, // pop {r1}
+            0x4708, // bx r1
+        ],
+        &[],
+        "",
+    );
+    // No print has a form for two ways in, yet.
+    crate::lift::values(&g, AT | 1).unwrap();
+    assert_eq!(lift(&g, AT | 1).err().unwrap(), "a loop with two ways in");
 }

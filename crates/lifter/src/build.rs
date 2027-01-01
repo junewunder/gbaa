@@ -10,6 +10,14 @@ use armv4t::sem::{Reg, ShiftType, Width};
 use codegen::func::{GBlock, Plan, exits};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// What nothing defines where a register is used that the function isn't said
+/// to take.
+pub const UNPASSED: &str = "a register its prototype doesn't pass";
+
+/// What nothing defines where a call's result is used that is said to give
+/// none. [`Fun::at`] has the function called.
+pub const MUTE: &str = "what a call gives that is said to give nothing";
+
 /// A variable while building: r0-r14, then N, Z, C, V; or a stack slot.
 pub type Var = i32;
 const FLAGS: Var = 16;
@@ -205,6 +213,10 @@ impl Builder<'_> {
         let sp = self.reg(b, 13);
         self.sps.push(sp);
         let swi = matches!(to, To::Swi(_));
+        let mute = match to {
+            To::Fn(k) => self.w.returns(k).map(|_| k),
+            _ => None,
+        };
         let c = self.eff(b, at, Op::Call(to, args));
         let gone = self.f.add(Op::Undef("left by a call"));
         if ret >= 1 {
@@ -216,6 +228,10 @@ impl Builder<'_> {
             };
             self.f.origin.insert(o, c);
             self.j.write(b, 0, c);
+        } else if let Some(k) = mute {
+            let gone = self.f.add(Op::Undef(MUTE));
+            self.f.at.insert(gone, k);
+            self.j.write(b, 0, gone);
         } else {
             self.j.write(b, 0, gone);
         }
@@ -630,7 +646,7 @@ pub fn build(w: &Game, key: u32) -> Result<Fun, String> {
         _ => None,
     };
     j.finish(&mut f, &home, &|x| match x {
-        0..=3 if x >= n => Op::Undef("a register its prototype doesn't pass"),
+        0..=3 if x >= n => Op::Undef(UNPASSED),
         0..=3 => Op::Param(x as usize),
         13 => Op::Sp(0),
         4..=14 => Op::Entry(x as u8),
