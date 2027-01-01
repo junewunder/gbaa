@@ -748,7 +748,7 @@ impl<'a> Checker<'a> {
         let ret = Values {
             c: self,
             i,
-            env: HashMap::new(),
+            env: Env::new(self.f),
             steps: 0,
         }
         .run(mem, &mut t);
@@ -803,25 +803,48 @@ fn just_read(mem: &Mem) -> Vec<(u32, W)> {
     out
 }
 
+/// What the values of a function are in a run: of a phi or an effect the
+/// latest, of any other until the next effect.
+pub(crate) struct Env<T>(Vec<(u32, T)>, u32);
+
+impl<T: Copy + Default> Env<T> {
+    pub fn new(f: &Fun) -> Env<T> {
+        Env(vec![(0, T::default()); f.ops.len()], 1)
+    }
+    pub fn get(&self, v: V) -> Option<T> {
+        let (at, x) = self.0[v];
+        (at == u32::MAX || at == self.1).then_some(x)
+    }
+    /// Until [`Env::next`].
+    pub fn now(&mut self, v: V, x: T) {
+        self.0[v] = (self.1, x);
+    }
+    pub fn stays(&mut self, v: V, x: T) {
+        self.0[v] = (u32::MAX, x);
+    }
+    pub fn next(&mut self) {
+        self.1 += 1;
+    }
+}
+
 struct Values<'a> {
     c: &'a Checker<'a>,
     i: &'a Input,
-    /// The latest value of each phi and effect.
-    env: HashMap<V, u32>,
+    env: Env<u32>,
     steps: usize,
 }
 
 impl Values<'_> {
-    fn get(&self, v: V, memo: &mut HashMap<V, u32>) -> Result<u32, Bad> {
-        if let Some(&x) = self.env.get(&v).or_else(|| memo.get(&v)) {
+    fn get(&mut self, v: V) -> Result<u32, Bad> {
+        if let Some(x) = self.env.get(v) {
             return Ok(x);
         }
-        let f = self.c.f;
-        let mut g = |v: V| self.get(v, memo);
+        let (f, c, i) = (self.c.f, self.c, self.i);
+        let mut g = |v: V| self.get(v);
         let x = match &f.ops[v] {
             Op::Const(c) => *c,
-            Op::Param(n) => self.i.params.get(*n).copied().unwrap_or(0),
-            Op::Sp(o) => self.c.sp().wrapping_add(*o as u32),
+            Op::Param(n) => i.params.get(*n).copied().unwrap_or(0),
+            Op::Sp(o) => c.sp().wrapping_add(*o as u32),
             Op::Undef(_) => JUNK,
             Op::Copy(a) => g(*a)?,
             Op::Not(a) => !g(*a)?,
@@ -857,7 +880,7 @@ impl Values<'_> {
                 return Err(Bad::Other("read before it is made"));
             }
         };
-        memo.insert(v, x);
+        self.env.now(v, x);
         Ok(x)
     }
 
@@ -892,60 +915,63 @@ impl Values<'_> {
                     .find(|x| x.0 == from)
                     .ok_or(Bad::Other("a phi with no way in"))?
                     .1;
-                next.push((p, self.get(v, &mut HashMap::new())?));
+                self.env.next();
+                next.push((p, self.get(v)?));
             }
-            self.env.extend(next);
+            for (p, x) in next {
+                self.env.stays(p, x);
+            }
             for &e in &bl.effs {
-                let mut memo = HashMap::new();
+                self.env.next();
                 let x = match &f.ops[e] {
                     Op::Load(w, a) => {
-                        let a = self.get(*a, &mut memo)?;
+                        let a = self.get(*a)?;
                         self.c.arm.turn(self.c.f.at.get(&e)).load(mem, *w, a)
                     }
                     Op::Store(w, a, v) => {
-                        let (a, v) = (self.get(*a, &mut memo)?, self.get(*v, &mut memo)?);
+                        let (a, v) = (self.get(*a)?, self.get(*v)?);
                         mem.store(*w, a, v);
                         continue;
                     }
                     Op::Call(to, args) => {
                         let args = args
                             .iter()
-                            .map(|&a| self.get(a, &mut memo))
+                            .map(|&a| self.get(a))
                             .collect::<Result<Vec<_>, _>>()?;
                         let to = match to {
                             To::Fn(k) => *k,
-                            To::Ptr(p) => self.get(*p, &mut memo)?,
+                            To::Ptr(p) => self.get(*p)?,
                             To::Swi(n) => BIOS | *n as u32,
                             To::Wait(w, at) => w.id(*at),
                         };
                         let (x, y) = self.c.answer(t, mem, self.i, to, args)?;
                         if let Some(&h) = his.get(&e) {
-                            self.env.insert(h, y);
+                            self.env.stays(h, y);
                         }
                         x
                     }
                     _ => continue,
                 };
-                self.env.insert(e, x);
+                self.env.stays(e, x);
             }
-            let mut memo = HashMap::new();
+            self.env.next();
             let to = match &bl.term {
                 Term::Jump(t) => *t,
                 Term::Br(c, x, y) => {
-                    if self.get(*c, &mut memo)? != 0 {
+                    if self.get(*c)? != 0 {
                         *x
                     } else {
                         *y
                     }
                 }
                 Term::Switch(v, cases, d) => {
-                    let v = self.get(*v, &mut memo)?;
+                    let v = self.get(*v)?;
                     match cases.iter().find(|c| c.0 == v).map(|c| c.1).or(*d) {
                         Some(t) => t,
                         None => return Err(Bad::Other("past a jump table")),
                     }
                 }
-                Term::Ret(v) => return v.iter().map(|&v| self.get(v, &mut memo)).collect(),
+                Term::Ret(v) => return v.iter().map(|&v| self.get(v)).collect(),
                 Term::Stop => return Err(Bad::Stopped),
                 Term::Leave(..) => return Err(Bad::Other("leaves")),
             };

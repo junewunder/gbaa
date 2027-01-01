@@ -3,6 +3,7 @@
 
 use crate::inputs::Rng;
 use crate::value::W;
+use armv4t::decode::{Instr, decode_arm, decode_thumb};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Where runs have their stack: nothing else of a game is there, so what is
@@ -32,6 +33,9 @@ pub fn real(a: u32) -> u32 {
 /// a cartridge has to save in and its clock. Some of those are only halves:
 /// any other program has code there, or nothing. It sees every access.
 pub fn device(a: u32, w: W) -> bool {
+    if !matches!(a >> 24, 4 | 8 | 0xd | 0xe) {
+        return false;
+    }
     let all = [
         0x0400_0000..0x0400_0400,
         // How the console has its own memory.
@@ -82,6 +86,13 @@ fn noise(at: u32, size: u32) -> Vec<u8> {
     (0..size / 4).flat_map(word).collect()
 }
 
+fn decode(pc: u32, thumb: bool, raw: u32) -> Instr {
+    match thumb {
+        true => decode_thumb(raw as u16, pc),
+        false => decode_arm(raw, pc),
+    }
+}
+
 #[derive(Clone)]
 pub struct Mem {
     pub ram: Vec<Vec<u8>>,
@@ -111,7 +122,16 @@ pub struct Mem {
     /// check costs, whatever the clock says.
     pub work: u64,
     pub most: u64,
+    decoded: Decoded,
 }
+
+/// Instructions of the ROM, decoded, each at the place its address gives it:
+/// (address and state, what it is, its bits). The ROM stays as it is, so
+/// what was decoded for one function is right for any other.
+#[derive(Clone)]
+struct Decoded(Vec<(u32, Instr, u32)>);
+
+const DECODED: usize = 1 << 13;
 
 impl Mem {
     pub fn new(rom: &'static [u8]) -> Mem {
@@ -130,6 +150,7 @@ impl Mem {
             astray: false,
             work: 0,
             most: u64::MAX,
+            decoded: Decoded(vec![(u32::MAX, decode_thumb(0, 0), 0); DECODED]),
         }
     }
     /// As new, for another function: no verdict goes by which were checked
@@ -168,6 +189,27 @@ impl Mem {
             ((a ^ self.salt).wrapping_mul(0x9e37_79b1) >> 27) as u8
         })
     }
+    /// What is at `a`, a multiple of its width: no thing of the machine's
+    /// ends in the middle of a word.
+    fn whole(&self, w: W, a: u32) -> u32 {
+        let n = w.bytes() as usize;
+        let has = match Mem::at(a) {
+            Some((i, o)) => self.ram[i].get(o..o + n),
+            None if matches!(a >> 24, 8 | 9) => {
+                let o = (a - 0x0800_0000) as usize;
+                self.rom.get(o..o + n)
+            }
+            None => None,
+        };
+        match has {
+            Some(&[a]) => a as u32,
+            Some(&[a, b]) => u16::from_le_bytes([a, b]) as u32,
+            Some(&[a, b, c, d]) => u32::from_le_bytes([a, b, c, d]),
+            _ => (0..w.bytes()).fold(0, |s, i| {
+                s | (self.get(a.wrapping_add(i)) as u32) << (8 * i)
+            }),
+        }
+    }
     pub fn put(&mut self, a: u32, v: u8) {
         let a = real(a);
         let old = self.get(a);
@@ -192,13 +234,36 @@ impl Mem {
             l.push((a, w));
         }
         self.touch(w, a, None);
-        let there = (0..w.bytes()).fold(0, |s, i| {
-            s | (self.get(a.wrapping_add(i)) as u32) << (8 * i)
-        });
+        let there = self.whole(w, a);
         match self.fresh != 0 && device(a, w) {
             true => self.next(w, a, there),
             false => there,
         }
+    }
+    /// The instruction at `pc`, and its bits. It counts as the two loads it
+    /// takes: one to look at it, one to run it.
+    pub fn fetch(&mut self, pc: u32, thumb: bool) -> (Instr, u32) {
+        let (w, a) = match thumb {
+            true => (W::H, pc & !1),
+            false => (W::W, pc & !3),
+        };
+        if a >> 24 != 8 || device(a, w) {
+            self.load(w, a);
+            let raw = self.load(w, a);
+            return (decode(pc, thumb, raw), raw);
+        }
+        self.work += 2;
+        // `pc` itself: an ARM one may be off its alignment.
+        let key = pc << 1 | thumb as u32;
+        let at = (pc >> 1) as usize % DECODED;
+        let d = &mut self.decoded.0[at];
+        if d.0 != key {
+            let rom = &self.rom;
+            let byte = |i| rom.get((a - 0x0800_0000 + i) as usize).copied();
+            let raw = (0..w.bytes()).fold(0, |s, i| s | (byte(i).unwrap_or(0) as u32) << (8 * i));
+            *d = (key, decode(pc, thumb, raw), raw);
+        }
+        (d.1, d.2)
     }
     /// What a device gives this time where `there` is what it stands at.
     fn next(&mut self, w: W, a: u32, there: u32) -> u32 {

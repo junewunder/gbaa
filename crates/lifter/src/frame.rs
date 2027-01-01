@@ -319,7 +319,7 @@ fn steps(f: &Fun) -> BTreeMap<i32, Steps> {
                 }
                 continue;
             }
-            op => op.uses(),
+            op => op.uses().to_vec(),
         };
         for o in uses.iter().filter_map(|&x| match f.ops[x] {
             Op::Sp(o) => Some(o),

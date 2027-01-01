@@ -17,6 +17,7 @@ codegen = { path = "../codegen" }
 rayon = "1.12"
 blake3 = "1"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
+smallvec = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 

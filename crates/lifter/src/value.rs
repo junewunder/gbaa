@@ -6,6 +6,7 @@
 //! stores and calls are *effects*, in order in their block.
 
 use crate::mem::device;
+use smallvec::{SmallVec, smallvec};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -142,27 +143,33 @@ impl Op {
     pub fn is_effect(&self) -> bool {
         matches!(self, Op::Load(..) | Op::Store(..) | Op::Call(..))
     }
-    pub fn uses(&self) -> Vec<V> {
-        let mut o = self.clone();
-        o.uses_mut().into_iter().map(|v| *v).collect()
-    }
-    pub fn uses_mut(&mut self) -> Vec<&mut V> {
+    pub fn uses(&self) -> SmallVec<[V; 4]> {
         use Op::*;
         match self {
-            Const(_) | Param(_) | Entry(_) | Sp(_) | Undef(_) => vec![],
-            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Hi(a) => vec![a],
-            Bits { v, .. } => vec![v],
-            Bin(_, a, b) | Rel(_, a, b) | Store(_, a, b) => vec![a, b],
-            Sel(a, b, c) | Carry(a, b, c) | Over(a, b, c) => vec![a, b, c],
-            ShCarry { v, amt, cin, .. } => vec![v, amt, cin],
-            Call(to, args) => {
-                let mut r: Vec<&mut V> = args.iter_mut().collect();
-                if let To::Ptr(p) = to {
-                    r.push(p);
-                }
-                r
-            }
-            Phi(a) => a.iter_mut().map(|(_, v)| v).collect(),
+            Const(_) | Param(_) | Entry(_) | Sp(_) | Undef(_) => smallvec![],
+            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Hi(a) => smallvec![*a],
+            Bits { v, .. } => smallvec![*v],
+            Bin(_, a, b) | Rel(_, a, b) | Store(_, a, b) => smallvec![*a, *b],
+            Sel(a, b, c) | Carry(a, b, c) | Over(a, b, c) => smallvec![*a, *b, *c],
+            ShCarry { v, amt, cin, .. } => smallvec![*v, *amt, *cin],
+            Call(To::Ptr(p), args) => args.iter().chain([p]).copied().collect(),
+            Call(_, args) => args.iter().copied().collect(),
+            Phi(a) => a.iter().map(|a| a.1).collect(),
+        }
+    }
+    /// The same, in the same order, to be changed.
+    pub fn uses_mut(&mut self) -> SmallVec<[&mut V; 4]> {
+        use Op::*;
+        match self {
+            Const(_) | Param(_) | Entry(_) | Sp(_) | Undef(_) => smallvec![],
+            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Hi(a) => smallvec![a],
+            Bits { v, .. } => smallvec![v],
+            Bin(_, a, b) | Rel(_, a, b) | Store(_, a, b) => smallvec![a, b],
+            Sel(a, b, c) | Carry(a, b, c) | Over(a, b, c) => smallvec![a, b, c],
+            ShCarry { v, amt, cin, .. } => smallvec![v, amt, cin],
+            Call(To::Ptr(p), args) => args.iter_mut().chain([p]).collect(),
+            Call(_, args) => args.iter_mut().collect(),
+            Phi(a) => a.iter_mut().map(|a| &mut a.1).collect(),
         }
     }
 }
@@ -198,16 +205,21 @@ impl Term {
             _ => vec![],
         }
     }
-    pub fn uses_mut(&mut self) -> Vec<&mut V> {
+    pub fn uses_mut(&mut self) -> SmallVec<[&mut V; 4]> {
         match self {
-            Term::Br(v, ..) | Term::Switch(v, ..) => vec![v],
+            Term::Br(v, ..) | Term::Switch(v, ..) => smallvec![v],
             Term::Leave(v, r) => std::iter::once(v).chain(r.iter_mut()).collect(),
             Term::Ret(r) => r.iter_mut().collect(),
-            _ => vec![],
+            _ => smallvec![],
         }
     }
-    pub fn uses(&self) -> Vec<V> {
-        self.clone().uses_mut().into_iter().map(|v| *v).collect()
+    pub fn uses(&self) -> SmallVec<[V; 4]> {
+        match self {
+            Term::Br(v, ..) | Term::Switch(v, ..) => smallvec![*v],
+            Term::Leave(v, r) => std::iter::once(v).chain(r).copied().collect(),
+            Term::Ret(r) => r.iter().copied().collect(),
+            _ => smallvec![],
+        }
     }
 }
 
