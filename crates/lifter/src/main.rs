@@ -1,6 +1,6 @@
 //! ```text
 //! gbaa-read facts ROM --facts DIR
-//! gbaa-read print ROM NAME.. [--facts DIR] [--values]
+//! gbaa-read print ROM [NAME..] [--facts DIR] [--values]
 //! gbaa-read near ROM NAME [--facts DIR] [--count N]
 //! gbaa-read stuck ROM [NAME..] [--facts DIR]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N]
@@ -10,7 +10,8 @@
 //! them can't be read, with where, and what says otherwise than someone
 //! trusted more. It fails if anything can't be read.
 //!
-//! `print` prints functions, by name or address. `near` prints a function
+//! `print` prints functions, by name or address (all, if none is named).
+//! `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
 //! it. `stuck` lists what a type would clear. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
@@ -147,15 +148,19 @@ fn near(g: &Game, k: u32, count: usize) {
 }
 
 fn show(g: &Game, k: u32, as_values: bool) {
-    println!("// {:#010x}", k & !1);
+    print!("{}", shown(g, k, as_values));
+}
+
+fn shown(g: &Game, k: u32, as_values: bool) -> String {
+    let head = format!("// {:#010x}\n", k & !1);
     let r = if as_values {
         values(g, k).map(|f| f.text(&|k| g.name(k)))
     } else {
         lift(g, k).map(|l| text(g, &l))
     };
     match r {
-        Ok(t) => print!("{t}"),
-        Err(e) => println!("// {}: not converted: {e}", name(g, k)),
+        Ok(t) => head + &t,
+        Err(e) => format!("{head}// {}: not converted: {e}\n", name(g, k)),
     }
 }
 
@@ -209,8 +214,10 @@ fn run() -> Result<bool, String> {
     };
     Ok(match (what.as_str(), &ks[..]) {
         ("facts", []) => facts(&g),
-        ("print", [_, ..]) => {
-            ks.iter().for_each(|&k| show(&g, k, a.values));
+        ("print", _) => {
+            let ks: Vec<u32> = every();
+            let all: Vec<String> = ks.par_iter().map(|&k| shown(&g, k, a.values)).collect();
+            all.iter().for_each(|t| print!("{t}"));
             true
         }
         ("near", [k]) => {

@@ -3,7 +3,7 @@
 
 use crate::facts::{Spot, Thing};
 use crate::game::Game;
-use crate::shape::{walk, walk_all, walk_place};
+use crate::shape::{stores, walk, walk_all, walk_place};
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, Var, X};
 use crate::value::{Bin, Fun, Rel};
 use codegen::types::Ty;
@@ -181,8 +181,22 @@ impl<'a> Printer<'a> {
 
     fn name(&mut self, f: &Fun) {
         let p = self.p;
-        let origins = f.origins();
+        // A variable named as a global or a function it is used beside would
+        // hide it.
         let mut used: HashSet<String> = HashSet::new();
+        let place = |p: &Place, used: &mut HashSet<String>| {
+            if let Root::Global(a) = p.root {
+                used.insert(self.global(a));
+            }
+        };
+        stores(&p.body, &mut |p| place(p, &mut used));
+        walk_all(&p.body, &mut |x| match &x.k {
+            K::Read(p) | K::Addr(p) => place(p, &mut used),
+            K::Call(Callee::Fn(k), _) => {
+                used.insert(self.func(*k));
+            }
+            _ => {}
+        });
         for (n, v) in p.vars.iter().enumerate() {
             if let Some(k) = v.param {
                 let s = safe(&f.sig.params[k].name);
@@ -310,8 +324,8 @@ impl<'a> Printer<'a> {
             if v.param.is_some() {
                 continue;
             }
-            let given = v.from.iter().find_map(|x| {
-                let at = Spot::Local(p.key & !1, *origins.get(x)?);
+            let given = v.origins.iter().find_map(|o| {
+                let at = Spot::Local(p.key & !1, *o);
                 self.w.facts.name(&Thing::Spot(at)).map(String::from)
             });
             let from: Vec<String> = made
@@ -358,9 +372,10 @@ impl<'a> Printer<'a> {
             self.vars[n] = fresh(want, &mut used);
         }
         for i in 0..p.objs.len() {
-            let want = obj_passed
-                .get(&i)
-                .cloned()
+            let at = Spot::Stack(p.key & !1, p.objs[i].1.unsigned_abs());
+            let given = self.w.facts.name(&Thing::Spot(at)).map(String::from);
+            let want = given
+                .or_else(|| obj_passed.get(&i).cloned())
                 .unwrap_or_else(|| match &p.objs[i].2 {
                     Ty::Named(s) => snake(s.rsplit(' ').next().unwrap_or("local")),
                     Ty::Array(..) => "buf".into(),
@@ -518,10 +533,7 @@ impl<'a> Printer<'a> {
                 let p = if s.starts_with('-') { 11 } else { 12 };
                 (s, p)
             }
-            K::Func(k) => (
-                format!("func!({})", self.w.name(*k).unwrap_or(format!("f_{k:08x}"))),
-                12,
-            ),
+            K::Func(k) => (format!("func!({})", self.func(*k)), 12),
             K::Var(v) => (self.vars[*v].clone(), 12),
             K::Read(p) => match p.root {
                 _ if p.bits.is_some() => {
@@ -703,7 +715,7 @@ impl<'a> Printer<'a> {
                 }
                 match c {
                     Callee::Fn(k) => {
-                        let mut n = self.w.name(*k).unwrap_or(format!("f_{k:08x}"));
+                        let mut n = self.func(*k);
                         if let Some(c) = self.compile {
                             if *k == self.p.key {
                                 n = "again".into();
@@ -800,6 +812,19 @@ impl<'a> Printer<'a> {
             format!("&mut {s}")
         } else {
             format!("Ptr::to(&mut {s})")
+        }
+    }
+
+    /// A function's name, or its address without the Thumb bit.
+    fn func(&self, k: u32) -> String {
+        self.w.name(k).unwrap_or(format!("f_{:08x}", k & !1))
+    }
+
+    /// Where a fact finds a variable, behind the line that declares it.
+    fn found(&self, v: Var) -> String {
+        match self.p.vars[v].origins.first() {
+            Some(o) => format!(" // {o}"),
+            None => String::new(),
         }
     }
 
@@ -916,18 +941,20 @@ impl<'a> Printer<'a> {
         let _ = match s {
             S::Let(v, x) => writeln!(
                 out,
-                "{pad}let {}{}: {} = {};",
+                "{pad}let {}{}: {} = {};{}",
                 m(v),
                 self.vars[*v],
                 self.t(&self.p.vars[*v].t),
-                self.val(x)
+                self.val(x),
+                self.found(*v)
             ),
             S::Decl(v) => writeln!(
                 out,
-                "{pad}let {}{}: {};",
+                "{pad}let {}{}: {};{}",
                 m(v),
                 self.vars[*v],
-                self.t(&self.p.vars[*v].t)
+                self.t(&self.p.vars[*v].t),
+                self.found(*v)
             ),
             S::Set(v, x) => match self.compound(&K::Var(*v), x) {
                 Some(s) => writeln!(out, "{pad}{} {s};", self.vars[*v]),
@@ -980,11 +1007,12 @@ impl<'a> Printer<'a> {
             S::For(l, v, a, b, s) => {
                 let _ = writeln!(
                     out,
-                    "{pad}{}for {} in {}..{} {{",
+                    "{pad}{}for {} in {}..{} {{{}",
                     label(l),
                     self.vars[*v],
                     self.x(a, 4),
-                    self.x(b, 4)
+                    self.x(b, 4),
+                    self.found(*v)
                 );
                 self.list(s, d + 1, Some(*l), out);
                 writeln!(out, "{pad}}}")
@@ -1123,7 +1151,13 @@ pub fn rust(w: &Game, f: &Fun, p: &Prog, compile: Option<&BTreeMap<u32, usize>>)
                 r.ty(&o.2),
                 crate::check::SP.wrapping_add(o.1 as u32)
             ),
-            None => writeln!(s, "    let mut {}: {} = uninit();", r.objs[i], r.ty(&o.2)),
+            None => writeln!(
+                s,
+                "    let mut {}: {} = uninit(); // stack.{:#x}",
+                r.objs[i],
+                r.ty(&o.2),
+                o.1.unsigned_abs()
+            ),
         };
     }
     r.list(&p.body, 1, None, &mut s);
