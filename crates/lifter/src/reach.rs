@@ -168,7 +168,8 @@ impl Prog {
     /// along it: that it starts where its type says is the program's word.
     fn stepped(&self, x: &X) -> u32 {
         let of = |x: &X| self.stepped(x);
-        let plain = if x.t.is_int() { 1 } else { 4 };
+        // A truth value is a number too: 0 or 1.
+        let plain = if matches!(x.t, T::Ptr(_)) { 4 } else { 1 };
         match &x.k {
             K::Int(c) => even(*c),
             K::Var(v) => self.even.get(*v).copied().unwrap_or(plain),
@@ -227,7 +228,7 @@ pub fn evens(p: &mut Prog) {
             }
         }
     }
-    let first = |l: &Local| match l.param.is_some() && l.t.is_int() {
+    let first = |l: &Local| match l.param.is_some() && !matches!(l.t, T::Ptr(_)) {
         true => 1,
         false => 4,
     };
