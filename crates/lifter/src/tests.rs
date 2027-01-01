@@ -2032,6 +2032,101 @@ fn a_sum_is_compared_with_nothing() {
     assert_eq!(staying(&code(0x6801, 0x6842), &[], ""), [true]);
 }
 
+const ROWS: &str = r#"
+[function.0x080000d0]
+param.0.type = { is = "struct Row *", by = "person" }
+[struct.Row]
+size = { is = 12, by = "person" }
+field.0.type = { is = "u8", by = "person" }
+field.4.type = { is = "s16 [4]", by = "person" }
+"#;
+
+/// A byte read from a wider field of an element is the field, cut short; one
+/// where no field is known is so far into the element.
+#[test]
+fn what_an_index_finds_is_in_an_element() {
+    let at = |load: u16, scale: &[u16]| {
+        let code = [
+            &[0x8081], // strh r1, [r0, #4]: so a0 is the pointer
+            scale,
+            &[
+                0x1840, // adds r0, r0, r1
+                load, 0x4770, // bx lr
+            ],
+        ];
+        read(&code.concat(), &[], ROWS)
+    };
+    // lsls r2, r1, #1; adds r1, r2, r1; lsls r1, #2
+    let by_12 = [0x004a, 0x1851, 0x0089];
+    // ldrb r0, [r0, #6]
+    let t = at(0x7980, &by_12);
+    assert!(t.contains("g[a0.add(a1)].f4[1] as u8"), "{t}");
+    // ldrb r0, [r0, #7]; ldrb r0, [r0, #2]
+    let t = at(0x79c0, &by_12);
+    assert!(t.contains("g[a0.add(a1).u8(7)]"), "{t}");
+    let t = at(0x7880, &by_12);
+    assert!(t.contains("g[a0.add(a1).u8(2)]"), "{t}");
+    // Nothing has elements of 1 byte, and no row is 8: lsls r1, #3.
+    let t = at(0x7980, &[]);
+    assert!(t.contains("g[a0.nth(a1, 1).u8(6)]"), "{t}");
+    let t = at(0x7880, &[0x00c9]);
+    assert!(t.contains("g[a0.nth(a1, 8).u8(2)]"), "{t}");
+}
+
+/// Bits are set in a field also where its byte keeps the lowest, and where
+/// the field's own bits are what it is set by: unless something else may
+/// have been stored since those were read.
+#[test]
+fn bits_are_set_by_their_field() {
+    let facts = r#"
+[function.0x080000d0]
+param.0.type = { is = "struct Two *", by = "person" }
+[struct.Two]
+size = { is = 4, by = "person" }
+field.0-0-4.name = { is = "low", by = "person" }
+field.0-0-4.type = { is = "u8", by = "person" }
+field.0-4-4.name = { is = "high", by = "person" }
+field.0-4-4.type = { is = "u8", by = "person" }
+field.1-2-1.name = { is = "hidden", by = "person" }
+field.1-2-1.type = { is = "u8", by = "person" }
+"#;
+    let high = [
+        0x7802, // ldrb r2, [r0]
+        0x0109, // lsls r1, #4
+        0x230f, // movs r3, #15
+        0x401a, // ands r2, r3
+        0x430a, // orrs r2, r1
+        0x7002, // strb r2, [r0]
+        0x4770, // bx lr
+    ];
+    let t = read(&high, &[], facts);
+    assert!(t.contains("g[a0].set_high(a1"), "{t}");
+    let turn = |between: u16| {
+        let code = [
+            0x7842, // ldrb r2, [r0, #1]
+            between, 0x0753, // lsls r3, r2, #29
+            0x0fdb, // lsrs r3, #31
+            0x2101, // movs r1, #1
+            0x404b, // eors r3, r1
+            0x009b, // lsls r3, #2
+            0x21fb, // movs r1, #0xfb
+            0x400a, // ands r2, r1
+            0x431a, // orrs r2, r3
+            0x7042, // strb r2, [r0, #1]
+            0x4770, // bx lr
+        ];
+        read(&code, &[], facts)
+    };
+    let t = turn(0x0000);
+    assert!(
+        t.contains("g[a0].set_hidden(") && t.contains("g[a0].hidden()"),
+        "{t}"
+    );
+    // strb r1, [r1]: who knows where that is.
+    let t = turn(0x7009);
+    assert!(!t.contains("hidden("), "{t}");
+}
+
 /// A loop with two ways in and two round: what it keeps for its caller is
 /// still that after it.
 #[test]
