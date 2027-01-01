@@ -122,6 +122,14 @@ impl Stop {
     }
 }
 
+/// The function of the new lifter's that a backtrace names first: what is
+/// in a module of its crate's `code`.
+pub fn printed_in(backtrace: &str) -> Option<&str> {
+    let (_, name) = backtrace.split_once("game::code::")?.1.split_once("::")?;
+    let end = name.find(|c: char| !c.is_alphanumeric() && c != '_');
+    Some(&name[..end.unwrap_or(name.len())])
+}
+
 /// The lifted functions a backtrace's text names, innermost first: each
 /// symbol `x_`, `f_` or `a_` and eight hex digits (the lifter's names for
 /// a function's body, its entry and its four-register entry), a key that
@@ -160,6 +168,13 @@ pub fn functions_in(backtrace: &str) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backtrace_names_the_printed_function() {
+        let bt = " 4: gbaa_far\n 5: game::code::m_naming::Show::h01ab\n 6: game::code::m_a::B\n";
+        assert_eq!(printed_in(bt), Some("Show"));
+        assert_eq!(printed_in(" 6: game::entries::e_08000100"), None);
+    }
 
     #[test]
     fn a_line_reads_back() {

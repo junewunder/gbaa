@@ -31,8 +31,8 @@ pub trait Console: Sized {
     fn rom() -> &'static [u8];
     fn ram(&self) -> &Ram;
     fn ram_mut(&mut self) -> &mut Ram;
-    /// What is at `a`, outside work RAM, to read `n` bytes of: a program
-    /// reads a struct in the cartridge, or through a null pointer.
+    /// What is at `a`, not all of it in one work RAM, to read `n` bytes of: a
+    /// program reads a struct in the cartridge, or through a null pointer.
     fn far(&self, a: u32, n: usize) -> *const u8;
     /// The same to write, which may be for nothing.
     fn far_mut(&mut self, a: u32, n: usize) -> *mut u8;
@@ -67,12 +67,12 @@ pub struct Ram(pub [u8; RAM]);
 
 /// Where `a` is in [`Console::ram`], if all of a `T` can be there.
 fn in_ram<T>(a: u32) -> Option<usize> {
-    let o = match a >> 24 {
-        2 => a as usize % EWRAM,
-        3 => EWRAM + a as usize % (RAM - EWRAM),
+    let (o, end) = match a >> 24 {
+        2 => (a as usize % EWRAM, EWRAM),
+        3 => (EWRAM + a as usize % (RAM - EWRAM), RAM),
         _ => return None,
     };
-    (o + size_of::<T>() <= RAM && (a as usize).is_multiple_of(align_of::<T>())).then_some(o)
+    (o + size_of::<T>() <= end && (a as usize).is_multiple_of(align_of::<T>())).then_some(o)
 }
 
 /// The address of a `T`.

@@ -54,7 +54,7 @@
 //!
 //! `bridge` writes the crate of those that `forms` took, with what a lift of
 //! today's (`gbaa-lift --replace DIR/standins.toml`) needs to call them
-//! (`bridge.rs`; `just lift-new`).
+//! (`bridge.rs`; `scripts/lift`).
 //!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
@@ -421,6 +421,9 @@ fn forms(g: &Game, ks: &[u32], a: &Args, to: &Path) -> Result<(), String> {
     let unseen: Vec<String> = unseen.collect();
     for (why, n) in lifter::forms::counts(unseen.iter()) {
         println!("{n:6} {why}");
+    }
+    if !unseen.iter().any(|u| u.contains(lifter::forms::ENDLESS)) {
+        println!("       no loop on what only time changes of the kind looked for");
     }
     println!(
         "{} of {} functions in the new form, {stay} in today's",
