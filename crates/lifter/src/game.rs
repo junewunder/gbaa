@@ -132,10 +132,36 @@ impl Out {
     }
 }
 
+/// Whether register `n` of r0-r3 (or r12, as 4) comes back as it was, by
+/// every way there is.
+fn kept(s: &Summary, n: usize) -> bool {
+    let e = s.exit[n];
+    s.returns && !s.stopped && e.entry && !e.def && !e.clob
+}
+
+/// The register a function gives its result in: r0, but where code written by
+/// hand leaves that alone, and one caller or more reads another.
+fn result(s: &Summary) -> usize {
+    let read = |&n: &usize| {
+        let e = s.exit[n];
+        e.def && !e.clob && s.read_after >> n & 1 != 0 && s.read_by.contains_key(&(n as u8))
+    };
+    let other = (2..4).rev().find(read);
+    other.filter(|_| kept(s, 0)).unwrap_or(0)
+}
+
+/// Whether someone reads a function's result.
+fn read(s: &Summary) -> bool {
+    result(s) > 0 || s.results & 1 != 0
+}
+
 /// How many words a function can give back, by its code: those it leaves in
 /// r0 and, if somebody reads it, r1.
 fn leaves(s: &Summary, out: Out) -> u8 {
     let read = s.results as u8 & 1;
+    if result(s) > 0 {
+        return 1;
+    }
     if s.lr_left & 1 != 0 || out == Out::OverR0 {
         0
     } else if s.results & s.defines() & 2 != 0 && (read != 0 || s.read_by.contains_key(&1)) {
@@ -451,11 +477,12 @@ impl Game {
         }
     }
 
-    /// The argument registers `k` makes something of. One that gives back r0
-    /// where a path left it alone gives back its argument.
+    /// The argument registers `k` makes something of. One that gives back a
+    /// register where a path left it alone gives back its argument.
     fn reads(&self, k: u32, s: &Summary) -> u8 {
-        let as_it_came = s.exit[0].entry && s.exit[0].def && self.gives(k, s) > 0;
-        s.params & 15 | as_it_came as u8
+        let r = result(s);
+        let as_it_came = s.exit[r].entry && s.exit[r].def && self.gives(k, s) > 0;
+        s.params & 15 | (as_it_came as u8) << r
     }
 
     /// How many words `k` gives back, where nobody says.
@@ -468,10 +495,25 @@ impl Game {
         n
     }
 
+    /// The register `k` gives its result in, if it gives one.
+    pub fn result(&self, k: u32) -> usize {
+        self.sums.get(k).map_or(0, result)
+    }
+
+    /// The registers of r0-r3 and r12 that are as they were after a call of
+    /// `k`. Only code written by hand knows of them ([`Fun::by_hand`]).
+    pub fn kept(&self, k: u32) -> Vec<usize> {
+        let Some(s) = self.sums.get(k) else {
+            return vec![];
+        };
+        let all = [0, 1, 2, 3, 12].into_iter().enumerate();
+        all.filter(|x| kept(s, x.0)).map(|x| x.1).collect()
+    }
+
     /// Whether everything that calls `k` calls it by name, and reads no
     /// result.
     pub fn unread(&self, k: u32) -> bool {
-        let read = self.sums.get(k).is_none_or(|s| s.results & 1 != 0);
+        let read = self.sums.get(k).is_none_or(read);
         // The console starts the game at its first word, and reads nothing.
         let start = k == 0x0800_0000;
         start || !read && self.called.contains(&k) && !self.held.contains(&k)
@@ -481,13 +523,13 @@ impl Game {
     /// only what was there for another use.
     fn no_scratch(&mut self) {
         let shown = |k: u32| {
-            let read = self.sums.get(k).is_none_or(|s| s.results & 1 != 0);
+            let read = self.sums.get(k).is_none_or(read);
             read || Out::of(&self.blocks[&k]) == Out::PastR0
         };
         let none: Vec<u32> = (self.sigs.par_iter())
             .filter(|(k, s)| s.ret == 1 && !s.given && !shown(**k))
             .filter(|(k, _)| !self.facts.settled(&Spot::Returns(**k & !1)))
-            .filter(|(k, _)| crate::build::build(self, **k).is_ok_and(|f| scratch(&f)))
+            .filter(|(k, _)| crate::build::build(self, **k, false).is_ok_and(|f| scratch(&f)))
             .map(|(k, _)| *k)
             .collect();
         for k in none {
@@ -529,7 +571,7 @@ impl Game {
                 let (a, b) = (r.word() >> (r.word() % 32), r.word() >> (r.word() % 32));
                 let a = if n % 3 == 0 { a.wrapping_neg() } else { a };
                 let b = if n % 5 == 0 { b.wrapping_neg() } else { b }.max(1);
-                let got = crate::arm::callee(&mut mem, k, &[a, b], &mut 400_000);
+                let got = crate::arm::callee(&mut mem, k, &[a, b], 0, &mut 400_000);
                 mem.reset();
                 got.ok().map(|x| x.0) == crate::simp::eval_bin(o, a, b)
             })
@@ -550,7 +592,7 @@ impl Game {
     fn stack_params(&mut self) {
         let found: Vec<(u32, usize)> = (self.blocks.par_iter())
             .filter_map(|(&k, _)| {
-                let f = crate::build::build(self, k).ok()?;
+                let f = crate::build::build(self, k, false).ok()?;
                 let n = crate::frame::incoming(&f);
                 (n > 0).then_some((k, n))
             })

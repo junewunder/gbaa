@@ -517,14 +517,26 @@ impl Checker<'_> {
             if let Some(e) = t.events.get_mut(n) {
                 e.arm = call.arm;
             }
+            let kept = match self.f.by_hand {
+                true => self.w.kept(to),
+                false => vec![],
+            };
             for k in [1, 2, 3, 12] {
-                cpu.r[k] = i.unset(&mut r);
+                let junk = i.unset(&mut r);
+                if !kept.contains(&k) {
+                    cpu.r[k] = junk;
+                }
             }
             // What the code of a callee leaves in r0 is there to read, though
             // we say it gives nothing; if it leaves nothing, that is junk.
             // Through a pointer, one word is what the levels take.
             let gives = self.callee(to).map_or(1, |c| c.ret);
-            cpu.r[0] = if gives > 0 { x } else { i.unset(&mut r) };
+            match self.w.result(to) {
+                n if gives > 0 && n > 0 => cpu.r[n] = x,
+                _ if gives > 0 => cpu.r[0] = x,
+                _ if kept.contains(&0) => {}
+                _ => cpu.r[0] = i.unset(&mut r),
+            }
             if gives == 2 {
                 cpu.r[1] = y;
             }
@@ -565,7 +577,7 @@ impl Checker<'_> {
         let lost = call.arm.lost.iter();
         mem.shut = lost.map(|o| SP.wrapping_add_signed(*o)).collect();
         let args = c.fit(&call.args);
-        let r = mem.aside(|mem| callee(mem, call.to, &args, &mut 120_000));
+        let r = mem.aside(|mem| callee(mem, call.to, &args, 0, &mut 120_000));
         mem.shut.clear();
         let touched = std::mem::take(&mut mem.touched);
         mem.back(from);
@@ -584,7 +596,9 @@ impl Checker<'_> {
         let loads = mem.loads.take();
         let from = mem.undo.len();
         let mut run = |args: &[u32]| {
-            let r = mem.aside(|mem| callee(mem, to, args, &mut 5_000)).ok();
+            let r = mem
+                .aside(|mem| callee(mem, to, args, self.w.result(to), &mut 5_000))
+                .ok();
             let wrote = mem.written(from, |a| !(STACK.0..LOW).contains(&a));
             mem.back(from);
             r.map(|(x, y)| ([x, y][..c.ret as usize].to_vec(), wrote))
@@ -620,7 +634,12 @@ impl Checker<'_> {
         if cpu.r[13] != SP {
             return Err(Bad::Other("the code moves sp"));
         }
-        Ok(self.end(mem, t, true, cpu.r[..self.ret as usize].to_vec()))
+        Ok(self.end(
+            mem,
+            t,
+            true,
+            cpu.r[self.w.result(self.f.key)..][..self.ret as usize].to_vec(),
+        ))
     }
 }
 
@@ -646,7 +665,14 @@ fn unset(a: &mut [Reg], b: &[Reg]) -> bool {
 
 /// Runs function `to` for real, for at most `steps`, which it takes from, its stack at a place of its own, the same
 /// for both sides.
-pub fn callee(mem: &mut Mem, to: u32, args: &[u32], steps: &mut usize) -> Result<(u32, u32), Bad> {
+/// Gives what register `result` has, and r1.
+pub fn callee(
+    mem: &mut Mem,
+    to: u32,
+    args: &[u32],
+    result: usize,
+    steps: &mut usize,
+) -> Result<(u32, u32), Bad> {
     let mut cpu = Cpu {
         cpsr: 0x1f | (to & 1) << 5,
         ..Cpu::default()
@@ -684,7 +710,7 @@ pub fn callee(mem: &mut Mem, to: u32, args: &[u32], steps: &mut usize) -> Result
         }
         cpu.step(mem);
         if cpu.pc == SENTINEL {
-            return Ok((cpu.r[0], cpu.r[1]));
+            return Ok((cpu.r[result], cpu.r[1]));
         }
     }
     Err(Bad::Steps)

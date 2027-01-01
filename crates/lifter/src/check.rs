@@ -410,7 +410,7 @@ impl<'a> Checker<'a> {
             .filter_map(|k| Some((k, Callee::of(w, k, trust, from)?)))
             .collect();
         // What was converted could be built.
-        let raw = crate::build::build(w, f.key).unwrap_or_else(|_| f.clone());
+        let raw = crate::build::build(w, f.key, f.by_hand).unwrap_or_else(|_| f.clone());
         let unset = crate::frame::unset(f);
         let short = (f.ops.iter().enumerate()).filter_map(|(v, o)| {
             let Op::Call(To::Fn(k), a) = o else {
@@ -665,7 +665,7 @@ impl<'a> Checker<'a> {
             let args = self
                 .callee(to)
                 .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(args));
-            let r = crate::arm::callee(mem, to, &args, &mut t.steps);
+            let r = crate::arm::callee(mem, to, &args, self.w.result(to), &mut t.steps);
             if std::mem::take(&mut mem.touched) {
                 return Err(Bad::Other("a real callee goes past a local"));
             }

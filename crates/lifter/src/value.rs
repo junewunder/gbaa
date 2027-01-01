@@ -274,6 +274,9 @@ pub struct Fun {
     /// Given sizes of stack objects (by offset) that leave words out, and
     /// what the code shows instead.
     pub small: Vec<(i32, u32, u32)>,
+    /// It counts on registers that C takes to be gone after a call: only
+    /// code written by hand does.
+    pub by_hand: bool,
     /// Facts used that the code alone doesn't prove.
     pub assumed: BTreeSet<&'static str>,
 }
@@ -463,7 +466,8 @@ impl Fun {
         }
     }
 
-    /// Joins that only ever have what nothing set, round a loop or not.
+    /// Joins that only ever have what nothing set, round a loop or not: they
+    /// are the first of it.
     fn nothings(&mut self) -> bool {
         let undef = |v: V| matches!(self.ops[v], Op::Undef(_));
         let joins = self.live_blocks().flat_map(|b| &self.blocks[b].phis);
@@ -479,8 +483,24 @@ impl Fun {
                 break;
             }
         }
-        for &v in &all {
-            self.ops[v] = Op::Undef("nothing on any path");
+        let first = |v: V| {
+            let (mut todo, mut seen) = (vec![v], BTreeSet::new());
+            while let Some(x) = todo.pop() {
+                match &self.ops[x] {
+                    Op::Undef(_) => return Some(x),
+                    Op::Phi(a) if seen.insert(x) => todo.extend(a.iter().rev().map(|x| x.1)),
+                    _ => {}
+                }
+            }
+            None
+        };
+        let of: Vec<(V, Option<V>)> = all.iter().map(|&v| (v, first(v))).collect();
+        for (v, u) in of {
+            let why = u.map(|u| self.ops[u].clone());
+            self.ops[v] = why.unwrap_or(Op::Undef("nothing on any path"));
+            if let Some(&at) = u.and_then(|u| self.at.get(&u)) {
+                self.at.insert(v, at);
+            }
         }
         for b in &mut self.blocks {
             b.phis.retain(|p| !all.contains(p));

@@ -487,16 +487,41 @@ fn a_run_starts_from_the_same_memory_whatever_ran_before() {
     assert_eq!(read(&mut m), first);
 }
 
+/// Code written by hand may give its result in another register than r0, and
+/// count on those that what it calls leaves alone.
+#[test]
+fn what_is_called_by_hand_gives_and_keeps_other_registers() {
+    // mov r12, lr; bl g; strb r3, [r1, #4]; cmp r3, #0; beq e;
+    // strb r3, [r0]; e: bx r12
+    let f = |g: usize| {
+        let mut f = vec![H(0x46f4), Bl(g)];
+        f.extend(code(&[0x710b, 0x2b00, 0xd000, 0x7003, 0x4760]));
+        f
+    };
+    // ldrb r3, [r1, #1]; bx lr
+    let gives = code(&[0x784b, 0x4770]);
+    // The same, but for r1 = 0.
+    let spoils = code(&[0x784b, 0x2100, 0x4770]);
+    let (g, k) = cartridge(&[main(), f(3), f(4), gives, spoils]);
+    assert!(matches!(said(&g, k[1]), Said::Agrees(_)));
+    assert!(matches!(said(&g, k[3]), Said::Agrees(_)));
+    assert_eq!((g.sigs[&k[3]].ret, g.result(k[3])), (1, 3));
+    let p = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    assert!(p.contains(&format!("f_{:08x}(a0, a1", k[3] & !1)), "{p}");
+    assert!(matches!(said(&g, k[2]), Said::NotConverted(_)));
+}
+
 /// Where a value is missing, what the function does with its arguments may
 /// be too, so it says nothing of them.
 #[test]
 fn a_function_that_misses_a_value_says_nothing_of_itself() {
-    // push {r4, lr}; r4 = r0; bl g; str r1, [r4]; pop {r4}; pop {r0}; bx r0
+    // push {r4, lr}; r4 = r0; bl g; str r2, [r4]; pop {r4}; pop {r0}; bx r0
     let mut f = code(&[0xb510, 0x1c04]);
     f.push(Bl(2));
-    f.extend(code(&[0x6021, 0xbc10, 0xbc01, 0x4700]));
-    // g: r2 = 0x03000000; str r2, [r2]; bx lr
-    let (g, k) = cartridge(&[main(), f, code(&[0x2203, 0x0612, 0x6012, 0x4770])]);
+    f.extend(code(&[0x6022, 0xbc10, 0xbc01, 0x4700]));
+    // g: r0 = 0x03000000; str r0, [r0]; r2 = 3; bx lr
+    let g = code(&[0x2003, 0x0600, 0x6000, 0x2203, 0x4770]);
+    let (g, k) = cartridge(&[main(), f, g]);
     let s = said(&g, k[1]);
     assert!(matches!(s, Said::NotConverted(_)), "{s:?}");
     let (ours, code) = (&g.sigs[&k[1]], &g.code[&k[1]]);
