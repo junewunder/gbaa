@@ -1849,6 +1849,47 @@ fn a_load_moved_is_told_from_the_tree() {
     assert!(!v.sure);
 }
 
+/// A tree that loads more at once than the code does rests on that being
+/// memory, and is run on no other: what it is given by a callee that says
+/// otherwise is left out, and counted.
+#[test]
+fn a_wider_load_is_told_from_the_tree() {
+    // f: push {lr}; bl h; ldrb r1, [r0]; r3 = 0x03000000; strb r1, [r3];
+    // pop {r0}; bx r0
+    let mut f = vec![H(0xb500), Bl(2)];
+    f.extend(code(&[0x7801, 0x2303, 0x061b, 0x7019, 0xbc01, 0x4700]));
+    // h: r0 = 0x0d000000; bx lr
+    let h = code(&[0x200d, 0x0600, 0x4770]);
+    let (g, k) = cartridge(&[main(), f, h]);
+    let l = crate::lift::lift(&g, k[1]).unwrap();
+    assert!(!l.tree.moved.any());
+    fn read(x: &mut X) -> Option<&mut Place> {
+        match &mut x.k {
+            K::Read(p) => Some(p),
+            K::Cast(a) => read(a),
+            _ => None,
+        }
+    }
+    let mut p = l.tree.clone();
+    let mut all = p.body.iter_mut().filter_map(|s| match s {
+        S::Let(_, x) | S::Store(_, x) => read(x),
+        _ => None,
+    });
+    all.next().unwrap().ty = Ty::U16;
+    p.moved = crate::order::Order::of(&g, l.values).moved(&p);
+    let m = &p.moved;
+    assert!(m.loads && !m.calls && !m.past, "{m:?}");
+    let mut base = Mem::new(g.rom);
+    let side: Side = &mut |c, m, i| c.tree(m, i, &p);
+    let v = check_tree(&g, (l.values, &p), &mut base, 24, 1, side);
+    assert_eq!(v.wrong, None);
+    assert_eq!(v.trusts, ["no pointer it loads through is to a device"]);
+    assert!(
+        v.skips.keys().any(|s| s.contains("a pointer to a device")),
+        "{v:?}"
+    );
+}
+
 /// Code that stops at what is no instruction shows nothing but the calls it
 /// makes before.
 #[test]

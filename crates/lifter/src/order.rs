@@ -10,6 +10,7 @@ use crate::facts::Spot;
 use crate::game::Game;
 use crate::tree::{Callee, K, Maker, Place, Prog, Root, S, Step, Var, X};
 use crate::value::{Fun, Op, Rel, Term, To, V};
+use codegen::types::Ty;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The start and the end of the function.
@@ -65,7 +66,7 @@ pub struct Moved {
     pub calls: bool,
     /// Loads past a call, which may change what is there.
     pub past: bool,
-    /// Loads through some pointer.
+    /// Loads through some pointer, or as much at once from there.
     pub loads: bool,
     /// Or those, if not all of these are in memory as is said.
     pub unless: BTreeSet<Spot>,
@@ -81,10 +82,13 @@ struct Pass {
     loads: Pairs,
     /// What may be done twice in one round of the loops it is in.
     twice: BTreeSet<V>,
+    /// What each load is of, in a tree.
+    of: Vec<(V, Ty)>,
 }
 
 /// That of a function's code.
 pub struct Order<'a> {
+    w: &'a Game,
     f: &'a Fun,
     /// The loads that a device may see.
     pub asked: BTreeSet<V>,
@@ -94,7 +98,7 @@ pub struct Order<'a> {
 }
 
 impl<'a> Order<'a> {
-    pub fn of(w: &Game, f: &'a Fun) -> Order<'a> {
+    pub fn of(w: &'a Game, f: &'a Fun) -> Order<'a> {
         let maybe = crate::simp::maybe_bits(f, &|f, v| w.narrow(f, v));
         let m = Maker::new(w, f, maybe);
         let (mut asked, mut unless) = (BTreeSet::new(), BTreeMap::new());
@@ -107,6 +111,7 @@ impl<'a> Order<'a> {
         }
         Order {
             code: Pass::code(f, &asked),
+            w,
             f,
             asked,
             unless,
@@ -166,9 +171,15 @@ impl<'a> Order<'a> {
             past,
             ..Moved::default()
         };
-        m.loads = !m.calls && !other(&self.asked).0.is_empty();
+        let wide = Pass::tree(p, &none, false).of.into_iter();
+        let wide: BTreeSet<V> = wide
+            .filter(|(e, t)| self.other_size(*e, t))
+            .map(|x| x.0)
+            .collect();
+        m.loads = !m.calls && (!other(&self.asked).0.is_empty() || !wide.is_disjoint(&self.asked));
         if !m.calls && !m.loads {
-            let pairs = other(&all).0;
+            let mut pairs = other(&all).0;
+            pairs.extend(wide.iter().filter(|e| all.contains(e)).map(|&e| (e, e)));
             let of = pairs.iter().flat_map(|p| [p.0, p.1]);
             m.unless = of
                 .filter_map(|v| self.unless.get(&v))
@@ -180,6 +191,13 @@ impl<'a> Order<'a> {
             }
         }
         m
+    }
+}
+
+impl Order<'_> {
+    /// Whether a `t` is more or less at once than the load `e` is of.
+    fn other_size(&self, e: V, t: &Ty) -> bool {
+        matches!(self.f.ops[e], Op::Load(w, _) if w.bytes() != self.w.size(t))
     }
 }
 
@@ -537,6 +555,9 @@ impl Tree<'_> {
     }
 
     fn load(&mut self, p: &Place, last: Last) -> Last {
+        if let Some(e) = p.load.of {
+            self.order.of.push((e, p.ty.clone()));
+        }
         match p.load.of {
             Some(e) if self.asked.contains(&e) => self.then(last, e, Kind::Ask),
             Some(e) => self.then(last, e, Kind::Load),

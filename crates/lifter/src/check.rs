@@ -1146,6 +1146,24 @@ impl Checker<'_> {
         self.more(r)
     }
 
+    /// Whether only one of these runs loads from some place of a device, and
+    /// from none that the code names itself: a pointer it was given is to
+    /// one.
+    fn strays(&self, arm: &Ran, ours: &Ran) -> bool {
+        let loads = |r: &Ran| -> BTreeSet<u32> {
+            let events = r.0.events.iter().map(|e| &e.regs);
+            let all = events.chain(r.1.iter().map(|e| &e.regs)).flatten();
+            let all = all.filter(|r| r.touch.put.is_none());
+            all.map(|r| r.touch.at).collect()
+        };
+        let named = |at: &u32| {
+            let near = |o: &Op| matches!(o, Op::Const(c) if c >> 10 == at >> 10);
+            self.f.ops.iter().any(near)
+        };
+        let (a, b) = (loads(arm), loads(ours));
+        a.symmetric_difference(&b).any(|at| !named(at))
+    }
+
     /// Whether a run of the ARM code gives bits that we say it doesn't.
     fn more(&self, r: &Ran) -> Option<String> {
         let bits = *self.w.bits.get(&self.f.key)?;
@@ -1369,6 +1387,7 @@ fn shows((t, end): &Ran) -> impl Iterator<Item = u32> + '_ {
 fn off_later(c: &Checker, base: &mut Mem, i: &Input, arm: &Ran) -> Option<u32> {
     let on = Input {
         until: arm.0.events.len().checked_sub(1)?,
+        calls: crate::inputs::CALLS,
         ..i.clone()
     };
     let later = c.arm(base, &on, None);
@@ -1390,12 +1409,6 @@ fn meet(
 ) -> Tried {
     let ours = side(c, base, i);
     base.reset();
-    if let (Err(Bad::Misaligned(_)), None) = (&ours, &arm.1)
-        && let Some(at) = off_later(c, base, i, arm)
-    {
-        *v.off.entry(at).or_default() += 1;
-        return Tried::Spent;
-    }
     let wrong = match &ours {
         Ok(o) => c.differ(arm, o, false),
         Err(Bad::Misaligned(a)) => Some(format!("refers to {a:#x}, off its alignment")),
@@ -1409,9 +1422,28 @@ fn meet(
     if base.spent() {
         return Tried::Spent;
     }
-    if let (Some(_), Some(at), false) = (&wrong, arm.0.off.first(), arm.0.own) {
+    if wrong.is_some()
+        && c.make.memory
+        && let Ok(o) = &ours
+        && c.strays(arm, o)
+    {
+        let why = "it is given a pointer to a device, where one to memory is taken for it";
+        *v.skips.entry(why.into()).or_default() += 1;
+        return Tried::Spent;
+    }
+    let mut off = || {
+        let at = arm.0.off.first().copied();
+        at.or_else(|| match arm.1 {
+            Some(_) => None,
+            None => off_later(c, base, i, arm),
+        })
+    };
+    if wrong.is_some()
+        && !arm.0.own
+        && let Some(at) = off()
+    {
         // Whether the function or what it was given is at fault isn't known.
-        *v.off.entry(*at).or_default() += 1;
+        *v.off.entry(at).or_default() += 1;
         return Tried::Spent;
     }
     if let Some(d) = wrong {
