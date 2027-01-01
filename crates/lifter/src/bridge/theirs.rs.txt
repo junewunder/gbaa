@@ -33,7 +33,7 @@ fn gbaa_in_one(a: *const u8, b: *const u8, bytes: usize) -> bool {
     let all = |m: Range<usize>| [a, b].iter().all(|p| m.contains(&p.addr()) && p.addr() + bytes <= m.end);
     let ram = HERE.get();
     let rom = ROM.as_ptr().addr();
-    all(ram..ram + RAM) || all(rom..rom + ROM.len())
+    all(ram..ram + EWRAM) || all(ram + EWRAM..ram + RAM) || all(rom..rom + ROM.len())
 }
 
 const RAM: usize = 0x4_8000;
@@ -50,38 +50,62 @@ fn gbaa_rom() -> &'static [u8] {
     ROM
 }
 
-/// Somewhere to read `x` over and over, and to write what is lost.
+/// Somewhere to read `x` over and over, and to write what is lost: as much as
+/// there is at once, all of a struct for one field.
 fn nowhere(x: u32, n: usize) -> *mut u8 {
     thread_local! {
-        static AT: UnsafeCell<[u32; 0x400]> = const { UnsafeCell::new([0; 0x400]) };
+        static AT: UnsafeCell<Vec<u32>> = const { UnsafeCell::new(Vec::new()) };
     }
     AT.with(|a| {
         // SAFETY: a printed expression is done with one before the next.
         let all = unsafe { &mut *a.get() };
-        all[..n.div_ceil(4)].fill(x);
+        all.clear();
+        all.resize(n.div_ceil(4), x);
         all.as_mut_ptr().cast()
     })
+}
+
+/// Whether one of these is a pin of the cartridge's: its clock.
+fn has_pins(o: usize, n: usize) -> bool {
+    o < runtime::gpio::CONTROL as usize + 2 && o + n > runtime::gpio::DATA as usize
 }
 
 #[unsafe(no_mangle)]
 fn gbaa_far(g: &New, a: u32, n: usize) -> *const u8 {
     let o = (a & 0x1FF_FFFF) as usize;
     match a >> 24 {
-        8..=0xD if o + n <= ROM.len() => ROM[o..].as_ptr(),
+        8..=0xD if o + n <= ROM.len() && !has_pins(o, n) => ROM[o..].as_ptr(),
         // A null pointer's: the BIOS, which reads as its last opcode.
-        0 if a < 0x4000 => {
+        0 if a as usize + n <= 0x4000 => {
             // SAFETY: as in `theirs`, and only looked at.
             let latch = unsafe { (*g.host.cast::<Game>()).bios_latch };
             nowhere(latch.rotate_right(8 * (a & 3)), n)
         }
-        _ => panic!("{n} bytes at {a:#010x}, where the program has no such thing"),
+        // Past the end of a memory the next begins, or the same again.
+        _ => {
+            let to = nowhere(0, n);
+            for i in 0..n {
+                let at = a.wrapping_add(i as u32);
+                // A device's register does something when it is read.
+                if !matches!(at, 0..0x4000 | 0x200_0000..0x400_0000 | 0x500_0000..0xE00_0000) {
+                    panic!("{n} bytes at {a:#010x}: at {at:#010x} the program has no memory to read at once");
+                }
+                // SAFETY: as in `theirs`. There is room for `n`.
+                unsafe { *to.add(i) = ld8(&mut *g.host.cast::<Game>(), at) as u8 };
+            }
+            to
+        }
     }
 }
 
 #[unsafe(no_mangle)]
 fn gbaa_far_mut(g: &mut New, a: u32, n: usize) -> *mut u8 {
+    // What neither the BIOS nor the cartridge takes is lost, but for its pins.
+    let o = (a & 0x1FF_FFFF) as usize;
+    if !(a < 0x4000 || matches!(a >> 24, 8..=0xD) && !has_pins(o, n)) {
+        panic!("{n} bytes at {a:#010x}, to write at once: not all of them are in work RAM");
+    }
     let was = gbaa_far(g, a, n);
-    // Neither takes a store.
     // SAFETY: both have `n` bytes.
     let was = unsafe { std::slice::from_raw_parts(was, n) }.to_vec();
     let to = nowhere(0, n);

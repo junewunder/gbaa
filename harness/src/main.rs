@@ -670,8 +670,7 @@ fn show_lifted_function(checkout: &Checkout<'_>, arguments: &Value) -> Result<St
     let name = text_argument(arguments, "name", "lifted_function")?;
     let lift = arguments["lift"].as_str().unwrap_or("out/lift-emerald");
     refuse_held_out(lift)?;
-    let lift_src = in_tree(checkout.root, lift)?.join("src");
-    let lifted = lifted_function(&read_sources(&lift_src, "rs")?, name).ok_or_else(|| {
+    let lifted = lifted_function(&lift_sources(checkout, lift)?, name).ok_or_else(|| {
         format!(
             "{lift} has no `pub fn {name}(`: lift Emerald first (the job `lift emerald`), or check the name against pret's"
         )
@@ -747,6 +746,19 @@ fn sources_under(
         .collect())
 }
 
+/// A lift's source. The new lifter's functions come first: the others' have a
+/// stand-in of the same name for each (`scripts/lift`).
+fn lift_sources(checkout: &Checkout<'_>, lift: &str) -> Result<Vec<(String, String)>, String> {
+    let dir = in_tree(checkout.root, lift)?;
+    let new = dir.join("game/src/code");
+    let mut all = match new.is_dir() {
+        true => sources_under(checkout, &new, "rs")?,
+        false => Vec::new(),
+    };
+    all.extend(sources_under(checkout, &dir.join("src"), "rs")?);
+    Ok(all)
+}
+
 fn lift_grep(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
     let pattern = text_argument(arguments, "pattern", "lift_grep")?;
     if pattern.is_empty() {
@@ -755,8 +767,7 @@ fn lift_grep(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, Strin
     let lift = arguments["lift"].as_str().unwrap_or("out/lift-emerald");
     refuse_held_out(lift)?;
     let max = arguments["max"].as_u64().unwrap_or(100) as usize;
-    let src = in_tree(checkout.root, lift)?.join("src");
-    let sources = sources_under(checkout, &src, "rs").map_err(|why| {
+    let sources = lift_sources(checkout, lift).map_err(|why| {
         format!("{why}: lift Emerald first (the job `lift emerald`), or name a lift that is there")
     })?;
     Ok(lookup::grep(&sources, pattern, max))

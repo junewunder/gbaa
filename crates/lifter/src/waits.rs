@@ -51,15 +51,22 @@ fn wait(f: &Fun, e: V) -> Option<(Wait, u32)> {
     }
 }
 
-/// The loops that nothing in them ends and that have no wait: only time
-/// could, or an interrupt, and none passes. Each by where it starts. What
-/// is in memory a function that the loop calls may change, for all that is
-/// known here: such a loop isn't one of these. The remedy is the game's list, which every build
-/// reads, and not a wait in this print alone.
+/// The loops that nothing in them ends and that have no wait, or have it on
+/// one way round and not on another: only time could, or an interrupt, and
+/// none passes. Each by where it starts.
+///
+/// It is a search for such loops, no proof that there is none. What is in
+/// memory a function that the loop calls may change, for all that is known
+/// here: such a loop isn't told of. A store through a pointer that has
+/// nothing to do with what is looked at is taken not to change that. The
+/// remedy is the game's list, which every build reads, and not a wait in
+/// this print alone.
 pub fn endless(f: &Fun) -> Vec<u32> {
     let mut found = vec![];
-    let mut work = vec![f.live_blocks().collect::<BTreeSet<B>>()];
-    while let Some(within) = work.pop() {
+    // Blocks to look in, and the loop whose waits were taken out of them.
+    type Of = (BTreeSet<B>, Option<(B, BTreeSet<B>)>);
+    let mut work: Vec<Of> = vec![(f.live_blocks().collect(), None)];
+    while let Some((within, past)) = work.pop() {
         for l in rounds(f, &within) {
             let head = l.iter().copied().min_by_key(|&b| {
                 let outside = |p: &B| within.contains(p) && !l.contains(p);
@@ -67,11 +74,20 @@ pub fn endless(f: &Fun) -> Vec<u32> {
                 (!(b == 0 || from.copied().any(|p| outside(&p))), b)
             });
             let head = head.expect("a loop has blocks");
-            if (Loop { f, l: &l }).is_endless() {
+            // What goes round past a wait is a loop of its own.
+            let waits = |b: &B| f.blocks[*b].effs.iter().any(|&e| wait(f, e).is_some());
+            if l.iter().any(waits) {
+                let rest = l.iter().copied().filter(|b| !waits(b)).collect();
+                work.push((rest, Some((head, l))));
+                continue;
+            }
+            let whole = past.as_ref().filter(|p| l.contains(&p.0)).map(|p| &p.1);
+            let whole = whole.unwrap_or(&l);
+            if (Loop { f, l: &l, whole }).is_endless() {
                 found.push(f.blocks[head].at);
             }
             // Those inside it.
-            work.push(l.into_iter().filter(|&b| b != head).collect());
+            work.push((l.into_iter().filter(|&b| b != head).collect(), None));
         }
     }
     found.sort_unstable();
@@ -117,18 +133,25 @@ fn rounds(f: &Fun, within: &BTreeSet<B>) -> Vec<BTreeSet<B>> {
     out
 }
 
+/// What an address comes from.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Root {
+    At(u32),
+    Stack,
+    From(V),
+}
+
 struct Loop<'a> {
     f: &'a Fun,
     l: &'a BTreeSet<B>,
+    /// The same with its other ways round, which have a wait.
+    whole: &'a BTreeSet<B>,
 }
 
 impl Loop<'_> {
     fn is_endless(&self) -> bool {
         let f = self.f;
         let effs = || self.l.iter().flat_map(|&b| &f.blocks[b].effs);
-        if effs().any(|&e| wait(f, e).is_some()) {
-            return false;
-        }
         let ways = || self.l.iter().map(|&b| &f.blocks[b].term);
         let phis = self.l.iter().flat_map(|&b| &f.blocks[b].phis);
         let own: BTreeSet<V> = effs().chain(phis).copied().collect();
@@ -138,13 +161,19 @@ impl Loop<'_> {
             o => o.uses().to_vec(),
         };
         // All that decides whether it goes on.
-        let out = ways().filter(|t| t.succs().iter().any(|s| !self.l.contains(s)));
-        let out: Vec<&Term> = out.collect();
+        let out = |l: &BTreeSet<B>| -> Vec<&Term> {
+            let goes = |t: &&Term| t.succs().iter().any(|s| !l.contains(s));
+            ways().filter(goes).collect()
+        };
         // With no way out, whom it calls has the others' turns come.
-        if out.is_empty() {
-            return !effs().any(|&e| matches!(f.ops[e], Op::Call(..)));
+        let closed = self.whole.iter().all(|&b| {
+            let to = f.blocks[b].term.succs();
+            to.iter().all(|s| self.whole.contains(s))
+        });
+        if closed && effs().any(|&e| matches!(f.ops[e], Op::Call(..))) {
+            return false;
         }
-        let mut work: Vec<V> = out.into_iter().flat_map(Term::uses).collect();
+        let mut work: Vec<V> = out(self.l).into_iter().flat_map(Term::uses).collect();
         let mut asked = BTreeSet::new();
         while let Some(v) = work.pop() {
             if asked.insert(v) {
@@ -157,6 +186,7 @@ impl Loop<'_> {
         }
         let may = |v: V| own.contains(&v) && effs().any(|&e| self.meets(e, v));
         // Worked out from what it was: a count, a pointer that goes along.
+        // What only gathers bits, or loses them, gets nowhere by itself.
         let counted = |v: V| {
             let (mut work, mut seen) = (from(v), BTreeSet::new());
             while let Some(u) = work.pop() {
@@ -164,7 +194,15 @@ impl Loop<'_> {
                     work.extend(from(u));
                 }
             }
-            !matches!(f.ops[v], Op::Phi(_) | Op::Copy(_)) && seen.contains(&v)
+            let stays = matches!(
+                f.ops[v],
+                Op::Phi(_)
+                    | Op::Copy(_)
+                    | Op::Sel(..)
+                    | Op::Bits { lo: 0, .. }
+                    | Op::Bin(Bin::Or | Bin::And, ..)
+            );
+            !stays && seen.contains(&v)
         };
         !asked.iter().any(|&v| may(v) || counted(v))
     }
@@ -185,10 +223,38 @@ impl Loop<'_> {
         if p == q {
             return over;
         }
-        let device = |base: Option<V>, c: i64| base.is_none() && c >> 24 == 4;
-        let stack = |base: Option<V>| base.is_some_and(|b| matches!(f.ops[b], Op::Sp(_)));
-        let fixed = |base: Option<V>| base.is_none();
-        !(f.io_load(e) || device(p, a) || stack(p) && fixed(q) || fixed(p) && stack(q))
+        let (Some(p), Some(q)) = (p, q) else {
+            return false;
+        };
+        !f.io_load(e) && !self.roots(p).is_disjoint(&self.roots(q))
+    }
+
+    /// What an address is worked out from. What is read again from one place
+    /// is the same each time, as far as is known here.
+    fn roots(&self, v: V) -> BTreeSet<Root> {
+        let f = self.f;
+        let (mut work, mut seen, mut out) = (vec![v], BTreeSet::new(), BTreeSet::new());
+        while let Some(v) = work.pop() {
+            if !seen.insert(v) {
+                continue;
+            }
+            match &f.ops[v] {
+                // A number that is no address tells nothing.
+                Op::Const(c) if *c >> 24 == 0 => {}
+                Op::Const(c) => {
+                    out.insert(Root::At(*c));
+                }
+                // The stack is one, wherever in it.
+                Op::Sp(_) => {
+                    out.insert(Root::Stack);
+                }
+                Op::Param(_) | Op::Entry(_) | Op::Call(..) => {
+                    out.insert(Root::From(v));
+                }
+                o => work.extend(o.uses()),
+            }
+        }
+        out
     }
 
     /// An address as a start, if it isn't a number, and how far from it.

@@ -137,6 +137,8 @@ pub fn changes(game: &str, base: &Counts, head: &Counts) -> String {
                 sign(*after, *before),
                 after.abs_diff(*before)
             ));
+        } else if !head.kinds.contains_key(kind) {
+            line.push_str(&format!(", {kind} not counted any more"));
         }
     }
     line

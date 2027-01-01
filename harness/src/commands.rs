@@ -357,8 +357,9 @@ pub fn lift_name(rom: &Path, flags: &[OsString]) -> String {
 
 /// The lift's own files: holes, helpers and protos, the repo's
 /// (`holes/<name>.toml`) before the private one (`mods/<name>/holes.toml`),
-/// and a commercial game's bars (`mods/<name>/bars.toml`) unless FLAGS give
-/// `--bars`.
+/// the list of its functions in the new lifter's form (`mods/<name>/forms.txt`:
+/// it turns all of a game's builds to them, `scripts/lift`) and a commercial
+/// game's bars (`mods/<name>/bars.toml`), each unless FLAGS give it.
 pub fn lift_files(root: &Path, name: &str, flags: &[OsString]) -> Vec<OsString> {
     let mut words = Vec::new();
     for (flag, kind) in [
@@ -375,6 +376,11 @@ pub fn lift_files(root: &Path, name: &str, flags: &[OsString]) -> Vec<OsString> 
             words.push(os(flag));
             words.push(OsString::from(found));
         }
+    }
+    let forms = format!("mods/{name}/forms.txt");
+    if root.join(&forms).is_file() && !flags.iter().any(|flag| flag == "--forms") {
+        words.push(os("--forms"));
+        words.push(OsString::from(forms));
     }
     let bars = format!("mods/{name}/bars.toml");
     if root.join(&bars).is_file() && !flags.iter().any(|flag| flag == "--bars") {
@@ -896,6 +902,7 @@ mod tests {
             "holes/g.toml",
             "mods/g/holes.toml",
             "mods/g/protos.toml",
+            "mods/g/forms.txt",
             "mods/g/bars.toml",
         ] {
             let path = root.join(path);
@@ -915,12 +922,14 @@ mod tests {
                 "holes/g.toml",
                 "--protos",
                 "mods/g/protos.toml",
+                "--forms",
+                "mods/g/forms.txt",
                 "--bars",
                 "mods/g/bars.toml"
             ]
         );
         assert_eq!(
-            found(&[os("--bars"), os("x.toml")]),
+            found(&[os("--bars"), os("x.toml"), os("--forms"), os("x.txt")]),
             ["--holes", "holes/g.toml", "--protos", "mods/g/protos.toml"]
         );
         std::fs::remove_dir_all(&root).unwrap();

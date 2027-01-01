@@ -115,6 +115,9 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
     }
 }
 
+/// How a loop of [`waits::endless`] is told of.
+pub const ENDLESS: &str = "on what only time changes, with no wait";
+
 /// A function and which of its parameters.
 type Param = (u32, usize);
 
@@ -315,8 +318,7 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
         (void, "a caller reads r0 of one said to return nothing"),
     ];
     let endless = g.values[&k].as_ref().map_or(vec![], waits::endless);
-    let endless = (endless.iter())
-        .map(|at| format!("loops at {at:#010x} on what only time changes, with no wait"));
+    let endless = (endless.iter()).map(|at| format!("loops at {at:#010x} {ENDLESS}"));
     Form {
         k,
         stays: None,
