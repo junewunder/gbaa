@@ -24,13 +24,15 @@ pub fn bridge(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
     let mut entries = String::from(
         "//! Each function as the machine calls it: with r0 to r3, and the rest of its\n\
          //! arguments up from the stack's lowest address.\n\nuse crate::game::*;\n\n\
-         /// What r0 to r3 have where C says nothing of them: none that reads one\n\
-         /// gets what would do by chance.\n\
+         /// What r0 to r3 have after a function that changes them where C says\n\
+         /// nothing of them, and where nobody passes one: who reads it gets\n\
+         /// nothing that would do by chance.\n\
          pub const JUNK: [u32; 4] = [0xbad0_0bad, 0xbad1_1bad, 0xbad2_2bad, 0xbad3_3bad];\n",
     );
     let mut standins = String::new();
+    let changed = crate::left::changed(g);
     for (&k, calls) in &c.calls {
-        entries += &entry(g, k);
+        entries += &entry(g, k, changed[&k]);
         // Their table keeps what it is told of.
         let theirs: Vec<String> = (calls.iter().filter(|k| c.missing.contains_key(k)))
             .map(|k| format!("{k:#010x}"))
@@ -55,7 +57,8 @@ pub fn bridge(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
 }
 
 /// Not `f_`: they put a function's name for that wherever they see it.
-fn entry(g: &Game, k: u32) -> String {
+/// `changed`: the registers that aren't as they came after it, a bit each.
+fn entry(g: &Game, k: u32, changed: u32) -> String {
     let f = Face::of(g, k);
     let mut args: Vec<String> = (f.takes.iter().enumerate())
         .map(|(i, t)| match i {
@@ -68,12 +71,17 @@ fn entry(g: &Game, k: u32) -> String {
     }
     let call = format!("{}({})", func_name(g, k), args.join(", "));
     let call = call + if f.stops { "?" } else { "" };
+    let after = |r: usize| match changed >> r & 1 {
+        0 => format!("a[{r}]"),
+        _ => format!("JUNK[{r}]"),
+    };
     let (r, r0) = match &f.gives {
         Some(t) => (format!("let r = {call}"), word(t, "r")),
-        None => (call, "JUNK[0]".into()),
+        None => (call, after(0)),
     };
+    let (r1, r2, r3) = (after(1), after(2), after(3));
     format!(
         "\npub fn e_{k:08x}(a: [u32; 4], g: &mut Game) -> Result<[u32; 4], Exit> {{\n    \
-         {r};\n    Ok([{r0}, JUNK[1], JUNK[2], JUNK[3]])\n}}\n"
+         {r};\n    Ok([{r0}, {r1}, {r2}, {r3}])\n}}\n"
     )
 }

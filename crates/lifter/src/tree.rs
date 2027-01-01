@@ -390,8 +390,10 @@ impl<'a> Maker<'a> {
         }
     }
 
-    /// Drops what was worked out from the variables there were.
+    /// Drops what was worked out from the variables there were, and with it
+    /// what that had no form for.
     pub(crate) fn forget(&self) {
+        self.unsaid.take();
         self.memo.borrow_mut().clear();
         self.made.borrow_mut().clear();
     }

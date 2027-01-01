@@ -126,7 +126,10 @@ fn words() {
     assert_eq!((-0x10i32).nth(3u8, 8), 8);
     assert!(p.cast::<u8>().add(4i8) > Ptr::at(0x103));
     let t = Arr([1u8, 2, 3]);
-    assert_eq!((t[2], t[0u8], uninit::<u16>()), (3, 1, 0));
+    assert_eq!((t[2], t[0u8]), (3, 1));
+    // Nothing that does by chance.
+    assert!(uninit::<u16>() != 0 && uninit::<Arr<u8, 5>>()[4] != 0);
+    assert!(!uninit::<bool>());
     // As the ARM shifts and its routines divide.
     assert_eq!(
         (shl(1u32, 31), shl(1u32, 32), shl(3u8, 7u8)),

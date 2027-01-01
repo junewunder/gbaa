@@ -3,12 +3,23 @@
 //! written by hand does both, and who takes part has to stay in today's form
 //! ([`crate::forms`]).
 //!
-//! Not followed: what a call through a pointer leaves, where it is only there
-//! still at another such call, or is passed to one whose summary stopped
-//! early. Who may have left it would be every function that a pointer is to.
-//! Known of today: `SoundMain` and `MPlayMain` of the sound driver `m4a`,
-//! where nothing reads one. The junk that a function made here gives for
-//! these registers ([`crate::bridge`]) is to show it if something does.
+//! What a function made from C reads is known: nothing in it uses a value
+//! that no one defines ([`crate::frame::holes`]). From a call before it, it
+//! has the result, one word or two, and no more; an argument left out in C
+//! is scratch, unless who set it did nothing else with it. What code written
+//! by hand reads today's summary says.
+//!
+//! Not followed:
+//! - what a call through a pointer takes of what one made from C left, but a
+//!   result of two words;
+//! - what a call through a pointer left, where it is there still at another,
+//!   or is passed to one whose summary stopped early. Who may have left it
+//!   would be every function that a pointer is to. Known of today:
+//!   `SoundMain` and `MPlayMain` of the sound driver `m4a`, where nothing
+//!   reads one.
+//!
+//! The junk that a function made here gives for these registers
+//! ([`crate::bridge`]) is to show it if something does.
 
 use crate::build::Swi;
 use crate::game::Game;
@@ -23,6 +34,8 @@ use std::collections::{BTreeMap, BTreeSet};
 type Regs = u32;
 /// What a call may leave besides its result: r1-r3 and r12.
 const MORE: Regs = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 12;
+/// What any may change.
+const ANY: Regs = MORE | 1;
 const FLAGS: Regs = 0xf << 16;
 
 /// Who takes part.
@@ -32,8 +45,8 @@ pub struct Left {
     pub gives: BTreeSet<u32>,
     /// Who reads it.
     pub reads: BTreeSet<u32>,
-    /// Those that leave a register which a caller passes on, but use it
-    /// themselves too: scratch, as it looks.
+    /// Those that leave a register which is there still where a caller made
+    /// from C calls through a pointer, or leaves that argument out.
     pub passed: BTreeSet<u32>,
 }
 
@@ -169,45 +182,44 @@ fn divided(n: u8) -> Regs {
     }
 }
 
-/// What an instruction reads and sets.
-fn does(i: &Instr) -> (Regs, Regs) {
-    let (uses, sets) = match i {
-        // What the BIOS may take; what it sets is its exit's.
-        Instr::Swi { .. } => (0b1111, 0),
-        i => regs(i),
-    };
-    (uses as Regs, sets as Regs)
-}
-
-/// The registers of [`MORE`] that each function may leave other than they
+/// The registers of [`ANY`] that each function may leave other than they
 /// came, by itself or by whom it calls.
 struct Sets {
     all: BTreeMap<u32, Regs>,
-    /// Those left to be read: set, not looked at again, and back. All, of
-    /// one written by hand: ARM code, or what isn't converted.
+    /// Those left to be read: set and not looked at again, by itself or by
+    /// one made from C that it calls; all, of code written by hand.
     meant: BTreeMap<u32, Regs>,
 }
 
 impl Sets {
     fn of(g: &Game) -> Sets {
-        let one = |(&k, f): (&u32, &Func)| (k, sets(g, f), by_hand(g, k));
+        let one = |(&k, f): (&u32, &Func)| (k, sets(g, f));
         let each: Vec<_> = g.blocks.par_iter().map(one).collect();
-        let all = each.iter().map(|(k, s, _)| (*k, s.all)).collect();
-        let all = spread(&each, all);
-        let meant = |(k, s, hand): &(u32, Own, bool)| (*k, if *hand { all[k] } else { s.meant });
-        let meant = each.iter().map(meant).collect();
-        let meant = spread(&each, meant);
+        let all = spread(&each, each.iter().map(|(k, s)| (*k, s.all)).collect());
+        // What is left of a call of code written by hand C has no use for.
+        let own = |(k, s): &(u32, Own)| (*k, if from_c(g, *k) { s.meant } else { 0 });
+        let mut meant = spread(&each, each.iter().map(own).collect());
+        for (k, r) in &mut meant {
+            if !from_c(g, *k) {
+                *r = all[k];
+            }
+        }
         Sets { all, meant }
     }
 }
 
+/// What a function leaves changed of r0-r3 and r12: a bit each.
+pub fn changed(g: &Game) -> BTreeMap<u32, u32> {
+    Sets::of(g).all
+}
+
 /// Adds to what each leaves what it has from those it calls.
-fn spread(each: &[(u32, Own, bool)], mut of: BTreeMap<u32, Regs>) -> BTreeMap<u32, Regs> {
+fn spread(each: &[(u32, Own)], mut of: BTreeMap<u32, Regs>) -> BTreeMap<u32, Regs> {
     loop {
         let mut more = false;
-        for (k, s, _) in each {
+        for (k, s) in each {
             let from = s.from.iter();
-            let from = from.fold(0, |n, (t, r)| n | r & of.get(t).unwrap_or(&MORE));
+            let from = from.fold(0, |n, (t, r)| n | r & of.get(t).unwrap_or(&ANY));
             let own = of.get_mut(k).expect("each has an entry");
             more |= from & !*own != 0;
             *own |= from;
@@ -218,8 +230,21 @@ fn spread(each: &[(u32, Own, bool)], mut of: BTreeMap<u32, Regs>) -> BTreeMap<u3
     }
 }
 
+/// Whether nobody knows what it reads but by today's summary: ARM code, or
+/// what isn't converted. What is uses nothing that it or C doesn't name
+/// ([`crate::frame::holes`]).
 fn by_hand(g: &Game, k: u32) -> bool {
     k & 1 == 0 || crate::lift::values(g, k).is_err()
+}
+
+/// Whether it looks to be made from C, where nobody can name what a call left
+/// but its result. A BIOS call alone has kept it from being converted.
+fn from_c(g: &Game, k: u32) -> bool {
+    k & 1 != 0
+        && match crate::lift::values(g, k) {
+            Ok(_) => true,
+            Err(why) => why.starts_with("BIOS "),
+        }
 }
 
 /// What one function sets itself, and from whom it has the rest.
@@ -230,40 +255,41 @@ struct Own {
 }
 
 fn sets(g: &Game, f: &Func) -> Own {
-    let mut back = Walk::new(g, f, Reads::default(), MORE);
-    let reads = Reads {
-        own: MORE,
-        hand: MORE,
-        passes: MORE,
-        blind: 0,
+    let none = BTreeMap::new();
+    let mut back = Walk::new(g, f, &none, Reads::default(), ANY);
+    // The same for what is looked at: by any it calls, for all one knows.
+    let any = Reads {
+        blind: ANY,
+        ..Reads::default()
     };
-    let mut read = Walk::new(g, f, reads, 0);
+    let mut read = Walk::new(g, f, &none, any, 0);
     let all: Vec<_> = (f.blocks.iter().rev())
         .map(|(&b, gb)| (b, gb, ends(g, f, gb)))
         .collect();
     loop {
         let was = (back.live.clone(), read.live.clone());
-        let (mut all_set, mut meant) = (0, 0);
+        let (mut set, mut meant) = (0, 0);
         for (b, gb, ends) in &all {
             let (mut now, mut then) = (0, 0);
             for (at, i) in gb.insns.iter().rev() {
                 for e in ends.iter().rev().filter(|e| e.at == *at) {
                     if let Way::Bios(n, next) = e.way {
-                        let sets = divided(n) & back.on(next);
-                        all_set |= sets;
+                        let sets = (divided(n) | 1) & back.on(next);
+                        set |= sets;
                         meant |= sets & !read.on(next);
                     }
                     let or = |x: Regs| if e.may { x } else { 0 };
                     now = back.before(&e.way) | or(now);
                     then = read.before(&e.way) | or(then);
                 }
-                let (uses, sets) = does(i);
-                all_set |= sets & now;
+                let (uses, sets) = regs(i);
+                let (uses, sets) = (uses as Regs, sets as Regs);
+                set |= sets & now;
                 meant |= sets & now & !then;
                 if i.cond() == Cond::Al {
                     (now, then) = (now & !sets, then & !sets);
                 }
-                then |= uses & MORE;
+                then |= uses & ANY;
             }
             back.live.insert(*b, now);
             read.live.insert(*b, then);
@@ -271,7 +297,7 @@ fn sets(g: &Game, f: &Func) -> Own {
         if was == (back.live.clone(), read.live.clone()) {
             return Own {
                 // Whom a pointer calls may leave any.
-                all: all_set | back.unknown & MORE,
+                all: set | back.unknown & ANY,
                 meant,
                 from: back.left,
             };
@@ -284,17 +310,100 @@ fn sets(g: &Game, f: &Func) -> Own {
 struct Reads {
     /// By the function's own code.
     own: Regs,
-    /// By one that it then calls: written by hand, or not.
+    /// By code written by hand that it then calls.
     hand: Regs,
-    passes: Regs,
+    /// Or by such code perhaps, as nobody knows all that reads.
+    guess: Regs,
+    /// As an argument of any other.
+    args: Regs,
     /// Where it goes on in what isn't known.
     blind: Regs,
+}
+
+/// What a function reads of r1-r3 and r12 as they come to it.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Takes {
+    /// By code written by hand: its own, or what it calls with one as it
+    /// came.
+    hand: Regs,
+    /// The same of what such code may read where it isn't followed.
+    guess: Regs,
+    /// As an argument that it looks at.
+    args: Regs,
+}
+
+/// Those of each function.
+fn takes(g: &Game) -> BTreeMap<u32, Takes> {
+    let one = |&k: &u32| {
+        let Some(s) = g.sums.get(k).filter(|_| by_hand(g, k)) else {
+            let all = g.sigs[&k].params.iter().take(4).enumerate();
+            let args = all
+                .filter(|(_, p)| p.read())
+                .fold(0, |n, (i, _)| n | 1 << i);
+            let guess = if by_hand(g, k) { MORE } else { 0 };
+            let hand = 0;
+            return (k, Takes { hand, guess, args });
+        };
+        let ip = if s.ip.is_some() { 1 << 12 } else { 0 };
+        // What it reads past where it isn't followed, a prototype may say.
+        let guess = match &g.sigs[&k] {
+            _ if !s.stopped => 0,
+            sig if sig.given => (1 << sig.params.len().min(4)) - 1,
+            _ => MORE,
+        };
+        let hand = s.params as Regs | ip;
+        let args = 0;
+        (k, Takes { hand, guess, args })
+    };
+    let ks: Vec<u32> = g.blocks.keys().copied().collect();
+    let mut out: BTreeMap<u32, Takes> = ks.par_iter().map(one).collect();
+    let mut from: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for (k, to) in callees(g) {
+        to.into_iter().for_each(|t| {
+            from.entry(t).or_default().insert(k);
+        });
+    }
+    let mut new: BTreeSet<u32> = out.keys().copied().filter(|&k| by_hand(g, k)).collect();
+    while !new.is_empty() {
+        let all: BTreeSet<u32> = (new.iter().filter_map(|t| from.get(t)).flatten())
+            .copied()
+            .filter(|&k| !by_hand(g, k))
+            .collect();
+        let all: Vec<u32> = all.into_iter().collect();
+        let through = |&k: &u32| {
+            let none = Reads::default();
+            let of = |reads| {
+                let w = Walk::new(g, &g.blocks[&k], &out, reads, 0).run();
+                w.live.get(&k).copied().unwrap_or(0)
+            };
+            let (hand, guess) = (
+                Reads { hand: MORE, ..none },
+                Reads {
+                    guess: MORE,
+                    ..none
+                },
+            );
+            (k, of(hand), of(guess))
+        };
+        let all: Vec<(u32, Regs, Regs)> = all.par_iter().map(through).collect();
+        new.clear();
+        for (k, hand, guess) in all {
+            let t = out.get_mut(&k).expect("each has an entry");
+            let was = *t;
+            (t.hand, t.guess) = (t.hand | hand, t.guess | guess);
+            if *t != was {
+                new.insert(k);
+            }
+        }
+    }
+    out
 }
 
 /// A walk back through a function, for what is read from each place on.
 struct Walk<'a> {
     g: &'a Game,
     f: &'a Func,
+    takes: &'a BTreeMap<u32, Takes>,
     reads: Reads,
     /// What is read after it returns.
     after: Regs,
@@ -307,11 +416,18 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(g: &'a Game, f: &'a Func, reads: Reads, after: Regs) -> Self {
+    fn new(
+        g: &'a Game,
+        f: &'a Func,
+        takes: &'a BTreeMap<u32, Takes>,
+        reads: Reads,
+        after: Regs,
+    ) -> Self {
         let (live, left) = Default::default();
         Walk {
             g,
             f,
+            takes,
             reads,
             after,
             live,
@@ -374,10 +490,13 @@ impl<'a> Walk<'a> {
                     0x0b | 0x0c | 0x10 | 0x1f => 0b110,
                     _ => 0b1110,
                 };
-                self.on(*next) & !divided(*n) | takes & self.reads.hand
+                self.on(*next) & !divided(*n) | takes & (self.reads.hand | self.reads.blind)
             }
             Way::Return => self.after,
-            Way::Away => self.after | self.reads.blind,
+            Way::Away => {
+                self.unknown |= self.after;
+                self.after | self.reads.blind
+            }
             Way::Nowhere => 0,
         }
     }
@@ -397,51 +516,41 @@ impl<'a> Walk<'a> {
         let (mut kept, mut takes) = (0, 0);
         for &t in to {
             let sum = self.g.sums.get(t);
-            let changes = sum.map_or(!0, |s| s.changes as Regs) | MORE | FLAGS;
+            let changes = sum.map_or(!0, |s| s.changes as Regs) | ANY | FLAGS;
             *self.left.entry(t).or_default() |= then & changes;
             // What it leaves as it came was there before.
-            kept |= sum.filter(|s| !s.stopped).map_or(MORE, |s| {
+            // Of the flags nobody says.
+            kept |= sum.filter(|s| !s.stopped).map_or(ANY, |s| {
                 let kept = |i: usize| s.exit[i].entry as Regs;
-                kept(1) << 1 | kept(2) << 2 | kept(3) << 3 | kept(4) << 12
-            });
+                kept(0) | kept(1) << 1 | kept(2) << 2 | kept(3) << 3 | kept(4) << 12
+            }) | FLAGS;
             takes |= self.takes(t);
         }
         if unknown {
-            self.unknown |= then & (MORE | FLAGS);
+            self.unknown |= then & (ANY | FLAGS);
             kept |= self.reads.blind;
             takes |= self.reads.blind;
         }
-        then & (!(MORE | FLAGS | 1) | kept) | takes
+        then & (!(ANY | FLAGS) | kept) | takes
     }
 
     /// What it may pass on to `t`.
     fn takes(&self, t: u32) -> Regs {
-        let Some(s) = self.g.sums.get(t) else {
-            return self.reads.blind;
-        };
-        let may = match self.g.blocks.contains_key(&t) && by_hand(self.g, t) {
-            true => self.reads.hand,
-            false => self.reads.passes,
-        };
-        let ip = if s.ip.is_some() { 1 << 12 } else { 0 };
-        // What it reads past where it isn't followed, a prototype may say.
-        let rest = match self.g.sigs.get(&t) {
-            _ if !s.stopped => 0,
-            Some(sig) if sig.given => (1 << sig.params.len().min(4)) - 1,
-            _ => MORE,
-        };
-        may & (s.params as Regs | ip | rest)
+        match self.takes.get(&t) {
+            Some(t) => {
+                self.reads.hand & t.hand | self.reads.guess & t.guess | self.reads.args & t.args
+            }
+            None => self.reads.blind,
+        }
     }
 }
 
 pub fn left(g: &Game) -> Left {
-    let sets = Sets::of(g);
-    let may = |t: u32, r: Regs| r & (sets.all.get(&t).unwrap_or(&MORE) | !MORE);
-    let meant = |t: u32, r: Regs| r & sets.meant.get(&t).unwrap_or(&MORE);
-    // What is read after each: seen to be; perhaps, by code written by hand;
-    // and where it is only passed on, which most often is scratch, and the
-    // next one's prototype too wide.
-    let [mut read, mut hand, mut passed]: [BTreeMap<u32, Regs>; 3] = Default::default();
+    let (sets, takes) = (Sets::of(g), takes(g));
+    let may = |t: u32, r: Regs| r & (sets.all.get(&t).unwrap_or(&MORE) | !ANY);
+    let meant = |t: u32, r: Regs| r & MORE & sets.meant.get(&t).unwrap_or(&MORE);
+    // What is read after each: seen to be, and perhaps.
+    let [mut read, mut guessed]: [BTreeMap<u32, Regs>; 2] = Default::default();
     for (&k, s) in &g.sums.by_entry {
         let of = (s.read_after | s.forwarded_after) as Regs & MORE | (s.gives as Regs) << 4;
         *read.entry(k).or_default() |= of;
@@ -453,12 +562,18 @@ pub fn left(g: &Game) -> Left {
         }
     }
     let each: Vec<_> = (g.blocks.par_iter())
-        .map(|(&k, f)| (k, wants(g, k, f)))
+        .map(|(&k, f)| (k, wants(g, f, &takes)))
         .collect();
     let (mut reads, mut scratch, mut unknown) = (BTreeSet::new(), BTreeSet::new(), 0);
-    for (k, [own, by_hand, rest]) in &each {
-        unknown |= own.unknown;
-        if own.unknown != 0 {
+    for (k, [own, hand, guess, args, blind]) in &each {
+        let asked = match args.unknown {
+            _ if !from_c(g, *k) => args.unknown & MORE,
+            r if r & 0b11 == 0b11 => 0b10,
+            _ => 0,
+        };
+        let any = own.unknown | hand.unknown | asked;
+        unknown |= any;
+        if any != 0 {
             reads.insert(*k);
         }
         let mut add = |to: &mut BTreeMap<u32, Regs>, t: u32, r: Regs| {
@@ -467,23 +582,33 @@ pub fn left(g: &Game) -> Left {
                 reads.insert(*k);
             }
         };
-        for (&t, &r) in &own.left {
+        for (&t, &r) in own.left.iter().chain(&hand.left) {
             add(&mut read, t, may(t, r));
         }
-        for (&t, &r) in &by_hand.left {
-            add(&mut hand, t, may(t, r));
+        for (&t, &r) in &guess.left {
+            add(&mut guessed, t, may(t, r));
         }
-        for (&t, &r) in &rest.left {
-            add(&mut passed, t, meant(t, r));
-            if may(t, r) & !meant(t, r) != 0 {
-                scratch.insert(t);
+        for (w, is_args) in [(args, true), (blind, false)] {
+            for (&t, &r) in &w.left {
+                // C means two words of one result, or nothing.
+                let sure = match from_c(g, *k) {
+                    false => may(t, r & MORE),
+                    true => {
+                        let pair = r & 0b11 == 0b11 && may_be_two(g, t);
+                        let pair = if pair { may(t, 0b10) } else { 0 };
+                        pair | if is_args { meant(t, r) } else { 0 }
+                    }
+                };
+                add(&mut guessed, t, sure);
+                if may(t, r & MORE) & !sure != 0 {
+                    scratch.insert(t);
+                }
             }
         }
     }
     unknown |= comes_from(g, &mut read, &may);
-    comes_from(g, &mut hand, &may);
-    comes_from(g, &mut passed, &meant);
-    let gives = read.into_iter().chain(hand).chain(passed);
+    comes_from(g, &mut guessed, &may);
+    let gives = read.into_iter().chain(guessed);
     let mut gives: BTreeSet<u32> = gives.filter(|x| x.1 != 0).map(|x| x.0).collect();
     // A pointer may be to any that one is to. Only for what is seen to be
     // read: what may be, after a call through a pointer, would be all.
@@ -496,31 +621,37 @@ pub fn left(g: &Game) -> Left {
     }
 }
 
-/// What `k` reads of what its calls leave: by its own code; what it passes
-/// on where it or the next one is written by hand; and other than that.
-fn wants<'a>(g: &'a Game, k: u32, f: &'a Func) -> [Walk<'a>; 3] {
+/// Whether what `t` returns may be two words, for all that is said of it.
+fn may_be_two(g: &Game, t: u32) -> bool {
+    g.sigs.get(&t).is_none_or(|s| !s.given || s.ret > 1)
+}
+
+/// What a function reads of what its calls leave: by its own code; by code
+/// written by hand that it then calls, or perhaps; as an argument of another
+/// that it didn't set; and by whom nobody knows.
+fn wants<'a>(g: &'a Game, f: &'a Func, takes: &'a BTreeMap<u32, Takes>) -> [Walk<'a>; 5] {
     let none = Reads::default();
-    let own = Reads {
-        own: MORE | FLAGS,
-        ..none
-    };
-    let hand = Reads { hand: MORE, ..none };
-    let rest = Reads {
-        passes: MORE,
-        blind: MORE,
-        ..none
-    };
-    let (hand, rest) = match crate::lift::values(g, k) {
-        Ok(_) => (hand, rest),
-        Err(_) => (Reads { hand: MORE, ..rest }, none),
-    };
-    [own, hand, rest].map(|r| Walk::new(g, f, r, 0).run())
+    let all = [
+        Reads {
+            own: MORE | FLAGS,
+            ..none
+        },
+        Reads { hand: MORE, ..none },
+        Reads {
+            guess: MORE,
+            ..none
+        },
+        Reads { args: ANY, ..none },
+        Reads { blind: ANY, ..none },
+    ];
+    all.map(|r| Walk::new(g, f, takes, r, 0).run())
 }
 
 /// Adds whom each has those from that are wanted of it, as far as `counts`;
 /// gives what is had from a call of what isn't known.
 fn comes_from(g: &Game, of: &mut BTreeMap<u32, Regs>, counts: &dyn Fn(u32, Regs) -> Regs) -> Regs {
     let (mut todo, mut unknown) = (of.keys().copied().collect::<Vec<u32>>(), 0);
+    let nobody = BTreeMap::new();
     while let Some(k) = todo.pop() {
         let (after, Some(f)) = (of[&k], g.blocks.get(&k)) else {
             continue;
@@ -528,7 +659,7 @@ fn comes_from(g: &Game, of: &mut BTreeMap<u32, Regs>, counts: &dyn Fn(u32, Regs)
         if after == 0 {
             continue;
         }
-        let walk = Walk::new(g, f, Reads::default(), after).run();
+        let walk = Walk::new(g, f, &nobody, Reads::default(), after).run();
         unknown |= walk.unknown;
         for (t, r) in walk.left {
             let was = of.entry(t).or_default();

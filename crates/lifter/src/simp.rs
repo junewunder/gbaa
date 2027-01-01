@@ -1287,6 +1287,22 @@ impl Rules<'_> {
                         }
                     }
                 }
+                // `cmn x, y` is `x < -y`, where `-y` can be said.
+                for (p, q) in [(a, b), (b, a)] {
+                    if let (Op::Rel(Rel::Slt, d, z), Op::Over(x, y, c)) =
+                        (f.ops[p].clone(), f.ops[q].clone())
+                        && f.konst(z) == Some(0)
+                        && f.konst(c) == Some(0)
+                        && linear(f, &[(d, 1)]) == linear(f, &[(x, 1), (y, 1)])
+                    {
+                        for (x, y) in [(x, y), (y, x)] {
+                            if fits_signed(f, m, y, 31, &mut vec![]) {
+                                let y = f.add(Op::Neg(y));
+                                return Some(("signed compare", Op::Rel(Rel::Slt, x, y)));
+                            }
+                        }
+                    }
+                }
                 if let (Op::LNot(p), Op::LNot(q)) = (f.ops[a].clone(), f.ops[b].clone()) {
                     return Some(("double not", Op::Bin(Xor, p, q)));
                 }
