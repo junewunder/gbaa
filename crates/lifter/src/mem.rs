@@ -159,6 +159,8 @@ pub struct Mem {
     /// check costs, whatever the clock says.
     pub work: u64,
     pub most: u64,
+    /// What ARM code decides by, if asked for.
+    pub asks: Option<crate::lent::Asks>,
     decoded: Decoded,
 }
 
@@ -188,6 +190,7 @@ impl Mem {
             astray: false,
             work: 0,
             most: u64::MAX,
+            asks: None,
             decoded: Decoded(vec![(u32::MAX, decode_thumb(0, 0), 0); DECODED]),
         }
     }
@@ -198,6 +201,7 @@ impl Mem {
         debug_assert!(self.undo.is_empty() && self.wild.is_empty());
         self.reset();
         self.loads = None;
+        self.asks = None;
         self.salt = 0;
         self.shut.clear();
         self.touched = false;

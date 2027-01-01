@@ -26,7 +26,7 @@
 //! - a made-up callee does only what its parameters' types let it, and keeps
 //!   r4-r11; one in four runs calls the real ones.
 
-use crate::inputs::{Gave, Input, Junk, Maker, Rng, slot};
+use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
 use crate::value::{Fun, Op, Term, To, V, W, Wait};
@@ -136,18 +136,18 @@ pub struct Checker<'a> {
     /// Its blocks before any rule has been at them.
     pub raw: &'a Fun,
     /// The frame's objects, by address.
-    objs: Vec<std::ops::Range<u32>>,
+    pub objs: Vec<std::ops::Range<u32>>,
     pub arm: &'a crate::arm::Code,
     callees: BTreeMap<u32, Callee>,
     /// How many arguments the values pass at each call through a pointer.
-    passes: BTreeMap<u32, usize>,
+    pub passes: BTreeMap<u32, usize>,
     /// How many they pass where the callee's summary has it read more.
     pub short: BTreeMap<u32, BTreeSet<usize>>,
     /// The words it gives back, by its code or by us, whichever is more.
     pub ret: u8,
     trust: BTreeSet<Trust>,
-    /// How often [`lent`] has looked.
-    looked: std::cell::Cell<usize>,
+    /// How often [`crate::lent`] has looked at each way through it.
+    pub looked: std::cell::RefCell<BTreeMap<Edges, usize>>,
     /// Where its frame is ([`SP`], but for [`crate::text`]) and how far down
     /// that stack goes.
     frame: std::cell::Cell<(u32, u32)>,
@@ -214,6 +214,9 @@ pub(crate) fn by_pointer(f: &Fun) -> impl Iterator<Item = (u32, usize)> {
     })
 }
 
+/// From which stretch of code to which a run went.
+pub type Edges = BTreeSet<(u32, u32)>;
+
 /// One side's calls so far.
 pub struct Trace {
     pub events: Vec<Event>,
@@ -233,6 +236,13 @@ pub struct Trace {
     /// The stretches of code that run was in, and how many calls it had made
     /// when it first was.
     pub reached: BTreeMap<u32, usize>,
+    pub edges: Edges,
+    /// How many writes of `mem` are what the run starts from.
+    pub start: usize,
+    /// Where the code is that makes the call, and those that lend something,
+    /// if that was asked for ([`Input::lends`]).
+    pub at: u32,
+    pub lends: crate::lent::Lends,
     /// The instructions of that run that accessed something off its
     /// alignment, and whether that is the function's own doing: no pointer it
     /// was given was off.
@@ -420,7 +430,7 @@ impl<'a> Checker<'a> {
         a.wrapping_sub(sp - down) < down + UP
     }
     /// Where `a` would be if its stack were at [`SP`].
-    fn home(&self, a: u32) -> u32 {
+    pub fn home(&self, a: u32) -> u32 {
         a.wrapping_sub(self.sp()).wrapping_add(SP)
     }
 
@@ -505,6 +515,10 @@ impl<'a> Checker<'a> {
             ran: 0,
             steps: REAL_STEPS,
             reached: BTreeMap::new(),
+            edges: Edges::new(),
+            start: mem.undo.len(),
+            at: 0,
+            lends: Default::default(),
             off: vec![],
             own: false,
         }
@@ -632,6 +646,13 @@ impl<'a> Checker<'a> {
             };
             t.gave.push(gave);
             return Ok((0, 0));
+        }
+        if i.lends
+            && to >> 24 != BIOS >> 24
+            && let Some((r0, r1)) = self.lend(t, mem, i, to, args)
+        {
+            t.gave.push(Gave::default());
+            return Ok((r0, r1));
         }
         if i.real && self.w.has_code(to) {
             t.gave.push(Gave::default());
@@ -996,6 +1017,16 @@ pub struct Verdict {
     /// of its stack that nothing had set got out, and in how many runs that
     /// did.
     pub not_set: Option<usize>,
+    /// The calls that lend a part of its stack with something in it that
+    /// nothing set, where no code of the game could be run to see what comes of
+    /// that, and whether each is through a pointer. `sure` leaves them out.
+    pub unfilled: BTreeMap<u32, bool>,
+    /// Those by name where it could, in some run.
+    #[serde(skip)]
+    pub filled: BTreeSet<u32>,
+    /// Whether looking for that ended because it cost too much.
+    #[serde(skip)]
+    pub cut: bool,
     /// The stretches of code its branches make of the function, start and
     /// end, and those no run that was compared was in: of them it says
     /// nothing.
@@ -1025,11 +1056,17 @@ pub struct Verdict {
 impl Checker<'_> {
     /// Whether what nothing had set got out of the function in the run `r` of
     /// its code.
-    fn leaks(&self, r: &Ran) -> bool {
+    pub fn leaks(&self, r: &Ran) -> bool {
         let out = |m: &BTreeSet<u32>| m.iter().any(|&a| !crate::mem::stack(a));
         let used = |x: &Event| {
             let bits = self.callee(x.to).map(|c| &c.bits);
-            let used = |k: &usize| bits.is_some_and(|b| b.get(*k).is_some_and(|b| *b != 0));
+            // Through a pointer, those it passes: ours are no more.
+            let n = self.passes.get(&x.arm.at).copied();
+            let n = n.or((x.arm.at == 0).then_some(x.args.len()));
+            let used = |k: &usize| match bits {
+                Some(b) => b.get(*k).is_some_and(|b| *b != 0),
+                None => x.to >> 24 != BIOS >> 24 && n.is_some_and(|n| *k < n),
+            };
             x.arm.junk_args.iter().any(used)
         };
         let regs = |all: &[Reg]| all.iter().any(|x| x.junk || out(&x.junk_mem));
@@ -1309,6 +1346,11 @@ fn cut(all: &[(bool, String)], v: &mut Verdict) {
 /// sets, are only used where one has; and if something else that nothing set
 /// got out in a run, as what is in an array, on that it doesn't matter.
 fn unset(all: &BTreeSet<String>, v: &mut Verdict) {
+    if v.wrong.is_none() && !v.unfilled.is_empty() {
+        v.sure |= v.trusts.is_empty();
+        let of = |at: &u32| format!("what the call at {at:#010x} is lent is filled there");
+        v.trusts.extend(v.unfilled.keys().map(of));
+    }
     if all.is_empty() && v.not_set.is_none() || v.wrong.is_some() {
         return;
     }
@@ -1441,41 +1483,6 @@ fn off_later(c: &Checker, base: &mut Mem, i: &Input, arm: &Ran) -> Option<u32> {
 }
 
 /// Compares `side` with the ARM code's run on `i`, `run`'s.
-/// Whether what was on the stack before, in an array of the function, gets out
-/// of it with input `i`. The code's own run doesn't tell: an index that was
-/// made up can go past the array, which ours never does, and a made-up callee
-/// may leave what it is lent as it was, where the real one always fills it.
-fn lent(c: &Checker, base: &mut Mem, i: &Input, side: &mut Side) -> bool {
-    let mut i = i.clone();
-    if !c.v.lent.as_ref().is_some_and(Vec::is_empty) {
-        if by_pointer(c.f).next().is_some() || c.looked.replace(c.looked.get() + 1) >= LOOKS {
-            return false;
-        }
-        if !i.real {
-            i.real = true;
-            i.gave.clear();
-        }
-    }
-    let other = Input {
-        junk_is: Junk::Turned,
-        ..i.clone()
-    };
-    let mut leaks = |run: &mut dyn FnMut(&mut Mem, &Input) -> Result<Ran, Bad>| {
-        let a = run(base, &i);
-        base.reset();
-        let b = run(base, &other);
-        base.reset();
-        let (Ok(mut a), Ok(b)) = (a, b) else {
-            return false;
-        };
-        c.nothings(&mut a, &b, false).is_ok() && c.leaks(&a)
-    };
-    leaks(&mut |m, i| c.arm(m, i, None)) && leaks(&mut |m, i| side(c, m, i))
-}
-
-/// How often that is looked at with real callees.
-const LOOKS: usize = 32;
-
 fn meet(
     c: &Checker,
     base: &mut Mem,
@@ -1537,8 +1544,10 @@ fn meet(
         Some(_) => v.runs += 1,
         None => v.parts += 1,
     }
-    if c.leaks(arm) && (!c.v.not_set.is_empty() || v.not_set.is_none() && lent(c, base, i, side)) {
-        *v.not_set.get_or_insert(0) += 1;
+    match c.v.not_set.is_empty() {
+        true => crate::lent::look(c, base, i, arm, v, side),
+        false if c.leaks(arm) => *v.not_set.get_or_insert(0) += 1,
+        false => {}
     }
     Tried::Fine(v.unreached.len() < had)
 }
@@ -1606,7 +1615,9 @@ fn compare(
         far.extend(astray);
     }
     steer(&mut c, base, far, &mut r, &mut v, &mut side);
-    v.spent = base.spent();
+    v.spent = base.spent() || v.cut;
+    let filled = std::mem::take(&mut v.filled);
+    v.unfilled.retain(|at, by| *by || !filled.contains(at));
     v
 }
 

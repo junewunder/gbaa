@@ -207,6 +207,10 @@ pub enum Junk {
     Drawn,
     /// Every bit of that the other way.
     Turned,
+    /// On the stack every bit of that the other way, and in a register that.
+    Below,
+    /// The same with 0.
+    Zeros,
     /// In a register, what a variable of ours has that nothing set.
     Ours,
 }
@@ -233,6 +237,9 @@ pub struct Input {
     /// Run callees for real, in the interpreter (else they give made-up
     /// results and change what the function read).
     pub real: bool,
+    /// Only those that are lent something of the frame, and see which can't be
+    /// ([`crate::lent`]).
+    pub lends: bool,
     /// The calls from this one on give 0 and do nothing.
     pub until: usize,
     /// Made-up callees change little of what the function reads, and that
@@ -254,6 +261,7 @@ impl Input {
                 r.word();
                 JUNK
             }
+            Junk::Below | Junk::Zeros => r.word(),
             _ => self.unset_stack(r),
         }
     }
@@ -262,7 +270,8 @@ impl Input {
     pub fn unset_stack(&self, r: &mut Rng) -> u32 {
         let x = r.word();
         match self.junk_is {
-            Junk::Turned => !x,
+            Junk::Turned | Junk::Below => !x,
+            Junk::Zeros => 0,
             Junk::Drawn | Junk::Ours => x,
         }
     }
@@ -519,6 +528,7 @@ impl<'a> Maker<'a> {
             seed,
             junk: (r.word() as u64) << 32 | r.word() as u64,
             junk_is: Junk::Drawn,
+            lends: false,
             fresh: 0,
             stays: false,
             unsaid: 0,

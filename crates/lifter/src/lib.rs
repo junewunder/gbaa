@@ -66,6 +66,7 @@ pub mod infer;
 pub mod inputs;
 pub mod kept;
 mod left;
+pub mod lent;
 pub mod lift;
 pub mod mem;
 pub mod order;

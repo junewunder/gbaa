@@ -12,6 +12,8 @@ mod arm;
 mod check;
 #[path = "../src/inputs.rs"]
 mod inputs;
+#[path = "../src/lent.rs"]
+mod lent;
 #[path = "../src/mem.rs"]
 mod mem;
 #[path = "../src/prog.rs"]

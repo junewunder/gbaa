@@ -337,7 +337,7 @@ impl Checker<'_> {
         // The state some steps ago: if it comes again with nothing asked in
         // between, it always will.
         let (mut then, mut there) = (None, 0);
-        let (mut here, mut block) = (0..0, 0..0);
+        let (mut here, mut was, mut block) = (0..0, 0, 0..0);
         for n in 0..STEPS {
             if mem.spent() {
                 return Err(SPENT);
@@ -361,6 +361,8 @@ impl Checker<'_> {
                 here = b..e;
                 // A run that is cut short is only compared up to its last call.
                 t.reached.entry(b).or_insert(t.events.len());
+                t.edges.insert((was, b));
+                was = b;
             }
             let (instr, swi) = fetch(&cpu, mem);
             // A BIOS call is answered here, not taken.
@@ -397,6 +399,9 @@ impl Checker<'_> {
                 }
             }
             let from = mem.undo.len();
+            if let Some(asks) = &mut mem.asks {
+                asks.before(at, &cpu.r, &instr);
+            }
             cpu.execute_decoded(mem, instr);
             if cpu.cpsr & 0x1f == mode::UND {
                 // No instruction: nobody says what comes of it.
@@ -464,6 +469,7 @@ impl Checker<'_> {
             if i.real {
                 mem.shut.clone_from(&frame.kept);
             }
+            t.at = at;
             let gave = self.answer(t, mem, i, to, a);
             mem.shut.clear();
             let (x, y) = gave?;
@@ -662,6 +668,9 @@ pub fn callee(
             *steps = steps.saturating_sub((mem.work - had) as usize);
             cpu.pc += size(&cpu);
             continue;
+        }
+        if let Some(asks) = &mut mem.asks {
+            asks.before(cpu.pc, &cpu.r, &instr);
         }
         cpu.execute_decoded(mem, instr);
         if cpu.pc == SENTINEL {

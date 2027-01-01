@@ -2215,6 +2215,102 @@ fn what_was_on_the_stack_before_is_told() {
     assert_eq!(stays, Some("uses what not every way sets"));
 }
 
+/// So it does whatever the callees made up do with it: the game's own show it,
+/// through a pointer too, and what those store or give back of it is the
+/// caller's. What only decides a branch counts.
+#[test]
+fn what_real_callees_leave_unset_is_told() {
+    // f(a): push {lr}; sub sp, #8; if a isn't 0, [sp] = a; r0 = sp; h(r0);
+    // `then`; add sp, #8; pop {r0}; bx r0. `more`: with a call in front of the
+    // end through a pointer in RAM, which is lent nothing: r3 = [0x03000004];
+    // r0 = 1; bl (bx r3)
+    let f = |then: &[u16], more: bool| {
+        let mut f = vec![H(0xb500), H(0xb082), H(0x2800), H(0xd000), H(0x9000)];
+        f.extend([H(0x4668), Bl(2)]);
+        f.extend(code(then));
+        if more {
+            f.extend(code(&[0x2303, 0x061b, 0x685b, 0x2001]));
+            f.push(Bl(3));
+        }
+        f.extend(code(&[0xb002, 0xbc01, 0x4700]));
+        f
+    };
+    // r1 = [p]; and [p] = 5
+    let (reads, fills) = (&[0x6801, 0x4770][..], &[0x2105, 0x6001, 0x4770][..]);
+    // r1 = [p]; [0x03000000] = r1; and r0 = [p]
+    let (stores, gives) = (
+        &[0x6801, 0x2203, 0x0612, 0x6011, 0x4770][..],
+        &[0x6800, 0x4770][..],
+    );
+    // [0x03000000] = [sp]; the same of what h gives
+    let out = &[0x9800, 0x2303, 0x061b, 0x6018][..];
+    let given = &[0x2303, 0x061b, 0x6018][..];
+    // if [sp] is 5, or is below it, [0x03000000] = 1
+    let is = &[0x9800, 0x2303, 0x061b, 0x2101, 0x2805, 0xd100, 0x6019][..];
+    let below = &[0x9800, 0x2303, 0x061b, 0x2101, 0x2805, 0xd200, 0x6019][..];
+    let all = [
+        ("only read", out, reads, true),
+        ("is 5", is, reads, true),
+        ("is below 5", below, reads, true),
+        ("stored", &[], stores, true),
+        ("given back", given, gives, true),
+        ("filled", out, fills, false),
+        ("filled and is 5", is, fills, false),
+        ("read for nothing", &[], reads, false),
+    ];
+    let mut wrong = String::new();
+    for (what, then, h, told) in all {
+        for more in [false, true] {
+            let fs = [main(), f(then, more), code(h), code(&[0x4718])];
+            let (g, k) = cartridge(&fs);
+            let all = crate::forms::forms(&g, &[k[1]], 16, &Default::default());
+            let why = told.then_some("uses what not every way sets");
+            if all[0].stays.as_deref() != why {
+                let line = said(&g, k[1]).line(&|_| String::new());
+                wrong += &format!("{what}, {more}: {:?}, {line}\n", all[0].stays);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// What is lent through a pointer is followed where the ROM has it; else the
+/// verdict says that nothing shows it is filled.
+#[test]
+fn what_is_lent_through_a_pointer_is_followed_or_told() {
+    // f: push {lr}; sub sp, #8; `r3`; r0 = sp; bl (bx r3);
+    // [0x03000000] = [sp]; add sp, #8; pop {r0}; bx r0; h's address
+    let f = |r3: &[u16]| {
+        let mut f = vec![H(0xb500), H(0xb082)];
+        f.extend(code(r3));
+        f.extend([H(0x4668), Bl(3)]);
+        f.extend(code(&[
+            0x9800, 0x2303, 0x061b, 0x6018, 0xb002, 0xbc01, 0x4700,
+        ]));
+        if f.len() % 2 == 0 {
+            f.push(H(0));
+        }
+        f.push(Word(2));
+        f
+    };
+    // r3 = [pc, #24]; nop; nop
+    let (known, ram) = ([0x4b06, 0x46c0, 0x46c0], [0x2303, 0x061b, 0x685b]);
+    let (fills, reads) = ([0x2105, 0x6001, 0x4770], [0x6801, 0x4770]);
+    let why = |r3: &[u16], h: &[u16]| {
+        let (g, k) = cartridge(&[main(), f(r3), code(h), code(&[0x4718])]);
+        let all = crate::forms::forms(&g, &[k[1]], 16, &Default::default());
+        let s = said(&g, k[1]);
+        (all[0].stays.clone(), s.line(&|_| String::new()))
+    };
+    assert_eq!(why(&known, &fills).0, None);
+    let unset = Some("uses what not every way sets".to_string());
+    assert_eq!(why(&known, &reads).0, unset);
+    let (stays, line) = why(&ram, &fills);
+    let lends = "lends through a pointer what not every way fills";
+    assert_eq!(stays.as_deref(), Some(lends), "{line}");
+    assert!(line.contains(" is lent is filled there: "), "{line}");
+}
+
 /// A tree that loads more at once than the code does rests on that being
 /// memory, and is run on no other: what it is given by a callee that says
 /// otherwise is left out, and counted.

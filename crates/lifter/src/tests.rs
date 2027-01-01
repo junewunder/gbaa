@@ -1230,11 +1230,12 @@ fn locals_lie_together() {
             0x9000, // str r0, [sp]
             0x466b, // mov r3, sp
             0x1d1b, // adds r3, r3, #4
+            0x701a, // strb r2, [r3]
             0x2001, // movs r0, #1
             0x4001, // ands r1, r0
             0x545a, // strb r2, [r3, r1]
             0x4668, // mov r0, sp
-            0xf000, 0xf804, // bl more
+            0xf000, 0xf805, // bl more
             0x466b, // mov r3, sp
             0x7918, // ldrb r0, [r3, #4]
             0xb002, // add sp, #8
