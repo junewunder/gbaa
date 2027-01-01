@@ -914,6 +914,11 @@ fn a_loop_on_the_games_list_lets_time_pass() {
     assert!(t.contains("g.spin(0x80000d6)?;"), "{t}");
     let t = print(&with(&[]));
     assert!(!t.contains("g.spin("), "{t}");
+    // One that is at no such branch would do nothing.
+    assert_eq!(crate::waits::no_loop(&g), None);
+    for at in [0x0800_00d4, 0x0800_00d8] {
+        assert_eq!(crate::waits::no_loop(&with(&[at])), Some(at));
+    }
 }
 
 /// A loop that only time ends, and that has no wait, is told of.
@@ -2147,6 +2152,58 @@ fn what_an_index_finds_is_in_an_element() {
     assert!(t.contains("g[a0.nth(a1, 1).u8(6)]"), "{t}");
     let t = at(0x7880, &[0x00c9]);
     assert!(t.contains("g[a0.nth(a1, 8).u8(2)]"), "{t}");
+}
+
+/// A byte is read through its wider field only where the code is sure to
+/// read or write as much there, or so far from it, each time it gets there.
+#[test]
+fn a_wider_field_is_read_where_it_is_sure_to_be_aligned() {
+    let facts = ROWS.replace("s16 [4]", "u16");
+    let whole = |code: &[u16]| {
+        let g = game(code, &[], &facts);
+        let said = all(&g, &[AT | 1], Level::Tree, 24, &Mem::new(g.rom));
+        assert!(!matches!(said[0].1, Said::Differs(_)), "{said:?}");
+        let t = text(&g, &lift(&g, AT | 1).unwrap()).text;
+        assert_ne!(t.contains(".u8(4)"), t.contains(".f4 as u8"), "{t}");
+        t.contains(".f4 as u8")
+    };
+    // ldrh r2, [r0, #4] before it, or after; ldrb r0, [r0, #4]
+    assert!(whole(&[0x8882, 0x8002, 0x7900, 0x4770]));
+    assert!(whole(&[0x7901, 0x8882, 0x1888, 0x4770]));
+    assert!(!whole(&[0x7900, 0x4770]));
+    let either = |then: &[u16], other: &[u16], end: &[u16]| {
+        let skip = 0xd100 | then.len() as u16; // bne other
+        let over = 0xe000 | (other.len() as u16 - 1); // b end
+        // movs r2, #0; movs r3, #0; cmp r1, #0
+        let code = [
+            &[0x2200, 0x2300, 0x2900, skip][..],
+            then,
+            &[over],
+            other,
+            end,
+        ];
+        whole(&code.concat())
+    };
+    // ldrh on one way, ldrb on the other: nobody knows of that one.
+    assert!(!either(&[0x8883], &[0x7902], &[0x18d0, 0x4770]));
+    // On both ways before it, then on one only.
+    let byte = [0x7902, 0x18d0, 0x4770]; // ldrb r2, [r0, #4]; adds r0, r2, r3
+    assert!(either(&[0x8883], &[0x8103], &byte));
+    assert!(!either(&[0x8883], &[0x3301], &byte));
+    // ldrh r3, [r0, #3] and more: another step off.
+    assert!(!whole(&[0x1cc1, 0x880b, 0x7900, 0x4770]));
+    // The next time round it is another: what is read there is no proof.
+    let round = [
+        0x2300, // movs r3, #0
+        0x7902, // back: ldrb r2, [r0, #4]
+        0x189b, // adds r3, r3, r2
+        0x3002, // adds r0, #2
+        0x3901, // subs r1, #1
+        0xd1fa, // bne back
+        0x8880, // ldrh r0, [r0, #4]
+        0x4770, // bx lr
+    ];
+    assert!(!whole(&round));
 }
 
 /// Bits are set in a field also where its byte keeps the lowest, and where

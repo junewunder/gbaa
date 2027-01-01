@@ -270,6 +270,9 @@ impl Game {
             stops: BTreeSet::new(),
             wrong,
         };
+        if let Some(at) = crate::waits::no_loop(&g) {
+            return Err(format!("spins.toml: no branch goes back at {at:#010x}"));
+        }
         g.decompilation(&decomp);
         let twice = g.facts.one_name_each(g.map.types.keys().cloned());
         g.wrong.extend(twice);

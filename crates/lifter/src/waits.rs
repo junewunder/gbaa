@@ -10,7 +10,7 @@
 
 use crate::game::Game;
 use crate::value::{B, Bin, Fun, Op, Term, To, V, Wait};
-use analysis::idle::{is_idle_edge, is_spin_edge};
+use analysis::idle::{is_idle_edge, is_spin_at, is_spin_edge};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a branch at `at` to `k` is the way back of.
@@ -29,6 +29,13 @@ pub fn back(w: &Game, at: u32, k: u32, thumb: bool) -> Option<Wait> {
     }
     let listed = to <= at && w.spins.contains(&at);
     (listed || is_spin_edge(fetch, at, to, thumb)).then_some(Wait::Spin)
+}
+
+/// One of the game's list that isn't the way back of a loop: it would do
+/// nothing, and nobody would know.
+pub fn no_loop(g: &Game) -> Option<u32> {
+    let of = |at: u32| is_spin_at(g.ctx.disc, g.rom, g.ctx.base, at, &g.spins);
+    g.spins.iter().copied().find(|&at| !of(at))
 }
 
 /// The waits a function has, each with its branch's address.

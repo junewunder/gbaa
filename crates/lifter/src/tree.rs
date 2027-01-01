@@ -237,6 +237,8 @@ pub struct Maker<'a> {
     /// Calls and loads that have to have one: written where they are used,
     /// they come in another order than the code's.
     apart: BTreeSet<V>,
+    /// What is needed of the values ([`Fun::live`]).
+    pub(crate) live: std::cell::OnceCell<Vec<bool>>,
     /// A value the tree has no form for.
     pub(crate) unsaid: std::cell::RefCell<Option<String>>,
     /// How many of each value's low bits anything looks at.
@@ -266,6 +268,7 @@ impl<'a> Maker<'a> {
             making: Default::default(),
             asked: BTreeSet::new(),
             apart: BTreeSet::new(),
+            live: Default::default(),
             unsaid: Default::default(),
             need: vec![32; f.ops.len()],
             made: Default::default(),
@@ -601,13 +604,7 @@ impl<'a> Maker<'a> {
         match self.f.ops[e] {
             Op::Store(_, _, x) => self.bit_store(w, a, x).is_some(),
             _ => {
-                let wide = [W::H, W::W].iter().any(|&x| {
-                    x.bytes() > w.bytes()
-                        && self
-                            .place(a, Some((x, None)))
-                            .is_some_and(|p| !matches!(p.ty, Ty::Ptr(_)))
-                });
-                wide || {
+                self.wider(e, a, w).is_some() || {
                     let mut users = (0..self.f.ops.len())
                         .filter(|&u| live[u] && self.f.ops[u].uses().contains(&e))
                         .peekable();

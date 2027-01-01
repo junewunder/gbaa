@@ -184,31 +184,128 @@ impl Maker<'_> {
         }
     }
 
-    /// Something wider that is at `v`, whose low part is what is read there.
+    /// Something wider at `v`, whose low part is what the load `e` reads.
     fn part(&self, e: V, v: V, w: W) -> Option<X> {
+        self.wider(e, v, w).map(|p| self.read(e, p))
+    }
+
+    /// The place of that.
+    pub(crate) fn wider(&self, e: V, v: V, w: W) -> Option<Place> {
         if self.place(v, Some((w, None))).is_some() {
             return None;
         }
         let wide = [W::H, W::W].into_iter().filter(|x| x.bytes() > w.bytes());
         let mut all = wide.filter_map(|x| self.place(v, Some((x, None))));
         let p = all.find(|p| !matches!(p.ty, Ty::Ptr(_)))?;
-        (self.even(v, self.w.size(&p.ty)) && as_wide(&p)).then(|| self.read(e, p))
+        (as_wide(&p) && self.even(e, v, self.w.size(&p.ty))).then_some(p)
     }
 
-    /// Whether the code shows that so much at once may be at `v`: it reads or
-    /// writes as much from each pointer `v` is made from.
-    fn even(&self, v: V, size: u32) -> bool {
+    /// Whether so much at once can be read at `v` where the load `e` is: the
+    /// code reads or writes as much at what is that far off, too, on every
+    /// way to there or on every way on from there.
+    fn even(&self, e: V, v: V, size: u32) -> bool {
         let f = self.f;
-        let shown = |p: V| {
-            f.ops.iter().any(|o| match *o {
-                Op::Load(w, a) | Op::Store(w, a, _) => {
-                    w.bytes() >= size && self.sum(a).terms.contains(&(p, 1))
-                }
-                _ => false,
-            })
+        // What puts an address on a multiple of `size`, or off one.
+        let rest = |v: V| {
+            let s = self.sum(v);
+            let mut of: Vec<(V, u32)> = (s
+                .terms
+                .iter()
+                .map(|t| (t.0, t.1 % size))
+                .filter(|t| t.1 > 0))
+            .collect();
+            of.sort_unstable();
+            (of, (s.c + s.sp.unwrap_or(0) as i64).rem_euclid(size as i64))
         };
-        let s = self.sum(v);
-        s.terms.iter().all(|&(p, k)| k % size == 0 || shown(p))
+        let want = rest(v);
+        if want.0.is_empty() {
+            return want.1 == 0;
+        }
+        // Where it becomes another: what was done before is of the last one.
+        let (mut made, mut work) = (BTreeSet::new(), vec![]);
+        work.extend(want.0.iter().map(|t| t.0));
+        let mut seen = BTreeSet::new();
+        while let Some(v) = work.pop() {
+            if f.ops[v].is_effect() || matches!(f.ops[v], Op::Phi(_)) {
+                made.insert(v);
+            } else if seen.insert(v) {
+                work.extend(f.ops[v].uses());
+            }
+        }
+        let live = self.live.get_or_init(|| f.live());
+        // Whether what is done there ends the search, and with what.
+        let met = |x: V| match f.ops[x] {
+            _ if made.contains(&x) => Some(false),
+            Op::Load(w, a) | Op::Store(w, a, _)
+                if w.bytes() >= size && (live[x] || matches!(f.ops[x], Op::Store(..))) =>
+            {
+                (rest(a) == want).then_some(true)
+            }
+            _ => None,
+        };
+        let at = |b: B| f.blocks[b].effs.iter().position(|&x| x == e);
+        let Some((here, i)) = f.live_blocks().find_map(|b| Some((b, at(b)?))) else {
+            return false;
+        };
+        let effs = |b: B| &f.blocks[b].effs;
+        let back = || {
+            let preds = f.preds();
+            let first = effs(here)[..i].iter().rev().find_map(|&x| met(x));
+            self.always(
+                here,
+                first,
+                &|b| match b == 0 || f.blocks[b].phis.iter().any(|p| made.contains(p)) {
+                    true => vec![],
+                    false => preds[b].clone(),
+                },
+                &|b| effs(b).iter().rev().find_map(|&x| met(x)),
+            )
+        };
+        let on = || {
+            let first = effs(here)[i + 1..].iter().find_map(|&x| met(x));
+            self.always(
+                here,
+                first,
+                &|b| f.blocks[b].term.succs(),
+                &|b| match f.blocks[b].phis.iter().any(|p| made.contains(p)) {
+                    true => Some(false),
+                    false => effs(b).iter().find_map(|&x| met(x)),
+                },
+            )
+        };
+        back() || on()
+    }
+
+    /// Whether every way from `here` along `next` meets what is looked for;
+    /// `first`: what the rest of `here` has; `has`: what a block has. A way
+    /// that has no next ends without.
+    fn always(
+        &self,
+        here: B,
+        first: Option<bool>,
+        next: &dyn Fn(B) -> Vec<B>,
+        has: &dyn Fn(B) -> Option<bool>,
+    ) -> bool {
+        if let Some(met) = first {
+            return met;
+        }
+        let (mut seen, mut work) = (BTreeSet::new(), vec![here]);
+        while let Some(b) = work.pop() {
+            let to = next(b);
+            if to.is_empty() {
+                return false;
+            }
+            for b in to {
+                if seen.insert(b) {
+                    match has(b) {
+                        Some(true) => {}
+                        Some(false) => return false,
+                        None => work.push(b),
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// The struct that `v` is in, and how far, where it is found by an index:
