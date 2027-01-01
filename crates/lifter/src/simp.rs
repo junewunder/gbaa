@@ -261,6 +261,7 @@ impl Rules<'_> {
                 }
             }
             f.resolve();
+            changed |= one_value(f);
             changed |= self.signed_phis(f);
             changed |= self.control(f);
             if !changed {
@@ -1749,4 +1750,53 @@ impl Fun {
             _ => None,
         }
     }
+}
+
+/// Phis that only have each other and one value from elsewhere are that
+/// value, however many there are: where two loops share a block, or a loop
+/// has two ways round, what neither changes has one in each.
+fn one_value(f: &mut Fun) -> bool {
+    let phis: Vec<V> = (f.live_blocks())
+        .flat_map(|b| f.blocks[b].phis.clone())
+        .filter(|&p| matches!(f.ops[p], Op::Phi(_)))
+        .collect();
+    // Nothing yet for a phi all of whose values are phis with nothing yet.
+    let mut is: HashMap<V, Option<V>> = phis.iter().map(|&p| (p, None)).collect();
+    loop {
+        let mut again = false;
+        for &p in &phis {
+            let Op::Phi(args) = &f.ops[p] else { continue };
+            let mut all = args.iter().filter_map(|a| match is.get(&a.1) {
+                Some(&x) => x,
+                None => Some(a.1),
+            });
+            let first = all.next();
+            let now = match first {
+                Some(x) if all.any(|y| !same(f, x, y)) => Some(p),
+                x => x,
+            };
+            // Two that were found to differ stay so.
+            if is[&p] != Some(p) && is[&p] != now {
+                is.insert(p, now);
+                again = true;
+            }
+        }
+        if !again {
+            break;
+        }
+    }
+    let mut changed = false;
+    for p in phis {
+        if let Some(Some(x)) = is.get(&p).copied()
+            && x != p
+        {
+            f.ops[p] = Op::Copy(x);
+            *f.fired.entry("one value all ways round").or_default() += 1;
+            changed = true;
+        }
+    }
+    if changed {
+        f.resolve();
+    }
+    changed
 }

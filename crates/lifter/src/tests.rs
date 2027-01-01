@@ -1794,3 +1794,35 @@ fn a_sum_is_compared_with_nothing() {
     // ldr r1, [r0]; ldr r2, [r0, #4]: no `i32` is the smallest's negative.
     assert_eq!(staying(&code(0x6801, 0x6842), &[], ""), [true]);
 }
+
+/// A loop with two ways in and two round: what it keeps for its caller is
+/// still that after it.
+#[test]
+fn a_loop_with_two_ways_round_keeps_what_it_has() {
+    let g = game(
+        &[
+            0xb510, // push {r4, lr}
+            0x2300, // movs r3, #0
+            0x2900, // cmp r1, #0
+            0xd005, // beq m
+            0x3301, // l: adds r3, #1
+            0x4293, // cmp r3, r2
+            0xda05, // bge end
+            0x5cc4, // ldrb r4, [r0, r3]
+            0x2c00, // cmp r4, #0
+            0xd0f9, // beq l
+            0x5cc4, // m: ldrb r4, [r0, r3]
+            0x2c05, // cmp r4, #5
+            0xdbf6, // blt l
+            0x1c18, // end: adds r0, r3, #0
+            0xbc10, // pop {r4}
+            0xbc02, // pop {r1}
+            0x4708, // bx r1
+        ],
+        &[],
+        "",
+    );
+    // No print has a form for two ways in, yet.
+    crate::lift::values(&g, AT | 1).unwrap();
+    assert_eq!(lift(&g, AT | 1).err().unwrap(), "a loop with two ways in");
+}
