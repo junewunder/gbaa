@@ -139,14 +139,17 @@ impl Memory {
     }
 
     fn at(&self, f: &Fun, v: V) -> Where {
-        f.in_memory(v, &|o| {
-            match o {
-                Op::Param(n) => self.params.get(&(f.key, *n)).copied(),
-                Op::Call(To::Fn(k), _) => self.results.get(k).copied(),
-                _ => None,
-            }
-            .unwrap_or(Where::Unknown)
-        })
+        f.in_memory(v, &|_, o| self.leaf(f, o))
+    }
+
+    /// What `o` of `f` is by who calls `f` and what `f` calls.
+    pub fn leaf(&self, f: &Fun, o: &Op) -> Where {
+        let is = match o {
+            Op::Param(n) => self.params.get(&(f.key, *n)),
+            Op::Call(To::Fn(k), _) => self.results.get(k),
+            _ => None,
+        };
+        is.copied().unwrap_or(Where::Unknown)
     }
 
     /// Whether `v` is one.

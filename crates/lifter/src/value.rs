@@ -238,6 +238,12 @@ pub struct Obj {
     pub guess: bool,
 }
 
+impl Obj {
+    pub fn contains(&self, o: i32) -> bool {
+        (self.off..self.off + self.size as i32).contains(&o)
+    }
+}
+
 /// What a call passes and gives back.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Sig {
@@ -680,15 +686,20 @@ impl Fun {
         let Op::Load(_, a) = self.ops[e] else {
             return false;
         };
-        self.io_load(e) || self.in_memory(a, &|_| Where::Unknown) == Where::Unknown
+        self.io_load(e) || self.in_memory(a, &|_, _| Where::Unknown) == Where::Unknown
     }
 
     /// Whether `a` is surely an address in RAM or the cartridge; `too`: what
-    /// else is known to make one.
-    pub fn in_memory(&self, a: V, too: &dyn Fn(&Op) -> Where) -> Where {
+    /// else is known to be one, which is asked once of each value.
+    pub fn in_memory(&self, a: V, too: &dyn Fn(V, &Op) -> Where) -> Where {
         let (mut all, mut i) = (vec![a], 0);
+        let mut known: BTreeMap<V, Where> = BTreeMap::new();
         while let Some(&v) = all.get(i) {
             i += 1;
+            let is = known.entry(v).or_insert_with(|| too(v, &self.ops[v]));
+            if *is > Where::Unknown {
+                continue;
+            }
             let of = match &self.ops[v] {
                 Op::Bin(Bin::Add | Bin::Sub, ..) | Op::Copy(_) | Op::Sel(..) | Op::Phi(_) => {
                     self.ops[v].uses()
@@ -709,6 +720,7 @@ impl Fun {
                     p => p,
                 };
                 let now = match &self.ops[v] {
+                    _ if known[&v] > Where::Unknown => known[&v],
                     Op::Sp(_) => Where::Memory,
                     Op::Const(0) => Where::OrNone,
                     Op::Const(c) if matches!(c >> 24, 2 | 3 | 5..0xd) => Where::Memory,
@@ -720,7 +732,7 @@ impl Fun {
                         let all = from.iter().map(|x| is[&x.1]);
                         all.min().unwrap_or(Where::Unknown)
                     }
-                    o => too(o),
+                    _ => Where::Unknown,
                 };
                 again |= is.insert(v, now) != Some(now);
             }
@@ -728,6 +740,27 @@ impl Fun {
                 return is[&a];
             }
         }
+    }
+
+    /// The table in the cartridge that the word `v` is loaded from by an
+    /// index.
+    pub fn table_of(&self, v: V) -> Option<u32> {
+        let Op::Load(W::W, a) = self.ops[v] else {
+            return None;
+        };
+        let Op::Bin(Bin::Add, a, b) = self.ops[a] else {
+            return None;
+        };
+        let at = self.konst(a).or_else(|| self.konst(b))?;
+        (at >> 25 == 4).then_some(at)
+    }
+
+    /// The object that stack address `o` is past the end of, where no other
+    /// lies above it.
+    pub fn past(&self, o: i32) -> Option<usize> {
+        let i = (0..self.objs.len()).max_by_key(|&i| self.objs[i].off)?;
+        let b = &self.objs[i];
+        (b.off + b.size as i32 <= o && o < 0).then_some(i)
     }
 
     /// A load of a device's register, or from so far of one.
