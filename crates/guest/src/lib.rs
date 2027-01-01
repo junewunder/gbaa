@@ -118,10 +118,12 @@ impl<T> Ptr<T> {
     }
     /// This and something laid out as what is here: see [`ptr!`].
     pub fn part(self) -> (Ptr<T>, &'static T) {
-        const { assert!(size_of::<T>() <= size_of_val(&SOME)) };
+        const { assert!(size_of::<T>() <= EWRAM) };
         // SAFETY: what is printed is integers and structs of them, for which
         // zeros are a value. Only the distance from it is looked at.
-        (self, unsafe { &*(&raw const SOME).cast::<T>() })
+        (self, unsafe {
+            &*SOME.as_ptr().add(SOME.len() / 2).cast::<T>()
+        })
     }
     /// The pointer as far from this one as `part` is from `some`.
     pub fn at_part<U>(self, some: &T, part: *const U) -> Ptr<U> {
@@ -129,7 +131,8 @@ impl<T> Ptr<T> {
         Ptr::at(self.0.wrapping_add(off as u32))
     }
 }
-static SOME: [u64; EWRAM / 8] = [0; EWRAM / 8];
+/// As much in front of its middle as after it: an index may be negative.
+static SOME: [u64; 2 * EWRAM / 8] = [0; 2 * EWRAM / 8];
 
 impl<T: Copy> Ptr<T> {
     /// What is there, wherever that is.
@@ -335,21 +338,53 @@ impl<T, const N: usize> Ptr<Arr<T, N>> {
 }
 impl<T, const N: usize, I: Int> Index<I> for Arr<T, N> {
     type Output = T;
+    #[inline]
     fn index(&self, i: I) -> &T {
-        // SAFETY: C's tables say how long they are only now and then, and
-        // its code goes past the end of those that do.
-        unsafe { &*element(self.0.as_ptr(), i) }
+        let n = i.word() as usize;
+        match self.0.get(n) {
+            Some(x) => x,
+            // SAFETY: as `past` says.
+            None => unsafe { &*past(self.0.as_ptr(), n) },
+        }
     }
 }
 impl<T, const N: usize, I: Int> IndexMut<I> for Arr<T, N> {
+    #[inline]
     fn index_mut(&mut self, i: I) -> &mut T {
-        // SAFETY: as above.
-        unsafe { &mut *element(self.0.as_ptr(), i).cast_mut() }
+        let n = i.word() as usize;
+        let first = self.0.as_mut_ptr();
+        match n < N {
+            // SAFETY: it is one of them, or as `past` says.
+            true => unsafe { &mut *first.add(n) },
+            false => unsafe { &mut *past(first, n).cast_mut() },
+        }
     }
 }
 
-fn element<T>(first: *const T, i: impl Int) -> *const T {
-    first.wrapping_offset(i.word() as i32 as isize)
+unsafe extern "Rust" {
+    /// Whether the `bytes` at both addresses are in one and the same of the
+    /// memories that [`Console`] gives of this thread's console. The
+    /// console's maker has it.
+    #[link_name = "gbaa_in_one"]
+    safe fn in_one(a: *const u8, b: *const u8, bytes: usize) -> bool;
+}
+
+/// What is `i` elements from a table's first, and not in the table: C says
+/// how long its tables are only now and then, and its code goes past the end
+/// of those that do. It is in the memory the table is in, or this panics.
+/// Where only an address is asked for that memory is [`SOME`].
+#[cold]
+#[inline(never)]
+fn past<T>(first: *const T, i: usize) -> *const T {
+    let at = first.wrapping_offset(i as u32 as i32 as isize);
+    let some = SOME.as_ptr_range();
+    let has = |p: *const T| some.contains(&p.cast()) && p.wrapping_add(1).cast() <= some.end;
+    assert!(
+        has(first) && has(at) || in_one(first.cast(), at.cast(), size_of::<T>()),
+        "element {} of a table is outside the memory the table is in",
+        i as u32 as i32
+    );
+    at
 }
 
 /// An integer, as the register that holds it.

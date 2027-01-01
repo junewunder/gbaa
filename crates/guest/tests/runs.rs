@@ -14,6 +14,7 @@ mod printed;
 mod console {
     use super::printed::{f_0800013e, functions};
     use guest::RAM;
+    use std::cell::Cell;
 
     #[derive(Debug)]
     pub struct Exit;
@@ -82,12 +83,22 @@ mod console {
         }
     }
 
+    thread_local!(static RAM_AT: Cell<usize> = const { Cell::new(0) });
+    #[unsafe(no_mangle)]
+    fn gbaa_in_one(a: *const u8, b: *const u8, bytes: usize) -> bool {
+        let ram = RAM_AT.get();
+        let all = ram..ram + RAM + 1;
+        all.contains(&a.addr()) && all.contains(&b.addr()) && all.contains(&(b.addr() + bytes))
+    }
+
     pub fn new() -> Game {
-        Game {
+        let g = Game {
             ram: vec![0; RAM / 4],
             sp: 0x0300_7f00,
             device: 0,
-        }
+        };
+        RAM_AT.set(g.ram.as_ptr().addr());
+        g
     }
 
     pub fn call(f: u32, a: &[u32], g: &mut Game) -> Result<u32, Exit> {
@@ -120,6 +131,21 @@ fn words() {
         (-3, 0, i32::MIN)
     );
     assert_eq!((rem(7, -2), rem(7u32, 0), rem(i32::MIN, -1)), (1, 0, 0));
+}
+
+/// An index goes past a table's end as far as the memory it is in does.
+#[test]
+fn past_a_table() {
+    let p = Ptr::<Arr<u16, 2>>::at(0x0200_0100);
+    let mut g = console::new();
+    g[p.cast::<u16>().add(-3)] = 7;
+    g[p][5] = 9;
+    assert_eq!((g[p][-3], g[p.cast::<u16>().add(5)]), (7, 9));
+    assert_eq!(ptr!(p[-3]).addr(), 0x0200_00fa);
+    for wild in [0x10_0000, -0x81] {
+        let all = std::panic::AssertUnwindSafe(&g);
+        assert!(std::panic::catch_unwind(|| all[p][wild]).is_err());
+    }
 }
 
 /// Where the parts of a struct are, and what is anywhere.
@@ -165,9 +191,6 @@ fn shared_bytes() {
     assert_eq!((bits(0xabcdu16, 4, 8), bits(!0u32, 0, 32)), (0xbc, !0));
     assert_eq!(with_bits(0xffffu16, 4, 3, 0x1au32), 0xffaf);
     assert_eq!(with_bits(0u8, 7, 1, true), 0x80);
-    // Past the end of a table, as C's code goes.
-    let t = [Arr([1u16, 2]), Arr([3, 4])];
-    assert_eq!((t[0][3u8], t[1][-1]), (4, 2));
 }
 
 /// The compiled print run from its start: what the ARM code's comments say

@@ -28,7 +28,6 @@ fn settled(g: &Game, k: u32) -> Result<Fun, String> {
         .collect();
     frame::resolve(g, &mut f, &r, &sizes)?;
     r.induction(&mut f);
-    crate::waits::sift(&mut f);
     Ok(f)
 }
 

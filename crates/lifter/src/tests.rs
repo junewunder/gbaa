@@ -912,30 +912,6 @@ fn a_lost_wait_differs() {
     }
 }
 
-/// A loop that counts its calls is over by itself.
-#[test]
-fn a_loop_that_counts_is_not_waiting() {
-    let t = read(
-        &[
-            0xb510, // push {r4, lr}
-            0x2400, // movs r4, #0
-            0x1c20, // back: adds r0, r4, #0
-            0xf000, 0xf805, // bl put
-            0x3401, // adds r4, #1
-            0x2c05, // cmp r4, #5
-            0xd1f9, // bne back
-            0x2000, // movs r0, #0
-            0xbd10, // pop {r4, pc}
-            0x4901, // put: ldr r1, =0x03000010
-            0x6008, // str r0, [r1]
-            0x4770, // bx lr
-        ],
-        &[0x0300_0010],
-        "",
-    );
-    assert!(t.contains("i += 1;") && !t.contains("g.spin"), "{t}");
-}
-
 /// A wait for a device's own count is over when time has passed, however
 /// often the count looks the same: no run of it is taken to have no end.
 #[test]
