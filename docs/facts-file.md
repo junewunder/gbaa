@@ -79,11 +79,14 @@ and say in `why` that the sign isn't known.
 person, decompilation, agents, a rule of the lifter, guess: the first that says
 something is believed. **A rule never replaces what a person, a decompilation
 or agents gave**, a "not known" included. Where a rule sees something else, it
-is listed, and someone settles it by editing the file. Two files that say
+is listed, and someone settles it by editing the file. A guess does give way to
+a rule, and that is listed too. Two files that say
 different things with the same `by` are an error, unless someone trusted more
 settles it.
 
-Check a game's files after editing them; it says what can't be read, and where:
+Check a game's files after editing them. It says what can't be read, what is
+about nothing in the code (an argument the function doesn't take, a local no
+instruction makes), and what something else contradicts:
 
 ```sh
 cargo run -q --release -p lifter -- facts ROM --facts mods/<game>/facts
@@ -102,14 +105,14 @@ Thumb bit or not.
 | | `param.N.type`, `param.N.name` | from 0 |
 | | `local.WHERE.type`, `.name` | a variable. WHERE is printed beside it: `0x08001240-r4` is what the instruction there puts in r4, `0x08001250-join-r4` what the ways into that block leave there |
 | | `stack.N.type`, `.name` | a local whose address is taken, N bytes below the frame's top |
-| | `call.ADDR.passes` | how many arguments the call through a pointer at ADDR passes |
+| | `call.ADDR.passes` | how many arguments the call through a pointer at ADDR passes. ADDR is the `bl`'s, as a disassembly shows it |
 | | `case.N.VALUE.returns` | the result's type where argument N is VALUE |
 | `[global.ADDR]` | `name`, `type`, `about` | |
 | `[struct.NAME]`, `[union.NAME]` | `size`, `name`, `about` | with no `size`, it ends after its last field known |
 | | `field.OFFSET.type`, `.name`, `.about` | |
 | | `field.OFFSET-LOW-WIDTH.type`, `.name` | a bitfield: WIDTH bits from bit LOW of the integer at OFFSET |
 | `[union.NAME]` | `member.X.type`, `.about` | a member called X |
-| `[enum.NAME]` | `type`, `name`, `about` | `type` is the integer it is stored as; needed |
+| `[enum.NAME]` | `type`, `name`, `about` | `type` is the integer it is stored as, `u8`, `u16` or `u32`; needed |
 | | `value.N.name`, `.about` | |
 
 A struct or enum may be used under the name its table has before anyone knows
@@ -118,4 +121,6 @@ uses needn't change.
 
 **Types** are C's, without a name in the middle: `u8 s8 u16 s16 u32 s32 bool8
 bool16 bool32`, `struct Actor`, `struct Actor *`, `u8[4]`, `s16[8][2]`,
-`struct Actor (*)[8]`, `void *`, `void (*)(struct Actor *, u8)`.
+`struct Actor (*)[8]`, `void *`, `void (*)(struct Actor *, u8)`, and eight of
+those `void (*[8])(struct Actor *, u8)`. How a type is spaced, and `int` for
+`s32`, makes no difference.

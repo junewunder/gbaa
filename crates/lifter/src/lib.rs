@@ -28,6 +28,7 @@
 //! [`lift`] runs them.
 
 pub mod arm;
+pub mod astray;
 pub mod book;
 pub mod build;
 pub mod check;

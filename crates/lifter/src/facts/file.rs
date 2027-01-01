@@ -108,6 +108,16 @@ fn place(s: &str, of: &str) -> Result<Spot, String> {
 
 /// What the fact at this path of a file is about.
 fn key(path: &[&str]) -> Result<Key, String> {
+    if let ["struct" | "union" | "enum", s, ..] = *path
+        && !ident(s)
+    {
+        return Err(format!("{s:?} is no name for a type"));
+    }
+    if let ["union", _, "member", m, ..] = *path
+        && !ident(m)
+    {
+        return Err(format!("{m:?} is no name for a member"));
+    }
     // `name`, `type` and `about` of something with a type.
     let typed = |what: &str, s: Spot| match what {
         "type" => Ok(Key::Type(s)),
@@ -334,11 +344,24 @@ impl Doc {
                 _ => Ok(()),
             },
             Key::Type(Spot::Enum(_)) => match f.text()? {
-                "u8" | "s8" | "u16" | "s16" | "u32" | "s32" => Ok(()),
-                c => Err(format!("an enum is stored as u8, s8, u16 ..., not {c}")),
+                "u8" | "u16" | "u32" => Ok(()),
+                c => Err(format!("an enum is read as u8, u16 or u32, not {c}")),
             },
-            Key::Type(_) => f.text().map(|_| ()),
+            Key::Type(s) => match plain(f.text()?).as_str() {
+                "void" if !matches!(s, Spot::Returns(_) | Spot::Case(..)) => {
+                    Err("nothing but a result is void".into())
+                }
+                _ => Ok(()),
+            },
         });
+        // One spelling, so that two who agree are seen to.
+        for (k, fs) in &mut self.all {
+            if matches!(k, Key::Type(_)) {
+                for f in fs {
+                    f.is = Value::String(plain(f.is.as_str().unwrap_or_default()));
+                }
+            }
+        }
         let mut l = Layouts::new(&self, &decomp);
         let (text, wrong) = l.text(sha);
         let bad = l.bad;
@@ -468,6 +491,10 @@ impl<'a> Layouts<'a> {
         let c = plain(c);
         if c.contains("(*)") || c.ends_with('*') {
             return Ok(4);
+        }
+        if let Some(n) = callbacks(&c) {
+            return (n.checked_mul(4).filter(|&n| i64::from(n) < MOST))
+                .ok_or(format!("{c}: no array is that long"));
         }
         if let Some((e, dims)) = c.split_once('[') {
             let mut n = self.size(e, inside)?;
@@ -618,7 +645,8 @@ impl<'a> Layouts<'a> {
                 None => Spot::Field(s.into(), f.off),
                 Some((lo, n)) => Spot::Bits(s.into(), f.off, lo, n),
             };
-            if !names.insert(&f.name) {
+            // `type` is printed `type_`.
+            if !names.insert(f.name.trim_end_matches('_')) {
                 let (k, n) = (Key::Name(Thing::Spot(p.clone())), &f.name);
                 self.wrong.push(format!("{p}: another field is called {n}"));
                 self.bad.insert(k);
@@ -688,6 +716,11 @@ impl<'a> Layouts<'a> {
                     Some((lo, _)) if self.bad.contains(&p) => format!("f{:x}_{lo}", f.off),
                     _ => f.name.clone(),
                 };
+                // What reads names files has no arrays of function pointers.
+                let ty = match callbacks(&f.ty) {
+                    Some(n) => format!("void *[{n}]"),
+                    None => f.ty.clone(),
+                };
                 let bits = (f.bits).map_or(String::new(), |(l, n)| format!(", bits = [{l}, {n}]"));
                 let _ = writeln!(
                     t,
@@ -695,7 +728,7 @@ impl<'a> Layouts<'a> {
                     q(&name),
                     f.off,
                     f.size,
-                    q(&f.ty)
+                    q(&ty)
                 );
             }
             t.push_str("]\n");
@@ -711,7 +744,27 @@ fn ident(n: &str) -> bool {
         && n.chars().any(|c| c != '_')
 }
 
-/// A C type without qualifiers, its spaces one way and its lengths decimal.
+/// How many pointers to functions an array of them has: `void (*[8])(u8)`.
+fn callbacks(c: &str) -> Option<u32> {
+    let (n, args) = c.split_once("(*[")?.1.split_once("])(")?;
+    number(n.trim()).filter(|_| args.ends_with(')'))
+}
+
+/// The one name of a number type that has several.
+fn scalar(c: &str) -> &str {
+    match c {
+        "unsigned char" => "u8",
+        "signed char" => "s8",
+        "unsigned short" | "short unsigned int" => "u16",
+        "short" | "short int" | "signed short" | "short signed int" => "s16",
+        "unsigned" | "unsigned int" | "unsigned long" | "long unsigned int" => "u32",
+        "int" | "signed" | "signed int" | "long" | "long int" | "long signed int" => "s32",
+        c => c,
+    }
+}
+
+/// A C type the one way it is written here: no qualifiers, `u8 **`, its
+/// lengths decimal.
 fn plain(c: &str) -> String {
     let words = c.split_whitespace();
     let words = words.filter(|w| !matches!(*w, "const" | "volatile" | "static" | "extern"));
@@ -729,7 +782,15 @@ fn plain(c: &str) -> String {
             _ => out.push_str(part),
         }
     }
-    out
+    // A function's arguments are as they are written.
+    if out.contains('(') {
+        return out;
+    }
+    let end = out.find(['*', '[']).unwrap_or(out.len());
+    let (base, rest) = out.split_at(end);
+    let rest: String = rest.split_whitespace().collect();
+    let gap = if rest.starts_with('*') { " " } else { "" };
+    format!("{}{gap}{rest}", scalar(base.trim()))
 }
 
 /// A C type as it is written, without a declarator's name: `u8`, `struct
@@ -752,7 +813,13 @@ pub fn read_type(map: &SourceMap, c: &str) -> Result<Type, String> {
         };
         return Ok(said(Some(Ty::Ptr(Box::new(Ty::Array(Box::new(e), n))))));
     }
+    if let Some(n) = callbacks(&c) {
+        return Ok(said(Some(Ty::Array(Box::new(Ty::U32), n))));
+    }
     if c.contains("(*)(") {
+        if c.ends_with(']') {
+            return Err(format!("{c}: an array of these is `void (*[8])(u8)`"));
+        }
         return Ok(said(Some(Ty::U32)));
     }
     // The type under the stars and brackets must be one somebody laid out,
