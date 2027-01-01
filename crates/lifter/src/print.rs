@@ -14,10 +14,10 @@
 use crate::consts;
 use crate::facts::{Spot, Thing};
 use crate::game::Game;
-use crate::reach::{Way, hands};
+use crate::reach::{Way, hands, may_stop};
 use crate::shape::{walk, walk_all, walk_place};
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, Var, X};
-use crate::value::{Bin, Fun, Rel};
+use crate::value::{Bin, Fun, Rel, Wait};
 use codegen::io_regs;
 use codegen::types::Ty;
 use std::cell::RefCell;
@@ -67,9 +67,9 @@ impl Kind<'_> {
 }
 
 /// The words of the print that are functions or types.
-const OWN: [&str; 21] = [
+const OWN: [&str; 25] = [
     "at", "bios", "bool", "call", "div", "g", "i16", "i32", "i8", "mul_hi", "rem", "shl", "shr",
-    "u16", "u32", "u8", "uninit", "Arr", "Data", "Ptr", "str",
+    "u16", "u32", "u8", "uninit", "Arr", "Data", "Err", "Exit", "Ok", "Ptr", "Result", "str",
 ];
 
 const KEYWORDS: [&str; 40] = [
@@ -816,7 +816,7 @@ impl<'a> Printer<'a> {
                     });
                     a.push(named.unwrap_or_else(|| self.val(x)));
                 }
-                let s = match c {
+                let mut s = match c {
                     Callee::Fn(k) => {
                         // What the callee takes and nothing set.
                         let takes = self.w.sigs.get(k).map_or(0, |s| s.params.len());
@@ -828,7 +828,15 @@ impl<'a> Printer<'a> {
                     }
                     Callee::Ptr(p) => format!("call({}, &[{}], g)", self.x(p, 0), a.join(", ")),
                     Callee::Bios(n) => format!("bios({n:#x}, &[{}], g)", a.join(", ")),
+                    Callee::Wait(w, at) => match w {
+                        Wait::Idle => "g.idle()".into(),
+                        Wait::Left => "g.waited()".into(),
+                        Wait::Spin => format!("g.spin({at:#x})"),
+                    },
                 };
+                if may_stop(self.w, c) {
+                    s.push('?');
+                }
                 (s, 12)
             }
         }
@@ -1420,7 +1428,12 @@ impl<'a> Printer<'a> {
         if p.framed(self.w) {
             let _ = writeln!(s, "#[stack({:#x})]", p.frame);
         }
-        let ret = (p.ret.as_ref()).map(|t| format!(" -> {}", self.t(t)));
+        let ret = (p.ret.as_ref()).map(|t| self.t(t));
+        let ret = match self.stops() {
+            true => Some(format!("Result<{}, Exit>", ret.unwrap_or("()".into()))),
+            false => ret,
+        };
+        let ret = ret.map(|t| format!(" -> {t}"));
         let head = format!(
             "pub fn {}({}){} {{",
             self.func(p.key),
@@ -1444,8 +1457,22 @@ impl<'a> Printer<'a> {
             self.line(&mut s, 1, &t, None);
         }
         self.list(&p.body, 1, None, &mut s);
+        let over = matches!(p.body.last(), Some(S::Return(_) | S::Stop));
+        if self.stops() && p.ret.is_none() && !over {
+            self.line(&mut s, 1, "Ok(())", None);
+        }
         s.push_str("}\n");
         s
+    }
+
+    /// Whether a statement is the function's very last.
+    fn last(&self, s: &S) -> bool {
+        self.p.body.last().is_some_and(|l| std::ptr::eq(l, s))
+    }
+
+    /// Whether the function may not come back.
+    fn stops(&self) -> bool {
+        self.w.stops.contains(&self.p.key)
     }
 
     fn list(&self, s: &[S], d: usize, inner: Option<usize>, out: &mut String) {
@@ -1582,13 +1609,29 @@ impl<'a> Printer<'a> {
             }
             S::Break(l) => self.line(out, d, &jump("break", l), None),
             S::Continue(l) => self.line(out, d, &jump("continue", l), None),
+            S::Return(None) if self.last(s) => {
+                if self.stops() {
+                    self.line(out, d, "Ok(())", None);
+                }
+            }
+            S::Return(None) if self.stops() => self.line(out, d, "return Ok(());", None),
             S::Return(None) => self.line(out, d, "return;", None),
-            S::Return(Some(x)) => {
-                let named = self.valued(self.kind_of_ret(self.p.key).as_ref(), x);
-                let x = named.unwrap_or_else(|| self.val(x));
+            S::Return(Some(call)) => {
+                let named = self.valued(self.kind_of_ret(self.p.key).as_ref(), call);
+                let mut x = named.unwrap_or_else(|| self.val(call));
+                if self.stops() {
+                    // A call's own.
+                    let own = x
+                        .strip_suffix('?')
+                        .filter(|_| matches!(call.k, K::Call(..)));
+                    x = own.map_or(format!("Ok({x})"), String::from);
+                }
                 // At the very end it is the function's value.
-                let last = self.p.body.last().is_some_and(|l| std::ptr::eq(l, s));
-                let t = if last { x } else { format!("return {x};") };
+                let t = if self.last(s) {
+                    x
+                } else {
+                    format!("return {x};")
+                };
                 self.line(out, d, &t, None);
             }
             S::Stop => self.line(out, d, "unreachable!();", None),

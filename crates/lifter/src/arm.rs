@@ -5,7 +5,7 @@ use crate::check::{BIOS, Bad, Checker, End, LOW, Loose, Ran, SP, STEPS, bios};
 use crate::game::Game;
 use crate::inputs::{Input, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
-use crate::value::{Fun, W};
+use crate::value::{Fun, W, Wait};
 use armv4t::interp::Cpu;
 use codegen::func::{ExitInfo, Plan, exits};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +28,8 @@ pub struct Code {
     /// The stretches between its branches, start and end: not the padding
     /// after a call that doesn't come back.
     pub parts: BTreeMap<u32, u32>,
+    /// The branches back at which time passes.
+    waits: BTreeMap<u32, Wait>,
 }
 
 /// The code of `k` from one branch to the next, in the blocks that can go on
@@ -85,6 +87,9 @@ impl Code {
             loads,
             direct: u.at,
             parts: parts(w, f.key),
+            waits: (crate::waits::all(f).filter(|w| w.0 != Wait::Left))
+                .map(|(w, at)| (at, w))
+                .collect(),
         }
     }
 
@@ -316,12 +321,13 @@ impl Checker<'_> {
             out: SP,
         };
         cpu.pc = self.f.key & !1;
-        // The state some steps ago: if it comes again, it always will.
+        // The state some steps ago: if it comes again with nothing asked in
+        // between, it always will.
         let mut then = None;
         let mut here = 0..0;
         for n in 0..STEPS {
             t.ran += 1;
-            let now = Some((cpu.r, cpu.pc, cpu.cpsr, mem.undo.len()));
+            let now = Some((cpu.r, cpu.pc, cpu.cpsr, mem.undo.len(), t.events.len()));
             if now == then {
                 return Ok(self.end(mem, t, false, vec![]));
             }
@@ -373,6 +379,17 @@ impl Checker<'_> {
             cpu.step(mem);
             if mem.undo.len() > from {
                 frame.wrote(self, mem, from);
+            }
+            if let Some(&w) = self.arm.waits.get(&at) {
+                let w = match (w, cpu.pc == at + size(&cpu)) {
+                    (w, false) => Some(w),
+                    (Wait::Idle, true) => Some(Wait::Left),
+                    _ => None,
+                };
+                if let Some(w) = w {
+                    self.answer(t, mem, i, w.id(at), vec![])?;
+                }
+                continue;
             }
             if cpu.pc == SENTINEL {
                 return self.left(&cpu, &saved, mem, t);

@@ -57,6 +57,9 @@ pub struct Game {
     /// The functions that have nothing to do with the console: no memory but
     /// tables in the cartridge, and no call to one that has.
     pub quiet: BTreeSet<u32>,
+    /// The functions that may not come back: the program can be told to end
+    /// wherever time passes.
+    pub stops: BTreeSet<u32>,
     /// What in the facts files couldn't be read.
     pub wrong: Vec<String>,
 }
@@ -256,6 +259,7 @@ impl Game {
             consts: Consts::default(),
             parts: BTreeSet::new(),
             quiet: BTreeSet::new(),
+            stops: BTreeSet::new(),
             wrong,
         };
         g.decompilation(&decomp);

@@ -13,7 +13,7 @@ use crate::tree::{Callee, K, Local, Place, Prog, Root, S, Step, T, Var, X};
 use crate::value::{Op, To};
 use codegen::types::Ty;
 use rayon::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a place is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,9 +142,52 @@ pub fn lent(body: &[S]) -> BTreeSet<usize> {
     out
 }
 
+/// The functions in which time can pass: in a loop that waits, through a
+/// pointer, in one that isn't converted, or in one they call.
+fn stops(g: &Game) -> BTreeSet<u32> {
+    let mut of: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut todo = vec![];
+    for (&k, f) in &g.values {
+        let Ok(f) = f else {
+            todo.push(k);
+            continue;
+        };
+        for e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
+            match &f.ops[*e] {
+                Op::Call(To::Fn(c), _) if g.division(*c).is_some() => {}
+                Op::Call(To::Fn(c), _) => of.entry(*c).or_default().push(k),
+                Op::Call(To::Ptr(_) | To::Wait(..), _) => todo.push(k),
+                _ => {}
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    while let Some(k) = todo.pop() {
+        if out.insert(k) {
+            todo.extend(of.get(&k).into_iter().flatten());
+        }
+    }
+    out
+}
+
+/// Whether a call may not come back.
+pub fn may_stop(g: &Game, c: &Callee) -> bool {
+    match c {
+        Callee::Fn(k) => g.stops.contains(k) || !g.values.contains_key(k),
+        Callee::Ptr(_) | Callee::Wait(..) => true,
+        Callee::Bios(_) => false,
+    }
+}
+
+/// Finds who is handed the console and who may not come back.
+pub fn faces(g: &mut Game) {
+    g.stops = stops(g);
+    quiet(g);
+}
+
 /// The functions that have nothing to do with the console, nor call one
 /// that has.
-pub fn quiet(g: &mut Game) {
+fn quiet(g: &mut Game) {
     let table = |f: &crate::value::Fun, a| {
         let mut todo = vec![a];
         let mut any = false;

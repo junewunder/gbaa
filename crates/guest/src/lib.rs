@@ -44,6 +44,15 @@ pub trait Console: Sized {
     /// The lowest address of the game's stack in use.
     fn sp(&mut self) -> &mut u32;
 
+    /// That the program was told to end: everyone gives it to their caller.
+    type Exit;
+    /// Time passes: round again in a loop that only looks, and out of it.
+    fn idle(&mut self) -> Result<(), Self::Exit>;
+    fn waited(&mut self) -> Result<(), Self::Exit>;
+    /// Round again in the loop that branches back at `at`, which may be
+    /// waiting through what it calls.
+    fn spin(&mut self, at: u32) -> Result<(), Self::Exit>;
+
     /// The local `n` bytes up from there.
     fn local<T>(&mut self, n: u32) -> Ptr<T> {
         Ptr::at(self.sp().wrapping_add(n))
@@ -107,13 +116,16 @@ impl<T> Ptr<T> {
     pub fn add(self, i: impl Int) -> Ptr<T> {
         Ptr::at(self.nth(i, size_of::<T>() as i32))
     }
-    /// Of what is here, the address of a part: see [`ptr!`].
-    pub fn part<U>(self, of: impl FnOnce(&T) -> *const U) -> Ptr<U> {
+    /// This and something laid out as what is here: see [`ptr!`].
+    pub fn part(self) -> (Ptr<T>, &'static T) {
         const { assert!(size_of::<T>() <= size_of_val(&SOME)) };
         // SAFETY: what is printed is integers and structs of them, for which
         // zeros are a value. Only the distance from it is looked at.
-        let some = unsafe { &*(&raw const SOME).cast::<T>() };
-        let off = (of(some) as usize).wrapping_sub(&raw const *some as usize);
+        (self, unsafe { &*(&raw const SOME).cast::<T>() })
+    }
+    /// The pointer as far from this one as `part` is from `some`.
+    pub fn at_part<U>(self, some: &T, part: *const U) -> Ptr<U> {
+        let off = (part as usize).wrapping_sub(&raw const *some as usize);
         Ptr::at(self.0.wrapping_add(off as u32))
     }
 }
@@ -202,8 +214,8 @@ impl<T, G> Data<T, G> {
     pub fn ptr(self) -> Ptr<T> {
         self.0
     }
-    pub fn part<U>(self, of: impl FnOnce(&T) -> *const U) -> Ptr<U> {
-        self.0.part(of)
+    pub fn part(self) -> (Ptr<T>, &'static T) {
+        self.0.part()
     }
 }
 impl<T, G, const N: usize> Data<Arr<T, N>, G> {
@@ -254,8 +266,14 @@ impl<G: Console> DerefMut for Frame<'_, G> {
 /// `ptr!(*any.half)` of what shares its bytes ([`Part`]).
 #[macro_export]
 macro_rules! ptr {
-    (* $p:tt $($part:tt)+) => { $p.part(|x| &raw const *x $($part)+) };
-    ($p:tt $($part:tt)+) => { $p.part(|x| &raw const x $($part)+) };
+    (* $p:tt $($part:tt)+) => {{
+        let (p, x) = $p.part();
+        p.at_part(x, &raw const *x $($part)+)
+    }};
+    ($p:tt $($part:tt)+) => {{
+        let (p, x) = $p.part();
+        p.at_part(x, &raw const x $($part)+)
+    }};
 }
 
 /// What of a struct or union is `OFF` bytes from its start, where others

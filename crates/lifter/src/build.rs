@@ -2,7 +2,8 @@
 
 use crate::facts::{Home, Origin};
 use crate::game::Game;
-use crate::value::{Bin, Block, Fun, Op, Rel, Term, To, V, W};
+use crate::value::{Bin, Block, Fun, Op, Rel, Term, To, V, W, Wait};
+use crate::waits;
 use analysis::ir::{self, BinOp, BitOp, Exit};
 use armv4t::decode::{Instr, decode_arm, decode_thumb};
 use armv4t::sem::{Reg, ShiftType, Width};
@@ -155,6 +156,7 @@ impl Builder<'_> {
             // What a pointer call passes is worked out later
             // (`frame::pointer_calls`): all four until then.
             To::Ptr(_) => (4, 1),
+            To::Wait(..) => unreachable!("a wait is made where its branch is"),
             To::Swi(n) => {
                 // What each BIOS call reads and gives (GBATEK).
                 let s = match n {
@@ -433,6 +435,14 @@ impl Builder<'_> {
                         }
                         _ => None,
                     };
+                    if let Plan::Static(k) = x.plan
+                        && let Some(w) = waits::back(self.w, x.at, k, gb.block.thumb)
+                    {
+                        self.eff(t, x.at, Op::Call(To::Wait(w, x.at), vec![]));
+                        if let (Wait::Idle, Some(c)) = (w, cont) {
+                            self.eff(c, x.at, Op::Call(To::Wait(Wait::Left, x.at), vec![]));
+                        }
+                    }
                     self.exit(t, x.at, x.plan, target, gb.block.thumb)?;
                     match cont {
                         Some(c) => b = c,

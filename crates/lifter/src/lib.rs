@@ -77,4 +77,5 @@ mod tests;
 pub mod tree;
 pub mod value;
 pub mod verdicts;
+pub mod waits;
 pub mod whole;

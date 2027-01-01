@@ -15,6 +15,8 @@ mod console {
     use super::printed::{f_0800013e, functions};
     use guest::RAM;
 
+    #[derive(Debug)]
+    pub struct Exit;
     pub struct Game {
         ram: Vec<u32>,
         sp: u32,
@@ -68,6 +70,16 @@ mod console {
         fn sp(&mut self) -> &mut u32 {
             &mut self.sp
         }
+        type Exit = Exit;
+        fn idle(&mut self) -> Result<(), Exit> {
+            Err(Exit)
+        }
+        fn waited(&mut self) -> Result<(), Exit> {
+            Ok(())
+        }
+        fn spin(&mut self, _: u32) -> Result<(), Exit> {
+            Err(Exit)
+        }
     }
 
     pub fn new() -> Game {
@@ -78,9 +90,9 @@ mod console {
         }
     }
 
-    pub fn call(f: u32, a: &[u32], g: &mut Game) -> u32 {
+    pub fn call(f: u32, a: &[u32], g: &mut Game) -> Result<u32, Exit> {
         match f {
-            functions::f_0800013e::AT => f_0800013e(a[0], g),
+            functions::f_0800013e::AT => Ok(f_0800013e(a[0], g)),
             _ => panic!("no function at {f:#x}"),
         }
     }
@@ -171,7 +183,7 @@ fn what_is_printed_runs() {
     g[who.u32(0x10)] = counter;
     g[counter.i16(0x3c)] = 4;
     g[friend].state = 1;
-    printed::f_080000d0(g);
+    printed::f_080000d0(g).unwrap();
     // Counted to 5, not yet over.
     assert_eq!((g[counter.i16(0x3c)], g[0x0200_0120u32.u32(0)]), (5, 0));
     // Its health is gone, and with it its friend.
@@ -181,7 +193,7 @@ fn what_is_printed_runs() {
     // The table's sum, the swapped words, the sum of two.
     let sums = [0x124, 0x128, 0x12c].map(|o| g[0x0200_0000u32.u32(o)]);
     assert_eq!(sums, [100, 0x709, 30]);
-    printed::f_080000d0(g);
+    printed::f_080000d0(g).unwrap();
     assert_eq!((g[counter.i16(0x3c)], g[0x0200_0120u32.u32(0)]), (0, 1));
     // Its stack is given back, and the local was where the machine has it:
     // under the 8 bytes of its caller's and the 4 of its own return address.

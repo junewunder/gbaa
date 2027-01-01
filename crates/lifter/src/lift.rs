@@ -28,6 +28,7 @@ fn settled(g: &Game, k: u32) -> Result<Fun, String> {
         .collect();
     frame::resolve(g, &mut f, &r, &sizes)?;
     r.induction(&mut f);
+    crate::waits::sift(&mut f);
     Ok(f)
 }
 
@@ -164,12 +165,12 @@ impl Game {
             self.values = values;
             if new == 0 && redo.is_empty() {
                 self.too_small();
-                crate::reach::quiet(self);
+                crate::reach::faces(self);
                 return round;
             }
         }
         self.too_small();
-        crate::reach::quiet(self);
+        crate::reach::faces(self);
         40
     }
 }

@@ -18,7 +18,7 @@
 use crate::facts::Thing;
 use crate::game::Game;
 use crate::print;
-use crate::reach::{hands, rom};
+use crate::reach::{hands, may_stop, rom};
 use crate::shape::{stores, walk_all};
 use crate::tree::{Callee, K, Maker, Place, Prog, Root, T};
 use codegen::io_regs;
@@ -45,9 +45,10 @@ const NEAR: u32 = 0x4000;
 
 /// Words every file has from `guest`, or from here. A glob's name gives
 /// way to them in silence, so nothing of a game's may have one.
-const OURS: [&str; 22] = [
+const OURS: [&str; 23] = [
     "Arr",
     "Console",
+    "Exit",
     "Data",
     "Game",
     "Part",
@@ -105,12 +106,18 @@ pub struct Game {
 }
 guest::game!(Game);
 
+/// The program was told to end.
+pub struct Exit;
+
 unsafe extern "Rust" {
     safe fn rom() -> &'static [u8];
     safe fn far(g: &Game, a: u32, n: usize) -> *const u8;
     safe fn far_mut(g: &mut Game, a: u32, n: usize) -> *mut u8;
     safe fn load(g: &mut Game, a: u32, n: u32) -> u32;
     safe fn store(g: &mut Game, a: u32, n: u32, x: u32);
+    safe fn idle(g: &mut Game) -> Result<(), Exit>;
+    safe fn waited(g: &mut Game) -> Result<(), Exit>;
+    safe fn spin(g: &mut Game, at: u32) -> Result<(), Exit>;
 }
 
 impl guest::Console for Game {
@@ -137,6 +144,16 @@ impl guest::Console for Game {
     }
     fn sp(&mut self) -> &mut u32 {
         &mut self.sp
+    }
+    type Exit = Exit;
+    fn idle(&mut self) -> Result<(), Exit> {
+        idle(self)
+    }
+    fn waited(&mut self) -> Result<(), Exit> {
+        waited(self)
+    }
+    fn spin(&mut self, at: u32) -> Result<(), Exit> {
+        spin(self, at)
     }
 }
 "#;
@@ -213,7 +230,7 @@ pub fn whole(g: &Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
     let mut out = String::from(
         "use crate::game::*;\n\nunsafe extern \"Rust\" {\n    \
          /// The function at an address, whoever has it.\n    \
-         pub safe fn call(f: u32, args: &[u32], g: &mut Game) -> u32;\n    \
+         pub safe fn call(f: u32, args: &[u32], g: &mut Game) -> Result<u32, Exit>;\n    \
          /// The BIOS function of a number.\n    \
          pub safe fn bios(n: u8, args: &[u32], g: &mut Game) -> u32;\n",
     );
@@ -320,9 +337,14 @@ fn declared(g: &Game, k: u32) -> String {
     if hands(g, &Callee::Fn(k)) {
         ps.push("g: &mut Game".into());
     }
-    let ret = match sig.is_some_and(|s| s.ret > 0) {
-        true => format!(" -> {}", t(Maker::ret_of(g, k))),
-        false => String::new(),
+    let ret = sig.is_some_and(|s| s.ret > 0);
+    let ret = match (
+        ret.then(|| t(Maker::ret_of(g, k))),
+        may_stop(g, &Callee::Fn(k)),
+    ) {
+        (t, true) => format!(" -> Result<{}, Exit>", t.unwrap_or("()".into())),
+        (Some(t), false) => format!(" -> {t}"),
+        (None, false) => String::new(),
     };
     let name = print::func_name(g, k);
     format!("pub safe fn {name}({}){ret};", ps.join(", "))

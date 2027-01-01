@@ -1,7 +1,7 @@
 //! Small made-up functions through every level: checked beside the ARM
 //! interpreter, and read as they print.
 
-use crate::check::{Level, Said, all};
+use crate::check::{Level, Said, all, check};
 use crate::facts::file::Doc;
 use crate::game::Game;
 use crate::lift::{lift, text};
@@ -843,4 +843,110 @@ fn a_call_is_not_added_in_place() {
         added == 1 && t.contains("g[state] = g[state] + f_080000d0("),
         "{t}"
     );
+}
+
+/// A function that the checks of waits are about: a loop that looks at a
+/// flag, or calls until it is told that it is done.
+const LOOKS: &[u16] = &[
+    0x6801, // back: ldr r1, [r0]
+    0x2900, // cmp r1, #0
+    0xd0fc, // beq back
+    0x4770, // bx lr
+];
+const ASKS: &[u16] = &[
+    0xb500, // push {lr}
+    0xf000, 0xf803, // back: bl done
+    0x2800, // cmp r0, #0
+    0xd0fb, // beq back
+    0xbd00, // pop {pc}
+    0x4801, // done: ldr r0, =0x03000010
+    0x6800, // ldr r0, [r0]
+    0x4770, // bx lr
+    0x0000,
+];
+
+/// Time passes where a loop goes back to look again, and the program can be
+/// told to end there.
+#[test]
+fn a_loop_that_waits_lets_time_pass() {
+    let t = read(LOOKS, &[], "");
+    let want = "while a0.u32(0).load(g) == 0 {\n        g.idle()?;\n    }\n    g.waited()?;\n    Ok(())\n}";
+    assert!(t.contains(want), "{t}");
+    let t = read(ASKS, &[0x0300_0010], "");
+    assert!(t.contains("g.spin(0x80000d8)?;"), "{t}");
+}
+
+/// The check sees a wait that is gone.
+#[test]
+fn a_lost_wait_differs() {
+    fn without(s: &mut Vec<S>, lost: &mut usize) {
+        s.retain(|s| {
+            let wait = matches!(s, S::Do(x) if matches!(x.k, K::Call(Callee::Wait(..), _)));
+            *lost += wait as usize;
+            !wait
+        });
+        for s in s {
+            if let S::Loop(_, a) | S::While(_, _, a) = s {
+                without(a, lost);
+            }
+        }
+    }
+    for (code, data) in [(LOOKS, 0), (ASKS, 0x0300_0010)] {
+        let g = game(code, &[data], "");
+        let mut l = lift(&g, AT | 1).unwrap();
+        let differs = |tree: &crate::tree::Prog| {
+            let mut mem = Mem::new(g.rom);
+            let v = check(&g, l.values, &mut mem, 20, 1, &mut |c, m, i| {
+                c.tree(m, i, tree)
+            });
+            v.wrong
+        };
+        assert_eq!(differs(&l.tree), None);
+        let mut lost = 0;
+        without(&mut l.tree.body, &mut lost);
+        assert!(lost > 0);
+        assert!(differs(&l.tree).is_some());
+    }
+}
+
+/// A loop that counts its calls is over by itself.
+#[test]
+fn a_loop_that_counts_is_not_waiting() {
+    let t = read(
+        &[
+            0xb510, // push {r4, lr}
+            0x2400, // movs r4, #0
+            0x1c20, // back: adds r0, r4, #0
+            0xf000, 0xf805, // bl put
+            0x3401, // adds r4, #1
+            0x2c05, // cmp r4, #5
+            0xd1f9, // bne back
+            0x2000, // movs r0, #0
+            0xbd10, // pop {r4, pc}
+            0x4901, // put: ldr r1, =0x03000010
+            0x6008, // str r0, [r1]
+            0x4770, // bx lr
+        ],
+        &[0x0300_0010],
+        "",
+    );
+    assert!(t.contains("i += 1;") && !t.contains("g.spin"), "{t}");
+}
+
+/// A wait for a device's own count is over when time has passed, however
+/// often the count looks the same: no run of it is taken to have no end.
+#[test]
+fn a_wait_for_a_register_has_an_end() {
+    let code = [
+        0x4902, // ldr r1, =0x04000006
+        0x8808, // back: ldrh r0, [r1]
+        0x28a0, // cmp r0, #160
+        0xd1fc, // bne back
+        0x4770, // bx lr
+        0x0000, //
+    ];
+    let g = game(&code, &[0x0400_0006], "");
+    let said = all(&g, &[AT | 1], Level::Tree, 40, &Mem::new(g.rom));
+    let fine = matches!(said[0].1, Said::Agrees(_) | Said::AgreesIf(_));
+    assert!(fine, "{said:?}");
 }

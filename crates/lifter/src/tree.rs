@@ -4,7 +4,7 @@
 
 use crate::facts::{Origin, Spot, Type};
 use crate::game::Game;
-use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W};
+use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W, Wait};
 use codegen::types::Ty;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -103,6 +103,7 @@ pub enum Callee {
     Fn(u32),
     Ptr(Box<X>),
     Bios(u8),
+    Wait(Wait, u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]

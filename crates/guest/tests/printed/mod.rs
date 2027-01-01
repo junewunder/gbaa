@@ -1,7 +1,7 @@
 //! What the lifter prints of some made-up functions
 //! (`crates/lifter/src/tests.rs`), with what they name written out by hand.
 
-use super::console::{Game, call};
+use super::console::{Exit, Game, call};
 use guest::{Arr, At as _, Console as _, Ptr, at, func, stack, uninit};
 
 #[repr(C)]
@@ -33,13 +33,14 @@ pub mod functions {
 // ----
 
 #[stack(0x8)]
-pub fn f_080000d0(g: &mut Game) {
+pub fn f_080000d0(g: &mut Game) -> Result<(), Exit> {
     g[D_02000120] = f_08000104(D_02000100, g) as u32;
     f_08000120(D_02000100, 3, g);
     g[D_02000124] = f_0800013e(4, g);
     let v1: u32 = f_08000162(g); // 0x080000ee-r0
     g[D_02000128] = v1;
-    g[D_0200012c] = f_0800018c(v1, uninit(), uninit(), uninit(), g);
+    g[D_0200012c] = f_0800018c(v1, uninit(), uninit(), uninit(), g)?;
+    Ok(())
 }
 
 pub fn f_08000104(a0: Ptr<Actor>, g: &mut Game) -> bool {
@@ -98,7 +99,7 @@ pub fn f_08000182(a0: Ptr<u32>, g: &mut Game) {
 }
 
 #[stack(0x4)]
-pub fn f_0800018c(a0: u32, a1: u32, a2: u32, a3: u32, g: &mut Game) -> u32 {
+pub fn f_0800018c(a0: u32, a1: u32, a2: u32, a3: u32, g: &mut Game) -> Result<u32, Exit> {
     g[D_02000204] = func!(f_0800013e);
     let v1: u32 = g[D_02000204]; // 0x08000194-r1
     call(v1, &[2], g)

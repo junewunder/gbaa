@@ -31,7 +31,7 @@ use crate::game::{Game, pointer};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, stack};
 use crate::steer::{Leaf, Path, Way};
-use crate::value::{Fun, Op, Term, To, V, W};
+use crate::value::{Fun, Op, Term, To, V, W, Wait};
 use codegen::types::Ty;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -239,6 +239,8 @@ fn by_pointer(f: &Fun) -> impl Iterator<Item = (u32, usize)> {
 /// One side's calls so far.
 pub struct Trace {
     pub events: Vec<Event>,
+    /// Where time passed unseen, each after so many events.
+    pub waits: Vec<(usize, u32)>,
     /// Memory's writes up to the last call.
     pub from: usize,
     /// What the calls gave, where this run made it up.
@@ -450,6 +452,7 @@ impl<'a> Checker<'a> {
         }
         Trace {
             events: vec![],
+            waits: vec![],
             from: mem.undo.len(),
             gave: vec![],
             loose: Loose::default(),
@@ -495,6 +498,15 @@ impl<'a> Checker<'a> {
                 Some(x) => Ok((x, 0)),
                 None => Err(Bad::Other("divides by zero")),
             };
+        }
+        // In a loop that only looks, what it looks at is what changes; the
+        // others just have to be where the code has them.
+        if [Wait::Left, Wait::Spin]
+            .iter()
+            .any(|w| w.id(0) == to >> 28 << 28)
+        {
+            t.waits.push((n, to));
+            return Ok((0, 0));
         }
         if n >= i.calls {
             return Err(Bad::Stopped);
@@ -799,6 +811,7 @@ impl Values<'_> {
                             To::Fn(k) => *k,
                             To::Ptr(p) => self.get(*p, &mut memo)?,
                             To::Swi(n) => BIOS | *n as u32,
+                            To::Wait(w, at) => w.id(*at),
                         };
                         let (x, y) = self.c.answer(t, mem, self.i, to, args)?;
                         if let Some(&h) = his.get(&e) {
@@ -864,6 +877,7 @@ impl Checker<'_> {
     /// How run `c` differs from the ARM code's, `r`. `again`: it is another
     /// run of that code, and has all that it has.
     pub fn differ(&self, r: &Ran, c: &Ran, again: bool) -> Option<String> {
+        let back = |e: &Option<End>| e.as_ref().is_some_and(|e| e.back);
         for (n, (x, y)) in r.0.events.iter().zip(&c.0.events).enumerate() {
             if x.to != y.to {
                 return Some(format!("call {n} goes to {:#x}, not {:#x}", y.to, x.to));
@@ -905,6 +919,17 @@ impl Checker<'_> {
             }
             if let Some(d) = memdiff(&x.mem, &y.mem, &x.arm.junk_mem) {
                 return Some(format!("memory at call {n} ({to:#x}): {d}"));
+            }
+        }
+        let (ours, code) = (&c.0.waits, &r.0.waits);
+        let (mut a, mut b) = (ours.iter(), code.iter());
+        loop {
+            match (a.next(), b.next()) {
+                (Some(x), Some(y)) if x == y => {}
+                (None, None) => break,
+                // One was stopped, or was a while in a loop with no end.
+                (None, _) | (_, None) if !back(&r.1) || !back(&c.1) => break,
+                (x, y) => return Some(format!("waits at {x:x?}, not {y:x?}")),
             }
         }
         let (have, want) = (c.0.events.len(), r.0.events.len());
