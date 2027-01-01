@@ -138,9 +138,7 @@ impl Roles {
                 let fixed = |v: V| matches!(f.ops[v], Op::Sp(_)) || f.konst(v).is_some_and(pointer);
                 let (base, off) = if fixed(a) || distance(f, b) {
                     (a, b)
-                } else if fixed(b) || distance(f, a) {
-                    (b, a)
-                } else if sure.contains(&b) && !sure.contains(&a) {
+                } else if fixed(b) || distance(f, a) || sure.contains(&b) && !sure.contains(&a) {
                     (b, a)
                 } else {
                     // Neither shows it: the first, as code is written.

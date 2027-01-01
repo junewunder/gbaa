@@ -122,7 +122,7 @@ impl Game {
             // Only a function that is all there shows what it looks at and
             // gives: in one with a hole, what is missing does too.
             let said: BTreeMap<u32, (Vec<u32>, u32)> = (fs.par_iter())
-                .filter(|f| !back.contains(&f.key) && frame::holes(self, f).is_none())
+                .filter(|f| !back.contains(&f.key) && frame::missing(self, f).is_none())
                 .map(|f| (f.key, own(self, f)))
                 .collect();
             let new = infer::round(self, &fs);

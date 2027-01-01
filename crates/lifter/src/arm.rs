@@ -1,7 +1,7 @@
 //! The reference: a function's ARM code, run by the interpreter, each call
 //! it makes answered by the [`Checker`].
 
-use crate::check::{BIOS, Bad, Checker, End, LOW, Loose, Ran, SP, STEPS, bios, ran};
+use crate::check::{BIOS, Bad, Checker, End, LOW, Loose, Ran, SP, STEPS, bios};
 use crate::game::Game;
 use crate::inputs::{Input, Rng, Role};
 use crate::mem::{Mem, stack};
@@ -219,8 +219,11 @@ impl Checker<'_> {
     /// and isn't, but for those given.
     fn arm(&self, mem: &mut Mem, i: &Input, want: Want) -> Result<Ran, Bad> {
         let mut t = self.enter(mem, i);
-        let end = self.steps(mem, i, want, &mut t);
-        ran(t, end)
+        match self.steps(mem, i, want, &mut t) {
+            Ok(e) => Ok((t, Some(e))),
+            Err(Bad::Steps | Bad::Stopped) => Ok((t, None)),
+            Err(e) => Err(e),
+        }
     }
 
     fn steps(
@@ -243,11 +246,11 @@ impl Checker<'_> {
         }
         cpu.r[13] = SP;
         cpu.r[14] = SENTINEL | 1;
-        if i.unsaid != 0 {
-            let mut r = Rng(i.unsaid);
-            for k in i.params.len()..4 {
-                cpu.r[k] = r.word();
-            }
+        // Arguments we don't know of are no junk: whether the code looks at
+        // one is asked apart.
+        let mut others = Rng(i.seed ^ i.unsaid);
+        for x in cpu.r[..4].iter_mut().skip(i.params.len()) {
+            *x = others.word();
         }
         let saved = cpu.r;
         let mut frame = Frame {
@@ -256,7 +259,16 @@ impl Checker<'_> {
             out: SP,
         };
         cpu.pc = self.f.key & !1;
-        for _ in 0..STEPS {
+        // The state some steps ago: if it comes again, it always will.
+        let mut then = None;
+        for n in 0..STEPS {
+            let now = Some((cpu.r, cpu.pc, cpu.cpsr, mem.undo.len()));
+            if now == then {
+                return Ok(self.end(mem, t, false, vec![]));
+            }
+            if n % 500 == 0 {
+                then = now;
+            }
             let at = cpu.pc;
             let raw = fetch(&cpu, mem);
             // A BIOS call is answered here, not taken.
@@ -273,7 +285,9 @@ impl Checker<'_> {
                 continue;
             }
             if let Some(x) = access(&cpu, raw) {
-                if !x.at.is_multiple_of(x.w.bytes()) {
+                // What it loads by an argument it makes nothing of.
+                let idle = x.load && i.unsaid != 0;
+                if !x.at.is_multiple_of(x.w.bytes()) && !idle {
                     return Err(Bad::Misaligned(at));
                 }
                 if !x.sp && self.arm.past(at, x.at) && !self.in_obj(x.at) {
@@ -359,7 +373,7 @@ impl Checker<'_> {
         if cpu.r[13] != SP {
             return Err(Bad::Other("the code moves sp"));
         }
-        Ok(self.end(mem, t, cpu.r[..self.ret as usize].to_vec()))
+        Ok(self.end(mem, t, true, cpu.r[..self.ret as usize].to_vec()))
     }
 }
 
@@ -370,8 +384,8 @@ fn junk(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>) -> BTreeSet<u32> {
 }
 
 /// Runs function `to` for real, its stack at a place of its own, the same
-/// for both sides. It takes `n` words.
-pub fn callee(mem: &mut Mem, to: u32, n: usize, args: &[u32]) -> Result<(u32, u32), Bad> {
+/// for both sides.
+pub fn callee(mem: &mut Mem, to: u32, args: &[u32]) -> Result<(u32, u32), Bad> {
     let mut cpu = Cpu {
         cpsr: 0x1f | (to & 1) << 5,
         ..Cpu::default()
@@ -379,9 +393,9 @@ pub fn callee(mem: &mut Mem, to: u32, n: usize, args: &[u32]) -> Result<(u32, u3
     for (k, x) in cpu.r.iter_mut().enumerate() {
         *x = 0x5a5a_0000 + k as u32;
     }
-    let regs = n.min(4).min(args.len());
+    let regs = args.len().min(4);
     cpu.r[..regs].copy_from_slice(&args[..regs]);
-    for (k, &a) in args.iter().enumerate().take(n).skip(4) {
+    for (k, &a) in args.iter().enumerate().skip(4) {
         mem.store(W::W, LOW + 4 * (k as u32 - 4), a);
     }
     cpu.r[13] = LOW;

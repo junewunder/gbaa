@@ -549,6 +549,18 @@ fn trailing(f: &mut Fun) {
 /// register as it came.
 pub fn holes(w: &Game, f: &Fun) -> Option<String> {
     let live = f.live();
+    let came = (f.ops.iter().enumerate()).find_map(|(v, o)| match o {
+        Op::Entry(r) if live[v] => Some(format!("reads r{r} as it came")),
+        _ => None,
+    });
+    came.or_else(|| missing(w, f))
+}
+
+/// Whether something live needs a value nothing defines, so that what is
+/// there may not be all the function does. (A register as it came is only a
+/// variable nobody set.)
+pub fn missing(w: &Game, f: &Fun) -> Option<String> {
+    let live = f.live();
     // A phi may join an undefined value that nothing reads on that path.
     for v in (0..f.ops.len()).filter(|&v| live[v]) {
         match &f.ops[v] {
@@ -564,7 +576,6 @@ pub fn holes(w: &Game, f: &Fun) -> Option<String> {
                     }
                 }
             }
-            Op::Entry(r) => return Some(format!("reads r{r} as it came")),
             Op::Phi(_) => {}
             // An argument nothing set, at the end: a form of the callee
             // that takes fewer (dropped by `trailing`).

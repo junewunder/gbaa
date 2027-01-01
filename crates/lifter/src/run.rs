@@ -2,7 +2,7 @@
 //! width and sign are its type's, arguments run left to right, `&&` and
 //! `if` only what they reach.
 
-use crate::check::{BIOS, Bad, Checker, Ran, SP, Trace, ran};
+use crate::check::{BIOS, Bad, Checker, Ran, SP, Trace};
 use crate::inputs::Input;
 use crate::mem::Mem;
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, X};
@@ -37,8 +37,7 @@ impl Checker<'_> {
     pub fn tree(&self, mem: &mut Mem, i: &Input, p: &Prog) -> Result<Ran, Bad> {
         let mut t = self.enter(mem, i);
         let ret = self.ret(mem, i, p, &mut t);
-        let end = ret.map(|x| self.end(mem, &t, x.into_iter().collect()));
-        ran(t, end)
+        self.ended(mem, t, ret.map(|x| x.into_iter().collect()))
     }
 
     fn ret(&self, mem: &mut Mem, i: &Input, p: &Prog, t: &mut Trace) -> Result<Option<u32>, Bad> {

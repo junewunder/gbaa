@@ -275,7 +275,7 @@ impl Game {
                 let (a, b) = (r.word() >> (r.word() % 32), r.word() >> (r.word() % 32));
                 let a = if n % 3 == 0 { a.wrapping_neg() } else { a };
                 let b = if n % 5 == 0 { b.wrapping_neg() } else { b }.max(1);
-                let got = crate::arm::callee(&mut mem, k, 2, &[a, b]);
+                let got = crate::arm::callee(&mut mem, k, &[a, b]);
                 mem.reset();
                 got.ok().map(|x| x.0) == crate::simp::eval_bin(o, a, b)
             })
