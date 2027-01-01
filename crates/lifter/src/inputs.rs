@@ -1,0 +1,433 @@
+//! What a checking run starts from: made-up arguments and memory that the
+//! function can work with. Random words as addresses lead nowhere, so the
+//! values say what each argument, result and loaded word is for
+//! ([`Roles`]), and a word found missing on the way is put in the input
+//! ([`Learned`]).
+
+use crate::facts::Type;
+use crate::game::{Game, pointer};
+use crate::mem::{Mem, stack};
+use crate::value::{Bin, Fun, Op, To, V, W};
+use codegen::types::Ty;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone)]
+pub struct Rng(pub u64);
+impl Rng {
+    pub fn word(&mut self) -> u32 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (z ^ (z >> 31)) as u32
+    }
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.word() as usize) % n.max(1)
+    }
+    pub fn one<T: Copy>(&mut self, v: &[T]) -> T {
+        v[self.below(v.len())]
+    }
+}
+
+/// What a word is to the addresses made from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Use {
+    /// Added to one.
+    Offset,
+    /// Where it starts.
+    Base,
+}
+
+/// A use, and what the address must be a multiple of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Role {
+    pub of: Use,
+    pub align: u32,
+}
+
+impl Role {
+    fn and(self, o: Role) -> Role {
+        Role {
+            of: self.of.max(o.of),
+            align: self.align.max(o.align),
+        }
+    }
+    /// Whether `v` can play it.
+    pub fn fits(self, v: u32) -> bool {
+        v.is_multiple_of(self.align) && (self.of == Use::Offset || pointer(v) || stack(v))
+    }
+}
+
+/// The roles of what comes into a function from outside.
+#[derive(Clone, Debug, Default)]
+pub struct Roles {
+    pub params: BTreeMap<usize, Role>,
+    /// By the function called; `None`: a call through a pointer.
+    pub results: BTreeMap<Option<u32>, Role>,
+    /// By the address of the load.
+    pub loads: BTreeMap<u32, Role>,
+}
+
+/// Whether `v` is surely a distance and no address.
+fn distance(f: &Fun, v: V) -> bool {
+    match f.ops[v] {
+        Op::Bin(Bin::Shl | Bin::Mul | Bin::Shr | Bin::Sar | Bin::And, ..) => true,
+        Op::Bits { .. } | Op::Neg(_) | Op::Rel(..) | Op::LNot(_) => true,
+        Op::Load(w, _) => w != W::W,
+        Op::Const(c) => !pointer(c),
+        _ => false,
+    }
+}
+
+impl Roles {
+    pub fn of(f: &Fun) -> Roles {
+        let mut r = Roles::default();
+        let effs = || f.live_blocks().flat_map(|b| f.blocks[b].effs.iter());
+        let named: BTreeSet<u32> = effs()
+            .filter_map(|&e| match f.ops[e] {
+                Op::Call(To::Fn(k), _) => Some(k),
+                _ => None,
+            })
+            .collect();
+        for &k in &named {
+            // So that a result with no role isn't taken for a pointer call's.
+            r.results.insert(
+                Some(k),
+                Role {
+                    of: Use::Offset,
+                    align: 1,
+                },
+            );
+        }
+        // Once to find what surely is an address, once to tell apart the
+        // two halves of a sum where neither shows it.
+        let mut sure = BTreeSet::new();
+        for _ in 0..2 {
+            let mut seen = BTreeSet::new();
+            for &e in effs() {
+                if let Op::Load(w, a) | Op::Store(w, a, _) = f.ops[e] {
+                    let role = Role {
+                        of: Use::Base,
+                        align: w.bytes(),
+                    };
+                    r.walk(f, a, role, &mut seen, &mut sure);
+                }
+            }
+        }
+        r
+    }
+
+    fn walk(
+        &mut self,
+        f: &Fun,
+        v: V,
+        role: Role,
+        seen: &mut BTreeSet<(V, Role)>,
+        sure: &mut BTreeSet<V>,
+    ) {
+        if !seen.insert((v, role)) {
+            return;
+        }
+        let offset = Role {
+            of: Use::Offset,
+            ..role
+        };
+        match &f.ops[v] {
+            Op::Bin(Bin::Add, a, b) if role.of == Use::Base => {
+                let (a, b) = (*a, *b);
+                let fixed = |v: V| matches!(f.ops[v], Op::Sp(_)) || f.konst(v).is_some_and(pointer);
+                let (base, off) = if fixed(a) || distance(f, b) {
+                    (a, b)
+                } else if fixed(b) || distance(f, a) || sure.contains(&b) && !sure.contains(&a) {
+                    (b, a)
+                } else {
+                    // Neither shows it: the first, as code is written.
+                    self.walk(f, a, role, seen, &mut BTreeSet::new());
+                    self.walk(f, b, offset, seen, sure);
+                    return;
+                };
+                self.walk(f, base, role, seen, sure);
+                self.walk(f, off, offset, seen, sure);
+            }
+            Op::Bin(Bin::Add, a, b) => {
+                self.walk(f, *a, role, seen, sure);
+                self.walk(f, *b, role, seen, sure);
+            }
+            Op::Bin(Bin::Sub, a, b) => {
+                self.walk(f, *a, role, seen, sure);
+                self.walk(f, *b, offset, seen, sure);
+            }
+            Op::Copy(a) => self.walk(f, *a, role, seen, sure),
+            Op::Sel(_, a, b) => {
+                self.walk(f, *a, role, seen, sure);
+                self.walk(f, *b, role, seen, sure);
+            }
+            Op::Phi(a) => {
+                for x in a {
+                    self.walk(f, x.1, role, seen, sure);
+                }
+            }
+            Op::Bits { v, lo: 0, n, .. } if *n >= 16 => self.walk(f, *v, offset, seen, sure),
+            op => {
+                if role.of == Use::Base {
+                    sure.insert(v);
+                }
+                let to = match op {
+                    Op::Param(n) => self.params.entry(*n).or_insert(role),
+                    Op::Call(To::Fn(k), _) => self.results.entry(Some(*k)).or_insert(role),
+                    Op::Call(To::Ptr(_), _) => self.results.entry(None).or_insert(role),
+                    Op::Load(w, _) => {
+                        let Some(&at) = f.at.get(&v) else { return };
+                        let role = if *w == W::W { role } else { offset };
+                        let to = self.loads.entry(at).or_insert(role);
+                        *to = to.and(role);
+                        return;
+                    }
+                    _ => return,
+                };
+                *to = to.and(role);
+            }
+        }
+    }
+
+    pub fn result(&self, to: u32) -> Option<Role> {
+        let named = self.results.get(&Some(to));
+        named.or_else(|| self.results.get(&None)).copied()
+    }
+}
+
+/// What a run starts from, and what its calls do.
+#[derive(Clone)]
+pub struct Input {
+    pub params: Vec<u32>,
+    /// Bytes changed from the base state.
+    pub pokes: Vec<(u32, W, u32)>,
+    pub seed: u64,
+    /// What is in registers and stack words nothing has set.
+    pub junk: u64,
+    /// Not 0: what is in place of the arguments, and the bits of them, that
+    /// the function isn't said to look at.
+    pub unsaid: u64,
+    /// Run callees for real, in the interpreter (else they give made-up
+    /// results and change what the function read).
+    pub real: bool,
+    /// The run is over at the call after this many.
+    pub calls: usize,
+    /// What its calls gave, once a run has made it up.
+    pub gave: Vec<Gave>,
+}
+
+/// What a made-up callee gives and does.
+#[derive(Clone, Debug, Default)]
+pub struct Gave {
+    pub r0: u32,
+    pub r1: u32,
+    pub puts: Vec<(u32, u8)>,
+}
+
+/// What earlier runs of a function found out about the memory it uses.
+#[derive(Clone, Debug, Default)]
+pub struct Learned {
+    /// RAM it loads.
+    pub hot: BTreeSet<(u32, W)>,
+    /// Words it makes addresses from.
+    pub roles: BTreeMap<u32, (W, Role)>,
+}
+
+/// Made-up words for one function.
+#[derive(Clone)]
+pub struct Maker<'a> {
+    pub w: &'a Game,
+    pub roles: Roles,
+    /// Numbers that matter to it: those in its code, and their like.
+    pub own: Vec<u32>,
+    /// Those and the ones that matter to any code.
+    pub dict: Vec<u32>,
+    pub seen: Learned,
+}
+
+/// One of a few places, so that what one run finds the next run hits.
+fn slot(r: &mut Rng) -> u32 {
+    0x0200_4000 + (r.word() % 8) * 0x200
+}
+
+impl<'a> Maker<'a> {
+    pub fn new(w: &'a Game, f: &Fun) -> Maker<'a> {
+        let mut own = vec![];
+        let live = f.live();
+        for (v, op) in f.ops.iter().enumerate() {
+            if live[v]
+                && let Op::Const(c) = op
+                && !pointer(*c)
+            {
+                own.extend([*c, c.wrapping_add(1), c.wrapping_sub(1)]);
+            }
+        }
+        for b in f.live_blocks() {
+            if let crate::value::Term::Switch(_, c, _) = &f.blocks[b].term {
+                own.extend(c.iter().map(|c| c.0));
+            }
+        }
+        own.sort();
+        own.dedup();
+        let any = [0, 1, 2, 3, 4, 7, 8, 0x10, 0x7f, 0x80, 0xff];
+        let wide = [0x7fff, 0x8000, 0xffff, 0xffff_ffff, 0x8000_0000];
+        let dict = own.iter().chain(&any).chain(&wide).copied().collect();
+        Maker {
+            w,
+            roles: Roles::of(f),
+            own,
+            dict,
+            seen: Learned::default(),
+        }
+    }
+
+    /// A number worth trying.
+    pub fn any(&self, r: &mut Rng) -> u32 {
+        match r.below(4) {
+            0 => r.word(),
+            1 if !self.own.is_empty() => r.one(&self.own),
+            _ => r.one(&self.dict),
+        }
+    }
+
+    /// `v`, or what stands in for it in this role.
+    pub fn play(&self, r: &mut Rng, role: Role, v: u32) -> u32 {
+        if role.fits(v) {
+            return v;
+        }
+        match role.of {
+            Use::Base => slot(r),
+            Use::Offset => v % 0x100 / role.align * role.align,
+        }
+    }
+
+    /// `v` as a function returning C type `ty` leaves it in r0.
+    pub fn of_type(&self, r: &mut Rng, ty: &Type, v: u32) -> u32 {
+        if ty.c.contains('*') {
+            return self.pointer_to(r, ty);
+        }
+        if ty.c.starts_with("bool") {
+            return (r.word() >> 7) & 1;
+        }
+        match ty.ty {
+            Some(Ty::U8) => v & 0xff,
+            Some(Ty::U16) => v & 0xffff,
+            Some(Ty::I8) => v as i8 as i32 as u32,
+            Some(Ty::I16) => v as i16 as i32 as u32,
+            _ => v,
+        }
+    }
+
+    fn pointer_to(&self, r: &mut Rng, ty: &Type) -> u32 {
+        let Some(to) = ty.to() else {
+            return if ty.c.contains("(*)(") {
+                0x0800_0401 + (r.word() & 0xff) * 4
+            } else {
+                slot(r)
+            };
+        };
+        // An object of that type the game has.
+        let mut have = vec![];
+        for (a, t) in self.w.map.typed.globals() {
+            if t == to {
+                have.push((a, 1, 0));
+            } else if let Ty::Array(e, n) = t
+                && **e == *to
+            {
+                have.push((a, *n, self.w.map.typed.size(e)));
+            }
+        }
+        if have.is_empty() || r.word() & 3 == 0 {
+            return slot(r);
+        }
+        let (a, n, s) = r.one(&have);
+        a + s * (r.word() % n.max(1))
+    }
+
+    /// What goes in the word at `a`, which addresses are made from: the
+    /// same in every try of a run.
+    fn lead(&self, seed: u64, a: u32, role: Role) -> u32 {
+        let mut r = Rng(seed ^ (a as u64) << 20 ^ 0x77);
+        // Lists end, some runs sooner than others.
+        let null = [0, 1, 4][(seed % 3) as usize];
+        if role.of == Use::Base && r.below(8) < null {
+            return 0;
+        }
+        let v = r.one(&self.dict);
+        self.play(&mut r, role, v)
+    }
+
+    /// A run loaded a word for an address and it was none.
+    pub fn learn(&mut self, i: &mut Input, a: u32, w: W, role: Role) {
+        let role = self.seen.roles.get(&a).map_or(role, |o| role.and(o.1));
+        self.seen.roles.insert(a, (w, role));
+        i.pokes.push((a, w, self.lead(i.seed, a, role)));
+    }
+
+    /// A pointer of type `ty`, where it is one: what it says of a value is
+    /// a way to choose it here, and no promise, so not always.
+    pub fn maybe_pointer(&self, r: &mut Rng, ty: Option<&Type>) -> Option<u32> {
+        let ty = ty.filter(|t| t.c.contains('*'))?;
+        (r.below(4) != 0).then(|| self.pointer_to(r, ty))
+    }
+
+    /// Inputs for one run of the function at `key` with `n` parameters.
+    /// `typed`: which are only ever what their type says.
+    pub fn input(
+        &self,
+        (key, n): (u32, usize),
+        typed: &dyn Fn(usize) -> bool,
+        r: &mut Rng,
+        mem: &mut Mem,
+        real: bool,
+    ) -> Input {
+        let param = |n: usize| {
+            let v = match r.below(3) {
+                0 => r.word(),
+                1 => r.word() % 16,
+                _ => r.one(&self.dict),
+            };
+            let ty = self.w.param(key, n);
+            let v = match (self.maybe_pointer(r, ty), ty) {
+                (Some(p), _) => p,
+                (_, Some(t)) if typed(n) => self.of_type(r, t, v),
+                (_, None) if r.below(3) == 0 => slot(r),
+                _ => v,
+            };
+            match self.roles.params.get(&n) {
+                Some(p) if p.of == Use::Base && r.below(10) == 0 => 0,
+                Some(&p) => self.play(r, p, v),
+                None => v,
+            }
+        };
+        let params = (0..n).map(param).collect();
+        let seed = (r.word() as u64) << 32 | r.word() as u64;
+        let mut pokes = vec![];
+        let hot: Vec<(u32, W)> = self.seen.hot.iter().copied().collect();
+        if !hot.is_empty() {
+            for _ in 0..r.below(1 + hot.len().min(12)) {
+                let (a, w) = r.one(&hot);
+                if pointer(mem.load(w, a)) && r.below(12) != 0 {
+                    continue;
+                }
+                pokes.push((a, w, self.any(r)));
+            }
+        }
+        for (&a, &(w, role)) in &self.seen.roles {
+            if !stack(a) {
+                pokes.push((a, w, self.lead(seed, a, role)));
+            }
+        }
+        Input {
+            params,
+            pokes,
+            seed,
+            junk: (r.word() as u64) << 32 | r.word() as u64,
+            unsaid: 0,
+            real,
+            calls: 300,
+            gave: vec![],
+        }
+    }
+}

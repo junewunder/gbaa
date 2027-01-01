@@ -1,0 +1,461 @@
+//! The check on small functions written by hand: what it must let pass, and
+//! what it must catch.
+
+use super::*;
+use crate::facts::file::Doc;
+
+enum I {
+    H(u16),
+    /// A call of the function so many on.
+    Bl(usize),
+}
+use I::*;
+
+fn code(h: &[u16]) -> Vec<I> {
+    h.iter().map(|&h| H(h)).collect()
+}
+
+/// A cartridge of Thumb functions, the first its main. Gives their keys.
+fn cartridge(fs: &[Vec<I>]) -> (Game, Vec<u32>) {
+    told(fs, |_| String::new())
+}
+
+/// The same with facts, which may need the functions' addresses.
+fn told(fs: &[Vec<I>], facts: impl Fn(&[u32]) -> String) -> (Game, Vec<u32>) {
+    let size = |i: &I| if matches!(i, H(_)) { 2 } else { 4 };
+    let mut at = vec![];
+    let mut end = 12u32;
+    for f in fs {
+        at.push(end);
+        end = (end + f.iter().map(size).sum::<u32>()).next_multiple_of(4);
+    }
+    // ldr r0, [pc]; bx r0; .word main
+    let mut rom: Vec<u8> = [0xe59f_0000u32, 0xe12f_ff10, 0x0800_000d]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    for (f, &a) in fs.iter().zip(&at) {
+        rom.resize(a as usize, 0);
+        for i in f {
+            match i {
+                H(h) => rom.extend(h.to_le_bytes()),
+                Bl(n) => {
+                    let d = at[*n].wrapping_sub(rom.len() as u32 + 4);
+                    rom.extend((0xf000 | (d >> 12 & 0x7ff) as u16).to_le_bytes());
+                    rom.extend((0xf800 | (d >> 1 & 0x7ff) as u16).to_le_bytes());
+                }
+            }
+        }
+    }
+    rom.resize(end as usize + 64, 0);
+    let at: Vec<u32> = at.iter().map(|a| 0x0800_0000 + a).collect();
+    let sha = codegen::names::sha1_hex(&rom);
+    let text = facts(&at);
+    let mut d = Doc::default();
+    let head = format!("[facts]\nformat = 1\nrom_sha1 = \"{sha}\"\n");
+    d.add("t.toml", &format!("{head}{text}"), &sha);
+    let mut g = Game::of(rom, vec![], d).unwrap();
+    assert_eq!(g.wrong, Vec::<String>::new());
+    g.settle();
+    (g, at.iter().map(|a| a | 1).collect())
+}
+
+fn values(g: &Game, k: u32) -> Fun {
+    crate::lift::values(g, k).unwrap().clone()
+}
+
+fn checked(g: &Game, f: &Fun) -> Verdict {
+    check(g, f, &mut Mem::new(g.rom), 40, 1, &mut |c, m, i| {
+        c.values(m, i)
+    })
+}
+
+fn agrees(g: &Game, f: &Fun) -> Verdict {
+    let v = checked(g, f);
+    assert_eq!(v.wrong, None, "{}", f.text(&|_| None));
+    assert!(v.runs + v.parts > 30, "{:?}", v.skips);
+    v
+}
+
+fn caught(g: &Game, f: &Fun, by: &str) {
+    let d = checked(g, f).wrong.expect("nothing caught");
+    assert!(d.contains(by), "{d}");
+}
+
+/// Takes the stores to this stack offset out.
+fn without_store(f: &Fun, o: i32) -> Fun {
+    let mut f = f.clone();
+    let Fun { ops, blocks, .. } = &mut f;
+    let to = |e: &V| matches!(ops[*e], Op::Store(_, a, _) if ops[a] == Op::Sp(o));
+    let n: usize = blocks.iter().map(|b| b.effs.len()).sum();
+    for b in blocks.iter_mut() {
+        b.effs.retain(|e| !to(e));
+    }
+    assert!(blocks.iter().map(|b| b.effs.len()).sum::<usize>() < n);
+    f
+}
+
+/// main: r0 = 0x02000000, calls the second function, stays.
+fn main() -> Vec<I> {
+    vec![H(0xb500), H(0x2002), H(0x0600), Bl(1), H(0xe7fe)]
+}
+
+/// The fifth argument of a call through a pointer, which only the stack
+/// shows.
+#[test]
+fn a_fifth_argument_not_passed_is_caught() {
+    // push {r4, lr}; sub sp, #4; ldr r4, [r0]; r1 = 9; str r1, [sp];
+    // r0..r3 = 1..4; bl (bx r4); add sp, #4; pop {r4}; pop {r0}; bx r0
+    let mut f = code(&[
+        0xb510, 0xb081, 0x6804, 0x2109, 0x9100, 0x2001, 0x2102, 0x2203, 0x2304,
+    ]);
+    f.push(Bl(2));
+    f.extend(code(&[0xb001, 0xbc10, 0xbc01, 0x4700]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4720])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    let mut cut = f.clone();
+    for op in &mut cut.ops {
+        if let Op::Call(To::Ptr(_), a) = op {
+            assert_eq!(a.len(), 5);
+            a.pop();
+        }
+    }
+    caught(&g, &cut, "argument 4 isn't passed");
+}
+
+/// The second word of a local struct whose address a callee gets.
+#[test]
+fn a_dropped_word_of_a_local_is_caught() {
+    // push {lr}; sub sp, #8; r1 = 1; str r1, [sp]; r1 = 2;
+    // str r1, [sp, #4]; mov r0, sp; bl sum; add sp, #8; pop {r0}; bx r0
+    let mut f = code(&[0xb500, 0xb082, 0x2101, 0x9100, 0x2102, 0x9101, 0x4668]);
+    f.push(Bl(2));
+    f.extend(code(&[0xb002, 0xbc01, 0x4700]));
+    // sum: ldr r1, [r0]; ldr r2, [r0, #4]; add r1, r2; str r1, [r0]; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x6801, 0x6842, 0x1889, 0x6001, 0x4770])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    // The word is the object's, and isn't written.
+    let cut = without_store(&f, -8);
+    caught(&g, &cut, "memory at call 0");
+    // The object ends before it.
+    let mut cut = cut;
+    assert_eq!(cut.objs.len(), 1);
+    cut.objs[0].size = 4;
+    caught(&g, &cut, "the word put at stack[-8]");
+}
+
+/// An argument a named function takes.
+#[test]
+fn an_argument_not_passed_is_caught() {
+    // push {lr}; r1 = 5; bl f; pop {r0}; bx r0
+    let f = vec![H(0xb500), H(0x2105), Bl(2), H(0xbc01), H(0x4700)];
+    // str r1, [r0]; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x6001, 0x4770])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    let mut cut = f.clone();
+    for op in &mut cut.ops {
+        if let Op::Call(_, a) = op {
+            a.pop();
+        }
+    }
+    caught(&g, &cut, "argument 1 isn't passed");
+}
+
+/// A task: a loop round a call, with no end to compare.
+#[test]
+fn a_loop_without_end_is_compared_on_its_calls() {
+    // push {r4, lr}; r4 = r0; l: ldr r0, [r4]; bl f; str r0, [r4, #4]; b l
+    let task = |o: u16| {
+        vec![
+            H(0xb510),
+            H(0x1c04),
+            H(0x6820),
+            Bl(2),
+            H(0x6060 + o * 0x40),
+            H(0xe7fa),
+        ]
+    };
+    // f: add r0, #1; bx lr
+    let callee = || code(&[0x3001, 0x4770]);
+    let (g, k) = cartridge(&[main(), task(0), callee()]);
+    let f = values(&g, k[1]);
+    let v = agrees(&g, &f);
+    assert!(v.runs == 0 && v.parts > 30);
+    let (other, k) = cartridge(&[main(), task(1), callee()]);
+    caught(&g, &values(&other, k[1]), "memory at call 1");
+}
+
+/// The high half of an argument whose low half is all that's read.
+#[test]
+fn only_the_bits_a_callee_reads_count() {
+    // push {lr}; r1 = r0 (add #0); bl f; pop {r0}; bx r0
+    let f = vec![H(0xb500), H(0x6801), Bl(2), H(0xbc01), H(0x4700)];
+    // strh r1, [r0]; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x8001, 0x4770])]);
+    assert_eq!(g.sigs[&k[2]].params[1].bits, 0xffff);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    let narrow = |n: u8| {
+        let mut cut = f.clone();
+        let call = cut.ops.iter().position(|o| matches!(o, Op::Call(..)));
+        let Op::Call(_, a) = cut.ops[call.unwrap()].clone() else {
+            unreachable!()
+        };
+        let low = cut.add(Op::Bits {
+            v: a[1],
+            lo: 0,
+            n,
+            signed: false,
+        });
+        if let Op::Call(_, a) = &mut cut.ops[call.unwrap()] {
+            a[1] = low;
+        }
+        cut
+    };
+    agrees(&g, &narrow(16));
+    caught(&g, &narrow(8), "argument 1 is");
+}
+
+/// What `gbaa-read check` says of a function.
+fn said(g: &Game, k: u32) -> Said {
+    all(g, &[k], Level::Tree, 24, &Mem::new(g.rom)).remove(0).1
+}
+
+/// It agrees if this is right, and only then.
+fn only_if(g: &Game, k: u32, fact: &str) {
+    match said(g, k) {
+        Said::AgreesIf(t) => assert_eq!(t, [fact]),
+        s => panic!("{s:?}"),
+    }
+}
+
+fn fine(g: &Game, k: u32) {
+    let s = said(g, k);
+    assert!(matches!(s, Said::Agrees(_)), "{s:?}");
+}
+
+const SURE: &str = "by = \"agents\", sure = 90, why = \"w\" }";
+
+/// A function with a hole says nothing of itself: its callers pass what its
+/// code reads, and the check holds them to that.
+#[test]
+fn a_function_with_a_hole_takes_what_its_code_reads() {
+    // push {lr}; ldr r1, [r0]; bl f; pop {r0}; bx r0
+    let caller = vec![H(0xb500), H(0x6801), Bl(2), H(0xbc01), H(0x4700)];
+    // add r0, r8; str r0, [r1]; bx lr: nobody said what r8 is
+    let (g, k) = cartridge(&[main(), caller, code(&[0x4440, 0x6008, 0x4770])]);
+    assert!(crate::lift::values(&g, k[2]).is_err());
+    assert_eq!(g.sigs[&k[2]].params.len(), 2);
+    assert!(g.sigs[&k[2]].params.iter().all(|p| p.bits == !0));
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    fine(&g, k[1]);
+    let mut cut = f.clone();
+    for op in &mut cut.ops {
+        if let Op::Call(_, a) = op {
+            a.clear();
+        }
+    }
+    caught(&g, &cut, "argument 0 isn't passed");
+}
+
+/// The same wrong idea of a function in the lift and in the check: its own
+/// check finds it.
+#[test]
+fn what_a_function_says_of_itself_is_tried() {
+    // str r1, [r0]; bx lr
+    let (mut g, k) = cartridge(&[main(), code(&[0x6001, 0x4770])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    g.sigs.get_mut(&k[1]).unwrap().params[1].bits = 0xffff;
+    caught(&g, &f, "looks at more of its arguments");
+    g.sigs.get_mut(&k[1]).unwrap().params.pop();
+    caught(&g, &f, "looks at more of its arguments");
+    // ldr r0, [r0]; bx lr, and main keeps what it gives.
+    let main = vec![
+        H(0xb500),
+        H(0x2002),
+        H(0x0600),
+        Bl(1),
+        H(0x2102),
+        H(0x0609),
+        H(0x6008),
+        H(0xe7fe),
+    ];
+    let (mut g, k) = cartridge(&[main, code(&[0x6800, 0x4770])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    g.bits.insert(k[1], 0xff);
+    caught(&g, &f, "more bits than we say");
+}
+
+/// A local of two words, its address passed on, that someone says is one.
+#[test]
+fn a_size_that_loses_a_store_is_refused_and_listed() {
+    let mut f = code(&[0xb500, 0xb082, 0x2101, 0x9100, 0x2102, 0x9101, 0x4668]);
+    f.push(Bl(2));
+    f.extend(code(&[0xb002, 0xbc01, 0x4700]));
+    let sum = || code(&[0x6801, 0x6842, 0x1889, 0x6001, 0x4770]);
+    let of = |t: &str| {
+        let t = format!("stack.0xc.type = {{ is = \"{t}\", {SURE}");
+        let fs = [main(), vec![], sum()];
+        let mut fs: Vec<Vec<I>> = fs.into_iter().collect();
+        fs[1] = f
+            .iter()
+            .map(|i| match i {
+                H(h) => H(*h),
+                Bl(n) => Bl(*n),
+            })
+            .collect();
+        told(&fs, |at| format!("[function.0x{:08x}]\n{t}", at[1]))
+    };
+    let (g, k) = of("u32");
+    let v = values(&g, k[1]);
+    assert_eq!(v.objs[0].size, 8, "{}", v.text(&|_| None));
+    agrees(&g, &v);
+    fine(&g, k[1]);
+    let about = format!("function 0x{:08x} stack.0xc type", k[1] & !1);
+    assert!(g.facts.clashes().any(|c| c.about == about));
+}
+
+/// Each fact that changes what a function does is named in the verdict.
+#[test]
+fn a_fact_the_code_does_not_show_is_named() {
+    // f: str r0, [r1]; bx lr. caller: ldr r0, [r0]; r1 = 0x02000000; bl f
+    let take = || code(&[0x6008, 0x4770]);
+    let caller = || {
+        let mut f = code(&[0xb500, 0x6800, 0x2102, 0x0609]);
+        f.extend([Bl(2), H(0xbc01), H(0x4700)]);
+        f
+    };
+    let (g, k) = cartridge(&[main(), caller(), take()]);
+    fine(&g, k[1]);
+    fine(&g, k[2]);
+    // A type that is too narrow, where it is used and where it is passed.
+    let (g, k) = told(&[main(), caller(), take()], |at| {
+        let t = format!("param.0.type = {{ is = \"u8\", {SURE}");
+        format!("[function.0x{:08x}]\n{t}", at[2])
+    });
+    let fact = format!("function 0x{:08x} param.0 is u8", k[2] & !1);
+    only_if(&g, k[2], &fact);
+    only_if(&g, k[1], &fact);
+    // Fewer arguments than it reads.
+    let (g, k) = told(&[main(), caller(), take()], |at| {
+        let t = format!("takes = {{ is = 1, {SURE}");
+        format!("[function.0x{:08x}]\n{t}", at[2])
+    });
+    let s = said(&g, k[2]);
+    assert!(matches!(s, Said::NotConverted(_)), "{s:?}");
+    only_if(&g, k[1], &format!("function 0x{:08x} takes 1", k[2] & !1));
+}
+
+#[test]
+fn a_result_said_not_to_be_is_named() {
+    // main keeps what f gives: ldr r0, [r0]; bx lr
+    let main = || {
+        let mut m = vec![H(0xb500), H(0x2002), H(0x0600), Bl(1)];
+        m.extend(code(&[0x2102, 0x0609, 0x6008, 0xe7fe]));
+        m
+    };
+    let get = || code(&[0x6800, 0x4770]);
+    let (g, k) = cartridge(&[main(), get()]);
+    fine(&g, k[1]);
+    for (is, lost) in [("void", true), ("u8", false)] {
+        let (g, k) = told(&[main(), get()], |at| {
+            let t = format!("returns = {{ is = \"{is}\", {SURE}");
+            format!("[function.0x{:08x}]\n{t}", at[1])
+        });
+        let fact = format!("function 0x{:08x} returns is {is}", k[1] & !1);
+        only_if(&g, k[1], &fact);
+        match said(&g, k[0]) {
+            Said::NotConverted(_) if lost => {}
+            Said::AgreesIf(t) if !lost => assert_eq!(t, [fact]),
+            s => panic!("{s:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_pointer_call_said_to_pass_less_is_named() {
+    let f = || {
+        let mut f = code(&[
+            0xb510, 0xb081, 0x6804, 0x2109, 0x9100, 0x2001, 0x2102, 0x2203, 0x2304,
+        ]);
+        f.push(Bl(2));
+        f.extend(code(&[0xb001, 0xbc10, 0xbc01, 0x4700]));
+        f
+    };
+    let (g, k) = cartridge(&[main(), f(), code(&[0x4720])]);
+    fine(&g, k[1]);
+    for n in [1, 4] {
+        // The call is ten halfwords in.
+        let (g, k) = told(&[main(), f(), code(&[0x4720])], |at| {
+            let (f, call) = (at[1], at[1] + 18);
+            format!("[function.0x{f:08x}]\ncall.0x{call:08x}.passes = {{ is = {n}, {SURE}")
+        });
+        only_if(
+            &g,
+            k[1],
+            &format!("call.0x{:08x} passes {n}", (k[1] & !1) + 18),
+        );
+    }
+}
+
+/// A name makes no division of a function that does something else.
+#[test]
+fn a_division_is_one_by_its_code() {
+    // r2 = 0; r3 = 32; l: add r0, r0; adc r2, r2; cmp r2, r1; bcc s;
+    // sub r2, r1; add r0, #1; s: sub r3, #1; bne l; bx lr
+    let div = code(&[
+        0x2200, 0x2320, 0x1800, 0x4152, 0x428a, 0xd301, 0x1a52, 0x3001, 0x3b01, 0xd1f7, 0x4770,
+    ]);
+    // add r0, r0, r1; bx lr
+    let add = code(&[0x1840, 0x4770]);
+    let main = vec![H(0xb500), Bl(1), Bl(2), H(0xe7fe)];
+    let (g, k) = told(&[main, div, add], |at| {
+        let name =
+            |a: u32, n: &str| format!("[function.0x{a:08x}]\nname = {{ is = \"{n}\", {SURE}\n");
+        name(at[1], "__udivsi3") + &name(at[2], "__divsi3")
+    });
+    assert_eq!(g.division(k[1]), Some(crate::value::Bin::UDiv));
+    assert_eq!(g.division(k[2]), None);
+}
+
+/// A run leaves nothing behind for the next function's, which may be
+/// another one each time.
+#[test]
+fn a_run_starts_from_the_same_memory_whatever_ran_before() {
+    let mut m = Mem::new(&[]);
+    let read = |m: &mut Mem| {
+        m.salt = 2;
+        [0x1234_5678u32, 0x0200_0000].map(|a| m.load(W::W, a))
+    };
+    let first = read(&mut m);
+    m.salt = 1;
+    m.store(W::W, 0x1234_5678, 7);
+    m.store(W::W, 0x0200_0000, 7);
+    m.reset();
+    assert_eq!(read(&mut m), first);
+}
+
+/// Where a value is missing, what the function does with its arguments may
+/// be too, so it says nothing of them.
+#[test]
+fn a_function_that_misses_a_value_says_nothing_of_itself() {
+    // push {r4, lr}; r4 = r0; bl g; str r1, [r4]; pop {r4}; pop {r0}; bx r0
+    let mut f = code(&[0xb510, 0x1c04]);
+    f.push(Bl(2));
+    f.extend(code(&[0x6021, 0xbc10, 0xbc01, 0x4700]));
+    // g: r2 = 0x03000000; str r2, [r2]; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x2203, 0x0612, 0x6012, 0x4770])]);
+    let s = said(&g, k[1]);
+    assert!(matches!(s, Said::NotConverted(_)), "{s:?}");
+    let (ours, code) = (&g.sigs[&k[1]], &g.code[&k[1]]);
+    assert!(!code.params.is_empty());
+    assert_eq!(ours.params.len(), code.params.len());
+    assert!(ours.params.iter().all(|p| p.bits == !0));
+    assert!(!g.bits.contains_key(&k[1]));
+}

@@ -222,8 +222,15 @@ pub struct Sig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Par {
     pub name: String,
+    /// The bits of it the function looks at: all, until its code is known.
+    pub bits: u32,
+}
+
+impl Par {
     /// Whether the function looks at it.
-    pub read: bool,
+    pub fn read(&self) -> bool {
+        self.bits != 0
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -240,6 +247,9 @@ pub struct Fun {
     pub origin: BTreeMap<Origin, V>,
     /// How often each rule fired.
     pub fired: BTreeMap<&'static str, usize>,
+    /// Given sizes of stack objects (by offset) that leave words out, and
+    /// what the code shows instead.
+    pub small: Vec<(i32, u32, u32)>,
     /// Facts used that the code alone doesn't prove.
     pub assumed: BTreeSet<String>,
 }

@@ -249,7 +249,7 @@ impl<'a> Maker<'a> {
     fn object(&self, i: usize) -> Ty {
         let o = &self.f.objs[i];
         let types = &self.w.map.typed;
-        if let Some(t) = self.object_t(i) {
+        if let Some(t) = self.object_t(i).filter(|t| types.size(t) >= o.size) {
             return t;
         }
         let esc = crate::frame::escapes(self.f);

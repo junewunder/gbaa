@@ -560,6 +560,7 @@ pub fn build(w: &Game, key: u32) -> Result<Fun, String> {
         at: BTreeMap::new(),
         origin: BTreeMap::new(),
         fired: BTreeMap::new(),
+        small: vec![],
         assumed: Default::default(),
     };
     let mut b = Builder {

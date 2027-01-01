@@ -1,11 +1,12 @@
 //! A function through the levels, and a whole game to where no rule has
 //! more to say.
 
-use crate::facts::Type;
+use crate::facts::{By, Spot, Type};
 use crate::game::Game;
 use crate::tree::{self, Prog};
 use crate::value::{Fun, Op, Sig, Term, To};
 use crate::{build, frame, infer, print, simp};
+use codegen::types::Ty;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,16 +55,16 @@ pub fn text(g: &Game, l: &Lifted<'_>) -> print::Text {
     print::rust(g, l.values, &l.tree)
 }
 
-/// What one function's values say of itself: the arguments it looks at and
-/// the bits of its result.
-fn own(g: &Game, f: &Fun) -> (Vec<bool>, u32) {
-    let live = f.live();
-    let mut read = vec![false; f.sig.params.len()];
-    for v in (0..f.ops.len()).filter(|&v| live[v]) {
-        if let Op::Param(n) = f.ops[v]
+/// What one function's values say of itself: the bits of its arguments it
+/// looks at and those of its result.
+fn own(g: &Game, f: &Fun) -> (Vec<u32>, u32) {
+    let needed = simp::needed_bits(g, f);
+    let mut read = vec![0; f.sig.params.len()];
+    for (op, b) in f.ops.iter().zip(needed) {
+        if let Op::Param(n) = *op
             && let Some(r) = read.get_mut(n)
         {
-            *r = true;
+            *r |= b;
         }
     }
     let m = simp::maybe_bits(f, &|f, v| g.narrow(f, v));
@@ -84,11 +85,32 @@ fn face(g: &Game, k: u32) -> (Sig, Option<u32>, Vec<Option<Type>>) {
 }
 
 impl Game {
+    /// Lists the sizes given for locals that the code contradicts.
+    fn too_small(&mut self) {
+        let all: Vec<(u32, (i32, u32, u32))> = (self.values.iter())
+            .filter_map(|(&k, f)| Some((k & !1, f.as_ref().ok()?)))
+            .flat_map(|(k, f)| f.small.iter().map(move |&s| (k, s)))
+            .collect();
+        for (k, (o, given, size)) in all {
+            let at = Spot::Stack(k, o.unsigned_abs());
+            let why = format!("given {given} bytes, but the code uses more from there");
+            let t = Type {
+                c: format!("u8 [{size}]"),
+                ty: Some(Ty::Bytes(size)),
+            };
+            self.facts.say(at, Some(t), By::Rule, &why);
+        }
+    }
+
     /// Runs the rules that carry what one function shows to the others,
     /// until nothing is new. Gives the rounds it took.
     pub fn settle(&mut self) -> usize {
         let keys: Vec<u32> = self.blocks.keys().copied().collect();
         let mut redo = keys.clone();
+        let first = self.sigs.clone();
+        // What said something of itself, and what had to take it back: that
+        // says nothing any more, so that this ends.
+        let (mut told, mut back) = (BTreeSet::new(), BTreeSet::new());
         for round in 1..=40 {
             let done: Vec<(u32, Result<Fun, String>)> = (redo.par_iter())
                 .map(|&k| (k, safely(|| settled(self, k))))
@@ -97,22 +119,35 @@ impl Game {
             let before: BTreeMap<u32, _> = keys.iter().map(|&k| (k, face(self, k))).collect();
             let values = std::mem::take(&mut self.values);
             let fs: Vec<&Fun> = values.values().flatten().collect();
-            let said: Vec<(u32, (Vec<bool>, u32))> =
-                fs.par_iter().map(|f| (f.key, own(self, f))).collect();
+            // Only a function that is all there shows what it looks at and
+            // gives: in one with a hole, what is missing does too.
+            let said: BTreeMap<u32, (Vec<u32>, u32)> = (fs.par_iter())
+                .filter(|f| !back.contains(&f.key) && frame::missing(self, f).is_none())
+                .map(|f| (f.key, own(self, f)))
+                .collect();
             let new = infer::round(self, &fs);
-            for (k, (read, b)) in said {
+            for &k in &keys {
                 let s = self.sigs.get_mut(&k).unwrap();
+                let Some((read, b)) = said.get(&k).cloned() else {
+                    if told.contains(&k) {
+                        back.insert(k);
+                    }
+                    s.params.clone_from(&first[&k].params);
+                    self.bits.remove(&k);
+                    continue;
+                };
+                told.insert(k);
                 if s.ret == 1 && b != !0 {
                     self.bits.insert(k, b);
                 } else {
                     self.bits.remove(&k);
                 }
                 for (p, r) in s.params.iter_mut().zip(read) {
-                    p.read = r;
+                    p.bits = r;
                 }
                 // Nobody said how many it takes: as many as it looks at.
                 if !s.given {
-                    while s.params.pop_if(|p| !p.read).is_some() {}
+                    while s.params.pop_if(|p| !p.read()).is_some() {}
                 }
             }
             let moved: BTreeSet<u32> = (keys.iter().copied())
@@ -128,9 +163,11 @@ impl Game {
                 .collect();
             self.values = values;
             if new == 0 && redo.is_empty() {
+                self.too_small();
                 return round;
             }
         }
+        self.too_small();
         40
     }
 }

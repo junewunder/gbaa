@@ -2,7 +2,8 @@
 //! width and sign are its type's, arguments run left to right, `&&` and
 //! `if` only what they reach.
 
-use crate::check::{Bad, Checker, End, Input, SP, Trace};
+use crate::check::{BIOS, Bad, Checker, Ran, SP, Trace};
+use crate::inputs::Input;
 use crate::mem::Mem;
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, X};
 use crate::value::{Bin, Rel, W};
@@ -33,9 +34,13 @@ fn width(t: &Ty) -> W {
 
 impl Checker<'_> {
     /// The program level.
-    pub fn tree(&self, mem: &mut Mem, i: &Input, p: &Prog) -> Result<(Trace, End), Bad> {
-        let mut t = self.trace();
-        self.enter(mem, i);
+    pub fn tree(&self, mem: &mut Mem, i: &Input, p: &Prog) -> Result<Ran, Bad> {
+        let mut t = self.enter(mem, i);
+        let ret = self.ret(mem, i, p, &mut t);
+        self.ended(mem, t, ret.map(|x| x.into_iter().collect()))
+    }
+
+    fn ret(&self, mem: &mut Mem, i: &Input, p: &Prog, t: &mut Trace) -> Result<Option<u32>, Bad> {
         // An unset variable is junk, not 0.
         let mut vars = vec![0xbad0_bad0; p.vars.len()];
         for (n, l) in p.vars.iter().enumerate() {
@@ -50,22 +55,12 @@ impl Checker<'_> {
             vars,
             steps: 0,
         };
-        let ret = match r.list(&p.body, mem, &mut t)? {
-            Flow::Ret(x) => x,
-            Flow::On => None,
-            _ => return Err(Bad::Other("a jump to no label")),
-        };
-        if ret.is_none() && p.ret.is_some() {
-            return Err(Bad::Other("ends with no result"));
+        match r.list(&p.body, mem, t)? {
+            Flow::Ret(None) | Flow::On if p.ret.is_some() => Err(Bad::Other("ends with no result")),
+            Flow::Ret(x) => Ok(x),
+            Flow::On => Ok(None),
+            _ => Err(Bad::Other("a jump to no label")),
         }
-        let mem = mem.changed(t.from(), &self.skip());
-        Ok((
-            t,
-            End {
-                ret: ret.into_iter().collect(),
-                mem,
-            },
-        ))
     }
 }
 
@@ -176,7 +171,7 @@ impl Run<'_, '_> {
                 };
                 return Ok(Flow::Ret(v));
             }
-            S::Stop => return Err(Bad::Other("stops")),
+            S::Stop => return Err(Bad::Stopped),
         }
         Ok(Flow::On)
     }
@@ -185,7 +180,7 @@ impl Run<'_, '_> {
         let a = self.address(p, mem, t)?;
         let w = width(&p.ty);
         if p.bits.is_none() && a % w.bytes() != 0 {
-            return Err(Bad::Other("a misaligned access"));
+            return Err(Bad::Misaligned(0));
         }
         Ok((a, w))
     }
@@ -287,13 +282,13 @@ impl Run<'_, '_> {
                 let to = match c {
                     Callee::Fn(k) => *k,
                     Callee::Ptr(x) => self.x(x, mem, t)?,
-                    Callee::Bios(n) => 0x1000_0000 | *n as u32,
+                    Callee::Bios(n) => BIOS | *n as u32,
                 };
                 let mut v = vec![];
                 for a in args {
                     v.push(self.x(a, mem, t)?);
                 }
-                self.c.answer(t, mem, self.i, to, v, SP)?.0
+                self.c.answer(t, mem, self.i, to, v)?.0
             }
         };
         Ok(x.t.wrap(r))

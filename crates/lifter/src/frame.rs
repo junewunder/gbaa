@@ -24,6 +24,45 @@ pub fn incoming(f: &Fun) -> usize {
     n
 }
 
+/// How a function's code, before any rule, uses its stack.
+#[derive(Clone, Debug, Default)]
+pub struct Uses {
+    /// How far the frame goes down.
+    pub deep: u32,
+    /// Offsets from the entry sp it loads itself (not for a call to take),
+    /// and those it stores to.
+    pub loads: BTreeSet<i32>,
+    pub stores: BTreeSet<i32>,
+    /// The instructions that do.
+    pub at: BTreeSet<u32>,
+}
+
+pub fn uses(f: &Fun) -> Uses {
+    let mut u = Uses::default();
+    let offs = (0..f.ops.len()).filter_map(|v| sp_of(f, v, 0));
+    u.deep = -offs.min().unwrap_or(0).min(0) as u32;
+    let effs = || f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    let args: BTreeSet<V> = effs()
+        .filter_map(|&e| match &f.ops[e] {
+            Op::Call(To::Fn(_), a) => Some(a.iter().skip(4).copied()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    for e in effs().filter(|e| !args.contains(e)) {
+        let (to, a) = match f.ops[*e] {
+            Op::Load(_, a) => (&mut u.loads, a),
+            Op::Store(_, a, _) => (&mut u.stores, a),
+            _ => continue,
+        };
+        if let Some(o) = sp_of(f, a, 0) {
+            to.insert(o);
+            u.at.extend(f.at.get(e));
+        }
+    }
+    u
+}
+
 fn sp_of(f: &Fun, v: V, depth: usize) -> Option<i32> {
     match f.ops[v] {
         Op::Sp(o) => Some(o),
@@ -86,7 +125,9 @@ pub fn escapes(f: &Fun) -> BTreeMap<i32, Vec<Escape>> {
     out
 }
 
-/// The function's frame as values, objects and results.
+/// The function's frame as values, objects and results. `sizes`: of the
+/// objects someone gave a type. One that leaves out a word the code sets
+/// for whoever has the object's address isn't used ([`Fun::small`]).
 pub fn resolve(
     w: &Game,
     f: &mut Fun,
@@ -183,6 +224,15 @@ pub fn resolve(
             size: (end - o) as u32,
             guess,
         });
+    }
+    if let Some(o) = too_small(&acc, &objs, sizes, saved) {
+        let mut rest = sizes.clone();
+        let given = rest.remove(&o).unwrap();
+        resolve(w, f, rules, &rest)?;
+        if let Some(b) = f.objs.iter().find(|b| b.off == o) {
+            f.small.push((o, given, b.size));
+        }
+        return Ok(());
     }
     let in_obj = |o: i32| {
         objs.iter()
@@ -403,6 +453,34 @@ pub fn resolve(
     Ok(())
 }
 
+/// An object whose given size can't be: the code goes over its end, or sets
+/// a word after it that nothing here reads, or reads one that nothing here
+/// sets, so it is somebody's who has the object's address.
+fn too_small(
+    acc: &[(i32, W, bool, bool)],
+    objs: &[Obj],
+    sizes: &BTreeMap<i32, u32>,
+    saved: i32,
+) -> Option<i32> {
+    let end = |b: &Obj| b.off + b.size as i32;
+    let mut mine = acc.iter().filter(|a| a.0 < saved && !a.3);
+    let bad = |a: &&(i32, W, bool, bool)| {
+        let b = objs.iter().rev().find(|b| b.off <= a.0)?;
+        if !sizes.contains_key(&b.off) {
+            return None;
+        }
+        let other = |x: &&(i32, W, bool, bool)| x.0 == a.0 && x.2 != a.2;
+        let over = a.0 < end(b) && a.0 + a.1.bytes() as i32 > end(b);
+        // What lies between is a variable, and this one after it.
+        let apart = |x: &(i32, W, bool, bool)| {
+            (end(b)..a.0).contains(&x.0) && acc.iter().any(|y| y.0 == x.0 && y.2 != x.2)
+        };
+        let alone = a.0 >= end(b) && !acc.iter().any(|x| other(&x)) && !acc.iter().any(apart);
+        (over || alone).then_some(b.off)
+    };
+    mine.find_map(|a| bad(&a))
+}
+
 /// Whether what `v` loads from stack word `o` only goes back there: a
 /// field set in a word nothing has set.
 fn only_merged(f: &Fun, v: V, o: i32) -> bool {
@@ -471,6 +549,18 @@ fn trailing(f: &mut Fun) {
 /// register as it came.
 pub fn holes(w: &Game, f: &Fun) -> Option<String> {
     let live = f.live();
+    let came = (f.ops.iter().enumerate()).find_map(|(v, o)| match o {
+        Op::Entry(r) if live[v] => Some(format!("reads r{r} as it came")),
+        _ => None,
+    });
+    came.or_else(|| missing(w, f))
+}
+
+/// Whether something live needs a value nothing defines, so that what is
+/// there may not be all the function does. (A register as it came is only a
+/// variable nobody set.)
+pub fn missing(w: &Game, f: &Fun) -> Option<String> {
+    let live = f.live();
     // A phi may join an undefined value that nothing reads on that path.
     for v in (0..f.ops.len()).filter(|&v| live[v]) {
         match &f.ops[v] {
@@ -478,7 +568,7 @@ pub fn holes(w: &Game, f: &Fun) -> Option<String> {
             Op::Call(To::Fn(k), args) => {
                 let reads = |i: usize| {
                     let s = w.sigs.get(k).and_then(|s| s.params.get(i));
-                    s.is_none_or(|p| p.read)
+                    s.is_none_or(|p| p.read())
                 };
                 for (i, &u) in args.iter().enumerate().filter(|a| reads(a.0)) {
                     if let Op::Undef(w) = f.ops[u] {
@@ -486,7 +576,6 @@ pub fn holes(w: &Game, f: &Fun) -> Option<String> {
                     }
                 }
             }
-            Op::Entry(r) => return Some(format!("reads r{r} as it came")),
             Op::Phi(_) => {}
             // An argument nothing set, at the end: a form of the callee
             // that takes fewer (dropped by `trailing`).
