@@ -8,8 +8,7 @@
 //! DIR's summary in brackets (by default the last run's: the newest other
 //! summary beside OUT). `--from DIR` reads nothing else and prints DIR's
 //! summary. `--lift` first lifts each game afresh, all at once
-//! (`target/release/gbaa-lift ROMS/<rom> <lift> --holes <holes> --name
-//! <name>`, ROMS from `--roms DIR`, default `~/ROMs/gba`; its output in
+//! (`scripts/lift ROMS/<rom> <lift> --holes <holes> --name <name>`, ROMS from `--roms DIR`, default `~/ROMs/gba`; its output in
 //! `<lift>.log`), with no build: the group's CI (`just pret-score-ci`).
 //! A ROM missing there exits 79: it couldn't run here.
 
@@ -78,9 +77,17 @@ fn score(g: &pret_score::Game, data: &Path) -> Result<Score, String> {
         c.extend(leftovers::c_definitions(&text, &rel));
         sources.insert(rel, text.lines().map(str::to_string).collect());
     }
-    let leftovers = leftovers::score(&lifted, &c, &sources);
+    let mut leftovers = leftovers::score(&lifted, &c, &sources);
+    let new_form = pret_score::new_form(lift);
+    if new_form {
+        let not = |k: &str| pret_score::KINDS_NOT_IN_NEW.contains(&k);
+        leftovers.kinds.retain(|k, _| !not(k));
+    }
     let noted = fns.len() as u64;
-    let (median, worst) = pret_score::worst(fns);
+    let (median, worst) = match new_form {
+        true => (0.0, vec![]),
+        false => pret_score::worst(fns),
+    };
     Ok(Score {
         name: g.name.clone(),
         note: g.note.clone(),
@@ -94,6 +101,7 @@ fn score(g: &pret_score::Game, data: &Path) -> Result<Score, String> {
         worst,
         results,
         leftovers,
+        new_form,
     })
 }
 
@@ -120,11 +128,14 @@ fn lift_all(games: &[&pret_score::Game], roms: &Path) -> Result<(), String> {
             cmd.arg("score-lift");
             cmd
         } else {
-            std::process::Command::new("target/release/gbaa-lift")
+            std::process::Command::new("scripts/lift")
         };
         cmd.arg(roms.join(&g.rom)).arg(&g.lift);
         if !g.holes.is_empty() && Path::new(&g.holes).exists() {
             cmd.arg("--holes").arg(&g.holes);
+        }
+        if let Some(list) = pret_score::forms(Path::new("."), &g.name) {
+            cmd.arg("--forms").arg(list);
         }
         cmd.arg("--name").arg(&g.name);
         let err = f.try_clone().map_err(|e| format!("{log}: {e}"))?;
