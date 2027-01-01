@@ -2785,7 +2785,7 @@ fn a_variable_not_set_on_some_way_is_told() {
         assert!(t.contains("= uninit();"), "{t}");
         let all = crate::forms::forms(&g, &[AT | 1], 40, &Default::default());
         let stays = all[0].stays.as_deref();
-        assert_eq!(stays, Some("has a variable that not every way sets"));
+        assert_eq!(stays, Some("uses what not every way sets"));
     }
     // [r1] = r4 where r0 isn't 0, as where r4 is set: no way leads from where
     // it isn't to there. And the same by r3, which is 1 there, and else 0.

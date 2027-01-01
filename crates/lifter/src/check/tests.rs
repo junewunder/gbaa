@@ -1545,7 +1545,8 @@ fn what_is_left_out_is_told() {
     ]));
     // g(p): p[0] = p[1] = 7
     let (g, k) = cartridge(&[main(), f, code(&[0x2107, 0x6001, 0x6041, 0x4770])]);
-    let Said::Agrees(v) = said(&g, k[1]) else {
+    // An index below the local gets at what was on the stack before.
+    let (Said::Agrees(v) | Said::AgreesIf(v)) = said(&g, k[1]) else {
         panic!("{}", line(&g, k[1]))
     };
     let n: usize = v.skips.values().sum();
@@ -2109,7 +2110,7 @@ fn what_a_call_left_on_some_way_is_told() {
     assert!(v.not_set.is_some_and(|n| n > 0), "{v:?}");
     let all = crate::forms::forms(&g, &[k[1]], 24, &Default::default());
     let stays = all[0].stays.as_deref();
-    assert_eq!(stays, Some("has a variable that not every way sets"));
+    assert_eq!(stays, Some("uses what not every way sets"));
     // f(a, b, c): push {lr}; if b isn't 0, h(); [0x03000000] = r2: c, or what
     // h left. The print doesn't say that it is c there.
     let mut f = vec![H(0xb500), H(0x2900), H(0xd001), Bl(2)];
@@ -2164,6 +2165,30 @@ fn an_argument_set_on_some_ways_is_told() {
     let (g, k) = told(&all, passes(2, "person"));
     let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
     assert!(t.contains("&[1, v"), "{t}");
+}
+
+/// What is in an array on the stack that not every way fills gets out too,
+/// and no variable says so.
+#[test]
+fn what_was_on_the_stack_before_is_told() {
+    // f(a): push {lr}; sub sp, #8; if a isn't 0, [sp] = a; r0 = sp; h(r0);
+    // r0 = [sp]; [0x03000000] = r0; add sp, #8; pop {r0}; bx r0.
+    // h(p): r1 = [p, #4]; [p, #4] = r1; bx lr
+    let mut f = vec![H(0xb500), H(0xb082), H(0x2800), H(0xd000), H(0x9000)];
+    f.extend([H(0x4668), Bl(2)]);
+    f.extend(code(&[
+        0x9800, 0x2303, 0x061b, 0x6018, 0xb002, 0xbc01, 0x4700,
+    ]));
+    let h = code(&[0x2105, 0x6041, 0x4770]);
+    let (g, k) = cartridge(&[main(), f, h]);
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("a plain yes, or no: {:?}", said(&g, k[1]));
+    };
+    assert_eq!(v.trusts, ["nothing goes by what was on the stack before"]);
+    assert!(v.not_set.is_some_and(|n| n > 0) && !v.sure, "{v:?}");
+    let all = crate::forms::forms(&g, &[k[1]], 24, &Default::default());
+    let stays = all[0].stays.as_deref();
+    assert_eq!(stays, Some("uses what not every way sets"));
 }
 
 /// A tree that loads more at once than the code does rests on that being

@@ -412,7 +412,7 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
         Said::NoRun(_) => return stays("no run to compare".into()),
         Said::Differs(_) => return stays("differs".into()),
         Said::AgreesIf(v) if v.not_set.is_some() => {
-            return stays("has a variable that not every way sets".into());
+            return stays("uses what not every way sets".into());
         }
         Said::AgreesIf(v) if !v.sure => return stays("agrees only if a guess is right".into()),
         Said::AgreesIf(v) | Said::Agrees(v) => v,
