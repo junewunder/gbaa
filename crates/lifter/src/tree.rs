@@ -109,7 +109,8 @@ pub enum Root {
     Ptr(Box<X>),
     /// A stack object.
     Local(usize),
-    /// An address no type explains.
+    /// An address no type explains, as a number or a pointer: the last
+    /// step is an [`Step::Off`].
     Raw(Box<X>),
 }
 
@@ -119,6 +120,8 @@ pub enum Step {
     Idx(X, u32),
     /// Element `n` of what a pointer points at.
     At(X, u32),
+    /// So many bytes on.
+    Off(i32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,10 +178,10 @@ pub struct Prog {
 
 /// An address in parts: what it starts from, a constant, and scaled values.
 #[derive(Clone, Debug)]
-struct Sum {
-    terms: Vec<(V, u32)>,
-    c: i64,
-    sp: Option<i32>,
+pub(crate) struct Sum {
+    pub terms: Vec<(V, u32)>,
+    pub c: i64,
+    pub sp: Option<i32>,
 }
 
 pub struct Maker<'a> {
@@ -186,17 +189,20 @@ pub struct Maker<'a> {
     pub f: &'a Fun,
     pub maybe: Vec<u32>,
     /// Types someone gave its locals.
-    given: HashMap<V, &'a Type>,
+    pub(crate) given: HashMap<V, &'a Type>,
     memo: std::cell::RefCell<HashMap<V, Option<Ty>>>,
     /// Values with a variable of their own.
-    var: HashMap<V, Var>,
+    pub(crate) var: HashMap<V, Var>,
     pub vars: Vec<Local>,
-    obj_ty: Vec<Ty>,
-    pub raw: std::cell::Cell<usize>,
+    pub(crate) obj_ty: Vec<Ty>,
     /// The value being made: its own variable doesn't hold it yet.
-    making: std::cell::Cell<Option<V>>,
+    pub(crate) making: std::cell::Cell<Option<V>>,
     /// A value the tree has no form for.
-    unsaid: std::cell::RefCell<Option<String>>,
+    pub(crate) unsaid: std::cell::RefCell<Option<String>>,
+    /// How many of each value's low bits anything looks at.
+    pub(crate) need: Vec<u8>,
+    /// The expressions made so far, by value and wanted type.
+    pub(crate) made: std::cell::RefCell<HashMap<(V, u8), X>>,
 }
 
 const DEEP: u32 = 1 << 20;
@@ -216,9 +222,10 @@ impl<'a> Maker<'a> {
             var: HashMap::new(),
             vars: vec![],
             obj_ty: vec![],
-            raw: Default::default(),
             making: Default::default(),
             unsaid: Default::default(),
+            need: vec![32; f.ops.len()],
+            made: Default::default(),
         };
         let given: BTreeMap<Origin, &Type> = w.facts.locals(f.key & !1).collect();
         if !given.is_empty() {
@@ -242,8 +249,7 @@ impl<'a> Maker<'a> {
     fn object(&self, i: usize) -> Ty {
         let o = &self.f.objs[i];
         let types = &self.w.map.typed;
-        let at = Spot::Stack(self.f.key & !1, o.off.unsigned_abs());
-        if let Some(t) = self.w.ty(at).and_then(|t| t.ty.clone()) {
+        if let Some(t) = self.object_t(i) {
             return t;
         }
         let esc = crate::frame::escapes(self.f);
@@ -333,7 +339,7 @@ impl<'a> Maker<'a> {
         }
     }
 
-    fn sum(&self, v: V) -> Sum {
+    pub(crate) fn sum(&self, v: V) -> Sum {
         let mut s = Sum {
             terms: vec![],
             c: 0,
@@ -371,6 +377,12 @@ impl<'a> Maker<'a> {
                 None => s.terms.push((v, k)),
             },
         }
+    }
+
+    /// Drops what was worked out from the variables there were.
+    pub(crate) fn forget(&self) {
+        self.memo.borrow_mut().clear();
+        self.made.borrow_mut().clear();
     }
 
     /// What `v` points at, if it is a pointer.
@@ -653,7 +665,7 @@ impl<'a> Maker<'a> {
         None
     }
 
-    fn path(
+    pub(crate) fn path(
         &self,
         root: Root,
         t: &Ty,
@@ -695,23 +707,10 @@ impl<'a> Maker<'a> {
                 if here.is_empty() && (c < 0 || c >= (*n).max(1) as i64) {
                     return false;
                 }
-                let mut x: Option<X> = None;
-                for (v, k) in here {
-                    let k = k as i64 / es;
-                    let mut y = self.x(v);
-                    if k != 1 {
-                        y = self.bin(Bin::Mul, y, int(k as u32));
-                    }
-                    x = Some(match x {
-                        None => y,
-                        Some(x) => self.bin(Bin::Add, x, y),
-                    });
-                }
-                let x = match x {
-                    None => int(c as u32),
-                    Some(x) if c != 0 => self.bin(Bin::Add, x, int(c as u32)),
-                    Some(x) => x,
-                };
+                let here: Vec<(V, u32)> = (here.iter())
+                    .map(|&(v, k)| (v, (k as i64 / es) as u32))
+                    .collect();
+                let x = self.total(&here, c as u32);
                 p.steps.push(Step::Idx(x, es as u32));
                 self.walk(p, e, off.rem_euclid(es), rest, want)
             }
@@ -780,605 +779,6 @@ impl<'a> Maker<'a> {
             }
         }
     }
-
-    /// The place an access at `v` is, typed or raw.
-    pub fn access(&self, v: V, w: W) -> Place {
-        self.place(v, Some((w, None))).unwrap_or_else(|| {
-            self.raw.set(self.raw.get() + 1);
-            Place {
-                root: Root::Raw(Box::new(self.to(self.x(v), &T::U32))),
-                steps: vec![],
-                ty: T::int(8 * w.bytes() as u8, false).ty(),
-                bits: None,
-            }
-        })
-    }
-
-    // ---- expressions ----
-
-    pub fn to(&self, x: X, t: &T) -> X {
-        if x.t == *t {
-            return x;
-        }
-        if let K::Int(c) = x.k {
-            return X {
-                k: K::Int(t.wrap(c)),
-                t: t.clone(),
-            };
-        }
-        // A widening then a narrowing is the narrowing.
-        if let K::Cast(y) = &x.k
-            && y.t.bits() >= t.bits()
-            && x.t.bits() >= t.bits()
-            && *t != T::Bool
-        {
-            return self.to((**y).clone(), t);
-        }
-        X {
-            k: K::Cast(Box::new(x)),
-            t: t.clone(),
-        }
-    }
-
-    /// Both sides at one type that holds either.
-    fn common(&self, a: X, b: X) -> (X, X) {
-        if a.t == b.t {
-            return (a, b);
-        }
-        let fits = |c: u32, t: &T| t.wrap(c) == c && *t != T::Bool;
-        if let K::Int(c) = b.k
-            && fits(c, &a.t)
-        {
-            let b = self.to(b, &a.t);
-            return (a, b);
-        }
-        if let K::Int(c) = a.k
-            && fits(c, &b.t)
-        {
-            let a = self.to(a, &b.t);
-            return (a, b);
-        }
-        let t = if a.t.signed() || b.t.signed() {
-            T::I32
-        } else {
-            T::U32
-        };
-        (self.to(a, &t), self.to(b, &t))
-    }
-
-    pub fn bin(&self, o: Bin, a: X, b: X) -> X {
-        let mk = |a: X, b: X, t: T| X {
-            k: K::Bin(o, Box::new(a), Box::new(b)),
-            t,
-        };
-        match o {
-            Bin::And | Bin::Or | Bin::Xor => {
-                if a.t == T::Bool && b.t == T::Bool {
-                    return match o {
-                        Bin::And => X {
-                            k: K::And(Box::new(a), Box::new(b)),
-                            t: T::Bool,
-                        },
-                        Bin::Or => X {
-                            k: K::Or(Box::new(a), Box::new(b)),
-                            t: T::Bool,
-                        },
-                        _ => X {
-                            k: K::Rel(Rel::Ne, Box::new(a), Box::new(b)),
-                            t: T::Bool,
-                        },
-                    };
-                }
-                let (a, b) = self.common(self.num(a), self.num(b));
-                let t = a.t.clone();
-                mk(a, b, t)
-            }
-            Bin::Add | Bin::Sub | Bin::Mul => {
-                let t = if self.num(a.clone()).t.signed() || self.num(b.clone()).t.signed() {
-                    T::I32
-                } else {
-                    T::U32
-                };
-                mk(self.to(a, &t), self.to(b, &t), t)
-            }
-            Bin::Shl => {
-                let t = if a.t.signed() { T::I32 } else { T::U32 };
-                mk(self.to(a, &t), self.to(b, &T::U32), t)
-            }
-            Bin::Sar => mk(self.to(a, &T::I32), self.to(b, &T::U32), T::I32),
-            Bin::SDiv | Bin::SRem | Bin::MulHiS => {
-                mk(self.to(a, &T::I32), self.to(b, &T::I32), T::I32)
-            }
-            _ => mk(self.to(a, &T::U32), self.to(b, &T::U32), T::U32),
-        }
-    }
-
-    /// A truth value or a pointer as a number.
-    fn num(&self, x: X) -> X {
-        match x.t {
-            T::Bool | T::Ptr(_) => self.to(x, &T::U32),
-            _ => x,
-        }
-    }
-
-    pub fn rel(&self, r: Rel, a: X, b: X) -> X {
-        // A comparison with 0 or 1 of a truth value is the value.
-        if a.t == T::Bool
-            && let K::Int(c) = b.k
-        {
-            match (r, c) {
-                (Rel::Ne, 0) | (Rel::Eq, 1) => return a,
-                (Rel::Eq, 0) | (Rel::Ne, 1) => return not(a),
-                _ => {}
-            }
-        }
-        let (a, b) = match r {
-            Rel::Eq | Rel::Ne => match (&a.t, &b.k) {
-                (T::Ptr(_), K::Int(0)) => {
-                    let b = X {
-                        k: K::Int(0),
-                        t: a.t.clone(),
-                    };
-                    (a, b)
-                }
-                (T::Ptr(_), _) if a.t == b.t => (a, b),
-                _ => self.common(self.num(a), self.num(b)),
-            },
-            Rel::Slt | Rel::Sle => {
-                // Unsigned narrow values compare the same either way.
-                let small = |x: &X| {
-                    matches!(x.t, T::U8 | T::U16) || matches!(x.k, K::Int(c) if c as i32 >= 0)
-                };
-                if small(&a) && small(&b) {
-                    self.common(a, b)
-                } else {
-                    self.common_as(a, b, true)
-                }
-            }
-            Rel::Ult | Rel::Ule => self.common_as(a, b, false),
-        };
-        X {
-            k: K::Rel(r, Box::new(a), Box::new(b)),
-            t: T::Bool,
-        }
-    }
-
-    fn common_as(&self, a: X, b: X, signed: bool) -> (X, X) {
-        let (a, b) = (self.num(a), self.num(b));
-        let ok = |t: &T| t.signed() == signed;
-        let fits = |c: u32, t: &T| t.wrap(c) == c;
-        match (&a.k, &b.k) {
-            (_, K::Int(c)) if ok(&a.t) && fits(*c, &a.t) => {
-                let b = self.to(b.clone(), &a.t);
-                return (a, b);
-            }
-            (K::Int(c), _) if ok(&b.t) && fits(*c, &b.t) => {
-                let a = self.to(a.clone(), &b.t);
-                return (a, b);
-            }
-            _ if a.t == b.t && ok(&a.t) => return (a, b),
-            _ => {}
-        }
-        let t = T::int(32, signed);
-        (self.to(a, &t), self.to(b, &t))
-    }
-
-    /// `v`'s low bits as type `t`: the arithmetic itself at that type where
-    /// its operands are that narrow already.
-    fn narrow(&self, v: V, t: &T) -> X {
-        if !self.var.contains_key(&v)
-            && let Op::Bin(
-                o @ (Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor),
-                a,
-                b,
-            ) = self.f.ops[v]
-        {
-            let (x, y) = (self.leaf(a, t), self.leaf(b, t));
-            if let (Some(x), Some(y)) = (x, y)
-                && !(matches!(x.k, K::Int(_)) && matches!(y.k, K::Int(_)))
-            {
-                return X {
-                    k: K::Bin(o, Box::new(x), Box::new(y)),
-                    t: t.clone(),
-                };
-            }
-        }
-        if !self.var.contains_key(&v)
-            && let Op::Neg(a) = self.f.ops[v]
-            && let Some(x) = self.leaf(a, &T::int(t.bits(), true))
-        {
-            let s = T::int(t.bits(), true);
-            return self.to(
-                X {
-                    k: K::Neg(Box::new(x)),
-                    t: s,
-                },
-                t,
-            );
-        }
-        self.to(self.num(self.x(v)), t)
-    }
-
-    /// `v` at type `t` with no arithmetic wider than it, if it is one.
-    fn leaf(&self, v: V, t: &T) -> Option<X> {
-        if let Some(c) = self.f.konst(v) {
-            return Some(X {
-                k: K::Int(t.wrap(c)),
-                t: t.clone(),
-            });
-        }
-        let x = self.x(v);
-        if x.t == *t {
-            return Some(x);
-        }
-        if x.t.bits() <= t.bits() && x.t != T::Bool && !matches!(x.t, T::Ptr(_)) {
-            return Some(self.to(x, t));
-        }
-        if let K::Cast(y) = &x.k
-            && y.t.bits() >= t.bits()
-        {
-            return Some(self.to((**y).clone(), t));
-        }
-        // An operation on such values.
-        if !self.var.contains_key(&v)
-            && let Op::Bin(Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor, a, b) =
-                self.f.ops[v]
-            && self.leaf(a, t).is_some()
-            && self.leaf(b, t).is_some()
-        {
-            return Some(self.narrow(v, t));
-        }
-        matches!(self.f.ops[v], Op::Param(_) | Op::Phi(_)).then(|| self.to(x, t))
-    }
-
-    /// The value as an expression whose word is the value's.
-    pub fn x(&self, v: V) -> X {
-        if let Some(&n) = self.var.get(&v) {
-            return X {
-                k: K::Var(n),
-                t: self.vars[n].t.clone(),
-            };
-        }
-        self.whole(v)
-    }
-
-    /// A stack address no type explains: its object's, plus a number.
-    fn stack_raw(&self, v: V) -> X {
-        let Op::Sp(o) = self.f.ops[v] else {
-            return int(0);
-        };
-        self.raw.set(self.raw.get() + 1);
-        let i = self
-            .f
-            .objs
-            .iter()
-            .position(|b| (b.off..b.off + b.size as i32).contains(&o))
-            .unwrap_or(0);
-        let Some(b) = self.f.objs.get(i) else {
-            return int(0);
-        };
-        let a = address(Place {
-            root: Root::Local(i),
-            steps: vec![],
-            ty: self.obj_ty[i].clone(),
-            bits: None,
-        });
-        self.bin(Bin::Add, self.to(a, &T::U32), int((o - b.off) as u32))
-    }
-
-    /// The same, made afresh even where `v` has a variable.
-    fn whole(&self, v: V) -> X {
-        let old = self.making.replace(Some(v));
-        let x = self.whole_of(v);
-        self.making.set(old);
-        x
-    }
-
-    fn whole_of(&self, v: V) -> X {
-        let f = self.f;
-        match &f.ops[v] {
-            Op::Const(c) => self.konst(*c),
-            Op::Undef(_) => int(0),
-            Op::Copy(a) => self.x(*a),
-            Op::Not(a) => {
-                let x = self.num(self.x(*a));
-                let t = if x.t.signed() { T::I32 } else { T::U32 };
-                X {
-                    k: K::Not(Box::new(self.to(x, &t))),
-                    t,
-                }
-            }
-            Op::Neg(a) => X {
-                k: K::Neg(Box::new(self.to(self.x(*a), &T::I32))),
-                t: T::I32,
-            },
-            Op::LNot(a) => {
-                let x = self.x(*a);
-                if x.t == T::Bool {
-                    not(x)
-                } else {
-                    self.rel(Rel::Eq, x, int(0))
-                }
-            }
-            Op::Bin(Bin::Add, ..) | Op::Sp(_)
-                if self.points(v).is_some() || matches!(f.ops[v], Op::Sp(_)) =>
-            {
-                match self.place(v, None) {
-                    Some(p) => address(p),
-                    None => match f.ops[v] {
-                        Op::Bin(o, a, b) => self.bin(o, self.x(a), self.x(b)),
-                        _ => self.stack_raw(v),
-                    },
-                }
-            }
-            Op::Bin(Bin::Add, a, b)
-                if f.konst(*b)
-                    .is_some_and(|c| c as i32 > -0x10000 && (c as i32) < 0) =>
-            {
-                self.bin(
-                    Bin::Sub,
-                    self.x(*a),
-                    int(f.konst(*b).unwrap().wrapping_neg()),
-                )
-            }
-            Op::Sp(_) => int(0),
-            Op::Bin(o, a, b) => self.bin(*o, self.x(*a), self.x(*b)),
-            Op::Rel(r, a, b) => {
-                if let (Op::Bin(Bin::And, l, m), Some(c)) = (&f.ops[*a], f.konst(*b))
-                    && !self.var.contains_key(a)
-                    && !self.var.contains_key(l)
-                    && let (Some(m), Op::Load(w, addr)) = (f.konst(*m), &f.ops[*l])
-                    && matches!(r, Rel::Eq | Rel::Ne)
-                    && m != 0
-                {
-                    let (lo, n) = (m.trailing_zeros() as u8, m.count_ones() as u8);
-                    if m >> lo == crate::simp::mask(n)
-                        && let Some(p) = self.place(*addr, Some((*w, Some((lo, n)))))
-                    {
-                        return self.rel(*r, read(p), int(c >> lo));
-                    }
-                }
-                self.rel(*r, self.x(*a), self.x(*b))
-            }
-            Op::Sel(c, a, b) => {
-                let c = self.truth(*c);
-                let (a, b) = self.common(self.x(*a), self.x(*b));
-                let t = a.t.clone();
-                X {
-                    k: K::If(Box::new(c), Box::new(a), Box::new(b)),
-                    t,
-                }
-            }
-            Op::Bits {
-                v: x,
-                lo,
-                n,
-                signed,
-            } => {
-                // A field of a loaded word.
-                if !self.var.contains_key(x)
-                    && let Op::Load(w, a) = &f.ops[*x]
-                {
-                    let whole = *lo == 0 && *n == 8 * w.bytes() as u8;
-                    if whole {
-                        return self.to(read(self.access(*a, *w)), &T::int(*n, *signed));
-                    }
-                    if let Some(p) = self.place(*a, Some((*w, Some((*lo, *n))))) {
-                        let mut r = read(p);
-                        if *signed {
-                            r.t = T::I32;
-                        }
-                        if !*signed {
-                            return r;
-                        }
-                    }
-                }
-                if *lo == 0 && matches!(n, 8 | 16) {
-                    return self.narrow(*x, &T::int(*n, *signed));
-                }
-                let x = self.num(self.x(*x));
-                if matches!(n, 8 | 16) {
-                    let y = self.bin(
-                        if x.t.signed() { Bin::Sar } else { Bin::Shr },
-                        x,
-                        int(*lo as u32),
-                    );
-                    return self.to(y, &T::int(*n, *signed));
-                }
-                if *signed {
-                    let up = 32 - lo - n;
-                    let y = self.bin(Bin::Shl, self.to(x, &T::I32), int(up as u32));
-                    return self.bin(Bin::Sar, y, int((32 - n) as u32));
-                }
-                let y = if *lo == 0 {
-                    x
-                } else {
-                    self.bin(Bin::Shr, x, int(*lo as u32))
-                };
-                if lo + n == 32 {
-                    y
-                } else {
-                    self.bin(Bin::And, y, int(crate::simp::mask(*n)))
-                }
-            }
-            Op::Load(w, a) => {
-                // The low part of something wider.
-                if self.place(*a, Some((*w, None))).is_none() {
-                    for wide in [W::H, W::W] {
-                        if wide.bytes() > w.bytes()
-                            && let Some(p) = self.place(*a, Some((wide, None)))
-                            && !matches!(p.ty, Ty::Ptr(_))
-                        {
-                            return self.to(read(p), &T::int(8 * w.bytes() as u8, false));
-                        }
-                    }
-                }
-                let r = read(self.access(*a, *w));
-                // A signed field read without its sign.
-                if r.t.signed() && r.t != T::I32 {
-                    self.to(r.clone(), &T::int(r.t.bits(), false))
-                } else {
-                    r
-                }
-            }
-            Op::Call(to, args) => {
-                let (c, t) = match to {
-                    To::Fn(k) => (Callee::Fn(*k), self.ret_t(*k)),
-                    To::Ptr(p) => (Callee::Ptr(Box::new(self.x(*p))), T::U32),
-                    To::Swi(n) => (Callee::Bios(*n), T::U32),
-                };
-                let real = match to {
-                    To::Ptr(p) => self.arity(v, *p).unwrap_or(args.len()),
-                    _ => args.len(),
-                };
-                let args = args
-                    .iter()
-                    .take(real)
-                    .enumerate()
-                    .map(|(i, &a)| {
-                        let want = match to {
-                            To::Fn(k) => self.param_t(*k, i),
-                            _ => T::U32,
-                        };
-                        let x = self.x(a);
-                        match (&want, &x.t) {
-                            (T::Ptr(_), _) => self.to(x, &want),
-                            _ => {
-                                let x = if want.bits() < 32 { x } else { self.num(x) };
-                                self.to(x, &want)
-                            }
-                        }
-                    })
-                    .collect();
-                X {
-                    k: K::Call(c, args),
-                    t,
-                }
-            }
-            op @ (Op::Carry(..)
-            | Op::Over(..)
-            | Op::ShCarry { .. }
-            | Op::Entry(_)
-            | Op::Hi(_)
-            | Op::Phi(_)
-            | Op::Param(_)
-            | Op::Store(..)) => {
-                self.unsaid.replace(Some(
-                    format!("{op:?}").split('(').next().unwrap().to_string(),
-                ));
-                X {
-                    k: K::Int(0xbad),
-                    t: T::U32,
-                }
-            }
-        }
-    }
-
-    fn konst(&self, c: u32) -> X {
-        if c & 1 == 1 && (0x0800_0000..0x0a00_0000).contains(&c) && self.w.sigs.contains_key(&c) {
-            return X {
-                k: K::Func(c),
-                t: T::U32,
-            };
-        }
-        if let Some((a, t)) = self.w.datum(c)
-            && let Some(p) = self.path(Root::Global(a), &t, (c - a) as i64, vec![], None)
-        {
-            return address(p);
-        }
-        int(c)
-    }
-
-    pub fn truth(&self, v: V) -> X {
-        if let Some(c) = self.f.konst(v) {
-            return X {
-                k: K::Int((c != 0) as u32),
-                t: T::Bool,
-            };
-        }
-        let x = self.x(v);
-        if x.t == T::Bool {
-            x
-        } else {
-            self.rel(Rel::Ne, x, int(0))
-        }
-    }
-
-    /// A function's result as its callers see it. Truth values only where
-    /// the C type says so *and* the body was seen to give 0 or 1; the
-    /// caller can't tell here, so `bool8` and `bool32` stay integers.
-    pub fn ret_t(&self, k: u32) -> T {
-        let t = self.w.returns(k);
-        if self.w.bits.get(&k) == Some(&1) && t.is_none_or(|t| t.c.starts_with("bool")) {
-            return T::Bool;
-        }
-        t.map_or(T::U32, |t| self.t_of(t))
-    }
-    pub fn param_t(&self, k: u32, n: usize) -> T {
-        self.w.param(k, n).map_or(T::U32, |t| self.t_of(t))
-    }
-    fn t_of(&self, t: &Type) -> T {
-        match &t.ty {
-            Some(Ty::Ptr(t)) if self.w.size(t) == 0 => T::U32,
-            Some(t) => T::of(t).unwrap_or(T::U32),
-            None => T::U32,
-        }
-    }
-
-    /// The narrowest type a variable for `v` can have.
-    fn var_t(&self, v: V) -> T {
-        if let Some(t) = self.points(v) {
-            return match t {
-                Ty::Array(e, _) if !matches!(self.f.ops[v], Op::Load(..)) => T::Ptr(*e),
-                t => T::Ptr(t),
-            };
-        }
-        // A width someone gave, where the value fits it.
-        if let Some(t) = self.given.get(&v).and_then(|t| T::of(t.ty.as_ref()?)) {
-            let m = self.maybe[v];
-            let fits = match (t.signed(), t.bits()) {
-                (_, 32) => true,
-                (true, n) => crate::simp::fits_signed(self.f, &self.maybe, v, n, &mut vec![]),
-                (false, n) => m >> n == 0,
-            };
-            if fits && !matches!(t, T::Ptr(_) | T::Bool) {
-                return t;
-            }
-        }
-        match &self.f.ops[v] {
-            Op::Phi(_) => {
-                let m = self.maybe[v];
-                let mut seen = vec![];
-                if m >> 8 == 0 {
-                    T::U8
-                } else if crate::simp::fits_signed(self.f, &self.maybe, v, 8, &mut seen) {
-                    T::I8
-                } else if m >> 16 == 0 {
-                    T::U16
-                } else if crate::simp::fits_signed(self.f, &self.maybe, v, 16, &mut vec![]) {
-                    T::I16
-                } else if self.signed_use(v) {
-                    T::I32
-                } else {
-                    T::U32
-                }
-            }
-            _ => self.whole(v).t,
-        }
-    }
-
-    /// Whether something compares or shifts `v` as signed.
-    fn signed_use(&self, v: V) -> bool {
-        self.f.ops.iter().any(|o| match o {
-            Op::Rel(Rel::Slt | Rel::Sle, a, b) => {
-                let near =
-                    |x: V| x == v || matches!(self.f.ops[x], Op::Bin(Bin::Add, y, _) if y == v);
-                near(*a) || near(*b)
-            }
-            Op::Bin(Bin::Sar | Bin::SDiv | Bin::SRem, a, _) => *a == v,
-            _ => false,
-        })
-    }
 }
 
 impl T {
@@ -1445,7 +845,7 @@ pub fn read(p: Place) -> X {
         t,
     }
 }
-fn address(p: Place) -> X {
+pub fn address(p: Place) -> X {
     // The address of what a pointer points at is the pointer.
     if p.steps.is_empty()
         && let Root::Ptr(x) = &p.root
@@ -1647,13 +1047,38 @@ impl Maker<'_> {
             }
             go(f, v, 0)
         };
+        // A load written again at each use, where nothing could have changed
+        // it since: a global that is only followed, and the pointer in
+        // `p.x += 1`.
+        let io = |e: V| f.io_load(e);
+        let again = |e: V| -> bool {
+            let Op::Load(_, a) = f.ops[e] else {
+                return false;
+            };
+            let mut at = BTreeSet::new();
+            let mut work = vec![e];
+            while let Some(v) = work.pop() {
+                for u in &uses[v] {
+                    match *u {
+                        U::At(b, i) if i != END => match f.ops[f.blocks[b].effs[i]] {
+                            Op::Load(_, a) => drop(at.insert(a)),
+                            Op::Store(_, a, x) if x != v => drop(at.insert(a)),
+                            _ => return false,
+                        },
+                        U::Val(p) if matches!(f.ops[p], Op::Bin(Bin::Add, ..)) => work.push(p),
+                        _ => return false,
+                    }
+                }
+            }
+            !io(e) && (f.konst(a).is_some() || at.len() == 1 && uses[e].len() <= 2)
+        };
         let mut named: BTreeSet<V> = BTreeSet::new();
         for v in (0..f.ops.len()).filter(|&v| live[v]) {
             if matches!(f.ops[v], Op::Phi(_)) {
                 named.insert(v);
             }
             if f.ops[v].is_effect() {
-                if uses[v].len() > 1 {
+                if uses[v].len() > 1 && !again(v) {
                     named.insert(v);
                 }
                 continue;
@@ -1769,7 +1194,6 @@ impl Maker<'_> {
             Op::Load(_, a) => self.sum(a).c >= 0x0800_0000 && self.sum(a).c < 0x0a00_0000,
             _ => false,
         };
-        let io = |e: V| f.io_load(e);
         let quiet = |e: V| matches!(f.ops[e], Op::Load(..)) && !io(e);
         let swap = |a: V, b: V| rom(a) || rom(b) || quiet(a) && quiet(b);
         // What each block's own test reads.
@@ -1791,6 +1215,48 @@ impl Maker<'_> {
                 for (i, &e) in effs.iter().enumerate() {
                     if named.contains(&e) || uses[e].is_empty() || matches!(f.ops[e], Op::Store(..))
                     {
+                        continue;
+                    }
+                    let mut u = uses[e][0];
+                    let mut fans = uses[e].len() > 1;
+                    while let U::Val(p) = u
+                        && !fans
+                        && !named.contains(&p)
+                    {
+                        fans = uses[p].len() > 1;
+                        u = uses[p][0];
+                    }
+                    if fans && again(e) {
+                        // Every statement that has it, before anything that
+                        // could change it.
+                        let mut last = 0;
+                        let mut work = uses[e].clone();
+                        while let Some(u) = work.pop() {
+                            let (ub, ui) = match u {
+                                U::At(b, i) if i != END => {
+                                    let g = f.blocks[b].effs[i];
+                                    if !named.contains(&g) && !uses[g].is_empty() {
+                                        work.extend(uses[g].iter().copied());
+                                    }
+                                    (b, i)
+                                }
+                                U::At(b, i) => (b, i),
+                                U::Val(p) if named.contains(&p) => at[&p],
+                                U::Val(p) => {
+                                    work.extend(uses[p].iter().copied());
+                                    continue;
+                                }
+                            };
+                            last = last.max(if ub == b {
+                                ui.min(effs.len())
+                            } else {
+                                usize::MAX
+                            });
+                        }
+                        if last == usize::MAX || !effs[i + 1..last].iter().all(|&g| swap(e, g)) {
+                            bad = Some(e);
+                            break;
+                        }
                         continue;
                     }
                     // Up to the statement that has it.
@@ -1874,6 +1340,7 @@ impl Maker<'_> {
             }
         }
         // Variables: parameters, then the named values.
+        self.need = self.needed();
         let nparams = f.sig.params.len();
         for n in 0..nparams {
             self.vars.push(Local {
@@ -1913,8 +1380,8 @@ impl Maker<'_> {
         for pass in 0..2 {
             for &v in &order {
                 if matches!(f.ops[v], Op::Phi(_)) == (pass == 0) {
+                    self.forget();
                     let t = self.var_t(v);
-                    self.memo.borrow_mut().clear();
                     self.vars.push(Local {
                         name: String::new(),
                         t,
@@ -1926,11 +1393,12 @@ impl Maker<'_> {
                 }
             }
         }
-        self.memo.borrow_mut().clear();
+        self.forget();
 
         // One variable for a phi and what flows into it, where both are
         // never needed at once.
-        self.merge(&named, &at, &uses_map(f));
+        self.merge(&named, &at);
+        self.settle_types(&named);
 
         // Each block's statements.
         let mut nodes = Vec::new();
@@ -1985,42 +1453,22 @@ impl Maker<'_> {
                 }
             }
             flush(END, &mut s, self);
-            let edge = |me: &Maker, t: B| -> Edge {
-                let mut set = vec![];
-                for &p in &f.blocks[t].phis {
-                    if let Op::Phi(a) = &f.ops[p] {
-                        let v = a.iter().find(|x| x.0 == b).map(|x| x.1).unwrap_or(p);
-                        if matches!(f.ops[v], Op::Undef(_)) {
-                            continue;
-                        }
-                        let n = me.var[&p];
-                        let t = me.vars[n].t.clone();
-                        let x = me.fit(v, &t);
-                        if x.k != K::Var(n) {
-                            set.push((n, x));
-                        }
-                    }
-                }
-                Edge { to: t, set }
+            let edge = |me: &Maker, t: B| Edge {
+                to: t,
+                set: me.copies(b, t),
             };
             let to = match &bl.term {
                 Term::Jump(t) => Go::To(edge(self, *t)),
                 Term::Br(c, x, y) => Go::If(self.truth(*c), edge(self, *x), edge(self, *y)),
                 Term::Switch(v, c, d) => {
-                    let x = self.num(self.x(*v));
+                    let x = self.subject(*v);
                     Go::Switch(
                         x,
                         c.iter().map(|&(k, t)| (k, edge(self, t))).collect(),
                         d.map(|d| edge(self, d)),
                     )
                 }
-                Term::Ret(v) => Go::Ret(v.first().map(|&v| {
-                    let t = self.ret_t(f.key);
-                    if t == T::Bool {
-                        return self.truth(v);
-                    }
-                    self.fit(v, &t)
-                })),
+                Term::Ret(v) => Go::Ret(v.first().map(|&v| self.at(v, &self.ret_t(f.key)))),
                 Term::Stop | Term::Leave(..) => Go::Stop,
             };
             if f.sig.ret == 2 {
@@ -2029,127 +1477,6 @@ impl Maker<'_> {
             nodes.push(Node { s, to });
         }
         Ok(nodes)
-    }
-
-    /// `v` for a place of type `t`: its word if that fits, else its low bits
-    /// (all such a place keeps).
-    fn fit(&self, v: V, t: &T) -> X {
-        if let Some(c) = self.f.konst(v)
-            && !matches!(t, T::Ptr(_))
-        {
-            let x = self.konst(c);
-            if matches!(x.k, K::Int(_)) {
-                return X {
-                    k: K::Int(t.wrap(c)),
-                    t: t.clone(),
-                };
-            }
-        }
-        match t {
-            T::U8 | T::I8 | T::U16 | T::I16 => {
-                let x = self.x(v);
-                if x.t == *t {
-                    x
-                } else if x.t == T::Bool {
-                    self.to(x, t)
-                } else {
-                    self.narrow(v, t)
-                }
-            }
-            _ => self.to(self.x(v), t),
-        }
-    }
-
-    fn set(&self, v: V) -> S {
-        let n = self.var[&v];
-        let t = self.vars[n].t.clone();
-        let x = self.whole(v);
-        // Merged with a phi: an assignment.
-        let x = self.to(x, &t);
-        S::Set(n, x)
-    }
-
-    fn store(&self, w: W, a: V, v: V) -> S {
-        let f = self.f;
-        // A bitfield's update.
-        if let Some((p, x)) = self.bit_store(w, a, v) {
-            return S::Store(p, x);
-        }
-        let p = self.access(a, w);
-        let t = T::of(&p.ty).unwrap_or(T::int(8 * w.bytes() as u8, false));
-        let _ = f;
-        S::Store(p, self.fit(v, &t))
-    }
-
-    /// `word = word & !mask | value << lo`, where the bits are a field's.
-    fn bit_store(&self, w: W, a: V, v: V) -> Option<(Place, X)> {
-        let f = self.f;
-        let same = |l: V| {
-            !self.var.contains_key(&l) && matches!(f.ops[l], Op::Load(w2, b) if w2 == w && b == a)
-        };
-        let v = match f.ops[v] {
-            Op::Bits { v, lo: 0, n, .. } if n as u32 >= 8 * w.bytes() => v,
-            _ => v,
-        };
-        let top = w.mask();
-        let field = |m: u32| -> Option<(u8, u8)> {
-            let m = m & top;
-            let (lo, n) = (m.trailing_zeros() as u8, m.count_ones() as u8);
-            (m != 0 && m >> lo == crate::simp::mask(n)).then_some((lo, n))
-        };
-        let (mask, val): (u32, X) = match f.ops[v] {
-            Op::Bin(Bin::And, l, k) if same(l) => (!f.konst(k)?, int(0)),
-            Op::Bin(Bin::Or, l, k) if same(l) && f.konst(k).is_some() => {
-                let k = f.konst(k)?;
-                (k, int(!0))
-            }
-            Op::Bin(Bin::Or, x, y) => {
-                let (x, y) = if matches!(f.ops[x], Op::Bin(Bin::And, l, k) if same(l) && f.konst(k).is_some())
-                {
-                    (x, y)
-                } else {
-                    (y, x)
-                };
-                let Op::Bin(Bin::And, l, k) = f.ops[x] else {
-                    return None;
-                };
-                if !same(l) {
-                    return None;
-                }
-                let m = !f.konst(k)? & top;
-                let (lo, n) = field(m)?;
-                // The value, in place.
-                if self.maybe.get(y).copied().unwrap_or(!0) & !m & top != 0 {
-                    return None;
-                }
-                let val = match f.ops[y] {
-                    Op::Const(c) => int(c >> lo),
-                    // One with a variable: what is in it was read then.
-                    _ if lo > 0 && self.var.contains_key(&y) => {
-                        self.bin(Bin::Shr, self.x(y), int(lo as u32))
-                    }
-                    Op::Bin(Bin::Shl, z, k) if f.konst(k) == Some(lo as u32) => self.num(self.x(z)),
-                    _ if lo == 0 => self.num(self.x(y)),
-                    _ => self.bin(Bin::Shr, self.x(y), int(lo as u32)),
-                };
-                let _ = n;
-                (m, val)
-            }
-            _ => return None,
-        };
-        let (lo, n) = field(mask)?;
-        let p = self.place(a, Some((w, Some((lo, n)))))?;
-        let val = match val.k {
-            K::Int(c) if n == 1 => X {
-                k: K::Int(c & 1),
-                t: T::Bool,
-            },
-            K::Int(c) => int(c & crate::simp::mask(n)),
-            // One bit of what is known to be 0 or 1.
-            K::Cast(ref x) if n == 1 && x.t == T::Bool => (**x).clone(),
-            _ => self.to(val, &T::U32),
-        };
-        Some((p, val))
     }
 
     /// Whether, written into one statement, `a` runs before `b`.
@@ -2190,12 +1517,7 @@ impl Maker<'_> {
     }
 
     /// Join variables that are one in C: a phi and its arguments.
-    fn merge(
-        &mut self,
-        named: &BTreeSet<V>,
-        at: &HashMap<V, (B, usize)>,
-        _users: &HashMap<V, Vec<V>>,
-    ) {
+    fn merge(&mut self, named: &BTreeSet<V>, at: &HashMap<V, (B, usize)>) {
         let f = self.f;
         // What each value reads, down to variables.
         fn reads(f: &Fun, named: &HashMap<V, Var>, v: V, out: &mut BTreeSet<V>, top: bool) {
@@ -2348,10 +1670,13 @@ impl Maker<'_> {
                     let (Some(&x), Some(&y)) = (self.var.get(&p), self.var.get(&v)) else {
                         continue;
                     };
-                    if x == y || self.vars[x].t != self.vars[y].t {
+                    if x == y {
                         continue;
                     }
                     let (cx, cy) = (class[&x].clone(), class[&y].clone());
+                    let Some(both) = self.one_type(x, &cx, y, &cy) else {
+                        continue;
+                    };
                     if cx
                         .iter()
                         .any(|a| cy.iter().any(|b| clash.contains(&(*a.min(b), *a.max(b)))))
@@ -2372,6 +1697,7 @@ impl Maker<'_> {
                         self.var.insert(*v, keep);
                     }
                     self.vars[keep].from.extend(mv.iter().copied());
+                    self.vars[keep].t = both;
                     class.get_mut(&keep).unwrap().extend(mv);
                 }
             }

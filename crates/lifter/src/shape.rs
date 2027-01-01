@@ -860,6 +860,8 @@ fn ends(s: &[S]) -> bool {
         Some(S::Return(_) | S::Break(_) | S::Continue(_) | S::Stop) => true,
         Some(S::If(_, a, b)) => ends(a) && ends(b) && !b.is_empty(),
         Some(S::Match(_, c, d)) => c.iter().all(|c| ends(&c.1)) && ends(d),
+        // Round and round.
+        Some(S::Loop(l, a)) => !uses_break(a, *l),
         _ => false,
     }
 }
@@ -1023,6 +1025,21 @@ pub fn loops(s: Vec<S>, vars: &[Local], total: &BTreeMap<Var, usize>) -> Vec<S> 
                     && let S::If(_, x, _) = &mut a[i]
                 {
                     after = std::mem::replace(x, vec![S::Break(l)]);
+                }
+                // `if c { continue } rest`, and the rest never comes back.
+                if after.is_empty()
+                    && !uses_break(&a, l)
+                    && let Some(i) = a.iter().rposition(|s| matches!(s, S::If(_, x, y) if y.is_empty() && x.last() == Some(&S::Continue(l))))
+                    && ends(&a[i + 1..])
+                    && !uses_label(&a[i + 1..], l)
+                {
+                    after = a.split_off(i + 1);
+                    let Some(S::If(c, mut x, _)) = a.pop() else {
+                        unreachable!()
+                    };
+                    x.pop();
+                    a.push(S::If(not(c), vec![S::Break(l)], vec![]));
+                    a.extend(x);
                 }
                 bottom(&mut a, l, vars, total);
                 // Tested at the top.

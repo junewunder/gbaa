@@ -30,6 +30,7 @@ pub mod astray;
 pub mod book;
 pub mod build;
 pub mod check;
+pub mod expr;
 pub mod facts;
 pub mod frame;
 pub mod game;
@@ -43,5 +44,7 @@ pub mod run;
 pub mod shape;
 pub mod simp;
 pub mod stuck;
+#[cfg(test)]
+mod tests;
 pub mod tree;
 pub mod value;
