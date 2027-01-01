@@ -8,7 +8,7 @@ use crate::mem::Mem;
 use crate::proto::Proto;
 use crate::value::{Bin, Fun, Op, Par, Sig, To, V};
 use analysis::discovery::Discovery;
-use codegen::func::{Ctx, Func, build_func};
+use codegen::func::{Ctx, Func, Plan, build_func, exits};
 use codegen::names::{Kind, SourceMap, files_for, sha1_hex};
 use codegen::saves::{Summaries, Summary, summarize};
 use codegen::types::Ty;
@@ -54,15 +54,17 @@ fn division(name: &str) -> Option<Bin> {
     })
 }
 
-/// How many words a function gives back, by its code and its callers'.
+/// How many words a function gives back, by its code and its callers'. A
+/// remainder may be all that anyone reads of two: then some instruction
+/// does, or r1 is only what was left there.
 fn words(s: &Summary) -> u8 {
-    let r = s.results as u8 | s.lr_left;
-    if r & 1 == 0 || s.lr_left & 1 != 0 {
+    let first = (s.results as u8 | s.lr_left) & 1;
+    if s.lr_left & 1 != 0 {
         0
-    } else if s.results & 2 != 0 && s.defines() & 2 != 0 {
+    } else if s.results & s.defines() & 2 != 0 && (first != 0 || s.read_by.contains_key(&1)) {
         2
     } else {
-        1
+        first
     }
 }
 
@@ -129,6 +131,7 @@ impl Game {
             g.sigs.insert(k, s);
             g.code.insert(k, g.code_sign(k));
         }
+        g.hand_back();
         g.stack_params();
         g.divides = g.dividers();
         g.one_name_each();
@@ -241,6 +244,42 @@ impl Game {
         }
     }
 
+    /// A function that ends in a jump to another gives what that one
+    /// leaves: what is read of the one is the other's to give, though
+    /// nobody reads it there.
+    fn hand_back(&mut self) {
+        let jumps: Vec<(u32, u32)> = (self.blocks.par_iter())
+            .flat_map_iter(|(&k, f)| {
+                let all = f.blocks.values().flat_map(|b| exits(self.ctx, b));
+                all.filter_map(move |e| match e.plan {
+                    Plan::Static(t) | Plan::Rekey(t) => Some(t),
+                    Plan::Dynamic {
+                        ret: None, target, ..
+                    } => target,
+                    _ => None,
+                })
+                .filter(|t| !f.blocks.contains_key(t) && self.blocks.contains_key(t))
+                .map(move |t| (k, t))
+                .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut again = true;
+        while std::mem::take(&mut again) {
+            for &(k, t) in &jumps {
+                let leaves = self.sums.get(t).map_or(0, |s| s.defines());
+                let nothing = self.facts.settled(&Spot::Returns(t & !1));
+                for (sigs, told) in [(&mut self.sigs, nothing), (&mut self.code, false)] {
+                    let n = sigs[&k].ret.min((!leaves).trailing_zeros() as u8);
+                    let t = sigs.get_mut(&t).unwrap();
+                    if t.ret < n && !t.given && !told {
+                        t.ret = n;
+                        again = true;
+                    }
+                }
+            }
+        }
+    }
+
     fn code_sign(&self, k: u32) -> Sig {
         let sum = self.sums.get(k);
         let params = sum.map_or(0, |s| s.params & 15);
@@ -275,7 +314,7 @@ impl Game {
                 let (a, b) = (r.word() >> (r.word() % 32), r.word() >> (r.word() % 32));
                 let a = if n % 3 == 0 { a.wrapping_neg() } else { a };
                 let b = if n % 5 == 0 { b.wrapping_neg() } else { b }.max(1);
-                let got = crate::arm::callee(&mut mem, k, &[a, b]);
+                let got = crate::arm::callee(&mut mem, k, &[a, b], 400_000);
                 mem.reset();
                 got.ok().map(|x| x.0) == crate::simp::eval_bin(o, a, b)
             })

@@ -4,7 +4,7 @@
 use crate::check::{BIOS, Bad, Checker, End, LOW, Loose, Ran, SP, STEPS, bios};
 use crate::game::Game;
 use crate::inputs::{Input, Rng, Role};
-use crate::mem::{Mem, stack};
+use crate::mem::{Mem, STACK, stack};
 use crate::value::{Fun, W};
 use armv4t::interp::Cpu;
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,6 +51,12 @@ impl Code {
         (SP - self.deep..SP + 0x1000).contains(&a)
             && !self.direct.contains(&pc)
             && (a >= SP || self.words.contains(&(a & !3)))
+    }
+
+    /// Whether a block starts here: where a call that comes back comes back
+    /// to.
+    fn starts(&self, pc: u32) -> bool {
+        self.own.contains_key(&pc)
     }
 
     fn has(&self, pc: u32) -> bool {
@@ -317,6 +323,11 @@ impl Checker<'_> {
             if self.arm.has(cpu.pc) && !(linked && key == self.f.key) {
                 continue;
             }
+            if cpu.pc == at + size(&cpu) && !linked && !self.w.sigs.contains_key(&key) {
+                // Off the end of the code: after a call that doesn't come
+                // back, say.
+                return Err(Bad::Stopped);
+            }
             // A `bx rN` stub: on to where it goes.
             let to = match self.w.ctx.stub_reg(key) {
                 Some(x) => cpu.r[x.index()],
@@ -327,9 +338,15 @@ impl Checker<'_> {
                 a.push(mem.load(W::W, cpu.r[13] + 4 * k));
             }
             let n = t.events.len();
+            let idle = match want {
+                Some(_) => self.idle(mem, at, to, &a),
+                // The other runs are held to what the first one shows.
+                None => BTreeSet::new(),
+            };
             let (x, y) = self.answer(t, mem, i, to, a)?;
             if let Some(e) = t.events.get_mut(n) {
                 e.arm.at = at;
+                e.arm.idle = idle;
                 frame.call(self, e, cpu.r[13]);
             }
             for k in [1, 2, 3, 12] {
@@ -350,13 +367,46 @@ impl Checker<'_> {
                 // A tail call's callee returned for us.
                 return self.left(&cpu, &saved, mem, t);
             }
-            if !self.arm.has(back & !1) {
+            if !self.arm.starts(back & !1) {
                 return Err(Bad::Stopped);
             }
             cpu.pc = back & !1;
             cpu.cpsr = (cpu.cpsr & !0x20) | (back & 1) << 5;
         }
         Err(Bad::Steps)
+    }
+
+    /// The argument registers that the call at `at` doesn't pass, of those
+    /// its callee's summary has it read, and that change nothing it does
+    /// here. A summary takes a register for read where it is only kept, or
+    /// set by two instructions of which one always runs.
+    fn idle(&self, mem: &mut Mem, at: u32, to: u32, args: &[u32]) -> BTreeSet<usize> {
+        let (Some(&n), Some(c)) = (self.short.get(&at), self.callee(to)) else {
+            return BTreeSet::new();
+        };
+        let loads = mem.loads.take();
+        let from = mem.undo.len();
+        let mut run = |args: &[u32]| {
+            let r = callee(mem, to, args, 5_000).ok();
+            let wrote = mem.changed(from, |a| !(STACK.0..LOW).contains(&a));
+            mem.back(from);
+            r.map(|(x, y)| ([x, y][..c.ret as usize].to_vec(), wrote))
+        };
+        let as_is = run(&args[..4]);
+        let same = |&k: &usize| {
+            let others = [!args[k], args[k] ^ 1, 0, 0x0200_4000];
+            as_is.is_some()
+                && others.iter().all(|&x| {
+                    let mut args = args[..4].to_vec();
+                    args[k] = x;
+                    run(&args) == as_is
+                })
+        };
+        let idle = (n..c.bits.len().min(4)).filter(|&k| c.bits[k] != 0);
+        let idle = idle.collect::<Vec<_>>();
+        let idle = idle.into_iter().filter(same).collect();
+        mem.loads = loads;
+        idle
     }
 
     /// Back at the caller.
@@ -385,7 +435,7 @@ fn junk(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>) -> BTreeSet<u32> {
 
 /// Runs function `to` for real, its stack at a place of its own, the same
 /// for both sides.
-pub fn callee(mem: &mut Mem, to: u32, args: &[u32]) -> Result<(u32, u32), Bad> {
+pub fn callee(mem: &mut Mem, to: u32, args: &[u32], steps: usize) -> Result<(u32, u32), Bad> {
     let mut cpu = Cpu {
         cpsr: 0x1f | (to & 1) << 5,
         ..Cpu::default()
@@ -401,7 +451,7 @@ pub fn callee(mem: &mut Mem, to: u32, args: &[u32]) -> Result<(u32, u32), Bad> {
     cpu.r[13] = LOW;
     cpu.r[14] = SENTINEL | 1;
     cpu.pc = to & !1;
-    for _ in 0..400_000 {
+    for _ in 0..steps {
         if !matches!(cpu.pc >> 24, 3 | 8) {
             return Err(Bad::Other("a callee runs off"));
         }

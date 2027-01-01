@@ -211,6 +211,9 @@ pub struct Input {
     /// Run callees for real, in the interpreter (else they give made-up
     /// results and change what the function read).
     pub real: bool,
+    /// Made-up callees change little of what the function reads: the last
+    /// tries at a function that goes astray otherwise.
+    pub calm: bool,
     /// The run is over at the call after this many.
     pub calls: usize,
     /// What its calls gave, once a run has made it up.
@@ -247,7 +250,7 @@ pub struct Maker<'a> {
 }
 
 /// One of a few places, so that what one run finds the next run hits.
-fn slot(r: &mut Rng) -> u32 {
+pub fn slot(r: &mut Rng) -> u32 {
     0x0200_4000 + (r.word() % 8) * 0x200
 }
 
@@ -426,6 +429,7 @@ impl<'a> Maker<'a> {
             junk: (r.word() as u64) << 32 | r.word() as u64,
             unsaid: 0,
             real,
+            calm: false,
             calls: 300,
             gave: vec![],
         }

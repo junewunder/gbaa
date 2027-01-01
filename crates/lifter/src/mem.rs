@@ -96,6 +96,18 @@ impl Mem {
             self.put(a.wrapping_add(i), (v >> (8 * i)) as u8);
         }
     }
+    /// Takes back what was written since there were `n` writes.
+    pub fn back(&mut self, n: usize) {
+        while self.undo.len() > n {
+            let (a, v) = self.undo.pop().unwrap();
+            match Mem::at(a) {
+                Some((i, o)) => self.ram[i][o] = v,
+                None => {
+                    self.wild.insert(a, v);
+                }
+            }
+        }
+    }
     pub fn reset(&mut self) {
         while let Some((a, v)) = self.undo.pop() {
             if let Some((i, o)) = Mem::at(a) {

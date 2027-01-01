@@ -27,7 +27,7 @@
 
 use crate::facts::{Func, Spot, Type};
 use crate::game::{Game, pointer};
-use crate::inputs::{Gave, Input, Maker, Rng};
+use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, stack};
 use crate::value::{Fun, Op, Term, To, V, W};
 use codegen::types::Ty;
@@ -52,6 +52,8 @@ pub struct Seen {
     /// Arguments and bytes that are what was there before: nothing set them.
     pub junk_args: BTreeSet<usize>,
     pub junk_mem: BTreeSet<u32>,
+    /// Arguments we don't pass and the callee does the same without.
+    pub idle: BTreeSet<usize>,
     /// The call's instruction.
     pub at: u32,
     /// It goes where a register says.
@@ -103,6 +105,8 @@ pub struct Checker<'a> {
     callees: BTreeMap<u32, Callee>,
     /// How many arguments the values pass at each call through a pointer.
     passes: BTreeMap<u32, usize>,
+    /// How many they pass where the callee's summary has it read more.
+    pub short: BTreeMap<u32, usize>,
     /// The words it gives back, by its code or by us, whichever is more.
     pub ret: u8,
     trust: BTreeSet<Trust>,
@@ -320,6 +324,15 @@ impl<'a> Checker<'a> {
         let at = |o: i32| SP.wrapping_add_signed(o);
         let code = w.code.get(&f.key).map_or(0, |s| s.ret);
         let void = trust.contains(&Trust::Returns(f.key & !1)) && f.sig.ret == 0;
+        let callees: BTreeMap<u32, Callee> = named(f)
+            .filter_map(|k| Some((k, Callee::of(w, k, trust, from)?)))
+            .collect();
+        let short = (f.ops.iter().enumerate()).filter_map(|(v, o)| match o {
+            Op::Call(To::Fn(k), a) if a.len() < callees.get(k)?.bits.len() => {
+                Some((*f.at.get(&v)?, a.len()))
+            }
+            _ => None,
+        });
         Checker {
             w,
             f,
@@ -328,9 +341,8 @@ impl<'a> Checker<'a> {
                 .map(|o| at(o.off)..at(o.off) + o.size)
                 .collect(),
             arm: crate::arm::Code::new(w, f),
-            callees: named(f)
-                .filter_map(|k| Some((k, Callee::of(w, k, trust, from)?)))
-                .collect(),
+            short: short.collect(),
+            callees,
             passes: by_pointer(f).collect(),
             ret: if void || f.sig.ret > 0 {
                 f.sig.ret
@@ -450,7 +462,7 @@ impl<'a> Checker<'a> {
             let args = self
                 .callee(to)
                 .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(&args));
-            let (r0, r1) = crate::arm::callee(mem, to, &args)?;
+            let (r0, r1) = crate::arm::callee(mem, to, &args, 400_000)?;
             let ty = self.w.returns(to);
             let ty = ty.filter(|_| self.trusts(Trust::Returns(to & !1)));
             let r0 = ty.map_or(r0, |t| self.make.of_type(&mut Rng(0), t, r0));
@@ -462,7 +474,7 @@ impl<'a> Checker<'a> {
             }
             return Ok((g.r0, g.r1));
         }
-        let (r0, r1) = self.make_up(mem, i.seed ^ (n as u64) << 32 ^ to as u64, to, &args)?;
+        let (r0, r1) = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, &args)?;
         let puts: BTreeSet<u32> = mem.undo[t.from..].iter().map(|u| u.0).collect();
         let puts = puts.into_iter().map(|a| (a, mem.get(a))).collect();
         t.gave.push(Gave { r0, r1, puts });
@@ -470,26 +482,41 @@ impl<'a> Checker<'a> {
     }
 
     /// What the call gives, and does to memory.
-    fn make_up(&self, mem: &mut Mem, seed: u64, to: u32, args: &[u32]) -> Result<(u32, u32), Bad> {
+    fn make_up(
+        &self,
+        mem: &mut Mem,
+        i: &Input,
+        seed: u64,
+        to: u32,
+        args: &[u32],
+    ) -> Result<(u32, u32), Bad> {
         let mut r = Rng(seed);
         if to >> 24 == BIOS >> 24 {
             let known = bios(mem, to as u8, args)?;
             return Ok(known.unwrap_or_else(|| (r.word(), r.word())));
         }
         self.fill(mem, seed, to, args);
-        // It may change what the function reads again.
-        for &(a, w) in &self.make.seen.hot {
-            if r.word() & 15 != 0 {
+        // It may change what the function reads again: one call in three
+        // what was just read, one in three anything that runs have read.
+        let how = if i.calm { 2 } else { r.below(3) };
+        let (among, odds) = match how {
+            0 => (just_read(mem), 2),
+            1 => (self.make.seen.hot.iter().copied().collect(), 4),
+            _ => (self.make.seen.hot.iter().copied().collect(), 16),
+        };
+        for (a, w) in among {
+            if r.below(odds) != 0 {
                 continue;
             }
             let (old, v) = (mem.load(w, a), r.one(&self.make.dict));
             match self.make.seen.roles.get(&a) {
-                Some(_) if old == 0 => {}
+                Some(_) if old == 0 && how > 0 => {}
                 Some(&(_, role)) => {
                     let v = self.make.play(&mut r, role, v);
                     mem.store(w, a, v);
                 }
-                None if pointer(old) => {}
+                None if pointer(old) && how > 0 => {}
+                None if pointer(old) => mem.store(w, a, slot(&mut r)),
                 None => mem.store(w, a, v),
             }
         }
@@ -588,6 +615,21 @@ pub fn bios(mem: &mut Mem, n: u8, a: &[u32]) -> Result<Option<(u32, u32)>, Bad> 
         }
         _ => Ok(None),
     }
+}
+
+/// The last words of RAM the run loaded, nothing of the stack's. Only the
+/// run that makes callees' answers up knows them.
+fn just_read(mem: &Mem) -> Vec<(u32, W)> {
+    let mut out: Vec<(u32, W)> = vec![];
+    for &l in mem.loads.iter().flatten().rev().take(1000) {
+        if (0x0200_0000..0x0800_0000).contains(&l.0) && !out.contains(&l) {
+            out.push(l);
+            if out.len() == 12 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 struct Values<'a> {
@@ -766,7 +808,7 @@ impl Checker<'_> {
             // The bits of an argument that matter: those the function looks
             // at, where the code says which function that is.
             let bits = |k: usize| match callee {
-                _ if x.arm.junk_args.contains(&k) => 0,
+                _ if x.arm.junk_args.contains(&k) || x.arm.idle.contains(&k) => 0,
                 Some(c) => c.bits.get(k).copied().unwrap_or(0),
                 None if again => 0,
                 None => !0,
@@ -918,8 +960,9 @@ fn compare(
     for n in 0..runs {
         // Every fourth run calls the real callees.
         let real = n % 4 == 3;
-        for _ in 0..TRIES {
+        for t in 0..TRIES {
             let mut i = c.make.input(me, &typed, &mut r, base, real);
+            i.calm = t >= TRIES / 2;
             let arm = match c.reference(base, &mut i) {
                 Ok(a) if a.1.is_none() && a.0.events.is_empty() => {
                     Err("runs on without a call".into())

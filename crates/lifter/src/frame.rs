@@ -541,6 +541,15 @@ fn trailing(f: &mut Fun) {
             while args.last().is_some_and(|&a| gone[a]) {
                 args.pop();
             }
+            // Arguments fill r0-r3 from the first on, and only a pair of
+            // words may leave r1 out: past a register nothing set is what
+            // the function itself had there, such as the callee's address.
+            if let To::Ptr(p) = to
+                && let Some(gap) = args.iter().take(4).position(|&a| undef[a])
+                && !(gap == 1 && args.len() >= 4 && !undef[args[2]] && args[3] != *p)
+            {
+                args.truncate(gap);
+            }
         }
     }
 }
