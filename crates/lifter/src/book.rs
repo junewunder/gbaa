@@ -31,6 +31,8 @@ pub struct Page {
 pub struct Book {
     /// Where the verdicts on them are ([`crate::verdicts::shelf`]).
     pub shelf: String,
+    /// What those go by that is no part of their keys.
+    pub words: crate::view::Words,
     pub pages: Vec<Page>,
 }
 
@@ -60,6 +62,7 @@ impl Book {
         };
         Book {
             shelf: shelf(g, RUNS),
+            words: g.devices.words.clone(),
             pages: keys.par_iter().zip(rest).map(page).collect(),
         }
     }
@@ -122,6 +125,7 @@ mod tests {
             },
         };
         Book {
+            words: Default::default(),
             shelf: String::new(),
             pages: vec![
                 page(

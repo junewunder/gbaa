@@ -1,9 +1,9 @@
 //! What a person writes in the facts holds or is listed, kind by kind.
 
-use crate::check::tests::{Bl, H, I, Word, code, tried};
+use crate::check::tests::{Bl, H, I, code, tried};
 use crate::game::Game;
 use rayon::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The functions, by their place in [`game`].
@@ -21,6 +21,12 @@ fn game(facts: &str) -> Game {
 
 /// The same, where some of the facts may be none.
 pub(crate) fn with(facts: &str) -> Game {
+    // a(n): r1 = 0x02000000; r0 = [r1, n]; bx lr
+    with_a(facts, &[0x2102, 0x0609, 0x5808, 0x4770])
+}
+
+/// The same with another function for `a`.
+fn with_a(facts: &str, a: &[u16]) -> Game {
     // main: r4 = 0x02000000; f(r4); [r4, #12] = q(r4, 5); [r4, #4] = a(5);
     // j(7, 9); stays
     let mut main = code(&[0xb500, 0x2402, 0x0624, 0x1c20]);
@@ -50,18 +56,14 @@ pub(crate) fn with(facts: &str) -> Game {
     let q = code(&[
         0x6882, 0x2318, 0x401a, 0x2a00, 0xd001, 0x2905, 0xd001, 0x2000, 0x4770, 0x2001, 0x4770,
     ]);
-    // a(n): r1 = 0x02000000; r0 = [r1, n]; bx lr
-    let a = code(&[0x2102, 0x0609, 0x5808, 0x4770]);
     // j(a, b): the larger; r2 = 0x03000000; [r2] = it; [r2, #4] = it; bx lr
     let mut j = code(&[
         0x4288, 0xda00, 0x1c08, 0x2203, 0x0612, 0x6010, 0x6050, 0x4770,
     ]);
-    // Data: 0x02000200, and the address of the last.
-    j.extend([H(0x0200), H(0x0200), Word(7)]);
+    // Data: 0x02000200.
+    j.extend([H(0x0200), H(0x0200)]);
     let by_r3: Vec<I> = code(&[0x4718]);
-    // Not converted, for it gets r4 from nobody: r0 = 0x02000300 + r4; bx lr
-    let stays = code(&[0x4801, 0x1900, 0x4770, 0, 0x0300, 0x0200]);
-    let fs = [main, f, g, by_r3, q, a, j, stays];
+    let fs = [main, f, g, by_r3, q, code(a), j];
     tried(&fs, |at| {
         let mut t = facts.to_string();
         for (n, a) in "MFGPQAJ".chars().zip(at) {
@@ -72,17 +74,40 @@ pub(crate) fn with(facts: &str) -> Game {
     .0
 }
 
+/// What `of` makes of the game with each of these facts, which are made once
+/// however often they are there.
+fn each<'a, T: Send>(
+    facts: impl Iterator<Item = &'a str>,
+    of: impl Fn(Game) -> T + Sync,
+) -> BTreeMap<&'a str, T> {
+    let facts: BTreeSet<&str> = facts.collect();
+    (facts.into_par_iter().map(|t| (t, of(game(t))))).collect()
+}
+
 /// The lines of everything that is printed.
 fn print(mut g: Game) -> Vec<String> {
-    let ks: Vec<u32> = g.blocks.keys().copied().collect();
+    let mut out = files(&mut g);
+    out.extend(uses(&g));
+    out
+}
+
+/// What the things that are printed are for, and why what isn't is not.
+fn uses(g: &Game) -> Vec<String> {
     let mut out = vec![];
-    for &k in &ks {
-        match crate::lift::lift(&g, k) {
-            Ok(l) => out.extend(crate::lift::text(&g, &l).uses),
+    for &k in g.blocks.keys() {
+        match crate::lift::lift(g, k) {
+            Ok(l) => out.extend(crate::lift::text(g, &l).uses),
             Err(e) => out.push(e),
         }
     }
-    let all = crate::whole::whole(&mut g, &ks, Path::new("guest")).unwrap();
+    out
+}
+
+/// The lines of the crate that is printed.
+fn files(g: &mut Game) -> Vec<String> {
+    let ks: Vec<u32> = g.blocks.keys().copied().collect();
+    let mut out = vec![];
+    let all = crate::whole::whole(g, &ks, Path::new("guest")).unwrap();
     for (_, t) in all.files {
         out.extend(t.lines().map(|l| l.trim().to_string()));
     }
@@ -125,7 +150,7 @@ fn what_a_person_says_holds_or_is_listed() {
     let (f, g, q, a_, j) = ("[@F]\n", "[@G]\n", "[@Q]\n", "[@A]\n", "[@J]\n");
     let d = "[global.0x02000000]\n";
     // Where, what, a line that only then is printed, and what is listed.
-    let all: [(&str, &str, &str, &str, &str); 93] = [
+    let all: [(&str, &str, &str, &str, &str); 92] = [
         (f, "name", "\"jump\"", "jump(D_02000000, a1, a2, g)?;", ""),
         (f, "about", "\"Jumps.\"", "/// Jumps.", ""),
         (f, "module", "\"jumps.c\"", "// in jumps.c", ""),
@@ -675,13 +700,6 @@ fn what_a_person_says_holds_or_is_listed() {
             "",
             "global 0x02000200: only data, or code that isn't converted, mentions that address",
         ),
-        (
-            "[global.0x02000300]\n",
-            "about",
-            "\"Far.\"",
-            "",
-            "global 0x02000300: only data, or code that isn't converted, mentions that address",
-        ),
         // Who calls it has pushed lr there.
         (
             f,
@@ -694,24 +712,28 @@ fn what_a_person_says_holds_or_is_listed() {
     let agents = |what: &str, is: &str| {
         format!("{what} = {{ is = {is}, by = \"agents\", sure = 90, why = \"w\" }}\n")
     };
-    let mut wrong = String::new();
-    for (at, what, is, line, list) in all {
+    // Without its type an enum is none, so there what is over it goes.
+    let kept = |at: &str| at != e;
+    let before = all.iter().map(|a| if kept(a.0) { a.0 } else { "" });
+    let was = each(before, |g| (listed(&g), print(g)));
+    let one = |&(at, what, is, line, list): &(&str, &str, &str, &str, &str)| {
+        let mut wrong = String::new();
         assert!(!line.is_empty() || !list.is_empty());
-        // Without its type an enum is none, so there what is over it goes.
-        let before = || if at == e { game("") } else { game(at) };
-        let was = listed(&before());
-        let has = |g: Game| print(g).iter().any(|l| l == line);
-        let had = has(before());
+        let (was, lines) = &was[if kept(at) { at } else { "" }];
+        let has = |lines: &[String]| lines.iter().any(|l| l == line);
+        let had = has(lines);
         for (who, fact) in [("a person", fact(what, is)), ("agents", agents(what, is))] {
             let after = game(&(at.to_string() + &fact));
             let now = listed(&after);
-            let new: Vec<&str> = now.difference(&was).map(String::as_str).collect();
-            let shown = line.is_empty() || !had && has(after);
+            let new: Vec<&str> = now.difference(was).map(String::as_str).collect();
+            let shown = line.is_empty() || !had && has(&print(after));
             if !shown || new.join("\n") != list.replace("(a person)", &format!("({who})")) {
                 wrong += &format!("{at}{fact}: {shown} {new:?}\n");
             }
         }
-    }
+        wrong
+    };
+    let wrong: String = all.par_iter().map(one).collect();
     assert!(wrong.is_empty(), "{wrong}");
 }
 
@@ -727,7 +749,7 @@ fn an_unsure_name_is_a_remark() {
              type = { is = \"u32\", by = \"person\" }\n";
     let eg = e.to_string() + "value.5.name = { is = \"GO\", by = \"person\" }\n";
     let (f, d) = ("[@F]\n", "[global.0x02000000]\n");
-    for (at, what, is, line) in [
+    let all = [
         (f, "name", "hop", "// f_08000034: hop?"),
         (f, "module", "a.c", "a.c?"),
         (f, "param.0.name", "from", "// a0: from?"),
@@ -743,10 +765,12 @@ fn an_unsure_name_is_a_remark() {
             "Ways",
             "pub const GO: u32 = 0x5; // enum E, Ways?",
         ),
-    ] {
+    ];
+    let was = each(all.iter().map(|a| a.0), |g| listed(&g));
+    for (at, what, is, line) in all {
         let t = at.to_string() + &by(what, &format!("{is:?}"));
         let g = game(&t);
-        assert!(listed(&g).is_subset(&listed(&game(at))), "{t}");
+        assert!(listed(&g).is_subset(&was[at]), "{t}");
         let all = print(g);
         assert!(all.iter().any(|l| l.ends_with(line)), "{t}{all:#?}");
         assert!(
@@ -873,9 +897,8 @@ fn no_fact_vanishes_wherever_it_is() {
         ("[global.0x02000004]\n", ""),
         ("[global.0x02000100]\n", ""),
         ("[global.0x03000010]\n", ""),
-        // Only data mentions it, or only what isn't converted.
+        // Only data mentions it.
         ("[global.0x02000200]\n", ""),
-        ("[global.0x02000300]\n", ""),
     ]
     .map(|(a, b)| (a.to_string(), b))
     .into_iter()
@@ -923,12 +946,18 @@ fn no_fact_vanishes_wherever_it_is() {
     ];
     let more = "[struct.B]\nsize = { is = 8, by = \"person\" }\n[enum.F]\n".to_string()
         + &fact("type", "u8");
-    let one = |((at, what), by): (&(String, &str), &str)| -> String {
+    let speakers = [
+        "by = \"person\"",
+        "by = \"agents\", sure = 90, why = \"w\"",
+        "by = \"guess\", sure = 90, why = \"w\"",
+    ];
+    let one = |(at, what): &(String, &str)| -> String {
         let all = more.clone() + at;
-        let was = with(&all);
+        let mut was = with(&all);
         let toml = was.wrong.iter().any(|w| w.contains("TOML"));
         assert!(!toml, "{all}{:?}", was.wrong);
-        let (wrong, list, lines) = (was.wrong.clone(), listed(&was), print(was));
+        let (wrong, list) = (was.wrong.clone(), listed(&was));
+        let (files_, uses_) = (files(&mut was), uses(&was));
         let of_type = |k: &'static str| types.map(|t| (k, format!("\"{t}\"")));
         let mut facts = ["name", "about"]
             .map(|k| (k, "\"x_y\"".to_string()))
@@ -944,37 +973,79 @@ fn no_fact_vanishes_wherever_it_is() {
         if at.contains("[struct.Z]") || at.contains("[union") {
             facts.push(("size", "12".into()));
         }
-        let mut silent = String::new();
-        for (k, is) in facts {
-            // That nobody knows is seen where it is asked for; a word is one
-            // without a type, and the others are what the code shows.
-            let what = format!("{what}{k}");
+        // That nobody knows is seen where it is asked for; a word is one
+        // without a type, and the others are what the code shows.
+        facts.retain(|(k, is)| {
             let said = [("takes", "3"), ("stack.0x10.type", "\"u32[2]\"")];
             let same = ["\"not known\"", "\"u32\"", "\"bool32\""].contains(&is.as_str());
-            if same || said.contains(&(&what, &is)) {
-                continue;
+            !same && !said.contains(&(&format!("{what}{k}"), is))
+        });
+        let of = |by: &&str| {
+            let mut silent = String::new();
+            for (k, is) in &facts {
+                let f = format!("{what}{k} = {{ is = {is}, {by} }}\n");
+                let mut now = with(&(all.clone() + &f));
+                assert!(
+                    !now.wrong.iter().any(|w| w.contains("an agent says how")),
+                    "{:?}",
+                    now.wrong
+                );
+                if now.wrong == wrong
+                    && listed(&now) == list
+                    && files(&mut now) == files_
+                    && uses(&now) == uses_
+                {
+                    silent += &format!("{at}{f}\n");
+                }
             }
-            let f = format!("{what} = {{ is = {is}, {by} }}\n");
-            let now = with(&(all.clone() + &f));
-            assert!(
-                !now.wrong.iter().any(|w| w.contains("an agent says how")),
-                "{:?}",
-                now.wrong
-            );
-            if now.wrong == wrong && listed(&now) == list && print(now) == lines {
-                silent += &format!("{at}{f}\n");
-            }
-        }
-        silent
+            silent
+        };
+        speakers.par_iter().map(of).collect()
     };
-    let speakers = [
-        "by = \"person\"",
-        "by = \"agents\", sure = 90, why = \"w\"",
-        "by = \"guess\", sure = 90, why = \"w\"",
-    ];
-    let all = places
-        .par_iter()
-        .flat_map_iter(|p| speakers.map(|by| (p, by)));
-    let silent: String = all.map(one).collect();
+    let silent: String = places.par_iter().map(one).collect();
     assert!(silent.is_empty(), "{silent}");
+}
+
+/// What only code without a print mentions is listed, whatever it has none
+/// for, and so is what nothing goes by in one that has.
+#[test]
+fn what_only_code_without_a_print_mentions_is_listed() {
+    // Where `a` is, which main calls.
+    const AT: u32 = 0x0800_0081;
+    // Each has r0 = 0x02000300 and ends in that word.
+    let all: [(&[u16], &str); 8] = [
+        // swi 5; [r0] = r0; bx lr
+        (&[0x4801, 0xdf05, 0x6000, 0x4770], "BIOS wait 0x5"),
+        // r4 = r0; [r0] = r4; bx lr
+        (&[0x4801, 0x1c04, 0x6004, 0x4770], "doesn't give r4 back"),
+        // sub sp, #4; [r0] = r0; bx lr
+        (&[0x4801, 0xb081, 0x6000, 0x4770], "doesn't give sp back"),
+        // r1 = [r0]; mov pc, r1
+        (&[0x4801, 0x6801, 0x468f, 0x4770], "leaves by a jump"),
+        // [r0] = r4; bx lr
+        (&[0x4801, 0x6004, 0x4770, 0], "reads r4 as it came"),
+        // r1 = r12; [r0] = r1; bx lr
+        (&[0x4801, 0x4661, 0x6001, 0x4770], "reads r12 as it came"),
+        // r1 += r2; bvs 1f; [r0] = r1; 1: bx lr
+        (&[0x4802, 0x1889, 0xd600, 0x6001, 0x4770, 0], "no form for"),
+        // r0 = 1; bx lr
+        (&[0x4801, 0x2001, 0x4770, 0], ""),
+    ];
+    for (code, why) in all {
+        let code = [code, &[0x0300, 0x0200]].concat();
+        for what in ["name", "about", "type"] {
+            let is = if what == "type" { "u8" } else { "far" };
+            let fact =
+                format!("[global.0x02000300]\n{what} = {{ is = \"{is}\", by = \"person\" }}\n");
+            let g = with_a(&fact, &code);
+            let is = crate::lift::lift(&g, AT).err().unwrap_or_default();
+            assert!(
+                is.starts_with(why) && is.is_empty() == why.is_empty(),
+                "{why}: {is:?}"
+            );
+            let list =
+                "global 0x02000300: only data, or code that isn't converted, mentions that address";
+            assert!(listed(&g).contains(list), "{why} {what}: {:?}", listed(&g));
+        }
+    }
 }

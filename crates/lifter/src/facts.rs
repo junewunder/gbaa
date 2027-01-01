@@ -62,19 +62,6 @@ impl fmt::Display for By {
 
 /// `08002d60-r4`; `08002d60-join-s24` is what the ways into the block at
 /// 08002d60 leave in the stack word 24 (decimal) below the frame's top.
-impl fmt::Display for Origin {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "0x{:08x}-", self.at)?;
-        if self.join {
-            f.write_str("join-")?;
-        }
-        match self.home {
-            Home::Reg(r) => write!(f, "r{r}"),
-            Home::Stack(o) => write!(f, "s{o}"),
-        }
-    }
-}
-
 impl std::str::FromStr for Origin {
     type Err = String;
     fn from_str(s: &str) -> Result<Origin, String> {

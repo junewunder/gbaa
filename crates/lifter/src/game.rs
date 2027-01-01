@@ -257,12 +257,21 @@ impl Game {
         let sha = sha1_hex(&rom);
         let texts: Vec<&str> = names.iter().map(String::as_str).collect();
         let decomp = SourceMap::from_texts(&sha, &texts)?;
-        let alone = SourceMap::from_texts(&sha, &texts)?;
         let mut facts = Facts::default();
-        let (map, wrong) = doc.meet(&sha, &texts, alone, &mut facts)?;
+        let (map, wrong) = doc.meet(&sha, &texts, decomp.clone(), &mut facts)?;
         let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
         let disc: &Discovery = leak(codegen::pass_cache::discover(rom, &[]));
-        let ctx: &Ctx = leak(Ctx::new(rom, disc).with_library());
+        let mut ctx = Ctx::new(rom, disc).with_library();
+        // Code inside a function that a far jump's `bl` goes to is no
+        // function, unless some word may be a pointer to it.
+        let parts = &disc.rec.parts;
+        let held: BTreeSet<u32> = (rom.par_windows(4))
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            .filter(|w| parts.contains(w))
+            .collect();
+        ctx.entries
+            .retain(|k| !parts.contains(k) || held.contains(k));
+        let ctx: &Ctx = leak(ctx);
         let fs: Vec<Func> = (ctx.entries.par_iter())
             .map(|&e| build_func(ctx, e))
             .collect();

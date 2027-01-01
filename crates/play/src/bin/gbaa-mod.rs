@@ -24,6 +24,7 @@ fn build() -> Result<(), String> {
         cuts::put(&dir.join(file), &text)?;
     }
     let done = Command::new("cargo")
+        .env("RUSTUP_AUTO_INSTALL", "0")
         .args(["build", "-q", "--release", "--offline", "--manifest-path"])
         .arg(dir.join("Cargo.toml"))
         .arg("--target-dir")

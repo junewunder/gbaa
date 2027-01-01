@@ -1,14 +1,14 @@
 //! The reference: a function's ARM code, run by the interpreter, each call
 //! it makes answered by the [`Checker`].
 
-use crate::check::{
-    BIOS, Bad, Checker, End, Event, LOW, Loose, Ran, Reg, SP, SPENT, STEPS, Seen, bios,
-};
-use crate::inputs::{Input, Rng, Role};
+use crate::check::{BIOS, Bad, Checker, End, Event, LOW, Ran, Reg, SP, SPENT, STEPS, Seen, bios};
+use crate::inputs::{Input, Junk, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
 use crate::value::{W, Wait};
+use armv4t::decode::Instr;
 use armv4t::interp::{Cpu, mode};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 const SENTINEL: u32 = 0x00ff_ff00;
 /// Words above sp a call's arguments are looked for in.
@@ -78,9 +78,13 @@ impl Code {
         self.own.contains_key(&pc)
     }
 
-    fn has(&self, pc: u32) -> bool {
-        let b = self.own.range(..=pc).next_back();
-        b.is_some_and(|(_, e)| pc < *e)
+    /// Whether `pc` is in it; `last`: the block that was so the last time.
+    fn has(&self, pc: u32, last: &mut Range<u32>) -> bool {
+        if !last.contains(&pc) {
+            let b = self.own.range(..=pc).next_back();
+            *last = b.map_or(0..0, |(b, e)| *b..*e);
+        }
+        last.contains(&pc)
     }
 }
 
@@ -153,18 +157,15 @@ impl Frame {
     }
 }
 
-/// A BIOS call's number, if the instruction is one.
-fn swi(cpu: &Cpu, raw: u32) -> Option<u8> {
-    if cpu.thumb() {
+/// The instruction at pc, and the number of the BIOS call it is, if it is one.
+fn fetch(cpu: &Cpu, mem: &mut Mem) -> (Instr, Option<u8>) {
+    let (i, raw) = mem.fetch(cpu.pc, cpu.thumb());
+    let swi = if cpu.thumb() {
         (raw >> 8 == 0xdf).then_some(raw as u8)
     } else {
         (raw >> 24 == 0xef).then_some((raw >> 16) as u8)
-    }
-}
-
-fn fetch(cpu: &Cpu, mem: &mut Mem) -> u32 {
-    let w = if cpu.thumb() { W::H } else { W::W };
-    mem.load(w, cpu.pc)
+    };
+    (i, swi)
 }
 
 fn size(cpu: &Cpu) -> u32 {
@@ -174,7 +175,7 @@ fn size(cpu: &Cpu) -> u32 {
 /// rN, if the code at `k` is a lone `bx rN`: a compiler's way to call through
 /// a register.
 fn stub(rom: &[u8], k: u32) -> Option<usize> {
-    use armv4t::decode::{Cond, Instr, Reg, decode_arm, decode_thumb};
+    use armv4t::decode::{Cond, Reg, decode_arm, decode_thumb};
     let a = k & !1;
     let o = a.checked_sub(0x0800_0000)? as usize;
     let i = if k & 1 != 0 {
@@ -213,34 +214,43 @@ impl Checker<'_> {
             self.make.learn(i, a, w, role);
         };
         i.gave = std::mem::take(&mut a.0.gave);
-        // Once more with other junk: what differs is nothing's.
-        let other = Input {
-            turned: true,
-            ..i.clone()
-        };
-        let b = self.arm(mem, &other, None);
-        mem.reset();
-        let b = b.map_err(|_| Bad::Other("goes by what nothing set"))?;
+        // Again with other junk: what differs is nothing's. Two words can do
+        // the same by chance (`x & 3`), so where a variable of ours has junk
+        // that one is tried too.
+        let ours = self.v.unset.iter().any(|u| *u);
+        let others = [Some(Junk::Turned), ours.then_some(Junk::Ours)];
+        for other in others.into_iter().flatten() {
+            let other = Input {
+                junk_is: other,
+                ..i.clone()
+            };
+            let b = self.arm(mem, &other, None);
+            mem.reset();
+            let b = b.map_err(|_| Bad::Other("goes by what nothing set"))?;
+            self.nothings(&mut a, &b, i.real)?;
+        }
+        Ok(a)
+    }
+
+    /// Notes in `a` what `b`, a run that differs in its junk only, did
+    /// otherwise. From where they part `a` is cut off.
+    fn nothings(&self, a: &mut Ran, b: &Ran, real: bool) -> Result<(), Bad> {
         let (n, m) = (a.0.events.len(), b.0.events.len());
         for (k, (x, y)) in a.0.events.iter_mut().zip(&b.0.events).enumerate() {
-            if x.to != y.to {
-                a.0.events.truncate(k);
-                a.1 = None;
-                return Ok(a);
-            }
             let args = x.args.iter().zip(&y.args).enumerate();
-            x.arm.junk_args = args.filter(|(_, (p, q))| p != q).map(|a| a.0).collect();
-            x.arm.junk_mem = junk(&x.mem, &y.mem);
-            if !unset(&mut x.regs, &y.regs) {
+            let args = args.filter(|(_, (p, q))| p != q).map(|a| a.0);
+            x.arm.junk_args.extend(args);
+            x.arm.junk_mem.extend(junk(&x.mem, &y.mem));
+            if x.to != y.to || !unset(&mut x.regs, &y.regs) {
                 a.0.events.truncate(k);
                 a.1 = None;
-                return Ok(a);
+                return Ok(());
             }
             let used = |k: &usize| {
                 let c = self.callee(x.to);
                 c.is_some_and(|c| c.bits.get(*k).is_some_and(|b| *b != 0))
             };
-            if i.real && x.arm.junk_args.iter().any(used) {
+            if real && x.arm.junk_args.iter().any(used) {
                 return Err(Bad::Other("a real callee gets what nothing set"));
             }
         }
@@ -254,12 +264,10 @@ impl Checker<'_> {
             a.1 = None;
         }
         if let (Some(x), Some(y)) = (&a.1, &b.1) {
-            a.0.loose = Loose {
-                ret: x.ret != y.ret,
-                mem: junk(&x.mem, &y.mem),
-            };
+            a.0.loose.ret |= x.ret != y.ret;
+            a.0.loose.mem.extend(junk(&x.mem, &y.mem));
         }
-        Ok(a)
+        Ok(())
     }
 
     /// Whether the code does as much as `a` did with other words in place
@@ -328,22 +336,23 @@ impl Checker<'_> {
         cpu.pc = self.f.key & !1;
         // The state some steps ago: if it comes again with nothing asked in
         // between, it always will.
-        let mut then = None;
-        let mut here = 0..0;
+        let (mut then, mut there) = (None, 0);
+        let (mut here, mut block) = (0..0, 0..0);
         for n in 0..STEPS {
             if mem.spent() {
                 return Err(SPENT);
             }
             t.ran += 1;
             // A device that gives something else each time may end it.
-            let asked: u32 = mem.reads.values().sum();
-            let done = (mem.undo.len(), t.events.len(), asked);
-            let now = Some((cpu.r, cpu.pc, cpu.cpsr, done));
-            if now == then {
+            let now = || {
+                let done = (mem.undo.len(), t.events.len(), mem.asked);
+                (cpu.pc, cpu.cpsr, cpu.r, done)
+            };
+            if there == cpu.pc && then == Some(now()) {
                 return Ok(self.end(mem, t, false, vec![]));
             }
             if n % 500 == 0 {
-                then = now;
+                (then, there) = (Some(now()), cpu.pc);
             }
             let at = cpu.pc;
             if !here.contains(&at)
@@ -353,9 +362,9 @@ impl Checker<'_> {
                 // A run that is cut short is only compared up to its last call.
                 t.reached.entry(b).or_insert(t.events.len());
             }
-            let raw = fetch(&cpu, mem);
+            let (instr, swi) = fetch(&cpu, mem);
             // A BIOS call is answered here, not taken.
-            if let Some(n) = swi(&cpu, raw) {
+            if let Some(n) = swi {
                 let a = cpu.r[..4].to_vec();
                 cpu.r[0] = self.answer(t, mem, i, BIOS | n as u32, a)?.0;
                 if !matches!(n, 6..=10) {
@@ -367,7 +376,7 @@ impl Checker<'_> {
                 cpu.pc = at + size(&cpu);
                 continue;
             }
-            if let Some(x) = access(&cpu, raw) {
+            if let Some(x) = access(&cpu, &instr) {
                 // What it loads by an argument it makes nothing of.
                 let idle = x.load && i.unsaid != 0;
                 if !x.at.is_multiple_of(x.w.bytes()) && !idle {
@@ -388,7 +397,7 @@ impl Checker<'_> {
                 }
             }
             let from = mem.undo.len();
-            cpu.step(mem);
+            cpu.execute_decoded(mem, instr);
             if cpu.cpsr & 0x1f == mode::UND {
                 // No instruction: nobody says what comes of it.
                 return Err(Bad::Stopped);
@@ -412,7 +421,7 @@ impl Checker<'_> {
             }
             let key = cpu.pc | cpu.thumb() as u32;
             let linked = cpu.r[14] & !1 == at + size(&cpu);
-            if self.arm.has(cpu.pc) && !(linked && key == self.f.key) {
+            if self.arm.has(cpu.pc, &mut block) && !(linked && key == self.f.key) {
                 continue;
             }
             if cpu.pc == at + size(&cpu) && !linked && !self.w.is(key) {
@@ -588,6 +597,9 @@ impl Checker<'_> {
 
 /// The bytes two runs with other junk don't agree on.
 fn junk(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>) -> BTreeSet<u32> {
+    if a == b {
+        return BTreeSet::new();
+    }
     let keys = a.keys().chain(b.keys());
     keys.filter(|k| a.get(k) != b.get(k)).copied().collect()
 }
@@ -600,8 +612,8 @@ fn unset(a: &mut [Reg], b: &[Reg]) -> bool {
         if (p.at, p.w, p.put.is_some()) != (q.at, q.w, q.put.is_some()) {
             return false;
         }
-        x.junk = p.put != q.put;
-        x.junk_mem = junk(&x.mem, &y.mem);
+        x.junk |= p.put != q.put;
+        x.junk_mem.extend(junk(&x.mem, &y.mem));
     }
     a.len() == b.len()
 }
@@ -639,8 +651,8 @@ pub fn callee(
         if !matches!(cpu.pc >> 24, 3 | 8) {
             return Err(Bad::Other("a callee runs off"));
         }
-        let raw = fetch(&cpu, mem);
-        if let Some(n) = swi(&cpu, raw) {
+        let (instr, swi) = fetch(&cpu, mem);
+        if let Some(n) = swi {
             let a = cpu.r[..4].to_vec();
             let had = mem.work;
             let x = bios(mem, n, &a)?.ok_or(Bad::Other("a callee's BIOS call"))?;
@@ -651,7 +663,7 @@ pub fn callee(
             cpu.pc += size(&cpu);
             continue;
         }
-        cpu.step(mem);
+        cpu.execute_decoded(mem, instr);
         if cpu.pc == SENTINEL {
             return Ok((cpu.r[result], cpu.r[1]));
         }
@@ -669,13 +681,8 @@ struct Access {
 }
 
 /// What the next instruction accesses, if it isn't a word of its own pool.
-fn access(cpu: &Cpu, raw: u32) -> Option<Access> {
-    use armv4t::decode::{Index, Instr, MemSize, Offset, Shift, decode_arm, decode_thumb};
-    let i = if cpu.thumb() {
-        decode_thumb(raw as u16, cpu.pc)
-    } else {
-        decode_arm(raw, cpu.pc)
-    };
+fn access(cpu: &Cpu, i: &Instr) -> Option<Access> {
+    use armv4t::decode::{Index, MemSize, Offset, Shift};
     let reg = |r: armv4t::decode::Reg| {
         if r as usize == 15 {
             cpu.pc
@@ -684,7 +691,7 @@ fn access(cpu: &Cpu, raw: u32) -> Option<Access> {
         }
     };
     let load = matches!(i, Instr::Load { .. });
-    match i {
+    match *i {
         Instr::Load { size, addr, .. } | Instr::Store { size, addr, .. } => {
             let w = match size {
                 MemSize::Word => W::W,

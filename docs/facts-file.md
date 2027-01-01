@@ -9,6 +9,12 @@ together, so split them by who edits what: one file an area, one for what
 several areas share. Order in a file doesn't matter. Keep it sorted by
 address, and each fact on one line, so that git can merge two people's work.
 
+A game's builds read them too, for its functions in the new lifter's form: the
+list of those, `mods/<game>/forms.txt`, starts with a digest of the facts it
+was made with. One made without facts is refused once there are some.
+Each function it takes has the digest of the print that was run. A build
+leaves out one that is printed otherwise now.
+
 ```toml
 [facts]
 format = 1
@@ -91,7 +97,7 @@ contradicts: another source, or the code. Of what the decompilation says only
 the contradicted is listed.
 
 ```sh
-cargo run -q --release -p lifter -- facts ROM --facts mods/<game>/facts
+just read facts ROM --facts mods/<game>/facts
 ```
 
 ## What can be said

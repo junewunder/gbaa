@@ -5,7 +5,7 @@ use super::*;
 use crate::facts::file::Doc;
 use crate::game::Game;
 use crate::tree::{K, Place, Prog, Root, S, T, X};
-use crate::views::{all, check, check_tree, view, world};
+use crate::views::{all, check, check_tree, view, whole};
 
 pub(crate) enum I {
     H(u16),
@@ -233,7 +233,7 @@ fn only_the_bits_a_callee_reads_count() {
 
 /// What `gbaa-read check` says of a function.
 fn said(g: &Game, k: u32) -> Said {
-    all(g, &[k], Level::Tree, 24, &Mem::new(g.rom)).remove(0).1
+    all(g, &[k], Level::Tree, 24).remove(0).1
 }
 
 /// It agrees if this is right, and only then.
@@ -643,7 +643,8 @@ fn an_argument_a_callee_only_seems_to_read_is_not_asked_for() {
     let two = |k: &[u32]| format!("[function.0x{:08x}]\ntakes = {{ is = 2, {SURE}\n", k[1]);
     let (g, k) = told(&[main(), f, arm(0xe080_0003)], two);
     let f = values(&g, k[1]);
-    let (w, v) = (world(&g), view(&g, &f, None));
+    let (w, v) = (whole(&g), view(&g, &f, None));
+    let w = World::new(&w, &g.devices.words);
     let c = Checker::new(&w, &v, &BTreeSet::new(), None);
     assert_eq!(
         c.short.values().collect::<Vec<_>>(),
@@ -835,7 +836,8 @@ fn the_work_for_a_function_is_bounded() {
         let mut m = Mem::new(g.rom);
         m.most = most;
         let side: Side = &mut |c, m, i| c.values(m, i);
-        let of = (&world(&g), &view(&g, &f, None));
+        let w = whole(&g);
+        let of = (&World::new(&w, &g.devices.words), &view(&g, &f, None));
         let v = compare(of, &mut m, (100, 1), false, &BTreeSet::new(), side);
         assert_eq!(v.wrong, None);
         // And one run more.
@@ -1217,7 +1219,7 @@ fn a_run_off_its_alignment_is_compared() {
         let f = values(&g, k);
         let mut off = 0;
         for level in [Level::Values, Level::Tree] {
-            let v = match all(&g, &[k], level, 24, &Mem::new(g.rom)).remove(0).1 {
+            let v = match all(&g, &[k], level, 24).remove(0).1 {
                 Said::Agrees(v) => v,
                 s => panic!("{op:#x}: {s:?}"),
             };
@@ -1249,9 +1251,7 @@ fn a_half_at_an_odd_address_is_a_byte() {
                 at[1]
             )
         });
-        all(&g, &[k[1]], Level::Tree, 24, &Mem::new(g.rom))
-            .remove(0)
-            .1
+        all(&g, &[k[1]], Level::Tree, 24).remove(0).1
     };
     const NOP: u16 = 0x46c0;
     // ldrsh r3, [r1, r4]; ldrh r3, [r1]; lsls r3, r3, #16; lsrs r3, r3, #16
@@ -1406,7 +1406,7 @@ fn a_result_someone_states_is_one() {
     ] {
         let (g, k) = of(&format!("returns = {{ is = \"{by} }}\n"));
         assert_eq!(g.sigs[&k[1]].ret, 1, "{by}");
-        let said = all(&g, &k[1..], Level::Tree, 24, &Mem::new(g.rom));
+        let said = all(&g, &k[1..], Level::Tree, 24);
         assert!(matches!(said[0].1, Said::Agrees(_) | Said::AgreesIf(_)));
     }
 }
@@ -1835,7 +1835,7 @@ fn a_struct_from_a_table_is_in_memory_if_that_is_so() {
     let bp = "struct B field.0x4 is struct A *, in memory";
     type Facts<'a> = &'a dyn Fn(u32) -> String;
     type Row<'a> = (Vec<I>, Vec<I>, Facts<'a>, Vec<String>);
-    let all: [Row; 13] = [
+    let all: [Row; 16] = [
         (
             plain(),
             entry(),
@@ -1875,7 +1875,39 @@ fn a_struct_from_a_table_is_in_memory_if_that_is_so() {
                 bp.to_string(),
             ],
         ),
+        // Given 0x02000000, which is in memory: what is in it is still by what
+        // the argument is said to be to.
+        (
+            vec![
+                H(0xb500),
+                H(0x2102),
+                H(0x0609),
+                H(0x2000),
+                H(0x2201),
+                Bl(1),
+                H(0xe7fe),
+            ],
+            field(),
+            &|k| param(k, "person"),
+            vec![
+                "param.1 is struct B *, in memory".to_string(),
+                bp.to_string(),
+            ],
+        ),
         (plain(), field(), &|k| param(k, "agents"), vec![]),
+        // (r0 ? r1 : 0) + r2 * 16 may be anywhere; + 16 isn't a device's.
+        (
+            plain(),
+            code(&[0x2800, 0xd100, 0x2100, 0x0113, 0x18c9]),
+            &|k| args(k, &[(1, "person")]),
+            vec![],
+        ),
+        (
+            plain(),
+            code(&[0x2800, 0xd100, 0x2100, 0x3110]),
+            &|k| args(k, &[(1, "person")]),
+            vec![ap(1)],
+        ),
         // The same of the first field: what it is at is p itself.
         (
             plain(),
@@ -1986,7 +2018,14 @@ fn a_load_moved_is_told_from_the_tree() {
             _ => None,
         })
     }
-    let read = |s: &S| matches!(s, S::Let(_, x) | S::Set(_, x) if matches!(x.k, K::Read(_)));
+    let read = |s: &S| {
+        let mut any = false;
+        let mut is = |x: &X| any |= matches!(x.k, K::Read(_));
+        if let S::Let(_, x) | S::Set(_, x) = s {
+            crate::prog::walk(x, &mut is);
+        }
+        any
+    };
     let mut twice = l2.tree.clone();
     let a = round(&mut twice.body).unwrap();
     let at = a.iter().position(read).unwrap();
@@ -1996,6 +2035,33 @@ fn a_load_moved_is_told_from_the_tree() {
     gone.body.remove(at.unwrap());
     for p in [&twice, &gone] {
         let m = crate::order::Order::of(&g2, l2.values).moved(p);
+        assert!(m.loads && !m.calls && !m.past, "{m:?} {:?}", p.body);
+    }
+    // Once more in front of its loop, which makes one more than the code has.
+    let mut before = l2.tree.clone();
+    let one = round(&mut before.body).unwrap();
+    let one = one[one.iter().position(read).unwrap()].clone();
+    let at = before
+        .body
+        .iter()
+        .position(|s| round(&mut [s.clone()]).is_some());
+    before.body.insert(at.unwrap(), one.clone());
+    // f(p, n): the same loop, then m: sub r2, #1; cmp r2, #0; bne m; bx lr
+    let f = code(&[
+        0x2303, 0x061b, 0x7802, 0x701a, 0x3901, 0x2900, 0xd1fa, 0x3a01, 0x2a00, 0xd1fc, 0x4770,
+    ]);
+    let (g3, k) = cartridge(&[vec![H(0xb500), H(0x6800), Bl(1), H(0xe7fe)], f]);
+    let l3 = crate::lift::lift(&g3, k[1]).unwrap();
+    assert!(!l3.tree.moved.any());
+    // What is loaded in one loop, in each round of the next.
+    let mut next = l3.tree.clone();
+    let one = round(&mut next.body).unwrap();
+    let one = one[one.iter().position(read).unwrap()].clone();
+    let last = next.body.iter_mut().rev();
+    let mut last = last.filter_map(|s| round(std::slice::from_mut(s)));
+    last.next().unwrap().insert(0, one);
+    for (g, l, p) in [(&g2, &l2, &before), (&g3, &l3, &next)] {
+        let m = crate::order::Order::of(g, l.values).moved(p);
         assert!(m.loads && !m.calls && !m.past, "{m:?} {:?}", p.body);
     }
     let p = Prog {
@@ -2016,6 +2082,34 @@ fn a_load_moved_is_told_from_the_tree() {
     assert_eq!(v.wrong, None);
     assert_eq!(v.trusts, ["no pointer it loads through is to a device"]);
     assert!(!v.sure);
+}
+
+/// What a call leaves in r2 is as little a variable's as what its caller had
+/// in r4: who stores it where nothing set it only agrees if that never is, and
+/// is not fit for a build.
+#[test]
+fn what_a_call_left_on_some_way_is_told() {
+    // f(a): push {r4, lr}; r4 = r0; h(); if r4 isn't 0, r2 = 1;
+    // [0x03000000] = r2; pop {r4}; pop {r0}; bx r0
+    let mut f = vec![H(0xb510), H(0x1c04), Bl(2)];
+    let then = [
+        0x2c00, 0xd000, 0x2201, 0x2303, 0x061b, 0x601a, 0xbc10, 0xbc01, 0x4700,
+    ];
+    f.extend(code(&then));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4770])]);
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("a plain yes, or no");
+    };
+    assert_eq!(v.trusts.len(), 1, "{v:?}");
+    let at = (k[1] & !1) + 14;
+    assert_eq!(
+        v.trusts[0],
+        format!("0x{at:08x}-join-r2 is set wherever it is used")
+    );
+    assert!(v.not_set.is_some_and(|n| n > 0), "{v:?}");
+    let all = crate::forms::forms(&g, &[k[1]], 24, &Default::default());
+    let stays = all[0].stays.as_deref();
+    assert_eq!(stays, Some("has a variable that not every way sets"));
 }
 
 /// A tree that loads more at once than the code does rests on that being

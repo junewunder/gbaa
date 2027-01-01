@@ -25,8 +25,9 @@ struct Last {
     /// The last call, or load that a device may see.
     all: BTreeSet<V>,
     calls: BTreeSet<V>,
-    /// What may have been done, in this round of the loops it is in.
-    round: BTreeSet<V>,
+    /// What may have been done, in this round of the loops it is in, each with
+    /// how many loops it was in there, at most.
+    round: BTreeMap<V, usize>,
 }
 
 impl Last {
@@ -37,8 +38,15 @@ impl Last {
     fn or(mut self, other: Last) -> Last {
         self.all.extend(other.all);
         self.calls.extend(other.calls);
-        self.round.extend(other.round);
+        self.did(other.round);
         self
+    }
+
+    fn did(&mut self, more: BTreeMap<V, usize>) {
+        for (e, deep) in more {
+            let had = self.round.entry(e).or_default();
+            *had = deep.max(*had);
+        }
     }
 }
 
@@ -94,6 +102,8 @@ pub struct Order<'a> {
     pub asked: BTreeSet<V>,
     /// Those that one only may if what is said of something isn't so.
     unless: BTreeMap<V, BTreeSet<Spot>>,
+    /// How many loops each call and load is in.
+    deep: BTreeMap<V, usize>,
     code: Pass,
 }
 
@@ -111,6 +121,7 @@ impl<'a> Order<'a> {
         }
         Order {
             code: Pass::code(f, &asked),
+            deep: deep(f),
             w,
             f,
             asked,
@@ -121,7 +132,7 @@ impl<'a> Order<'a> {
     /// What `p` does too late for the code, or not where the code does it:
     /// nothing in `known`, which is done where the code does it.
     pub fn late(&self, p: &Prog, known: &BTreeSet<V>) -> Option<BTreeSet<V>> {
-        let (t, code) = (Pass::tree(p, &self.asked, false), &self.code);
+        let (t, code) = (self.tree(p, &self.asked, false), &self.code);
         let early = |v: V| if v == START { 0 } else { v + 1 };
         let new = |v: &V| *v < START && !known.contains(v);
         let other = t.all.difference(&code.all);
@@ -141,7 +152,7 @@ impl<'a> Order<'a> {
                 false => calls,
             }
         });
-        let loose = Pass::tree(p, &self.asked, true);
+        let loose = self.tree(p, &self.asked, true);
         let gone = code.all.difference(&loose.all);
         let gone = gone.map(|&(_, v)| BTreeSet::from([v]).into_iter().filter(new).collect());
         let twice = t.twice.iter().filter(|v| new(v)).copied().collect();
@@ -157,7 +168,7 @@ impl<'a> Order<'a> {
         // Each pair that only one of them has.
         let other = |asked: &BTreeSet<V>| {
             let code = Pass::code(self.f, asked);
-            let (t, loose) = (Pass::tree(p, asked, false), Pass::tree(p, asked, true));
+            let (t, loose) = (self.tree(p, asked, false), self.tree(p, asked, true));
             let more = t.all.difference(&code.all);
             let more = more.filter(|p| !code.stops.contains(p));
             let mut other: Pairs = more.copied().collect();
@@ -171,7 +182,7 @@ impl<'a> Order<'a> {
             past,
             ..Moved::default()
         };
-        let wide = Pass::tree(p, &none, false).of.into_iter();
+        let wide = self.tree(p, &none, false).of.into_iter();
         let wide: BTreeSet<V> = wide
             .filter(|(e, t)| self.other_size(*e, t))
             .map(|x| x.0)
@@ -194,7 +205,43 @@ impl<'a> Order<'a> {
     }
 }
 
+/// How many loops of `f` each of its calls and loads is in.
+fn deep(f: &Fun) -> BTreeMap<V, usize> {
+    let to = |b: usize| f.blocks[b].term.succs();
+    let mut from = vec![vec![]; f.blocks.len()];
+    for b in 0..f.blocks.len() {
+        to(b).into_iter().for_each(|t| from[t].push(b));
+    }
+    let all: BTreeSet<usize> = f.live_blocks().collect();
+    let rings = crate::shape::rings(&all, &|b| to(b), &from);
+    let in_it = |b: usize| rings.iter().filter(|r| r.0.contains(&b)).count();
+    let of = |b: usize| f.blocks[b].effs.iter().map(move |&e| (e, in_it(b)));
+    all.iter()
+        .flat_map(|&b| of(b).collect::<Vec<_>>())
+        .collect()
+}
+
 impl Order<'_> {
+    /// That of `p`. `loose`: with the ways that what its variables hold keeps
+    /// it from going.
+    fn tree(&self, p: &Prog, asked: &BTreeSet<V>, loose: bool) -> Pass {
+        let mut t = Tree {
+            asked,
+            loose,
+            code: &self.deep,
+            deep: 0,
+            ahead: &p.ahead,
+            order: Pass::default(),
+            left: BTreeMap::new(),
+            again: BTreeMap::new(),
+            known: BTreeMap::new(),
+            met: BTreeSet::new(),
+        };
+        let on = t.list(&p.body, start());
+        t.order.end(&on);
+        t.order
+    }
+
     /// Whether a `t` is more or less at once than the load `e` is of.
     fn other_size(&self, e: V, t: &Ty) -> bool {
         matches!(self.f.ops[e], Op::Load(w, _) if w.bytes() != self.w.size(t))
@@ -233,7 +280,7 @@ impl Pass {
             }
             for &e in &f.blocks[b].effs {
                 if let Some(kind) = kind(e) {
-                    last = out.then(last, e, kind);
+                    last = out.then(last, e, kind, 0);
                 }
             }
             match &f.blocks[b].term {
@@ -256,24 +303,7 @@ impl Pass {
         out
     }
 
-    /// That of `p`. `loose`: with the ways that what its variables hold keeps
-    /// it from going.
-    fn tree(p: &Prog, asked: &BTreeSet<V>, loose: bool) -> Pass {
-        let mut t = Tree {
-            asked,
-            loose,
-            order: Pass::default(),
-            left: BTreeMap::new(),
-            again: BTreeMap::new(),
-            known: BTreeMap::new(),
-            met: BTreeSet::new(),
-        };
-        let on = t.list(&p.body, start());
-        t.order.end(&on);
-        t.order
-    }
-
-    fn then(&mut self, last: Last, e: V, kind: Kind) -> Last {
+    fn then(&mut self, last: Last, e: V, kind: Kind, deep: usize) -> Last {
         let one = BTreeSet::from([e]);
         if last.none() {
             return last;
@@ -284,7 +314,7 @@ impl Pass {
         }
         self.all.extend(last.all.iter().map(|&l| (l, e)));
         let mut round = last.round;
-        if !round.insert(e) {
+        if round.insert(e, deep).is_some() {
             self.twice.insert(e);
         }
         Last {
@@ -307,13 +337,19 @@ fn start() -> Last {
     Last {
         all: one.clone(),
         calls: one,
-        round: BTreeSet::new(),
+        round: BTreeMap::new(),
     }
 }
 
 struct Tree<'a> {
     asked: &'a BTreeSet<V>,
     loose: bool,
+    /// How many loops each call and load is in, in the code, and how many
+    /// this is in here.
+    code: &'a BTreeMap<V, usize>,
+    deep: usize,
+    /// What the printer wrote once more in front of its loop.
+    ahead: &'a BTreeSet<V>,
     order: Pass,
     /// What may have been the last where each loop or block is left or gone
     /// round again.
@@ -409,8 +445,18 @@ impl Tree<'_> {
 
     /// A loop, with what it asks first each time round. What it goes round
     /// again with stays in `again`.
-    fn round(&mut self, l: usize, c: Option<&X>, a: &[S], from: Last) -> Last {
+    fn round(&mut self, l: usize, c: Option<&X>, a: &[S], mut from: Last) -> Last {
         self.again.remove(&l);
+        self.deep += 1;
+        // What was written once more in front of its loop was a round of it,
+        // where this is that loop: one just as deep as the code has it in, and
+        // it was in none like that yet.
+        let rounds = |(e, deep): &(V, usize)| {
+            self.ahead.contains(e) && self.code.get(e) == Some(&self.deep) && *deep < self.deep
+        };
+        let (before, round) = from.round.into_iter().partition(rounds);
+        from.round = round;
+        let before: BTreeMap<V, usize> = before;
         let asks = |t: &mut Tree, last: Last| match c {
             Some(c) => t.test(c, last),
             None => (last, Last::default()),
@@ -422,13 +468,16 @@ impl Tree<'_> {
             self.goes(end, |t| t.again.entry(l).or_default());
             // What is done in it is done anew from here.
             let mut again = self.again[&l].clone();
-            again.round.retain(|e| !self.met.contains(e));
+            again.round.retain(|e, _| !self.met.contains(e));
             let (yes, no) = asks(self, again);
             out = out.or(no);
             let all = on.clone().or(yes);
             if all == on {
                 self.met.extend(out_there);
-                return out.or(self.left.remove(&l).unwrap_or_default());
+                self.deep -= 1;
+                let mut out = out.or(self.left.remove(&l).unwrap_or_default());
+                out.did(before);
+                return out;
             }
             on = all;
         }
@@ -567,6 +616,6 @@ impl Tree<'_> {
 
     fn then(&mut self, last: Last, e: V, kind: Kind) -> Last {
         self.met.insert(e);
-        self.order.then(last, e, kind)
+        self.order.then(last, e, kind, self.deep)
     }
 }

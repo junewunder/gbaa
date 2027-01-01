@@ -1,9 +1,9 @@
 //! gbaa's own commands, which the factory's checks and jobs run and june
 //! can run by hand: `gbaa check`, `gbaa lift`, `gbaa native-route`,
-//! `gbaa compare-lift`, `gbaa pret-gate`, `gbaa pret-score`,
-//! `gbaa pret-score-ci` and `gbaa lift-metrics`. Each but `compare-lift`,
-//! which has no recipe, does what the justfile recipe of the same name
-//! does, without just. They keep what the recipes guaranteed: every compile
+//! `gbaa compare-lift`, `gbaa replay`, `gbaa pret-gate`, `gbaa pret-score`,
+//! `gbaa pret-score-ci` and `gbaa lift-metrics`. Each but `compare-lift` and
+//! `replay`, which have no recipe, does what the justfile recipe of the same
+//! name does, without just. They keep what the recipes guaranteed: every compile
 //! takes the machine's build lock (`scripts/build-lock`, at
 //! CARGO_BUILD_JOBS=6), and a heavy tool runs under a memory cap of its own
 //! (the justfile's `{{cap}}`: a `systemd-run --scope` with MemoryMax and no
@@ -94,10 +94,13 @@ impl Repo {
         command
     }
 
-    /// A plain command in the checkout.
+    /// A plain command in the checkout, for which rustup installs nothing by
+    /// itself (`scripts/build-lock` says why).
     pub fn plain(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
-        command.current_dir(&self.root);
+        command
+            .current_dir(&self.root)
+            .env("RUSTUP_AUTO_INSTALL", "0");
         command
     }
 
@@ -540,6 +543,46 @@ const CASES: &str = "crates/play/cases";
 /// It fails when a passing case breaks or a known failure changes. 75 with
 /// no ROM or save, or too little RAM.
 pub fn compare_lift(repo: &Repo, args: &[OsString]) -> Done {
+    let rom = player(repo)?;
+    let name = crate::Game::Emerald.name();
+    let out = format!("out/lift-{name}");
+    emerald(repo, &rom, &out, lift_files(&repo.root, name, &[]))?;
+    // It builds the lift with a host of its own, in a scope of its own.
+    compare(repo, "4G", &[os("--base"), os(&out)], args)
+}
+
+/// `gbaa replay [ARGS]`: the same cases on Emerald in the new lifter's form
+/// (out/lift-emerald), in today's (out/lift-today) and on the ROM, with all
+/// of RAM compared (`gbaa-play compare-lift --replay`, which takes ARGS).
+/// Both lifts are the cache's. A byte may differ only if it is from a local
+/// that nobody set, which two more runs prove. 2 where no list of functions
+/// in the new form (`mods/emerald/forms.txt`) is, 75 as `compare-lift`.
+/// Goes when today's lifter does (#185).
+pub fn replay(repo: &Repo, args: &[OsString]) -> Done {
+    let name = crate::Game::Emerald.name();
+    let new = lift_files(&repo.root, name, &[]);
+    let today = in_todays_form(&new)
+        .ok_or_else(|| failed(2, format!("replay: no mods/{name}/forms.txt")))?;
+    let rom = player(repo)?;
+    let out = format!("out/lift-{name}");
+    emerald(repo, &rom, &out, new)?;
+    emerald(repo, &rom, TODAY, today)?;
+    let builds = [os("--base"), os(TODAY), os("--replay"), os(&out)];
+    compare(repo, "16G", &builds, args)
+}
+
+/// Emerald's lift with every function in today's form.
+const TODAY: &str = "out/lift-today";
+
+/// A lift's FILES without its list of functions in the new form, if it has
+/// one.
+fn in_todays_form(files: &[OsString]) -> Option<Vec<OsString>> {
+    let at = files.iter().position(|word| word == "--forms")?;
+    Some([&files[..at], &files[at + 2..]].concat())
+}
+
+/// gbaa-play and gbaa-lift, built; Emerald's ROM, which they play and lift.
+fn player(repo: &Repo) -> Result<PathBuf, Failed> {
     let rom = crate::roms_dir().join(crate::Game::Emerald.rom());
     if !rom.is_file() {
         return Err(failed(
@@ -559,21 +602,25 @@ pub fn compare_lift(repo: &Repo, args: &[OsString]) -> Done {
         "--bin",
         "gbaa-play",
     ]))?;
-    let name = crate::Game::Emerald.name();
-    let out = PathBuf::from(format!("out/lift-{name}"));
-    let flags = [os("--name"), os(name)];
-    let mut inputs = lift_files(&repo.root, name, &flags);
-    inputs.extend(flags);
-    let lifted = crate::generated::lift(repo, &rom, &out, &inputs)?;
-    if lifted != 0 {
-        return Err(failed(lifted, format!("gbaa-lift exited {lifted}")));
+    Ok(rom)
+}
+
+/// Emerald's ROM lifted through the cache to OUT with FILES.
+fn emerald(repo: &Repo, rom: &Path, out: &str, mut files: Vec<OsString>) -> Done {
+    files.extend([os("--name"), os(crate::Game::Emerald.name())]);
+    match crate::generated::lift(repo, rom, Path::new(out), &files)? {
+        0 => Ok(()),
+        code => Err(failed(code, format!("gbaa-lift exited {code}"))),
     }
-    // It builds the lift with a host of its own, in a scope of its own.
+}
+
+/// The playthrough cases on BUILDS.
+fn compare(repo: &Repo, cap: &str, builds: &[OsString], args: &[OsString]) -> Done {
     run(repo
-        .capped("4G", repo.bin("gbaa-play"))
+        .capped(cap, repo.bin("gbaa-play"))
         .env("GBAA_DATA", &repo.data)
-        .args(["compare-lift", "--base"])
-        .arg(&out)
+        .arg("compare-lift")
+        .args(builds)
         .args(args))
 }
 
@@ -932,6 +979,18 @@ mod tests {
             found(&[os("--bars"), os("x.toml"), os("--forms"), os("x.txt")]),
             ["--holes", "holes/g.toml", "--protos", "mods/g/protos.toml"]
         );
+        let words = |all: &[&str]| all.iter().map(|w| os(w)).collect::<Vec<_>>();
+        let today = in_todays_form(&lift_files(&root, "g", &[]));
+        let rest = [
+            "--holes",
+            "holes/g.toml",
+            "--protos",
+            "mods/g/protos.toml",
+            "--bars",
+            "mods/g/bars.toml",
+        ];
+        assert_eq!(today, Some(words(&rest)));
+        assert_eq!(in_todays_form(&words(&rest)), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

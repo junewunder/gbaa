@@ -2,10 +2,9 @@
 //! has its address taken stays, as an object of its own.
 
 use crate::build::Joins;
-use crate::facts::Home;
 use crate::game::Game;
 use crate::simp::Rules;
-use crate::value::{Bin, Fun, Obj, Op, Term, To, V, W};
+use crate::value::{Bin, Fun, Home, Obj, Op, Term, To, V, W};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many words above its entry sp a function reads.
@@ -319,7 +318,7 @@ fn steps(f: &Fun) -> BTreeMap<i32, Steps> {
                 }
                 continue;
             }
-            op => op.uses(),
+            op => op.uses().to_vec(),
         };
         for o in uses.iter().filter_map(|&x| match f.ops[x] {
             Op::Sp(o) => Some(o),
@@ -473,6 +472,10 @@ fn objects(
     let used = |o: i32, end: i32, w: W| acc.iter().any(|a| (o..end).contains(&a.0) && a.1 >= w);
     let inside = astray(f, &starts, &used, &|o| sizes.contains_key(&o));
     starts.retain(|o| !inside.contains_key(o));
+    // What it saves is nobody's to have the address of: that is past the end
+    // of what lies below, where a copy ends, or an index goes back from.
+    let below = starts.iter().any(|&o| o < saved);
+    starts.retain(|o| !below || *o < saved || sizes.contains_key(o));
     for (i, &o) in starts.iter().enumerate() {
         if objs.last().is_some_and(|p: &Obj| o < p.off + p.size as i32) {
             continue;
@@ -793,10 +796,13 @@ fn objects(
             continue;
         };
         if f.ops[to] != Op::Entry(14) {
-            return Err(format!(
-                "leaves by a jump that isn't a return ({:?})",
-                f.ops[to]
-            ));
+            return Err(match f.table_of(to) {
+                Some(t) => format!(
+                    "jumps by the table at {t:#010x}, and its index is seen to have no limit: \
+                     what was checked may be another load of it"
+                ),
+                None => format!("leaves by a jump that isn't a return ({:?})", f.ops[to]),
+            });
         }
         for (i, r) in (4..12).enumerate() {
             if f.ops[regs[2 + i]] != Op::Entry(r) {
@@ -808,8 +814,66 @@ fn objects(
         }
         f.blocks[b].term = Term::Ret(regs[..f.sig.ret as usize].to_vec());
     }
+    nobodys(f);
     rules.run(f);
     Ok(())
+}
+
+/// What a variable has that not every way sets: in the code, what its caller
+/// had in the register.
+pub const NOT_SET: &str = "a variable not set on some way";
+
+/// Has r4-r11 as they came be nothing where only joins have them, each with
+/// what another way sets by itself: a variable that not every way sets. What
+/// else the register goes round a loop as is made of what it came as, which a
+/// caller gave.
+fn nobodys(f: &mut Fun) {
+    let live = f.live();
+    let mut read: BTreeSet<V> = BTreeSet::new();
+    for v in (0..f.ops.len()).filter(|&v| live[v]) {
+        match &f.ops[v] {
+            Op::Phi(a) => {
+                // All the joins it goes through, and what they are of.
+                let (mut joins, mut of) = (vec![v], BTreeSet::new());
+                let mut i = 0;
+                while let Some(&j) = joins.get(i) {
+                    i += 1;
+                    for x in f.ops[j].uses() {
+                        match f.ops[x] {
+                            Op::Phi(_) if joins.contains(&x) => {}
+                            Op::Phi(_) => joins.push(x),
+                            Op::Entry(_) => {}
+                            _ => _ = of.insert(x),
+                        }
+                    }
+                }
+                if of.iter().all(|&x| made_of(f, x, &joins)) {
+                    read.extend(a.iter().map(|x| x.1));
+                }
+            }
+            op => read.extend(op.uses()),
+        }
+    }
+    read.extend(f.live_blocks().flat_map(|b| f.blocks[b].term.uses()));
+    let gone = |v: V| matches!(f.ops[v], Op::Entry(4..=11)) && !read.contains(&v);
+    let gone: Vec<V> = (0..f.ops.len()).filter(|&v| gone(v)).collect();
+    for v in gone {
+        f.ops[v] = Op::Undef(NOT_SET);
+    }
+}
+
+/// Whether `x` is worked out from one of `all`.
+fn made_of(f: &Fun, x: V, all: &[V]) -> bool {
+    let (mut todo, mut seen) = (vec![x], BTreeSet::new());
+    while let Some(x) = todo.pop() {
+        if all.contains(&x) {
+            return true;
+        }
+        if seen.insert(x) {
+            todo.extend(f.ops[x].uses());
+        }
+    }
+    false
 }
 
 /// Has what adds an index to stack address `o` add it to local `n`, above it.
@@ -976,11 +1040,11 @@ pub fn missing(w: &Game, f: &Fun) -> Option<String> {
         match &f.ops[v] {
             // What its callee never looks at may be anything.
             Op::Call(To::Fn(k), args) => {
-                let reads = |i: usize| {
-                    let s = w.sigs.get(k).and_then(|s| s.params.get(i));
-                    s.is_none_or(|p| p.read())
-                };
-                for (i, &u) in args.iter().enumerate().filter(|a| reads(a.0)) {
+                for (i, &u) in args
+                    .iter()
+                    .enumerate()
+                    .filter(|a| crate::unset::looks(w, *k, a.0))
+                {
                     if let Op::Undef(w) = f.ops[u] {
                         return Some(format!("passes argument {i} that nothing defines: {w}"));
                     }

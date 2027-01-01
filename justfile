@@ -1,6 +1,9 @@
 # The machine's build lock: every compile takes one of its slots (scripts/build-lock: 3, GBAA_BUILD_SLOTS), at 6 jobs, so lanes take turns three at a time. Recipes take it around the compile only, so running a built binary never waits; never run `just` under it (a recipe taking it under callers that hold every slot deadlocks).
 lock := "env CARGO_BUILD_JOBS=6 " + justfile_directory() + "/scripts/build-lock"
 
+# rustup installs nothing by itself for a recipe (scripts/build-lock says why): a missing toolchain or target is an error that says so.
+export RUSTUP_AUTO_INSTALL := env("RUSTUP_AUTO_INSTALL", "0")
+
 # A memory cap for a heavy tool: `{{cap}} MemoryMax=8G <cmd>` runs it in a systemd scope of its own with that cap and no swap. gbaa-lift, gbaa-recompile, gbaa-holes, gbaa-lift-check and route-check (but its --args and --missing) refuse to run without one (crates/analysis/src/cap.rs; GBAA_UNCAPPED=1 skips that). Inside a job the factory starts (FACTORY_CAPPED_IN is set) it makes no scope, so the tool stays in the job's, under its cap and in its peak (a `systemd-run --scope` would leave it); off Linux there is no systemd. Either way `env MemoryMax=…` just runs the command.
 cap := if env("FACTORY_CAPPED_IN", "") != "" { "env" } else if os() != "linux" { "env" } else { "systemd-run --user --scope -q -p MemorySwapMax=0 -p" }
 
@@ -707,6 +710,13 @@ dis rom addr *args:
     @{{lock}} cargo build -q --release --manifest-path {{quote(justfile_directory() / "Cargo.toml")}} -p codegen --bin gbaa-dis
     @{{quote(justfile_directory() / "target/release/gbaa-dis")}} "$@"
 
+# The new lifter's tool on a game (`just read --help`): prints functions, checks them, checks facts. The factory's cache keeps what it makes, so from any work tree only what an edit changed is worked out again. Paths are from where it's run. A whole game is heavy the first time.
+[no-cd]
+[positional-arguments]
+read *args:
+    @{{lock}} cargo build -q --release --manifest-path {{quote(justfile_directory() / "Cargo.toml")}} -p lifter --bin gbaa-read
+    @{{quote(justfile_directory() / "target/release/gbaa-read")}} "$@"
+
 # Rewrites FILE with the smallest structured function of each shape (gbaa-recompile --snapshots); rerun after a printer change and commit the diff.
 snapshots rom=(roms / "Pokemon - Emerald Version.gba") file="mods/emerald/snapshots/emerald.rs":
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
@@ -935,16 +945,6 @@ lift rom out="" *flags:
     [ "$built" = 0 ] || exit "$built"
     [ "$lifted" = 0 ] || exit "$lifted"
     exit "$first"
-
-# The playthrough cases on NEW (Emerald's, from `just lift ROM NEW --name emerald --forms LIST`) beside today's lift BASE and the ROM, with all of RAM compared (gbaa-play compare-lift --replay; docs/mod-benchmark.md): a byte may differ only if it is from a local that nobody set, which a third build proves. Fails on any other. ARGS: cases, --jobs N. Goes with the bridge. Heavy: three builds of 5 min, then 5 min.
-[positional-arguments]
-replay new base="out/lift-emerald" *args:
-    #!/usr/bin/env bash
-    set -eu
-    new=$1 base=${2:-out/lift-emerald}
-    shift 2 || shift $#
-    {{lock}} cargo build -q --release -p play --bin gbaa-play
-    {{cap}} MemoryMax=16G target/release/gbaa-play compare-lift --base "$base" --replay "$new" "$@"
 
 # Runs what the new lifter prints for ROM, built by the compiler, beside the trees it was printed from (gbaa-read text; crates/lifter/src/text.rs): a line a function in OUT, `0xADDRESS same N`, `differs: why` or `unseen: why`; fails if one differs. NAMES: only those. Heavy: Kirby 2 min, Emerald 6, 5 GB.
 [positional-arguments]

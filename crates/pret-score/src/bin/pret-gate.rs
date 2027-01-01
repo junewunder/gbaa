@@ -27,7 +27,9 @@
 //! kind to another. `--accept KIND=REASON` lets that other kind rise, and
 //! the row records the change and the reason. Metroid is held out: never a
 //! failure, but a rise of more than N (default 100) is flagged in the row
-//! for the owner.
+//! for the owner. Each game's total is over its own kinds. Both sides are
+//! given the list of functions in the new lifter's form that `mods` has now:
+//! if it isn't the one on that repository's main, the message says so.
 //!
 //! Prints one tab-separated row and appends it to
 //! `$WF_STATE_DIR/kept/pret-score-gate.tsv` (task and attempt from
@@ -39,7 +41,7 @@
 //! or an error.
 
 use pret_score::gate::{self, HELD_OUT, METROID_FLAG, Need, ROW_HEADER, Row, TUNED};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -147,7 +149,7 @@ fn fingerprint(games_toml: &str, tree: &Path, a: &Args) -> Result<String, Stop> 
         if !game.holes.is_empty() && tree.join(&game.holes).is_file() {
             files.insert(tree.join(game.holes));
         }
-        files.extend(pret_score::forms(tree, &game.name).map(|f| tree.join(f)));
+        files.extend(pret_score::forms_files(tree, &game.name)?);
         files.insert(a.data.join(game.map));
         files.extend(pret_score::c_files(&a.data.join(game.decomp).join("src"))?);
     }
@@ -253,7 +255,10 @@ fn measure(tree: &Path, out: &Path, a: &Args) -> Result<String, Stop> {
     };
     let both = ["--bin", "pret-score", "--bin", "gbaa-lift"];
     build(&[&["-p", "pret-score", "-p", "codegen"], &both[..]].concat())?;
-    if pret_score::forms(tree, TUNED).is_some() {
+    if [TUNED, HELD_OUT]
+        .iter()
+        .any(|g| pret_score::forms(tree, g).is_some())
+    {
         build(&["-p", "lifter", "--bin", "gbaa-read"])?;
     }
     let score = tree.join("target/release/pret-score");
@@ -349,6 +354,65 @@ fn link_mods(here: &Path, tree: &Path) -> Result<(), String> {
     }
 }
 
+/// What is to be said of `game`'s list of functions in the new lifter's form
+/// and of the facts beside it: they are in `mods`, whose own merge-base with
+/// its origin/main is the base's.
+fn list(here: &Path, game: &str) -> Vec<String> {
+    let mods = here.join("mods");
+    let now = fs::read_to_string(mods.join(game).join("forms.txt")).ok();
+    let base = git(&mods, &["rev-parse", "--show-toplevel"])
+        // A folder that is no repository of its own is in this one.
+        .and_then(
+            |top| match fs::canonicalize(&mods).ok() == Some(top.into()) {
+                true => git(&mods, &["merge-base", "HEAD", "origin/main"]),
+                false => Err("mods is no repository".into()),
+            },
+        );
+    let said = base.and_then(|base| {
+        let at = format!("{game}/forms.txt");
+        let was = match git(&mods, &["ls-tree", "--name-only", &base, &at])?.is_empty() {
+            true => None,
+            false => Some(git(&mods, &["show", &format!("{base}:{at}")])?),
+        };
+        let list = gate::list_changed(game, was.as_deref(), now.as_deref().map(str::trim));
+        // Without a list nobody reads them.
+        let facts = match now {
+            Some(_) => gate::facts_changed(game, facts(&mods, &base, game)?),
+            None => None,
+        };
+        Ok(list.into_iter().chain(facts).collect())
+    });
+    said.unwrap_or_else(|why| {
+        let say = |_| {
+            format!("whether mods/{game}/forms.txt or the facts beside it changed isn't known ({why}): both sides were given these")
+        };
+        now.map(say).into_iter().collect()
+    })
+}
+
+/// How many of `game`'s facts files aren't as they are at `base`.
+fn facts(mods: &Path, base: &str, game: &str) -> Result<usize, String> {
+    let dir = format!("{game}/facts");
+    let is = |f: &str| f.ends_with(".toml");
+    let mut now = BTreeSet::new();
+    for f in fs::read_dir(mods.join(&dir)).into_iter().flatten() {
+        let f = f.map_err(|e| format!("{dir}: {e}"))?.file_name();
+        let at = format!("{dir}/{}", f.to_string_lossy());
+        if is(&at) {
+            now.insert((git(mods, &["hash-object", "--", &at])?, at));
+        }
+    }
+    // MODE blob HASH\tPATH
+    let was = git(mods, &["ls-tree", base, &format!("{dir}/")])?;
+    let was = was.lines().filter_map(|l| {
+        let (of, at) = l.split_once('\t')?;
+        is(at).then_some((of.rsplit(' ').next()?.to_string(), at.to_string()))
+    });
+    let changed = was.collect::<BTreeSet<_>>();
+    let changed = changed.symmetric_difference(&now);
+    Ok(changed.map(|(_, at)| at).collect::<BTreeSet<_>>().len())
+}
+
 fn now() -> String {
     Command::new("date")
         .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
@@ -431,15 +495,14 @@ fn run(a: &Args) -> Result<bool, Stop> {
             .ok_or(format!("HEAD summary has no game {game}"))?;
         println!("{}", gate::changes(game, before, after));
     }
-    let (eb, eh, kinds) = gate::totals(&b[TUNED].kinds, &h[TUNED].kinds, &a.kinds)?;
-    let (mb, mh, _) = gate::totals(&b[HELD_OUT].kinds, &h[HELD_OUT].kinds, &kinds)?;
+    let ((eb, eh, kinds), (mb, mh, _)) = gate::both(&b, &h, &a.kinds)?;
     let side = gate::side_effects(&b[TUNED].kinds, &h[TUNED].kinds, &a.kinds, &a.accept)?;
     let kinds = if a.kinds.is_empty() {
         String::from("all")
     } else {
         kinds.join("+")
     };
-    let v = gate::verdict(
+    let mut v = gate::verdict(
         a.need,
         (eb, eh),
         (mb, mh),
@@ -448,6 +511,9 @@ fn run(a: &Args) -> Result<bool, Stop> {
         &kinds,
         &side,
     );
+    for said in [TUNED, HELD_OUT].iter().flat_map(|g| list(&here, g)) {
+        v.message += &format!(". {said}");
+    }
     let task = std::env::var("WF_TASK").unwrap_or_default();
     let attempt = std::env::var("WF_ATTEMPT").unwrap_or_default();
     let commit = if dirty { format!("{head}-dirty") } else { head };
@@ -513,6 +579,69 @@ mod tests {
     }
 
     #[test]
+    fn a_list_is_held_against_the_one_on_mods_main() {
+        let here = std::env::temp_dir().join(format!("pret-gate-list-{}", std::process::id()));
+        let mods = here.join("mods");
+        fs::create_dir_all(mods.join("g")).unwrap();
+        assert!(list(&here, "g").is_empty());
+        let put = |text: &str| fs::write(mods.join("g/forms.txt"), text).unwrap();
+        put("0x08000000 A: new\n");
+        assert!(list(&here, "g")[0].contains("isn't known"));
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "a",
+            ],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ] {
+            git(&mods, args).unwrap();
+        }
+        assert!(list(&here, "g").is_empty());
+        put("0x08000000 A: new\n0x08000010 B: new\n");
+        assert!(list(&here, "g")[0].contains("CHANGED (1 "));
+        // The facts beside it: one more, which git needn't know, another
+        // than on main, and one that is gone. No other file is one.
+        put("0x08000000 A: new\n");
+        fs::create_dir_all(mods.join("g/facts")).unwrap();
+        let fact = |f: &str, text: &str| fs::write(mods.join("g/facts").join(f), text).unwrap();
+        fact("notes.md", "a");
+        assert!(list(&here, "g").is_empty());
+        fact("a.toml", "a");
+        fact("b.toml", "b");
+        let said = list(&here, "g");
+        assert!(said.len() == 1 && said[0].contains("2 files"), "{said:?}");
+        let commit = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "b",
+        ];
+        for args in [
+            &["add", "."][..],
+            &commit,
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ] {
+            git(&mods, args).unwrap();
+        }
+        assert!(list(&here, "g").is_empty());
+        fact("a.toml", "other");
+        assert!(list(&here, "g")[0].contains("1 file "));
+        fs::remove_file(mods.join("g/facts/b.toml")).unwrap();
+        assert!(list(&here, "g")[0].contains("2 files"));
+        fs::remove_dir_all(here).unwrap();
+    }
+
+    #[test]
     fn changes_outside_git_invalidate_a_summary() {
         let dir = std::env::temp_dir().join(format!("pret-gate-inputs-{}", std::process::id()));
         let args = Args {
@@ -536,6 +665,8 @@ decomp = "test"
         let inputs = [
             "roms/test.gba",
             "mods/test/holes.toml",
+            "mods/test/forms.txt",
+            "mods/test/facts/a.toml",
             "data/names/test.toml",
             "data/names/extra.toml",
             "data/test/src/example.c",

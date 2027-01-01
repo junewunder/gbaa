@@ -150,7 +150,7 @@ Metroid's totals are for review only. A runtime fix uses `hold` and a
 test that exposes the fault independently of the score.
 
 Those commands, with `gbaa lift` and `gbaa pret-score`, are the factory's
-own (`src/commands.rs`). Each but `compare-lift`, which has no recipe,
+own (`src/commands.rs`). Each but `compare-lift` and `replay`, which have no recipe,
 does what the justfile recipe of the same name does, and keeps what the
 recipe guaranteed:
 
@@ -212,7 +212,7 @@ reviewer is asked to.
 
 ## Reusing generated crates
 
-`gbaa lift`, `gbaa native-route`, `gbaa compare-lift`, `gbaa pret-gate` and
+`gbaa lift`, `gbaa native-route`, `gbaa compare-lift`, `gbaa replay`, `gbaa pret-gate` and
 `gbaa pret-score-ci` share a lift when their inputs match. The scorer asks the harness for
 each lift after building its own checkout's tools. Standalone `just`
 commands still run those tools directly. The gate also keeps its summaries
@@ -242,6 +242,10 @@ separately. Each pass hashes its actual inputs and
 the version of the analysis compiled into the generator. Discovery is
 shared with the play generator, the route checker and the new lifter
 (`gbaa-read`) when their roots match.
+`gbaa-read` keeps more there, from any work tree and run by hand too
+(`just read --help`): printed games, whole outputs, and verdicts function
+by function. Its helper is `--pages` (`harness/src/pages.rs`): a wf entry
+is a page of up to 1,000 of them.
 The private `--pass-cache` helper holds the wf claim while the caller
 computes a miss. A truncated result is discarded. A tool run by itself
 or without a working helper computes the pass locally.
@@ -320,7 +324,7 @@ the unit's checks, the lifts and `compare-lift`.
 
 A session june starts in the repo works in june's own checkout. Its `start_job`
 runs the heavy commands as jobs that wait for memory beside the lanes'
-(`operator_jobs` in `src/lib.rs`: both lifts, `compare-lift`, `check`, both routes,
+(`operator_jobs` in `src/lib.rs`: both lifts, `compare-lift`, `check`, both routes, `replay`,
 `pret-gate` with Emerald holding, `pret-score`), and `take` works a unit from
 that session in the unit's own work tree under `.wf/`, as a lane would, under
 the same gate and landing as a lane's; june's checkout keeps its branch and

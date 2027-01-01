@@ -66,7 +66,7 @@ fn read_all(code: &[u16], data: &[u32], facts: &str) -> Text {
 
 fn checked(g: &Game) -> Text {
     let k = AT | 1;
-    let said = all(g, &[k], Level::Tree, 40, &Mem::new(g.rom));
+    let said = all(g, &[k], Level::Tree, 40);
     let t = text(g, &lift(g, k).unwrap());
     // Called through a pointer, what it leaves in r0 could be a result. And a
     // field may be read whole, or twice, where it is none of a device.
@@ -290,7 +290,7 @@ fn a_shift_by_a_counter_is_before_its_step() {
     );
     let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
     assert_eq!(ks.len(), 2);
-    for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
+    for (k, said) in all(&g, &ks, Level::Tree, 40) {
         let t = text(&g, &lift(&g, k).unwrap()).text;
         assert!(matches!(said, Said::Agrees(_)), "{said:?}\n{t}");
         if let Some(shift) = t.find("shl(1u32, i)") {
@@ -542,7 +542,7 @@ fn a_load_stays_before_a_call() {
     );
     let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
     assert_eq!(ks.len(), 3);
-    for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
+    for (k, said) in all(&g, &ks, Level::Tree, 40) {
         let t = text(&g, &lift(&g, k).unwrap()).text;
         assert!(matches!(said, Said::Agrees(_)), "{said:?}\n{t}");
         // Made-up runs seldom change just these two bytes: by eye as well.
@@ -595,7 +595,7 @@ value.2.name = { is = "DYING", by = "person" }
 fn what_is_printed_compiles() {
     let g = game(WAYS, &[], WAYS_FACTS);
     let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
-    let said = all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom));
+    let said = all(&g, &ks, Level::Tree, 40);
     let agree = said
         .iter()
         .filter(|s| matches!(s.1, Said::Agrees(_) | Said::AgreesIf(_)));
@@ -703,7 +703,7 @@ fn a_crate_compiles() {
     let mut g = game(PARTS, &[], PARTS_FACTS);
     let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
     assert_eq!(ks.len(), 2);
-    for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
+    for (k, said) in all(&g, &ks, Level::Tree, 40) {
         // `put` stores all of what is said to be a byte.
         let agrees = matches!(said, Said::Agrees(_) | Said::AgreesIf(_));
         assert!(agrees, "{k:#x}: {said:?}");
@@ -713,6 +713,7 @@ fn a_crate_compiles() {
     std::fs::create_dir_all(&dir).unwrap();
     let rustc = |args: &[&str], from: &Path| {
         let out = Command::new("rustc")
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .args(["--edition=2024", "-L"])
             .arg(&dir)
             .arg("--out-dir")
@@ -756,7 +757,7 @@ fn a_crate_compiles() {
         ] {
             assert!(code.contains(has), "no {has:?} in\n{code}");
         }
-        c.write(&dir).unwrap();
+        crate::whole::write(&c.files, &dir).unwrap();
         let wrong = rustc(
             &[&["--crate-name=game", "--extern=guest"], &META[..]].concat(),
             &dir.join("src/lib.rs"),
@@ -911,7 +912,7 @@ fn a_loop_on_the_games_list_lets_time_pass() {
     let print = |g: &Game| text(g, &lift(g, AT | 1).unwrap()).text;
     let g = with(&[0x0800_00d6]);
     // Few runs: one that goes round to the end of its work is slow.
-    let said = all(&g, &[AT | 1], Level::Tree, 2, &Mem::new(g.rom));
+    let said = all(&g, &[AT | 1], Level::Tree, 2);
     assert!(matches!(said[0].1, Said::Agrees(_)), "{said:?}");
     let t = print(&g);
     assert!(t.contains("g.spin(0x80000d6)?;"), "{t}");
@@ -976,6 +977,7 @@ fn a_loop_that_nothing_in_it_ends_is_told() {
     // strh r1, [r0]; ldrh r2, [r0, #2]; gather it in r3, or add it up.
     let gathers = |op: u16| [0x2300, 0x8001, 0x8842, op, 0x2b00, 0xd0fa, 0x4770];
     assert_eq!(found(&gathers(0x4313), &[]), [AT + 2]); // orrs r3, r2
+    assert_eq!(found(&gathers(0x4053), &[]), [AT + 2]); // eors r3, r2
     assert_eq!(found(&gathers(0x189b), &[]), []); // adds r3, r3, r2
     // Two ways round, with a wait on one.
     let two = [
@@ -1106,7 +1108,7 @@ fn a_wait_for_a_register_has_an_end() {
         0x0000, //
     ];
     let g = game(&code, &[0x0400_0006], "");
-    let said = all(&g, &[AT | 1], Level::Tree, 40, &Mem::new(g.rom));
+    let said = all(&g, &[AT | 1], Level::Tree, 40);
     let fine = matches!(said[0].1, Said::Agrees(_) | Said::AgreesIf(_));
     assert!(fine, "{said:?}");
 }
@@ -2092,11 +2094,22 @@ fn what_differs_in_print_stays() {
         ("unseen: takes too long", true),
     ] {
         let mut told = crate::forms::Told::default();
-        told.read_text(&format!("0x080000d0 {said}\n")).unwrap();
+        let print = crate::forms::print_of(&g, AT | 1).unwrap();
+        told.read_text(&format!("0x080000d0 {print} {said}\n"))
+            .unwrap();
         let form = &crate::forms::forms(&g, &[AT | 1], 20, &told)[0];
         assert_eq!(form.stays.is_some(), stays, "{said}: {:?}", form.stays);
     }
-    assert!(crate::forms::Told::default().read_text("same 12").is_err());
+    for bad in ["same 12", "0x080000d0 same 12"] {
+        assert!(crate::forms::Told::default().read_text(bad).is_err());
+    }
+    // Said of the print it had before an edit.
+    let mut told = crate::forms::Told::default();
+    let old = crate::forms::print_of(&game(&[0x3002, 0x4770], &[], ""), AT | 1).unwrap();
+    told.read_text(&format!("0x080000d0 {old} same 12\n"))
+        .unwrap();
+    let edited = &crate::forms::forms(&g, &[AT | 1], 20, &told)[0];
+    assert_eq!(edited.stays.as_deref(), Some("nobody ran its text"));
     // A file that says nothing of it, and none.
     let mut told = crate::forms::Told::default();
     let none = &crate::forms::forms(&g, &[AT | 1], 20, &told)[0];
@@ -2179,22 +2192,28 @@ fn a_sum_is_compared_with_nothing() {
 /// A struct for one field of it where not all of it is in one memory.
 #[test]
 fn a_struct_past_the_end_of_a_memory_is_what_is_there() {
-    let (_, from) = (crate::bridge::THEIRS.split_once("/// Somewhere to read")).unwrap();
+    let (_, from) =
+        (crate::bridge::THEIRS.split_once("/// What was read where no memory")).unwrap();
     let (it, _) = from
         .split_once("#[unsafe(no_mangle)]\nfn gbaa_load(")
         .unwrap();
     let around = r#"
-use std::cell::UnsafeCell;
+use std::cell::RefCell;
+use std::collections::HashMap;
 mod runtime { pub mod gpio { pub const DATA: u32 = 0xC4; pub const CONTROL: u32 = 0xC8; } }
 static ROM: [u8; 0x200] = [7; 0x200];
 struct Game { bios_latch: u32 }
 struct New { host: *mut () }
-/// Each byte tells where it is.
+/// Each byte tells where it is, and from 0x06010000 each word.
 fn ld8(_: &mut Game, a: u32) -> u32 {
-    match a >> 24 { 0 => 0xEE, 3 => a & 0x7FFF, _ => a + 1 }
+    match a >> 24 {
+        0 => 0xEE,
+        3 => a & 0x7FFF,
+        6 if a >= 0x0601_0000 => a >> 2 >> (8 * (a & 3)),
+        _ => a + 1,
+    }
 }
 fn main() {
-    std::panic::set_hook(Box::new(|_| {}));
     let mut host = Game { bios_latch: 0x01020304 };
     let mut g = New { host: (&raw mut host).cast() };
     let bytes = |p: *const u8, n: usize| unsafe { std::slice::from_raw_parts(p, n) }.to_vec();
@@ -2207,6 +2226,7 @@ fn main() {
     assert_eq!(bytes(gbaa_far(&g, 0x0800_01FE, 4), 4), [0xFF, 0, 1, 2]);
     assert_eq!(bytes(gbaa_far(&g, 0x0800_00C6, 2), 2), [0xC7, 0xC8]);
     assert_eq!(bytes(gbaa_far(&g, 0x0300_7FFE, 4), 4), [0xFE, 0xFF, 0, 1]);
+    std::panic::set_hook(Box::new(|_| {}));
     let mut stops = |a: u32, n: usize, write: bool| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match write {
             true => drop(gbaa_far_mut(&mut g, a, n)),
@@ -2216,12 +2236,44 @@ fn main() {
     assert!(stops(0x0400_0000, 4, false) && stops(0x3FFC, 8, false));
     assert!(stops(0x0300_7FFE, 4, true) && stops(0x0800_00C4, 2, true));
     assert!(!stops(0x0800_0100, 8, true));
+    drop(std::panic::take_hook());
+    // Each read is asked for while those around it are held: as printed
+    // `g[p].list[g[q].i]` is.
+    let g = &g;
+    let at = |a: u32| &g[Ptr::<List<4>>(a, PhantomData)];
+    let big = |a: u32| &g[Ptr::<List<7744>>(a, PhantomData)];
+    let most = |a: u32| &g[Ptr::<List<0x4000>>(a, PhantomData)];
+    assert_eq!(at(0x0600_0040).0[at(0x0700_0000).0[1] as usize], 0x43);
+    assert_eq!(at(0x0600_0040).0[big(0x0500_0001).0[0] as usize], 0x43);
+    assert_eq!(at(0x0600_0040).0[big(0x0500_0000).0[most(0x0700_0000).0[0] as usize] as usize], 0x43);
+    let held = [at(0x0600_0010), at(0x0600_0020), at(0x0600_0030)];
+    (0..300).for_each(|i| assert_eq!(big(0x0600_0000 + i % 9).0[0] as u32, 1 + i % 9));
+    assert_eq!(held.map(|l| l.0[0]), [0x11, 0x21, 0x31]);
+    // They are kept once each, and for no longer than they can be held.
+    let kept = || APART.with_borrow(|a| a.0.len());
+    assert!((12..24).contains(&kept()), "{}", kept());
+    forget(&mut New { host: g.host });
+    assert_eq!(kept(), 0);
+    // Many words, each another: one more is found without a look at all
+    // those before it.
+    let start = std::time::Instant::now();
+    (0..0xC000).for_each(|i| drop(gbaa_far(g, 0x0601_0000 + 4 * i, 4)));
+    assert_eq!(kept(), 0xC000);
+    assert!(start.elapsed().as_millis() < 1000, "{:?}", start.elapsed());
+}
+use std::marker::PhantomData;
+struct Ptr<T>(u32, PhantomData<T>);
+struct List<const N: usize>([u8; N]);
+impl<T> std::ops::Index<Ptr<T>> for New {
+    type Output = T;
+    fn index(&self, p: Ptr<T>) -> &T { unsafe { &*gbaa_far(self, p.0, size_of::<T>()).cast() } }
 }
 "#;
     let dir = std::env::temp_dir().join(format!("gbaa-far-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("far.rs"), format!("// {it}{around}")).unwrap();
     let mut rustc = Command::new("rustc");
+    rustc.env("RUSTUP_AUTO_INSTALL", "0");
     rustc.args([
         "--edition=2024",
         "-Adropping_copy_types",
@@ -2282,7 +2334,7 @@ fn a_wider_field_is_read_where_it_is_sure_to_be_aligned() {
     let facts = ROWS.replace("s16 [4]", "u16");
     let whole = |code: &[u16]| {
         let g = game(code, &[], &facts);
-        let said = all(&g, &[AT | 1], Level::Tree, 24, &Mem::new(g.rom));
+        let said = all(&g, &[AT | 1], Level::Tree, 24);
         assert!(!matches!(said[0].1, Said::Differs(_)), "{said:?}");
         let t = text(&g, &lift(&g, AT | 1).unwrap()).text;
         assert_ne!(t.contains(".u8(4)"), t.contains(".f4 as u8"), "{t}");
@@ -2392,11 +2444,13 @@ field.1-2-1.type = { is = "u8", by = "person" }
     assert!(!t.contains("hidden("), "{t}");
 }
 
-/// A loop with two ways in and two round: what it keeps for its caller is
-/// still that after it.
+/// A loop with two ways in and two round keeps for its caller what it has.
+/// It is written from one of them: the other gets what is from there to the
+/// head once more, in front of it. That load is then no more often, or in
+/// another order, than in the code.
 #[test]
-fn a_loop_with_two_ways_round_keeps_what_it_has() {
-    let g = game(
+fn a_loop_with_two_ways_in_is_written_from_one() {
+    let t = read(
         &[
             0xb510, // push {r4, lr}
             0x2300, // movs r3, #0
@@ -2419,9 +2473,131 @@ fn a_loop_with_two_ways_round_keeps_what_it_has() {
         &[],
         "",
     );
-    // No print has a form for two ways in, yet.
-    crate::lift::values(&g, AT | 1).unwrap();
-    assert_eq!(lift(&g, AT | 1).err().unwrap(), "a loop with two ways in");
+    let want = "\
+pub fn f_080000d0(a0: u32, a1: u32, a2: u32, g: &mut Game) -> u32 {
+    let mut v1: i32; // 0x080000d8-join-r3
+    if a1 == 0 {
+        v1 = 0;
+        if a0.nth(v1, 1).u8(0).load(g) >= 5 {
+            return v1 as u32;
+        }
+    } else {
+        v1 = 0;
+    }
+    let mut v2: i32; // 0x080000ea-r0
+    loop {
+        v2 = v1 + 1;
+        if a2 as i32 <= v2 {
+            break;
+        }
+        if a0.nth(v1, 1).u8(1).load(g) == 0 {
+            v1 = v2;
+        } else {
+            v1 = v2;
+            if a0.nth(v1, 1).u8(0).load(g) >= 5 {
+                return v1 as u32;
+            }
+        }
+    }
+    v2 as u32
+}
+";
+    assert_eq!(t, want);
+}
+
+/// Facts are told apart by what their files say, and nothing else there.
+#[test]
+fn a_list_says_with_what_facts_it_was_made() {
+    use crate::forms::{NO_FACTS, facts_of};
+    let dir = std::env::temp_dir().join(format!("gbaa-facts-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let put = |n: &str, t: &str| std::fs::write(dir.join(n), t).unwrap();
+    let of = || facts_of(Some(&dir)).unwrap();
+    put("notes.md", "a");
+    assert_eq!((&*of(), &*facts_of(None).unwrap()), (NO_FACTS, NO_FACTS));
+    put("a.toml", "a");
+    let a = of();
+    put("notes.md", "b");
+    assert!(a == of() && a != NO_FACTS);
+    put("a.toml", "b");
+    assert_ne!(a, of());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A list is what was written or it is refused, and one that no longer passes
+/// is left out of it, by name.
+#[test]
+fn a_list_older_than_the_lifter_is_held_to_it() {
+    use crate::forms::{listed, still};
+    let list = "facts: 12ab\n0x08000100 A: new 0123456789abcdef\n\
+                0x08000110 B: new unrun (x, y)\n0x08000120 C: newer: no\n";
+    let new = [(0x0800_0100, "0123456789abcdef"), (0x0800_0110, "unrun")];
+    let new = new.map(|(k, p)| (k, p.to_string())).into();
+    assert_eq!(listed(list).unwrap(), ("12ab", new));
+    assert!(listed("0x08000100 A: new unrun\n").is_err());
+    for bad in [
+        "",
+        "0x08000120 C: calls one\n",
+        "0x08000100 A: new unrun\n0x0800",
+        "0x08000100 A: new unrun\nB: new unrun\n",
+        "0x08000100 A: new unrun\n0x08000110 B new unrun\n",
+        // Which print was run has to be said.
+        "0x08000100 A: new\n",
+        "0x08000100 A: new (x)\n",
+        "0x08000100 A: new 0123\n",
+    ] {
+        assert!(listed(&format!("facts: none\n{bad}")).is_err(), "{bad:?}");
+    }
+    // adds r0, #1; bx lr
+    let g = game(&[0x3001, 0x4770], &[], "");
+    let list = |ks: &[u32], print: &str| ks.iter().map(|&k| (k, print.to_string())).collect();
+    let of = |ks: &[u32]| still(&g, &list(ks, "unrun"), &Default::default());
+    assert_eq!(of(&[AT]), (vec![AT | 1], vec![]));
+    let gone = (AT + 0x100, "no function is there".to_string());
+    assert_eq!(of(&[AT, AT + 0x100]), (vec![AT | 1], vec![gone]));
+    // What is known by now and wasn't when the list was made.
+    let told = crate::forms::Told {
+        text: Some([(AT, (String::new(), "same 1".to_string()))].into()),
+        ..Default::default()
+    };
+    let (take, not) = still(&g, &list(&[AT], "unrun"), &told);
+    assert_eq!((take.len(), not.len()), (0, 1));
+    // The print that was run, and the one it had before an edit.
+    let print = |x: u16| crate::forms::print_of(&game(&[x, 0x4770], &[], ""), AT | 1).unwrap();
+    let of = |x: u16| still(&g, &list(&[AT], &print(x)), &Default::default());
+    assert_eq!(of(0x3001), (vec![AT | 1], vec![]));
+    let (take, not) = of(0x3002);
+    assert!(take.is_empty() && not[0].1.starts_with("its text was never run"));
+}
+
+/// Whom it lends a local to that isn't on the list stays in today's form, so
+/// it does too.
+#[test]
+fn what_lends_to_one_that_is_not_listed_stays() {
+    use crate::forms::{forms, listed, still};
+    // f: push {lr}; sub sp, #4; mov r0, sp; bl g; ldr r0, [sp];
+    // add sp, #4; pop {r1}; bx r1; g: movs r1, #7; str r1, [r0]; bx lr
+    let code = [
+        0xb500, 0xb081, 0x4668, 0xf000, 0xf805, 0x9800, 0xb001, 0xbc02, 0x4708, 0x46c0, 0x2107,
+        0x6001, 0x4770,
+    ];
+    let g = game(&code, &[], "");
+    let ks = vec![AT | 1, (AT + 20) | 1];
+    assert!(ks.iter().all(|k| g.blocks.contains_key(k)));
+    let line = |f: &crate::forms::Form| format!("{:#010x} A: {}\n", f.k & !1, crate::forms::how(f));
+    let all: Vec<String> = forms(&g, &ks, 20, &Default::default())
+        .iter()
+        .map(line)
+        .collect();
+    let of = |lines: &[String]| {
+        let list = format!("facts: none\n{}", lines.concat());
+        still(&g, &listed(&list).unwrap().1, &Default::default())
+    };
+    assert_eq!(of(&all), (ks.clone(), vec![]));
+    assert_eq!(of(&all[1..]).0, ks[1..]);
+    let (take, not) = of(&all[..1]);
+    assert!(take.is_empty(), "{take:?}");
+    assert_eq!(not[0].1, "calls one that borrows its caller's local");
 }
 
 /// What `scripts/lift` makes of their crate and ours is one that cargo builds
@@ -2435,7 +2611,7 @@ fn a_lift_with_our_crate_in_it_is_one_cargo_builds() {
         &[AT | 1],
         &repo.join("crates/guest"),
     );
-    ours.unwrap().write(&dir.join("ours")).unwrap();
+    crate::whole::write(&ours.unwrap().files, &dir.join("ours")).unwrap();
     let put = |at: &str, text: &str| {
         let at = dir.join(at);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -2453,7 +2629,9 @@ fn a_lift_with_our_crate_in_it_is_one_cargo_builds() {
     );
     put(
         "target/release/gbaa-lift",
-        &format!("{copy}cp -r \"$here\"/theirs/. \"$2\"\n"),
+        &format!(
+            "{copy}[ -z \"$DIE\" ] || exit 9\nmkdir -p \"$2\"; cp -r \"$here\"/theirs/. \"$2\"\n"
+        ),
     );
     std::fs::create_dir_all(dir.join("scripts")).unwrap();
     std::fs::copy(repo.join("scripts/lift"), dir.join("scripts/lift")).unwrap();
@@ -2464,10 +2642,231 @@ fn a_lift_with_our_crate_in_it_is_one_cargo_builds() {
         assert!(out.status.success(), "{cmd}: {said}");
     };
     run("chmod +x target/release/*; mkdir out; scripts/lift rom out --forms list");
-    for of in ["out", "out/game"] {
-        run(&format!(
-            "cargo metadata --offline --no-deps --format-version 1 --manifest-path {of}/Cargo.toml"
-        ));
-    }
+    let builds = || {
+        for of in ["out", "out/game"] {
+            run(&format!(
+                "cargo metadata --offline --no-deps --format-version 1 --manifest-path {of}/Cargo.toml"
+            ));
+        }
+    };
+    builds();
+    // Over itself, what is added is there once.
+    let main = || std::fs::read_to_string(dir.join("out/src/main.rs")).unwrap();
+    run("scripts/lift rom out --forms list");
+    builds();
+    assert_eq!(main().matches("mod bridge;").count(), 1);
+    // One that stops before it writes leaves nothing to build.
+    run("! DIE=1 scripts/lift rom out --forms list && ! test -e out/Cargo.toml");
+    // A list and replacements of one's own can't be had together.
+    run("! scripts/lift rom two --forms list --replace mine && ! test -e two");
+    // In today's form again, ours is gone; a folder that isn't ours is not.
+    run("scripts/lift rom out --forms list && rm out/src/bridge.rs && scripts/lift rom out");
+    run("! test -e out/game && mkdir out/game && scripts/lift rom out && test -e out/game");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_address_past_an_arrays_end_is_the_arrays() {
+    // Two words filled by a call, one of them read back from the end, which
+    // is where the function keeps its caller's r4.
+    let code = [
+        0xb510, // push {r4, lr}
+        0xb082, // sub sp, #8
+        0x2401, // movs r4, #1
+        0x4004, // ands r4, r0
+        0x3401, // adds r4, #1
+        0x4668, // mov r0, sp
+        0xf000, 0xf808, // bl 1f
+        0x00a0, // lsls r0, r4, #2
+        0xa902, // add r1, sp, #8
+        0x1a09, // subs r1, r1, r0
+        0x6808, // ldr r0, [r1]
+        0xb002, // add sp, #8
+        0xbc10, // pop {r4}
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x2107, // 1: movs r1, #7
+        0x6001, // str r1, [r0]
+        0x2109, // movs r1, #9
+        0x6041, // str r1, [r0, #4]
+        0x4770, // bx lr
+    ];
+    let t = read(&code, &[], "");
+    assert!(t.contains("Arr<u8, 8>> = g.local(0);"), "{t}");
+    assert!(t.contains("(buf.first().addr() + 8 - ("), "{t}");
+}
+
+/// A `bl` to inside its own function, which a jump too far for a `b` is,
+/// makes no function of where it goes: not where another such piece goes back
+/// from either, which seen alone calls it.
+#[test]
+fn a_far_jump_stays_in_its_function() {
+    let code = [
+        0xb510, // push {r4, lr}
+        0x2400, // movs r4, #0
+        0x1824, // 1: adds r4, r4, r0
+        0x3801, // subs r0, #1
+        0x2800, // cmp r0, #0
+        0xd001, // beq 2f
+        0xf000, 0xf804, // bl 3f
+        0x1c20, // 2: adds r0, r4, #0
+        0xbc10, // pop {r4}
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x3402, // 3: adds r4, #2
+        0xf7ff, 0xfff3, // bl 1b
+    ];
+    let g = game(&code, &[], "");
+    for at in [AT + 4, AT + 24] {
+        assert!(!g.blocks.contains_key(&(at | 1)), "{at:#x}");
+    }
+    let t = checked(&g).text;
+    assert!(t.contains("loop") || t.contains("while"), "{t}");
+}
+
+/// A table's index that is loaded again after its check has no limit that
+/// shows: the word may be another by then.
+#[test]
+fn an_index_loaded_again_is_told() {
+    let code = [
+        0x4a05, // ldr r2, =0x02000000
+        0x6811, // ldr r1, [r2]
+        0x2901, // cmp r1, #1
+        0xd805, // bhi 1f
+        0x6810, // ldr r0, [r2]
+        0x0080, // lsls r0, r0, #2
+        0x4903, // ldr r1, =the table
+        0x1840, // adds r0, r0, r1
+        0x6800, // ldr r0, [r0]
+        0x4687, // mov pc, r0
+        0x4770, // 1: bx lr
+        0x0000,
+    ];
+    let at = AT + 2 * code.len() as u32;
+    let data = [0x0200_0000, at + 8, AT + 20, AT + 20];
+    let g = game(&code, &data, "");
+    let why = lift(&g, AT | 1).err().unwrap();
+    let table = format!("jumps by the table at {:#010x}", at + 8);
+    assert!(why.starts_with(&table), "{why}");
+}
+
+/// A variable that not every way sets: the code goes on with what its caller
+/// had in r4, which is nobody's, and whatever comes of it is no fault.
+#[test]
+fn a_variable_not_set_on_some_way_is_told() {
+    // push {r4, lr}; cmp r0, #0; beq 1f; movs r4, #1; 1: `then`;
+    // pop {r4}; pop {r1}; bx r1
+    let code = |then: &[u16]| {
+        let all = [
+            &[0xb510, 0x2800, 0xd000, 0x2401],
+            then,
+            &[0xbc10, 0xbc02, 0x4708],
+        ];
+        all.concat()
+    };
+    // r1 = 0x02000000
+    let base = [0x2102, 0x0609];
+    // [r1] = r4
+    let kept = [&base[..], &[0x600c]].concat();
+    // [r1, #8] = [r1, r4 & 3] & 1, a byte: two words out of four do the same.
+    let found = [0x2203, 0x4014, 0x5d08, 0x2201, 0x4010, 0x7208];
+    let found = [&base[..], &found].concat();
+    // r0 = [r1]; [r1] = r4 where r0 isn't 0: another r0 than where r4 is set.
+    let other = [&base[..], &[0x6808, 0x2800, 0xd000, 0x600c]].concat();
+    for (then, out) in [(kept, true), (found, true), (other, true)] {
+        let g = game(&code(&then), &[], "");
+        let said = all(&g, &[AT | 1], Level::Tree, 40);
+        let Said::AgreesIf(v) = &said[0].1 else {
+            panic!("{said:?}");
+        };
+        assert_eq!(v.trusts, ["0x080000d8-join-r4 is set wherever it is used"]);
+        assert_eq!(v.not_set.is_some_and(|n| n > 0), out, "{v:?}");
+        let t = text(&g, &lift(&g, AT | 1).unwrap()).text;
+        assert!(t.contains("= uninit();"), "{t}");
+        let all = crate::forms::forms(&g, &[AT | 1], 40, &Default::default());
+        let stays = all[0].stays.as_deref();
+        assert_eq!(stays, Some("has a variable that not every way sets"));
+    }
+    // [r1] = r4 where r0 isn't 0, as where r4 is set: no way leads from where
+    // it isn't to there. And the same by r3, which is 1 there, and else 0.
+    let set = code(&[&base[..], &[0x2800, 0xd000, 0x600c]].concat());
+    let by_flag = [
+        0xb510, 0x2300, 0x2800, 0xd001, 0x2401, 0x2301, 0x2102, 0x0609, 0x2b00, 0xd000, 0x600c,
+        0xbc10, 0xbc02, 0x4708,
+    ];
+    for code in [&set[..], &by_flag] {
+        let g = game(code, &[], "");
+        let said = all(&g, &[AT | 1], Level::Tree, 40);
+        assert!(matches!(said[0].1, Said::Agrees(_)), "{said:?}");
+        let all = crate::forms::forms(&g, &[AT | 1], 40, &Default::default());
+        assert_eq!(all[0].stays, None);
+    }
+    // push {r4, lr}; 1: cmp r1, r0; bne 2f; r4 = r1; 2: r1 -= 1; cmp r1, #0;
+    // bne 1b; r0 = r4; pop {r4}; pop {r1}; bx r1: set in a loop, or not.
+    let sought = [
+        0xb510, 0x4281, 0xd100, 0x1c0c, 0x3901, 0x2900, 0xd1f9, 0x1c20, 0xbc10, 0xbc02, 0x4708,
+    ];
+    let g = game(&sought, &[], "");
+    let t = text(&g, &lift(&g, AT | 1).unwrap()).text;
+    assert!(t.contains("= uninit();"), "{t}");
+    // r0 = r4; bx lr. And push {r4, lr}; 1: stm r1!, {r0}; r4 -= 1;
+    // cmp r4, #0; bne 1b; pop {r4}; pop {r0}; bx r0. Who reads r4 on every
+    // way was given it, and so was who counts it down.
+    let count = [
+        0xb510, 0xc101, 0x3c01, 0x2c00, 0xd1fb, 0xbc10, 0xbc01, 0x4700,
+    ];
+    for code in [&[0x1c20, 0x4770][..], &count] {
+        let g = game(code, &[], "");
+        let why = lift(&g, AT | 1).err().unwrap();
+        assert_eq!(why, "reads r4 as it came");
+    }
+}
+
+/// The short way to tell an address in memory says what the long one does,
+/// of whatever an address can be made of.
+#[test]
+fn an_address_is_judged_the_same_in_few_steps() {
+    use crate::inputs::Rng;
+    use crate::value::{Bin, Op, Where};
+    let g = crate::lift::tests::settled("");
+    let empty = crate::lift::values(&g, 0x0800_000d).unwrap();
+    let mut seen = std::collections::BTreeMap::new();
+    for seed in 0..3000 {
+        let (mut r, mut f) = (Rng(seed), empty.clone());
+        f.ops = [
+            0,
+            1,
+            0x40,
+            0x0200_0000,
+            0x0400_0000,
+            0x0800_1000,
+            0x0d00_0000,
+        ]
+        .map(Op::Const)
+        .into();
+        f.ops.extend([Op::Sp(-8), Op::Param(0), Op::Undef("")]);
+        for _ in 0..12 {
+            let n = f.ops.len();
+            let [a, b, c] = [(); 3].map(|()| r.below(n));
+            f.add(match r.below(8) {
+                0..3 => Op::Bin(Bin::Add, a, b),
+                3 => Op::Bin(Bin::Sub, a, b),
+                4 => Op::Copy(a),
+                5 => Op::Sel(c, a, b),
+                6 => Op::Bin(Bin::And, a, b),
+                // Some round a loop.
+                _ => Op::Phi(vec![(0, a), (1, r.below(n + 1))]),
+            });
+        }
+        for v in 0..f.ops.len() {
+            let all = f.in_memory(v, &|_, _| Where::Unknown);
+            let few = f.by_itself(v, 8);
+            assert!(few.is_none_or(|w| w == all), "{seed}: {few:?}, not {all:?}");
+            *seen.entry((few.is_some(), all)).or_insert(0) += 1;
+        }
+    }
+    assert!(
+        seen.len() == 6 && seen.values().all(|&n| n > 100),
+        "{seen:?}"
+    );
 }

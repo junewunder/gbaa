@@ -6,6 +6,7 @@
 //! stores and calls are *effects*, in order in their block.
 
 use crate::mem::device;
+use smallvec::{SmallVec, smallvec};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -142,27 +143,47 @@ impl Op {
     pub fn is_effect(&self) -> bool {
         matches!(self, Op::Load(..) | Op::Store(..) | Op::Call(..))
     }
-    pub fn uses(&self) -> Vec<V> {
-        let mut o = self.clone();
-        o.uses_mut().into_iter().map(|v| *v).collect()
-    }
-    pub fn uses_mut(&mut self) -> Vec<&mut V> {
+    pub fn uses(&self) -> SmallVec<[V; 4]> {
         use Op::*;
         match self {
-            Const(_) | Param(_) | Entry(_) | Sp(_) | Undef(_) => vec![],
-            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Hi(a) => vec![a],
-            Bits { v, .. } => vec![v],
-            Bin(_, a, b) | Rel(_, a, b) | Store(_, a, b) => vec![a, b],
-            Sel(a, b, c) | Carry(a, b, c) | Over(a, b, c) => vec![a, b, c],
-            ShCarry { v, amt, cin, .. } => vec![v, amt, cin],
-            Call(to, args) => {
-                let mut r: Vec<&mut V> = args.iter_mut().collect();
-                if let To::Ptr(p) = to {
-                    r.push(p);
-                }
-                r
-            }
-            Phi(a) => a.iter_mut().map(|(_, v)| v).collect(),
+            Const(_) | Param(_) | Entry(_) | Sp(_) | Undef(_) => smallvec![],
+            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Hi(a) => smallvec![*a],
+            Bits { v, .. } => smallvec![*v],
+            Bin(_, a, b) | Rel(_, a, b) | Store(_, a, b) => smallvec![*a, *b],
+            Sel(a, b, c) | Carry(a, b, c) | Over(a, b, c) => smallvec![*a, *b, *c],
+            ShCarry { v, amt, cin, .. } => smallvec![*v, *amt, *cin],
+            Call(To::Ptr(p), args) => args.iter().chain([p]).copied().collect(),
+            Call(_, args) => args.iter().copied().collect(),
+            Phi(a) => a.iter().map(|a| a.1).collect(),
+        }
+    }
+    /// Whether `is` holds for any of them.
+    pub fn any_use(&self, is: impl Fn(V) -> bool) -> bool {
+        use Op::*;
+        match self {
+            Const(_) | Param(_) | Entry(_) | Sp(_) | Undef(_) => false,
+            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Hi(a) => is(*a),
+            Bits { v, .. } => is(*v),
+            Bin(_, a, b) | Rel(_, a, b) | Store(_, a, b) => is(*a) || is(*b),
+            Sel(a, b, c) | Carry(a, b, c) | Over(a, b, c) => is(*a) || is(*b) || is(*c),
+            ShCarry { v, amt, cin, .. } => is(*v) || is(*amt) || is(*cin),
+            Call(to, args) => matches!(to, To::Ptr(p) if is(*p)) || args.iter().any(|a| is(*a)),
+            Phi(a) => a.iter().any(|a| is(a.1)),
+        }
+    }
+    /// The same, in the same order, to be changed.
+    pub fn uses_mut(&mut self) -> SmallVec<[&mut V; 4]> {
+        use Op::*;
+        match self {
+            Const(_) | Param(_) | Entry(_) | Sp(_) | Undef(_) => smallvec![],
+            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Hi(a) => smallvec![a],
+            Bits { v, .. } => smallvec![v],
+            Bin(_, a, b) | Rel(_, a, b) | Store(_, a, b) => smallvec![a, b],
+            Sel(a, b, c) | Carry(a, b, c) | Over(a, b, c) => smallvec![a, b, c],
+            ShCarry { v, amt, cin, .. } => smallvec![v, amt, cin],
+            Call(To::Ptr(p), args) => args.iter_mut().chain([p]).collect(),
+            Call(_, args) => args.iter_mut().collect(),
+            Phi(a) => a.iter_mut().map(|a| &mut a.1).collect(),
         }
     }
 }
@@ -198,16 +219,21 @@ impl Term {
             _ => vec![],
         }
     }
-    pub fn uses_mut(&mut self) -> Vec<&mut V> {
+    pub fn uses_mut(&mut self) -> SmallVec<[&mut V; 4]> {
         match self {
-            Term::Br(v, ..) | Term::Switch(v, ..) => vec![v],
+            Term::Br(v, ..) | Term::Switch(v, ..) => smallvec![v],
             Term::Leave(v, r) => std::iter::once(v).chain(r.iter_mut()).collect(),
             Term::Ret(r) => r.iter_mut().collect(),
-            _ => vec![],
+            _ => smallvec![],
         }
     }
-    pub fn uses(&self) -> Vec<V> {
-        self.clone().uses_mut().into_iter().map(|v| *v).collect()
+    pub fn uses(&self) -> SmallVec<[V; 4]> {
+        match self {
+            Term::Br(v, ..) | Term::Switch(v, ..) => smallvec![*v],
+            Term::Leave(v, r) => std::iter::once(v).chain(r).copied().collect(),
+            Term::Ret(r) => r.iter().copied().collect(),
+            _ => smallvec![],
+        }
     }
 }
 
@@ -229,6 +255,18 @@ pub enum Where {
     Memory,
 }
 
+impl Where {
+    /// Of what is made from nothing else.
+    fn leaf(o: &Op) -> Where {
+        match o {
+            Op::Sp(_) => Where::Memory,
+            Op::Const(0) => Where::OrNone,
+            Op::Const(c) if matches!(c >> 24, 2 | 3 | 5..0xd) => Where::Memory,
+            _ => Where::Unknown,
+        }
+    }
+}
+
 /// A stack object that must stay addressable.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Obj {
@@ -236,6 +274,12 @@ pub struct Obj {
     pub size: u32,
     /// Its extent isn't known, only bounded by what else the frame holds.
     pub guess: bool,
+}
+
+impl Obj {
+    pub fn contains(&self, o: i32) -> bool {
+        (self.off..self.off + self.size as i32).contains(&o)
+    }
 }
 
 /// What a call passes and gives back.
@@ -280,6 +324,19 @@ pub enum Home {
     /// The stack word this far below the stack pointer the function was
     /// called with.
     Stack(u32),
+}
+
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "0x{:08x}-", self.at)?;
+        if self.join {
+            f.write_str("join-")?;
+        }
+        match self.home {
+            Home::Reg(r) => write!(f, "r{r}"),
+            Home::Stack(o) => write!(f, "s{o}"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Hash)]
@@ -388,28 +445,23 @@ impl Fun {
 
     /// Follow copies in every operand.
     pub fn resolve(&mut self) {
-        let n = self.ops.len();
-        let mut to: Vec<V> = (0..n).collect();
-        for (v, t) in to.iter_mut().enumerate() {
-            let mut x = v;
-            let mut left = n;
-            while let Op::Copy(y) = self.ops[x] {
-                x = y;
-                left -= 1;
-                if left == 0 {
-                    break;
+        let copy = |ops: &[Op], u: &V| matches!(ops[*u], Op::Copy(_));
+        // Few are, so look first: this is asked after every rule.
+        for v in 0..self.ops.len() {
+            if self.ops[v].any_use(|u| copy(&self.ops, &u)) {
+                let mut op = self.ops[v].clone();
+                for u in op.uses_mut() {
+                    *u = self.now(*u);
                 }
-            }
-            *t = x;
-        }
-        for op in &mut self.ops {
-            for u in op.uses_mut() {
-                *u = to[*u];
+                self.ops[v] = op;
             }
         }
-        for b in &mut self.blocks {
-            for u in b.term.uses_mut() {
-                *u = to[*u];
+        for b in 0..self.blocks.len() {
+            let mut of = self.blocks[b].term.uses();
+            if of.iter().any(|u| copy(&self.ops, u)) {
+                of.iter_mut().for_each(|u| *u = self.now(*u));
+                let all = self.blocks[b].term.uses_mut().into_iter();
+                all.zip(of).for_each(|(u, now)| *u = now);
             }
         }
     }
@@ -680,15 +732,21 @@ impl Fun {
         let Op::Load(_, a) = self.ops[e] else {
             return false;
         };
-        self.io_load(e) || self.in_memory(a, &|_| Where::Unknown) == Where::Unknown
+        let all = || self.in_memory(a, &|_, _| Where::Unknown);
+        self.io_load(e) || self.by_itself(a, 8).unwrap_or_else(all) == Where::Unknown
     }
 
     /// Whether `a` is surely an address in RAM or the cartridge; `too`: what
-    /// else is known to make one.
-    pub fn in_memory(&self, a: V, too: &dyn Fn(&Op) -> Where) -> Where {
+    /// else is known to be one, which is asked once of each value.
+    pub fn in_memory(&self, a: V, too: &dyn Fn(V, &Op) -> Where) -> Where {
         let (mut all, mut i) = (vec![a], 0);
+        let mut known: BTreeMap<V, Where> = BTreeMap::new();
         while let Some(&v) = all.get(i) {
             i += 1;
+            let is = known.entry(v).or_insert_with(|| too(v, &self.ops[v]));
+            if *is > Where::Unknown {
+                continue;
+            }
             let of = match &self.ops[v] {
                 Op::Bin(Bin::Add | Bin::Sub, ..) | Op::Copy(_) | Op::Sel(..) | Op::Phi(_) => {
                     self.ops[v].uses()
@@ -709,9 +767,7 @@ impl Fun {
                     p => p,
                 };
                 let now = match &self.ops[v] {
-                    Op::Sp(_) => Where::Memory,
-                    Op::Const(0) => Where::OrNone,
-                    Op::Const(c) if matches!(c >> 24, 2 | 3 | 5..0xd) => Where::Memory,
+                    _ if known[&v] > Where::Unknown => known[&v],
                     Op::Bin(Bin::Add, a, b) => by(*a, *b).max(by(*b, *a)),
                     Op::Bin(Bin::Sub, a, b) => by(*a, *b),
                     Op::Copy(a) => is[a],
@@ -720,7 +776,7 @@ impl Fun {
                         let all = from.iter().map(|x| is[&x.1]);
                         all.min().unwrap_or(Where::Unknown)
                     }
-                    o => too(o),
+                    o => Where::leaf(o),
                 };
                 again |= is.insert(v, now) != Some(now);
             }
@@ -728,6 +784,49 @@ impl Fun {
                 return is[&a];
             }
         }
+    }
+
+    /// What [`Fun::in_memory`] says of `a` where nothing else is known, if it
+    /// is made in few steps and by no loop: asked of every load after every
+    /// rule.
+    pub(crate) fn by_itself(&self, a: V, left: u8) -> Option<Where> {
+        let left = left.checked_sub(1)?;
+        let is = |v: V| self.by_itself(v, left);
+        let by = |p: V, n: V| {
+            Some(match is(p)? {
+                Where::OrNone if self.konst(n).is_none() => Where::Unknown,
+                p => p,
+            })
+        };
+        Some(match &self.ops[a] {
+            Op::Phi(_) => return None,
+            Op::Bin(Bin::Add, a, b) => by(*a, *b)?.max(by(*b, *a)?),
+            Op::Bin(Bin::Sub, a, b) => by(*a, *b)?,
+            Op::Copy(a) => is(*a)?,
+            Op::Sel(_, a, b) => is(*a)?.min(is(*b)?),
+            o => Where::leaf(o),
+        })
+    }
+
+    /// The table in the cartridge that the word `v` is loaded from by an
+    /// index.
+    pub fn table_of(&self, v: V) -> Option<u32> {
+        let Op::Load(W::W, a) = self.ops[v] else {
+            return None;
+        };
+        let Op::Bin(Bin::Add, a, b) = self.ops[a] else {
+            return None;
+        };
+        let at = self.konst(a).or_else(|| self.konst(b))?;
+        (at >> 25 == 4).then_some(at)
+    }
+
+    /// The object that stack address `o` is past the end of, where no other
+    /// lies above it.
+    pub fn past(&self, o: i32) -> Option<usize> {
+        let i = (0..self.objs.len()).max_by_key(|&i| self.objs[i].off)?;
+        let b = &self.objs[i];
+        (b.off + b.size as i32 <= o && o < 0).then_some(i)
     }
 
     /// A load of a device's register, or from so far of one.

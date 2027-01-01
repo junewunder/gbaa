@@ -183,7 +183,8 @@ impl Run {
                         kind::TIME,
                         format!("{t} s"),
                         format!(
-                            "still running after {t} s: a loop that reaches no frame, or a run too slow for the limit"
+                            "still running after {t} s{}: a loop that reaches no frame, or a run too slow for the limit",
+                            if s.at.is_empty() { "" } else { " " }.to_string() + &s.at
                         ),
                         s.functions,
                     )
@@ -490,6 +491,18 @@ mod tests {
         assert_eq!(r.summary(), "12 of 600 frames, time-limit 120 s");
         // The loop it was in.
         assert_eq!(r.pc, Some(0x0800_0300));
+        assert!(r.detail.starts_with("still running after 120 s: "));
+        let s = Stop {
+            at: "in Show".into(),
+            ..s
+        };
+        let ended = Ended {
+            code: Some(124),
+            signal: None,
+            stderr: s.line(),
+        };
+        let r = Run::of(600, &ended);
+        assert!(r.detail.starts_with("still running after 120 s in Show: "));
         // No stop line: every frame, a signal, an error.
         let end = |code, signal, stderr: &str| {
             Run::of(

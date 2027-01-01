@@ -168,7 +168,13 @@ pub fn crate_checks(crates: &[String]) -> Vec<RunCheck> {
     let mut clippy = locked(&["clippy", "-q", "--all-targets"], crates);
     clippy.extend(["--", "-D", "warnings"].map(String::from));
     vec![
-        check("fmt", &["cargo", "fmt", "--check"], 5, 2),
+        // Without the build lock, which keeps rustup from installing.
+        check(
+            "fmt",
+            &["env", "RUSTUP_AUTO_INSTALL=0", "cargo", "fmt", "--check"],
+            5,
+            2,
+        ),
         RunCheck {
             command: clippy,
             ..check("clippy", &[], 30, 8)
@@ -240,6 +246,18 @@ pub fn compare_lift_check() -> RunCheck {
         &["gbaa", "compare-lift"],
         Game::Emerald.route_minutes(),
         8,
+        Game::Emerald.gen_need_gib() + 3,
+    )
+}
+
+/// `gbaa replay`: the same cases on Emerald in the new lifter's form beside
+/// today's, all of RAM compared.
+pub fn replay_check() -> RunCheck {
+    heavy(
+        "replay",
+        &["gbaa", "replay"],
+        Game::Emerald.route_minutes(),
+        16,
         Game::Emerald.gen_need_gib() + 3,
     )
 }
@@ -341,7 +359,7 @@ pub fn pret_score_ci() -> RunCheck {
 /// The heavy commands a session june started may run as jobs, so they
 /// wait for the machine's memory and `heavy` slot beside the lanes' instead
 /// of taking it from them: the two lifts, the playthrough cases, the merge
-/// gate, both native routes, the pret-score gate on Emerald holding, and
+/// gate, both native routes, the replay, the pret-score gate on Emerald holding, and
 /// the pret-score measure.
 pub fn operator_jobs(roms: &Path) -> Vec<Run> {
     let mut jobs = session_jobs(roms);
@@ -355,6 +373,7 @@ pub fn operator_jobs(roms: &Path) -> Vec<Run> {
             gbaa_check(),
             route_check(Game::Metroid),
             route_check(Game::Emerald),
+            replay_check(),
             pret_gate_check(&hold),
             pret_score_ci(),
         ]
@@ -514,6 +533,7 @@ mod tests {
                 "check",
                 "metroid route",
                 "emerald route",
+                "replay",
                 "pret-gate",
                 "pret-score",
             ]

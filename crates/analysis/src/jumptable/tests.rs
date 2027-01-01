@@ -899,6 +899,7 @@ fn far_jump_entry_yields_to_its_function() {
         JumpRes::Unresolved
     );
     let rec = e.collect([f, entry]);
+    assert!(rec.parts.iter().eq(&[ROM_BASE + 0x09]));
     assert_eq!(
         resolved(&rec, 0x14).targets,
         thumb([0x30, 0x34, 0x38, 0x3c])

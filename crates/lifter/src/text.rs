@@ -25,9 +25,9 @@ use crate::mem::{Mem, REGIONS, device, real, stack};
 use crate::print::func_name;
 use crate::tree::Prog;
 use crate::value::W;
-use crate::view::World;
-use crate::views::{view, world};
-use crate::whole::{Crate, Face, of_word, whole, word};
+use crate::view::{Whole, World};
+use crate::views::{view, whole as whole_of};
+use crate::whole::{Crate, Face, of_word, whole, word, write};
 use rayon::prelude::*;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -179,7 +179,8 @@ fn entry(g: &Game, k: u32) -> String {
 /// Writes both crates in `dir`, for the functions `ks`.
 pub fn make(g: &mut Game, ks: &[u32], dir: &Path) -> Result<(), String> {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    heard(g, ks, &here.join("../guest"))?.write(&dir.join("game"))?;
+    let game = heard(g, ks, &here.join("../guest"))?;
+    write(&game.files, &dir.join("game"))?;
     let mut run = Crate::default();
     let toml = format!(
         "[package]\nname = \"run\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
@@ -194,7 +195,7 @@ pub fn make(g: &mut Game, ks: &[u32], dir: &Path) -> Result<(), String> {
     );
     run.files.insert("Cargo.toml".into(), toml);
     run.files.insert("src/main.rs".into(), RUN.into());
-    run.write(&dir.join("run"))
+    write(&run.files, &dir.join("run"))
 }
 
 /// What the program is given.
@@ -214,6 +215,7 @@ pub fn run(dir: &Path, mut cargo: Command, profile: &str, a: &Asked) -> Result<(
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let target = dir.join("target");
     let built = (cargo.args(["build", "-q", "--profile", profile]))
+        .env("RUSTUP_AUTO_INSTALL", "0")
         .arg("--manifest-path")
         .arg(dir.join("run/Cargo.toml"))
         .arg("--target-dir")
@@ -956,7 +958,7 @@ enum Said {
 }
 
 fn one<H: Host>(
-    (g, w): (&Game, &World),
+    (g, w): (&Game, &Whole),
     k: u32,
     f: F<H>,
     runs: usize,
@@ -1003,7 +1005,8 @@ fn one<H: Host>(
         Ok(r)
     };
     let v = view(g, l.values, Some(&l.tree));
-    check::check((w, &v), mem, runs.div_ceil(2), 1, &mut side);
+    let w = World::new(w, &g.devices.words);
+    check::check((&w, &v), mem, runs.div_ceil(2), 1, &mut side);
     mem.reset();
     match (wrong, same) {
         (Some(w), _) => Said::Differs(w),
@@ -1049,7 +1052,7 @@ pub fn main<H: Host>(all: &[&[(u32, F<H>)]]) -> Result<(), String> {
     crate::reach::hand(&mut g, &others);
     std::panic::set_hook(Box::new(|_| {}));
     crash::watch(&file);
-    let (w, base) = (world(&g), Mem::new(g.rom));
+    let (w, base) = (whole_of(&g), Mem::new(g.rom));
     let todo = fs.par_iter().filter(|f| !had.contains(&*name(f.0)));
     let failed = todo.map_init(
         || (base.clone(), Box::new([0; RAM])),

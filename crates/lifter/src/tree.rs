@@ -7,9 +7,10 @@ use crate::game::Game;
 use crate::order::{Asks, Moved, Order};
 pub use crate::prog::{Callee, Did, K, Place, Root, S, Step, Var, X};
 use crate::shape::either_first;
-use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W};
+use crate::value::{B, Bin, Fun, Obj, Op, Rel, Term, To, V, W, Where};
 pub use crate::word::T;
 use codegen::types::Ty;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug)]
@@ -42,6 +43,9 @@ pub struct Prog {
     /// What it does in another order than the code, or not as often, for all
     /// that is known.
     pub moved: Moved,
+    /// Its calls and loads that are written once more in front of their loop,
+    /// for who jumps into that past its head.
+    pub ahead: BTreeSet<V>,
 }
 
 /// An address in parts: what it starts from, a constant, and scaled values.
@@ -60,7 +64,7 @@ pub struct Maker<'a> {
     pub(crate) given: HashMap<V, &'a Type>,
     /// Those someone says nobody knows the type of.
     pub(crate) plain: BTreeSet<V>,
-    memo: std::cell::RefCell<HashMap<V, Option<Ty>>>,
+    memo: RefCell<HashMap<V, Option<Ty>>>,
     /// Values with a variable of their own.
     pub(crate) var: HashMap<V, Var>,
     pub vars: Vec<Local>,
@@ -75,11 +79,11 @@ pub struct Maker<'a> {
     /// What is needed of the values ([`Fun::live`]).
     pub(crate) live: std::cell::OnceCell<Vec<bool>>,
     /// A value the tree has no form for.
-    pub(crate) unsaid: std::cell::RefCell<Option<String>>,
+    pub(crate) unsaid: RefCell<Option<String>>,
     /// How many of each value's low bits anything looks at.
     pub(crate) need: Vec<u8>,
     /// The expressions made so far, by value and wanted type.
-    pub(crate) made: std::cell::RefCell<HashMap<(V, u8), X>>,
+    pub(crate) made: RefCell<HashMap<(V, u8), X>>,
 }
 
 pub(crate) const DEEP: u32 = 1 << 20;
@@ -290,8 +294,9 @@ impl<'a> Maker<'a> {
         let to_struct = |p: &V| matches!(self.points(*p), Some(Ty::Named(_)));
         match of.map(|t| t.0).find(to_struct) {
             Some(p) if self.w.devices.of_value(self.w, self.f, p).is_empty() => {
-                let mut by = BTreeSet::new();
-                let all = self.said(p, &mut by, &mut BTreeSet::new());
+                let (by, seen) = (RefCell::default(), RefCell::default());
+                let all = self.said(a, &by, &seen);
+                let by = by.into_inner();
                 // A guess at a type is none that nothing moves for, and nor
                 // is one nobody can be named for.
                 let sure = |s: &Spot| self.w.who(s) >= By::Decompilation;
@@ -304,81 +309,75 @@ impl<'a> Maker<'a> {
         }
     }
 
-    /// What says what `v` points at, added to `by`; false where it may be
-    /// what nobody says that of.
-    fn said(&self, v: V, by: &mut BTreeSet<Spot>, seen: &mut BTreeSet<V>) -> bool {
+    /// Whether `v` is an address in memory if all that is added to `by` is
+    /// right, which says what the pointers are to that it may be made from.
+    fn said(&self, v: V, by: &RefCell<BTreeSet<Spot>>, seen: &RefCell<BTreeSet<V>>) -> bool {
+        let named = |v: V, o: &Op| match self.w.memory.leaf(self.f, o) {
+            Where::Unknown if self.says(v, by, seen) => Where::Memory,
+            is => is,
+        };
+        self.f.in_memory(v, &named) > Where::Unknown
+    }
+
+    /// The same of an address that a pointer is loaded from: what is there is
+    /// one by what someone says the address is to, wherever that is.
+    fn said_of(&self, v: V, by: &RefCell<BTreeSet<Spot>>, seen: &RefCell<BTreeSet<V>>) -> bool {
+        let named = |v: V, _: &Op| match self.says(v, by, seen) {
+            true => Where::Memory,
+            false => Where::Unknown,
+        };
+        self.f.in_memory(v, &named) > Where::Unknown
+    }
+
+    /// Whether someone says that `v` is a pointer, other than by what it is
+    /// added from or is one of.
+    fn says(&self, v: V, by: &RefCell<BTreeSet<Spot>>, seen: &RefCell<BTreeSet<V>>) -> bool {
         let me = self.f.key & !1;
-        if !seen.insert(v) {
-            return true;
-        }
         if self.given.contains_key(&v) {
             let locals = self.w.facts.locals(me).map(|l| l.0);
             let known: BTreeSet<Origin> = locals.collect();
             let here = self.f.known().into_iter().filter(|(_, vs)| vs.contains(&v));
             let here = here.filter_map(|(o, _)| known.contains(&o).then_some(Spot::Local(me, o)));
-            let had = by.len();
-            by.extend(here);
-            if by.len() > had {
+            let here: Vec<Spot> = here.collect();
+            if !here.is_empty() && self.points(v).is_some() {
+                by.borrow_mut().extend(here);
                 return true;
             }
         }
         match &self.f.ops[v] {
-            // Nowhere, or an address that is seen to be no device's.
-            Op::Const(c) => return *c == 0 || (0x0200_0000..0x0400_0000).contains(c),
-            Op::Sp(_) => return true,
-            Op::Phi(_) | Op::Sel(..) => {
-                let ways = match &self.f.ops[v] {
-                    Op::Sel(_, a, b) => vec![*a, *b],
-                    op => op.uses(),
-                };
-                return ways.into_iter().all(|u| self.said(u, by, seen));
+            Op::Param(_) | Op::Call(..) | Op::Load(..) if self.points(v).is_none() => false,
+            Op::Param(n) => {
+                by.borrow_mut().insert(Spot::Param(me, *n));
+                true
             }
-            Op::Bin(Bin::Add, ..) => return self.said_base(v, by, seen),
-            _ if self.points(v).is_none() => return false,
-            Op::Param(n) => _ = by.insert(Spot::Param(me, *n)),
             Op::Call(To::Fn(k), args) => {
                 let case = |(i, &a): (usize, &V)| Some(Spot::Case(*k & !1, i, self.f.konst(a)?));
                 let mut cases = args.iter().enumerate().filter_map(case);
                 let case = cases.find(|s| self.w.ty(s.clone()).is_some());
-                by.insert(case.unwrap_or(Spot::Returns(*k & !1)));
+                by.borrow_mut()
+                    .insert(case.unwrap_or(Spot::Returns(*k & !1)));
+                true
             }
             Op::Load(W::W, a) => {
+                // Round a list it is what it was asked of already.
+                if !seen.borrow_mut().insert(v) {
+                    return true;
+                }
                 let Some(p) = self.place(*a, Some((W::W, None))) else {
                     return false;
                 };
-                by.extend(self.fields_on(&p));
-                match p.root {
-                    Root::Global(at) => _ = by.insert(Spot::Global(at)),
-                    Root::Local(i) => {
-                        by.insert(Spot::Stack(me, self.f.objs[i].off.unsigned_abs()));
-                    }
+                by.borrow_mut().extend(self.fields_on(&p));
+                let of = match p.root {
+                    Root::Global(at) => Spot::Global(at),
+                    Root::Local(i) => Spot::Stack(me, self.f.objs[i].off.unsigned_abs()),
                     // What it is loaded from is said by someone too.
-                    _ => return self.said_base(*a, by, seen),
-                }
+                    _ => return self.said_of(*a, by, seen),
+                };
+                by.borrow_mut().insert(of);
+                true
             }
-            _ => return false,
+            _ => false,
         }
-        true
-    }
-
-    /// The same of the pointer that the address `a` goes on from: what else
-    /// is added says how far.
-    fn said_base(&self, a: V, by: &mut BTreeSet<Spot>, seen: &mut BTreeSet<V>) -> bool {
-        let old = self.making.replace(Some(a));
-        let s = self.sum(a);
-        self.making.set(old);
-        let sum = matches!(self.f.ops[a], Op::Bin(Bin::Add, ..));
-        let whole = |t: &(V, u32)| t.1 == 1 && !(sum && t.0 == a);
-        let to = |v: &V| self.points(*v).is_some() || seen.contains(v);
-        let from: Vec<V> = s
-            .terms
-            .iter()
-            .filter(|t| whole(t))
-            .map(|t| t.0)
-            .filter(to)
-            .collect();
-        let fixed = s.sp.is_some() || (0x0200_0000..0x0400_0000).contains(&s.c);
-        (fixed || !from.is_empty()) && from.into_iter().all(|u| self.said(u, by, seen))
     }
 
     /// Whether the load `e` is of the cartridge, which stays as it is.
@@ -642,9 +641,9 @@ impl<'a> Maker<'a> {
         let s = self.sum(v);
         let types = &self.w.map.typed;
         if let Some(o) = s.sp {
-            let i = self.f.objs.iter().position(|b| {
-                (b.off..b.off + b.size as i32).contains(&(o + s.c as i32)) || b.off == o
-            })?;
+            let on = |b: &Obj| b.contains(o + s.c as i32) || b.off == o;
+            let i = self.f.objs.iter().position(on);
+            let i = i.or_else(|| self.f.past(o))?;
             let off = o as i64 + s.c - self.f.objs[i].off as i64;
             return self.path(Root::Local(i), &self.obj_ty[i], off, s.terms, want);
         }
@@ -1570,7 +1569,7 @@ impl Maker<'_> {
         fn from(f: &Fun, v: V, u: V, d: usize) -> bool {
             let own = |v: V| f.ops[v].is_effect() || matches!(f.ops[v], Op::Phi(_));
             let uses = if own(v) || d > 40 {
-                vec![]
+                Default::default()
             } else {
                 f.ops[v].uses()
             };
@@ -1823,6 +1822,10 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
         return Err(format!("no form for {u}"));
     }
     crate::shape::simplify(&mut g, &m.vars);
+    let ahead = crate::shape::one_way_in(&mut g);
+    if ahead.is_some() {
+        crate::shape::simplify(&mut g, &m.vars);
+    }
     crate::shape::untangle(&mut g, &m.vars)?;
     let body = crate::shape::nest(&g)?;
     let mut p = Prog {
@@ -1840,6 +1843,7 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
         ret: (f.sig.ret > 0).then(|| m.ret_t(f.key)),
         nparams: f.sig.params.len(),
         moved: Moved::default(),
+        ahead: ahead.unwrap_or_default(),
         vars: std::mem::take(&mut m.vars),
         body,
     };

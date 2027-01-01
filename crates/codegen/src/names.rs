@@ -135,7 +135,7 @@ pub struct Values {
 }
 
 /// Every map file, layered, and the identifier of each named key.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SourceMap {
     pub functions: BTreeMap<u32, Item>,
     pub data: BTreeMap<u32, Item>,
@@ -165,9 +165,6 @@ pub struct SourceMap {
     idents: BTreeMap<(Kind, u32), String>,
     /// Each identifier's key: the table's inverse.
     keys: BTreeMap<String, (Kind, u32)>,
-    /// The names an identifier of the map can't take as it is: Rust's
-    /// keywords, the prelude's exports and the printer's own.
-    reserved: BTreeSet<String>,
 }
 
 /// Rust's keywords, strict and reserved, and the weak ones that can't
@@ -315,16 +312,19 @@ pub fn prelude_exports() -> BTreeSet<String> {
 }
 
 /// The names a map's identifier can't take as given: the prelude's, the
-/// printer's and Rust's keywords.
-pub(crate) fn reserved() -> BTreeSet<String> {
-    let mut r: BTreeSet<String> = prelude_exports();
-    r.extend(KEYWORDS.iter().chain(PRINTER).map(|s| s.to_string()));
-    r.extend(
-        crate::io_regs::REGS
-            .iter()
-            .map(|r| crate::io_regs::ident(r.0)),
-    );
-    r
+/// printer's and Rust's keywords. Always the same, so read off once.
+pub(crate) fn reserved() -> &'static BTreeSet<String> {
+    static ALL: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
+        let mut r: BTreeSet<String> = prelude_exports();
+        r.extend(KEYWORDS.iter().chain(PRINTER).map(|s| s.to_string()));
+        r.extend(
+            crate::io_regs::REGS
+                .iter()
+                .map(|r| crate::io_regs::ident(r.0)),
+        );
+        r
+    });
+    &ALL
 }
 
 /// The printer's own numbered names: `r0`, `v12`, `f_0800_0124`'s
@@ -815,7 +815,6 @@ impl SourceMap {
         }
         self.idents = keys.iter().map(|(id, &kk)| (kk, id.clone())).collect();
         self.keys = keys;
-        self.reserved = reserved;
     }
 
     /// A DWARF local's name as a Rust local of the readable form:
@@ -832,7 +831,7 @@ impl SourceMap {
         // macro's pattern would match, but a `let` is hygienic.
         let taken = |s: &str| {
             ["n", "z", "c", "v"].contains(&s)
-                || self.reserved.contains(s) && !["i", "vs"].contains(&s)
+                || reserved().contains(s) && !["i", "vs"].contains(&s)
                 || printer_pattern(s)
                 || self.key_of(s).is_some()
                 || self.typed.value_named(s).is_some()
