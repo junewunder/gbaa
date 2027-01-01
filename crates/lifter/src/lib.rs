@@ -13,6 +13,9 @@
 //!    the loops and branches).
 //! 4. **The print** ([`print`]): the tree's text. It only prints.
 //!
+//! [`whole`] makes a Rust crate of a game's print, for the compiler to read
+//! ([`consts`] has the types its named numbers get).
+//!
 //! [`check`] runs a level on made-up [`inputs`] beside the ARM interpreter
 //! ([`arm`]);
 //! [`prove`] asks a solver about the small loop-free ones.
@@ -48,6 +51,7 @@ pub mod astray;
 pub mod book;
 pub mod build;
 pub mod check;
+pub mod consts;
 pub mod expr;
 pub mod facts;
 pub mod frame;
@@ -67,3 +71,4 @@ pub mod stuck;
 mod tests;
 pub mod tree;
 pub mod value;
+pub mod whole;

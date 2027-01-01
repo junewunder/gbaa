@@ -3,6 +3,7 @@
 //! gbaa-read print ROM [NAME..] [--facts DIR] [--values]
 //! gbaa-read near ROM NAME [--facts DIR] [--count N]
 //! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
+//! gbaa-read crate ROM [NAME..] --out DIR [--facts DIR]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
 //! ```
 //!
@@ -18,10 +19,16 @@
 //! first to ask after an edit waits (about 15 seconds). `stuck` lists the things whose type
 //! would clear most, each with what is read and written through it. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
-//! agrees if a fact its code doesn't show is right (and which), differs, had no run that could be compared, or wasn't converted. A name
-//! that stands for two things in one function's print is a fault too.
+//! agrees if a fact its code doesn't show is right (and which), differs, had
+//! no run that could be compared, or wasn't converted. A print that says
+//! something else than what was run is a fault too: a name that stands for
+//! two things in one function, a place that is elsewhere by its types.
 //! What the runs don't get to isn't checked: it counts the functions with
 //! such code, and `--unreached` lists where.
+//!
+//! `crate` writes functions (all, if none is named) as a Rust crate that
+//! says what they name (`whole.rs`), and lists what they call that isn't in
+//! it. It is the game's code: keep it in `out/`.
 //!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
@@ -40,7 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "gbaa-read facts|print|near|stuck|check ROM [NAME..] [--facts DIR]";
+const USAGE: &str = "gbaa-read facts|print|near|stuck|check|crate ROM [NAME..] [--facts DIR]";
 
 struct Args {
     words: Vec<String>,
@@ -53,6 +60,7 @@ struct Args {
     level: Level,
     runs: usize,
     unreached: bool,
+    out: Option<PathBuf>,
 }
 
 fn args() -> Result<Args, String> {
@@ -70,6 +78,7 @@ fn args() -> Result<Args, String> {
         level: Level::Tree,
         runs: 40,
         unreached: false,
+        out: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(w) = it.next() {
@@ -77,6 +86,7 @@ fn args() -> Result<Args, String> {
         let number = |s: String| s.parse().map_err(|_| format!("{s} is no number"));
         match w.as_str() {
             "--facts" => a.facts = Some(next()?.into()),
+            "--out" => a.out = Some(next()?.into()),
             "--names" => a.names = next()?.into(),
             "--values" => a.values = true,
             "--unreached" => a.unreached = true,
@@ -226,16 +236,17 @@ fn stuck(g: &Game, ks: &[u32], count: usize) {
     }
 }
 
-/// Names that stand for two things in one function's print: what was run is
-/// the tree, and its text would say something else.
-fn alike(g: &Game, ks: &[u32]) -> bool {
+/// Where a print says something else than the tree, which is what was run:
+/// a name that stands for two things, or a place that is elsewhere by the
+/// types declared.
+fn misprints(g: &Game, ks: &[u32]) -> bool {
     let of = |&k: &u32| {
-        let two = lift(g, k).map_or(Default::default(), |l| text(g, &l).alike);
+        let two = lift(g, k).map_or(Default::default(), |l| text(g, &l).faults);
         two.into_iter().map(move |t| (k, t))
     };
     let all: Vec<(u32, String)> = ks.par_iter().flat_map_iter(of).collect();
     for (k, t) in &all {
-        println!("{:#010x} {}: two of one name, {t}", k & !1, name(g, *k));
+        println!("{:#010x} {}: {t}", k & !1, name(g, *k));
     }
     all.is_empty()
 }
@@ -344,11 +355,34 @@ fn run() -> Result<bool, String> {
         ("check", _) => {
             let ks = every();
             // Both, whatever the first says.
-            let names = a.level == Level::Values || alike(&g, &ks);
+            let names = a.level == Level::Values || misprints(&g, &ks);
             check(&g, &ks, &a) && names
+        }
+        ("crate", _) => {
+            let to = a.out.as_ref().ok_or("crate: no --out DIR")?;
+            write(&g, &every(), to)?;
+            true
         }
         _ => return Err(USAGE.into()),
     })
+}
+
+fn write(g: &Game, ks: &[u32], to: &Path) -> Result<(), String> {
+    // The crate its words are in, beside this one.
+    let guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest");
+    let c = lifter::whole::whole(g, ks, &guest)?;
+    c.write(to)?;
+    for (n, why) in &c.missing {
+        println!("{n}: {why}");
+    }
+    println!(
+        "{} of {} functions in {}; they call {} that aren't",
+        c.functions,
+        ks.len(),
+        to.display(),
+        c.missing.len()
+    );
+    Ok(())
 }
 
 fn main() -> ExitCode {

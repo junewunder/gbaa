@@ -612,7 +612,7 @@ impl<'a> Maker<'a> {
             if let Some(t) = self.points(p) {
                 let mut terms = s.terms.clone();
                 terms.remove(i);
-                let root = Root::Ptr(Box::new(self.x(p)));
+                let root = Root::Ptr(Box::new(self.pointing(p, &t)));
                 let size = types.size(&t) as i64;
                 if size == 0 {
                     continue;

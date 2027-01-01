@@ -7,8 +7,11 @@ use crate::game::Game;
 use crate::lift::{lift, text};
 use crate::mem::Mem;
 use crate::print::Text;
-use crate::tree::unused;
+use crate::tree::{S, Step, unused};
+use crate::whole::whole;
 use codegen::names::sha1_hex;
+use std::path::Path;
+use std::process::Command;
 
 const AT: u32 = 0x0800_00d0;
 
@@ -312,7 +315,7 @@ fn no_two_things_print_alike() {
     ] {
         assert!(got.text.contains(word), "no {word:?} in\n{}", got.text);
     }
-    assert!(got.alike.is_empty(), "{:?}", got.alike);
+    assert!(got.faults.is_empty(), "{:?}", got.faults);
 }
 
 /// A global where ARM code starts has its own name, not the code's: an ARM
@@ -343,7 +346,7 @@ fn two_of_one_name_are_seen() {
     let mut g = game(NAMES, &[0x0300_0010], NAMES_FACTS);
     g.sigs.get_mut(&(AT | 1)).unwrap().name = "state".into();
     let got = text(&g, &lift(&g, AT | 1).unwrap());
-    assert_eq!(got.alike.len(), 1, "{:?}\n{}", got.alike, got.text);
+    assert_eq!(got.faults.len(), 1, "{:?}\n{}", got.faults, got.text);
 }
 
 /// A type the code can't hold isn't dropped in silence.
@@ -584,4 +587,154 @@ fn what_is_printed_compiles() {
     let t = t.join("\n");
     let have = include_str!("../../guest/tests/printed/mod.rs");
     assert!(have.ends_with(&format!("// ----\n\n{t}")), "it prints\n{t}");
+}
+
+/// A place whose types, as they are declared, put it elsewhere than the
+/// tree has it is told of: it may well compile.
+#[test]
+fn a_place_that_is_elsewhere_is_told() {
+    let facts = r#"
+[function.0x080000d0]
+param.0.type = { is = "struct Pair *", by = "person" }
+[struct.Pair]
+size = { is = 8, by = "person" }
+field.0.type = { is = "u32", by = "person" }
+field.4.type = { is = "u32", by = "person" }
+"#;
+    // ldr r1, [r0, #4]; str r1, [r0]; bx lr
+    let g = game(&[0x6841, 0x6001, 0x4770], &[], facts);
+    let mut l = lift(&g, AT | 1).unwrap();
+    assert!(text(&g, &l).faults.is_empty());
+    let mut moved = 0;
+    for s in &mut l.tree.body {
+        if let S::Store(p, _) = s {
+            p.steps = vec![Step::Field("f0".into(), 4)];
+            moved += 1;
+        }
+    }
+    assert_eq!(moved, 1);
+    let t = text(&g, &l);
+    assert_eq!(t.faults.len(), 1, "{:?}\n{}", t.faults, t.text);
+}
+
+/// Structs, a union, bitfields, named numbers of two types, a pointer read
+/// while it is written through, and a call to what isn't there.
+const PARTS: &[u16] = &[
+    0xb510, // push {r4, lr}
+    0x1c04, // adds r4, r0, #0
+    0x6821, // ldr r1, [r4]
+    0x0089, // lsls r1, #2
+    0x1909, // adds r1, r1, r4
+    0x6862, // ldr r2, [r4, #4]
+    0x608a, // str r2, [r1, #8]: who.list[who.now] = who.any.word
+    0x7d20, // ldrb r0, [r4, #20]
+    0x2107, // movs r1, #7
+    0x4008, // ands r0, r1
+    0x2802, // cmp r0, #2
+    0xd102, // bne plain
+    0x2003, // movs r0, #3
+    0x7560, // strb r0, [r4, #21]: who.state = BUSY
+    0xe001, // b end
+    0x2000, // plain: movs r0, #0
+    0x7560, // strb r0, [r4, #21]
+    0x1d20, // end: adds r0, r4, #4
+    0x2103, // movs r1, #3
+    0xf000, 0xf803, // bl g
+    0xbc10, // pop {r4}
+    0xbc01, // pop {r0}
+    0x4700, // bx r0
+    0x0000, // .
+    0x8802, // g: ldrh r2, [r0]
+    0x3201, // adds r2, #1
+    0x8002, // strh r2, [r0]
+    0x6041, // str r1, [r0, #4]
+    0x4770, // bx lr
+];
+const PARTS_FACTS: &str = r#"
+[function.0x080000d0]
+param.0.type = { is = "struct Who *", by = "person" }
+param.0.name = { is = "who", by = "person" }
+[function.0x08000100]
+name = { is = "put", by = "person" }
+param.0.type = { is = "union Any *", by = "person" }
+param.1.type = { is = "enum State", by = "person" }
+[struct.Who]
+size = { is = 24, by = "person" }
+field.0.type = { is = "u32", by = "person" }
+field.0.name = { is = "now", by = "person" }
+field.4.type = { is = "union Any", by = "person" }
+field.4.name = { is = "any", by = "person" }
+field.8.type = { is = "u32[3]", by = "person" }
+field.8.name = { is = "list", by = "person" }
+field.20-0-3.type = { is = "u8", by = "person" }
+field.20-0-3.name = { is = "way", by = "person" }
+field.21.type = { is = "enum State", by = "person" }
+field.21.name = { is = "state", by = "person" }
+[union.Any]
+member.word.type = { is = "u32", by = "person" }
+member.half.type = { is = "u16", by = "person" }
+[enum.State]
+type = { is = "u8", by = "person" }
+value.3.name = { is = "BUSY", by = "person" }
+"#;
+
+/// A whole game's crate is Rust to the compiler, with all of its functions
+/// and with only some.
+#[test]
+fn a_crate_compiles() {
+    let g = game(PARTS, &[], PARTS_FACTS);
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    assert_eq!(ks.len(), 2);
+    for (k, said) in all(&g, &ks, Level::Tree, 40, &Mem::new(g.rom)) {
+        // `put` stores all of what is said to be a byte.
+        let agrees = matches!(said, Said::Agrees(_) | Said::AgreesIf(_));
+        assert!(agrees, "{k:#x}: {said:?}");
+    }
+    let guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest");
+    let dir = std::env::temp_dir().join(format!("gbaa-crate-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rustc = |args: &[&str], from: &Path| {
+        let out = Command::new("rustc")
+            .args([
+                "--edition=2024",
+                "--crate-type=rlib",
+                "--emit=metadata",
+                "-L",
+            ])
+            .arg(&dir)
+            .arg("--out-dir")
+            .arg(&dir)
+            .args(args)
+            .arg(from)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    assert_eq!(
+        rustc(&["--crate-name=guest"], &guest.join("src/lib.rs")),
+        ""
+    );
+    for (ks, missing) in [(&ks[..], 0), (&ks[..1], 1)] {
+        let c = whole(&g, ks, &guest).unwrap();
+        assert_eq!((c.functions, c.missing.len()), (ks.len(), missing));
+        let code: String = (c.files.iter())
+            .filter(|f| f.0.starts_with("src/code/rom"))
+            .map(|f| f.1.as_str())
+            .collect();
+        for has in [
+            "{ who }.list[who.now] = *any.word;",
+            "who.way() != 2",
+            "who.state = BUSY;",
+            "put(any, BUSY)",
+        ] {
+            assert!(code.contains(has), "no {has:?} in\n{code}");
+        }
+        c.write(&dir).unwrap();
+        let wrong = rustc(
+            &["--crate-name=game", "--extern=guest"],
+            &dir.join("src/lib.rs"),
+        );
+        assert_eq!(wrong, "", "{code}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

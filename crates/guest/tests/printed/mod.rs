@@ -23,12 +23,14 @@ const D_02000128: Place<u32> = Place::at(0x0200_0128);
 const D_0200012c: Place<u32> = Place::at(0x0200_012c);
 const D_02000204: Place<u32> = Place::at(0x0200_0204);
 
-mod f_0800013e {
-    pub const AT: u32 = 0x0800_013f;
+mod functions {
+    pub mod f_0800013e {
+        pub const AT: u32 = 0x0800_013f;
+    }
 }
 fn call(f: u32, a: &[u32]) -> u32 {
     match f {
-        f_0800013e::AT => f_0800013e(a[0]),
+        functions::f_0800013e::AT => f_0800013e(a[0]),
         _ => panic!("no function at {f:#x}"),
     }
 }

@@ -2,11 +2,13 @@
 //! them. Everything the levels ask about another function, a global or a
 //! type, they ask here.
 
+use crate::consts::Consts;
 use crate::facts::{By, Facts, Said, Spot, Thing, Type, file::Doc, file::read_type};
 use crate::inputs::Rng;
 use crate::mem::Mem;
 use crate::proto::Proto;
 use crate::value::{Bin, Fun, Op, Par, Sig, To, V, W};
+use crate::whole;
 use analysis::discovery::Discovery;
 use codegen::func::{Ctx, Func, Plan, build_func, exits};
 use codegen::names::{Kind, SourceMap, files_for, sha1_hex};
@@ -42,6 +44,10 @@ pub struct Game {
     /// What is read with its sign at an offset of a struct where nobody has
     /// said what is there.
     pub signed: BTreeSet<(String, u32, W)>,
+    /// The types of numbers with names.
+    pub consts: Consts,
+    /// The structs and unions whose fields share bytes.
+    pub parts: BTreeSet<String>,
     /// What in the facts files couldn't be read.
     pub wrong: Vec<String>,
 }
@@ -127,6 +133,8 @@ impl Game {
             values: BTreeMap::new(),
             slots: BTreeMap::new(),
             signed: BTreeSet::new(),
+            consts: Consts::default(),
+            parts: BTreeSet::new(),
             wrong,
         };
         g.decompilation(&decomp);
@@ -140,6 +148,9 @@ impl Game {
         g.hand_back();
         g.stack_params();
         g.divides = g.dividers();
+        g.consts = Consts::of(&g);
+        let all = g.map.types.keys();
+        g.parts = all.filter(|n| whole::in_parts(&g, n)).cloned().collect();
         Ok(g)
     }
 

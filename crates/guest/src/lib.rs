@@ -12,6 +12,7 @@
 //! at(0x08001000)             an address in the ROM
 //! D_03001000                 something at a fixed address: a Place
 //! x.field.ptr()              the address of what `x.field` is
+//! p[i]                       the `T` `i` past the one at `p`
 //! table.first()              the address of a table's first element
 //! ```
 #![no_std]
@@ -76,6 +77,22 @@ impl<T> Deref for Ptr<T> {
         unsafe { &*(self.0 as usize as *const T) }
     }
 }
+/// `p[i]` is the `T` `i` further, as in C.
+impl<T, I: Int> Index<I> for Ptr<T> {
+    type Output = T;
+    fn index(&self, i: I) -> &T {
+        let p = self.add(i);
+        // SAFETY: as above.
+        unsafe { &*(p.0 as usize as *const T) }
+    }
+}
+impl<T, I: Int> IndexMut<I> for Ptr<T> {
+    fn index_mut(&mut self, i: I) -> &mut T {
+        let p = self.add(i);
+        // SAFETY: as above; the game has one thread.
+        unsafe { &mut *(p.0 as usize as *mut T) }
+    }
+}
 impl<T> DerefMut for Ptr<T> {
     fn deref_mut(&mut self) -> &mut T {
         // SAFETY: as above; the game has one thread.
@@ -103,27 +120,90 @@ impl<T> DerefMut for Place<T> {
     }
 }
 
+/// What of a struct or union is `OFF` bytes from its start, where others
+/// are too: it takes no room, and goes before what does.
+#[repr(transparent)]
+pub struct Part<T, const OFF: usize>(PhantomData<*const T>);
+
+impl<T, const OFF: usize> Clone for Part<T, OFF> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T, const OFF: usize> Copy for Part<T, OFF> {}
+impl<T, const OFF: usize> Part<T, OFF> {
+    pub fn ptr(&self) -> Ptr<T> {
+        Addr::ptr(self).cast::<u8>().add(OFF as u32).cast()
+    }
+}
+impl<T, const OFF: usize> Deref for Part<T, OFF> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        let a = self as *const Self as usize + OFF;
+        // SAFETY: what holds it has a `T` there.
+        unsafe { &*(a as *const T) }
+    }
+}
+impl<T, const OFF: usize> DerefMut for Part<T, OFF> {
+    fn deref_mut(&mut self) -> &mut T {
+        let a = self as *mut Self as usize + OFF;
+        // SAFETY: as above.
+        unsafe { &mut *(a as *mut T) }
+    }
+}
+
+/// What a bitfield is set to, of which it keeps its low bits.
+pub trait Bits {
+    fn bits(self) -> u32;
+}
+impl<T: Int> Bits for T {
+    fn bits(self) -> u32 {
+        self.word()
+    }
+}
+impl Bits for bool {
+    fn bits(self) -> u32 {
+        self as u32
+    }
+}
+/// The `n` bits of `unit` from bit `lo`.
+pub fn bits(unit: impl Int, lo: u32, n: u32) -> u32 {
+    unit.word() << (32 - lo - n) >> (32 - n)
+}
+/// `unit` with those set to `to`.
+pub fn with_bits(unit: impl Int, lo: u32, n: u32, to: impl Bits) -> u32 {
+    let mask = !0 >> (32 - n) << lo;
+    unit.word() & !mask | to.bits() << lo & mask
+}
+
 impl<T, const N: usize> Arr<T, N> {
-    pub fn first(&mut self) -> Ptr<T> {
+    pub fn first(&self) -> Ptr<T> {
         self.ptr().cast()
     }
 }
 impl<T, const N: usize, I: Int> Index<I> for Arr<T, N> {
     type Output = T;
     fn index(&self, i: I) -> &T {
-        &self.0[i.word() as usize]
+        // SAFETY: C's tables say how long they are only now and then, and
+        // its code goes past the end of those that do.
+        unsafe { &*element(self.0.as_ptr(), i) }
     }
 }
 impl<T, const N: usize, I: Int> IndexMut<I> for Arr<T, N> {
     fn index_mut(&mut self, i: I) -> &mut T {
-        &mut self.0[i.word() as usize]
+        // SAFETY: as above.
+        unsafe { &mut *element(self.0.as_ptr(), i).cast_mut() }
     }
+}
+
+fn element<T>(first: *const T, i: impl Int) -> *const T {
+    first.wrapping_offset(i.word() as i32 as isize)
 }
 
 /// The address of a field, an element or a local.
 pub trait Addr: Sized {
-    fn ptr(&mut self) -> Ptr<Self> {
-        let a = self as *mut Self as usize;
+    fn ptr(&self) -> Ptr<Self> {
+        let a = self as *const Self as usize;
         Ptr::at(u32::try_from(a).expect("an address below 4 GB"))
     }
 }
@@ -215,11 +295,12 @@ pub fn mul_hi<T: MulHi>(a: T, b: T) -> T {
     a.mul_hi(b)
 }
 
-/// A function's address: each function has a module of its name that says it.
+/// A function's address. The caller has a `functions`, with a module of each
+/// function's name that says it.
 #[macro_export]
 macro_rules! func {
     ($f:ident) => {
-        $f::AT
+        functions::$f::AT
     };
 }
 /// A call through an address. The caller has a `call(address, &[u32]) -> u32`.

@@ -1,7 +1,7 @@
 //! Printed functions are Rust that runs.
 #![cfg(target_os = "linux")]
 
-use guest::{Arr, At, Ptr, at, mul_hi, uninit};
+use guest::{Arr, At, Part, Ptr, at, bits, mul_hi, uninit, with_bits};
 use printed::{Actor, D_02000100, DYING};
 
 #[allow(unused, const_item_mutation, non_upper_case_globals, clippy::all)]
@@ -19,6 +19,32 @@ fn words() {
     assert!(p.cast::<u8>().add(4i8) > Ptr::at(0x103));
     let t = Arr([1u8, 2, 3]);
     assert_eq!((t[2], t[0u8], uninit::<u16>()), (3, 1, 0));
+}
+
+/// Fields over one another, and bits of a unit.
+#[test]
+fn shared_bytes() {
+    #[repr(C)]
+    struct Any {
+        half: Part<u16, 2>,
+        bytes: Part<Arr<u8, 4>, 0>,
+        all: [u32; 2],
+    }
+    let mut x = Any {
+        half: unsafe { std::mem::zeroed() },
+        bytes: unsafe { std::mem::zeroed() },
+        all: [0x1122_3344, 5],
+    };
+    assert_eq!((size_of::<Any>(), *x.half, x.bytes[0]), (8, 0x1122, 0x44));
+    *x.half = 0xaabb;
+    x.bytes[1] = 7;
+    assert_eq!(x.all, [0xaabb_0744, 5]);
+    assert_eq!((bits(0xabcdu16, 4, 8), bits(!0u32, 0, 32)), (0xbc, !0));
+    assert_eq!(with_bits(0xffffu16, 4, 3, 0x1au32), 0xffaf);
+    assert_eq!(with_bits(0u8, 7, 1, true), 0x80);
+    // Past the end of a table, as C's code goes.
+    let t = [Arr([1u16, 2]), Arr([3, 4])];
+    assert_eq!((t[0][3u8], t[1][-1]), (4, 2));
 }
 
 /// Runs `f` as the game would be: the ROM and its work RAM at their own
