@@ -13,7 +13,7 @@ mod printed;
 /// A console with one device: a word at 0x04000000 that counts its loads.
 mod console {
     use super::printed::{f_0800013e, functions};
-    use guest::RAM;
+    use guest::{RAM, Ram};
     use std::cell::Cell;
 
     #[derive(Debug)]
@@ -42,11 +42,11 @@ mod console {
         fn rom() -> &'static [u8] {
             &ROM.0
         }
-        fn ram(&self) -> &[u8; RAM] {
+        fn ram(&self) -> &Ram {
             // SAFETY: as many bytes.
             unsafe { &*self.ram.as_ptr().cast() }
         }
-        fn ram_mut(&mut self) -> &mut [u8; RAM] {
+        fn ram_mut(&mut self) -> &mut Ram {
             // SAFETY: as above.
             unsafe { &mut *self.ram.as_mut_ptr().cast() }
         }
@@ -61,8 +61,10 @@ mod console {
                 self.device += 1;
                 return self.device;
             }
-            let at = (a - 0x0800_0000) as usize;
-            (0..n as usize).fold(0, |x, i| x | (ROM.0[at + i] as u32) << (8 * i))
+            // As the CPU has it: off a multiple of 4, a word comes turned.
+            let at = ((a & !(n - 1)) - 0x0800_0000) as usize;
+            let x = (0..n as usize).fold(0, |x, i| x | (ROM.0[at + i] as u32) << (8 * i));
+            x.rotate_right(8 * (a & (n - 1)))
         }
         fn store(&mut self, a: u32, _: u32, x: u32) {
             assert_eq!(a, 0x0400_0000);
@@ -165,6 +167,16 @@ fn addresses() {
     let device = Ptr::<u16>::at(0x0400_0000);
     device.store(7, &mut g);
     assert_eq!((device.load(&mut g), device.load(&mut g)), (8, 9));
+}
+
+/// Four bytes are where they are, a word off a multiple of 4 is as the CPU
+/// has it.
+#[test]
+fn bytes_are_no_word() {
+    let mut g = console::new();
+    let at = Ptr::<Arr<u8, 4>>::at(0x0800_01b3);
+    assert_eq!(at.load(&mut g), Arr([0, 0, 0, 20]));
+    assert_eq!(at.cast::<u32>().load(&mut g), 10 << 24);
 }
 
 /// Fields over one another, and bits of a unit.

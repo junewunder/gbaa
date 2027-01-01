@@ -28,10 +28,8 @@ pub use guest_macros::stack;
 pub trait Console: Sized {
     /// The cartridge, from a multiple of 4.
     fn rom() -> &'static [u8];
-    /// Work RAM: the 256 KB at 0x02000000, then the 32 KB at 0x03000000,
-    /// from a multiple of 4.
-    fn ram(&self) -> &[u8; RAM];
-    fn ram_mut(&mut self) -> &mut [u8; RAM];
+    fn ram(&self) -> &Ram;
+    fn ram_mut(&mut self) -> &mut Ram;
     /// What is at `a`, outside work RAM, to read `n` bytes of: a program
     /// reads a struct in the cartridge, or through a null pointer.
     fn far(&self, a: u32, n: usize) -> *const u8;
@@ -60,6 +58,10 @@ pub trait Console: Sized {
 }
 const EWRAM: usize = 0x4_0000;
 pub const RAM: usize = EWRAM + 0x8000;
+
+/// Work RAM: the 256 KB at 0x02000000, then the 32 KB at 0x03000000.
+#[repr(C, align(4))]
+pub struct Ram(pub [u8; RAM]);
 
 /// Where `a` is in [`Console::ram`], if all of a `T` can be there.
 fn in_ram<T>(a: u32) -> Option<usize> {
@@ -140,11 +142,12 @@ impl<T: Copy> Ptr<T> {
     pub fn load(self, g: &mut impl Console) -> T {
         if let Some(o) = in_ram::<T>(self.0) {
             // SAFETY: `in_ram`, and any bytes are a printed type's.
-            return unsafe { *g.ram().as_ptr().add(o).cast::<T>() };
+            return unsafe { *g.ram().0.as_ptr().add(o).cast::<T>() };
         }
         const { assert!(cfg!(target_endian = "little")) };
         match size_of::<T>() {
-            n @ (1 | 2 | 4) => {
+            // Anything else than a number is its bytes.
+            n @ (1 | 2 | 4) if n == align_of::<T>() || self.0.is_multiple_of(n as u32) => {
                 let x = g.load(self.0, n as u32);
                 // SAFETY: as above, of its low bytes.
                 unsafe { *(&raw const x).cast::<T>() }
@@ -156,14 +159,19 @@ impl<T: Copy> Ptr<T> {
     pub fn store(self, x: T, g: &mut impl Console) {
         if let Some(o) = in_ram::<T>(self.0) {
             // SAFETY: as in `load`.
-            unsafe { *g.ram_mut().as_mut_ptr().add(o).cast::<T>() = x };
+            unsafe { *g.ram_mut().0.as_mut_ptr().add(o).cast::<T>() = x };
             return;
         }
         const { assert!(size_of::<T>() <= 4) };
         let mut w = 0u32;
         // SAFETY: as in `load`.
         unsafe { *(&raw mut w).cast::<T>() = x };
-        g.store(self.0, size_of::<T>() as u32, w);
+        let n = size_of::<T>();
+        if n != align_of::<T>() && !self.0.is_multiple_of(n as u32) {
+            // SAFETY: as in `load`.
+            return unsafe { g.far_mut(self.0, n).cast::<T>().write_unaligned(x) };
+        }
+        g.store(self.0, n as u32, w);
     }
 }
 
@@ -172,7 +180,7 @@ impl<T: Copy> Ptr<T> {
 pub fn index<T, G: Console>(g: &G, p: Ptr<T>) -> *const T {
     match in_ram::<T>(p.0) {
         // SAFETY: `in_ram`.
-        Some(o) => unsafe { g.ram().as_ptr().add(o).cast() },
+        Some(o) => unsafe { g.ram().0.as_ptr().add(o).cast() },
         None => g.far(p.0, size_of::<T>()).cast(),
     }
 }
@@ -180,7 +188,7 @@ pub fn index<T, G: Console>(g: &G, p: Ptr<T>) -> *const T {
 pub fn index_mut<T, G: Console>(g: &mut G, p: Ptr<T>) -> *mut T {
     match in_ram::<T>(p.0) {
         // SAFETY: `in_ram`.
-        Some(o) => unsafe { g.ram_mut().as_mut_ptr().add(o).cast() },
+        Some(o) => unsafe { g.ram_mut().0.as_mut_ptr().add(o).cast() },
         None => g.far_mut(p.0, size_of::<T>()).cast(),
     }
 }

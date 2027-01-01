@@ -52,6 +52,7 @@
 
 use codegen::names::{files_for, sha1_hex};
 use lifter::check::{Level, Said, all};
+use lifter::forms::Form;
 use lifter::game::Game;
 use lifter::lift::{lift, text, values};
 use lifter::{
@@ -338,17 +339,29 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
 
 fn forms(g: &Game, ks: &[u32], runs: usize, to: &Path) -> Result<(), String> {
     let all = lifter::forms::forms(g, ks, runs);
-    let line = |(k, why): &(u32, Option<String>)| {
-        let why = why.as_deref().unwrap_or("new");
-        format!("{:#010x} {}: {why}\n", k & !1, name(g, *k))
+    let line = |f: &Form| {
+        let how = match &f.stays {
+            Some(why) => why.clone(),
+            None if f.unseen.is_empty() => "new".into(),
+            None => format!("new ({})", f.unseen.join(", ")),
+        };
+        format!("{:#010x} {}: {how}\n", f.k & !1, name(g, f.k))
     };
     let text: String = all.iter().map(line).collect();
     std::fs::write(to, text).map_err(|e| format!("{}: {e}", to.display()))?;
-    let stay = all.iter().filter_map(|x| x.1.as_ref());
+    let stay = all.iter().filter_map(|x| x.stays.as_ref());
     for (why, n) in lifter::forms::counts(stay.clone()) {
         println!("{n:6} {why}");
     }
     let stay = stay.count();
+    let unseen = all
+        .iter()
+        .flat_map(|x| &x.unseen)
+        .map(|u| format!("new, but {u}"));
+    let unseen: Vec<String> = unseen.collect();
+    for (why, n) in lifter::forms::counts(unseen.iter()) {
+        println!("{n:6} {why}");
+    }
     println!(
         "{} of {} functions in the new form, {stay} in today's",
         ks.len() - stay,
@@ -476,7 +489,7 @@ fn write(g: &Game, c: &Crate, of: usize, to: &Path) -> Result<(), String> {
 /// Those of `ks` that `forms`' file `from` says are taken.
 fn taken(ks: &[u32], from: &Path) -> Result<Vec<u32>, String> {
     let t = std::fs::read_to_string(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    let new = t.lines().filter(|l| l.ends_with(": new"));
+    let new = (t.lines()).filter(|l| l.split(": ").nth(1).is_some_and(|w| w.starts_with("new")));
     let new: BTreeSet<&str> = new.filter_map(|l| l.split(' ').next()).collect();
     let is = |k: &u32| new.contains(format!("{:#010x}", k & !1).as_str());
     Ok(ks.iter().copied().filter(is).collect())

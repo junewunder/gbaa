@@ -104,7 +104,7 @@ pub use guest::{at, bits, div, func, mul_hi, ptr, rem, shl, shr, uninit, with_bi
 /// A console whose work RAM is at `ram` while this is in use. `host` is the
 /// linker's own.
 pub struct Game {
-    pub ram: *mut [u8; guest::RAM],
+    pub ram: *mut guest::Ram,
     pub sp: u32,
     pub host: *mut (),
 }
@@ -145,12 +145,12 @@ impl guest::Console for Game {
         rom()
     }
     #[inline]
-    fn ram(&self) -> &[u8; guest::RAM] {
+    fn ram(&self) -> &guest::Ram {
         // SAFETY: whoever made this says so.
         unsafe { &*self.ram }
     }
     #[inline]
-    fn ram_mut(&mut self) -> &mut [u8; guest::RAM] {
+    fn ram_mut(&mut self) -> &mut guest::Ram {
         // SAFETY: as above.
         unsafe { &mut *self.ram }
     }

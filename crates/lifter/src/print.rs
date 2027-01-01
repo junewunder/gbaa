@@ -693,6 +693,9 @@ impl<'a> Printer<'a> {
             },
             K::Not(a) => (format!("!{}", self.x(a, 11)), 11),
             K::Neg(a) => (format!("-{}", self.x(a, 11)), 11),
+            // Sides that can't change: each does something.
+            K::LNot(a) if let K::Rel(Rel::Ult | Rel::Slt, x, y) = &a.k => self.rel(">=", x, y),
+            K::LNot(a) if let K::Rel(Rel::Ule | Rel::Sle, x, y) = &a.k => self.rel(">", x, y),
             K::LNot(a) => (format!("!{}", self.x(a, 11)), 11),
             K::Cast(a) => match (&a.t, &x.t) {
                 (T::Ptr(_), T::Ptr(_)) => (format!("{}.cast()", self.x(a, 12)), 12),
@@ -749,36 +752,7 @@ impl<'a> Printer<'a> {
                     Rel::Ult | Rel::Slt => "<",
                     Rel::Ule | Rel::Sle => "<=",
                 };
-                // A number on the right.
-                let (a, b, s) = if matches!(a.k, K::Int(_)) && !matches!(b.k, K::Int(_)) {
-                    (
-                        b,
-                        a,
-                        match s {
-                            "<" => ">",
-                            "<=" => ">=",
-                            s => s,
-                        },
-                    )
-                } else {
-                    (a, b, s)
-                };
-                // Pointers are compared where they are: one in memory would be
-                // held while the other is made.
-                let held = matches!((&a.k, &a.t), (K::Read(_), T::Ptr(_)))
-                    && self.p.use_of(self.w, b).holds;
-                let one = |y: &X| match held {
-                    true => format!("{}.addr()", self.x(y, 12)),
-                    false => self.x(y, 4),
-                };
-                let mut l = one(a);
-                if s == "<" && tail_cast(&l) {
-                    l = format!("({l})");
-                }
-                let r = self
-                    .valued(self.kind(a).as_ref(), b)
-                    .unwrap_or_else(|| one(b));
-                (format!("{l} {s} {r}"), 3)
+                self.rel(s, a, b)
             }
             K::And(a, b) => (format!("{} && {}", self.x(a, 2), self.x(b, 3)), 2),
             K::Or(a, b) => {
@@ -843,6 +817,42 @@ impl<'a> Printer<'a> {
                 (s, 12)
             }
         }
+    }
+
+    /// `a s b`.
+    fn rel(&self, s: &str, a: &X, b: &X) -> (String, u8) {
+        // A number on the right.
+        let (a, b, s) = if matches!(a.k, K::Int(_)) && !matches!(b.k, K::Int(_)) {
+            (
+                b,
+                a,
+                match s {
+                    "<" => ">",
+                    "<=" => ">=",
+                    ">" => "<",
+                    ">=" => "<=",
+                    s => s,
+                },
+            )
+        } else {
+            (a, b, s)
+        };
+        // Pointers are compared where they are: one in memory would be
+        // held while the other is made.
+        let held =
+            matches!((&a.k, &a.t), (K::Read(_), T::Ptr(_))) && self.p.use_of(self.w, b).holds;
+        let one = |y: &X| match held {
+            true => format!("{}.addr()", self.x(y, 12)),
+            false => self.x(y, 4),
+        };
+        let mut l = one(a);
+        if s == "<" && tail_cast(&l) {
+            l = format!("({l})");
+        }
+        let r = self
+            .valued(self.kind(a).as_ref(), b)
+            .unwrap_or_else(|| one(b));
+        (format!("{l} {s} {r}"), 3)
     }
 
     /// The enum that `at` is given as, or is an array of.

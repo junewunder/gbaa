@@ -4,6 +4,7 @@
 
 use crate::facts::{Origin, Spot, Type};
 use crate::game::Game;
+use crate::shape::either_first;
 use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W, Wait};
 use codegen::types::Ty;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -811,6 +812,14 @@ pub fn int(c: u32) -> X {
 pub fn not(x: X) -> X {
     match x.k {
         K::LNot(y) => *y,
+        // To say the opposite of an order is to change sides.
+        K::Rel(r, a, b) if !matches!(r, Rel::Eq | Rel::Ne) && !either_first(&a, &b) => X {
+            k: K::LNot(Box::new(X {
+                k: K::Rel(r, a, b),
+                t: T::Bool,
+            })),
+            t: T::Bool,
+        },
         K::Rel(r, a, b) => {
             let (r, a, b) = match r {
                 Rel::Eq => (Rel::Ne, a, b),
@@ -1278,7 +1287,7 @@ impl Maker<'_> {
                                     && !named.contains(&g)
                                     && !uses[g].is_empty()
                                     && !matches!(f.ops[g], Op::Store(..))
-                                    && self.before(&users, e, g)
+                                    && self.before(&users, &named, e, g)
                         });
                     if !ok {
                         bad = Some(e);
@@ -1418,7 +1427,7 @@ impl Maker<'_> {
     }
 
     /// Whether, written into one statement, `a` runs before `b`.
-    fn before(&self, users: &HashMap<V, Vec<V>>, a: V, b: V) -> bool {
+    fn before(&self, users: &HashMap<V, Vec<V>>, named: &BTreeSet<V>, a: V, b: V) -> bool {
         // `b` contains `a`: an argument runs first.
         let ups = |mut v: V| {
             let mut r = vec![v];
@@ -1442,8 +1451,15 @@ impl Maker<'_> {
         let Some(&c) = ua.iter().find(|x| ub.contains(x)) else {
             return false;
         };
-        let ia = ua[ua.iter().position(|&x| x == c).unwrap() - 1];
-        let ib = ub[ub.iter().position(|&x| x == c).unwrap() - 1];
+        let (na, nb) = (
+            ua.iter().position(|&x| x == c).unwrap(),
+            ub.iter().position(|&x| x == c).unwrap(),
+        );
+        // What has a name on the way is a statement before.
+        if ua[..na].iter().chain(&ub[..nb]).any(|v| named.contains(v)) {
+            return false;
+        }
+        let (ia, ib) = (ua[na - 1], ub[nb - 1]);
         match &self.f.ops[c] {
             Op::Call(To::Fn(_), args) => {
                 args.iter().position(|&x| x == ia) < args.iter().position(|&x| x == ib)
@@ -1743,7 +1759,7 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
         l.origins.sort_by_key(|o| (o.join, *o));
     }
     crate::shape::finish(&mut p);
-    p.lent = crate::reach::lent(&p.body);
+    p.lent = crate::reach::lent(&p.body, p.objs.len());
     for &i in &p.lent {
         p.frame = p.frame.max(p.objs[i].1.unsigned_abs());
     }

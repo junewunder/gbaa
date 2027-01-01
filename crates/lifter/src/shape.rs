@@ -2,7 +2,9 @@
 //! branches arranged first, then the nesting, then loops in their usual
 //! forms.
 
-use crate::tree::{Edge, Go, K, Local, Node, Place, Prog, S, T, Var, X, dominators, not};
+use crate::expr::ring;
+use crate::simp::eval_bin;
+use crate::tree::{Edge, Go, K, Local, Node, Place, Prog, Root, S, T, Var, X, dominators, not};
 use crate::value::Bin;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -210,6 +212,31 @@ fn passes(x: &X, past: &[Did]) -> bool {
         Did::Look => !acts,
         Did::Act => !acts && !looks,
     })
+}
+
+/// Whether two expressions can be done in either order.
+pub fn either_first(a: &X, b: &X) -> bool {
+    let mut past = vec![];
+    did(b, false, &mut past);
+    passes(a, &past)
+}
+
+/// Whether it reads through a pointer that `c` doesn't: done where `c` says
+/// no, it may be of no address at all.
+fn strays(x: &X, c: &X) -> bool {
+    let through = |x: &X| {
+        let mut all = vec![];
+        walk(x, &mut |x| {
+            if let K::Read(p) = &x.k
+                && let Root::Ptr(x) | Root::Raw(x) = &p.root
+            {
+                all.push((**x).clone());
+            }
+        });
+        all
+    };
+    let known = through(c);
+    through(x).iter().any(|p| !known.contains(p))
 }
 
 /// Whether `x`, in `v` before `then`, can be written there in place of `v`.
@@ -1435,7 +1462,9 @@ pub fn loops(s: Vec<S>, vars: &[Local], total: &BTreeMap<Var, usize>) -> Vec<S> 
                         }
                     });
                     let own = |v: &Var| inside.get(v) == total.get(v);
-                    if sets.iter().all(|s| !calls(&s.1) && own(&s.0)) && same_test(&c, &first) {
+                    let sets =
+                        (sets.iter()).all(|s| !calls(&s.1) && !strays(&s.1, &c) && own(&s.0));
+                    if sets && same_test(&c, &first) {
                         let Some(S::Loop(_, mut body)) = a.pop() else {
                             unreachable!()
                         };
@@ -2012,6 +2041,7 @@ pub fn finish(p: &mut Prog) {
     let w: BTreeMap<Var, usize> = (0..p.vars.len()).map(|v| (v, writes(v))).collect();
     let body = unfor(body, &p.vars, &|v| (n.get(&v).copied().unwrap_or(0), w[&v]));
     p.body = body;
+    change(&mut p.body, &mut sums);
     declare(p);
 }
 
@@ -2213,6 +2243,20 @@ fn fresh(a: &[S], v: Var) -> bool {
         }
     }
     false
+}
+
+/// What is made of numbers alone is a number: written out it could be one
+/// too large for its type.
+fn sums(x: &mut X) {
+    each_mut(x, &mut sums);
+    if let K::Bin(o, a, b) = &x.k
+        && let (K::Int(a), K::Int(b)) = (&a.k, &b.k)
+        && ring(*o)
+        && x.t.is_int()
+        && let Some(c) = eval_bin(*o, *a, *b)
+    {
+        x.k = K::Int(x.t.wrap(c));
+    }
 }
 
 /// Every expression in `s`, to change.

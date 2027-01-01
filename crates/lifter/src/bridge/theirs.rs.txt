@@ -15,30 +15,28 @@ pub fn enter(
     a: [u32; 4],
     f: fn([u32; 4], &mut New) -> Result<[u32; 4], Stop>,
 ) -> Result<[u32; 4], Exit> {
-    const { assert!(size_of::<Ram>() == guest_ram()) };
+    const { assert!(size_of::<Ram>() == RAM && align_of::<Ram>() >= 4) };
     let host: *mut Game = g;
     // SAFETY: `host` is a whole `Game`. Nothing here is used until `f` is
     // done but through the two pointers.
-    let ram = unsafe { (&raw mut *(*host).ram).cast() };
-    HERE.set(ram);
-    f(a, &mut New { ram, sp, host: host.cast() }).map_err(|_| Exit)
+    let ram = unsafe { &raw mut *(*host).ram };
+    HERE.set(ram.addr());
+    f(a, &mut New { ram: ram.cast(), sp, host: host.cast() }).map_err(|_| Exit)
 }
 thread_local! {
-    /// The work RAM of the console that runs here.
-    static HERE: Cell<*mut [u8; guest_ram()]> = const { Cell::new(std::ptr::null_mut()) };
+    /// Where the work RAM of the console that runs here is.
+    static HERE: Cell<usize> = const { Cell::new(0) };
 }
 
 #[unsafe(no_mangle)]
 fn gbaa_in_one(a: *const u8, b: *const u8, bytes: usize) -> bool {
     let all = |m: Range<usize>| [a, b].iter().all(|p| m.contains(&p.addr()) && p.addr() + bytes <= m.end);
-    let ram = HERE.get().addr();
+    let ram = HERE.get();
     let rom = ROM.as_ptr().addr();
-    all(ram..ram + guest_ram()) || all(rom..rom + ROM.len())
+    all(ram..ram + RAM) || all(rom..rom + ROM.len())
 }
 
-const fn guest_ram() -> usize {
-    0x4_8000
-}
+const RAM: usize = 0x4_8000;
 
 /// This lift's console, where the new functions have brought its stack.
 fn theirs(g: &mut New) -> &mut Game {

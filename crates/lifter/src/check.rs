@@ -26,7 +26,7 @@
 //! - a made-up callee does only what its parameters' types let it, and keeps
 //!   r4-r11; one in four runs calls the real ones.
 
-use crate::facts::{Func, Spot, Type};
+use crate::facts::{By, Func, Spot, Type};
 use crate::game::{Game, pointer};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, stack};
@@ -189,6 +189,23 @@ impl Trust {
                 }
                 None => format!("the call at 0x{at:08x} passes what others to its field do"),
             },
+        }
+    }
+
+    /// Who says so.
+    fn by(self, w: &Game) -> By {
+        let said = |s: Spot| w.facts.said(&s).map_or(By::Rule, |t| t.by);
+        match self {
+            Trust::Param(k, n) => said(Spot::Param(k, n)),
+            Trust::Returns(k) => said(Spot::Returns(k)),
+            Trust::Nothing(_) => By::Rule,
+            // By its prototype, or else by a count the facts don't say whose
+            // it is.
+            Trust::Takes(k) => match w.facts.takes(k) {
+                None => By::Decompilation,
+                Some(_) => By::Guess,
+            },
+            Trust::Passes(_) => By::Guess,
         }
     }
 
@@ -473,13 +490,21 @@ impl<'a> Checker<'a> {
     }
 
     /// How a run of ours ended: with these results, or not.
-    pub fn ended(&self, mem: &Mem, t: Trace, ret: Result<Vec<u32>, Bad>) -> Result<Ran, Bad> {
+    pub fn ended(
+        &self,
+        mem: &Mem,
+        i: &Input,
+        t: Trace,
+        ret: Result<Vec<u32>, Bad>,
+    ) -> Result<Ran, Bad> {
         let end = match ret {
             Ok(ret) => Some(self.end(mem, &t, true, ret)),
             // It may be in a loop that does nothing more. If it isn't, it
             // is compared with a run that isn't either.
             Err(Bad::Steps) => Some(self.end(mem, &t, false, vec![])),
             Err(Bad::Stopped) => None,
+            // Past where the ARM code was stopped: it would come to it too.
+            Err(Bad::Misaligned(_)) if t.events.len() >= i.calls => None,
             Err(e) => return Err(e),
         };
         Ok((t, end))
@@ -662,7 +687,7 @@ impl<'a> Checker<'a> {
             steps: 0,
         }
         .run(mem, &mut t);
-        self.ended(mem, t, ret)
+        self.ended(mem, i, t, ret)
     }
 }
 
@@ -876,6 +901,8 @@ pub struct Verdict {
     pub wrong: Option<String>,
     /// What has to be right for it to agree, where the code doesn't show it.
     pub trusts: Vec<String>,
+    /// Whether all that is the decompilation's or a person's word.
+    pub sure: bool,
     /// How many stretches of code its branches make of the function, and
     /// those no run that was compared was in: of them it says nothing.
     pub stretches: usize,
@@ -1053,6 +1080,7 @@ pub fn check(w: &Game, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: Si
         }
     }
     v.trusts = trust.iter().map(|t| t.say(w)).collect();
+    v.sure = trust.iter().all(|t| t.by(w) >= By::Decompilation);
     v
 }
 

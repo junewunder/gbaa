@@ -930,16 +930,190 @@ fn a_wait_for_a_register_has_an_end() {
     assert!(fine, "{said:?}");
 }
 
-/// A build takes what agrees, and not what agrees only if something is so.
+/// Adds one to a word and gives it: what two calls do shows in which comes
+/// first.
+const NEXT: [u16; 6] = [
+    0x4902, // ldr r1, =0x03000010
+    0x6808, // ldr r0, [r1]
+    0x3001, // adds r0, #1
+    0x6008, // str r0, [r1]
+    0x4770, // bx lr
+    0x0000,
+];
+
+/// Two calls that are compared stay in their order, whichever way the
+/// comparison is said.
+#[test]
+fn a_comparison_keeps_its_calls_in_order() {
+    for skip in [0xd902, 0xd802, 0xd302, 0xd202] {
+        let code = [
+            0xb510, // push {r4, lr}
+            0x2800, // cmp r0, #0
+            0xd009, // beq end
+            0xf000, 0xf80b, // bl next
+            0x1c04, // adds r4, r0, #0
+            0xf000, 0xf808, // bl next
+            0x4284, // cmp r4, r0
+            skip,   // bls, bhi, bcc or bcs end
+            0x2000, // movs r0, #0
+            0x4905, // ldr r1, =0x03000010
+            0x6008, // str r0, [r1]
+            0xbc10, // end: pop {r4}
+            0xbc01, // pop {r0}
+            0x4700, // bx r0
+        ];
+        read(&[&code[..], &NEXT].concat(), &[0x0300_0010], "");
+    }
+}
+
+/// A word read before a call is read before it, also where what the call
+/// gave has a name before both are used.
+#[test]
+fn a_read_stays_before_a_call_with_a_name() {
+    let code = [
+        0xb530, // push {r4, r5, lr}
+        0x4c0b, // ldr r4, =0x03000010
+        0x6824, // ldr r4, [r4]
+        0xf000, 0xf80d, // bl next
+        0x1c05, // adds r5, r0, #0
+        0x062d, // lsls r5, r5, #24
+        0x0e2d, // lsrs r5, r5, #24
+        0x1c29, // adds r1, r5, #0
+        0x1c20, // adds r0, r4, #0
+        0xf000, 0xf804, // bl less
+        0x4068, // eors r0, r5
+        0xbc30, // pop {r4, r5}
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x1a40, // less: subs r0, r0, r1
+        0x4770, // bx lr
+    ];
+    read(&[&code[..], &NEXT].concat(), &[0x0300_0010], "");
+}
+
+/// What is read through a pointer only where there is something to do isn't
+/// read before the loop that finds there is nothing.
+#[test]
+fn a_loop_not_entered_reads_nothing() {
+    let t = read(
+        &[
+            0x6801, // ldr r1, [r0]
+            0x2900, // cmp r1, #0
+            0xd007, // beq end
+            0x6842, // ldr r2, [r0, #4]
+            0x6812, // ldr r2, [r2]
+            0x2300, // movs r3, #0
+            0x6082, // back: str r2, [r0, #8]
+            0x3301, // adds r3, #1
+            0x6801, // ldr r1, [r0]
+            0x428b, // cmp r3, r1
+            0xd3fa, // bcc back
+            0x60c0, // end: str r0, [r0, #12]
+            0x4770, // bx lr
+        ],
+        &[],
+        "",
+    );
+    let (test, read) = (t.find("if ").unwrap(), t.find("u32(4)").unwrap());
+    assert!(test < read, "{t}");
+}
+
+/// The ARM code is stopped in a long loop. What ours does after it, as the
+/// ARM code would have, is no difference.
+#[test]
+fn a_long_loop_hides_no_fault() {
+    let code = [
+        0xb500, // push {lr}
+        0xf000, 0xf807, // bl next
+        0x4807, // ldr r0, =31000
+        0x3801, // back: subs r0, #1
+        0xd1fd, // bne back
+        0x2001, // movs r0, #1
+        0x8800, // ldrh r0, [r0]
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+    ];
+    read(&[&code[..], &NEXT].concat(), &[0x0300_0010, 31_000], "");
+}
+
+/// Who has the address of one local may reach the next: both are where the
+/// machine has them.
+#[test]
+fn locals_lie_together() {
+    let t = read(
+        &[
+            0xb500, // push {lr}
+            0xb082, // sub sp, #8
+            0x9000, // str r0, [sp]
+            0x466b, // mov r3, sp
+            0x1d1b, // adds r3, r3, #4
+            0x2001, // movs r0, #1
+            0x4001, // ands r1, r0
+            0x545a, // strb r2, [r3, r1]
+            0x4668, // mov r0, sp
+            0xf000, 0xf804, // bl more
+            0x466b, // mov r3, sp
+            0x7918, // ldrb r0, [r3, #4]
+            0xb002, // add sp, #8
+            0xbc02, // pop {r1}
+            0x4708, // bx r1
+            0x6801, // more: ldr r1, [r0]
+            0x3101, // adds r1, #1
+            0x6001, // str r1, [r0]
+            0x4770, // bx lr
+        ],
+        &[],
+        "",
+    );
+    assert_eq!(t.matches("= g.local(").count(), 2, "{t}");
+    assert!(!t.contains("uninit()"), "{t}");
+}
+
+/// Numbers added are their sum, which their type can hold.
+#[test]
+fn a_sum_of_numbers_is_a_number() {
+    let t = read(
+        &[
+            0x2800, // cmp r0, #0
+            0xd001, // beq one
+            0x2080, // movs r0, #128
+            0xe000, // b end
+            0x2084, // one: movs r0, #132
+            0x2190, // end: movs r1, #0x90
+            0x0209, // lsls r1, #8
+            0x1840, // adds r0, r0, r1
+            0x0400, // lsls r0, #16
+            0x0c00, // lsrs r0, #16
+            0x4770, // bx lr
+        ],
+        &[],
+        "[function.0x080000d0]\nreturns = { is = \"u16\", by = \"person\" }\n",
+    );
+    assert!(!t.contains(" - ") && !t.contains(" + "), "{t}");
+}
+
+/// A build takes what agrees, and not what agrees only if a guess is right.
 #[test]
 fn only_what_agrees_is_taken() {
-    let form = |code: &[u16]| {
-        let g = game(code, &[0x0300_0010], "");
-        crate::forms::forms(&g, &[AT | 1], 40)[0].1.clone()
+    let form = |code: &[u16], facts: &str| {
+        let g = game(code, &[0x0300_0010], facts);
+        crate::forms::forms(&g, &[AT | 1], 40)[0].stays.clone()
     };
     // adds r0, #1; bx lr
-    assert_eq!(form(&[0x3001, 0x4770]), None);
+    assert_eq!(form(&[0x3001, 0x4770], ""), None);
     // ldr r0, =0x03000010; movs r1, #0; str r1, [r0]; bx lr
-    let why = form(&[0x4801, 0x2100, 0x6001, 0x4770, 0x0000, 0x0000]);
-    assert_eq!(why.as_deref(), Some("agrees only if a fact is right"));
+    let clears = [0x4801, 0x2100, 0x6001, 0x4770, 0x0000, 0x0000];
+    let why = form(&clears, "");
+    assert_eq!(why.as_deref(), Some("agrees only if a guess is right"));
+    let void = |by: &str| {
+        let sure = if by == "person" {
+            ""
+        } else {
+            ", sure = 90, why = \"x\""
+        };
+        format!("[function.0x080000d0]\nreturns = {{ is = \"void\", by = \"{by}\"{sure} }}\n")
+    };
+    assert_eq!(form(&clears, &void("person")), None);
+    let why = form(&clears, &void("agents"));
+    assert_eq!(why.as_deref(), Some("agrees only if a guess is right"));
 }

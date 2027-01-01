@@ -129,17 +129,18 @@ pub fn hands(g: &Game, c: &Callee) -> bool {
     !matches!(c, Callee::Fn(k) if g.quiet.contains(k))
 }
 
-/// The locals whose address goes somewhere.
-pub fn lent(body: &[S]) -> BTreeSet<usize> {
-    let mut out = BTreeSet::new();
+/// Which of a function's `n` locals are on the game's stack: all of them if
+/// the address of one goes somewhere. Whoever has it may reach the next.
+pub fn lent(body: &[S], n: usize) -> BTreeSet<usize> {
+    let mut any = false;
     walk_all(body, &mut |x| {
-        if let K::Addr(p) = &x.k
-            && let Root::Local(i) = p.root
-        {
-            out.insert(i);
-        }
+        any |= matches!(&x.k, K::Addr(p) if matches!(p.root, Root::Local(_)));
     });
-    out
+    if any {
+        (0..n).collect()
+    } else {
+        BTreeSet::new()
+    }
 }
 
 /// The functions in which time can pass: in a loop that waits, through a
