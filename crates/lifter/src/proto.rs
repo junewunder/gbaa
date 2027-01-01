@@ -74,8 +74,11 @@ fn declared(p: &str) -> Option<(&str, String)> {
     // `void (*func)(u8)`: the name is inside.
     if let Some(s) = p.find("(*") {
         let e = p[s + 2..].find(')')? + s + 2;
-        let t = format!("{}(*){}", &p[..s], &p[e + 1..]);
-        return Some((p[s + 2..e].trim(), plain(&t)));
+        // `(**func)` is the address of one.
+        let name = p[s + 1..e].trim_start_matches(['*', ' ']);
+        let stars = p[s + 1..e].matches('*').count();
+        let t = format!("{}({}){}", &p[..s], "*".repeat(stars), &p[e + 1..]);
+        return Some((name.trim(), plain(&t)));
     }
     let arr = p.find('[').unwrap_or(p.len());
     let body = p[..arr].trim();
@@ -184,6 +187,10 @@ mod tests {
         assert_eq!(
             say("u64 f(s32 a, u64 b)"),
             ("a: s32, b_0: ?, b_1: ?".into(), 2, "u64".into())
+        );
+        assert_eq!(
+            say("void f(void (**cb)(void), s32 n)").0,
+            "cb: void (**)(void), n: s32"
         );
         assert_eq!(say("void f(void)"), (String::new(), 0, "void".into()));
         assert_eq!(

@@ -146,8 +146,9 @@ impl Game {
     /// What the names files say, into the store.
     fn decompilation(&mut self, d: &SourceMap) {
         let by = By::Decompilation;
+        // A static inside a function is `name.12` to the C compiler.
         let name = |n: &str| Said {
-            is: Some(n.to_string()),
+            is: Some(n.replace('.', "_")),
             by,
             sure: 100,
             why: String::new(),
