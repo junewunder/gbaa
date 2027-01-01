@@ -118,7 +118,7 @@ pub fn is_spin_edge(fetch: impl Fn(u32) -> u32, at: u32, target: u32, thumb: boo
 }
 
 /// The registers `i` reads and writes, as masks (bit n = rn; pc left out).
-fn regs(i: &Instr) -> (u16, u16) {
+pub fn regs(i: &Instr) -> (u16, u16) {
     let r = |x: Reg| 1u16 << x as u8;
     let op2 = |o: &Operand2| match *o {
         Operand2::Imm { .. } => 0,
@@ -162,12 +162,21 @@ fn regs(i: &Instr) -> (u16, u16) {
             (r(*rm) | r(*rs) | if *acc { d } else { 0 }, d)
         }
         Instr::Load { rd, addr: a, .. } => (addr(a), r(*rd) | wb(a)),
+        Instr::Store { rd, addr: a, .. } => (addr(a) | r(*rd), wb(a)),
+        Instr::Swap { rd, rm, rn, .. } => (r(*rm) | r(*rn), r(*rd)),
         Instr::Block {
             rn,
             writeback,
+            load,
             regs,
             ..
-        } => (r(*rn), *regs | if *writeback { r(*rn) } else { 0 }),
+        } => {
+            let back = if *writeback { r(*rn) } else { 0 };
+            match load {
+                true => (r(*rn), *regs | back),
+                false => (r(*rn) | *regs, back),
+            }
+        }
         Instr::Mrs { rd, .. } => (0, r(*rd)),
         Instr::Msr {
             src: MsrSrc::Reg(x),
