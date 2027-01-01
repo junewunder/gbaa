@@ -1390,9 +1390,9 @@ fn shows((t, end): &Ran) -> impl Iterator<Item = u32> + '_ {
 }
 
 /// Where the code goes off its alignment after the call that the run `arm` of
-/// it was cut short at, if not by its own doing: then the input is none that
-/// it is ever given. That call and those after it give 0 and do nothing, so
-/// that it is by none of them.
+/// it was cut short at, if not by its own doing, as far as was run: that call
+/// and those after it give 0 and do nothing there, and others might have led
+/// the code elsewhere.
 fn off_later(c: &Checker, base: &mut Mem, i: &Input, arm: &Ran) -> Option<u32> {
     let on = Input {
         until: arm.0.events.len().checked_sub(1)?,

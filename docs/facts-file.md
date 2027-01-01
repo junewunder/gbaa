@@ -127,4 +127,6 @@ bool16 bool32`, `struct Actor`, `struct Actor *`, `u8[4]`, `s16[8][2]`,
 those `void (*[8])(struct Actor *, u8)`. An argument or a result is one word:
 of an array or a struct it is the address, `u8 *`. A pointer to a function is a
 number in the print; `call.ADDR.passes` is what shapes a call through it. How a
-type is spaced, and `int` for `s32`, makes no difference.
+type is spaced, and `int` for `s32`, makes no difference. `bool8`, `bool16` and
+`bool32` only give a width: the print has `u8`, `u16` and `u32`, and doesn't say
+that it is a truth value. Where that matters, say so in an `about`.
