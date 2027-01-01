@@ -134,3 +134,137 @@ impl Game {
         40
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::facts::{By, Spot, Thing, file::Doc};
+    use crate::game::Game;
+
+    /// A cartridge with two functions, in Thumb:
+    ///
+    /// ```text
+    /// main:  push {r4, lr}        get:  ldr r2, [r0, #4]
+    ///        ldr  r4, =0x02000000       add r0, r2, r1
+    ///        ldr  r0, [r4]              bx  lr
+    ///        mov  r1, #5
+    ///        bl   get
+    ///        str  r0, [r4, #8]
+    /// loop:  b    loop
+    /// ```
+    fn rom() -> Vec<u8> {
+        // ldr r0, [pc]; bx r0; .word main
+        let arm = [0xe59f_0000u32, 0xe12f_ff10, 0x0800_000d];
+        let thumb = [
+            0xb510u16, 0x4c04, 0x6820, 0x2105, 0xf000, 0xf806, 0x60a0, 0xe7fe, 0x46c0, 0x46c0,
+            0x0000, 0x0200, // =0x02000000
+            0x6842, 0x1850, 0x4770, 0x46c0,
+        ];
+        let arm = arm.iter().flat_map(|w| w.to_le_bytes());
+        let thumb = thumb.iter().flat_map(|h| h.to_le_bytes());
+        arm.chain(thumb).chain([0; 64]).collect()
+    }
+
+    fn settled(facts: &str) -> Game {
+        let rom = rom();
+        let sha = codegen::names::sha1_hex(&rom);
+        let mut d = Doc::default();
+        let text = format!("[facts]\nformat = 1\nrom_sha1 = \"{sha}\"\n{facts}");
+        d.add("t.toml", &text, &sha);
+        let mut g = Game::of(rom, vec![], d).unwrap();
+        assert_eq!(g.wrong, Vec::<String>::new());
+        g.settle();
+        g
+    }
+
+    const GET: u32 = 0x0800_0024;
+    const A: &str = r#"[struct.A]
+size = { is = 16, by = "person" }
+field.4.type = { is = "u32", by = "person" }
+"#;
+    const POINTER: &str = r#"{ is = "struct A *", by = "person" }"#;
+
+    /// Types do go from one function to the other where nobody gave any:
+    /// else the test below would hold for a lifter with no rules.
+    #[test]
+    fn a_type_is_carried_to_where_nobody_gave_one() {
+        let g = settled(&format!(
+            "{A}[function.0x08000024]\nparam.0.type = {POINTER}"
+        ));
+        let t = g.ty(Spot::Global(0x0200_0000)).expect("carried");
+        assert_eq!(t.c, "struct A *");
+        let g = settled(&format!("{A}[global.0x02000000]\ntype = {POINTER}"));
+        let t = g.ty(Spot::Param(GET, 0)).expect("carried");
+        assert_eq!(t.c, "struct A *");
+    }
+
+    /// Whatever the rules see, what was given is there when they are done,
+    /// and what they saw is listed.
+    #[test]
+    fn what_was_given_outlives_every_rule() {
+        let given = |is: &str| format!(r#"{{ is = "{is}", by = "agents", sure = 90, why = "w" }}"#);
+        let param = format!("{A}[function.0x08000024]\nparam.0.type = ");
+        let global = "[global.0x02000000]\ntype = ";
+        for is in ["u32", "not known"] {
+            let stays = |g: &Game, s: Spot| {
+                let said = g.facts.said(&s).unwrap();
+                assert_eq!(said.by, By::Agents, "{s}");
+                let t = said.is.as_ref().map_or("not known", |t| &t.c);
+                assert_eq!(t, is, "{s}");
+            };
+            let is_it = |g: &Game, s: Spot| {
+                stays(g, s.clone());
+                let about = format!("{s} type");
+                assert!(
+                    g.facts.clashes().any(|c| c.about == about),
+                    "{s} isn't listed"
+                );
+            };
+            let g = settled(&format!("{param}{POINTER}\n{global}{}", given(is)));
+            is_it(&g, Spot::Global(0x0200_0000));
+            let g = settled(&format!("{param}{}\n{global}{POINTER}", given(is)));
+            is_it(&g, Spot::Param(GET, 0));
+            // The result goes to a field that holds a pointer.
+            let whole = "[global.0x02000000]\ntype = { is = \"struct B\", by = \"person\" }\n\
+                [struct.B]\nsize = { is = 12, by = \"person\" }\nfield.8.type = ";
+            let g = settled(&format!(
+                "{A}{whole}{POINTER}\n[function.0x08000024]\nreturns = {}",
+                given(is)
+            ));
+            // Where its type isn't known, each constant argument may have
+            // its own, and that is no contradiction.
+            match is {
+                "u32" => is_it(&g, Spot::Returns(GET)),
+                _ => stays(&g, Spot::Returns(GET)),
+            }
+            // A field that a pointer is stored in.
+            let g = settled(&format!(
+                "{A}{whole}{}\n[function.0x08000024]\nreturns = {POINTER}",
+                given(is)
+            ));
+            // A field not known has no place in the struct to store to.
+            let field = Spot::Field("struct B".into(), 8);
+            match is {
+                "u32" => is_it(&g, field),
+                _ => stays(&g, field),
+            }
+            // One case of a function that returns anything.
+            let g = settled(&format!(
+                "{A}{whole}{POINTER}\n[function.0x08000024]\n\
+                 returns = {{ is = \"void *\", by = \"person\" }}\ncase.1.5.returns = {}",
+                given(is)
+            ));
+            is_it(&g, Spot::Case(GET, 1, 5));
+        }
+    }
+
+    #[test]
+    fn what_it_takes_and_a_name_outlive_the_rules() {
+        let g = settled(
+            r#"[function.0x08000024]
+name = { is = "unknown", by = "agents", sure = 90, why = "w" }
+takes = { is = 3, by = "agents", sure = 90, why = "w" }"#,
+        );
+        assert_eq!(g.sigs[&(GET | 1)].params.len(), 3);
+        assert_eq!(g.facts.name(&Thing::Func(GET)), None);
+    }
+}
