@@ -795,6 +795,9 @@ fn the_new_form_counts_as_the_old() {
     assert_eq!(left("raw_addr", rust, "{ }").0, 2);
     assert_eq!(left("unnamed_numbers", rust, "{ }").0, 1);
     assert_eq!(wrong_types(rust, "{ u32 mon; u8 *v1; }"), (1, 1));
+    // C's `s16 x;` whose address is taken.
+    let x = "let x: Ptr<i16> = g.local(0);";
+    assert_eq!(wrong_types(x, "{ s16 x; }"), (0, 0));
     let text = "\
 #[stack(0x8)]
 pub fn A(a0: u8, str2: Ptr<u8>, g: &mut Game) -> Result<u8, Exit> { // str2: str

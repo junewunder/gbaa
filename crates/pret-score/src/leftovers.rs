@@ -518,7 +518,15 @@ fn declared(body: &str, rust: bool) -> BTreeMap<String, (bool, bool)> {
                         Some(Tok::Punct("[")) => true,
                         _ => continue,
                     };
-                    put(n, ptr);
+                    // The same in the new lifter's print, by its address.
+                    let end = (j..t.len()).find(|&k| is_punct(t.get(k), ";"));
+                    let init = (j..end.unwrap_or(j)).find(|&k| is_punct(t.get(k), "="));
+                    let on_stack = init.is_some_and(|k| {
+                        is_ident(t.get(k + 1), "g") && is_ident(t.get(k + 3), "local")
+                    });
+                    if !on_stack {
+                        put(n, ptr);
+                    }
                 }
                 Some(Tok::Punct("(")) => {
                     // The entries' tuple of register words.
