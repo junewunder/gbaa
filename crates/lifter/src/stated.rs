@@ -1,6 +1,6 @@
 //! What a person writes in the facts holds or is listed, kind by kind.
 
-use crate::check::tests::{Bl, H, I, code, tried};
+use crate::check::tests::{Bl, H, I, Word, code, tried};
 use crate::game::Game;
 use rayon::prelude::*;
 use std::collections::BTreeSet;
@@ -53,11 +53,15 @@ pub(crate) fn with(facts: &str) -> Game {
     // a(n): r1 = 0x02000000; r0 = [r1, n]; bx lr
     let a = code(&[0x2102, 0x0609, 0x5808, 0x4770]);
     // j(a, b): the larger; r2 = 0x03000000; [r2] = it; [r2, #4] = it; bx lr
-    let j = code(&[
+    let mut j = code(&[
         0x4288, 0xda00, 0x1c08, 0x2203, 0x0612, 0x6010, 0x6050, 0x4770,
     ]);
+    // Data: 0x02000200, and the address of the last.
+    j.extend([H(0x0200), H(0x0200), Word(7)]);
     let by_r3: Vec<I> = code(&[0x4718]);
-    let fs = [main, f, g, by_r3, q, a, j];
+    // Not converted, for it gets r4 from nobody: r0 = 0x02000300 + r4; bx lr
+    let stays = code(&[0x4801, 0x1900, 0x4770, 0, 0x0300, 0x0200]);
+    let fs = [main, f, g, by_r3, q, a, j, stays];
     tried(&fs, |at| {
         let mut t = facts.to_string();
         for (n, a) in "MFGPQAJ".chars().zip(at) {
@@ -121,7 +125,7 @@ fn what_a_person_says_holds_or_is_listed() {
     let (f, g, q, a_, j) = ("[@F]\n", "[@G]\n", "[@Q]\n", "[@A]\n", "[@J]\n");
     let d = "[global.0x02000000]\n";
     // Where, what, a line that only then is printed, and what is listed.
-    let all: [(&str, &str, &str, &str, &str); 91] = [
+    let all: [(&str, &str, &str, &str, &str); 93] = [
         (f, "name", "\"jump\"", "jump(D_02000000, a1, a2, g)?;", ""),
         (f, "about", "\"Jumps.\"", "/// Jumps.", ""),
         (f, "module", "\"jumps.c\"", "// in jumps.c", ""),
@@ -664,6 +668,20 @@ fn what_a_person_says_holds_or_is_listed() {
             "",
             "global 0x02000100: nothing mentions that address",
         ),
+        (
+            "[global.0x02000200]\n",
+            "name",
+            "\"gData\"",
+            "",
+            "global 0x02000200: only data, or code that isn't converted, mentions that address",
+        ),
+        (
+            "[global.0x02000300]\n",
+            "about",
+            "\"Far.\"",
+            "",
+            "global 0x02000300: only data, or code that isn't converted, mentions that address",
+        ),
         // Who calls it has pushed lr there.
         (
             f,
@@ -855,6 +873,9 @@ fn no_fact_vanishes_wherever_it_is() {
         ("[global.0x02000004]\n", ""),
         ("[global.0x02000100]\n", ""),
         ("[global.0x03000010]\n", ""),
+        // Only data mentions it, or only what isn't converted.
+        ("[global.0x02000200]\n", ""),
+        ("[global.0x02000300]\n", ""),
     ]
     .map(|(a, b)| (a.to_string(), b))
     .into_iter()
@@ -902,7 +923,7 @@ fn no_fact_vanishes_wherever_it_is() {
     ];
     let more = "[struct.B]\nsize = { is = 8, by = \"person\" }\n[enum.F]\n".to_string()
         + &fact("type", "u8");
-    let one = |(at, what): &(String, &str)| -> String {
+    let one = |((at, what), by): (&(String, &str), &str)| -> String {
         let all = more.clone() + at;
         let was = with(&all);
         let toml = was.wrong.iter().any(|w| w.contains("TOML"));
@@ -933,14 +954,27 @@ fn no_fact_vanishes_wherever_it_is() {
             if same || said.contains(&(&what, &is)) {
                 continue;
             }
-            let f = format!("{what} = {{ is = {is}, by = \"person\" }}\n");
+            let f = format!("{what} = {{ is = {is}, {by} }}\n");
             let now = with(&(all.clone() + &f));
+            assert!(
+                !now.wrong.iter().any(|w| w.contains("an agent says how")),
+                "{:?}",
+                now.wrong
+            );
             if now.wrong == wrong && listed(&now) == list && print(now) == lines {
                 silent += &format!("{at}{f}\n");
             }
         }
         silent
     };
-    let silent: String = places.par_iter().map(one).collect();
+    let speakers = [
+        "by = \"person\"",
+        "by = \"agents\", sure = 90, why = \"w\"",
+        "by = \"guess\", sure = 90, why = \"w\"",
+    ];
+    let all = places
+        .par_iter()
+        .flat_map_iter(|p| speakers.map(|by| (p, by)));
+    let silent: String = all.map(one).collect();
     assert!(silent.is_empty(), "{silent}");
 }

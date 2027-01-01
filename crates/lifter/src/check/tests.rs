@@ -1823,11 +1823,21 @@ fn a_struct_from_a_table_is_in_memory_if_that_is_so() {
     let inside = || code(&[0x2302, 0x061b, 0x3310, 0x00d2, 0x189b, 0x6859]);
     // r1 = [r1, #4]
     let field = || code(&[0x6849]);
+    // Where r0 isn't 0, r1 = r2; r1 = [0x02000020]; r1 = r2 & !3.
+    let other = || code(&[0x2800, 0xd000, 0x1c11]);
+    let word = || code(&[0x2302, 0x061b, 0x3320, 0x2800, 0xd000, 0x6819]);
+    let masked = || code(&[0x2303, 0x2800, 0xd001, 0x439a, 0x1c11]);
+    let args = |k: u32, all: &[(usize, &str)]| {
+        let one = |(n, by): &(usize, &str)| format!("param.{n}.") + &is("struct A *", by);
+        let all: String = all.iter().map(one).collect();
+        format!("[function.0x{k:08x}]\n") + &all + &a
+    };
+    let ap = |n: usize| format!("param.{n} is struct A *, in memory");
     let t = "global 0x02000010 is";
     let bp = "struct B field.0x4 is struct A *, in memory";
     type Facts<'a> = &'a dyn Fn(u32) -> String;
     type Row<'a> = (Vec<I>, Vec<I>, Facts<'a>, Vec<String>);
-    let all: [Row; 7] = [
+    let all: [Row; 13] = [
         (
             plain(),
             entry(),
@@ -1868,6 +1878,42 @@ fn a_struct_from_a_table_is_in_memory_if_that_is_so() {
             ],
         ),
         (plain(), field(), &|k| param(k, "agents"), vec![]),
+        // The same of the first field: what it is at is p itself.
+        (
+            plain(),
+            code(&[0x6809]),
+            &|k| {
+                param(k, "person").replace(
+                    "field.4.type = { is = \"struct",
+                    "field.0.type = { is = \"struct",
+                )
+            },
+            vec![
+                "param.1 is struct B *, in memory".to_string(),
+                bp.replace("0x4", "0x0"),
+            ],
+        ),
+        // One of two, and nobody says what the other is.
+        (plain(), other(), &|k| args(k, &[(1, "person")]), vec![]),
+        (plain(), word(), &|k| args(k, &[(1, "person")]), vec![]),
+        (
+            plain(),
+            masked(),
+            &|k| args(k, &[(1, "person"), (2, "person")]),
+            vec![],
+        ),
+        (
+            plain(),
+            other(),
+            &|k| args(k, &[(1, "person"), (2, "guess")]),
+            vec![],
+        ),
+        (
+            plain(),
+            other(),
+            &|k| args(k, &[(1, "person"), (2, "person")]),
+            vec![ap(1), ap(2)],
+        ),
     ];
     for (n, (main, more, facts, trusts)) in all.into_iter().enumerate() {
         let g = code(&[0x4a02, 0x7110, 0x7150, 0x6810, 0x4770, 0, 0x0010, 0x0200]);

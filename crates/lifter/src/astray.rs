@@ -22,10 +22,15 @@ pub fn astray(g: &Game) -> Vec<String> {
         }
         if let Spot::Returns(f) = s
             && let Some(k) = key(g, *f)
-            && g.code[&k].ret == 0
             && g.returns(k).is_some_and(|t| !t.is_void())
         {
-            out.insert(format!("{s}: the code returns nothing"));
+            if g.code[&k].ret == 0 {
+                out.insert(format!("{s}: the code returns nothing"));
+            } else if g.sigs[&k].ret == 0 && !g.facts.settled(s) {
+                // A rule took it back, which a guess gives way to.
+                let why = "nothing uses what is left in r0, which was there for another use";
+                out.insert(format!("{s}: {why}"));
+            }
         }
     }
     for (s, t) in g.facts.types().filter(|t| t.1.by.of_ours()) {
@@ -285,9 +290,10 @@ fn unused(g: &Game, out: &mut BTreeSet<String>) {
             }
         }
     }
-    // Tables in the ROM mention some, and so does code not converted.
+    // Tables in the ROM mention some, and so does code not converted, which
+    // the print has neither of.
     let words = g.rom.as_chunks::<4>().0.iter();
-    consts.extend(words.map(|w| u32::from_le_bytes(*w)));
+    let words: BTreeSet<u32> = words.map(|w| u32::from_le_bytes(*w)).collect();
     let mut globals: BTreeSet<u32> = BTreeSet::new();
     for (s, _) in g.facts.types().filter(|t| t.1.by.of_ours()) {
         match s {
@@ -314,9 +320,15 @@ fn unused(g: &Game, out: &mut BTreeSet<String>) {
         let size = g
             .datum(a)
             .map_or(1, |(at, t)| (at + g.size(&t)).saturating_sub(a));
-        if consts.range(a..a + size.max(1)).next().is_none() {
-            out.insert(format!("global 0x{a:08x}: nothing mentions that address"));
-        }
+        let all = a..a + size.max(1);
+        let why = match () {
+            _ if consts.range(all.clone()).next().is_some() => continue,
+            _ if words.range(all).next().is_some() => {
+                "only data, or code that isn't converted, mentions that address"
+            }
+            _ => "nothing mentions that address",
+        };
+        out.insert(format!("global 0x{a:08x}: {why}"));
     }
     lone(g, out);
 }
