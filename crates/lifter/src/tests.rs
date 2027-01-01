@@ -1097,7 +1097,9 @@ fn a_sum_of_numbers_is_a_number() {
 fn only_what_agrees_is_taken() {
     let form = |code: &[u16], facts: &str| {
         let g = game(code, &[0x0300_0010], facts);
-        crate::forms::forms(&g, &[AT | 1], 40)[0].stays.clone()
+        crate::forms::forms(&g, &[AT | 1], 40, &Default::default())[0]
+            .stays
+            .clone()
     };
     // adds r0, #1; bx lr
     assert_eq!(form(&[0x3001, 0x4770], ""), None);
@@ -1116,4 +1118,108 @@ fn only_what_agrees_is_taken() {
     assert_eq!(form(&clears, &void("person")), None);
     let why = form(&clears, &void("agents"));
     assert_eq!(why.as_deref(), Some("agrees only if a guess is right"));
+}
+
+/// Who reads a register as it came needs all its callers in today's form,
+/// which hands it on.
+#[test]
+fn who_hands_a_register_on_stays() {
+    let code = [
+        0xb500, // push {lr}
+        0xf000, 0xf802, // bl middle
+        0xbc01, // pop {r0}
+        0x4700, // bx r0
+        0xb500, // middle: push {lr}
+        0xf000, 0xf802, // bl reads
+        0xbc01, // pop {r0}
+        0x4700, // bx r0
+        0x4801, // reads: ldr r0, =0x03000010
+        0x6007, // str r7, [r0]
+        0x4770, // bx lr
+        0x0000, //
+    ];
+    let g = game(&code, &[0x0300_0010], "");
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    let all = crate::forms::forms(&g, &ks, 20, &Default::default());
+    let why: Vec<_> = all.iter().map(|f| f.stays.as_deref()).collect();
+    let between = Some("is between a register and who reads it as it came");
+    let reads = Some("not converted: reads r7 as it came");
+    assert_eq!(why, [between, between, reads]);
+}
+
+/// A word at every second byte is the CPU's to load: off a multiple of 4 it
+/// comes turned, and no reference goes there.
+#[test]
+fn a_word_off_its_alignment_is_loaded() {
+    let facts = r#"
+[global.0x03000010]
+name = { is = "colors", by = "person" }
+type = { is = "u16 [8]", by = "person" }
+"#;
+    for (shift, has) in [(0x0040, ".load(g)"), (0x0080, "g[colors")] {
+        let t = read(
+            &[
+                shift,  // lsls r0, r0, #1 or #2
+                0x4902, // ldr r1, =0x03000010
+                0x5808, // ldr r0, [r1, r0]
+                0x211f, // movs r1, #31
+                0x4008, // ands r0, r1
+                0x4770, // bx lr
+            ],
+            &[0x0300_0010],
+            facts,
+        );
+        assert!(t.contains(has), "{t}");
+    }
+}
+
+/// Nor is a result in r3, which only code written by hand has, one that a
+/// function in the new form gives.
+#[test]
+fn what_gives_more_than_r0_stays() {
+    let code = [
+        0xb500, // push {lr}
+        0xf000, 0xf803, // bl next
+        0x1c18, // adds r0, r3, #0
+        0xbc02, // pop {r1}
+        0x4708, // bx r1
+        0x680b, // next: ldr r3, [r1]
+        0x4770, // bx lr
+    ];
+    let g = game(&code, &[], "");
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    let all = crate::forms::forms(&g, &ks, 20, &Default::default());
+    let next = all.last().unwrap().stays.as_deref();
+    assert_eq!(next, Some("is called for more than a result in r0"));
+}
+
+/// A pointer to a struct that is stepped along in halves of its words is at
+/// no such struct: what is there is loaded.
+#[test]
+fn a_struct_stepped_through_is_loaded() {
+    let facts = r#"
+[function.0x080000d0]
+param.0.type = { is = "struct Two *", by = "person" }
+[struct.Two]
+size = { is = 8, by = "person" }
+field.0.type = { is = "u16", by = "person" }
+field.4.type = { is = "u32", by = "person" }
+"#;
+    let t = read(
+        &[
+            0x2200, // movs r2, #0
+            0x2105, // movs r1, #5
+            0x8803, // back: ldrh r3, [r0]
+            0x18d2, // adds r2, r2, r3
+            0x3002, // adds r0, #2
+            0x3901, // subs r1, #1
+            0x2900, // cmp r1, #0
+            0xdaf9, // bge back
+            0x1c10, // adds r0, r2, #0
+            0x4770, // bx lr
+        ],
+        &[],
+        facts,
+    );
+    assert!(t.contains(".load(g)") && !t.contains("g["), "{t}");
 }
