@@ -210,6 +210,10 @@ pub struct Input {
     pub junk: u64,
     /// Every bit of that the other way: what comes out otherwise goes by it.
     pub turned: bool,
+    /// Not 0: what [`Mem::fresh`] is.
+    pub fresh: u64,
+    /// The code stays in a loop that does nothing more.
+    pub stays: bool,
     /// Not 0: what is in place of the arguments, and the bits of them, that
     /// the function isn't said to look at.
     pub unsaid: u64,
@@ -490,6 +494,8 @@ impl<'a> Maker<'a> {
             seed,
             junk: (r.word() as u64) << 32 | r.word() as u64,
             turned: false,
+            fresh: 0,
+            stays: false,
             unsaid: 0,
             real,
             calm: false,

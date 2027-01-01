@@ -640,7 +640,7 @@ impl Fun {
     fn in_memory(&self, a: V, seen: &mut BTreeSet<V>) -> bool {
         match &self.ops[a] {
             Op::Sp(_) => true,
-            Op::Const(c) => (2..0xe).contains(&(c >> 24)),
+            Op::Const(c) => matches!(c >> 24, 2 | 3 | 5..0xd),
             Op::Bin(Bin::Add, a, b) => self.in_memory(*a, seen) || self.in_memory(*b, seen),
             Op::Bin(Bin::Sub, a, _) | Op::Copy(a) => self.in_memory(*a, seen),
             Op::Sel(_, a, b) => self.in_memory(*a, seen) && self.in_memory(*b, seen),

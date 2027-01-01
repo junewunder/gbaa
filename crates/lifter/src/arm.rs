@@ -391,7 +391,10 @@ impl Checker<'_> {
                 return Err(SPENT);
             }
             t.ran += 1;
-            let now = Some((cpu.r, cpu.pc, cpu.cpsr, mem.undo.len(), t.events.len()));
+            // A device that gives something else each time may end it.
+            let asked: u32 = mem.reads.values().sum();
+            let done = (mem.undo.len(), t.events.len(), asked);
+            let now = Some((cpu.r, cpu.pc, cpu.cpsr, done));
             if now == then {
                 return Ok(self.end(mem, t, false, vec![]));
             }
@@ -557,7 +560,8 @@ impl Checker<'_> {
         let from = mem.undo.len();
         let lost = call.arm.lost.iter();
         mem.shut = lost.map(|o| SP.wrapping_add_signed(*o)).collect();
-        let r = callee(mem, call.to, &c.fit(&call.args), &mut 120_000);
+        let args = c.fit(&call.args);
+        let r = mem.aside(|mem| callee(mem, call.to, &args, &mut 120_000));
         mem.shut.clear();
         let touched = std::mem::take(&mut mem.touched);
         mem.back(from);
@@ -576,7 +580,7 @@ impl Checker<'_> {
         let loads = mem.loads.take();
         let from = mem.undo.len();
         let mut run = |args: &[u32]| {
-            let r = callee(mem, to, args, &mut 5_000).ok();
+            let r = mem.aside(|mem| callee(mem, to, args, &mut 5_000)).ok();
             let wrote = mem.written(from, |a| !(STACK.0..LOW).contains(&a));
             mem.back(from);
             r.map(|(x, y)| ([x, y][..c.ret as usize].to_vec(), wrote))

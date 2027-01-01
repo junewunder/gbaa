@@ -793,6 +793,9 @@ impl Walk<'_> {
         self.p.addrs.push((a, w, self.calls));
         let at = self.p.nodes[a].val & !(w.bytes() - 1);
         let val = mem.load(w, at);
+        if mem.fresh != 0 && crate::mem::device(at, w) {
+            return self.node(val, Made::Given);
+        }
         if at >> 24 == 8 || at >> 24 == 9 {
             let known = matches!(self.p.nodes[a].made, Made::Known);
             return self.node(

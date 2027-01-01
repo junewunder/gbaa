@@ -29,11 +29,18 @@ pub fn real(a: u32) -> u32 {
 }
 
 /// Whether what is at `a` is a device's: a register of the console, or of what
-/// a cartridge has to save in and its clock, whose are halves where any
-/// other program has code. It sees every access.
+/// a cartridge has to save in and its clock. Some of those are only halves:
+/// any other program has code there, or nothing. It sees every access.
 pub fn device(a: u32, w: W) -> bool {
-    let all = [0x0400_0000..0x0400_0400, 0x0e00_0000..0x0e01_0000];
-    all.iter().any(|r| r.contains(&a)) || w == W::H && (0x0800_00c4..0x0800_00ca).contains(&a)
+    let all = [
+        0x0400_0000..0x0400_0400,
+        // How the console has its own memory.
+        0x0400_0800..0x0400_0804,
+        0x0e00_0000..0x0e01_0000,
+    ];
+    // The clock, and EEPROM.
+    let halves = [0x0800_00c4..0x0800_00ca, 0x0d00_0000..0x0e00_0000];
+    all.iter().any(|r| r.contains(&a)) || w == W::H && halves.iter().any(|r| r.contains(&a))
 }
 
 /// An access to a [`device`].
@@ -87,6 +94,11 @@ pub struct Mem {
     pub loads: Option<Vec<(u32, W)>>,
     /// The accesses to devices that are still to be looked at.
     pub touches: Vec<Touch>,
+    /// Not 0: each load from a device gives something else than the last
+    /// did, by this and by how many there were from its address, which are
+    /// counted. What is there is a register's that stands still.
+    pub fresh: u64,
+    pub reads: HashMap<u32, u32>,
     pub salt: u32,
     /// Words nobody is to use while there are any, and whether someone did.
     pub shut: BTreeSet<u32>,
@@ -110,6 +122,8 @@ impl Mem {
             undo: vec![],
             loads: None,
             touches: vec![],
+            fresh: 0,
+            reads: HashMap::new(),
             salt: 0,
             shut: BTreeSet::new(),
             touched: false,
@@ -164,9 +178,26 @@ impl Mem {
             l.push((a, w));
         }
         self.touch(w, a, None);
-        (0..w.bytes()).fold(0, |s, i| {
+        let there = (0..w.bytes()).fold(0, |s, i| {
             s | (self.get(a.wrapping_add(i)) as u32) << (8 * i)
-        })
+        });
+        match self.fresh != 0 && device(a, w) {
+            true => self.next(w, a, there),
+            false => there,
+        }
+    }
+    /// What a device gives this time where `there` is what it stands at.
+    fn next(&mut self, w: W, a: u32, there: u32) -> u32 {
+        let n = self.reads.entry(a).or_default();
+        *n += 1;
+        let mut r = Rng(self.fresh ^ (a as u64) << 32 ^ *n as u64);
+        let x = match r.below(4) {
+            0 => there,
+            1 => there ^ 1 << r.below(8 * w.bytes() as usize),
+            2 => r.word() % 16,
+            _ => r.word(),
+        };
+        x & w.mask()
     }
     fn touch(&mut self, w: W, at: u32, put: Option<u32>) {
         if device(at, w) {
@@ -176,8 +207,9 @@ impl Mem {
     }
     /// What `f` does, which isn't the function's own doing.
     pub fn aside<R>(&mut self, f: impl FnOnce(&mut Mem) -> R) -> R {
-        let n = self.touches.len();
+        let (n, fresh) = (self.touches.len(), std::mem::take(&mut self.fresh));
         let r = f(self);
+        self.fresh = fresh;
         self.touches.truncate(n);
         r
     }
@@ -225,6 +257,8 @@ impl Mem {
         // Forgotten, not put back: what was there goes by the run's salt.
         self.wild.clear();
         self.touches.clear();
+        self.fresh = 0;
+        self.reads.clear();
     }
     /// What was written since `from` writes into the run, of what is asked
     /// for: address and byte, though it is what was there before.

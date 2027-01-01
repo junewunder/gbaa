@@ -639,7 +639,7 @@ fn code_no_run_reached_is_listed() {
     let f = code(&[0x4340, 0x2203, 0x4010, 0x2803, 0xd100, 0x6008, 0x4770]);
     let (g, k) = cartridge(&[main(), f]);
     let v = agrees(&g, &values(&g, k[1]));
-    assert_eq!(v.stretches, 3);
+    assert_eq!(v.stretches.len(), 3);
     assert_eq!(v.unreached, BTreeSet::from([k[1] - 1 + 10]));
 }
 
@@ -1418,4 +1418,176 @@ fn what_nothing_set_never_looks_set() {
         c.values(m, i)
     });
     assert_eq!(v.wrong, None);
+}
+
+/// Two reads of a register that changes by itself are two things.
+#[test]
+fn two_reads_that_change_places_are_caught() {
+    // r1 = 0x04000000; r2 = 0x03000000; ldrh r0, [r1, #6]; ldrh r3, [r1, #6];
+    // strh r0, [r2]; strh r3, [r2, #2]; bx lr
+    let (g, k) = cartridge(&[
+        main(),
+        code(&[
+            0x2104, 0x0609, 0x2203, 0x0612, 0x88c8, 0x88cb, 0x8010, 0x8053, 0x4770,
+        ]),
+    ]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    fine(&g, k[1]);
+    let all = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    let loads = all.copied().filter(|&e| matches!(f.ops[e], Op::Load(..)));
+    let [a, b] = loads.collect::<Vec<V>>()[..] else {
+        unreachable!()
+    };
+    let mut wrong = f.clone();
+    for op in &mut wrong.ops {
+        if let Op::Store(_, _, x) = op {
+            *x = if *x == a { b } else { a };
+        }
+    }
+    caught(&g, &wrong, "memory at the end");
+}
+
+/// An access that is made before a wait instead of after it.
+#[test]
+fn a_store_moved_past_a_wait_is_caught() {
+    // r2 = 0x04000000; l: ldrb r1, [r0]; cmp r1, #0; beq l; strh r1, [r2];
+    // strh r1, [r2, #8]; bx lr
+    let (g, k) = cartridge(&[
+        main(),
+        code(&[
+            0x2204, 0x0612, 0x7801, 0x2900, 0xd0fc, 0x8011, 0x8111, 0x4770,
+        ]),
+    ]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    let mut wrong = f.clone();
+    let after = wrong.blocks.iter_mut().find(|b| b.effs.len() == 3).unwrap();
+    after.effs.rotate_left(1);
+    caught(&g, &wrong, "waits at");
+}
+
+/// A wait that a loop without end has no more.
+#[test]
+fn a_wait_lost_from_an_endless_loop_is_caught() {
+    // l: ldrb r1, [r0]; cmp r1, #0; beq l; m: b m
+    let (g, k) = cartridge(&[main(), code(&[0x7801, 0x2900, 0xd0fc, 0xe7fe])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    let mut wrong = f.clone();
+    let Fun { ops, blocks, .. } = &mut wrong;
+    for b in blocks {
+        b.effs.retain(|e| !matches!(ops[*e], Op::Call(..)));
+    }
+    caught(&g, &wrong, "waits at");
+}
+
+/// The line on `k`.
+fn line(g: &Game, k: u32) -> String {
+    said(g, k).line(&|k| format!("{k:x}"))
+}
+
+/// Every run that could not be compared is told, with why.
+#[test]
+fn what_is_left_out_is_told() {
+    // f(i): a[i] of a local of 8 bytes beside a saved word, `i` any.
+    // push {r4, lr}; sub sp, #8; r4 = r0; mov r0, sp; bl g; mov r0, sp;
+    // adds r0, r4; ldrb r0, [r0]; add sp, #8; pop {r4}; pop {r1}; bx r1
+    let mut f = code(&[0xb510, 0xb082, 0x1c04, 0x4668]);
+    f.push(Bl(2));
+    f.extend(code(&[
+        0x4668, 0x1900, 0x7800, 0xb002, 0xbc10, 0xbc02, 0x4708,
+    ]));
+    // g(p): p[0] = p[1] = 7
+    let (g, k) = cartridge(&[main(), f, code(&[0x2107, 0x6001, 0x6041, 0x4770])]);
+    let Said::Agrees(v) = said(&g, k[1]) else {
+        panic!("{}", line(&g, k[1]))
+    };
+    let n: usize = v.skips.values().sum();
+    assert!(n > 0);
+    let told = format!("; {n} more runs can't be compared: runs past an object of its frame (");
+    assert!(line(&g, k[1]).contains(&told), "{}", line(&g, k[1]));
+}
+
+/// Where what callers pass is taken for all there is, a caller that nobody
+/// saw pass it is named.
+#[test]
+fn a_caller_that_did_not_run_is_named() {
+    // f(a): r0 *= r0; r2 = 3; r0 &= r2; cmp r0, #`n`; bne on; r0 = 0x02000000;
+    // r1 = 1; bl g; on: pop {r0}; bx r0. No square is 3 more than a multiple
+    // of 4.
+    let game = |n: u16| {
+        let mut f = code(&[
+            0xb500,
+            0x4340,
+            0x2203,
+            0x4010,
+            0x2800 | n,
+            0xd104,
+            0x2002,
+            0x0600,
+            0x2101,
+        ]);
+        f.push(Bl(2));
+        f.extend(code(&[0xbc01, 0x4700]));
+        // g(p, n): str r1, [r0]; bx lr
+        told(&[main(), f, code(&[0x6001, 0x4770])], |at| {
+            let s8 = "param.1.type = { is = \"s8\", by = \"decompilation\" }";
+            format!("[function.0x{:08x}]\n{s8}\n", at[2])
+        })
+    };
+    for (n, seen) in [(1, true), (3, false)] {
+        let (g, k) = game(n);
+        assert!(g.borne.contains(&(k[2], 1)));
+        let l = line(&g, k[2]);
+        let told = format!("takes what {:x} passes, which no compared run got to", k[1]);
+        assert_eq!(l.contains(&told), !seen, "{l}");
+    }
+}
+
+/// What a verdict rests on goes as deep as the calls a local is lent
+/// through: a kept one is no good where the last of them does otherwise.
+#[test]
+fn what_a_verdict_goes_by_is_as_deep_as_a_local_is_lent() {
+    // f: a local of 8 bytes lent to b, which hands it to c, which hands it to
+    // d, which loads one of its words.
+    let game = |n: u16| {
+        let mut f = code(&[0xb500, 0xb082, 0x2107, 0x9101, 0x4668]);
+        f.push(Bl(2));
+        f.extend(code(&[0xb002, 0xbc01, 0x4700]));
+        let on = |to| vec![H(0xb500), Bl(to), H(0xbc01), H(0x4700)];
+        let d = code(&[0x6801 | n << 6, 0x2002, 0x0600, 0x6001, 0x4770]);
+        cartridge(&[main(), f, on(3), on(4), d])
+    };
+    let of = |n: u16| {
+        let (g, k) = game(n);
+        let lent = crate::frame::lent(&g, &values(&g, k[1]));
+        let b = crate::book::Book::print(&g);
+        let text = |k: u32| values(&g, k).text(&|_| None);
+        let near: Vec<String> = k[1..4].iter().map(|&k| text(k)).collect();
+        let goes_by = crate::verdicts::rests(&g, &b).remove(&k[1]);
+        (near, lent.unwrap(), goes_by.unwrap())
+    };
+    let (one, two) = (of(0), of(1));
+    assert_eq!(one.0, two.0);
+    assert_ne!(one.1, two.1);
+    assert_ne!(one.2, two.2);
+    assert_eq!(one.2, of(0).2);
+}
+
+/// What sees every access, and what only halves go to.
+#[test]
+fn what_a_device_is() {
+    for (at, w, is) in [
+        (0x0400_0006, W::H, true),
+        (0x0400_0800, W::W, true),
+        (0x0400_0400, W::W, false),
+        (0x0d00_0000, W::H, true),
+        (0x0d00_0000, W::W, false),
+        (0x0e00_0000, W::B, true),
+        (0x0800_00c4, W::H, true),
+        (0x0800_00c4, W::W, false),
+    ] {
+        assert_eq!(crate::mem::device(at, w), is, "{at:#x} {w:?}");
+    }
 }

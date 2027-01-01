@@ -140,12 +140,15 @@ pub struct Devices {
     pub words: BTreeMap<u32, BTreeSet<u32>>,
 }
 
+/// An argument of a function, or a word of RAM.
+type Spot = Result<(u32, usize), u32>;
+
 impl Devices {
     pub fn of(g: &Game) -> Devices {
         let fs: Vec<&Fun> = g.values.values().flatten().collect();
         let mut d = Devices::default();
         loop {
-            let found = |f: &&Fun| -> Vec<(Result<(u32, usize), u32>, BTreeSet<u32>)> {
+            let found = |f: &&Fun| -> Vec<(Spot, BTreeSet<u32>)> {
                 let mut out = vec![];
                 for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
                     match &f.ops[e] {
