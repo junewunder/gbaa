@@ -129,6 +129,7 @@ pub enum Op {
         amt: V,
         cin: V,
     },
+    /// What the CPU's load leaves in the register ([`crate::mem::Mem::register`]).
     Load(W, V),
     Store(W, V, V),
     Call(To, Vec<V>),

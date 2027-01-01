@@ -30,6 +30,7 @@ pub struct Code {
     pub parts: BTreeMap<u32, u32>,
     /// The branches back at which time passes.
     waits: BTreeMap<u32, Wait>,
+    turns: BTreeMap<u32, Turn>,
 }
 
 /// The code of `k` from one branch to the next, in the blocks that can go on
@@ -74,7 +75,46 @@ fn parts(w: &Game, k: u32) -> BTreeMap<u32, u32> {
     parts
 }
 
+/// What a load makes of its address where that isn't a multiple of its
+/// width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// The word or half turned.
+    Turned,
+    /// `ldrsh`: the byte there.
+    Byte,
+    /// `ldm`: nothing, it loads from the multiple below.
+    Below,
+}
+
+impl Turn {
+    pub fn load(self, mem: &mut Mem, w: W, a: u32) -> u32 {
+        match self {
+            Turn::Turned => mem.register(w, a, false),
+            Turn::Byte => mem.register(w, a, true),
+            Turn::Below => mem.load(w, a),
+        }
+    }
+}
+
+fn turns(w: &Game, k: u32) -> BTreeMap<u32, Turn> {
+    use armv4t::decode::{Instr, MemSize};
+    let all = w.blocks[&k].blocks.values().flat_map(|b| &b.insns);
+    all.filter_map(|(at, i)| match i {
+        Instr::Block { load: true, .. } => Some((at & !1, Turn::Below)),
+        Instr::Load { size, .. } if *size == MemSize::SignedHalf => Some((at & !1, Turn::Byte)),
+        _ => None,
+    })
+    .collect()
+}
+
 impl Code {
+    /// How the load at `at` takes an address off its alignment.
+    pub fn turn(&self, at: Option<&u32>) -> Turn {
+        let t = at.and_then(|at| self.turns.get(at));
+        t.copied().unwrap_or(Turn::Turned)
+    }
+
     pub fn new(w: &Game, f: &Fun, raw: &Fun) -> Code {
         let blocks = w.blocks[&f.key].blocks.values();
         let u = crate::frame::uses(raw);
@@ -87,6 +127,7 @@ impl Code {
             loads,
             direct: u.at,
             parts: parts(w, f.key),
+            turns: turns(w, f.key),
             // As decoded: one a rule loses is missed.
             waits: (crate::waits::all(raw))
                 .filter(|w| w.0 != Wait::Left)
@@ -371,7 +412,7 @@ impl Checker<'_> {
                 // What it loads by an argument it makes nothing of.
                 let idle = x.load && i.unsaid != 0;
                 if !x.at.is_multiple_of(x.w.bytes()) && !idle {
-                    return Err(Bad::Misaligned(at));
+                    t.off.push(at);
                 }
                 if !x.sp && self.arm.past(at, x.at) && !self.in_obj(x.at) {
                     return Err(Bad::Other("runs past an object of its frame"));

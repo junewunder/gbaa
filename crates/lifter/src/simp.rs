@@ -537,15 +537,14 @@ impl Rules<'_> {
             Op::Rel(r, a, b) => return self.rel(f, m, r, a, b),
             Op::Load(w, a) => {
                 // A constant ROM word the code reads is a constant.
-                if let Some(c) = f.konst(a) {
-                    let c = c & !(w.bytes() - 1);
-                    if (0x0800_0000..0x0a00_0000).contains(&c)
-                        && self.w.ctx.disc.data.iter().any(|&(s, e)| s <= c && c < e)
-                        && w == W::W
-                        && let Some(x) = self.w.word(c)
-                    {
-                        return Some(("literal pool", Op::Const(x)));
-                    }
+                if let Some(c) = f.konst(a)
+                    && (0x0800_0000..0x0a00_0000).contains(&c)
+                    && c % 4 == 0
+                    && self.w.ctx.disc.data.iter().any(|&(s, e)| s <= c && c < e)
+                    && w == W::W
+                    && let Some(x) = self.w.word(c)
+                {
+                    return Some(("literal pool", Op::Const(x)));
                 }
             }
             Op::Call(To::Ptr(p), ref args) => {
@@ -1027,39 +1026,6 @@ impl Rules<'_> {
             (Or, Some(u32::MAX)) => return Some(("fold", Op::Const(!0))),
             (Xor, Some(u32::MAX)) => return Some(("not", Op::Not(a))),
             _ => {}
-        }
-        // `ldrsh` of an odd address shifts the byte down.
-        if o == Sar
-            && let Op::Bits {
-                v: l,
-                lo: 0,
-                signed: true,
-                ..
-            } = f.ops[a]
-            && let Op::Load(W::H, addr) = f.ops[l]
-            && let Op::Bin(Shl, x, k) = f.ops[b]
-            && f.konst(k) == Some(3)
-            && matches!(f.ops[x], Op::Bits { v, lo: 0, n: 1, .. } if v == addr)
-        {
-            f.assumed.insert("loads and stores are aligned".into());
-            return Some(("aligned load", Op::Copy(a)));
-        }
-        // An unaligned load's rotation: by 8 times the address's low bits,
-        // none for an aligned one, which C's always are.
-        if o == Ror
-            && let Op::Load(w, addr) = f.ops[a]
-            && let Op::Bin(Shl, x, k) = f.ops[b]
-            && f.konst(k) == Some(3)
-        {
-            let from = match f.ops[x] {
-                Op::Bits { v, lo: 0, .. } => v,
-                Op::Bin(And, v, _) => v,
-                _ => x,
-            };
-            if from == addr || w != W::B {
-                f.assumed.insert("loads and stores are aligned".into());
-                return Some(("aligned load", Op::Copy(a)));
-            }
         }
         if a == b {
             match o {

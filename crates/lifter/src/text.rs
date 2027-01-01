@@ -406,22 +406,19 @@ pub fn far(a: u32, n: usize) -> *const u8 {
 pub fn far_mut(a: u32, n: usize) -> *mut u8 {
     now().lend(a, n, true)
 }
+/// The CPU's load: a word or a half off its alignment comes turned.
 pub fn load(a: u32, n: u32) -> u32 {
     let c = now();
     c.back();
-    if !a.is_multiple_of(n) {
-        stop(Stop::Wrong(format!("a misaligned load of {a:#x}")));
-    }
-    (0..n).fold(0, |x, k| x | (c.get(a.wrapping_add(k)) as u32) << (8 * k))
+    let at = a & !(n - 1);
+    let x = (0..n).fold(0, |x, k| x | (c.get(at.wrapping_add(k)) as u32) << (8 * k));
+    x.rotate_right(8 * (a - at))
 }
 pub fn store(a: u32, n: u32, x: u32) {
     let c = now();
     c.back();
-    if !a.is_multiple_of(n) {
-        stop(Stop::Wrong(format!("a misaligned store to {a:#x}")));
-    }
     for k in 0..n {
-        c.put(a.wrapping_add(k), (x >> (8 * k)) as u8);
+        c.put((a & !(n - 1)).wrapping_add(k), (x >> (8 * k)) as u8);
     }
 }
 /// What `guest` asks before it goes past a table's end.

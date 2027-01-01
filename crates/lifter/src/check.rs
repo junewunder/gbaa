@@ -30,7 +30,7 @@ use crate::facts::{By, Func, Spot, Type};
 use crate::game::{Game, pointer};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK};
-use crate::steer::{Leaf, Path, Way};
+use crate::steer::{Leaf, Path, Straight, Way};
 use crate::value::{Fun, Op, Term, To, V, W, Wait};
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -85,8 +85,8 @@ pub enum Bad {
     Steps,
     /// At a call that doesn't come back, or after as many as were asked for.
     Stopped,
-    /// An access its width doesn't divide, which C never makes and the
-    /// levels assume away: by the ARM instruction here, where known.
+    /// The print refers to what is at this address, which isn't a multiple
+    /// of its alignment.
     Misaligned(u32),
     Other(&'static str),
 }
@@ -283,6 +283,11 @@ pub struct Trace {
     /// The stretches of code that run was in, and how many calls it had made
     /// when it first was.
     pub reached: BTreeMap<u32, usize>,
+    /// The instructions of that run that accessed something off its
+    /// alignment, and whether that is the function's own doing: no pointer it
+    /// was given was off.
+    pub off: Vec<u32>,
+    pub own: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -514,6 +519,8 @@ impl<'a> Checker<'a> {
             ran: 0,
             steps: REAL_STEPS,
             reached: BTreeMap::new(),
+            off: vec![],
+            own: false,
         }
     }
 
@@ -863,7 +870,7 @@ impl Values<'_> {
                 let x = match &f.ops[e] {
                     Op::Load(w, a) => {
                         let a = self.get(*a, &mut memo)?;
-                        mem.load(*w, a)
+                        self.c.arm.turn(self.c.f.at.get(&e)).load(mem, *w, a)
                     }
                     Op::Store(w, a, v) => {
                         let (a, v) = (self.get(*a, &mut memo)?, self.get(*v, &mut memo)?);
@@ -935,6 +942,10 @@ pub struct Verdict {
     /// those no run that was compared was in: of them it says nothing.
     pub stretches: usize,
     pub unreached: BTreeSet<u32>,
+    /// The runs left out because they differ and something in them is off its
+    /// alignment, nobody knows by whose doing: by the first instruction that
+    /// accesses something so.
+    pub off: BTreeMap<u32, usize>,
     /// Whether the runs ended because they had cost too much.
     pub spent: bool,
     /// Whether there was no work left to try it without some of `trusts`.
@@ -1074,6 +1085,8 @@ fn memdiff(a: &BTreeMap<u32, u8>, b: &BTreeMap<u32, u8>, junk: &BTreeSet<u32>) -
 
 pub type Side<'x> = &'x mut dyn FnMut(&Checker, &mut Mem, &Input) -> Result<Ran, Bad>;
 
+/// How many pointers of an input are put on their alignment, one by one.
+const STRAIGHT: usize = 12;
 /// How many inputs are tried to get one run that can be compared.
 const TRIES: usize = 6;
 
@@ -1124,12 +1137,32 @@ enum Tried {
 /// The ARM code on `i`, if that is a run to compare with.
 fn arm(c: &mut Checker, base: &mut Mem, i: &mut Input) -> Result<Ran, String> {
     let on = || Err("runs on without a call".into());
-    let arm = match c.reference(base, i) {
-        Ok(a) if a.1.is_none() && a.0.events.is_empty() => return on(),
-        Ok(a) => a,
-        Err(Bad::Other(e)) => return Err(e.to_string()),
-        Err(Bad::Misaligned(at)) => return Err(format!("a misaligned access at {at:#x}")),
-        Err(_) => return on(),
+    let mut left = STRAIGHT;
+    let arm = loop {
+        let mut a = match c.reference(base, i) {
+            Ok(a) if a.1.is_none() && a.0.events.is_empty() => return on(),
+            Ok(a) => a,
+            Err(Bad::Other(e)) => return Err(e.to_string()),
+            Err(_) => return on(),
+        };
+        if a.0.off.is_empty() || left == 0 {
+            break a;
+        }
+        left -= 1;
+        // By the code as decoded: the values may be what is wrong.
+        match Path::of(c, &c.raw, base, i).straight(i) {
+            Straight::To(new) => *i = new,
+            Straight::Own => {
+                a.0.own = true;
+                break a;
+            }
+            // What a real callee gives can't be changed.
+            Straight::Lost if i.real => {
+                i.real = false;
+                i.gave.clear();
+            }
+            Straight::Lost => break a,
+        }
     };
     if arm.1.is_none() {
         i.calls = arm.0.events.len();
@@ -1159,6 +1192,7 @@ fn meet(
     base.reset();
     let wrong = match &ours {
         Ok(o) => c.differ(arm, o, false),
+        Err(Bad::Misaligned(a)) => Some(format!("refers to {a:#x}, off its alignment")),
         Err(e) => Some(format!("{e:?} where the code goes on")),
     };
     let takes = Trust::Takes(c.f.key & !1);
@@ -1167,6 +1201,11 @@ fn meet(
         false => c.unsaid(base, i, arm),
     });
     if base.spent() {
+        return Tried::Spent;
+    }
+    if let (Some(_), Some(at), false) = (&wrong, arm.0.off.first(), arm.0.own) {
+        // Whether the function or what it was given is at fault isn't known.
+        *v.off.entry(*at).or_default() += 1;
         return Tried::Spent;
     }
     if let Some(d) = wrong {
@@ -1408,6 +1447,12 @@ impl Said {
         }
         if v.spent {
             s += "; stopped early, at the most work one function may be";
+        }
+        if let Some(at) = v.off.keys().next() {
+            let n: usize = v.off.values().sum();
+            s += &format!(
+                "; {n} runs left out, that differ with something off its alignment at {at:#010x}"
+            );
         }
         if v.untried {
             s += "; perhaps not all of these facts are needed";

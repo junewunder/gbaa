@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::facts::file::Doc;
+use crate::tree::{K, Place, Root, S, T, X};
 
 enum I {
     H(u16),
@@ -1117,4 +1118,123 @@ fn an_address_in_something_packed_is_none() {
     // No such thing, and one that nothing points to.
     assert!(holds(0x11, 0));
     assert!(holds(0x10, 4));
+}
+
+/// A load or store off its alignment does in every level what the CPU does,
+/// which the interpreter has from hardware tests.
+#[test]
+fn off_its_alignment_is_as_the_cpu_has_it() {
+    // f(i): r1 = =0x02000010; r0 <<= 0; r2 = [r1, r0]; ..: each access with
+    // `i` as it comes, so at every alignment.
+    for (op, w, sign) in [
+        (0x5808u16, W::W, false), // ldr r0, [r1, r0]
+        (0x5a08, W::H, false),    // ldrh
+        (0x5e08, W::H, true),     // ldrsh
+        (0x5c08, W::B, false),    // ldrb
+    ] {
+        let mut mem = Mem::new(&[]);
+        for a in 0x0200_0010..0x0200_0018 {
+            mem.put(a, 0x80 + (a as u8 & 15));
+        }
+        for i in 0..4 {
+            let mut cpu = armv4t::interp::Cpu {
+                cpsr: 0x3f,
+                ..Default::default()
+            };
+            (cpu.r[0], cpu.r[1], cpu.pc) = (i, 0x0200_0010, 0x0300_0000);
+            mem.store(W::H, cpu.pc, op as u32);
+            cpu.step(&mut mem);
+            let ours = mem.register(w, 0x0200_0010 + i, sign);
+            // The values widen it by themselves.
+            let ours = if sign { ours as i16 as u32 } else { ours };
+            assert_eq!(cpu.r[0], ours, "{op:#x} at {i}");
+        }
+    }
+}
+
+/// f(n, p): over `p`, which is in words, in steps of 2 bytes: `op` is a load
+/// into r3 or a store of r3 at r1.
+fn steps(op: u16) -> (Game, u32) {
+    // push {lr}; r2 = 0; l: op; r2 += r3; r1 += 2; r0 -= 1; bgt l;
+    // r0 = r2; pop {r1}; bx r1
+    let f = [
+        0xb500, 0x2200, op, 0x18d2, 0x3102, 0x3801, 0xdcfa, 0x1c10, 0xbc02, 0x4708,
+    ];
+    let (g, k) = told(&[main(), code(&f)], |at| {
+        format!(
+            "[function.0x{:08x}]\nparam.1.type = {{ is = \"u32 *\", by = \"person\" }}\n",
+            at[1]
+        )
+    });
+    (g, k[1])
+}
+
+/// Runs in which the function itself goes off the alignment are compared
+/// like any other, and none is left out.
+#[test]
+fn a_run_off_its_alignment_is_compared() {
+    // ldr r3, [r1]; ldrh; ldrb; str r2, [r1]; strh
+    for op in [0x680bu16, 0x880b, 0x780b, 0x600a, 0x800a] {
+        let (g, k) = steps(op);
+        let f = values(&g, k);
+        let mut off = 0;
+        for level in [Level::Values, Level::Tree] {
+            let v = match all(&g, &[k], level, 24, &Mem::new(g.rom)).remove(0).1 {
+                Said::Agrees(v) => v,
+                s => panic!("{op:#x}: {s:?}"),
+            };
+            assert!(v.off.is_empty(), "{op:#x}: {:?}", v.off);
+        }
+        let v = check(&g, &f, &mut Mem::new(g.rom), 24, 1, &mut |c, m, i| {
+            off += c.values(m, i)?.0.events.len();
+            c.values(m, i)
+        });
+        assert_eq!(v.wrong, None);
+    }
+}
+
+/// A word that comes unturned is caught, and so is what refers to one.
+#[test]
+fn a_wrong_turn_is_caught() {
+    let (g, k) = steps(0x680b);
+    let f = values(&g, k);
+    agrees(&g, &f);
+    // The multiple below, as it is there.
+    let mut cut = f.clone();
+    let at = |f: &Fun| (0..f.ops.len()).find(|&v| matches!(f.ops[v], Op::Load(..)));
+    let l = at(&cut).unwrap();
+    let Op::Load(w, a) = cut.ops[l] else {
+        unreachable!()
+    };
+    let m = cut.add(Op::Const(!3));
+    let down = cut.add(Op::Bin(crate::value::Bin::And, a, m));
+    cut.ops[l] = Op::Load(w, down);
+    caught(&g, &cut, "");
+    // A print that has a reference there: f(i, x) puts `x` `i` halves into a
+    // table in RAM.
+    // r2 = 0x03000000; lsls r0, r0, #1; str r1, [r2, r0]; bx lr
+    let half = code(&[0x2203, 0x0612, 0x0040, 0x5011, 0x4770]);
+    let (g, k) = told(&[main(), half], |_| {
+        "[global.0x03000000]\ntype = { is = \"u16 [8]\", by = \"person\" }\n".into()
+    });
+    fine(&g, k[1]);
+    let mut l = crate::lift::lift(&g, k[1]).unwrap();
+    let [S::Store(p, _)] = &mut l.tree.body[..] else {
+        unreachable!()
+    };
+    let to = Place {
+        root: Root::Global(0x0300_0000),
+        steps: std::mem::take(&mut p.steps),
+        ty: Ty::U32,
+        bits: None,
+    };
+    p.root = Root::Ptr(Box::new(X {
+        k: K::Addr(Box::new(to)),
+        t: T::Ptr(Ty::U32),
+    }));
+    let v = check(&g, l.values, &mut Mem::new(g.rom), 24, 1, &mut |c, m, i| {
+        c.tree(m, i, &l.tree)
+    });
+    let d = v.wrong.expect("nothing caught");
+    assert!(d.contains("off its alignment"), "{d}");
 }

@@ -145,6 +145,18 @@ impl Mem {
             s | (self.get(a.wrapping_add(i)) as u32) << (8 * i)
         })
     }
+    /// What the CPU has in the register after its load: off its alignment
+    /// a word or a half comes turned, and a half with its sign
+    /// (`signed`) is the one byte there, with its.
+    pub fn register(&mut self, w: W, a: u32, signed: bool) -> u32 {
+        let v = self.load(w, a);
+        match (w, a % w.bytes()) {
+            (_, 0) => v,
+            (W::H, _) if signed => (v >> 8) as i8 as i32 as u32,
+            (_, n) => v.rotate_right(8 * n),
+        }
+    }
+    /// A store off its alignment goes to the multiple below, as the CPU's.
     pub fn store(&mut self, w: W, a: u32, v: u32) {
         let a = a & !(w.bytes() - 1);
         for i in 0..w.bytes() {

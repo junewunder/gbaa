@@ -5,6 +5,7 @@
 use crate::check::{BIOS, Bad, Checker, JUNK, Ran, Trace};
 use crate::inputs::Input;
 use crate::mem::{Mem, REGIONS, real};
+use crate::reach::Way;
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, X};
 use crate::value::{Bin, Rel, W};
 use codegen::types::Ty;
@@ -188,7 +189,8 @@ impl Run<'_, '_> {
         let (o, all) = all.unwrap_or((0, self.size(p)));
         let (lo, hi) = (o as i64 + lo, o as i64 + hi.max(lo + w.bytes() as i64));
         mem.astray |= lo < 0 || hi > all as i64;
-        if p.bits.is_none() && a % w.bytes() != 0 {
+        // Only what is printed as the CPU's load or store can be off.
+        if p.bits.is_none() && a % w.bytes() != 0 && self.p.way(self.c.w, p) != Way::Any {
             return Err(Bad::Misaligned(a));
         }
         Ok((a, w))
@@ -244,7 +246,7 @@ impl Run<'_, '_> {
             K::Unset => JUNK,
             K::Read(p) => {
                 let (a, w) = self.place(p, mem, t)?;
-                let v = mem.load(w, a);
+                let v = mem.register(w, a, false);
                 match &p.bits {
                     Some((_, lo, n)) => {
                         let v = v >> lo & crate::simp::mask(*n);
