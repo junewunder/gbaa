@@ -408,7 +408,7 @@ impl Fun {
     pub fn clean(&mut self) {
         loop {
             self.resolve();
-            let mut changed = self.unreachable();
+            let mut changed = self.unreachable() | self.nothings();
             for b in 0..self.blocks.len() {
                 if self.blocks[b].dead {
                     continue;
@@ -459,6 +459,31 @@ impl Fun {
                 break;
             }
         }
+    }
+
+    /// Joins that only ever have what nothing set, round a loop or not.
+    fn nothings(&mut self) -> bool {
+        let undef = |v: V| matches!(self.ops[v], Op::Undef(_));
+        let joins = self.live_blocks().flat_map(|b| &self.blocks[b].phis);
+        let mut all: BTreeSet<V> = joins.copied().collect();
+        loop {
+            let n = all.len();
+            let has = |v: &V| match &self.ops[*v] {
+                Op::Phi(a) => a.iter().all(|x| undef(x.1) || all.contains(&x.1)),
+                _ => false,
+            };
+            all = all.iter().copied().filter(has).collect();
+            if all.len() == n {
+                break;
+            }
+        }
+        for &v in &all {
+            self.ops[v] = Op::Undef("nothing on any path");
+        }
+        for b in &mut self.blocks {
+            b.phis.retain(|p| !all.contains(p));
+        }
+        !all.is_empty()
     }
 
     fn unreachable(&mut self) -> bool {

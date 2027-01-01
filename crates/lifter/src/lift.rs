@@ -75,14 +75,21 @@ fn own(g: &Game, f: &Fun) -> (Vec<u32>, u32) {
     (read, bits)
 }
 
-/// What one function's lift depends on in another: how it is called and
-/// what its arguments and result are.
-fn face(g: &Game, k: u32) -> (Sig, Option<u32>, Vec<Option<Type>>) {
+/// What one function's lift depends on in another: how it is called, what
+/// bits it gives back, what its arguments and result are, and how far it
+/// gets past each argument.
+type Face = (Sig, Option<u32>, Vec<Option<Type>>, Option<Vec<u32>>);
+
+fn face(g: &Game, k: u32) -> Face {
     let s = g.sigs[&k].clone();
     let types = (0..s.params.len()).map(|n| g.param(k, n).cloned());
     let types = types.chain([g.returns(k).cloned()]).collect();
-    (s, g.bits.get(&k).copied(), types)
+    let reach = g.reach.get(&k).cloned();
+    (s, g.bits.get(&k).copied(), types, reach)
 }
+
+/// How many calls deep an argument is followed ([`frame::reach`]).
+const DEEP: usize = 8;
 
 impl Game {
     /// Lists the sizes given for locals that the code contradicts.
@@ -125,6 +132,12 @@ impl Game {
                 .filter(|f| !back.contains(&f.key) && frame::missing(self, f).is_none())
                 .map(|f| (f.key, own(self, f)))
                 .collect();
+            // One that passes more of its own argument on to itself gets
+            // further every round.
+            if round <= DEEP {
+                let reach = fs.par_iter().map(|f| (f.key, frame::reach(self, f)));
+                self.reach = reach.collect();
+            }
             let new = infer::round(self, &fs);
             for &k in &keys {
                 let s = self.sigs.get_mut(&k).unwrap();

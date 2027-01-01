@@ -228,6 +228,9 @@ pub struct Input {
 /// What a made-up callee gives and does.
 #[derive(Clone, Debug, Default)]
 pub struct Gave {
+    /// Who gave it: on another way through the function the same call may be
+    /// someone else's.
+    pub to: u32,
     pub r0: u32,
     pub r1: u32,
     pub puts: Vec<(u32, u8)>,

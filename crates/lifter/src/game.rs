@@ -43,6 +43,9 @@ pub struct Game {
     pub divides: BTreeMap<u32, Bin>,
     /// The bits a function's result can have, where not all.
     pub bits: BTreeMap<u32, u32>,
+    /// How far past each pointer it is given a function surely gets
+    /// ([`crate::frame::reach`]).
+    pub reach: BTreeMap<u32, Vec<u32>>,
     /// Every function as values, or why not ([`Game::settle`] makes them).
     pub values: BTreeMap<u32, Result<Fun, String>>,
     /// How many arguments a call through this field or global passes.
@@ -253,6 +256,7 @@ impl Game {
             held: held(rom, blocks),
             divides: BTreeMap::new(),
             bits: BTreeMap::new(),
+            reach: BTreeMap::new(),
             values: BTreeMap::new(),
             slots: BTreeMap::new(),
             signed: BTreeSet::new(),

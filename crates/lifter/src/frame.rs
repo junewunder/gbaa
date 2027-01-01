@@ -5,7 +5,7 @@ use crate::build::Joins;
 use crate::facts::Home;
 use crate::game::Game;
 use crate::simp::Rules;
-use crate::value::{Fun, Obj, Op, Term, To, V, W};
+use crate::value::{Bin, Fun, Obj, Op, Term, To, V, W};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many words above its entry sp a function reads.
@@ -125,6 +125,75 @@ pub fn escapes(f: &Fun) -> BTreeMap<i32, Vec<Escape>> {
     out
 }
 
+/// How far past each pointer it is given a function surely gets, where the
+/// offsets are constants: a local whose address it takes is that long.
+pub fn reach(w: &Game, f: &Fun) -> Vec<u32> {
+    fn base(f: &Fun, v: V) -> Option<(usize, u32)> {
+        match f.ops[v] {
+            Op::Param(n) => Some((n, 0)),
+            Op::Bin(Bin::Add, a, c) => {
+                let (n, o) = base(f, a)?;
+                let c = f.konst(c).filter(|c| *c < FAR)?;
+                Some((n, o + c)).filter(|x| x.1 < FAR)
+            }
+            _ => None,
+        }
+    }
+    let mut out = vec![0; f.sig.params.len()];
+    let mut far = |v: V, size: u32| {
+        if size > 0
+            && let Some((n, o)) = base(f, v)
+            && let Some(r) = out.get_mut(n)
+        {
+            *r = FAR.min(o + size).max(*r);
+        }
+    };
+    for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
+        match &f.ops[e] {
+            Op::Load(wd, a) | Op::Store(wd, a, _) => far(*a, wd.bytes()),
+            Op::Call(to, args) => {
+                for (i, &a) in args.iter().enumerate() {
+                    far(a, through(w, f, to, args, i));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// No reach is followed further.
+const FAR: u32 = 0x4000;
+
+/// How far past argument `i` a call gets, as far as it is known.
+fn through(w: &Game, f: &Fun, to: &To, args: &[V], i: usize) -> u32 {
+    let size = || args.get(2).and_then(|&n| f.konst(n));
+    // The BIOS copies, and the functions that only call them.
+    let copy = |fast: bool| {
+        let c = size().unwrap_or(0);
+        let n = (c & 0x1f_ffff).next_multiple_of(if fast { 8 } else { 1 });
+        let unit = if fast || c >> 26 & 1 != 0 { 4 } else { 2 };
+        match i {
+            0 if c >> 24 & 1 != 0 => unit,
+            0 | 1 => n * unit,
+            _ => 0,
+        }
+    };
+    let n = match to {
+        To::Swi(0xb) => copy(false),
+        To::Swi(0xc) => copy(true),
+        To::Fn(k) => match w.name(*k).as_deref() {
+            Some("CpuSet") => copy(false),
+            Some("CpuFastSet") => copy(true),
+            Some("memcpy" | "memmove") if i < 2 => size().unwrap_or(0),
+            Some("memset") if i == 0 => size().unwrap_or(0),
+            _ => (w.reach.get(k)).map_or(0, |r| r.get(i).copied().unwrap_or(0)),
+        },
+        _ => 0,
+    };
+    n.min(FAR)
+}
+
 /// The function's frame as values, objects and results. `sizes`: of the
 /// objects someone gave a type. One that leaves out a word the code sets
 /// for whoever has the object's address isn't used ([`Fun::small`]).
@@ -133,6 +202,18 @@ pub fn resolve(
     f: &mut Fun,
     rules: &Rules,
     sizes: &BTreeMap<i32, u32>,
+) -> Result<(), String> {
+    objects(w, f, rules, sizes, &BTreeSet::new())
+}
+
+/// `walls`: words of the frame that are no object's, though nothing uses
+/// them any more.
+fn objects(
+    w: &Game,
+    f: &mut Fun,
+    rules: &Rules,
+    sizes: &BTreeMap<i32, u32>,
+    walls: &BTreeSet<i32>,
 ) -> Result<(), String> {
     rules.run(f);
     let esc = escapes(f);
@@ -167,6 +248,17 @@ pub fn resolve(
         .map(|a| a.0)
         .min()
         .unwrap_or(0);
+    let mut far: BTreeMap<i32, u32> = BTreeMap::new();
+    for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
+        if let Op::Call(to, args) = &f.ops[e] {
+            for (i, &a) in args.iter().enumerate() {
+                if let Op::Sp(o) = f.ops[a] {
+                    let n = far.entry(o).or_default();
+                    *n = through(w, f, to, args, i).max(*n);
+                }
+            }
+        }
+    }
     // Each escaping address starts an object.
     let mut objs: Vec<Obj> = Vec::new();
     let starts: Vec<i32> = esc.keys().copied().filter(|&o| o < 0).collect();
@@ -174,11 +266,12 @@ pub fn resolve(
         if objs.last().is_some_and(|p: &Obj| o < p.off + p.size as i32) {
             continue;
         }
+        let top = walls.range(o + 1..).next().map_or(saved, |&w| w.min(saved));
         let mut end = starts
             .get(i + 1)
             .copied()
-            .unwrap_or(saved)
-            .min(saved)
+            .unwrap_or(top)
+            .min(top)
             .max(o + 1);
         let mut elem = 0;
         let mut known = sizes.get(&o).copied();
@@ -219,6 +312,9 @@ pub fn resolve(
                 }
             }
         }
+        if !sizes.contains_key(&o) {
+            end = end.max((o + far.get(&o).map_or(0, |n| *n as i32)).min(top));
+        }
         objs.push(Obj {
             off: o,
             size: (end - o) as u32,
@@ -228,7 +324,7 @@ pub fn resolve(
     if let Some(o) = too_small(&acc, &objs, sizes, saved) {
         let mut rest = sizes.clone();
         let given = rest.remove(&o).unwrap();
-        resolve(w, f, rules, &rest)?;
+        objects(w, f, rules, &rest, walls)?;
         if let Some(b) = f.objs.iter().find(|b| b.off == o) {
             f.small.push((o, given, b.size));
         }
@@ -238,6 +334,53 @@ pub fn resolve(
         objs.iter()
             .any(|b| (b.off..b.off + b.size as i32).contains(&o))
     };
+    // A word that only ever keeps one local's address is that address: who
+    // gets it says how long the local is.
+    let kept = |o: i32| {
+        let mut of = BTreeSet::new();
+        for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
+            if let Op::Store(_, a, x) = f.ops[e]
+                && f.ops[a] == Op::Sp(o)
+            {
+                let Op::Sp(x) = f.ops[x] else { return None };
+                of.insert(x);
+            }
+        }
+        of.first().copied().filter(|_| of.len() == 1)
+    };
+    let whole = |o: i32| {
+        acc.iter()
+            .all(|a| (a.0 - o).abs() >= 4 || a.0 == o && a.1 == W::W)
+    };
+    let loads = acc.iter().filter(|a| !a.2 && a.0 < 0 && !in_obj(a.0));
+    let loads: BTreeSet<i32> = loads.map(|a| a.0).collect();
+    let of: BTreeMap<i32, i32> = (loads.into_iter().filter(|o| whole(*o)))
+        .filter_map(|o| Some((o, kept(o)?)))
+        .collect();
+    if !of.is_empty() {
+        let sp: Vec<Option<i32>> = (f.ops.iter())
+            .map(|o| match o {
+                Op::Sp(o) => Some(*o),
+                _ => None,
+            })
+            .collect();
+        for op in &mut f.ops {
+            if let Op::Load(_, a) = *op
+                && let Some(x) = sp[a].and_then(|o| of.get(&o))
+            {
+                *op = Op::Sp(*x);
+            }
+        }
+        for b in &mut f.blocks {
+            b.effs.retain(|e| match f.ops[*e] {
+                Op::Store(_, a, _) => sp[a].is_none_or(|o| !of.contains_key(&o)),
+                Op::Sp(_) => false,
+                _ => true,
+            });
+        }
+        let walls = walls.iter().chain(of.keys()).copied().collect();
+        return objects(w, f, rules, sizes, &walls);
+    }
     // Overlapping accesses that aren't one variable stay memory too.
     let mut slot: BTreeMap<i32, W> = BTreeMap::new();
     let mut mixed: BTreeSet<i32> = BTreeSet::new();
@@ -508,27 +651,32 @@ fn only_merged(f: &Fun, v: V, o: i32) -> bool {
         .any(|b| f.blocks[b].term.uses().iter().any(|x| from.contains(x)))
 }
 
+/// Which values are what nothing set, on some path at least.
+pub fn unset(f: &Fun) -> Vec<bool> {
+    let mut un: Vec<bool> = f.ops.iter().map(|o| matches!(o, Op::Undef(_))).collect();
+    loop {
+        let mut again = false;
+        for v in 0..f.ops.len() {
+            if !un[v]
+                && let Op::Phi(a) = &f.ops[v]
+                && a.iter().any(|x| un[x.1])
+            {
+                un[v] = true;
+                again = true;
+            }
+        }
+        if !again {
+            return un;
+        }
+    }
+}
+
 /// Drop a call's last arguments where nothing set them: the callee has a
 /// form that takes fewer (C's `GetMonData2` and `GetMonData3` at one
 /// address), or takes them from a pointer's type nobody knows.
 fn trailing(f: &mut Fun) {
     let undef: Vec<bool> = f.ops.iter().map(|o| matches!(o, Op::Undef(_))).collect();
-    let mut via_phi = undef.clone();
-    loop {
-        let mut again = false;
-        for v in 0..f.ops.len() {
-            if !via_phi[v]
-                && let Op::Phi(a) = &f.ops[v]
-                && a.iter().any(|x| via_phi[x.1])
-            {
-                via_phi[v] = true;
-                again = true;
-            }
-        }
-        if !again {
-            break;
-        }
-    }
+    let via_phi = unset(f);
     for op in &mut f.ops {
         if let Op::Call(to, args) = op {
             // Through a pointer, a register only some paths set is nobody's

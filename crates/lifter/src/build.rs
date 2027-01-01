@@ -237,6 +237,13 @@ impl Builder<'_> {
             self.f.blocks[b].term = Term::Jump(t);
             return Ok(());
         }
+        if k >> 25 != 0x0800_0000 >> 25 {
+            // Code the game has put in RAM.
+            let p = self.f.add(Op::Const(k));
+            self.call(b, at, To::Ptr(p))?;
+            self.leave(b);
+            return Ok(());
+        }
         if !self.w.sigs.contains_key(&k) {
             // Discovery proved nothing goes here (a compare tree's last
             // branch, past every value there is).
