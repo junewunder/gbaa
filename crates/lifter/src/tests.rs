@@ -315,6 +315,28 @@ fn no_two_things_print_alike() {
     assert!(got.alike.is_empty(), "{:?}", got.alike);
 }
 
+/// A global where ARM code starts has its own name, not the code's: an ARM
+/// function's key is its bare address.
+#[test]
+fn a_global_where_code_starts_has_its_own_name() {
+    let sure = "by = \"agents\", sure = 90, why = \"w\" }";
+    let facts = format!(
+        "[function.0x080000c0]\nname = {{ is = \"boot\", {sure}\n\
+         [global.0x080000c0]\nname = {{ is = \"table\", {sure}\n\
+         type = {{ is = \"u32 [4]\", {sure}\n"
+    );
+    let code = [
+        0x4802, // ldr r0, =0x080000c0
+        0x0089, // lsl r1, #2
+        0x5840, // ldr r0, [r0, r1]
+        0x6010, // str r0, [r2]
+        0x4770, // bx lr
+        0x0000,
+    ];
+    let got = read_all(&code, &[0x0800_00c0], &facts);
+    assert!(got.text.contains("= table[a1]"), "{}", got.text);
+}
+
 /// Two that can't give way are told of.
 #[test]
 fn two_of_one_name_are_seen() {

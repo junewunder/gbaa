@@ -203,7 +203,7 @@ fn called(w: &Game, x: &X) -> Option<String> {
                 }
             }
             match &p.root {
-                Root::Global(a) => Some(single(&w.name(*a).filter(|n| named(n))?)),
+                Root::Global(a) => Some(single(&w.global_name(*a).filter(|n| named(n))?)),
                 _ => None,
             }
         }
@@ -370,7 +370,7 @@ impl<'a> Printer<'a> {
                     if let Step::Idx(X { k: K::Var(v), .. }, _) = s {
                         index.insert(*v);
                         if let (Root::Global(a), true) = (&p.root, std::ptr::eq(s, &p.steps[0]))
-                            && let Some(n) = self.w.name(*a).filter(|n| named(n))
+                            && let Some(n) = self.w.global_name(*a).filter(|n| named(n))
                         {
                             ids.entry(*v).or_insert(format!("{}_id", single(&n)));
                         }
@@ -1038,7 +1038,7 @@ impl<'a> Printer<'a> {
     }
 
     fn global(&self, a: u32) -> String {
-        let n = self.w.name(a).unwrap_or(format!("D_{a:08x}"));
+        let n = self.w.global_name(a).unwrap_or(format!("D_{a:08x}"));
         let at = Thing::Spot(Spot::Global(a));
         self.remark(&at, &n);
         self.word(n, || at.to_string())

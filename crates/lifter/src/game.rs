@@ -344,6 +344,7 @@ impl Game {
 
     // ---- what the levels ask ----
 
+    /// A function's name, by its key.
     pub fn name(&self, k: u32) -> Option<String> {
         if let Some(s) = self.sigs.get(&k) {
             return Some(s.name.clone());
@@ -351,7 +352,13 @@ impl Game {
         self.facts
             .name(&Thing::Func(k & !1))
             .filter(|_| self.blocks.contains_key(&k) || self.map.functions.contains_key(&k))
-            .or_else(|| self.facts.name(&Thing::Spot(Spot::Global(k))))
+            .map(String::from)
+    }
+    /// A global's, which may be where ARM code starts too: that the code
+    /// there is called something says nothing of the global.
+    pub fn global_name(&self, a: u32) -> Option<String> {
+        self.facts
+            .name(&Thing::Spot(Spot::Global(a)))
             .map(String::from)
     }
 
