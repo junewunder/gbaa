@@ -370,6 +370,24 @@ pub fn forms(tree: &Path, game: &str) -> Option<PathBuf> {
     tree.join(&list).is_file().then_some(list)
 }
 
+/// All that a build with that list goes by there: the list, and the facts
+/// beside it.
+pub fn forms_files(tree: &Path, game: &str) -> Result<Vec<PathBuf>, String> {
+    let Some(list) = forms(tree, game) else {
+        return Ok(vec![]);
+    };
+    let dir = tree.join(list.with_file_name("facts"));
+    let mut all = vec![tree.join(list)];
+    if dir.is_dir() {
+        let say = |e: std::io::Error| format!("{}: {e}", dir.display());
+        for f in std::fs::read_dir(&dir).map_err(say)? {
+            all.push(f.map_err(say)?.path());
+        }
+        all.retain(|p| p.extension().is_some_and(|x| x == "toml" || x == "txt"));
+    }
+    Ok(all)
+}
+
 /// Whether functions of the new lifter's are in the lift at `dir`.
 pub fn new_form(dir: &Path) -> bool {
     dir.join("src/bridge.rs").is_file()

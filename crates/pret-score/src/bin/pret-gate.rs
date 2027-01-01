@@ -149,7 +149,7 @@ fn fingerprint(games_toml: &str, tree: &Path, a: &Args) -> Result<String, Stop> 
         if !game.holes.is_empty() && tree.join(&game.holes).is_file() {
             files.insert(tree.join(game.holes));
         }
-        files.extend(pret_score::forms(tree, &game.name).map(|f| tree.join(f)));
+        files.extend(pret_score::forms_files(tree, &game.name)?);
         files.insert(a.data.join(game.map));
         files.extend(pret_score::c_files(&a.data.join(game.decomp).join("src"))?);
     }
@@ -602,6 +602,8 @@ decomp = "test"
         let inputs = [
             "roms/test.gba",
             "mods/test/holes.toml",
+            "mods/test/forms.txt",
+            "mods/test/facts/a.toml",
             "data/names/test.toml",
             "data/names/extra.toml",
             "data/test/src/example.c",

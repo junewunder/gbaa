@@ -5,12 +5,15 @@
 use crate::check::{Level, Said, by_pointer};
 use crate::game::Game;
 use crate::left::{callees, left};
+use crate::lift::lift;
 use crate::value::{Bin, Fun, Op, To, V};
+use crate::views::view;
 use crate::{verdicts, waits};
 use codegen::func::Func;
 use codegen::saves::Summary;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// Why a function stays as it is.
 pub type Why = String;
@@ -34,8 +37,8 @@ pub struct Told {
     /// The loads it lets read where nothing is, which only today's form can.
     pub open: BTreeSet<u32>,
     /// What [`crate::text`] said of each function's print, by its address, if
-    /// it was asked.
-    pub text: Option<BTreeMap<u32, String>>,
+    /// it was asked, and of which print ([`print_of`]).
+    pub text: Option<BTreeMap<u32, (String, String)>>,
 }
 
 impl Told {
@@ -43,16 +46,51 @@ impl Told {
     pub fn read_text(&mut self, said: &str) -> Result<(), String> {
         let text = self.text.get_or_insert_default();
         for l in said.lines() {
-            let (at, v) = l.split_once(' ').unwrap_or((l, ""));
-            let k = at.strip_prefix("0x").map(|k| u32::from_str_radix(k, 16));
-            let Some(Ok(k)) = k else {
-                return Err(format!("no address in {l:?}"));
-            };
-            text.insert(k & !1, v.to_string());
+            let line = l.split_once(' ').and_then(|(at, rest)| {
+                let k = u32::from_str_radix(at.strip_prefix("0x")?, 16).ok()?;
+                let (print, v) = rest.split_once(' ')?;
+                let hex = print.len() == PRINT && print.bytes().all(|b| b.is_ascii_hexdigit());
+                hex.then(|| (k & !1, (print.to_string(), v.to_string())))
+            });
+            let (k, said) = line.ok_or_else(|| format!("not `0xADDRESS PRINT said`: {l:?}"))?;
+            text.insert(k, said);
         }
         Ok(())
     }
 }
+
+/// How long [`print_of`] is.
+const PRINT: usize = 16;
+
+/// Which print of a function one is: a digest of its text, and of the tree
+/// that the text is run beside, which has where each of its names is.
+pub fn print_of(g: &Game, k: u32) -> Option<String> {
+    let l = lift(g, k).ok()?;
+    let text = crate::lift::text(g, &l).text;
+    let id = verdicts::of(&(text, view(g, l.values, Some(&l.tree))));
+    Some(verdicts::name(&id)[..PRINT].to_string())
+}
+
+/// Which facts a folder has: a digest of its files, or [`NO_FACTS`].
+pub fn facts_of(dir: Option<&Path>) -> std::io::Result<String> {
+    let mut files = vec![];
+    for f in dir.map_or(Ok(vec![]), |d| std::fs::read_dir(d)?.collect())? {
+        if f.path().extension().is_some_and(|e| e == "toml") {
+            files.push((f.file_name(), std::fs::read(f.path())?));
+        }
+    }
+    files.sort();
+    Ok(match files[..] {
+        [] => NO_FACTS.into(),
+        _ => verdicts::name(&verdicts::of(&files))[..PRINT].into(),
+    })
+}
+
+/// What [`facts_of`] says where there are none.
+pub const NO_FACTS: &str = "none";
+
+/// What a list starts with: the facts it was made with.
+pub const FACTS: &str = "facts: ";
 
 /// Each of `ks`.
 pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
@@ -61,10 +99,11 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
     let hands = hands_on(g, &told.passes, &to);
     let left = left(g);
     let spoiled = spoiled(g, &to);
+    // What was said of another print than this is nothing said.
     let text = |k: u32| {
-        told.text
-            .as_ref()
-            .map(|t| t.get(&(k & !1)).map_or("", |v| v))
+        let said = told.text.as_ref()?.get(&(k & !1));
+        let said = said.filter(|(print, _)| print_of(g, k).is_some_and(|p| p == *print));
+        Some(said.map_or("", |(_, said)| said))
     };
     let one = |(k, s): &(u32, Said)| {
         let why = if hands.contains(k) {
@@ -118,10 +157,14 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
 /// How many runs a list of them is made with, and held to.
 pub const RUNS: usize = 16;
 
-/// The functions that a list, one that `gbaa-read forms` wrote, takes.
-pub fn listed(list: &str) -> Result<BTreeSet<u32>, String> {
+/// The facts that a list, one that `gbaa-read forms` wrote, was made with
+/// ([`facts_of`]), and the functions it takes.
+pub fn listed(list: &str) -> Result<(&str, BTreeSet<u32>), String> {
+    let mut lines = list.lines();
+    let facts = lines.next().and_then(|l| l.strip_prefix(FACTS));
+    let facts = facts.ok_or(format!("it doesn't start with `{FACTS}`"))?;
     let mut new = BTreeSet::new();
-    for l in list.lines() {
+    for l in lines {
         let at = l.split_once(": ").and_then(|(f, how)| {
             let (at, name) = f.split_once(' ')?;
             let at = at.strip_prefix("0x").filter(|a| a.len() == 8)?;
@@ -135,7 +178,7 @@ pub fn listed(list: &str) -> Result<BTreeSet<u32>, String> {
     }
     match new.is_empty() {
         true => Err("it takes no function".into()),
-        false => Ok(new),
+        false => Ok((facts, new)),
     }
 }
 

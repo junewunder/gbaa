@@ -2093,11 +2093,22 @@ fn what_differs_in_print_stays() {
         ("unseen: takes too long", true),
     ] {
         let mut told = crate::forms::Told::default();
-        told.read_text(&format!("0x080000d0 {said}\n")).unwrap();
+        let print = crate::forms::print_of(&g, AT | 1).unwrap();
+        told.read_text(&format!("0x080000d0 {print} {said}\n"))
+            .unwrap();
         let form = &crate::forms::forms(&g, &[AT | 1], 20, &told)[0];
         assert_eq!(form.stays.is_some(), stays, "{said}: {:?}", form.stays);
     }
-    assert!(crate::forms::Told::default().read_text("same 12").is_err());
+    for bad in ["same 12", "0x080000d0 same 12"] {
+        assert!(crate::forms::Told::default().read_text(bad).is_err());
+    }
+    // Said of the print it had before an edit.
+    let mut told = crate::forms::Told::default();
+    let old = crate::forms::print_of(&game(&[0x3002, 0x4770], &[], ""), AT | 1).unwrap();
+    told.read_text(&format!("0x080000d0 {old} same 12\n"))
+        .unwrap();
+    let edited = &crate::forms::forms(&g, &[AT | 1], 20, &told)[0];
+    assert_eq!(edited.stays.as_deref(), Some("nobody ran its text"));
     // A file that says nothing of it, and none.
     let mut told = crate::forms::Told::default();
     let none = &crate::forms::forms(&g, &[AT | 1], 20, &told)[0];
@@ -2480,13 +2491,35 @@ pub fn f_080000d0(a0: u32, a1: u32, a2: u32, g: &mut Game) -> u32 {
     assert_eq!(t, want);
 }
 
+/// Facts are told apart by what their files say, and nothing else there.
+#[test]
+fn a_list_says_with_what_facts_it_was_made() {
+    use crate::forms::{NO_FACTS, facts_of};
+    let dir = std::env::temp_dir().join(format!("gbaa-facts-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let put = |n: &str, t: &str| std::fs::write(dir.join(n), t).unwrap();
+    let of = || facts_of(Some(&dir)).unwrap();
+    put("notes.md", "a");
+    assert_eq!((&*of(), &*facts_of(None).unwrap()), (NO_FACTS, NO_FACTS));
+    put("a.toml", "a");
+    let a = of();
+    put("notes.md", "b");
+    assert!(a == of() && a != NO_FACTS);
+    put("a.toml", "b");
+    assert_ne!(a, of());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A list is what was written or it is refused, and one that no longer passes
 /// is left out of it, by name.
 #[test]
 fn a_list_older_than_the_lifter_is_held_to_it() {
     use crate::forms::{listed, still};
-    let list = "0x08000100 A: new\n0x08000110 B: new (x, y)\n0x08000120 C: newer: no\n";
-    assert_eq!(listed(list).unwrap(), [0x0800_0100, 0x0800_0110].into());
+    let list =
+        "facts: 12ab\n0x08000100 A: new\n0x08000110 B: new (x, y)\n0x08000120 C: newer: no\n";
+    let new = [0x0800_0100, 0x0800_0110].into();
+    assert_eq!(listed(list).unwrap(), ("12ab", new));
+    assert!(listed("0x08000100 A: new\n").is_err());
     for bad in [
         "",
         "0x08000120 C: calls one\n",
@@ -2494,7 +2527,7 @@ fn a_list_older_than_the_lifter_is_held_to_it() {
         "0x08000100 A: new\nB: new\n",
         "0x08000100 A: new\n0x08000110 B new\n",
     ] {
-        assert!(listed(bad).is_err(), "{bad:?}");
+        assert!(listed(&format!("facts: none\n{bad}")).is_err(), "{bad:?}");
     }
     // adds r0, #1; bx lr
     let g = game(&[0x3001, 0x4770], &[], "");
@@ -2504,7 +2537,7 @@ fn a_list_older_than_the_lifter_is_held_to_it() {
     assert_eq!(of(&[AT, AT + 0x100]), (vec![AT | 1], vec![gone]));
     // What is known by now and wasn't when the list was made.
     let told = crate::forms::Told {
-        text: Some([(AT, "differs: r0".to_string())].into()),
+        text: Some([(AT, (String::new(), "same 1".to_string()))].into()),
         ..Default::default()
     };
     let (take, not) = still(&g, &[AT].into(), &told);

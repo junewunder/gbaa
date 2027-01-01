@@ -43,27 +43,32 @@
 //!
 //! `text` has the compiler build what `crate` writes and runs each function of
 //! it beside the tree that `check` holds to the ARM code, on the same inputs
-//! (`text.rs`). FILE gets a line a function: its address, and `same`,
+//! (`text.rs`). FILE gets a line a function: its address, a digest of its
+//! print, and `same`,
 //! `differs: why` or `unseen: why`. The crates it builds are in
 //! `out/text/`.
 //!
 //! `forms` checks functions and writes which of them a build can take from
 //! here, a line each, and why the rest stay in today's form (`forms.rs`).
 //! `--holes` is the game's holes file, which says what that form passes, and
-//! `--text` what `text` wrote: a function whose text differs stays.
+//! `--text` what `text` wrote: a function whose text differs stays, and one
+//! whose print is no longer the one that was run. The list starts with a
+//! digest of the facts it was made with.
 //!
 //! `bridge` writes the crate of those that `forms` took, with what a lift of
 //! today's (`gbaa-lift --replace DIR/standins.toml`) needs to call them
 //! (`bridge.rs`; `scripts/lift`). It checks them again, and says which of the
 //! list no longer pass and why: those stay in today's form. `--holes` is as
-//! for `forms`.
+//! for `forms`. The facts are those in `facts/` beside the list, if nothing
+//! else is said; a list made without any is refused where there are some, and
+//! the other way round.
 //!
 //! `--names DIR` is where the names files are, `$GBAA_DATA/names` if left
 //! out.
 
 use codegen::names::{files_for, sha1_hex};
 use lifter::check::{Level, Said};
-use lifter::forms::{Form, Told};
+use lifter::forms::{Form, Told, print_of};
 use lifter::game::Game;
 use lifter::lift::{lift, text, values};
 use lifter::{
@@ -421,7 +426,9 @@ fn forms(g: &Game, ks: &[u32], a: &Args, to: &Path) -> Result<(), String> {
         };
         format!("{:#010x} {}: {how}\n", f.k & !1, name(g, f.k))
     };
-    let text: String = all.iter().map(line).collect();
+    let facts = lifter::forms::facts_of(a.facts.as_deref()).map_err(|e| e.to_string())?;
+    let mut text = format!("{}{facts}\n", lifter::forms::FACTS);
+    text.extend(all.iter().map(line));
     std::fs::write(to, text).map_err(|e| format!("{}: {e}", to.display()))?;
     let stay = all.iter().filter_map(|x| x.stays.as_ref());
     for (why, n) in lifter::forms::counts(stay.clone()) {
@@ -456,6 +463,9 @@ fn check_text(mut g: Game, ks: &[u32], a: &Args, rom: &Path, to: &Path) -> Resul
     let names: BTreeMap<String, String> = (ks.iter())
         .map(|&k| (format!("{:#010x}", k & !1), name(&g, k)))
         .collect();
+    let prints: BTreeMap<String, String> = (ks.par_iter())
+        .filter_map(|&k| Some((format!("{:#010x}", k & !1), print_of(&g, k)?)))
+        .collect();
     // The program has one of its own.
     drop(g);
     let mut cargo = std::process::Command::new(root.join("scripts/build-lock"));
@@ -479,6 +489,16 @@ fn check_text(mut g: Game, ks: &[u32], a: &Args, rom: &Path, to: &Path) -> Resul
         }
     }
     println!("{} functions printed: {n:?}", said.lines().count());
+    // Each with the print it is said of.
+    let of = |l: &str| {
+        let (k, v) = l.split_once(' ')?;
+        Some(format!("{k} {} {v}\n", prints.get(k)?))
+    };
+    let of = said
+        .lines()
+        .map(|l| of(l).ok_or(format!("of no print: {l}")));
+    std::fs::write(to, of.collect::<Result<String, _>>()?)
+        .map_err(|e| format!("{}: {e}", to.display()))?;
     Ok(!n.contains_key("differs"))
 }
 
@@ -496,8 +516,13 @@ fn faults(g: &Game, ks: &[u32], a: &Args) {
 }
 
 fn run() -> Result<bool, String> {
-    let a = args()?;
+    let mut a = args()?;
     codegen::pass_cache::look(&root());
+    // A game's facts are beside its list.
+    if a.facts.is_none() {
+        let by = |list: &PathBuf| list.with_file_name("facts");
+        a.facts = a.forms.as_ref().map(by).filter(|d| d.is_dir());
+    }
     let [what, rom, rest @ ..] = &a.words[..] else {
         return Err(USAGE.into());
     };
@@ -570,7 +595,7 @@ fn run() -> Result<bool, String> {
             let to = a.out.as_ref().ok_or("bridge: no --out DIR")?;
             let list = a.forms.as_ref().ok_or("bridge: no --forms FILE")?;
             let told = a.holes.as_deref().map_or(Ok(Told::default()), holes)?;
-            let ks = taken(&g, list, &told)?;
+            let ks = taken(&g, list, a.facts.as_deref(), &told)?;
             let c = lifter::bridge::bridge(&mut g, &ks, &guest())?;
             write(&g, &c, ks.len(), to)?;
             true
@@ -619,10 +644,22 @@ fn write(g: &Game, c: &Crate, of: usize, to: &Path) -> Result<(), String> {
 
 /// The functions that `forms`' file `from` takes, without those that no longer
 /// pass, each of which is told of.
-fn taken(g: &Game, from: &Path, told: &Told) -> Result<Vec<u32>, String> {
+fn taken(g: &Game, from: &Path, facts: Option<&Path>, told: &Told) -> Result<Vec<u32>, String> {
     let say = |e: &dyn std::fmt::Display| format!("{}: {e}", from.display());
     let list = std::fs::read_to_string(from).map_err(|e| say(&e))?;
-    let list = lifter::forms::listed(&list).map_err(|e| say(&e))?;
+    let (made, list) = lifter::forms::listed(&list).map_err(|e| say(&e))?;
+    let facts = lifter::forms::facts_of(facts).map_err(|e| say(&e))?;
+    let none = lifter::forms::NO_FACTS;
+    if (made == none) != (facts == none) {
+        return Err(say(&format!(
+            "it was made with facts {made}, and here they are {facts}: make it anew"
+        )));
+    }
+    if made != facts {
+        println!(
+            "the facts were changed after the list was made: it is checked with them as they are"
+        );
+    }
     let (take, not) = lifter::forms::still(g, &list, told);
     for (k, why) in &not {
         println!(
