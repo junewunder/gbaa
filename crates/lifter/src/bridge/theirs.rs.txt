@@ -128,7 +128,7 @@ fn gbaa_spin(g: &mut New, at: u32) -> Result<(), Stop> {
 
 #[unsafe(no_mangle)]
 fn gbaa_call(f: u32, args: &[u32], g: &mut New) -> Result<u32, Stop> {
-    let mut a = [0; 4];
+    let mut a = game::entries::JUNK;
     let sp = g.sp;
     let g = theirs(g);
     for (i, &x) in args.iter().enumerate() {
