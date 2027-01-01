@@ -67,6 +67,7 @@ pub mod inputs;
 mod left;
 pub mod lift;
 pub mod mem;
+pub mod order;
 pub mod print;
 pub mod proto;
 pub mod prove;
@@ -74,6 +75,8 @@ pub mod reach;
 pub mod run;
 pub mod shape;
 pub mod simp;
+#[cfg(test)]
+mod stated;
 pub mod steer;
 pub mod stuck;
 #[cfg(test)]

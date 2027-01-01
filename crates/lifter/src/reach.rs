@@ -131,7 +131,7 @@ impl Prog {
                 Way::Ram => u.reads = true,
                 Way::Any => u.holds = true,
             },
-            K::Call(c, _) => u.holds |= hands(g, c),
+            K::Call(c, ..) => u.holds |= hands(g, c),
             _ => {}
         }
     }
@@ -157,7 +157,7 @@ impl Prog {
     pub fn framed(&self, g: &Game) -> bool {
         let mut any = !self.lent.is_empty();
         walk_all(&self.body, &mut |x| {
-            any |= matches!(&x.k, K::Call(c, _) if hands(g, c));
+            any |= matches!(&x.k, K::Call(c, ..) if hands(g, c));
         });
         self.frame > 0 && any
     }

@@ -1000,7 +1000,7 @@ fn one<H: Host>(
         }
         Ok(r)
     };
-    check::check(g, l.values, mem, runs.div_ceil(2), 1, &mut side);
+    check::check_tree(g, (l.values, &l.tree), mem, runs.div_ceil(2), 1, &mut side);
     mem.reset();
     match (wrong, same) {
         (Some(w), _) => Said::Differs(w),

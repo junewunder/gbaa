@@ -31,6 +31,7 @@ use crate::game::{Game, pointer};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
+use crate::tree::Prog;
 use crate::value::{Fun, Op, Term, To, V, W, Wait};
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -177,9 +178,6 @@ pub enum Trust {
     Takes(Func),
     /// Nor does the call through a pointer here.
     Passes(u32),
-    /// No argument is a device's address but where its callers are seen to
-    /// give it one.
-    Memory(Func),
 }
 
 /// The bits a value of this type has of its word.
@@ -201,7 +199,10 @@ impl Trust {
         match self {
             Trust::Param(k, n) => is(Spot::Param(k, n)),
             Trust::Returns(k) => is(Spot::Returns(k)),
-            Trust::Nothing(k) => format!("function 0x{k:08x} returns nothing"),
+            Trust::Nothing(k) => match w.returns(k) {
+                Some(_) => format!("{}, which is no number in r0", is(Spot::Returns(k))),
+                None => format!("function 0x{k:08x} returns nothing"),
+            },
             Trust::Takes(k) => {
                 let n = [k, k | 1].iter().find_map(|k| w.sigs.get(k));
                 let n = n.map_or(0, |s| s.params.len());
@@ -215,7 +216,6 @@ impl Trust {
                 }
                 None => format!("the call at 0x{at:08x} passes what others to its field do"),
             },
-            Trust::Memory(k) => format!("no argument of 0x{k:08x} is a device's address"),
         }
     }
 
@@ -225,7 +225,7 @@ impl Trust {
         match self {
             Trust::Param(k, n) => said(Spot::Param(k, n)),
             Trust::Returns(k) => said(Spot::Returns(k)),
-            Trust::Nothing(_) | Trust::Memory(_) => By::Rule,
+            Trust::Nothing(_) => By::Rule,
             Trust::Takes(k) => w.facts.takes_by(k).unwrap_or(By::Rule),
             Trust::Passes(at) => w.facts.passes_by(at).unwrap_or(By::Rule),
         }
@@ -233,7 +233,7 @@ impl Trust {
 
     /// What is written that bears on `f`.
     fn all(w: &Game, f: &Fun) -> BTreeSet<Trust> {
-        let mut out = BTreeSet::from([Trust::Memory(f.key & !1)]);
+        let mut out = BTreeSet::new();
         let written = |s: &Spot| w.facts.said(s).is_some_and(|t| t.by.written());
         for k in named(f).chain([f.key]) {
             let Some(sig) = w.sigs.get(&k) else { continue };
@@ -1216,23 +1216,64 @@ const TRIES: usize = 6;
 /// Compare `side` with the ARM code on `runs` inputs. Where they differ,
 /// again with what is written in the facts taken as so.
 pub fn check(w: &Game, f: &Fun, base: &mut Mem, runs: usize, seed: u64, side: Side) -> Verdict {
+    compared(w, f, base, runs, seed, false, side)
+}
+
+/// The same for what is made from the tree `p`. That it loads in another
+/// order than the code is not left for a run to find: the verdict says what
+/// has to be so for it to do the same, and the runs take it as so.
+pub fn check_tree(
+    w: &Game,
+    (f, p): (&Fun, &Prog),
+    base: &mut Mem,
+    runs: usize,
+    seed: u64,
+    side: Side,
+) -> Verdict {
+    let mut v = compared(w, f, base, runs, seed, p.moved, side);
+    if p.moved && v.wrong.is_none() {
+        v.trusts
+            .push("no pointer it loads through is to a device".into());
+        v.sure = false;
+    }
+    v
+}
+
+fn compared(
+    w: &Game,
+    f: &Fun,
+    base: &mut Mem,
+    runs: usize,
+    seed: u64,
+    moved: bool,
+    side: Side,
+) -> Verdict {
+    let mut with = |base: &mut Mem, trust: &BTreeSet<Trust>| {
+        compare(w, f, base, (runs, seed), moved, trust, side)
+    };
     let most = |base: &mut Mem| base.most = base.work.saturating_add(WORK);
     most(base);
-    let strict = compare(w, f, base, runs, seed, &BTreeSet::new(), side);
+    let strict = with(base, &BTreeSet::new());
     if strict.wrong.is_none() {
         return strict;
     }
     let mut trust = Trust::all(w, f);
     most(base);
-    let mut v = compare(w, f, base, runs, seed, &trust, side);
-    if v.wrong.is_some() {
+    let mut v = with(base, &trust);
+    if let Some(wrong) = &mut v.wrong {
+        // Whoever said one of these wants to know that it may be why.
+        let ours = trust.iter().filter(|t| t.by(w).of_ours());
+        let ours: Vec<String> = ours.map(|t| t.say(w)).collect();
+        if !ours.is_empty() {
+            *wrong += &format!("; it is taken that {}", ours.join(" and "));
+        }
         return v;
     }
     // Only what it can't do without.
     most(base);
     for t in trust.clone() {
         trust.remove(&t);
-        let less = compare(w, f, base, runs, seed, &trust, side);
+        let less = with(base, &trust);
         if less.wrong.is_none() && !less.spent {
             v = less;
         } else {
@@ -1349,13 +1390,13 @@ fn compare(
     w: &Game,
     f: &Fun,
     base: &mut Mem,
-    runs: usize,
-    seed: u64,
+    (runs, seed): (usize, u64),
+    moved: bool,
     trust: &BTreeSet<Trust>,
     mut side: Side,
 ) -> Verdict {
     let mut c = Checker::new(w, f, trust, Some(base));
-    c.make.memory = trust.contains(&Trust::Memory(f.key & !1));
+    c.make.memory = moved;
     let mut v = Verdict {
         stretches: c.arm.parts.clone(),
         unreached: c.arm.parts.keys().copied().collect(),
@@ -1696,17 +1737,21 @@ fn one(g: &Game, k: u32, level: Level, runs: usize, m: &mut Mem) -> Said {
         Ok(l) => l,
         Err(e) => return Said::NotConverted(e),
     };
-    let v = check(g, f, m, runs, 1, &mut |c, m, i| match &tree {
-        None => c.values(m, i),
-        Some(p) => c.tree(m, i, p),
-    });
+    let v = match &tree {
+        None => check(g, f, m, runs, 1, &mut |c, m, i| c.values(m, i)),
+        Some(p) => check_tree(g, (f, p), m, runs, 1, &mut |c, m, i| c.tree(m, i, p)),
+    };
     match v {
         Verdict { wrong: Some(d), .. } => Said::Differs(d),
         v if v.runs + v.parts == 0 => Said::NoRun(reasons(&v.skips)),
+        // Each was stopped before anything that could differ.
+        v if v.unreached.len() == v.stretches.len() => {
+            Said::NoRun("every run stops before it shows anything".into())
+        }
         v if !v.trusts.is_empty() => Said::AgreesIf(v),
         v => Said::Agrees(v),
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

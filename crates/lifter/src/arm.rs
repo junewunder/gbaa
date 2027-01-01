@@ -8,7 +8,7 @@ use crate::game::Game;
 use crate::inputs::{Input, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
 use crate::value::{Fun, W, Wait};
-use armv4t::interp::Cpu;
+use armv4t::interp::{Cpu, mode};
 use codegen::func::{ExitInfo, Plan, exits};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -445,6 +445,10 @@ impl Checker<'_> {
             }
             let from = mem.undo.len();
             cpu.step(mem);
+            if cpu.cpsr & 0x1f == mode::UND {
+                // No instruction: nobody says what comes of it.
+                return Err(Bad::Stopped);
+            }
             if mem.undo.len() > from {
                 frame.wrote(self, mem, from);
             }

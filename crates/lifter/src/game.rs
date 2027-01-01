@@ -42,6 +42,8 @@ pub struct Game {
     /// The arguments whose narrow type all callers bear out
     /// ([`crate::callers::borne`]).
     pub borne: BTreeSet<(u32, usize)>,
+    /// What is surely the address of none.
+    pub memory: crate::callers::Memory,
     /// The devices it hands the addresses of around.
     pub devices: Devices,
     /// The functions that divide, and how.
@@ -254,6 +256,7 @@ impl Game {
             held: crate::callers::held(rom, blocks),
             borne: BTreeSet::new(),
             devices: Devices::default(),
+            memory: Default::default(),
             divides: BTreeMap::new(),
             bits: BTreeMap::new(),
             reach: BTreeMap::new(),

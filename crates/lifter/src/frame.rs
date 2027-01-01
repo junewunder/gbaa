@@ -830,7 +830,8 @@ fn indexed(f: &mut Fun, o: i32, n: i32) {
     }
 }
 
-/// An object whose given size can't be: the code goes over its end, or sets
+/// An object whose given size can't be: it goes over what the function saves
+/// or was given, or the code goes over its end, or sets
 /// a word after it that nothing here reads, or reads one that nothing here
 /// sets, so it is somebody's who has the object's address.
 fn too_small(
@@ -840,6 +841,11 @@ fn too_small(
     saved: i32,
 ) -> Option<i32> {
     let end = |b: &Obj| b.off + b.size as i32;
+    // Into what the function saves for its callers.
+    let far = |b: &&Obj| sizes.contains_key(&b.off) && end(b) > saved;
+    if let Some(b) = objs.iter().find(far) {
+        return Some(b.off);
+    }
     let mut mine = acc.iter().filter(|a| a.0 < saved && !a.3);
     let bad = |a: &&(i32, W, bool, bool)| {
         let b = objs.iter().rev().find(|b| b.off <= a.0)?;

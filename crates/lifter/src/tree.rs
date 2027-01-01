@@ -2,8 +2,9 @@
 //! tree, made from the value level. Everything the printer needs is decided
 //! here; the tree can be run, so it is checked before any Rust exists.
 
-use crate::facts::{Origin, Spot, Type};
+use crate::facts::{Origin, Spot, Thing, Type};
 use crate::game::Game;
+use crate::order::Order;
 use crate::shape::either_first;
 use crate::value::{B, Bin, Fun, Op, Rel, Term, To, V, W, Wait};
 use codegen::types::Ty;
@@ -96,7 +97,7 @@ pub enum K {
     LNot(Box<X>),
     Cast(Box<X>),
     If(Box<X>, Box<X>, Box<X>),
-    Call(Callee, Vec<X>),
+    Call(Callee, Vec<X>, Did),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,6 +137,23 @@ pub struct Place {
     pub ty: Ty,
     /// A bitfield of it: name, lowest bit, width.
     pub bits: Option<(String, u8, u8)>,
+    /// The load it is read by, or that a store of some of its bits makes.
+    pub load: Did,
+}
+
+/// Which call or load this is, for [`crate::order`]. It makes no two things
+/// differ.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Did {
+    pub of: Option<V>,
+    /// Whether a device may see it.
+    pub asks: bool,
+}
+
+impl PartialEq for Did {
+    fn eq(&self, _: &Did) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,6 +188,7 @@ pub struct Local {
     pub origins: Vec<Origin>,
 }
 
+#[derive(Clone)]
 pub struct Prog {
     pub key: u32,
     pub name: String,
@@ -185,6 +204,9 @@ pub struct Prog {
     pub ret: Option<T>,
     pub body: Vec<S>,
     pub nparams: usize,
+    /// It calls, or loads through some pointer, in another order than the
+    /// code, or not as often, for all that is known ([`crate::order`]).
+    pub moved: bool,
 }
 
 /// An address in parts: what it starts from, a constant, and scaled values.
@@ -201,6 +223,8 @@ pub struct Maker<'a> {
     pub maybe: Vec<u32>,
     /// Types someone gave its locals.
     pub(crate) given: HashMap<V, &'a Type>,
+    /// Those someone says nobody knows the type of.
+    pub(crate) plain: BTreeSet<V>,
     memo: std::cell::RefCell<HashMap<V, Option<Ty>>>,
     /// Values with a variable of their own.
     pub(crate) var: HashMap<V, Var>,
@@ -208,6 +232,11 @@ pub struct Maker<'a> {
     pub(crate) obj_ty: Vec<Ty>,
     /// The value being made: its own variable doesn't hold it yet.
     pub(crate) making: std::cell::Cell<Option<V>>,
+    /// The loads that a device may see, for all that is known.
+    asked: BTreeSet<V>,
+    /// Calls and loads that have to have one: written where they are used,
+    /// they come in another order than the code's.
+    apart: BTreeSet<V>,
     /// A value the tree has no form for.
     pub(crate) unsaid: std::cell::RefCell<Option<String>>,
     /// How many of each value's low bits anything looks at.
@@ -228,16 +257,24 @@ impl<'a> Maker<'a> {
             w,
             f,
             given: HashMap::new(),
+            plain: BTreeSet::new(),
             maybe,
             memo: Default::default(),
             var: HashMap::new(),
             vars: vec![],
             obj_ty: vec![],
             making: Default::default(),
+            asked: BTreeSet::new(),
+            apart: BTreeSet::new(),
             unsaid: Default::default(),
             need: vec![32; f.ops.len()],
             made: Default::default(),
         };
+        let plain: BTreeSet<Origin> = w.facts.unknown_locals(f.key & !1).collect();
+        if !plain.is_empty() {
+            let here = f.known().into_iter().filter(|(o, _)| plain.contains(o));
+            m.plain = here.flat_map(|(_, vs)| vs).collect();
+        }
         let given: BTreeMap<Origin, &Type> = w.facts.locals(f.key & !1).collect();
         if !given.is_empty() {
             let mut near = vec![];
@@ -260,7 +297,7 @@ impl<'a> Maker<'a> {
     fn object(&self, i: usize) -> Ty {
         let o = &self.f.objs[i];
         let types = &self.w.map.typed;
-        if let Some(t) = self.object_t(i).filter(|t| types.size(t) >= o.size) {
+        if let Some(t) = self.object_t(i).filter(|t| types.size(t) == o.size) {
             return t;
         }
         let esc = crate::frame::escapes(self.f);
@@ -398,6 +435,40 @@ impl<'a> Maker<'a> {
         self.made.borrow_mut().clear();
     }
 
+    /// Whether `a` is surely an address in RAM or the cartridge: by how it is
+    /// made, or as part of a struct that a pointer is said to be to.
+    fn in_memory(&self, a: V) -> bool {
+        let handed = |p: V| matches!(self.f.ops[p], Op::Param(n) if self.w.devices.params.contains_key(&(self.f.key, n)));
+        let to_struct = |p: V| matches!(self.points(p), Some(Ty::Named(_)));
+        self.w.memory.has(self.f, a)
+            || (self.sum(a).terms.iter()).any(|&(p, k)| k == 1 && to_struct(p) && !handed(p))
+    }
+
+    /// Whether a device may see the load `e`, for all that is known.
+    pub fn asks(&self, e: V) -> bool {
+        match self.f.ops[e] {
+            Op::Load(_, a) => self.f.io_load(e) || !self.in_memory(a),
+            _ => false,
+        }
+    }
+
+    /// Whether the load `e` is of the cartridge, which stays as it is.
+    fn in_rom(&self, e: V) -> bool {
+        match self.f.ops[e] {
+            Op::Load(_, a) => (0x0800_0000..0x0a00_0000).contains(&self.sum(a).c),
+            _ => false,
+        }
+    }
+
+    /// What reading what the load `e` is of is.
+    pub(crate) fn did(&self, e: V) -> Did {
+        let asks = self.asked.contains(&e);
+        Did {
+            of: (asks || !self.in_rom(e)).then_some(e),
+            asks,
+        }
+    }
+
     /// What `v` points at, if it is a pointer.
     pub fn points(&self, v: V) -> Option<Ty> {
         if let Some(t) = self.memo.borrow().get(&v) {
@@ -414,6 +485,9 @@ impl<'a> Maker<'a> {
         let known = |t: Ty| (types.size(&t) > 0).then_some(t);
         if let Some(t) = self.given.get(&v) {
             return t.to().cloned().and_then(known);
+        }
+        if self.plain.contains(&v) {
+            return None;
         }
         match &self.f.ops[v] {
             Op::Param(n) => {
@@ -598,6 +672,16 @@ impl<'a> Maker<'a> {
         self.w.slots.get(&self.slot(target)?).copied()
     }
 
+    /// The struct `v` points into, as far as its own fields go, and how far.
+    pub fn field_of(&self, v: V) -> Option<(String, u32)> {
+        let s = self.sum(v);
+        let [(p, 1)] = s.terms[..] else { return None };
+        match self.points(p)? {
+            Ty::Named(n) => Some((n, u32::try_from(s.c).ok()?)),
+            _ => None,
+        }
+    }
+
     /// Where address `v` is, in typed terms: for an access of a width and
     /// some of its bits, or (`None`) for the address itself.
     pub fn place(&self, v: V, want: Option<(W, Option<(u8, u8)>)>) -> Option<Place> {
@@ -691,6 +775,7 @@ impl<'a> Maker<'a> {
             steps: vec![],
             ty: t.clone(),
             bits: None,
+            load: Did::default(),
         };
         self.walk(&mut p, t, off, terms, want).then_some(p)
     }
@@ -1071,7 +1156,8 @@ impl Maker<'_> {
         // A load written again at each use, where nothing could have changed
         // it since: a global that is only followed, and the pointer in
         // `p.x += 1`.
-        let io = |e: V| f.io_load(e);
+        // Nor one that a device may be behind, for all that is known.
+        let io = |e: V| self.asked.contains(&e);
         let again = |e: V| -> bool {
             let Op::Load(_, a) = f.ops[e] else {
                 return false;
@@ -1093,7 +1179,8 @@ impl Maker<'_> {
             }
             !io(e) && (f.konst(a).is_some() || at.len() == 1 && uses[e].len() <= 2)
         };
-        let mut named: BTreeSet<V> = BTreeSet::new();
+        let apart = self.apart.iter().filter(|&&v| !uses[v].is_empty());
+        let mut named: BTreeSet<V> = apart.copied().collect();
         for v in (0..f.ops.len()).filter(|&v| live[v]) {
             if matches!(f.ops[v], Op::Phi(_)) {
                 named.insert(v);
@@ -1211,12 +1298,9 @@ impl Maker<'_> {
         };
         // A call or load used once is written where it is used, unless
         // that would move it past something it may not pass.
-        let rom = |e: V| match f.ops[e] {
-            Op::Load(_, a) => self.sum(a).c >= 0x0800_0000 && self.sum(a).c < 0x0a00_0000,
-            _ => false,
-        };
-        let quiet = |e: V| matches!(f.ops[e], Op::Load(..)) && !io(e);
-        let swap = |a: V, b: V| rom(a) || rom(b) || quiet(a) && quiet(b);
+        let rom = |e: V| self.in_rom(e);
+        let loads = |e: V| matches!(f.ops[e], Op::Load(..)) && !f.io_load(e);
+        let swap = |a: V, b: V| rom(a) || rom(b) || loads(a) && loads(b) && !(io(a) && io(b));
         // What each block's own test reads.
         let mut tested: Vec<BTreeSet<V>> = vec![BTreeSet::new(); nb];
         for b in f.live_blocks() {
@@ -1469,8 +1553,10 @@ impl Maker<'_> {
             Op::Call(To::Fn(_), args) => {
                 args.iter().position(|&x| x == ia) < args.iter().position(|&x| x == ib)
             }
-            // A store's place, an operand's order: left to the checker's
-            // simplest answer, no.
+            // Most are printed in this order: what comes out otherwise is
+            // found ([`crate::order`]).
+            Op::Bin(_, x, _) | Op::Rel(_, x, _) => ia == *x && ia != ib,
+            // A store's place: no.
             _ => false,
         }
     }
@@ -1724,10 +1810,30 @@ fn uses_map(f: &Fun) -> HashMap<V, Vec<V>> {
     m
 }
 
-/// The program of a function's values.
+/// The program of `f`, which does all that a device could see as often as the
+/// code and in its order, where it can be written so.
 pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
+    let code = Order::of(w, f);
+    let mut apart = BTreeSet::new();
+    loop {
+        let mut p = written(w, f, &code, &apart)?;
+        let Some(late) = code.moved(&p, &apart) else {
+            return Ok(p);
+        };
+        if late.is_empty() {
+            p.moved = true;
+            return Ok(p);
+        }
+        apart.extend(late);
+    }
+}
+
+/// The same with these of its calls and loads each in a variable.
+fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog, String> {
     let maybe = crate::simp::maybe_bits(f, &|f, v| w.narrow(f, v));
     let mut m = Maker::new(w, f, maybe);
+    m.asked = code.asked.clone();
+    m.apart = apart.clone();
     let mut g = m.graph()?;
     if let Some(u) = m.unsaid.take() {
         return Err(format!("no form for {u}"));
@@ -1749,6 +1855,7 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
         frame: f.frame.unwrap_or(0),
         ret: (f.sig.ret > 0).then(|| m.ret_t(f.key)),
         nparams: f.sig.params.len(),
+        moved: false,
         vars: std::mem::take(&mut m.vars),
         body,
     };
@@ -1777,18 +1884,23 @@ pub fn program(w: &Game, f: &Fun) -> Result<Prog, String> {
     Ok(p)
 }
 
-/// The types someone gave a function's locals that its print doesn't have,
-/// each with why.
-pub fn unused(w: &Game, l: &crate::lift::Lifted) -> Vec<(Origin, String)> {
+/// Why the print doesn't have what someone says of a function's locals: each
+/// with the place and the kind of the fact.
+pub fn unused(w: &Game, l: &crate::lift::Lifted) -> Vec<String> {
     let mut out = vec![];
-    for (o, t) in w.facts.locals(l.tree.key & !1) {
-        // One that isn't made at all is another fault.
-        if !l.values.origin.contains_key(&o) {
-            continue;
-        }
+    let me = l.tree.key & !1;
+    let mut shown: Vec<Var> = (0..l.tree.nparams).collect();
+    crate::print::declared(&l.tree.body, &mut shown);
+    let var = |o: &Origin| {
+        let of = l.values.origin.get(o);
+        let mut all = shown.iter().map(|&v| &l.tree.vars[v]);
+        all.find(|v| v.origins.contains(o) || v.from.iter().any(|v| Some(v) == of))
+    };
+    // One that isn't made at all is another fault.
+    let made = |o: &Origin| l.values.origin.contains_key(o);
+    for (o, t) in w.facts.locals(me).filter(|t| made(&t.0)) {
         let want = t.ty.as_ref().and_then(T::of);
-        let var = l.tree.vars.iter().find(|v| v.origins.contains(&o));
-        let why = match (var, want) {
+        let why = match (var(&o), want) {
             (_, None) => "no variable can have that type".to_string(),
             (Some(v), Some(t)) if v.t == t => continue,
             (Some(v), Some(_)) => match &v.t {
@@ -1800,7 +1912,29 @@ pub fn unused(w: &Game, l: &crate::lift::Lifted) -> Vec<(Origin, String)> {
             (None, Some(T::Ptr(_))) => continue,
             (None, Some(_)) => "it has no variable of its own in the print".into(),
         };
-        out.push((o, why));
+        out.push(format!("{} type: {why}", Spot::Local(me, o)));
+    }
+    let name = |o: &Origin| w.facts.name(&Thing::Spot(Spot::Local(me, *o)));
+    let names = w.facts.names().filter(|n| n.1.by.of_ours());
+    let names = names.map(|n| (n.0, "name"));
+    for (at, kind) in names.chain(w.facts.abouts().map(|a| (a, "about"))) {
+        let Thing::Spot(Spot::Local(f, o)) = at else {
+            continue;
+        };
+        if *f != me || !made(o) {
+            continue;
+        }
+        let why = match var(o) {
+            None => "it has no variable of its own in the print".to_string(),
+            Some(v) => match (v.param, v.origins.iter().find_map(name)) {
+                (Some(n), _) => format!("it is one variable with param.{n} in the print"),
+                (_, Some(n)) if kind == "name" && name(o).is_some_and(|me| me != n) => {
+                    format!("it is one variable with {n} in the print")
+                }
+                _ => continue,
+            },
+        };
+        out.push(format!("{at} {kind}: {why}"));
     }
     out
 }
