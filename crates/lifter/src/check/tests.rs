@@ -739,3 +739,72 @@ fn a_loop_counted_by_memory_ends() {
     assert_eq!(v.wrong, None);
     assert!(v.runs > 20, "{} {:?}", v.runs, v.skips);
 }
+
+/// The line never says more than was seen.
+#[test]
+fn a_verdict_says_what_it_rests_on() {
+    let line = |g: &Game, k| said(g, k).line(&|k| format!("f_{k:x}"));
+    let (g, k) = rare();
+    let all = line(&g, k);
+    assert!(all.starts_with("agrees: "), "{all}");
+    assert!(all.ends_with(" runs, in all its code"), "{all}");
+
+    // A square is never 2 more than a multiple of 4. ldr r1, [r0];
+    // mul r1, r1; r2 = 3; and r1, r2; cmp r1, #2; beq never; bx lr;
+    // never: str r1, [r0]; bx lr
+    let f = code(&[
+        0x6801, 0x4349, 0x2203, 0x4011, 0x2902, 0xd000, 0x4770, 0x6001, 0x4770,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let part = line(&g, k[1]);
+    assert!(part.starts_with("agrees where it ran: "), "{part}");
+    assert!(part.contains("none in 1 of its"), "{part}");
+
+    // A function that calls one with a hole: add r0, r8; bx lr.
+    let f = vec![H(0xb500), Bl(2), H(0xbc02), H(0x4708)];
+    let (g, k) = cartridge(&[main(), f, code(&[0x4440, 0x4770])]);
+    let rests = line(&g, k[1]);
+    let on = format!("; calls f_{:x}, which isn't converted", k[2]);
+    assert!(rests.ends_with(&on), "{rests}");
+}
+
+/// A run that is cut short is compared up to its last call, and what it was
+/// in after that counts as code no run was in.
+#[test]
+fn what_follows_the_last_compared_call_is_not_reached() {
+    // push {lr}; bl f; r1 = 1 << 20; r2 = 0x02000000; l: sub r1, #1;
+    // str r1, [r2]; bne l; pop {r0}; bx r0: more steps than a run may have
+    let mut f = vec![H(0xb500), Bl(2)];
+    f.extend(code(&[
+        0x2101, 0x0509, 0x2202, 0x0612, 0x3901, 0x6011, 0xd1fc, 0xbc01, 0x4700,
+    ]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4770])]);
+    let side: Side = &mut |c, m, i| c.values(m, i);
+    let v = check(&g, &values(&g, k[1]), &mut Mem::new(g.rom), 4, 1, side);
+    assert_eq!((v.wrong, v.runs), (None, 0));
+    assert!(v.parts > 3, "{:?}", v.skips);
+    let at = k[1] & !1;
+    assert_eq!(v.unreached, BTreeSet::from([at + 6, at + 14, at + 20]));
+}
+
+/// Runs end when there has been as much work as there may be, which is no
+/// difference, and the verdict says so.
+#[test]
+fn the_work_for_a_function_is_bounded() {
+    let (g, k) = rare();
+    let f = values(&g, k);
+    let some = |most: u64| {
+        let mut m = Mem::new(g.rom);
+        m.most = most;
+        let side: Side = &mut |c, m, i| c.values(m, i);
+        let v = compare(&g, &f, &mut m, 100, 1, &BTreeSet::new(), side);
+        assert_eq!(v.wrong, None);
+        assert!(m.work < most.saturating_add(1000), "{}", m.work);
+        v
+    };
+    let v = some(5000);
+    assert!(v.spent && v.runs > 0 && v.runs < 100, "{}", v.runs);
+    let line = Said::Agrees(v).line(&|_| String::new());
+    assert!(line.contains("; stopped early"), "{line}");
+    assert!(!some(u64::MAX).spent);
+}

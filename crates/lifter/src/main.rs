@@ -16,11 +16,16 @@
 //! `near` prints a function
 //! and its neighbours in the ROM (40 in all), each with the lines that call
 //! it. Both keep the printed game in `$GBAA_DATA/cache/read`, so only the
-//! first to ask after an edit waits (about 15 seconds). `stuck` lists the things whose type
+//! first to ask after an edit waits (about 15 seconds, and a minute more where
+//! the edit touches most functions, or this program is new). On top of each
+//! function is what `check` says of it. `stuck` lists the things whose type
 //! would clear most, each with what is read and written through it. `check` runs functions (all,
 //! if none is named) beside the ARM code, and says of each that it agrees,
 //! agrees if a fact its code doesn't show is right (and which), differs, had no run that could be compared, or wasn't converted. A name
 //! that stands for two things in one function's print is a fault too.
+//! The line says how many runs that rests on, whether any got to the end, and
+//! which functions it calls don't agree themselves; those that just agree
+//! are only counted, unless 20 or fewer are named.
 //! What the runs don't get to isn't checked: it counts the functions with
 //! such code, and `--unreached` lists where. `faults` says how good that is:
 //! it puts faults of the kinds a lifter makes into functions, `--count` of
@@ -37,7 +42,7 @@ use lifter::{
     book::{Book, Page},
     faults,
     mem::Mem,
-    stuck,
+    stuck, verdicts,
 };
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -135,12 +140,13 @@ fn facts(g: &Game) -> bool {
     g.wrong.is_empty()
 }
 
-/// The whole game printed: from disk, if nothing it is made of changed.
-fn book(rom: &Path, a: &Args) -> Result<Book, String> {
+/// What a print is made of, as a name for it: this program, the ROM, the
+/// names and the facts. And the same of the first two alone.
+fn made_of(rom: &Path, a: &Args) -> Result<(String, String), String> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let mut all = read(&std::env::current_exe().map_err(|e| e.to_string())?)?;
-    let bytes = read(rom)?;
-    let sha = sha1_hex(&bytes);
+    let program = sha1_hex(&all);
+    let sha = sha1_hex(&read(rom)?);
     let mut files = files_for(&a.names, &sha).map_err(|e| e.to_string())?;
     if let Some(d) = &a.facts {
         let d = std::fs::read_dir(d).map_err(|e| e.to_string())?;
@@ -155,9 +161,24 @@ fn book(rom: &Path, a: &Args) -> Result<Book, String> {
         all.extend(text.len().to_le_bytes());
         all.extend(text);
     }
-    let key = format!("{sha}-{}", sha1_hex(&all));
+    let of = |s: &str| format!("{sha}-{s}");
+    Ok((of(&sha1_hex(&all)), of(&program)))
+}
+
+/// The whole game printed: from disk, if nothing it is made of changed.
+fn book(rom: &Path, a: &Args) -> Result<Book, String> {
+    let (key, program) = made_of(rom, a)?;
     Book::kept(&a.data.join("cache/read"), &key, || {
-        Ok(Book::print(&game(rom, a)?))
+        let g = game(rom, a)?;
+        // Someone edited the facts while they were read.
+        if made_of(rom, a)?.0 != key {
+            return Err("the facts changed meanwhile: ask again".into());
+        }
+        let mut b = Book::print(&g);
+        let t = std::time::Instant::now();
+        verdicts::head(&g, &mut b, &a.data.join("cache/verdicts"), &program);
+        eprintln!("checked what changed in {:.1?}", t.elapsed());
+        Ok(b)
     })
 }
 
@@ -246,42 +267,37 @@ fn alike(g: &Game, ks: &[u32]) -> bool {
 
 fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     let mut n = [0; 5];
-    let mut partly = 0;
-    let rs = all(g, ks, a.level, a.runs, &Mem::new(g.rom));
-    for (k, s) in rs {
-        let (i, say, v) = match s {
-            Said::Agrees(v) => (0, "agrees".to_string(), Some(v)),
-            Said::Differs(d) => (1, format!("differs: {d}"), None),
-            Said::NoRun(w) => (2, format!("no run compared: {w}"), None),
-            Said::NotConverted(w) => (3, format!("not converted: {w}"), None),
-            Said::AgreesIf(v) => {
-                let say = format!("agrees if {}", v.trusts.join(" and "));
-                (4, say, Some(v))
-            }
+    let (mut partly, mut short, mut resting) = (0, 0, 0);
+    let few = ks.len() <= 20;
+    for (k, s) in all(g, ks, a.level, a.runs, &Mem::new(g.rom)) {
+        let (i, v) = match &s {
+            Said::Agrees(v) => (0, Some(v)),
+            Said::AgreesIf(v) => (4, Some(v)),
+            Said::Differs(_) => (1, None),
+            Said::NoRun(_) => (2, None),
+            Said::NotConverted(_) => (3, None),
         };
         n[i] += 1;
-        let v = v.filter(|v| !v.unreached.is_empty());
-        partly += v.is_some() as usize;
-        let missed = v.filter(|_| a.unreached).map(|v| {
-            let at: Vec<String> = v.unreached.iter().map(|b| format!("{b:#010x}")).collect();
-            let (n, of) = (at.len(), v.stretches);
-            format!(
-                "; no run reached {n} of its {of} stretches of code: {}",
-                at.join(" ")
-            )
-        });
-        if i > 0 || missed.is_some() {
-            let missed = missed.unwrap_or_default();
-            println!("{:#010x} {}: {say}{missed}", k & !1, name(g, k));
+        let part = v.is_some_and(|v| !v.unreached.is_empty());
+        partly += part as usize;
+        short += v.is_some_and(|v| v.runs == 0 && v.ends) as usize;
+        resting += v.is_some_and(|v| !v.rests.is_empty()) as usize;
+        if few || i > 0 || a.unreached && part {
+            println!(
+                "{:#010x} {}: {}",
+                k & !1,
+                name(g, k),
+                s.line(&|k| name(g, k))
+            );
         }
     }
+    let how = if a.unreached || partly == 0 || few {
+        ""
+    } else {
+        " (--unreached lists it)"
+    };
     println!(
-        "{partly} of those that agree have code no compared run reached{}",
-        if a.unreached || partly == 0 {
-            ""
-        } else {
-            " (--unreached lists it)"
-        }
+        "of those that agree, {partly} have code no compared run reached{how}, {short} an end none got to, and {resting} call one that doesn't agree itself"
     );
     println!(
         "{} functions: {} agree, {} agree if a fact is right, {} differ, {} had no run to compare, {} not converted",

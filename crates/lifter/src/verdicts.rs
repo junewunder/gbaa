@@ -1,0 +1,171 @@
+//! What the check says of each function, for the head of its print, kept on
+//! disk. Checking a whole game takes a minute, and an edit of the facts
+//! touches few functions: only what a verdict rests on makes a new one.
+
+use crate::book::{Book, replace};
+use crate::check::{Level, all};
+use crate::game::Game;
+use crate::mem::Mem;
+use crate::value::{Op, To};
+use codegen::names::sha1_hex;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+use std::path::Path;
+
+/// How many runs a verdict starts with; the check adds what it steers.
+const RUNS: usize = 16;
+/// How many verdicts are kept of earlier edits, which someone may undo or
+/// another session may still have.
+const KEPT: usize = 60_000;
+
+/// What ends a whole line of the file.
+const END: &str = " ;";
+
+/// What a verdict on `k` comes from but for those it calls: its values, its
+/// print, what was said of how it and they are called.
+fn own(g: &Game, k: u32, text: &str) -> String {
+    let mut s = String::from(text);
+    let mut face = |k: u32| {
+        let f = k & !1;
+        let sig = g.sigs.get(&k);
+        let _ = write!(s, "{k:x} {sig:?} {:?}", g.bits.get(&k));
+        let of = |p| (g.facts.said(&p)).map(|t| (t.by, t.is.clone()));
+        let n = sig.map_or(0, |s| s.params.len());
+        for n in 0..n {
+            // A made-up callee fills as much as its pointers point to.
+            let size = g.param(k, n).and_then(|t| t.to()).map(|t| g.size(t));
+            let _ = write!(s, "{:?} {size:?}", of(crate::facts::Spot::Param(f, n)));
+        }
+        let (ret, takes) = (of(crate::facts::Spot::Returns(f)), g.facts.takes(f));
+        let _ = write!(s, "{ret:?} {takes:?}");
+    };
+    face(k);
+    let f = crate::lift::values(g, k);
+    if let Ok(f) = f {
+        calls(f).into_iter().for_each(&mut face);
+    }
+    match f {
+        Ok(f) => {
+            for at in f.at.values() {
+                if let Some(n) = g.facts.passes(*at) {
+                    let _ = write!(s, "{at:x} passes {n}");
+                }
+            }
+            for (o, t) in g.facts.stack(k & !1) {
+                let _ = write!(s, "stack {o:x} {t:?}");
+            }
+            s + &f.text(&|_| None)
+        }
+        Err(e) => s + &e,
+    }
+}
+
+fn calls(f: &crate::value::Fun) -> BTreeSet<u32> {
+    let to = |o: &Op| match o {
+        Op::Call(To::Fn(k), _) => Some(*k),
+        _ => None,
+    };
+    f.ops.iter().filter_map(to).collect()
+}
+
+/// Puts each function's verdict on top of its page. `dir` keeps them, for
+/// `key`: a ROM and a build of this program.
+pub fn head(g: &Game, b: &mut Book, dir: &Path, key: &str) {
+    use rayon::prelude::*;
+    let keys: Vec<u32> = g.blocks.keys().copied().collect();
+    let own: BTreeMap<u32, String> = (keys.par_iter().zip(&b.pages))
+        .map(|(&k, p)| (k, sha1_hex(own(g, k, &p.text).as_bytes())))
+        .collect();
+    let whole = |k: &u32| {
+        let mut s = own[k].clone();
+        if let Ok(f) = crate::lift::values(g, *k) {
+            // Whether those it calls are right is in its verdict.
+            s.extend(calls(f).iter().filter_map(|c| own.get(c)).cloned());
+        }
+        (*k, sha1_hex(s.as_bytes()))
+    };
+    let of: BTreeMap<u32, String> = keys.par_iter().map(whole).collect();
+    let at = dir.join(key);
+    let old = std::fs::read_to_string(&at).unwrap_or_default();
+    let mut known: BTreeMap<&str, String> = (old.lines())
+        // What a crash cut off has no end.
+        .filter_map(|l| l.strip_suffix(END)?.split_once(' '))
+        .map(|(k, l)| (k, l.to_string()))
+        .collect();
+    let new: Vec<u32> = (keys.iter().copied())
+        .filter(|k| !known.contains_key(of[k].as_str()))
+        .collect();
+    if !new.is_empty() {
+        let name = |k: u32| g.name(k).unwrap_or(format!("f_{:08x}", k & !1));
+        for (k, s) in all(g, &new, Level::Tree, RUNS, &Mem::new(g.rom)) {
+            known.insert(&of[&k], s.line(&name).replace('\n', " "));
+        }
+        let now: BTreeSet<&str> = of.values().map(String::as_str).collect();
+        let few = known.len() <= KEPT;
+        let keep = known.iter().filter(|k| few || now.contains(k.0));
+        let text: String = keep.map(|(k, l)| format!("{k} {l}{END}\n")).collect();
+        replace(dir, key, &text);
+    }
+    for (k, p) in keys.iter().zip(&mut b.pages) {
+        // One that isn't converted says so itself.
+        if crate::lift::lift(g, *k).is_ok() {
+            p.text = format!("// {}\n{}", known[of[k].as_str()], p.text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lift::tests::settled;
+
+    /// The heads of the two functions of `lift::tests`, and how many
+    /// verdicts are kept after.
+    fn heads(dir: &Path, facts: &str) -> (Vec<String>, usize) {
+        let g = settled(facts);
+        let mut b = Book::print(&g);
+        head(&g, &mut b, dir, "k");
+        let first = |p: &crate::book::Page| p.text.lines().next().unwrap().to_string();
+        let kept = std::fs::read_to_string(dir.join("k")).unwrap();
+        (b.pages.iter().map(first).collect(), kept.lines().count())
+    }
+
+    #[test]
+    fn a_verdict_is_made_again_only_when_what_it_rests_on_changes() {
+        let dir = std::env::temp_dir().join(format!("gbaa-verdicts-{}", std::process::id()));
+        let (first, n) = heads(&dir, "");
+        assert!(
+            first.iter().any(|l| l.starts_with("// agrees")),
+            "{first:?}"
+        );
+        assert_eq!(heads(&dir, ""), (first.clone(), n));
+        // A global neither mentions: nothing to do.
+        let other = "[global.0x03001000]\nname = { is = \"x\", by = \"person\" }";
+        assert_eq!(heads(&dir, other), (first, n));
+        // What `get` takes is its caller's business too.
+        let narrow = "[function.0x08000024]\nparam.1.type = { is = \"u8\", by = \"person\" }";
+        let (now, more) = heads(&dir, narrow);
+        // And its caller's: whether that one is right is in its verdict.
+        assert_eq!(more, n + 3);
+        assert!(now.iter().any(|l| l.contains("agrees if")), "{now:?}");
+        // How big a thing it is given a pointer to is, too.
+        let size = |n: u32| {
+            format!(
+                "[struct.A]\nsize = {{ is = {n}, by = \"person\" }}\n[function.0x08000024]\n\
+                 param.0.type = {{ is = \"struct A *\", by = \"person\" }}"
+            )
+        };
+        let (_, small) = heads(&dir, &size(8));
+        let (_, big) = heads(&dir, &size(64));
+        assert!(small > more && big > small);
+        // A line cut off is no verdict.
+        let (at, whole) = (dir.join("k"), heads(&dir, ""));
+        let text = std::fs::read_to_string(&at).unwrap();
+        let cut: String = (text.lines())
+            .map(|l| format!("{}\n", &l[..l.len().min(47)]))
+            .collect();
+        std::fs::write(&at, cut).unwrap();
+        assert_eq!(heads(&dir, "").0, whole.0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
