@@ -11,15 +11,34 @@ set -eu
 bin=$(dirname "$0")/../target/release
 rom=$1 out=$2
 shift 2
-forms='' flags=()
+forms='' holes=() replace='' flags=()
 while [ $# -gt 0 ]; do
-    if [ "$1" = --forms ]; then forms=$2; shift 2; else flags+=("$1"); shift; fi
+    case $1 in
+    --forms) forms=$2; shift 2; continue ;;
+    --holes) holes=(--holes "$2") ;;
+    --replace) replace=$2 ;;
+    esac
+    flags+=("$1")
+    shift
 done
-[ -n "$forms" ] || exec "$bin/gbaa-lift" "$rom" "$out" "${flags[@]}"
-"$bin/gbaa-read" bridge "$rom" --forms "$forms" --out "$out/game"
 # A lift with holes fails, and is there to read.
 lifted=0
+if [ -z "$forms" ]; then
+    "$bin/gbaa-lift" "$rom" "$out" "${flags[@]}" || lifted=$?
+    # What an earlier lift with a list left, which nothing calls now.
+    if [ -e "$out/game/standins.toml" ] && [ ! -e "$out/src/bridge.rs" ]; then rm -r "$out/game"; fi
+    exit $lifted
+fi
+if [ -n "$replace" ]; then
+    echo "lift: --replace $replace can't go with --forms $forms, whose functions are replaced in the same way: give one of them" >&2
+    exit 2
+fi
+"$bin/gbaa-read" bridge "$rom" --forms "$forms" --out "$out/game" "${holes[@]}"
+# These are added to below: one that stops before it writes them leaves no
+# earlier lift that calls another game/ than this.
+rm -f "$out/src/main.rs" "$out/Cargo.toml"
 "$bin/gbaa-lift" "$rom" "$out" "${flags[@]}" --replace "$out/game/standins.toml" || lifted=$?
+if [ ! -e "$out/src/main.rs" ] || [ ! -e "$out/Cargo.toml" ]; then exit $((lifted ? lifted : 1)); fi
 # Their crate and ours, each other's, and each its own workspace: cargo builds
 # neither where one in the other's folder is not excluded.
 cp "$out/game/bridge.rs" "$out/src/bridge.rs"

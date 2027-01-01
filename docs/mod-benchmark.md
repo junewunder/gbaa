@@ -233,13 +233,12 @@ to `out/mod-bench/unchecked.txt`.
 
 ### The new lifter's build beside it
 
-`just replay out/lift-NEW` takes a crate that `just lift ROM out/lift-NEW
---name emerald --forms LIST` made with the functions in LIST (`gbaa-read
-forms`) as the new lifter prints them (a game's own list,
-`mods/<game>/forms.txt`, turns all its builds to them), plays the same cases on it beside today's lift, and compares all of RAM after
-every frame, with the picture and the sound
-(`crates/play/src/bench/replay.rs`; `gbaa compare-lift --replay out/lift-NEW`
-is the same after a fresh lift of today's). Left out are the stacks (from
+`gbaa replay` lifts Emerald twice, from the cache: with the functions in
+`mods/emerald/forms.txt` as the new lifter prints them (`out/lift-emerald`)
+and all in today's form (`out/lift-today`). It plays the same cases on both
+and the ROM, and compares all of RAM after every frame, with the picture and
+the sound (`crates/play/src/bench/replay.rs`). It goes when today's lifter
+does. Left out are the stacks (from
 the lowest address the ROM's run had one at to 0x03007FF0; the words above
 are compared), video memory, whose pictures are compared, and the saves.
 

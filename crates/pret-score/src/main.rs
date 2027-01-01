@@ -38,7 +38,10 @@ fn read_summary(dir: &Path) -> Result<Summary, String> {
 fn score(g: &pret_score::Game, data: &Path) -> Result<Score, String> {
     let lift = Path::new(&g.lift);
     let mtext = read(&lift.join("metrics.toml"))?;
-    let lift_metrics = metrics(&mtext)?;
+    let mut lift_metrics = metrics(&mtext)?;
+    if let Some(n) = lift_metrics.get_mut("lines") {
+        *n = pret_score::all_lines(lift, *n)?;
+    }
     let report = read(&lift.join("report.txt"))?;
     let (named, functions) = functions_named(&report).ok_or(format!(
         "{}: no `names (gbaa-lift --names): N of M functions named` line: lifted without a names map?",

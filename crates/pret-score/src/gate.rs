@@ -176,6 +176,46 @@ pub fn totals(
     Ok((b, h, chosen))
 }
 
+/// One game's total before and after, and the kinds in it.
+pub type Total = (u64, u64, Vec<String>);
+
+/// Emerald's and Metroid's [`totals`]. With none asked for, each is taken over
+/// its own kinds: one that Emerald stopped counting is still Metroid's.
+pub fn both(
+    base: &BTreeMap<String, Counts>,
+    head: &BTreeMap<String, Counts>,
+    kinds: &[String],
+) -> Result<(Total, Total), String> {
+    let of = |game: &str| {
+        let none = |at: &str| format!("{at} summary has no game {game}");
+        let b = base.get(game).ok_or_else(|| none("base"))?;
+        let h = head.get(game).ok_or_else(|| none("HEAD"))?;
+        totals(&b.kinds, &h.kinds, kinds)
+    };
+    Ok((of(TUNED)?, of(HELD_OUT)?))
+}
+
+/// What is to be said of a game whose list of functions in the new lifter's
+/// form (`mods/GAME/forms.txt`) is `now` and was `was`, if that isn't the
+/// same: both sides are given the list as it is now.
+pub fn list_changed(game: &str, was: Option<&str>, now: Option<&str>) -> Option<String> {
+    let new = |l: Option<&str>| match l {
+        Some(l) => {
+            let new = l.lines().filter_map(|l| l.split_once(": "));
+            let new = new.filter(|(_, how)| how.starts_with("new")).count();
+            format!("{new} functions in the new form")
+        }
+        None => "no list".into(),
+    };
+    (was != now).then(|| {
+        format!(
+            "mods/{game}/forms.txt CHANGED ({} -> {}): both sides were given the new one, so these numbers don't show what that does",
+            new(was),
+            new(now)
+        )
+    })
+}
+
 /// What happened to the Emerald kinds the gate wasn't asked about.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Side {
@@ -463,6 +503,41 @@ total = 9
 
     fn map(kv: &[(&str, u64)]) -> BTreeMap<String, u64> {
         kv.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    }
+
+    #[test]
+    fn a_kind_emerald_stopped_counting_is_still_metroids() {
+        let of = |kinds: [&[(&str, u64)]; 2]| {
+            let [e, m] = kinds.map(|k| Counts {
+                matched: 1,
+                kinds: map(k),
+            });
+            BTreeMap::from([(TUNED.to_string(), e), (HELD_OUT.to_string(), m)])
+        };
+        let base = of([&[("casts", 9), ("off", 2)], &[("casts", 3), ("off", 5)]]);
+        let head = of([&[("casts", 8)], &[("casts", 3), ("off", 5000)]]);
+        let (emerald, metroid) = both(&base, &head, &[]).unwrap();
+        assert_eq!(emerald, (9, 8, vec!["casts".into()]));
+        assert_eq!(metroid, (8, 5003, vec!["casts".into(), "off".into()]));
+        let (_, metroid) = both(&base, &head, &["casts".into()]).unwrap();
+        assert_eq!((metroid.0, metroid.1), (3, 3));
+    }
+
+    #[test]
+    fn another_list_is_told_of() {
+        let list = "0x08000000 A: new\n0x08000010 B: new (x)\n0x08000020 C: not\n";
+        assert_eq!(list_changed("g", Some(list), Some(list)), None);
+        assert_eq!(list_changed("g", None, None), None);
+        let said = list_changed("g", None, Some(list)).unwrap();
+        assert!(
+            said.contains("(no list -> 2 functions in the new form)"),
+            "{said}"
+        );
+        // As many, but others.
+        let other = list
+            .replace(" A: new", " A: not")
+            .replace(" C: not", " C: new");
+        assert!(list_changed("g", Some(list), Some(&other)).is_some());
     }
 
     #[test]

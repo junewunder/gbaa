@@ -6,7 +6,7 @@
 use crate::commands::{Done, Failed, Repo, code_of, failed, run};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use wf::{Cache, Entry, Key};
 
 fn error(e: impl std::fmt::Display) -> Failed {
@@ -30,6 +30,21 @@ impl Generator {
 
 /// Lifts with functions of the new lifter's.
 const LIFT: &str = "scripts/lift";
+
+/// Every top-level TOML of `dir`, if it is there, in filename order.
+fn tomls(dir: &Path) -> Result<Vec<PathBuf>, Failed> {
+    if !dir.try_exists().map_err(error)? {
+        return Ok(Vec::new());
+    }
+    let mut files = fs::read_dir(dir)
+        .map_err(error)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    files.retain(|file| file.extension().is_some_and(|ext| ext == "toml"));
+    files.sort();
+    Ok(files)
+}
 
 struct Inputs<'a> {
     repo: &'a Repo,
@@ -73,6 +88,14 @@ impl Inputs<'_> {
                 if flag != "--name" {
                     key = key.file(repo.root.join(value));
                 }
+                // The new lifter reads the facts beside its list.
+                if flag == "--forms" {
+                    let facts = repo.root.join(value).with_file_name("facts");
+                    key = key.sees(&facts);
+                    for file in tomls(&facts)? {
+                        key = key.sees(&file).file(file);
+                    }
+                }
             }
             if self.forms() {
                 let bin = repo.bin("gbaa-read");
@@ -111,19 +134,8 @@ impl Inputs<'_> {
             for dir in [repo.data.join("names"), repo.root.join("names")] {
                 let dir = repo.root.join(dir);
                 key = key.sees(&dir);
-                if !dir.try_exists().map_err(error)? {
-                    continue;
-                }
-                let mut maps = fs::read_dir(&dir)
-                    .map_err(error)?
-                    .map(|e| e.map(|e| e.path()))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(error)?;
-                maps.sort();
-                for map in maps {
-                    if map.extension().is_some_and(|ext| ext == "toml") {
-                        key = key.sees(&map).file(map);
-                    }
+                for map in tomls(&dir)? {
+                    key = key.sees(&map).file(map);
                 }
             }
         }
@@ -311,9 +323,11 @@ fn install(src: &Path, dst: &Path, generator: Generator) -> std::io::Result<()> 
             }
         }
     }
-    // The new lifter's functions.
+    // The new lifter's functions, or none any more.
     if src.join("game/src").is_dir() {
         prune(&src.join("game/src"), &dst.join("game/src"))?;
+    } else if generator == Generator::Lift && dst.join("game/standins.toml").is_file() {
+        fs::remove_dir_all(dst.join("game"))?;
     }
     if generator == Generator::Lift && src.join("src").is_dir() {
         for entry in fs::read_dir(dst.join("src"))? {
@@ -394,6 +408,7 @@ mod tests {
             "mods/game/protos.toml",
             "mods/game/bars.toml",
             "mods/game/forms.txt",
+            "mods/game/facts/a.toml",
             "target/release/gbaa-read",
             "scripts/lift",
             "data/names/map.toml",
@@ -441,6 +456,7 @@ mod tests {
             "mods/game/protos.toml",
             "mods/game/bars.toml",
             "mods/game/forms.txt",
+            "mods/game/facts/a.toml",
             "target/release/gbaa-read",
             "scripts/lift",
             "data/names/map.toml",
@@ -494,6 +510,33 @@ mod tests {
         assert_ne!(updated, original);
         fs::write(repo.root.join("game.gba"), "new ROM").unwrap();
         assert_ne!(key(), updated);
+    }
+
+    #[test]
+    fn a_lift_in_todays_form_alone_takes_the_new_ones_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let put = |at: &str| {
+            let at = tmp.path().join(at);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, "").unwrap();
+        };
+        let [new, old, dst] = ["new", "old", "dst"].map(|d| tmp.path().join(d));
+        for at in [
+            "new/src/bridge.rs",
+            "new/game/standins.toml",
+            "new/game/src/a.rs",
+            "old/src/main.rs",
+        ] {
+            put(at);
+        }
+        install(&new, &dst, Generator::Lift).unwrap();
+        assert!(dst.join("game/src/a.rs").is_file());
+        install(&old, &dst, Generator::Lift).unwrap();
+        assert!(!dst.join("game").exists() && !dst.join("src/bridge.rs").exists());
+        // One that isn't ours stays.
+        put("dst/game/mine");
+        install(&old, &dst, Generator::Lift).unwrap();
+        assert!(dst.join("game/mine").is_file());
     }
 
     #[test]

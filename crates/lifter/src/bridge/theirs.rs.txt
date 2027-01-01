@@ -3,7 +3,7 @@
 
 use crate::*;
 use game::game::Game as New;
-use std::cell::{Cell, UnsafeCell};
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 type Stop = game::game::Exit;
@@ -50,19 +50,33 @@ fn gbaa_rom() -> &'static [u8] {
     ROM
 }
 
-/// Somewhere to read `x` over and over, and to write what is lost: as much as
-/// there is at once, all of a struct for one field.
-fn nowhere(x: u32, n: usize) -> *mut u8 {
-    thread_local! {
-        static AT: UnsafeCell<Vec<u32>> = const { UnsafeCell::new(Vec::new()) };
+/// What was read where no memory has it all at once. Printed code may hold
+/// references to some of these while it asks for the next,
+/// `g[p].list[g[q].i]`, but only out of a `&New`: nobody has one where there
+/// is a `&mut New`.
+struct Apart(Vec<*mut [u32]>);
+thread_local! {
+    static APART: RefCell<Apart> = const { RefCell::new(Apart(Vec::new())) };
+}
+impl Apart {
+    /// Somewhere that has `all` and stays as it is until they are freed. What
+    /// is asked for over and over is there once.
+    fn hold(&mut self, all: Vec<u32>) -> *mut u8 {
+        // SAFETY: each is from `into_raw`, and not freed yet.
+        let same = self.0.iter().find(|&&p| unsafe { *p == *all });
+        let at = same.copied().unwrap_or_else(|| {
+            self.0.push(Box::into_raw(all.into_boxed_slice()));
+            self.0[self.0.len() - 1]
+        });
+        at.cast()
     }
-    AT.with(|a| {
-        // SAFETY: a printed expression is done with one before the next.
-        let all = unsafe { &mut *a.get() };
-        all.clear();
-        all.resize(n.div_ceil(4), x);
-        all.as_mut_ptr().cast()
-    })
+}
+/// Frees what was read so far.
+fn forget(_: &mut New) {
+    APART.with_borrow_mut(|a| {
+        // SAFETY: as in `hold`. There is no `&New`, so no reference.
+        a.0.drain(..).for_each(|p| drop(unsafe { Box::from_raw(p) }));
+    });
 }
 
 /// Whether one of these is a pin of the cartridge's: its clock.
@@ -79,21 +93,23 @@ fn gbaa_far(g: &New, a: u32, n: usize) -> *const u8 {
         0 if a as usize + n <= 0x4000 => {
             // SAFETY: as in `theirs`, and only looked at.
             let latch = unsafe { (*g.host.cast::<Game>()).bios_latch };
-            nowhere(latch.rotate_right(8 * (a & 3)), n)
+            let all = vec![latch.rotate_right(8 * (a & 3)); n.div_ceil(4)];
+            APART.with_borrow_mut(|a| a.hold(all))
         }
         // Past the end of a memory the next begins, or the same again.
         _ => {
-            let to = nowhere(0, n);
+            let mut all = vec![0u32; n.div_ceil(4)];
             for i in 0..n {
                 let at = a.wrapping_add(i as u32);
                 // A device's register does something when it is read.
                 if !matches!(at, 0..0x4000 | 0x200_0000..0x400_0000 | 0x500_0000..0xE00_0000) {
                     panic!("{n} bytes at {a:#010x}: at {at:#010x} the program has no memory to read at once");
                 }
-                // SAFETY: as in `theirs`. There is room for `n`.
-                unsafe { *to.add(i) = ld8(&mut *g.host.cast::<Game>(), at) as u8 };
+                // SAFETY: as in `theirs`.
+                let x = ld8(unsafe { &mut *g.host.cast::<Game>() }, at) as u8;
+                all[i / 4] |= u32::from(x) << (8 * (i % 4));
             }
-            to
+            APART.with_borrow_mut(|a| a.hold(all))
         }
     }
 }
@@ -105,12 +121,14 @@ fn gbaa_far_mut(g: &mut New, a: u32, n: usize) -> *mut u8 {
     if !(a < 0x4000 || matches!(a >> 24, 8..=0xD) && !has_pins(o, n)) {
         panic!("{n} bytes at {a:#010x}, to write at once: not all of them are in work RAM");
     }
+    forget(g);
     let was = gbaa_far(g, a, n);
-    // SAFETY: both have `n` bytes.
-    let was = unsafe { std::slice::from_raw_parts(was, n) }.to_vec();
-    let to = nowhere(0, n);
-    unsafe { to.copy_from_nonoverlapping(was.as_ptr(), n) };
-    to
+    // SAFETY: there are `n` bytes, and room for as many.
+    let mut all = vec![0u32; n.div_ceil(4)];
+    unsafe { all.as_mut_ptr().cast::<u8>().copy_from_nonoverlapping(was, n) };
+    // One of its own, which nobody else looks at while it is written.
+    forget(g);
+    APART.with_borrow_mut(|a| a.hold(all))
 }
 
 #[unsafe(no_mangle)]
@@ -136,19 +154,23 @@ fn gbaa_store(g: &mut New, a: u32, n: u32, x: u32) {
 
 #[unsafe(no_mangle)]
 fn gbaa_idle(g: &mut New) -> Result<(), Stop> {
+    forget(g);
     hw::idle(theirs(g)).map_err(|_| game::game::Exit)
 }
 #[unsafe(no_mangle)]
 fn gbaa_waited(g: &mut New) -> Result<(), Stop> {
+    forget(g);
     hw::idle_exit(theirs(g)).map_err(|_| game::game::Exit)
 }
 #[unsafe(no_mangle)]
 fn gbaa_spin(g: &mut New, at: u32) -> Result<(), Stop> {
+    forget(g);
     hw::spin_at(theirs(g), at).map_err(|_| game::game::Exit)
 }
 
 #[unsafe(no_mangle)]
 fn gbaa_call(f: u32, args: &[u32], g: &mut New) -> Result<u32, Stop> {
+    forget(g);
     let mut a = game::entries::JUNK;
     let sp = g.sp;
     let g = theirs(g);
