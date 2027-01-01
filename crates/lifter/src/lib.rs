@@ -13,7 +13,8 @@
 //!    the loops and branches).
 //! 4. **The print** ([`print`]): the tree's text. It only prints.
 //!
-//! [`check`] runs a level on made-up inputs beside the ARM interpreter;
+//! [`check`] runs a level on made-up [`inputs`] beside the ARM interpreter
+//! ([`arm`]);
 //! [`prove`] asks a solver about the small loop-free ones.
 //!
 //! Beside them are the [`facts`]: what people, decompilations, agents and
@@ -26,12 +27,14 @@
 //! it has: another function's signature, a global, a type.
 //! [`lift`] runs them.
 
+pub mod arm;
 pub mod build;
 pub mod check;
 pub mod facts;
 pub mod frame;
 pub mod game;
 pub mod infer;
+pub mod inputs;
 pub mod lift;
 pub mod mem;
 pub mod print;

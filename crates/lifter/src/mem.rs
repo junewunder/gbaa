@@ -4,8 +4,17 @@
 use crate::value::W;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+/// Where runs have their stack: nothing else of a game is there, so what is
+/// in it is a frame's.
+pub const STACK: (u32, u32) = (0x0100_0000, 0x8000);
+
+pub fn stack(a: u32) -> bool {
+    a.wrapping_sub(STACK.0) < STACK.1
+}
+
 /// The regions held as arrays: start, size.
-pub const REGIONS: [(u32, u32); 6] = [
+pub const REGIONS: [(u32, u32); 7] = [
+    STACK,
     (0x0200_0000, 0x40000),
     (0x0300_0000, 0x8000),
     (0x0400_0000, 0x400),
@@ -25,8 +34,6 @@ pub struct Mem {
     /// Loaded addresses since the last reset, if asked for.
     pub loads: Option<Vec<(u32, W)>>,
     pub salt: u32,
-    /// Something outside the regions was read or written.
-    pub strayed: std::cell::Cell<bool>,
 }
 
 impl Mem {
@@ -38,19 +45,13 @@ impl Mem {
             undo: vec![],
             loads: None,
             salt: 0,
-            strayed: Default::default(),
         }
     }
     fn at(a: u32) -> Option<(usize, usize)> {
-        let i = match a >> 24 {
-            2 => 0,
-            3 => 1,
-            4 => 2,
-            5 => 3,
-            6 => 4,
-            7 => 5,
-            _ => return None,
-        };
+        let i = (a >> 24).checked_sub(1)? as usize;
+        if i >= REGIONS.len() {
+            return None;
+        }
         let o = a - REGIONS[i].0;
         (o < REGIONS[i].1).then_some((i, o as usize))
     }
@@ -59,16 +60,9 @@ impl Mem {
             return self.ram[i][o];
         }
         if (0x0800_0000..0x0a00_0000).contains(&a) {
-            return self
-                .rom
-                .get((a - 0x0800_0000) as usize)
-                .copied()
-                .unwrap_or_else(|| {
-                    self.strayed.set(true);
-                    0
-                });
+            let at = (a - 0x0800_0000) as usize;
+            return self.rom.get(at).copied().unwrap_or(0);
         }
-        self.strayed.set(true);
         self.wild.get(&a).copied().unwrap_or_else(|| {
             // Something steady that isn't all zeros.
             ((a ^ self.salt).wrapping_mul(0x9e37_79b1) >> 27) as u8
@@ -77,7 +71,6 @@ impl Mem {
     pub fn put(&mut self, a: u32, v: u8) {
         let old = self.get(a);
         if (0x0800_0000..0x0a00_0000).contains(&a) {
-            self.strayed.set(true);
             return;
         }
         self.undo.push((a, old));
@@ -113,16 +106,17 @@ impl Mem {
             }
         }
     }
-    /// What changed since the start, outside `skip`: address and byte.
-    /// Since `from` writes ago.
-    pub fn changed(&self, from: usize, skip: &std::ops::Range<u32>) -> BTreeMap<u32, u8> {
+    /// What is another than `from` writes into the run, of what is asked
+    /// for: address and byte.
+    pub fn changed(&self, from: usize, asked: impl Fn(u32) -> bool) -> BTreeMap<u32, u8> {
         let mut first: BTreeMap<u32, u8> = BTreeMap::new();
         for &(a, old) in &self.undo[from..] {
-            first.entry(a).or_insert(old);
+            if asked(a) {
+                first.entry(a).or_insert(old);
+            }
         }
         let at: BTreeSet<u32> = first.keys().copied().collect();
         at.into_iter()
-            .filter(|a| !skip.contains(a))
             .map(|a| (a, self.get(a)))
             .filter(|(a, v)| first[a] != *v)
             .collect()

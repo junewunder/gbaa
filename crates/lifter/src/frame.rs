@@ -24,6 +24,27 @@ pub fn incoming(f: &Fun) -> usize {
     n
 }
 
+/// How deep a function's frame goes, and the offsets from its entry sp that
+/// it loads itself (not for a call to take).
+pub fn uses(f: &Fun) -> (u32, BTreeSet<i32>) {
+    let offs = (0..f.ops.len()).filter_map(|v| sp_of(f, v, 0));
+    let deep = -offs.min().unwrap_or(0).min(0);
+    let effs = || f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    let args: BTreeSet<V> = effs()
+        .filter_map(|&e| match &f.ops[e] {
+            Op::Call(To::Fn(_), a) => Some(a.iter().skip(4).copied()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let loads = effs().filter(|e| !args.contains(e));
+    let loads = loads.filter_map(|&e| match f.ops[e] {
+        Op::Load(_, a) => sp_of(f, a, 0),
+        _ => None,
+    });
+    (deep as u32, loads.collect())
+}
+
 fn sp_of(f: &Fun, v: V, depth: usize) -> Option<i32> {
     match f.ops[v] {
         Op::Sp(o) => Some(o),
