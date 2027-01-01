@@ -20,6 +20,12 @@ pub(crate) const AT: u32 = 0x0800_00d0;
 /// A ROM that starts the Thumb function `code`, then has `data`, and what
 /// a facts file says of it.
 pub(crate) fn game(code: &[u16], data: &[u32], facts: &str) -> Game {
+    let mut g = unsettled(code, data, facts);
+    g.settle();
+    g
+}
+
+fn unsettled(code: &[u16], data: &[u32], facts: &str) -> Game {
     let mut rom = vec![0u8; 0x400];
     let mut put = |at: usize, b: &[u8]| rom[at..at + b.len()].copy_from_slice(b);
     // b 0x080000c0; there: ldr r0, [pc]; bx r0; the function's address.
@@ -43,9 +49,8 @@ pub(crate) fn game(code: &[u16], data: &[u32], facts: &str) -> Game {
         let head = format!("[facts]\nformat = 1\nrom_sha1 = \"{sha}\"\n");
         doc.add("a.toml", &(head + facts), &sha);
     }
-    let mut g = Game::of(rom, vec![], doc).unwrap();
+    let g = Game::of(rom, vec![], doc).unwrap();
     assert_eq!(g.wrong, [""; 0]);
-    g.settle();
     g
 }
 
@@ -55,10 +60,13 @@ fn read(code: &[u16], data: &[u32], facts: &str) -> String {
 }
 
 fn read_all(code: &[u16], data: &[u32], facts: &str) -> Text {
-    let g = game(code, data, facts);
+    checked(&game(code, data, facts))
+}
+
+fn checked(g: &Game) -> Text {
     let k = AT | 1;
-    let said = all(&g, &[k], Level::Tree, 40, &Mem::new(g.rom));
-    let t = text(&g, &lift(&g, k).unwrap());
+    let said = all(g, &[k], Level::Tree, 40, &Mem::new(g.rom));
+    let t = text(g, &lift(g, k).unwrap());
     // Called through a pointer, what it leaves in r0 could be a result.
     let agrees = match &said[0].1 {
         Said::Agrees(_) => true,
@@ -883,6 +891,27 @@ fn a_loop_that_waits_lets_time_pass() {
     assert!(t.contains(want), "{t}");
     let t = read(ASKS, &[0x0300_0010], "");
     assert!(t.contains("g.spin(0x80000d8)?;"), "{t}");
+}
+
+/// A loop that also stores as it looks is found by nobody's rule: the game's
+/// list has it, or it would wait for ever.
+#[test]
+fn a_loop_on_the_games_list_lets_time_pass() {
+    let code = [
+        0x8001, // back: strh r1, [r0]
+        0x8842, // ldrh r2, [r0, #2]
+        0x2a11, // cmp r2, #17
+        0xd9fb, // bls back
+        0x4770, // bx lr
+    ];
+    let print = |listed: &[u32]| {
+        let mut g = unsettled(&code, &[], "");
+        g.spins = listed.to_vec();
+        g.settle();
+        checked(&g).text
+    };
+    assert!(print(&[0x0800_00d6]).contains("g.spin(0x80000d6)?;"));
+    assert!(!print(&[]).contains("g.spin("));
 }
 
 /// The check sees a wait that is gone.
