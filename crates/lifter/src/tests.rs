@@ -904,14 +904,21 @@ fn a_loop_on_the_games_list_lets_time_pass() {
         0xd9fb, // bls back
         0x4770, // bx lr
     ];
-    let print = |listed: &[u32]| {
+    let with = |listed: &[u32]| {
         let mut g = unsettled(&code, &[], "");
         g.spins = listed.to_vec();
         g.settle();
-        checked(&g).text
+        g
     };
-    assert!(print(&[0x0800_00d6]).contains("g.spin(0x80000d6)?;"));
-    assert!(!print(&[]).contains("g.spin("));
+    let print = |g: &Game| text(g, &lift(g, AT | 1).unwrap()).text;
+    let g = with(&[0x0800_00d6]);
+    // Few runs: one that goes round to the end of its work is slow.
+    let said = all(&g, &[AT | 1], Level::Tree, 2, &Mem::new(g.rom));
+    assert!(matches!(said[0].1, Said::Agrees(_)), "{said:?}");
+    let t = print(&g);
+    assert!(t.contains("g.spin(0x80000d6)?;"), "{t}");
+    let t = print(&with(&[]));
+    assert!(!t.contains("g.spin("), "{t}");
 }
 
 /// The check sees a wait that is gone.
