@@ -339,7 +339,7 @@ impl Checker<'_> {
 
     /// One run. `want`: where to say which word it needs to be an address
     /// and isn't, but for those given.
-    fn arm(&self, mem: &mut Mem, i: &Input, want: Want) -> Result<Ran, Bad> {
+    pub(crate) fn arm(&self, mem: &mut Mem, i: &Input, want: Want) -> Result<Ran, Bad> {
         let mut t = self.enter(mem, i);
         match self.steps(mem, i, want, &mut t) {
             Ok(e) => Ok((t, Some(e))),

@@ -5,7 +5,7 @@ use crate::facts::Type;
 use crate::game::Game;
 use crate::mem::device;
 use crate::simp::{mask, maybe_bits};
-use crate::value::{Bin, Fun, Op, Term, To, V, W};
+use crate::value::{Bin, Fun, Op, Term, To, V, W, Where};
 use codegen::func::{Func, Plan, exits};
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -84,9 +84,12 @@ pub fn borne(g: &Game) -> BTreeSet<(u32, usize)> {
 /// cartridge, or none: every caller is seen to give one, every way out to.
 #[derive(Default)]
 pub struct Memory {
-    params: BTreeSet<(u32, usize)>,
-    results: BTreeSet<u32>,
+    params: BTreeMap<(u32, usize), Where>,
+    results: BTreeMap<u32, Where>,
 }
+
+/// An argument of a function, and what a call passes for it.
+type Passed = ((u32, usize), Where);
 
 impl Memory {
     pub fn of(g: &Game) -> Memory {
@@ -97,68 +100,82 @@ impl Memory {
         let sigs = g.sigs.iter().filter(|s| seen(s.0));
         let params = sigs.flat_map(|(&k, s)| (0..s.params.len()).map(move |n| (k, n)));
         let mut m = Memory {
-            params: params.collect(),
-            results: fs.iter().map(|f| f.key).collect(),
+            params: params.map(|p| (p, Where::Memory)).collect(),
+            results: fs.iter().map(|f| (f.key, Where::Memory)).collect(),
         };
         loop {
-            let not = |f: &&Fun| -> (Vec<(u32, usize)>, bool) {
+            let one = |f: &&Fun| -> (Vec<Passed>, Where) {
                 let mut out = vec![];
                 for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
                     if let Op::Call(To::Fn(k), args) = &f.ops[e] {
                         let all = m.params.range((*k, 0)..=(*k, usize::MAX));
-                        let sure = |n: usize| args.get(n).is_some_and(|&a| m.has(f, a));
-                        out.extend(all.copied().filter(|p| !sure(p.1)));
+                        let is = |n: usize| args.get(n).map_or(Where::Unknown, |&a| m.at(f, a));
+                        out.extend(all.map(|(&p, _)| (p, is(p.1))));
                     }
                 }
-                let gives = f.live_blocks().all(|b| match &f.blocks[b].term {
-                    Term::Ret(v) => v.first().is_some_and(|&v| m.has(f, v)),
-                    _ => true,
+                let gives = f.live_blocks().filter_map(|b| match &f.blocks[b].term {
+                    Term::Ret(v) => Some(v.first().map_or(Where::Unknown, |&v| m.at(f, v))),
+                    _ => None,
                 });
-                (out, gives)
+                (out, gives.min().unwrap_or(Where::Memory))
             };
-            let all: Vec<_> = fs.par_iter().map(not).collect();
-            let had = (m.params.len(), m.results.len());
+            let all: Vec<_> = fs.par_iter().map(one).collect();
+            let mut new = false;
+            let mut less = |had: &mut Where, now: Where| {
+                new |= now < *had;
+                *had = now.min(*had);
+            };
             for (f, (params, gives)) in fs.iter().zip(all) {
-                m.params.retain(|p| !params.contains(p));
-                if !gives {
-                    m.results.remove(&f.key);
+                for (p, is) in params {
+                    less(m.params.get_mut(&p).unwrap(), is);
                 }
+                less(m.results.get_mut(&f.key).unwrap(), gives);
             }
-            if had == (m.params.len(), m.results.len()) {
+            m.params.retain(|_, is| *is > Where::Unknown);
+            if !new {
                 return m;
             }
         }
     }
 
+    fn at(&self, f: &Fun, v: V) -> Where {
+        f.in_memory(v, &|o| {
+            match o {
+                Op::Param(n) => self.params.get(&(f.key, *n)).copied(),
+                Op::Call(To::Fn(k), _) => self.results.get(k).copied(),
+                _ => None,
+            }
+            .unwrap_or(Where::Unknown)
+        })
+    }
+
     /// Whether `v` is one.
     pub fn has(&self, f: &Fun, v: V) -> bool {
-        f.konst(v) == Some(0) || f.in_memory(v, &|o| self.made(f, o), &mut BTreeSet::new())
+        self.at(f, v) > Where::Unknown
     }
 
     /// Whether argument `n` of `k` is.
     pub fn given(&self, k: u32, n: usize) -> bool {
-        self.params.contains(&(k, n))
-    }
-
-    fn made(&self, f: &Fun, o: &Op) -> bool {
-        match o {
-            Op::Param(n) => self.given(f.key, *n),
-            Op::Call(To::Fn(k), _) => self.results.contains(k),
-            _ => false,
-        }
+        self.params.contains_key(&(k, n))
     }
 }
 
 /// The devices whose addresses the game's code passes, by function and
-/// argument, and puts in the words of RAM that it knows the address of.
+/// argument, gives back, and puts in the words of RAM that it knows the
+/// address of.
 #[derive(Default)]
 pub struct Devices {
     pub params: BTreeMap<(u32, usize), BTreeSet<u32>>,
     pub words: BTreeMap<u32, BTreeSet<u32>>,
+    pub results: BTreeMap<u32, BTreeSet<u32>>,
 }
 
-/// An argument of a function, or a word of RAM.
-type Spot = Result<(u32, usize), u32>;
+/// Where one may be.
+enum Spot {
+    Param(u32, usize),
+    Word(u32),
+    Result(u32),
+}
 
 impl Devices {
     pub fn of(g: &Game) -> Devices {
@@ -171,12 +188,19 @@ impl Devices {
                     match &f.ops[e] {
                         Op::Call(To::Fn(k), args) => out.extend(
                             (args.iter().enumerate())
-                                .map(|(n, &a)| (Ok((*k, n)), d.at(f, a, &mut BTreeSet::new()))),
+                                .map(|(n, &a)| (Spot::Param(*k, n), d.of_value(f, a))),
                         ),
                         Op::Store(W::W, a, x) if let Some(a) = f.konst(*a) => {
-                            out.push((Err(a), d.at(f, *x, &mut BTreeSet::new())));
+                            out.push((Spot::Word(a), d.of_value(f, *x)));
                         }
                         _ => {}
+                    }
+                }
+                for b in f.live_blocks() {
+                    if let Term::Ret(v) = &f.blocks[b].term
+                        && let Some(&v) = v.first()
+                    {
+                        out.push((Spot::Result(f.key), d.of_value(f, v)));
                     }
                 }
                 out.retain(|x| !x.1.is_empty());
@@ -186,8 +210,9 @@ impl Devices {
             let mut new = false;
             for (to, which) in all {
                 let has = match to {
-                    Ok(p) => d.params.entry(p).or_default(),
-                    Err(a) => d.words.entry(a).or_default(),
+                    Spot::Param(k, n) => d.params.entry((k, n)).or_default(),
+                    Spot::Word(a) => d.words.entry(a).or_default(),
+                    Spot::Result(k) => d.results.entry(k).or_default(),
                 };
                 for x in which {
                     new |= has.len() < MOST && has.insert(x);
@@ -200,6 +225,10 @@ impl Devices {
     }
 
     /// Those that `v` may be the address of.
+    pub fn of_value(&self, f: &Fun, v: V) -> BTreeSet<u32> {
+        self.at(f, v, &mut BTreeSet::new())
+    }
+
     fn at(&self, f: &Fun, v: V, seen: &mut BTreeSet<V>) -> BTreeSet<u32> {
         let mut all = BTreeSet::new();
         if !seen.insert(v) {
@@ -213,6 +242,7 @@ impl Devices {
             Op::Load(W::W, a) if let Some(a) = f.konst(*a) => {
                 all.extend(self.words.get(&a).into_iter().flatten());
             }
+            Op::Call(To::Fn(k), _) => all.extend(self.results.get(k).into_iter().flatten()),
             Op::Copy(a) => return self.at(f, *a, seen),
             Op::Bin(Bin::Add, a, b) => {
                 let by = f.konst(*b).unwrap_or(0);

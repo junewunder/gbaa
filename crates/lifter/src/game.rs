@@ -671,6 +671,17 @@ impl Game {
         self.facts.ty(&Spot::Returns(k & !1))
     }
 
+    /// Who says what is at `s`: of a global without a fact, its declaration
+    /// in the names files.
+    pub fn who(&self, s: &Spot) -> By {
+        let of = self.facts.said(s).filter(|t| t.is.is_some());
+        match (of, s) {
+            (Some(t), _) => t.by,
+            (None, Spot::Global(a)) if self.datum(*a).is_some() => By::Decompilation,
+            _ => By::Width,
+        }
+    }
+
     /// The datum that holds address `c`: where it starts, and its type.
     pub fn datum(&self, c: u32) -> Option<(u32, Ty)> {
         if let Some((a, t)) = self.facts.global_under(c)

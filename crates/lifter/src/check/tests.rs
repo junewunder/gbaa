@@ -1617,28 +1617,31 @@ fn what_a_device_is() {
     }
 }
 
+/// q(c, p), with `more` first: loads two bytes of p, in an order that goes by
+/// c, and passes p and both to the fourth function.
+fn two_ways(more: Vec<I>) -> Vec<I> {
+    // `more`; push {r4, r5, lr}; cmp r0, #0; beq other;
+    // ldrb r4, [r1, #4]; ldrb r5, [r1, #5]; b both; other: ldrb r4, [r1, #5];
+    // ldrb r5, [r1, #4]; both: r0 = r1; then g of r1, r4 and r5, until one
+    // gives something but 0: r0 = 1, or else 0; pop {r4, r5}; pop {r1}; bx r1
+    let mut f = code(&[0xb530]);
+    f.extend(more);
+    f.extend(code(&[0x2800, 0xd002, 0x790c, 0x794d, 0xe001]));
+    f.extend(code(&[0x794c, 0x790d, 0x1c08]));
+    f.push(Bl(3));
+    f.extend(code(&[0x2800, 0xd10b, 0x1c20]));
+    f.push(Bl(3));
+    f.extend(code(&[0x2800, 0xd106, 0x1c28]));
+    f.push(Bl(3));
+    f.extend(code(&[0x2800, 0xd101, 0x2001, 0xe000, 0x2000]));
+    f.extend(code(&[0xbc30, 0xbc02, 0x4708]));
+    f
+}
+
 /// Two loads through a pointer come in the code's order on both ways, which
 /// no tidier print changes: wherever the pointer is from, whatever the runs.
 #[test]
 fn loads_through_a_pointer_keep_their_order() {
-    // q(c, p), with `more` first. push {r4, r5, lr}; cmp r0, #0; beq other;
-    // ldrb r4, [r1, #4]; ldrb r5, [r1, #5]; b both; other: ldrb r4, [r1, #5];
-    // ldrb r5, [r1, #4]; both: r0 = r1; then g of r1, r4 and r5, until one
-    // gives something but 0: r0 = 1, or else 0; pop {r4, r5}; pop {r1}; bx r1
-    let q = |more: Vec<I>| {
-        let mut f = code(&[0xb530]);
-        f.extend(more);
-        f.extend(code(&[0x2800, 0xd002, 0x790c, 0x794d, 0xe001]));
-        f.extend(code(&[0x794c, 0x790d, 0x1c08]));
-        f.push(Bl(3));
-        f.extend(code(&[0x2800, 0xd10b, 0x1c20]));
-        f.push(Bl(3));
-        f.extend(code(&[0x2800, 0xd106, 0x1c28]));
-        f.push(Bl(3));
-        f.extend(code(&[0x2800, 0xd101, 0x2001, 0xe000, 0x2000]));
-        f.extend(code(&[0xbc30, 0xbc02, 0x4708]));
-        f
-    };
     // r1 = 0x04000000; r0 = 0; bl q; b .
     let given = || {
         let mut f = code(&[0xb500, 0x2104, 0x0609, 0x2000]);
@@ -1660,7 +1663,7 @@ fn loads_through_a_pointer_keep_their_order() {
         let pad = || code(&vec![0x4770; 1 + 2 * pad]);
         // g(n): r2 = 0x02000010; strb r0, [r2, #4]; strb r0, [r2, #5];
         // ldr r0, [r1]; bx lr
-        let g = || code(&[0x4a01, 0x7110, 0x7150, 0x6810, 0x4770, 0, 0x0010, 0x0200]);
+        let g = || code(&[0x4a02, 0x7110, 0x7150, 0x6810, 0x4770, 0, 0x0010, 0x0200]);
         // h: r0 = 0x04000000; bx lr
         let h = || code(&[0x2004, 0x0600, 0x4770]);
         for (main, more) in [
@@ -1669,10 +1672,90 @@ fn loads_through_a_pointer_keep_their_order() {
             (field(), code(&[0x6889])),
             (asked(), vec![H(0x1c04), Bl(4), H(0x1c01), H(0x1c20)]),
         ] {
-            let (g, k) = cartridge(&[main, pad(), q(more), g(), h()]);
+            let (g, k) = cartridge(&[main, pad(), two_ways(more), g(), h()]);
             let s = said(&g, k[2]);
             let text = crate::lift::text(&g, &crate::lift::lift(&g, k[2]).unwrap()).text;
             assert!(matches!(s, Said::Agrees(_)), "{s:?}\n{text}");
+        }
+    }
+}
+
+/// What is said to be a struct is in memory, by who says so; not where a
+/// device's address is seen to get there, nor what only an index that may be 0
+/// is added to.
+#[test]
+fn a_struct_is_in_memory_if_that_is_so() {
+    let a = "[struct.A]\nsize = { is = 16, by = \"person\" }\n\
+             field.4.type = { is = \"u8\", by = \"person\" }\n\
+             field.5.type = { is = \"u8\", by = \"person\" }\n";
+    let is = |at: String, by: &str| {
+        format!("{at} = {{ is = \"struct A *\", by = \"{by}\", sure = 90, why = \"w\" }}\n{a}")
+    };
+    let param = |k: &[u32]| is(format!("[function.0x{:08x}]\nparam.1.type", k[1]), "person");
+    let agents = |k: &[u32]| is(format!("[function.0x{:08x}]\nparam.1.type", k[1]), "agents");
+    let gives = |k: &[u32]| is(format!("[function.0x{:08x}]\nreturns", k[4]), "person");
+    let word = |_: &[u32]| is("[global.0x02000008]\ntype".into(), "person");
+    let nobody = |_: &[u32]| String::new();
+    // `how` r1 gets what q is called with; r0 = 0; bl q; b .
+    let with = |how: &[u16]| {
+        let mut f = code(&[0xb500]);
+        f.extend(code(how));
+        f.extend([H(0x2000), Bl(1), H(0xe7fe)]);
+        f
+    };
+    // r1 = h(); then the same.
+    let returned = |more: &[u16]| {
+        let mut f = vec![H(0xb500), Bl(4), H(0x1c01)];
+        f.extend(code(more));
+        f.extend([H(0x2000), Bl(1), H(0xe7fe)]);
+        f
+    };
+    // r1 = 0x04000000
+    let device = [0x2104, 0x0609];
+    // [0x02000008] = 0x04000000
+    let put = [0x2102, 0x0609, 0x2204, 0x0612, 0x608a];
+    // r1 = [0x02000008]
+    let word_of = [0x2102, 0x0609, 0x6889];
+    // if r0 isn't 0 r1 is one further
+    let on = code(&[0x2800, 0xd000, 0x3110]);
+    let own = || vec![H(0x1c04), Bl(4), H(0x1c01), H(0x1c20)];
+    type Facts<'a> = &'a dyn Fn(&[u32]) -> String;
+    let all: [(Vec<I>, Vec<I>, Facts, bool); 9] = [
+        (with(&device), vec![], &param, true),
+        (returned(&[]), vec![], &param, true),
+        (with(&put), code(&word_of), &word, true),
+        (with(&device), on, &param, true),
+        (with(&[]), own(), &gives, true),
+        // r2 = 0, and r1 is r1 + r2
+        (returned(&[0x2200]), code(&[0x1889]), &nobody, true),
+        (
+            with(&[0x2104, 0x0609, 0x2200]),
+            code(&[0x1889]),
+            &nobody,
+            true,
+        ),
+        // Nobody knows what is in that word.
+        (with(&word_of), vec![], &agents, true),
+        (with(&word_of), vec![], &param, false),
+    ];
+    for (n, (main, more, facts, plain)) in all.into_iter().enumerate() {
+        // g(n): r2 = 0x02000010; strb r0, [r2, #4]; strb r0, [r2, #5];
+        // ldr r0, [r2]; bx lr
+        let g = code(&[0x4a02, 0x7110, 0x7150, 0x6810, 0x4770, 0, 0x0010, 0x0200]);
+        // h: r0 = 0x04000000; bx lr
+        let h = code(&[0x2004, 0x0600, 0x4770]);
+        let (g, k) = told(&[main, two_ways(more), code(&[0x4770]), g, h], facts);
+        let f = values(&g, k[1]);
+        let order = crate::order::Order::of(&g, &f);
+        assert_eq!(order.asked.len() >= 4, plain, "{n}");
+        match said(&g, k[1]) {
+            Said::Agrees(_) if plain => {}
+            Said::AgreesIf(v) if !plain => {
+                let at = format!("function 0x{:08x} param.1", k[1] & !1);
+                assert_eq!(v.trusts, [format!("{at} is struct A *, in memory")]);
+                assert!(v.sure);
+            }
+            s => panic!("{n}: {s:?}"),
         }
     }
 }
@@ -1686,12 +1769,8 @@ fn a_load_moved_is_told_from_the_tree() {
     let f = code(&[0x7801, 0x7842, 0x2303, 0x061b, 0x7019, 0x705a, 0x4770]);
     let (g, k) = cartridge(&[vec![H(0xb500), H(0x6800), Bl(1), H(0xe7fe)], f]);
     let l = crate::lift::lift(&g, k[1]).unwrap();
-    assert!(!l.tree.moved);
-    let moved = |p: &Prog| {
-        crate::order::Order::of(&g, l.values)
-            .moved(p, &BTreeSet::new())
-            .is_some()
-    };
+    assert!(!l.tree.moved.any());
+    let moved = |p: &Prog| crate::order::Order::of(&g, l.values).moved(p).loads;
     assert!(!moved(&l.tree));
     let loads = |s: &S| matches!(s, S::Let(_, x) | S::Store(_, x) if !matches!(x.k, K::Var(_)));
     let at: Vec<usize> = (0..l.tree.body.len())
@@ -1723,8 +1802,38 @@ fn a_load_moved_is_told_from_the_tree() {
     ] {
         assert!(moved(p), "{:?}", p.body);
     }
+    // f(p, n): r3 = 0x03000000; l: ldrb r2, [r0]; strb r2, [r3]; sub r1, #1;
+    // cmp r1, #0; bne l; if r2 is 0 ldrb r2, [r0, #1] for nobody; bx lr
+    let f = code(&[
+        0x2303, 0x061b, 0x7802, 0x701a, 0x3901, 0x2900, 0xd1fa, 0x2a00, 0xd100, 0x7842, 0x4770,
+    ]);
+    let (g2, k) = cartridge(&[vec![H(0xb500), H(0x6800), Bl(1), H(0xe7fe)], f]);
+    let l2 = crate::lift::lift(&g2, k[1]).unwrap();
+    assert!(!l2.tree.moved.any());
+    // Once more in each round, and not at all where the code only may.
+    fn round(s: &mut [S]) -> Option<&mut Vec<S>> {
+        s.iter_mut().find_map(|s| match s {
+            S::Loop(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => Some(a),
+            _ => None,
+        })
+    }
+    let read = |s: &S| matches!(s, S::Let(_, x) | S::Set(_, x) if matches!(x.k, K::Read(_)));
+    let mut twice = l2.tree.clone();
+    let a = round(&mut twice.body).unwrap();
+    let at = a.iter().position(read).unwrap();
+    a.insert(at, a[at].clone());
+    let mut gone = l2.tree.clone();
+    let at = gone.body.iter().position(|s| matches!(s, S::If(..)));
+    gone.body.remove(at.unwrap());
+    for p in [&twice, &gone] {
+        let m = crate::order::Order::of(&g2, l2.values).moved(p);
+        assert!(m.loads && !m.calls && !m.past, "{m:?} {:?}", p.body);
+    }
     let p = Prog {
-        moved: true,
+        moved: crate::order::Moved {
+            loads: true,
+            ..Default::default()
+        },
         ..swapped
     };
     let v = check_tree(

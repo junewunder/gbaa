@@ -660,7 +660,7 @@ impl<'a> Checker<'a> {
         args: &[u32],
     ) -> Result<(u32, u32), Bad> {
         let n = t.events.len() - 1;
-        if i.real && self.w.blocks.contains_key(&to) {
+        if i.real && n < i.until && self.w.blocks.contains_key(&to) {
             t.gave.push(Gave::default());
             let args = self
                 .callee(to)
@@ -1230,12 +1230,35 @@ pub fn check_tree(
     seed: u64,
     side: Side,
 ) -> Verdict {
-    let mut v = compared(w, f, base, runs, seed, p.moved, side);
-    if p.moved && v.wrong.is_none() {
-        v.trusts
-            .push("no pointer it loads through is to a device".into());
-        v.sure = false;
+    let m = &p.moved;
+    let mut v = compared(w, f, base, runs, seed, m.any(), side);
+    if v.wrong.is_some() {
+        return v;
     }
+    if m.calls {
+        v.wrong = Some("it calls in another order than the code, or not as often".into());
+        return v;
+    }
+    let mut rests = vec![];
+    if m.past {
+        rests.push("no call changes what is loaded before or after it there".to_string());
+    }
+    if m.loads {
+        rests.push("no pointer it loads through is to a device".into());
+    }
+    v.sure = rests.is_empty() && (v.sure || v.trusts.is_empty());
+    for s in &m.unless {
+        v.sure &= w.who(s) >= By::Decompilation;
+        let c = match (w.facts.ty(s), s) {
+            (Some(t), _) => t.c.clone(),
+            (None, Spot::Global(a)) => w
+                .datum(*a)
+                .map_or("?".into(), |d| crate::print::spell(w, &d.1)),
+            _ => "?".into(),
+        };
+        rests.push(format!("{s} is {c}, in memory"));
+    }
+    v.trusts.extend(rests);
     v
 }
 
@@ -1340,6 +1363,21 @@ fn shows((t, end): &Ran) -> impl Iterator<Item = u32> + '_ {
     t.reached.iter().filter(shown).map(|x| *x.0)
 }
 
+/// Where the code goes off its alignment itself after the call that the run
+/// `arm` of it was cut short at, if it is the input's doing: then the input
+/// is none that it is ever given.
+fn off_later(c: &Checker, base: &mut Mem, i: &Input, arm: &Ran) -> Option<u32> {
+    let on = Input {
+        until: arm.0.events.len().checked_sub(1)?,
+        ..i.clone()
+    };
+    let later = c.arm(base, &on, None);
+    base.reset();
+    let at = *later.ok()?.0.off.first()?;
+    let own = matches!(Path::of(c, &c.raw, base, &on).straight(&on), Straight::Own);
+    (!own).then_some(at)
+}
+
 /// Compares `side` with the ARM code's run on `i`, `run`'s.
 fn meet(
     c: &Checker,
@@ -1352,6 +1390,12 @@ fn meet(
 ) -> Tried {
     let ours = side(c, base, i);
     base.reset();
+    if let (Err(Bad::Misaligned(_)), None) = (&ours, &arm.1)
+        && let Some(at) = off_later(c, base, i, arm)
+    {
+        *v.off.entry(at).or_default() += 1;
+        return Tried::Spent;
+    }
     let wrong = match &ours {
         Ok(o) => c.differ(arm, o, false),
         Err(Bad::Misaligned(a)) => Some(format!("refers to {a:#x}, off its alignment")),
