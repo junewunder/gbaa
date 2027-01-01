@@ -1337,7 +1337,7 @@ impl Maker<'_> {
         for &p in &self.f.blocks[t].phis {
             let Op::Phi(a) = &self.f.ops[p] else { continue };
             let v = a.iter().find(|x| x.0 == b).map_or(p, |x| x.1);
-            if matches!(self.f.ops[v], Op::Undef(_)) {
+            if matches!(self.f.ops[v], Op::Undef(_)) && !self.unset.contains(&(b, t, p)) {
                 continue;
             }
             let n = self.var[&p];

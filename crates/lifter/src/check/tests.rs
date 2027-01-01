@@ -2110,6 +2110,17 @@ fn what_a_call_left_on_some_way_is_told() {
     let all = crate::forms::forms(&g, &[k[1]], 24, &Default::default());
     let stays = all[0].stays.as_deref();
     assert_eq!(stays, Some("has a variable that not every way sets"));
+    // f(a, b, c): push {lr}; if b isn't 0, h(); [0x03000000] = r2: c, or what
+    // h left. The print doesn't say that it is c there.
+    let mut f = vec![H(0xb500), H(0x2900), H(0xd001), Bl(2)];
+    f.extend(code(&[0x2303, 0x061b, 0x601a, 0xbc01, 0x4700]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4770])]);
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("a plain yes, or no");
+    };
+    assert!(v.not_set.is_some_and(|n| n > 0), "{v:?}");
+    let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    assert!(t.contains("uninit()"), "{t}");
 }
 
 /// A tree that loads more at once than the code does rests on that being

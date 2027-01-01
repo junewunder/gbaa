@@ -202,6 +202,120 @@ pub struct Counts {
     pub joined: usize,
 }
 
+/// Takes out where a variable is given what nothing set and has nothing yet:
+/// it starts as that. `params`: how many of the first have something.
+pub fn unset(g: &mut [Node], params: usize) {
+    let none = |s: &(Var, X)| s.1.k == K::Unset;
+    let all = g.iter().flat_map(|n| n.to.edges());
+    let all: BTreeSet<Var> = (all.flat_map(|e| &e.set).filter(|s| none(s)))
+        .map(|s| s.0)
+        .filter(|&v| v >= params)
+        .collect();
+    for v in all {
+        // Where it may have something: after what gives it that.
+        let sets = |s: &S| matches!(s, S::Let(x, _) | S::Set(x, _) if *x == v);
+        let mut work: Vec<usize> = (0..g.len()).filter(|&b| g[b].s.iter().any(sets)).collect();
+        for e in g.iter().flat_map(|n| n.to.edges()) {
+            if e.set.iter().any(|s| s.0 == v && !none(s)) {
+                work.push(e.to);
+            }
+        }
+        let mut has = BTreeSet::new();
+        while let Some(b) = work.pop() {
+            if has.insert(b) {
+                work.extend(g[b].to.edges().iter().map(|e| e.to));
+            }
+        }
+        for b in (0..g.len()).filter(|b| !has.contains(b)) {
+            for e in g[b].to.edges_mut() {
+                e.set.retain(|s| s.0 != v || !none(s));
+            }
+        }
+        unset_once(g, v);
+    }
+}
+
+/// Where several ways out of a block give `v` what nothing set, or one of
+/// them does, it is that in front of them: where nobody reads what it had
+/// any more, and nothing sets it in between.
+fn unset_once(g: &mut [Node], v: Var) {
+    let none = |s: &(Var, X)| s.0 == v && s.1.k == K::Unset;
+    let at: Vec<usize> = (0..g.len())
+        .flat_map(|b| {
+            let edges = g[b].to.edges().into_iter();
+            edges.filter(|e| e.set.iter().any(none)).map(move |_| b)
+        })
+        .collect();
+    let (idom, num) = dominators(g.len(), &|b| g[b].to.edges().iter().map(|e| e.to).collect());
+    let over = |mut a: usize, mut b: usize| {
+        while a != b {
+            while num[a] > num[b] {
+                a = idom[a];
+            }
+            while num[b] > num[a] {
+                b = idom[b];
+            }
+        }
+        a
+    };
+    if at.iter().any(|&b| num[b] == usize::MAX) {
+        return;
+    }
+    let Some(top) = at.iter().copied().reduce(over) else {
+        return;
+    };
+    if g[top].to.edges().len() < 2 {
+        return;
+    }
+    // From there on, until it is set or given that.
+    let mut work: Vec<usize> = vec![];
+    let mut seen = BTreeSet::from([top]);
+    let mut left: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut ok = match &g[top].to {
+        Go::If(x, ..) | Go::Switch(x, ..) => !reads(x, v),
+        _ => false,
+    };
+    let mut out = |b: usize, work: &mut Vec<usize>, ok: &mut bool| {
+        for (n, e) in g[b].to.edges().into_iter().enumerate() {
+            *ok &= !e.set.iter().any(|s| reads(&s.1, v));
+            if e.set.iter().any(none) {
+                left.insert((b, n));
+            } else if !e.set.iter().any(|s| s.0 == v) {
+                work.push(e.to);
+            }
+        }
+    };
+    out(top, &mut work, &mut ok);
+    while let Some(b) = work.pop() {
+        // Round again to there, what is read there is what it had.
+        if !seen.insert(b) && b != top {
+            continue;
+        }
+        ok &= !g[b].s.iter().any(|s| mentions(s, v));
+        ok &= match &g[b].to {
+            Go::If(x, ..) | Go::Switch(x, ..) | Go::Ret(Some(x)) => !reads(x, v),
+            _ => true,
+        };
+        if !ok {
+            return;
+        }
+        if b != top {
+            out(b, &mut work, &mut ok);
+        }
+    }
+    if !ok || left.len() < at.len() {
+        return;
+    }
+    let t = g.iter().flat_map(|n| n.to.edges()).flat_map(|e| &e.set);
+    let x = t.filter(|s| none(s)).map(|s| s.1.clone()).next().unwrap();
+    for n in g.iter_mut() {
+        for e in n.to.edges_mut() {
+            e.set.retain(|s| !none(s));
+        }
+    }
+    g[top].s.push(S::Set(v, x));
+}
+
 /// Returns where they are taken, conditions joined, choices as values.
 pub fn simplify(g: &mut Vec<Node>, vars: &[Local]) -> Counts {
     let mut n = Counts { joined: 0 };

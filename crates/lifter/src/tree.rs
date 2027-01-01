@@ -76,6 +76,8 @@ pub struct Maker<'a> {
     /// Calls and loads that have to have one: written where they are used,
     /// they come in another order than the code's.
     apart: BTreeSet<V>,
+    /// The ways on which nothing set what may be read after ([`crate::unset`]).
+    pub(crate) unset: BTreeSet<(B, B, V)>,
     /// What is needed of the values ([`Fun::live`]).
     pub(crate) live: std::cell::OnceCell<Vec<bool>>,
     /// A value the tree has no form for.
@@ -107,6 +109,7 @@ impl<'a> Maker<'a> {
             making: Default::default(),
             asked: BTreeSet::new(),
             apart: BTreeSet::new(),
+            unset: BTreeSet::new(),
             live: Default::default(),
             unsaid: Default::default(),
             need: vec![32; f.ops.len()],
@@ -1817,10 +1820,12 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
     let mut m = Maker::new(w, f, maybe);
     m.asked = code.asked.clone();
     m.apart = apart.clone();
+    m.unset = crate::unset::ways(w, f);
     let mut g = m.graph()?;
     if let Some(u) = m.unsaid.take() {
         return Err(format!("no form for {u}"));
     }
+    crate::shape::unset(&mut g, f.sig.params.len());
     crate::shape::simplify(&mut g, &m.vars);
     let ahead = crate::shape::one_way_in(&mut g);
     if ahead.is_some() {
