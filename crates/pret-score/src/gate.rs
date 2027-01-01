@@ -216,6 +216,16 @@ pub fn list_changed(game: &str, was: Option<&str>, now: Option<&str>) -> Option<
     })
 }
 
+/// The same of the facts files beside that list, `n` of which changed.
+pub fn facts_changed(game: &str, n: usize) -> Option<String> {
+    let files = if n == 1 { "file" } else { "files" };
+    (n != 0).then(|| {
+        format!(
+            "mods/{game}/facts CHANGED ({n} {files} of it): both sides were given the new ones, so these numbers don't show what that does"
+        )
+    })
+}
+
 /// What happened to the Emerald kinds the gate wasn't asked about.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Side {

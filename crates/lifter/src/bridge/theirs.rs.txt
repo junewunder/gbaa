@@ -4,6 +4,7 @@
 use crate::*;
 use game::game::Game as New;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Range;
 
 type Stop = game::game::Exit;
@@ -54,28 +55,28 @@ fn gbaa_rom() -> &'static [u8] {
 /// references to some of these while it asks for the next,
 /// `g[p].list[g[q].i]`, but only out of a `&New`: nobody has one where there
 /// is a `&mut New`.
-struct Apart(Vec<*mut [u32]>);
+#[derive(Default)]
+struct Apart(HashMap<Vec<u32>, *mut [u32]>);
 thread_local! {
-    static APART: RefCell<Apart> = const { RefCell::new(Apart(Vec::new())) };
+    static APART: RefCell<Apart> = RefCell::default();
 }
 impl Apart {
     /// Somewhere that has `all` and stays as it is until they are freed. What
     /// is asked for over and over is there once.
     fn hold(&mut self, all: Vec<u32>) -> *mut u8 {
-        // SAFETY: each is from `into_raw`, and not freed yet.
-        let same = self.0.iter().find(|&&p| unsafe { *p == *all });
-        let at = same.copied().unwrap_or_else(|| {
-            self.0.push(Box::into_raw(all.into_boxed_slice()));
-            self.0[self.0.len() - 1]
-        });
-        at.cast()
+        let new = |all: &Vec<u32>| Box::into_raw(all.clone().into_boxed_slice());
+        self.0.entry(all).or_insert_with_key(new).cast()
     }
 }
 /// Frees what was read so far.
 fn forget(_: &mut New) {
     APART.with_borrow_mut(|a| {
-        // SAFETY: as in `hold`. There is no `&New`, so no reference.
-        a.0.drain(..).for_each(|p| drop(unsafe { Box::from_raw(p) }));
+        // SAFETY: each is from `into_raw`, once. There is no `&New`, so no
+        // reference.
+        let free = |p| drop(unsafe { Box::from_raw(p) });
+        if !a.0.is_empty() {
+            std::mem::take(&mut a.0).into_values().for_each(free);
+        }
     });
 }
 

@@ -2198,13 +2198,19 @@ fn a_struct_past_the_end_of_a_memory_is_what_is_there() {
         .unwrap();
     let around = r#"
 use std::cell::RefCell;
+use std::collections::HashMap;
 mod runtime { pub mod gpio { pub const DATA: u32 = 0xC4; pub const CONTROL: u32 = 0xC8; } }
 static ROM: [u8; 0x200] = [7; 0x200];
 struct Game { bios_latch: u32 }
 struct New { host: *mut () }
-/// Each byte tells where it is.
+/// Each byte tells where it is, and from 0x06010000 each word.
 fn ld8(_: &mut Game, a: u32) -> u32 {
-    match a >> 24 { 0 => 0xEE, 3 => a & 0x7FFF, _ => a + 1 }
+    match a >> 24 {
+        0 => 0xEE,
+        3 => a & 0x7FFF,
+        6 if a >= 0x0601_0000 => a >> 2 >> (8 * (a & 3)),
+        _ => a + 1,
+    }
 }
 fn main() {
     let mut host = Game { bios_latch: 0x01020304 };
@@ -2247,6 +2253,12 @@ fn main() {
     assert!((12..24).contains(&kept()), "{}", kept());
     forget(&mut New { host: g.host });
     assert_eq!(kept(), 0);
+    // Many words, each another: one more is found without a look at all
+    // those before it.
+    let start = std::time::Instant::now();
+    (0..0xC000).for_each(|i| drop(gbaa_far(g, 0x0601_0000 + 4 * i, 4)));
+    assert_eq!(kept(), 0xC000);
+    assert!(start.elapsed().as_millis() < 1000, "{:?}", start.elapsed());
 }
 use std::marker::PhantomData;
 struct Ptr<T>(u32, PhantomData<T>);
@@ -2515,23 +2527,29 @@ fn a_list_says_with_what_facts_it_was_made() {
 #[test]
 fn a_list_older_than_the_lifter_is_held_to_it() {
     use crate::forms::{listed, still};
-    let list =
-        "facts: 12ab\n0x08000100 A: new\n0x08000110 B: new (x, y)\n0x08000120 C: newer: no\n";
-    let new = [0x0800_0100, 0x0800_0110].into();
+    let list = "facts: 12ab\n0x08000100 A: new 0123456789abcdef\n\
+                0x08000110 B: new unrun (x, y)\n0x08000120 C: newer: no\n";
+    let new = [(0x0800_0100, "0123456789abcdef"), (0x0800_0110, "unrun")];
+    let new = new.map(|(k, p)| (k, p.to_string())).into();
     assert_eq!(listed(list).unwrap(), ("12ab", new));
-    assert!(listed("0x08000100 A: new\n").is_err());
+    assert!(listed("0x08000100 A: new unrun\n").is_err());
     for bad in [
         "",
         "0x08000120 C: calls one\n",
-        "0x08000100 A: new\n0x0800",
-        "0x08000100 A: new\nB: new\n",
-        "0x08000100 A: new\n0x08000110 B new\n",
+        "0x08000100 A: new unrun\n0x0800",
+        "0x08000100 A: new unrun\nB: new unrun\n",
+        "0x08000100 A: new unrun\n0x08000110 B new unrun\n",
+        // Which print was run has to be said.
+        "0x08000100 A: new\n",
+        "0x08000100 A: new (x)\n",
+        "0x08000100 A: new 0123\n",
     ] {
         assert!(listed(&format!("facts: none\n{bad}")).is_err(), "{bad:?}");
     }
     // adds r0, #1; bx lr
     let g = game(&[0x3001, 0x4770], &[], "");
-    let of = |ks: &[u32]| still(&g, &ks.iter().copied().collect(), &Default::default());
+    let list = |ks: &[u32], print: &str| ks.iter().map(|&k| (k, print.to_string())).collect();
+    let of = |ks: &[u32]| still(&g, &list(ks, "unrun"), &Default::default());
     assert_eq!(of(&[AT]), (vec![AT | 1], vec![]));
     let gone = (AT + 0x100, "no function is there".to_string());
     assert_eq!(of(&[AT, AT + 0x100]), (vec![AT | 1], vec![gone]));
@@ -2540,8 +2558,44 @@ fn a_list_older_than_the_lifter_is_held_to_it() {
         text: Some([(AT, (String::new(), "same 1".to_string()))].into()),
         ..Default::default()
     };
-    let (take, not) = still(&g, &[AT].into(), &told);
+    let (take, not) = still(&g, &list(&[AT], "unrun"), &told);
     assert_eq!((take.len(), not.len()), (0, 1));
+    // The print that was run, and the one it had before an edit.
+    let print = |x: u16| crate::forms::print_of(&game(&[x, 0x4770], &[], ""), AT | 1).unwrap();
+    let of = |x: u16| still(&g, &list(&[AT], &print(x)), &Default::default());
+    assert_eq!(of(0x3001), (vec![AT | 1], vec![]));
+    let (take, not) = of(0x3002);
+    assert!(take.is_empty() && not[0].1.starts_with("its text was never run"));
+}
+
+/// Whom it lends a local to that isn't on the list stays in today's form, so
+/// it does too.
+#[test]
+fn what_lends_to_one_that_is_not_listed_stays() {
+    use crate::forms::{forms, listed, still};
+    // f: push {lr}; sub sp, #4; mov r0, sp; bl g; ldr r0, [sp];
+    // add sp, #4; pop {r1}; bx r1; g: movs r1, #7; str r1, [r0]; bx lr
+    let code = [
+        0xb500, 0xb081, 0x4668, 0xf000, 0xf805, 0x9800, 0xb001, 0xbc02, 0x4708, 0x46c0, 0x2107,
+        0x6001, 0x4770,
+    ];
+    let g = game(&code, &[], "");
+    let ks = vec![AT | 1, (AT + 20) | 1];
+    assert!(ks.iter().all(|k| g.blocks.contains_key(k)));
+    let line = |f: &crate::forms::Form| format!("{:#010x} A: {}\n", f.k & !1, crate::forms::how(f));
+    let all: Vec<String> = forms(&g, &ks, 20, &Default::default())
+        .iter()
+        .map(line)
+        .collect();
+    let of = |lines: &[String]| {
+        let list = format!("facts: none\n{}", lines.concat());
+        still(&g, &listed(&list).unwrap().1, &Default::default())
+    };
+    assert_eq!(of(&all), (ks.clone(), vec![]));
+    assert_eq!(of(&all[1..]).0, ks[1..]);
+    let (take, not) = of(&all[..1]);
+    assert!(take.is_empty(), "{take:?}");
+    assert_eq!(not[0].1, "calls one that borrows its caller's local");
 }
 
 /// What `scripts/lift` makes of their crate and ours is one that cargo builds

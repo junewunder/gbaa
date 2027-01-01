@@ -41,7 +41,7 @@
 //! or an error.
 
 use pret_score::gate::{self, HELD_OUT, METROID_FLAG, Need, ROW_HEADER, Row, TUNED};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -354,32 +354,63 @@ fn link_mods(here: &Path, tree: &Path) -> Result<(), String> {
     }
 }
 
-/// What is to be said of `game`'s list of functions in the new lifter's form:
-/// it is in `mods`, whose own merge-base with its origin/main is the base's.
-fn list(here: &Path, game: &str) -> Option<String> {
+/// What is to be said of `game`'s list of functions in the new lifter's form
+/// and of the facts beside it: they are in `mods`, whose own merge-base with
+/// its origin/main is the base's.
+fn list(here: &Path, game: &str) -> Vec<String> {
     let mods = here.join("mods");
     let now = fs::read_to_string(mods.join(game).join("forms.txt")).ok();
-    let was = git(&mods, &["rev-parse", "--show-toplevel"])
+    let base = git(&mods, &["rev-parse", "--show-toplevel"])
         // A folder that is no repository of its own is in this one.
         .and_then(
             |top| match fs::canonicalize(&mods).ok() == Some(top.into()) {
                 true => git(&mods, &["merge-base", "HEAD", "origin/main"]),
                 false => Err("mods is no repository".into()),
             },
-        )
-        .and_then(|base| {
-            let at = format!("{game}/forms.txt");
-            match git(&mods, &["ls-tree", "--name-only", &base, &at])?.is_empty() {
-                true => Ok(None),
-                false => git(&mods, &["show", &format!("{base}:{at}")]).map(Some),
-            }
-        });
-    match was {
-        Ok(was) => gate::list_changed(game, was.as_deref(), now.as_deref().map(str::trim)),
-        Err(why) => now.map(|_| {
-            format!("whether mods/{game}/forms.txt changed isn't known ({why}): both sides were given this one")
-        }),
+        );
+    let said = base.and_then(|base| {
+        let at = format!("{game}/forms.txt");
+        let was = match git(&mods, &["ls-tree", "--name-only", &base, &at])?.is_empty() {
+            true => None,
+            false => Some(git(&mods, &["show", &format!("{base}:{at}")])?),
+        };
+        let list = gate::list_changed(game, was.as_deref(), now.as_deref().map(str::trim));
+        // Without a list nobody reads them.
+        let facts = match now {
+            Some(_) => gate::facts_changed(game, facts(&mods, &base, game)?),
+            None => None,
+        };
+        Ok(list.into_iter().chain(facts).collect())
+    });
+    said.unwrap_or_else(|why| {
+        let say = |_| {
+            format!("whether mods/{game}/forms.txt or the facts beside it changed isn't known ({why}): both sides were given these")
+        };
+        now.map(say).into_iter().collect()
+    })
+}
+
+/// How many of `game`'s facts files aren't as they are at `base`.
+fn facts(mods: &Path, base: &str, game: &str) -> Result<usize, String> {
+    let dir = format!("{game}/facts");
+    let is = |f: &str| f.ends_with(".toml");
+    let mut now = BTreeSet::new();
+    for f in fs::read_dir(mods.join(&dir)).into_iter().flatten() {
+        let f = f.map_err(|e| format!("{dir}: {e}"))?.file_name();
+        let at = format!("{dir}/{}", f.to_string_lossy());
+        if is(&at) {
+            now.insert((git(mods, &["hash-object", "--", &at])?, at));
+        }
     }
+    // MODE blob HASH\tPATH
+    let was = git(mods, &["ls-tree", base, &format!("{dir}/")])?;
+    let was = was.lines().filter_map(|l| {
+        let (of, at) = l.split_once('\t')?;
+        is(at).then_some((of.rsplit(' ').next()?.to_string(), at.to_string()))
+    });
+    let changed = was.collect::<BTreeSet<_>>();
+    let changed = changed.symmetric_difference(&now);
+    Ok(changed.map(|(_, at)| at).collect::<BTreeSet<_>>().len())
 }
 
 fn now() -> String {
@@ -480,7 +511,7 @@ fn run(a: &Args) -> Result<bool, Stop> {
         &kinds,
         &side,
     );
-    for said in [TUNED, HELD_OUT].iter().filter_map(|g| list(&here, g)) {
+    for said in [TUNED, HELD_OUT].iter().flat_map(|g| list(&here, g)) {
         v.message += &format!(". {said}");
     }
     let task = std::env::var("WF_TASK").unwrap_or_default();
@@ -552,10 +583,10 @@ mod tests {
         let here = std::env::temp_dir().join(format!("pret-gate-list-{}", std::process::id()));
         let mods = here.join("mods");
         fs::create_dir_all(mods.join("g")).unwrap();
-        assert_eq!(list(&here, "g"), None);
+        assert!(list(&here, "g").is_empty());
         let put = |text: &str| fs::write(mods.join("g/forms.txt"), text).unwrap();
         put("0x08000000 A: new\n");
-        assert!(list(&here, "g").unwrap().contains("isn't known"));
+        assert!(list(&here, "g")[0].contains("isn't known"));
         for args in [
             &["init", "-q"][..],
             &["add", "."],
@@ -572,9 +603,41 @@ mod tests {
         ] {
             git(&mods, args).unwrap();
         }
-        assert_eq!(list(&here, "g"), None);
+        assert!(list(&here, "g").is_empty());
         put("0x08000000 A: new\n0x08000010 B: new\n");
-        assert!(list(&here, "g").unwrap().contains("CHANGED (1 "));
+        assert!(list(&here, "g")[0].contains("CHANGED (1 "));
+        // The facts beside it: one more, which git needn't know, another
+        // than on main, and one that is gone. No other file is one.
+        put("0x08000000 A: new\n");
+        fs::create_dir_all(mods.join("g/facts")).unwrap();
+        let fact = |f: &str, text: &str| fs::write(mods.join("g/facts").join(f), text).unwrap();
+        fact("notes.md", "a");
+        assert!(list(&here, "g").is_empty());
+        fact("a.toml", "a");
+        fact("b.toml", "b");
+        let said = list(&here, "g");
+        assert!(said.len() == 1 && said[0].contains("2 files"), "{said:?}");
+        let commit = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "b",
+        ];
+        for args in [
+            &["add", "."][..],
+            &commit,
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ] {
+            git(&mods, args).unwrap();
+        }
+        assert!(list(&here, "g").is_empty());
+        fact("a.toml", "other");
+        assert!(list(&here, "g")[0].contains("1 file "));
+        fs::remove_file(mods.join("g/facts/b.toml")).unwrap();
+        assert!(list(&here, "g")[0].contains("2 files"));
         fs::remove_dir_all(here).unwrap();
     }
 
