@@ -16,7 +16,7 @@ use codegen::names::{Kind, SourceMap, files_for, sha1_hex};
 use codegen::saves::{Summaries, Summary, summarize};
 use codegen::types::Ty;
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub struct Game {
@@ -36,9 +36,11 @@ pub struct Game {
     pub code: BTreeMap<u32, Sig>,
     /// The functions called by name.
     pub called: BTreeSet<u32>,
-    /// Those whose address is somewhere in the cartridge, at any byte:
-    /// scripts pack theirs.
+    /// Those whose address is stored ([`crate::callers::held`]).
     pub held: BTreeSet<u32>,
+    /// The arguments whose narrow type all callers bear out
+    /// ([`crate::callers::borne`]).
+    pub borne: BTreeSet<(u32, usize)>,
     /// The functions that divide, and how.
     pub divides: BTreeMap<u32, Bin>,
     /// The bits a function's result can have, where not all.
@@ -195,15 +197,6 @@ pub fn pointer(v: u32) -> bool {
     (0x0200_0000..0x0a00_0000).contains(&v)
 }
 
-fn held(rom: &[u8], blocks: &BTreeMap<u32, Func>) -> BTreeSet<u32> {
-    let keys: HashSet<u32> = blocks.keys().copied().collect();
-    let words = rom.par_windows(4);
-    words
-        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
-        .filter(|&w| w >> 24 == 8 && keys.contains(&w))
-        .collect()
-}
-
 fn leak<T>(x: T) -> &'static T {
     Box::leak(Box::new(x))
 }
@@ -253,7 +246,8 @@ impl Game {
             called: (sums.by_entry.values())
                 .flat_map(|s| s.callees.iter().copied())
                 .collect(),
-            held: held(rom, blocks),
+            held: crate::callers::held(rom, blocks),
+            borne: BTreeSet::new(),
             divides: BTreeMap::new(),
             bits: BTreeMap::new(),
             reach: BTreeMap::new(),

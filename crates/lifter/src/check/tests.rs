@@ -1063,3 +1063,58 @@ fn no_fault_where_two_values_are_told_apart() {
     };
     assert_eq!((places(0x46c0), places(0xd005)), (1, 0));
 }
+
+/// What every caller gives a function needs nobody's word.
+#[test]
+fn what_all_callers_give_is_so() {
+    // f: push {lr}; r0 = 0x02000000; r1 = 1; r1 = -r1; bl g; r0 = ..;
+    // r1 = `n`; bl g; pop {r0}; bx r0
+    let game = |n: u16, kept: bool| {
+        let mut f = code(&[0xb500, 0x2002, 0x0600, 0x2101, 0x4249]);
+        f.push(Bl(2));
+        f.extend(code(&[0x2002, 0x0600, 0x2100 | n]));
+        f.push(Bl(2));
+        f.extend(code(&[0xbc01, 0x4700]));
+        // g(p, n): str r1, [r0]; bx lr
+        let mut g = code(&[0x6001, 0x4770]);
+        if kept {
+            g.push(Word(2));
+        }
+        told(&[main(), f, g], |at| {
+            let g = at[2];
+            format!(
+                "[function.0x{g:08x}]\nparam.1.type = {{ is = \"s8\", by = \"decompilation\" }}\n"
+            )
+        })
+    };
+    let (g, k) = game(127, false);
+    fine(&g, k[2]);
+    for (n, kept) in [(128, false), (127, true)] {
+        let (g, k) = game(n, kept);
+        let fact = format!("function 0x{:08x} param.1 is s8", k[2] & !1);
+        only_if(&g, k[2], &fact);
+    }
+}
+
+/// What looks like a function's address in something packed isn't one.
+#[test]
+fn an_address_in_something_packed_is_none() {
+    let (g, k) = cartridge(&[main(), code(&[0x4770])]);
+    let at = k[1].to_le_bytes();
+    let holds = |head: u8, to: u32| {
+        let mut rom = g.rom.to_vec();
+        rom.resize(rom.len().next_multiple_of(4), 0);
+        let from = 0x0800_0004 + rom.len() as u32;
+        rom.extend((from + to).to_le_bytes());
+        // 32 bytes unpacked: 8 as they are, then 24 that are those again.
+        rom.extend([head, 32, 0, 0, 0, 1, 2, 3]);
+        rom.extend(at);
+        rom.extend([4, 0xff, 0xf0, 7, 0x30, 7]);
+        rom.resize(rom.len() + 32, 0);
+        crate::callers::held(&rom, g.blocks).contains(&k[1])
+    };
+    assert!(!holds(0x10, 0));
+    // No such thing, and one that nothing points to.
+    assert!(holds(0x11, 0));
+    assert!(holds(0x10, 4));
+}

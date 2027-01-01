@@ -223,7 +223,8 @@ impl Trust {
             let a = k & !1;
             for n in 0..sig.params.len() {
                 let at = Spot::Param(a, n);
-                if written(&at) && w.param(k, n).is_some_and(|t| bits_of(t) != !0) {
+                let borne = k == f.key && w.borne.contains(&(k, n));
+                if !borne && written(&at) && w.param(k, n).is_some_and(|t| bits_of(t) != !0) {
                     out.insert(Trust::Param(a, n));
                 }
             }
@@ -462,7 +463,10 @@ impl<'a> Checker<'a> {
     }
 
     fn trusts(&self, t: Trust) -> bool {
-        self.trust.contains(&t)
+        let k = self.f.key;
+        // Nobody has to be trusted for what every caller shows.
+        let shown = |n| self.w.borne.contains(&(k, n));
+        self.trust.contains(&t) || matches!(t, Trust::Param(a, n) if a == k & !1 && shown(n))
     }
 
     /// The arguments as the ARM code finds them.
@@ -1198,7 +1202,8 @@ fn compare(
         ..Verdict::default()
     };
     let mut r = Rng(seed ^ f.key as u64);
-    let typed = |n: usize| trust.contains(&Trust::Param(f.key & !1, n));
+    let typed =
+        |n: usize| w.borne.contains(&(f.key, n)) || trust.contains(&Trust::Param(f.key & !1, n));
     let me = (f.key, f.sig.params.len());
     // Those that got somewhere new.
     let mut far = vec![];
