@@ -33,6 +33,8 @@ pub fn c_type(t: &Ty) -> Option<String> {
 enum Seen {
     /// Something holds a value of this type.
     Is(Spot, String),
+    /// It holds a number that is no address.
+    Number(Spot),
     /// It is accessed this wide, and nothing else is known.
     Wide(Spot, String),
     /// A call through this field or global passes so many.
@@ -97,6 +99,11 @@ impl Eye<'_> {
             _ => {}
         }
     }
+    /// Whether `v` is a number too small to point anywhere; 0 points
+    /// nowhere, and says nothing.
+    fn number(&self, v: V) -> bool {
+        self.f.konst(v) != Some(0) && self.m.maybe[v] < 0x0200_0000
+    }
     fn code(&self, c: u32) -> bool {
         self.w.ctx.is_code(c) || self.w.sigs.contains_key(&c)
     }
@@ -142,7 +149,7 @@ fn narrow(f: &Fun, v: V, live: &[bool]) -> Option<&'static str> {
 fn look(w: &Game, f: &Fun) -> Vec<Seen> {
     let mut e = Eye {
         w,
-        m: Maker::new(w, f, vec![]),
+        m: Maker::new(w, f, crate::simp::maybe_bits(f, &|f, v| w.narrow(f, v))),
         f,
         out: vec![],
     };
@@ -153,6 +160,10 @@ fn look(w: &Game, f: &Fun) -> Vec<Seen> {
             Op::Call(To::Fn(k), args) => {
                 let n = w.sigs.get(&k).map_or(0, |s| s.params.len());
                 for (i, &a) in args.iter().enumerate().take(n) {
+                    if e.number(a) {
+                        e.out.push(Seen::Number(Spot::Param(k & !1, i)));
+                        continue;
+                    }
                     if let Some(t) = w.param(k, i).and_then(|t| t.to()) {
                         if let Some(t) = elem(t.clone()) {
                             e.want(a, &t, 0);
@@ -164,14 +175,22 @@ fn look(w: &Game, f: &Fun) -> Vec<Seen> {
             }
             Op::Call(To::Ptr(t), _) => {
                 if let Some(at) = f.at.get(&v)
-                    && let Some(n) = w.facts.passes.get(at)
+                    && let Some(n) = w.facts.passes(*at)
                     && let Some(s) = e.m.slot(t)
                 {
-                    e.out.push(Seen::Passes(s, n.0));
+                    e.out.push(Seen::Passes(s, n));
                 }
             }
             Op::Store(W::W, a, x) => {
                 let to = e.m.place(a, Some((W::W, None))).map(|p| p.ty);
+                if e.number(x) {
+                    if let Some(c) = f.konst(a) {
+                        e.out.push(Seen::Number(Spot::Global(c)));
+                    } else if let Some((n, o)) = e.m.word_field(a) {
+                        e.out.push(Seen::Number(Spot::Field(n, o)));
+                    }
+                    continue;
+                }
                 if let Some(t) = e.m.points(x).and_then(elem) {
                     e.slot(a, &format!("{t} *"));
                 } else if let Some(Ty::Ptr(t)) = to
@@ -201,9 +220,12 @@ fn look(w: &Game, f: &Fun) -> Vec<Seen> {
         for b in f.live_blocks() {
             if let Term::Ret(r) = &f.blocks[b].term
                 && let Some(&v) = r.first()
-                && let Some(t) = e.m.points(v).and_then(elem)
             {
-                e.is(Spot::Returns(me), &format!("{t} *"));
+                if e.number(v) {
+                    e.out.push(Seen::Number(Spot::Returns(me)));
+                } else if let Some(t) = e.m.points(v).and_then(elem) {
+                    e.is(Spot::Returns(me), &format!("{t} *"));
+                }
             }
         }
     }
@@ -212,13 +234,15 @@ fn look(w: &Game, f: &Fun) -> Vec<Seen> {
 
 /// One round: what every function shows, said where they all agree. How
 /// many things are new.
-pub fn round(w: &mut Game, fs: &[Fun]) -> usize {
+pub fn round(w: &mut Game, fs: &[&Fun]) -> usize {
     let all: Vec<Seen> = fs.par_iter().flat_map_iter(|f| look(w, f)).collect();
     let mut is: BTreeMap<Spot, BTreeSet<String>> = BTreeMap::new();
     let mut wide: BTreeMap<Spot, BTreeSet<String>> = BTreeMap::new();
+    let mut numbers: BTreeSet<Spot> = BTreeSet::new();
     let mut new = 0;
     for s in all {
         match s {
+            Seen::Number(at) => numbers.insert(at),
             Seen::Is(at, t) => is.entry(at).or_default().insert(t),
             Seen::Wide(at, t) => wide.entry(at).or_default().insert(t),
             Seen::Passes(s, n) => {
@@ -236,6 +260,9 @@ pub fn round(w: &mut Game, fs: &[Fun]) -> usize {
         // A pointer says more than the width of an integer; two things are
         // nobody's.
         let p: Vec<&String> = t.iter().filter(|t| t.ends_with('*')).collect();
+        if !p.is_empty() && numbers.contains(&at) {
+            continue;
+        }
         match (&p[..], t.len()) {
             ([c], _) => say(at, c, By::Rule, "what flows in and out of it"),
             ([], 1) => say(at, t.first().unwrap(), By::Rule, "how it is used"),
