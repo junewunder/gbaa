@@ -60,7 +60,7 @@
 
 use codegen::names::{files_for, sha1_hex};
 use lifter::check::{Level, Said, all};
-use lifter::forms::Form;
+use lifter::forms::{Form, Holes};
 use lifter::game::Game;
 use lifter::lift::{lift, text, values};
 use lifter::{
@@ -347,25 +347,23 @@ fn check(g: &Game, ks: &[u32], a: &Args) -> bool {
     n[1] == 0
 }
 
-/// The calls that a holes file of today's lift has a register passed by.
-fn sites(holes: &Path) -> Result<BTreeSet<u32>, String> {
-    let say = |e: &dyn std::fmt::Display| format!("{}: {e}", holes.display());
-    let t = std::fs::read_to_string(holes).map_err(|e| say(&e))?;
+/// What a holes file of today's lift says of places in the code.
+fn holes(path: &Path) -> Result<Holes, String> {
+    let say = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let t = std::fs::read_to_string(path).map_err(|e| say(&e))?;
     let t: toml::Table = t.parse().map_err(|e| say(&e))?;
-    let takes = t.get("takes").and_then(|t| t.as_array());
-    let sites = takes
-        .into_iter()
-        .flatten()
-        .filter_map(|t| t.get("sites")?.as_array());
-    Ok(sites
-        .flatten()
-        .filter_map(|a| Some(a.as_integer()? as u32))
-        .collect())
+    let all = |kind: &str| t.get(kind).and_then(|t| t.as_array()).into_iter().flatten();
+    let at = |a: &toml::Value| Some(a.as_integer()? as u32);
+    let sites = all("takes").filter_map(|t| t.get("sites")?.as_array());
+    Ok(Holes {
+        passes: sites.flatten().filter_map(at).collect(),
+        open: all("open_bus").filter_map(|t| at(t.get("at")?)).collect(),
+    })
 }
 
 fn forms(g: &Game, ks: &[u32], a: &Args, to: &Path) -> Result<(), String> {
-    let sites = a.holes.as_deref().map_or(Ok(BTreeSet::new()), sites)?;
-    let all = lifter::forms::forms(g, ks, a.runs, &sites);
+    let holes = a.holes.as_deref().map_or(Ok(Holes::default()), holes)?;
+    let all = lifter::forms::forms(g, ks, a.runs, &holes);
     let line = |f: &Form| {
         let how = match &f.stays {
             Some(why) => why.clone(),
