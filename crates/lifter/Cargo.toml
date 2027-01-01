@@ -12,7 +12,7 @@ path = "src/main.rs"
 analysis = { path = "../analysis" }
 armv4t = { path = "../armv4t" }
 # The names files and their types, and each function's decoded blocks.
-# Nothing from `codegen::native`.
+# Nothing from `codegen::native`. What the factory keeps, by `codegen::pass_cache`.
 codegen = { path = "../codegen" }
 rayon = "1.12"
 toml = "1"

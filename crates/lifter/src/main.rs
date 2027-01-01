@@ -127,6 +127,7 @@ fn args() -> Result<Args, String> {
             "--holes" => a.holes = Some(next()?.into()),
             "--names" => a.names = next()?.into(),
             "--values" => a.values = true,
+            "--no-cache" => codegen::pass_cache::off(),
             "--unreached" => a.unreached = true,
             "--count" => a.count = number(next()?)?,
             "--runs" => a.runs = number(next()?)?,
@@ -432,7 +433,7 @@ fn forms(g: &Game, ks: &[u32], a: &Args, to: &Path) -> Result<(), String> {
 
 /// The print itself: whether none of it differs from its trees.
 fn check_text(mut g: Game, ks: &[u32], a: &Args, rom: &Path, to: &Path) -> Result<bool, String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root();
     let sha = sha1_hex(g.rom);
     let dir = root.join("out/text").join(&sha[..8]);
     lifter::text::make(&mut g, ks, &dir)?;
@@ -480,6 +481,7 @@ fn faults(g: &Game, ks: &[u32], a: &Args) {
 
 fn run() -> Result<bool, String> {
     let a = args()?;
+    codegen::pass_cache::look(&root());
     let [what, rom, rest @ ..] = &a.words[..] else {
         return Err(USAGE.into());
     };
@@ -571,6 +573,11 @@ fn run() -> Result<bool, String> {
         }
         _ => return Err(USAGE.into()),
     })
+}
+
+/// The checkout this was built in.
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// The crate that what we print is written in, beside this one.

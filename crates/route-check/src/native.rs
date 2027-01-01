@@ -536,7 +536,7 @@ fn holes_garbage(h: &codegen::native::Holes, file: &Path) -> Vec<Skip> {
 /// `#[link_section = ".iwram"]` static) isn't compared: the skip says so.
 /// Copies into EWRAM are compared whole (agb's `.ewram` carries `.data`).
 fn code_copies(rom: Vec<u8>) -> Vec<Skip> {
-    let d = codegen::native::pass_cache::discover(&rom, &[]);
+    let d = codegen::pass_cache::discover(&rom, &[]);
     d.copies
         .iter()
         .filter(|&&(_, dst, n)| {

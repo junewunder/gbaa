@@ -1096,7 +1096,7 @@ pub(super) fn cached_follow(
     {
         return run();
     }
-    super::pass_cache::cached(
+    crate::pass_cache::cached(
         "heap",
         env!("FLOW_VERSION"),
         |h| {

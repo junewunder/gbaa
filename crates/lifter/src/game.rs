@@ -260,7 +260,7 @@ impl Game {
         let mut facts = Facts::default();
         let (map, wrong) = doc.meet(&sha, &texts, alone, &mut facts)?;
         let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
-        let disc: &Discovery = leak(analysis::discovery::discover(rom.to_vec()));
+        let disc: &Discovery = leak(codegen::pass_cache::discover(rom, &[]));
         let ctx: &Ctx = leak(Ctx::new(rom, disc).with_library());
         let fs: Vec<Func> = (ctx.entries.par_iter())
             .map(|&e| build_func(ctx, e))
