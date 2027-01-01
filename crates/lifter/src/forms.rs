@@ -33,21 +33,22 @@ pub struct Told {
     pub passes: BTreeSet<u32>,
     /// The loads it lets read where nothing is, which only today's form can.
     pub open: BTreeSet<u32>,
-    /// What [`crate::text`] said of each function's print, by its address;
-    /// none of any if it wasn't asked.
-    pub text: BTreeMap<u32, String>,
+    /// What [`crate::text`] said of each function's print, by its address, if
+    /// it was asked.
+    pub text: Option<BTreeMap<u32, String>>,
 }
 
 impl Told {
     /// Adds what the file of [`crate::text`] says.
     pub fn read_text(&mut self, said: &str) -> Result<(), String> {
+        let text = self.text.get_or_insert_default();
         for l in said.lines() {
             let (at, v) = l.split_once(' ').unwrap_or((l, ""));
             let k = at.strip_prefix("0x").map(|k| u32::from_str_radix(k, 16));
             let Some(Ok(k)) = k else {
                 return Err(format!("no address in {l:?}"));
             };
-            self.text.insert(k & !1, v.to_string());
+            text.insert(k & !1, v.to_string());
         }
         Ok(())
     }
@@ -59,7 +60,12 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
     let to = callees(g);
     let hands = hands_on(g, &told.passes, &to);
     let left = left(g);
-    let text = |k: u32| told.text.get(&(k & !1)).map_or("", |v| v);
+    let spoiled = spoiled(g, &to);
+    let text = |k: u32| {
+        told.text
+            .as_ref()
+            .map(|t| t.get(&(k & !1)).map_or("", |v| v))
+    };
     let one = |(k, s): &(u32, Said)| {
         let why = if hands.contains(k) {
             Some("is between a register and who reads it as it came")
@@ -67,13 +73,13 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
             Some("is called for more than a result in r0")
         } else if left.reads.contains(k) {
             Some("reads more of what a call leaves than a result in r0")
-        } else if to[k].iter().any(|&t| spoils(g, t)) {
+        } else if spoiled.contains(k) {
             Some("calls one that doesn't give a register back")
         } else if told.open.iter().any(|&a| holds(&g.blocks[k], a)) {
             Some("loads from where nothing is")
-        } else if text(*k).starts_with("differs") {
+        } else if text(*k).is_some_and(|t| t.starts_with("differs")) {
             Some("its text does otherwise than what was checked")
-        } else if !told.text.is_empty() && !text(*k).starts_with("same") {
+        } else if text(*k).is_some_and(|t| !t.starts_with("same")) {
             Some("nobody ran its text")
         } else {
             None
@@ -81,6 +87,9 @@ pub fn forms(g: &Game, ks: &[u32], runs: usize, told: &Told) -> Vec<Form> {
         let mut form = form(g, *k, s, why);
         if form.stays.is_none() && left.passed.contains(k) {
             form.unseen.push("leaves a register that is passed on");
+        }
+        if form.stays.is_none() && told.text.is_none() {
+            form.unseen.push("nobody ran its text");
         }
         form
     };
@@ -171,15 +180,50 @@ fn lent(g: &Game) -> BTreeSet<u32> {
     }
 }
 
-/// Whether a caller's r4-r11 or sp may be other after a call of `k`. What is
-/// made here counts on them.
-fn spoils(g: &Game, k: u32) -> bool {
-    let changes = g.sums.get(k).is_some_and(|s| s.changes & 0xff0 != 0);
-    let says = |f: &Result<Fun, String>| {
-        f.as_ref()
-            .is_err_and(|why| why.starts_with("doesn't give "))
-    };
-    changes || g.values.get(&k).is_some_and(says)
+/// Who calls one that may not give r4-r11 or sp back. What is made here counts
+/// on them. One that isn't converted gives them back if today's summary says
+/// so and saw all of it; one that is, unless it has called such a one and
+/// may pass that on.
+fn spoiled(g: &Game, to: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeSet<u32> {
+    let keeps = |k: u32| g.sums.get(k).is_some_and(|s| s.keeps && !s.stopped);
+    let all = |(&k, to): (&u32, &BTreeSet<u32>)| (k, to | &calls(g, k));
+    let to: Vec<(u32, BTreeSet<u32>)> = to.par_iter().map(all).collect();
+    let of = g.values.iter().filter(|(k, f)| f.is_err() && !keeps(**k));
+    let mut spoil: BTreeSet<u32> = of.map(|f| *f.0).collect();
+    loop {
+        let own = |to: &BTreeSet<u32>| !to.is_disjoint(&spoil);
+        let out: BTreeSet<u32> = to.iter().filter(|(_, to)| own(to)).map(|x| x.0).collect();
+        let was = spoil.len();
+        spoil.extend(out.iter().filter(|k| !keeps(**k)));
+        if spoil.len() == was {
+            return out;
+        }
+    }
+}
+
+/// Whom `k` calls as it is converted: by name, or by one of several addresses.
+fn calls(g: &Game, k: u32) -> BTreeSet<u32> {
+    let mut out = BTreeSet::new();
+    let Ok(f) = &g.values[&k] else { return out };
+    let (mut todo, mut seen) = (vec![], BTreeSet::new());
+    for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
+        match &f.ops[e] {
+            Op::Call(To::Fn(t), _) => _ = out.insert(*t),
+            Op::Call(To::Ptr(p), _) => todo.push(*p),
+            _ => {}
+        }
+    }
+    while let Some(v) = todo.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        match &f.ops[v] {
+            Op::Const(c) => _ = out.insert(*c),
+            op @ (Op::Copy(_) | Op::Phi(_)) => todo.extend(op.uses()),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Whether the instruction at `a` is the function's.
@@ -266,6 +310,7 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
     let unseen = [
         (!v.unreached.is_empty(), "code no run reached"),
         (v.spent, "stopped early"),
+        (!v.ends, "never comes back"),
         (void, "a caller reads r0 of one said to return nothing"),
     ];
     Form {

@@ -218,7 +218,7 @@ pub struct FuncResult {
     pub stopped: bool,
     /// Where: the addresses some path goes to that aren't code, or don't
     /// decode. A branch the analysis shows is never taken has no path. Of a
-    /// capped analysis, all its branches' targets it didn't reach.
+    /// capped analysis, both ways of all its branches that it didn't reach.
     pub cut: BTreeSet<u32>,
     /// An undefined instruction some path reached, other than a trap
     /// ([`deliberate`]), the lowest. Code doesn't hold one; data decoded as
@@ -497,7 +497,7 @@ pub fn analyze_capped(
         if let Instr::Branch { target, .. } = insn.instr
             && a.res.capped
         {
-            to.push(target);
+            to.extend([target, insn.next()]);
         }
         to.retain(|t| !states.contains_key(t));
         a.res.cut.extend(to);
