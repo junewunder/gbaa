@@ -1566,7 +1566,7 @@ impl Maker<'_> {
         fn from(f: &Fun, v: V, u: V, d: usize) -> bool {
             let own = |v: V| f.ops[v].is_effect() || matches!(f.ops[v], Op::Phi(_));
             let uses = if own(v) || d > 40 {
-                vec![]
+                Default::default()
             } else {
                 f.ops[v].uses()
             };

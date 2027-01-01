@@ -263,7 +263,7 @@ pub struct Learned {
 /// Made-up words for one function.
 #[derive(Clone)]
 pub struct Maker<'a> {
-    pub w: &'a World,
+    pub w: &'a World<'a>,
     pub v: &'a View,
     pub roles: Roles,
     /// Numbers that matter to it: those in its code, and their like.
@@ -282,7 +282,7 @@ pub fn slot(r: &mut Rng) -> u32 {
 }
 
 impl<'a> Maker<'a> {
-    pub fn new(w: &'a World, v: &'a View) -> Maker<'a> {
+    pub fn new(w: &'a World<'a>, v: &'a View) -> Maker<'a> {
         let f = &v.fun;
         let mut own = vec![];
         let live = f.live();
@@ -379,7 +379,7 @@ impl<'a> Maker<'a> {
             return 0;
         }
         if role.of == Use::Base
-            && let Some(d) = self.w.words.get(&a)
+            && let Some(d) = self.w.word(a)
             && r.below(2) == 0
         {
             return r.one(&d.iter().copied().collect::<Vec<u32>>());

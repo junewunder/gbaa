@@ -319,21 +319,22 @@ impl Crate {
             self.put(&format!("src/code/{n}.rs"), t);
         }
     }
+}
 
-    /// Writes it in the folder `to`, in place of what was there of it.
-    pub fn write(&self, to: &Path) -> Result<(), String> {
-        let code = to.join("src/code");
-        let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-        if code.exists() {
-            std::fs::remove_dir_all(&code).map_err(|e| err(&code, e))?;
-        }
-        std::fs::create_dir_all(&code).map_err(|e| err(&code, e))?;
-        for (p, t) in &self.files {
-            let p = to.join(p);
-            std::fs::write(&p, t).map_err(|e| err(&p, e))?;
-        }
-        Ok(())
+/// Writes a crate's files in the folder `to`, in place of what was there of
+/// it.
+pub fn write(files: &BTreeMap<String, String>, to: &Path) -> Result<(), String> {
+    let code = to.join("src/code");
+    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    if code.exists() {
+        std::fs::remove_dir_all(&code).map_err(|e| err(&code, e))?;
     }
+    std::fs::create_dir_all(&code).map_err(|e| err(&code, e))?;
+    for (p, t) in files {
+        let p = to.join(p);
+        std::fs::write(&p, t).map_err(|e| err(&p, e))?;
+    }
+    Ok(())
 }
 
 /// The module a function goes in.
