@@ -77,12 +77,11 @@ struct End {
 
 fn ends(g: &Game, f: &Func, gb: &GBlock) -> Vec<End> {
     let insts = &gb.block.insts;
-    // A branch to code that nobody read: discovery proved it never taken.
+    // Only of a branch discovery says whether it is ever taken.
     let never = |t: u32, at: u32| {
-        let read = f.blocks.contains_key(&t) || g.blocks.contains_key(&t);
         let branch =
             |i: &(u32, Instr)| i.0 == at && matches!(i.1, Instr::Branch { link: false, .. });
-        !read && t >= ROM_BASE && gb.insns.iter().any(branch)
+        t >= ROM_BASE && g.ctx.disc.never(t) && gb.insns.iter().any(branch)
     };
     let way = |e: &codegen::func::ExitInfo| match (e.plan, e.ret) {
         (Plan::Call { target, ret }, _) => Way::Call(vec![target], false, ret),

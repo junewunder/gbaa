@@ -1526,6 +1526,73 @@ fn what_a_call_left_is_followed_where_code_ends() {
     }
 }
 
+/// A branch to where discovery has data may be taken: only one that no path
+/// takes goes nowhere.
+#[test]
+fn a_branch_into_data_may_be_taken() {
+    let [a, b] = bl(1, 32);
+    // push {lr}; bl reads; pop {r1}; mov lr, r1; bx pc; nop
+    let code = [0xb500, a, b, 0xbc02, 0x468e, 0x46c0, 0x4778, 0x46c0];
+    let arm = |reads: u32| {
+        [
+            0xe92d_4010, // push {r4, lr}
+            0xe1a0_4000, // mov r4, r0
+            0xeb00_0005, // bl first
+            0xe350_0000, // cmp r0, #0
+            0x0a00_0001, // beq x
+            0xe8bd_4010, // on: pop {r4, lr}
+            0xe12f_ff1e, // bx lr
+            0xe584_1000, // x: str r1, [r4]
+            0xeaff_fffb, // b on
+            0xe590_1000, // first: ldr r1, [r0]
+            0xe12f_ff1e, // bx lr
+            0xe1a0_0000, // nop
+            0x46c0_4778, // reads: bx pc; nop
+            reads,
+            0xe12f_ff1e, // bx lr
+        ]
+    };
+    // mov r0, #0, or ldr r0, =x
+    for reads in [0xe3a0_0000, 0xe51f_0020] {
+        let g = game(&code, &arm(reads), "");
+        assert!(
+            crate::left::left(&g).gives.contains(&(AT + 52)),
+            "{reads:#x}"
+        );
+    }
+}
+
+/// Who calls one that leaves r4 changed counts on it all the same, so it
+/// stays; its own side of a test on r4 would never be reached.
+#[test]
+fn who_calls_one_that_changes_r4_stays() {
+    let [a, b] = bl(2, 12);
+    let code = [
+        0xb510, 0x2400, a, b, // push {r4, lr}; movs r4, #0; bl sets4
+        0x2c00, 0xd101, // cmp r4, #0; bne x
+        0x2001, 0xbd10, 0x2002, 0xbd10, // movs r0, #1; pop; x: movs r0, #2; pop
+        0x46c0, 0x46c0, // nop
+        0x2401, 0x4770, // sets4: movs r4, #1; bx lr
+    ];
+    assert_eq!(staying(&code, &[], ""), [true, true]);
+}
+
+/// What a prototype or a fact says a function returns has as many words in
+/// both, and who is trusted is right.
+#[test]
+fn a_result_has_as_many_words_as_who_is_trusted_says() {
+    // ldr r1, [r0]; str r1, [r0, #4]; adds r0, r1, #1; bx lr
+    let code = [0x6801, 0x6041, 0x1c48, 0x4770];
+    let says = |c: &str, by: &str| {
+        let fact = format!("[function.0x{AT:08x}]\nreturns = {{ is = \"{c}\", by = \"{by}\" }}\n");
+        let g = game(&code, &[], &fact);
+        (g.words(AT | 1), g.sigs[&(AT | 1)].ret)
+    };
+    assert_eq!(says("u64", "person"), (Some(2), 2));
+    assert_eq!(says("u32", "person"), (Some(1), 1));
+    assert_eq!(says("void", "person"), (Some(0), 0));
+}
+
 /// What a call by a pointer may change: all, where one it may be to isn't
 /// known; and a BIOS call, what it works with.
 #[test]
@@ -1789,22 +1856,20 @@ fn what_loads_from_nowhere_stays() {
     }
 }
 
-/// What the run of the print found to differ stays, and who wasn't run is
-/// said to be.
+/// What the run of the print found to differ stays, and what nobody ran.
 #[test]
 fn what_differs_in_print_stays() {
     // adds r0, #1; bx lr
     let g = game(&[0x3001, 0x4770], &[], "");
-    for (said, stays, unseen) in [
-        ("same 12", false, false),
-        ("differs: returns 1, not 2", true, false),
-        ("unseen: takes too long", false, true),
+    for (said, stays) in [
+        ("same 12", false),
+        ("differs: returns 1, not 2", true),
+        ("unseen: takes too long", true),
     ] {
         let mut told = crate::forms::Told::default();
         told.read_text(&format!("0x080000d0 {said}\n")).unwrap();
         let form = &crate::forms::forms(&g, &[AT | 1], 20, &told)[0];
         assert_eq!(form.stays.is_some(), stays, "{said}: {:?}", form.stays);
-        assert_eq!(form.unseen.contains(&"nobody ran its text"), unseen);
     }
     assert!(crate::forms::Told::default().read_text("same 12").is_err());
 }

@@ -216,6 +216,10 @@ pub struct FuncResult {
     /// Some path ran into data, an undefined instruction or bytes that
     /// don't decode.
     pub stopped: bool,
+    /// Where: the addresses some path goes to that aren't code, or don't
+    /// decode. A branch the analysis shows is never taken has no path. Of a
+    /// capped analysis, all its branches' targets it didn't reach.
+    pub cut: BTreeSet<u32>,
     /// An undefined instruction some path reached, other than a trap
     /// ([`deliberate`]), the lowest. Code doesn't hold one; data decoded as
     /// code often does, so discovery drops a scanned root that reaches one.
@@ -480,14 +484,23 @@ pub fn analyze_capped(
     // have resolved a jump with a narrower state than the fixpoint allows.
     a.record = true;
     for (&at, st) in &states {
-        if let Some(insn) = a.decode(at) {
-            a.res.reached += 1;
-            a.res.insns.push((at, insn.size));
-            if let Some(d) = pool_read(&insn) {
-                a.res.pools.push(d);
-            }
-            a.transfer(&insn, st.clone());
+        let Some(insn) = a.decode(at) else {
+            a.res.cut.insert(at);
+            continue;
+        };
+        a.res.reached += 1;
+        a.res.insns.push((at, insn.size));
+        if let Some(d) = pool_read(&insn) {
+            a.res.pools.push(d);
         }
+        let mut to: Vec<u32> = a.transfer(&insn, st.clone()).iter().map(|t| t.0).collect();
+        if let Instr::Branch { target, .. } = insn.instr
+            && a.res.capped
+        {
+            to.push(target);
+        }
+        to.retain(|t| !states.contains_key(t));
+        a.res.cut.extend(to);
     }
     a.res.span = a.span;
     a.res.reads.extend(rule_reads);

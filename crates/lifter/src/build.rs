@@ -260,11 +260,12 @@ impl Builder<'_> {
             return Ok(());
         }
         if !self.w.sigs.contains_key(&k) {
-            // Discovery proved nothing goes here (a compare tree's last
-            // branch, past every value there is).
-            self.f
-                .assumed
-                .insert("a branch discovery proved never taken".into());
+            // A compare tree's last branch, past every value there is, or one
+            // into what discovery took for no code.
+            self.f.assumed.insert(match self.w.ctx.disc.never(k) {
+                true => "a branch discovery proved never taken",
+                false => "a branch to where discovery has no code",
+            });
             self.f.blocks[b].term = Term::Stop;
             return Ok(());
         }

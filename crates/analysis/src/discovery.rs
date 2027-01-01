@@ -119,6 +119,12 @@ pub struct Discovery {
     /// BIOS's IRQ vector, ROM or RAM, as ARM keys. The lifter prints their
     /// `msr`s and `mrs`s as the IRQ wrapper's (`codegen::native`).
     pub irq_handlers: BTreeSet<u32>,
+    /// Where the code goes on in what isn't code here, in interworking form:
+    /// what was taken for data, doesn't decode or is outside the ROM
+    /// ([`FuncResult::cut`](crate::vsa::func::FuncResult::cut)), and roots
+    /// that were dropped. A branch to no code that isn't among these is never
+    /// taken.
+    pub cut: BTreeSet<u32>,
     /// The jumps and far-jump `bl`s over every root.
     pub rec: Recovery,
     /// Descent rounds run.
@@ -132,6 +138,15 @@ pub struct Discovery {
 }
 
 impl Discovery {
+    /// Whether a branch to `k`, in interworking form, is shown to be never
+    /// taken: no code is there, in either instruction set, and no path goes
+    /// there.
+    pub fn never(&self, k: u32) -> bool {
+        let a = k & !1;
+        let over = self.code.range(..a + 2).next_back();
+        !self.cut.contains(&k) && over.is_none_or(|(&at, c)| at + c.size <= a)
+    }
+
     /// The resolved jump tables (more than one target).
     pub fn tables(&self) -> usize {
         self.rec
@@ -769,7 +784,10 @@ impl Driver {
                 }
                 continue;
             }
-            let capped = self.eng.results[k].capped;
+            let r = &self.eng.results[k];
+            d.cut.extend(r.cut.iter().map(|&a| iw((a, k.1))));
+            d.cut.extend(r.exits.iter().map(|&(_, t)| t));
+            let capped = r.capped;
             let map = match kind {
                 Kind::Func if !self.demoted.contains(k) => &mut d.funcs,
                 Kind::Func => &mut d.entries,
@@ -794,6 +812,9 @@ impl Driver {
                     .or_insert(c);
             }
         }
+        let code = &d.code;
+        let is_code = |t: u32| code.get(&(t & !1)).is_some_and(|c| c.thumb == (t & 1 != 0));
+        d.cut.retain(|&t| !is_code(t));
         let mut data: Vec<(u32, u32)> = Vec::new();
         for &(a, b) in &self.data {
             match data.last_mut() {
