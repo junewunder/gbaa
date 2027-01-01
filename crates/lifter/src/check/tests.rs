@@ -2255,3 +2255,72 @@ fn what_only_stops_is_not_checked() {
     let line = said(&g, k[1]).line(&|_| String::new());
     assert!(line.starts_with("agrees where it ran: "), "{line}");
 }
+
+/// What a loop did last may be done once more right after it, or not at all:
+/// either may come after the other in the code too, but not as often.
+#[test]
+fn a_load_made_again_after_its_loop_is_told() {
+    // f(p, q): l: ldrb r2, [r0]; cmp r2, #0; beq end; ldrb r3, [r1];
+    // adds r0, #1; cmp r3, #0; bne l; end: bx lr
+    let f = code(&[
+        0x7802, 0x2a00, 0xd003, 0x780b, 0x3001, 0x2b00, 0xd1f8, 0x4770,
+    ]);
+    let (g, k) = cartridge(&[vec![H(0xb500), H(0x6800), Bl(1), H(0xe7fe)], f]);
+    let l = crate::lift::lift(&g, k[1]).unwrap();
+    let [S::While(at, c, a), S::Return(None)] = &l.tree.body[..] else {
+        panic!("{:?}", l.tree.body)
+    };
+    let K::And(one, two) = &c.k else {
+        panic!("{c:?}")
+    };
+    let made = |again: bool| {
+        let asks = |no| S::If((**two).clone(), vec![], no);
+        let mut round = vec![asks(vec![S::Break(9)])];
+        round.extend(a.clone());
+        let n = X {
+            k: K::Var(1),
+            t: T::U32,
+        };
+        let more = if again { vec![asks(vec![])] } else { vec![] };
+        let all = vec![
+            S::While(*at, (**one).clone(), round),
+            S::If(n, more, vec![]),
+        ];
+        let mut p = l.tree.clone();
+        p.body = vec![S::Block(9, all), S::Return(None)];
+        p
+    };
+    let order = crate::order::Order::of(&g, l.values);
+    assert!(!order.moved(&made(false)).any());
+    assert!(order.moved(&made(true)).loads);
+}
+
+/// A call that a way out of a loop makes before it returns isn't made before
+/// the same call after that loop.
+#[test]
+fn a_call_on_each_way_out_is_made_once() {
+    // f(p, n): push {lr}; l: ldrb r2, [r0]; adds r0, #1; cmp r2, #0; beq end;
+    // subs r1, #1; bne l; movs r2, #1; end: h(r2); pop {r1}; bx r1
+    let mut f = code(&[
+        0xb500, 0x7802, 0x3001, 0x2a00, 0xd002, 0x3901, 0xd1f9, 0x2201, 0x1c10,
+    ]);
+    f.extend([Bl(2), H(0xbc02), H(0x4708)]);
+    // h(n): [0x03000000] = n
+    let h = code(&[0x2103, 0x0609, 0x6008, 0x4770]);
+    let (g, k) = cartridge(&[vec![H(0xb500), H(0x6800), Bl(1), H(0xe7fe)], f, h]);
+    let l = crate::lift::lift(&g, k[1]).unwrap();
+    let mut p = l.tree.clone();
+    let [S::Loop(at, a)] = &mut p.body[..] else {
+        panic!("{:?}", p.body)
+    };
+    let (at, last) = (*at, a.split_off(a.len() - 2));
+    assert!(matches!(last[..], [S::Do(_), S::Return(_)]), "{last:?}");
+    let n = X {
+        k: K::Var(1),
+        t: T::U32,
+    };
+    a.push(S::If(n, last.clone(), vec![S::Break(at)]));
+    p.body.extend(last);
+    let order = crate::order::Order::of(&g, l.values);
+    assert!(!order.moved(&p).any(), "{:?}", p.body);
+}
