@@ -28,6 +28,8 @@ pub struct Game {
     pub sigs: BTreeMap<u32, Sig>,
     /// The bits a function's result can have, where not all.
     pub bits: BTreeMap<u32, u32>,
+    /// Every function as values, or why not ([`Game::settle`] makes them).
+    pub values: BTreeMap<u32, Result<Fun, String>>,
     /// How many arguments a call through this field or global passes.
     pub slots: BTreeMap<String, usize>,
     /// What in the facts files couldn't be read.
@@ -50,8 +52,6 @@ pub fn pointer(v: u32) -> bool {
     (0x0200_0000..0x0a00_0000).contains(&v)
 }
 
-/// Whether a word is a number with a sign, a width or neither: a type that
-/// says what it is, and not only how big.
 fn leak<T>(x: T) -> &'static T {
     Box::leak(Box::new(x))
 }
@@ -98,6 +98,7 @@ impl Game {
             facts: Facts::default(),
             sigs: BTreeMap::new(),
             bits: BTreeMap::new(),
+            values: BTreeMap::new(),
             slots: BTreeMap::new(),
             wrong: vec![],
         };

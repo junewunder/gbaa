@@ -222,7 +222,7 @@ fn run() -> Result<bool, String> {
             let all: Vec<_> = (ks.par_iter())
                 .filter_map(|&k| {
                     let l = lift(&g, k).ok()?;
-                    Some(stuck::of(&g, &l.values, &l.tree))
+                    Some(stuck::of(&g, l.values, &l.tree))
                 })
                 .collect();
             let mut n: BTreeMap<&str, usize> = BTreeMap::new();
