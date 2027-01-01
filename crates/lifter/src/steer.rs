@@ -84,6 +84,9 @@ pub struct Path {
     conds: Vec<Cond>,
     /// The addresses used.
     addrs: Vec<(N, W)>,
+    /// How many calls the run was compared for: nothing after the last
+    /// was, if it was cut short there.
+    calls: usize,
 }
 
 /// New values: what, from how many calls on, and which.
@@ -116,18 +119,22 @@ impl Path {
                 nodes: vec![],
                 conds: vec![],
                 addrs: vec![],
+                calls: i.calls,
             },
         };
         // However it ends, what came before is a path.
         let _ = w.run(mem);
         mem.reset();
+        mem.work += w.p.nodes.len() as u64;
         w.p
     }
 
-    /// The ways its conditions went.
-    pub fn ways(&self) -> impl Iterator<Item = Way> + '_ {
+    /// The ways its conditions went; `met`: only those before the last call
+    /// that was compared.
+    pub fn ways(&self, met: bool) -> impl Iterator<Item = Way> + '_ {
         let of = |c: &Cond| (c.way.0, c.way.1, self.nodes[c.node].val);
-        self.conds.iter().map(of)
+        let some = self.conds.iter();
+        some.filter(move |c| !met || c.calls < self.calls).map(of)
     }
 
     /// The ways its conditions could have gone and `seen` hasn't, each where
@@ -187,6 +194,7 @@ impl Path {
 
     /// The last of `slice` with `change` made.
     fn eval(&self, mem: &mut Mem, slice: &[N], change: &Change) -> Option<u32> {
+        mem.work += 1 + slice.len() as u64 / 4;
         let mut vals: Vec<u32> = Vec::with_capacity(slice.len());
         for &n in slice {
             let node = &self.nodes[n];

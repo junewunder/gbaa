@@ -52,6 +52,11 @@ pub struct Mem {
     /// Loaded addresses since the last reset, if asked for.
     pub loads: Option<Vec<(u32, W)>>,
     pub salt: u32,
+    /// Loads and bytes stored so far, over all runs, with what else costs
+    /// as much as one, and how many of them there may be: what a function's
+    /// check costs, whatever the clock says.
+    pub work: u64,
+    pub most: u64,
 }
 
 impl Mem {
@@ -63,6 +68,8 @@ impl Mem {
             undo: vec![],
             loads: None,
             salt: 0,
+            work: 0,
+            most: u64::MAX,
         }
     }
     fn at(a: u32) -> Option<(usize, usize)> {
@@ -91,6 +98,7 @@ impl Mem {
         if (0x0800_0000..0x0a00_0000).contains(&a) {
             return;
         }
+        self.work += 1;
         self.undo.push((a, old));
         match Mem::at(a) {
             Some((i, o)) => self.ram[i][o] = v,
@@ -101,6 +109,7 @@ impl Mem {
     }
     pub fn load(&mut self, w: W, a: u32) -> u32 {
         let a = a & !(w.bytes() - 1);
+        self.work += 1;
         if let Some(l) = &mut self.loads {
             l.push((a, w));
         }
@@ -113,6 +122,10 @@ impl Mem {
         for i in 0..w.bytes() {
             self.put(a.wrapping_add(i), (v >> (8 * i)) as u8);
         }
+    }
+    /// Whether there was as much work as there may be.
+    pub fn spent(&self) -> bool {
+        self.work >= self.most
     }
     /// Takes back what was written since there were `n` writes.
     pub fn back(&mut self, n: usize) {
