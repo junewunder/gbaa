@@ -57,7 +57,7 @@ pub fn view(g: &Game, f: &Fun, p: Option<&Prog>) -> View {
 /// The same of a function that is only tried, or before any is.
 fn alone(g: &Game, f: &Fun) -> View {
     // What was converted could be built.
-    let raw = crate::build::build(g, f.key, f.by_hand, &f.tails).unwrap_or_else(|_| f.clone());
+    let raw = crate::build::build(g, f.key, f.by_hand, &f.seen).unwrap_or_else(|_| f.clone());
     let given = |n: usize| Given {
         borne: g.borne.contains(&(f.key, n)),
         memory: g.memory.given(f.key, n),

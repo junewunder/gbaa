@@ -47,6 +47,9 @@ pub struct Game {
     /// The registers that a function reads as they came though nobody passes
     /// anything there ([`crate::odd::unpassed`]).
     pub nobodys: BTreeSet<(u32, At)>,
+    /// The loads of a half from an address that may be odd, of each function
+    /// ([`crate::parity`]).
+    pub odds: BTreeMap<u32, BTreeSet<u32>>,
     /// The arguments whose narrow type all callers bear out
     /// ([`crate::callers::borne`]).
     pub borne: BTreeSet<(u32, usize)>,
@@ -424,6 +427,7 @@ impl Game {
                 .collect(),
             held: crate::callers::held(rom, blocks),
             nobodys: BTreeSet::new(),
+            odds: BTreeMap::new(),
             borne: BTreeSet::new(),
             devices: Devices::default(),
             memory: Default::default(),

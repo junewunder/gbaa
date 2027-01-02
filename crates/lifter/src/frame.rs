@@ -827,7 +827,7 @@ fn objects(
                      what was checked may be another load of it"
                 ));
             }
-            f.tails.insert(at);
+            f.seen.tails.insert(at);
             off = Some(format!(
                 "leaves by a jump that isn't a return ({:?})",
                 f.ops[to]

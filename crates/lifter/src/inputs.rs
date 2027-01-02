@@ -159,6 +159,12 @@ impl Roles {
                 self.walk(f, *b, offset, seen, sure);
             }
             Op::Copy(a) => self.walk(f, *a, role, seen, sure),
+            // Of a half at an address that may be odd.
+            Op::Bin(Bin::And, a, b)
+                if role.of == Use::Base && f.konst(*b) == Some(!1) && !f.seen.odd.is_empty() =>
+            {
+                self.walk(f, *a, Role { align: 1, ..role }, seen, sure)
+            }
             Op::Sel(_, a, b) => {
                 self.walk(f, *a, role, seen, sure);
                 self.walk(f, *b, role, seen, sure);
@@ -503,7 +509,11 @@ impl<'a> Maker<'a> {
             };
             match self.roles.params.get(&n) {
                 Some(p) if p.of == Use::Base && r.below(10) == 0 => 0,
-                Some(&p) => self.play(r, p, v),
+                Some(&p) => {
+                    let a = self.play(r, p, v);
+                    let odd = p.of == Use::Base && p.align == 1 && !self.v.fun.seen.odd.is_empty();
+                    a | (odd && r.below(2) == 0) as u32
+                }
                 None => v,
             }
         };
