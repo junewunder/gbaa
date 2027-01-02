@@ -78,6 +78,7 @@ impl Ram {
                 start: r.start,
                 end: r.end,
                 why: format!("{what}: {}", r.why),
+                lift: None,
             };
             ranges.into_iter().map(skip).collect()
         };
@@ -88,6 +89,7 @@ impl Ram {
                 "code the game copies from ROM {:#010x} ({file}'s [[copy]])",
                 c.src
             ),
+            lift: None,
         };
         Ok(Ram {
             stacks: skips(
@@ -101,6 +103,42 @@ impl Ram {
             copies: t.copy.into_iter().map(copied).collect(),
         })
     }
+}
+
+/// A table of `leftovers.toml`, which says more for `gbaa-play compare-lift`.
+#[derive(Deserialize)]
+struct Left {
+    #[serde(default)]
+    returns: Vec<Returns>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Returns {
+    start: u32,
+    end: u32,
+    lift: u32,
+    why: String,
+}
+
+/// Where the text of a game's `leftovers.toml` (`[[returns]]`) says that its
+/// task switcher keeps the places tasks go on at, and the one word that the
+/// native program has there for all of them.
+pub fn returns(text: &str) -> Result<Vec<Skip>, String> {
+    let all: Left = toml::from_str(text).map_err(|e| e.to_string())?;
+    let skip = |r: Returns| {
+        if r.start >= r.end {
+            let (a, b) = (r.start, r.end);
+            return Err(format!("returns: {a:#010x} not below {b:#010x}"));
+        }
+        Ok(Skip {
+            start: r.start,
+            end: r.end,
+            why: r.why,
+            lift: Some(r.lift),
+        })
+    };
+    all.returns.into_iter().map(skip).collect()
 }
 
 #[cfg(test)]
