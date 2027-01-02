@@ -281,7 +281,8 @@ mod tests {
         // Each `r0, [r1]`, and two more for it to fetch.
         const CODE: [u16; 5] = [0x7808, 0x8808, 0x6808, 0x1111, 0x2222];
         static ROM: [u8; 0x200] = {
-            let mut rom = [0; 0x200];
+            // As `gbaa_rom` in every other place.
+            let mut rom = [7; 0x200];
             let mut i = 0;
             while i < 2 * CODE.len() {
                 rom[0x100 + i] = CODE[i / 2].to_le_bytes()[i % 2];
@@ -301,9 +302,9 @@ mod tests {
         })
     }
 
-    /// Where there is no memory, loads give what the interpreter's do in the
-    /// play build's time, on their alignment and off it, and so do
-    /// references; stores do nothing.
+    /// Where there is no memory, or no more of the ROM, loads give what the
+    /// interpreter's do in the play build's time, on their alignment and off
+    /// it, and so do references; stores do nothing.
     #[test]
     fn no_memory_is_as_the_interpreter_has_it() {
         use guest::Ptr;
@@ -311,13 +312,24 @@ mod tests {
         m.bios_latch = 0xE55E_C002;
         let near = |a: u32| (0..8).map(move |i| a.wrapping_add(i));
         // A pointer made of the BIOS's last opcode, the BIOS's start and end
-        // and what is past it, the region after it, and the last address.
+        // and what is past it, the region after it, one that the sound mixer
+        // gets to past a sample's end, and the last address. The cartridge
+        // past the ROM's end, in the middle and at the end of each of its
+        // three copies.
         let all = [
             0xE55E_C002,
             0,
             0x3FFC,
             0x01FF_FFF0,
             0x1000_0000,
+            0x8C86_1550,
+            0x0800_01FC,
+            0x0886_1550,
+            0x09FF_FFFC,
+            0x0A00_01FC,
+            0x0BFF_FFFC,
+            0x0C86_1550,
+            0x0DFF_FFF8,
             0xFFFF_FFF8,
         ];
         for a in all.into_iter().flat_map(near) {
@@ -338,6 +350,7 @@ mod tests {
             Ptr::<u32>::at(a & !3).store(0x5555_5555, &mut g);
             assert_eq!(ours(&mut g), theirs, "at {a:#x}, written");
             assert_eq!(g[Ptr::<u8>::at(a)] as u32, theirs[0]);
+            assert_eq!(Ptr::<i8>::at(a).load(&mut g), theirs[0] as i8);
             if a.is_multiple_of(4) {
                 g[Ptr::<u32>::at(a)] = 0x5555_5555;
                 assert_eq!(g[Ptr::<u16>::at(a)] as u32, theirs[1]);
