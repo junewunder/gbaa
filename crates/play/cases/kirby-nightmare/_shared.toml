@@ -9,8 +9,13 @@
 #   0x02007d48:u8   the lives the status bar shows, 2 in a new game
 #   0x03002380:u8   3 once he has a Waddle Doo in his mouth, and while he then
 #                   has Beam; 0 with neither. Spitting it out leaves the 3
-#   0x020061d4:u8   the ability's panel in the status bar: 0 none, 3 once it is
-#                   up (seen with Beam alone)
+#   0x020061d4:u8   3 as the panel comes up, also seen at 1 while equipped
+#   0x0300217b:u8   what swallowing will give, 0x0300217c its use count
+#   0x0300217d:u8   current ability, 0 without one, 0x0300217e uses left
+#   0x03002172:u8   current action (1 standing, 5 jumping, 42 asleep, etc.)
+#   0x030027da:u16  height coordinate, increasing downwards (117 at the start)
+#   0x03002803:u8   varies by action, distinguishes throws and slams
+#   0x0300219a:u8   after the three charged shots we see 6, 7 and 8
 
 # Fly over stage 1-1's first two rooms, to the start of its third. A flight
 # ends at the right edge, beside the door; B lets the air out.
@@ -33,3 +38,75 @@ until = "0x020055e0:u16 == 56"
 [[prefix.third-room]]
 keys = "wait:150"
 expect = ["0x02005588:u16 > 0", "0x02007d48:u8 == 2"]
+
+
+# Copy cases all inhale the same enemy. The unedited case swallows it as is.
+# The rest change the pending reward before Down so the game still handles
+# the transformation, including limited uses and automatic effects.
+[[prefix.inhale]]
+keys = "right:100 wait:60 right:16 wait:120"
+expect = ["0x03002380:u8 == 0", "0x020061d4:u8 == 0"]
+
+[[prefix.inhale]]
+keys = "b:40 wait:40"
+expect = ["0x03002380:u8 == 3", "0x0300217b:u8 == 16", "0x0300217d:u8 == 0"]
+
+[[prefix.crash]]
+set = { "0x0300217b:u8" = 20, "0x0300217c:u8" = 1 }
+keys = "down:10 wait:110"
+expect = ["0x0300217d:u8 == 20", "0x020061d4:u8 == 3"]
+
+[[prefix.light]]
+set = { "0x0300217b:u8" = 21, "0x0300217c:u8" = 1 }
+keys = "down:10 wait:110"
+expect = ["0x0300217d:u8 == 21", "0x020061d4:u8 == 3"]
+
+[[prefix.backdrop]]
+set = { "0x0300217b:u8" = 22 }
+keys = "down:10 wait:110"
+expect = ["0x0300217d:u8 == 22", "0x020061d4:u8 == 3"]
+
+[[prefix.throw]]
+set = { "0x0300217b:u8" = 23 }
+keys = "down:10 wait:110"
+expect = ["0x0300217d:u8 == 23", "0x020061d4:u8 == 3"]
+
+# Jump past the ledge to grab the walking enemy on level ground.
+[[prefix.flat]]
+keys = "right:28 a+right:23 right:8 left:9 wait:55 right:6 a+right:22 right:28 wait:15"
+expect = ["0x030027da:u16 == 117", "0x02005588:u16 == 48"]
+
+[[prefix.flat-grab]]
+keys = "b:25"
+expect = ["0x03002172:u8 == 53", "0x03002803:u8 == 6"]
+
+# Stand on the ledge facing the next two enemies.
+[[prefix.ledge]]
+keys = "right:28 a+right:23 right:8 left:9 wait:55 right:6"
+expect = ["0x030027da:u16 == 101", "0x02005588:u16 == 48"]
+
+[[prefix.ground-grab]]
+keys = "b:10"
+expect = ["0x03002172:u8 == 31", "0x030027da:u16 == 101"]
+
+[[prefix.ground-grab]]
+keys = "b:8"
+expect = ["0x03002172:u8 == 54", "0x03002803:u8 == 3"]
+
+[[prefix.air-grab]]
+keys = "a+right:4 b:12"
+expect = ["0x03002172:u8 == 31", "0x030027da:u16 < 101"]
+
+[[prefix.air-grab]]
+keys = "b:22"
+expect = ["0x03002172:u8 == 54", "0x03002803:u8 == 3"]
+
+[[prefix.mike]]
+set = { "0x0300217b:u8" = 7, "0x0300217c:u8" = 3 }
+keys = "down:10 wait:110"
+expect = ["0x0300217d:u8 == 7", "0x020061d4:u8 == 3", "0x0300217e:u8 == 3"]
+
+[[prefix.ice]]
+set = { "0x0300217b:u8" = 13 }
+keys = "down:10 wait:110"
+expect = ["0x0300217d:u8 == 13", "0x020061d4:u8 == 3"]
