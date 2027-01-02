@@ -653,8 +653,11 @@ impl Builder<'_> {
                         Exit::Jump(v) | Exit::JumpExchange(v) | Exit::ExceptionReturn(v) => {
                             let v = m(v);
                             // `mov pc`: the code there is of the same kind.
-                            let same =
-                                matches!(e, Exit::Jump(_)) && self.f.seen.tails.contains(&x.at);
+                            let same = matches!(e, Exit::Jump(_))
+                                && (self.f.seen.tails.contains(&x.at)
+                                    || (self.w.ctx_at(x.at))
+                                        .table_targets(x.at, gb.block.thumb)
+                                        .is_some());
                             let v = one_way.map_or(v, |t| self.come(v, t));
                             Some(match gb.block.thumb {
                                 true if same => {

@@ -4010,6 +4010,27 @@ fn an_array_as_long_as_an_argument_says_is_converted() {
     assert!(matches!(s, Said::Agrees(_) | Said::AgreesIf(_)), "{s:?}");
 }
 
+/// A jump into a table of bytes past itself: `mov pc` takes no Thumb bit, and
+/// the cases are told by it.
+#[test]
+fn a_jump_by_bytes_finds_its_cases() {
+    // r1 = 3; r0 &= r1; add r0, pc; ldrb r0, [r0, #4]; r0 <<= 1; add pc, r0;
+    // .byte (each case past there, halved); r0 = 1..4; bx lr
+    let f = code(&[
+        0x2103, 0x4008, 0x4478, 0x7900, 0x0040, 0x4487, 0x0301, 0x0705, 0x2001, 0x4770, 0x2002,
+        0x4770, 0x2003, 0x4770, 0x2004, 0x4770,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let f = values(&g, k[1]);
+    let of = |f: &Fun| {
+        f.live_blocks()
+            .any(|b| matches!(f.blocks[b].term, Term::Switch(..)))
+    };
+    assert!(of(&f), "{:?}", f.blocks);
+    let l = line(&g, k[1]);
+    assert!(l.starts_with("agrees"), "{l}");
+}
+
 /// What holds interrupts back gives what there was, to who puts that back,
 /// though nobody but its caller, by a number, says that it gives anything.
 #[test]
