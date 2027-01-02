@@ -45,3 +45,31 @@ expect = ["gMain.callback2 == CB2_UpdatePartyMenu", "sPartyMenuInternal->numActi
 keys = "a wait:120"
 set = { "sPartyMenuInternal->actions[0]" = 24 }
 expect = ["gMain.callback2 == CB2_FlyMap", "sRegionMap->inputCallback == ProcessRegionMapInput_Full"]
+
+# Mudkip, before a battle, as a Marshtomp 5 Exp. short of level 16, where it
+# learns Mud Shot and doesn't evolve. It knows four moves: Water Gun, Growl,
+# Mud-Slap and Tackle. A Pokémon's species, experience, moves and PP are
+# stored encrypted, so the words are given as they are in memory, with their
+# checksum.
+[[prefix.four-moves]]
+keys = "wait:1"
+set = { "0x0202450c:u32" = 0xce1a0d68, "0x02024510:u32" = 0xce1a0596, "0x02024530:u32" = 0xce370c43, "0x02024534:u32" = 0xce3b0cc9, "0x02024538:u32" = 0xed10246d, "gPlayerParty[0].box.checksum" = 43992 }
+
+# Its Water Gun wins the battle, and it reaches level 16. The last two steps
+# end with the stat window up: its first page, then its second.
+[[prefix.level-up]]
+keys = "a a wait:150"
+set = { "gBattleMons[1].hp" = 1, "gBattleMons[1].maxHP" = 1 }
+
+[[prefix.level-up]]
+keys = "b*90"
+until = "gBattleScripting.drawlvlupboxState == 6"
+expect = ["gBattleMons[1].hp < 1", "gPlayerParty[0].level == 16"]
+
+[[prefix.level-up]]
+keys = "wait:30"
+expect = ["gBattleScripting.drawlvlupboxState == 6"]
+
+[[prefix.level-up]]
+keys = "a wait:30"
+expect = ["gBattleScripting.drawlvlupboxState == 8"]
