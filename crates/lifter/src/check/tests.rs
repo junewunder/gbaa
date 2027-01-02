@@ -3330,3 +3330,44 @@ fn what_a_second_way_in_cannot_pass_is_told() {
         assert_eq!((takes, told), (!held, held), "{line}");
     }
 }
+
+/// A call through a pointer that is always one function is a call of that
+/// one, as its code takes and gives.
+#[test]
+fn a_pointer_to_one_function_is_its_name() {
+    use At::Reg;
+    // f: push {r4, lr}; r4 = 5; r3 = =g; bl (bx r3); r0 = r1; pop {r4};
+    // pop {r1}; bx r1; .; .word g
+    let mut f = vec![H(0xb510), H(0x2405), H(0x4b03), Bl(3), H(0x1c08)];
+    f.extend([H(0xbc10), H(0xbc02), H(0x4708), H(0x46c0), Word(2)]);
+    // g: r1 = r0 + r4; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x1901, 0x4770]), code(&[0x4718])]);
+    let s = &g.sigs[&k[2]];
+    let at: Vec<At> = s.params.iter().map(|p| p.at).collect();
+    let f = values(&g, k[1]);
+    let text = f.text(&|_| None);
+    assert_eq!(
+        (&at[..], &s.gives[..]),
+        (&[Reg(0), Reg(4)][..], &[Reg(1)][..]),
+        "{text}"
+    );
+    agrees(&g, &f);
+    assert!(
+        f.ops
+            .iter()
+            .any(|o| matches!(o, Op::Call(To::Fn(t), a) if *t == k[2] && a.len() == 2)),
+        "{text}"
+    );
+}
+
+/// Who only holds interrupts back asks for no flags, which are in the half of
+/// the status that it leaves alone.
+#[test]
+fn flags_it_leaves_alone_are_not_asked_for() {
+    // mrs r0, cpsr; orr r0, r0, #0x80; msr cpsr_c, r0; bx lr
+    let hold = in_arm(&[0xe10f_0000, 0xe380_0080, 0xe121_f000, 0xe12f_ff1e], &[]);
+    let (g, k) = cartridge(&[main(), hold]);
+    let all: Vec<At> = g.sigs[&k[1]].params.iter().map(|p| p.at).collect();
+    assert!(!all.iter().any(|a| matches!(a, At::Flag(_))), "{all:?}");
+    agrees(&g, &values(&g, k[1]));
+}

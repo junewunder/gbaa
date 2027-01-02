@@ -4,7 +4,7 @@
 use crate::facts::{By, Spot, Type};
 use crate::game::Game;
 use crate::tree::{self, Prog};
-use crate::value::{At, Fun, Op, Sig, Term, To, Why};
+use crate::value::{At, Fun, Op, Seen, Sig, Term, To, Why};
 use crate::{build, frame, infer, odd, print, simp};
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -34,19 +34,28 @@ fn settled(g: &Game, k: u32) -> Result<Fun, String> {
 }
 
 fn made(g: &Game, k: u32, by_hand: bool) -> Result<Fun, String> {
-    let mut f = build::build(g, k, by_hand, &BTreeSet::new())?;
     let r = simp::Rules { w: g };
     let sizes = (g.facts.stack(k & !1))
         .filter_map(|(o, t)| Some((-(o as i32), g.size(t.ty.as_ref()?))))
         .collect();
-    if let Err(why) = frame::resolve(g, &mut f, &r, &sizes) {
-        if f.tails.is_empty() {
-            return Err(why);
+    let mut seen = Seen::default();
+    let mut f = loop {
+        let mut f = build::build(g, k, by_hand, &seen)?;
+        let done = frame::resolve(g, &mut f, &r, &sizes);
+        for v in 0..f.ops.len() {
+            if let Op::Call(To::Ptr(p), _) = f.ops[v]
+                && let Some(to) = f.konst(p).filter(|to| g.sigs.contains_key(to))
+                && let Some(&at) = f.at.get(&v)
+            {
+                f.seen.known.insert(at, to);
+            }
         }
-        // Again, with its jumps that are no return as calls.
-        f = build::build(g, k, by_hand, &f.tails)?;
-        frame::resolve(g, &mut f, &r, &sizes)?;
-    }
+        if f.seen == seen {
+            done?;
+            break f;
+        }
+        seen = f.seen;
+    };
     r.induction(&mut f);
     r.flags(&mut f);
     Ok(f)

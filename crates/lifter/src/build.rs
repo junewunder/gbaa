@@ -3,7 +3,7 @@
 use crate::facts::{Home, Origin};
 use crate::game::Game;
 use crate::mode::{Modes, START};
-use crate::value::{At, Bin, Block, Cpu, Fun, Op, Rel, Term, To, V, W, Wait, Why};
+use crate::value::{At, Bin, Block, Cpu, Fun, Op, Rel, Seen, Term, To, V, W, Wait, Why};
 use crate::waits;
 use crate::word::{bios_divides, bios_takes};
 use analysis::ir::{self, BinOp, BitOp, Exit};
@@ -214,6 +214,10 @@ impl Builder<'_> {
 
     fn call(&mut self, b: usize, at: u32, to: To) -> Result<(), String> {
         let w = self.w;
+        let to = match (to, self.f.seen.known.get(&at)) {
+            (To::Ptr(_), Some(&k)) => To::Fn(k),
+            (to, _) => to,
+        };
         let c_like = |n: usize| (0..n).map(At::arg).collect::<Vec<At>>();
         let (takes, gives) = match &to {
             To::Fn(k) => {
@@ -624,7 +628,8 @@ impl Builder<'_> {
                         Exit::Jump(v) | Exit::JumpExchange(v) | Exit::ExceptionReturn(v) => {
                             let v = m(v);
                             // `mov pc`: the code there is of the same kind.
-                            let same = matches!(e, Exit::Jump(_)) && self.f.tails.contains(&x.at);
+                            let same =
+                                matches!(e, Exit::Jump(_)) && self.f.seen.tails.contains(&x.at);
                             let v = one_way.map_or(v, |t| self.come(v, t));
                             Some(match gb.block.thumb {
                                 true if same => {
@@ -796,7 +801,7 @@ impl Builder<'_> {
                 }
                 // Who is jumped to returns where r14 says.
                 let own = self.modes.as_ref().is_some_and(|m| m.own);
-                let to = match self.f.tails.contains(&at) || own {
+                let to = match self.f.seen.tails.contains(&at) || own {
                     true => {
                         let lr = self.reg(b, 14);
                         self.call(b, at, To::Ptr(v))?;
@@ -851,8 +856,8 @@ impl Swi for codegen::func::Ctx<'_> {
 }
 
 /// The function at `key` as SSA, its stack still memory. `by_hand`: see
-/// [`Fun::by_hand`]; `tails`: [`Fun::tails`].
-pub fn build(w: &Game, key: u32, by_hand: bool, tails: &BTreeSet<u32>) -> Result<Fun, String> {
+/// [`Fun::by_hand`]; `seen`: what it showed the last time.
+pub fn build(w: &Game, key: u32, by_hand: bool, seen: &Seen) -> Result<Fun, String> {
     let func = w.blocks.get(&key).ok_or("no such function")?;
     let modes = crate::mode::of(w, key)?;
     let f = Fun {
@@ -868,7 +873,7 @@ pub fn build(w: &Game, key: u32, by_hand: bool, tails: &BTreeSet<u32>) -> Result
         small: vec![],
         cut: BTreeMap::new(),
         by_hand,
-        tails: tails.clone(),
+        seen: seen.clone(),
         spoils: BTreeSet::new(),
         saves: BTreeSet::new(),
         assumed: Default::default(),
