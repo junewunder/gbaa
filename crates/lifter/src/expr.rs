@@ -105,6 +105,12 @@ pub(crate) fn to(x: X, t: &T) -> X {
     {
         return to(to((**y).clone(), &T::U32), t);
     }
+    // A pointer as another is that of what the first was made from.
+    if let K::Cast(y) = &x.k
+        && matches!((&x.t, t), (T::Ptr(_), T::Ptr(_)))
+    {
+        return to((**y).clone(), t);
+    }
     // A widening then a narrowing is the narrowing.
     if let K::Cast(y) = &x.k
         && y.t.bits() >= t.bits()
@@ -1160,6 +1166,11 @@ impl Maker<'_> {
     /// The type a variable for `v` starts with: what is known, else one
     /// that holds it.
     pub(crate) fn var_t(&self, v: V) -> T {
+        if let Op::Call(To::Fn(k), _) = self.f.ops[v]
+            && let t @ T::Words(_) = self.ret_t(k)
+        {
+            return t;
+        }
         if let Some(t) = self.points(v) {
             return match t {
                 Ty::Array(e, _) if !matches!(self.f.ops[v], Op::Load(..)) => T::Ptr(*e),
@@ -1230,7 +1241,7 @@ impl Maker<'_> {
     /// Whether the type of a variable with these values isn't ours to pick.
     fn fixed(&self, n: Var, of: &[V]) -> bool {
         self.vars[n].param.is_some()
-            || matches!(self.vars[n].t, T::Ptr(_))
+            || matches!(self.vars[n].t, T::Ptr(_) | T::Words(_))
             || of.iter().any(|&v| self.given_t(v).is_some())
     }
 

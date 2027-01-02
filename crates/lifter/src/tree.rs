@@ -436,6 +436,8 @@ impl<'a> Maker<'a> {
                 let t = self.w.param(self.f.key, *n)?;
                 t.to().cloned().and_then(known)
             }
+            // Of several results none is the call's own value.
+            Op::Call(To::Fn(k), _) if matches!(self.ret_t(*k), T::Words(_)) => None,
             Op::Call(To::Fn(k), args) => {
                 let case = args
                     .iter()
