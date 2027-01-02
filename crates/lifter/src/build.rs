@@ -129,7 +129,7 @@ fn width(w: Width) -> W {
 }
 
 /// What a load does to what it got where the address isn't its width's
-/// multiple is in [`Op::Load`]: `op`, of the instruction that loaded `l`, if it
+/// multiple is in [`Op::Load`], but for [`crate::value::Seen::odd`]: `op`, of the instruction that loaded `l`, if it
 /// is that.
 fn turned(f: &Fun, op: &Op, l: V) -> Option<Op> {
     match *op {
@@ -560,11 +560,19 @@ impl Builder<'_> {
                         way = (from, b - 1, b);
                         open = aside.map(|t| (g, t));
                     }
-                    let v = self.eff(aside.unwrap_or(b), at, Op::Load(width(w), m(addr)));
+                    let odd = w == Width::Half && self.f.seen.odd.contains(&at);
+                    let from = match odd {
+                        true => {
+                            let even = self.f.add(Op::Const(!1));
+                            self.f.add(Op::Bin(Bin::And, m(addr), even))
+                        }
+                        false => m(addr),
+                    };
+                    let v = self.eff(aside.unwrap_or(b), at, Op::Load(width(w), from));
                     if aside.is_some() {
                         apart.insert(v, way);
                     }
-                    last = (width(w) != W::B).then_some(v);
+                    last = (width(w) != W::B && !odd).then_some(v);
                     // The block may not say where it goes: a write to a
                     // register it writes again is dropped.
                     if let Some(r) = self.loads(at, gb.block.thumb) {

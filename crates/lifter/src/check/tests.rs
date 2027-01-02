@@ -1376,8 +1376,8 @@ fn a_run_off_its_alignment_is_compared() {
 }
 
 /// Halves read at every byte: one with its sign is the byte there with its,
-/// and of one without the low bits of what the CPU has are the print's. A
-/// function that looks at the others differs.
+/// and of one without the low bits of what the CPU has are the print's. For a
+/// function that looks at the others it is turned.
 #[test]
 fn a_half_at_an_odd_address_is_a_byte() {
     // f(n, p): push {r4, lr}; r4 = r2 = 0; l: load r3 from r1; cut; r2 += r3;
@@ -1403,7 +1403,7 @@ fn a_half_at_an_odd_address_is_a_byte() {
         assert!(matches!(said, Said::Agrees(_)), "{op:#x}: {said:?}");
     }
     let said = f(plain, [NOP; 2], "u16");
-    assert!(matches!(said, Said::Differs(..)), "{said:?}");
+    assert!(matches!(said, Said::Agrees(_)), "{said:?}");
 }
 
 /// A word that comes unturned is caught, and so is what refers to one.
@@ -3370,4 +3370,34 @@ fn flags_it_leaves_alone_are_not_asked_for() {
     let all: Vec<At> = g.sigs[&k[1]].params.iter().map(|p| p.at).collect();
     assert!(!all.iter().any(|a| matches!(a, At::Flag(_))), "{all:?}");
     agrees(&g, &values(&g, k[1]));
+}
+
+/// A half at an odd address comes turned, its low byte on top: so where a
+/// caller adds a byte's index, and nowhere else.
+#[test]
+fn a_half_at_an_odd_address_comes_turned() {
+    // d(n): push {lr}; r0 = (n & `mask`) + 0x02000000; bl rd; pop {r1}; bx r1
+    let d = |mask: u16| {
+        let mut d = code(&[0xb500, 0x2100 | mask, 0x4008, 0x2102, 0x0609, 0x1840]);
+        d.extend([Bl(2), H(0xbc02), H(0x4708)]);
+        d
+    };
+    for (mask, turned) in [(3, true), (6, false)] {
+        // rd: ldrh r0, [r0]; bx lr
+        let (g, k) = cartridge(&[main(), d(mask), code(&[0x8800, 0x4770])]);
+        let f = values(&g, k[2]);
+        assert_eq!(!f.seen.odd.is_empty(), turned);
+        fine(&g, k[2]);
+        fine(&g, k[1]);
+        if turned {
+            // One that comes as it is is caught.
+            let mut plain = f;
+            for o in &mut plain.ops {
+                if let Op::Bin(crate::value::Bin::Ror, a, _) = *o {
+                    *o = Op::Copy(a);
+                }
+            }
+            assert!(checked(&g, &plain).wrong.is_some());
+        }
+    }
 }

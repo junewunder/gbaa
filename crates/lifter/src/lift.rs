@@ -38,7 +38,10 @@ fn made(g: &Game, k: u32, by_hand: bool) -> Result<Fun, String> {
     let sizes = (g.facts.stack(k & !1))
         .filter_map(|(o, t)| Some((-(o as i32), g.size(t.ty.as_ref()?))))
         .collect();
-    let mut seen = Seen::default();
+    let mut seen = Seen {
+        odd: g.odds.get(&k).cloned().unwrap_or_default(),
+        ..Default::default()
+    };
     let mut f = loop {
         let mut f = build::build(g, k, by_hand, &seen)?;
         let done = frame::resolve(g, &mut f, &r, &sizes);
@@ -233,6 +236,10 @@ impl Game {
             if new == 0 && redo.is_empty() {
                 let gone = odd::unpassed(self, &mut first);
                 redo = again(self, &gone);
+            }
+            if new == 0 && redo.is_empty() {
+                let odd = crate::parity::find(self);
+                redo = again(self, &odd);
             }
             if new == 0 && redo.is_empty() {
                 self.too_small();

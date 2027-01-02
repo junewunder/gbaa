@@ -84,6 +84,7 @@ pub mod mem;
 pub mod mode;
 pub mod odd;
 pub mod order;
+pub mod parity;
 pub mod print;
 pub mod prog;
 pub mod proto;

@@ -462,6 +462,9 @@ pub struct Seen {
     /// The calls through a pointer that always are to one function, and to
     /// which.
     pub known: BTreeMap<u32, u32>,
+    /// The loads of a half whose address may be odd ([`crate::parity`]), by
+    /// what its callers show too.
+    pub odd: BTreeSet<u32>,
 }
 
 #[derive(Clone, Debug, Hash)]
