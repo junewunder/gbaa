@@ -42,9 +42,7 @@ impl Regs {
     /// knows of fewer arguments; any other it must have been told.
     pub fn takes(&self, at: Reg) -> u32 {
         match self.get(at) {
-            None if at as u32 > 3 => {
-                panic!("{:#x} reads {at:?}, and its caller passes none", self.f)
-            }
+            None if at as u32 > 3 => unpassed(self.f, at),
             _ => self.x[at as usize],
         }
     }
@@ -53,6 +51,11 @@ impl Regs {
         self.has = 0;
         self.set(all);
     }
+}
+
+/// Stands where a call of the function at `f` has nothing for `at`.
+pub fn unpassed<T>(f: u32, at: Reg) -> T {
+    panic!("{f:#x} reads {at:?}, and its caller passes none")
 }
 
 /// A function by what it takes and gives in registers.

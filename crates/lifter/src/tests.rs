@@ -801,6 +801,28 @@ fn a_crate_compiles() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A register that C doesn't pass is never made up: who is called through a
+/// pointer asks for it by name, and a call that has nothing for it says so.
+#[test]
+fn an_odd_register_that_nobody_passes_stops() {
+    let ([a, b], [c, d]) = (bl(1, 8), bl(3, 6));
+    let code = [
+        0xb500, a, b, c, d, 0xbd00, // push {lr}; bl through; bl reads; pop {pc}
+        0x4660, 0x4770, // reads: mov r0, r12; bx lr
+        0x4700, 0x0000, // through: bx r0
+    ];
+    let mut g = game(&code, &[], "");
+    let guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest");
+    let ks = [AT | 1, (AT + 12) | 1];
+    let c = crate::whole::whole(&mut g, &ks, &guest).unwrap();
+    let c = crate::program::program(&g, c, &guest.join(".."), "x");
+    let all: String = c.files.values().map(String::as_str).collect();
+    let passes = format!("(unpassed({:#010x}, Reg::R12))", AT + 12);
+    assert!(all.contains(&passes), "{all}");
+    let entries = &c.files["game/src/entries.rs"];
+    assert!(entries.contains("(r.takes(Reg::R12))"), "{entries}");
+}
+
 /// What a crate has no more goes, and what is the same isn't written again.
 #[test]
 fn a_crate_is_written_over_another() {

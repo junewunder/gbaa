@@ -21,7 +21,7 @@ mod tasks;
 pub use memory::{ld8, ld16, ld32, st8, st16, st32};
 pub use tasks::{task_exit, task_resume, task_yield};
 
-use guest::{Entry, Game, R0, RAM, Ram, Regs};
+use guest::{Entry, Game, R0, RAM, Ram, Reg, Regs};
 use runtime::bus;
 use runtime::hw::{self, Exit, Hw, Native};
 use std::ops::{Deref, DerefMut};
@@ -251,6 +251,19 @@ fn gbaa_spin(g: &mut Game, at: u32) -> Result<(), guest::Exit> {
     stop(hw::spin_at(theirs(g), at))
 }
 
+/// The registers that the BIOS starts the program at `from` with, as the play
+/// build's CPU has them (`runtime::machine`'s `boot_cpu`): all are 0 but the
+/// carry, which its last comparison set.
+fn at_start(from: u32) -> Regs {
+    use Reg::*;
+    let zero = [
+        R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, FlagN, FlagZ, FlagV,
+    ];
+    let mut all = zero.map(|r| (r, 0)).to_vec();
+    all.push((FlagC, 1));
+    Regs::new(from, &all)
+}
+
 /// Plays a game: its functions, and why those it hasn't aren't there.
 pub fn main(name: &str, functions: &[&[Entry]], missing: &[(u32, &'static str)]) -> ExitCode {
     main_with(name, functions, missing, |_| {})
@@ -277,7 +290,7 @@ pub fn main_with(
             let mut from = START;
             loop {
                 let mut g = m.game(STACK);
-                let ended = guest::enter(from, &mut Regs::new(from, &[]), &mut g);
+                let ended = guest::enter(from, &mut at_start(from), &mut g);
                 match m.reset.take() {
                     _ if ended.is_ok() => panic!("the program's start returned"),
                     None => return Err(Exit),
@@ -287,4 +300,35 @@ pub fn main_with(
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A start in assembly may read any register: it has what the CPU has.
+    #[test]
+    fn the_start_has_the_bios_registers() {
+        let cpu = runtime::machine::Machine::new(&[0; 0x100], runtime::platform::Headless).cpu;
+        let r = at_start(START);
+        let all = [
+            Reg::R0,
+            Reg::R1,
+            Reg::R2,
+            Reg::R3,
+            Reg::R4,
+            Reg::R5,
+            Reg::R6,
+            Reg::R7,
+            Reg::R8,
+            Reg::R9,
+            Reg::R10,
+            Reg::R11,
+            Reg::R12,
+        ];
+        assert_eq!(all.map(|at| r.takes(at)), cpu.r[..13]);
+        let flags = [Reg::FlagN, Reg::FlagZ, Reg::FlagC, Reg::FlagV];
+        let word = flags.iter().fold(0, |w, &at| w << 1 | r.takes(at));
+        assert_eq!(word, cpu.cpsr >> 28);
+    }
 }

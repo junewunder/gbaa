@@ -17,7 +17,7 @@ use crate::game::Game;
 use crate::reach::{Way, hands, may_stop, takes_time};
 use crate::shape::{walk, walk_all, walk_place};
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, Var, X};
-use crate::value::{Bin, Fun, Rel, Wait};
+use crate::value::{At, Bin, Fun, Rel, Wait};
 use codegen::io_regs;
 use codegen::types::Ty;
 use std::cell::{Cell, RefCell};
@@ -823,8 +823,17 @@ impl<'a> Printer<'a> {
                 let mut s = match c {
                     Callee::Fn(k) => {
                         // What the callee takes and nothing set.
-                        let takes = self.w.sigs.get(k).map_or(0, |s| s.params.len());
-                        a.resize(takes.max(a.len()), "uninit()".into());
+                        let takes = self.w.sigs.get(k).map_or(&[][..], |s| &s.params);
+                        a.resize(takes.len().max(a.len()), "uninit()".into());
+                        for (i, p) in takes.iter().enumerate() {
+                            // C's own four may lack; any other is read by
+                            // who counts on it.
+                            let c = matches!(p.at, At::Reg(0..4));
+                            let none = args.get(i).is_none_or(|x| x.k == K::Unset);
+                            if let (true, false, Some(r)) = (none, c, crate::whole::reg(p.at)) {
+                                a[i] = format!("unpassed({:#010x}, {r})", k & !1);
+                            }
+                        }
                         if hands(self.w, c) {
                             a.push("g".into());
                         }
