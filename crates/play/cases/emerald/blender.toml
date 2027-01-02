@@ -1,0 +1,159 @@
+# Blend a Pecha Berry with the three computer players in Lilycove's Contest
+# Lobby, and feed the Pokéblock to Mudkip.
+# Load the lobby south of their blender. The save has the Pokéblock Case
+# but no berries, so it is given five Pecha Berries (quantities are stored
+# xored with the low half of the save's encryption key).
+start = "league"
+
+[[step]]
+keys = "wait:160 up:3 wait:18"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 13, "gSaveBlock1Ptr->location.mapNum" = 4, "gSaveBlock1Ptr->pos.x" = 23, "gSaveBlock1Ptr->pos.y" = 10, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0, "gSaveBlock1Ptr->bagPocket_Berries[0].itemId" = 135, "gSaveBlock1Ptr->bagPocket_Berries[0].quantity" = 25198 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->pokeblocks[0].color == 0"]
+
+# Talk to them, and say yes to both questions.
+[[step]]
+keys = "a*60"
+until = "gMain.callback2 == CB2_LoadBerryBlender"
+
+[[step]]
+keys = "a*30"
+until = "gMain.callback2 == CB2_BagMenuRun"
+
+[[step]]
+keys = "wait:60"
+
+# Put the berry in.
+[[step]]
+keys = "a wait:30 a"
+until = "gMain.callback2 == CB2_StartBlenderLocal"
+
+[[step]]
+until = "gMain.callback2 == CB2_PlayBlender"
+max = 1500
+expect = ["sBerryBlender->numPlayers == 4", "gInGameOpponentsNo == 3"]
+
+# One press a turn of the arrow, as it nears the player's marker just past
+# the top (arrowPos 0). It turns faster with each hit, so each wait is shorter.
+[[step]]
+keys = "wait:58 a"
+until = "sBerryBlender->arrowPos >= 32768"
+
+[[step]]
+until = "sBerryBlender->arrowPos < 32768"
+
+[[step]]
+keys = "wait:35 a"
+until = "sBerryBlender->arrowPos >= 32768"
+
+[[step]]
+until = "sBerryBlender->arrowPos < 32768"
+
+[[step]]
+keys = "wait:25 a"
+until = "sBerryBlender->arrowPos >= 32768"
+
+[[step]]
+until = "sBerryBlender->arrowPos < 32768"
+
+[[step]]
+keys = "wait:20 a"
+until = "sBerryBlender->arrowPos >= 32768"
+
+[[step]]
+until = "sBerryBlender->arrowPos < 32768"
+
+[[step]]
+keys = "wait:15 a"
+until = "sBerryBlender->arrowPos >= 32768"
+
+[[step]]
+until = "sBerryBlender->arrowPos < 32768"
+
+[[step]]
+keys = "wait:10 a"
+until = "sBerryBlender->arrowPos >= 32768"
+
+[[step]]
+until = "sBerryBlender->arrowPos < 32768"
+
+# The player's presses were two Bests, a Good and three Misses. The others
+# fill the bar.
+[[step]]
+until = "gMain.callback2 == CB2_EndBlenderGame"
+max = 3000
+expect = ["sBerryBlender->scores[0][0] == 2", "sBerryBlender->scores[0][1] == 1", "sBerryBlender->scores[0][2] == 3", "sBerryBlender->progressBarValue == 1000"]
+
+[[step]]
+until = "sBerryBlender->gameEndState == 5"
+
+# The ranking, then the results.
+[[step]]
+keys = "wait:120"
+
+[[step]]
+keys = "a wait:120"
+
+# The Pokéblock: 3 is pink.
+[[step]]
+keys = "a*20"
+until = "sBerryBlender->gameEndState == 10"
+expect = ["gSaveBlock1Ptr->pokeblocks[0].color == 3", "gSaveBlock1Ptr->pokeblocks[0].sweet == 11", "gSaveBlock1Ptr->pokeblocks[0].feel == 21"]
+
+# Don't blend another.
+[[step]]
+keys = "wait:20 b"
+until = "gMain.callback2 == CB2_Overworld"
+
+# The bag opens at the berries. The case is the seventh key item.
+[[step]]
+keys = "wait:90 start wait:36 down*2 a wait:130"
+expect = ["gMain.callback2 == CB2_BagMenuRun"]
+
+[[step]]
+keys = "right wait:50 down*6 a wait:30"
+
+[[step]]
+keys = "a"
+until = "gMain.callback2 == CB2_PokeblockMenu"
+
+[[step]]
+keys = "wait:60 a wait:30"
+
+[[step]]
+keys = "a"
+until = "gMain.callback2 == CB2_UsePokeblockMenu"
+
+# Choose Mudkip, and YES.
+[[step]]
+keys = "wait:200 a wait:60"
+
+[[step]]
+keys = "a"
+until = "gMain.callback2 == CB2_PokeblockFeed"
+
+[[step]]
+keys = "wait:100"
+
+[[step]]
+keys = "wait:200"
+
+# Close the message that it ate the Pokéblock.
+[[step]]
+keys = "a"
+until = "gMain.callback2 == CB2_UsePokeblockMenu"
+
+[[step]]
+keys = "wait:60"
+
+# The condition graph grows, and the message says what was enhanced.
+[[step]]
+keys = "a wait:100"
+
+# The Pokéblock is used up.
+[[step]]
+keys = "a*10"
+until = "gMain.callback2 == CB2_PokeblockMenu"
+expect = ["gSaveBlock1Ptr->pokeblocks[0].color == 0"]
+
+[[step]]
+keys = "wait:60"
