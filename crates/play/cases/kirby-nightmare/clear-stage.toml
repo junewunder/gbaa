@@ -1,0 +1,27 @@
+# Stage 1-1 from its first room to the star door, the goal game without a
+# jump, and through the hub into stage 1-2.
+start = "stage-1-1"
+before = ["third-room"]
+
+# Over the platform with the star door.
+[[step]]
+keys = "up+right:1200"
+until = "0x030023cc:u16 >= 968"
+
+[[step]]
+keys = "b wait:90 left:12 wait:10 up:6"
+until = "0x020055e0:u16 == 118"
+expect = ["0x020055e8:u8 == 0"]
+
+# The goal game, then the hub, where door 2 opens.
+[[step]]
+keys = "wait:800"
+expect = ["0x020055e8:u8 == 1"]
+
+[[step]]
+keys = "right:200 wait:20 left:18 wait:10 up:6"
+until = "0x020055e0:u16 == 48"
+
+[[step]]
+keys = "wait:200 right:60"
+expect = ["0x02007d48:u8 == 2"]

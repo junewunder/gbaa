@@ -39,9 +39,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Who is known to leave such bytes: game-derived, so private.
-const LEFT: &str = "mods/emerald/leftovers.toml";
-
 /// The programs, built: the new lift's, and the one whose locals are junk.
 pub struct Bins {
     pub new: PathBuf,
@@ -66,12 +63,14 @@ pub struct Known {
 }
 
 impl Known {
-    pub fn load() -> Result<Self, String> {
-        if !Path::new(LEFT).is_file() {
+    /// Who is known to leave such bytes in `game`: game-derived, so private.
+    pub fn load(game: &str) -> Result<Self, String> {
+        let left = Path::new("mods").join(game).join("leftovers.toml");
+        if !left.is_file() {
             return Ok(Self::default());
         }
-        let text = crate::book::read(Path::new(LEFT))?;
-        toml::from_slice(&text).map_err(|e| format!("{LEFT}: {e}"))
+        let text = crate::book::read(&left)?;
+        toml::from_slice(&text).map_err(|e| format!("{}: {e}", left.display()))
     }
     fn from(&self, a: u32) -> Option<&str> {
         let of = |l: &&Left| (l.start..l.end).contains(&a);
@@ -103,8 +102,18 @@ impl Stacks {
         Self::parse(&text).map_err(|e| format!("{at}: {e}"))
     }
     fn parse(holes: &str) -> Result<Self, String> {
-        let all = codegen::native::Holes::parse(holes)?.stacks;
-        let tasks = all.iter().map(|s| s.start..s.end).collect();
+        #[derive(serde::Deserialize)]
+        struct Stack {
+            start: u32,
+            end: u32,
+        }
+        #[derive(serde::Deserialize)]
+        struct Tables {
+            #[serde(default)]
+            stack: Vec<Stack>,
+        }
+        let all: Tables = toml::from_str(holes).map_err(|e| e.to_string())?;
+        let tasks = all.stack.iter().map(|s| s.start..s.end).collect();
         Ok(Self { tasks })
     }
     /// Whether `to..from` is in one: what an instruction opens of it.

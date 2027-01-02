@@ -139,8 +139,13 @@ crate and rebuild after a change to the lifter.
 
 ```
 target/release/gbaa-play compare-lift --base out/lift-emerald
-target/release/gbaa-play compare-lift --bin target/recompiled/release/gbaa-native-compare --look grass escape
+target/release/gbaa-play compare-lift --bin target/recompiled/release/gbaa-native-compare-emerald --look grass escape
+target/release/gbaa-play compare-lift --game kirby-nightmare
 ```
+
+`--game` takes another game of `crates/play/games.toml` that has a folder
+of cases, and plays them on `out/lift-GAME` (`gbaa lift ROM out/lift-GAME
+--name GAME`). `gbaa compare-lift`, and so the gate, plays Emerald's alone.
 
 The reference runs the original cartridge in play's interpreter with
 native timing and the ROM's spin list, as in the `--timing native --interp`
@@ -155,14 +160,16 @@ The comparison allows no frame drift, pixel or sample tolerance. A native
 stop ends comparison for that case. The ROM finishes the script so the
 destination can still be checked.
 
-Each case is a file, `crates/play/cases/emerald/NAME.toml`. To add one,
+Each case is a file, `crates/play/cases/GAME/NAME.toml`. To add one,
 add its file: the folder is read at every run, with no list to keep and
 nothing to rebuild. The cases are public, so they hold keys, variable
-names and conditions, never game code. A case starts at a named play save
-(`start`), runs the shared steps in `before` in order, then its own
-`[[step]]`s. The shared steps are in `_shared.toml` beside the cases. A
-step applies `set` before the first frame of `keys`. A string value names
-a function or data symbol. With `until`, the step tests after each frame
+names and conditions, never game code; a game with no names gives addresses
+(`0x02005588:u16`), each with a comment. A case starts at one of the game's
+named starts (`start`), on a new cartridge if that has no save. It runs the
+shared steps in `before` in order, then its own `[[step]]`s. The shared
+steps, if any, are in `_shared.toml` beside the cases. A step applies `set`
+before the first frame of `keys`. A string value names a function or data
+symbol. With `until`, the step tests after each frame
 and waits up to `max` additional frames (default 600) with no keys held.
 
 A case that fails for a known reason says where, before its steps:
@@ -175,7 +182,8 @@ cause = "One sentence on why."
 
 `stop` is the frame the lift stops in and the function it stops in, or
 the missing function it calls. The `STOP` line names that function first
-when it is missing, and after `in` otherwise. A case whose pictures differ
+when it is missing, and after `in` otherwise; one without a name goes by
+its address, as printed there (`0x08034a89`). A case whose pictures differ
 says `differs = N`, the first differing frame, in place of `stop`, or
 beside it if the lift also stops later. What isn't marked must not happen:
 with only `stop`, every picture before it must match.
@@ -211,7 +219,7 @@ They are listed again just above it, and make the command return 1 after
 all cases. It returns 75, no verdict, when memory or a save is missing.
 `--score` prints only the last line. The command counts all differing
 frames and reports the first three consecutive stretches per case under
-`out/compare-lift/CASE/`. Each sheet shows the lift, ROM and changed pixels
+`out/compare-lift/GAME/CASE/`. Each sheet shows the lift, ROM and changed pixels
 in red. `side-N.png` shows the first differing frame N and `peak-K.png`
 the largest difference in stretch K. For the first three stretches of differing sound it prints how many
 samples of each stream differ, and the first one's values on both sides. A
