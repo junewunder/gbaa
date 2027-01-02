@@ -65,8 +65,9 @@ What it would cost:
 - An LLVM toolchain pinned to one version in every build (`llvm-devel`
   and `clang` aren't installed on quack).
 - Xtensa ESP32 targets need Espressif's LLVM fork.
-- The mod view (decision 2, two views of a ROM) still needs readable
-  Rust, so the Rust printer stays either way.
+- When this was written the mod view (since retired and deleted,
+  [decisions.md](../decisions.md)) also needed readable Rust, so the Rust
+  printer would have stayed either way.
 
 ## Prior art
 
@@ -86,8 +87,8 @@ What it would cost:
 
 ## If it's tried: the spike (on hold)
 
-The best fit is a **second printer for the play view only**, from the
-same analysis and IR, with the mod view staying Rust. To settle it
+The best fit is a **second printer for the play build**, from the same
+analysis and IR, beside the Rust one. To settle it
 cheaply: emit p07 as `.ll` with fast paths inline (way 1 above) and slow
 paths through `extern "C"`, link it into the desktop build, check the
 frame hash matches, and compare build time, peak RAM and frame time with

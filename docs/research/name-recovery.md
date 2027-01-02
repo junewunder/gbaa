@@ -2,8 +2,10 @@
 
 The literature review behind the mod view (decision 2, "Two views of a
 ROM", june 2026-10-26). It is unit `mod/lit-naming`, for `mod/design`.
-The mod view prints generated code with names from a source-map sidecar,
-in a readable form, mostly for agents to read, on Emerald first. The
+The mod view, since retired and its printer deleted
+([decisions.md](../decisions.md)), printed generated code with names from
+a source-map sidecar, in a readable form, mostly for agents to read, on
+Emerald first. The native lift takes its names from the same maps. The
 questions: where can names come from (the decomps, matching against named
 code, learned models and LLM agents), what each needs as input, how each
 is scored and how accurate it is.
@@ -143,7 +145,7 @@ and build that [discovery-prior-art.md](discovery-prior-art.md) set up
 So pret gives more than function names: **per-function names for
 registers and stack slots, types for every global, and a source file and
 line for every address**. That is ground truth for the per-function local
-names the mod view's design wants, not only for functions and globals.
+names the mod view's design wanted, not only for functions and globals.
 
 One caveat on the locals: agbcc's DWARF 2 gives each variable **one
 location for its whole scope**, with no location lists. That is wrong

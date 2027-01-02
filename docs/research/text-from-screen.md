@@ -78,4 +78,4 @@ Each step is a subcommand of `gbaa-text-guess`.
 - A game with a variable-width or 1bpp font needs `glyphs` to learn those
   formats (it draws 4bpp tiles only).
 - Japanese text wasn't read: hiragana (`02xx`) and kanji (`045x`+) are
-  hundreds of glyphs, and the readable print leaves Japanese out anyway.
+  hundreds of glyphs, and the text decoder leaves Japanese out anyway.

@@ -224,14 +224,20 @@ pub(crate) const KEYWORDS: &[&str] = &[
 
 /// Names the printer itself uses in generated code besides the prelude's:
 /// locals and parameters, the items of `lib.rs` and `base`, crate names,
-/// and the marker macros. The last row is no generated code's: a lifted
-/// function's parameter of such a C name is printed `idx_` because it is
-/// here ([`SourceMap::local_ident`]).
+/// and the marker macros.
 const PRINTER: &[&str] = &[
     "m", "pc", "cycles", "sp0", "a", "k", "t", "x", "key", "ret", "nf", "zf", "cf", "vf", "P",
     "CODE", "BLOCKS", "INNER", "EXTENTS", "base", "prelude", "ext", "names", "table", "runtime",
-    "armv4t", "desktop", "core", "std", "alloc", "insn", "call", "addr", "main", "note", "idx",
-    "keys", "arg",
+    "armv4t", "desktop", "core", "std", "alloc", "insn", "call", "addr", "main", "note",
+];
+
+/// Names the native lift's spelling depends on: its own `Ptr`, `Guest` and
+/// `Bits`, which the module of a map's structs imports
+/// ([`crate::native::fields`]), so a `struct Bits` is `Bits_`; and names
+/// kept so that what the lift prints stays as it is (a parameter `idx` is
+/// `idx_`).
+const LIFT: &[&str] = &[
+    "Ptr", "Guest", "Bits", "Word", "Game", "idx", "keys", "arg", "tick", "vs", "i", "v", "globals",
 ];
 
 /// The names [`crate::emit`]'s ROM prelude exports, read off its tokens:
@@ -302,11 +308,17 @@ pub fn prelude_exports() -> BTreeSet<String> {
 }
 
 /// The names a map's identifier can't take as given: the prelude's, the
-/// printer's and Rust's keywords. Always the same, so read off once.
+/// printer's, the lift's and Rust's keywords. Always the same, so read off once.
 pub(crate) fn reserved() -> &'static BTreeSet<String> {
     static ALL: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
         let mut r: BTreeSet<String> = prelude_exports();
-        r.extend(KEYWORDS.iter().chain(PRINTER).map(|s| s.to_string()));
+        r.extend(
+            KEYWORDS
+                .iter()
+                .chain(PRINTER)
+                .chain(LIFT)
+                .map(|s| s.to_string()),
+        );
         r.extend(
             crate::io_regs::REGS
                 .iter()
@@ -809,9 +821,10 @@ impl SourceMap {
     /// each in as a const, which a `let` would match instead of binding).
     /// `None` if it can't be made one that is none of those.
     pub fn local_ident(&self, name: &str) -> Option<String> {
+        // `i` and `vs` are reserved for the map's items only.
         let taken = |s: &str| {
             ["n", "z", "c", "v"].contains(&s)
-                || reserved().contains(s)
+                || reserved().contains(s) && !["i", "vs"].contains(&s)
                 || printer_pattern(s)
                 || self.key_of(s).is_some()
                 || self.typed.value_named(s).is_some()

@@ -326,3 +326,41 @@ fn a_local_never_takes_a_values_name() {
         Some("PAIR_MODE_ON_")
     );
 }
+
+#[test]
+fn the_lifts_own_names_get_an_underscore() {
+    let names = [
+        "Ptr", "Guest", "Bits", "Word", "Game", "idx", "keys", "arg", "tick", "vs", "i", "v",
+        "globals",
+    ];
+    let mut map = head(SHA) + "[data]\n";
+    for (i, n) in names.iter().enumerate() {
+        map += &format!("{:#010x} = {{ name = \"{n}\" }}\n", 0x0200_0000 + 4 * i);
+    }
+    // The module of the structs imports these three, and declares each
+    // struct beside them.
+    for n in ["Ptr", "Guest", "Bits"] {
+        map += &format!(
+            "[types.\"struct {n}\"]\nkind = \"struct\"\nsize = 4\n\
+             fields = [{{ name = \"a\", off = 0, size = 4, type = \"u32\" }}]\n"
+        );
+    }
+    let m = SourceMap::from_texts(SHA, &[&map]).unwrap();
+    for (i, n) in names.iter().enumerate() {
+        let id = m.ident(Kind::Data, 0x0200_0000 + 4 * i as u32);
+        assert_eq!(id, Some(format!("{n}_").as_str()));
+    }
+    for n in ["Ptr", "Guest", "Bits"] {
+        let want = format!("{n}_");
+        assert_eq!(m.typed.marker(&format!("struct {n}")), Some(want.as_str()));
+    }
+    // A parameter: all but `i` and `vs`, which a `let` may bind.
+    let plain = SourceMap::from_texts(SHA, &[&head(SHA)]).unwrap();
+    for n in names {
+        let want = match n {
+            "i" | "vs" => n.to_string(),
+            _ => format!("{n}_"),
+        };
+        assert_eq!(plain.local_ident(n), Some(want));
+    }
+}
