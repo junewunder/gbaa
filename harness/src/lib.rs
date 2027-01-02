@@ -10,7 +10,7 @@ pub mod lookup;
 pub mod memory;
 pub mod mods;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use wf::{Check, MustRunTests, Run, RunCheck, SignedDuration};
 
 pub const GIB: u64 = 1 << 30;
@@ -49,20 +49,7 @@ pub struct Rule {
     /// changes nothing pret-score reads.
     pub pret_gate: Option<PretGate>,
     /// The games whose native route (`gbaa native-route`) the gate runs.
-    #[serde(deserialize_with = "routes")]
     pub routes: Vec<Game>,
-}
-
-/// A unit's routes. Metroid's lift doesn't run yet, so none can ask for its
-/// route.
-fn routes<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Game>, D::Error> {
-    let routes = Vec::<Game>::deserialize(from)?;
-    if routes.contains(&Game::Metroid) {
-        return Err(serde::de::Error::custom(
-            "routes: metroid has no native route until its lift runs. Write \"kirby-nightmare\" in its place",
-        ));
-    }
-    Ok(routes)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,13 +271,15 @@ fn playthroughs(rule: &Rule) -> Option<RunCheck> {
 }
 
 /// The checks a session may run and the gate runs, cheap ones first:
-/// Kirby before the pret gate, then the playthrough cases, and Emerald's
+/// the small games' routes before the pret gate, then the playthrough cases, and Emerald's
 /// route last.
 pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
     let mut checks = crate_checks(&rule.crates);
     checks.push(leak_check());
-    if rule.routes.contains(&Game::Kirby) {
-        checks.push(route_check(Game::Kirby));
+    for game in [Game::Metroid, Game::Kirby] {
+        if rule.routes.contains(&game) {
+            checks.push(route_check(game));
+        }
     }
     if let Some(gate) = &rule.pret_gate {
         checks.push(pret_gate_check(gate));
@@ -358,7 +347,7 @@ pub fn pret_score_ci() -> RunCheck {
 /// The heavy commands a session june started may run as jobs, so they
 /// wait for the machine's memory and `heavy` slot beside the lanes' instead
 /// of taking it from them: the two lifts, the playthrough cases, the merge
-/// gate, both native routes, the pret-score gate on Emerald holding, and
+/// gate, the native routes, the pret-score gate on Emerald holding, and
 /// the pret-score measure.
 pub fn operator_jobs(roms: &Path) -> Vec<Run> {
     let mut jobs = session_jobs(roms);
@@ -370,6 +359,7 @@ pub fn operator_jobs(roms: &Path) -> Vec<Run> {
     jobs.extend(
         [
             gbaa_check(),
+            route_check(Game::Metroid),
             route_check(Game::Kirby),
             route_check(Game::Emerald),
             pret_gate_check(&hold),
@@ -491,7 +481,7 @@ mod tests {
                 kinds: vec![String::from("sp_arith")],
                 accept: BTreeMap::new(),
             }),
-            routes: vec![Game::Emerald, Game::Kirby],
+            routes: vec![Game::Emerald, Game::Kirby, Game::Metroid],
         }
     }
 
@@ -520,6 +510,7 @@ mod tests {
                 "lift metroid",
                 "compare-lift",
                 "check",
+                "metroid route",
                 "kirby-nightmare route",
                 "emerald route",
                 "pret-gate",
@@ -539,6 +530,7 @@ mod tests {
                 "clippy",
                 "tests",
                 "leak-check",
+                "metroid route",
                 "kirby-nightmare route",
                 "pret-gate",
                 "compare-lift",
@@ -546,12 +538,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            checks[5].command,
+            checks[6].command,
             ["gbaa", "pret-gate", "--need", "fall", "--kind", "sp_arith"]
         );
-        assert_eq!(checks[7].command, ["gbaa", "native-route", "emerald", "7"]);
-        assert_eq!(checks[7].memory_needed, Some(10 * GIB));
-        assert_eq!(checks[7].slots, ["heavy"]);
+        assert_eq!(checks[8].command, ["gbaa", "native-route", "emerald", "7"]);
+        assert_eq!(checks[8].memory_needed, Some(10 * GIB));
+        assert_eq!(checks[8].slots, ["heavy"]);
     }
 
     #[test]
@@ -625,7 +617,7 @@ mod tests {
         let read: Rule = serde_json::from_value(serde_json::json!({
             "crates": ["codegen"],
             "pret_gate": {"need": "fall", "kinds": ["sp_arith"]},
-            "routes": ["emerald", "kirby-nightmare"]
+            "routes": ["emerald", "kirby-nightmare", "metroid"]
         }))
         .unwrap();
         assert_eq!(read, rule());
@@ -672,8 +664,6 @@ mod tests {
                 routes: vec![Game::Kirby, Game::Emerald],
             }
         );
-        let gone = rule_in_issue(&body.replace("kirby-nightmare", "metroid")).unwrap_err();
-        assert!(gone.contains("Write \"kirby-nightmare\""), "{gone}");
         let tool = "## Gate\n```toml\ncrates = [\"armv4t\"]\nroutes = []\n```\n";
         assert_eq!(rule_in_issue(tool).unwrap().pret_gate, None);
     }
