@@ -1,0 +1,18 @@
+start = "stage-1-1"
+before = ["inhale", "throw", "ledge", "ground-grab"]
+
+[[step]]
+keys = "down:10"
+expect = ["0x03002172:u8 == 54", "0x03002803:u8 == 4"]
+
+[[step]]
+keys = "down+b:9"
+expect = ["0x03002172:u8 == 54", "0x030027da:u16 == 101", "0x03002803:u8 == 2"]
+
+[[step]]
+keys = "wait:30"
+expect = ["0x03002172:u8 == 1", "0x0300217d:u8 == 23"]
+
+[[step]]
+keys = "select wait:80"
+expect = ["0x0300217d:u8 == 0", "0x020061d4:u8 == 0", "0x02005588:u16 == 48"]
