@@ -93,7 +93,7 @@ What to change, an Emerald example beside pret's C, a case to leave alone.
 
 ```toml
 crates = ["codegen"]
-routes = ["metroid", "emerald"]
+routes = ["kirby-nightmare", "emerald"]
 
 [pret_gate]
 need = "fall"
@@ -115,8 +115,8 @@ casts = "pret casts here too"
 
 The gate runs fmt, clippy and tests for the unit's crates, `leak-check`
 (no private string in a tracked file or commit message), `gbaa
-lift-metrics` when codegen changes, Metroid's route (`gbaa native-route
-metroid`), `gbaa pret-gate`, the playthrough cases (`gbaa compare-lift`),
+lift-metrics` when codegen changes, Kirby's route (`gbaa native-route
+kirby-nightmare`; also where a card says `metroid`, whose lift doesn't run yet), `gbaa pret-gate`, the playthrough cases (`gbaa compare-lift`),
 then Emerald's route. After the gate and review pass the factory posts
 the `gbaa/factory` commit status on that head and opens the pull request.
 The landing checks, `gbaa check`, `gbaa pret-gate` and `gbaa
@@ -130,11 +130,11 @@ and untrusted comments are omitted.
 `gbaa compare-lift` lifts Emerald and plays every case in
 `crates/play/cases/emerald` on the lift and on the ROM (see
 `docs/mod-benchmark.md`). It fails if a passing case breaks or a known
-failure changes, better or worse. With `--replay out/lift-NEW` it also plays
-the new lifter's build and compares all of RAM. The unit's `crates` decide whether it
-runs, so a card says nothing about it:
+failure changes, better or worse. `gbaa replay` also plays the old lifter's
+build and compares all of RAM. The unit's `crates` decide whether
+`compare-lift` runs, so a card says nothing about it:
 
-- `analysis`, `codegen` or `runtime`: always.
+- `analysis`, `codegen`, `console`, `guest`, `lifter` or `runtime`: always.
 - `play`: with `--if-cases-changed`, which passes at once unless a file
   under `crates/play/cases` differs from the merge-base with origin/main.
 - any other crate: not at all.
@@ -212,36 +212,30 @@ reviewer is asked to.
 
 ## Reusing generated crates
 
-`gbaa lift`, `gbaa native-route`, `gbaa compare-lift`, `gbaa replay`, `gbaa pret-gate` and
-`gbaa pret-score-ci` share a lift when their inputs match. The scorer asks the harness for
-each lift after building its own checkout's tools. Standalone `just`
-commands still run those tools directly. The gate also keeps its summaries
-by commit under `$GBAA_DATA/pret-score-cache`. It checks the external ROMs,
-holes files, maps, character tables and C sources before reusing one.
+`gbaa-read` keeps what it prints, whole games too, so `gbaa lift`, `gbaa
+native-route`, `gbaa compare-lift`, `gbaa pret-gate` and `gbaa pret-score-ci`
+print one only when its inputs changed. It writes only the files that
+differ, which leaves Cargo's build inputs untouched. The gate also keeps its
+summaries by commit under `$GBAA_DATA/pret-score-cache`. It checks the
+external ROMs, what `mods/` gives a game, maps, character tables and C
+sources before reusing one.
 
-wf stores successful generations under `$(gbaa state-dir)/builds/entries`.
-One writer owns each key. Other callers wait and receive independent
-copies. A session can edit its copy in `out/` without affecting the next
-check. Keep this cache private, since a generated crate includes the ROM.
-The factory prunes entries unused for 24 hours. Inspect them with
-`gbaa cache list` and compare keys with `gbaa cache why gbaa-lift`.
+The harness keeps the route's play crate the same way, by its recompiler,
+ROM and flags, under `$(gbaa state-dir)/builds/entries`. One writer owns
+each key. Other callers wait and receive independent copies. A session can
+edit its copy in `out/` without affecting the next check. A different
+checkout path also changes the key because generated Cargo manifests refer
+to the checkout's runtime crates by absolute path. Keep this cache private,
+since a generated crate includes the ROM. The factory prunes entries unused
+for 24 hours. Inspect them with `gbaa cache list` and compare keys with
+`gbaa cache why gbaa-recompile`.
 
-The lift key includes the generator binary, ROM, flags and their input
-files (holes, helpers, prototypes and bars), generated-helper thresholds,
-both layers of names maps, external character tables and analysis switches.
-A different checkout path also changes the key because generated Cargo
-manifests refer to the checkout's runtime crates by absolute path.
-Custom modes such as cutting a mod or supplying an extra names directory
-run directly. The route's play crate has a separate key for its recompiler,
-ROM and native timing flags.
-
-An edit to the printer changes the lift key. To keep that edit cheap,
-the tools also ask wf for discovery, patch observations, function flow,
-heap analysis and the play build's observed overlays and block variants
-separately. Each pass hashes its actual inputs and
-the version of the analysis compiled into the generator. Discovery is
-shared with the play generator, the route checker and the new lifter
-(`gbaa-read`) when their roots match.
+To keep an edit to a generator cheap, the tools also ask wf for discovery,
+patch observations, function flow, heap analysis and the play build's
+observed overlays and block variants separately. Each pass hashes its actual
+inputs and the version of the analysis compiled into the generator.
+Discovery is shared with the play generator, the route checker and the
+lifter when their roots match.
 `gbaa-read` keeps more there, from any work tree and run by hand too
 (`just read --help`): printed games, whole outputs, and verdicts function
 by function. wf's own `kept_results` does that, through
@@ -250,8 +244,7 @@ The private `--pass-cache` helper holds the wf claim while the caller
 computes a miss. A truncated result is discarded. A tool run by itself
 or without a working helper computes the pass locally.
 
-The harness restores only changed files, leaving Cargo's build inputs
-untouched when identical. Cargo keeps the built programs in
+Cargo keeps the built programs in
 `target/recompiled` and checks dependencies, flags and the compiler on
 each run. The first-stop and route checks still run. With enough memory
 the play build starts alongside the lift. Set `GBAA_LIFT_TIMINGS=1` for
@@ -311,7 +304,7 @@ In a checkout, wf scopes fmt, clippy and tests to changes under `crates/`
 and the root Cargo files. Changes under `harness/` select `harness-tests`
 for its separate workspace. Runtime sound, desktop capture and harness
 audio changes also select `audio-suite`. Changes to `analysis`, `codegen`,
-`runtime` or the playthrough cases select `compare-lift`.
+`console`, `guest`, `lifter`, `runtime` or the playthrough cases select `compare-lift`.
 
 Every session gets `src/rules.md` as ground rules, and the lookups
 `lifted_function`, `lift_grep`, `rust_item`, `lift_bars`, `names`,

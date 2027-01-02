@@ -131,11 +131,10 @@ built by this checker) in place of the side and attempt.
 
 `gbaa compare-lift` lifts Emerald and runs every case. The factory's gate
 runs it for a unit that can break one (`harness/README.md`, Checks). To
-look into a failure, use `gbaa-play` itself on the unmodified guest-layout
-crate from `gbaa-lift` for Emerald. The first
-command builds a copy with the benchmark host and runs every case.
-The second reuses that binary for selected cases. Regenerate the stock
-crate and rebuild after a change to the lifter.
+look into a failure, use `gbaa-play` itself on Emerald's lift (`gbaa
+lift`). The first command builds a copy with the benchmark host and runs every case.
+The second reuses that binary for selected cases. Lift again and rebuild
+after a change to the lifter.
 
 ```
 target/release/gbaa-play compare-lift --base out/lift-emerald
@@ -239,13 +238,12 @@ uses. `--forms LIST` adds why each function that `gbaa-read forms` left in
 today's form is there, and writes those in the new form that no case checked
 to `out/mod-bench/unchecked.txt`.
 
-### The new lifter's build beside it
+### The old lifter's build beside it
 
-`gbaa replay` lifts Emerald twice, from the cache: with the functions in
-`mods/emerald/forms.txt` as the new lifter prints them (`out/lift-emerald`)
-and all in today's form (`out/lift-today`). It plays the same cases on both
-and the ROM, and compares all of RAM after every frame, with the picture and
-the sound (`crates/play/src/bench/replay.rs`). It goes when today's lifter
+`gbaa replay` plays the same cases on Emerald's lift (`out/lift-emerald`), on
+the old lifter's (`out/lift-today`) and on the ROM, and compares all of RAM
+after every frame, with the picture and the sound
+(`crates/play/src/bench/replay.rs`). It goes when the old lifter
 does. Left out are the stacks (from
 the lowest address the ROM's run had one at to 0x03007FF0; the words above
 are compared), video memory, whose pictures are compared, and the saves.
@@ -259,8 +257,7 @@ has to be the ROM's in the new build, with junk and without; else the check
 fails, also where the byte is today's by chance. One that is junk in the ROM
 nobody set there. In the new build it may be the same junk, or the ROM's. If
 it is neither and junk doesn't change it, the check passes and lists it as
-not proven: a function in today's form had the local, or the new build sets
-a byte that the ROM doesn't. Look at those. The list at the end names the
+not proven: the new build sets a byte that the ROM doesn't. Look at those. The list at the end names the
 store of each that nobody set, where `mods/emerald/leftovers.toml` has it.
 Being on that list excuses nothing.
 
@@ -281,7 +278,9 @@ sent every frame: the same bytes out of both.
 - Record: passed or not, tokens, wall time, builds, and which part failed.
 
 `gbaa-play bench` runs the sessions, a *series* at a time. Build the tools
-as above and lift Emerald (`gbaa lift`) first.
+as above and lift Emerald with the old lifter first, whose functions the
+cuts are (`target/release/gbaa-lift ROM out/lift-today --name emerald
+--holes mods/emerald/holes.toml`, under a memory cap: `just capped 16G …`).
 
 ```
 target/release/gbaa-play bench run NAME --model MODEL --tokens N --minutes N

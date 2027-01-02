@@ -817,7 +817,7 @@ fn go(name: &str, args: &crate::Args) -> Result<(String, bool), Failed> {
         Ok(settings)
     })?;
     let series = Series { dir, settings };
-    series.prepare(Path::new(args.one("lift").unwrap_or("out/lift-emerald")))?;
+    series.prepare(Path::new(args.one("lift").unwrap_or("out/lift-today")))?;
     drop(turn);
     let mut left = series.left();
     left.reverse();

@@ -48,7 +48,7 @@ usage: gbaa-play COMMAND ...
                                --forms adds what LIST (gbaa-read forms) leaves in
                                today's form and why, and which of the new form
                                no case checks;
-                               --replay plays the new lifter's crate beside the
+                               --replay plays NEW beside the
                                lift, and compares all RAM too: a byte may differ
                                only if the ROM has it too or nobody set it there
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch

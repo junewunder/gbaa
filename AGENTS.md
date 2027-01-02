@@ -31,10 +31,11 @@ binaries; link them from outside the repo.
 ## Layout and commands
 
 Crates live in `crates/`: `armv4t`, `analysis`, `codegen`, `runtime`
-(`#![no_std]`), `desktop`, `native-host` (the native programs' front end), `interp` (headless), `hole-report` (`gbaa-holes`), `lifter` (the new one: `just read`), and the `disc-check`, `jt-check`, `aw-check` and `mgba-dump` tools; `gbaa-dis` (`just dis`) disassembles ROM code.
+(`#![no_std]`), `desktop`, `native-host` (the native programs' front end), `interp` (headless), `hole-report` (`gbaa-holes`), `lifter` (`just read`, `just lift`), `guest` and `console` (what a printed game is written on, and the machine under it), and the `disc-check`, `jt-check`, `aw-check` and `mgba-dump` tools; `gbaa-dis` (`just dis`) disassembles ROM code.
 C test programs (agbcc and modern GCC builds of each) live in `c/` (`just c-tests`, `c/README.md`).
-`codegen`'s `gbaa-lift` is the stage-A lifter (`just lift`, `just
-lift-check`; `just lift` ends by running the build and recording where it stops, `just first-stop`); `holes/<game>.toml` are its stand-ins (a commercial game's
+`just lift` makes a game a program (`gbaa-read crate`) from the names files and
+`mods/<game>/`'s `facts/` and `hand.rs`, builds and runs it, and records where it stops (`just first-stop`).
+`codegen`'s `gbaa-lift` is the old lifter, still behind `just lift-check`, `lift-find`, `fn-check` and the mods (#185); `holes/<game>.toml` are its stand-ins (a commercial game's
 are game-derived: `mods/<game>/holes.toml`), `helpers/<game>.toml` its helpers
 declared by example (a game's: `mods/<game>/helpers.toml`), `protos/<game>.toml`
 its own prototypes over the names files' (a game's: `mods/<game>/protos.toml`). Generated code goes in

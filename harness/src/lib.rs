@@ -78,6 +78,8 @@ pub enum Need {
 #[serde(rename_all = "lowercase")]
 pub enum Game {
     Metroid,
+    #[serde(rename = "kirby-nightmare")]
+    Kirby,
     Emerald,
 }
 
@@ -85,6 +87,7 @@ impl Game {
     pub fn name(self) -> &'static str {
         match self {
             Game::Metroid => "metroid",
+            Game::Kirby => "kirby-nightmare",
             Game::Emerald => "emerald",
         }
     }
@@ -93,6 +96,7 @@ impl Game {
     pub fn rom(self) -> &'static str {
         match self {
             Game::Metroid => "Metroid - Zero Mission (USA).gba",
+            Game::Kirby => "Kirby - Nightmare in Dream Land.gba",
             Game::Emerald => "Pokemon - Emerald Version.gba",
         }
     }
@@ -102,16 +106,16 @@ impl Game {
     /// about 7.1 GB.
     fn gen_need_gib(self) -> u64 {
         match self {
-            Game::Metroid => 4,
+            Game::Metroid | Game::Kirby => 4,
             Game::Emerald => 7,
         }
     }
 
-    /// Metroid's route: 6 minutes on quack. Emerald's: lift 22 minutes,
+    /// A small game's route: 6 minutes on quack. Emerald's: lift 22 minutes,
     /// play build 7, route 2, up to an hour behind a queue.
     fn route_minutes(self) -> i64 {
         match self {
-            Game::Metroid => 20,
+            Game::Metroid | Game::Kirby => 20,
             Game::Emerald => 90,
         }
     }
@@ -119,9 +123,10 @@ impl Game {
     pub fn parse(text: &str) -> Result<Game, String> {
         match text {
             "metroid" => Ok(Game::Metroid),
+            "kirby-nightmare" => Ok(Game::Kirby),
             "emerald" => Ok(Game::Emerald),
             other => Err(format!(
-                "no game {other:?}: gbaa's factory knows emerald and metroid"
+                "no game {other:?}: gbaa's factory knows emerald, kirby-nightmare and metroid"
             )),
         }
     }
@@ -284,7 +289,7 @@ fn playthroughs(rule: &Rule) -> Option<RunCheck> {
 }
 
 /// The checks a session may run and the gate runs, cheap ones first:
-/// Metroid before the pret gate, then the playthrough cases, and Emerald's
+/// Kirby before the pret gate, then the playthrough cases, and Emerald's
 /// route last.
 pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
     let mut checks = crate_checks(&rule.crates);
@@ -292,8 +297,11 @@ pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
     if rule.crates.iter().any(|name| name == "codegen") {
         checks.push(lift_metrics());
     }
-    if rule.routes.contains(&Game::Metroid) {
-        checks.push(route_check(Game::Metroid));
+    // Metroid's lift doesn't run yet: a gate that asks for its route gets
+    // Kirby's.
+    let second = [Game::Kirby, Game::Metroid];
+    if rule.routes.iter().any(|game| second.contains(game)) {
+        checks.push(route_check(Game::Kirby));
     }
     if let Some(gate) = &rule.pret_gate {
         checks.push(pret_gate_check(gate));
@@ -373,7 +381,7 @@ pub fn operator_jobs(roms: &Path) -> Vec<Run> {
     jobs.extend(
         [
             gbaa_check(),
-            route_check(Game::Metroid),
+            route_check(Game::Kirby),
             route_check(Game::Emerald),
             replay_check(),
             pret_gate_check(&hold),
@@ -524,7 +532,7 @@ mod tests {
                 "lift metroid",
                 "compare-lift",
                 "check",
-                "metroid route",
+                "kirby-nightmare route",
                 "emerald route",
                 "replay",
                 "pret-gate",
@@ -545,7 +553,7 @@ mod tests {
                 "tests",
                 "leak-check",
                 "lift-metrics",
-                "metroid route",
+                "kirby-nightmare route",
                 "pret-gate",
                 "compare-lift",
                 "emerald route"
@@ -615,7 +623,7 @@ mod tests {
             gate
         };
         let always = Some(String::from("gbaa compare-lift"));
-        for name in ["analysis", "codegen", "runtime"] {
+        for name in LIFTED_BY {
             assert_eq!(played(&[name]), always);
         }
         assert_eq!(played(&["play", "codegen"]), always);

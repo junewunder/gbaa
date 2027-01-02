@@ -276,6 +276,9 @@ fn main() -> ExitCode {
             .covers([
                 "crates/analysis/**",
                 "crates/codegen/**",
+                "crates/console/**",
+                "crates/guest/**",
+                "crates/lifter/**",
                 "crates/runtime/**",
                 "crates/play/cases/**",
             ])
