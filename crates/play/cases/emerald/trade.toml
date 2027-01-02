@@ -1,0 +1,153 @@
+# Trade a Volbeat for the Plusle of the boy in Fortree: his question, the
+# choice from the party, the whole animation with the names of both Pokémon and
+# of their Trainers, and the return to his house. Then talk to him again, and
+# read the mail the Plusle holds.
+# Load his house. No saved party has a Volbeat, so the second Pokémon, a
+# Wurmple, is made one: its name, its species (stored encrypted, so the word is
+# as it is in memory) and its checksum. The script, the Plusle and the trade
+# are the game's own.
+# The names map has no fields for what sTradeAnim points at, so its state
+# (0x94) and the two species (0xf0) are read by address, and the first step
+# of the animation checks where it points.
+start = "league"
+
+[known_sound]
+differs = 1829
+cause = "The V-count and V-blank interrupts come due together, and hw::dispatch runs the game's IntrMain once, for V-count alone: the V-blank handler, with the music's registers, waits for the next sync, 366 cycles late."
+
+[[step]]
+keys = "wait:160"
+set = { "0x02024558:u32" = 0xbcc6c9d0, "0x0202455c:u32" = 0xffcebbbf, "0x02024594:u32" = 0x8a5e413a, "gPlayerParty[1].box.checksum" = 0x66f8, "gSaveBlock1Ptr->location.mapGroup" = 12, "gSaveBlock1Ptr->location.mapNum" = 0, "gSaveBlock1Ptr->pos.x" = 3, "gSaveBlock1Ptr->pos.y" = 4, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gPlayerPartyCount == 2", "gPlayerParty[1].mail == 255"]
+
+[[step]]
+keys = "left:32 wait:10 up:3 wait:18"
+expect = ["gSaveBlock1Ptr->pos.x == 1", "gSaveBlock1Ptr->pos.y == 4"]
+
+# Talk to him, and say yes.
+[[step]]
+keys = "a wait:60"
+expect = ["sLockFieldControls == 1"]
+
+[[step]]
+keys = "a*60"
+until = "gMain.callback2 == CB2_UpdatePartyMenu"
+
+[[step]]
+keys = "wait:60 down wait:20"
+
+# The Volbeat. He takes no other.
+[[step]]
+keys = "a wait:40"
+
+[[step]]
+until = "gMain.callback2 == CB2_InGameTrade"
+expect = ["gSpecialVar_0x8005 == 1"]
+
+# "VOLBEAT will be sent to ROMAN."
+[[step]]
+until = "0x02002e74:u16 == 11"
+expect = ["sTradeAnim == 0x02002de0", "0x02002ed0:u16 == 386", "0x02002ed2:u16 == 353"]
+
+[[step]]
+keys = "wait:60"
+
+# "Bye-bye, VOLBEAT!", and its ball bounces away.
+[[step]]
+until = "0x02002e74:u16 == 13"
+
+# The signal goes out from the GBA.
+[[step]]
+until = "0x02002e74:u16 == 126"
+max = 1200
+
+[[step]]
+keys = "wait:40"
+
+[[step]]
+until = "0x02002e74:u16 == 28"
+max = 1200
+
+# The two Pokémon pass each other.
+[[step]]
+until = "0x02002e74:u16 == 38"
+max = 1200
+
+[[step]]
+keys = "wait:40"
+
+# The Plusle comes in, and the signal with it.
+[[step]]
+until = "0x02002e74:u16 == 43"
+max = 1200
+
+[[step]]
+until = "0x02002e74:u16 == 146"
+max = 1200
+
+[[step]]
+keys = "wait:40"
+
+# Its ball drops and opens: "ROMAN sent over PLUSES."
+[[step]]
+until = "0x02002e74:u16 == 65"
+max = 1500
+
+[[step]]
+until = "0x02002e74:u16 == 68"
+max = 1200
+
+# "Take good care of PLUSES!" The game waits here for A. The Pokémon change
+# places only after it.
+[[step]]
+until = "0x02002e74:u16 == 71"
+max = 1200
+expect = ["gMain.callback2 == CB2_InGameTrade", "gPlayerParty[1].box.otId != 73996"]
+
+# Back in the house, the Plusle is the player's: its own Trainer's number,
+# its personality, the level of the Volbeat, and its mail (125 is Wood Mail).
+[[step]]
+keys = "a wait:10"
+until = "gMain.callback2 == CB2_Overworld"
+expect = ["gPlayerParty[1].box.otId == 73996", "gPlayerParty[1].box.personality == 111", "gPlayerParty[1].level == 50", "gPlayerParty[1].mail == 0", "gSaveBlock1Ptr->mail[0].itemId == 125", "gSaveBlock1Ptr->mail[0].species == 353", "gPlayerPartyCount == 2"]
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+keys = "b*60"
+until = "sLockFieldControls == 0"
+
+# Asked again, he speaks of the Volbeat and doesn't offer another trade.
+[[step]]
+keys = "wait:20 a wait:150"
+
+[[step]]
+keys = "b*60"
+until = "sLockFieldControls == 0"
+
+# MAIL, then READ.
+[[step]]
+keys = "wait:20 start wait:36 down*1 a wait:130"
+expect = ["gMain.callback2 == CB2_UpdatePartyMenu"]
+
+[[step]]
+keys = "down wait:10 a wait:30"
+
+[[step]]
+keys = "down*2 a wait:30"
+
+[[step]]
+keys = "a wait:10"
+until = "gMain.callback2 == CB2_MailRead"
+
+[[step]]
+keys = "wait:90"
+expect = ["gMain.callback2 == CB2_MailRead"]
+
+[[step]]
+keys = "b wait:10"
+until = "gMain.callback2 == CB2_UpdatePartyMenu"
+
+[[step]]
+keys = "wait:60"
