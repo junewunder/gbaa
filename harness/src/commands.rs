@@ -554,9 +554,10 @@ pub fn compare_lift(repo: &Repo, args: &[OsString]) -> Done {
 /// `gbaa replay [ARGS]`: the same cases on Emerald in the new lifter's form
 /// (out/lift-emerald), in today's (out/lift-today) and on the ROM, with all
 /// of RAM compared (`gbaa-play compare-lift --replay`, which takes ARGS).
-/// Both lifts are the cache's. A byte may differ only if it is from a local
-/// that nobody set, which two more runs prove. 2 where no list of functions
-/// in the new form (`mods/emerald/forms.txt`) is, 75 as `compare-lift`.
+/// Both lifts are the cache's. A byte that differs from today's has to be
+/// the ROM's, or one that the ROM leaves unset, which two more runs show. 2
+/// where no list of functions in the new form (`mods/emerald/forms.txt`) is,
+/// 75 as `compare-lift`.
 /// Goes when today's lifter does (#185).
 pub fn replay(repo: &Repo, args: &[OsString]) -> Done {
     let name = crate::Game::Emerald.name();
