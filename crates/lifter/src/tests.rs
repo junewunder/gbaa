@@ -1414,6 +1414,13 @@ fn a_guess_is_not_sure() {
         |by: &str| format!("[function.0x080000d0]\nreturns = {{ is = \"void\", by = \"{by}\" }}\n");
     assert!(sure(&void("person")));
     assert!(!sure(&void("agents\", sure = 90, why = \"x")));
+    // Where nobody says so and it may be called through a pointer, it isn't
+    // guessed: what is left in r0 is given.
+    let g = game(&clears, &[0x0300_0010], "");
+    assert!(g.held.contains(&(AT | 1)));
+    assert_eq!(g.sigs[&(AT | 1)].gives, [crate::value::At::Reg(0)]);
+    let said = &all(&g, &[AT | 1], Level::Tree, 40)[0].1;
+    assert!(matches!(said, Said::Agrees(_)), "{said:?}");
 }
 
 /// A word at every second byte is the CPU's to load: off a multiple of 4 it

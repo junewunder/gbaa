@@ -4305,6 +4305,44 @@ fn what_is_only_given_back_is_passed_where_it_is_read() {
     assert!(line(&w, k[1]).starts_with("agrees"), "{}", line(&w, k[1]));
 }
 
+/// The same is seen by the ROM's code alone, though our own rules find nothing.
+#[test]
+fn a_leftover_that_our_rules_miss_makes_it_differ() {
+    // f: push {lr}; ldr r3, =0x03000000; ldr r3, [r3]; bl via; r2 = 2;
+    // r2 <<= 24; [r2] = r1; pop {r0}; bx r0; via: bx r3
+    let mut f = code(&[0xb500, 0x4b04, 0x681b]);
+    f.push(Bl(2));
+    f.extend(code(&[
+        0x2202, 0x0612, 0x6011, 0xbc01, 0x4700, 0x0000, 0x0300,
+    ]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4718])]);
+    let (w, f) = (whole(&g), values(&g, k[1]));
+    let w = World::new(&w, &g.devices.words);
+    let mut v = view(&g, &f, None);
+    v.junk.clear();
+    v.not_set.clear();
+    let mut mem = Mem::new(g.rom);
+    let side: Side = &mut |c, m, i| c.values(m, i);
+    let wrong = crate::check::check((&w, &v), &mut mem, 40, 1, side).wrong;
+    assert!(
+        wrong
+            .as_ref()
+            .is_some_and(|w| w.starts_with("goes by a register that nothing set")),
+        "{wrong:?}"
+    );
+}
+
+/// A function that only callers by name go to, and leaves in r0 what none of
+/// them reads, gives nothing, whoever says so or not.
+#[test]
+fn what_no_caller_reads_is_not_given() {
+    // ldr r0, =0x03000010; r1 = 0; [r0] = r1; bx lr
+    let f = code(&[0x4801, 0x2100, 0x6001, 0x4770, 0x0010, 0x0300]);
+    let (g, k) = cartridge(&[main(), f]);
+    assert!(!g.held.contains(&k[1]) && g.sigs[&k[1]].gives.is_empty());
+    fine(&g, k[1]);
+}
+
 /// What came in a register that C passes nothing in, and is stored on some way,
 /// is taken from who calls.
 #[test]
