@@ -5,10 +5,9 @@
 //! hasn't got. `gbaa-first-stop OUT` (the last step of `just lift`) runs
 //! the built program headless for [`FRAMES`] frames under a memory cap and
 //! records how far it got, a [`Run`]: in `OUT/metrics.toml` as a `[run]`
-//! table ([`Run::write_metrics`]; a reader of the
-//! lift's numbers skips it), at the end of `OUT/report.txt` ([`Run::write_report`]), and,
-//! read back from the lift ([`Run::read`]), in the hole report's corpus
-//! table beside the hard holes (`gbaa-holes --corpus`). A stop is the
+//! table ([`Run::write_metrics`]; who reads the lift's numbers skips it),
+//! at the end of `OUT/report.txt` ([`Run::write_report`]), and, read back
+//! from the lift ([`Run::read`]), in the hole report's corpus table beside the hard holes (`gbaa-holes --corpus`). A stop is the
 //! game's next hole.
 //!
 //! The program says where it stopped itself, in its stop line

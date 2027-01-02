@@ -367,7 +367,7 @@ pub const TEXT_NOTE: &str = "// text: ";
 /// Whether a printed line is a source line's comment ([`Holes::lines`]):
 /// `// c/switch/main.c:42`, one word ending in `:<line>`. Not lifted code:
 /// `lines` leaves these out, `line_notes` counts them.
-pub fn is_line_note(l: &str) -> bool {
+fn is_line_note(l: &str) -> bool {
     l.trim_start()
         .strip_prefix("// ")
         .filter(|r| !r.contains(char::is_whitespace))
