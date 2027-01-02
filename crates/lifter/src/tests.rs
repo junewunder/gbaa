@@ -3190,6 +3190,42 @@ fn a_tables_way_no_run_took_is_told() {
     assert_eq!(v.untaken.iter().collect::<Vec<_>>(), [&(AT + 18, AT + 22)]);
 }
 
+/// A table is as long as the check before its jump says, not one of the same
+/// word on some other way.
+#[test]
+fn a_tables_limit_is_the_check_before_it() {
+    let code = [
+        0x4a0a, // ldr r2, =0x02000000
+        0x2800, // cmp r0, #0
+        0xd004, // beq 1f
+        0x6811, // ldr r1, [r2]
+        0x2907, // cmp r1, #7
+        0xd80b, // bhi 2f
+        0x2003, // movs r0, #3
+        0x4770, // bx lr
+        0x6811, // 1: ldr r1, [r2]
+        0x2901, // cmp r1, #1
+        0xd806, // bhi 2f
+        0x6810, // ldr r0, [r2]
+        0x0080, // lsls r0, r0, #2
+        0x4905, // ldr r1, =the table
+        0x1840, // adds r0, r0, r1
+        0x6800, // ldr r0, [r0]
+        0x4687, // mov pc, r0
+        0x46c0, 0x4770, // 2: bx lr
+        0x2009, // movs r0, #9
+        0x4770, // bx lr
+        0x0000,
+    ];
+    let at = AT + 2 * code.len() as u32;
+    let g = game(&code, &[0x0200_0000, at + 8, AT + 36, AT + 38], "");
+    let said = all(&g, &[AT | 1], Level::Tree, 40);
+    let Said::Agrees(v) = &said[0].1 else {
+        panic!("{said:?}");
+    };
+    assert!(v.unreached.is_empty() && v.untaken.is_empty(), "{v:?}");
+}
+
 /// A variable that not every way sets: the code goes on with what its caller
 /// had in r4, which is nobody's, and whatever comes of it is no fault.
 #[test]
@@ -3346,4 +3382,65 @@ fn a_jump_to_a_copy_goes_on_there() {
         panic!("{said:?} {t}");
     };
     assert!(v.unreached.is_empty(), "{v:?} {t}");
+}
+
+/// What code in work RAM calls there is a function of its own.
+#[test]
+fn what_a_copy_calls_is_a_function() {
+    let code = [
+        0xb510, 0xb082, // push {r4, lr}; sub sp, #8
+        0x9000, 0x4c0a, // str r0, [sp]; ldr r4, =the copy's source
+        0x1c20, 0x490a, // adds r0, r4, #0; ldr r1, =where it goes
+        0x4a0a, 0xdf0b, // ldr r2, =8 halves; swi 0x0b (CpuSet)
+        0x4b0a, 0x4718, // ldr r3, =there, in Thumb; bx r3
+        0x46c0, 0x46c0, 0x46c0, 0x46c0, // nops
+        // What is copied: ldr r0, [sp]; bl 1f; add sp, #8; pop {r4, pc};
+        // 1: adds r0, #5; bx lr; nop
+        0x9800, 0xf000, 0xf802, 0xb002, 0xbd10, 0x3005, 0x4770, 0x46c0, 0x0000, 0x0000,
+    ];
+    let from = AT + 28;
+    let g = game(&code, &[from, 0x0300_1000, 8, 0x0300_1001], "");
+    let f = 0x0300_100b;
+    assert!(g.blocks.contains_key(&f));
+    let said = all(&g, &[AT | 1], Level::Tree, 40);
+    let Said::Agrees(v) = &said[0].1 else {
+        panic!("{said:?}");
+    };
+    assert!(v.unreached.is_empty(), "{v:?}");
+    assert_eq!(
+        text(&g, &lift(&g, AT | 1).unwrap())
+            .text
+            .matches("call(")
+            .count(),
+        0
+    );
+}
+
+/// Code that only such a table leads to is found with it.
+#[test]
+fn a_tables_own_targets_are_blocks() {
+    let code = [
+        0x4a06, // ldr r2, =0x02000000
+        0x6811, // ldr r1, [r2]
+        0x2901, // cmp r1, #1
+        0xd805, // bhi 1f
+        0x6810, // ldr r0, [r2]
+        0x0080, // lsls r0, r0, #2
+        0x4904, // ldr r1, =the table
+        0x1840, // adds r0, r0, r1
+        0x6800, // ldr r0, [r0]
+        0x4687, // mov pc, r0
+        0x4770, // 1: bx lr
+        0x2009, // movs r0, #9
+        0x4770, // bx lr
+        0x0000,
+    ];
+    let at = AT + 2 * code.len() as u32;
+    let g = game(&code, &[0x0200_0000, at + 8, AT + 20, AT + 22], "");
+    assert!(!g.blocks.contains_key(&(AT + 23)));
+    let said = all(&g, &[AT | 1], Level::Tree, 40);
+    let Said::Agrees(v) = &said[0].1 else {
+        panic!("{said:?}");
+    };
+    assert!(v.unreached.is_empty() && v.untaken.is_empty(), "{v:?}");
 }

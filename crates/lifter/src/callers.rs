@@ -5,7 +5,7 @@ use crate::facts::Type;
 use crate::game::Game;
 use crate::mem::device;
 use crate::simp::{mask, maybe_bits};
-use crate::value::{Bin, Fun, Op, Term, To, V, W, Where};
+use crate::value::{At, Bin, Fun, Op, Term, To, V, W, Where};
 use codegen::func::{Func, Plan, exits};
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -353,6 +353,9 @@ pub struct Table {
     /// The same with the functions that come right after its end: where a
     /// table ends nobody says, only what else is known to start there.
     pub near: usize,
+    /// The first of its functions that takes something where C passes
+    /// nothing, such as r4, and where: nobody passes that through a pointer.
+    pub odd: Option<(u32, At)>,
 }
 
 /// The table that `p`, which is called, is loaded from by an index: all its
@@ -365,15 +368,22 @@ pub fn table(g: &Game, f: &Fun, p: V) -> Option<Table> {
     // Of one whose code goes where nobody sees there is no telling.
     let takes = |k: &u32| {
         g.sums.get(*k).filter(|s| !s.stopped)?;
-        Some(g.code.get(k)?.params.len())
+        let params = g.code.get(k)?.params.iter().enumerate();
+        Some(params.filter(|(n, p)| p.at == At::arg(*n)).count())
+    };
+    let odd = |&k: &u32| {
+        let mut params = g.sigs.get(&k)?.params.iter().enumerate();
+        Some((k, params.find(|(n, p)| p.at != At::arg(*n))?.1.at))
     };
     let (own, past) = entries(g, start, step)?;
     let all: Option<Vec<usize>> = own.iter().map(takes).collect();
+    let odd = own.iter().find_map(odd);
     let own = all?.into_iter().max()?;
     let near = past.iter().map_while(takes).max().unwrap_or(0);
     Some(Table {
         takes: own,
         near: near.max(own),
+        odd,
     })
 }
 

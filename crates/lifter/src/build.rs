@@ -226,7 +226,10 @@ impl Builder<'_> {
             if kept.contains(&(r as usize)) || swi && matches!(r, 2 | 12 | 14) {
                 continue;
             }
+            // Where a callee has where it returns to, nobody has anything.
+            let back = |k| r < 4 && w.sums.get(k).is_some_and(|s| s.lr_left >> r & 1 != 0);
             let why = match who {
+                Some(k) if back(k) => Why::Left(None, place(r)),
                 Some(k) if r == 0 && gives.is_empty() && w.returns(k).is_some() => Why::Mute(k),
                 _ => Why::Left(who, place(r)),
             };
@@ -334,6 +337,33 @@ impl Builder<'_> {
         (Some(t), on)
     }
 
+    /// What `v` is by way `t` of where that meets another.
+    fn come(&self, v: V, t: usize) -> V {
+        let v = self.f.now(v);
+        match &self.f.ops[v] {
+            Op::Phi(a) => a.iter().find(|x| x.0 == t).map_or(v, |x| x.1),
+            _ => v,
+        }
+    }
+
+    /// Whether two conditions are worked out alike from the same values.
+    fn same(&self, a: V, b: V, deep: usize) -> bool {
+        let (a, b) = (self.f.now(a), self.f.now(b));
+        let (x, y) = (&self.f.ops[a], &self.f.ops[b]);
+        let (i, j) = (x.uses(), y.uses());
+        let kind = |o: &Op| {
+            let mut o = o.clone();
+            o.uses_mut().into_iter().for_each(|u| *u = 0);
+            o
+        };
+        a == b
+            || deep > 0
+                && i.len() == j.len()
+                && !matches!(x, Op::Undef(_) | Op::Phi(_) | Op::Call(..) | Op::Load(..))
+                && kind(x) == kind(y)
+                && i.iter().zip(&j).all(|(a, b)| self.same(*a, *b, deep - 1))
+    }
+
     fn gblock(&mut self, gb: &GBlock) -> Result<(), String> {
         let xs = exits(self.w.ctx_at(gb.key), gb);
         let mut b = self.of_key[&gb.key];
@@ -343,9 +373,12 @@ impl Builder<'_> {
         let mut last = None;
         // Where a conditional one does what it does with memory.
         let mut aside = None;
+        let mut way = (0, 0, 0);
         // What was made from such a load: the block before, the one apart and
         // the one after.
         let mut apart: BTreeMap<V, (usize, usize, usize)> = BTreeMap::new();
+        // The block apart of the instruction before, and its condition.
+        let (mut before, mut open) = (None, None);
         for (i, inst) in gb.block.insts.iter().enumerate() {
             let m = |v: ir::ValueId| map[v.index()];
             let guard = inst.guard.map(m);
@@ -353,7 +386,8 @@ impl Builder<'_> {
             let op = match inst.op {
                 ir::Op::Insn(a) => {
                     at = a & !1;
-                    (last, aside) = (None, None);
+                    (last, before) = (None, open.take());
+                    aside = None;
                     Op::Undef(Why::Said("marker"))
                 }
                 ir::Op::Const(c) | ir::Op::Pool(c) => Op::Const(c),
@@ -468,13 +502,15 @@ impl Builder<'_> {
                 }
                 ir::Op::YieldFlag(..) | ir::Op::Timing(_) => Op::Undef(Why::Said("marker")),
                 ir::Op::Load { width: w, addr } => {
-                    let from = b;
                     if let (Some(g), None) = (guard, aside) {
+                        let from = b;
                         (aside, b) = self.aside(b, g, at);
+                        way = (from, b - 1, b);
+                        open = aside.map(|t| (g, t));
                     }
                     let v = self.eff(aside.unwrap_or(b), at, Op::Load(width(w), m(addr)));
-                    if let Some(way) = aside {
-                        apart.insert(v, (from, way, b));
+                    if aside.is_some() {
+                        apart.insert(v, way);
                     }
                     last = (width(w) != W::B).then_some(v);
                     // The block may not say where it goes: a write to a
@@ -498,6 +534,7 @@ impl Builder<'_> {
                 } => {
                     if let (Some(g), None) = (guard, aside) {
                         (aside, b) = self.aside(b, g, at);
+                        open = aside.map(|t| (g, t));
                     }
                     let v = self.eff(
                         aside.unwrap_or(b),
@@ -512,9 +549,18 @@ impl Builder<'_> {
                         .iter()
                         .find(|x| x.index == i)
                         .ok_or("an exit with no plan")?;
+                    let mut one_way = None;
                     let (t, cont) = match guard {
                         // With what it loaded, and no way back from there.
                         Some(_) if aside.is_some() => (aside.take().unwrap(), Some(b)),
+                        // `ldmeq fp, {fp, sp, lr}; bxeq lr`: one way too.
+                        Some(g)
+                            if let Some((h, t)) = before
+                                && self.same(g, h, 4) =>
+                        {
+                            one_way = Some(t);
+                            (t, Some(b))
+                        }
                         Some(g) => {
                             let t = self.block(x.at);
                             let c = self.block(x.at);
@@ -531,6 +577,7 @@ impl Builder<'_> {
                             let v = m(v);
                             // `mov pc`: the code there is of the same kind.
                             let same = matches!(e, Exit::Jump(_)) && self.f.tails.contains(&x.at);
+                            let v = one_way.map_or(v, |t| self.come(v, t));
                             Some(match gb.block.thumb {
                                 true if same => {
                                     let one = self.f.add(Op::Const(1));
@@ -550,6 +597,14 @@ impl Builder<'_> {
                         }
                     }
                     self.exit(t, x.at, x.plan, target, gb.block.thumb)?;
+                    if let Some(t) = one_way {
+                        // It no longer goes on where the others do.
+                        for p in self.f.blocks[b].phis.clone() {
+                            if let Op::Phi(a) = &mut self.f.ops[p] {
+                                a.retain(|x| x.0 != t);
+                            }
+                        }
+                    }
                     match cont {
                         Some(c) => b = c,
                         None => return Ok(()),
@@ -617,11 +672,7 @@ impl Builder<'_> {
             } => {
                 let v = target.ok_or("a jump with no target")?;
                 let ctx = self.w.ctx_at(at);
-                // A table is looked for at the instruction before too, which
-                // is the jump itself to one that we have found.
-                let found = |a: &u32| ctx.given_jumps.contains_key(a);
-                let other = !found(&at) && found(&at.wrapping_sub(2));
-                if let Some(ts) = ctx.table_targets(at, thumb).filter(|_| !other) {
+                if let Some(ts) = ctx.table_targets(at, thumb) {
                     // The jump's value is a word of a table: which index
                     // gives which block is read later (`simp::switches`).
                     let mut cases = Vec::new();
@@ -632,7 +683,7 @@ impl Builder<'_> {
                             .ok_or("a table's target outside the function")?;
                         cases.push((t, t2));
                     }
-                    if found(&at) {
+                    if ctx.given_jumps.contains_key(&at) {
                         self.f
                             .assumed
                             .insert("the index of a table is as it was when it was checked");

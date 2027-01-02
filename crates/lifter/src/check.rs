@@ -28,7 +28,7 @@
 //! - a made-up callee does only what its parameters' types let it, and keeps
 //!   r4-r11; one in four runs calls the real ones.
 
-use crate::arm::{Handed, OUT};
+use crate::arm::{DONE, Handed, OUT, PASSED};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
@@ -257,7 +257,8 @@ pub struct Trace {
 
 #[derive(Clone, Debug, Default)]
 pub struct Loose {
-    pub ret: bool,
+    /// Which of the results.
+    pub ret: BTreeSet<usize>,
     pub mem: BTreeSet<u32>,
 }
 
@@ -516,18 +517,17 @@ impl<'a> Checker<'a> {
     /// The start state in `mem`, and no calls yet.
     pub fn enter(&self, mem: &mut Mem, i: &Input) -> Trace {
         mem.salt = i.seed as u32;
+        mem.code = 0..0;
+        if let Some((at, code)) = &self.arm.copied {
+            for (n, &x) in (*at..).zip(*code) {
+                mem.store(W::B, n, x as u32);
+            }
+            mem.code = *at..*at + code.len() as u32;
+        }
         let mut r = Rng(i.junk);
         for k in 1..=self.arm.deep.div_ceil(4) {
             let x = mem.given(i.unset_stack(&mut r));
             mem.store(W::W, self.sp() - 4 * k, x);
-        }
-        for (n, &x) in self
-            .arm
-            .copied
-            .iter()
-            .flat_map(|(at, b)| b.iter().enumerate().map(move |(n, x)| (at + n as u32, x)))
-        {
-            mem.store(W::B, n, x as u32);
         }
         for &(a, w, v) in &i.pokes {
             mem.store(w, a, v);
@@ -1146,7 +1146,7 @@ impl Checker<'_> {
         all.iter()
             .any(|x| used(x) || out(&x.arm.junk_mem) || regs(&x.regs))
             || out(&r.0.loose.mem)
-            || r.0.loose.ret && !self.f.sig.gives.is_empty()
+            || !r.0.loose.ret.is_empty() && !self.f.sig.gives.is_empty()
             || r.1.as_ref().is_some_and(|e| regs(&e.regs))
     }
 
@@ -1185,7 +1185,9 @@ impl Checker<'_> {
                     None => self.passes.get(&x.arm.at).copied().unwrap_or(0),
                 };
                 if let Some(k) = (y.args.len()..takes).find(|&k| bits(k) != 0) {
-                    return Some(format!("call {n} ({to:#x}) argument {k} isn't passed"));
+                    let at = callee.map(|c| c.to.at(k)).filter(|at| *at != At::arg(k));
+                    let at = at.map_or(String::new(), |at| format!(", {at},"));
+                    return Some(format!("call {n} ({to:#x}) argument {k}{at} isn't passed"));
                 }
                 if let Some(o) = x.arm.lost.first() {
                     return Some(format!(
@@ -1244,9 +1246,6 @@ impl Checker<'_> {
         if let Some(d) = touched(&end.regs, &ours.regs, true) {
             return Some(format!("after its last call, {d}"));
         }
-        if r.0.loose.ret {
-            return None;
-        }
         let k = self.f.key;
         if !again && !self.gives.is_empty() && ours.ret.is_empty() {
             return Some(format!("returns nothing, not {:x?}", end.ret));
@@ -1257,7 +1256,7 @@ impl Checker<'_> {
         }
         let same = |(n, (a, b)): (usize, (&u32, &u32))| {
             let bits = if n == 0 { bits } else { !0 };
-            (a ^ b) & bits == 0
+            r.0.loose.ret.contains(&n) || (a ^ b) & bits == 0
         };
         if !end.ret.iter().zip(&ours.ret).enumerate().all(same) {
             return Some(format!("returns {:x?}, not {:x?}", ours.ret, end.ret));
@@ -1287,7 +1286,8 @@ impl Checker<'_> {
     fn more(&self, r: &Ran) -> Option<String> {
         let bits = self.v.own()?.gives?;
         let x = *r.1.as_ref()?.ret.first()?;
-        (x & !bits != 0 && !r.0.loose.ret).then(|| format!("returns {x:#x}, more bits than we say"))
+        (x & !bits != 0 && !r.0.loose.ret.contains(&0))
+            .then(|| format!("returns {x:#x}, more bits than we say"))
     }
 }
 
@@ -1886,6 +1886,8 @@ impl Said {
         let code = v.unreached.iter().map(|b| format!("{b:#010x}"));
         let ways = v.skipped().map(|(at, to)| match to {
             OUT => format!("{at:#010x}-out"),
+            DONE => format!("{at:#010x}-done"),
+            PASSED => format!("{at:#010x}-passed-over"),
             _ => format!("{at:#010x}-{to:#010x}"),
         });
         let (code, ways): (Vec<_>, Vec<_>) = (code.collect(), ways.collect());
