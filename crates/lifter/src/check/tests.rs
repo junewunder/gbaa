@@ -2334,14 +2334,18 @@ fn an_argument_is_what_a_table_has_take_it() {
             let to = at + 4 * n * mentioned as u32;
             let g = code(&[0x4800, 0x4770, to as u16, (to >> 16) as u16]);
             let table = own.iter().chain(&next).copied().collect();
-            let all = [main(), f, code(&[0x4770]), code(&[0x4728]), one(), two(), g];
+            // puts(): [0x03000000] = r4
+            let puts = code(&[0x2303, 0x061b, 0x601c, 0x4770]);
+            let v = code(&[0x4728]);
+            let all = [main(), f, code(&[0x4770]), v, one(), two(), g, puts];
             cartridge(&[&all[..], &[table]].concat())
         };
-        let at = make(0x0800_0000).1[7] & !1;
+        let at = make(0x0800_0000).1[8] & !1;
         make(at)
     };
     const ONE: I = Word(4);
     const TWO: I = Word(5);
+    const PUTS: I = Word(7);
     let none = || vec![H(1), H(0)];
     let cut = |(g, k): (Game, Vec<u32>)| {
         let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
@@ -2369,6 +2373,13 @@ fn an_argument_is_what_a_table_has_take_it() {
     assert!(!named && t.contains("&[1]"), "{t}");
     let (named, t) = cut(game(vec![ONE, ONE], none(), false));
     assert!(named && t.contains("&[1]"), "{t}");
+    // What takes r4 isn't called so: nobody passes that.
+    let (g, k) = game(vec![ONE, PUTS], none(), true);
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("{:?}", said(&g, k[1]));
+    };
+    let call = format!("isn't to {:#010x}, which takes r4", k[7]);
+    assert!(v.trusts[0].ends_with(&call), "{v:?}");
 }
 
 /// f(a), which fills an array on one way only, lends it to h and stores what
@@ -2722,7 +2733,7 @@ fn what_c_has_no_place_for_is_passed() {
     use At::{Flag, Reg};
     // Called by main, what it calls, and what that takes and gives.
     type Case = (Vec<I>, &'static [u16], &'static [At], &'static [At]);
-    let all: [Case; 7] = [
+    let all: [Case; 8] = [
         // push {r4, lr}; r4 = 5; bl f; pop {r4}; pop {r1}; bx r1.
         // f: r0 += r4; bx lr
         (
@@ -2786,6 +2797,14 @@ fn what_c_has_no_place_for_is_passed() {
             &[Reg(0), Reg(4)],
             &[Reg(4)],
         ),
+        // push {r4, lr}; r4 = 5; bl f; pop {r4}; pop {r1}; bx r1.
+        // f: push {r4, lr}; r0 += r4; pop {r4}; pop {r1}; bx r1
+        (
+            vec![H(0xb510), H(0x2405), Bl(2), H(0xbc10), H(0xbc02), H(0x4708)],
+            &[0xb510, 0x1900, 0xbc10, 0xbc02, 0x4708],
+            &[Reg(0), Reg(4)],
+            &[Reg(0)],
+        ),
     ];
     for (n, (f, callee, takes, gives)) in all.into_iter().enumerate() {
         let (g, k) = cartridge(&[main(), f, code(callee)]);
@@ -2830,7 +2849,7 @@ fn what_c_has_no_place_for_is_passed() {
 /// base on by it, or returns by what it loads.
 #[test]
 fn a_conditional_load_or_store_is_converted() {
-    let all: [&[u32]; 6] = [
+    let all: [&[u32]; 7] = [
         // cmp r0, #9; ldrhisb r0, [r1]; ldr r2, [r1, #4]; add r2, r2, r0;
         // mul r0, r2, r0; bx lr
         &[
@@ -2839,6 +2858,20 @@ fn a_conditional_load_or_store_is_converted() {
             0xe591_2004,
             0xe082_2000,
             0xe000_0092,
+            0xe12f_ff1e,
+        ],
+        // mov ip, sp; push {fp, ip, lr, pc}; cmp r0, #9; sub fp, ip, #4;
+        // ldmdbeq fp, {fp, sp, lr}; bxeq lr; mov r0, #5;
+        // ldmdb fp, {fp, sp, lr}; bx lr
+        &[
+            0xe1a0_c00d,
+            0xe92d_d800,
+            0xe350_0009,
+            0xe24c_b004,
+            0x091b_6800,
+            0x012f_ff1e,
+            0xe3a0_0005,
+            0xe91b_6800,
             0xe12f_ff1e,
         ],
         // cmp r0, #9; ldrhi r0, [r1]; bx lr
@@ -2873,10 +2906,53 @@ fn a_conditional_load_or_store_is_converted() {
         let mut main = code(&[0xb500, 0x2102, 0x0609, 0x6808]);
         main.extend([Bl(1), H(0x2102), H(0x0609), H(0x6008), H(0xe7fe)]);
         let (g, k) = cartridge(&[main, f]);
-        fine(&g, k[1]);
-        let v = agrees(&g, &values(&g, k[1]));
+        // The code in ARM is a function of its own.
+        let k = (k[1] & !1) + 4;
+        fine(&g, k);
+        let f = values(&g, k);
+        let v = agrees(&g, &f);
         assert!(v.unreached.is_empty() && v.untaken.is_empty(), "{n} {v:?}");
+        for b in f.live_blocks() {
+            for &p in &f.blocks[b].phis {
+                let Op::Phi(a) = &f.ops[p] else { continue };
+                let from: BTreeSet<usize> = a.iter().map(|a| a.0).collect();
+                let preds: BTreeSet<usize> = f.preds()[b].iter().copied().collect();
+                assert_eq!(from, preds, "{n} {}", f.text(&|_| None));
+            }
+        }
     }
+}
+
+/// A load on a condition is a way like a branch's: where no run took it, or
+/// each did, that is told.
+#[test]
+fn a_conditional_load_no_run_did_is_told() {
+    // bx pc; nop; mul r2, r0, r0; and r2, r2, #3: 0 or 1; cmp r2, `n`;
+    // ldreq r0, [r1]; bx lr
+    let of = |n: u32| {
+        let arm = [
+            0xe002_0090,
+            0xe202_2003,
+            0xe352_0000 | n,
+            0x0591_0000,
+            0xe12f_ff1e,
+        ];
+        let mut f = code(&[0x4778, 0x46c0]);
+        f.extend(
+            arm.iter()
+                .flat_map(|&w: &u32| [H(w as u16), H((w >> 16) as u16)]),
+        );
+        let (g, k) = cartridge(&[main(), f]);
+        // The code in ARM is a function of its own.
+        let k = (k[1] & !1) + 4;
+        fine(&g, k);
+        (agrees(&g, &values(&g, k)), k + 12)
+    };
+    let (v, at) = of(2);
+    assert_eq!(v.untaken, BTreeSet::from([(at, DONE)]));
+    let line = Said::Agrees(v).line(&|_| String::new());
+    assert!(line.contains(&format!("{at:#010x}-done")), "{line}");
+    assert!(of(1).0.untaken.is_empty());
 }
 
 /// A jump to what a register has is a call, if the function it goes to
@@ -2924,4 +3000,68 @@ fn an_array_filled_by_a_pointer_has_all_its_words() {
     let f = values(&g, k[1]);
     agrees(&g, &f);
     assert_eq!(f.objs.iter().map(|o| o.size).collect::<Vec<_>>(), [8]);
+}
+
+/// Where one of two results is what nothing set, the other is still held to
+/// the code's.
+#[test]
+fn a_result_beside_one_nothing_set_is_compared() {
+    // push {lr}; bl f; r0 += r3; pop {r1}; bx r1
+    let caller = vec![H(0xb500), Bl(2), H(0x18c0), H(0xbc02), H(0x4708)];
+    // push {lr}; r1 = [r0]; bl (bx r1); r0 = 7; pop {r1}; bx r1
+    let f = vec![H(0xb500), H(0x6801), Bl(3), H(0x2007), H(0xbc02), H(0x4708)];
+    let (g, k) = cartridge(&[main(), caller, f, code(&[0x4708])]);
+    assert_eq!(g.sigs[&k[2]].gives, [At::Reg(0), At::Reg(3)]);
+    let mut f = values(&g, k[2]);
+    agrees(&g, &f);
+    for op in &mut f.ops {
+        if *op == Op::Const(7) {
+            *op = Op::Const(8);
+        }
+    }
+    caught(&g, &f, "returns");
+}
+
+/// What a call left where nobody says that it gives anything is told, though
+/// every way comes from that call; and a callee's own return address is no
+/// result of it, whoever reads it.
+#[test]
+fn what_a_call_left_is_told() {
+    // push {r4, lr}; r4 = r0; r1 = [r0]; bl (bx r1); [r4] = r1; pop {r4};
+    // pop {r0}; bx r0
+    let by_pointer = vec![
+        H(0xb510),
+        H(0x1c04),
+        H(0x6801),
+        Bl(3),
+        H(0x6021),
+        H(0xbc10),
+        H(0xbc01),
+        H(0x4700),
+    ];
+    // The same by `bl f`. f: push {lr}; [r0] = r0; pop {r1}; bx r1
+    let by_name = vec![
+        H(0xb510),
+        H(0x1c04),
+        Bl(2),
+        H(0x6021),
+        H(0xbc10),
+        H(0xbc01),
+        H(0x4700),
+    ];
+    let back = code(&[0xb500, 0x6000, 0xbc02, 0x4708]);
+    let (g, k) = cartridge(&[main(), by_pointer, back.clone(), code(&[0x4708])]);
+    only_if(
+        &g,
+        k[1],
+        "r1, as a call left it, is set wherever it is used",
+    );
+    let (g, k) = cartridge(&[main(), by_name, back]);
+    assert!(!g.sigs[&k[2]].gives.contains(&At::Reg(1)));
+    only_if(
+        &g,
+        k[1],
+        "r1, as a call left it, is set wherever it is used",
+    );
+    fine(&g, k[2]);
 }

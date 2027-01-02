@@ -14,7 +14,8 @@
 //!
 //! The verdicts are a file, a line a function: its address and `same`,
 //! `differs: why` or `unseen: why`. `same` is followed by how many runs were,
-//! and how many were left out and why: what the program would end in, at a
+//! how many of them only as far as the tree's run went, which was stopped (a
+//! loop without end always is), and how many were left out and why: what the program would end in, at a
 //! pointer to where nothing of its kind can be, and what the tree has no run
 //! for to hold it to.
 
@@ -307,6 +308,8 @@ enum Stop {
 /// What a run of the print that isn't the tree's comes to.
 enum Not {
     Wrong(String),
+    /// It isn't, as far as the tree's run went: that was stopped.
+    Part,
     /// Nothing: a host would end there. The tree had what it needs.
     Nowhere(String),
 }
@@ -794,6 +797,7 @@ fn stopped(
 ) -> Result<(), Not> {
     let wrong = |w: String| Err(Not::Wrong(w));
     let done = || now().less().map_or(Ok(()), wrong);
+    let cut = || done().and(Err(Not::Part));
     let s = match p.downcast::<Stop>() {
         Ok(s) => *s,
         Err(p) => {
@@ -802,7 +806,7 @@ fn stopped(
             // After a call that doesn't come back.
             let ends = m.contains("unreachable") && tree.1.is_none();
             return match () {
-                _ if ends => done(),
+                _ if ends => cut(),
                 // What `guest` says of a reference.
                 _ if m.contains("is no multiple of") => Err(Not::Nowhere(m.into())),
                 _ => wrong(format!("panics: {m}")),
@@ -811,7 +815,7 @@ fn stopped(
     };
     match s {
         // What comes after the last call it may make is nobody's to tell.
-        Stop::Bad(Bad::Stopped) if tree.1.is_none() => done(),
+        Stop::Bad(Bad::Stopped) if tree.1.is_none() => cut(),
         Stop::Over | Stop::Bad(Bad::Stopped) if tree.1.is_some() && !back(tree) => further(i),
         Stop::Over => wrong("goes on where the tree was stopped".into()),
         Stop::Bad(Bad::Steps) if !back(tree) => {
@@ -942,16 +946,19 @@ fn twice<H: Host>(
     if m.spent() {
         return Err(none(TIRED));
     }
-    // As much for the print as there was for the tree.
-    m.most = most.saturating_add(m.work - had);
+    // As it does the same, it takes about as much; one that goes on and on
+    // is told.
+    let took = m.work - had;
+    m.most = m.work.saturating_add(2 * took + 1000);
     let r = beside::<H>(c, m, &i, (p, &tree), f, ram);
-    // A callee that the one ran to its end and the other didn't says nothing
-    // of the print.
     let spent = m.spent();
     m.most = most;
-    match spent {
-        true => Err(none(TIRED)),
-        false => r,
+    match (spent, r) {
+        (true, r) => Err(Not::Wrong(match r {
+            Err(Not::Wrong(w)) => w,
+            _ => "takes more than twice the work of the tree".into(),
+        })),
+        (false, r) => r,
     }
 }
 
@@ -973,8 +980,9 @@ const TIRED: &str = "the work it may take ran out";
 /// What came of a function.
 #[derive(Debug)]
 enum Said {
-    /// In so many runs, and why how many were left out.
-    Same(usize, BTreeMap<String, usize>),
+    /// In so many runs, so many of them only till the tree was stopped, and
+    /// why how many were left out.
+    Same(usize, usize, BTreeMap<String, usize>),
     Differs(String),
     Unseen(String),
 }
@@ -990,7 +998,7 @@ fn one<H: Host>(
     let Ok(l) = crate::lift::lift(g, k) else {
         return Said::Unseen("not converted".into());
     };
-    let (mut same, mut wrong, mut astray) = (0, None, 0);
+    let (mut same, mut parts, mut wrong, mut astray) = (0, 0, None, 0);
     let mut out: BTreeMap<String, usize> = BTreeMap::new();
     let mut side = |c: &Checker, m: &mut Mem, i: &Input| {
         m.loads = Some(vec![]);
@@ -1008,6 +1016,7 @@ fn one<H: Host>(
             let went = astray;
             match twice::<H>(c, m, &i, &l.tree, f, ram) {
                 Ok(()) => same += 1,
+                Err(Not::Part) => (same, parts) = (same + 1, parts + 1),
                 Err(Not::Wrong(w)) => wrong = Some(w),
                 Err(Not::Nowhere(w)) => {
                     astray += m.astray as usize;
@@ -1036,7 +1045,7 @@ fn one<H: Host>(
             Said::Unseen(format!("every run left out: {}", check::reasons(&out)))
         }
         (_, 0) => Said::Unseen("no run to compare".into()),
-        (_, n) => Said::Same(n, out),
+        (_, n) => Said::Same(n, parts, out),
     }
 }
 
@@ -1082,10 +1091,16 @@ pub fn main<H: Host>(all: &[&[(u32, F<H>)]]) -> Result<(), String> {
             AT.set(k);
             let _late = crash::Late::new(k);
             let said = match one::<H>((&g, &w), k, f, runs, mem, ram) {
-                Said::Same(n, out) if out.is_empty() => format!("same {n}"),
-                Said::Same(n, out) => {
+                Said::Same(n, parts, out) => {
+                    let mut said = format!("same {n}");
+                    if parts > 0 {
+                        said += &format!(", {parts} of them till the tree was stopped");
+                    }
                     let m: usize = out.values().sum();
-                    format!("same {n}, {m} left out: {}", check::reasons(&out))
+                    if m > 0 {
+                        said += &format!(", {m} left out: {}", check::reasons(&out));
+                    }
+                    said
                 }
                 Said::Differs(w) => format!("differs: {}", w.replace('\n', " ")),
                 Said::Unseen(w) => format!("unseen: {w}"),

@@ -45,6 +45,14 @@ pub fn found(g: &Game) -> BTreeMap<u32, Vec<u32>> {
 }
 
 fn jumps(g: &Game, f: &Fun) -> Vec<(u32, Vec<u32>)> {
+    let preds = f.preds();
+    let (up, _) = crate::tree::dominators(f.blocks.len(), &|b| f.blocks[b].term.succs());
+    let over = |a: usize, mut b: usize| {
+        while b != a && up[b] != b && up[b] != usize::MAX {
+            b = up[b];
+        }
+        b == a
+    };
     let one = |b: usize| {
         let Term::Leave(to, _, at) = f.blocks[b].term else {
             return None;
@@ -56,8 +64,13 @@ fn jumps(g: &Game, f: &Fun) -> Vec<(u32, Vec<u32>)> {
             Op::Bin(Bin::Shl, i, n) if f.konst(n) == Some(2) => Some(i),
             _ => None,
         })?;
-        let n = (f.live_blocks()).find_map(|b| match f.blocks[b].term {
-            Term::Br(c, ..) => limit(f, c, index),
+        let n = (f.live_blocks()).find_map(|d| match f.blocks[d].term {
+            Term::Br(c, yes, no) => {
+                let (n, on) = limit(f, c, index)?;
+                let way = if on { yes } else { no };
+                // No way to the jump but by the check.
+                (yes != no && preds[way] == [d] && over(way, b)).then_some(n)
+            }
             _ => None,
         })?;
         let to = |i: u32| Some(key(g.word(base + 4 * i).filter(|t| t >> 25 == 4)?, true));
@@ -66,8 +79,9 @@ fn jumps(g: &Game, f: &Fun) -> Vec<(u32, Vec<u32>)> {
     f.live_blocks().filter_map(one).collect()
 }
 
-/// How many numbers from 0 on `c` leaves the word that `index` is loaded from.
-fn limit(f: &Fun, c: V, index: V) -> Option<u32> {
+/// How many numbers from 0 on are left of the word that `index` is loaded
+/// from where `c` is so, or where it isn't.
+fn limit(f: &Fun, c: V, index: V) -> Option<(u32, bool)> {
     let Op::Load(W::W, at) = f.ops[index] else {
         return None;
     };
@@ -75,13 +89,16 @@ fn limit(f: &Fun, c: V, index: V) -> Option<u32> {
         Op::Load(W::W, a) => a == at || f.konst(a).is_some() && f.konst(a) == f.konst(at),
         _ => false,
     };
-    let n = match f.ops[c] {
-        Op::Rel(Rel::Ult, x, k) if same(x) => f.konst(k)?,
-        Op::Rel(Rel::Ule, x, k) if same(x) => f.konst(k)?.checked_add(1)?,
-        Op::Rel(Rel::Ult, k, x) if same(x) => f.konst(k)?.checked_add(1)?,
-        Op::Rel(Rel::Ule, k, x) if same(x) => f.konst(k)?,
-        Op::LNot(c) => return limit(f, c, index),
+    let (n, on) = match f.ops[c] {
+        Op::Rel(Rel::Ult, x, k) if same(x) => (f.konst(k)?, true),
+        Op::Rel(Rel::Ule, x, k) if same(x) => (f.konst(k)?.checked_add(1)?, true),
+        Op::Rel(Rel::Ult, k, x) if same(x) => (f.konst(k)?.checked_add(1)?, false),
+        Op::Rel(Rel::Ule, k, x) if same(x) => (f.konst(k)?, false),
+        Op::LNot(c) => {
+            let (n, on) = limit(f, c, index)?;
+            return Some((n, !on));
+        }
         _ => return None,
     };
-    (2..=0x400).contains(&n).then_some(n)
+    (2..=0x400).contains(&n).then_some((n, on))
 }
