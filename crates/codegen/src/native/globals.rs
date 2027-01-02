@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! RAM globals as typed fields (unit
 //! `native/ram-globals`): byte RAM carved into the globals the program's
 //! constant-address accesses find.

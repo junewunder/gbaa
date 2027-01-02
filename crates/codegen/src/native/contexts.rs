@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! One [`Code`] per context (the cartridge's code, each overlay's and RAM
 //! copy's): the functions discovery missed, their frames, shapes and block
 //! edges, and what the contexts take from and give to each other.

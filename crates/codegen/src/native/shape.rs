@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! Function shapes from the summaries (unit
 //! `native/lift-params`): which of r0-r3 each lifted function takes
 //! as parameters and gives back as results, or that it keeps stage A's

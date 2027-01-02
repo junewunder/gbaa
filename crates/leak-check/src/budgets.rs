@@ -5,6 +5,10 @@
 //! doc has a maximum size in bytes, not lines: a line budget was met by
 //! packing a unit's results into one 4,800-character line. Over it, the
 //! check names the doc and says where results belong instead.
+//!
+//! The same file limits condemned code, by lines: what is being replaced
+//! may only shrink until its issue deletes it. It fails over its limit,
+//! and also well under it ([`SLACK`]), so the limit follows it down.
 
 use serde::Deserialize;
 use std::path::Path;
@@ -14,6 +18,8 @@ use std::path::Path;
 #[serde(deny_unknown_fields)]
 pub struct Budgets {
     pub doc: Vec<Budget>,
+    #[serde(default)]
+    pub condemned: Vec<Condemned>,
 }
 
 /// One doc's budget: its path from the repo root and its most bytes.
@@ -23,6 +29,25 @@ pub struct Budget {
     pub path: String,
     pub max_bytes: usize,
 }
+
+/// Code that is being replaced: its folders and files from the repo root,
+/// counted together, their most lines, where new code goes instead, and
+/// the issue that deletes it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Condemned {
+    pub paths: Vec<String>,
+    pub max_lines: usize,
+    pub instead: String,
+    pub deleted_by: String,
+}
+
+/// The lines a condemned entry's limit leaves for bug fixes when it is set.
+pub const ROOM: usize = 200;
+
+/// How far under its limit condemned code may be before the limit must
+/// come down: a small deletion needn't touch `docs/budgets.toml`.
+pub const SLACK: usize = 2 * ROOM;
 
 /// Parse a budgets file.
 pub fn parse(text: &str) -> Result<Budgets, String> {
@@ -54,7 +79,51 @@ pub fn check(root: &Path, budgets: &Budgets) -> Vec<String> {
             )),
         }
     }
+    problems.extend(budgets.condemned.iter().filter_map(|c| condemned(root, c)));
     problems
+}
+
+/// The problem with one condemned entry, if it has one.
+fn condemned(root: &Path, c: &Condemned) -> Option<String> {
+    let mut lines = 0;
+    for p in &c.paths {
+        match count_lines(&root.join(p)) {
+            Ok(n) => lines += n,
+            Err(e) => {
+                return Some(format!(
+                    "{p}: {e} (docs/budgets.toml lists it as condemned: if it is deleted, drop it there)"
+                ));
+            }
+        }
+    }
+    let (name, max) = (c.paths.join(" + "), c.max_lines);
+    if lines > max {
+        Some(format!(
+            "{name}: {lines} lines, limit {max}: this code is condemned ({} deletes it) and may not grow: put it in {}, or fix the bug in fewer lines",
+            c.deleted_by, c.instead
+        ))
+    } else if lines + SLACK < max {
+        Some(format!(
+            "{name}: {lines} lines, limit {max}: it shrank, so lower its max_lines in docs/budgets.toml to {}",
+            lines + ROOM
+        ))
+    } else {
+        None
+    }
+}
+
+/// The lines of the file at `path`, or of every file under it.
+fn count_lines(path: &Path) -> std::io::Result<usize> {
+    if !path.is_dir() {
+        return Ok(String::from_utf8_lossy(&std::fs::read(path)?)
+            .lines()
+            .count());
+    }
+    let mut lines = 0;
+    for entry in std::fs::read_dir(path)? {
+        lines += count_lines(&entry?.path())?;
+    }
+    Ok(lines)
 }
 
 #[cfg(test)]
@@ -100,6 +169,41 @@ mod tests {
         let p = check(&d, &b);
         assert_eq!(p.len(), 1);
         assert!(p[0].starts_with("docs/gone.md: "), "{p:?}");
+    }
+
+    #[test]
+    fn condemned_code_may_neither_grow_nor_leave_its_limit_behind() {
+        let d = dir(&[
+            ("src/old.rs", "1\n2\n"),
+            ("src/old/a.rs", "3\n"),
+            ("src/old/deep/b.rs", "4\n5\n"),
+        ]);
+        let problems = |path: &str, max: usize| {
+            let b = parse(&format!(
+                "doc = []\n[[condemned]]\npaths = [\"src/old.rs\", \"{path}\"]\n\
+                 max_lines = {max}\ninstead = \"the new one\"\ndeleted_by = \"#7\"\n"
+            ))
+            .unwrap();
+            check(&d, &b)
+        };
+        assert_eq!(
+            problems("src/old", 4),
+            vec![
+                "src/old.rs + src/old: 5 lines, limit 4: this code is condemned (#7 deletes it) and may not grow: put it in the new one, or fix the bug in fewer lines"
+            ]
+        );
+        assert!(problems("src/old", 5).is_empty());
+        assert!(problems("src/old", 5 + SLACK).is_empty());
+        assert_eq!(
+            problems("src/old", 6 + SLACK),
+            vec![
+                "src/old.rs + src/old: 5 lines, limit 406: it shrank, so lower its max_lines in docs/budgets.toml to 205"
+            ]
+        );
+        let gone = problems("src/gone", 5);
+        assert_eq!(gone.len(), 1);
+        assert!(gone[0].starts_with("src/gone: "), "{gone:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

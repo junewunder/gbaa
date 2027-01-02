@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! Counted and bounded loops as `for`: which loops of the plan are one, and
 //! the pointers and counters stepped in them.
 

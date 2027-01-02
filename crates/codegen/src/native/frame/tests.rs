@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! The escape analysis on hand-built IR: one case per [`Kind`] and a slot
 //! that doesn't escape.
 

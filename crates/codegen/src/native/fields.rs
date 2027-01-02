@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! Accesses as named fields, from the source map's types (unit
 //! `native/lift-typed-access`): a load or store through a pointer the
 //! value sets can't place prints `g.get(Ref::<t::Kirby>::new(r4).hp())`,
