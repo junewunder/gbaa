@@ -37,7 +37,7 @@
 //!   r4-r11; one in four runs calls the real ones.
 
 use crate::arm::{DONE, Handed, OUT, PASSED, Status};
-use crate::inputs::{Gave, Input, Maker, Rng, slot};
+use crate::inputs::{Gave, Input, Maker, Rng, Use, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
 use crate::value::{At, Cpu, Fun, Op, Term, To, V, W, Wait};
@@ -477,6 +477,15 @@ impl<'a> Checker<'a> {
             let t = t.filter(|_| self.trusts(trust));
             t.is_none_or(|t| self.make.of_type(&mut Rng(0), t, x) == x)
         };
+        let m = &self.make;
+        let role = match l {
+            Leaf::Param(n) => m.roles.params.get(&n).copied(),
+            Leaf::Gave(_, to) => m.roles.result(to),
+            Leaf::Mem(a, ..) => m.seen.roles.get(&a).map(|r| r.1),
+        };
+        if role.is_some_and(|r| r.of == Use::Status && !r.fits(x)) {
+            return false;
+        }
         match l {
             Leaf::Param(n) => {
                 let k = self.f.key;

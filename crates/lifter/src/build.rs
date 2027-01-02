@@ -945,10 +945,47 @@ pub fn build(w: &Game, key: u32, by_hand: bool, seen: &Seen) -> Result<Fun, Stri
             }
         }
     }
-    f.frame = match down.into_iter().collect::<Vec<_>>()[..] {
+    f.frame = match down.iter().copied().collect::<Vec<_>>()[..] {
         [] => Some(0),
         [Some(o)] if o <= 0 => Some(-o as u32),
-        _ => None,
+        _ => most(w, &f, &seen),
     };
     Ok(f)
+}
+
+/// The most stack it can have at a call, where an array on it is as long as
+/// some number says: `all`, the stack pointers there, are each so far below
+/// one that is known. `None`: nobody knows, or it is more than such an array
+/// could be.
+fn most(w: &Game, f: &Fun, all: &BTreeSet<V>) -> Option<u32> {
+    let mut f = f.clone();
+    f.clean();
+    let f = &f;
+    let live = f.live();
+    let maybe = crate::simp::maybe_bits(f, &|f, v| w.narrow(f, v));
+    // Of what nothing uses no bits are known.
+    let up_to = |v: V| live[v].then_some(maybe[v] as i64);
+    let deep = |v: V| {
+        let (mut v, mut deep) = (f.now(v), 0i64);
+        for _ in 0..8 {
+            if let Some(o) = crate::frame::sp_of(f, v, 0) {
+                return Some(deep - o as i64);
+            }
+            let Op::Bin(Bin::Add, a, b) = f.ops[v] else {
+                return None;
+            };
+            // The code's `a - x` is `a + !x + 1`.
+            deep += match f.ops[b] {
+                Op::Const(c) => -(c as i32 as i64),
+                Op::Not(x) => up_to(x)? + 1,
+                _ => return None,
+            };
+            v = a;
+        }
+        None
+    };
+    let phi = |v: &&V| !matches!(f.ops[**v], Op::Phi(_));
+    let all: Option<Vec<i64>> = all.iter().filter(phi).map(|&v| deep(v)).collect();
+    let most = all?.into_iter().max()?;
+    (0..0x1000).contains(&most).then_some(most as u32)
 }

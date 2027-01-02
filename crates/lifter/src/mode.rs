@@ -10,17 +10,13 @@
 //! says how much of such a stack there is, and who is called in that mode
 //! goes on from it.
 
+pub use crate::arm::START;
 use crate::game::Game;
 use analysis::ir::{self, BinOp, Exit};
 use armv4t::interp::{Bank, mode};
 use armv4t::sem::{PsrMask, Reg};
 use codegen::func::{ExitInfo, GBlock, Plan, exits, fold};
 use std::collections::{BTreeMap, BTreeSet};
-
-/// The mode a program is started in. What code that never returns came in no
-/// return says: it is this, as is that of a function which only holds
-/// interrupts back for a while.
-pub const START: u32 = mode::SYS;
 
 /// The mode that isn't known yet: as it came.
 const CAME: u32 = !0;
@@ -33,6 +29,9 @@ pub struct Modes {
     /// Whether it gives itself a stack in that, so that no r13 is its
     /// caller's: then it is no function that returns.
     pub own: bool,
+    /// Whether it puts back a status that it was given or loaded: nobody says
+    /// that this has the mode it is in.
+    pub given: bool,
     /// The one each block starts in, by its key, and what is known there.
     of: BTreeMap<u32, (u32, Regs)>,
 }
@@ -157,12 +156,13 @@ fn control(i: &ir::Inst) -> Option<ir::ValueId> {
     }
 }
 
-/// The mode a block goes on in at its end.
-fn goes(h: &Here) -> Result<u32, String> {
+/// The mode a block goes on in at its end, and whether that is only taken to
+/// be so ([`Modes::given`]).
+fn goes(h: &Here) -> Result<(u32, bool), String> {
     let (b, m) = (h.b, h.m);
     // `msr` ends a block.
     let Some((v, guard)) = b.insts.iter().find_map(|i| Some((control(i)?, i.guard))) else {
-        return Ok(m);
+        return Ok((m, false));
     };
     if guard.is_some() {
         return Err("changes the CPU's mode on a condition".into());
@@ -171,13 +171,14 @@ fn goes(h: &Here) -> Result<u32, String> {
     let to = match x.all(0x1f) {
         _ if x.came & 0x1f == 0x1f => m,
         Some(to) => to,
+        None if matches!(m, CAME | START) => return Ok((m, true)),
         None => return Err("goes into a CPU mode that isn't a constant".into()),
     };
     if x.zero & 0x20 == 0 {
         return Err("writes the CPU's status with what may be Thumb's bit".into());
     }
     match to {
-        CAME | mode::IRQ | mode::SVC | mode::ABT | mode::UND | mode::SYS => Ok(to),
+        CAME | mode::IRQ | mode::SVC | mode::ABT | mode::UND | mode::SYS => Ok((to, false)),
         mode::USR => Err("goes into user mode, which nothing it writes leaves again".into()),
         mode::FIQ => Err("goes into the mode of fast interrupts, with r8 to r12 of its own".into()),
         _ => Err("goes into a CPU mode that there isn't".into()),
@@ -227,8 +228,9 @@ fn ways(w: &Game, k: u32, gb: &GBlock) -> Vec<Way> {
 /// there, if the function came in `came`.
 type Walked = BTreeMap<u32, BTreeMap<u32, Regs>>;
 
-/// That, and the modes it leaves in.
-fn walk(w: &Game, k: u32, came: u32) -> Result<(Walked, BTreeSet<u32>), String> {
+/// That, the modes it leaves in, and [`Modes::given`].
+fn walk(w: &Game, k: u32, came: u32) -> Result<(Walked, BTreeSet<u32>, bool), String> {
+    let mut given = false;
     let blocks = &w.blocks[&k].blocks;
     let mut of = Walked::new();
     let mut left = BTreeSet::new();
@@ -247,7 +249,8 @@ fn walk(w: &Game, k: u32, came: u32) -> Result<(Walked, BTreeSet<u32>), String> 
             m,
             regs: &now,
         };
-        let last = goes(&h)?;
+        let (last, taken) = goes(&h)?;
+        given |= taken;
         let msr = (gb.block.insts.iter()).position(|i| control(i).is_some());
         for way in ways(w, k, gb) {
             // A branch on a condition may be before it.
@@ -263,7 +266,7 @@ fn walk(w: &Game, k: u32, came: u32) -> Result<(Walked, BTreeSet<u32>), String> 
             work.extend(way.to.into_iter().map(|t| (t, m, regs)));
         }
     }
-    Ok((of, left))
+    Ok((of, left, given))
 }
 
 /// The modes of `k`, if it has to do with them; or what of it nothing here
@@ -285,7 +288,7 @@ pub fn of(w: &Game, k: u32) -> Result<Option<Modes>, String> {
         return Ok(None);
     }
     // First without knowing what it came in: it returns in the same.
-    let (at, left) = walk(w, k, CAME)?;
+    let (at, left, _) = walk(w, k, CAME)?;
     let has = |b: &u32, m: u32| at.get(b).is_some_and(|all| all.contains_key(&m));
     let sets = |gb: &GBlock| {
         let b = &gb.block;
@@ -296,14 +299,23 @@ pub fn of(w: &Game, k: u32) -> Result<Option<Modes>, String> {
         b.insts.iter().any(sp)
     };
     let own = |m: u32| blocks.iter().any(|(b, gb)| has(b, m) && sets(gb));
-    let own = own(CAME) || own(START);
+    let status = |gb: &GBlock| {
+        let has = |i: &ir::Inst| matches!(i.op, ir::Op::GetSpsr | ir::Op::SetSpsr { .. });
+        gb.block.insts.iter().any(has)
+    };
+    // Somebody was interrupted, and no game here has a handler of its own for
+    // anything but interrupts.
+    let asked = blocks.iter().any(|(b, gb)| has(b, CAME) && status(gb));
+    // A handler may give who it calls a stack of its own, too.
+    let own = own(CAME) || !asked && own(START);
     let came = match left.iter().filter(|m| **m != CAME).collect::<Vec<_>>()[..] {
         _ if own => START,
+        [] if asked => mode::IRQ,
         [] => START,
         [&one] => one,
         _ => return Err("leaves in more than one CPU mode".into()),
     };
-    let (at, left) = walk(w, k, came)?;
+    let (at, left, given) = walk(w, k, came)?;
     if !own && left.iter().any(|&m| m != came) {
         return Err("leaves in another CPU mode than it came in".into());
     }
@@ -312,15 +324,16 @@ pub fn of(w: &Game, k: u32) -> Result<Option<Modes>, String> {
         _ => Err("comes to one place in two CPU modes".to_string()),
     };
     let of: BTreeMap<u32, (u32, Regs)> = at.into_iter().map(one).collect::<Result<_, _>>()?;
-    let status = |gb: &GBlock| {
-        let has = |i: &ir::Inst| matches!(i.op, ir::Op::GetSpsr | ir::Op::SetSpsr { .. });
-        gb.block.insts.iter().any(has)
-    };
     let none = |(b, (m, _)): (&u32, &(u32, Regs))| bank(*m) == Bank::User && status(&blocks[b]);
     if of.iter().any(none) {
         return Err("asks for the status of who was interrupted, where nobody was".into());
     }
-    Ok(Some(Modes { came, own, of }))
+    Ok(Some(Modes {
+        came,
+        own,
+        given,
+        of,
+    }))
 }
 
 impl Modes {
@@ -345,6 +358,6 @@ impl Modes {
             m: *m,
             regs,
         };
-        (goes(&h).unwrap_or(*m), h.bits(v).all(0xdf))
+        (goes(&h).map_or(*m, |to| to.0), h.bits(v).all(0xdf))
     }
 }

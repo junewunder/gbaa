@@ -3080,8 +3080,11 @@ fn a_handler_that_calls_in_another_mode_is_converted() {
 #[test]
 fn what_else_is_done_with_the_mode_is_refused() {
     let all: [(&[u32], &str); 9] = [
-        // msr cpsr_c, r0
-        (&[0xe121_f000], "a CPU mode that isn't a constant"),
+        // mov r1, #0x12; msr cpsr_c, r1; msr cpsr_c, r0
+        (
+            &[0xe3a0_1012, 0xe121_f001, 0xe121_f000],
+            "a CPU mode that isn't a constant",
+        ),
         // mov r0, #0x11; msr cpsr_c, r0; or #0x10
         (&[0xe3a0_0011, 0xe121_f000], "fast interrupts"),
         (&[0xe3a0_0010, 0xe121_f000], "user mode"),
@@ -3102,8 +3105,8 @@ fn what_else_is_done_with_the_mode_is_refused() {
             ],
             "more than one CPU mode",
         ),
-        // mrs r0, spsr
-        (&[0xe14f_0000], "where nobody was"),
+        // mov r0, #0x1f; msr cpsr_c, r0; mrs r0, spsr
+        (&[0xe3a0_001f, 0xe121_f000, 0xe14f_0000], "where nobody was"),
         // movs pc, lr
         (&[0xe1b0_f00e], "returns from an exception"),
         // mov r0, #0x12; msr cpsr_c, r0; mrs r0, spsr; str r0, [r1]
@@ -3395,4 +3398,153 @@ fn a_half_at_an_odd_address_comes_turned() {
             assert!(checked(&g, &plain).wrong.is_some());
         }
     }
+}
+
+/// Who puts back the status it is given is taken to be given the mode it is
+/// in, which is told.
+#[test]
+fn a_status_it_is_given_is_put_back() {
+    // msr cpsr_c, r0; bx lr
+    let back = in_arm(&[0xe121_f000, 0xe12f_ff1e], &[]);
+    let (g, k) = cartridge(&[main(), back]);
+    let k = (k[1] & !1) + 4;
+    only_if(
+        &g,
+        k,
+        "what it is given to put back in the CPU's status has the mode it is in",
+    );
+    let mut f = values(&g, k);
+    agrees(&g, &f);
+    assert_eq!(cpus(&f).collect::<Vec<_>>(), [Cpu::SetCpsr]);
+    lose(&mut f, 0);
+    assert!(checked(&g, &f).wrong.is_some());
+}
+
+/// A word at the bottom of the frame is passed to a call through a pointer
+/// also from before a branch, and a register put by there to make room isn't,
+/// if nothing set it.
+#[test]
+fn a_word_for_a_call_after_a_branch_is_passed() {
+    // f(p): push {r4, lr}; sp -= 4; r4 = r0; r0 = 7; [sp] = r0; r3 = [r4];
+    // cmp r3, #0; beq e; r0 = 1; bl (bx r3); e: sp += 4; pop {r4}; pop {r0};
+    // bx r0
+    let mut f = code(&[0xb510, 0xb081, 0x1c04, 0x2007, 0x9000, 0x6823, 0x2b00]);
+    f.extend([H(0xd002), H(0x2001), Bl(2)]);
+    f.extend(code(&[0xb001, 0xbc10, 0xbc01, 0x4700]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4718])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    assert_eq!(by_pointer(&f).map(|c| c.1).collect::<Vec<_>>(), [5]);
+    // push {r3, r4, r5, lr}; r4 = r0; r3 = [r0]; r0 = 1; bl (bx r3);
+    // [r4, #4] = r0; sp += 4; pop {r4, r5}; pop {r0}; bx r0
+    let mut f = code(&[0xb538, 0x1c04, 0x6803, 0x2001]);
+    f.push(Bl(2));
+    f.extend(code(&[0x6060, 0xb001, 0xbc30, 0xbc01, 0x4700]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4718])]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    assert!(by_pointer(&f).all(|c| c.1 <= 4));
+}
+
+/// Another handler gives who it calls a stack of its own in that mode, which
+/// doesn't make it a start; and that it asks who was interrupted shows what
+/// mode it came in.
+#[test]
+fn a_handler_with_a_stack_for_others_is_converted() {
+    let arm = [
+        0xe14f_0000, // mrs r0, spsr
+        0xe92d_4001, // push {r0, lr}
+        0xe10f_3000, // mrs r3, cpsr
+        0xe3c3_30df, // bic r3, r3, #0xdf
+        0xe383_301f, // orr r3, r3, #0x1f
+        0xe129_f003, // msr cpsr_fc, r3
+        0xe1a0_000d, // mov r0, sp
+        0xe3a0_1403, // mov r1, #0x03000000
+        0xe281_1c7b, // add r1, r1, #0x7b00
+        0xe1a0_d001, // mov sp, r1
+        0xe92d_4001, // push {r0, lr}
+        0xe59f_1028, // ldr r1, =f
+        0xe1a0_e00f, // mov lr, pc
+        0xe12f_ff11, // bx r1
+        0xe8bd_4001, // pop {r0, lr}
+        0xe1a0_d000, // mov sp, r0
+        0xe10f_3000, // mrs r3, cpsr
+        0xe3c3_30df, // bic r3, r3, #0xdf
+        0xe383_3092, // orr r3, r3, #0x92
+        0xe129_f003, // msr cpsr_fc, r3
+        0xe8bd_4001, // pop {r0, lr}
+        0xe169_f000, // msr spsr_fc, r0
+        0xe12f_ff1e, // bx lr
+    ];
+    // f(): [0x03000000] = 5
+    let f = code(&[0x2303, 0x061b, 0x2005, 0x6018, 0x4770]);
+    let (g, k) = cartridge(&[main(), in_arm(&arm, &[Word(2)]), f]);
+    let k = (k[1] & !1) + 4;
+    let f = values(&g, k);
+    agrees(&g, &f);
+    fine(&g, k);
+    for n in 0..cpus(&f).filter(|c| !c.asks()).count() {
+        let mut f = f.clone();
+        lose(&mut f, n);
+        assert!(checked(&g, &f).wrong.is_some(), "{n}");
+    }
+    // mrs r0, spsr; and r0, r0, #0x1f; bx lr
+    let asks = in_arm(&[0xe14f_0000, 0xe200_001f, 0xe12f_ff1e], &[]);
+    let (g, k) = cartridge(&[main(), asks]);
+    fine(&g, (k[1] & !1) + 4);
+}
+
+/// A register that is set bit by bit, and read nowhere before all of it is, is
+/// no argument, though one set of it is on one way only: whoever calls it has
+/// nothing to say of it.
+#[test]
+fn what_is_set_bit_by_bit_is_no_argument() {
+    // g(p, a, b): push {r4, lr}; r4 >>= 16; r4 <<= 16; cmp r1, #0; beq e;
+    // r4 |= 1, by r3; e: r4 <<= 16; r4 >>= 16; r2 <<= 16; r4 |= r2; [r0] = r4;
+    // pop {r4}; pop {r1}; bx r1
+    let g = code(&[
+        0xb510, 0x0c24, 0x0424, 0x2301, 0x2900, 0xd000, 0x431c, 0x0424, 0x0c24, 0x0412, 0x4314,
+        0x6004, 0xbc10, 0xbc02, 0x4708,
+    ]);
+    // f: push {lr}; bl g; pop {r1}; bx r1
+    let f = vec![H(0xb500), Bl(2), H(0xbc02), H(0x4708)];
+    let (g, k) = cartridge(&[main(), f, g]);
+    for &k in &k[1..] {
+        assert!(g.sigs[&k].takes(At::Reg(4)).is_none());
+        let f = values(&g, k);
+        assert!(
+            !f.ops
+                .iter()
+                .zip(f.live())
+                .any(|(o, l)| l && matches!(o, Op::Entry(4)))
+        );
+        agrees(&g, &f);
+        let s = said(&g, k);
+        assert!(matches!(s, Said::Agrees(_) | Said::AgreesIf(_)), "{s:?}");
+    }
+}
+
+/// An array on the stack that is as long as an argument says: who is called
+/// has its own below the longest it can be.
+#[test]
+fn an_array_as_long_as_an_argument_says_is_converted() {
+    // f(n): push {r4, r5, lr}; r5 = sp; r0 = ((u8) n + 4) / 4 * 4;
+    // sp -= r0, by r1; r4 = sp; strb r0, [r4]; bl g; ldrb r0, [r4]; sp = r5;
+    // pop {r4, r5}; pop {r1}; bx r1
+    let mut f = code(&[
+        0xb530, 0x466d, 0x0600, 0x0e00, 0x3004, 0x0880, 0x0080, 0x4669, 0x1a09, 0x468d, 0x466c,
+        0x7020,
+    ]);
+    f.push(Bl(2));
+    f.extend(code(&[0x7820, 0x46ad, 0xbc30, 0xbc02, 0x4708]));
+    // g: push {lr}; sp -= 4; r0 = sp; bl h; sp += 4; pop {r1}; bx r1
+    let mut g = code(&[0xb500, 0xb081, 0x4668]);
+    g.extend([Bl(3), H(0xb001), H(0xbc02), H(0x4708)]);
+    // h(p): [p] = p; bx lr
+    let (g, k) = cartridge(&[main(), f, g, code(&[0x6000, 0x4770])]);
+    let f = values(&g, k[1]);
+    assert_eq!(f.frame, Some(12 + 0x1fc));
+    agrees(&g, &f);
+    let s = said(&g, k[1]);
+    assert!(matches!(s, Said::Agrees(_) | Said::AgreesIf(_)), "{s:?}");
 }
