@@ -1,6 +1,6 @@
 # agb/native-serial for 600 frames with no input: the serial registers'
 # program of the native lifter's check (native/hw-serial-registers; `just
-# lift-check`), its lift (gbaa-lift) against the play build at --timing
+# lift-check`), its lift against the play build at --timing
 # native by route-check --native. What it draws: agb/native-serial/SCENE.md.
 rom = "$GBAA_DATA/agb/native-serial.gba"
 

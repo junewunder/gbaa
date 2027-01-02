@@ -215,12 +215,6 @@ pub fn leak_check() -> RunCheck {
     }
 }
 
-/// `gbaa lift-metrics`: the lift's metrics against lift-check.toml's bars,
-/// nothing built, about 15 s. The lane sessions ran it 964 times by hand.
-pub fn lift_metrics() -> RunCheck {
-    check("lift-metrics", &["gbaa", "lift-metrics"], 10, 4)
-}
-
 /// Compare HEAD to its base, reusing matching lifts and clean summaries.
 pub fn pret_gate_check(gate: &PretGate) -> RunCheck {
     let mut command = vec!["gbaa", "pret-gate", "--need"];
@@ -307,9 +301,6 @@ fn playthroughs(rule: &Rule) -> Option<RunCheck> {
 pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
     let mut checks = crate_checks(&rule.crates);
     checks.push(leak_check());
-    if rule.crates.iter().any(|name| name == "codegen") {
-        checks.push(lift_metrics());
-    }
     if rule.routes.contains(&Game::Kirby) {
         checks.push(route_check(Game::Kirby));
     }
@@ -562,7 +553,6 @@ mod tests {
                 "clippy",
                 "tests",
                 "leak-check",
-                "lift-metrics",
                 "kirby-nightmare route",
                 "pret-gate",
                 "compare-lift",
@@ -570,16 +560,16 @@ mod tests {
             ]
         );
         assert_eq!(
-            checks[6].command,
+            checks[5].command,
             ["gbaa", "pret-gate", "--need", "fall", "--kind", "sp_arith"]
         );
-        assert_eq!(checks[8].command, ["gbaa", "native-route", "emerald", "7"]);
-        assert_eq!(checks[8].memory_needed, Some(10 * GIB));
-        assert_eq!(checks[8].slots, ["heavy"]);
+        assert_eq!(checks[7].command, ["gbaa", "native-route", "emerald", "7"]);
+        assert_eq!(checks[7].memory_needed, Some(10 * GIB));
+        assert_eq!(checks[7].slots, ["heavy"]);
     }
 
     #[test]
-    fn a_tool_outside_codegen_runs_no_lift_metrics_and_no_route() {
+    fn a_tool_outside_codegen_runs_no_route() {
         let tool = Rule {
             crates: vec![String::from("pret-score")],
             pret_gate: Some(PretGate {

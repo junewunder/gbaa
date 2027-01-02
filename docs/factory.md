@@ -161,7 +161,7 @@ without judgement calls, it belongs in git.
   child must die in its own scope, not take the desktop and every other agent
   down.
   The heavy tools enforce it: `gbaa-lift`, `gbaa-recompile`, `gbaa-holes`,
-  `gbaa-lift-check` and `route-check` exit 2 unless they run under a
+  `lift-check` and `route-check` exit 2 unless they run under a
   memory cap of their own (one shared with the session's shell doesn't
   count; `crates/analysis/src/cap.rs`); `GBAA_UNCAPPED=1` runs one anyway.
   A command killed for going over the cap says "killed: out of memory at

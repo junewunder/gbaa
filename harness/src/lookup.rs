@@ -1,7 +1,7 @@
 //! The lookups behind the session tools that the transcripts showed
 //! sessions doing by hand, each in many sessions: grep over a game's print,
-//! `grep -n` then `sed -n` ranges to find a Rust item, a program's section of
-//! lift-check.toml, and a name in a names map.
+//! `grep -n` then `sed -n` ranges to find a Rust item, and a name in a names
+//! map.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -352,35 +352,6 @@ pub fn rust_item(sources: &[(String, String)], name: &str, max_lines: usize) -> 
     }
 }
 
-/// The TOML tables named `table` and every table under it (`[table]`,
-/// `[table.bars]`, …), as they stand in `text`, each from its header to the
-/// next table's.
-pub fn toml_tables(text: &str, table: &str) -> Option<String> {
-    let header = |line: &str| -> Option<String> {
-        let trimmed = line.trim();
-        let inner = trimmed
-            .strip_prefix("[[")
-            .and_then(|rest| rest.strip_suffix("]]"))
-            .or_else(|| {
-                trimmed
-                    .strip_prefix('[')
-                    .and_then(|rest| rest.strip_suffix(']'))
-            })?;
-        Some(inner.trim().to_owned())
-    };
-    let mut out = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        if let Some(name) = header(line) {
-            inside = name == table || name.starts_with(&format!("{table}."));
-        }
-        if inside {
-            out.push(line);
-        }
-    }
-    (!out.is_empty()).then(|| out.join("\n"))
-}
-
 /// The lines of a names map that mention `query` (case ignored), each under
 /// the table it sits in, at most `max`.
 pub fn names(text: &str, query: &str, max: usize) -> String {
@@ -575,16 +546,6 @@ mod tests {
             rust_item(&one(text), "f", 100),
             "a.rs:1-3\nfn f<'a>(x: &'a str) -> &'a str {\n    x\n}"
         );
-    }
-
-    #[test]
-    fn toml_tables_takes_a_table_and_its_subtables_only() {
-        let text = "[program.a]\nx = 1\n[program.a.bars]\ny = 2\n[program.ab]\nz = 3\n";
-        assert_eq!(
-            toml_tables(text, "program.a").as_deref(),
-            Some("[program.a]\nx = 1\n[program.a.bars]\ny = 2")
-        );
-        assert_eq!(toml_tables(text, "program.c"), None);
     }
 
     #[test]

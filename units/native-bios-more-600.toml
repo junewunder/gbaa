@@ -1,6 +1,6 @@
 # agb/native-bios-more for 600 frames with no input: the second BIOS-calls
 # program of the native lifter's check (native/lift-bios-more; `just
-# lift-check`), its lift (gbaa-lift) against the play build at --timing
+# lift-check`), its lift against the play build at --timing
 # native by route-check --native. What it draws: agb/native-bios-more/SCENE.md.
 rom = "$GBAA_DATA/agb/native-bios-more.gba"
 

@@ -1,6 +1,6 @@
 # agb/native-ime-release for 601 frames with no input: the IME-release program
 # of the stage-A lifter's check (native/ime-release; `just lift-check`), its
-# lift (gbaa-lift) against the play build at --timing native by route-check
+# lift against the play build at --timing native by route-check
 # --native. What it draws: agb/native-ime-release/SCENE.md. Frame 601, not 600,
 # as for native-irq-hold: at frame 600 our exact interpreter has drawn one more
 # pixel than mGBA; at 601 and 610 the two agree.

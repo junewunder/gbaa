@@ -1,8 +1,8 @@
 # native-ime-release: what it draws
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-ime-release.gba`.
-The stage-A lifter's check runs it (`just lift-check`, the
-`native-ime-release` table of `crates/codegen/lift-check.toml`, on
+The lifter's check runs it (`just lift-check`, the
+`native-ime-release` table of `crates/lift-check/programs.toml`, on
 `units/native-ime-release-601.toml`); what it exercises is in
 `src/main.rs`'s header (unit `native/ime-release`).
 

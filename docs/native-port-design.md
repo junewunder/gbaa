@@ -276,7 +276,7 @@ is one function in, one out, in the same shape.
 - *Made by the lifter, named by an LLM.* Every repeat past a size and
   count bar prints once as a helper named by its shape (`h_<hash>`), with
   a call at every exact match and no LLM step (`readable/lift-helper-auto`;
-  the bar is lift-check.toml's `[generated_helpers]`: ops, sites and
+  the bar is generated-helpers.toml's `[generated_helpers]`: ops, sites and
   functions, a load's rotate not counted; conditions excluded, as their
   compares print plainer). A region nested in one taken isn't made too.
   An LLM's `[[helper]]` entry then names one and may give it a body

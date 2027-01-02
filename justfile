@@ -4,7 +4,7 @@ lock := "env CARGO_BUILD_JOBS=6 " + justfile_directory() + "/scripts/build-lock"
 # rustup installs nothing by itself for a recipe (scripts/build-lock says why): a missing toolchain or target is an error that says so.
 export RUSTUP_AUTO_INSTALL := env("RUSTUP_AUTO_INSTALL", "0")
 
-# A memory cap for a heavy tool: `{{cap}} MemoryMax=8G <cmd>` runs it in a systemd scope of its own with that cap and no swap. gbaa-lift, gbaa-recompile, gbaa-holes, gbaa-lift-check and route-check (but its --args and --missing) refuse to run without one (crates/analysis/src/cap.rs; GBAA_UNCAPPED=1 skips that). Inside a job the factory starts (FACTORY_CAPPED_IN is set) it makes no scope, so the tool stays in the job's, under its cap and in its peak (a `systemd-run --scope` would leave it); off Linux there is no systemd. Either way `env MemoryMax=…` just runs the command.
+# A memory cap for a heavy tool: `{{cap}} MemoryMax=8G <cmd>` runs it in a systemd scope of its own with that cap and no swap. gbaa-lift, gbaa-recompile, gbaa-holes, lift-check and route-check (but its --args and --missing) refuse to run without one (crates/analysis/src/cap.rs; GBAA_UNCAPPED=1 skips that). Inside a job the factory starts (FACTORY_CAPPED_IN is set) it makes no scope, so the tool stays in the job's, under its cap and in its peak (a `systemd-run --scope` would leave it); off Linux there is no systemd. Either way `env MemoryMax=…` just runs the command.
 cap := if env("FACTORY_CAPPED_IN", "") != "" { "env" } else if os() != "linux" { "env" } else { "systemd-run --user --scope -q -p MemorySwapMax=0 -p" }
 
 # Lists the recipes.
@@ -1071,17 +1071,11 @@ first-stop out *args:
     {{lock}} cargo build -q --release -p codegen --bin gbaa-first-stop
     target/release/gbaa-first-stop {{quote(out)}} {{args}}
 
-# The lifter's check (gbaa-lift-check's doc) over crates/codegen/lift-check.toml: bars, the native check, planted controls, packed and dense layouts. ARGS: --only NAME. Heavy: many generated crates; about half an hour.
+# The test programs (crates/lift-check/programs.toml) lifted, built and played against their play builds, each with a planted fault that must be caught (lift-check's doc). ARGS: --only NAME, --jobs N. Heavy: up to three crates a program.
 lift-check *args:
-    {{lock}} cargo build -q --release -p route-check
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-lift --bin gbaa-lift-check
-    {{cap}} MemoryMax=8G target/release/gbaa-lift-check crates/codegen/lift-check.toml --data {{quote(gbaa_data)}} {{args}}
-
-# The lift's metrics against their bars, nothing built (gbaa-lift-check --metrics-only). ARGS: --only NAME, --metric REGEX, --lower-bars. About 15 s.
-[positional-arguments]
-lift-metrics *args:
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-lift --bin gbaa-lift-check
-    {{cap}} MemoryMax=4G target/release/gbaa-lift-check crates/codegen/lift-check.toml --data {{quote(gbaa_data)}} --metrics-only "$@"
+    {{lock}} cargo build -q --release -p lifter -p route-check -p lift-check
+    {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
+    {{cap}} MemoryMax=8G target/release/lift-check --data {{quote(gbaa_data)}} {{args}}
 
 # The lifts in out/lift-<name> scored against pret (pret-score's doc; crates/pret-score/games.toml). Lift them first, or use `just pret-score-ci`. About 15 s.
 [positional-arguments]

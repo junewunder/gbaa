@@ -1,7 +1,7 @@
 //! gbaa's own commands, which the factory's checks and jobs run and june
 //! can run by hand: `gbaa check`, `gbaa lift`, `gbaa native-route`,
-//! `gbaa compare-lift`, `gbaa replay`, `gbaa pret-gate`, `gbaa pret-score`,
-//! `gbaa pret-score-ci` and `gbaa lift-metrics`. Each but `compare-lift` and
+//! `gbaa compare-lift`, `gbaa replay`, `gbaa pret-gate`, `gbaa pret-score`
+//! and `gbaa pret-score-ci`. Each but `compare-lift` and
 //! `replay`, which have no recipe, does what the justfile recipe of the same name does,
 //! without just. They keep what the recipes guaranteed: every compile takes the machine's build lock (`scripts/build-lock`, at
 //! CARGO_BUILD_JOBS=6), and a heavy tool runs under a memory cap of its own
@@ -154,29 +154,6 @@ fn described(command: &Command) -> String {
 
 fn os(text: &str) -> OsString {
     OsString::from(text)
-}
-
-/// `gbaa lift-metrics [ARGS]`: the lift's metrics against their bars,
-/// nothing built (gbaa-lift-check --metrics-only), about 15 s.
-pub fn lift_metrics(repo: &Repo, args: &[OsString]) -> Done {
-    run(&mut repo.cargo(&[
-        "build",
-        "-q",
-        "--release",
-        "-p",
-        "codegen",
-        "--bin",
-        "gbaa-lift",
-        "--bin",
-        "gbaa-lift-check",
-    ]))?;
-    run(repo
-        .capped("4G", repo.bin("gbaa-lift-check"))
-        .arg("crates/codegen/lift-check.toml")
-        .arg("--data")
-        .arg(&repo.data)
-        .arg("--metrics-only")
-        .args(args))
 }
 
 /// `gbaa pret-score [ARGS]`: the lifts in out/lift-<name> scored against

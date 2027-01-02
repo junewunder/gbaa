@@ -1,0 +1,13 @@
+[package]
+name = "lift-check"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# `just lift-check`: the test programs, lifted and played (src/main.rs).
+
+[dependencies]
+analysis = { path = "../analysis" }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "1"

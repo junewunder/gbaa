@@ -27,9 +27,7 @@ What readable/register-split learned (quack, 2026-11-29).
   print each row in `leftovers::score` behind an env var for the session (don't commit it) and `join`
   the two runs' rows; then diff the two lifts' text of a function.
 - **Fast loop: the C programs.** `GBAA_UNCAPPED=1 target/release/gbaa-lift $GBAA_DATA/c/c-chain-agbcc.gba
-  /tmp/x --name c-chain-agbcc` takes seconds and has DWARF names (`names/c-*.toml`); add `--bars
-  crates/codegen/lift-check.toml` to see bar moves. `just lift-metrics [--lower-bars]` checks all bars
-  (15 s) after a merge.
+  /tmp/x --name c-chain-agbcc` takes seconds and has DWARF names (`names/c-*.toml`).
 - **agbcc's DWARF ranges are a variable's whole scope**: a register's temporaries (call results in r0,
   table pointers in a reused register) sit inside the variable's range, so "the access is in the range"
   names them wrongly. Evidence that worked: only one web of the register fits the variable; not a call's

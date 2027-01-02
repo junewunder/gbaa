@@ -114,8 +114,7 @@ casts = "pret casts here too"
 ## Checks
 
 The gate runs fmt, clippy and tests for the unit's crates, `leak-check`
-(no private string in a tracked file or commit message), `gbaa
-lift-metrics` when codegen changes, Kirby's route (`gbaa native-route
+(no private string in a tracked file or commit message), Kirby's route (`gbaa native-route
 kirby-nightmare`; a card that asks for `metroid` is refused, as its lift doesn't run yet), `gbaa pret-gate`, the playthrough cases (`gbaa compare-lift`),
 then Emerald's route. After the gate and review pass the factory posts
 the `gbaa/factory` commit status on that head and opens the pull request.
@@ -307,7 +306,7 @@ audio changes also select `audio-suite`. Changes to `analysis`, `codegen`,
 `console`, `guest`, `lifter`, `runtime` or the playthrough cases select `compare-lift`.
 
 Every session gets `src/rules.md` as ground rules, and the lookups
-`lifted_function`, `lift_grep`, `rust_item`, `lift_bars`, `names`,
+`lifted_function`, `lift_grep`, `rust_item`, `names`,
 `disassemble` and `view_image`, which read the checkout or work tree it
 works in. They came from mining the sessions' tool calls (`report tools`
 does this from the factory's own log): each replaces a grep, `sed -n` range

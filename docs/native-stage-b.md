@@ -4,42 +4,21 @@ Stage B (2026-11-01 on): the native lifter (`gbaa-lift`,
 [native-port-design.md](native-port-design.md)) turned from a literal lift
 over byte RAM into typed functions, data and pointers. The units are in the
 tracker's `native` group; how each piece works is the module doc of the
-code it names (`codegen::native::*`), and current values are `just
-lift-metrics`' table (bars in `crates/codegen/lift-check.toml`). This file
-keeps the rule every lifter unit is checked by, why the library
+code it names (`codegen::native::*`, until #185 deletes it). This file
+keeps how the lifter is checked, why the library
 recognition piece is parked, and the gaps the done pieces left open.
 
 ## How every piece is checked
 
-1. **The native check stays green.** `just lift-check`: the programs of
-   `crates/codegen/lift-check.toml` (and each program a unit adds) pass
-   `route-check --native` against the `--timing native` play build for
-   600 frames; the planted wrong store and the planted hard hole are
-   still caught; each program lifted at the packed layout draws the same.
-2. **A number moves, and a bars file holds it.** `gbaa-lift` writes its
-   metrics (`metrics.toml` beside `report.txt`; the names and what each
-   counts are `crates/codegen/src/native/metrics.rs`) and `--bars FILE`
-   fails the lift when any metric is over its bar. The bars are maxima in
-   `lift-check.toml`; a relation ("no four-register function without a
-   summary hole") is a metric of its own with bar 0. A unit's check names
-   the bar it lowers and to what; a fraction ("a quarter") is of the bar's
-   value when the unit is claimed, since earlier units move the baseline.
-   Bars and target counts measure precision, not whether the lift is right:
-   the native check, `hard_holes` and planted controls never loosen without
-   june. A unit may itself raise another bar (evidence: bar, both values,
-   cause), or land on a direct measure when its target doesn't move (it
-   becomes a bar; a named unit takes the target; the checker agrees). Then
-   it goes in `docs/decisions.md`. No direct measure: ask june.
-3. **The old behaviour is a planted control** wherever the stack is
-   involved or the change could pass by not running: the native check
-   skips the guest stack, so a wrong stack slot only shows where it reaches
-   RAM or the picture. Each such unit keeps the old behaviour behind a flag
-   (`planted_flags` in `lift-check.toml`) and shows that `lift-check`
-   fails with it.
+**`just lift-check`** makes each program of `crates/lift-check/programs.toml`
+a program of its own (`gbaa-read crate`) and plays it on its route:
+`route-check --native` holds every frame to the play build. Then it takes one
+store out of the ROM and does it again, and that one must play differently. So
+a check that sees nothing fails.
 
 Each new behaviour gets a small agb or C program of ours (source in `agb/`
 or `c/`, `global_asm!` for the machine-level case; its module doc says what
-it tests and what the old lift gets wrong) added to `lift-check`.
+it tests) and a table in `programs.toml`.
 
 ## Recognising the agb library: parked
 

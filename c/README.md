@@ -66,7 +66,7 @@ changed ROM needs its file made again, or its lift has no names.
 | `macro/`    | one macro (a task's item by its slot) inlined at five sites and a near miss of it (another mask), for helpers declared by example (`helpers/c-macro-agbcc.toml`) and generated (gcc's, no file) |
 
 The sixteen programs (thirty-two ROMs) are in the lifter's check (`just
-lift-check`, `crates/codegen/lift-check.toml`'s `c-*` tables, routes
+lift-check`, `crates/lift-check/programs.toml`'s `c-*` tables, routes
 `units/c-<name>-<cc>-600.toml`), each with a planted store. A new program:
 copy `template/`, write its `SCENE.md`, run `just c-tests`, then add its
 two tables and routes as the others are.

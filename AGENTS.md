@@ -35,7 +35,7 @@ Crates live in `crates/`: `armv4t`, `analysis`, `codegen`, `runtime`
 C test programs (agbcc and modern GCC builds of each) live in `c/` (`just c-tests`, `c/README.md`).
 `just lift` makes a game a program (`gbaa-read crate`) from the names files and
 `mods/<game>/`'s `facts/` and `hand.rs`, and records where it stops (`just first-stop`).
-`codegen`'s `gbaa-lift` is the old lifter (#185), still behind `just lift-check`, `lift-find`,
+`codegen`'s `gbaa-lift` is the old lifter (#185), still behind `lift-find`,
 `fn-check` and the mods; its inputs are `holes/`, `helpers/` and `protos/<game>.toml`
 (a game's are private: `mods/<game>/holes.toml` and so on). Generated code goes in
 `out/<game>/` (gitignored).
@@ -60,7 +60,7 @@ C test programs (agbcc and modern GCC builds of each) live in `c/` (`just c-test
   binary's `--help` or module doc are the reference; read them before
   running or changing one. `docs/tools/commands.md` holds the conventions
   they share.
-- Comparing across games or programs: `just holes-all`, `just lift-metrics`.
+- Comparing across games or programs: `just holes-all`.
 
 ## One product, no leftovers
 

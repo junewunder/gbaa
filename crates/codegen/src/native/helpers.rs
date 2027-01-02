@@ -819,9 +819,12 @@ pub fn resolve<'b>(
     Err(format!("{me}: no lifted block has an instruction there"))
 }
 
+/// Where [`Bar`] is written for this repo.
+pub const BAR_FILE: &str = "crates/codegen/generated-helpers.toml";
+
 /// The bar a repeated region passes to print as a generated helper
 /// (readable/lift-helper-auto): `[generated_helpers]` in
-/// `crates/codegen/lift-check.toml`, `min_ops` ops or more at `min_sites`
+/// `crates/codegen/generated-helpers.toml`, `min_ops` ops or more at `min_sites`
 /// sites or more in `min_functions` functions or more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bar {
@@ -831,7 +834,7 @@ pub struct Bar {
 }
 
 impl Bar {
-    /// The `[generated_helpers]` table of a lift-check file, if it has one.
+    /// The `[generated_helpers]` table of such a file, if it has one.
     pub fn parse(text: &str) -> Result<Option<Bar>, String> {
         let t: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
         let Some(g) = t.get("generated_helpers") else {
@@ -1638,8 +1641,8 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_parses_from_a_lift_check_file() {
-        let t = "[generated_helpers]\nmin_ops = 5\nmin_sites = 3\nmin_functions = 2\n[program.x]\nrom = \"a\"\n";
+    fn the_bar_parses_from_its_file() {
+        let t = "[generated_helpers]\nmin_ops = 5\nmin_sites = 3\nmin_functions = 2\n";
         assert_eq!(
             Bar::parse(t).unwrap(),
             Some(Bar {

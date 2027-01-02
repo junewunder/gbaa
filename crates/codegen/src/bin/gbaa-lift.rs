@@ -61,13 +61,13 @@
 //! numbers). A dense build must draw the same frames (`route-check
 //! --dense`).
 //!
-//! `--bars FILE` (`crates/codegen/lift-check.toml`, unit
+//! `--bars FILE` (unit
 //! `native/lift-bars`) holds the report's metrics to the maxima of
 //! `[program.NAME.bars]`: the lift fails naming each metric over its bar,
 //! with both numbers, after writing the crate. Metrics under their bars
 //! are listed, to be lowered.
 //!
-//! The check's controls (`just lift-check`): `--drop-standin KEY` leaves
+//! A check's controls: `--drop-standin KEY` leaves
 //! the holes file's stand-in for function KEY (hex) out, a planted hard
 //! hole the lift must name; `--plant AT` makes the store of the
 //! instruction at AT (hex) store its value plus one, a planted wrong store
@@ -166,7 +166,7 @@
 //! compared; `--plant-helper` there makes only the body wrong.
 //!
 //! Generated helpers (readable/lift-helper-auto): every pure region
-//! repeated past the bar of `crates/codegen/lift-check.toml`'s
+//! repeated past the bar of `crates/codegen/generated-helpers.toml`'s
 //! `[generated_helpers]` (`min_ops`, `min_sites`; read from the working
 //! directory, the repo root) prints once as a helper named by its shape,
 //! `h_<hash>`, and a call at every exact match, as a declared one does; a
@@ -440,7 +440,7 @@ fn main() -> ExitCode {
             }
             continue;
         }
-        // One word, so the lift check's `planted_flags` can name it.
+        // One word, so a list of flags can name it.
         if let Some(f) = a.strip_prefix("--plant-protos=") {
             plant_protos = Some(PathBuf::from(f));
             continue;
@@ -652,8 +652,8 @@ fn main() -> ExitCode {
         holes.fn_check_helpers.insert(n, c);
     }
     // The generated helpers' bar (readable/lift-helper-auto), from the
-    // lift check's file: a lift outside the repo makes none.
-    let bar_file = Path::new(codegen::native::lift_check::FILE);
+    // repo's file: a lift outside the repo makes none.
+    let bar_file = Path::new(codegen::native::helpers::BAR_FILE);
     if !no_generated_helpers && bar_file.exists() {
         match std::fs::read_to_string(bar_file)
             .map_err(|e| e.to_string())

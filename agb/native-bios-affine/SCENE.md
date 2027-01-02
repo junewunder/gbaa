@@ -1,8 +1,8 @@
 # native-bios-affine: what it draws
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-bios-affine.gba`.
-The native lifter's check runs it (`just lift-check`, the
-`native-bios-affine` table of `crates/codegen/lift-check.toml`, on
+The lifter's check runs it (`just lift-check`, the
+`native-bios-affine` table of `crates/lift-check/programs.toml`, on
 `units/native-bios-affine-600.toml`); what it exercises is in
 `src/main.rs`'s header (unit `native/lift-bios-affine`).
 

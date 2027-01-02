@@ -1,5 +1,5 @@
 //! The memory-cap guard of the heavy tools (`gbaa-lift`, `gbaa-recompile`,
-//! `gbaa-holes`, `gbaa-lift-check`, `route-check`): [`require_cap`], first
+//! `gbaa-holes`, `lift-check`, `route-check`): [`require_cap`], first
 //! thing in their `main`, refuses to run unless the process is under a
 //! memory cap of its own (`docs/factory.md`, "Resources"), so a runaway
 //! dies in its own scope instead of taking the desktop down.

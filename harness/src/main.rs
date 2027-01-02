@@ -200,20 +200,6 @@ fn main() -> ExitCode {
             call: ToolFn::Anywhere(rust_item),
         })
         .tool(SessionTool {
-            name: String::from("lift_bars"),
-            description: String::from(
-                "One program's tables in crates/codegen/lift-check.toml: its settings and its bars ([program.NAME] and [program.NAME.*]). With no name, the programs it has",
-            ),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "program": { "type": "string", "description": "The program, such as native-spike or affine" }
-                },
-                "additionalProperties": false
-            }),
-            call: ToolFn::Anywhere(lift_bars),
-        })
-        .tool(SessionTool {
             name: String::from("names"),
             description: String::from(
                 "Look a name, address or value up in a names map under $GBAA_DATA/names (default pokeemerald.toml): the lines that mention it, case ignored, each under its table. Refuses Metroid's map",
@@ -481,16 +467,6 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
                 .arg(passed_on("pret-score's arguments")),
             |matches, hand| {
                 finish("pret-score-ci", commands::pret_score_ci(&repo(hand)?, &os_args(matches)))
-            },
-        ),
-        (
-            Cli::new("lift-metrics")
-                .about(
-                    "The lift's metrics against lift-check.toml's bars, nothing built (gbaa-lift-check --metrics-only). About 15 s",
-                )
-                .arg(passed_on("--only NAME, --metric REGEX, --lower-bars")),
-            |matches, hand| {
-                finish("lift-metrics", commands::lift_metrics(&repo(hand)?, &os_args(matches)))
             },
         ),
         (
@@ -804,31 +780,6 @@ fn rust_item(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, Strin
     refuse_held_out(under)?;
     let sources = sources_under(checkout, &in_tree(checkout.root, under)?, "rs")?;
     Ok(lookup::rust_item(&sources, name, 300))
-}
-
-const LIFT_CHECK: &str = "crates/codegen/lift-check.toml";
-
-fn lift_bars(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
-    let text = std::fs::read_to_string(checkout.root.join(LIFT_CHECK))
-        .map_err(|error| format!("{LIFT_CHECK}: {error}"))?;
-    let programs = || {
-        text.lines()
-            .filter_map(|line| line.trim().strip_prefix("[program.")?.strip_suffix(']'))
-            .filter(|name| !name.contains('.'))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    match arguments["program"].as_str() {
-        None => Ok(format!("{LIFT_CHECK}'s programs: {}", programs())),
-        Some(program) => {
-            lookup::toml_tables(&text, &format!("program.{program}")).ok_or_else(|| {
-                format!(
-                    "{LIFT_CHECK} has no program {program}; its programs: {}",
-                    programs()
-                )
-            })
-        }
-    }
 }
 
 fn names(_: &Checkout<'_>, arguments: &Value) -> Result<String, String> {

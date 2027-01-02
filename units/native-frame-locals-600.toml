@@ -1,6 +1,6 @@
 # agb/native-frame-locals for 600 frames with no input: the stack-locals
 # program of the native lifter's check (native/frame-locals; `just
-# lift-check`), its lift (gbaa-lift) against the play build at --timing
+# lift-check`), its lift against the play build at --timing
 # native by route-check --native. What it draws:
 # agb/native-frame-locals/SCENE.md.
 rom = "$GBAA_DATA/agb/native-frame-locals.gba"

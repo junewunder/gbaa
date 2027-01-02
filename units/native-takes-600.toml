@@ -1,6 +1,6 @@
 # agb/native-takes for 600 frames with no input: the taker program of the
 # stage-A lifter's check (native/taker-test-program; `just lift-check`),
-# its lift (gbaa-lift) against the play build at --timing native by
+# its lift against the play build at --timing native by
 # route-check --native. What it draws: agb/native-takes/SCENE.md.
 rom = "$GBAA_DATA/agb/native-takes.gba"
 

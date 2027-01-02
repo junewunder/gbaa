@@ -1,8 +1,8 @@
 # native-frame-locals: what it draws
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-frame-locals.gba`.
-The native lifter's check runs it (`just lift-check`, the
-`native-frame-locals` table of `crates/codegen/lift-check.toml`, on
+The lifter's check runs it (`just lift-check`, the
+`native-frame-locals` table of `crates/lift-check/programs.toml`, on
 `units/native-frame-locals-600.toml`); what it exercises is in
 `src/main.rs`'s header (unit `native/frame-locals`).
 
