@@ -286,6 +286,9 @@ struct Now {
     /// to the last time, or that call.
     used: usize,
     from: usize,
+    /// What it did with a device after the tree was stopped that the tree
+    /// hadn't since its last call.
+    strange: Option<String>,
     /// Its console's stack pointer, if that was said since the last call.
     sp: Option<u32>,
     lent: Vec<Lent>,
@@ -419,6 +422,12 @@ impl Now {
         let (all, more) = self.regs();
         let Some(r) = all.get(self.used).cloned() else {
             if more {
+                // In a loop that does nothing more it is one of its round's.
+                let its = |r: &Reg| (r.touch.at, r.touch.w, r.touch.put) == (a, w, put);
+                if !all.iter().any(its) {
+                    let did = || format!("uses {a:#x} ({w:?}, {put:x?}), and the tree doesn't");
+                    self.strange.get_or_insert_with(did);
+                }
                 return;
             }
             stop(Stop::Wrong(format!("uses {a:#x}, after the last device")));
@@ -789,6 +798,7 @@ fn beside<H: Host>(
         ticks: 0,
         used: 0,
         from: t.from,
+        strange: None,
         sp: None,
         lent: vec![],
     };
@@ -883,10 +893,11 @@ fn stopped(
                 return wrong("stays in a loop where the tree goes on".into());
             };
             now().out();
-            let differs = match i.stays {
-                true => memory(c, now().from, mem, &end.mem, false),
-                false => None,
-            };
+            if !i.stays {
+                return cut();
+            }
+            let strange = || now().strange.take();
+            let differs = memory(c, now().from, mem, &end.mem, false).or_else(strange);
             differs.map_or_else(done, |d| wrong(format!("its last loop {d}")))
         }
         Stop::Bad(b) => wrong(format!("{b:?} where the tree goes on")),

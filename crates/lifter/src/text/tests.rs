@@ -438,5 +438,41 @@ fn a_print_may_go_further_in_a_loop_that_was_cut() {
         }
     };
     let said = one::<Bare>((&g, &w), AT | 1, on, 2, &mut m, &mut ram);
-    assert!(matches!(said, Said::Same(..)), "{said:?}");
+    // Nor is anything seen past there.
+    assert!(matches!(said, Said::Same(n, of, _) if n == of), "{said:?}");
+}
+
+/// In a loop without end the print does nothing that the tree doesn't, however
+/// late it starts to.
+#[test]
+fn a_print_that_does_more_in_an_endless_loop_differs() {
+    // movs r1, #4; lsls r1, #24; l: adds r2, r3, #0; ldrh r3, [r1, #6]; b l
+    let g = game(&[0x2104, 0x0609, 0x1c1a, 0x88cb, 0xe7fc], &[], "");
+    let w = whole_of(&g);
+    let said = |f: F<Bare>| {
+        let (mut m, mut ram) = (crate::mem::Mem::new(g.rom), Box::new([0; RAM]));
+        one::<Bare>((&g, &w), AT | 1, f, 2, &mut m, &mut ram)
+    };
+    let right: F<Bare> = |_, _| loop {
+        crate::text::tick();
+        crate::text::load(0x0400_0006, 2);
+    };
+    let said_right = said(right);
+    assert!(matches!(said_right, Said::Same(_, 0, _)), "{said_right:?}");
+    let more: F<Bare> = |_, _| {
+        let mut n = 0;
+        loop {
+            n += 1;
+            crate::text::tick();
+            crate::text::load(0x0400_0006, 2);
+            if n > 150_000 {
+                crate::text::store(0x0400_0004, 2, 8);
+            }
+        }
+    };
+    let said_more = said(more);
+    assert!(
+        matches!(&said_more, Said::Differs(w) if w.contains("uses 0x4000004")),
+        "{said_more:?}"
+    );
 }
