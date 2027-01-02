@@ -8,6 +8,7 @@
 
 use crate::func::{Clock, Config, Ctx, Func, Plan, build_func, exits};
 use crate::lower::{V1, fn_name, hex, lower_func_checked, plan_or_why};
+use crate::names::SourceMap;
 use analysis::discovery::{Discovery, Overlay, overlays};
 use analysis::ir::Op;
 use proc_macro2::TokenStream;
@@ -940,6 +941,57 @@ pub(crate) fn symbol(entry: u32) -> String {
     format!("gbaa_{}", fn_name(entry))
 }
 
+/// A named function's doc comment: its name and file, and its prototype
+/// if the map has one. Nothing for a function the map doesn't name.
+fn fn_doc(names: &SourceMap, entry: u32) -> TokenStream {
+    let Some(item) = names.functions.get(&entry) else {
+        return TokenStream::new();
+    };
+    let head = match &item.file {
+        Some(file) => format!(" {}, {file}", item.name),
+        None => format!(" {}", item.name),
+    };
+    let proto = item.proto.as_ref().map(|p| {
+        let p = format!(" `{p}`");
+        quote!(#[doc = ""] #[doc = #p])
+    });
+    quote!(#[doc = #head] #proto)
+}
+
+/// `base`'s `names` module and `addr!`, for a named print: each named
+/// datum, and each named function's key, as a `u32` constant; and the
+/// typed `globals` ([`crate::types`]). Empty for the play view.
+fn names_module(names: Option<&SourceMap>) -> TokenStream {
+    let Some(n) = names else {
+        return TokenStream::new();
+    };
+    let consts = n.idents().map(|(id, _, k)| {
+        let (id, v) = (quote::format_ident!("{id}"), hex(k));
+        quote!(pub const #id: u32 = #v;)
+    });
+    let globals = n.typed.module(n);
+    quote! {
+        /// The source map's data and functions, by name: addresses and keys.
+        #[allow(non_upper_case_globals)]
+        pub mod names {
+            #(#consts)*
+        }
+        /// A data address by name, `addr!(gHeap)`, or an offset into one,
+        /// `addr!(gHeap + 8)`, or a function's key, `addr!(TaskDummy)`:
+        /// one `u32` expression.
+        #[macro_export]
+        macro_rules! addr {
+            ($n:ident) => {
+                $crate::names::$n
+            };
+            ($n:ident + $o:literal) => {
+                ($crate::names::$n + $o)
+            };
+        }
+        #globals
+    }
+}
+
 /// Write one part crate's source in `src`: its functions as `mNNN.rs`
 /// modules, and a `lib.rs` declaring the functions of other parts it
 /// calls. `exported`: the functions other parts call, which it exports by
@@ -962,7 +1014,8 @@ pub fn write_part(
             });
             let (body, why) = lower_func_checked(ctx, f, &ctx.fn_ident(f.entry));
             unchecked.extend(why.map(|w| (f.entry, w)));
-            quote!(#attr #body)
+            let doc = ctx.names.map(|n| fn_doc(n, f.entry));
+            quote!(#doc #attr #body)
         });
         let fns: Vec<_> = fns.collect();
         let file = quote! {
@@ -982,7 +1035,9 @@ pub fn write_part(
 /// A part crate's `lib.rs`: the prelude, the functions of other parts
 /// `funcs` call (by symbol), and `mods`, the modules holding `funcs`.
 fn part_lib(funcs: &[(&Ctx, &Func)], mods: TokenStream) -> TokenStream {
+    let names = funcs.first().and_then(|(c, _)| c.names);
     let clock = funcs.first().map_or(Clock::Exact, |(c, _)| c.cfg.clock);
+    let ident = |e: u32| names.map_or_else(|| fn_name(e), |n| n.fn_ident(e));
     let here: std::collections::HashSet<u32> = funcs.iter().map(|(_, f)| f.entry).collect();
     let outside: std::collections::BTreeSet<u32> = funcs
         .iter()
@@ -990,7 +1045,7 @@ fn part_lib(funcs: &[(&Ctx, &Func)], mods: TokenStream) -> TokenStream {
         .filter(|e| !here.contains(e))
         .collect();
     let decls = outside.iter().map(|&e| {
-        let (f, s) = (fn_name(e), symbol(e));
+        let (f, s) = (ident(e), symbol(e));
         quote! {
             #[link_name = #s]
             pub fn #f(m: &mut M, pc: u32) -> Flow;
@@ -999,7 +1054,7 @@ fn part_lib(funcs: &[(&Ctx, &Func)], mods: TokenStream) -> TokenStream {
     // prettyplease can't print `safe fn` in an extern block, so each is
     // wrapped in a safe fn of the same name.
     let wraps = outside.iter().map(|&e| {
-        let f = fn_name(e);
+        let f = ident(e);
         quote! {
             #[inline]
             pub(crate) fn #f(m: &mut M, pc: u32) -> Flow {
@@ -1007,6 +1062,13 @@ fn part_lib(funcs: &[(&Ctx, &Func)], mods: TokenStream) -> TokenStream {
                 unsafe { ext::#f(m, pc) }
             }
         }
+    });
+    // A named print's `addr!` and typed globals.
+    let addr = names.map(|_| {
+        quote!(
+            pub(crate) use base::addr;
+            pub(crate) use base::globals::*;
+        )
     });
     let macros = readable_macros(clock);
     quote! {
@@ -1019,6 +1081,7 @@ fn part_lib(funcs: &[(&Ctx, &Func)], mods: TokenStream) -> TokenStream {
         #macros
         use base::prelude;
         use prelude::*;
+        #addr
         /// The functions of other parts this one calls, by symbol.
         mod ext {
             use crate::prelude::*;
@@ -1131,7 +1194,8 @@ pub fn ram_ctx<'a>(rom: &'a [u8], ram: &'a [RamCode], cfg: Config) -> Vec<Ctx<'a
 }
 
 /// Recompile `rom` into the crate at `dir`, making the transformations
-/// `cfg` turns on. The package is `gbaa-<name>`; the binary carries
+/// `cfg` turns on, and naming what `names` names (`None`: addresses only).
+/// The package is `gbaa-<name>`; the binary carries
 /// `game` as the game's name ([`runtime::name`]). `crates` is the
 /// directory holding `runtime` and `armv4t`.
 #[allow(clippy::too_many_arguments)]
@@ -1144,6 +1208,7 @@ pub fn write_crate(
     disc: &Discovery,
     variants: u32,
     cfg: Config,
+    names: Option<&SourceMap>,
 ) -> std::io::Result<Recompiled> {
     let name = &crate_name(name);
     // Only ever replace a crate this wrote: OUT could be anything.
@@ -1158,10 +1223,14 @@ pub fn write_crate(
     }
     let mut ctx = Ctx::new(rom, disc);
     ctx.cfg = cfg;
+    ctx.names = names;
     let r = build_all(&ctx);
     ctx.prove_saves(&r.funcs);
     let ram = ram_code(rom, disc, variants, cfg);
-    let ram_ctx = ram_ctx(rom, &ram, cfg);
+    let mut ram_ctx = ram_ctx(rom, &ram, cfg);
+    for c in &mut ram_ctx {
+        c.names = names;
+    }
     // Marks the crate as ours before writing it, so a run that dies
     // midway leaves a crate the next run may replace. One already ours
     // keeps its Cargo.toml, which is rewritten below only if it changed.
@@ -1238,7 +1307,7 @@ pub fn write_crate(
 
     let n = r.table.len();
     let entries = r.table.iter().map(|(&k, &f)| {
-        let (k, f) = (hex(k), fn_name(f));
+        let (k, f) = (hex(k), ctx.fn_ident(f));
         quote!((#k, #f))
     });
     let folded: Vec<_> = folded(&ctx, &r.funcs)
@@ -1325,7 +1394,7 @@ pub fn write_crate(
     }
     let (n_ram, n_guards) = (ram_table.len(), guards.len());
     let ram_entries = ram_table.iter().map(|(&k, &(f, o, n))| {
-        let (k, f) = (hex(k), fn_name(f));
+        let (k, f) = (hex(k), ctx.fn_ident(f));
         let (o, n) = (
             proc_macro2::Literal::u16_unsuffixed(o),
             proc_macro2::Literal::u16_unsuffixed(n),
@@ -1362,7 +1431,7 @@ pub fn write_crate(
     };
     files.write(&dir.join("src/table.rs"), pretty(table))?;
 
-    let fn_keys = keys_module(all.iter().map(|(_, f)| (fn_name(f.entry), f.entry)));
+    let fn_keys = keys_module(all.iter().map(|(c, f)| (c.fn_ident(f.entry), f.entry)));
     let alias = rom_alias(cfg.clock);
     let head = lib_head(
         quote!(runtime::dispatch),
@@ -1375,12 +1444,14 @@ pub fn write_crate(
         Clock::Instant => quote!(Instant),
         Clock::Native => quote!(Native),
     };
+    let names_mod = names_module(names);
     let base = quote! {
         //! Generated by `gbaa-recompile`. Don't edit; rerun `just recompile`.
         //! What every part of the code shares: the prelude, the platform
         //! and the table, which the main crate defines.
         #![allow(unused, clippy::all, non_snake_case)]
         #head
+        #names_mod
         /// The platform this build runs on. An ESP32 build changes this line.
         pub type P = desktop::Desktop;
         unsafe extern "Rust" {
@@ -1742,12 +1813,59 @@ mod tests {
             &disc,
             0,
             Config::default(),
+            None,
         )
         .unwrap();
         let text = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(text.contains("CARGO_MANIFEST_DIR") && text.contains("/seeds.txt"));
         assert!(!text.contains(&dir.display().to_string()));
+    }
+
+    /// `--names`: the definition, the table, the key and the address
+    /// constants all use the map's name; with no map, none does.
+    #[test]
+    fn a_source_map_names_the_play_crate_throughout() {
+        let base = analysis::program::ROM_BASE;
+        let rom = 0xeaff_fffe_u32.to_le_bytes(); // b .
+        let disc = analysis::discovery::discover_at(base, rom.to_vec(), &[base]);
+        let sha = crate::names::sha1_hex(&rom);
+        let map = format!(
+            "[map]\nrom_sha1 = \"{sha}\"\n[functions]\n0x08000000 = {{ name = \"Spin\" }}\n\
+             [data]\n0x02000000 = {{ name = \"gBuf\", size = 4 }}\n"
+        );
+        let map = SourceMap::from_texts(&sha, &[&map]).unwrap();
+        let print = |names: Option<&SourceMap>| {
+            let tag = if names.is_some() { "named" } else { "plain" };
+            let dir = std::env::temp_dir().join(format!("gbaa-{tag}-{}", std::process::id()));
+            let (crates, cfg) = (Path::new("crates"), Config::default());
+            write_crate(&dir, "play", "test", crates, &rom, &disc, 0, cfg, names).unwrap();
+            let files = [
+                "parts/p00/src/m000.rs",
+                "parts/p00/src/lib.rs",
+                "src/table.rs",
+                "base/src/lib.rs",
+            ];
+            let text = files.map(|f| std::fs::read_to_string(dir.join(f)).unwrap());
+            std::fs::remove_dir_all(&dir).unwrap();
+            text
+        };
+        let [part, lib, table, shared] = print(Some(&map));
+        assert!(part.contains("pub fn Spin("), "{part}");
+        assert!(lib.contains("use base::addr;"), "{lib}");
+        assert!(table.contains("(0x0800_0000, Spin)"), "{table}");
+        assert!(shared.contains("macro_rules! addr"), "{shared}");
+        assert!(
+            shared.contains("pub const gBuf: u32 = 0x0200_0000;"),
+            "{shared}"
+        );
+        for text in print(None) {
+            assert!(!text.contains("Spin") && !text.contains("addr!"), "{text}");
+            assert!(
+                !text.contains("gBuf") && !text.contains("base::addr"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

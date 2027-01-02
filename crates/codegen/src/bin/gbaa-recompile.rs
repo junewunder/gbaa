@@ -1,6 +1,6 @@
 //! `gbaa-recompile ROM [OUT] [--name NAME] [--no-flag-liveness]
 //! [--no-structured] [--no-dead-reg-writes] [--locals] [--callee-saves]
-//! [--asm-text | --asm-comments]`: discover a ROM's code and write it as a
+//! [--asm-text | --asm-comments] [--names FILE]...`: discover a ROM's code and write it as a
 //! Rust crate to OUT (`just recompile`), by default `out/<name>`. The name
 //! is the game's, the key its saves are filed under, baked into the build:
 //! NAME, or else the ROM's file name, in the one form
@@ -13,7 +13,9 @@
 //! `Config::locals`, and `--callee-saves` (with it) `Config::callee_saves`.
 //! `--asm-text` prints each `insn!` marker's instruction as assembly, and
 //! `--asm-comments` as a `// 0x0805_9810 push {r4, lr}` comment instead
-//! (`Config::insn`).
+//! (`Config::insn`). Each `--names FILE` layers a source map
+//! ([`codegen::names`]) over the ones before, and the crate prints its
+//! functions and data by name; with none, by address.
 //!
 //! `gbaa-recompile --messages-check ROM JSON`: decode every message of an
 //! index game's table (`crates/codegen/text-tables.toml`, `[game.index]`)
@@ -94,8 +96,14 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [flag, out, rest @ ..] if flag == "--sst" => {
-            let per_file = rest.first().map_or(100, |n| n.parse().expect("PER_FILE"));
-            let seqs = rest.get(1).map_or(2000, |n| n.parse().expect("SEQS"));
+            if rest.len() > 2 {
+                usage()
+            }
+            let num = |i: usize, default: usize| {
+                rest.get(i)
+                    .map_or(default, |n| n.parse().unwrap_or_else(|_| usage()))
+            };
+            let (per_file, seqs) = (num(0, 100), num(1, 2000));
             sst_crate(Path::new(out), per_file, seqs);
         }
         [flag, rom, out, rest @ ..] if flag == "--fn-diff" => {
@@ -111,8 +119,10 @@ fn main() {
                 opts.hand = Some((PathBuf::from(file), keys));
                 rest = more;
             }
-            if let Some(n) = rest.first() {
-                opts.funcs = n.parse().expect("FUNCS");
+            match rest {
+                [] => {}
+                [n] => opts.funcs = n.parse().unwrap_or_else(|_| usage()),
+                _ => usage(),
             }
             fn_diff(Path::new(rom), Path::new(out), opts);
         }
@@ -168,20 +178,24 @@ fn main() {
 struct Opts {
     /// [`FLAGS`].
     cfg: Config,
+    /// Each `--names FILE`, in order.
+    names: Vec<PathBuf>,
     /// `--name NAME`: the game's name, in place of the ROM's file name's.
     name: Option<String>,
 }
 
-/// The switches of a recompile: [`FLAGS`], the `--name NAME` and the
-/// `--timing` clock, instant if not given (what june plays, 2026-10-30).
+/// The switches of a recompile: [`FLAGS`], each `--names FILE` in
+/// order, the `--name NAME` and the `--timing` clock, instant if not given (what june plays, 2026-10-30).
 /// `None` if one isn't known.
 fn options(args: &[String]) -> Option<Opts> {
+    let mut names = Vec::new();
     let mut name = None;
     let mut clock = Clock::Instant;
     let mut flags = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--names" => names.push(PathBuf::from(it.next()?)),
             "--name" => name = Some(it.next()?.clone()),
             "--timing" => {
                 clock = match it.next()?.as_str() {
@@ -214,12 +228,12 @@ fn options(args: &[String]) -> Option<Opts> {
         clock,
         idle_exits: false,
     };
-    Some(Opts { cfg, name })
+    Some(Opts { cfg, names, name })
 }
 
 fn usage() -> ! {
     eprintln!(
-        "usage: gbaa-recompile ROM [OUT] [--name NAME] [--no-flag-liveness] [--no-structured] [--no-dead-reg-writes] [--locals] [--asm-text | --asm-comments] [--callee-saves] [--timing instant|static|exact|native] | \
+        "usage: gbaa-recompile ROM [OUT] [--name NAME] [--no-flag-liveness] [--no-structured] [--no-dead-reg-writes] [--locals] [--asm-text | --asm-comments] [--callee-saves] [--timing instant|static|exact|native] [--names FILE]... | \
          gbaa-recompile --messages-check ROM JSON | \
          gbaa-recompile --fn-diff ROM OUT [--hand FILE KEYS] [FUNCS] | \
          gbaa-recompile --print ROM KEY... | \
@@ -269,10 +283,10 @@ fn messages_check(rom: &Path, json: &Path) {
     }
 }
 
-/// The source map `--summaries` checks against: `paths` layered, or with
-/// none, the map files in `dir` that name `rom` by sha1
+/// The source map a recompile prints names from, or `--summaries` checks
+/// against: `paths` layered, or with none, the map files in `dir` that name `rom` by sha1
 /// ([`codegen::names::files_for`], the order they layer in). `None` if
-/// neither gives a file. The lift reads the same summaries, so this check
+/// neither gives a file. The lift reads the same summaries, so their check
 /// stays.
 fn source_map(rom: &[u8], mut paths: Vec<PathBuf>, dir: Option<&Path>) -> Option<SourceMap> {
     let fail = |e: String| -> ! {
@@ -554,7 +568,11 @@ fn summaries(rom: &[u8], rest: &[String]) {
 /// the game's name: `--name`'s, or else the ROM's file name's, in the one
 /// form ([`runtime::name::GameName`]). The build carries that name.
 fn recompile(rom_path: &Path, out: Option<&Path>, o: Opts) {
-    let Opts { cfg, name: game } = o;
+    let Opts {
+        cfg,
+        names,
+        name: game,
+    } = o;
     let game = match &game {
         Some(n) => n.clone(),
         None => rom_path
@@ -566,6 +584,7 @@ fn recompile(rom_path: &Path, out: Option<&Path>, o: Opts) {
     let default_out = Path::new("out").join(&game);
     let out = out.unwrap_or(&default_out);
     let rom = std::fs::read(rom_path).unwrap_or_else(|e| panic!("{}: {e}", rom_path.display()));
+    let names = source_map(&rom, names, None);
     let t = std::time::Instant::now();
     let disc = codegen::pass_cache::discover(&rom, &[]);
     eprintln!(
@@ -579,12 +598,21 @@ fn recompile(rom_path: &Path, out: Option<&Path>, o: Opts) {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "rom".into());
     let frames = codegen::variants::FRAMES;
-    let r = write_crate(out, &name, &game, &crates_dir(), &rom, &disc, frames, cfg).unwrap_or_else(
-        |e| {
-            eprintln!("gbaa-recompile: {}: {e}", out.display());
-            std::process::exit(1);
-        },
-    );
+    let r = write_crate(
+        out,
+        &name,
+        &game,
+        &crates_dir(),
+        &rom,
+        &disc,
+        frames,
+        cfg,
+        names.as_ref(),
+    )
+    .unwrap_or_else(|e| {
+        eprintln!("gbaa-recompile: {}: {e}", out.display());
+        std::process::exit(1);
+    });
     let report = std::fs::read_to_string(out.join("report.txt")).unwrap();
     print!("{report}");
     eprintln!(
