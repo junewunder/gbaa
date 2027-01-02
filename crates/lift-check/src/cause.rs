@@ -11,7 +11,9 @@ pub fn of_route(said: &str) -> &str {
         Some((_, why)) => Some(why),
         None => l.contains(": could not run: ").then_some(l),
     };
-    said.lines().find_map(why).unwrap_or("no FAIL line")
+    said.lines()
+        .find_map(why)
+        .unwrap_or("no verdict: it crashed, or was not over in time")
 }
 
 /// A failure without what is its program's own: names of files and functions,
@@ -94,6 +96,9 @@ mod tests {
         assert_eq!(of_route(said), "frame 2: EWRAM");
         let said = "native x: could not run: out/x/play.rec: missing\n";
         assert_eq!(of_route(said), said.trim_end());
-        assert_eq!(of_route("usage\n"), "no FAIL line");
+        assert_eq!(
+            of_route("usage\n"),
+            "no verdict: it crashed, or was not over in time"
+        );
     }
 }

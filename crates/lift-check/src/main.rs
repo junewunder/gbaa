@@ -33,6 +33,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const USAGE: &str = "usage: lift-check [--data DIR] [--only NAME]... [--jobs N]";
 const LOGS: &str = "out/lift-check";
+/// How long a program may be played: it takes seconds.
+const ROUTE_SECONDS: &str = "600";
 
 struct Args {
     data: PathBuf,
@@ -134,7 +136,10 @@ impl Check<'_> {
         let built = |of: &str| format!("target/recompiled/release/gbaa-{of}");
         let native = |of: &str| built(&format!("native-{of}"));
         let route = |planted: Option<&str>| {
-            let mut route = Command::new("target/release/route-check");
+            // A lift that waits for what never comes would hold up the rest;
+            // `timeout` ends the programs that route-check runs too.
+            let mut route = Command::new("timeout");
+            route.args(["-k", "5", ROUTE_SECONDS, "target/release/route-check"]);
             route.args(["--native", &native(name), &built(name), &p.route]);
             if let Some(other) = planted {
                 route.args(["--planted", &native(other)]);
