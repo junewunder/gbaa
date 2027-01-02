@@ -65,15 +65,15 @@ jump there, so they would run in the interpreter.
 
 ## Measured: functions a Kaizo run makes stale
 
-`docs/research/randomized-roms/probe.rs` reads a generated crate (each
+A probe (deleted since; at the tag `before-new-lifter-2026-12-31`
+with its list of changes) read a generated crate (each
 compiled function's instruction addresses, every ROM load whose value
-const-prop baked into the code, and every direct call) and counts the
-functions whose bytes a set of changes touches. The changes are
-`randomized-roms/kaizo-emerald.txt`: every code write above, and every
+const-prop baked into the code, and every direct call) and counted the
+functions whose bytes a set of changes touches. The changes: every code write above, and every
 data table the Kaizo settings rewrite that compiled code could read at a
 fixed address, **whole** (a real run changes only parts of each), so the
 count is an upper bound. Left out: TM and tutor text and the Mossdeep
-Steven team, which no compiled function bakes in (`--baked`). Run on
+Steven team, which no compiled function bakes in. Run on
 `out/pokemon-emerald-version` (generated 2026-10-22):
 
 - 15,158 compiled functions, 1.63 MB of instructions, 58,758 baked ROM
@@ -90,7 +90,7 @@ Steven team, which no compiled function bakes in (`--baked`). Run on
   - 4 aren't real functions: discovery found "code" inside
     `gSpeciesInfo` and the party-menu palette tables. They never run.
 - Baked constants come from 348 data symbols in all; apart from the ones
-  above, none is a table UPR changes (the list: `--baked`).
+  above, none is a table UPR changes.
 - **65 unchanged functions call a stale one directly.** Calls between
   compiled functions are direct Rust calls (decision 8), so those
   callers would still run the stale compiled body. Counting every caller
@@ -99,8 +99,8 @@ Steven team, which no compiled function bakes in (`--baked`). Run on
 
 ## Measured on real randomized ROMs (2026-11-18)
 
-`just randomize-emerald` runs UPR ZX 4.6.1's CLI as the Emerald Kaizo
-rules say (their 60% level boost, then the Kaizo string). Two seeds, against a build of `out/pokemon-emerald-version`
+UPR ZX 4.6.1's CLI, run as the Emerald Kaizo
+rules say (their 60% level boost, then the Kaizo string), gave two seeds, against a build of `out/pokemon-emerald-version`
 (15,192 functions; the desktop counts 15,207 entries with the IWRAM
 copies):
 
@@ -109,7 +109,7 @@ copies):
   `SetUpBattleVarsAndBirchZigzagoon`, `IsBattlerModernFatefulEncounter`,
   `PlayerNotOnBikeMoving`, `CB2_GiveStarter`, `IsRunningDisallowed`,
   `CreateInitialRoamerMon`, `NewGameInitPCItems`), **101 stale** with
-  their callers, transitively; the probe (`--base/--other`) and the
+  their callers, transitively; the probe and the
   desktop agree. The intro Pokemon's two sites didn't change.
 - Seed 78032738133183: 106 stale (10 changed, 96 callers).
 

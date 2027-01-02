@@ -1,7 +1,6 @@
 # The libraries GBA games share, by the object files a reference's source map
-# puts their functions in (its `file`). `xmatch name --library` and
-# `xmatch score --library` match only these of the reference's functions, so
-# a game unlike the reference gets library names and no game names
+# puts their functions in (its `file`). `xmatch name --library`
+# matches only these of the reference's functions, so a game unlike the reference gets library names and no game names
 # (docs/research/cross-compiler-matching.md, "Library names").
 #
 # Objects as pret's pokeemerald, zeldaret's tmc, metroidret's mzm and

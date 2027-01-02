@@ -8,11 +8,6 @@ publish = false
 name = "gbaa-desktop"
 path = "src/main.rs"
 
-# What `just timing-lab` found (docs/research/why-timing-is-runtime.md).
-[[bin]]
-name = "gbaa-timing-report"
-path = "src/bin/timing_report.rs"
-
 # What a 60 Hz display shows of a game's frames (src/present.rs).
 [[bin]]
 name = "gbaa-present-sim"
@@ -73,9 +68,6 @@ muda = { version = "0.19", default-features = false }
 # Write where palette, VRAM and OAM bytes came from beside each --dump-at
 # PNG (src/prov_report.rs; `runtime::prov`). Off in every normal build.
 provenance = ["runtime/provenance"]
-# Log or replace every prefetch stall's cost (src/timing_lab.rs,
-# `just timing-lab`; docs/research/why-timing-is-runtime.md).
-timing-lab = ["runtime/timing-lab"]
 
 [build-dependencies]
 # Compiles sdl-build/glibc-compat.c (build.rs; already in through SDL's build).

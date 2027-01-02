@@ -22,8 +22,8 @@ presses = ["start@300", "a@900", "a@1100"]
 random_from = 1400
 seeds = 2
 
-# Every other story-point save (`just emerald-story`), continued as the
-# fuzzer does, then a random walk.
+# Every other story-point save (`just emerald-story`), continued, then
+# a random walk.
 [[run]]
 name = "story"
 save = "saves/emerald/story"
@@ -31,15 +31,6 @@ every = 2
 frames = 3000
 presses = ["start@300", "a@900", "a@1100"]
 random_from = 1400
-
-# Every other state along the living-dex TAS (`just emerald-tas`),
-# then a random walk.
-[[run]]
-name = "tas"
-state = "saves/emerald/story"
-every = 2
-frames = 2000
-random_from = 60
 
 # --- Observed: written by `gbaa-holes ROM --cover FILE --update`; checked without it ---
 
@@ -85,52 +76,52 @@ targets = [0x082e057f]
 
 [[jump]]
 at = 0x082df92a
-runs = ["press", "walk", "save", "story", "tas"]
+runs = ["press", "walk", "save", "story"]
 targets = [0x082dfb5f]
 
 [[jump]]
 at = 0x082df93c
-runs = ["press", "walk", "save", "story", "tas"]
+runs = ["press", "walk", "save", "story"]
 targets = [0x082dfb5f]
 
 [[jump]]
 at = 0x082df96c
-runs = ["press", "walk", "save", "story", "tas"]
+runs = ["press", "walk", "save", "story"]
 targets = [0x082dfb5f]
 
 [[jump]]
 at = 0x082df980
-runs = ["press", "walk", "save", "story", "tas"]
+runs = ["press", "walk", "save", "story"]
 targets = [0x082dfb5f]
 
 [[jump]]
 at = 0x082df996
-runs = ["press", "walk", "save", "story", "tas"]
+runs = ["press", "walk", "save", "story"]
 targets = [0x082dfb5f]
 
 [[jump]]
 at = 0x082df9aa
-runs = ["press", "walk", "save", "story", "tas"]
+runs = ["press", "walk", "save", "story"]
 targets = [0x082dfb5f]
 
 [[jump]]
 at = 0x082df9bc
-runs = ["press", "walk", "save", "story", "tas"]
+runs = ["press", "walk", "save", "story"]
 targets = [0x082dfb5f]
 
 [[jump]]
 at = 0x082df9f6
-runs = ["press", "walk", "save", "tas"]
+runs = ["press", "walk", "save"]
 targets = [0x082dfb5f]
 
 [[jump]]
 at = 0x082dffb4
-runs = ["press", "walk", "save", "story", "tas"]
+runs = ["press", "walk", "save", "story"]
 targets = [0x082dfb5f]
 
 [[jump]]
 at = 0x082dffc8
-runs = ["press", "walk", "save", "story", "tas"]
+runs = ["press", "walk", "save", "story"]
 targets = [0x082dfb5f]
 
 [[jump]]

@@ -8,7 +8,6 @@ publish = false
 runtime = { path = "../runtime" }
 analysis = { path = "../analysis" }
 armv4t = { path = "../armv4t" }
-fn-diff = { path = "../fn-diff" }
 native-record = { path = "../native-record" }
 # `gbaa-lift --find --route` (native::find_route): the route file, and its
 # presses as `--input` reads them.

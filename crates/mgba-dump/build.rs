@@ -1,22 +1,17 @@
 //! Compiles the C shim against the libmgba that `scripts/fetch-mgba.sh`
 //! builds under `$GBAA_DATA/tools/mgba/`. Without it the crate still builds
 //! (so `just check` doesn't need mGBA) and the binary says how to get it.
-//! `GBAA_MGBA=mgba-tas` links BizHawk 2.9's mGBA (`fetch-mgba.sh tas`)
-//! instead, for replaying its movies; build that into its own target dir
-//! (`just mgba-dump-tas`), so the oracle's build keeps 0.10.5.
 
 use std::path::PathBuf;
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(mgba)");
     println!("cargo::rerun-if-env-changed=GBAA_DATA");
-    println!("cargo::rerun-if-env-changed=GBAA_MGBA");
-    let which = std::env::var("GBAA_MGBA").unwrap_or_else(|_| "mgba".into());
     println!("cargo::rerun-if-changed=src/shim.c");
     let data = std::env::var_os("GBAA_DATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/gbaa")));
-    let Some(mgba) = data.map(|d| d.join("tools").join(&which)) else {
+    let Some(mgba) = data.map(|d| d.join("tools/mgba")) else {
         return;
     };
     let lib = mgba.join("build/libmgba.a");

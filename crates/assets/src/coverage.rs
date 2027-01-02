@@ -1,6 +1,6 @@
 //! `gbaa-assets coverage`: pret's Emerald image, palette and tilemap files as the
-//! denominator for june's ~90% target, and a fuzz or route output scored
-//! against them.
+//! denominator for june's ~90% target, and a route's output scored against
+//! them.
 //!
 //! - **pret's files**: every `INCGFX` under pret's `src/`, by its source
 //!   file and output kind (`graphics/x.png` as `.4bpp.lz`), including the
@@ -17,18 +17,8 @@
 //!   battle-animation sheet or palette whose `ANIM_TAG_*` no battle script
 //!   loads ([`unscripted`]).
 //! - **Found**: a compressed blob's start, or a byte of a copied range, from
-//!   a fuzz run (`out/fuzz/NAME/w*/events.tsv`, its `packed` and `copied`
-//!   rows; the route phase scored on its own too) or a route's manifest
-//!   (`manifest.toml`'s `[tiles]`, `[palettes]`, `[tilemaps]`) inside the
-//!   file's range; for a palette, a fuzz run's ROM load (`load` rows)
-//!   reaching into it too, since the fades' colour maths loses the copied
-//!   bytes' tags on the way to palette RAM; for a 1bpp image (footprints,
-//!   Spinda's spots), a fuzz run's computed bytes (`table` rows: the table
-//!   the provenance tags guess they were built from), since the game
-//!   expands those in code and never copies them as they are; for a
-//!   compressed file, a `table` row at its blob's start (its unpacked data
-//!   rewritten in code before it reached VRAM, as a contest appeal's
-//!   backgrounds have their palette bits relocated).
+//!   a route's manifest (`manifest.toml`'s `[tiles]`, `[palettes]`,
+//!   `[tilemaps]`) inside the file's range.
 //! - **Palette**: a found image is "with palette" when a palette file pret
 //!   keeps beside it (its folder, or the same file name, as
 //!   `items/icons/potion.png` and `items/icon_palettes/potion.pal`) was
@@ -472,41 +462,15 @@ pub struct Found {
     pub packed: HashSet<u32>,
     pub bytes: BTreeSet<u32>,
     pub paired: HashMap<u32, bool>,
-    /// A fuzz run's ROM loads (DMA, `CpuSet`, decompression) by start,
-    /// with their end: what palettes are found by.
-    pub loads: BTreeMap<u32, u32>,
-    /// ROM bytes computed values were guessed to be built from: what 1bpp
-    /// images are found by.
-    pub computed: BTreeSet<u32>,
 }
 
 impl Found {
     /// Whether any of `ranges` was found, and if the run says, whether
-    /// with a palette. A palette is found by a ROM load too: the game's
-    /// fades recompute its colours in code, which the copied bytes' tags
-    /// don't follow to palette RAM. A 1bpp image (`expanded`) is found by
-    /// the bytes computed from it, and a compressed file by bytes computed
-    /// from its unpacked data (tagged with the blob's start).
-    fn hit(&self, ranges: &[(u32, u32, bool)], pal: bool, expanded: bool) -> Option<Option<bool>> {
+    /// with a palette.
+    fn hit(&self, ranges: &[(u32, u32, bool)]) -> Option<Option<bool>> {
         let mut hit = None;
-        for &(s, e, compressed) in ranges {
-            // Computed bytes guessed from a compressed blob are tagged with
-            // its start: its unpacked data, rewritten in code on the way
-            // to VRAM (a contest's tilemaps, their palette bits relocated).
-            let computed = (expanded && self.computed.range(s..e).next().is_some())
-                || (compressed && self.computed.contains(&s));
-            let loaded = pal
-                && (self.loads.range(s..e).next().is_some()
-                    || self
-                        .loads
-                        .range(..s)
-                        .next_back()
-                        .is_some_and(|(_, &end)| end > s));
-            if loaded
-                || computed
-                || self.packed.contains(&s)
-                || self.bytes.range(s..e).next().is_some()
-            {
+        for &(s, e, _) in ranges {
+            if self.packed.contains(&s) || self.bytes.range(s..e).next().is_some() {
                 let p = self.paired.get(&s).copied();
                 hit = Some(match (hit.flatten(), p) {
                     (Some(true), _) | (_, Some(true)) => Some(true),
@@ -515,102 +479,6 @@ impl Found {
             }
         }
         hit
-    }
-}
-
-/// A fuzz run's `w*/events.tsv`: (the route phase's finds, everything's).
-pub fn from_fuzz(dir: &Path) -> Result<(Found, Found), String> {
-    from_fuzz_until(dir, f64::INFINITY).map(|(route, all, _)| (route, all))
-}
-
-/// [`from_fuzz`] for the first `until` seconds of the run, and the last
-/// event's time.
-pub fn from_fuzz_until(dir: &Path, until: f64) -> Result<(Found, Found, f64), String> {
-    let mut last = 0f64;
-    let mut route = Found::default();
-    let mut all = Found::default();
-    let mut ws: Vec<_> = std::fs::read_dir(dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .flatten()
-        .map(|e| e.path().join("events.tsv"))
-        .filter(|p| p.exists())
-        .collect();
-    if ws.is_empty() {
-        return Err(format!("{}: no w*/events.tsv", dir.display()));
-    }
-    ws.sort();
-    for p in ws {
-        let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        for line in text.lines().skip(1) {
-            let f: Vec<&str> = line.split('\t').collect();
-            let [secs, phase, kind, addr, len, _] = f[..] else {
-                continue;
-            };
-            let secs = secs.parse::<f64>().unwrap_or(0.0);
-            last = last.max(secs);
-            if secs > until {
-                continue;
-            }
-            let (Ok(addr), Ok(len)) = (
-                u32::from_str_radix(addr.trim_start_matches("0x"), 16),
-                len.parse::<u32>(),
-            ) else {
-                continue;
-            };
-            for found in [Some(&mut all), (phase == "route").then_some(&mut route)]
-                .into_iter()
-                .flatten()
-            {
-                match kind {
-                    "packed" => {
-                        found.packed.insert(addr);
-                    }
-                    "copied" => found.bytes.extend(addr..addr + len),
-                    "table" => found.computed.extend(addr..addr + len),
-                    // The operation in the top byte, the source's length
-                    // below.
-                    "load" => {
-                        let end = addr + (len & 0xff_ffff).max(1);
-                        let e = found.loads.entry(addr).or_insert(end);
-                        *e = (*e).max(end);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    Ok((route, all, last))
-}
-
-/// A fuzz run's coverage over time, scored every `step` seconds of run
-/// time and at its end: a TSV line each of the seconds, the used files
-/// found (with palette, greyscale, unpaired or found; not scan only), the
-/// share, and the images, palettes and tilemaps among them.
-pub fn curve(files: &[File], dir: &Path, step: f64) -> Result<String, String> {
-    let (_, _, end) = from_fuzz_until(dir, f64::INFINITY)?;
-    let used = files.iter().filter(|f| f.unused.is_none()).count();
-    let mut out = String::from("secs\tfound\tused\tshare\timages\tpalettes\ttilemaps\n");
-    let mut t = step;
-    loop {
-        let t_now = t.min(end);
-        let (_, all, _) = from_fuzz_until(dir, t_now)?;
-        let mut by = [0usize; 3];
-        for (f, st) in files.iter().zip(score(files, &all)) {
-            if matches!(st, Some(s) if s < Status::ScanOnly) {
-                by[f.class as usize] += 1;
-            }
-        }
-        let found: usize = by.iter().sum();
-        let share = 100.0 * found as f64 / used.max(1) as f64;
-        let [i, p, m] = by;
-        let _ = writeln!(
-            out,
-            "{t_now:.0}\t{found}\t{used}\t{share:.1}\t{i}\t{p}\t{m}"
-        );
-        if t >= end {
-            return Ok(out);
-        }
-        t += step;
     }
 }
 
@@ -665,7 +533,7 @@ pub fn score(files: &[File], found: &Found) -> Vec<Option<Status>> {
     // Found palettes, and every palette pret keeps, by folder and name.
     let mut pals: HashMap<String, bool> = HashMap::new();
     for f in files.iter().filter(|f| f.class == Class::Palette) {
-        let hit = f.unused.is_none() && found.hit(&f.ranges, true, false).is_some();
+        let hit = f.unused.is_none() && found.hit(&f.ranges).is_some();
         for k in [
             format!("d:{}", dir(&f.source)),
             format!("s:{}", stem(&f.source)),
@@ -679,9 +547,7 @@ pub fn score(files: &[File], found: &Found) -> Vec<Option<Status>> {
             if f.unused.is_some() {
                 return None;
             }
-            let Some(said) =
-                found.hit(&f.ranges, f.class == Class::Palette, f.ext.contains("1bpp"))
-            else {
+            let Some(said) = found.hit(&f.ranges) else {
                 return Some(Status::Missing);
             };
             if f.class != Class::Image {

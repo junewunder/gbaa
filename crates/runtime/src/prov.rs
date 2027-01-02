@@ -35,9 +35,6 @@
 
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-/// Whether this build tags.
-pub const ENABLED: bool = cfg!(feature = "provenance");
-
 /// The steps a byte took, a tag's top bits.
 pub mod via {
     /// A CPU store.

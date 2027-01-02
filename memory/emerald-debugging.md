@@ -25,8 +25,8 @@ hook: symbols from the pokeemerald ELF, a stepping harness, and timeline frames
   logo 300–500, bike 1400–2000, Groudon 2400, Rayquaza 3000, title from
   ~3650. Start@300 then A@900 reaches the main menu by 1000; A every 20
   frames from 1100 reaches the truck at ~5375.
-- `scripts/debug/mgba-trace.c` is that mGBA tracer (`ROM FRAMES ADDR…`).
-  Build: `M=$GBAA_DATA/tools/mgba; cc -O1 -o /tmp/t scripts/debug/mgba-trace.c
+- To build a C probe against our mGBA (a tracer, a cycle log):
+  `M=$GBAA_DATA/tools/mgba; cc -O1 -o /tmp/t probe.c
   -I$M/src/include -I$M/build/include $(sed 's/^/-D/' $M/build/gbaa-defines)
   -L$M/build -lmgba -lpthread -lm`.
 - Lag frames (2026-10-21): with no wait states we run ~2x fast. mGBA enters
@@ -61,8 +61,8 @@ hook: symbols from the pokeemerald ELF, a stepping harness, and timeline frames
   layer: log the scroll register per line in mGBA by wrapping
   `gba->video.renderer->drawScanline` (ARMRun skips halted lines).
 - A scene a frame late with every load step the same length (2026-10-22):
-  diff cycles per instruction. `scripts/debug/mgba-cycles.c` prints `pc
-  cycle` per instruction over a span in mGBA; a throwaway example looping
+  diff cycles per instruction. A C probe prints `pc cycle` per
+  instruction over a span in mGBA; a throwaway example looping
   `m.take_irq(); m.step()` and printing `m.cpu.pc`, `m.now()` gives ours.
   `paste` the two and sum (ours − mGBA's) by pc: the top pcs name the
   instruction mGBA prices differently. Found that way: failed conditions

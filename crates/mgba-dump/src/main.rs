@@ -1,7 +1,6 @@
 //! `mgba-dump ROM --frames N [--state S] [--input SCRIPT] [--dump F.png]
 //! [--hash] [--regs] [--frame-hashes F] [--dump-at N,N --dump-dir D] [--save F.sav]
-//! [--save-state S] [--save-state-at N,N --state-dir D] [--bk2 LOG] [--bios F] [--clock-from T]
-//! [--fifo-dump F] [--psg-dump F] [--audio-log F] [--wav F]`: runs ROM headless in
+//! [--save-state S] [--fifo-dump F] [--psg-dump F] [--audio-log F] [--wav F]`: runs ROM headless in
 //! mGBA for N frames and writes what `gbaa-desktop --headless` would, in the
 //! same format: the last frame as a PNG, its hash, the registers, each
 //! frame's hash, chosen frames as PNGs (`D/frame-N.png`), the sound
@@ -16,29 +15,16 @@
 //! or the GUI's PNG with its save data; frames,
 //! and the script's, count from it); `--save` loads a `.sav` into the
 //! cartridge as mGBA's GUI loads the one beside the ROM; `--save-state` writes one after the
-//! last frame, uncompressed (what `runtime::state` and mGBA both load);
-//! `--save-state-at` one after each frame listed (`D/state-N.ss`).
-//! `--bk2` plays a BizHawk movie's input log (`Input Log.txt` from the
-//! `.bk2`) in place of `--input`: its line f is mGBA's frame f+1, as
-//! BizHawk's mGBA core runs it, and its power button resets the core.
-//! There mGBA is set up as BizHawk sets it for a movie: idle loops aren't
-//! skipped, and the cartridge clock starts at `--clock-from T` (Unix
-//! seconds, UTC; the movie's `RTCInitialTime`, by default BizHawk's
-//! 2010-01-01) and gains `frame * 4389 >> 18` seconds. `--bios` runs a BIOS
-//! dump in place of mGBA's HLE BIOS, its intro included, as BizHawk runs
-//! one in a movie (its `SkipBios` applies only outside one): what an
-//! Emerald TAS needs to sync (docs/research/fuzz-coverage.md, Story seeds).
+//! last frame, uncompressed (what `runtime::state` and mGBA both load).
 //!
 //! mGBA draws XBGR8, each 5-bit channel widened as `(c << 3) | (c >> 2)`;
 //! taking the top five bits back gives BGR555, which hashes and writes
 //! exactly as our PPU's frames do. Pixels mGBA computed in 8 bits (blends,
 //! fades) lose their low bits, so those ROMs mismatch anyway.
 //!
-//! Without `--bk2` the cartridge clock is pinned to
+//! The cartridge clock is pinned to
 //! [`runtime::gpio::FIXED_CLOCK`] in UTC, as our headless runs have it, so
 //! hashes don't depend on the day.
-
-mod bk2;
 
 use desktop::Script;
 use desktop::state_file::StateFile;
@@ -48,7 +34,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: mgba-dump ROM --frames N [--state S] [--input PRESSES] [--dump F.png] [--hash] [--regs] \
      [--frame-hashes F] [--dump-at N,N --dump-dir D] [--save F.sav] [--save-state S] \
-     [--save-state-at N,N --state-dir D] [--bk2 LOG] [--bios F] [--clock-from T] [--fifo-dump F] [--psg-dump F] [--audio-log F] [--wav F]";
+     [--fifo-dump F] [--psg-dump F] [--audio-log F] [--wav F]";
 
 struct Options {
     rom: PathBuf,
@@ -63,11 +49,6 @@ struct Options {
     state: Option<PathBuf>,
     save: Option<PathBuf>,
     save_state: Option<PathBuf>,
-    save_state_at: Vec<u64>,
-    state_dir: Option<PathBuf>,
-    bk2: Option<PathBuf>,
-    bios: Option<PathBuf>,
-    clock_from: Option<i64>,
     fifo_dump: Option<PathBuf>,
     psg_dump: Option<PathBuf>,
     audio_log: Option<PathBuf>,
@@ -90,11 +71,6 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
         state: None,
         save: None,
         save_state: None,
-        save_state_at: Vec::new(),
-        state_dir: None,
-        bk2: None,
-        bios: None,
-        clock_from: None,
         fifo_dump: None,
         psg_dump: None,
         audio_log: None,
@@ -115,14 +91,6 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
             "--state" => o.state = Some(value("--state")?.into()),
             "--save" => o.save = Some(value("--save")?.into()),
             "--save-state" => o.save_state = Some(value("--save-state")?.into()),
-            "--save-state-at" => o.save_state_at = desktop::frame_list(&value("--save-state-at")?)?,
-            "--state-dir" => o.state_dir = Some(value("--state-dir")?.into()),
-            "--bk2" => o.bk2 = Some(value("--bk2")?.into()),
-            "--bios" => o.bios = Some(value("--bios")?.into()),
-            "--clock-from" => {
-                let v = value("--clock-from")?;
-                o.clock_from = Some(v.parse().map_err(|_| format!("bad --clock-from {v:?}"))?);
-            }
             "--fifo-dump" => o.fifo_dump = Some(value("--fifo-dump")?.into()),
             "--psg-dump" => o.psg_dump = Some(value("--psg-dump")?.into()),
             "--audio-log" => o.audio_log = Some(value("--audio-log")?.into()),
@@ -143,20 +111,6 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
         && n > o.frames
     {
         return Err(format!("--dump-at {n} is past the last frame"));
-    }
-    if o.save_state_at.is_empty() != o.state_dir.is_none() {
-        return Err("--save-state-at and --state-dir go together".into());
-    }
-    if let Some(&n) = o.save_state_at.iter().max()
-        && n > o.frames
-    {
-        return Err(format!("--save-state-at {n} is past the last frame"));
-    }
-    if o.bk2.is_some() && o.input != Script::default() {
-        return Err("--bk2 and --input don't go together".into());
-    }
-    if o.clock_from.is_some() && o.bk2.is_none() {
-        return Err("--clock-from needs --bk2".into());
     }
     Ok(o)
 }
@@ -182,23 +136,8 @@ type Mix = (Vec<(i16, i16)>, u32);
 /// Called after each frame with its number (from 1) and picture, when asked.
 type Each<'a> = dyn FnMut(u64, &Frame) -> Result<(), String> + 'a;
 
-/// Called with a frame's number (from 1) and the state after it, for each
-/// frame listed.
-type Keep<'a> = dyn FnMut(u64, &[u8]) -> Result<(), String> + 'a;
-
-/// What the core boots with: a BIOS dump (else mGBA's HLE BIOS), the
-/// cartridge clock in Unix seconds, and whether mGBA is set up as BizHawk
-/// sets it for a movie (the clock running from there, no idle loop skips).
-#[cfg_attr(not(mgba), expect(dead_code))]
-struct Boot<'a> {
-    bios: Option<&'a [u8]>,
-    clock: i64,
-    bizhawk: bool,
-}
-
-/// The input mGBA's frame f (from 0) runs with: the keys, and whether the
-/// core resets first.
-type Input<'a> = dyn Fn(u64) -> bk2::Input + 'a;
+/// The keys mGBA's frame f (from 0) runs with.
+type Input<'a> = dyn Fn(u64) -> u16 + 'a;
 
 /// An mGBA XBGR8 pixel as BGR555.
 #[cfg_attr(not(any(mgba, test)), expect(dead_code))]
@@ -224,19 +163,6 @@ fn run(o: &Options) -> Result<(), String> {
         Some(p) => Some(desktop::state_file::read(p)?),
         None => None,
     };
-    let bios = match &o.bios {
-        Some(p) => Some(std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?),
-        None => None,
-    };
-    let boot = Boot {
-        bios: bios.as_deref(),
-        clock: match (&o.bk2, o.clock_from) {
-            (_, Some(t)) => t,
-            (Some(_), None) => bk2::RTC_INITIAL_TIME,
-            (None, None) => runtime::gpio::FIXED_CLOCK,
-        },
-        bizhawk: o.bk2.is_some(),
-    };
     let save = match &o.save {
         Some(p) => Some(std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?),
         None => None,
@@ -258,46 +184,19 @@ fn run(o: &Options) -> Result<(), String> {
         Ok(())
     };
     let every = o.frame_hashes.is_some() || o.dump_dir.is_some();
-    let movie = match &o.bk2 {
-        Some(p) => {
-            let log = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            bk2::parse(&log)?
-        }
-        None => Vec::new(),
-    };
     // mGBA's frame f runs from V-blank f-1 to V-blank f; ours reads
     // frame f's keys at V-blank f. So frame f-1's keys go into mGBA's
-    // frame f, and both see a press from the same V-blank. A movie's
-    // lines are mGBA's frames already.
-    let input = |f: u64| match &o.bk2 {
-        Some(_) => movie.get(f as usize).copied().unwrap_or_default(),
-        None => bk2::Input {
-            keys: f.checked_sub(1).map_or(0, |f| o.input.keys(f)),
-            power: false,
-        },
-    };
-    if let Some(dir) = &o.state_dir {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let mut keep = |n: u64, state: &[u8]| -> Result<(), String> {
-        let dir = o
-            .state_dir
-            .as_ref()
-            .expect("--save-state-at needs --state-dir");
-        let path = dir.join(format!("state-{n}.ss"));
-        std::fs::write(&path, state).map_err(|e| format!("{}: {e}", path.display()))
-    };
+    // frame f, and both see a press from the same V-blank.
+    let input = |f: u64| f.checked_sub(1).map_or(0, |f| o.input.keys(f));
     mgba::record_audio(o.fifo_dump.is_some() || o.psg_dump.is_some() || o.audio_log.is_some());
     let (frame, regs, saved, fifo, per_frame, psg, mix) = mgba::run(
         &rom,
-        &boot,
         state.as_ref(),
         save.as_deref(),
         o.frames,
         &input,
         o.wav.is_some(),
         every.then_some(&mut each as &mut Each),
-        (&o.save_state_at, &mut keep),
     )?;
     if let Some(path) = &o.frame_hashes {
         std::fs::write(path, hashes).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -358,17 +257,9 @@ mod mgba {
     }
 
     unsafe extern "C" {
-        fn gbaa_mgba_open(
-            rom: *const c_void,
-            len: usize,
-            frame: *mut u32,
-            clock: i64,
-            bizhawk: bool,
-            bios: *const c_void,
-            bios_len: usize,
-        ) -> *mut Core;
+        fn gbaa_mgba_open(rom: *const c_void, len: usize, frame: *mut u32, clock: i64)
+        -> *mut Core;
         fn gbaa_mgba_run_frame(core: *mut Core, keys: u32);
-        fn gbaa_mgba_reset(core: *mut Core);
         fn gbaa_mgba_regs(core: *mut Core, out: *mut u32);
         fn gbaa_mgba_close(core: *mut Core);
         fn gbaa_mgba_state_size(core: *mut Core) -> usize;
@@ -388,25 +279,21 @@ mod mgba {
         unsafe { gbaa_mgba_record_audio(on) }
     }
 
-    /// Run `rom` as `boot` has it (from `state`, if given) for `frames` frames, pressing
+    /// Run `rom` (from `state`, if given) for `frames` frames, pressing
     /// `input`; the last frame, r0–r15 and CPSR, the state after, and the
     /// FIFO records and each frame's count of them, the PSG records, and
-    /// the mixed output if `mix`. `keep` gets the state after each frame
-    /// it lists.
-    #[expect(clippy::too_many_arguments)]
+    /// the mixed output if `mix`.
     pub fn run(
         rom: &[u8],
-        boot: &Boot,
         state: Option<&StateFile>,
         sav: Option<&[u8]>,
         frames: u64,
         input: &Input,
         mix: bool,
         mut each: Option<&mut Each>,
-        (keep_at, keep): (&[u64], &mut Keep),
     ) -> Result<Run, String> {
         let mut xbgr = vec![0u32; WIDTH * HEIGHT];
-        // SAFETY: the shim copies the ROM and the BIOS; `xbgr` outlives the core, which
+        // SAFETY: the shim copies the ROM; `xbgr` outlives the core, which
         // is closed before it's read and dropped. A state is read only up
         // to the size checked. The FIFO records are `len` bytes the shim owns.
         let (mut per_frame, mut records) = (Vec::new(), 0);
@@ -415,13 +302,10 @@ mod mgba {
                 rom.as_ptr().cast(),
                 rom.len(),
                 xbgr.as_mut_ptr(),
-                boot.clock,
-                boot.bizhawk,
-                boot.bios.map_or(std::ptr::null(), |b| b.as_ptr().cast()),
-                boot.bios.map_or(0, <[u8]>::len),
+                runtime::gpio::FIXED_CLOCK,
             );
             if core.is_null() {
-                return Err("mGBA couldn't load the ROM (or the BIOS)".into());
+                return Err("mGBA couldn't load the ROM".into());
             }
             if let Some(sav) = sav
                 && !gbaa_mgba_restore_save(core, sav.as_ptr().cast(), sav.len())
@@ -446,13 +330,8 @@ mod mgba {
             if mix {
                 gbaa_mgba_mix_start(core);
             }
-            let mut kept = vec![0u8; size];
             for f in 0..frames {
-                let bk2::Input { keys, power } = input(f);
-                if power {
-                    gbaa_mgba_reset(core);
-                }
-                gbaa_mgba_run_frame(core, keys.into());
+                gbaa_mgba_run_frame(core, input(f).into());
                 let mut len = 0;
                 gbaa_mgba_fifo(&mut len);
                 per_frame.push(len / 2 - records);
@@ -460,17 +339,6 @@ mod mgba {
                 if let Some(each) = &mut each {
                     let frame = to_frame(&xbgr);
                     if let Err(e) = each(f + 1, &frame) {
-                        gbaa_mgba_close(core);
-                        return Err(e);
-                    }
-                }
-                if keep_at.contains(&(f + 1)) {
-                    let r = if gbaa_mgba_save_state(core, kept.as_mut_ptr().cast()) {
-                        keep(f + 1, &kept)
-                    } else {
-                        Err("mGBA couldn't save the state".into())
-                    };
-                    if let Err(e) = r {
                         gbaa_mgba_close(core);
                         return Err(e);
                     }
@@ -539,14 +407,12 @@ mod mgba {
 
     pub fn run(
         _: &[u8],
-        _: &Boot,
         _: Option<&StateFile>,
         _: Option<&[u8]>,
         _: u64,
         _: &Input,
         _: bool,
         _: Option<&mut Each>,
-        _: (&[u64], &mut Keep),
     ) -> Result<Run, String> {
         Err("built without libmgba: run scripts/fetch-mgba.sh, then rebuild".into())
     }
@@ -593,22 +459,6 @@ mod tests {
         assert_eq!(d.frame_hashes, Some("h".into()));
         assert!(a("x.gba --frames 9 --dump-at 10 --dump-dir d").is_err());
         assert!(a("x.gba --frames 9 --dump-at 3").is_err());
-        let k = a("x.gba --frames 9 --save-state-at 3,9 --state-dir s --bk2 l").unwrap();
-        assert_eq!(
-            (k.save_state_at, k.state_dir),
-            (vec![3, 9], Some("s".into()))
-        );
-        assert_eq!(k.bk2, Some("l".into()));
-        let b = a("x.gba --frames 9 --bk2 l --bios b.bin --clock-from 1262304000").unwrap();
-        assert_eq!(
-            (b.bios, b.clock_from),
-            (Some("b.bin".into()), Some(1262304000))
-        );
-        assert!(a("x.gba --frames 9 --bk2 l --clock-from soon").is_err());
-        assert!(a("x.gba --frames 9 --clock-from 0").is_err());
-        assert!(a("x.gba --frames 9 --save-state-at 3").is_err());
-        assert!(a("x.gba --frames 9 --save-state-at 10 --state-dir s").is_err());
-        assert!(a("x.gba --frames 9 --bk2 l --input a@1").is_err());
         assert!(a("x.gba").is_err());
         assert!(a("x.gba --frames 1 --bogus").is_err());
     }

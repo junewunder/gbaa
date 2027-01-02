@@ -3,8 +3,7 @@
 //! saw at each unresolved indirect jump.
 //!
 //! FILE (`holes/coverage/<game>.toml`) has `[[run]]` tables, each a set of
-//! start points (reset, a save file or folder of them, an mGBA state or
-//! folder of them) played for `frames` with a press script and, from
+//! start points (reset, a save file or folder of them) played for `frames` with a press script and, from
 //! `random_from`, seeded random presses; and, after the [`MARKER`] line,
 //! the `[[jump]]` list `--update` writes: for every jump Recovery leaves
 //! unresolved, the runs that reached it and the targets it took. Without
@@ -38,8 +37,6 @@ pub struct RunSpec {
     /// A save file, or a folder: each `.sav` in it is a start point.
     /// Relative paths are under `$GBAA_DATA`.
     pub save: Option<String>,
-    /// An mGBA state, or a folder: each `.ss` in it is a start point.
-    pub state: Option<String>,
     /// Of a folder's files (sorted by name), every Nth, from the first.
     #[serde(default = "one")]
     pub every: usize,
@@ -81,7 +78,6 @@ pub struct Jump {
 pub enum Start {
     Reset,
     Save(Vec<u8>),
-    State(Vec<u8>, PathBuf),
 }
 
 pub fn data_dir() -> PathBuf {
@@ -114,15 +110,7 @@ fn files(p: &str, ext: &str, every: usize) -> Result<Vec<PathBuf>, String> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|f| f.extension().is_some_and(|x| x == ext))
         .collect();
-    // state-200000.ss before state-1000000.ss: by length, then name.
-    v.sort_by_key(|f| {
-        let n = f
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        (n.len(), n)
-    });
+    v.sort();
     Ok(v.into_iter().step_by(every.max(1)).collect())
 }
 
@@ -135,12 +123,7 @@ impl RunSpec {
                 out.push(Start::Save(read(&f)?));
             }
         }
-        if let Some(s) = &self.state {
-            for f in files(s, "ss", self.every)? {
-                out.push(Start::State(read(&f)?, f));
-            }
-        }
-        if self.save.is_none() && self.state.is_none() {
+        if self.save.is_none() {
             out.push(Start::Reset);
         }
         Ok(out)

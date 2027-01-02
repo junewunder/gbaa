@@ -45,8 +45,7 @@
 //! constant), or above the entry sp, doesn't hit the slots a prologue
 //! (this function's or a caller's) saved registers in, and
 //! an IRQ handler restores r4–r11 (taken in IRQ mode, its sp and lr are
-//! banked). fn-diff's `saves` form checks the result against the
-//! reference on recorded states.
+//! banked).
 
 use crate::func::{Ctx, ExitInfo, Func, GBlock, Plan, exits, successors};
 use analysis::ir::{BinOp, Exit, Inst, Op, ValueId};

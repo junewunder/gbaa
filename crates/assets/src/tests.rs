@@ -904,19 +904,6 @@ fn coverage_parses_aggregates_and_scores() {
             .unwrap()
             .starts_with("unreferenced")
     );
-    // Bytes computed from a compressed blob's unpacked data (tagged with
-    // its start) find it; a guess inside it doesn't.
-    let mut found = Found::default();
-    found.computed.insert(0x0800_0120);
-    assert_eq!(
-        coverage::score(&files, &found)[by("a.png")],
-        Some(Status::Missing)
-    );
-    found.computed.insert(0x0800_0100);
-    assert_eq!(
-        coverage::score(&files, &found)[by("a.png")],
-        Some(Status::Greyscale)
-    );
     let mut found = Found::default();
     found.packed.insert(0x0800_0100);
     let st = coverage::score(&files, &found);
@@ -931,42 +918,6 @@ fn coverage_parses_aggregates_and_scores() {
     let (text, tsv) = coverage::report(&files, &[("run", st)]);
     assert!(text.contains("used in play: 3; left out: 2"), "{text}");
     assert_eq!(tsv.lines().count(), 6);
-}
-
-#[test]
-fn coverage_curve_scores_a_fuzz_run_over_time() {
-    use crate::coverage;
-    let c = "const u32 gA_Gfx[] = INCGFX_U32(\"graphics/x/a.png\", \".4bpp.lz\");\n\
-             const u16 gPals[][16] = {\n  INCGFX_U16(\"graphics/x/p0.pal\", \".gbapal\"),\n  \
-             INCGFX_U16(\"graphics/x/p1.pal\", \".gbapal\"),\n};\n";
-    let incs = coverage::parse(c, "src/x.c");
-    let data = vec![
-        (0x0800_0100, "gA_Gfx".to_string(), 64, None),
-        (0x0800_0200, "gPals".to_string(), 64, None),
-    ];
-    let rom: Vec<u8> = [0x0800_0100u32, 0x0800_0200]
-        .iter()
-        .flat_map(|a| a.to_le_bytes())
-        .collect();
-    let files = coverage::files(&incs, &data, &rom, &Default::default());
-    let dir = std::env::temp_dir().join(format!("gbaa-curve-test-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("w00")).unwrap();
-    std::fs::write(
-        dir.join("w00/events.tsv"),
-        "secs\tphase\tkind\taddr\tlen\tcallback2\n\
-         10.0\troute\tpacked\t0x08000100\t64\t0x0\n\
-         70.5\tfuzz\tcopied\t0x08000230\t2\t0x0\n",
-    )
-    .unwrap();
-    let curve = coverage::curve(&files, &dir, 60.0).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-    // The image alone by a minute (greyscale), then its palette.
-    assert_eq!(
-        curve,
-        "secs\tfound\tused\tshare\timages\tpalettes\ttilemaps\n\
-         60\t1\t3\t33.3\t1\t0\t0\n\
-         70\t2\t3\t66.7\t1\t1\t0\n"
-    );
 }
 
 #[test]
@@ -1067,31 +1018,6 @@ fn scan_finds_clean_lz77_and_marks_the_rest() {
     let (w, h, px, _) = crate::graphics::read_indexed_png(&png).unwrap();
     assert_eq!((w, h, px[0], px[1]), (8, 8, 0xB, 0xA));
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn computed_bytes_find_only_1bpp_images() {
-    use crate::coverage::{self, Found, Status};
-    let incs = coverage::parse(
-        "const u8 gMonFootprint_Abra[] = INCGFX_U8(\"graphics/pokemon/abra/footprint.png\", \".1bpp\");\n\
-         const u32 gA_Gfx[] = INCGFX_U32(\"graphics/x/a.png\", \".4bpp\");",
-        "src/x.c",
-    );
-    let data = vec![
-        (0x0800_0100, "gMonFootprint_Abra".to_string(), 32, None),
-        (0x0800_0200, "gA_Gfx".to_string(), 32, None),
-    ];
-    let mut rom = Vec::new();
-    for a in [0x0800_0100u32, 0x0800_0200] {
-        rom.extend(a.to_le_bytes());
-    }
-    let files = coverage::files(&incs, &data, &rom, &Default::default());
-    let by = |s: &str| files.iter().position(|f| f.source.ends_with(s)).unwrap();
-    let mut found = Found::default();
-    found.computed.extend([0x0800_0104, 0x0800_0204]);
-    let st = coverage::score(&files, &found);
-    assert_ne!(st[by("footprint.png")], Some(Status::Missing));
-    assert_eq!(st[by("a.png")], Some(Status::Missing));
 }
 
 #[test]

@@ -24,31 +24,12 @@ static void quiet(struct mLogger* logger, int category, enum mLogLevel level, co
 
 static struct mLogger logger = { .log = quiet };
 
-// BizHawk's movie clock: its sync settings' start, plus `frame * 4389 >>
-// 18` seconds (about 59.73 frames a second) at the movie's frame, which
-// counts every frame run, resets included (MGBAHawk.RTCTime).
-static struct {
-	struct mRTCSource d;
-	int64_t start;
-	uint64_t frame;
-} bizhawk_clock;
-
-static time_t bizhawk_time(struct mRTCSource* source) {
-	(void) source;
-	return bizhawk_clock.start + (int64_t) ((bizhawk_clock.frame * 4389) >> 18);
-}
-
 // A GBA core running `rom` (copied) from reset, drawing into `frame`
-// (240x160 XBGR8). With no `bios` (NULL) no BIOS file is loaded and the
-// BIOS isn't skipped, so mGBA's built-in HLE BIOS runs its reset code;
-// with one (`bios_len` bytes, copied), that BIOS runs, its intro
-// included, as BizHawk runs a movie (its SkipBios applies only outside
-// one). The cartridge clock reads `clock` (Unix seconds), taken as UTC:
-// forever, as runtime::gpio's does; or, if `bizhawk`, as a BizHawk movie's
-// clock from `clock`, and idle loops aren't skipped, as BizHawk has it.
+// (240x160 XBGR8). No BIOS file is loaded and the BIOS isn't skipped, so
+// mGBA's built-in HLE BIOS runs its reset code. The cartridge clock reads
+// `clock` (Unix seconds), taken as UTC, forever, as runtime::gpio's does.
 // NULL on failure.
-struct mCore* gbaa_mgba_open(const void* rom, size_t len, uint32_t* frame, int64_t clock, bool bizhawk,
-                             const void* bios, size_t bios_len) {
+struct mCore* gbaa_mgba_open(const void* rom, size_t len, uint32_t* frame, int64_t clock) {
 	mLogSetDefaultLogger(&logger);
 	// mGBA turns the clock's time into a date with localtime_r.
 	setenv("TZ", "UTC0", 1);
@@ -64,34 +45,16 @@ struct mCore* gbaa_mgba_open(const void* rom, size_t len, uint32_t* frame, int64
 	// Defaults only: no config file is read, so a gba_bios.bin in the
 	// user's mGBA config can't be picked up.
 	mCoreInitConfig(core, NULL);
-	core->opts.useBios = bios != NULL;
+	core->opts.useBios = false;
 	core->opts.skipBios = false;
-	if (bizhawk) {
-		bizhawk_clock.d.sample = NULL;
-		bizhawk_clock.d.unixTime = bizhawk_time;
-		bizhawk_clock.start = clock;
-		bizhawk_clock.frame = 0;
-		mCoreSetRTC(core, &bizhawk_clock.d);
-	} else {
-		core->rtc.override = RTC_FIXED;
-		core->rtc.value = clock * 1000;
-	}
+	core->rtc.override = RTC_FIXED;
+	core->rtc.value = clock * 1000;
 	core->setVideoBuffer(core, frame, 240);
 	struct VFile* vf = VFileMemChunk(rom, len);
 	// On failure loadROM may or may not have closed vf, so it's left.
 	if (!vf || !core->loadROM(core, vf)) {
 		core->deinit(core);
 		return NULL;
-	}
-	if (bios) {
-		struct VFile* bf = VFileMemChunk(bios, bios_len);
-		if (!bf || !core->loadBIOS(core, bf, 0)) {
-			core->deinit(core);
-			return NULL;
-		}
-	}
-	if (bizhawk) {
-		((struct GBA*) core->board)->idleOptimization = IDLE_LOOP_IGNORE;
 	}
 	core->reset(core);
 	return core;
@@ -100,12 +63,6 @@ struct mCore* gbaa_mgba_open(const void* rom, size_t len, uint32_t* frame, int64
 void gbaa_mgba_run_frame(struct mCore* core, uint32_t keys) {
 	core->setKeys(core, keys);
 	core->runFrame(core);
-	++bizhawk_clock.frame;
-}
-
-// The power button: a reset, keeping the ROM, the save data and the clock.
-void gbaa_mgba_reset(struct mCore* core) {
-	core->reset(core);
 }
 
 // r0-r15, then CPSR.
@@ -158,8 +115,8 @@ static uint8_t* fifo_out;
 static size_t fifo_len, fifo_cap;
 static int8_t fifo_last[2];
 
-// Whether the FIFO and PSG records are kept: a long replay (a TAS's
-// millions of frames) that wants none would fill memory with them.
+// Whether the FIFO and PSG records are kept: a long run that wants none
+// would fill memory with them.
 static bool record_audio = true;
 
 void gbaa_mgba_record_audio(bool on) {

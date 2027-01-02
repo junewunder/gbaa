@@ -136,23 +136,6 @@ decode-sweep:
     {{lock}} cargo test -q --release -p armv4t --no-run
     cargo test --release -p armv4t -- --ignored
 
-# Assembly-text check: armv4t's `insn!` text against arm-none-eabi-objdump's, normalised, on jsmolka's arm.gba and thumb.gba (discovered code and every word) and every instruction of pokeemerald.elf; fails on any mismatch.
-insn-text:
-    #!/usr/bin/env bash
-    set -eu
-    od={{quote(gbaa_data / "toolchains/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi/bin/arm-none-eabi-objdump")}}
-    g={{quote(gbaa_data / "gba-tests")}}
-    elf={{quote(gbaa_data / "src/pokeemerald/pokeemerald.elf")}}
-    {{lock}} cargo build -q --release -p insn-text-check
-    c=target/release/insn-text-check
-    status=0
-    for run in "rom $g/arm/arm.gba" "rom $g/thumb/thumb.gba" "image $g/arm/arm.gba arm" "image $g/thumb/thumb.gba thumb" "elf $elf"; do
-        set -- $run
-        echo "== $run"
-        "$c" "$1" "$od" "${@:2}" || status=1
-    done
-    exit $status
-
 # Discovery-accuracy check (decision 5): truth from the pokeemerald ELF, then precision/recall of a discovered-starts file.
 gbaa_data := env("GBAA_DATA", home_directory() / ".local/share/gbaa")
 roms := env("GBAA_ROMS", home_directory() / "ROMs/gba")
@@ -226,7 +209,7 @@ disc-pret build="pokeemerald":
 fetch-pret:
     scripts/fetch-pret.sh
 
-# Clones and builds Emerald Rogue's source, pinned (scripts/fetch-rogue.sh): the truth for xmatch's names on Rogue. Needs `just fetch-pret`. About 2 min.
+# Clones and builds Emerald Rogue's source, pinned (scripts/fetch-rogue.sh): what `just pret-names-rogue` reads. Needs `just fetch-pret`. About 2 min.
 fetch-rogue:
     scripts/fetch-rogue.sh
 
@@ -440,19 +423,6 @@ recompile rom out="" *flags:
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
     {{cap}} MemoryMax=8G target/release/gbaa-recompile "$rom" "${out[@]}" "$@"
 
-# Per-function differential runs (codegen::fn_diff): up to FUNCS functions in every configuration against the reference; ARGS: --exact. Heavy.
-fn-diff rom funcs="200" *args:
-    #!/usr/bin/env bash
-    set -eu
-    rom={{quote(join(invocation_directory(), rom))}}
-    name=$(basename "$rom" .gba | tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g')
-    out=out/fn-diff-"$name"
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile --fn-diff "$rom" "$out" {{funcs}}
-    just build-recompiled "$out"
-    systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0 \
-        target/recompiled/release/gbaa-fn-diff-"$name" "$rom" {{args}}
-
 # Flag liveness on against off: both builds' exact states compared along ROUTEs (route-check --same-states; ARGS: [--every N] ROUTE…). Heavy: two generated crates.
 liveness-states rom +args:
     #!/usr/bin/env bash
@@ -468,7 +438,7 @@ liveness-states rom +args:
     bin=target/recompiled/release/gbaa-"$name"
     GBAA_DATA={{quote(gbaa_data)}} {{cap}} MemoryMax=8G target/release/route-check --same-states "$bin"-liveness "$bin"-no-liveness {{args}}
 
-# xmatch: match, name and score functions across ROMs (xmatch's doc: score, sweep, name, matrix, judge, library-names). `judge` spends model usage. Capped at 6 GB.
+# xmatch: name a ROM's functions from other ROMs' (xmatch's doc: name, library-names). Capped at 6 GB.
 [positional-arguments]
 xmatch +args:
     {{lock}} cargo build -q --release -p xmatch
@@ -624,72 +594,15 @@ kirby-assets rom=(roms / "Kirby & The Amazing Mirror.gba") out="out/assets/kirby
     target/release/gbaa-assets sprite-tables "$rom" "$out" --tables 0x083B909C --anim-info 0x0834C5D4:185 \
         --palette 0x084BB12C --labels scripts/kirby/anims.toml
 
-# The timing lab on Kirby (docs/research/why-timing-is-runtime.md): the real timing against four wrong ones; OUT/report.txt. About 90 s once built.
-timing-lab rom=(roms / "Kirby & The Amazing Mirror.gba") out="out/timing-lab/kirby" train="3000" frames="4500":
-    #!/usr/bin/env bash
-    set -eu
-    rom={{quote(rom)}}
-    out={{quote(out)}}
-    {{lock}} cargo build -q --release -p desktop --features timing-lab --target-dir target/timing-lab
-    rm -rf "$out"
-    mkdir -p "$out"
-    input='start@400,start@700,a@800,a@950,a@1100,a@1300,a@1500,right@1700+60,right@1800+3,right@1806+45,a@1900+3,a@1960+30,a@2050+3,a@2062+3,a@2074+3,a@2086+3,a@2098+40,b@2200+3,down@2280+30,down@2350+3,a@2353+3,b@2420+50,left@2520+20,a@2540+3,left@2543+20,right@2650+120,a@2700+30,a@2780+3,a@2792+3,right@3000+1500,a@3000-3240/12+4,b@3300+3,a@3400-3600/12+4,b@3650+3,a@3800+3,a@3900-4100/12+4,b@4150+3,a@4250+20,b@4350+40'
-    lab() { # NAME MODE LOG FRAMES [ARGS…]
-        local name=$1 mode=$2 log=$3 frames=$4
-        shift 4
-        GBAA_TIMING_LAB=$mode GBAA_TIMING_LAB_LOG="$log" GBAA_TIMING_LAB_STATS="$out/$name.stats" \
-            target/timing-lab/release/gbaa-desktop "$rom" --headless --timing exact --frames "$frames" --input "$input" "$@"
-    }
-    lab train log "$out/train.tsv" {{train}} > /dev/null
-    for v in base no-prefetch zero baked table; do
-        mode=$v; log="$out/train.tsv"
-        [ "$v" = base ] && { mode=log; log="$out/base.tsv"; }
-        mkdir -p "$out/$v"
-        lab "$v" "$mode" "$log" {{frames}} --script scripts/kirby/timing.lua \
-            --frame-hashes "$out/$v.hashes" --wav "$out/$v.wav" \
-            --dump-at 6,300,450,720,1000,1330,1650,1760,1990,2110,2400,2600,2800,3000,3300,3700,4100,4500 --dump-dir "$out/$v" > "$out/$v.out"
-    done
-    target/timing-lab/release/gbaa-timing-report "$out" no-prefetch zero baked table | tee "$out/report.txt"
-
-# Emerald's graphics by fuzzing (gbaa-fuzz, crates/fuzz; docs/research/fuzz-coverage.md): WORKERS for MINUTES, STORY seeding them; then `just fuzz-report`. Needs `just emerald-saves`.
-fuzz-coverage name="spike" workers="10" minutes="45" rom=(roms / "Pokemon - Emerald Version.gba") story="":
-    #!/usr/bin/env bash
-    set -eu
-    {{lock}} cargo build -q --release -p fuzz --features provenance --target-dir target/prov
-    out=out/fuzz/{{name}}
-    rm -rf "$out"
-    target/prov/release/gbaa-fuzz run {{quote(rom)}} {{quote(gbaa_data / "saves/emerald/alice.sav")}} "$out" {{ if story == "" { "" } else { quote(story) } }} --workers {{workers}} --minutes {{minutes}}
-    just fuzz-report {{name}}
-
-# Kirby & the Amazing Mirror's graphics by fuzzing (crates/fuzz/src/kirby.rs; docs/research/fuzz-coverage.md), scored by the static scan into out/fuzz/NAME.
-kirby-fuzz name="kirby" workers="12" minutes="45" rom=(roms / "Kirby & The Amazing Mirror.gba"):
-    {{lock}} cargo build -q --release -p fuzz --features provenance --target-dir target/prov
+# Emerald's graphics coverage against pret's files (gbaa-assets coverage, crates/assets/src/coverage.rs) for RUN, a route's manifest. Needs `just fetch-pret` and `just pret-names`.
+assets-coverage run="out/assets/emerald/manifest.toml":
     {{lock}} cargo build -q --release -p assets
-    rm -rf out/fuzz/{{name}}
-    target/prov/release/gbaa-fuzz run {{quote(rom)}} - out/fuzz/{{name}} --workers {{workers}} --minutes {{minutes}}
-    target/release/gbaa-assets scan {{quote(rom)}} out/fuzz/{{name}} --run out/fuzz/{{name}} --curve 300
-
-# The report of a `just fuzz-coverage` run NAME again: out/fuzz/NAME/report.txt and curve.tsv.
-fuzz-report name="spike":
-    {{lock}} cargo build -q --release -p fuzz --features provenance --target-dir target/prov
-    target/prov/release/gbaa-fuzz report out/fuzz/{{name}} {{quote(gbaa_data / "names/pokeemerald.toml")}} {{quote(gbaa_data / "truth/pokeemerald.funcs.tsv")}} {{quote(gbaa_data / "disc/Pokemon - Emerald Version.starts")}}
-
-# Emerald's graphics coverage against pret's files (gbaa-assets coverage, crates/assets/src/coverage.rs) for RUN, a fuzz folder or a route's manifest. Needs `just fetch-pret` and `just pret-names`.
-assets-coverage run="out/fuzz/spike":
-    {{lock}} cargo build -q --release -p assets
-    target/release/gbaa-assets coverage {{quote(gbaa_data / "src/pokeemerald/pokeemerald.gba")}} {{quote(gbaa_data / "src/pokeemerald")}} --names {{quote(gbaa_data / "names/pokeemerald.toml")}} --out "$(if [ -d {{quote(run)}} ]; then echo {{quote(run)}}; else dirname {{quote(run)}}; fi)" --scan $(if [ -d {{quote(run)}} ]; then echo --curve 300; fi) {{quote(run)}}
+    target/release/gbaa-assets coverage {{quote(gbaa_data / "src/pokeemerald/pokeemerald.gba")}} {{quote(gbaa_data / "src/pokeemerald")}} --names {{quote(gbaa_data / "names/pokeemerald.toml")}} --out {{quote(parent_directory(run))}} --scan {{quote(run)}}
 
 # The static scan (gbaa-assets scan): every LZ77 blob in ROM; those no RUN reached written as greyscale sheets under OUT/scan/. No pret needed.
 assets-scan rom=(gbaa_data / "src/pokeemerald/pokeemerald.gba") out="out/assets/emerald" *runs:
     {{lock}} cargo build -q --release -p assets
     target/release/gbaa-assets scan {{quote(rom)}} {{quote(out)}} {{ if runs == "" { "" } else { "--run " + replace(runs, " ", " --run ") } }}
-
-# The shape of every function's CFG (docs/research/structured-control-flow.md): reducible or not, loops, irreducible regions, jump tables, Ramsey nesting. TRUTH (a disc-truth .funcs.tsv) names the functions listed.
-cfg-survey rom truth="":
-    #!/usr/bin/env bash
-    set -eu
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-cfg-survey
-    target/release/gbaa-cfg-survey {{quote(join(invocation_directory(), rom))}} {{ if truth == "" { "" } else { quote(join(invocation_directory(), truth)) } }}
 
 # Disassembles LEN bytes at ADDR (gbaa-dis's doc: --arm, --names FILE). Paths are from where it's run. Light.
 [no-cd]
@@ -1227,15 +1140,6 @@ audio-loudness rom from to input="":
     target/release/gbaa-desktop "${args[@]}" --headless --timing exact --wav "$out/ours.wav" > "$out/ours.txt" 2> "$out/ours.err" || { cat "$out/ours.err"; exit 1; }
     target/release/loudness "$out/mgba.wav" "$out/ours.wav" --frames {{from}}..{{to}}
 
-# mgba-dump linked to BizHawk 2.9's mGBA, for replaying its movies (`--bk2`; mgba-dump's doc), built in target/mgba-tas.
-[positional-arguments]
-mgba-dump-tas *args:
-    #!/usr/bin/env bash
-    set -eu
-    scripts/fetch-mgba.sh tas > /dev/null
-    GBAA_MGBA=mgba-tas {{lock}} cargo build -q --release -p mgba-dump --target-dir target/mgba-tas
-    target/mgba-tas/release/mgba-dump "$@"
-
 # The PSG square channels' check: `mgba-audio-diff` on agb/psg-square from mGBA's state after frame 1. The last V-blank must lie in the first half of a 1024-cycle sampling period (119 does), or ours ends one PSG sample later.
 psg-square frames="119":
     {{lock}} cargo build -q --release --manifest-path harness/Cargo.toml
@@ -1377,54 +1281,10 @@ emerald-saves rom=(roms / "Pokemon - Emerald Version.gba"):
     {{lock}} cargo build -q --release -p emerald-save
     target/release/emerald-save {{quote(rom)}} {{quote(gbaa_data / "saves/emerald")}}
 
-# A Kaizo Ironmon Emerald via the Universal Pokemon Randomizer ZX (docs/research/randomized-roms.md): $GBAA_DATA/randomized/emerald-kaizo.gba. Needs java.
-randomize-emerald rom=(roms / "Pokemon - Emerald Version.gba"):
-    #!/usr/bin/env bash
-    set -eu
-    upr={{quote(gbaa_data / "tools/upr-zx-4.6.1")}}
-    out={{quote(gbaa_data / "randomized")}}
-    mkdir -p "$upr" "$out"
-    if [ ! -f "$upr/unz/PokeRandoZX.jar" ]; then
-        curl -sSL -o "$upr/PokeRandoZX-v4_6_1.zip" https://github.com/Ajarmar/universal-pokemon-randomizer-zx/releases/download/v4.6.1/PokeRandoZX-v4_6_1.zip
-        echo "26051fe8a6665ea0582dfcd4d1c3e4889da42a2f731f5fc530fff0cb691a43fd  $upr/PokeRandoZX-v4_6_1.zip" | sha256sum -c --quiet
-        unzip -o -q "$upr/PokeRandoZX-v4_6_1.zip" -d "$upr/unz"
-    fi
-    # A .rnqs file: the settings version (321, 4.6.0) and the string's length, big-endian, then the string without its "321".
-    rnqs() { local n=${#1}; printf "$(printf '\\x%02x' 0 0 1 65 $((n>>24&255)) $((n>>16&255)) $((n>>8&255)) $((n&255)))%s" "$1"; }
-    rnqs 'AAgEAQT8AP8AAgEEAAEeRAABFAAAFABABAABAAAAAAAAAAAAuAS4AQAICTIGBAAyAAIAC0VtZXJhbGQgKFUpunJmsePDOIo=' > "$upr/boost60.rnqs"
-    rnqs 'WRIEEjL8AP8AAgGRAAKeBhsECQEAFAACCQAuEgAAAAAABBC45ATkAYYICTIGBAIyAAUYC0VtZXJhbGQgKFUpY5koIePDOIo=' > "$upr/kaizo.rnqs"
-    upr_run() { {{cap}} MemoryMax=5G java -Xmx4608M -jar "$upr/unz/PokeRandoZX.jar" cli -s "$1" -i "$2" -o "$3" -l 2>&1 | grep -v 'older randomizer version\|attempt to open it anyway\|re-save your settings'; }
-    upr_run "$upr/boost60.rnqs" {{quote(rom)}} "$out/emerald-boost60.gba"
-    upr_run "$upr/kaizo.rnqs" "$out/emerald-boost60.gba" "$out/emerald-kaizo.gba"
-    grep -m1 'Random Seed' "$out/emerald-kaizo.gba.log"
-    sha1sum "$out/emerald-kaizo.gba"
-
 # Story-point saves along Emerald's main story (crates/emerald-save/story.toml) into $GBAA_DATA/saves/emerald/story/. Needs `just emerald-saves` and `just fetch-pret`.
 emerald-story rom=(roms / "Pokemon - Emerald Version.gba"):
     {{lock}} cargo build -q --release -p emerald-save
     target/release/emerald-story {{quote(rom)}} {{quote(gbaa_data / "src/pokeemerald")}} crates/emerald-save/story.toml {{quote(gbaa_data / "saves/emerald/alice.sav")}} {{quote(gbaa_data / "saves/emerald/story")}}
-
-# Story states from TASVideos movie 6182, replayed by `just mgba-dump-tas` on the owner's BIOS dump, a state every EVERY frames. About half an hour.
-emerald-tas every="100000" rom=(roms / "Pokemon - Emerald Version.gba"):
-    #!/usr/bin/env bash
-    set -eu
-    bk2={{quote(gbaa_data / "tas/6182.zip")}}
-    bios={{quote(gbaa_data / "bios/gba_bios.bin")}}
-    out={{quote(gbaa_data / "saves/emerald/story")}}
-    [ -e "$bios" ] || { echo "no $bios: the owner's BIOS dump" >&2; exit 2; }
-    mkdir -p "$(dirname "$bk2")" "$out"
-    [ -e "$bk2" ] || curl -sfL -o "$bk2" 'https://tasvideos.org/6182M?handler=Download'
-    echo "6718d8f577108ec276473ccc6313b9a65978dfb5e3e9a3104aaa95554d5d1cac  $bk2" | sha256sum -c --quiet
-    # TASVideos serves a zip holding the .bk2, itself a zip.
-    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-    unzip -p "$bk2" '*.bk2' > "$tmp/movie.bk2"
-    log="$tmp/input.txt"
-    unzip -p "$tmp/movie.bk2" 'Input Log.txt' > "$log"
-    frames=$(grep -c '^|' "$log")
-    rm -f "$out"/state-*.ss
-    just mgba-dump-tas {{quote(rom)}} --frames "$frames" --bk2 "$log" --bios "$bios" --save-state-at "$(seq -s, {{every}} {{every}} "$frames")" --state-dir "$out"
-    {{lock}} cargo build -q --release -p fuzz
-    target/release/gbaa-fuzz story "$out"
 
 # Two Emeralds on one cable to the Trade Center, twice (emerald-link's doc). Needs `just emerald-saves`. About a minute.
 emerald-link rom=(roms / "Pokemon - Emerald Version.gba") *args:
@@ -1508,15 +1368,3 @@ softfloat-check rom *args:
 holes-all *args:
     {{lock}} cargo build -q --release -p hole-report
     {{cap}} MemoryMax=3G target/release/gbaa-holes --corpus holes/corpus.toml --roms {{quote(roms)}} "$@"
-
-# Each corpus game through the hole report, its play build and its lift (gbaa-holes --nightly; nightly.rs); fails when a game got worse. Hours: `gbaa job start --memory-max 6G --slot heavy -- just nightly`.
-[positional-arguments]
-nightly *args:
-    {{lock}} cargo build -q --release -p hole-report
-    {{cap}} MemoryMax=6G target/release/gbaa-holes --nightly holes/corpus.toml --roms {{quote(roms)}} "$@"
-
-# Emerald's ten hand-lifted functions (mods/emerald/native-ten/, private) against the interpreter (crates/native-fn-diff). About 30 s; capped at 3 GB.
-[positional-arguments]
-native-ten rom=(gbaa_data / "src/pokeemerald/pokeemerald.gba"):
-    {{lock}} cargo build -q --release -p native-fn-diff --features emerald
-    systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0 target/release/native-ten "$1"

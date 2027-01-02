@@ -88,40 +88,6 @@ fn a_mon_decodes_as_the_game_reads_it() {
 }
 
 #[test]
-fn ribbons_land_in_misc_with_the_checksum_kept() {
-    let t = &trainers()[0];
-    for m in &t.party {
-        let mut b = encode_mon(m, t);
-        add_ribbons(&mut b, 0x4924);
-        let subs: Vec<Vec<u8>> = (0..4).map(|k| substruct(&b, k)).collect();
-        let sum = subs
-            .iter()
-            .flat_map(|s| s.chunks(2).map(|w| u16::from_le_bytes([w[0], w[1]])))
-            .fold(0u16, u16::wrapping_add);
-        assert_eq!(le16(&b, 28), sum, "checksum");
-        assert_eq!(le32(&subs[3], 8), 0x4924);
-        assert_eq!(le16(&subs[0], 0), m.species.id);
-    }
-}
-
-#[test]
-fn a_held_item_lands_in_growth_with_the_checksum_kept() {
-    let t = &trainers()[0];
-    for m in &t.party {
-        let mut b = encode_mon(m, t);
-        set_held_item(&mut b, 0x0123);
-        let subs: Vec<Vec<u8>> = (0..4).map(|k| substruct(&b, k)).collect();
-        let sum = subs
-            .iter()
-            .flat_map(|s| s.chunks(2).map(|w| u16::from_le_bytes([w[0], w[1]])))
-            .fold(0u16, u16::wrapping_add);
-        assert_eq!(le16(&b, 28), sum, "checksum");
-        assert_eq!(le16(&subs[0], 2), 0x0123);
-        assert_eq!(le16(&subs[0], 0), m.species.id);
-    }
-}
-
-#[test]
 fn the_trainers_differ() {
     let [a, b] = trainers();
     assert_ne!(a.name, b.name);

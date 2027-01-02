@@ -1,13 +1,14 @@
 # Recognising Emerald's functions across a compiler change
 
 2026-10-28, quack, unit "Match Emerald functions across agbcc and modern
-GCC" (mod/cross-compiler-match). A follow-up to `library-matching.md`,
-where byte matching found 74% of an agbcc-built hack's sampled game
+GCC" (mod/cross-compiler-match). A follow-up to a first try, where
+matching bytes found 74% of an agbcc-built hack's sampled game
 functions but 1 of 1,332 in Emerald Rogue and Emerald Imperium, which are
 pokeemerald-expansion built with modern GCC. The question: can gbaa
 recognise a function after a compiler change, and how often is it wrong?
 The matcher is `crates/xmatch` (`just xmatch`); its module docs say how
-it works.
+it works. The modes that scored it below (`score`, `sweep`, `matrix`,
+`judge`) are deleted, and are at the tag `before-new-lifter-2026-12-31`.
 
 The test: pokeemerald `731ad5bf` built twice from the same source, with
 agbcc (A: byte-identical to Emerald) and with GCC 15.2 (`make modern`, B).
@@ -81,8 +82,8 @@ same data for code, 5 pairs) are left out.
   (7,219 pairs, 58% recall); pairs with some disagreeing neighbours 93.6%,
   with only disagreeing ones 81.1%. A reader could be shown only the
   "agree only" names.
-- **The bars trade recall, not much precision.** Every setting `just
-  xmatch sweep` tried lies between 95.9% and 98.2% precision. The bars
+- **The bars trade recall, not much precision.** Every setting the
+  sweep tried lies between 95.9% and 98.2% precision. The bars
   were picked on this same pair of builds, with no held-out pair, so the
   numbers are a little optimistic for other ROMs.
 - **The wrong pairs are mostly siblings:** functions written side by
@@ -159,7 +160,7 @@ functions in the library objects `crates/xmatch/libraries.toml` lists, so
 nothing but a library name can come out. A game function that calls the
 same helpers can still look like one, so library mode raises the
 spreading bar to 0.6 with a 0.15 margin and leaves out the neighbourhood
-step (`Config::library`, chosen by `xmatch sweep --library` on the two
+step (`Config::library`, chosen by a sweep on the two
 modern-compiler pairs). Scored where there's truth, Emerald's libraries
 are 100% right on FireRed (agbcc, the same SDK; 98.4% recall), and
 97.3% to 97.8% strict, 100% counting partial pairs, on the two GCC 15.2
@@ -174,8 +175,8 @@ builds each byte-identical and `just decomp-names` makes their source
 maps (unit "Bring in other GBA decomps as library references",
 mod/decomp-references). katam's real names are mostly its libraries; the
 rest are placeholders (`sub_08001234`, `unk_…`, `nullsub_…`), which
-`xmatch name` never writes and truth ignores. `xmatch matrix --library`
-scores every reference's libraries on every other game with symbols.
+`xmatch name` never writes and truth ignores. A matrix run
+scored every reference's libraries on every other game with symbols.
 
 Between games the strict figure undercounts. Most "wrong" pairs are the
 same code under the two decomps' names: mzm's `SramWrite`/`SramCheck`
@@ -186,7 +187,7 @@ verify loops are the same bytes, so Emerald's `ReadFlash_Core` names
 Kirby's `ReadSram_Core`. The real errors are a few game functions
 spreading takes for a library one (`Gibdo <- __negsf2`,
 `MiscManager_Type4 <- MultiBootStartProbe`). Turning spreading off
-(`--no-spread`) removes those and costs 10 to 35 points of recall, so
+removes those and costs 10 to 35 points of recall, so
 it stays on.
 
 For the two games with no decomp, all five references at once
@@ -211,7 +212,7 @@ not, register reads only "a register"; inputs sorted, flags, register
 writes and timing left out. They entered the cosine weighted by a factor
 W of their IDF weight.
 
-Measured with `xmatch matrix --library` over the five references and the
+Measured with that matrix over the five references and the
 Rogue build, with no held-out pair. The gate was that total recall rises
 and no cell loses more than a point of strict precision. No weight
 passed: from W = 0.1 to 1 the worst cell lost 3.6 to 20 points of
@@ -235,8 +236,8 @@ Unit "Trial Opus as judge for unmatched library functions"
 (mod/opus-library-judge): for the library functions `xmatch name --library`
 leaves unnamed, show a model the function's print (the readable one then,
 the play build's since the readable printer was deleted) and the three
-nearest reference library functions, named, and ask which one it is, or none
-(`xmatch judge`, `crates/xmatch/src/judge.rs`). Each of the six ROMs with
+nearest reference library functions, named, and ask which one it is, or none.
+Each of the six ROMs with
 symbols was named in turn from the other five's libraries.
 
 **Which unnamed functions look like library code.** The nearest

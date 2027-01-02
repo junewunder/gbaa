@@ -21,7 +21,7 @@
 //! - [`overrides`]: a mod's edited files back to their blobs' bytes, for
 //!   the runtime to serve (asset overrides).
 //! - [`coverage`]: pret's used graphics files as the denominator, and a
-//!   fuzz or route run scored against them.
+//!   route's run scored against them.
 //! - [`scan`]: every LZ77 blob in a ROM found statically, and the ones no
 //!   run reached as greyscale sheets.
 //! - [`loadlog`]: `check-load-log`, a recording run's load and use logs

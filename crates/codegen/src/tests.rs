@@ -649,7 +649,7 @@ fn flag_liveness_follows_static_edges_only() {
         tick.contains("m.cpu.cpsr = m.cpu.cpsr & 0xfff_ffff"),
         "{text}"
     );
-    // With liveness off (`fn-diff`'s form), every flag write stays, and
+    // With liveness off (`--no-flag-liveness`), every flag write stays, and
     // the yield path writes none.
     let mut off = Ctx::new(&rom, &d);
     off.cfg.flag_liveness = false;

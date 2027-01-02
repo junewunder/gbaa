@@ -686,8 +686,8 @@ impl<G: Native> Hw<G> {
     }
 
     /// Put the beam on `line` (0-227), in its H-blank or not, without
-    /// drawing or raising anything: for a check that starts the library
-    /// from a state the play build recorded (`native-fn-diff`).
+    /// drawing or raising anything: for a test that starts the library at
+    /// a known line.
     pub fn set_beam(&mut self, line: u16, in_hblank: bool) {
         debug_assert!(line < LINES);
         self.line = line;

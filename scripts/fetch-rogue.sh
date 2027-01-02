@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Clone Emerald Rogue's source (Pokabbie/pokeemerald-rogue, branch expansion),
 # pinned by commit, into $GBAA_DATA/src/pokeemerald-rogue and build its
-# release ROM and ELF with ARM's GCC 15.2: the symbols that score xmatch's
-# names for Rogue (docs/research/cross-compiler-matching.md, "Rogue with
+# release ROM and ELF with ARM's GCC 15.2: the symbols `just
+# pret-names-rogue` names Rogue from (docs/research/cross-compiler-matching.md, "Rogue with
 # symbols"). The commit is EX v2.2.1, the nearest pushed source to june's
 # EX v2.2.1a ROM; the build is not byte-identical to it and needn't be.
 # Needs `just fetch-pret` first (its toolchain, and agbcc's headers, which
