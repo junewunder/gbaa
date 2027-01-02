@@ -4009,3 +4009,39 @@ fn an_array_as_long_as_an_argument_says_is_converted() {
     let s = said(&g, k[1]);
     assert!(matches!(s, Said::Agrees(_) | Said::AgreesIf(_)), "{s:?}");
 }
+
+/// What holds interrupts back gives what there was, to who puts that back,
+/// though nobody but its caller, by a number, says that it gives anything.
+#[test]
+fn a_status_kept_is_put_back() {
+    // f: push {r4, lr}; ldr r3, =hold; bl via; ldr r3, =put; bl via;
+    // pop {r4}; pop {r0}; bx r0; via: bx r3
+    let made = |hold: u32, put: u32| {
+        let word = |a: u32| code(&[a as u16, (a >> 16) as u16]);
+        let mut f = code(&[0xb510, 0x4b05]);
+        f.push(Bl(2));
+        f.extend(code(&[0x4b04, 0x46c0]));
+        f.push(Bl(2));
+        f.extend(code(&[0xbc10, 0xbc01, 0x4700, 0x46c0]));
+        f.extend(word(hold));
+        f.extend(word(put));
+        // mrs r0, cpsr; orr r1, r0, #0x80; msr cpsr_c, r1; bx lr
+        let hold = in_arm(&[0xe10f_0000, 0xe380_1080, 0xe121_f001, 0xe12f_ff1e], &[]);
+        // msr cpsr_c, r0; bx lr
+        let put = in_arm(&[0xe121_f000, 0xe12f_ff1e], &[]);
+        cartridge(&[main(), f, code(&[0x4718]), hold, put])
+    };
+    let (_, k) = made(0, 0);
+    let arm = |k: u32| (k & !1) + 4;
+    let (g, k) = made(arm(k[3]), arm(k[4]));
+    let l = line(&g, k[1]);
+    assert!(l.starts_with("agrees"), "{l}");
+    let p = printed(&g, k[1]);
+    assert!(!p.contains("uninit"), "{p}");
+    let f = values(&g, k[1]);
+    let puts = f.ops.iter().find_map(|o| match o {
+        Op::Call(To::Fn(to), args) if *to == arm(k[4]) => Some(args.clone()),
+        _ => None,
+    });
+    assert_eq!(puts.map_or(0, |a| a.len()), 1, "{p}");
+}

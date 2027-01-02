@@ -1278,7 +1278,7 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
         _ => None,
     };
     let came: Vec<Option<At>> = f.ops.iter().map(came).collect();
-    let left = |o: &Op| matches!(o, Op::Undef(Why::Bios(..)));
+    let left = |o: &Op| matches!(o, Op::Undef(Why::Bios(..) | Why::Left(Some(_), At::Reg(0))));
     let left: Vec<bool> = f.ops.iter().map(left).collect();
     let via_phi = unset(f);
     let back = |v: V| f.ops[f.now(v)] == Op::Entry(14);

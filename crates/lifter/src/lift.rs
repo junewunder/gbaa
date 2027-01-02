@@ -174,6 +174,14 @@ impl Game {
                 .filter(|f| !back.contains(&f.key) && frame::missing(self, f).is_none())
                 .map(|f| (f.key, own(self, f)))
                 .collect();
+            // One that only lacks what it is granted next says something again.
+            let asks: BTreeSet<u32> = (fs.par_iter())
+                .filter(|f| {
+                    let granted = |w: &Why| matches!(w, Why::Left(Some(_), _));
+                    frame::lacks(self, f).iter().all(|(w, _)| granted(w))
+                })
+                .map(|f| f.key)
+                .collect();
             // One that passes more of its own argument on to itself gets
             // further every round.
             if round <= DEEP {
@@ -184,7 +192,7 @@ impl Game {
             for &k in &keys {
                 let s = self.sigs.get_mut(&k).unwrap();
                 let Some((read, b)) = said.get(&k).cloned() else {
-                    if told.contains(&k) {
+                    if told.contains(&k) && !asks.contains(&k) {
                         back.insert(k);
                     }
                     s.params.clone_from(&first[&k].params);
