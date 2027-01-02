@@ -1,11 +1,11 @@
 //! The stack: saved registers, spills and arguments become values; what
 //! has its address taken stays, as an object of its own.
 
-use crate::build::Joins;
+use crate::build::{Joins, KEEPS};
 use crate::callers::Table;
 use crate::game::Game;
 use crate::simp::Rules;
-use crate::value::{Bin, Fun, Home, Obj, Op, Term, To, V, W};
+use crate::value::{At, Bin, Fun, Home, Obj, Op, Sig, Term, To, V, W, Why};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many words above its entry sp a function reads.
@@ -37,14 +37,21 @@ pub struct Uses {
     pub at: BTreeSet<u32>,
 }
 
-pub fn uses(f: &Fun) -> Uses {
+/// Those of a call's arguments that its callee has on the stack.
+fn on_stack<'a>(s: &'a Sig, args: &'a [V]) -> impl Iterator<Item = V> + 'a {
+    let all = s.params.iter().zip(args);
+    all.filter(|(p, _)| matches!(p.at, At::Stack(_)))
+        .map(|x| *x.1)
+}
+
+pub fn uses(w: &Game, f: &Fun) -> Uses {
     let mut u = Uses::default();
     let offs = (0..f.ops.len()).filter_map(|v| sp_of(f, v, 0));
     u.deep = -offs.min().unwrap_or(0).min(0) as u32;
     let effs = || f.live_blocks().flat_map(|b| &f.blocks[b].effs);
     let args: BTreeSet<V> = effs()
         .filter_map(|&e| match &f.ops[e] {
-            Op::Call(To::Fn(_), a) => Some(a.iter().skip(4).copied()),
+            Op::Call(To::Fn(k), a) => w.sigs.get(k).map(|s| on_stack(s, a)),
             _ => None,
         })
         .flatten()
@@ -101,8 +108,9 @@ pub fn escapes(f: &Fun) -> BTreeMap<i32, Vec<Escape>> {
         };
         match &f.ops[v] {
             Op::Load(..) => {}
-            Op::Store(_, _, x) => {
-                if let Some(o) = sp(*x) {
+            Op::Store(_, a, x) => {
+                // What the stack pointer was, put by as a register is.
+                if let Some(o) = sp(*x).filter(|&o| o < 0 || sp(*a).is_none()) {
                     out.entry(o).or_default().push(Escape::Stored);
                 }
             }
@@ -425,7 +433,7 @@ fn objects(
 ) -> Result<(), String> {
     rules.run(f);
     let esc = escapes(f);
-    if esc.keys().any(|&o| o >= 0) && !f.sig.params.iter().skip(4).any(|p| !p.name.is_empty()) {
+    if esc.keys().any(|&o| o >= 0) && !f.sig.params.iter().any(|p| matches!(p.at, At::Stack(_))) {
         // An address at or above the entry sp only as the restored sp.
         if esc.iter().any(|(&o, e)| o > 0 || o == 0 && !e.is_empty()) {
             return Err("takes an address in its caller's frame".into());
@@ -433,6 +441,7 @@ fn objects(
     }
     // The direct accesses: offset -> (width, is a store, of an entry value).
     let mut acc: Vec<(i32, W, bool, bool)> = Vec::new();
+    let mut saves = BTreeSet::new();
     for b in f.live_blocks() {
         for &e in &f.blocks[b].effs {
             match f.ops[e] {
@@ -443,13 +452,19 @@ fn objects(
                 }
                 Op::Store(wd, a, x) => {
                     if let Op::Sp(o) = f.ops[a] {
-                        acc.push((o, wd, true, matches!(f.ops[x], Op::Entry(_))));
+                        let by = match f.ops[x] {
+                            Op::Entry(r) => Some(At::Reg(r)),
+                            _ => None,
+                        };
+                        saves.extend(by);
+                        acc.push((o, wd, true, by.is_some()));
                     }
                 }
                 _ => {}
             }
         }
     }
+    f.saves.extend(saves);
     let saved = acc
         .iter()
         .filter(|a| a.3 && a.0 < 0)
@@ -661,7 +676,7 @@ fn objects(
         .live_blocks()
         .flat_map(|b| &f.blocks[b].effs)
         .filter_map(|&e| match &f.ops[e] {
-            Op::Call(To::Fn(_), a) => Some(a.iter().skip(4).copied()),
+            Op::Call(To::Fn(k), a) => w.sigs.get(k).map(|s| on_stack(s, a)),
             _ => None,
         })
         .flatten()
@@ -774,14 +789,14 @@ fn objects(
     {
         return Err("a stack argument no call takes".into());
     }
-    let n = f.sig.params.len();
+    let sig = f.sig.clone();
     let home = |o: i32| u32::try_from(-o).ok().map(Home::Stack);
     j.finish(f, &home, &|o| {
-        if o >= 0 && 4 + o as usize / 4 < n {
-            Op::Param(4 + o as usize / 4)
-        } else {
-            Op::Undef("a stack word nothing set")
+        if o < 0 {
+            return Op::Undef(Why::Said("a stack word nothing set"));
         }
+        let at = At::Stack(o as u32 / 4);
+        sig.takes(at).map_or(Op::Undef(Why::Came(at)), Op::Param)
     });
     f.objs = objs;
     for (o, n) in inside {
@@ -805,15 +820,23 @@ fn objects(
                 None => format!("leaves by a jump that isn't a return ({:?})", f.ops[to]),
             });
         }
-        for (i, r) in (4..12).enumerate() {
-            if f.ops[regs[2 + i]] != Op::Entry(r) {
-                return Err(format!("doesn't give r{r} back"));
+        let (gives, keeps) = regs.split_at(f.sig.gives.len());
+        for (&v, r) in keeps.iter().zip(KEEPS) {
+            let at = At::Reg(r as u8);
+            let same = match f.ops[v] {
+                Op::Entry(x) => x as i32 == r,
+                Op::Param(n) => f.sig.params[n].at == at,
+                Op::Sp(0) => r == 13,
+                _ => false,
+            };
+            if r == 13 && !same {
+                return Err("doesn't give sp back".into());
+            }
+            if !same && !f.sig.gives.contains(&at) {
+                f.spoils.insert(at);
             }
         }
-        if f.ops[regs[10]] != Op::Sp(0) {
-            return Err("doesn't give sp back".into());
-        }
-        f.blocks[b].term = Term::Ret(regs[..f.sig.ret as usize].to_vec());
+        f.blocks[b].term = Term::Ret(gives.to_vec());
     }
     nobodys(f);
     rules.run(f);
@@ -824,57 +847,17 @@ fn objects(
 /// had in the register.
 pub const NOT_SET: &str = "a variable not set on some way";
 
-/// Has r4-r11 as they came be nothing where only joins have them, each with
-/// what another way sets by itself: a variable that not every way sets. What
-/// else the register goes round a loop as is made of what it came as, which a
-/// caller gave.
+/// Has those of r4-r11 that it puts by on the stack be nothing where it reads
+/// them as they came: they are its own from there on, and what it reads is a
+/// variable that not every way sets. What it doesn't put by it was given.
 fn nobodys(f: &mut Fun) {
-    let live = f.live();
-    let mut read: BTreeSet<V> = BTreeSet::new();
-    for v in (0..f.ops.len()).filter(|&v| live[v]) {
-        match &f.ops[v] {
-            Op::Phi(a) => {
-                // All the joins it goes through, and what they are of.
-                let (mut joins, mut of) = (vec![v], BTreeSet::new());
-                let mut i = 0;
-                while let Some(&j) = joins.get(i) {
-                    i += 1;
-                    for x in f.ops[j].uses() {
-                        match f.ops[x] {
-                            Op::Phi(_) if joins.contains(&x) => {}
-                            Op::Phi(_) => joins.push(x),
-                            Op::Entry(_) => {}
-                            _ => _ = of.insert(x),
-                        }
-                    }
-                }
-                if of.iter().all(|&x| made_of(f, x, &joins)) {
-                    read.extend(a.iter().map(|x| x.1));
-                }
-            }
-            op => read.extend(op.uses()),
+    for v in 0..f.ops.len() {
+        if let Op::Entry(r @ 4..=11) = f.ops[v]
+            && f.saves.contains(&At::Reg(r))
+        {
+            f.ops[v] = Op::Undef(Why::Said(NOT_SET));
         }
     }
-    read.extend(f.live_blocks().flat_map(|b| f.blocks[b].term.uses()));
-    let gone = |v: V| matches!(f.ops[v], Op::Entry(4..=11)) && !read.contains(&v);
-    let gone: Vec<V> = (0..f.ops.len()).filter(|&v| gone(v)).collect();
-    for v in gone {
-        f.ops[v] = Op::Undef(NOT_SET);
-    }
-}
-
-/// Whether `x` is worked out from one of `all`.
-fn made_of(f: &Fun, x: V, all: &[V]) -> bool {
-    let (mut todo, mut seen) = (vec![x], BTreeSet::new());
-    while let Some(x) = todo.pop() {
-        if all.contains(&x) {
-            return true;
-        }
-        if seen.insert(x) {
-            todo.extend(f.ops[x].uses());
-        }
-    }
-    false
 }
 
 /// Has what adds an index to stack address `o` add it to local `n`, above it.
@@ -978,7 +961,9 @@ pub fn unset(f: &Fun) -> Vec<bool> {
 
 /// Drop a call's last arguments where nothing set them: the callee has a
 /// form that takes fewer (C's `GetMonData2` and `GetMonData3` at one
-/// address), or takes them from a pointer's type nobody knows.
+/// address), or takes them from a pointer's type nobody knows. Not one that
+/// this function's own code hands on, nor one in a place that C has none in:
+/// nobody says that a function takes that but its code.
 ///
 /// Through a pointer, a register only some ways set is most often nobody's
 /// argument either, and had what it has for something else. But nothing shows
@@ -987,6 +972,11 @@ pub fn unset(f: &Fun) -> Vec<bool> {
 /// many that call passes, what is dropped is noted in [`Fun::cut`].
 fn trailing(w: &Game, f: &mut Fun) {
     let undef: Vec<bool> = f.ops.iter().map(|o| matches!(o, Op::Undef(_))).collect();
+    let came = |o: &Op| match o {
+        Op::Undef(Why::Came(at)) => Some(*at),
+        _ => None,
+    };
+    let came: Vec<Option<At>> = f.ops.iter().map(came).collect();
     let via_phi = unset(f);
     let through = |o: &Op| match o {
         Op::Call(To::Ptr(p), _) => crate::callers::table(w, f, *p),
@@ -1001,7 +991,20 @@ fn trailing(w: &Game, f: &mut Fun) {
             let last = args.iter().rposition(|&a| !gone[a]);
             last.map_or(0, |n| n + 1)
         };
-        args.truncate(set(args, &undef));
+        let asked = |(i, v): (usize, V)| {
+            let To::Fn(k) = *to else { return false };
+            let at = w.sigs.get(&k).and_then(|s| Some(s.params.get(i)?.at));
+            // Who says how many it takes knows of those it only hands on.
+            let ours = w.code.get(&f.key).filter(|_| !f.sig.given);
+            crate::unset::looks(w, k, i)
+                && match came[v] {
+                    _ if at.is_some_and(|at| at != At::arg(i)) => true,
+                    Some(at) => ours.is_some_and(|s| s.takes(at).is_some()),
+                    None => false,
+                }
+        };
+        let keep = args.iter().copied().enumerate().rposition(asked);
+        args.truncate(set(args, &undef).max(keep.map_or(0, |n| n + 1)));
         let To::Ptr(p) = to else { continue };
         // The callee's address in the last one is none.
         let all = args.iter().rposition(|&a| !undef[a] && a != *p);
@@ -1028,68 +1031,62 @@ fn trailing(w: &Game, f: &mut Fun) {
     }
 }
 
-/// Whether something live still needs a value nothing defines, or a
-/// register as it came.
-pub fn holes(w: &Game, f: &Fun) -> Option<String> {
-    let live = f.live();
-    let came = |v: V| match f.ops[v] {
-        Op::Entry(r) => Some(format!("reads r{r} as it came")),
-        _ => None,
-    };
-    // A word of the stack that a callee is said to be given.
-    let passed = |v: V| match &f.ops[v] {
-        Op::Call(To::Fn(k), args) => (args.iter().enumerate().skip(4))
-            .find_map(|(i, &a)| Some(came(a)? + &handed(i, k & !1))),
-        _ => None,
-    };
-    let mut all = (0..f.ops.len()).filter(|&v| live[v]);
-    let found = all.clone().find_map(passed);
-    (found.or_else(|| all.find_map(came))).or_else(|| missing(w, f))
-}
-
 /// For what: argument `i` of function `k`.
 pub fn handed(i: usize, k: u32) -> String {
     format!(", to pass it to 0x{k:08x} as argument {i}")
 }
 
-/// Whether something live needs a value nothing defines, so that what is
-/// there may not be all the function does. (A register as it came is only a
-/// variable nobody set.)
-pub fn missing(w: &Game, f: &Fun) -> Option<String> {
+/// What something live needs that nothing defines, and what for. What a
+/// callee never looks at may be anything, and a join may have on some way
+/// what nothing reads on that one.
+pub fn lacks(w: &Game, f: &Fun) -> Vec<(Why, String)> {
     let live = f.live();
-    // A phi may join an undefined value that nothing reads on that path.
+    let none = |v: V| match f.ops[v] {
+        Op::Undef(w) => Some(w),
+        Op::Entry(r) => Some(Why::Came(At::Reg(r))),
+        _ => None,
+    };
+    let mut out = vec![];
     for v in (0..f.ops.len()).filter(|&v| live[v]) {
         match &f.ops[v] {
-            // What its callee never looks at may be anything.
             Op::Call(To::Fn(k), args) => {
-                for (i, &u) in args
+                let args = args.iter().enumerate();
+                for (i, &u) in args.filter(|a| crate::unset::looks(w, *k, a.0)) {
+                    out.extend(none(u).map(|w| (w, handed(i, k & !1))));
+                }
+            }
+            Op::Phi(a) => {
+                // A register as it came isn't what nothing set.
+                let came = a.iter().filter(|x| matches!(f.ops[x.1], Op::Entry(_)));
+                out.extend(came.filter_map(|x| Some((none(x.1)?, String::new()))));
+            }
+            op => out.extend(
+                op.uses()
                     .iter()
-                    .enumerate()
-                    .filter(|a| crate::unset::looks(w, *k, a.0))
-                {
-                    if let Op::Undef(w) = f.ops[u] {
-                        return Some(format!("passes argument {i} that nothing defines: {w}"));
-                    }
-                }
-            }
-            Op::Phi(_) => {}
-            // An argument nothing set, at the end: a form of the callee
-            // that takes fewer (dropped by `trailing`).
-            op => {
-                for u in op.uses() {
-                    if let Op::Undef(w) = f.ops[u] {
-                        return Some(format!("uses a value nothing defines: {w}"));
-                    }
-                }
-            }
+                    .filter_map(|&u| Some((none(u)?, String::new()))),
+            ),
         }
     }
-    for b in f.live_blocks() {
-        for u in f.blocks[b].term.uses() {
-            if let Op::Undef(w) = f.ops[u] {
-                return Some(format!("uses a value nothing defines: {w}"));
-            }
-        }
+    let ends = f.live_blocks().flat_map(|b| f.blocks[b].term.uses());
+    out.extend(ends.filter_map(|u| Some((none(u)?, String::new()))));
+    out
+}
+
+/// Whether something live needs a value nothing defines, so that what is
+/// there may not be all the function does.
+pub fn missing(w: &Game, f: &Fun) -> Option<String> {
+    let mut all = lacks(w, f).into_iter();
+    let (why, what) = all.find(|(w, _)| !matches!(w, Why::Came(a) if a.saved()))?;
+    Some(format!("needs {why}{what}"))
+}
+
+/// Why it is no function that can be called: it uses what it has no way to
+/// get ([`crate::odd`] is done).
+pub fn holes(w: &Game, f: &Fun) -> Option<String> {
+    if let Some(r) = f.spoils.first() {
+        return Some(format!("doesn't give {r} back"));
     }
-    None
+    let said = |w: &Why| matches!(w, Why::Said(_) | Why::Left(None, _));
+    let (why, what) = lacks(w, f).into_iter().find(|(w, _)| !said(w))?;
+    Some(format!("needs {why}{what}"))
 }

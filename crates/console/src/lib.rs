@@ -144,6 +144,11 @@ impl Machine {
         m
     }
 
+    /// Work RAM, the external and then the internal.
+    pub fn ram(&mut self) -> &mut [u8; RAM] {
+        &mut self.ram
+    }
+
     /// The stack of a mode (the low five bits of a status).
     fn stack(&mut self, mode: u32) -> &mut u32 {
         &mut self.stacks[match mode & 0x1F {
@@ -243,11 +248,26 @@ fn gbaa_spin(g: &mut Game, at: u32) -> Result<(), guest::Exit> {
 
 /// Plays a game: its functions, and why those it hasn't aren't there.
 pub fn main(name: &str, functions: &[&[Entry]], missing: &[(u32, &'static str)]) -> ExitCode {
+    main_with(name, functions, missing, |_| {})
+}
+
+/// The same on a machine that `set` has changed before the start: another
+/// host (`hw.host`), what is saved, who looks at each frame's end.
+pub fn main_with(
+    name: &str,
+    functions: &[&[Entry]],
+    missing: &[(u32, &'static str)],
+    set: impl FnOnce(&mut Machine) + Send + 'static,
+) -> ExitCode {
     let calls = calls::Calls::new(functions, missing);
     native_host::main(
         name,
         true,
-        |host| Machine::new(host, calls),
+        |host| {
+            let mut m = Machine::new(host, calls);
+            set(&mut m);
+            m
+        },
         |m| {
             let mut from = START;
             loop {

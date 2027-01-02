@@ -1,7 +1,7 @@
 //! A small made-up game through the whole of it: made, built and run.
 
-use super::{Asked, make, run};
-use crate::tests::{AT, game};
+use super::{Asked, F, Host, RAM, Said, make, now, one, run, whole_of};
+use crate::tests::{AT, bl, game};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -222,5 +222,111 @@ fn a_loop_without_end_shows_what_it_does() {
             let v = &said[k];
             assert!(v.starts_with(&format!("differs: {why}")), "{new}: {v}");
         }
+    }
+}
+
+/// Registers and flags that C has no place for are handed on in the print as
+/// they are in the tree.
+#[test]
+fn what_c_has_no_place_for_is_printed() {
+    let (add, two, high) = (bl(2, 16), bl(4, 18), bl(7, 22));
+    let code = [
+        0xb510, // push {r4, lr}
+        0x2405, // movs r4, #5
+        add[0], add[1], //
+        two[0], two[1], //
+        0x18d0, // adds r0, r2, r3
+        high[0], high[1], //
+        0xd201,  // bcs x
+        0x2001,  // movs r0, #1
+        0xe000,  // b y
+        0x2002,  // x: movs r0, #2
+        0xbc10,  // y: pop {r4}
+        0xbc02,  // pop {r1}
+        0x4708,  // bx r1
+        0x1900,  // add: adds r0, r0, r4
+        0x4770,  // bx lr
+        0x1c42,  // two: adds r2, r0, #1
+        0x1c83,  // adds r3, r0, #2
+        0x4770,  // bx lr
+        0x46c0,  // .
+        0x2809,  // high: cmp r0, #9
+        0x4770,  // bx lr
+    ];
+    let dir = place().with_file_name("text-odd");
+    std::fs::create_dir_all(dir.join("names")).unwrap();
+    let mut g = game(&code, &[], "");
+    std::fs::write(dir.join("rom.gba"), g.rom).unwrap();
+    let ks: Vec<u32> = g.blocks.keys().copied().filter(|k| *k >= AT).collect();
+    make(&mut g, &ks, &dir).unwrap();
+    let said = verdicts(&dir);
+    assert_eq!(said.len(), 4, "{said:?}");
+    assert!(said.values().all(|v| v.starts_with("same ")), "{said:?}");
+    let at = dir.join("game/src/code/rom_08000000.rs");
+    let mut t = std::fs::read_to_string(&at).unwrap();
+    for l in ["r0, r4; out: r0", "r0; out: r2, r3", "r0; out: flag_c"] {
+        assert_eq!(
+            t.matches(&format!("// in: {l}\n")).count(),
+            1,
+            "{l} in\n{t}"
+        );
+    }
+    for (old, new) in [(", 5)", ", 6)"), ("a0 + 2)", "a0 + 3)"), ("> 8", "<= 8")] {
+        assert_eq!(t.matches(old).count(), 1, "{old} in\n{t}");
+        t = t.replace(old, new);
+    }
+    std::fs::write(&at, t).unwrap();
+    let said = verdicts(&dir);
+    for (k, why) in [(AT, "call 0"), (AT + 36, "returns"), (AT + 44, "returns")] {
+        let v = &said[&k];
+        assert!(v.starts_with(&format!("differs: {why}")), "{k:#x}: {v}");
+    }
+}
+
+/// A program that has only its stack pointer.
+struct Bare;
+
+impl Host for Bare {
+    type Console = u32;
+    type Exit = ();
+    fn new(_: *mut [u8; RAM], sp: u32) -> u32 {
+        sp
+    }
+    fn sp(g: &u32) -> u32 {
+        *g
+    }
+}
+
+/// A run in which the work ran out shows nothing, neither that the print is
+/// right nor that it is wrong; and the tree's work isn't taken off the print's.
+#[test]
+fn a_run_whose_work_ran_out_is_not_seen() {
+    fn tire() {
+        // SAFETY: as in `Now::get`.
+        let m = unsafe { &mut *now().mem };
+        m.work = m.most;
+    }
+    // adds r0, #5; bx lr
+    let g = game(&[0x3005, 0x4770], &[], "");
+    let w = whole_of(&g);
+    let said = |f: F<Bare>| {
+        let (mut m, mut ram) = (crate::mem::Mem::new(g.rom), Box::new([0; RAM]));
+        one::<Bare>((&g, &w), AT | 1, f, 12, &mut m, &mut ram)
+    };
+    let right = said(|a, _| Ok(vec![a[0].wrapping_add(5)]));
+    assert!(matches!(right, Said::Same(6.., _)), "{right:?}");
+    assert!(matches!(said(|a, _| Ok(vec![a[0]])), Said::Differs(_)));
+    let tired: [F<Bare>; 2] = [
+        |a, _| {
+            tire();
+            Ok(vec![a[0]])
+        },
+        |a, _| {
+            tire();
+            Ok(vec![a[0].wrapping_add(5)])
+        },
+    ];
+    for f in tired {
+        assert!(matches!(said(f), Said::Unseen(w) if w.contains("ran out")));
     }
 }

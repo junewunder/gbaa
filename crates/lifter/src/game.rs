@@ -2,13 +2,14 @@
 //! them. Everything the levels ask about another function, a global or a
 //! type, they ask here.
 
+use crate::arm::Handed;
 use crate::callers::Devices;
 use crate::consts::Consts;
 use crate::facts::{By, Facts, Said, Spot, Thing, Type, file::Doc, file::read_type};
 use crate::inputs::Rng;
 use crate::mem::Mem;
 use crate::proto::Proto;
-use crate::value::{Bin, Fun, Op, Par, Sig, Term, To, V, W};
+use crate::value::{At, Bin, Fun, Op, Par, Sig, Term, To, V, W};
 use crate::whole;
 pub use crate::word::pointer;
 use analysis::discovery::Discovery;
@@ -428,8 +429,16 @@ impl Game {
         Sig {
             name: self.name(k).unwrap_or(format!("f_{:08x}", k & !1)),
             params: (0..n).map(|i| self.par(k, i)).collect(),
-            ret,
+            gives: self.places(k, ret),
             given,
+        }
+    }
+
+    /// Where `k` leaves `n` words.
+    fn places(&self, k: u32, n: u8) -> Vec<At> {
+        match (n, self.sums.get(k).map_or(0, result)) {
+            (1, r) => vec![At::Reg(r as u8)],
+            _ => (0..n).map(At::Reg).collect(),
         }
     }
 
@@ -487,16 +496,16 @@ impl Game {
                     .flatten()
                     .map(move |&t| (k, t))
             })
-            .filter(|(_, t)| self.code.get(t).is_some_and(|c| c.ret > 0))
+            .filter(|(_, t)| self.code.get(t).is_some_and(|c| !c.gives.is_empty()))
             .collect();
         let mut again = true;
         while std::mem::take(&mut again) {
             for &(k, t) in &returned {
-                let from = self.sigs[&k].ret;
+                let from = self.sigs[&k].gives.len();
                 let void = self.facts.settled(&Spot::Returns(t & !1));
                 let t = self.sigs.get_mut(&t).unwrap();
-                if from > 0 && t.ret == 0 && !t.given && !void {
-                    t.ret = 1;
+                if from > 0 && t.gives.is_empty() && !t.given && !void {
+                    t.gives = vec![At::Reg(0)];
                     again = true;
                 }
             }
@@ -504,10 +513,10 @@ impl Game {
                 let leaves = self.sums.get(t).map_or(0, |s| s.defines());
                 let nothing = self.facts.settled(&Spot::Returns(t & !1));
                 for (sigs, told) in [(&mut self.sigs, nothing), (&mut self.code, false)] {
-                    let n = sigs[&k].ret.min((!leaves).trailing_zeros() as u8);
+                    let n = (sigs[&k].gives.len() as u8).min((!leaves).trailing_zeros() as u8);
                     let t = sigs.get_mut(&t).unwrap();
-                    if t.ret < n && !t.given && !told {
-                        t.ret = n;
+                    if (t.gives.len() as u8) < n && !t.given && !told {
+                        t.gives = (0..n).map(At::Reg).collect();
                         again = true;
                     }
                 }
@@ -565,13 +574,13 @@ impl Game {
             read || Out::of(&self.blocks[&k]) == Out::PastR0
         };
         let none: Vec<u32> = (self.sigs.par_iter())
-            .filter(|(k, s)| s.ret == 1 && !s.given && !shown(**k))
+            .filter(|(k, s)| s.gives.len() == 1 && !s.given && !shown(**k))
             .filter(|(k, _)| !self.facts.settled(&Spot::Returns(**k & !1)))
             .filter(|(k, _)| crate::build::build(self, **k, false).is_ok_and(|f| scratch(&f)))
             .map(|(k, _)| *k)
             .collect();
         for k in none {
-            self.sigs.get_mut(&k).unwrap().ret = 0;
+            self.sigs.get_mut(&k).unwrap().gives.clear();
         }
     }
 
@@ -580,12 +589,13 @@ impl Game {
         let params = sum.map_or(0, |s| self.reads(k, s));
         let par = |i: u32| Par {
             name: format!("a{i}"),
+            at: At::Reg(i as u8),
             bits: if params >> i & 1 != 0 { !0 } else { 0 },
         };
         Sig {
             name: format!("f_{:08x}", k & !1),
             params: (0..8 - params.leading_zeros()).map(par).collect(),
-            ret: sum.map_or(0, |s| leaves(s, Out::of(&self.blocks[&k]))),
+            gives: self.places(k, sum.map_or(0, |s| leaves(s, Out::of(&self.blocks[&k])))),
             given: false,
         }
     }
@@ -609,9 +619,10 @@ impl Game {
                 let (a, b) = (r.word() >> (r.word() % 32), r.word() >> (r.word() % 32));
                 let a = if n % 3 == 0 { a.wrapping_neg() } else { a };
                 let b = if n % 5 == 0 { b.wrapping_neg() } else { b }.max(1);
-                let got = crate::arm::callee(&mut mem, k, &[a, b], 0, &mut 400_000);
+                let got =
+                    crate::arm::callee(&mut mem, k, &[a, b], &Handed::default(), &mut 400_000);
                 mem.reset();
-                got.ok().map(|x| x.0) == crate::simp::eval_bin(o, a, b)
+                got.ok().map(|x| x[0]) == crate::simp::eval_bin(o, a, b)
             })
         };
         named.into_iter().filter(|&(k, o)| does(k, o)).collect()
@@ -621,6 +632,7 @@ impl Game {
         let at = Thing::Spot(Spot::Param(k & !1, i));
         Par {
             name: self.facts.name(&at).map_or(format!("a{i}"), String::from),
+            at: At::arg(i),
             bits: !0,
         }
     }
@@ -637,13 +649,16 @@ impl Game {
             .collect();
         for (k, n) in found {
             let code = self.code.get_mut(&k).unwrap();
-            code.params.resize_with(4, || Par {
-                name: String::new(),
-                bits: 0,
-            });
+            for i in code.params.len()..4 {
+                code.params.push(Par {
+                    name: String::new(),
+                    at: At::arg(i),
+                    bits: 0,
+                });
+            }
             for i in 4..4 + n {
-                let name = format!("a{i}");
-                code.params.push(Par { name, bits: !0 });
+                let (name, at) = (format!("a{i}"), At::arg(i));
+                code.params.push(Par { name, at, bits: !0 });
             }
             if self.sigs[&k].given {
                 continue;

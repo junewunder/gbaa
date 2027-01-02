@@ -34,6 +34,9 @@ pub enum K {
     Cast(Box<X>),
     If(Box<X>, Box<X>, Box<X>),
     Call(Callee, Vec<X>, Did),
+    /// These words at once, of type [`T::Words`], and the `n`th of such.
+    Many(Vec<X>),
+    Nth(Box<X>, usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Hash)]
@@ -120,7 +123,8 @@ pub fn walk(x: &X, f: &mut dyn FnMut(&X)) {
     match &x.k {
         K::Int(_) | K::Unset | K::Func(_) | K::Var(_) => {}
         K::Read(p) | K::Addr(p) => walk_place(p, f),
-        K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) => walk(a, f),
+        K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) | K::Nth(a, _) => walk(a, f),
+        K::Many(a) => a.iter().for_each(|a| walk(a, f)),
         K::Bin(_, a, b) | K::Rel(_, a, b) | K::And(a, b) | K::Or(a, b) => {
             walk(a, f);
             walk(b, f);

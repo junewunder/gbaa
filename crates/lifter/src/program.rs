@@ -13,7 +13,8 @@
 
 use crate::game::Game;
 use crate::print::func_name;
-use crate::whole::{Crate, Face, of_word, word};
+use crate::value::At;
+use crate::whole::{Crate, Face, of_word, reg, to_words};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
@@ -99,10 +100,11 @@ fn entries(g: &Game, c: &Crate) -> String {
 
 fn entry(g: &Game, k: u32) -> String {
     let f = Face::of(g, k);
-    let mut args: Vec<String> = (f.takes.iter().enumerate())
-        .map(|(i, t)| match i {
-            0..4 => of_word(t, &format!("r.takes(R{i})")),
-            _ => of_word(t, &format!("g[Ptr::<u32>::at(g.sp + {})]", 4 * (i - 4))),
+    let mut args: Vec<String> = (f.takes.iter().zip(&f.from))
+        .map(|(t, at)| match (at, reg(*at)) {
+            (_, Some(r)) => of_word(t, &format!("r.takes({r})")),
+            (At::Stack(n), _) => of_word(t, &format!("g[Ptr::<u32>::at(g.sp + {})]", 4 * n)),
+            _ => unreachable!("{k:#x} takes {at}"),
         })
         .collect();
     if f.console {
@@ -111,10 +113,15 @@ fn entry(g: &Game, k: u32) -> String {
     let stops = if f.stops { "?" } else { "" };
     let call = format!("{}({}){stops}", func_name(g, k), args.join(", "));
     match &f.gives {
-        Some(t) => format!(
-            "|r, g| {{ let x = {call}; r.gives(&[(R0, {})]); Ok(()) }}",
-            word(t, "x")
-        ),
+        Some(t) => {
+            let all: Vec<String> = (f.to.iter().zip(to_words(t, "x")))
+                .map(|(at, x)| format!("({}, {x})", reg(*at).expect("no result is on the stack")))
+                .collect();
+            format!(
+                "|r, g| {{ let x = {call}; r.gives(&[{}]); Ok(()) }}",
+                all.join(", ")
+            )
+        }
         None => format!("|r, g| {{ {call}; r.gives(&[]); Ok(()) }}"),
     }
 }

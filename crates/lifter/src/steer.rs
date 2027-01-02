@@ -448,7 +448,7 @@ impl Path {
     ) -> Vec<Input> {
         let changes = self.turn(c, mem, k, to, r);
         let calls = self.conds[k].calls;
-        let one = |ch: Change| changed(i, calls, ch);
+        let one = |ch: Change| changed(i, calls, ch).map(|i| c.fitted(i));
         changes.into_iter().filter_map(one).collect()
     }
 
@@ -547,7 +547,7 @@ fn changed(i: &Input, calls: usize, ch: Change) -> Option<Input> {
     for (l, from, x) in ch {
         match l {
             Leaf::Param(n) => i.params[n] = x,
-            Leaf::Gave(n, _) => i.gave.get_mut(n)?.r0 = x,
+            Leaf::Gave(n, _) => *i.gave.get_mut(n)?.gives.first_mut()? = x,
             Leaf::Mem(a, w, by) => {
                 i.held.insert(a);
                 match by.max(from.checked_sub(1)) {
@@ -933,7 +933,8 @@ impl Walk<'_> {
                         let vals = args.iter().map(|&a| self.p.nodes[a].val).collect();
                         let before = mem.undo.len();
                         let had = t.events.len();
-                        let (x, y) = c.answer(&mut t, mem, self.i, to, vals)?;
+                        let all = c.answer(&mut t, mem, self.i, to, vals)?;
+                        let x = all.first().copied().unwrap_or(0);
                         if let Some(d) = c.w.division(to)
                             && let [a, b] = args[..]
                         {
@@ -944,16 +945,20 @@ impl Walk<'_> {
                                 self.wrote.insert(u.0, had);
                             }
                             self.calls = had + 1;
-                            if let Some(&h) = c.seconds.get(&e) {
-                                let y = self.known(y);
-                                self.env.stays(h, y);
-                            }
                             let made = match to >> 24 == BIOS >> 24 {
                                 true => Made::Known,
                                 false if self.i.real => Made::Given,
                                 false => Made::Leaf(Leaf::Gave(had, to), 0),
                             };
-                            self.node(x, made)
+                            let first = self.node(x, made);
+                            for &(n, v) in c.parts.get(&e).into_iter().flatten() {
+                                let n = match n {
+                                    0 => first,
+                                    _ => self.known(all.get(n).copied().unwrap_or(0)),
+                                };
+                                self.env.stays(v, n);
+                            }
+                            first
                         } else {
                             self.known(x)
                         }

@@ -2,7 +2,7 @@
 
 use crate::facts::{Home, Origin};
 use crate::game::Game;
-use crate::value::{Bin, Block, Fun, Op, Rel, Term, To, V, W, Wait};
+use crate::value::{At, Bin, Block, Fun, Op, Rel, Term, To, V, W, Wait, Why};
 use crate::waits;
 use crate::word::{bios_divides, bios_takes};
 use analysis::ir::{self, BinOp, BitOp, Exit};
@@ -11,20 +11,25 @@ use armv4t::sem::{Reg, ShiftType, Width};
 use codegen::func::{GBlock, Plan, exits};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What nothing defines where a register is used that the function isn't said
-/// to take.
-pub const UNPASSED: &str = "a register its prototype doesn't pass";
-
-/// What nothing defines where a call's result is used that is said to give
-/// none. [`Fun::at`] has the function called.
-pub const MUTE: &str = "what a call gives that is said to give nothing";
-
-/// What nothing defines where a register is used that C takes to be gone.
-pub const GONE: &str = "left by a call";
-
 /// A variable while building: r0-r14, then N, Z, C, V; or a stack slot.
 pub type Var = i32;
 const FLAGS: Var = 16;
+
+/// The variable for a register or a flag.
+fn var(at: At) -> Var {
+    match at {
+        At::Reg(n) => n as Var,
+        At::Flag(n) => FLAGS + n as Var,
+        At::Stack(_) => unreachable!("the stack is memory here"),
+    }
+}
+/// The other way around.
+fn place(x: Var) -> At {
+    match x {
+        FLAGS.. => At::Flag((x - FLAGS) as u8),
+        _ => At::Reg(x as u8),
+    }
+}
 
 /// Reads of a variable a block doesn't define, to be joined later.
 pub struct Joins {
@@ -48,7 +53,7 @@ impl Joins {
         let v = *self
             .live_in
             .entry((b, x))
-            .or_insert_with(|| f.add(Op::Undef("unresolved")));
+            .or_insert_with(|| f.add(Op::Undef(Why::Said("unresolved"))));
         self.out[b].insert(x, v);
         v
     }
@@ -139,6 +144,10 @@ fn shift_bin(k: ShiftType) -> Bin {
     }
 }
 
+/// What a function gives back as it was, after what it gives: the last of
+/// [`Term::Leave`].
+pub const KEEPS: [Var; 9] = [4, 5, 6, 7, 8, 9, 10, 11, 13];
+
 struct Builder<'a> {
     w: &'a Game,
     f: Fun,
@@ -171,18 +180,16 @@ impl Builder<'_> {
     }
 
     fn call(&mut self, b: usize, at: u32, to: To) -> Result<(), String> {
-        let (n, ret) = match &to {
+        let w = self.w;
+        let c_like = |n: usize| (0..n).map(At::arg).collect::<Vec<At>>();
+        let (takes, gives) = match &to {
             To::Fn(k) => {
-                let s = self
-                    .w
-                    .sigs
-                    .get(k)
-                    .ok_or_else(|| format!("calls {k:#x}, no function"))?;
-                (s.params.len(), s.ret)
+                let s = (w.sigs.get(k)).ok_or_else(|| format!("calls {k:#x}, no function"))?;
+                (s.params.iter().map(|p| p.at).collect(), s.gives.clone())
             }
             // What a pointer call passes is worked out once the stack is
             // (`frame::trailing`): all four until then.
-            To::Ptr(_) => (4, 1),
+            To::Ptr(_) => (c_like(4), vec![At::Reg(0)]),
             To::Wait(..) => unreachable!("a wait is made where its branch is"),
             To::Swi(n) => {
                 if let Some((a, by)) = bios_divides(*n) {
@@ -191,69 +198,57 @@ impl Builder<'_> {
                     return Ok(());
                 }
                 let (n, gives) = bios_takes(*n).ok_or_else(|| format!("BIOS call {n:#x}"))?;
-                (n, gives as u8)
+                (c_like(n), if gives { vec![At::Reg(0)] } else { vec![] })
             }
         };
         let mut args = Vec::new();
-        for i in 0..n.min(4) {
-            args.push(self.reg(b, i as Var));
-        }
-        for i in 4..n {
-            let sp = self.reg(b, 13);
-            let o = self.f.add(Op::Const(4 * (i as u32 - 4)));
-            let a = self.f.add(Op::Bin(Bin::Add, sp, o));
-            args.push(self.eff(b, at, Op::Load(W::W, a)));
+        for at_ in takes {
+            args.push(match at_ {
+                At::Stack(n) => {
+                    let sp = self.reg(b, 13);
+                    let o = self.f.add(Op::Const(4 * n));
+                    let a = self.f.add(Op::Bin(Bin::Add, sp, o));
+                    self.eff(b, at, Op::Load(W::W, a))
+                }
+                r => self.reg(b, var(r)),
+            });
         }
         let sp = self.reg(b, 13);
         self.sps.push(sp);
         let swi = matches!(to, To::Swi(_));
-        let mute = match to {
-            To::Fn(k) => self.w.returns(k).map(|_| k),
-            _ => None,
-        };
-        let (kept, result) = match to {
-            To::Fn(k) if self.f.by_hand => (self.w.kept(k), self.w.result(k)),
-            To::Fn(k) => (vec![], self.w.result(k)),
-            _ => (vec![], 0),
+        let (who, kept) = match to {
+            To::Fn(k) if self.f.by_hand => (Some(k), w.kept(k)),
+            To::Fn(k) => (Some(k), vec![]),
+            _ => (None, vec![]),
         };
         let c = self.eff(b, at, Op::Call(to, args));
-        let gone = self.f.add(Op::Undef(GONE));
-        if ret >= 1 && result > 0 {
-            // Another than r0, which is as it was.
-        } else if ret >= 1 {
-            let home = Home::Reg(0);
-            let o = Origin {
-                at,
-                join: false,
-                home,
-            };
-            self.f.origin.insert(o, c);
-            self.j.write(b, 0, c);
-        } else if let Some(k) = mute {
-            let gone = self.f.add(Op::Undef(MUTE));
-            self.f.at.insert(gone, k);
-            self.j.write(b, 0, gone);
-        } else if !kept.contains(&0) {
-            self.j.write(b, 0, gone);
-        }
-        let hi = if ret == 2 {
-            self.f.add(Op::Hi(c))
-        } else {
-            gone
-        };
-        if ret == 2 || !kept.contains(&1) {
-            self.j.write(b, 1, hi);
-        }
-        for r in [2, 3, 12, 14, FLAGS, FLAGS + 1, FLAGS + 2, FLAGS + 3] {
-            if swi && (r == 2 || r == 12 || r == 14) {
+        for r in [0, 1, 2, 3, 12, 14, FLAGS, FLAGS + 1, FLAGS + 2, FLAGS + 3] {
+            if kept.contains(&(r as usize)) || swi && matches!(r, 2 | 12 | 14) {
                 continue;
             }
-            if !kept.contains(&(r as usize)) {
-                self.j.write(b, r, gone);
-            }
+            let why = match who {
+                Some(k) if r == 0 && gives.is_empty() && w.returns(k).is_some() => Why::Mute(k),
+                _ => Why::Left(who, place(r)),
+            };
+            let gone = self.f.add(Op::Undef(why));
+            self.j.write(b, r, gone);
         }
-        if ret >= 1 && result > 0 {
-            self.j.write(b, result as Var, c);
+        if let [one] = gives[..] {
+            if let At::Reg(r) = one {
+                let home = Home::Reg(r);
+                let o = Origin {
+                    at,
+                    join: false,
+                    home,
+                };
+                self.f.origin.insert(o, c);
+            }
+            self.j.write(b, var(one), c);
+        } else {
+            for (n, &r) in gives.iter().enumerate() {
+                let v = self.f.add(Op::Nth(c, n));
+                self.j.write(b, var(r), v);
+            }
         }
         Ok(())
     }
@@ -321,10 +316,10 @@ impl Builder<'_> {
         self.leave_to(b, lr);
     }
     fn leave_to(&mut self, b: usize, to: V) {
-        let first = self.w.result(self.f.key) as Var;
-        let regs = [first, 1, 4, 5, 6, 7, 8, 9, 10, 11, 13]
-            .iter()
-            .map(|&r| self.reg(b, r))
+        let gives = self.f.sig.gives.clone();
+        let regs = (gives.into_iter().map(var))
+            .chain(KEEPS)
+            .map(|r| self.reg(b, r))
             .collect();
         self.f.blocks[b].term = Term::Leave(to, regs);
     }
@@ -344,7 +339,7 @@ impl Builder<'_> {
                 ir::Op::Insn(a) => {
                     at = a & !1;
                     last = None;
-                    Op::Undef("marker")
+                    Op::Undef(Why::Said("marker"))
                 }
                 ir::Op::Const(c) | ir::Op::Pool(c) => Op::Const(c),
                 ir::Op::Bin(o, x, y) => {
@@ -388,7 +383,7 @@ impl Builder<'_> {
                 ir::Op::Bit(x) => Op::Const(x as u32),
                 ir::Op::AdcCarry { a, b, c } => Op::Carry(m(a), m(b), m(c)),
                 ir::Op::AdcOverflow { a, b, c } => Op::Over(m(a), m(b), m(c)),
-                ir::Op::MulCarry { .. } => Op::Undef("carry of a multiply"),
+                ir::Op::MulCarry { .. } => Op::Undef(Why::Said("carry of a multiply")),
                 ir::Op::ShiftCarry {
                     kind,
                     v,
@@ -444,9 +439,9 @@ impl Builder<'_> {
                         };
                         self.f.origin.insert(o, v);
                     }
-                    Op::Undef("marker")
+                    Op::Undef(Why::Said("marker"))
                 }
-                ir::Op::YieldFlag(..) | ir::Op::Timing(_) => Op::Undef("marker"),
+                ir::Op::YieldFlag(..) | ir::Op::Timing(_) => Op::Undef(Why::Said("marker")),
                 ir::Op::Load { width: w, addr } => {
                     if guard.is_some() {
                         return Err("a conditional load (ARM code)".into());
@@ -515,7 +510,7 @@ impl Builder<'_> {
                         Some(c) => b = c,
                         None => return Ok(()),
                     }
-                    Op::Undef("marker")
+                    Op::Undef(Why::Said("marker"))
                 }
                 ir::Op::GetUserReg(_)
                 | ir::Op::SetUserReg(..)
@@ -652,6 +647,8 @@ pub fn build(w: &Game, key: u32, by_hand: bool) -> Result<Fun, String> {
         small: vec![],
         cut: BTreeMap::new(),
         by_hand,
+        spoils: BTreeSet::new(),
+        saves: BTreeSet::new(),
         assumed: Default::default(),
     };
     let mut b = Builder {
@@ -672,17 +669,20 @@ pub fn build(w: &Game, key: u32, by_hand: bool) -> Result<Fun, String> {
         b.gblock(gb)?;
     }
     let Builder { mut f, j, sps, .. } = b;
-    let n = f.sig.params.len() as Var;
+    let takes: BTreeMap<At, usize> = (f.sig.params.iter().enumerate())
+        .map(|(n, p)| (p.at, n))
+        .collect();
     let home = |x: Var| match x {
         0..=14 => Some(Home::Reg(x as u8)),
         _ => None,
     };
     j.finish(&mut f, &home, &|x| match x {
-        0..=3 if x >= n => Op::Undef(UNPASSED),
-        0..=3 => Op::Param(x as usize),
         13 => Op::Sp(0),
-        4..=14 => Op::Entry(x as u8),
-        _ => Op::Undef("a flag as it came"),
+        _ => match takes.get(&place(x)) {
+            Some(&n) => Op::Param(n),
+            None if matches!(x, 4..=11 | 14) => Op::Entry(x as u8),
+            None => Op::Undef(Why::Came(place(x))),
+        },
     });
     f.clean();
     // Through joins: where loops nest, each can be of another and the same.

@@ -248,8 +248,12 @@ pub fn spell(w: &Game, t: &Ty) -> String {
 pub fn spell_t(w: &Game, t: &T) -> String {
     match t {
         T::Bool => "bool".into(),
+        T::Words(n) => words(*n),
         t => spell(w, &t.ty()),
     }
+}
+fn words(n: u8) -> String {
+    format!("({})", vec!["u32"; n as usize].join(", "))
 }
 fn spelled(w: &Game, t: &Ty, name: &dyn Fn(&str) -> String) -> String {
     match t {
@@ -594,6 +598,7 @@ impl<'a> Printer<'a> {
     pub fn t(&self, t: &T) -> String {
         match t {
             T::Bool => "bool".into(),
+            T::Words(n) => words(*n),
             t => self.ty(&t.ty()),
         }
     }
@@ -783,6 +788,11 @@ impl<'a> Printer<'a> {
                 ),
                 0,
             ),
+            K::Many(all) => {
+                let all: Vec<String> = all.iter().map(|x| self.val(x)).collect();
+                (format!("({})", all.join(", ")), 12)
+            }
+            K::Nth(x, n) => (format!("{}.{n}", self.x(x, 12)), 12),
             K::Call(c, args, _) => {
                 let k = if let Callee::Fn(k) = c {
                     Some(*k)
@@ -1884,6 +1894,9 @@ pub fn rust(w: &Game, f: &Fun, p: &Prog) -> Text {
     }
     for l in w.facts.about(&Thing::Func(me)).unwrap_or("").lines() {
         let _ = writeln!(top, "/// {l}");
+    }
+    if let Some(l) = w.sigs.get(&p.key).and_then(crate::odd::line) {
+        let _ = writeln!(top, "{l}");
     }
     Text {
         text: top + &s,

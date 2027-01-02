@@ -734,12 +734,11 @@ fn run() -> Result<bool, String> {
             false => lifter::whole::write(&all.files, out)?,
         }
         if what == "crate" {
-            let hand = a.hand.as_ref().map(std::fs::read_to_string).transpose();
-            let hand = hand
-                .map_err(say)?
-                .unwrap_or(lifter::program::NO_HANDS.into());
-            std::fs::write(out.join("src/hand.rs"), hand).map_err(say)?;
-            std::fs::copy(path, out.join("rom.gba")).map_err(say)?;
+            let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+            let none = || Ok(lifter::program::NO_HANDS.into());
+            let hand = a.hand.as_deref().map_or_else(none, read)?;
+            lifter::whole::put(&out.join("src/hand.rs"), &hand)?;
+            lifter::whole::put(&out.join("rom.gba"), &read(path)?)?;
         }
     }
     let at = |p: Option<&PathBuf>| p.map_or(String::new(), |p| p.display().to_string());

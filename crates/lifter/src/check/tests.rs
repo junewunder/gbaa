@@ -258,8 +258,8 @@ const SURE: &str = "by = \"agents\", sure = 90, why = \"w\" }";
 fn a_function_with_a_hole_takes_what_its_code_reads() {
     // push {lr}; ldr r1, [r0]; bl f; pop {r0}; bx r0
     let caller = vec![H(0xb500), H(0x6801), Bl(2), H(0xbc01), H(0x4700)];
-    // add r0, r8; str r0, [r1]; bx lr: nobody said what r8 is
-    let (g, k) = cartridge(&[main(), caller, code(&[0x4440, 0x6008, 0x4770])]);
+    // sub sp, #4; str r0, [r1]; bx lr: that is another stack from there on
+    let (g, k) = cartridge(&[main(), caller, code(&[0xb081, 0x6008, 0x4770])]);
     assert!(crate::lift::values(&g, k[2]).is_err());
     assert_eq!(g.sigs[&k[2]].params.len(), 2);
     assert!(g.sigs[&k[2]].params.iter().all(|p| p.bits == !0));
@@ -272,7 +272,7 @@ fn a_function_with_a_hole_takes_what_its_code_reads() {
             a.clear();
         }
     }
-    caught(&g, &cut, "argument 0 isn't passed");
+    caught(&g, &cut, "isn't passed");
 }
 
 /// The same wrong idea of a function in the lift and in the check: its own
@@ -361,9 +361,9 @@ fn a_fact_the_code_does_not_show_is_named() {
         let t = format!("takes = {{ is = 1, {SURE}");
         format!("[function.0x{:08x}]\n{t}", at[2])
     });
-    let s = said(&g, k[2]);
-    assert!(matches!(s, Said::NotConverted(_)), "{s:?}");
-    only_if(&g, k[1], &format!("function 0x{:08x} takes 1", k[2] & !1));
+    // The code has the last word.
+    fine(&g, k[2]);
+    assert_eq!(g.sigs[&k[2]].params.len(), 2);
 }
 
 /// A narrow argument says what the function looks at, not what its callers
@@ -568,7 +568,7 @@ fn what_is_called_by_hand_gives_and_keeps_other_registers() {
     let (g, k) = cartridge(&[main(), f(3), f(4), gives, spoils]);
     assert!(matches!(said(&g, k[1]), Said::Agrees(_)));
     assert!(matches!(said(&g, k[3]), Said::Agrees(_)));
-    assert_eq!((g.sigs[&k[3]].ret, g.result(k[3])), (1, 3));
+    assert_eq!((g.sigs[&k[3]].gives.len(), g.result(k[3])), (1, 3));
     let p = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
     assert!(p.contains(&format!("f_{:08x}(a0, a1", k[3] & !1)), "{p}");
     assert!(matches!(said(&g, k[2]), Said::NotConverted(_)));
@@ -578,13 +578,10 @@ fn what_is_called_by_hand_gives_and_keeps_other_registers() {
 /// be too, so it says nothing of them.
 #[test]
 fn a_function_that_misses_a_value_says_nothing_of_itself() {
-    // push {r4, lr}; r4 = r0; bl g; str r2, [r4]; pop {r4}; pop {r0}; bx r0
-    let mut f = code(&[0xb510, 0x1c04]);
-    f.push(Bl(2));
-    f.extend(code(&[0x6022, 0xbc10, 0xbc01, 0x4700]));
-    // g: r0 = 0x03000000; str r0, [r0]; r2 = 3; bx lr
-    let g = code(&[0x2003, 0x0600, 0x6000, 0x2203, 0x4770]);
-    let (g, k) = cartridge(&[main(), f, g]);
+    // push {r4, lr}; r4 = r0; swi 0x30; str r2, [r4]; pop {r4}; pop {r0};
+    // bx r0
+    let f = code(&[0xb510, 0x1c04, 0xdf30, 0x6022, 0xbc10, 0xbc01, 0x4700]);
+    let (g, k) = cartridge(&[main(), f]);
     let s = said(&g, k[1]);
     assert!(matches!(s, Said::NotConverted(_)), "{s:?}");
     let (ours, code) = (&g.sigs[&k[1]], &g.code[&k[1]]);
@@ -837,10 +834,10 @@ fn a_result_only_a_pointers_caller_can_read_is_kept() {
     // r0 += 5; bx lr
     let (g, k) = cartridge(&[main(), code(&[0x3005, 0x4770]), code(&[0x4718])]);
     let f = values(&g, k[1]);
-    assert_eq!((f.sig.params.len(), f.sig.ret), (1, 1));
+    assert_eq!((f.sig.params.len(), f.sig.gives.len()), (1, 1));
     agrees(&g, &f);
     let mut cut = f.clone();
-    cut.sig.ret = 0;
+    cut.sig.gives.clear();
     for b in &mut cut.blocks {
         if let Term::Ret(v) = &mut b.term {
             v.clear();
@@ -850,13 +847,13 @@ fn a_result_only_a_pointers_caller_can_read_is_kept() {
     let main_to = |n| vec![H(0xb500), Bl(n), H(0xe7fe)];
     // The same called by name, and nobody reads it: nothing.
     let (g, k) = cartridge(&[main_to(1), code(&[0x3005, 0x4770])]);
-    assert_eq!(values(&g, k[1]).sig.ret, 0);
+    assert_eq!(values(&g, k[1]).sig.gives.len(), 0);
     fine(&g, k[1]);
     // push {lr}; r0 += 5; pop {rN}; bx rN: over the result, or past it.
     for (r, ret) in [(0, 0), (1, 1)] {
         let out = [0xb500, 0x3005, 0xbc00 | 1 << r, 0x4700 | r << 3];
         let (g, k) = cartridge(&[main_to(1), code(&out)]);
-        assert_eq!(values(&g, k[1]).sig.ret, ret);
+        assert_eq!(values(&g, k[1]).sig.gives.len(), ret);
         fine(&g, k[1]);
     }
 }
@@ -945,9 +942,9 @@ fn a_verdict_says_what_it_rests_on() {
     assert!(part.starts_with("agrees where it ran: "), "{part}");
     assert!(part.contains("none in 1 of its"), "{part}");
 
-    // A function that calls one with a hole: add r0, r8; bx lr.
+    // A function that calls one with a hole: swi 0x30; bx lr.
     let f = vec![H(0xb500), Bl(2), H(0xbc02), H(0x4708)];
-    let (g, k) = cartridge(&[main(), f, code(&[0x4440, 0x4770])]);
+    let (g, k) = cartridge(&[main(), f, code(&[0xdf30, 0x4770])]);
     let rests = line(&g, k[1]);
     let on = format!("; calls f_{:x}, which isn't converted", k[2]);
     assert!(rests.ends_with(&on), "{rests}");
@@ -1151,7 +1148,7 @@ fn an_answer_is_the_same_for_every_run() {
         let r = c.values(m, i)?;
         if !i.real {
             let all = |g: &[Gave]| -> Vec<_> {
-                let one = |g: &Gave| (g.to, g.r0, g.r1, g.puts.clone());
+                let one = |g: &Gave| (g.to, g.gives.clone(), g.puts.clone());
                 g.iter().map(one).collect()
             };
             assert_eq!(all(&r.0.gave), all(&i.gave));
@@ -1174,8 +1171,7 @@ fn an_answer_is_for_who_gave_it() {
         let mut gave = |to: u32| {
             let given = Gave {
                 to,
-                r0: 0x1234_5678,
-                r1: 0,
+                gives: vec![0x1234_5678],
                 puts: vec![(0x0200_0100, 0x5a)],
             };
             let i = Input {
@@ -1185,7 +1181,7 @@ fn an_answer_is_for_who_gave_it() {
             };
             let t = c.values(m, &i).unwrap().0;
             m.reset();
-            (t.gave[0].to, t.gave[0].r0, t.gave[0].puts.len())
+            (t.gave[0].to, t.gave[0].gives[0], t.gave[0].puts.len())
         };
         let to = k[2] | 1;
         assert_eq!(gave(to), (to, 0x1234_5678, 1));
@@ -1544,14 +1540,14 @@ fn a_result_someone_states_is_one() {
         })
     };
     let (g, k) = of("");
-    assert_eq!(g.sigs[&k[1]].ret, 0);
+    assert_eq!(g.sigs[&k[1]].gives.len(), 0);
     for by in [
         "u32\", by = \"person\"",
         "u8\", by = \"decompilation\"",
         "u32\", by = \"agents\", sure = 90, why = \"w\"",
     ] {
         let (g, k) = of(&format!("returns = {{ is = \"{by} }}\n"));
-        assert_eq!(g.sigs[&k[1]].ret, 1, "{by}");
+        assert_eq!(g.sigs[&k[1]].gives.len(), 1, "{by}");
         let said = all(&g, &k[1..], Level::Tree, 24);
         assert!(matches!(said[0].1, Said::Agrees(_) | Said::AgreesIf(_)));
     }
@@ -2716,4 +2712,116 @@ fn a_call_on_each_way_out_is_made_once() {
     p.body.extend(last);
     let order = crate::order::Order::of(&g, l.values);
     assert!(!order.moved(&p).any(), "{:?}", p.body);
+}
+
+/// What C has no place for: registers and flags that a function reads as they
+/// came, more than one that it leaves, and one that it changes and a caller
+/// goes by. Each is in the signature, and is passed.
+#[test]
+fn what_c_has_no_place_for_is_passed() {
+    use At::{Flag, Reg};
+    // Called by main, what it calls, and what that takes and gives.
+    type Case = (Vec<I>, &'static [u16], &'static [At], &'static [At]);
+    let all: [Case; 7] = [
+        // push {r4, lr}; r4 = 5; bl f; pop {r4}; pop {r1}; bx r1.
+        // f: r0 += r4; bx lr
+        (
+            vec![H(0xb510), H(0x2405), Bl(2), H(0xbc10), H(0xbc02), H(0x4708)],
+            &[0x1900, 0x4770],
+            &[Reg(0), Reg(4)],
+            &[Reg(0)],
+        ),
+        // push {r4, lr}; bl f; r0 = r4; pop {r4}; pop {r1}; bx r1.
+        // f: r4 = r0 + 1; bx lr
+        (
+            vec![H(0xb510), Bl(2), H(0x1c20), H(0xbc10), H(0xbc02), H(0x4708)],
+            &[0x1c44, 0x4770],
+            &[Reg(0)],
+            &[Reg(4)],
+        ),
+        // push {lr}; bl f; r0 += r2; r0 += r3; pop {r1}; bx r1.
+        // f: r2 = r0 + 1; r3 = r0 + 2; bx lr
+        (
+            vec![H(0xb500), Bl(2), H(0x1880), H(0x18c0), H(0xbc02), H(0x4708)],
+            &[0x1c42, 0x1c83, 0x4770],
+            &[Reg(0)],
+            &[Reg(2), Reg(3)],
+        ),
+        // push {lr}; bl f; bcs x; r0 = 7; x: pop {r1}; bx r1.
+        // f: cmp r0, #9; bx lr
+        (
+            vec![H(0xb500), Bl(2), H(0xd200), H(0x2007), H(0xbc02), H(0x4708)],
+            &[0x2809, 0x4770],
+            &[Reg(0)],
+            &[Flag(2)],
+        ),
+        // push {lr}; cmp r0, #9; bl f; pop {r1}; bx r1.
+        // f: bcs x; r0 += 7; x: bx lr
+        (
+            vec![H(0xb500), H(0x2809), Bl(2), H(0xbc02), H(0x4708)],
+            &[0xd200, 0x3007, 0x4770],
+            &[Reg(0), Flag(2)],
+            &[Reg(0)],
+        ),
+        // push {lr}; r12 = r0; bl f; pop {r1}; bx r1. f: r0 = r12; bx lr
+        (
+            vec![H(0xb500), H(0x4684), Bl(2), H(0xbc02), H(0x4708)],
+            &[0x4660, 0x4770],
+            &[Reg(12)],
+            &[Reg(0)],
+        ),
+        // push {r4, lr}; r4 = 5; bl f; r0 = r4; pop {r4}; pop {r1}; bx r1.
+        // f: cmp r0, #0; bne x; r4 = 3; x: bx lr
+        (
+            vec![
+                H(0xb510),
+                H(0x2405),
+                Bl(2),
+                H(0x1c20),
+                H(0xbc10),
+                H(0xbc02),
+                H(0x4708),
+            ],
+            &[0x2800, 0xd100, 0x2403, 0x4770],
+            &[Reg(0), Reg(4)],
+            &[Reg(4)],
+        ),
+    ];
+    for (n, (f, callee, takes, gives)) in all.into_iter().enumerate() {
+        let (g, k) = cartridge(&[main(), f, code(callee)]);
+        let s = &g.sigs[&k[2]];
+        let at: Vec<At> = s.params.iter().filter(|p| p.read()).map(|p| p.at).collect();
+        assert_eq!((&at[..], &s.gives[..]), (takes, gives), "{n}: {s:?}");
+        for &k in &k[1..] {
+            let s = said(&g, k);
+            let t = values(&g, k).text(&|_| None);
+            assert!(
+                matches!(s, Said::Agrees(_) | Said::AgreesIf(_)),
+                "{n}: {s:?} {t}"
+            );
+            agrees(&g, &values(&g, k));
+        }
+        // One of them not passed on, or not given back, is seen.
+        let mut cut = values(&g, k[1]);
+        for op in &mut cut.ops {
+            if let Op::Call(_, a) = op {
+                a.pop();
+            }
+        }
+        let wrong = checked(&g, &cut).wrong;
+        assert!(
+            wrong.as_ref().is_some_and(|w| w.contains("isn't passed")),
+            "{n} {wrong:?}"
+        );
+        let mut cut = values(&g, k[2]);
+        for b in &mut cut.blocks {
+            if let Term::Ret(r) = &mut b.term
+                && let Some(last) = r.last_mut()
+            {
+                cut.ops.push(Op::Const(0x1234));
+                *last = cut.ops.len() - 1;
+            }
+        }
+        assert!(checked(&g, &cut).wrong.is_some(), "{n}");
+    }
 }

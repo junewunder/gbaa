@@ -213,7 +213,7 @@ impl Side<'_> {
                     "((_ zero_extend 31) ((_ extract {bit} {bit}) {x}))"
                 ))
             }
-            Op::Load(..) | Op::Store(..) | Op::Call(..) | Op::Phi(_) | Op::Hi(_) => {
+            Op::Load(..) | Op::Store(..) | Op::Call(..) | Op::Phi(_) | Op::Nth(..) => {
                 return Err("read before it is made".into());
             }
         };
@@ -363,9 +363,17 @@ impl Side<'_> {
                                 .push(format!("(= (bvand r{n} #x{:08x}) #x00000000)", !b));
                         }
                         p.env.insert(e, r);
-                        if let Some(h) = self.f.ops.iter().position(|o| *o == Op::Hi(e)) {
-                            let r = self.var(format!("h{n}"));
-                            p.env.insert(h, r);
+                        for (v, o) in self.f.ops.iter().enumerate() {
+                            if let Op::Nth(c, i) = *o
+                                && c == e
+                            {
+                                let name = match i {
+                                    0 => format!("r{n}"),
+                                    i => format!("r{n}_{i}"),
+                                };
+                                let r = self.var(name);
+                                p.env.insert(v, r);
+                            }
                         }
                         p.calls
                             .push((t, a, std::mem::replace(&mut p.mem, format!("m{n}"))));
@@ -420,15 +428,16 @@ impl Side<'_> {
                 }
                 Term::Leave(to, regs) => {
                     let mut want = vec![(self.get(to, &mut p)?, self.var("entry14".into()))];
-                    for (i, r) in (4..12).enumerate() {
-                        want.push((
-                            self.get(regs[2 + i], &mut p)?,
-                            self.var(format!("entry{r}")),
-                        ));
+                    let (gives, keeps) = regs.split_at(self.f.sig.gives.len());
+                    for (&v, r) in keeps.iter().zip(crate::build::KEEPS) {
+                        let came = match r {
+                            13 => X::Sp(0),
+                            r => self.var(format!("entry{r}")),
+                        };
+                        want.push((self.get(v, &mut p)?, came));
                     }
-                    want.push((self.get(regs[10], &mut p)?, X::Sp(0)));
                     p.leaves = want;
-                    for &x in &regs[..self.f.sig.ret as usize] {
+                    for &x in gives {
                         let x = self.get(x, &mut p)?;
                         p.ret.push(x);
                     }

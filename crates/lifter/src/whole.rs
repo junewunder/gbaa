@@ -17,10 +17,12 @@
 
 use crate::facts::{Spot, Thing};
 use crate::game::Game;
+use crate::odd::plain;
 use crate::print;
 use crate::reach::{hand, hands, may_stop, rom};
 use crate::shape::{stores, walk_all};
 use crate::tree::{Callee, K, Maker, Place, Prog, Root, T};
+use crate::value::At;
 use codegen::io_regs;
 use codegen::types::{Layout, Ty};
 use rayon::prelude::*;
@@ -47,17 +49,19 @@ const NEAR: u32 = 0x4000;
 
 /// Words every file has from `guest`, or from here. A glob's name gives
 /// way to them in silence, so nothing of a game's may have one.
-const OURS: [&str; 23] = [
+const OURS: [&str; 25] = [
     "Arr",
     "Exit",
     "Data",
     "Game",
     "Part",
     "Ptr",
+    "Reg",
     "at",
     "bios",
     "bits",
     "call",
+    "call_with",
     "code",
     "div",
     "func",
@@ -101,7 +105,7 @@ const GAME: &str = "\
 pub use crate::{code::*, externs::*, functions, globals::*, types::*, values::*};
 pub use guest::{Arr, At as _, Data, Exit, Game, Part, Ptr, stack};
 pub use guest::{at, bits, div, func, mul_hi, ptr, rem, shl, shr, uninit, with_bits};
-pub use guest::{bios, call, long_bios};
+pub use guest::{Reg, bios, call, call_with, long_bios};
 ";
 
 /// What the functions of a game name.
@@ -249,26 +253,39 @@ impl Crate {
 }
 
 /// Writes a crate's files in the folder `to`, in place of what was there of
-/// it.
+/// it. What is the same stays as it is, and is not compiled again.
 pub fn write(files: &BTreeMap<String, String>, to: &Path) -> Result<(), String> {
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let code: BTreeSet<&Path> = (files.keys())
         .filter_map(|p| Path::new(p).parent())
         .filter(|p| p.ends_with("src/code"))
         .collect();
-    for old in code {
-        let old = to.join(old);
-        if old.exists() {
-            std::fs::remove_dir_all(&old).map_err(|e| err(&old, e))?;
+    for dir in code {
+        let Ok(old) = std::fs::read_dir(to.join(dir)) else {
+            continue;
+        };
+        for old in old.flatten() {
+            let here = dir.join(old.file_name());
+            if !here.to_str().is_some_and(|p| files.contains_key(p)) {
+                std::fs::remove_file(old.path()).map_err(|e| err(&old.path(), e))?;
+            }
         }
     }
     for (p, t) in files {
-        let p = to.join(p);
-        let dir = p.parent().unwrap_or(to);
-        std::fs::create_dir_all(dir).map_err(|e| err(dir, e))?;
-        std::fs::write(&p, t).map_err(|e| err(&p, e))?;
+        put(&to.join(p), t.as_bytes())?;
     }
     Ok(())
+}
+
+/// Writes a file, unless it has just that.
+pub fn put(p: &Path, text: &[u8]) -> Result<(), String> {
+    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    if std::fs::read(p).is_ok_and(|was| was == text) {
+        return Ok(());
+    }
+    let dir = p.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| err(dir, e))?;
+    std::fs::write(p, text).map_err(|e| err(p, e))
 }
 
 /// The module a function goes in.
@@ -297,8 +314,30 @@ fn elsewhere(g: &Game, k: u32) -> String {
         .map(|(i, t)| word(t, &format!("a{i}")))
         .collect();
     let name = print::func_name(g, k);
-    let call = format!("call({k:#010x}, &[{}], g)", words.join(", "));
-    let back = f.gives.as_ref().map(|t| of_word(t, "r"));
+    let sig = g.sigs.get(&k);
+    let one = sig.is_none_or(|s| plain(s) && s.gives.len() < 2);
+    let (call, back) = if one {
+        let call = format!("call({k:#010x}, &[{}], g)", words.join(", "));
+        (call, f.gives.as_ref().map(|t| of_word(t, "r")))
+    } else {
+        // Only one written by hand is such and here, and none of those takes
+        // more than registers.
+        let passed: Option<Vec<String>> = (f.from.iter().zip(&words))
+            .map(|(at, x)| Some(format!("({}, {x})", reg(*at)?)))
+            .collect();
+        let wanted: Option<Vec<String>> = f.to.iter().map(|at| reg(*at)).collect();
+        let call = match (passed, wanted) {
+            (Some(p), Some(w)) => {
+                format!(
+                    "call_with({k:#010x}, [{}], [{}], g)",
+                    p.join(", "),
+                    w.join(", ")
+                )
+            }
+            _ => format!("panic!(\"{name} isn't here, and takes words on the stack\")"),
+        };
+        (call, f.gives.as_ref().map(|t| of_words(t, "r")))
+    };
     let (ret, call, back) = match (&f.gives, f.stops) {
         (Some(t), true) => (
             format!(" -> Result<{t}, Exit>"),
@@ -326,6 +365,9 @@ fn elsewhere(g: &Game, k: u32) -> String {
 pub struct Face {
     pub takes: Vec<String>,
     pub gives: Option<String>,
+    /// Where each of what it takes is, and each word of what it gives.
+    pub from: Vec<At>,
+    pub to: Vec<At>,
     /// Whether the console is handed to it, and whether it may stop.
     pub console: bool,
     pub stops: bool,
@@ -336,13 +378,24 @@ impl Face {
         let sig = g.sigs.get(&k);
         let t = |t: T| print::spell_t(g, &t);
         let n = sig.map_or(0, |s| s.params.len());
-        let gives = sig.is_some_and(|s| s.ret > 0);
+        let gives = sig.is_some_and(|s| !s.gives.is_empty());
         Face {
             takes: (0..n).map(|i| t(Maker::param_of(g, k, i))).collect(),
             gives: gives.then(|| t(Maker::ret_of(g, k))),
+            from: sig.map_or(vec![], |s| s.params.iter().map(|p| p.at).collect()),
+            to: sig.map_or(vec![], |s| s.gives.clone()),
             console: hands(g, &Callee::Fn(k)),
             stops: may_stop(g, &Callee::Fn(k)),
         }
+    }
+}
+
+/// A register or a flag by its name in `guest`.
+pub fn reg(at: At) -> Option<String> {
+    match at {
+        At::Reg(n @ 0..=12) => Some(format!("Reg::R{n}")),
+        At::Flag(n @ 0..=3) => Some(format!("Reg::Flag{}", ["N", "Z", "C", "V"][n as usize])),
+        At::Reg(_) | At::Flag(_) | At::Stack(_) => None,
     }
 }
 
@@ -360,6 +413,24 @@ pub fn of_word(t: &str, x: &str) -> String {
         "bool" => format!("{x} != 0"),
         _ if t.starts_with("Ptr<") => format!("Ptr::at({x})"),
         _ => format!("{x} as {t}"),
+    }
+}
+
+/// The same of what a function gives, which may be more than one word:
+/// `x` is then a list of words, or from one.
+pub fn to_words(t: &str, x: &str) -> Vec<String> {
+    match t.starts_with('(') {
+        true => (0..t.split(',').count())
+            .map(|n| format!("{x}.{n}"))
+            .collect(),
+        false => vec![word(t, x)],
+    }
+}
+pub fn of_words(t: &str, x: &str) -> String {
+    let all = (0..t.split(',').count()).map(|n| format!("{x}[{n}]"));
+    match t.starts_with('(') {
+        true => format!("({})", all.collect::<Vec<_>>().join(", ")),
+        false => of_word(t, &format!("{x}[0]")),
     }
 }
 

@@ -4,8 +4,8 @@
 use crate::facts::{By, Spot, Type};
 use crate::game::Game;
 use crate::tree::{self, Prog};
-use crate::value::{Fun, Op, Sig, Term, To};
-use crate::{build, frame, infer, print, simp};
+use crate::value::{At, Fun, Op, Sig, Term, To, Why};
+use crate::{build, frame, infer, odd, print, simp};
 use codegen::types::Ty;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,16 +22,13 @@ pub fn values(g: &Game, k: u32) -> Result<&Fun, String> {
 /// The same with the holes left in: a value nothing defines is still there.
 fn settled(g: &Game, k: u32) -> Result<Fun, String> {
     let f = made(g, k, false);
-    let hole = match &f {
-        Ok(f) => frame::holes(g, f),
-        Err(why) => Some(why.clone()),
-    };
     // Who reads what a call left isn't made from C.
-    match hole {
-        Some(why) if why.contains(build::GONE) => match made(g, k, true) {
-            Ok(by_hand) if frame::holes(g, &by_hand).is_none() => Ok(by_hand),
-            _ => f,
-        },
+    let left = f.as_ref().map_or(true, |f| {
+        let mut all = frame::lacks(g, f).into_iter();
+        all.any(|(w, _)| matches!(w, Why::Left(Some(_), _)))
+    });
+    match left.then(|| made(g, k, true)) {
+        Some(Ok(by_hand)) => Ok(by_hand),
         _ => f,
     }
 }
@@ -135,7 +132,7 @@ impl Game {
     pub fn settle(&mut self) -> usize {
         let keys: Vec<u32> = self.blocks.keys().copied().collect();
         let mut redo = keys.clone();
-        let first = self.sigs.clone();
+        let mut first = self.sigs.clone();
         // What said something of itself, and what had to take it back: that
         // says nothing any more, so that this ends.
         let (mut told, mut back) = (BTreeSet::new(), BTreeSet::new());
@@ -171,7 +168,7 @@ impl Game {
                     continue;
                 };
                 told.insert(k);
-                if s.ret == 1 && b != !0 {
+                if s.gives.len() == 1 && b != !0 {
                     self.bits.insert(k, b);
                 } else {
                     self.bits.remove(&k);
@@ -181,9 +178,16 @@ impl Game {
                 }
                 // Nobody said how many it takes: as many as it looks at.
                 if !s.given {
-                    while s.params.pop_if(|p| !p.read()).is_some() {}
+                    let c_like = |s: &Sig| At::arg(s.params.len().wrapping_sub(1));
+                    while let Some(p) = s.params.last()
+                        && !p.read()
+                        && p.at == c_like(s)
+                    {
+                        s.params.pop();
+                    }
                 }
             }
+            odd::grant(self, &fs, &mut first);
             let moved: BTreeSet<u32> = (keys.iter().copied())
                 .filter(|&k| before[&k] != face(self, k))
                 .collect();

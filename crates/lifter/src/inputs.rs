@@ -286,8 +286,8 @@ pub struct Gave {
     /// Who gave it: on another way through the function the same call may be
     /// someone else's.
     pub to: u32,
-    pub r0: u32,
-    pub r1: u32,
+    /// Each where the function leaves it ([`crate::value::Sig::gives`]).
+    pub gives: Vec<u32>,
     pub puts: Vec<(u32, u8)>,
 }
 
@@ -485,7 +485,7 @@ impl<'a> Maker<'a> {
         mem: &mut Mem,
         real: bool,
     ) -> Input {
-        let param = |n: usize| {
+        let mut param = |n: usize| {
             if let Some(d) = self.device(r, self.v.given.get(n).map(|g| &g.devices), n, key) {
                 return d;
             }
@@ -507,7 +507,9 @@ impl<'a> Maker<'a> {
                 None => v,
             }
         };
-        let params = (0..n).map(param).collect();
+        let places = &self.v.fun.sig.params;
+        let fits = |n: usize| places.get(n).map_or(!0, |p| p.at.mask());
+        let params = (0..n).map(|n| param(n) & fits(n)).collect();
         let seed = (r.word() as u64) << 32 | r.word() as u64;
         let mut pokes = vec![];
         let hot: Vec<(u32, W)> = self.seen.hot.iter().copied().collect();
