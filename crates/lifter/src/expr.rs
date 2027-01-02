@@ -788,11 +788,14 @@ impl Maker<'_> {
                 }
             }
             Op::Call(to, args) => self.call(v, to, args),
+            Op::Nth(c, n) => X {
+                k: K::Nth(Box::new(self.x(*c)), *n),
+                t: T::U32,
+            },
             op @ (Op::Carry(..)
             | Op::Over(..)
             | Op::ShCarry { .. }
             | Op::Entry(_)
-            | Op::Hi(_)
             | Op::Phi(_)
             | Op::Param(_)
             | Op::Store(..)) => {
@@ -1038,7 +1041,12 @@ impl Maker<'_> {
         Maker::param_of(self.w, k, n)
     }
     pub fn ret_of(w: &Game, k: u32) -> T {
-        let t = w.returns(k);
+        let many = w.sigs.get(&k).map_or(0, |s| s.gives.len());
+        if many > 1 {
+            return T::Words(many as u8);
+        }
+        // One that gives something all the same.
+        let t = w.returns(k).filter(|t| !t.is_void());
         if w.bits.get(&k) == Some(&1) && t.is_none_or(|t| t.c.starts_with("bool")) {
             return T::Bool;
         }

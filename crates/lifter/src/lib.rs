@@ -44,6 +44,17 @@
 //!   then, and so does a call that cuts such a bit off: it "agrees if" the
 //!   type is right, and the verdict names it.
 //!
+//! **What a function takes and gives.** A [`value::Sig`] is a list of places
+//! for each ([`value::At`]: a register, a flag, a word of the stack). From C
+//! they are r0-r3 and the stack, and r0. Code written by hand, and the
+//! compiler's own helpers, take and leave other registers and flags too, and
+//! more than one: [`odd`] finds which. They are arguments and results like
+//! the rest, in the order of the lists. What a call gives is then a value of
+//! several words ([`word::T::Words`]), a tuple in the print, over which a line
+//! says where each is: `// in: r0, r4; out: r2, r3`. A register that is put by
+//! on the stack and read all the same is no argument, but a local that nothing
+//! set.
+//!
 //! [`game::Game`] is where a level asks about anything outside the function
 //! it has: another function's signature, a global, a type.
 //! [`lift`] runs them.
@@ -70,6 +81,7 @@ mod left;
 pub mod lent;
 pub mod lift;
 pub mod mem;
+pub mod odd;
 pub mod order;
 pub mod print;
 pub mod prog;

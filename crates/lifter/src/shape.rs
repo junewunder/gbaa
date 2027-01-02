@@ -67,7 +67,8 @@ fn did(x: &X, some: bool, out: &mut Vec<Did>) {
             a.iter().for_each(|a| did(a, some, out));
             out.push(Did::Act);
         }
-        K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) => did(a, some, out),
+        K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) | K::Nth(a, _) => did(a, some, out),
+        K::Many(a) => a.iter().for_each(|a| did(a, some, out)),
         K::Bin(_, a, b) | K::Rel(_, a, b) => {
             did(a, some, out);
             did(b, some, out);
@@ -1141,7 +1142,8 @@ pub fn each_mut(x: &mut X, f: &mut dyn FnMut(&mut X)) {
                 }
             }
         }
-        K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) => f(a),
+        K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) | K::Nth(a, _) => f(a),
+        K::Many(a) => a.iter_mut().for_each(f),
         K::Bin(_, a, b) | K::Rel(_, a, b) | K::And(a, b) | K::Or(a, b) => {
             f(a);
             f(b);

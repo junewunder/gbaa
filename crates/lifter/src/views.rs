@@ -125,8 +125,9 @@ fn bare(mut f: Fun) -> Fun {
 /// `n`: how many arguments it has at least.
 fn face(g: &Game, k: u32, n: usize) -> Face {
     let called = |s: &Sig| Called {
+        at: s.params.iter().map(|p| p.at).collect(),
         bits: s.params.iter().map(|p| p.bits).collect(),
-        ret: s.ret,
+        gives: s.gives.clone(),
     };
     let (sig, code) = (g.sigs.get(&k).map(called), g.code.get(&k).map(called));
     let all = [&sig, &code].into_iter().flatten().map(|s| s.bits.len());
@@ -251,7 +252,7 @@ fn in_memory(w: &Game, s: &Spot) -> (bool, String) {
 fn code(w: &Game, f: &Fun, raw: &Fun) -> Code {
     let blocks = w.blocks[&f.key].blocks.values();
     let real = real(w, f.key);
-    let u = crate::frame::uses(raw);
+    let u = crate::frame::uses(w, raw);
     let word = |o: &i32| SP.wrapping_add_signed(*o) & !3;
     let loads: BTreeSet<u32> = u.loads.iter().map(word).collect();
     Code {
@@ -429,7 +430,7 @@ fn bearing(w: &Game, f: &Fun) -> BTreeSet<Trust> {
         if t.is_some_and(|t| t.is_void() || bits_of(t) != !0) {
             out.insert(Trust::Returns(a));
         }
-        if k == f.key && sig.ret == 0 && !t.is_some_and(Typed::is_void) {
+        if k == f.key && sig.gives.is_empty() && !t.is_some_and(Typed::is_void) {
             out.insert(Trust::Nothing(a));
         }
         if sig.given {

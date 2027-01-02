@@ -583,7 +583,8 @@ impl Tree<'_> {
             K::Int(_) | K::Unset | K::Func(_) | K::Var(_) => last,
             K::Read(p) => self.place(p, last),
             K::Addr(p) => self.at(p, last),
-            K::Not(a) | K::Neg(a) | K::Cast(a) => self.x(a, last),
+            K::Not(a) | K::Neg(a) | K::Cast(a) | K::Nth(a, _) => self.x(a, last),
+            K::Many(all) => all.iter().fold(last, |last, a| self.x(a, last)),
             K::Bin(_, a, b) | K::Rel(_, a, b) => {
                 let last = self.x(a, last);
                 self.x(b, last)

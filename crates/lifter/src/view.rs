@@ -25,7 +25,7 @@
 use crate::arm::Code;
 use crate::check::Trust;
 use crate::prog::S;
-use crate::value::{Bin, Fun};
+use crate::value::{At, Bin, Fun};
 use crate::word::T;
 use codegen::types::Ty;
 use std::cell::RefCell;
@@ -142,12 +142,13 @@ impl Typed {
     }
 }
 
-/// How a function is called: the bits of each argument it looks at, and the
-/// words it gives.
+/// How a function is called: where it finds each argument, the bits of it that
+/// it looks at, and where it leaves what it gives.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Called {
+    pub at: Vec<At>,
     pub bits: Vec<u32>,
-    pub ret: u8,
+    pub gives: Vec<At>,
 }
 
 /// What is asked of the function that is checked, and of each it calls by

@@ -840,7 +840,7 @@ impl T {
         match self {
             T::Bool | T::U8 => Ty::U8,
             T::U16 => Ty::U16,
-            T::U32 => Ty::U32,
+            T::U32 | T::Words(_) => Ty::U32,
             T::I8 => Ty::I8,
             T::I16 => Ty::I16,
             T::I32 => Ty::I32,
@@ -1174,6 +1174,10 @@ impl Maker<'_> {
                 named.insert(v);
             }
             if f.ops[v].is_effect() {
+                let parts = |u: &U| matches!(u, U::Val(p) if matches!(f.ops[*p], Op::Nth(..)));
+                if uses[v].iter().any(parts) {
+                    named.insert(v);
+                }
                 if uses[v].len() > 1 && !again(v) {
                     named.insert(v);
                 }
@@ -1492,15 +1496,25 @@ impl Maker<'_> {
                         d.map(|d| edge(self, d)),
                     )
                 }
-                Term::Ret(v) => Go::Ret(v.first().map(|&v| self.at(v, &self.ret_t(f.key)))),
+                Term::Ret(v) => Go::Ret(self.back(v)),
                 Term::Stop | Term::Leave(..) => Go::Stop,
             };
-            if f.sig.ret == 2 {
-                return Err("returns 64 bits".into());
-            }
             nodes.push(Node { s, to });
         }
         Ok(nodes)
+    }
+
+    /// What the function gives back.
+    fn back(&self, all: &[V]) -> Option<X> {
+        let t = self.ret_t(self.f.key);
+        match all {
+            [] => None,
+            [v] => Some(self.at(*v, &t)),
+            all => Some(X {
+                k: K::Many(all.iter().map(|&v| self.at(v, &T::U32)).collect()),
+                t,
+            }),
+        }
     }
 
     /// Whether, written into one statement, `a` runs before `b`.
@@ -1845,7 +1859,7 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
         lent: BTreeSet::new(),
         even: vec![],
         frame: f.frame.unwrap_or(0),
-        ret: (f.sig.ret > 0).then(|| m.ret_t(f.key)),
+        ret: (!f.sig.gives.is_empty()).then(|| m.ret_t(f.key)),
         nparams: f.sig.params.len(),
         moved: Moved::default(),
         ahead: ahead.unwrap_or_default(),

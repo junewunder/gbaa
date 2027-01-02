@@ -249,7 +249,7 @@ fn look(w: &Game, f: &Fun) -> Vec<Seen> {
             e.out.push(Seen::Signed(s, o, wd));
         }
     }
-    if w.sigs[&f.key].ret == 1 {
+    if w.sigs[&f.key].gives.len() == 1 {
         for b in f.live_blocks() {
             if let Term::Ret(r) = &f.blocks[b].term
                 && let Some(&v) = r.first()
