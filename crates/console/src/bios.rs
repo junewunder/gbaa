@@ -30,6 +30,9 @@ fn gbaa_bios(n: u8, args: &[u32], g: &mut Game) -> u32 {
         }
         // MultiBoot: nobody is there.
         0x25 => r[0] = 1,
+        // The BIOS's sound driver, which nobody has: as in the play build,
+        // nothing.
+        n if runtime::bios::call::SOUND_DRIVER.contains(&n) => {}
         _ => panic!("BIOS call {n:#x}"),
     }
     done(g);
