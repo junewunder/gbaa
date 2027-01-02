@@ -3,6 +3,7 @@
 use crate::memory::{ld8, ld16, ld32, lost, st8, st16, st32};
 use crate::{EWRAM, Machine, Work, rom, theirs};
 use guest::{Game, RAM};
+use runtime::bus::nowhere;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -65,6 +66,13 @@ fn has_pins(o: usize, n: usize) -> bool {
 
 #[unsafe(no_mangle)]
 fn gbaa_far(g: &Game, a: u32, n: usize) -> *const u8 {
+    if nowhere(a) {
+        native_host::nowhere(a);
+    }
+    far(g, a, n)
+}
+
+fn far(g: &Game, a: u32, n: usize) -> *const u8 {
     let o = (a & 0x1FF_FFFF) as usize;
     match a >> 24 {
         8..=0xD if o + n <= rom().len() && !has_pins(o, n) => rom()[o..].as_ptr(),
@@ -106,7 +114,7 @@ fn gbaa_far_mut(g: &mut Game, a: u32, n: usize) -> *mut u8 {
         panic!("{n} bytes at {a:#010x}, to write at once: not all of them are in work RAM");
     }
     forget(g);
-    let was = gbaa_far(g, a, n);
+    let was = far(g, a, n);
     // SAFETY: there are `n` bytes, and room for as many.
     let mut all = vec![0u32; n.div_ceil(4)];
     unsafe {
@@ -123,6 +131,9 @@ fn gbaa_far_mut(g: &mut Game, a: u32, n: usize) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 fn gbaa_load(g: &mut Game, a: u32, n: u32) -> u32 {
+    if nowhere(a) {
+        native_host::nowhere(a);
+    }
     let g = theirs(g);
     match n {
         1 => ld8(g, a),

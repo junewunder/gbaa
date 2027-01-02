@@ -296,6 +296,7 @@ mod tests {
             m.cpu.cpsr |= 0x20;
             (m.cpu.pc, m.cpu.r[1]) = (0x0800_0100 + at, a);
             m.step();
+            assert_eq!(m.bus.nowhere, runtime::bus::nowhere(a) as u64);
             m.cpu.r[0]
         })
     }
@@ -344,6 +345,24 @@ mod tests {
             }
         }
         assert!(m.ram.iter().all(|&b| b == 0));
+    }
+
+    /// Each such load is counted.
+    #[test]
+    fn loads_where_no_memory_is_are_counted() {
+        use guest::Ptr;
+        let (mut m, a) = (machine(), 0xE55E_C006);
+        let mut g = m.game(0);
+        let count = || {
+            let n = native_host::read_nowhere();
+            n.map_or(0, |n| n.reads)
+        };
+        let had = count();
+        _ = Ptr::<u8>::at(a).load(&mut g);
+        _ = g[Ptr::<[u16; 2]>::at(a)];
+        assert!(count() >= had + 2);
+        let first = native_host::read_nowhere().unwrap().first;
+        assert!(runtime::bus::nowhere(first));
     }
 
     /// What is not as the cartridge has it: that gives an opcode.

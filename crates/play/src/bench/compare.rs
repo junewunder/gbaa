@@ -17,6 +17,7 @@ use crate::{
     keys, sheet,
 };
 use codegen::names::SourceMap;
+use native_record::nowhere::Nowhere;
 use native_record::stop::{Stop, Why};
 use runtime::{
     platform::{Frame, HEIGHT, WIDTH},
@@ -1080,10 +1081,21 @@ impl Bench<'_> {
         let Runner::C(g) = &pair.rom else {
             unreachable!()
         };
+        // It says at its end what it read where there is no memory.
+        drop(pair.lift.take());
+        let log = fs::read_to_string(pair.dir.join("native.log")).unwrap_or_default();
+        let nowhere = Nowhere::find(&log);
+        let astray = say_nowhere(&mut pair.report, nowhere.as_ref(), g.bus.nowhere);
         let ram = pair.ram.take().map(|ram| ram.end(g.low_sp));
         let (bytes, wrong) = ram.unwrap_or((ram::Bytes::new(), unstarted));
         let r = &mut pair.report;
-        let end = End::of(&result, r, wrong.as_ref());
+        let end = match End::of(&result, r, wrong.as_ref()) {
+            End::Same if astray.is_some() => End::Differs {
+                what: "where it reads",
+                frame: r.frame,
+            },
+            end => end,
+        };
         let wrong_at = wrong.as_ref().map_or(usize::MAX, |w| w.0);
         let unmatched = r.unmatched().min(wrong_at);
         let verdict = match result {
@@ -1091,6 +1103,11 @@ impl Bench<'_> {
             Ok(()) => judge(route.known.as_ref(), r.picture.first, r.stop.as_ref())
                 .with_sound(judge_sound(route.known_sound.as_ref(), r.sound.first))
                 .with_ram(judge_ram(route.known_ram.as_ref(), wrong.as_ref())),
+        };
+        let verdict = match (verdict, astray) {
+            (Verdict::Unexpected(why), _) => Verdict::Unexpected(why),
+            (_, Some(why)) => Verdict::Unexpected(why),
+            (verdict, None) => verdict,
         };
         let word = match &verdict {
             Verdict::Unexpected(why) => {
@@ -1138,6 +1155,26 @@ impl Bench<'_> {
             ran: covers.map(|covers| covers.ran),
         })
     }
+}
+
+/// Says what the lift read where there is no memory, and how often the ROM
+/// did by the end; why that is a fault, if the ROM never did. The counts
+/// themselves may differ: a print reads a thing twice or not at all where
+/// nothing else can tell.
+fn say_nowhere(r: &mut Report, lift: Option<&Nowhere>, rom: u64) -> Option<String> {
+    if lift.is_none() && rom == 0 {
+        return None;
+    }
+    let (reads, first) = lift.map_or((0, String::new()), |n| {
+        (
+            n.reads,
+            format!(", first {:#010x} in {}", n.first, n.function),
+        )
+    });
+    r.say(&format!(
+        "  reads where there is no memory: the lift {reads}{first}; the ROM {rom}"
+    ));
+    (rom == 0).then(|| "it reads where there is no memory, and the ROM never does".into())
 }
 
 /// What both sides' save chip, a `kind`, holds at the start: the file's
@@ -1550,6 +1587,25 @@ mod tests {
         report.frame = 5;
         report.compared += 1;
         assert_eq!(report.unmatched(), 4);
+    }
+
+    #[test]
+    fn only_a_read_that_the_rom_has_not_is_a_fault() {
+        let lift = Nowhere {
+            reads: 3,
+            first: 0xE55E_C006,
+            function: "Show".into(),
+        };
+        let mut r = Report::default();
+        assert_eq!(say_nowhere(&mut r, None, 0), None);
+        assert_eq!(r.text, "");
+        assert_eq!(say_nowhere(&mut r, Some(&lift), 5), None);
+        assert!(
+            r.text
+                .contains("the lift 3, first 0xe55ec006 in Show; the ROM 5")
+        );
+        assert_eq!(say_nowhere(&mut r, None, 5), None);
+        assert!(say_nowhere(&mut r, Some(&lift), 0).is_some());
     }
 
     const MARK: &str = r#"
