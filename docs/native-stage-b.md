@@ -16,6 +16,12 @@ a program of its own (`gbaa-read crate`) and plays it on its route:
 store out of the ROM and does it again, and that one must play differently. So
 a check that sees nothing fails.
 
+What no Rust function can be is written by hand, in a folder that the
+program's table names (`hand`: c-resume's). A program that waits for a rule
+has the words of its failure in its table (`known`) and an issue that says
+what is wanted. It fails the check if it fails in another way, or passes: a
+mark can't outlive its reason.
+
 Each new behaviour gets a small agb or C program of ours (source in `agb/`
 or `c/`, `global_asm!` for the machine-level case; its module doc says what
 it tests) and a table in `programs.toml`.

@@ -128,7 +128,6 @@ impl Check<'_> {
         let play = format!("out/{name}");
         let mut recompile = Command::new("target/release/gbaa-recompile");
         recompile.arg(&rom).arg(&play).args(["--timing", "native"]);
-        recompile.arg("--names-dir").arg(self.data.join("names"));
         let log = |step: &str| format!("{name}.{step}");
         run(&mut recompile, &log("recompile"), "no play build")?;
         self.built(&play, &log("play"))?;
