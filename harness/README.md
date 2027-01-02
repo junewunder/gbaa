@@ -116,7 +116,7 @@ casts = "pret casts here too"
 The gate runs fmt, clippy and tests for the unit's crates, `leak-check`
 (no private string in a tracked file or commit message), `gbaa
 lift-metrics` when codegen changes, Kirby's route (`gbaa native-route
-kirby-nightmare`; also where a card says `metroid`, whose lift doesn't run yet), `gbaa pret-gate`, the playthrough cases (`gbaa compare-lift`),
+kirby-nightmare`; a card that asks for `metroid` is refused, as its lift doesn't run yet), `gbaa pret-gate`, the playthrough cases (`gbaa compare-lift`),
 then Emerald's route. After the gate and review pass the factory posts
 the `gbaa/factory` commit status on that head and opens the pull request.
 The landing checks, `gbaa check`, `gbaa pret-gate` and `gbaa

@@ -10,7 +10,7 @@ pub mod lookup;
 pub mod memory;
 pub mod mods;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use wf::{Check, MustRunTests, Run, RunCheck, SignedDuration};
 
 pub const GIB: u64 = 1 << 30;
@@ -49,7 +49,20 @@ pub struct Rule {
     /// changes nothing pret-score reads.
     pub pret_gate: Option<PretGate>,
     /// The games whose native route (`gbaa native-route`) the gate runs.
+    #[serde(deserialize_with = "routes")]
     pub routes: Vec<Game>,
+}
+
+/// A unit's routes. Metroid's lift doesn't run yet, so none can ask for its
+/// route.
+fn routes<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Game>, D::Error> {
+    let routes = Vec::<Game>::deserialize(from)?;
+    if routes.contains(&Game::Metroid) {
+        return Err(serde::de::Error::custom(
+            "routes: metroid has no native route until its lift runs. Write \"kirby-nightmare\" in its place",
+        ));
+    }
+    Ok(routes)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,10 +310,7 @@ pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
     if rule.crates.iter().any(|name| name == "codegen") {
         checks.push(lift_metrics());
     }
-    // Metroid's lift doesn't run yet: a gate that asks for its route gets
-    // Kirby's.
-    let second = [Game::Kirby, Game::Metroid];
-    if rule.routes.iter().any(|game| second.contains(game)) {
+    if rule.routes.contains(&Game::Kirby) {
         checks.push(route_check(Game::Kirby));
     }
     if let Some(gate) = &rule.pret_gate {
@@ -503,7 +513,7 @@ mod tests {
                 kinds: vec![String::from("sp_arith")],
                 accept: BTreeMap::new(),
             }),
-            routes: vec![Game::Emerald, Game::Metroid],
+            routes: vec![Game::Emerald, Game::Kirby],
         }
     }
 
@@ -639,7 +649,7 @@ mod tests {
         let read: Rule = serde_json::from_value(serde_json::json!({
             "crates": ["codegen"],
             "pret_gate": {"need": "fall", "kinds": ["sp_arith"]},
-            "routes": ["emerald", "metroid"]
+            "routes": ["emerald", "kirby-nightmare"]
         }))
         .unwrap();
         assert_eq!(read, rule());
@@ -673,7 +683,7 @@ mod tests {
 
     #[test]
     fn an_issues_gate_block_is_its_rule() {
-        let body = "Make loops read as for.\n\n## Gate\n\nWhat the gate runs:\n\n```toml\ncrates = [\"codegen\"]\nroutes = [\"metroid\", \"emerald\"]\n\n[pret_gate]\nneed = \"fall\"\nkinds = [\"loops\"]\n```\n\nMore words.\n";
+        let body = "Make loops read as for.\n\n## Gate\n\nWhat the gate runs:\n\n```toml\ncrates = [\"codegen\"]\nroutes = [\"kirby-nightmare\", \"emerald\"]\n\n[pret_gate]\nneed = \"fall\"\nkinds = [\"loops\"]\n```\n\nMore words.\n";
         assert_eq!(
             rule_in_issue(body).unwrap(),
             Rule {
@@ -683,9 +693,11 @@ mod tests {
                     kinds: vec![String::from("loops")],
                     accept: BTreeMap::new(),
                 }),
-                routes: vec![Game::Metroid, Game::Emerald],
+                routes: vec![Game::Kirby, Game::Emerald],
             }
         );
+        let gone = rule_in_issue(&body.replace("kirby-nightmare", "metroid")).unwrap_err();
+        assert!(gone.contains("Write \"kirby-nightmare\""), "{gone}");
         let tool = "## Gate\n```toml\ncrates = [\"armv4t\"]\nroutes = []\n```\n";
         assert_eq!(rule_in_issue(tool).unwrap().pret_gate, None);
     }
