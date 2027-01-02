@@ -356,7 +356,8 @@ impl Replay {
     /// The bytes that differ outside the stacks, whose lowest in IWRAM was at
     /// `low_sp`, and what is wrong first, if anything, and in which frame.
     pub fn end(mut self, low_sp: u32) -> (Bytes, Option<(usize, String)>) {
-        self.bytes.retain(|&a, _| !self.stacks.have(a, low_sp, &self.opened));
+        self.bytes
+            .retain(|&a, _| !self.stacks.have(a, low_sp, &self.opened));
         let wrong = first_wrong(&self.bytes).into_iter().chain(self.wrong);
         let wrong = wrong.min_by_key(|w| w.0);
         (self.bytes, wrong)
@@ -594,7 +595,13 @@ mod tests {
             was: [0; 3],
         });
         assert!(g.fault.is_none());
-        let want = [0x0203_feec, 0x0203_fff0, 0x0203_fff4, 0x0203_fff8, 0x0203_fffc];
+        let want = [
+            0x0203_feec,
+            0x0203_fff0,
+            0x0203_fff4,
+            0x0203_fff8,
+            0x0203_fffc,
+        ];
         assert_eq!(opened, want.into());
     }
 
