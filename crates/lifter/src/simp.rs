@@ -4,7 +4,7 @@
 
 use crate::game::Game;
 use crate::mem::Quick;
-use crate::value::{Bin, Fun, Obj, Op, Rel, Term, To, V, W};
+use crate::value::{Bin, Cpu, Fun, Obj, Op, Rel, Term, To, V, W};
 pub use crate::word::{eval_bin, eval_rel, mask};
 use std::collections::{BTreeSet, HashMap};
 
@@ -29,6 +29,7 @@ pub fn maybe_bits(f: &Fun, narrow: &dyn Fn(&Fun, V) -> u32) -> Vec<u32> {
             let x = match &f.ops[v] {
                 Op::Const(c) => *c,
                 Op::Load(w, _) => w.mask(),
+                Op::Call(To::Cpu(Cpu::Cpsr | Cpu::Spsr), _) => 0xff,
                 Op::Bits { v, lo, n, signed } => {
                     let b = g(*v) >> lo & mask(*n);
                     if *signed && b >> (n - 1) & 1 != 0 {
@@ -709,6 +710,12 @@ impl Rules<'_> {
                         },
                     ));
                 }
+            }
+            // What one of two has nothing of there.
+            Op::Bin(Or | Xor, a, b) if g(b) >> lo & mask(n) == 0 || g(a) >> lo & mask(n) == 0 => {
+                let v = if g(b) >> lo & mask(n) == 0 { a } else { b };
+                let v = Op::Bits { v, lo, n, signed };
+                return Some(("bits of one side", v));
             }
             // What only the low bits of a sum need.
             Op::Bin(o @ (Add | Sub | Mul | And | Or | Xor), a, b)

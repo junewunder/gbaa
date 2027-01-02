@@ -45,7 +45,7 @@ const NEAR: u32 = 0x4000;
 
 /// Words every file has from `guest`, or from here. A glob's name gives
 /// way to them in silence, so nothing of a game's may have one.
-const OURS: [&str; 24] = [
+const OURS: [&str; 28] = [
     "Arr",
     "Console",
     "Exit",
@@ -58,6 +58,7 @@ const OURS: [&str; 24] = [
     "bits",
     "call",
     "code",
+    "cpsr",
     "div",
     "func",
     "functions",
@@ -65,8 +66,11 @@ const OURS: [&str; 24] = [
     "long_bios",
     "mul_hi",
     "rem",
+    "set_cpsr",
+    "set_spsr",
     "shl",
     "shr",
+    "spsr",
     "stack",
     "uninit",
     "with_bits",
@@ -138,6 +142,16 @@ unsafe extern "Rust" {
     pub safe fn bios(n: u8, args: &[u32], g: &mut Game) -> u32;
     #[link_name = "gbaa_long_bios"]
     pub safe fn long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, Exit>;
+    /// The CPU's status and that of who was interrupted: their low bytes, the
+    /// mode and what is held back. Another mode has another `sp`.
+    #[link_name = "gbaa_cpsr"]
+    pub safe fn cpsr(g: &mut Game) -> u32;
+    #[link_name = "gbaa_set_cpsr"]
+    pub safe fn set_cpsr(g: &mut Game, to: u32);
+    #[link_name = "gbaa_spsr"]
+    pub safe fn spsr(g: &mut Game) -> u32;
+    #[link_name = "gbaa_set_spsr"]
+    pub safe fn set_spsr(g: &mut Game, to: u32);
 }
 
 impl guest::Console for Game {

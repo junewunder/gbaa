@@ -17,7 +17,7 @@ use crate::game::Game;
 use crate::reach::{Way, hands, may_stop, takes_time};
 use crate::shape::{walk, walk_all, walk_place};
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, Var, X};
-use crate::value::{Bin, Fun, Rel, Wait};
+use crate::value::{Bin, Cpu, Fun, Rel, Wait};
 use codegen::io_regs;
 use codegen::types::Ty;
 use std::cell::RefCell;
@@ -801,6 +801,10 @@ impl<'a> Printer<'a> {
                 };
                 let mut a = vec![];
                 for (i, x) in args.iter().enumerate() {
+                    if let (Callee::Cpu(_), K::Int(n)) = (c, &x.k) {
+                        a.push(format!("{n:#x}"));
+                        continue;
+                    }
                     let named = k.and_then(|k| {
                         let old = self.w.map.typed.values_of_arg(k, i).map(Kind::Family);
                         let kind = old.or_else(|| self.an_enum(&Spot::Param(k & !1, i)));
@@ -827,6 +831,14 @@ impl<'a> Printer<'a> {
                         Wait::Idle => "g.idle()".into(),
                         Wait::Left => "g.waited()".into(),
                         Wait::Spin => format!("g.spin({at:#x})"),
+                    },
+                    Callee::Cpu(c) => match c {
+                        Cpu::Cpsr => "cpsr(g)".into(),
+                        Cpu::SetCpsr => format!("set_cpsr(g, {})", a[0]),
+                        Cpu::Spsr => "spsr(g)".into(),
+                        Cpu::SetSpsr => format!("set_spsr(g, {})", a[0]),
+                        Cpu::Sp => "g.sp".into(),
+                        Cpu::SetSp => format!("g.sp = {}", a[0]),
                     },
                 };
                 if may_stop(self.w, c) {

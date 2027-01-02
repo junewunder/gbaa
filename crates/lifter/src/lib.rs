@@ -81,6 +81,7 @@ mod left;
 pub mod lent;
 pub mod lift;
 pub mod mem;
+pub mod mode;
 pub mod odd;
 pub mod order;
 pub mod print;

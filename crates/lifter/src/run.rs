@@ -333,6 +333,7 @@ impl Run<'_, '_> {
                     Callee::Ptr(x) => self.x(x, mem, t)?,
                     Callee::Bios(n) => BIOS | *n as u32,
                     Callee::Wait(w, at) => w.id(*at),
+                    Callee::Cpu(c) => c.id(),
                 };
                 let mut v = vec![];
                 for a in args {

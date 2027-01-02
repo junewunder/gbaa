@@ -2,18 +2,26 @@
 
 use crate::facts::{Home, Origin};
 use crate::game::Game;
-use crate::value::{At, Bin, Block, Fun, Op, Rel, Term, To, V, W, Wait, Why};
+use crate::mode::{Modes, START};
+use crate::value::{At, Bin, Block, Cpu, Fun, Op, Rel, Term, To, V, W, Wait, Why};
 use crate::waits;
 use crate::word::{bios_divides, bios_takes};
 use analysis::ir::{self, BinOp, BitOp, Exit};
 use armv4t::decode::{Instr, decode_arm, decode_thumb};
-use armv4t::sem::{Reg, ShiftType, Width};
+use armv4t::interp::Bank;
+use armv4t::sem::{PsrMask, Reg, ShiftType, Width};
 use codegen::func::{GBlock, Plan, exits};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A variable while building: r0-r14, then N, Z, C, V; or a stack slot.
 pub type Var = i32;
 const FLAGS: Var = 16;
+/// r13 and r14 of each bank that isn't the caller's.
+const BANKED: Var = 20;
+/// What is in one of those, if the function didn't set it.
+const THEIRS: Why = Why::Said("a register of another mode");
+/// What the console doesn't keep.
+pub const THEIR_FLAGS: &str = "the flags of who was interrupted";
 
 /// The variable for a register or a flag.
 fn var(at: At) -> Var {
@@ -155,6 +163,9 @@ struct Builder<'a> {
     of_key: BTreeMap<u32, usize>,
     /// The stack pointer at each call.
     sps: Vec<V>,
+    modes: Option<Modes>,
+    /// Whose r13 and r14 there are now, if not the caller's.
+    away: Option<Bank>,
 }
 
 impl Builder<'_> {
@@ -169,8 +180,30 @@ impl Builder<'_> {
         self.j.out.push(BTreeMap::new());
         self.f.blocks.len() - 1
     }
+    /// Which variable register `r` is in the mode it is in.
+    fn banked(&self, r: Var) -> Var {
+        match self.away {
+            Some(bank) if matches!(r, 13 | 14) => BANKED + 2 * bank as Var + r - 13,
+            _ => r,
+        }
+    }
     fn reg(&mut self, b: usize, r: Var) -> V {
+        let r = self.banked(r);
         self.j.read(&mut self.f, b, r)
+    }
+    fn write(&mut self, b: usize, r: Var, v: V) {
+        self.j.write(b, self.banked(r), v);
+    }
+    fn cpu(&mut self, b: usize, at: u32, what: Cpu, args: Vec<V>) -> V {
+        self.eff(b, at, Op::Call(To::Cpu(what), args))
+    }
+    /// Takes the console's stack pointer for r13, in a mode that isn't the
+    /// caller's.
+    fn sp(&mut self, b: usize, at: u32) {
+        if self.away.is_some() {
+            let sp = self.cpu(b, at, Cpu::Sp, vec![]);
+            self.write(b, 13, sp);
+        }
     }
     fn eff(&mut self, b: usize, at: u32, op: Op) -> V {
         let v = self.f.add(op);
@@ -190,7 +223,7 @@ impl Builder<'_> {
             // What a pointer call passes is worked out once the stack is
             // (`frame::trailing`): all four until then.
             To::Ptr(_) => (c_like(4), vec![At::Reg(0)]),
-            To::Wait(..) => unreachable!("a wait is made where its branch is"),
+            To::Wait(..) | To::Cpu(_) => unreachable!("made where its instruction is"),
             To::Swi(n) => {
                 if let Some((a, by)) = bios_divides(*n) {
                     let (a, by) = (self.reg(b, a as Var), self.reg(b, by as Var));
@@ -213,8 +246,11 @@ impl Builder<'_> {
                 r => self.reg(b, var(r)),
             });
         }
-        let sp = self.reg(b, 13);
-        self.sps.push(sp);
+        // Of another stack nothing is the function's own.
+        if self.away.is_none() {
+            let sp = self.reg(b, 13);
+            self.sps.push(sp);
+        }
         let swi = matches!(to, To::Swi(_));
         let (who, kept) = match to {
             To::Fn(k) if self.f.by_hand => (Some(k), w.kept(k)),
@@ -234,7 +270,7 @@ impl Builder<'_> {
                 _ => Why::Left(who, place(r)),
             };
             let gone = self.f.add(Op::Undef(why));
-            self.j.write(b, r, gone);
+            self.write(b, r, gone);
         }
         if let [one] = gives[..] {
             if let At::Reg(r) = one {
@@ -246,11 +282,11 @@ impl Builder<'_> {
                 };
                 self.f.origin.insert(o, c);
             }
-            self.j.write(b, var(one), c);
+            self.write(b, var(one), c);
         } else {
             for (n, &r) in gives.iter().enumerate() {
                 let v = self.f.add(Op::Nth(c, n));
-                self.j.write(b, var(r), v);
+                self.write(b, var(r), v);
             }
         }
         Ok(())
@@ -319,6 +355,11 @@ impl Builder<'_> {
         self.leave_to(b, lr, at);
     }
     fn leave_to(&mut self, b: usize, to: V, at: u32) {
+        // With a stack of its own it has nobody to return to.
+        if self.modes.as_ref().is_some_and(|m| m.own) {
+            self.f.blocks[b].term = Term::Stop;
+            return;
+        }
         let gives = self.f.sig.gives.clone();
         let regs = (gives.into_iter().map(var))
             .chain(KEEPS)
@@ -367,6 +408,8 @@ impl Builder<'_> {
     fn gblock(&mut self, gb: &GBlock) -> Result<(), String> {
         let xs = exits(self.w.ctx_at(gb.key), gb);
         let mut b = self.of_key[&gb.key];
+        let mode = self.modes.as_ref().map_or(START, |m| m.at(gb.key));
+        self.away = self.modes.as_ref().and_then(|m| m.away(mode));
         let mut map: Vec<V> = Vec::with_capacity(gb.block.insts.len());
         let mut at = gb.key & !1;
         // What this instruction loaded, if more than a byte.
@@ -488,8 +531,13 @@ impl Builder<'_> {
                         }
                         _ => v,
                     };
-                    self.j.write(aside.unwrap_or(b), x, v);
-                    if let Ok(r @ 0..=14) = u8::try_from(x) {
+                    self.write(aside.unwrap_or(b), x, v);
+                    if x == 13 && self.away.is_some() {
+                        self.cpu(aside.unwrap_or(b), at, Cpu::SetSp, vec![v]);
+                    }
+                    if self.banked(x) != x {
+                        // Of whom it is its number doesn't say.
+                    } else if let Ok(r @ 0..=14) = u8::try_from(x) {
                         let home = Home::Reg(r);
                         let o = Origin {
                             at,
@@ -611,13 +659,62 @@ impl Builder<'_> {
                     }
                     Op::Undef(Why::Said("marker"))
                 }
-                ir::Op::GetUserReg(_)
-                | ir::Op::SetUserReg(..)
-                | ir::Op::GetCpsr
-                | ir::Op::GetSpsr
-                | ir::Op::SetCpsr { .. }
-                | ir::Op::SetSpsr { .. } => {
-                    return Err("reads or writes the CPU's mode".into());
+                // The flags are variables here, the rest the console has.
+                ir::Op::GetCpsr => {
+                    let mut all = self.cpu(b, at, Cpu::Cpsr, vec![]);
+                    for k in 0..4 {
+                        let flag = self.reg(b, FLAGS + k);
+                        let (one, zero) = (Op::Const(1 << (31 - k)), Op::Const(0));
+                        let (one, zero) = (self.f.add(one), self.f.add(zero));
+                        let bit = self.f.add(Op::Sel(flag, one, zero));
+                        all = self.f.add(Op::Bin(Bin::Or, all, bit));
+                    }
+                    Op::Copy(all)
+                }
+                // The flags in it are only there to be put back.
+                ir::Op::GetSpsr => {
+                    let x = self.cpu(b, at, Cpu::Spsr, vec![]);
+                    let flags = self.f.add(Op::Undef(Why::Said(THEIR_FLAGS)));
+                    let m = self.f.add(Op::Const(0xf000_0000));
+                    let flags = self.f.add(Op::Bin(Bin::And, flags, m));
+                    Op::Bin(Bin::Or, x, flags)
+                }
+                ir::Op::SetCpsr { v, mask } => {
+                    if mask.contains(PsrMask::CONTROL) {
+                        let modes = self.modes.as_ref().expect("its code was looked at");
+                        let (on, all) = modes.goes(gb, v);
+                        let away = modes.away(on);
+                        let to = match all {
+                            Some(c) => self.f.add(Op::Const(c)),
+                            None => self.low(m(v)),
+                        };
+                        self.cpu(b, at, Cpu::SetCpsr, vec![to]);
+                        if away != self.away {
+                            self.away = away;
+                            self.sp(b, at);
+                        }
+                    }
+                    for k in (0..4).filter(|_| mask.contains(PsrMask::FLAGS)) {
+                        let bit = Op::Bits {
+                            v: m(v),
+                            lo: 31 - k as u8,
+                            n: 1,
+                            signed: false,
+                        };
+                        let bit = self.f.add(bit);
+                        self.write(b, FLAGS + k, bit);
+                    }
+                    Op::Undef(Why::Said("marker"))
+                }
+                ir::Op::SetSpsr { v, mask } => {
+                    if mask.contains(PsrMask::CONTROL) {
+                        let to = self.low(m(v));
+                        self.cpu(b, at, Cpu::SetSpsr, vec![to]);
+                    }
+                    Op::Undef(Why::Said("marker"))
+                }
+                ir::Op::GetUserReg(_) | ir::Op::SetUserReg(..) => {
+                    return Err("uses another mode's registers".into());
                 }
             };
             let op = last.and_then(|l| turned(&self.f, &op, l)).unwrap_or(op);
@@ -627,6 +724,12 @@ impl Builder<'_> {
             map.push(v);
         }
         Err("a block without an end".into())
+    }
+
+    /// The low byte of a status.
+    fn low(&mut self, v: V) -> V {
+        let m = self.f.add(Op::Const(0xff));
+        self.f.add(Op::Bin(Bin::And, v, m))
     }
 
     fn exit(
@@ -692,7 +795,8 @@ impl Builder<'_> {
                     return Ok(());
                 }
                 // Who is jumped to returns where r14 says.
-                let to = match self.f.tails.contains(&at) {
+                let own = self.modes.as_ref().is_some_and(|m| m.own);
+                let to = match self.f.tails.contains(&at) || own {
                     true => {
                         let lr = self.reg(b, 14);
                         self.call(b, at, To::Ptr(v))?;
@@ -750,6 +854,7 @@ impl Swi for codegen::func::Ctx<'_> {
 /// [`Fun::by_hand`]; `tails`: [`Fun::tails`].
 pub fn build(w: &Game, key: u32, by_hand: bool, tails: &BTreeSet<u32>) -> Result<Fun, String> {
     let func = w.blocks.get(&key).ok_or("no such function")?;
+    let modes = crate::mode::of(w, key)?;
     let f = Fun {
         key,
         sig: w.sigs[&key].clone(),
@@ -774,6 +879,8 @@ pub fn build(w: &Game, key: u32, by_hand: bool, tails: &BTreeSet<u32>) -> Result
         j: Joins::new(0),
         of_key: BTreeMap::new(),
         sps: vec![],
+        away: modes.as_ref().and_then(|m| m.away(m.came)),
+        modes,
     };
     // A block of its own at the entry, so that no loop comes back to it.
     b.block(key & !1);
@@ -782,6 +889,7 @@ pub fn build(w: &Game, key: u32, by_hand: bool, tails: &BTreeSet<u32>) -> Result
         b.of_key.insert(k, n);
     }
     b.f.blocks[0].term = Term::Jump(b.of_key[&key]);
+    b.sp(0, key & !1);
     for gb in func.blocks.values() {
         b.gblock(gb)?;
     }
@@ -797,11 +905,22 @@ pub fn build(w: &Game, key: u32, by_hand: bool, tails: &BTreeSet<u32>) -> Result
         13 => Op::Sp(0),
         _ => match takes.get(&place(x)) {
             Some(&n) => Op::Param(n),
+            _ if x >= BANKED => Op::Undef(THEIRS),
             None if matches!(x, 4..=11 | 14) => Op::Entry(x as u8),
             None => Op::Undef(Why::Came(place(x))),
         },
     });
     f.clean();
+    // What another mode's r14 was is put on that one's stack and taken back,
+    // and is of no use to anyone here.
+    for b in 0..f.blocks.len() {
+        let mut effs = std::mem::take(&mut f.blocks[b].effs);
+        effs.retain(|&e| match f.ops[e] {
+            Op::Store(_, _, v) => f.ops[f.now(v)] != Op::Undef(THEIRS),
+            _ => true,
+        });
+        f.blocks[b].effs = effs;
+    }
     // Through joins: where loops nest, each can be of another and the same.
     let (mut todo, mut seen, mut down) = (sps, BTreeSet::new(), BTreeSet::new());
     while let Some(v) = todo.pop().map(|v| f.now(v)) {

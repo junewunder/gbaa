@@ -981,6 +981,7 @@ impl Maker<'_> {
             To::Ptr(p) => (Callee::Ptr(Box::new(self.at(*p, &T::U32))), T::U32),
             To::Swi(n) => (Callee::Bios(*n), T::U32),
             To::Wait(w, at) => (Callee::Wait(*w, *at), T::U32),
+            To::Cpu(c) => (Callee::Cpu(*c), T::U32),
         };
         let real = match f {
             To::Ptr(p) => self.arity(v, *p).unwrap_or(args.len()),

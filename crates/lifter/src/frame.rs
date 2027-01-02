@@ -1120,7 +1120,10 @@ pub fn holes(w: &Game, f: &Fun) -> Option<String> {
     if let Some(r) = f.spoils.first() {
         return Some(format!("doesn't give {r} back"));
     }
-    let said = |w: &Why| matches!(w, Why::Said(_) | Why::Left(None, _));
+    let said = |w: &Why| match w {
+        Why::Said(what) => *what != crate::build::THEIR_FLAGS,
+        w => matches!(w, Why::Left(None, _)),
+    };
     let (why, what) = lacks(w, f).into_iter().find(|(w, _)| !said(w))?;
     Some(format!("needs {why}{what}"))
 }

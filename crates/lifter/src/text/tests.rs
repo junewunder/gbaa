@@ -284,6 +284,67 @@ fn what_c_has_no_place_for_is_printed() {
     }
 }
 
+/// A start-up of two stacks and a handler that calls in another mode do with
+/// the CPU what their trees do, and what they do with it is looked at.
+#[test]
+fn modes_are_printed() {
+    let arm = |all: &[u32]| -> Vec<u16> {
+        let all = all.iter().flat_map(|w| [*w as u16, (*w >> 16) as u16]);
+        [0x4778, 0x46c0].into_iter().chain(all).collect() // bx pc; nop
+    };
+    let handler = arm(&[
+        0xe14f_0000, // mrs r0, spsr
+        0xe92d_4001, // push {r0, lr}
+        0xe321_f01f, // msr cpsr_c, #0x1f
+        0xe92d_4000, // push {lr}
+        0xe3a0_0007, // mov r0, #7
+        0xeb00_0004, // bl f
+        0xe8bd_4000, // pop {lr}
+        0xe321_f092, // msr cpsr_c, #0x92
+        0xe8bd_4001, // pop {r0, lr}
+        0xe169_f000, // msr spsr_fc, r0
+        0xe12f_ff1e, // bx lr
+        0xe3a0_1403, // f: mov r1, #0x03000000
+        0xe581_0000, // str r0, [r1]
+        0xe12f_ff1e, // bx lr
+    ]);
+    let start = arm(&[
+        0xe321_f0d3, // msr cpsr_c, #0xd3
+        0xe3a0_db19, // mov sp, #0x6400
+        0xe321_f01f, // msr cpsr_c, #0x1f
+        0xe3a0_db17, // mov sp, #0x5c00
+        0xeaff_fffe, // b to itself
+    ]);
+    let (one, two) = (bl(1, 8), bl(3, 8 + handler.len() as i32));
+    // push {lr}; bl handler; bl start; pop {r0}; bx r0; nop
+    let code = [
+        0xb500, one[0], one[1], two[0], two[1], 0xbc01, 0x4700, 0x46c0,
+    ];
+    let code = [&code[..], &handler, &start].concat();
+    let dir = place().with_file_name("text-modes");
+    std::fs::create_dir_all(dir.join("names")).unwrap();
+    let mut g = game(&code, &[], "");
+    std::fs::write(dir.join("rom.gba"), g.rom).unwrap();
+    let at = [AT + 20, AT + 20 + 2 * handler.len() as u32];
+    make(&mut g, &at, &dir).unwrap();
+    let said = verdicts(&dir);
+    assert_eq!(said.len(), 2);
+    assert!(said.values().all(|v| v.starts_with("same ")), "{said:?}");
+    let to = dir.join("game/src/code/rom_08000000.rs");
+    let was = std::fs::read_to_string(&to).unwrap();
+    for (k, old, new, why) in [
+        (at[0], "g.sp = v2 - 4", "g.sp = v2 - 8", "call 1"),
+        (at[0], "set_cpsr(g, 0x92)", "set_cpsr(g, 0x12)", "call 2"),
+        (at[0], "set_spsr(g, v1)", "set_spsr(g, 5)", "leaves the CPU"),
+        (at[1], "g.sp = 0x5c00", "g.sp = 0x5800", "call 2"),
+    ] {
+        assert_eq!(was.matches(old).count(), 1, "{old} in\n{was}");
+        std::fs::write(&to, was.replace(old, new)).unwrap();
+        let v = &verdicts(&dir)[&k];
+        assert!(v.starts_with(&format!("differs: {why}")), "{new}: {v}");
+    }
+}
+
 /// A program that has only its stack pointer.
 struct Bare;
 
@@ -293,8 +354,8 @@ impl Host for Bare {
     fn new(_: *mut [u8; RAM], sp: u32) -> u32 {
         sp
     }
-    fn sp(g: &u32) -> u32 {
-        *g
+    fn sp(g: &mut u32) -> &mut u32 {
+        g
     }
 }
 

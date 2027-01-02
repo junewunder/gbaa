@@ -298,6 +298,7 @@ pub fn may_stop(g: &Game, c: &Callee) -> bool {
         Callee::Fn(k) => g.stops.contains(k) || !g.values.contains_key(k),
         Callee::Ptr(_) | Callee::Wait(..) => true,
         Callee::Bios(n) => takes_time(*n),
+        Callee::Cpu(_) => false,
     }
 }
 
