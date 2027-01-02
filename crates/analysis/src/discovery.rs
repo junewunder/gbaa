@@ -180,6 +180,21 @@ pub fn discover(rom: Vec<u8>) -> Discovery {
     discover_with(rom, &[])
 }
 
+impl Discovery {
+    /// The functions that run only in RAM, where the ROM has them: the part of
+    /// a copy's source that an entry in RAM is a copy of. To [`discover`] they
+    /// are data, unless given as starts ([`discover_with`]).
+    pub fn copied_code(&self) -> Vec<u32> {
+        let source = |&k: &u32| {
+            let holds = |c: &&(u32, u32, u32)| (c.1..c.1 + c.2).contains(&(k & !1));
+            let (from, to, _) = self.copies.iter().find(holds)?;
+            let k = k - to + from;
+            (!self.code.contains_key(&(k & !1))).then_some(k)
+        };
+        self.ram_entries.iter().filter_map(source).collect()
+    }
+}
+
 /// [`discover`], with more function starts (interworking form) known to be
 /// code: the call targets a run saw (`gbaa-holes`: m4a's routines called
 /// through its table in RAM, code reached only through computed
