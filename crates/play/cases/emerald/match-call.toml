@@ -1,0 +1,159 @@
+# Match Call and the rematch it leads to: beat Calvin on Route 102, who registers
+# his number; in Oldale, take a call from Scott and one from Calvin, who wants
+# another battle; call Calvin from the PokéNav's list; go back and battle him.
+# Of the trainers who call, only Calvin is registered, and only he was beaten.
+# He is number 34 of the game's rematch table: his registered flag is
+# flags[47], bit 6, and his rematch is trainerRematches[34].
+# Each battle is won with Water Gun as the first move, against 1 HP.
+start = "league"
+
+[known_sound]
+differs = 3533
+cause = "As in the trade case, as the first battle ends: an interrupt due together with another waits for the next sync, because hw::dispatch runs the game's IntrMain once for both."
+
+# Load Route 102 beside where Calvin looks.
+[[step]]
+keys = "wait:200"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 17, "gSaveBlock1Ptr->pos.x" = 32, "gSaveBlock1Ptr->pos.y" = 16, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 17", "gSaveBlock1Ptr->flags[47] == 0"]
+
+# One step to the right he sees the player and comes.
+[[step]]
+keys = "right:32 wait:120"
+expect = ["sLockFieldControls == 1"]
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1500
+expect = ["gTrainerBattleOpponent_A == 318"]
+
+[[step]]
+keys = "wait:80"
+
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[0].moves[0]" = 55, "gBattleMons[1].hp" = 1 }
+
+[[step]]
+keys = "b*200"
+until = "gMain.callback2 == CB2_Overworld"
+expect = ["gBattleOutcome == 1"]
+
+# "I'd like to battle you again, so can you register me in your POKéNAV?"
+[[step]]
+keys = "wait:200"
+
+[[step]]
+keys = "b*200"
+until = "sLockFieldControls == 0"
+expect = ["gSaveBlock1Ptr->flags[47] == 64", "gSaveBlock1Ptr->trainerRematches[34] == 0"]
+
+# Load Oldale and walk. The save still has a call from Scott to come, which a
+# script starts.
+[[step]]
+keys = "wait:200"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 10, "gSaveBlock1Ptr->pos.x" = 3, "gSaveBlock1Ptr->pos.y" = 12, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 10"]
+
+[[step]]
+keys = "right:200"
+until = "sLockFieldControls == 1"
+
+[[step]]
+keys = "wait:200 a wait:120 a wait:60"
+expect = ["sMatchCallState.triggeredFromScript == 1"]
+
+[[step]]
+keys = "b*100"
+until = "sLockFieldControls == 0"
+
+# A trainer may call at each tenth step, 3 times in 10. Nine are counted:
+# Scott's call took the place of the tenth. Seed the random numbers so that the
+# next step's roll is a call.
+[[step]]
+keys = "wait:30"
+expect = ["sMatchCallState.stepCounter == 9", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "right:16"
+set = { "gRngValue" = 1013 }
+until = "sLockFieldControls == 1"
+max = 30
+expect = ["sMatchCallState.trainerId == 318", "sMatchCallState.triggeredFromScript == 0"]
+
+[[step]]
+keys = "wait:200 a wait:150"
+expect = ["gSaveBlock1Ptr->trainerRematches[34] == 1"]
+
+[[step]]
+keys = "a wait:150"
+
+[[step]]
+keys = "b*60"
+until = "sLockFieldControls == 0"
+
+# The PokéNav, MATCH CALL, and down to Calvin, the last of the 14 there.
+[[step]]
+keys = "wait:20 start wait:36 down*3 a wait:130"
+expect = ["gMain.callback2 == CB2_Pokenav"]
+
+[[step]]
+keys = "down*2 a wait:200"
+
+[[step]]
+keys = "down*13 wait:30"
+
+# CALL.
+[[step]]
+keys = "a wait:60"
+
+[[step]]
+keys = "a wait:200"
+
+[[step]]
+keys = "a wait:200"
+expect = ["gMain.callback2 == CB2_Pokenav"]
+
+[[step]]
+keys = "b*40"
+until = "sLockFieldControls == 0"
+expect = ["gMain.callback2 == CB2_Overworld"]
+
+# Load Route 102 in front of Calvin. Talked to, he battles again, now as
+# trainer 328, with a Mightyena.
+[[step]]
+keys = "wait:200 up:3 wait:20"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 17, "gSaveBlock1Ptr->pos.x" = 33, "gSaveBlock1Ptr->pos.y" = 15, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 17"]
+
+[[step]]
+keys = "a wait:120"
+expect = ["sLockFieldControls == 1"]
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1500
+expect = ["gTrainerBattleOpponent_A == 328", "gBattleMons[1].species == 287"]
+
+[[step]]
+keys = "wait:80"
+
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[0].moves[0]" = 55, "gBattleMons[1].hp" = 1 }
+
+# The win clears his wish for a rematch.
+[[step]]
+keys = "b*200"
+until = "gMain.callback2 == CB2_Overworld"
+expect = ["gBattleOutcome == 1", "gSaveBlock1Ptr->trainerRematches[34] == 0"]
+
+[[step]]
+keys = "wait:200"
+expect = ["sLockFieldControls == 0"]
+
+[[step]]
+keys = "a wait:150"
+expect = ["sLockFieldControls == 1"]
