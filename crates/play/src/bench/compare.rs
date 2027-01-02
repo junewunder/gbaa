@@ -1165,9 +1165,54 @@ pub(super) struct Outcome {
     ran: Option<Ran>,
     /// The first frame where a part of it didn't match ([`Report::unmatched`]).
     unmatched: usize,
-    /// The bytes of RAM that aren't the ROM's or change with junk.
-    bytes: ram::Bytes,
+    /// How many it played on the ROM.
+    pub(super) frames: usize,
+    pub(super) ram: ram::Seen,
+    /// How often the lift, and the ROM, read or wrote where there is no memory.
+    nowhere: [u64; 2],
 }
+
+/// What all the cases or routes of a run showed beside their pictures.
+#[derive(Default)]
+struct Shown {
+    ram: ram::All,
+    nowhere: [u64; 2],
+    /// Those where the two did it a different number of times.
+    apart: Vec<String>,
+}
+
+impl Shown {
+    fn add(&mut self, name: &str, outcome: &Outcome) {
+        self.ram.add(name, outcome.frames, &outcome.ram);
+        let [lift, rom] = outcome.nowhere;
+        self.nowhere = [self.nowhere[0] + lift, self.nowhere[1] + rom];
+        if lift != rom {
+            self.apart.push(format!("{name} {lift} and {rom}"));
+        }
+    }
+
+    /// `filled` is whether there was a build to compare RAM with.
+    fn report(&self, filled: bool, known: &ram::Known, map: &SourceMap) -> String {
+        let mut out = match filled {
+            true => self.ram.report(known, map),
+            false => format!("{NO_RAM}\n"),
+        };
+        let [lift, rom] = self.nowhere;
+        if lift + rom > 0 {
+            out += &format!(
+                "reads and writes where there is no memory: the lift {lift}, the ROM {rom}"
+            );
+            if !self.apart.is_empty() {
+                out += &format!("; not the same number in {}", self.apart.join(", "));
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// What a run says that has no build with junk in its locals.
+const NO_RAM: &str = "RAM NOT compared: there is no --filled build";
 
 impl Bench<'_> {
     /// Run one case, noting which functions it runs if given their names.
@@ -1223,8 +1268,15 @@ impl Bench<'_> {
         let nowhere = Nowhere::find(&log);
         let astray = say_nowhere(&mut pair.report, nowhere.as_ref(), g.bus.nowhere);
         let ram = pair.ram.take().map(|ram| ram.end(g.low_sp));
-        let (bytes, wrong) = ram.unwrap_or((ram::Bytes::new(), unstarted));
+        let ram = ram.unwrap_or(ram::Seen {
+            wrong: unstarted,
+            ..ram::Seen::default()
+        });
+        let wrong = &ram.wrong;
         let r = &mut pair.report;
+        if let Some(skip) = &ram.skip {
+            r.say(&format!("  RAM not compared: {skip}"));
+        }
         let end = match End::of(&result, r, wrong.as_ref()) {
             End::Same if astray.is_some() => End::Differs {
                 what: "where it reads and writes",
@@ -1265,12 +1317,6 @@ impl Bench<'_> {
             }
             Verdict::Pass => "PASS",
         };
-        let compared = self.bins.filled.is_some() && r.compared > 0;
-        let ram_line = match (compared, &wrong) {
-            (false, None) => "not compared".into(),
-            (true, None) => "the same".into(),
-            (_, Some((n, _))) => format!("wrong first {n}"),
-        };
         let line = format!(
             "{word} {id}: {} frames compared of {}, picture {}, sound {} (FIFO heard in {}, PSG in {}), save chip {} (written in {}), RAM {}, stop {}",
             r.compared,
@@ -1281,7 +1327,7 @@ impl Bench<'_> {
             r.heard[1],
             r.chip.line(),
             r.wrote,
-            ram_line,
+            ram.line(r.frame),
             r.stop.as_ref().map_or("-".into(), |s| s.frame.to_string())
         );
         r.say(&line);
@@ -1291,7 +1337,9 @@ impl Bench<'_> {
             end,
             still: std::mem::take(&mut r.still),
             unmatched,
-            bytes,
+            frames: r.frame,
+            ram,
+            nowhere: [nowhere.map_or(0, |n| n.times), g.bus.nowhere],
             ran: covers.map(|covers| covers.ran),
         })
     }
@@ -1466,13 +1514,16 @@ pub(super) struct How {
 
 /// Play routes that no file holds as cases are played, and `show` how each
 /// ended, in their order. Each has a folder in `out/compare-lift/GAME-NAME`.
+/// What they showed beside their pictures, for the end.
 pub(super) fn play_all(
     entry: &GameEntry,
     name: &str,
     routes: &[Route],
     how: How,
     mut show: impl FnMut(&str, Outcome),
-) -> Result<(), Failed> {
+) -> Result<String, Failed> {
+    let known = ram::Known::load(&entry.name)?;
+    let mut shown = Shown::default();
     let bench = Bench {
         entry,
         suite: &Suite {
@@ -1492,9 +1543,12 @@ pub(super) fn play_all(
         jobs,
         routes,
         |route| Ok((route.name.clone(), bench.case(route, None)?)),
-        |(name, outcome)| show(&name, outcome),
+        |(name, outcome)| {
+            shown.add(&name, &outcome);
+            show(&name, outcome);
+        },
     )?;
-    Ok(())
+    Ok(shown.report(bench.bins.filled.is_some(), &known, &bench.names.map))
 }
 
 /// The score's line, and whether every case did what its file says.
@@ -1581,14 +1635,14 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         .then(|| Named::new(&bench.names.map, &bench.names.labels));
     let mut score = Score::default();
     let mut unexpected = Vec::new();
-    let mut bytes = BTreeMap::new();
+    let mut shown = Shown::default();
     in_order(
         jobs,
         &cases,
         |route| Ok((route.name.clone(), bench.case(route, named.as_ref())?)),
         |(name, outcome)| {
             score.add(&outcome.verdict);
-            ram::add(&mut bytes, &outcome.bytes);
+            shown.add(&name, &outcome);
             if let (Some(all), Some(ran)) = (&mut coverage, &outcome.ran) {
                 all.add(ran, outcome.unmatched);
             }
@@ -1603,8 +1657,9 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     if let (Some(all), Some(named)) = (&coverage, &named) {
         println!("{}", all.report(named, bench.names.missed.len()));
     }
-    if bench.bins.filled.is_some() && !quiet {
-        print!("{}", ram::report(&bytes, &known, &bench.names.map));
+    let filled = bench.bins.filled.is_some();
+    if !quiet {
+        print!("{}", shown.report(filled, &known, &bench.names.map));
     }
     // Again at the end: the factory shows a session a check's last lines.
     if !quiet {
@@ -1612,7 +1667,8 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
             println!("{line}");
         }
     }
-    Ok((score.line(), score.unexpected == 0))
+    let ram = if filled { "" } else { ", RAM not compared" };
+    Ok((score.line() + ram, score.unexpected == 0))
 }
 
 #[cfg(test)]
@@ -1742,6 +1798,40 @@ mod tests {
         report.frame = 5;
         report.compared += 1;
         assert_eq!(report.unmatched(), 4);
+    }
+
+    /// A route alone may have too few of these to fail, and all of them many.
+    #[test]
+    fn what_every_route_showed_is_added_up() {
+        let outcome = |lift, rom| Outcome {
+            text: String::new(),
+            verdict: Verdict::Pass,
+            end: End::Same,
+            still: vec![],
+            ran: None,
+            unmatched: 101,
+            frames: 100,
+            ram: ram::Seen {
+                compared: 90,
+                ..ram::Seen::default()
+            },
+            nowhere: [lift, rom],
+        };
+        let mut shown = Shown::default();
+        for (name, lift, rom) in [("a", 2, 2), ("b", 6, 2), ("c", 0, 0)] {
+            shown.add(name, &outcome(lift, rom));
+        }
+        let (known, map) = (ram::Known::default(), SourceMap::default());
+        let said = shown.report(true, &known, &map);
+        assert!(
+            said.contains("NOT compared in 30 frames of 3: a 10, b 10, c 10"),
+            "{said}"
+        );
+        let nowhere = "reads and writes where there is no memory: the lift 8, the ROM 4; not the \
+                       same number in b 6 and 2\n";
+        assert!(said.ends_with(nowhere), "{said}");
+        let without = shown.report(false, &known, &map);
+        assert_eq!(without, format!("{NO_RAM}\n{nowhere}"));
     }
 
     #[test]

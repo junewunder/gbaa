@@ -305,7 +305,8 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let tries: BTreeMap<&str, usize> = walks.map(|r| (r.name(), r.moves())).collect();
     let (mut moved, mut stayed) = (0, Vec::new());
     let look = how.look;
-    compare::play_all(&entry, "sweep", &routes, how, |name, outcome| {
+    let mut rams = 0;
+    let shown = compare::play_all(&entry, "sweep", &routes, how, |name, outcome| {
         let (word, said, cause) = match outcome.end {
             End::Same => ("same", String::new(), None),
             End::Differs { what, frame } => {
@@ -339,7 +340,14 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
                 stayed.push(name.to_string());
             }
         }
-        let parts = [said, walk].into_iter().filter(|s| !s.is_empty());
+        // The same picture is no "same" of what wasn't compared.
+        let ram = if word == "skipped" || outcome.ram.compared >= outcome.frames {
+            String::new()
+        } else {
+            rams += 1;
+            format!("RAM {}", outcome.ram.line(outcome.frames))
+        };
+        let parts = [said, ram, walk].into_iter().filter(|s| !s.is_empty());
         let said = parts.collect::<Vec<_>>().join("; ");
         *counts.entry(word).or_default() += 1;
         println!("{}", format!("{name:wide$} {word:9} {said}").trim_end());
@@ -350,6 +358,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
             }
         }
     })?;
+    print!("{shown}");
     let good = causes.is_empty();
     let mut causes: Vec<_> = causes.into_iter().collect();
     causes.sort_by_key(|(_, names)| std::cmp::Reverse(names.len()));
@@ -365,12 +374,16 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     }
     let count = |word| counts.get(word).copied().unwrap_or(0);
     let line = format!(
-        "sweep: {} same, {} different, {} stopped, {} skipped, {} in all",
+        "sweep: {} same, {} different, {} stopped, {} skipped, {} in all{}",
         count("same"),
         count("different"),
         count("stopped"),
         count("skipped"),
-        routes.len()
+        routes.len(),
+        match rams {
+            0 => String::new(),
+            n => format!("; RAM not compared to the end in {n}"),
+        }
     );
     Ok((line, good))
 }

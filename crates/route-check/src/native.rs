@@ -67,6 +67,7 @@ use crate::{Stop, Stop::*, file, tail};
 use guest::JUNK;
 use native_record::{Frame, Reader, Region};
 use route::{Route, Vars};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -607,6 +608,7 @@ pub fn compare(
     // Frames whose audio both made, or play's was silent (as the native
     // program's none is), or play's wasn't.
     let (mut compared, mut silent, mut loud) = (0, 0, 0);
+    let mut passed = Passed::default();
     loop {
         let fa = ra
             .read_frame()
@@ -625,7 +627,7 @@ pub fn compare(
             }
         };
         n += 1;
-        if let Some(d) = frame_diff(fa, fb, sides, skips) {
+        if let Some(d) = frame_diff(fa, fb, sides, skips, &mut passed) {
             return Err(Differ::Fail(d));
         }
         match (fa.audio, fb.audio) {
@@ -652,13 +654,57 @@ pub fn compare(
         "audio: neither makes any".into()
     };
     Ok((
-        format!("0 differences in pictures, RAM, I/O, palette, VRAM and OAM; {audio}"),
+        format!(
+            "0 differences in pictures, RAM, I/O, palette, VRAM and OAM{}; {audio}",
+            passed.line()
+        ),
         loud,
     ))
 }
 
-/// The first difference between two frames' records, named.
-fn frame_diff(a: &Frame, b: &Frame, (na, nb): Sides, skips: &[Skip]) -> Option<String> {
+/// What differed and was let pass ([`let_pass`]): the words that tasks go on
+/// at, the bytes of registers, and in how many frames.
+#[derive(Default)]
+struct Passed {
+    words: BTreeSet<u32>,
+    bytes: BTreeSet<u32>,
+    frames: usize,
+    last: Option<u64>,
+}
+
+impl Passed {
+    fn add(&mut self, frame: u64, addr: u32, only: Only) {
+        match only {
+            Only::GoesOn(_) => self.words.insert(addr & !3),
+            Only::Junk => self.bytes.insert(addr),
+        };
+        self.frames += usize::from(self.last.replace(frame) != Some(frame));
+    }
+
+    /// For the end of the pass line: nothing, if nothing was.
+    fn line(&self) -> String {
+        if self.frames == 0 {
+            return String::new();
+        }
+        format!(
+            "; let pass in {} frames: {} words of where a task goes on, {} bytes of registers \
+             that nobody set",
+            self.frames,
+            self.words.len(),
+            self.bytes.len()
+        )
+    }
+}
+
+/// The first difference between two frames' records, named. What differs and
+/// may is added to `passed`.
+fn frame_diff(
+    a: &Frame,
+    b: &Frame,
+    (na, nb): Sides,
+    skips: &[Skip],
+    passed: &mut Passed,
+) -> Option<String> {
     let f = a.frame;
     if a.frame != b.frame {
         return Some(format!("frame numbers {} and {}", a.frame, b.frame));
@@ -678,7 +724,11 @@ fn frame_diff(a: &Frame, b: &Frame, (na, nb): Sides, skips: &[Skip]) -> Option<S
             }
             let addr = r.base() + i as u32;
             let mask = mask(r, addr, skips);
-            if (x[i] ^ y[i]) & mask == 0 || let_pass(addr, word(x, i), word(y, i), skips) {
+            if (x[i] ^ y[i]) & mask == 0 {
+                continue;
+            }
+            if let Some(only) = let_pass(addr, word(x, i), word(y, i), skips) {
+                passed.add(f, addr, only);
                 continue;
             }
             count += 1;
@@ -726,11 +776,11 @@ fn word(ram: &[u8], i: usize) -> u32 {
     word.map_or(0, |w| u32::from_le_bytes(*w))
 }
 
-/// Whether the byte at `addr`, of these words, is one that the native program
-/// can't have as the ROM does, and it has there what it is said to.
-fn let_pass(addr: u32, play: u32, native: u32, skips: &[Skip]) -> bool {
+/// What lets the byte at `addr`, of these words, pass: one that the native
+/// program can't have as the ROM does, and it has there what it is said to.
+fn let_pass(addr: u32, play: u32, native: u32, skips: &[Skip]) -> Option<Only> {
     let all = skips.iter().filter(|s| (s.start..s.end).contains(&addr));
-    all.filter_map(|s| s.only).any(|only| match only {
+    all.filter_map(|s| s.only).find(|only| match *only {
         Only::GoesOn(word) => word == native && matches!(play >> 24, 8 | 9) && play & 1 != 0,
         Only::Junk => {
             let i = addr as usize % 4;
@@ -778,22 +828,28 @@ mod tests {
         }];
         // In the stack: skipped.
         b.region_mut(Region::Iwram)[0x7F10] = 1;
-        assert_eq!(frame_diff(&a, &b, PLAY_NATIVE, &skips), None);
+        assert_eq!(
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default()),
+            None
+        );
         // DMA's registers and KEYINPUT: not compared.
         b.set_io16(0x0B0, 5);
         b.set_io16(0x130, 0x03FE);
-        assert_eq!(frame_diff(&a, &b, PLAY_NATIVE, &skips), None);
+        assert_eq!(
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default()),
+            None
+        );
         // The serial port's: compared, now the library keeps them.
         b.set_io16(0x128, 0x0080);
         assert!(
-            frame_diff(&a, &b, PLAY_NATIVE, &skips)
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default())
                 .unwrap()
                 .contains("serial")
         );
         b.set_io16(0x128, 0);
         b.set_io16(0x134, 0x8000);
         assert!(
-            frame_diff(&a, &b, PLAY_NATIVE, &skips)
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default())
                 .unwrap()
                 .contains("RCNT")
         );
@@ -801,26 +857,26 @@ mod tests {
         // A timer: compared, now the library has the play build's.
         b.set_io16(0x102, 0x0080);
         assert!(
-            frame_diff(&a, &b, PLAY_NATIVE, &skips)
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default())
                 .unwrap()
                 .contains("timers")
         );
         b.set_io16(0x102, 0);
         b.region_mut(Region::Ewram)[0xC0] = 2;
         assert_eq!(
-            frame_diff(&a, &b, PLAY_NATIVE, &skips).unwrap(),
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default()).unwrap(),
             "frame 3: EWRAM byte 0x020000c0: play 0x00, native 0x02; 1 bytes differ in EWRAM"
         );
         let mut c = Frame::new();
         c.frame = 3;
         c.set_io16(0x82, 0x100);
         assert!(
-            frame_diff(&a, &c, PLAY_NATIVE, &skips)
+            frame_diff(&a, &c, PLAY_NATIVE, &skips, &mut Passed::default())
                 .unwrap()
                 .contains("0x04000083")
         );
         assert!(
-            frame_diff(&a, &c, PLAY_NATIVE, &skips)
+            frame_diff(&a, &c, PLAY_NATIVE, &skips, &mut Passed::default())
                 .unwrap()
                 .contains("sound registers")
         );
@@ -831,7 +887,14 @@ mod tests {
         let (a, mut b) = (Frame::new(), Frame::new());
         b.region_mut(Region::Ewram)[0xC4] = 1;
         assert_eq!(
-            frame_diff(&a, &b, ("guest layout", "play layout"), &[]).unwrap(),
+            frame_diff(
+                &a,
+                &b,
+                ("guest layout", "play layout"),
+                &[],
+                &mut Passed::default()
+            )
+            .unwrap(),
             "frame 0: EWRAM byte 0x020000c4: guest layout 0x00, play layout 0x01; \
              1 bytes differ in EWRAM"
         );
@@ -874,7 +937,7 @@ mod tests {
             let (mut a, mut b) = (Frame::new(), Frame::new());
             a.region_mut(Region::Iwram)[at..at + 4].copy_from_slice(&play.to_le_bytes());
             b.region_mut(Region::Iwram)[at..at + 4].copy_from_slice(&native.to_le_bytes());
-            frame_diff(&a, &b, PLAY_NATIVE, &skips).is_none()
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default()).is_none()
         };
         assert!(same(0x10, 0x0800_9413, 0x0800_0301));
         // Another place, another word of the native program's, and no address.
@@ -887,13 +950,39 @@ mod tests {
     }
 
     #[test]
+    fn what_is_let_pass_is_counted() {
+        let skips = left(
+            "[[returns]]\nstart = 0x03000010\nend = 0x03000018\nlift = 0x08000301\nwhy = \"x\"\n\
+             [[register]]\nstart = 0x03000020\nend = 0x03000024\nfrom = \"x\"\n",
+        )
+        .unwrap();
+        let (mut a, mut b) = (Frame::new(), Frame::new());
+        for at in [0x10, 0x14] {
+            a.region_mut(Region::Iwram)[at..at + 4].copy_from_slice(&0x0800_9413u32.to_le_bytes());
+            b.region_mut(Region::Iwram)[at..at + 4].copy_from_slice(&0x0800_0301u32.to_le_bytes());
+        }
+        b.region_mut(Region::Iwram)[0x22] = JUNK[2];
+        let mut passed = Passed::default();
+        for frame in 1..=3 {
+            (a.frame, b.frame) = (frame, frame);
+            assert_eq!(frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut passed), None);
+        }
+        assert_eq!(
+            passed.line(),
+            "; let pass in 3 frames: 2 words of where a task goes on, 1 bytes of registers that \
+             nobody set"
+        );
+        assert_eq!(Passed::default().line(), "");
+    }
+
+    #[test]
     fn a_register_that_nobody_set_may_be_junk() {
         let skips =
             left("[[register]]\nstart = 0x03000012\nend = 0x03000014\nfrom = \"x\"\n").unwrap();
         let same = |at: usize, native: u8| {
             let (a, mut b) = (Frame::new(), Frame::new());
             b.region_mut(Region::Iwram)[at] = native;
-            frame_diff(&a, &b, PLAY_NATIVE, &skips).is_none()
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default()).is_none()
         };
         assert!(same(0x12, JUNK[2]) && same(0x13, JUNK[3]));
         // Another value, and the bytes beside them.
@@ -931,10 +1020,13 @@ why = "a Thumb function"
         let (a, mut b) = (Frame::new(), Frame::new());
         b.region_mut(Region::Iwram)[0xC7C] = 1;
         b.region_mut(Region::Iwram)[0xEAB] = 1;
-        assert_eq!(frame_diff(&a, &b, PLAY_NATIVE, &skips), None);
+        assert_eq!(
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default()),
+            None
+        );
         b.region_mut(Region::Iwram)[0xEAC] = 1;
         assert!(
-            frame_diff(&a, &b, PLAY_NATIVE, &skips)
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default())
                 .unwrap()
                 .contains("0x03000eac")
         );
