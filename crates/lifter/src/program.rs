@@ -53,6 +53,11 @@ pub fn program(g: &Game, mut c: Crate, crates: &Path, name: &str) -> Crate {
         .collect();
     c.files.insert("src/entries.rs".into(), entries(g, &c));
     *c.files.get_mut("src/lib.rs").unwrap() += "pub mod entries;\n";
+    // Cargo knows a crate by its package's name and its place under its
+    // program: two games' would be one in a target directory they share.
+    let toml = c.files.get_mut("Cargo.toml").unwrap();
+    *toml = toml.replace("name = \"game\"", &format!("name = \"{name}-game\""));
+    *toml += "\n[lib]\nname = \"game\"\n";
     let files = std::mem::take(&mut c.files).into_iter();
     c.files = files.map(|(p, t)| (format!("game/{p}"), t)).collect();
     let of = |name: &str| format!("{name} = {{ path = {:?} }}\n", crates.join(name));
@@ -60,7 +65,8 @@ pub fn program(g: &Game, mut c: Crate, crates: &Path, name: &str) -> Crate {
         "[package]\nname = {name:?}\nversion = \"0.0.0\"\nedition = \"2024\"\n\
          publish = false\n\n[workspace]\nexclude = [\"game\"]\n\n\
          # Junk in the locals that nobody sets.\n[features]\nfill = [\"game/fill\"]\n\n\
-         [dependencies]\ngame = {{ path = \"game\" }}\n"
+         [dependencies]\n\
+         game = {{ path = \"game\", package = \"{name}-game\" }}\n"
     );
     // As for the crate alone.
     let wraps = "\n[profile.dev]\noverflow-checks = false\ndebug-assertions = false\n";
