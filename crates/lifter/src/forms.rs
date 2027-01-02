@@ -4,7 +4,8 @@
 
 use crate::check::{Level, Said, by_pointer};
 use crate::game::Game;
-use crate::left::{callees, left};
+pub use crate::left::reads_of;
+use crate::left::{Left, Standins, callees, left};
 use crate::lift::lift;
 use crate::value::{Bin, Fun, Op, To, V};
 use crate::views::view;
@@ -40,7 +41,7 @@ pub struct Told {
     pub open: BTreeSet<u32>,
     /// The functions it has code written by hand for, and those of them that
     /// read where their caller goes on.
-    pub standins: BTreeSet<u32>,
+    pub standins: Standins,
     pub lr: BTreeSet<u32>,
     /// What [`crate::text`] said of each function's print, by its address, if
     /// it was asked, and of which print ([`print_of`]).
@@ -115,7 +116,7 @@ fn held(g: &Game, ks: &[u32], runs: usize, told: &Told, list: Option<&List>) -> 
     let said = verdicts::all(g, ks, Level::Tree, runs);
     let to = callees(g);
     let hands = hands_on(g, told, &to);
-    let left = left(g);
+    let left = left(g, &told.standins);
     let spoiled = spoiled(g, &told.standins, &to);
     let is = |k: u32, print: &str| print_of(g, k).is_some_and(|p| p == print);
     // What was said of another print than this is nothing said.
@@ -127,7 +128,7 @@ fn held(g: &Game, ks: &[u32], runs: usize, told: &Told, list: Option<&List>) -> 
     let one = |(k, s): &(u32, Said)| {
         let ran = text(*k);
         let on = list.map(|l| l.get(&(k & !1)));
-        let why = if told.standins.contains(k) {
+        let why = if told.standins.contains_key(k) {
             Some("has a stand-in")
         } else if hands.contains(k) {
             Some("is between a register and who reads it as it came")
@@ -137,6 +138,10 @@ fn held(g: &Game, ks: &[u32], runs: usize, told: &Told, list: Option<&List>) -> 
             Some("reads more of what a call leaves than a result in r0")
         } else if spoiled.contains(k) {
             Some("calls one that doesn't give a register back")
+        } else if to[k].iter().any(|t| passes_less(g, told, *t)) {
+            Some("passes a stand-in fewer than it reads")
+        } else if !to[k].is_disjoint(&told.lr) && crate::bridge::goes_on(g, *k, &told.lr).is_err() {
+            Some("goes on in one that reads where it was called, and no call says")
         } else if told.open.iter().any(|&a| holds(&g.blocks[k], a)) {
             Some("loads from where nothing is")
         } else if ran.is_some_and(|t| t.1.starts_with("differs")) {
@@ -180,8 +185,50 @@ fn held(g: &Game, ks: &[u32], runs: usize, told: &Told, list: Option<&List>) -> 
             }
         }
         if !more {
+            hung(&mut out, &left);
             return out;
         }
+    }
+}
+
+/// Whether today's form has a stand-in for `t` that reads an argument which
+/// no call in print has.
+fn passes_less(g: &Game, told: &Told, t: u32) -> bool {
+    let reads = told.standins.get(&t).copied().flatten();
+    reads.is_some_and(|r| 32 - r.leading_zeros() as usize > g.sigs[&t].params.len())
+}
+
+/// Notes each two calls where it may matter what one leaves: of the function
+/// that both are in, or if that stays, which goes on as the machine does, of
+/// those the first may call.
+fn hung(all: &mut [Form], left: &Left) {
+    let new: BTreeSet<u32> = all.iter().filter(|f| f.stays.is_none()).map(|f| f.k).collect();
+    let mut at: BTreeMap<u32, BTreeSet<(u32, u32)>> = BTreeMap::new();
+    for (k, hangs) in &left.hangs {
+        for h in hangs {
+            let who: Vec<u32> = match &h.by {
+                _ if new.contains(k) => vec![*k],
+                Some(by) => by.iter().copied().collect(),
+                None => {
+                    let any = left.held.iter().filter(|x| x.1 & h.regs != 0);
+                    any.map(|x| *x.0).collect()
+                }
+            };
+            for k in who {
+                at.entry(k).or_default().insert((h.left, h.to));
+            }
+        }
+    }
+    for f in all.iter_mut().filter(|f| f.stays.is_none()) {
+        let Some(at) = at.get(&f.k) else { continue };
+        let (from, to) = at.first().unwrap();
+        let more = match at.len() {
+            1 => String::new(),
+            n => format!(" and {} more", n - 1),
+        };
+        f.unseen.push(format!(
+            "what the call at {from:#010x} leaves in r1 to r3 is there at the one at {to:#010x}{more}"
+        ));
     }
 }
 
@@ -328,9 +375,9 @@ fn lent(g: &Game) -> BTreeSet<u32> {
 /// reach. That is the machine's way too where it switches stacks: a task has
 /// them back when it is resumed, from its own stack, and who resumed it when
 /// the task yields or ends. A task that ends never comes back to ask.
-fn spoiled(g: &Game, standins: &BTreeSet<u32>, to: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeSet<u32> {
+fn spoiled(g: &Game, standins: &Standins, to: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeSet<u32> {
     let seen = |k: u32| g.sums.get(k).is_some_and(|s| s.keeps && !s.stopped);
-    let keeps = |k: u32| standins.contains(&k) || seen(k);
+    let keeps = |k: u32| standins.contains_key(&k) || seen(k);
     let all = |(&k, to): (&u32, &BTreeSet<u32>)| (k, to | &calls(g, k));
     let to: Vec<(u32, BTreeSet<u32>)> = to.par_iter().map(all).collect();
     let of = g.values.iter().filter(|(k, f)| f.is_err() && !keeps(**k));
@@ -404,7 +451,7 @@ fn hands_on(g: &Game, told: &Told, to: &BTreeMap<u32, BTreeSet<u32>>) -> BTreeSe
         let sum = g.sums.get(k);
         // A stand-in is passed none either.
         let takes = |s: &Summary| s.takes != 0 || s.ip.is_some() || in_ram(s);
-        let takes = !told.standins.contains(&k) && sum.is_none_or(takes);
+        let takes = !told.standins.contains_key(&k) && sum.is_none_or(takes);
         takes
             || g.values[&k].as_ref().is_ok_and(|f| {
                 let live = f.live();

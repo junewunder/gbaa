@@ -519,7 +519,12 @@ fn holes(t: &str) -> Result<Told, String> {
     Ok(Told {
         passes: sites.flatten().filter_map(at).collect(),
         open: all("open_bus").filter_map(|t| at(t.get("at")?)).collect(),
-        standins: all("standin").filter_map(|t| at(t.get("entry")?)).collect(),
+        standins: (all("standin"))
+            .filter_map(|t| {
+                let code = t.get("code").and_then(|c| c.as_str());
+                Some((at(t.get("entry")?)?, code.and_then(lifter::forms::reads_of)))
+            })
+            .collect(),
         lr: (all("standin").filter(|t| t.get("lr").and_then(|x| x.as_bool()) == Some(true)))
             .filter_map(|t| at(t.get("entry")?))
             .collect(),
@@ -747,6 +752,7 @@ fn make(what: &str, g: &mut Game, ks: &[u32], a: &Args, b: &Beside) -> Result<Ou
             let ks = taken(g, b, &told, to)?;
             let c = lifter::bridge::bridge(g, &ks, &guest(), &told.lr)?;
             missing(g, &c, ks.len(), to);
+            unknown(g, to);
             files = c.files;
         }
         "forms" => files = [(String::new(), forms(g, ks, a, b, to)?)].into(),
@@ -777,6 +783,24 @@ fn missing(g: &Game, c: &Crate, of: usize, to: &mut String) {
         c.calls.len(),
         c.missing.len()
     );
+}
+
+/// The tables of functions with entries that are none we know of: who calls
+/// one stops the program.
+fn unknown(g: &Game, to: &mut String) {
+    for (at, none) in lifter::callers::holes(g) {
+        let word = |a: &u32| g.word(*a).unwrap_or(0);
+        let all: Vec<String> = none.iter().map(|a| format!("{:#010x}", word(a))).collect();
+        let n = match all.len() {
+            1 => "1 entry that is".to_string(),
+            n => format!("{n} entries that are"),
+        };
+        let _ = writeln!(
+            to,
+            "the table at {at:#010x} has {n} no function known: {}",
+            all.join(", ")
+        );
+    }
 }
 
 /// The functions that the list `forms` wrote takes, without those that no

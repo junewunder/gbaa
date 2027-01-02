@@ -74,20 +74,21 @@ type At = (usize, usize);
 /// calls it: where the calls are is in `src/returns.rs`, with the address for
 /// each.
 fn returns(g: &Game, c: &mut Crate, lr: &BTreeSet<u32>) -> Result<(), String> {
-    let lr: BTreeMap<String, u32> = (lr.iter().filter(|k| c.missing.contains_key(k)))
-        .map(|&k| (func_name(g, k), k))
+    let lr: BTreeSet<u32> = (lr.iter().copied())
+        .filter(|k| c.missing.contains_key(k))
         .collect();
     if lr.is_empty() {
         return Ok(());
     }
     let one = |(&k, calls): (&u32, &BTreeSet<u32>)| {
-        let any = lr.values().any(|t| calls.contains(t));
+        let any = !lr.is_disjoint(calls);
         any.then(|| Ok((func_name(g, k), goes_on(g, k, &lr)?)))
     };
     let of: Result<BTreeMap<String, Vec<(u32, u32)>>, String> =
         c.calls.par_iter().filter_map(one).collect();
     let mut of = of?;
-    let mut table = String::new();
+    let lr: BTreeMap<String, u32> = lr.into_iter().map(|k| (func_name(g, k), k)).collect();
+    let (mut table, mut files) = (String::new(), String::new());
     for (file, text) in c.files.iter().filter(|f| f.0.starts_with("src/code/")) {
         let mut all = vec![];
         for (name, seen) in written(text, &lr) {
@@ -101,6 +102,12 @@ fn returns(g: &Game, c: &mut Crate, lr: &BTreeSet<u32>) -> Result<(), String> {
             all.extend(seen.iter().zip(&known).map(|(a, b)| (a.1, b.1)));
         }
         if !all.is_empty() {
+            let (path, sum) = (file.trim_start_matches("src/"), hash(text.as_bytes()));
+            let _ = writeln!(
+                files,
+                "const _: () = assert!(\n    hash(include_bytes!({path:?})) == {sum:#018x},\n    \
+                 \"{file} was edited: have gbaa-read write this crate again\"\n);"
+            );
             let _ = writeln!(table, "    ({file:?}, &[");
             for ((line, column), at) in all {
                 let _ = writeln!(table, "        ({line}, {column}, {at:#010x}),");
@@ -121,6 +128,7 @@ fn returns(g: &Game, c: &mut Crate, lr: &BTreeSet<u32>) -> Result<(), String> {
         );
     }
     let text = include_str!("bridge/returns.rs.txt").replace("    // All.\n", &table);
+    let text = text.replace("// The files.\n", &files);
     c.files.insert("src/returns.rs".into(), text);
     *c.files.get_mut("src/lib.rs").unwrap() += "mod returns;\n";
     Ok(())
@@ -128,7 +136,7 @@ fn returns(g: &Game, c: &mut Crate, lr: &BTreeSet<u32>) -> Result<(), String> {
 
 /// Each call of one of `lr` in the tree of `k`, in the order of its print:
 /// whom, and where the machine goes on after it.
-fn goes_on(g: &Game, k: u32, lr: &BTreeMap<String, u32>) -> Result<Vec<(u32, u32)>, String> {
+pub(crate) fn goes_on(g: &Game, k: u32, lr: &BTreeSet<u32>) -> Result<Vec<(u32, u32)>, String> {
     let l = crate::lift::lift(g, k)?;
     let blocks = g.blocks[&k].blocks.values();
     let all = blocks.flat_map(|b| exits(g.ctx, b));
@@ -140,7 +148,7 @@ fn goes_on(g: &Game, k: u32, lr: &BTreeMap<String, u32>) -> Result<Vec<(u32, u32
     let mut out = vec![];
     crate::prog::walk_all(&l.tree.body, &mut |x| {
         if let K::Call(Callee::Fn(t), _, did) = &x.k
-            && lr.values().any(|k| k == t)
+            && lr.contains(t)
         {
             let at = did.of.and_then(|v| calls.get(l.values.at.get(&v)?));
             out.push((*t, at.copied()));
@@ -149,6 +157,18 @@ fn goes_on(g: &Game, k: u32, lr: &BTreeMap<String, u32>) -> Result<Vec<(u32, u32
     let none = || format!("{k:#010x}: a call in its tree is at none in its code");
     let sure = |(t, at): (u32, Option<u32>)| Some((t, at?));
     (out.into_iter().map(sure).collect::<Option<_>>()).ok_or_else(none)
+}
+
+/// What `returns.rs` knows a file by: the same as there.
+fn hash(text: &[u8]) -> u64 {
+    let all = text.chunks(8).map(|c| {
+        let mut word = [0; 8];
+        word[..c.len()].copy_from_slice(c);
+        u64::from_le_bytes(word)
+    });
+    all.fold(text.len() as u64, |n, w| {
+        (n ^ w).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(29)
+    })
 }
 
 /// The functions in a file of the print that call one of `lr`, and where.

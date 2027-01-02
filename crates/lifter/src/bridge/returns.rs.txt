@@ -1,6 +1,9 @@
 //! Where the machine goes on after a call of one that reads that: by where in
 //! this crate the call is. Written by gbaa-read (crates/lifter/src/bridge.rs)
-//! with the print: a call that is moved by hand isn't here, and has junk.
+//! with the print: a file with such calls that was edited since doesn't compile,
+//! as the addresses would be those of other calls.
+
+#![allow(long_running_const_eval)]
 
 use crate::entries::JUNK;
 use crate::game::Game;
@@ -30,3 +33,19 @@ fn of(at: &Location) -> Option<u32> {
     let i = calls.binary_search_by_key(&here, |c| (c.0, c.1)).ok()?;
     Some(calls[i].2)
 }
+
+/// What a file is known by: its length and every eight bytes, in turn.
+const fn hash(text: &[u8]) -> u64 {
+    let (mut n, mut i) = (text.len() as u64, 0);
+    while i < text.len() {
+        let (mut word, mut k) = (0, 0);
+        while k < 8 && i + k < text.len() {
+            word |= (text[i + k] as u64) << (8 * k);
+            k += 1;
+        }
+        n = (n ^ word).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(29);
+        i += 8;
+    }
+    n
+}
+// The files.

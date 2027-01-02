@@ -9,21 +9,26 @@
 //! is scratch, unless who set it did nothing else with it. What code written
 //! by hand reads today's summary says.
 //!
-//! Not followed:
+//! Not followed, but told of ([`Left::hangs`]), unless all that the later call
+//! may be is known and none of it reads the register:
 //! - what a call through a pointer takes of what one made from C left, but a
 //!   result of two words; nor where one made from C only hands it on to such
 //!   a call, as it came, who counts all that a call may take (`ClearChain` of
 //!   the sound driver `m4a`, called with one argument);
-//! - what a call through a pointer left, where it is there still at another,
-//!   or is passed to one whose summary stopped early. Who may have left it
-//!   would be every function that a pointer is to. Known of today:
-//!   `SoundMain` and `MPlayMain` of the sound driver `m4a`, where nothing
-//!   reads one.
+//! - what a call through a pointer left, where it is there still at another.
+//!   Who may have left it would be every function that a pointer is to.
+//!
+//! Nor is what a call through a pointer left where it is passed to one whose
+//! summary stopped early.
+//!
+//! A function with a stand-in is never run: what the stand-in reads is asked
+//! instead ([`reads_of`]).
 //!
 //! The junk that a function made here gives for these registers
 //! ([`crate::bridge`]) is to show it if something does.
 
 use crate::build::Swi;
+use crate::facts::By;
 use crate::game::Game;
 use crate::value::{self, Fun, To, V};
 use analysis::ir::{Inst, Op};
@@ -42,6 +47,9 @@ const MORE: Regs = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 12;
 const ANY: Regs = MORE | 1;
 const FLAGS: Regs = 0xf << 16;
 
+/// The functions with a stand-in, and what each reads ([`reads_of`]).
+pub type Standins = BTreeMap<u32, Option<u32>>;
+
 /// Who takes part.
 pub struct Left {
     /// The functions whose callers read what they leave, or pass it on where
@@ -52,6 +60,54 @@ pub struct Left {
     /// Those that leave a register which is there still where a caller made
     /// from C calls through a pointer, or leaves that argument out.
     pub passed: BTreeSet<u32>,
+    /// Where a call through a pointer may leave a register that is there
+    /// still at another, by whom both are in.
+    pub hangs: BTreeMap<u32, Vec<Hang>>,
+    /// What each of those that a pointer is to may leave.
+    pub held: BTreeMap<u32, u32>,
+}
+
+/// A register that the call at `left` may leave and the one at `to` get, both
+/// through a pointer, by themselves or by whom they call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hang {
+    pub left: u32,
+    pub to: u32,
+    /// Which registers, a bit each.
+    pub regs: u32,
+    /// Who may leave it, where all that the first may be is known.
+    pub by: Option<BTreeSet<u32>>,
+}
+
+/// Which of r0-r3 a stand-in reads (`code` in the holes file), a bit each:
+/// what it gives back as it came it doesn't look at. `None` where it does
+/// more with them than name one.
+pub fn reads_of(code: &str) -> Option<u32> {
+    let lines = code.lines().map(|l| l.split("//").next().unwrap_or(""));
+    let code: String = lines.collect::<Vec<_>>().join(" ");
+    let mut body = code.split_once('{')?.1.replace("Ok(a)", "");
+    if let Some((head, tail)) = body.rsplit_once("Ok([")
+        && let Some((given, end)) = tail.split_once("])")
+    {
+        let same = |(i, x): (usize, &str)| match x.trim() == format!("a[{i}]") {
+            true => String::new(),
+            false => x.to_string(),
+        };
+        let given: Vec<String> = given.split(',').enumerate().map(same).collect();
+        body = format!("{head}{} {end}", given.join(","));
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let (mut out, mut from) = (0, 0);
+    while let Some(at) = body[from..].find(word).map(|n| n + from) {
+        let end = body[at..].find(|c| !word(c)).map_or(body.len(), |n| n + at);
+        from = end;
+        if &body[at..end] != "a" || body[..at].ends_with('.') {
+            continue;
+        }
+        let (i, _) = body[end..].strip_prefix('[')?.split_once(']')?;
+        out |= 1 << i.trim().parse::<u32>().ok().filter(|i| *i < 4)?;
+    }
+    Some(out)
 }
 
 /// Where a block goes at one of its exits.
@@ -211,6 +267,8 @@ struct Sets {
     /// Those left to be read: set and not looked at again, by itself or by
     /// one made from C that it calls; all, of code written by hand.
     meant: BTreeMap<u32, Regs>,
+    /// Those that one called through a pointer leaves.
+    unknown: BTreeMap<u32, Regs>,
 }
 
 impl Sets {
@@ -226,7 +284,12 @@ impl Sets {
                 *r = all[k];
             }
         }
-        Sets { all, meant }
+        let unknown = spread(&each, each.iter().map(|(k, s)| (*k, s.unknown)).collect());
+        Sets {
+            all,
+            meant,
+            unknown,
+        }
     }
 }
 
@@ -273,6 +336,7 @@ fn from_c(g: &Game, k: u32) -> bool {
 struct Own {
     all: Regs,
     meant: Regs,
+    unknown: Regs,
     from: BTreeMap<u32, Regs>,
 }
 
@@ -301,8 +365,8 @@ fn sets(g: &Game, f: &Func) -> Own {
                         meant |= (divided(n) | 1) & then & !read.on(next);
                     }
                     let or = |x: Regs| if e.may { x } else { 0 };
-                    now = back.before(&e.way) | or(now);
-                    then = read.before(&e.way) | or(then);
+                    now = back.before(e) | or(now);
+                    then = read.before(e) | or(then);
                 }
                 let (uses, sets) = regs(i);
                 let (uses, sets) = (uses as Regs, sets as Regs);
@@ -321,6 +385,7 @@ fn sets(g: &Game, f: &Func) -> Own {
                 // Whom a pointer calls may leave any.
                 all: set | back.unknown & ANY,
                 meant,
+                unknown: back.unknown & ANY,
                 from: back.left,
             };
         }
@@ -342,6 +407,8 @@ struct Reads {
     blind: Regs,
     /// The same, but not of what it calls.
     on: Regs,
+    /// By the exit at this address.
+    at: Option<(u32, Regs)>,
 }
 
 /// What a function reads of r1-r3 and r12 as they come to it.
@@ -435,9 +502,13 @@ fn handed_on(g: &Game) -> BTreeMap<u32, Regs> {
 }
 
 /// Those of each function.
-fn takes(g: &Game) -> BTreeMap<u32, Takes> {
+fn takes(g: &Game, standins: &Standins) -> BTreeMap<u32, Takes> {
     let handed = handed_on(g);
     let one = |&k: &u32| {
+        if let Some(Some(r)) = standins.get(&k).filter(|_| by_hand(g, k)) {
+            let hand = *r as Regs;
+            return (k, Takes { hand, ..Takes::default() });
+        }
         let Some(s) = g.sums.get(k).filter(|_| by_hand(g, k)) else {
             let all = g.sigs[&k].params.iter().take(4).enumerate();
             let args = all
@@ -462,10 +533,12 @@ fn takes(g: &Game) -> BTreeMap<u32, Takes> {
             );
         };
         let ip = if s.ip.is_some() { 1 << 12 } else { 0 };
-        // What it reads past where it isn't followed, a prototype may say.
+        // What it reads past where it isn't followed, a prototype may say, or
+        // a person.
+        let who = g.facts.takes_by(k & !1);
         let guess = match &g.sigs[&k] {
             _ if !s.stopped => 0,
-            sig if sig.given => (1 << sig.params.len().min(4)) - 1,
+            sig if who >= Some(By::Decompilation) => (1 << sig.params.len().min(4)) - 1,
             _ => MORE,
         };
         let hand = s.params as Regs | ip;
@@ -539,6 +612,9 @@ struct Walk<'a> {
     /// those that aren't known.
     left: BTreeMap<u32, Regs>,
     unknown: Regs,
+    /// What is read after each call, by where it is and whom it calls: 0 is
+    /// who isn't known.
+    after_call: BTreeMap<(u32, u32), Regs>,
 }
 
 impl<'a> Walk<'a> {
@@ -549,7 +625,7 @@ impl<'a> Walk<'a> {
         reads: Reads,
         after: Regs,
     ) -> Self {
-        let (live, left) = Default::default();
+        let (live, left, after_call) = Default::default();
         Walk {
             g,
             f,
@@ -559,6 +635,7 @@ impl<'a> Walk<'a> {
             live,
             left,
             unknown: 0,
+            after_call,
         }
     }
 
@@ -577,7 +654,7 @@ impl<'a> Walk<'a> {
                 let mut used = vec![false; insts.len()];
                 for (i, x) in insts.iter().enumerate().rev() {
                     if let Some(e) = ends.next_if(|e| e.index == i) {
-                        now = self.before(&e.way) | if e.may { now } else { 0 };
+                        now = self.before(e) | if e.may { now } else { 0 };
                     }
                     let uses = match x.op {
                         Op::SetFlag(l, _) => now >> 16 >> l.index() & 1 != 0,
@@ -606,9 +683,10 @@ impl<'a> Walk<'a> {
     }
 
     /// What is read from an exit on.
-    fn before(&mut self, way: &Way) -> Regs {
-        match way {
-            Way::Call(to, unknown, ret) => self.call(to, *unknown, *ret),
+    fn before(&mut self, e: &End) -> Regs {
+        let here = self.reads.at.filter(|x| x.0 == e.at).map_or(0, |x| x.1);
+        here | match &e.way {
+            Way::Call(to, unknown, ret) => self.call(e.at, to, *unknown, *ret),
             Way::On(to) => to.iter().fold(0, |n, &t| n | self.on(t)),
             Way::Bios(n, next) => {
                 let takes = match n {
@@ -638,13 +716,14 @@ impl<'a> Walk<'a> {
     }
 
     /// From a call on.
-    fn call(&mut self, to: &[u32], unknown: bool, ret: u32) -> Regs {
+    fn call(&mut self, at: u32, to: &[u32], unknown: bool, ret: u32) -> Regs {
         let then = self.on(ret);
         let (mut kept, mut takes) = (0, 0);
         for &t in to {
             let sum = self.g.sums.get(t);
             let changes = sum.map_or(!0, |s| s.changes as Regs) | ANY | FLAGS;
             *self.left.entry(t).or_default() |= then & changes;
+            *self.after_call.entry((at, t)).or_default() |= then & changes;
             // What it leaves as it came was there before.
             // Of the flags nobody says.
             kept |= sum.filter(|s| !s.stopped).map_or(ANY, |s| {
@@ -655,7 +734,8 @@ impl<'a> Walk<'a> {
         }
         if unknown {
             self.unknown |= then & (ANY | FLAGS);
-            kept |= self.reads.blind;
+            *self.after_call.entry((at, 0)).or_default() |= then & (ANY | FLAGS);
+            kept |= self.reads.blind | self.reads.at.map_or(0, |x| x.1);
             takes |= self.reads.blind;
         }
         then & (!(ANY | FLAGS) | kept) | takes
@@ -673,8 +753,8 @@ impl<'a> Walk<'a> {
     }
 }
 
-pub fn left(g: &Game) -> Left {
-    let (sets, takes) = (Sets::of(g), takes(g));
+pub fn left(g: &Game, standins: &Standins) -> Left {
+    let (sets, takes) = (Sets::of(g), takes(g, standins));
     let may = |t: u32, r: Regs| r & (sets.all.get(&t).unwrap_or(&MORE) | !ANY);
     let meant = |t: u32, r: Regs| r & MORE & sets.meant.get(&t).unwrap_or(&MORE);
     // What is read after each: seen to be, and perhaps.
@@ -748,7 +828,85 @@ pub fn left(g: &Game) -> Left {
         gives,
         reads,
         passed: scratch,
+        hangs: (g.blocks.par_iter())
+            .filter(|(k, _)| !standins.contains_key(k))
+            .map(|(&k, f)| (k, hangs(g, f, &sets, &takes)))
+            .filter(|x| !x.1.is_empty())
+            .collect(),
+        held: (g.held.iter())
+            .map(|&k| (k, sets.all.get(&k).unwrap_or(&MORE) & MORE))
+            .collect(),
     }
+}
+
+/// Where a call of `f` through a pointer may leave what another gets.
+fn hangs(g: &Game, f: &Func, sets: &Sets, takes: &BTreeMap<u32, Takes>) -> Vec<Hang> {
+    let none = Reads::default();
+    let blind = Reads { blind: MORE, ..none };
+    let by_pointer = |((at, t), r): (&(u32, u32), &Regs)| {
+        let r = r & MORE & if *t == 0 { MORE } else { *sets.unknown.get(t).unwrap_or(&MORE) };
+        (r != 0).then_some((*at, *t, r))
+    };
+    let any = Walk::new(g, f, takes, blind, 0).run();
+    if !any.after_call.iter().any(|x| by_pointer(x).is_some()) {
+        return vec![];
+    }
+    let fun = g.values[&f.entry].as_ref().ok();
+    // All that the call through a pointer at `at` may be.
+    let may_be = |at: u32| {
+        let fun = fun?;
+        let mut calls = (fun.ops.iter().enumerate())
+            .filter(|(v, _)| (fun.at.get(v)).is_some_and(|a| a & !1 == at & !1));
+        let p = calls.find_map(|(_, o)| match o {
+            value::Op::Call(To::Ptr(p), _) => Some(*p),
+            _ => None,
+        })?;
+        crate::callers::targets(g, fun, p)
+    };
+    let mut out = vec![];
+    for e in f.blocks.values().flat_map(|b| ends(g, f, b)) {
+        let (to, unknown): (&[u32], bool) = match &e.way {
+            Way::Call(to, unknown, _) => (to, *unknown),
+            Way::On(to) => (to, false),
+            Way::Away => (&[], true),
+            _ => continue,
+        };
+        // What one that is known only hands on goes to a pointer too.
+        let to = to.iter().filter(|t| !f.blocks.contains_key(t));
+        let on = to.map(|t| takes.get(t).map_or(MORE, |t| t.on));
+        let on = on.fold(0, |n, r| n | r);
+        let reads = |t: &u32| {
+            let t = takes.get(t).copied().unwrap_or_default();
+            t.hand | t.guess | t.args | t.on
+        };
+        let here = match unknown {
+            false => 0,
+            true => may_be(e.at).map_or(MORE, |all| all.iter().fold(0, |n, t| n | reads(t))),
+        };
+        let wants = (on | here) & MORE;
+        if wants == 0 {
+            continue;
+        }
+        let only = Reads {
+            at: Some((e.at, wants)),
+            ..none
+        };
+        let walk = Walk::new(g, f, takes, only, 0).run();
+        for (left, t, r) in walk.after_call.iter().filter_map(by_pointer) {
+            let sets = |t: &u32| sets.all.get(t).unwrap_or(&MORE) & r != 0;
+            let by = may_be(left).filter(|_| t == 0);
+            let by = by.map(|all| all.into_iter().filter(sets).collect::<BTreeSet<_>>());
+            if by.as_ref().is_none_or(|by| !by.is_empty()) {
+                out.push(Hang {
+                    left,
+                    to: e.at,
+                    regs: r,
+                    by,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Whether what `t` returns may be two words, for all that is said of it.

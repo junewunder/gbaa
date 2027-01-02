@@ -13,6 +13,7 @@ use crate::value::Bin;
 use crate::views::{all, check_tree};
 use codegen::names::sha1_hex;
 use codegen::types::Ty;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
@@ -737,8 +738,14 @@ fn a_crate_compiles() {
         &of("guest"),
     );
     assert_eq!(wrong, "");
-    for (ks, missing) in [(&ks[..], 0), (&ks[..1], 1)] {
-        let c = bridge(&mut g, ks, &guest, &[].into()).unwrap();
+    let lr: BTreeSet<u32> = [ks[1]].into();
+    for (ks, missing, lr) in [
+        (&ks[..], 0, BTreeSet::new()),
+        (&ks[..1], 1, BTreeSet::new()),
+        (&ks[..1], 1, lr),
+    ] {
+        let c = bridge(&mut g, ks, &guest, &lr).unwrap();
+        assert_eq!(c.files.contains_key("src/returns.rs"), !lr.is_empty());
         assert_eq!((c.calls.len(), c.missing.len()), (ks.len(), missing));
         // What isn't here is in their table, as they are told.
         let told = c.files["standins.toml"].contains("// Calls 0x");
@@ -1734,7 +1741,7 @@ fn a_branch_into_data_may_be_taken() {
     for reads in [0xe3a0_0000, 0xe51f_0020] {
         let g = game(&code, &arm(reads), "");
         assert!(
-            crate::left::left(&g).gives.contains(&(AT + 52)),
+            crate::left::left(&g, &Default::default()).gives.contains(&(AT + 52)),
             "{reads:#x}"
         );
     }
@@ -1768,7 +1775,7 @@ fn a_stand_in_gives_every_register_back() {
     let g = game(&code, &[], "");
     let of = |standins: &[u32]| {
         let told = crate::forms::Told {
-            standins: standins.iter().copied().collect(),
+            standins: standins.iter().map(|&k| (k, None)).collect(),
             ..Default::default()
         };
         let all = crate::forms::forms(&g, &[AT | 1, (AT + 16) | 1], 20, &told);
@@ -1815,7 +1822,7 @@ fn what_is_only_handed_on_is_not_read() {
         ];
         let data = [AT + 48, (AT + 40) | 1];
         let g = game(&code, &data, "");
-        crate::left::left(&g).gives.contains(&((AT + 40) | 1))
+        crate::left::left(&g, &Default::default()).gives.contains(&((AT + 40) | 1))
     };
     assert!(!held(0x46c0)); // nop
     assert!(held(0x6003)); // str r3, [r0]
@@ -2769,7 +2776,7 @@ fn who_reads_where_its_caller_goes_on_is_told() {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     crate::whole::write(&c.files, &dir).unwrap();
     // The console and the rest are another's.
-    let game = "pub use crate::{code::*, externs::*};\npub struct Exit;\n\
+    let game = "pub use crate::{code::*, externs::*};\npub use words::stack;\npub struct Exit;\n\
                 use crate::real::vec::Vec;\n\
                 #[derive(Default)]\npub struct Game { pub lr: u32, pub calls: Vec<(u32, u32)> }\n\
                 pub fn call(_: u32, a: &[u32], g: &mut Game) -> Result<u32, Exit> {\n    \
@@ -2786,19 +2793,24 @@ fn who_reads_where_its_caller_goes_on_is_told() {
         AT + 28
     );
     std::fs::write(dir.join("src/main.rs"), main).unwrap();
-    for f in std::fs::read_dir(dir.join("src/code")).unwrap() {
-        let f = f.unwrap().path();
-        let t = std::fs::read_to_string(&f).unwrap();
-        std::fs::write(f, t.replace("#[stack(", "// ")).unwrap();
-    }
-    let mut rustc = Command::new("rustc");
-    rustc.args(["--edition=2024", "-Awarnings", "-o", "told", "src/main.rs"]);
-    let out = rustc.current_dir(&dir).output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // The files stay as they were written, so what they name is here.
+    let word = "extern crate proc_macro;\nuse proc_macro::TokenStream;\n\
+                #[proc_macro_attribute]\n\
+                pub fn stack(_: TokenStream, f: TokenStream) -> TokenStream { f }\n";
+    std::fs::write(dir.join("words.rs"), word).unwrap();
+    let rustc = |args: &[&str]| {
+        let mut rustc = Command::new("rustc");
+        rustc.env("RUSTUP_AUTO_INSTALL", "0").current_dir(&dir);
+        rustc.args(["--edition=2024", "-Awarnings", "-L", "."]);
+        let out = rustc.args(args).output().unwrap();
+        match out.status.success() {
+            true => String::new(),
+            false => String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    };
+    assert_eq!(rustc(&["--crate-type=proc-macro", "words.rs"]), "");
+    let build = || rustc(&["--extern=words", "-o", "told", "src/main.rs"]);
+    assert_eq!(build(), "");
     let out = Command::new(dir.join("told")).output().unwrap();
     let [one, two, three] = [12, 18, 24].map(|n| (AT + n) | 1);
     let want = [(1, one), (2, two), (3, three), (2, two), (3, three), (4, 9)];
@@ -2806,7 +2818,171 @@ fn who_reads_where_its_caller_goes_on_is_told() {
         String::from_utf8_lossy(&out.stdout).trim(),
         format!("{want:x?}")
     );
+    // A line more above two calls that are as far apart as that: the first
+    // would be told where the second goes on.
+    for f in std::fs::read_dir(dir.join("src/code")).unwrap() {
+        let f = f.unwrap().path();
+        let t = std::fs::read_to_string(&f).unwrap();
+        std::fs::write(f, format!("// A remark.\n{t}")).unwrap();
+    }
+    let why = build();
+    assert!(why.contains("was edited: have gbaa-read write"), "{why}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One that goes on in such a one by a jump, where no call says from where,
+/// stays. It alone: who calls it properly is still told.
+#[test]
+fn who_jumps_to_one_that_reads_where_it_was_called_stays() {
+    use crate::forms::{Told, forms};
+    let [a, b] = bl(7, 12);
+    let code = [
+        0x3001, 0xe009, // jumps: adds r0, #1; b y
+        0x46c0, 0x46c0, 0x46c0, 0x46c0, // nop
+        0xb500, a, b, 0xbd00, // calls: push {lr}; bl y; pop {pc}
+        0x46c0, 0x46c0, // nop
+        0x4901, 0x6008, 0x4770, 0x46c0, // y: ldr r1, =0x03000010; str r0, [r1]; bx lr
+    ];
+    let mut g = game(&code, &[0x0300_0010, (AT + 12) | 1], "");
+    let (jumps, calls, y) = (AT | 1, (AT + 12) | 1, (AT + 24) | 1);
+    let told = Told {
+        standins: [(y, Some(1))].into(),
+        lr: [y].into(),
+        ..Default::default()
+    };
+    let all = forms(&g, &[jumps, calls], 20, &told);
+    let why = "goes on in one that reads where it was called, and no call says";
+    assert_eq!(all[0].stays.as_deref(), Some(why));
+    assert_eq!(all[1].stays, None);
+    let c = bridge(&mut g, &[calls], Path::new("guest"), &told.lr).unwrap();
+    assert!(c.files["src/returns.rs"].contains(&format!("{:#010x}", (AT + 18) | 1)));
+}
+
+/// Of a stand-in its Rust says what it reads, and no fact: what it gives back
+/// as it came isn't read.
+#[test]
+fn a_stand_ins_rust_says_what_it_reads() {
+    use crate::forms::reads_of;
+    let of = |body: &str| reads_of(&format!("pub fn f(a: [u32; 4]) -> R {{\n{body}\n}}"));
+    for (body, reads) in [
+        ("Ok(a)", Some(0)),
+        ("Ok([0, a[1], a[2], a[3]])", Some(0)),
+        ("Ok([a[1], a[1], a[2], a[3]])", Some(2)),
+        ("st32(g, 4, a[0]); // and a[3]\nOk([a[0], 0, 0, g.a])", Some(1)),
+        ("go(g, [a[0], a[1], 0, 0])", Some(3)),
+        ("let b = a; Ok(b)", None),
+        ("Ok([a[n], 0, 0, 0])", None),
+        ("let (ea, a_) = (1, 2); Ok([ea, a_, a[0xf], 0])", None),
+        ("let (ea, a_) = (1, 2); Ok([ea, a_, 0, 0])", Some(0)),
+    ] {
+        assert_eq!(of(body), reads, "{body}");
+    }
+}
+
+/// What a call left for one with a stand-in matters if that reads it; what
+/// agents say of its arguments isn't counted on, and a call that passes it
+/// fewer stays.
+#[test]
+fn what_a_stand_in_reads_counts() {
+    let ([a, b], [c, d]) = (bl(1, 8), bl(3, 10));
+    let code = [
+        0xb500, a, b, c, d, 0x2000, 0xbd00,
+        0x46c0, // push {lr}; bl sets; bl y; movs r0, #0; pop {pc}
+        0x680b, 0x4770, // sets: ldr r3, [r1]; bx lr
+        0x4685, 0x4710, 0x46c0, 0x46c0, // y: mov sp, r0; bx r2
+    ];
+    let y = AT + 20;
+    let stays = |by: &str, takes: usize, reads: Option<u32>| {
+        let fact = format!(
+            "[function.{y:#010x}]\ntakes = {{ is = {takes}, by = {by} }}\n\
+             returns = {{ is = \"void\", by = \"person\" }}\n"
+        );
+        let g = game(&code, &[], &fact);
+        let told = crate::forms::Told {
+            standins: [(y | 1, reads)].into(),
+            ..Default::default()
+        };
+        let all = crate::forms::forms(&g, &[AT | 1, (AT + 16) | 1], 16, &told);
+        all.into_iter().map(|f| f.stays).collect::<Vec<_>>()
+    };
+    let (person, agents) = ("\"person\"", "\"agents\", sure = 95, why = \"x\"");
+    // It reads no r3: nobody is asked.
+    assert_eq!(stays(agents, 1, Some(0b0001)), [None, None]);
+    // It does.
+    let more = |s: Vec<Option<String>>| s.iter().all(|s| s.is_some());
+    assert!(more(stays(person, 4, Some(0b1000))));
+    // Nobody can tell from its Rust: only a person is believed.
+    assert_eq!(stays(person, 1, None), [None, None]);
+    assert!(more(stays(agents, 1, None)));
+    // No r1 is passed, and it reads one.
+    let fewer = stays(person, 1, Some(0b0011));
+    assert_eq!(fewer[0].as_deref(), Some("passes a stand-in fewer than it reads"));
+}
+
+/// What one call through a pointer leaves and another may read is told of,
+/// with both calls: of the function both are in, or if that stays of who
+/// leaves it. Not where all that the second may be is known and reads none.
+#[test]
+fn what_a_pointers_call_leaves_for_another_is_told() {
+    let ([a, b], [c, e], [x, y]) = (bl(4, 10), bl(6, 14), bl(17, 12));
+    let code = [
+        0xb510, 0xdf06, 0x4c0b, 0x6824, // push {r4, lr}; swi 6; ldr r4, =held; ldr r4, [r4]
+        a, b, c, e, 0xbd10, 0x46c0, // bl stub; bl uses; pop {r4, pc}
+        0x4720, 0x46c0, // stub: bx r4
+        0x4710, 0x46c0, // by r2: bx r2
+        0xb500, 0x46c0, 0x6802, x, y, 0xbd00, // uses: push {lr}; ldr r2, [r0]; bl by r2; pop {pc}
+        0x680b, 0x4770, // held: ldr r3, [r1]; bx lr
+        0x6003, 0x4770, // end: str r3, [r0]; bx lr
+    ];
+    let data = [AT + 52, (AT + 40) | 1, (AT + 44) | 1];
+    let g = game(&code, &data, "");
+    let all = crate::forms::forms(&g, &[AT | 1, (AT + 40) | 1], 16, &Default::default());
+    assert!(all[0].stays.is_some());
+    assert_eq!(all[1].stays, None);
+    let note = format!(
+        "what the call at {:#010x} leaves in r1 to r3 is there at the one at {:#010x}",
+        AT + 10,
+        AT + 14
+    );
+    assert!(all[1].unseen.contains(&note), "{:?}", all[1].unseen);
+}
+
+/// The same with the second by an index from a table: what it names is asked
+/// whether it reads the register, also where the table is an argument.
+#[test]
+fn a_tables_functions_are_asked_what_they_read() {
+    let told = |end: u16, entry: u32| {
+        let ([a, b], [c, e]) = (bl(4, 18), bl(9, 18));
+        let code = [
+            0xb510, 0x1c0c, 0x6842, 0x46c0, // push {r4, lr}; r4 = r1; ldr r2, [r0, #4]; nop
+            a, b, // bl by r2
+            0x00a4, 0x4a09, 0x58a2, // lsls r4, #2; ldr r2, =table; ldr r2, [r4, r2]
+            c, e, 0x2000, 0xbc10, 0xbc02, 0x4708, // bl by r2; r0 = 0; pop {r4}; pop {r1}; bx r1
+            0x46c0, 0x46c0, 0x46c0, // nop
+            0x4710, 0x46c0, // by r2: bx r2
+            0x680b, 0x4770, // held: ldr r3, [r1]; bx lr
+            end, 0x4770, // end: str r3, [r0], or r0; bx lr
+        ];
+        let at = AT + 2 * code.len() as u32;
+        let data = [at + 8, at + 12, (AT + 40) | 1, (AT + 44) | 1, entry, 0];
+        // What is next is somebody's.
+        let next = format!(
+            "[global.{:#010x}]\ntype = {{ is = \"u32\", by = \"person\" }}\n",
+            at + 20
+        );
+        let g = game(&code, &data, &next);
+        let all = crate::forms::forms(&g, &[AT | 1], 16, &Default::default());
+        assert_eq!(all[0].stays, None);
+        let notes = all[0].unseen.iter().filter(|u| u.contains(" is there at the one at "));
+        (notes.count(), crate::callers::holes(&g))
+    };
+    let end = (AT + 44) | 1;
+    assert_eq!(told(0x6003, end).0, 1);
+    assert_eq!(told(0x6000, end), (0, Default::default()));
+    // An entry that is no function known may be anything.
+    let (notes, holes) = told(0x6000, 0x0800_0301);
+    assert_eq!(notes, 1);
+    assert_eq!(holes.into_values().collect::<Vec<_>>(), [[AT + 64]]);
 }
 
 #[test]
