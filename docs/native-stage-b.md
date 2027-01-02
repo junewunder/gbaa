@@ -14,7 +14,8 @@ recognition piece is parked, and the gaps the done pieces left open.
 a program of its own (`gbaa-read crate`) and plays it on its route:
 `route-check --native` holds every frame to the play build. Then it takes one
 store out of the ROM and does it again, and that one must play differently. So
-a check that sees nothing fails.
+a check that sees nothing fails. A program with a known failure has no pass to
+doubt, so its fault isn't played.
 
 What no Rust function can be is written by hand, in a folder that the
 program's table names (`hand`: c-resume's). A program that waits for a rule

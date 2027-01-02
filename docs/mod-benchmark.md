@@ -237,11 +237,16 @@ by chance. One that is junk in the ROM nobody set there. In the lift it may be
 the same junk. If it is neither that nor the ROM's, and junk doesn't change it,
 the case passes and the byte is listed as not proven: the lift sets a byte that
 the ROM doesn't. Look at those. The list at the end names the store of each
-that nobody set, where `mods/GAME/leftovers.toml` has it. Being on that list
-excuses nothing.
+that nobody set, where a `[[leftover]]` in `mods/GAME/leftovers.toml` has it.
+Being on that list excuses nothing.
 
-One thing a lift can't have: where a task goes on, a return address that the
-game's switcher stores. `[[returns]]` in the same file says where such words
+Two other lists in that file do. `[[register]]` (`start`, `end`, `why`) names
+bytes that hold a register nobody set: what the ROM has there is left from
+other code. There the lift may have its junk, and nothing but junk, in both
+builds, where the ROM has the same with junk and without.
+
+The other is for where a task goes on, a return address that the
+game's switcher stores, which a lift can't have. `[[returns]]` says where such words
 are (`start`, `end`, `why`) and the one word that the switcher written by hand
 stores there (`lift`). Only that word is let pass, and only where the ROM has
 the address of Thumb code in the cartridge. And a lift opens a function's whole
@@ -250,6 +255,11 @@ What differs between the two, 256 bytes down at most, is let pass where the ROM
 never stored anything; and, where it only cleared most of IWRAM at once as it
 started, if the lift without junk has the ROM's byte there all the time. The
 report counts the bytes that each of these let pass.
+
+Reads and writes where there is no memory are counted on both sides, and the
+counts may differ: a print reads a thing twice, or not at all, where nothing
+else can tell. So the case fails only if the lift does more than four times as
+many as the ROM. Fewer than that show in the printed line alone.
 
 ### Running them
 

@@ -264,11 +264,13 @@ pub fn compare_lift_check() -> RunCheck {
 
 /// The crates that decide what a lift does when it runs, and what it is seen
 /// to do.
-const LIFTED_BY: [&str; 8] = [
+const LIFTED_BY: [&str; 10] = [
     "analysis",
+    "armv4t",
     "codegen",
     "console",
     "guest",
+    "guest-macros",
     "lifter",
     "native-host",
     "native-record",
@@ -658,7 +660,7 @@ mod tests {
         assert_eq!(played(&["play", "codegen"], false), always);
         assert_eq!(played(&["play"], true), always);
         assert_eq!(played(&["play"], false), None);
-        assert_eq!(played(&["pret-score", "armv4t"], true), None);
+        assert_eq!(played(&["pret-score", "interp"], true), None);
     }
 
     #[test]

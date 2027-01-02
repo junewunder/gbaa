@@ -261,9 +261,11 @@ fn main() -> ExitCode {
         wf::OperatorCheck::from(compare_lift_check())
             .covers([
                 "crates/analysis/**",
+                "crates/armv4t/**",
                 "crates/codegen/**",
                 "crates/console/**",
                 "crates/guest/**",
+                "crates/guest-macros/**",
                 "crates/lifter/**",
                 "crates/native-host/**",
                 "crates/native-record/**",
@@ -1461,7 +1463,7 @@ fn next_judge(cx: &mut Cx<'_>, workspace: &Workspace, reviews: Reviews) -> Resul
 fn review_ask(unit: &Unit) -> ReviewAsk {
     ReviewAsk {
         prompt: format!(
-            "Review a change to gbaa, a GBA recompiler and lifter, for the unit below. It has passed its checks (fmt, clippy, tests, the pret-score gate and the native routes it names); judge what they cannot: bugs, a case the change gets wrong that no check covers, and overfitting. The readable work's rules are general lifter rules: a rule written for one Emerald function, or one that matches Emerald's names or addresses, is overfitting (docs/factory.md, Goal). For a readability change, identify the concrete source construct recovered and look for lost effects, fewer functions scored or a cost moved into another category. Ask for a fix if a check, bar or golden was weakened to pass. For a documented side effect, verify the cause and the evidence required by docs/native-stage-b.md.\n\n# The unit\n\n{}\n\n{}",
+            "Review a change to gbaa, a GBA recompiler and lifter, for the unit below. It has passed its checks (fmt, clippy, tests, the pret-score gate and the native routes it names); judge what they cannot: bugs, a case the change gets wrong that no check covers, and overfitting. The readable work's rules are general lifter rules: a rule written for one Emerald function, or one that matches Emerald's names or addresses, is overfitting (docs/factory.md, Goal). For a readability change, identify the concrete source construct recovered and look for lost effects, fewer functions scored or a cost moved into another category. Ask for a fix if a check, bar or golden was weakened to pass. For a documented side effect, verify the cause, and that a check or a played case shows it.\n\n# The unit\n\n{}\n\n{}",
             unit.title, unit.body
         ),
         read_first: Vec::new(),

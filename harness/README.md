@@ -133,8 +133,8 @@ every picture, all sound and all of RAM (see `docs/mod-benchmark.md`). It fails 
 failure changes, better or worse. The unit's `crates` decide whether
 `compare-lift` runs, so a card says nothing about it:
 
-- `analysis`, `codegen`, `console`, `guest`, `lifter`, `native-host`,
-  `native-record` or `runtime`: always.
+- `analysis`, `armv4t`, `codegen`, `console`, `guest`, `guest-macros`,
+  `lifter`, `native-host`, `native-record` or `runtime`: always.
 - `play`: only if a file under `crates/play/cases` or `crates/play/src`
   (what plays and compares them) differs from the merge-base with origin/main. The factory looks when the session has ended,
   and again after a repair, before it asks for the `heavy` slot. With none
@@ -308,8 +308,9 @@ its frame counts alternate. Use the suite for it. The separate
 In a checkout, wf scopes fmt, clippy and tests to changes under `crates/`
 and the root Cargo files. Changes under `harness/` select `harness-tests`
 for its separate workspace. Runtime sound, desktop capture and harness
-audio changes also select `audio-suite`. Changes to `analysis`, `codegen`,
-`console`, `guest`, `lifter`, `runtime` or the playthrough cases select `compare-lift`.
+audio changes also select `audio-suite`. Changes to `analysis`, `armv4t`,
+`codegen`, `console`, `guest`, `guest-macros`, `lifter`, `native-host`, `native-record`,
+`play` or `runtime` select `compare-lift`.
 
 Every session gets `src/rules.md` as ground rules, and the lookups
 `lifted_function`, `lift_grep`, `rust_item`, `names`,
