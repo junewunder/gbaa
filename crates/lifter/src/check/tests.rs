@@ -2332,15 +2332,18 @@ fn an_argument_is_what_a_table_has_take_it() {
             // puts(): [0x03000000] = r4
             let puts = code(&[0x2303, 0x061b, 0x601c, 0x4770]);
             let v = code(&[0x4728]);
-            let all = [main(), f, code(&[0x4770]), v, one(), two(), g, puts];
+            // sets(): r4 = 1; bx lr
+            let sets = code(&[0x2401, 0x4770]);
+            let all = [main(), f, code(&[0x4770]), v, one(), two(), g, puts, sets];
             cartridge(&[&all[..], &[table]].concat())
         };
-        let at = make(0x0800_0000).1[8] & !1;
+        let at = make(0x0800_0000).1[9] & !1;
         make(at)
     };
     const ONE: I = Word(4);
     const TWO: I = Word(5);
     const PUTS: I = Word(7);
+    const SETS: I = Word(8);
     let none = || vec![H(1), H(0)];
     let cut = |(g, k): (Game, Vec<u32>)| {
         let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
@@ -2356,7 +2359,7 @@ fn an_argument_is_what_a_table_has_take_it() {
     };
     // None takes it: it is nobody's.
     let (named, t) = cut(game(vec![ONE, ONE], none(), true));
-    assert!(!named && t.contains("&[1]") && !t.contains('7'), "{t}");
+    assert!(!named && t.contains("&[1]") && !t.contains("= 7"), "{t}");
     // One does, and it is passed.
     let (named, t) = cut(game(vec![ONE, TWO], none(), true));
     assert!(!named && t.contains("&[1, "), "{t}");
@@ -2374,6 +2377,13 @@ fn an_argument_is_what_a_table_has_take_it() {
         panic!("{:?}", said(&g, k[1]));
     };
     let call = format!("isn't to {:#010x}, which takes r4", k[7]);
+    assert!(v.trusts[0].ends_with(&call), "{v:?}");
+    // Nor what changes r4, which nobody expects.
+    let (g, k) = game(vec![ONE, SETS], none(), true);
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("{:?}", said(&g, k[1]));
+    };
+    let call = format!("isn't to {:#010x}, which changes r4", k[8]);
     assert!(v.trusts[0].ends_with(&call), "{v:?}");
 }
 
@@ -3079,7 +3089,7 @@ fn a_handler_that_calls_in_another_mode_is_converted() {
 /// What there is no rule for is refused by its name.
 #[test]
 fn what_else_is_done_with_the_mode_is_refused() {
-    let all: [(&[u32], &str); 9] = [
+    let all: [(&[u32], &str); 12] = [
         // mov r1, #0x12; msr cpsr_c, r1; msr cpsr_c, r0
         (
             &[0xe3a0_1012, 0xe121_f001, 0xe121_f000],
@@ -3092,6 +3102,24 @@ fn what_else_is_done_with_the_mode_is_refused() {
         (&[0xe3a0_003f, 0xe121_f000], "Thumb's bit"),
         // mov r0, #0x12; cmp r1, #0; msreq cpsr_c, r0
         (&[0xe3a0_0012, 0xe351_0000, 0x0121_f000], "on a condition"),
+        // cmp r1, #0; msreq cpsr_f, r0
+        (&[0xe351_0000, 0x0128_f000], "on a condition"),
+        // mrs r0, spsr; cmp r1, #0; msreq spsr_fc, r0
+        (&[0xe14f_0000, 0xe351_0000, 0x0169_f000], "on a condition"),
+        // mrs r0, spsr; mov r2, #0x1f; msr cpsr_c, r2; str lr, [r1];
+        // mov r2, #0x12; msr cpsr_c, r2; msr spsr_fc, r0
+        (
+            &[
+                0xe14f_0000,
+                0xe3a0_201f,
+                0xe121_f002,
+                0xe581_e000,
+                0xe3a0_2012,
+                0xe121_f002,
+                0xe169_f000,
+            ],
+            "another mode's r14",
+        ),
         // mov r0, #0x12; msr cpsr_c, r0; cmp r1, #0; beq past the next two;
         // mov r0, #0x13; msr cpsr_c, r0
         (
@@ -3444,6 +3472,42 @@ fn a_word_for_a_call_after_a_branch_is_passed() {
     let f = values(&g, k[1]);
     agrees(&g, &f);
     assert!(by_pointer(&f).all(|c| c.1 <= 4));
+}
+
+/// But one stored there on its own is an argument: who calls it is asked for it
+/// as for any.
+#[test]
+fn an_argument_put_on_the_stack_for_a_pointer_is_one() {
+    // f(a, x, y): push {lr}; sp -= 4; [sp] = r2; r3 = [r0]; bl (bx r3);
+    // sp += 4; pop {r1}; bx r1
+    let mut f = code(&[0xb500, 0xb081, 0x9200, 0x6803]);
+    f.push(Bl(4));
+    f.extend(code(&[0xb001, 0xbc02, 0x4708]));
+    // g(a): push {lr}; r1 = 1; r2 = 2; bl f; pop {r1}; bx r1
+    let mut g = code(&[0xb500, 0x2101, 0x2202]);
+    g.extend([Bl(1), H(0xbc02), H(0x4708)]);
+    for from in [1, 2] {
+        // Also where nobody is seen to call it.
+        let g = if from == 1 { g.clone() } else { main() };
+        let (g, k) = cartridge(&[main(), f.clone(), g, main(), code(&[0x4718])]);
+        assert!(g.sigs[&k[1]].takes(At::Reg(2)).is_some());
+        let f = values(&g, k[1]);
+        agrees(&g, &f);
+        assert_eq!(by_pointer(&f).map(|c| c.1).collect::<Vec<_>>(), [5]);
+    }
+}
+
+/// The mode it came in is never a constant: who calls it from a handler is in
+/// another.
+#[test]
+fn the_mode_it_came_in_is_no_constant() {
+    // mrs r0, cpsr; orr r0, r0, #0xc0; msr cpsr_c, r0; bx lr
+    let arm = [0xe10f_0000, 0xe380_00c0, 0xe121_f000, 0xe12f_ff1e];
+    let (g, k) = cartridge(&[main(), in_arm(&arm, &[])]);
+    let k = (k[1] & !1) + 4;
+    agrees(&g, &values(&g, k));
+    let text = crate::lift::text(&g, &crate::lift::lift(&g, k).unwrap()).text;
+    assert!(text.contains("set_cpsr(g, cpsr(g) | 0xc0)"), "{text}");
 }
 
 /// Another handler gives who it calls a stack of its own in that mode, which

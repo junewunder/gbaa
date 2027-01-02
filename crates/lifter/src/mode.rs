@@ -95,6 +95,8 @@ impl Bits {
 struct Here<'a> {
     b: &'a ir::Block,
     m: u32,
+    /// The mode the function came in.
+    came: u32,
     regs: &'a Regs,
 }
 
@@ -107,8 +109,9 @@ impl Here<'_> {
             ir::Op::Bin(BinOp::And, x, y) => self.bits(x).and(self.bits(y)),
             ir::Op::Bin(BinOp::Or, x, y) => self.bits(x).or(self.bits(y)),
             ir::Op::GetReg(r) => self.regs.get(r.index()).copied().unwrap_or_default(),
-            // Only code in ARM can ask.
-            ir::Op::GetCpsr if m == CAME => Bits {
+            // Only code in ARM can ask. What it came in is never a constant:
+            // that it is this one is only taken to be so.
+            ir::Op::GetCpsr if m == self.came => Bits {
                 zero: 0x20,
                 one: 0,
                 came: 0x1f,
@@ -161,12 +164,9 @@ fn control(i: &ir::Inst) -> Option<ir::ValueId> {
 fn goes(h: &Here) -> Result<(u32, bool), String> {
     let (b, m) = (h.b, h.m);
     // `msr` ends a block.
-    let Some((v, guard)) = b.insts.iter().find_map(|i| Some((control(i)?, i.guard))) else {
+    let Some(v) = b.insts.iter().find_map(control) else {
         return Ok((m, false));
     };
-    if guard.is_some() {
-        return Err("changes the CPU's mode on a condition".into());
-    }
     let x = h.bits(v);
     let to = match x.all(0x1f) {
         _ if x.came & 0x1f == 0x1f => m,
@@ -247,6 +247,7 @@ fn walk(w: &Game, k: u32, came: u32) -> Result<(Walked, BTreeSet<u32>, bool), St
         let h = Here {
             b: &gb.block,
             m,
+            came,
             regs: &now,
         };
         let (last, taken) = goes(&h)?;
@@ -279,6 +280,10 @@ pub fn of(w: &Game, k: u32) -> Result<Option<Modes>, String> {
     }
     if all().any(|i| matches!(i.op, ir::Op::GetUserReg(_) | ir::Op::SetUserReg(..))) {
         return Err("uses another mode's registers".into());
+    }
+    let sets = |i: &ir::Inst| matches!(i.op, ir::Op::SetCpsr { .. } | ir::Op::SetSpsr { .. });
+    if all().any(|i| sets(i) && i.guard.is_some()) {
+        return Err("writes a status of the CPU on a condition".into());
     }
     let asks = |i: &ir::Inst| {
         use ir::Op::{GetCpsr, GetSpsr, SetCpsr, SetSpsr};
@@ -356,6 +361,7 @@ impl Modes {
         let h = Here {
             b: &gb.block,
             m: *m,
+            came: self.came,
             regs,
         };
         (goes(&h).map_or(*m, |to| to.0), h.bits(v).all(0xdf))

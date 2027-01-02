@@ -709,12 +709,25 @@ fn objects(
             }
         }
     }
-    // Put by with others only to make room: what nothing had set.
+    // Put by only to make room, by a `push` of registers it has to give back:
+    // what nothing had set. Stored there on its own, it is for somebody.
+    let keeps: BTreeSet<u32> = (f.live_blocks().flat_map(|b| &f.blocks[b].effs))
+        .filter(|&&e| match f.ops[e] {
+            Op::Store(_, a, x) if matches!(f.ops[a], Op::Sp(_)) => match f.ops[x] {
+                Op::Entry(_) => true,
+                Op::Param(n) => matches!(f.sig.params[n].at, At::Reg(4..=14)),
+                _ => false,
+            },
+            _ => false,
+        })
+        .filter_map(|e| f.at.get(e).copied())
+        .collect();
     let room = |o: i32| {
         let mut effs = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
         effs.all(|&e| match f.ops[e] {
             Op::Store(_, a, x) if matches!(f.ops[a], Op::Sp(p) if p == o) => {
                 matches!(f.ops[x], Op::Undef(_))
+                    && f.at.get(&e).is_some_and(|at| keeps.contains(at))
             }
             _ => true,
         })

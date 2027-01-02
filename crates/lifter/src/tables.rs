@@ -11,6 +11,9 @@ use codegen::func::{Plan, exits, key};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 
+/// What a jump by a table of those takes as so.
+pub const INDEX: &str = "the index of a table is as it was when it was checked";
+
 /// By the jump's address, where each word of its table goes.
 pub fn found(g: &Game) -> BTreeMap<u32, Vec<u32>> {
     let all = g.blocks.par_iter().filter(|(_, f)| {

@@ -1135,6 +1135,10 @@ pub struct Verdict {
     /// Those by name where it could, in some run.
     #[serde(skip)]
     pub filled: BTreeSet<u32>,
+    /// How many of its calls go through a pointer to where nobody knows: that
+    /// who is called there takes and keeps what C has it is only taken so.
+    #[serde(default)]
+    pub blind: usize,
     /// Whether looking for that ended because it cost too much.
     #[serde(skip)]
     pub cut: bool,
@@ -1457,15 +1461,17 @@ pub fn check(
     seed: u64,
     side: Side,
 ) -> Verdict {
-    let (not_set, cuts) = (&v.not_set, &v.cut);
+    let (not_set, cuts, blind) = (&v.not_set, &v.cut, v.blind);
     let Some(t) = &v.tree else {
         let mut v = compared((w, v), base, runs, seed, false, side);
+        v.blind = blind;
         cut(cuts, &mut v);
         unset(not_set, &mut v);
         return v;
     };
     let m = &t.moved;
     let mut v = compared((w, v), base, runs, seed, m.any, side);
+    v.blind = blind;
     if v.wrong.is_some() {
         return v;
     }
@@ -1976,6 +1982,10 @@ impl Said {
         }
         if v.spent {
             s += "; stopped early, at the most work one function may be";
+        }
+        if v.blind > 0 {
+            let n = v.blind;
+            s += &format!("; {n} of its calls go through a pointer to where isn't known");
         }
         if let Some(at) = v.off.keys().next() {
             let n: usize = v.off.values().sum();
