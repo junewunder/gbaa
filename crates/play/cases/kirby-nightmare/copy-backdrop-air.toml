@@ -1,0 +1,22 @@
+start = "stage-1-1"
+before = ["inhale", "backdrop", "ledge"]
+
+[[step]]
+keys = "a+right:4 b:12"
+expect = ["0x03002172:u8 == 30", "0x030027da:u16 < 101"]
+
+[[step]]
+keys = "b:20"
+expect = ["0x03002172:u8 == 53", "0x030027da:u16 < 101", "0x03002803:u8 == 6"]
+
+[[step]]
+keys = "wait:15"
+expect = ["0x03002172:u8 == 53", "0x03002803:u8 == 5"]
+
+[[step]]
+keys = "wait:40"
+expect = ["0x03002172:u8 == 1"]
+
+[[step]]
+keys = "select wait:60"
+expect = ["0x0300217d:u8 == 0", "0x020061d4:u8 == 0", "0x02005588:u16 == 48"]

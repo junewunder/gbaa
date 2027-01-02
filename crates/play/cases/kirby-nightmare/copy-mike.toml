@@ -1,0 +1,27 @@
+# Use all three attacks. The third consumes the ability.
+start = "stage-1-1"
+before = ["inhale", "copy-mike"]
+
+[[step]]
+keys = "b:20"
+expect = ["0x03002172:u8 == 38", "0x030027da:u16 == 117", "0x0300217e:u8 == 2"]
+
+[[step]]
+keys = "wait:89 a:15"
+expect = ["0x03002172:u8 == 5"]
+
+[[step]]
+keys = "b:20"
+expect = ["0x03002172:u8 == 38", "0x030027da:u16 < 117", "0x0300217e:u8 == 1"]
+
+[[step]]
+keys = "wait:87"
+expect = ["0x03002172:u8 == 1"]
+
+[[step]]
+keys = "b:20"
+expect = ["0x03002172:u8 == 38", "0x0300217d:u8 == 0"]
+
+[[step]]
+keys = "wait:112"
+expect = ["0x0300217d:u8 == 0", "0x020061d4:u8 == 0", "0x02005588:u16 == 48"]
