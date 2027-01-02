@@ -8,9 +8,9 @@ use gbaa_factory::commands::{self, Done, Failed, Repo};
 use gbaa_factory::lookup;
 use gbaa_factory::mods::{self, Half, Landing};
 use gbaa_factory::{
-    GATE_HEADING, Game, c_function, compare_lift_check, data_dir, landing_checks, lifted_function,
-    operator_jobs, pret_score_ci, read_sources, refuse_held_out, roms_dir, rule_in_issue,
-    session_jobs, unit_checks,
+    GATE_HEADING, Game, c_function, compare_lift_check, data_dir, landing_checks, operator_jobs,
+    pret_score_ci, read_sources, refuse_held_out, roms_dir, rule_in_issue, session_jobs,
+    unit_checks,
 };
 use serde::{Deserialize, Serialize};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command as Cli};
@@ -121,13 +121,12 @@ fn main() -> ExitCode {
         .tool(SessionTool {
             name: String::from("lifted_function"),
             description: String::from(
-                "Print one function from a lift (default out/lift-emerald) and, beside it, pret's C for the same function, by its name such as AnimateSprites",
+                "One of Emerald's functions as this checkout's lifter prints it, with what the check against the ARM code says of it (or why it isn't converted) and, below, pret's C for the same function. No lift is needed: after an edit of the lifter the first call builds it and prints the game, which takes a while",
             ),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "description": "The function's name, as pret's C and the lift both call it" },
-                    "lift": { "type": "string", "description": "A lift's folder in this checkout, such as out/lift-emerald-b; default out/lift-emerald" }
+                    "name": { "type": "string", "description": "The function's name, such as AnimateSprites, as lift_grep gives it (of several with one name in C, all but one have their address added), or its address, such as 0x080069c0" }
                 },
                 "required": ["name"],
                 "additionalProperties": false
@@ -171,13 +170,12 @@ fn main() -> ExitCode {
         .tool(SessionTool {
             name: String::from("lift_grep"),
             description: String::from(
-                "Search a lift's Rust (default out/lift-emerald/src) for the lines holding a text, such as an address (0x8057825), a constant or a name: file:line and the line. Plain text, not a regex. Refuses Metroid's lift",
+                "Search Emerald as this checkout's lifter prints it for the lines holding a text, such as a field, a constant or a name: function:line and the line, for lifted_function to show. Plain text, not a regex. No lift is needed: after an edit of the lifter the first call builds it and prints the game, which takes a while",
             ),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "pattern": { "type": "string", "description": "The text the lines hold" },
-                    "lift": { "type": "string", "description": "A lift's folder in this checkout, such as out/lift-emerald-b; default out/lift-emerald" },
                     "max": { "type": "integer", "description": "Lines to show at most; default 100" }
                 },
                 "required": ["pattern"],
@@ -672,24 +670,82 @@ fn in_tree(workspace: &Path, relative: &str) -> Result<PathBuf, String> {
 
 fn show_lifted_function(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
     let name = text_argument(arguments, "name", "lifted_function")?;
-    let lift = arguments["lift"].as_str().unwrap_or("out/lift-emerald");
-    refuse_held_out(lift)?;
-    let lifted = lifted_function(&lift_sources(checkout, lift)?, name).ok_or_else(|| {
-        format!(
-            "{lift} has no `pub fn {name}(`: lift Emerald first (the job `lift emerald`), or check the name against pret's"
-        )
-    })?;
-    let decomp = data_dir().join("src/pokeemerald/src");
-    let c = match read_sources(&decomp, "c") {
-        Ok(sources) => c_function(&sources, name).unwrap_or_else(|| {
-            format!(
-                "pret's C under {} has no definition of {name}\n",
-                decomp.display()
-            )
-        }),
-        Err(why) => format!("pret's C could not be read: {why}\n"),
-    };
+    let lifted = emerald_print(checkout, &[name])?;
+    let c = pret_c(&lifted).unwrap_or_else(|why| format!("{why}\n"));
     Ok(format!("# The lift\n\n{lifted}\n# pret's C\n\n{c}"))
+}
+
+/// pret's C for the function that `print` starts with: several files may have
+/// one of its name, so by its address.
+fn pret_c(print: &str) -> Result<String, String> {
+    let read = |path: PathBuf| {
+        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let at = lookup::address(print).ok_or("the print has no function")?;
+    let map = read(data_dir().join("names/pokeemerald.toml"))?;
+    let (name, file) =
+        lookup::in_c(&map, at).ok_or_else(|| format!("no C file is known for {at:#010x}"))?;
+    let source = read(data_dir().join("src/pokeemerald").join(&file))?;
+    let none = || format!("{file} has no definition of {name}: it may be made by a macro");
+    c_function(&[(file.clone(), source)], &name).ok_or_else(none)
+}
+
+/// This checkout's `bin` of `package`, built. If nothing it is made of has
+/// changed since the last build here was asked for, it is taken as it is: a
+/// build that finds nothing to do waits for a slot all the same
+/// (`scripts/build-lock`), behind the lanes' builds.
+fn built(checkout: &Checkout<'_>, package: &str, bin: &str) -> Result<PathBuf, String> {
+    let repo = Repo::at(checkout.root);
+    let at = repo.bin(bin);
+    // What cargo doesn't list among a program's sources.
+    let crates = std::fs::read_dir(checkout.root.join("crates"));
+    let manifests = [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+    ];
+    let manifests: Vec<PathBuf> = (manifests.iter().map(|file| checkout.root.join(file)))
+        .chain(
+            (crates.into_iter().flatten())
+                .filter_map(|dir| Some(dir.ok()?.path().join("Cargo.toml"))),
+        )
+        .filter(|file| file.exists())
+        .collect();
+    if lookup::unchanged_since_asked(&at, &manifests) {
+        return Ok(at);
+    }
+    let asked = std::time::SystemTime::now();
+    // The MCP server's stdin and stdout are its protocol: the build gets
+    // neither, and its errors come back to the session.
+    let built = repo
+        .cargo(&["build", "-q", "--release", "-p", package, "--bin", bin])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("building {bin}: {error}"))?;
+    if !built.status.success() {
+        return Err(format!(
+            "building {bin} failed ({}):\n{}",
+            built.status,
+            String::from_utf8_lossy(&built.stderr).trim()
+        ));
+    }
+    lookup::asked_for(&at, asked).map_err(|error| format!("{}: {error}", at.display()))?;
+    Ok(at)
+}
+
+/// Emerald's functions of these names, or all, as the lifter prints them.
+fn emerald_print(checkout: &Checkout<'_>, names: &[&str]) -> Result<String, String> {
+    let read = built(checkout, "lifter", "gbaa-read")?;
+    let (read, rom) = (read.to_string_lossy(), roms_dir().join(Game::Emerald.rom()));
+    let rom = rom.to_string_lossy();
+    let mut command = vec![read.as_ref(), "print", &rom];
+    command.extend(names);
+    let facts = "mods/emerald/facts";
+    if checkout.root.join(facts).is_dir() {
+        command.extend(["--facts", facts]);
+    }
+    run_in(checkout.root, &command)
 }
 
 fn disassemble(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
@@ -698,30 +754,7 @@ fn disassemble(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, Str
     let length = text_argument(arguments, "length", "disassemble")?;
     let rom = roms_dir().join(game.rom());
     let rom = rom.to_string_lossy();
-    let repo = Repo::at(checkout.root);
-    // The MCP server's stdin and stdout are its protocol: the build gets
-    // neither, and its errors come back to the session.
-    let built = repo
-        .cargo(&[
-            "build",
-            "-q",
-            "--release",
-            "-p",
-            "codegen",
-            "--bin",
-            "gbaa-dis",
-        ])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|error| format!("building gbaa-dis: {error}"))?;
-    if !built.status.success() {
-        return Err(format!(
-            "building gbaa-dis failed ({}):\n{}",
-            built.status,
-            String::from_utf8_lossy(&built.stderr).trim()
-        ));
-    }
-    let dis = repo.bin("gbaa-dis");
+    let dis = built(checkout, "codegen", "gbaa-dis")?;
     let dis = dis.to_string_lossy();
     let mut command = vec![dis.as_ref(), &rom, address, length];
     if arguments["arm"].as_bool() == Some(true) {
@@ -750,32 +783,14 @@ fn sources_under(
         .collect())
 }
 
-/// A lift's source. The new lifter's functions come first: the others' have a
-/// stand-in of the same name for each (`scripts/lift`).
-fn lift_sources(checkout: &Checkout<'_>, lift: &str) -> Result<Vec<(String, String)>, String> {
-    let dir = in_tree(checkout.root, lift)?;
-    let new = dir.join("game/src/code");
-    // A lift in today's form alone may lie over one that had them.
-    let mut all = match dir.join("src/bridge.rs").is_file() {
-        true => sources_under(checkout, &new, "rs")?,
-        false => Vec::new(),
-    };
-    all.extend(sources_under(checkout, &dir.join("src"), "rs")?);
-    Ok(all)
-}
-
 fn lift_grep(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
     let pattern = text_argument(arguments, "pattern", "lift_grep")?;
     if pattern.is_empty() {
         return Err(String::from("lift_grep takes a pattern that is not empty"));
     }
-    let lift = arguments["lift"].as_str().unwrap_or("out/lift-emerald");
-    refuse_held_out(lift)?;
     let max = arguments["max"].as_u64().unwrap_or(100) as usize;
-    let sources = lift_sources(checkout, lift).map_err(|why| {
-        format!("{why}: lift Emerald first (the job `lift emerald`), or name a lift that is there")
-    })?;
-    Ok(lookup::grep(&sources, pattern, max))
+    let print = emerald_print(checkout, &[])?;
+    Ok(lookup::grep(&lookup::functions(&print), pattern, max))
 }
 
 fn rust_item(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
@@ -788,7 +803,7 @@ fn rust_item(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, Strin
         .any(|top| under == *top || under.starts_with(&format!("{top}/")))
     {
         return Err(format!(
-            "rust_item reads gbaa's own code: give `under` as crates, harness or c, or a folder in one, not {under}; lifted_function and lift_grep read a lift"
+            "rust_item reads gbaa's own code: give `under` as crates, harness or c, or a folder in one, not {under}; lifted_function and lift_grep read a game"
         ));
     }
     refuse_held_out(under)?;

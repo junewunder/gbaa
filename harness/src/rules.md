@@ -11,6 +11,6 @@ Read AGENTS.md and the Goal and oracle in docs/factory.md. Judge Emerald's lift 
 ## Tools
 
 - Use play with args ["games"] to find starts or [] for help. Branch, trace writes and compare functions before writing a script. Keep game output private.
-- lifted_function shows one lifted function beside pret's C. Use it instead of awk. names resolves addresses and names. disassemble takes a game, address and length.
+- lifted_function shows one of Emerald's functions as this tree's lifter prints it, beside pret's C; lift_grep searches them all. Neither needs a lift. names resolves addresses and names. disassemble takes a game, address and length.
 - Use rust_item before grep and sed ranges to find Rust items under crates/. Read large files by range. lift_bars shows one program's settings in lift-check.toml.
 - Use Edit to change files.
