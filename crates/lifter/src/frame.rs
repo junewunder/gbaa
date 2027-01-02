@@ -432,26 +432,25 @@ fn last(f: &Fun, v: V, lasts: &BTreeMap<V, Most>) -> Option<Most> {
 
 /// What `v` is where each variable in it is the least number it is ever set to
 /// outright: a loop's, in its first round. `over`: the variables it is in the
-/// middle of; `of`: gets all it goes through.
-fn first(f: &Fun, v: V, over: &mut Vec<V>, of: &mut BTreeSet<V>) -> Option<Most> {
+/// middle of.
+fn first(f: &Fun, v: V, over: &mut Vec<V>) -> Option<Most> {
     let v = f.now(v);
     match &f.ops[v] {
         Op::Sp(o) => Some((Some(*o), 0)),
         Op::Const(c) => Some((None, *c as i32 as i64)),
         Op::Phi(_) if over.contains(&v) || over.len() > 4 => None,
         Op::Phi(a) => {
-            of.insert(v);
             over.push(v);
-            let all = a.iter().filter_map(|x| first(f, x.1, over, of));
+            let all = a.iter().filter_map(|x| first(f, x.1, over));
             let least = all.filter(|x| x.0.is_none()).min();
             over.pop();
             least
         }
         Op::Bits { v, lo: 0, n, .. } => {
-            first(f, *v, over, of).filter(|x| x.0.is_none() && (0..1 << (n - 1)).contains(&x.1))
+            first(f, *v, over).filter(|x| x.0.is_none() && (0..1 << (n - 1)).contains(&x.1))
         }
         Op::Bin(o, a, b) => {
-            let ((sp, x), (tp, y)) = (first(f, *a, over, of)?, first(f, *b, over, of)?);
+            let ((sp, x), (tp, y)) = (first(f, *a, over)?, first(f, *b, over)?);
             match (o, sp, tp) {
                 (Bin::Add, _, None) | (Bin::Add, None, _) => Some((sp.or(tp), x + y)),
                 (Bin::Mul, None, None) => Some((None, x.checked_mul(y)?)),
@@ -465,14 +464,35 @@ fn first(f: &Fun, v: V, over: &mut Vec<V>, of: &mut BTreeSet<V>) -> Option<Most>
     }
 }
 
+/// The variables that `v` is worked out from, not what those are set to.
+fn of_variables(f: &Fun, v: V, out: &mut BTreeSet<V>) {
+    let v = f.now(v);
+    match &f.ops[v] {
+        Op::Phi(_) => _ = out.insert(v),
+        o if o.is_effect() => {}
+        o => o.uses().iter().for_each(|&x| of_variables(f, x, out)),
+    }
+}
+
 /// The stack addresses an index is added to that is 0 for some load or store:
-/// there is an element there. Not where a test of the same variables keeps it
-/// from that, as in `if (i > 0) a[i - 1]`.
+/// there is an element there. Not where a test of its variable keeps it from
+/// that, as in `if (i > 0) a[i - 1]`. That says nothing where it is of two that
+/// change, nor of one that only changes after it.
 fn entered(f: &Fun) -> BTreeSet<i32> {
     let (up, _) = crate::tree::dominators(f.blocks.len(), &|b| f.blocks[b].term.succs());
     let preds = f.preds();
     // Whether the way from `d` to what it has to go through to get to `b`
     // isn't taken with the first values.
+    let mut set = BTreeMap::new();
+    for b in f.live_blocks() {
+        set.extend(f.blocks[b].phis.iter().map(|&p| (p, b)));
+    }
+    // Whether `p` is set before the end of `d`, by every way there.
+    let before = |p: V, d: usize| {
+        let over = |&at: &usize| Some(up[at]).filter(|&d| d != at);
+        set.get(&p)
+            .is_some_and(|&b| std::iter::successors(Some(d), over).any(|at| at == b))
+    };
     let kept = |d: usize, b: usize, of: &BTreeSet<V>| {
         let Term::Br(c, yes, no) = f.blocks[d].term else {
             return false;
@@ -486,22 +506,28 @@ fn entered(f: &Fun) -> BTreeSet<i32> {
             return false;
         };
         let mut all = BTreeSet::new();
-        let mut is = |v| match first(f, v, &mut vec![], &mut all) {
+        of_variables(f, x, &mut all);
+        of_variables(f, y, &mut all);
+        if all.len() != 1 || !all.is_subset(of) || !of.iter().all(|&p| before(p, d)) {
+            return false;
+        }
+        let is = |v| match first(f, v, &mut vec![]) {
             Some((None, n)) => Some(n as u32),
             _ => None,
         };
         let (Some(x), Some(y)) = (is(x), is(y)) else {
             return false;
         };
-        !all.is_disjoint(of) && crate::word::eval_rel(r, x, y) != way
+        crate::word::eval_rel(r, x, y) != way
     };
     let mut out = BTreeSet::new();
     for b in f.live_blocks() {
         for &e in &f.blocks[b].effs {
-            let mut of = BTreeSet::new();
             if let Op::Load(_, a) | Op::Store(_, a, _) = f.ops[e]
-                && let Some((Some(o), 0)) = first(f, a, &mut vec![], &mut of)
+                && let Some((Some(o), 0)) = first(f, a, &mut vec![])
             {
+                let mut of = BTreeSet::new();
+                of_variables(f, a, &mut of);
                 let over = |&at: &usize| Some(up[at]).filter(|&d| d != at);
                 let mut ways = std::iter::successors(Some(b), over);
                 if ways.all(|at| up[at] == at || !kept(up[at], at, &of)) {
@@ -1280,6 +1306,11 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
     let came: Vec<Option<At>> = f.ops.iter().map(came).collect();
     let left = |o: &Op| matches!(o, Op::Undef(Why::Bios(..) | Why::Left(Some(_), At::Reg(0))));
     let left: Vec<bool> = f.ops.iter().map(left).collect();
+    let handed_on = |o: &Op| {
+        let Op::Undef(why) = o else { return false };
+        matches!(why, Why::Left(Some(_), _) | Why::Mute(_) | Why::Bios(..))
+    };
+    let handed_on: Vec<bool> = f.ops.iter().map(handed_on).collect();
     let via_phi = unset(f);
     let back = |v: V| f.ops[f.now(v)] == Op::Entry(14);
     let back: Vec<bool> = (0..f.ops.len()).map(back).collect();
@@ -1302,6 +1333,24 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
     let reads = |k: u32, i: usize| {
         let sum = w.sums.get(k).filter(|_| i < 4);
         sum.is_none_or(|s| s.params >> i & 1 != 0)
+    };
+    // What a call left in the next places and the callee does read is passed,
+    // whatever C would have there.
+    let real = |v: V| -> usize {
+        let Op::Call(To::Fn(k), args) = &f.ops[v] else {
+            return 0;
+        };
+        let with = crate::unset::given(f, args);
+        let real = |(i, &a): (usize, &V)| {
+            let left = matches!(f.ops[a], Op::Undef(Why::Left(Some(_), _) | Why::Mute(_)));
+            left && crate::unset::uses(w, *k, i, &with) == crate::unset::Reads::Yes
+        };
+        let all = args.iter().enumerate();
+        all.map(real).rposition(|r| r).map_or(0, |n| n + 1)
+    };
+    let real: Vec<usize> = match w.through {
+        true => (0..f.ops.len()).map(real).collect(),
+        false => vec![0; f.ops.len()],
     };
     for v in 0..f.ops.len() {
         // r3 as it came, which the call may leave there.
@@ -1334,9 +1383,12 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
                     None => false,
                 }
         };
+        // What one called by name left in the next place may be passed too.
+        let more: Vec<bool> = args.iter().map(|&a| handed_on[a]).collect();
         let stored = |(i, v): (usize, V)| matches!(to, To::Ptr(_)) && i >= 4 && came[v].is_some();
         let keep = (args.iter().copied().enumerate()).rposition(|a| asked(a) || stored(a));
-        args.truncate(set(args, &undef).max(keep.map_or(0, |n| n + 1)));
+        let keep = keep.map_or(0, |n| n + 1).max(real[v]);
+        args.truncate(set(args, &undef).max(keep));
         let To::Ptr(p) = to else { continue };
         // What was put on the stack for it as it came is one: whoever calls
         // this function is to say what it is.
@@ -1367,8 +1419,9 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
         args.truncate(sure.max(said.unwrap_or(most)));
         // All it may call is known, and none of it takes more.
         let known = said.is_none() && table.as_ref().is_some_and(|t| t.near <= args.len());
-        if args.len() < all && !known {
-            f.cut.insert(at, all);
+        let more = args.len() < 4 && more.get(args.len()) == Some(&true);
+        if (args.len() < all || more) && !known {
+            f.cut.insert(at, all.max(args.len() + more as usize));
         }
     }
 }

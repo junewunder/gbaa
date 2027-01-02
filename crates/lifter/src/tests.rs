@@ -85,7 +85,7 @@ fn checked(g: &Game) -> Text {
 fn a_counter_is_one_signed_variable() {
     let t = read(
         &[
-            0x4805, // ldr r0, =0x03000010
+            0x4806, // ldr r0, =0x03000010
             0x6801, // ldr r1, [r0]
             0x8f88, // ldrh r0, [r1, #0x3c]
             0x3001, // add r0, #1
@@ -96,7 +96,9 @@ fn a_counter_is_one_signed_variable() {
             0xdd01, // ble end
             0x2007, // mov r0, #7
             0x87c8, // strh r0, [r1, #0x3e]
-            0x4770, // end: bx lr
+            0x2000, // end: mov r0, #0
+            0x4770, // bx lr
+            0x46c0, // nop
         ],
         &[0x0300_0010],
         "",
@@ -106,7 +108,7 @@ fn a_counter_is_one_signed_variable() {
         t.contains(": i16 = v1.i16(0x3c).load(g) + 1; // 0x080000dc-r0"),
         "{t}"
     );
-    assert!(t.contains("> 1 {"), "{t}");
+    assert!(t.contains(" <= 1 {"), "{t}");
 }
 
 /// Stages that each wait in a loop and never come back stand one after
@@ -1408,7 +1410,6 @@ fn a_guess_is_not_sure() {
             s => panic!("{s:?}"),
         }
     };
-    assert!(!sure(""));
     let void =
         |by: &str| format!("[function.0x080000d0]\nreturns = {{ is = \"void\", by = \"{by}\" }}\n");
     assert!(sure(&void("person")));

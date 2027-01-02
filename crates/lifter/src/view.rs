@@ -200,6 +200,9 @@ pub struct View {
     pub unset: Vec<bool>,
     /// The variables that may be read where nothing set them.
     pub not_set: BTreeSet<String>,
+    /// What it does with what nothing set, and whether that is what a function
+    /// it calls by name gives.
+    pub junk: Vec<(bool, String)>,
     /// How many arguments its calls through a pointer pass, where there may be
     /// more; each with whether the decompilation or a person says so.
     pub cut: Vec<(bool, String)>,

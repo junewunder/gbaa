@@ -270,6 +270,39 @@ fn an_array_does_not_start_before_what_a_loop_keeps_to() {
     fine(&g, k[1]);
 }
 
+/// But it does start at what a loop comes to, for all a test says of another
+/// variable, or of two.
+#[test]
+fn an_array_starts_where_a_guarded_loop_gets_to() {
+    // push {r4, lr}; sub sp, #20; r2 = 0; l: r3 = r2 * 4; r3 += sp; [r3] = r2;
+    // r2 += 1; cmp r2, #4; ble l; r0 = 0; r2 = 0;
+    let fills = [
+        0xb510, 0xb085, 0x2200, 0x0093, 0x446b, 0x601a, 0x3201, 0x2a04, 0xddf9, 0x2000, 0x2200,
+    ];
+    // n: r2 += 1; cmp r2, #3; ble o; add sp, #20; pop {r4}; pop {r1}; bx r1
+    let ends = |back: u16| [0x3201, 0x2a03, back, 0xb005, 0xbc10, 0xbc02, 0x4708];
+    // for (j = 0; j < i; j++) a[j + 1] = a[j];
+    // o: r4 = 0; w: cmp r4, r2; bge n; r3 = r4 * 4; r1 = sp; r0 = [r1 + r3];
+    // r1 += 4; [r1 + r3] = r0; r4 += 1; b w
+    let two: &[u16] = &[
+        0x2400, 0x4294, 0xda06, 0x00a3, 0x4669, 0x58c8, 0x3104, 0x50c8, 0x3401, 0xe7f6,
+    ];
+    // if (i > 0) for (j = i; j >= 0; j--) s += a[j];
+    // o: cmp r2, #0; ble n; r4 = r2; w: cmp r4, #0; blt n; r3 = r4 * 4;
+    // r1 = sp; r1 = [r1 + r3]; r0 += r1; r4 -= 1; b w
+    let after: &[u16] = &[
+        0x2a00, 0xdd09, 0x1c14, 0x2c00, 0xdb06, 0x00a3, 0x4669, 0x58c9, 0x1840, 0x3c01, 0xe7f7,
+    ];
+    for (loops, back) in [(two, 0xddf2), (after, 0xddf1)] {
+        let f = code(&[&fills[..], loops, &ends(back)].concat());
+        let (g, k) = cartridge(&[main(), f]);
+        let f = values(&g, k[1]);
+        let objs: Vec<(i32, u32)> = f.objs.iter().map(|o| (o.off, o.size)).collect();
+        assert_eq!(objs, [(-28, 20)], "{}", f.text(&|_| None));
+        fine(&g, k[1]);
+    }
+}
+
 /// Where the code itself goes far from its frame, by an index made up for it,
 /// the print needn't.
 #[test]
@@ -1046,7 +1079,10 @@ fn an_argument_a_callee_only_seems_to_read_is_not_asked_for() {
         c.short.values().collect::<Vec<_>>(),
         [&BTreeSet::from([2, 3])]
     );
-    fine(&g, k[1]);
+    // The callee's values have it where neither sets r3, which never is.
+    let at = (k[1] & !1) + 4;
+    let says = format!("argument 3 of the call at 0x{at:08x} is set wherever it is used");
+    only_if(&g, k[1], &says);
 }
 
 /// A call through a pointer takes nothing past a register nobody set.
@@ -2573,11 +2609,10 @@ fn a_load_moved_is_told_from_the_tree() {
     assert!(!v.sure);
 }
 
-/// What a call leaves in r2 is as little a variable's as what its caller had
-/// in r4: who stores it where nothing set it only agrees if that never is, and
-/// is not fit for a build.
+/// What a call leaves in r2, or as it was there, is what the machine has: who
+/// reads it on some way is given it.
 #[test]
-fn what_a_call_left_on_some_way_is_told() {
+fn what_a_call_left_on_some_way_is_given() {
     // f(a): push {r4, lr}; r4 = r0; h(); if r4 isn't 0, r2 = 1;
     // [0x03000000] = r2; pop {r4}; pop {r0}; bx r0
     let mut f = vec![H(0xb510), H(0x1c04), Bl(2)];
@@ -2586,27 +2621,16 @@ fn what_a_call_left_on_some_way_is_told() {
     ];
     f.extend(code(&then));
     let (g, k) = cartridge(&[main(), f, code(&[0x4770])]);
-    let Said::AgreesIf(v) = said(&g, k[1]) else {
-        panic!("a plain yes, or no");
-    };
-    assert_eq!(v.trusts.len(), 1, "{v:?}");
-    let at = (k[1] & !1) + 14;
-    assert_eq!(
-        v.trusts[0],
-        format!("0x{at:08x}-join-r2 is set wherever it is used")
-    );
-    assert!(v.not_set.is_some_and(|n| n > 0), "{v:?}");
+    fine(&g, k[1]);
+    assert!(!printed(&g, k[1]).contains("uninit()"));
     // f(a, b, c): push {lr}; if b isn't 0, h(); [0x03000000] = r2: c, or what
-    // h left. The print doesn't say that it is c there.
+    // h left, which is c too.
     let mut f = vec![H(0xb500), H(0x2900), H(0xd001), Bl(2)];
     f.extend(code(&[0x2303, 0x061b, 0x601a, 0xbc01, 0x4700]));
     let (g, k) = cartridge(&[main(), f, code(&[0x4770])]);
-    let Said::AgreesIf(v) = said(&g, k[1]) else {
-        panic!("a plain yes, or no");
-    };
-    assert!(v.not_set.is_some_and(|n| n > 0), "{v:?}");
+    fine(&g, k[1]);
     let t = printed(&g, k[1]);
-    assert!(t.contains("uninit()"), "{t}");
+    assert!(!t.contains("uninit()"), "{t}");
 }
 
 /// A register that only some ways set, last before a call through a pointer,
@@ -3112,12 +3136,12 @@ fn what_c_has_no_place_for_is_passed() {
             &[Reg(2), Reg(3)],
         ),
         // push {lr}; bl f; bcs x; r0 = 7; x: pop {r1}; bx r1.
-        // f: cmp r0, #9; bx lr
+        // f: cmp r0, #9; bx lr. What it gives back is still in r0 for one way.
         (
             vec![H(0xb500), Bl(2), H(0xd200), H(0x2007), H(0xbc02), H(0x4708)],
             &[0x2809, 0x4770],
             &[Reg(0)],
-            &[Flag(2)],
+            &[Reg(0), Flag(2)],
         ),
         // push {lr}; cmp r0, #9; bl f; pop {r1}; bx r1.
         // f: bcs x; r0 += 7; x: bx lr
@@ -4065,4 +4089,155 @@ fn a_status_kept_is_put_back() {
         _ => None,
     });
     assert_eq!(puts.map_or(0, |a| a.len()), 1, "{p}");
+}
+
+/// What a call left in r1 is nobody's to pass, but a callee that takes it
+/// reads it: the verdict says so.
+#[test]
+fn an_argument_nobody_sets_is_said() {
+    // f: push {lr}; ldr r3, =g; bl via; bl h; pop {r0}; bx r0; via: bx r3
+    let mut f = code(&[0xb500, 0x4b03]);
+    f.extend([Bl(2), Bl(4)]);
+    f.extend(code(&[0xbc01, 0x4700]));
+    f.push(Word(3));
+    // g: r0 = 5; r1 = 6; bx lr
+    let to = code(&[0x2005, 0x2106, 0x4770]);
+    // h(a, b): r2 = 2; r2 <<= 24; [r2] = r0; [r2, 4] = r1; bx lr
+    let h = code(&[0x2202, 0x0612, 0x6010, 0x6051, 0x4770]);
+    let (g, k) = cartridge(&[main(), f, code(&[0x4718]), to, h]);
+    let l = line(&g, k[1]);
+    let at = (k[1] & !1) + 10;
+    let says = format!("argument 1 of the call at 0x{at:08x} is set wherever it is used");
+    assert!(l.contains(&says), "{l}\n{}", printed(&g, k[1]));
+}
+
+/// Who is called through a pointer may take what the call before left there.
+#[test]
+fn what_a_call_left_may_be_a_pointer_calls() {
+    // f(p, q): push {r4, lr}; r4 = r0; r0 = r1; bl g; r3 = [r4]; bl (bx r3);
+    // pop {r4}; pop {r0}; bx r0; g: [r0] = r0; r1 = 6; bx lr
+    let mut f = code(&[0xb510, 0x1c04, 0x1c08]);
+    f.extend([Bl(2), H(0x6823), Bl(3)]);
+    f.extend(code(&[0xbc10, 0xbc01, 0x4700]));
+    let g = code(&[0x6000, 0x2106, 0x4770]);
+    let (g, k) = cartridge(&[main(), f, g, code(&[0x4718])]);
+    let l = line(&g, k[1]);
+    let at = (k[1] & !1) + 12;
+    let says = format!("call.0x{at:08x} passes no more than 0");
+    assert!(l.contains(&says), "{l}\n{}", printed(&g, k[1]));
+}
+
+/// A loop without end that goes more rounds in the tree does no more in them
+/// with devices than the code's.
+#[test]
+fn a_late_use_of_a_device_in_an_endless_loop_is_caught() {
+    let reg = |at: u32, put: Option<u32>| Reg {
+        touch: crate::mem::Touch {
+            at,
+            w: W::H,
+            put,
+            undo: 0,
+        },
+        mem: BTreeMap::new(),
+        junk: false,
+        junk_mem: BTreeSet::new(),
+    };
+    let looks = || reg(0x0400_0006, None);
+    let code = [looks(), looks()];
+    let more = [looks(), looks(), looks(), looks()];
+    assert_eq!(touched(&code, &more, false), None);
+    let late = [looks(), looks(), looks(), reg(0x0400_0004, Some(8))];
+    let d = touched(&code, &late, false).expect("it stores");
+    assert!(d.contains("a store of 0x8"), "{d}");
+    assert!(touched(&code, &more, true).is_some());
+}
+
+/// A loop that goes on with what code written by hand left in a register has
+/// it from there, though its first round has it from elsewhere.
+#[test]
+fn what_hand_written_code_leaves_goes_round_a_loop() {
+    // f(n): push {r4, r5, lr}; r4 = r0; r2 = 7; l: r3 = 2; r3 <<= 24;
+    // [r3] = r2; bl g; r3 = 2; r3 <<= 24; [r3, 4] = r5; r4 -= 1; bne l;
+    // pop {r4, r5}; pop {r0}; bx r0
+    let mut f = code(&[0xb530, 0x1c04, 0x2207, 0x2302, 0x061b, 0x601a]);
+    f.push(Bl(2));
+    f.extend(code(&[
+        0x2302, 0x061b, 0x605d, 0x3c01, 0xd1f5, 0xbc30, 0xbc01, 0x4700,
+    ]));
+    // g: r5 = 3; r2 = 9; bx lr
+    let (g, k) = cartridge(&[main(), f, code(&[0x2503, 0x2209, 0x4770])]);
+    let l = line(&g, k[1]);
+    let p = printed(&g, k[1]);
+    assert!(l.starts_with("agrees: "), "{l}\n{p}");
+    assert!(!p.contains("uninit"), "{p}");
+}
+
+/// What a call leaves in a register and its caller only hands on is passed
+/// where the one it goes to makes something of it, and nobody asks for it
+/// where that one doesn't, with the numbers it is given.
+#[test]
+fn a_leftover_is_passed_to_who_reads_it() {
+    // f(): push {lr}; bl g; r0 = `n`; bl h; pop {r0}; bx r0
+    let f = |n: u16| {
+        let mut f = code(&[0xb500]);
+        f.push(Bl(2));
+        f.extend(code(&[0x2000 | n]));
+        f.push(Bl(3));
+        f.extend(code(&[0xbc01, 0x4700]));
+        f
+    };
+    // g: r1 = 9; r0 = 2; r0 <<= 24; [r0] = r1; bx lr
+    let g = code(&[0x2109, 0x2002, 0x0600, 0x6001, 0x4770]);
+    // h(a, b): cmp r0, #3; bne x; r2 = 2; r2 <<= 24; [r2, 4] = r1; x: bx lr
+    let h = code(&[0x2803, 0xd102, 0x2202, 0x0612, 0x6051, 0x4770]);
+    for (n, gives) in [(3, vec![At::Reg(1)]), (4, vec![])] {
+        let (w, k) = cartridge(&[main(), f(n), g.clone(), h.clone()]);
+        assert_eq!(w.sigs[&k[2]].gives, gives, "{n}");
+        let (l, p) = (line(&w, k[1]), printed(&w, k[1]));
+        assert!(l.starts_with("agrees: "), "{l}\n{p}");
+    }
+}
+
+/// Who calls a function through a pointer may read what it leaves in r0,
+/// though it was there for something else too.
+#[test]
+fn a_held_function_gives_what_it_leaves() {
+    // f(p): push {lr}; r1 = [r0]; bl (bx r1); r1 = 2; r1 <<= 24;
+    // [r1, 4] = r0; pop {r0}; bx r0
+    let mut f = code(&[0xb500, 0x6801]);
+    f.push(Bl(2));
+    f.extend(code(&[0x2102, 0x0609, 0x6048, 0xbc01, 0x4700]));
+    // g: r1 = 2; r1 <<= 24; r0 = 0; [r1] = r0; bx lr
+    let g = code(&[0x2102, 0x0609, 0x2000, 0x6008, 0x4770]);
+    // main: push {lr}; r0 = 2; r0 <<= 24; bl f; bl g; b .; .word g
+    let mut m = code(&[0xb500, 0x2002, 0x0600]);
+    m.extend([Bl(1), Bl(3), H(0xe7fe), Word(3)]);
+    let game = [m, f, code(&[0x4708]), g];
+    let (w, k) = cartridge(&game);
+    assert!(w.held.contains(&k[3]));
+    assert_eq!(w.sigs[&k[3]].gives, [At::Reg(0)]);
+    assert!(!line(&w, k[1]).contains("said to give nothing"));
+    // Said to give none, it may be who is called there all the same.
+    let (w, k) = told(&game, |k| {
+        format!(
+            "[function.0x{:08x}]\nreturns = {{ is = \"void\", {SURE}",
+            k[3]
+        )
+    });
+    let l = line(&w, k[1]);
+    let of = format!("isn't to 0x{:08x}, said to give nothing", k[3] & !1);
+    assert!(l.starts_with("agrees if ") && l.contains(&of), "{l}");
+}
+
+/// What becomes of what nothing set is told, place by place.
+#[test]
+fn a_stored_leftover_is_named() {
+    // f(a): cmp r0, #0; beq x; r2 = 1; x: r1 = 2; r1 <<= 24; [r1] = r2; bx lr
+    let f = code(&[0x2800, 0xd000, 0x2201, 0x2102, 0x0609, 0x600a, 0x4770]);
+    let (w, k) = cartridge(&[main(), f]);
+    let l = line(&w, k[1]);
+    assert!(
+        l.contains("stores ") || w.sigs[&k[1]].params.len() > 1,
+        "{l}"
+    );
 }

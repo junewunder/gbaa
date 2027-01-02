@@ -345,7 +345,7 @@ impl Fits<'_> {
 }
 
 /// What a pointer loaded from a table in the cartridge may call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
     /// How many arguments the one of its functions that takes the most does,
     /// by its own code.
@@ -357,6 +357,8 @@ pub struct Table {
     /// nothing, such as r4, or changes what C has every function keep, which
     /// of the two, and where: who calls through a pointer knows of neither.
     pub odd: Option<(u32, &'static str, At)>,
+    /// Those functions.
+    pub all: Vec<u32>,
 }
 
 /// The table that `p`, which is called, is loaded from by an index: all its
@@ -411,6 +413,7 @@ pub fn table(g: &Game, f: &Fun, p: V) -> Option<Table> {
         takes: own,
         near: near.max(own),
         odd,
+        all: all.into_iter().map(|x| x.0).collect(),
     })
 }
 

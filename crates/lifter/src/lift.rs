@@ -58,6 +58,16 @@ fn made(g: &Game, k: u32, by_hand: bool) -> Result<Fun, String> {
                 *f.seen.bios.entry(at).or_default() |= r == At::Reg(3);
             }
         }
+        // Once the call gives r3, whoever reads it does so by that.
+        let live = f.live();
+        for v in (0..f.ops.len()).filter(|&v| live[v]) {
+            if let Op::Nth(c, 3) = f.ops[v]
+                && let Op::Call(To::Swi(_), _) = f.ops[c]
+                && let Some(&at) = f.at.get(&c)
+            {
+                f.seen.bios.insert(at, true);
+            }
+        }
         if f.seen == seen {
             done?;
             break f;
@@ -129,6 +139,9 @@ fn face(g: &Game, k: u32) -> Face {
 /// How many calls deep an argument is followed ([`frame::reach`]).
 const DEEP: usize = 8;
 
+/// Where it stops, whatever is still new.
+const ROUNDS: usize = 80;
+
 impl Game {
     /// Lists the sizes given for locals that the code contradicts.
     fn too_small(&mut self) {
@@ -160,7 +173,7 @@ impl Game {
         // What said something of itself, and what had to take it back: that
         // says nothing any more, so that this ends.
         let (mut told, mut back) = (BTreeSet::new(), BTreeSet::new());
-        for round in 1..=40 {
+        for round in 1..=ROUNDS {
             let done: Vec<(u32, Result<Fun, String>)> = (redo.par_iter())
                 .map(|&k| (k, safely(|| settled(self, k))))
                 .collect();
@@ -246,6 +259,20 @@ impl Game {
                     .collect()
             };
             redo = again(self, &moved);
+            if new == 0 && redo.is_empty() && !self.through {
+                // From now on a call passes whatever its callee reads.
+                self.through = true;
+                redo = again(self, &keys.iter().copied().collect());
+            }
+            if new == 0 && redo.is_empty() {
+                let all = self.values.par_iter().filter_map(|v| v.1.as_ref().ok());
+                let all: BTreeSet<(u32, At)> = all.flat_map_iter(|f| odd::left(self, f)).collect();
+                let new: BTreeSet<(u32, At)> = (all.into_iter())
+                    .filter(|(k, at)| !self.sigs[k].gives.contains(at))
+                    .collect();
+                odd::give(self, &new, &mut first);
+                redo = again(self, &new.iter().map(|x| x.0).collect());
+            }
             if new == 0 && redo.is_empty() {
                 let gone = odd::unpassed(self, &mut first);
                 redo = again(self, &gone);
@@ -268,7 +295,7 @@ impl Game {
         self.devices = crate::callers::Devices::of(self);
         self.memory = crate::callers::Memory::of(self);
         crate::reach::faces(self);
-        40
+        ROUNDS
     }
 }
 

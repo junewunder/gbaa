@@ -1225,6 +1225,9 @@ pub struct Verdict {
     /// How many bytes of its stack that nothing had set it carried out in a
     /// run, at most, where that was all it did with any ([`crate::carried`]).
     pub carries: usize,
+    /// What it does with what nothing set, place by place: the ROM has what was
+    /// left there.
+    pub junk: Vec<String>,
     /// The stretches of code its branches make of the function, start and
     /// end, and those no run that was compared was in: of them it says
     /// nothing.
@@ -1475,8 +1478,8 @@ impl Verdict {
 }
 
 /// How `ours` did something else with devices than the code. `all`: neither
-/// was stopped on the way; else ours went on for longer, and did at least
-/// as much.
+/// was stopped on the way; else both stay in a loop that does nothing more, of
+/// which ours went more rounds.
 fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
     let say = |r: Option<&Reg>| match r.map(|r| &r.touch) {
         None => "none".to_string(),
@@ -1485,19 +1488,22 @@ fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
             None => format!("a load ({:?}) from {:#x}", t.w, t.at),
         },
     };
+    let same = |x: &Reg, y: &Reg| {
+        let (a, b) = (&x.touch, &y.touch);
+        (a.at, a.w) == (b.at, b.w) && (a.put == b.put || x.junk && b.put.is_some())
+    };
     for n in 0..code.len().max(ours.len()) {
         let (x, y) = (code.get(n), ours.get(n));
         if let (Some(x), Some(y)) = (x, y) {
-            let (a, b) = (&x.touch, &y.touch);
-            let same = a.put == b.put || x.junk && b.put.is_some();
-            if (a.at, a.w) == (b.at, b.w) && same {
+            if same(x, y) {
                 if let Some(d) = memdiff(&x.mem, &y.mem, &x.junk_mem) {
                     return Some(format!("memory at {}: {d}", say(Some(x))));
                 }
                 continue;
             }
-        } else if !all && x.is_none() {
-            return None;
+        } else if !all && y.is_some_and(|y| code.iter().any(|x| same(x, y))) {
+            // Another round of what the code does in its last loop.
+            continue;
         }
         return Some(format!(
             "access {n} to a device is {}, not {}",
@@ -1543,13 +1549,15 @@ pub fn check(
 ) -> Verdict {
     let (not_set, cuts, blind) = (&v.not_set, &v.cut, v.blind);
     let Some(t) = &v.tree else {
+        let all = &v.junk;
         let mut v = compared((w, v), base, runs, seed, false, side);
         v.blind = blind;
         cut(cuts, &mut v);
         unset(not_set, &mut v);
+        leftovers(all, &mut v);
         return v;
     };
-    let m = &t.moved;
+    let (m, all) = (&t.moved, &v.junk);
     let mut v = compared((w, v), base, runs, seed, m.any, side);
     v.blind = blind;
     if v.wrong.is_some() {
@@ -1574,7 +1582,18 @@ pub fn check(
     v.trusts.extend(rests);
     cut(cuts, &mut v);
     unset(not_set, &mut v);
+    leftovers(all, &mut v);
     v
+}
+
+/// Has the verdict say what becomes of what nothing set. Where that is what a
+/// callee leaves, no run shows it: what a callee leaves is junk there, and
+/// whatever goes by it is left out. The machine has it, and we don't.
+fn leftovers(all: &[(bool, String)], v: &mut Verdict) {
+    if v.wrong.is_none() {
+        v.wrong = all.iter().find(|u| u.0).map(|u| u.1.clone());
+    }
+    v.junk = all.iter().map(|u| u.1.clone()).collect();
 }
 
 /// Has the verdict rest on `all` that is said of how many arguments calls
@@ -2116,6 +2135,9 @@ impl Said {
         if v.not_set.is_none() && v.carries > 0 {
             let n = v.carries;
             s += &format!("; carries {n} bytes nobody set, as the code does, and goes by none");
+        }
+        if !v.junk.is_empty() {
+            s += &format!("; {}", v.junk.join("; "));
         }
         if v.untried {
             s += "; perhaps not all of these facts are needed";

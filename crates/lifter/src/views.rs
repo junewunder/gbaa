@@ -81,6 +81,9 @@ fn alone(g: &Game, f: &Fun) -> View {
         arm: code(g, f, &raw),
         unset: frame::unset(f),
         not_set: crate::unset::not_set(g, f),
+        junk: (crate::unset::junk(g, f).iter())
+            .map(|u| (u.of().is_some(), u.to_string()))
+            .collect(),
         cut: cut(g, f),
         blind: blind(g, f),
         lent: frame::lent(g, f),
@@ -97,7 +100,8 @@ fn alone(g: &Game, f: &Fun) -> View {
 
 /// What has to be so for the calls whose last arguments `f` leaves out, and
 /// for those by a table with a function in it that takes what no call through
-/// a pointer passes.
+/// a pointer passes; and for those whose result it reads though who is called
+/// may be said to give none.
 fn cut(g: &Game, f: &Fun) -> Vec<(bool, String)> {
     // By the first half of a Thumb `bl`, as in the facts.
     let half = |at: u32| {
@@ -126,6 +130,38 @@ fn cut(g: &Game, f: &Fun) -> Vec<(bool, String)> {
         let what = format!("call.0x{call:08x} isn't to 0x{k:08x}, which {does} {at}");
         Some((false, what))
     });
+    let mute = g.mute();
+    let silent = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    let silent = silent.filter_map(|&e| {
+        let Op::Call(To::Ptr(p), _) = f.ops[e] else {
+            return None;
+        };
+        let call = half(*f.at.get(&e)?);
+        let who = crate::callers::table(g, f, p).map(|t| t.all);
+        let gives = |k: &&u32| g.sigs.get(*k).is_some_and(|s| !s.gives.is_empty());
+        let what = match &who {
+            Some(all) => {
+                let k = all
+                    .iter()
+                    .find(|k| !gives(k) && g.sums.get(**k).is_some_and(|s| s.returns))?;
+                format!(
+                    "call.0x{call:08x} isn't to 0x{:08x}, which gives nothing",
+                    k & !1
+                )
+            }
+            None => {
+                let (k, n) = mute?;
+                let k = k & !1;
+                let more = match n {
+                    1 => String::new(),
+                    n => format!(" and {} more", n - 1),
+                };
+                let of = "said to give nothing though something is left in r0";
+                format!("call.0x{call:08x} isn't to 0x{k:08x}{more}, {of}")
+            }
+        };
+        reads(f, e).then_some((false, what))
+    });
     let given = crate::mode::of(g, f.key).ok().flatten();
     let given = given.filter(|m| m.given).map(|_| {
         let what = "what it is given to put back in the CPU's status has the mode it is in";
@@ -134,8 +170,15 @@ fn cut(g: &Game, f: &Fun) -> Vec<(bool, String)> {
     let taken = [crate::tables::INDEX, frame::ROOM].into_iter();
     let taken = taken.filter(|what| f.assumed.contains(what));
     let taken = taken.map(|what| (false, what.to_string()));
-    let all = some.map(one).chain(odd).chain(given);
+    let all = some.map(one).chain(odd).chain(silent).chain(given);
     all.chain(taken).collect()
+}
+
+/// Whether `f` makes something of what the call `e` gives.
+fn reads(f: &Fun, e: usize) -> bool {
+    let live = f.live();
+    (0..f.ops.len()).any(|v| live[v] && f.ops[v].any_use(|u| u == e))
+        || (f.live_blocks()).any(|b| f.blocks[b].term.uses().contains(&e))
 }
 
 /// How many of its calls go through a pointer that isn't from a table whose
