@@ -1217,7 +1217,7 @@ impl Bench<'_> {
         let Runner::C(g) = &pair.rom else {
             unreachable!()
         };
-        // It says at its end what it read where there is no memory.
+        // It says at its end what it did where there is no memory.
         drop(pair.lift.take());
         let log = fs::read_to_string(pair.dir.join("native.log")).unwrap_or_default();
         let nowhere = Nowhere::find(&log);
@@ -1227,7 +1227,7 @@ impl Bench<'_> {
         let r = &mut pair.report;
         let end = match End::of(&result, r, wrong.as_ref()) {
             End::Same if astray.is_some() => End::Differs {
-                what: "where it reads",
+                what: "where it reads and writes",
                 frame: r.frame,
             },
             end => end,
@@ -1297,24 +1297,32 @@ impl Bench<'_> {
     }
 }
 
-/// Says what the lift read where there is no memory, and how often the ROM
-/// did by the end; why that is a fault, if the ROM never did. The counts
+/// So many times the ROM's reads and writes of no memory are more than a print
+/// makes of the same.
+const FAR_MORE: u64 = 4;
+
+/// Says how often the lift read or wrote where there is no memory, and the ROM
+/// by the end; why that is a fault, if the lift did far more of it. The counts
 /// themselves may differ: a print reads a thing twice or not at all where
 /// nothing else can tell.
 fn say_nowhere(r: &mut Report, lift: Option<&Nowhere>, rom: u64) -> Option<String> {
     if lift.is_none() && rom == 0 {
         return None;
     }
-    let (reads, first) = lift.map_or((0, String::new()), |n| {
+    let (times, first) = lift.map_or((0, String::new()), |n| {
         (
-            n.reads,
+            n.times,
             format!(", first {:#010x} in {}", n.first, n.function),
         )
     });
     r.say(&format!(
-        "  reads where there is no memory: the lift {reads}{first}; the ROM {rom}"
+        "  reads and writes where there is no memory: the lift {times}{first}; the ROM {rom}"
     ));
-    (rom == 0).then(|| "it reads where there is no memory, and the ROM never does".into())
+    (times > FAR_MORE * rom).then(|| {
+        format!(
+            "it reads or writes {times} times where there is no memory, and the ROM {rom} times"
+        )
+    })
 }
 
 /// What both sides' save chip, a `kind`, holds at the start: the file's
@@ -1737,22 +1745,24 @@ mod tests {
     }
 
     #[test]
-    fn only_a_read_that_the_rom_has_not_is_a_fault() {
+    fn far_more_to_no_memory_than_the_rom_is_a_fault() {
         let lift = Nowhere {
-            reads: 3,
+            times: 9,
             first: 0xE55E_C006,
             function: "Show".into(),
         };
         let mut r = Report::default();
         assert_eq!(say_nowhere(&mut r, None, 0), None);
         assert_eq!(r.text, "");
-        assert_eq!(say_nowhere(&mut r, Some(&lift), 5), None);
+        assert_eq!(say_nowhere(&mut r, Some(&lift), 3), None);
         assert!(
             r.text
-                .contains("the lift 3, first 0xe55ec006 in Show; the ROM 5")
+                .contains("the lift 9, first 0xe55ec006 in Show; the ROM 3")
         );
         assert_eq!(say_nowhere(&mut r, None, 5), None);
-        assert!(say_nowhere(&mut r, Some(&lift), 0).is_some());
+        for rom in [0, 1, 2] {
+            assert!(say_nowhere(&mut r, Some(&lift), rom).is_some());
+        }
     }
 
     const MARK: &str = r#"

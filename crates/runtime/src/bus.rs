@@ -86,7 +86,7 @@ pub struct Bus {
     /// opcode; the runner keeps it up to date if it cares (#27), so the
     /// accessors don't pay for it on every load.
     pub open_bus: u32,
-    /// How many of the CPU's loads were where there is no memory.
+    /// How many of the CPU's loads and stores were [`nowhere`].
     pub nowhere: u64,
     /// The guards of the code recompiled into IWRAM ([`crate::overlay`]):
     /// every IWRAM store tells them.
@@ -643,14 +643,15 @@ impl Bus {
 
     #[inline(never)]
     fn store_slow(&mut self, w: Width, addr: u32, v: u32) {
+        self.nowhere += u64::from(nowhere(addr));
         self.store_any(w, addr, v)
     }
 }
 
-/// Whether there is no memory at `a`: past the BIOS, or past the cartridge's
-/// save.
+/// Whether a program has nothing at `a`: the BIOS, which a null pointer leads
+/// to and which doesn't show it what it has, or no memory at all.
 pub fn nowhere(a: u32) -> bool {
-    (BIOS_SIZE as u32..0x0200_0000).contains(&a) || a >= 0x1000_0000
+    !(0x0200_0000..0x1000_0000).contains(&a)
 }
 
 #[inline(always)]
