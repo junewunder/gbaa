@@ -610,18 +610,37 @@ struct Pair<'a> {
     /// The new lifter's builds beside the lift, if asked for.
     replay: Option<Replay>,
     report: Report,
-    /// The functions the ROM ran, if coverage was asked for.
-    ran: Option<(&'a Named<'a>, Ran)>,
+    /// What plays the ROM's frames, if they are watched.
+    eyes: Option<&'a mut dyn Eyes>,
+}
+
+/// Plays a frame of the ROM and watches it.
+pub trait Eyes {
+    fn frame(&mut self, game: &mut game::Game);
+}
+
+/// The functions the ROM runs, for coverage.
+struct Covers<'a> {
+    named: &'a Named<'a>,
+    ran: Ran,
+    frame: usize,
+}
+
+impl Eyes for Covers<'_> {
+    fn frame(&mut self, game: &mut game::Game) {
+        self.frame += 1;
+        self.ran.frame(game, self.named, self.frame);
+    }
 }
 
 impl Pair<'_> {
     /// The ROM's next frame.
     fn rom_frame(&mut self, keys: u16) -> Result<(), String> {
-        let (Some((named, ran)), Runner::C(g)) = (&mut self.ran, &mut self.rom) else {
+        let (Some(eyes), Runner::C(g)) = (&mut self.eyes, &mut self.rom) else {
             return self.rom.play(&[keys]);
         };
         g.platform.keys = keys;
-        ran.frame(g, named, self.report.frame);
+        eyes.frame(g);
         g.fault.as_ref().map_or(Ok(()), |f| Err(f.to_string()))
     }
     fn frame(&mut self, keys: Option<u16>) -> Result<(), String> {
@@ -852,9 +871,48 @@ struct Bench<'a> {
     bin: PathBuf,
     /// The new lifter's, to replay beside it.
     replay: Option<Bins>,
+    cartridge: Cartridge,
+    look: bool,
+}
+
+/// The ROM's side of every case.
+struct Cartridge {
     rom: &'static [u8],
     spins: &'static [u32],
-    look: bool,
+}
+
+impl Cartridge {
+    fn read(entry: &GameEntry) -> Result<Self, String> {
+        let rom = Box::leak(book::read(&entry.rom())?.into_boxed_slice());
+        let mut spins = Vec::new();
+        runtime::spins::listed(&runtime::sha1::sha1(rom), |e| spins.push(e));
+        spins.sort_unstable();
+        Ok(Self {
+            rom,
+            spins: Box::leak(spins.into_boxed_slice()),
+        })
+    }
+
+    /// What the save chip holds at a start.
+    fn save(&self, start: &book::Start) -> Result<Vec<u8>, String> {
+        let file = start
+            .save
+            .as_ref()
+            .map(|save| book::read(&book::data(save)));
+        cartridge_save(file.transpose()?, Kind::detect(self.rom))
+    }
+
+    fn boot(&self, save: &[u8]) -> Box<game::Game> {
+        let pad = game::Pad {
+            sound: Some(Sound::default()),
+            ..game::Pad::default()
+        };
+        let mut g = Box::new(game::Game::new(self.rom, pad));
+        g.set_timing(runtime::Timing::Native);
+        g.spin_list = self.spins;
+        game::insert_save(&mut g, save);
+        g
+    }
 }
 
 /// How one case went.
@@ -879,24 +937,8 @@ impl Bench<'_> {
         let dir = Path::new(OUT).join(&self.entry.name).join(id);
         prepare(&dir).map_err(|e| e.to_string())?;
         let start = self.entry.start(&route.start)?;
-        let save = cartridge_save(
-            match &start.save {
-                Some(save) => Some(book::read(&book::data(save))?),
-                None => None,
-            },
-            Kind::detect(self.rom),
-        )?;
-        let boot = || {
-            let pad = game::Pad {
-                sound: Some(Sound::default()),
-                ..game::Pad::default()
-            };
-            let mut g = Box::new(game::Game::new(self.rom, pad));
-            g.set_timing(runtime::Timing::Native);
-            g.spin_list = self.spins;
-            game::insert_save(&mut g, &save);
-            g
-        };
+        let save = self.cartridge.save(&start)?;
+        let boot = || self.cartridge.boot(&save);
         let g = boot();
         let log = fs::File::create(dir.join("native.log")).map_err(|e| e.to_string())?;
         let lift = match Runner::lift(&self.bin, &save, Some(log)) {
@@ -910,6 +952,11 @@ impl Bench<'_> {
             Some(bins) => Some(Replay::start(bins, boot(), &save, &dir)?),
             None => None,
         };
+        let mut covers = named.map(|named| Covers {
+            named,
+            ran: Ran::default(),
+            frame: 0,
+        });
         let mut pair = Pair {
             names: &self.names,
             dir,
@@ -917,7 +964,7 @@ impl Bench<'_> {
             lift,
             replay,
             report,
-            ran: named.map(|named| (named, Ran::default())),
+            eyes: covers.as_mut().map(|covers| covers as &mut dyn Eyes),
         };
         let result = pair.run(&start, self.suite, route, self.look);
         pair.report.finish_stretch(&pair.dir)?;
@@ -967,7 +1014,7 @@ impl Bench<'_> {
             verdict,
             unmatched,
             bytes,
-            ran: pair.ran.map(|(_, ran)| ran),
+            ran: covers.map(|covers| covers.ran),
         })
     }
 }
@@ -991,6 +1038,62 @@ fn cartridge_save(file: Option<Vec<u8>>, kind: Kind) -> Result<Vec<u8>, String> 
 /// build went `wrong` is checked by neither.
 fn unmatched(today: usize, wrong: Option<&(usize, String)>) -> usize {
     wrong.map_or(today, |w| today.min(w.0))
+}
+
+/// Play the cases named (all of them if none is) on the ROM alone, each
+/// with a watcher that `make` gives its place among them. `end` takes what
+/// it saw, on the same thread, and `show` gets that in the cases' order.
+pub fn watch<W: Eyes, R: Send>(
+    entry: &GameEntry,
+    only: &[String],
+    jobs: Option<usize>,
+    make: impl Fn(usize) -> W + Sync,
+    end: impl Fn(W) -> R + Sync,
+    mut show: impl FnMut(&str, R),
+) -> Result<(), String> {
+    let folder = Path::new(CASES).join(&entry.name);
+    let suite = Suite::load(&folder, entry)?;
+    if let Some(id) = only
+        .iter()
+        .find(|id| !suite.case.iter().any(|c| c.name == **id))
+    {
+        return Err(format!("unknown case {id}"));
+    }
+    let chosen = |c: &&Route| only.is_empty() || only.contains(&c.name);
+    let cases: Vec<(usize, &Route)> = suite.case.iter().filter(chosen).enumerate().collect();
+    let names = Names::load(entry)?;
+    let cartridge = Cartridge::read(entry)?;
+    let jobs = match jobs {
+        Some(n) => n,
+        None => default_jobs(
+            build::available_mb()?,
+            thread::available_parallelism().map_or(1, usize::from),
+            1,
+        )?,
+    };
+    in_order(
+        jobs,
+        &cases,
+        |(i, route)| {
+            let start = entry.start(&route.start)?;
+            let dir = Path::new(OUT).join(&entry.name).join(&route.name);
+            fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let mut eyes = make(*i);
+            let mut pair = Pair {
+                names: &names,
+                dir,
+                rom: Runner::C(cartridge.boot(&cartridge.save(&start)?)),
+                lift: None,
+                replay: None,
+                report: Report::default(),
+                eyes: Some(&mut eyes),
+            };
+            let played = pair.run(&start, &suite, route, false);
+            played.map_err(|e| format!("{}: {e}", route.name))?;
+            Ok((route.name.as_str(), end(eyes)))
+        },
+        |(name, seen)| show(name, seen),
+    )
 }
 
 /// The score's line, and whether every case did what its file says.
@@ -1065,11 +1168,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     };
     let known = replay::Known::load(game)?;
     let replay = new.map(|new| build::replay(new, &entry)).transpose()?;
-    let rom = Box::leak(book::read(&entry.rom())?.into_boxed_slice());
-    let mut spins = Vec::new();
-    runtime::spins::listed(&runtime::sha1::sha1(rom), |e| spins.push(e));
-    spins.sort_unstable();
-    let spins = Box::leak(spins.into_boxed_slice());
+    let cartridge = Cartridge::read(&entry)?;
     let cases: Vec<&Route> = suite.case.iter().filter(chosen).collect();
     if cases.is_empty() {
         return Err(format!("no cases in {}", folder.display()).into());
@@ -1092,8 +1191,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         names,
         bin,
         replay,
-        rom,
-        spins,
+        cartridge,
         look,
     };
     let mut named = coverage

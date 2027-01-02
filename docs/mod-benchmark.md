@@ -147,6 +147,9 @@ target/release/gbaa-play compare-lift --game kirby-nightmare
 of cases, and plays them on `out/lift-GAME` (`gbaa lift ROM out/lift-GAME
 --name GAME`). `gbaa compare-lift`, and so the gate, plays Emerald's alone.
 
+`gbaa-play evidence GAME` plays the same cases on the ROM alone and writes
+down what each function does in them ([evidence.md](evidence.md)).
+
 The reference runs the original cartridge in play's interpreter with
 native timing and the ROM's spin list, as in the `--timing native --interp`
 pass of `route-check --native`. Frame 1 is the first VBlank from reset.
