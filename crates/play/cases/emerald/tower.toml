@@ -1,0 +1,171 @@
+# The Battle Tower's single battles at the open level: the talk at the desk,
+# the choice of three Pokémon, the save, the lift and the corridor, the first
+# battle, and the heal before the second.
+# Load the field map in the lobby, below the desk. The saved party is a Mudkip
+# and a Wurmple, and the Tower wants three: the third is the Wurmple's data
+# made a Zigzagoon. What a Pokémon is made of is stored encrypted, so the words
+# are as they are in memory, with their checksum. The scripts and the battle
+# are the game's own, but for the first move, Water Gun, and the 1 HP of each
+# opponent.
+# A menu of a script sets gSpecialVar_Result to 255 as it opens, and then to
+# the line chosen.
+start = "frontier"
+
+[[step]]
+keys = "wait:200"
+set = { "gPlayerPartyCount" = 3, "0x020245b4:u32" = 0x5e6f7081, "0x020245b8:u32" = 0xd4313039, "0x020245bc:u32" = 0xd4c1c3d4, "0x020245c0:u32" = 0xc9c9c1bb, "0x020245c4:u32" = 0x202ffc8, "0x020245c8:u32" = 0xbdc3c6bb, "0x020245cc:u32" = 0xffffbf, "0x020245d0:u32" = 0x787f, "0x020245d4:u32" = 0x8a5e40b8, "0x020245d8:u32" = 0x8a5e40b8, "0x020245dc:u32" = 0x8a5e40b8, "0x020245e0:u32" = 0xabe450b8, "0x020245e4:u32" = 0x94a9fd57, "0x020245e8:u32" = 0x8a5e40b8, "0x020245ec:u32" = 0x8a0f4099, "0x020245f0:u32" = 0x8a5e40b8, "0x020245f4:u32" = 0x8a5e689b, "0x020245f8:u32" = 0x8a5e4198, "0x020245fc:u32" = 0x8a5cba90, "0x02024600:u32" = 0x8a5e06b8, "0x02024608:u32" = 0x80ff3a, "0x0202460c:u32" = 0x470080, "0x02024610:u32" = 0x240030, "0x02024614:u32" = 0x300024, "gSaveBlock1Ptr->location.mapGroup" = 26, "gSaveBlock1Ptr->location.mapNum" = 5, "gSaveBlock1Ptr->pos.x" = 6, "gSaveBlock1Ptr->pos.y" = 8, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 5", "gSaveBlock2Ptr->frontier.challengeStatus == 0", "gSaveBlock2Ptr->frontier.lvlMode == 0", "gSaveBlock2Ptr->frontier.towerWinStreaks[0][1] == 0"]
+
+[[step]]
+keys = "up:60 wait:20"
+expect = ["gSaveBlock1Ptr->pos.x == 6", "gSaveBlock1Ptr->pos.y == 6"]
+
+[[step]]
+keys = "a wait:150"
+expect = ["sLockFieldControls == 1"]
+
+[[step]]
+keys = "b*200"
+until = "gSpecialVar_Result == 255"
+
+# CHALLENGE, then OPEN LEVEL: the party is over level 50.
+[[step]]
+keys = "wait:20"
+
+[[step]]
+keys = "a wait:20"
+expect = ["gSpecialVar_Result == 0"]
+
+[[step]]
+keys = "b*200"
+until = "gSpecialVar_Result == 255"
+
+[[step]]
+keys = "wait:20 down wait:10"
+
+[[step]]
+keys = "a wait:20"
+expect = ["gSpecialVar_Result == 1"]
+
+# ENTER for each of the three, then CONFIRM.
+[[step]]
+keys = "b*200"
+until = "gMain.callback2 == CB2_UpdatePartyMenu"
+
+[[step]]
+keys = "wait:60 a wait:30"
+
+[[step]]
+keys = "a wait:30"
+expect = ["gSelectedOrderFromParty[0] == 1", "gSelectedOrderFromParty[1] == 0"]
+
+[[step]]
+keys = "down wait:10 a wait:30 a wait:30"
+expect = ["gSelectedOrderFromParty[1] == 2", "gSelectedOrderFromParty[2] == 0"]
+
+[[step]]
+keys = "down wait:10 a wait:30 a wait:30"
+expect = ["gSelectedOrderFromParty[2] == 3"]
+
+[[step]]
+keys = "a wait:30"
+expect = ["gMain.callback2 == CB2_Overworld"]
+
+[[step]]
+keys = "b*200"
+until = "gSpecialVar_Result == 255"
+
+# YES to saving, and to each question of the save. Then the lift.
+[[step]]
+keys = "wait:20 a*100"
+until = "gSaveBlock1Ptr->location.mapNum == 6"
+max = 2000
+expect = ["gSaveBlock2Ptr->frontier.challengeStatus == 1", "gSaveBlock2Ptr->frontier.lvlMode == 1", "gSaveBlock2Ptr->frontier.selectedPartyMons[0] == 1", "gSaveBlock2Ptr->frontier.selectedPartyMons[1] == 2", "gSaveBlock2Ptr->frontier.selectedPartyMons[2] == 3", "gPlayerPartyCount == 3"]
+
+[[step]]
+keys = "wait:100"
+
+# The corridor.
+[[step]]
+until = "gSaveBlock1Ptr->location.mapNum == 7"
+max = 1200
+
+[[step]]
+keys = "wait:100"
+
+# The battle room, where the opponent comes in and speaks.
+[[step]]
+until = "gSaveBlock1Ptr->location.mapNum == 8"
+max = 1200
+
+[[step]]
+keys = "wait:400"
+expect = ["gMain.callback2 == CB2_Overworld", "gTrainerBattleOpponent_A == 67"]
+
+# 0x100 is a battle of the Battle Tower.
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+expect = ["gBattleTypeFlags & 0x100", "gEnemyParty[0].level == 60", "gEnemyParty[2].level == 60"]
+
+[[step]]
+keys = "wait:80"
+
+# Onix, which moves first.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[0].moves[0]" = 55, "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 95"]
+
+[[step]]
+keys = "b*150"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+
+[[step]]
+keys = "wait:80"
+
+# Sandshrew.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 27"]
+
+[[step]]
+keys = "b*150"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+
+[[step]]
+keys = "wait:80"
+
+# Delibird.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 225"]
+
+[[step]]
+keys = "b*150"
+until = "gBattleOutcome == 1"
+expect = ["gBattleMons[0].species == 283"]
+
+[[step]]
+keys = "b*200"
+until = "gMain.callback2 == CB2_Overworld"
+max = 1200
+
+# The win counts, the opponent leaves, and the attendant comes to heal the party.
+[[step]]
+keys = "wait:300"
+expect = ["gSaveBlock1Ptr->location.mapNum == 8", "gSaveBlock2Ptr->frontier.curChallengeBattleNum == 1", "gSaveBlock2Ptr->frontier.towerWinStreaks[0][1] == 1"]
+
+# "You will be facing opponent no. 2. Are you ready?"
+[[step]]
+keys = "b*200"
+until = "gSpecialVar_Result == 255"
+expect = ["gPlayerParty[0].hp == 134"]
+
+[[step]]
+keys = "wait:20"
