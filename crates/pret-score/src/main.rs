@@ -85,7 +85,7 @@ fn score(g: &pret_score::Game, data: &Path) -> Result<Score, String> {
 
 /// Each game lifted afresh into its `lift` folder, all at once, each
 /// one's output in `<lift>.log`.
-fn lift_all(games: &[&pret_score::Game], roms: &Path) -> Result<(), String> {
+fn lift_all(games: &[&pret_score::Game], roms: &Path, data: &Path) -> Result<(), String> {
     let mut running = Vec::new();
     for g in games {
         if g.rom.is_empty() {
@@ -100,6 +100,7 @@ fn lift_all(games: &[&pret_score::Game], roms: &Path) -> Result<(), String> {
         cmd.arg("crate").arg(roms.join(&g.rom)).arg("--out");
         cmd.arg(&g.lift);
         cmd.args(["--name", &format!("gbaa-native-{}", g.name)]);
+        cmd.arg("--names").arg(data.join("names"));
         for (flag, file) in pret_score::given(Path::new("."), &g.name) {
             cmd.arg(flag).arg(file);
         }
@@ -229,7 +230,7 @@ fn main() -> ExitCode {
             );
             return ExitCode::from(79);
         }
-        if lift && let Err(e) = lift_all(&games, &roms) {
+        if lift && let Err(e) = lift_all(&games, &roms, &data) {
             eprintln!("pret-score: --lift: {e}");
             return ExitCode::FAILURE;
         }

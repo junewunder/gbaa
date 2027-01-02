@@ -903,7 +903,7 @@ native-check:
     {{cap}} MemoryMax=8G target/release/route-check --native target/release/native-direct-sound target/recompiled/release/gbaa-direct-sound \
         units/direct-sound.toml --replaced crates/native-spike/check/direct-sound.replaced.toml
 
-# Lifts ROM to OUT (gbaa-lift's doc; FLAGS go to it), with its holes file (holes/<name>.toml or mods/<name>/holes.toml), builds it and records the first stop (`just first-stop`). Heavy.
+# Prints ROM as a program of its own in OUT (`gbaa-read crate`; default out/lift-<name>), with what mods/<name>/ says of the game (facts/) and has written by hand (hand.rs), builds it and records the first stop (`just first-stop`). --name NAME is for a file name with spaces. Heavy.
 [positional-arguments]
 lift rom out="" *flags:
     #!/usr/bin/env bash
@@ -912,38 +912,24 @@ lift rom out="" *flags:
     name=$(basename "$rom" .gba | tr '[:upper:]' '[:lower:]')
     out=${2-}
     shift 2 || shift $#
-    # --name NAME (for a file name with spaces) names the crate and the holes file.
-    prev=""
-    for a in "$@"; do [ "$prev" = --name ] && name=$a; prev=$a; done
+    case $# in
+        0) ;;
+        2) [ "$1" = --name ] && name=$2 || { echo "lift: no option but --name NAME" >&2; exit 2; } ;;
+        *) echo "lift: no option but --name NAME" >&2; exit 2 ;;
+    esac
     out=${out:-out/lift-$name}
-    holes=()
-    # A game's holes file is game-derived, so it lives in the private mods/<name>/.
-    if [ -f "holes/$name.toml" ]; then holes=(--holes "holes/$name.toml")
-    elif [ -f "mods/$name/holes.toml" ]; then holes=(--holes "mods/$name/holes.toml"); fi
-    # Its helpers declared by example (native/lift-helper-match); a game's are private too.
-    if [ -f "helpers/$name.toml" ]; then holes+=(--helpers "helpers/$name.toml")
-    elif [ -f "mods/$name/helpers.toml" ]; then holes+=(--helpers "mods/$name/helpers.toml"); fi
-    # Its own prototypes, over the names files' (native/lift-proto-overrides); a game's are private.
-    if [ -f "protos/$name.toml" ]; then holes+=(--protos "protos/$name.toml")
-    elif [ -f "mods/$name/protos.toml" ]; then holes+=(--protos "mods/$name/protos.toml"); fi
-    # A commercial game's bars (its lift-check table's, private too): mods/<name>/bars.toml.
-    bars=()
-    if [ -f "mods/$name/bars.toml" ] && [[ " $* " != *" --bars "* ]]; then bars=(--bars "mods/$name/bars.toml"); fi
-    # The functions in the new lifter's form (scripts/lift), if the game has a list.
-    forms=()
-    if [ -f "mods/$name/forms.txt" ] && [[ " $* " != *" --forms "* ]]; then forms=(--forms "mods/$name/forms.txt"); fi
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-lift --bin gbaa-first-stop
+    given=()
+    if [ -d "mods/$name/facts" ]; then given+=(--facts "mods/$name/facts"); fi
+    if [ -f "mods/$name/hand.rs" ]; then given+=(--hand "mods/$name/hand.rs"); fi
+    {{lock}} cargo build -q --release -p codegen --bin gbaa-first-stop
     {{lock}} cargo build -q --release -p lifter --bin gbaa-read
-    # A hard hole fails the lift, and the build too (a compile_error! names each).
-    lifted=0
-    {{cap}} MemoryMax=16G scripts/lift "$rom" "$out" "${holes[@]}" "${bars[@]}" "${forms[@]}" "$@" || lifted=$?
+    {{cap}} MemoryMax=16G target/release/gbaa-read crate "$rom" --out "$out" --name "gbaa-native-$name" --names {{quote(gbaa_data / "names")}} "${given[@]}"
     built=0
-    just build-recompiled "$out" guest-pc || built=$?
+    just build-recompiled "$out" || built=$?
     # Where the built program stops, or that it didn't build: into OUT's report.txt and metrics.toml.
     first=0
     if [ "$built" = 0 ]; then target/release/gbaa-first-stop "$out" || first=$?; else target/release/gbaa-first-stop "$out" --not-built || first=$?; fi
     [ "$built" = 0 ] || exit "$built"
-    [ "$lifted" = 0 ] || exit "$lifted"
     exit "$first"
 
 # Runs what the new lifter prints for ROM, built by the compiler, beside the trees it was printed from (gbaa-read text; crates/lifter/src/text.rs): a line a function in OUT, `0xADDRESS same N`, `differs: why` or `unseen: why`; fails if one differs. NAMES: only those. Heavy: Kirby 2 min, Emerald 6, 5 GB.
@@ -1106,7 +1092,7 @@ pret-score *args:
 # The readable group's CI step: lifts Emerald and Metroid afresh, then `just pret-score` (pret-score --lift); exits 79 when a ROM is missing. About 30 min.
 [positional-arguments]
 pret-score-ci *args:
-    {{lock}} cargo build -q --release -p pret-score -p codegen --bin pret-score --bin gbaa-lift
+    {{lock}} cargo build -q --release -p pret-score
     {{lock}} cargo build -q --release -p lifter --bin gbaa-read
     {{cap}} MemoryMax=6G target/release/pret-score --data {{quote(gbaa_data)}} --lift "$@"
 
@@ -1116,7 +1102,7 @@ pret-gate *args:
     {{lock}} cargo build -q --release -p pret-score --bin pret-gate
     target/release/pret-gate --data {{quote(gbaa_data)}} "$@"
 
-# A game's native route against a fresh lift, as units/NAME-native.toml's header runs it: `just lift` (its guest-pc build with GBAA_GEN_NEED_GB=NEED: Emerald's is 7, so 10 GB available), the play build at --timing native into out/NAME-play, then route-check --native. Exit 75: no ROM, or too little RAM to build (couldn't run here). Metroid about 6 min, Emerald 25-60. Heavy.
+# A game's native route against a fresh lift, as units/NAME-native.toml's header runs it: `just lift` (its build with GBAA_GEN_NEED_GB=NEED: Emerald's is 7, so 10 GB available), the play build at --timing native into out/NAME-play, then route-check --native. Exit 75: no ROM, or too little RAM to build (couldn't run here). Metroid about 6 min, Emerald 25-60. Heavy.
 native-route name need="4":
     #!/usr/bin/env bash
     set -eu
