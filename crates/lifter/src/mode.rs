@@ -169,7 +169,7 @@ fn goes(h: &Here) -> Result<(u32, bool), String> {
     };
     let x = h.bits(v);
     let to = match x.all(0x1f) {
-        _ if x.came & 0x1f == 0x1f => m,
+        _ if x.came & 0x1f == 0x1f => h.came,
         Some(to) => to,
         None if matches!(m, CAME | START) => return Ok((m, true)),
         None => return Err("goes into a CPU mode that isn't a constant".into()),

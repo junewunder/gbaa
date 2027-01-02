@@ -3499,7 +3499,37 @@ fn an_argument_put_on_the_stack_for_a_pointer_is_one() {
         let f = values(&g, k[1]);
         agrees(&g, &f);
         assert_eq!(by_pointer(&f).map(|c| c.1).collect::<Vec<_>>(), [5]);
+        let Said::Agrees(v) = said(&g, k[1]) else {
+            panic!("{:?}", said(&g, k[1]));
+        };
+        assert_eq!(v.blind, 1);
+        let line = Said::Agrees(v).line(&|_| String::new());
+        assert!(
+            line.contains("1 of its calls go through a pointer"),
+            "{line}"
+        );
     }
+}
+
+/// A handler that puts the status back that it came with is in its own mode
+/// again.
+#[test]
+fn a_status_put_back_is_of_the_mode_it_came_in() {
+    // mrs r0, spsr; mrs r3, cpsr; mov r2, #0x1f; msr cpsr_c, r2;
+    // msr cpsr_c, r3; msr spsr_fc, r0; bx lr
+    let arm = [
+        0xe14f_0000,
+        0xe10f_3000,
+        0xe3a0_201f,
+        0xe121_f002,
+        0xe121_f003,
+        0xe169_f000,
+        0xe12f_ff1e,
+    ];
+    let (g, k) = cartridge(&[main(), in_arm(&arm, &[])]);
+    let k = (k[1] & !1) + 4;
+    agrees(&g, &values(&g, k));
+    fine(&g, k);
 }
 
 /// The mode it came in is never a constant: who calls it from a handler is in
