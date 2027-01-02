@@ -1005,11 +1005,12 @@ fn twice<H: Host>(
         return Err(none(TIRED));
     }
     // As it does the same, it takes about as much; one that goes on and on
-    // is told.
+    // is told. Not where the tree was stopped in a loop: that was after so many
+    // steps, and the print is after as many rounds.
     let took = m.work - had;
     m.most = m.work.saturating_add(2 * took + 1000);
     let r = beside::<H>(c, m, &i, (p, &tree), f, ram);
-    let spent = m.spent();
+    let spent = m.spent() && (tree.1.is_none() || back(&tree));
     m.most = most;
     match (spent, r) {
         (true, r) => Err(Not::Wrong(match r {

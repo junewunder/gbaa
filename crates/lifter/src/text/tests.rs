@@ -386,6 +386,16 @@ fn a_print_that_goes_on_and_on_differs() {
         matches!(&on, Said::Differs(w) if w.contains("twice the work")),
         "{on:?}"
     );
+    // Nor may it stay in a loop where the tree comes back, whatever it takes.
+    let stays = said(|_, _| {
+        loop {
+            crate::text::tick();
+        }
+    });
+    assert!(
+        matches!(&stays, Said::Differs(w) if w.contains("Steps where the tree goes on")),
+        "{stays:?}"
+    );
     let wrong = said(|a, _| {
         tire();
         Ok(vec![a[0]])
@@ -394,4 +404,30 @@ fn a_print_that_goes_on_and_on_differs() {
         matches!(&wrong, Said::Differs(w) if w.contains("returns")),
         "{wrong:?}"
     );
+}
+
+/// Where the tree was stopped in a long loop, the print is stopped after more
+/// rounds of it: that it did more work says nothing.
+#[test]
+fn a_print_may_go_further_in_a_loop_that_was_cut() {
+    // push {r4, lr}; r4 = r0; bl g; movs r1, #0x40; lsls r1, #12;
+    // l: str r1, [r4]; subs r1, #1; bne l; pop {r4}; pop {r0}; bx r0; g: bx lr
+    let code = [
+        0xb510, 0x1c04, 0xf000, 0xf808, 0x2140, 0x0309, 0x6021, 0x3901, 0xd1fc, 0xbc10, 0xbc01,
+        0x4700, 0x4770,
+    ];
+    let g = game(&code, &[], "");
+    let w = whole_of(&g);
+    let (mut m, mut ram) = (crate::mem::Mem::new(g.rom), Box::new([0; RAM]));
+    let on: F<Bare> = |_, _| {
+        crate::text::hook((AT + 24) | 1, &[]);
+        // SAFETY: as in `Now::get`.
+        let m = unsafe { &mut *now().mem };
+        m.work = m.most;
+        loop {
+            crate::text::tick();
+        }
+    };
+    let said = one::<Bare>((&g, &w), AT | 1, on, 2, &mut m, &mut ram);
+    assert!(matches!(said, Said::Same(..)), "{said:?}");
 }
