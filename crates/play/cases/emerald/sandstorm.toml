@@ -1,0 +1,94 @@
+# Five turns of a sandstorm, to its end, against a paralysed Pokémon. The
+# sandstorm hurts Mudkip and not Geodude. The moves are set in battle RAM; the
+# moves themselves bring the sandstorm and the paralysis.
+# The waits before a move is chosen pick the random numbers it hits with.
+start = "rustboro"
+before = ["wild", "sturdy", "choose"]
+
+# Sandstorm. This step ends as the storm is counted down, and the next with
+# "The sandstorm rages."
+[[step]]
+keys = "a wait:20 a"
+set = { "gBattleMons[0].moves[0]" = 201, "gBattleMons[0].moves[1]" = 78, "gBattleMons[0].moves[2]" = 33, "gBattleMons[0].pp[0]" = 20, "gBattleMons[0].pp[1]" = 20, "gBattleMons[0].pp[2]" = 20, "gBattleMons[1].moves[0]" = 33, "gBattleMons[1].moves[1]" = 0, "gBattleMons[1].moves[2]" = 0, "gBattleMons[1].moves[3]" = 0, "gBattleMons[1].pp[0]" = 20 }
+until = "gWishFutureKnock.weatherDuration == 4"
+max = 2400
+expect = ["gBattleWeather == 8"]
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+keys = "b*90"
+until = "gBattleBufferA[0][0] == 18"
+max = 2400
+expect = ["gBattleWeather == 8", "gWishFutureKnock.weatherDuration == 4", "gBattleMons[0].hp <= 375", "gBattleMons[1].hp == 999"]
+
+[[step]]
+keys = "wait:80"
+
+# Stun Spore.
+[[step]]
+keys = "a wait:20 right wait:9 a"
+until = "gBattleMons[1].status1 == 64"
+max = 2400
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+keys = "b*90"
+until = "gBattleBufferA[0][0] == 18"
+max = 2400
+expect = ["gBattleWeather == 8", "gWishFutureKnock.weatherDuration == 3", "gBattleMons[1].status1 == 64", "gBattleMons[0].hp <= 350"]
+
+[[step]]
+keys = "wait:80"
+
+# Tackle. Geodude is fully paralysed and can't move.
+[[step]]
+keys = "a wait:20 left down wait:16 a"
+until = "gProtectStructs[1].prlzImmobility == 1"
+max = 2400
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+keys = "b*90"
+until = "gBattleBufferA[0][0] == 18"
+max = 2400
+expect = ["gBattleWeather == 8", "gWishFutureKnock.weatherDuration == 2", "gBattleMons[1].status1 == 64", "gBattleMons[0].hp <= 325", "gBattleMons[1].hp < 999"]
+
+[[step]]
+keys = "wait:80"
+
+# The same again.
+[[step]]
+keys = "a wait:20 a wait:60"
+
+[[step]]
+keys = "b*90"
+until = "gBattleBufferA[0][0] == 18"
+max = 2400
+expect = ["gBattleWeather == 8", "gWishFutureKnock.weatherDuration == 1", "gBattleMons[1].status1 == 64", "gBattleMons[0].hp <= 300"]
+
+[[step]]
+keys = "wait:80"
+
+# On the fifth turn the weather ends.
+[[step]]
+keys = "a wait:20 a"
+until = "gBattleWeather == 0"
+max = 3000
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+keys = "b*90"
+until = "gBattleBufferA[0][0] == 18"
+max = 2400
+expect = ["gBattleWeather == 0", "gBattleMons[1].status1 == 64"]
+
+[[step]]
+keys = "wait:80"
