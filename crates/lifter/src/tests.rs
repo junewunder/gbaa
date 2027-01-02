@@ -2302,3 +2302,94 @@ fn a_sum_is_compared_with_nothing() {
     // the flags are worked out.
     agrees(&code(0x6801, 0x6842), &[], "");
 }
+
+/// How `code` prints where a table of bytes is at 0x02000000, which is a flag
+/// too, and a step of a sum in a register's high half.
+fn beside_a_heap(code: &[u16], returns: &str) -> String {
+    let said = "by = \"person\" }\n";
+    let facts = format!(
+        "[global.0x02000000]\nname = {{ is = \"heap\", {said}type = {{ is = \"u8[0x1c000]\", {said}\
+         [function.0x080000d0]\nreturns = {{ is = \"{returns}\", {said}"
+    );
+    read(code, &[0x0200_0000, 0x0300_0010], &facts)
+}
+
+#[test]
+fn a_number_is_not_named_as_an_address() {
+    // ((r0 << 20) + 0x02000000 | (r0 << 28) + 0xa0000000) >> 16
+    let sum = [
+        0x0501, 0x2280, 0x0492, 0x1889, 0x0700, 0x22a0, 0x0612, 0x1880, 0x4308, 0x0c00, 0x4770,
+    ];
+    // ldr r0, [r0]; r0 & 0x02000000, as it is, and then compared with that
+    let flag = [0x6800, 0x2180, 0x0489, 0x4008, 0x4770];
+    let both = [
+        0x6800, 0x2180, 0x0489, 0x4008, 0x4288, 0xd001, 0x2000, 0x4770, 0x2001, 0x4770,
+    ];
+    // *r0 |= 0x02000000
+    let set = [0x6801, 0x2280, 0x0492, 0x4311, 0x6001, 0x4770];
+    for code in [&sum[..], &flag, &both, &set] {
+        let t = beside_a_heap(code, "u32");
+        assert!(!t.contains("heap"), "{t}");
+        assert!(t.contains("0x200"), "{t}");
+    }
+}
+
+#[test]
+fn an_address_keeps_its_name() {
+    // r1 = 0x02000000, then ..
+    let after = |rest: &[u16]| [&[0x2180, 0x0489][..], rest].concat();
+    let all = [
+        // r0 + r1 & !3, loaded from: movs r2, #3; bics r0, r2; ldr r0, [r0]
+        after(&[0x1840, 0x2203, 0x4390, 0x6800, 0x4770]),
+        // (r0 + r1) | 1, loaded from: movs r2, #1; orrs r0, r2; ldrb r0, [r0]
+        after(&[0x1840, 0x2201, 0x4310, 0x7800, 0x4770]),
+        // stored: str r1, [r0]
+        after(&[0x6001, 0x4770]),
+        // stored with more: adds r1, #8; str r1, [r0, #4]
+        after(&[0x3108, 0x6041, 0x4770]),
+        // the low half stored: strh r1, [r0]
+        after(&[0x8001, 0x4770]),
+        // given back: adds r0, r1, #0
+        after(&[0x1c08, 0x4770]),
+        // compared: cmp r0, r1; bne; 1, 0
+        after(&[0x4288, 0xd101, 0x2001, 0x4770, 0x2000, 0x4770]),
+        // passed: push {lr}; adds r0, r1, #0; bl 1f; pop {r1}; bx r1;
+        // 1: ldrb r0, [r0]; bx lr
+        [
+            0xb500, 0x2180, 0x0489, 0x1c08, 0xf000, 0xf802, 0xbc02, 0x4708, 0x7800, 0x4770,
+        ]
+        .to_vec(),
+    ];
+    for code in all {
+        for returns in ["u8 *", "u32"] {
+            let t = beside_a_heap(&code, returns);
+            assert!(t.contains("heap"), "{t}");
+        }
+    }
+}
+
+/// A word that is passed may be an address, whatever C calls it, and a
+/// function's is one; less than a word is none.
+#[test]
+fn what_is_passed_as_a_word_keeps_its_name() {
+    // push {lr}; ldr r0, =what; bl 1f; pop {r1}; bx r1; nop; nop; 1: adds r0, #1;
+    // bx lr
+    let code = [
+        0xb500, 0x4804, 0xf000, 0xf804, 0xbc02, 0x4708, 0x46c0, 0x46c0, 0x1c40, 0x4770,
+    ];
+    let print = |what: u32, is: &str| {
+        let facts = format!(
+            "[global.0x02000000]\nname = {{ is = \"heap\", by = \"person\" }}\n\
+             type = {{ is = \"u8[0x1c000]\", by = \"person\" }}\n\
+             [function.0x080000e0]\nparam.0.type = {{ is = \"{is}\", by = \"person\" }}\n"
+        );
+        let t = game(&code, &[what], &facts);
+        text(&t, &lift(&t, AT | 1).unwrap()).text
+    };
+    assert!(print(0x0200_0000, "u32").contains("heap"));
+    assert!(print(0x0200_0000, "u8 *").contains("heap"));
+    assert!(!print(0x0200_0000, "u16").contains("heap"));
+    for is in ["void (*)(void)", "u32", "u16"] {
+        assert!(print(AT | 1, is).contains("func!("));
+    }
+}

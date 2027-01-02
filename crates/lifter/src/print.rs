@@ -692,7 +692,7 @@ impl<'a> Printer<'a> {
                 if self.bare.get() && !matches!(x.t, T::Bool | T::Ptr(_)) {
                     s += &self.t(&x.t);
                 }
-                if x.t.bits() == 32 {
+                if x.t.bits() == 32 && !self.p.numbers.contains(c) {
                     self.remark_at(*c, &format!("{c:#x}"));
                 }
                 let p = if s.starts_with('-') { 11 } else { 12 };
