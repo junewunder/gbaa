@@ -222,7 +222,12 @@ fn interrupt(m: &mut Machine) {
     (m.spsr, m.cpsr) = (cpsr, IN_IRQ);
     m.bios_latch = bus::BIOS_LATCH_IN_IRQ;
     let mut g = m.game(stacks[1].wrapping_sub(IRQ_PUSHES));
-    let mut r = Regs::new(handler, &[(R0, 0x0400_0000)]);
+    // The flags are those of whatever was interrupted, which the BIOS leaves
+    // alone. Nobody knows them here, and a handler has to do with any.
+    let flags = [Reg::FlagN, Reg::FlagZ, Reg::FlagC, Reg::FlagV];
+    let mut all = flags.map(|f| (f, 0)).to_vec();
+    all.push((R0, 0x0400_0000));
+    let mut r = Regs::new(handler, &all);
     // A handler doesn't wait, so nothing tells it to stop.
     let _ = guest::enter(handler, &mut r, &mut g);
     if let Some(to) = m.reset {
@@ -313,11 +318,34 @@ mod tests {
     }
 
     pub fn machine() -> Box<Machine> {
+        machine_of(&[])
+    }
+
+    fn machine_of(all: &[Entry]) -> Box<Machine> {
         let host = hw::PlatformHost(runtime::platform::Headless);
         Machine::new(
             native_host::AnyHost(Box::new(host)),
-            calls::Calls::new(&[], &[]),
+            calls::Calls::new(&[all], &[]),
         )
+    }
+
+    /// An interrupt's handler has flags, whatever they are, and no other
+    /// register that C doesn't pass.
+    #[test]
+    fn a_handler_has_flags() {
+        const HANDLER: u32 = 0x0800_0100;
+        let mut m = machine_of(&[(HANDLER, |r, g| {
+            for at in [Reg::FlagN, Reg::FlagZ, Reg::FlagC, Reg::FlagV] {
+                assert!(r.takes(at) < 2);
+            }
+            assert_eq!((r.takes(R0), r.get(Reg::R4)), (0x0400_0000, None));
+            st32(theirs(g), 0x0300_0000, 1);
+            r.gives(&[]);
+            Ok(())
+        })]);
+        st32(&mut m, IRQ_HANDLER, HANDLER);
+        interrupt(&mut m);
+        assert_eq!(ld32(&mut m, 0x0300_0000), 1);
     }
 
     /// A start in assembly may read any register: it has what the CPU has.
