@@ -166,9 +166,10 @@ impl Runner {
         let compare = log.is_some();
         // The limit is wall time, the interpreter's turns included, and
         // cases that share the cores are slower: leave them room, so that
-        // it only ever ends a hang.
+        // it only ever ends a hang. Emerald's `league`, the longest case,
+        // took 9 minutes 17 at a load of 20 on 16 threads.
         let (cap, seconds) = if compare {
-            (COMPARE_MB, "300")
+            (COMPARE_MB, "1800")
         } else {
             (3 * 1024, "90")
         };
