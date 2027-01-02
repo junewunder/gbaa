@@ -1,7 +1,38 @@
 //! The lookups behind the session tools that the transcripts showed
-//! sessions doing by hand, each in many sessions: grep over a game's print, `grep
-//! -n` then `sed -n` ranges to find a Rust item, a program's section of
+//! sessions doing by hand, each in many sessions: grep over a game's print,
+//! `grep -n` then `sed -n` ranges to find a Rust item, a program's section of
 //! lift-check.toml, and a name in a names map.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// Keeps beside `bin` when the build that made it was asked for.
+pub fn asked_for(bin: &Path, at: SystemTime) -> std::io::Result<()> {
+    fs::File::create(bin.with_extension("asked"))?.set_modified(at)
+}
+
+/// Whether the program `bin` is there, and `others` and every source that
+/// cargo lists beside it (`bin.d`: `PROGRAM: SOURCE SOURCE…`) are older than
+/// its build was asked for ([`asked_for`]). Its own time won't do: it is the
+/// build's end, and a source may have changed while it ran.
+pub fn unchanged_since_asked(bin: &Path, others: &[PathBuf]) -> bool {
+    let time = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
+    let asked = time(&bin.with_extension("asked")).filter(|_| bin.is_file());
+    let (Some(asked), Ok(list)) = (asked, fs::read_to_string(bin.with_extension("d"))) else {
+        return false;
+    };
+    let Some((_, sources)) = list.trim_end().split_once(": ") else {
+        return false;
+    };
+    // A space in a path is written `\\ `.
+    let sources = sources.replace("\\ ", "\0");
+    let sources = sources
+        .split(' ')
+        .map(|s| PathBuf::from(s.replace('\0', " ")));
+    let older = |path: &Path| time(path).is_some_and(|at| at < asked);
+    others.iter().all(|path| older(path)) && sources.into_iter().all(|path| older(&path))
+}
 
 /// The functions of what `gbaa-read print` gives, each with its name: a line
 /// that is an address and nothing else (`// 0x08000160`) starts one. What
@@ -364,6 +395,37 @@ mod tests {
 
     fn one(text: &str) -> Vec<(String, String)> {
         vec![(String::from("a.rs"), text.to_owned())]
+    }
+
+    #[test]
+    fn a_program_is_built_again_when_a_source_is_newer_or_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let [bin, source, manifest] = ["tool", "a b.rs", "Cargo.toml"].map(|f| dir.path().join(f));
+        let listed = source.to_str().unwrap().replace(' ', "\\ ");
+        let list = format!("{}: {listed}\n", bin.display());
+        fs::write(dir.path().join("tool.d"), list).unwrap();
+        let write = |path: &Path, second: u64| {
+            let file = fs::File::create(path).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(second);
+            file.set_modified(at).unwrap();
+        };
+        let fresh = || unchanged_since_asked(&bin, std::slice::from_ref(&manifest));
+        write(&source, 1);
+        write(&manifest, 1);
+        assert!(!fresh(), "no program");
+        write(&bin, 9);
+        assert!(!fresh(), "nobody asked");
+        let second = std::time::Duration::from_secs(2);
+        asked_for(&bin, std::time::UNIX_EPOCH + second).unwrap();
+        assert!(fresh());
+        write(&source, 3);
+        assert!(!fresh(), "a source changed while it was built");
+        write(&source, 1);
+        write(&manifest, 3);
+        assert!(!fresh(), "a newer manifest");
+        write(&manifest, 1);
+        fs::remove_file(&source).unwrap();
+        assert!(!fresh(), "a source that is gone");
     }
 
     #[test]

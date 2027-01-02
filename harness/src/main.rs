@@ -684,9 +684,17 @@ fn show_lifted_function(checkout: &Checkout<'_>, arguments: &Value) -> Result<St
     Ok(format!("# The lift\n\n{lifted}\n# pret's C\n\n{c}"))
 }
 
-/// This checkout's `bin` of `package`, built.
+/// This checkout's `bin` of `package`, built. If nothing it is made of has
+/// changed since the last build here was asked for, it is taken as it is: a build that finds nothing to do waits for
+/// a slot all the same (`scripts/build-lock`), behind the lanes' builds.
 fn built(checkout: &Checkout<'_>, package: &str, bin: &str) -> Result<PathBuf, String> {
     let repo = Repo::at(checkout.root);
+    let at = repo.bin(bin);
+    let manifests = ["Cargo.toml", "Cargo.lock"].map(|file| checkout.root.join(file));
+    if lookup::unchanged_since_asked(&at, &manifests) {
+        return Ok(at);
+    }
+    let asked = std::time::SystemTime::now();
     // The MCP server's stdin and stdout are its protocol: the build gets
     // neither, and its errors come back to the session.
     let built = repo
@@ -701,7 +709,8 @@ fn built(checkout: &Checkout<'_>, package: &str, bin: &str) -> Result<PathBuf, S
             String::from_utf8_lossy(&built.stderr).trim()
         ));
     }
-    Ok(repo.bin(bin))
+    lookup::asked_for(&at, asked).map_err(|error| format!("{}: {error}", at.display()))?;
+    Ok(at)
 }
 
 /// Emerald's functions of these names, or all, as the lifter prints them.
