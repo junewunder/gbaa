@@ -11,7 +11,7 @@ pub const FILE: &str = "crates/lift-check/programs.toml";
 pub struct Program {
     pub rom: String,
     pub route: String,
-    pub plant: Option<u32>,
+    pub plant: u32,
 }
 
 #[derive(Deserialize)]
@@ -29,23 +29,25 @@ pub fn programs(text: &str) -> Result<BTreeMap<String, Program>, String> {
 const THUMB_NOP: u16 = 0x46C0;
 const ARM_NOP: u32 = 0xE1A0_0000;
 
-/// Takes the store at `at` out of a ROM.
+/// Takes the store at `at` out of a ROM: a Thumb one's address is odd.
 pub fn without_store(rom: &mut [u8], at: u32) -> Result<(), String> {
     let no_store = || format!("no store at {at:#010x}");
-    let from = at.checked_sub(0x0800_0000).ok_or_else(no_store)? as usize;
+    let from = (at & !1).checked_sub(0x0800_0000).ok_or_else(no_store)? as usize;
     let code = rom.get_mut(from..).ok_or_else(no_store)?;
-    let (thumb, _) = code.split_first_chunk_mut::<2>().ok_or_else(no_store)?;
-    if thumb_store(u16::from_le_bytes(*thumb)) {
-        *thumb = THUMB_NOP.to_le_bytes();
-        return Ok(());
-    }
-    match code.split_first_chunk_mut::<4>() {
-        Some((arm, _)) if at.is_multiple_of(4) && arm_store(u32::from_le_bytes(*arm)) => {
-            *arm = ARM_NOP.to_le_bytes();
-            Ok(())
+    if at & 1 != 0 {
+        let op = code.first_chunk_mut::<2>().ok_or_else(no_store)?;
+        if thumb_store(u16::from_le_bytes(*op)) {
+            *op = THUMB_NOP.to_le_bytes();
+            return Ok(());
         }
-        _ => Err(no_store()),
+    } else if at.is_multiple_of(4) {
+        let op = code.first_chunk_mut::<4>().ok_or_else(no_store)?;
+        if arm_store(u32::from_le_bytes(*op)) {
+            *op = ARM_NOP.to_le_bytes();
+            return Ok(());
+        }
     }
+    Err(no_store())
 }
 
 fn thumb_store(op: u16) -> bool {
@@ -76,15 +78,16 @@ mod tests {
             let stem = Path::new(&p.rom).file_stem().unwrap().to_string_lossy();
             assert_eq!(stem, *name);
         }
-        assert!(all.values().any(|p| p.plant.is_some()));
         assert!(programs("[program.a]\nrom = \"a.gba\"\nroute = \"r\"\nbars = {}\n").is_err());
     }
 
     #[test]
     fn a_store_goes_and_nothing_else_does() {
-        // strh r0, [r1]; ldrh r0, [r1]; strh r2, [r0]: ARM; ldr r2, [r0]: ARM.
+        // strh r0, [r1]; ldrh r0, [r1]; then ARM: strh r2, [r0];
+        // str r9, [r4, #4], whose lower half is a Thumb store too; ldr r2, [r0].
         let code = [
-            0x08, 0x80, 0x08, 0x88, 0xB0, 0x20, 0xC0, 0xE1, 0, 0x20, 0x90, 0xE5,
+            0x08, 0x80, 0x08, 0x88, 0xB0, 0x20, 0xC0, 0xE1, 0x04, 0x90, 0x84, 0xE5, 0, 0x20, 0x90,
+            0xE5,
         ];
         let without = |at| {
             let mut rom = code;
@@ -92,11 +95,19 @@ mod tests {
         };
         let mut want = code;
         want[..2].copy_from_slice(&[0xC0, 0x46]);
-        assert_eq!(without(0x0800_0000).unwrap(), want);
-        let mut want = code;
-        want[4..8].copy_from_slice(&[0, 0, 0xA0, 0xE1]);
-        assert_eq!(without(0x0800_0004).unwrap(), want);
-        for no_store in [0x0800_0002, 0x0800_0008, 0x0800_000C, 0x0300_0000] {
+        assert_eq!(without(0x0800_0001).unwrap(), want);
+        for at in [4, 8] {
+            let mut want = code;
+            want[at..at + 4].copy_from_slice(&[0, 0, 0xA0, 0xE1]);
+            assert_eq!(without(0x0800_0000 + at as u32).unwrap(), want);
+        }
+        for no_store in [
+            0x0800_0000,
+            0x0800_0003,
+            0x0800_000C,
+            0x0800_0010,
+            0x0300_0000,
+        ] {
             assert!(without(no_store).is_err(), "{no_store:#x}");
         }
     }

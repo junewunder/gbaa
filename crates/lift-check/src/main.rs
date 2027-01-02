@@ -135,11 +135,10 @@ impl Check<'_> {
         };
         // The fault is only worth making where there's a pass to doubt.
         route(None)?;
-        let Some(at) = p.plant else { return Ok(()) };
         let other = format!("{name}-planted");
         let say = |e: std::io::Error| format!("{}: {e}", rom.display());
         let mut bytes = std::fs::read(&rom).map_err(say)?;
-        programs::without_store(&mut bytes, at)?;
+        programs::without_store(&mut bytes, p.plant)?;
         let rom = PathBuf::from(format!("{LOGS}/{other}.gba"));
         std::fs::write(&rom, bytes).map_err(|e| format!("{}: {e}", rom.display()))?;
         self.lifted(name, &other, &rom)?;
