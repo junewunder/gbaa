@@ -18,7 +18,7 @@ fn build() -> Result<(), String> {
         Vec::new()
     };
     let dir = built.join("crate");
-    cuts::copy(lift, &dir, edits, &|main| Ok(main.into()))?;
+    cuts::copy(lift, &dir, edits, &|_, src| Ok(src))?;
     for file in ["Cargo.toml", "Cargo.lock"] {
         let text = fs::read(lift.join(file)).map_err(|e| format!("lift/{file}: {e}"))?;
         cuts::put(&dir.join(file), &text)?;

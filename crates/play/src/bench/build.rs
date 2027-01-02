@@ -2,7 +2,9 @@
 //! diff against the built tree, or a lift cut.
 use super::replay::Bins;
 use crate::book::{GameEntry, data};
+use codegen::names::SourceMap;
 use play::cuts::{self, put};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -159,8 +161,66 @@ pub fn stock(base: &Path, game: &GameEntry) -> Result<PathBuf, Failed> {
     }
     let kind = format!("compare-{}", game.name);
     let dir = Path::new(OUT).join(&kind);
-    copy_crate(base, &dir, &kind, Vec::new())?;
+    copy_crate(base, &dir, &kind, Vec::new(), &as_is)?;
     compile(&dir, &kind, &[])
+}
+
+/// The crate at `base`, and every function counts when it starts, for the
+/// host to send (`GBAA_COUNT`). With the program, each count's function, by
+/// its key: those whose address the name or `map` gives.
+pub fn counting(
+    base: &Path,
+    game: &GameEntry,
+    map: &SourceMap,
+) -> Result<(PathBuf, Vec<u32>), Failed> {
+    if crate::book::read(&base.join("rom.gba"))? != crate::book::read(&game.rom())? {
+        return Err("the lift is of another ROM".into());
+    }
+    let named = map.functions.iter().map(|(key, f)| (f.name.as_str(), *key));
+    let named: HashMap<&str, u32> = named.collect();
+    let mut keys = Vec::new();
+    for file in fs::read_dir(base.join("src")).map_err(|e| e.to_string())? {
+        let path = file.map_err(|e| e.to_string())?.path();
+        let src = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        keys.extend(src.lines().filter_map(|line| function(line, &named)));
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    let kind = format!("count-{}", game.name);
+    let dir = Path::new(OUT).join(&kind);
+    let each = |src: String| counted(&src, &named, &keys);
+    copy_crate(base, &dir, &kind, Vec::new(), &each)?;
+    Ok((compile(&dir, &kind, &[])?, keys))
+}
+
+/// The key of the function whose own code starts after this line. It may be
+/// in any of its forms: the others are a line each, and hand on to it.
+fn function(line: &str, named: &HashMap<&str, u32>) -> Option<u32> {
+    let (name, rest) = line.strip_prefix("pub fn ")?.split_once('(')?;
+    if !rest.starts_with("g: &mut Game") || !line.trim_end().ends_with(" {") {
+        return None;
+    }
+    match name.strip_prefix("f_").or(name.strip_prefix("x_")) {
+        Some(key) if key.len() == 8 => u32::from_str_radix(key, 16).ok(),
+        _ => named.get(name).copied(),
+    }
+}
+
+/// A module whose functions count, each at its key's place in `keys`.
+fn counted(src: &str, named: &HashMap<&str, u32>, keys: &[u32]) -> String {
+    let mut out = String::with_capacity(src.len() + src.len() / 16);
+    for line in src.split_inclusive('\n') {
+        let place = function(line, named).and_then(|key| keys.binary_search(&key).ok());
+        out += line;
+        if let Some(i) = place {
+            out += &format!("    crate::bench_host::ran({i});\n");
+        }
+    }
+    out
+}
+
+fn as_is(src: String) -> String {
+    src
 }
 
 /// A crate with the new lifter's functions (`scripts/lift`), and the same with junk in the
@@ -172,7 +232,7 @@ pub fn replay(new: &Path, game: &GameEntry) -> Result<Bins, Failed> {
     let one = |kind: &str, features: &[&str]| {
         let kind = format!("{kind}-{}", game.name);
         let dir = Path::new(OUT).join(&kind);
-        copy_crate(new, &dir, &kind, Vec::new())?;
+        copy_crate(new, &dir, &kind, Vec::new(), &as_is)?;
         compile(&dir, &kind, features)
     };
     Ok(Bins {
@@ -218,11 +278,20 @@ fn compile(dir: &Path, name: &str, features: &[&str]) -> Result<PathBuf, Failed>
 // complete stock crate. Reuse it only for exact copies of that print,
 // performing the same whole-function substitution as --replace.
 fn from_stock(base: &Path, dir: &Path, attempt: &Path) -> Result<(), String> {
-    copy_crate(base, dir, "bench", cuts::read(base, attempt)?)
+    copy_crate(base, dir, "bench", cuts::read(base, attempt)?, &as_is)
 }
 
-fn copy_crate(base: &Path, dir: &Path, kind: &str, edits: cuts::Edits) -> Result<(), String> {
-    cuts::copy(base, dir, edits, &hosted)?;
+fn copy_crate(
+    base: &Path,
+    dir: &Path,
+    kind: &str,
+    edits: cuts::Edits,
+    each: &dyn Fn(String) -> String,
+) -> Result<(), String> {
+    cuts::copy(base, dir, edits, &|file, src| match file {
+        "main.rs" => hosted(&src),
+        _ => Ok(each(src)),
+    })?;
     put(&dir.join("src/bench_host.rs"), HOST.as_bytes())?;
     let src = fs::read_to_string(base.join("Cargo.toml")).map_err(|e| e.to_string())?;
     let cargo = src.replace(crate_name(&src)?, &format!("gbaa-native-{kind}"));
@@ -241,6 +310,23 @@ pub fn crate_name(cargo: &str) -> Result<&str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_function_counts_once_and_not_what_hands_on_to_it() {
+        let src = "pub fn f_08000101(g: &mut Game) -> u32 { x_08000101(g, Regs::new()) }\n\
+            pub fn x_08000101(g: &mut Game, s: Regs) -> u32 {\n    return 1;\n}\n\
+            pub fn x_08000201(g: &mut Game, s: Regs) -> u32 { Two(g) }\n\
+            pub fn Two(g: &mut Game) -> u32 {\n    return 2;\n}\n\
+            pub fn Three(g: &mut Game) {\n}\n\
+            pub fn rom_at(o: usize) -> u32 {\n}\n";
+        let named = HashMap::from([("Two", 0x0800_0201), ("rom_at", 0x0800_0301)]);
+        let keys: Vec<u32> = src.lines().filter_map(|l| function(l, &named)).collect();
+        assert_eq!(keys, [0x0800_0101, 0x0800_0201]);
+        let out = counted(src, &named, &keys);
+        assert!(out.contains("{\n    crate::bench_host::ran(0);\n    return 1;"));
+        assert!(out.contains("{\n    crate::bench_host::ran(1);\n    return 2;"));
+        assert_eq!(out.matches("bench_host").count(), 2);
+    }
 
     #[test]
     fn a_copy_made_again_touches_only_what_changed() {
@@ -274,7 +360,7 @@ mod tests {
         ];
         let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
         let copy = || {
-            copy_crate(&base, &dir, "compare", Vec::new()).unwrap();
+            copy_crate(&base, &dir, "compare", Vec::new(), &as_is).unwrap();
             let mut fresh = Vec::new();
             for name in files {
                 let file = fs::File::options()

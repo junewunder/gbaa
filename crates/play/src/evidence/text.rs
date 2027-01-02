@@ -71,6 +71,39 @@ fn list(all: impl IntoIterator<Item = String>) -> String {
     }
 }
 
+/// The lists of a file's functions that are too long for it, whole.
+struct Rest {
+    /// The file they go in, beside the functions'.
+    file: String,
+    text: String,
+    /// The last function that has one.
+    last: Option<u32>,
+}
+
+impl Rest {
+    fn new(file: String) -> Rest {
+        Rest {
+            file,
+            text: String::new(),
+            last: None,
+        }
+    }
+
+    /// As [`list`], with a link to all of them if that leaves some out.
+    fn list(&mut self, at: u32, what: &str, all: impl IntoIterator<Item = String>) -> String {
+        let all: Vec<String> = all.into_iter().collect();
+        let short = list(all.iter().cloned());
+        if all.len() <= LISTED {
+            return short;
+        }
+        if self.last.replace(at) != Some(at) {
+            let _ = writeln!(self.text, "\n## {at:#010x}");
+        }
+        let _ = writeln!(self.text, "\n{what}:\n\n- {}", all.join("\n- "));
+        format!("{short} ([all]({}#{at:#010x}))", self.file)
+    }
+}
+
 fn counted(n: usize, one: &str) -> String {
     match n {
         1 => format!("1 {one}"),
@@ -171,6 +204,40 @@ impl Text<'_> {
         out
     }
 
+    /// Who counted the calls, for the README.
+    fn counts(&self) -> String {
+        let cases = self.record.cases.iter().zip(&self.record.counted);
+        let (mut frames, mut stops) = (0, Vec::new());
+        for (case, counted) in cases {
+            let Some(counted) = counted else {
+                return "The interpreter counted all calls: there was no lift to count on.".into();
+            };
+            frames += counted.frames;
+            if let Some((n, why)) = &counted.stop {
+                stops.push(format!("{case} at frame {n}: {why}"));
+            }
+        }
+        let ran = self.record.seen.values().filter(|s| !s.scenes.is_empty());
+        let (mut all, mut lifted, mut differ, mut apart) = (0, 0, 0, 0);
+        for seen in ran {
+            all += 1;
+            lifted += usize::from(seen.lift > 0);
+            differ += usize::from(seen.differs > 0);
+            apart += seen.differs;
+        }
+        let stops = match stops.is_empty() {
+            true => String::new(),
+            false => format!(" It stopped counting in {}.", stops.join("; ")),
+        };
+        format!(
+            "The lift counted the calls of {lifted} of the {all} functions that ran, in {frames} of \
+             {} frames, and the interpreter the rest.{stops} The two differ for {}, in {} added up.",
+            self.record.frames,
+            counted(differ, "function"),
+            counted(apart as usize, "frame")
+        )
+    }
+
     pub fn write(&self) -> Result<String, String> {
         let firsts = self.firsts();
         let all: Vec<u16> = (0..self.program.starts.len() as u16).collect();
@@ -180,7 +247,13 @@ impl Text<'_> {
             let file = format!("functions/{i:03}-{:08x}.md", self.program.address(from));
             let ran = group.iter().filter(|f| self.record.ran(**f).is_some());
             let ran = ran.count();
-            self.save(&file, &self.group(group, &firsts)?)?;
+            let mut rest = Rest::new(format!("{i:03}-{:08x}-all.md", self.program.address(from)));
+            self.save(&file, &self.group(group, &firsts, &mut rest)?)?;
+            if !rest.text.is_empty() {
+                let title = "# The long lists of these functions, whole\n";
+                let text = format!("{title}\nFor [their file](../{file}).\n{}", rest.text);
+                self.save(&format!("functions/{}", rest.file), &text)?;
+            }
             let _ = writeln!(
                 index,
                 "| [{:#010x} to {:#010x}]({file}) | {ran} of {} | {} |",
@@ -219,20 +292,28 @@ impl Text<'_> {
             "{TITLE}\n\n\
              Made by `gbaa-play evidence`; docs/evidence.md in gbaa says how to read it. Don't edit.\n\n\
              {said}.\n\n\
+             {}\n\n\
              Cases: {}.\n\n\
-             - `functions/`: every function, 40 neighbours a file, listed below\n\
+             - `functions/`: every function, 40 neighbours a file, listed below; \
+             beside a file, `-all.md` has its lists of over {LISTED}, whole\n\
              - `scenes.md`: each scene, with pictures\n\
              - `objects.md`: each kind of object: who makes it, where, its sheet\n\
              - `sets.md`: kinds' graphics as the ROM has them, seen in a case or not\n\
              - `sprites.md`, `backgrounds.md`: the sheets, where each part is in the ROM and what loads it\n\n\
              | Functions | Ran | First functions of object kinds |\n|---|---|---|\n{index}",
+            self.counts(),
             self.record.cases.join(", "),
         );
         self.save(README, &readme)?;
         Ok(format!("{said}: {}", self.out.display()))
     }
 
-    fn group(&self, group: &[u16], firsts: &BTreeMap<u16, Vec<u16>>) -> Result<String, String> {
+    fn group(
+        &self,
+        group: &[u16],
+        firsts: &BTreeMap<u16, Vec<u16>>,
+        rest: &mut Rest,
+    ) -> Result<String, String> {
         let mut out = format!(
             "# Functions {:#010x} to {:#010x}\n",
             self.program.address(group[0]),
@@ -241,8 +322,8 @@ impl Text<'_> {
         let mut never = String::new();
         for &f in group {
             match self.record.ran(f) {
-                Some(seen) => out.push_str(&self.one(f, seen, firsts)?),
-                None => never.push_str(&self.never(f, firsts)),
+                Some(seen) => out.push_str(&self.one(f, seen, firsts, rest)?),
+                None => never.push_str(&self.never(f, firsts, rest)),
             }
         }
         if !never.is_empty() {
@@ -265,7 +346,14 @@ impl Text<'_> {
         Some(format!("the first function of object kind {kinds}"))
     }
 
-    fn one(&self, f: u16, seen: &Seen, firsts: &BTreeMap<u16, Vec<u16>>) -> Result<String, String> {
+    fn one(
+        &self,
+        f: u16,
+        seen: &Seen,
+        firsts: &BTreeMap<u16, Vec<u16>>,
+        rest: &mut Rest,
+    ) -> Result<String, String> {
+        let at = self.program.address(f);
         let mut out = format!("\n## {}\n\n", self.function(f));
         if let Some(first) = self.first_of(f, firsts) {
             let _ = writeln!(out, "- is {first}");
@@ -280,6 +368,16 @@ impl Text<'_> {
             self.record.frames,
             calls as f64 / f64::from(frames.max(1))
         );
+        let by = match seen.lift {
+            0 => "the interpreter",
+            n if n < calls => "the lift, and the interpreter for the rest",
+            _ => "the lift",
+        };
+        let differs = match seen.differs {
+            0 => String::new(),
+            n => format!("; the two differ in {}", counted(n as usize, "frame")),
+        };
+        let _ = writeln!(out, "- calls counted by: {by}{differs}");
         // A scene's frames in all cases, most first.
         let mut scenes: BTreeMap<u32, (u64, BTreeSet<u16>)> = BTreeMap::new();
         for ((case, scene), runs) in &seen.scenes {
@@ -292,7 +390,7 @@ impl Text<'_> {
             let of: u32 = self.record.scene_frames[&scene].values().sum();
             format!("{} in {n} of {of} frames", self.scene(scene))
         });
-        let _ = writeln!(out, "- scenes: {}", list(shown));
+        let _ = writeln!(out, "- scenes: {}", rest.list(at, "Scenes", shown));
         let cases: BTreeSet<u16> = scenes
             .values()
             .flat_map(|(_, cases)| cases.clone())
@@ -303,19 +401,27 @@ impl Text<'_> {
             let names = cases
                 .iter()
                 .map(|c| self.record.cases[usize::from(*c)].clone());
-            let _ = writeln!(out, "- cases: {}", list(names));
+            let _ = writeln!(out, "- cases: {}", rest.list(at, "Cases", names));
         }
         if seen.kinds.keys().any(Option::is_some) {
             let kinds = most(&seen.kinds).into_iter().map(|(kind, n)| match kind {
                 Some(kind) => format!("kind {kind} ({n})"),
                 None => format!("none ({n})"),
             });
-            let _ = writeln!(out, "- objects it ran for, and calls: {}", list(kinds));
+            let _ = writeln!(
+                out,
+                "- objects it ran for, and calls: {}",
+                rest.list(at, "Objects it ran for, and calls", kinds)
+            );
         }
         if !seen.callers.is_empty() {
             let callers = most(&seen.callers).into_iter();
             let callers = callers.map(|(f, n)| format!("{} ({n})", self.function(f)));
-            let _ = writeln!(out, "- callers seen: {}", list(callers));
+            let _ = writeln!(
+                out,
+                "- callers seen: {}",
+                rest.list(at, "Callers seen", callers)
+            );
         }
         for (what, parts) in [
             ("touches", seen.own),
@@ -338,7 +444,11 @@ impl Text<'_> {
                 n => format!("loads, {} down", counted(n as usize, "call")),
             };
             let loads = near.iter().map(|(g, _)| self.graphics(g));
-            let _ = writeln!(out, "- {how}: {}", list(loads));
+            let _ = writeln!(
+                out,
+                "- {how}: {}",
+                rest.list(at, "Graphics it loads", loads)
+            );
         }
         out.push_str(&self.picture(f)?);
         Ok(out)
@@ -406,8 +516,8 @@ impl Text<'_> {
         ))
     }
 
-    fn never(&self, f: u16, firsts: &BTreeMap<u16, Vec<u16>>) -> String {
-        let mut said = Vec::new();
+    fn never(&self, f: u16, firsts: &BTreeMap<u16, Vec<u16>>, rest: &mut Rest) -> String {
+        let (own, mut said) = (self.program.address(f), Vec::new());
         if let Some(first) = self.first_of(f, firsts) {
             said.push(first);
         } else if let Some((first, kinds)) = firsts.range(..f).next_back() {
@@ -428,13 +538,17 @@ impl Text<'_> {
                 };
                 format!("{}{ran}", self.function(*c))
             });
-            let callers = list(callers);
+            let callers = rest.list(own, "Called by", callers);
             if !callers.is_empty() {
                 said.push(format!("called by {callers}"));
             }
         }
         if let Some(pointers) = self.program.pointers.get(&f) {
-            let pointers = list(pointers.iter().map(|at| format!("{at:#010x}")));
+            let pointers = rest.list(
+                own,
+                "Its address is at",
+                pointers.iter().map(|at| format!("{at:#010x}")),
+            );
             said.push(format!("its address is at {pointers}"));
         }
         // Past its callers, for where in the game to look.
@@ -442,14 +556,18 @@ impl Text<'_> {
         if !firsts.contains_key(&f)
             && let Some((steps, found)) = self.program.nearest(f, known)
         {
-            let found = list(found.into_iter().map(|f| {
-                let what = match (self.first_of(f, firsts), self.record.ran(f)) {
-                    (Some(first), None) => format!("{first}, which never ran"),
-                    (Some(first), Some(_)) => format!("{first}, which ran"),
-                    (None, _) => "which ran".into(),
-                };
-                format!("{} ({what})", self.function(f))
-            }));
+            let found = rest.list(
+                own,
+                "Reached from",
+                found.into_iter().map(|f| {
+                    let what = match (self.first_of(f, firsts), self.record.ran(f)) {
+                        (Some(first), None) => format!("{first}, which never ran"),
+                        (Some(first), Some(_)) => format!("{first}, which ran"),
+                        (None, _) => "which ran".into(),
+                    };
+                    format!("{} ({what})", self.function(f))
+                }),
+            );
             let steps = counted(steps, "step");
             said.push(format!("reached in {steps} from {found}"));
         }
@@ -745,6 +863,22 @@ mod tests {
         assert_eq!(all(0), "");
         assert_eq!(all(6), "0, 1, 2, 3, 4, 5");
         assert_eq!(all(8), "0, 1, 2, 3, 4, 5 and 2 more");
+    }
+
+    #[test]
+    fn a_list_cut_short_links_to_all_of_it() {
+        let mut rest = Rest::new("x-all.md".into());
+        let all = |n: usize| (0..n).map(|i| i.to_string());
+        assert_eq!(rest.list(1, "Few", all(6)), "0, 1, 2, 3, 4, 5");
+        assert_eq!(rest.text, "");
+        let short = rest.list(0x0800_0100, "Scenes", all(8));
+        assert_eq!(
+            short,
+            "0, 1, 2, 3, 4, 5 and 2 more ([all](x-all.md#0x08000100))"
+        );
+        rest.list(0x0800_0100, "Callers", all(7));
+        assert_eq!(rest.text.matches("## 0x08000100").count(), 1);
+        assert!(rest.text.contains("Scenes:\n\n- 0\n- 1\n") && rest.text.contains("- 7\n"));
     }
 
     #[test]

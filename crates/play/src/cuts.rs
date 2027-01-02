@@ -89,13 +89,14 @@ pub fn read(base: &Path, attempt: &Path) -> Result<Edits, String> {
     Ok(edits)
 }
 
-/// Copy the crate at `base` to `dir` with the edits in place, and `main`
-/// applied to its main.rs. Cargo.toml is the caller's to write.
+/// Copy the crate at `base` to `dir` with the edits in place, and `each`
+/// applied to every source, which it gets by file name. Cargo.toml is the
+/// caller's to write.
 pub fn copy(
     base: &Path,
     dir: &Path,
     mut edits: Edits,
-    main: &dyn Fn(&str) -> Result<String, String>,
+    each: &dyn Fn(&str, String) -> Result<String, String>,
 ) -> Result<(), String> {
     at(dir, fs::create_dir_all(dir.join("src")))?;
     for file in ["rom.gba", "build.rs", "pcs.txt"] {
@@ -112,9 +113,7 @@ pub fn copy(
             src = src.replacen(body, text, 1);
             false
         });
-        if file.file_name() == "main.rs" {
-            src = main(&src)?;
-        }
+        src = each(&file.file_name().to_string_lossy(), src)?;
         put(&dir.join("src").join(file.file_name()), src.as_bytes())?;
     }
     if !edits.is_empty() {
@@ -151,7 +150,7 @@ mod tests {
         }
         // A second cut must not lose the edit.
         cut(&base, &dir, &names("One")).unwrap();
-        copy(&base, &out, read(&base, &dir).unwrap(), &|m| Ok(m.into())).unwrap();
+        copy(&base, &out, read(&base, &dir).unwrap(), &|_, src| Ok(src)).unwrap();
         let built = fs::read_to_string(out.join("src/a.rs")).unwrap();
         assert!(built.contains("    return 1 + 1;\n"), "{built}");
         assert!(built.contains("    return 1 + One(g, r13);\n"), "{built}");
@@ -161,7 +160,7 @@ mod tests {
             module.replace("return 1", "return 2"),
         )
         .unwrap();
-        assert!(copy(&base, &out, read(&base, &dir).unwrap(), &|m| Ok(m.into())).is_err());
+        assert!(copy(&base, &out, read(&base, &dir).unwrap(), &|_, src| Ok(src)).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }

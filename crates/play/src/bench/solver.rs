@@ -134,7 +134,7 @@ pub fn folder(side: Side, dir: &Path, lift: &Path, io: &Path) -> Result<(), Fail
             let cut = "#!/bin/sh\ncd /work && exec /opt/solver/gbaa-mod cut \"$@\"\n";
             script(&dir.join("cut"), cut)?;
             let to = dir.join("lift");
-            cuts::copy(lift, &to, Vec::new(), &|main| Ok(main.into()))?;
+            cuts::copy(lift, &to, Vec::new(), &|_, src| Ok(src))?;
             let manifest = lift.join("Cargo.toml");
             let manifest = lift_manifest(&at(&manifest, fs::read_to_string(&manifest))?)?;
             put(&to.join("Cargo.toml"), manifest.as_bytes())?;

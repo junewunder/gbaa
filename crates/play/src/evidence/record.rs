@@ -3,6 +3,7 @@
 use super::look::{Look, Looks, Owner, Picture, Shot, Tile};
 use super::shadow::Src;
 use super::watch::{Graphics, Loaded, Made, Recorder, Seen};
+use crate::bench::compare::Counted;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -33,6 +34,8 @@ impl Case {
 #[derive(Default)]
 pub struct Record {
     pub cases: Vec<String>,
+    /// How far the lift counted in each.
+    pub counted: Vec<Option<Counted>>,
     pub frames: u32,
     /// Functions by their place in address order.
     pub seen: BTreeMap<u16, Seen>,
@@ -49,9 +52,10 @@ pub struct Record {
 impl Record {
     /// Join the next case, in their order, so the first to show a thing is
     /// kept.
-    pub fn add(&mut self, name: &str, case: Case) {
+    pub fn add(&mut self, name: &str, case: Case, counted: Option<Counted>) {
         let number = self.cases.len() as u16;
         self.cases.push(name.to_string());
+        self.counted.push(counted);
         self.frames += case.frames;
         for (f, seen) in case.seen {
             match self.seen.entry(f) {
@@ -140,6 +144,8 @@ impl Seen {
         for (f, n) in other.callers {
             *self.callers.entry(f).or_default() += n;
         }
+        self.lift += other.lift;
+        self.differs += other.differs;
         self.own |= other.own;
         self.noted |= other.noted;
         self.through |= other.through;

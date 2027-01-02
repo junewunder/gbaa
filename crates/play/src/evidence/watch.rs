@@ -155,6 +155,10 @@ pub struct Seen {
     /// Calls by the kind of object that ran, [`None`] for no object.
     pub kinds: BTreeMap<Option<u16>, u64>,
     pub callers: BTreeMap<u16, u64>,
+    /// The calls of `scenes` that the lift counted, and the frames in which
+    /// it and the interpreter did not count the same.
+    pub lift: u64,
+    pub differs: u32,
     /// What its own code touches, what it has others do by a note in RAM,
     /// and what the functions it calls touch.
     pub own: Parts,
@@ -191,6 +195,8 @@ pub struct Recorder<'a> {
     pub seen: HashMap<u16, Seen>,
     pub graphics: BTreeMap<Graphics, Loaded>,
     pub made: BTreeMap<u16, Made>,
+    /// The calls of each function in this frame, as the interpreter counts.
+    calls: HashMap<u16, u32>,
     /// The objects each function ran for, this frame and the one before.
     pub ran: [HashMap<u16, Vec<Option<Object>>>; 2],
     pub shadow: Shadow,
@@ -251,6 +257,7 @@ impl<'a> Recorder<'a> {
             seen: HashMap::new(),
             graphics: BTreeMap::new(),
             made: BTreeMap::new(),
+            calls: HashMap::new(),
             ran: Default::default(),
             shadow: Shadow::new(),
             nodes: vec![root],
@@ -283,8 +290,38 @@ impl<'a> Recorder<'a> {
         self.now.scene = scene;
         self.ran.swap(0, 1);
         self.ran[0].clear();
+        self.calls.clear();
         game.run_frame_debug(self);
         self.end_loop();
+    }
+
+    /// The lift counted this frame too, and its counts take the place of the
+    /// interpreter's. `of` has the function of each place, and the lift may
+    /// do without one that the ROM runs: that keeps its count.
+    pub fn counted(&mut self, of: &[u16], counts: &[(u32, u32)]) {
+        let mut lift: HashMap<u16, u32> = HashMap::new();
+        for (place, n) in counts {
+            *lift.entry(of[*place as usize]).or_default() += n;
+        }
+        lift.remove(&NONE);
+        let scene = (self.now.case, self.now.scene);
+        for (&f, &n) in &lift {
+            let here = self.calls.get(&f).copied().unwrap_or(0);
+            let seen = self.seen.entry(f).or_default();
+            if seen.scenes.is_empty() {
+                seen.first = self.now;
+            }
+            let runs = seen.scenes.entry(scene).or_default();
+            runs.calls = runs.calls + u64::from(n) - u64::from(here);
+            runs.frames += u32::from(here == 0);
+            seen.lift += u64::from(n);
+            seen.differs += u32::from(here != n);
+        }
+        for &f in of {
+            if self.calls.contains_key(&f) && !lift.contains_key(&f) {
+                self.seen.entry(f).or_default().differs += 1;
+            }
+        }
     }
 
     /// The functions of a context, the innermost first.
@@ -376,6 +413,7 @@ impl<'a> Recorder<'a> {
             .entry((self.now.case, self.now.scene))
             .or_default();
         runs.calls += 1;
+        *self.calls.entry(f).or_default() += 1;
         runs.frames += u32::from(ran.is_empty());
         *seen.kinds.entry(object.map(|o| o.kind)).or_default() += 1;
         if let Some(caller) = caller {
@@ -588,17 +626,24 @@ impl<'a> Recorder<'a> {
     /// Store to a DMA register; a channel switched on copies at once here,
     /// whatever it waits for.
     fn dma(&mut self, a: Access) {
-        let first = (a.addr as usize & 0xffff) - 0xb0;
-        for i in 0..(a.width as usize).div_ceil(2) {
-            let Some(register) = self.dma.get_mut(first / 2 + i) else {
+        let (first, mut on) = ((a.addr as usize & 0xffff) - 0xb0, Vec::new());
+        // A word goes to the even address below.
+        let first = first & !(a.width as usize - 1);
+        for i in 0..a.width as usize {
+            let (place, shift) = ((first + i) / 2, 8 * ((first + i) % 2));
+            let Some(register) = self.dma.get_mut(place) else {
                 return;
             };
-            let value = (a.new >> (16 * i)) as u16;
-            let was = std::mem::replace(register, value);
-            let place = first / 2 + i;
-            if place % 6 != 5 || value >> 15 == 0 || was >> 15 == 1 {
-                continue;
+            let [old, new] = [a.old, a.new].map(|v| (v >> (8 * i)) as u8);
+            *register = *register & !(0xff << shift) | u16::from(new) << shift;
+            // Against what is there: the console switches a channel off
+            // itself when it has copied.
+            if place % 6 == 5 && shift == 8 && new >> 7 == 1 && old >> 7 == 0 {
+                on.push(place);
             }
+        }
+        for place in on {
+            let value = self.dma[place];
             let of = &self.dma[place - 5..];
             let word = |i: usize| u32::from(of[i]) | u32::from(of[i + 1]) << 16;
             let (src, dst) = (word(0), word(2));
@@ -815,6 +860,9 @@ mod tests {
         // Data for the tests to copy, and the address of some RAM.
         rom[0x300..0x304].copy_from_slice(&0x0200_0000u32.to_le_bytes());
         rom[0x304..0x308].copy_from_slice(&0x0600_0000u32.to_le_bytes());
+        for (i, word) in WORDS.iter().enumerate() {
+            rom[0x308 + 4 * i..][..4].copy_from_slice(&word.to_le_bytes());
+        }
         for i in 0..64 {
             rom[0x340 + i] = i as u8 + 1;
         }
@@ -826,6 +874,93 @@ mod tests {
         game.cpu.cpsr |= 1 << 5;
         let recorder = Recorder::new(Box::leak(Box::new(program)), objects, 0);
         (recorder, game)
+    }
+
+    /// At 0x308: DMA 3, what to copy, 16 halfwords at once, and a map.
+    const WORDS: [u32; 4] = [0x0400_00d4, ROM + 0x340, 0x8000_0010, 0x0600_0800];
+
+    /// `ldr` of register `r` at halfword `at` from the word at `from`.
+    fn ldr(at: u32, r: u16, from: u32) -> u16 {
+        let pc = (2 * at + 4) & !3;
+        0x4800 | r << 8 | ((from - pc) / 4) as u16
+    }
+
+    #[test]
+    fn the_lifts_count_replaces_the_interpreters() {
+        // 0 calls 1, and 1 calls 2.
+        let [a, b] = bl(0x81, 0x90);
+        let [c, d] = bl(0x91, 0xa0);
+        let code: [&[u16]; 4] = [
+            &[PUSH_LR, a, b, STAY],
+            &[PUSH_LR, c, d, POP_PC],
+            &[BX_LR],
+            &[],
+        ];
+        let (mut r, _) = play(code, None);
+        // The lift has all but 0, and a place that is no function.
+        r.counted(&[1, 2, 3, NONE], &[(0, 1), (2, 4), (3, 9)]);
+        let of = |f: u16| {
+            let seen = &r.seen[&f];
+            let Runs { frames, calls } = seen.scenes[&(0, 7)];
+            (frames, calls, seen.lift, seen.differs)
+        };
+        assert_eq!(of(0).2, 0);
+        assert_eq!(of(1), (1, 1, 1, 0));
+        assert_eq!(of(2), (1, 1, 0, 1), "the lift does without it");
+        assert_eq!(of(3), (1, 4, 4, 1), "only the lift saw it");
+        assert!(!r.seen.contains_key(&NONE));
+    }
+
+    #[test]
+    fn a_channel_that_ended_by_itself_can_copy_again() {
+        // 0 has DMA 3 copy to VRAM; 1 then has it copy other data there.
+        let start = |at: u32, more: u16| {
+            [
+                ldr(at, 1, 0x308),
+                ldr(at + 1, 0, 0x30c),
+                0x3000 | more, // adds r0, #more
+                0x6008,        // str r0, [r1]
+                ldr(at + 4, 0, 0x304),
+                0x6048, // str r0, [r1, #4]
+                ldr(at + 6, 0, 0x310),
+                0x6088, // str r0, [r1, #8]
+            ]
+        };
+        let mut main = vec![PUSH_LR];
+        main.extend(start(0x81, 0));
+        main.extend(bl(0x89, 0x90));
+        main.push(STAY);
+        let mut other = start(0x90, 32).to_vec();
+        other.push(BX_LR);
+        let (r, game) = play([&main, &other, &[], &[]], None);
+        assert_eq!(game.bus.video.vram[0], 33);
+        assert_eq!(r.shadow.src(0x0600_0000).rom, ROM + 0x360);
+        assert_eq!(r.chain(r.shadow.by(0x0600_0000)), [1, 0]);
+        assert_eq!(r.graphics.len(), 2);
+    }
+
+    #[test]
+    fn one_map_entry_shown_for_one_frame_gets_its_writer_a_picture() {
+        // 1 puts tile 1, which was there, at the map's third place.
+        let [a, b] = bl(0x81, 0x90);
+        let code: [&[u16]; 4] = [
+            &[PUSH_LR, a, b, STAY],
+            &[ldr(0x90, 1, 0x314), 0x2001, 0x8088, BX_LR],
+            &[],
+            &[],
+        ];
+        let (mut r, mut game) = ready(code, None);
+        game.bus.write16(0x0600_0020, 1);
+        game.bus.write16(0x0400_0000, 1 << 8);
+        game.bus.write16(0x0400_0008, 1 << 8);
+        let mut looks = crate::evidence::look::Looks::default();
+        r.frame(&mut game, 7);
+        looks.frame(&r, &mut game);
+        assert!(r.graphics.is_empty());
+        let picture = &looks.pictures[&1];
+        assert_eq!(picture.when.frame, 1);
+        assert_eq!(picture.boxes, [crate::evidence::look::Rect(16, 0, 24, 8)]);
+        assert!(!looks.pictures.contains_key(&2));
     }
 
     /// `bl` from halfword `at` to halfword `to`.

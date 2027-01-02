@@ -5,7 +5,7 @@
 use super::program::NONE;
 use super::sets::Image;
 use super::shadow::Src;
-use super::watch::{Graphics, Object, Recorder, To, When};
+use super::watch::{Object, Recorder, When};
 use crate::game::Game;
 use runtime::platform::{Frame, HEIGHT, WIDTH};
 use runtime::video::Video;
@@ -18,7 +18,7 @@ const PATIENCE: u32 = 600;
 const LOOKS: usize = 120;
 /// A scene's frame that gets a picture though the scene may end before others.
 const SOON: u32 = 8;
-/// How often the backgrounds are looked at, in frames.
+/// How often the tiles for the backgrounds' sheets are looked at, in frames.
 const BACKGROUNDS: u32 = 4;
 /// Transparent, in a [`Look`].
 pub const CLEAR: u16 = 0x8000;
@@ -121,11 +121,10 @@ pub struct Looks {
     pub tiles: BTreeMap<Src, Tile>,
     pub scenes: BTreeMap<u32, Vec<Shot>>,
     pub scene_frames: BTreeMap<u32, u32>,
-    /// Functions that had graphics loaded for a background, told so far.
-    loaders: HashSet<u16>,
-    told: usize,
-    /// Frames since each function's first, with no good picture.
-    waited: HashMap<u16, u32>,
+    /// The recorder's contexts whose functions all need no picture any more.
+    settled: HashSet<u32>,
+    /// The frames in which each function had something to show, and the last.
+    shown: HashMap<u16, (u32, u32)>,
 }
 
 /// A sprite on the screen.
@@ -268,7 +267,7 @@ impl Looks {
             let Some(boxes) = of.get(&marks) else {
                 continue;
             };
-            if self.wants(f) {
+            if self.wants(f, r.now.frame) {
                 let all = boxes.iter().copied().reduce(Rect::with).expect("one");
                 let quality = match (fading, all.whole()) {
                     (true, _) => 1,
@@ -278,18 +277,22 @@ impl Looks {
                 self.offer(f, r.now, marks, boxes, &picture, quality);
             }
         }
-        if r.now.frame.is_multiple_of(BACKGROUNDS) {
-            self.backgrounds(r, v, &picture, fading);
-        }
+        self.backgrounds(r, v, &picture, fading);
     }
 
-    fn wants(&mut self, f: u16) -> bool {
-        if f == NONE || self.pictures.get(&f).is_some_and(|p| p.quality == 3) {
-            return false;
-        }
-        let waited = self.waited.entry(f).or_default();
-        *waited += 1;
-        *waited < PATIENCE || !self.pictures.contains_key(&f)
+    /// Whether `f` can have no better picture any more.
+    fn done(&self, f: u16) -> bool {
+        let waited = self.shown.get(&f).is_some_and(|(n, _)| *n >= PATIENCE);
+        let has = self.pictures.get(&f);
+        f == NONE || has.is_some_and(|p| waited || p.quality == 3)
+    }
+
+    /// Whether to offer `f`, which has something to show, a picture.
+    fn wants(&mut self, f: u16, now: u32) -> bool {
+        let (frames, last) = self.shown.entry(f).or_default();
+        *frames += u32::from(*last != now);
+        *last = now;
+        !self.done(f)
     }
 
     fn offer(
@@ -377,20 +380,11 @@ impl Looks {
         }
     }
 
-    /// Keep the tiles the backgrounds show, and give their loaders pictures.
+    /// Give who placed or loaded what the backgrounds show pictures, by every
+    /// write of a map or a tile, and now and then keep the tiles.
     fn backgrounds(&mut self, r: &Recorder, v: &Video, image: &Arc<Frame>, fading: bool) {
-        if r.graphics.len() != self.told {
-            self.told = r.graphics.len();
-            let to = |g: &Graphics| matches!(g.to, To::Background);
-            let loads = r.seen.iter();
-            self.loaders.extend(
-                loads
-                    .filter(|(_, s)| s.graphics.keys().any(to))
-                    .map(|(f, _)| *f),
-            );
-        }
-        let waiting: Vec<u16> = self.loaders.iter().copied().collect();
-        let waiting: HashSet<u16> = waiting.into_iter().filter(|f| self.wants(*f)).collect();
+        let (now, keep) = (r.now.frame, r.now.frame.is_multiple_of(BACKGROUNDS));
+        // Of each context, the functions that could do with a picture.
         let mut chains: HashMap<u32, Vec<u16>> = HashMap::new();
         let mut boxes: HashMap<u16, BTreeSet<Rect>> = HashMap::new();
         let mode = v.dispcnt.mode();
@@ -419,23 +413,38 @@ impl Looks {
                     continue;
                 }
                 let bank = if deep { 0 } else { 16 * (entry >> 12) };
-                self.tile(r, v, tile, deep, bank);
-                if waiting.is_empty() {
-                    continue;
-                }
-                if (0..64).all(|i| dot(&v.vram, tile, deep, i % 8, i / 8) == 0) {
-                    continue;
+                if keep {
+                    self.tile(r, v, tile, deep, bank);
                 }
                 let (x, y) = (
                     (8 * column) as i32 - (left % 8) as i32,
                     (8 * row) as i32 - (top % 8) as i32,
                 );
                 let cell = Rect(x, y, x + 8, y + 8);
-                for addr in [at, tile] {
-                    let by = r.shadow.by(0x0600_0000 + addr as u32);
-                    let chain = chains.entry(by).or_insert_with(|| {
-                        let chain = r.chain(by).into_iter();
-                        chain.filter(|f| waiting.contains(f)).collect()
+                if !cell.shown() {
+                    continue;
+                }
+                let size = if deep { 64 } else { 32 };
+                let halves = std::iter::once(at).chain((tile..tile + size).step_by(2));
+                let mut last = None;
+                let mut by: Vec<u32> = Vec::new();
+                for at in halves.filter(|at| *at < OBJ_VRAM) {
+                    let who = r.shadow.by(0x0600_0000 + at as u32);
+                    if last.replace(who) != Some(who) && !self.settled.contains(&who) {
+                        by.push(who);
+                    }
+                }
+                if by.is_empty() || (0..64).all(|i| dot(&v.vram, tile, deep, i % 8, i / 8) == 0) {
+                    continue;
+                }
+                for who in by {
+                    let chain = chains.entry(who).or_insert_with(|| {
+                        let mut chain = r.chain(who);
+                        chain.retain(|f| !self.done(*f));
+                        if chain.is_empty() {
+                            self.settled.insert(who);
+                        }
+                        chain
                     });
                     for f in chain {
                         boxes.entry(*f).or_default().insert(cell);
@@ -444,6 +453,9 @@ impl Looks {
             }
         }
         for (f, cells) in boxes {
+            if !self.wants(f, now) {
+                continue;
+            }
             let cells: Vec<Rect> = cells.into_iter().collect();
             let quality = if fading { 1 } else { 3 };
             self.offer(f, r.now, Marks::Background(f), &cells, image, quality);

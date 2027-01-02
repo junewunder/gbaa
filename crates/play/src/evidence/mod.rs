@@ -3,7 +3,8 @@
 //! each runs, for what, and a picture. docs/evidence.md says how to read it.
 //!
 //! The cases play on the ROM in the interpreter, as in `compare-lift`: it
-//! shows each store and who made it, and needs no lift.
+//! shows each store and who made it. Beside it a build of the lift counts the
+//! calls, if there is a lift, for as long as it goes on as the ROM does.
 
 mod draw;
 mod hardware;
@@ -82,6 +83,8 @@ struct Watcher<'a> {
     looks: Looks,
     map: &'a SourceMap,
     scene: &'a [Part],
+    /// The functions that the lift counts, by their places.
+    lifted: &'a [u16],
 }
 
 impl Eyes for Watcher<'_> {
@@ -93,6 +96,10 @@ impl Eyes for Watcher<'_> {
         });
         self.recorder.frame(game, scene);
         self.looks.frame(&self.recorder, game);
+    }
+
+    fn counts(&mut self, counts: &[(u32, u32)]) {
+        self.recorder.counted(self.lifted, counts);
     }
 }
 
@@ -114,17 +121,18 @@ fn sets(program: &Program, tables: &[sets::Table]) -> Result<BTreeMap<u16, sets:
     Ok(all)
 }
 
-const USAGE: &str = "usage: gbaa-play evidence GAME [--out DIR] [--jobs N] [CASE...]";
+const USAGE: &str = "usage: gbaa-play evidence GAME [--out DIR] [--lift DIR] [--jobs N] [CASE...]";
 
 /// Play the cases, write the folder, and say in a line what it holds.
 pub fn run(args: &[String]) -> Result<String, String> {
     let mut args = args.iter();
     let game = args.next().ok_or(USAGE)?;
     let mut out = Path::new("out/evidence").join(game);
-    let (mut jobs, mut only) = (None, Vec::new());
+    let (mut lift, mut jobs, mut only) = (None, None, Vec::new());
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--out" => out = PathBuf::from(args.next().ok_or("--out needs a folder")?),
+            "--lift" => lift = Some(PathBuf::from(args.next().ok_or("--lift needs a folder")?)),
             "--jobs" => {
                 let n = args.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
                 jobs = Some(n.ok_or("--jobs needs a number above 0")?);
@@ -166,19 +174,34 @@ pub fn run(args: &[String]) -> Result<String, String> {
         kinds: o.kinds,
         slots: o.slots,
     });
+    // One named has to be there.
+    let usual = Path::new("out").join(format!("lift-{game}"));
+    let lift = lift.or(usual.is_dir().then_some(usual));
+    let lift = lift.map(|base| compare::counting(&base, &entry));
+    let lift = lift.transpose()?;
+    let (bin, keys) = lift.unzip();
+    let keys = keys.unwrap_or_default().into_iter();
+    let lifted: Vec<u16> = keys
+        .map(|key| match program.at(key & !1) {
+            f if f != program::NONE && program.starts_at(f, key & !1) => f,
+            _ => program::NONE,
+        })
+        .collect();
     let mut record = Record::default();
     compare::watch(
         &entry,
         &only,
         jobs,
+        bin.as_deref(),
         |case| Watcher {
             recorder: Recorder::new(&program, objects, case as u16),
             looks: Looks::default(),
             map: &map,
             scene: &settings.scene,
+            lifted: &lifted,
         },
         |watcher| Case::new(watcher.recorder, watcher.looks),
-        |name, case| record.add(name, case),
+        |name, case, counted| record.add(name, case, counted),
     )?;
     text::Text {
         program: &program,

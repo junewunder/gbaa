@@ -476,7 +476,7 @@ impl Series {
         let (base, new) = (self.dir.join("base"), self.dir.join("new"));
         if self.settings.sides.contains(&Side::Lift) && !base.exists() {
             clear(&new)?;
-            cuts::copy(lift, &new, Vec::new(), &|main| Ok(main.into()))?;
+            cuts::copy(lift, &new, Vec::new(), &|_, src| Ok(src))?;
             cuts::put(
                 &new.join("Cargo.toml"),
                 &crate::book::read(&lift.join("Cargo.toml"))?,

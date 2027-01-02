@@ -410,6 +410,23 @@ struct Peak {
 }
 
 impl Report {
+    /// While the lift's pictures were the ROM's.
+    fn counted(&self) -> Counted {
+        let differs = self
+            .picture
+            .first
+            .map(|n| (n, "its picture differs".into()));
+        let stop = self.stop.as_ref().map(|stop| {
+            let function = stop.function.as_deref().unwrap_or("no known function");
+            (stop.frame, format!("it stopped in {function}"))
+        });
+        let stop = differs.or(stop);
+        Counted {
+            frames: stop.as_ref().map_or(self.frame, |(n, _)| n - 1),
+            stop,
+        }
+    }
+
     fn say(&mut self, line: &str) {
         self.text.push_str(line);
         self.text.push('\n');
@@ -617,6 +634,10 @@ struct Pair<'a> {
 /// Plays a frame of the ROM and watches it.
 pub trait Eyes {
     fn frame(&mut self, game: &mut game::Game);
+    /// How often each function started in that frame on the lift, by its
+    /// place among the keys: after [`Eyes::frame`], while a build that
+    /// counts shows what the ROM does.
+    fn counts(&mut self, _: &[(u32, u32)]) {}
 }
 
 /// The functions the ROM runs, for coverage.
@@ -674,6 +695,11 @@ impl Pair<'_> {
             self.report
                 .compare(&self.dir, lift.picture(), self.rom.picture())?;
             self.report.compare_sound(&sound, &rom_sound);
+            if self.report.picture.first.is_none()
+                && let (Some(eyes), Some(counts)) = (&mut self.eyes, lift.counts())
+            {
+                eyes.counts(counts);
+            }
             if let Some(replay) = &mut self.replay {
                 replay.frame(n, keys, [(lift, &sound), (&self.rom, &rom_sound)]);
             }
@@ -1040,16 +1066,30 @@ fn unmatched(today: usize, wrong: Option<&(usize, String)>) -> usize {
     wrong.map_or(today, |w| today.min(w.0))
 }
 
-/// Play the cases named (all of them if none is) on the ROM alone, each
-/// with a watcher that `make` gives its place among them. `end` takes what
-/// it saw, on the same thread, and `show` gets that in the cases' order.
+/// How far a lift that counted got in a case.
+pub struct Counted {
+    pub frames: usize,
+    /// Why it counted no more, and in which frame.
+    pub stop: Option<(usize, String)>,
+}
+
+/// The program of a lift whose functions count, and their keys.
+pub fn counting(base: &Path, entry: &GameEntry) -> Result<(PathBuf, Vec<u32>), String> {
+    Ok(build::counting(base, entry, &Names::load(entry)?.map)?)
+}
+
+/// Play the cases named (all of them if none is) on the ROM, each with a
+/// watcher that `make` gives its place among them, and beside it on `lift`,
+/// a build that counts, if there is one. `end` takes what it saw, on the same
+/// thread, and `show` gets that in the cases' order.
 pub fn watch<W: Eyes, R: Send>(
     entry: &GameEntry,
     only: &[String],
     jobs: Option<usize>,
+    lift: Option<&Path>,
     make: impl Fn(usize) -> W + Sync,
     end: impl Fn(W) -> R + Sync,
-    mut show: impl FnMut(&str, R),
+    mut show: impl FnMut(&str, R, Option<Counted>),
 ) -> Result<(), String> {
     let folder = Path::new(CASES).join(&entry.name);
     let suite = Suite::load(&folder, entry)?;
@@ -1076,23 +1116,38 @@ pub fn watch<W: Eyes, R: Send>(
         &cases,
         |(i, route)| {
             let start = entry.start(&route.start)?;
-            let dir = Path::new(OUT).join(&entry.name).join(&route.name);
-            fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            // Apart from compare-lift's own pictures.
+            let dir = Path::new(OUT).join("evidence").join(&entry.name);
+            let dir = dir.join(&route.name);
+            prepare(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let save = cartridge.save(&start)?;
             let mut eyes = make(*i);
+            let mut report = Report::default();
+            let host = lift.and_then(|bin| {
+                let log = fs::File::create(dir.join("native.log")).map_err(|e| e.to_string());
+                match log.and_then(|log| Runner::counting(bin, &save, log)) {
+                    Ok(host) => Some(host),
+                    Err(e) => {
+                        report.stopped(1, names.stop(&dir.join("native.log"), &e));
+                        None
+                    }
+                }
+            });
             let mut pair = Pair {
                 names: &names,
                 dir,
-                rom: Runner::C(cartridge.boot(&cartridge.save(&start)?)),
-                lift: None,
+                rom: Runner::C(cartridge.boot(&save)),
+                lift: host,
                 replay: None,
-                report: Report::default(),
+                report,
                 eyes: Some(&mut eyes),
             };
             let played = pair.run(&start, &suite, route, false);
             played.map_err(|e| format!("{}: {e}", route.name))?;
-            Ok((route.name.as_str(), end(eyes)))
+            let counted = lift.map(|_| pair.report.counted());
+            Ok((route.name.as_str(), end(eyes), counted))
         },
-        |(name, seen)| show(name, seen),
+        |(name, seen, counted)| show(name, seen, counted),
     )
 }
 
