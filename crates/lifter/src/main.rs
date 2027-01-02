@@ -38,8 +38,8 @@
 //! `crate` writes functions (all, if none is named) as a Rust crate that
 //! says what they name (`whole.rs`), and lists what they call that isn't in
 //! it, and the loops that nothing in them ends; and around it the program that plays the game (`program.rs`).
-//! `--hand` has functions written by hand in Rust, for those of a print's
-//! that no print can have; `--name` is the program's name. It is the game's code: keep it in `out/`.
+//! `--hand` has functions written by hand in Rust, for those that no print can
+//! have: they aren't printed, and are called by the addresses in its list; `--name` is the program's name. It is the game's code: keep it in `out/`.
 //!
 //! `text` has the compiler build what `crate` writes and runs each function of
 //! it beside the tree that `check` holds to the ARM code, on the same inputs
@@ -108,6 +108,13 @@ impl Args {
     fn runs(&self) -> usize {
         self.runs.unwrap_or(40)
     }
+    fn by_hand(&self) -> Result<BTreeSet<u32>, String> {
+        let Some(p) = &self.hand else {
+            return Ok(BTreeSet::new());
+        };
+        let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        Ok(lifter::program::by_hand(&text))
+    }
 }
 
 fn args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -170,6 +177,7 @@ fn name(g: &Game, k: u32) -> String {
 fn game(rom: &Path, a: &Args) -> Result<Game, String> {
     let t = std::time::Instant::now();
     let mut g = Game::load(rom, &a.names, a.facts.as_deref())?;
+    g.by_hand = a.by_hand()?;
     let loaded = t.elapsed();
     let rounds = g.settle();
     let lost = lifter::astray::astray(&g);
@@ -231,6 +239,8 @@ fn given(rom: &Path, a: &Args) -> Result<Key, String> {
             all.push(read(&f)?);
         }
     }
+    let by_hand = a.by_hand()?;
+    all.push(by_hand.iter().flat_map(|k| k.to_le_bytes()).collect());
     Ok(verdicts::of(&all))
 }
 
@@ -259,7 +269,7 @@ fn asks(a: &Args, game: Key) -> Key {
         unreached,
         // Not in what is kept: where a file is is put in when it is shown.
         out: _,
-        // Goes as it is beside what is kept.
+        // Goes as it is beside what is kept; what it has is in `game`.
         hand: _,
         name,
     } = a;

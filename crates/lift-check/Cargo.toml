@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 analysis = { path = "../analysis" }
+codegen = { path = "../codegen" }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "1"

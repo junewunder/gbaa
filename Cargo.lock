@@ -1328,6 +1328,7 @@ name = "lift-check"
 version = "0.1.0"
 dependencies = [
  "analysis",
+ "codegen",
  "regex",
  "serde",
  "toml",

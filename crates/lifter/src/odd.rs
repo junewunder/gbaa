@@ -28,7 +28,11 @@ struct Asked {
 impl Asked {
     fn of(g: &Game, f: &Fun) -> Asked {
         let mut a = Asked::default();
-        a.gives.extend(f.spoils.iter().map(|&r| (f.key, r)));
+        // Who writes one by hand keeps what C does, whatever the code it
+        // stands for does to its saved registers.
+        if !g.is_by_hand(f.key) {
+            a.gives.extend(f.spoils.iter().map(|&r| (f.key, r)));
+        }
         for (why, _) in lacks(g, f) {
             match why {
                 Why::Came(At::Reg(13..)) => {}

@@ -5,12 +5,15 @@
 //! For each program:
 //!
 //! 1. It is made a program of its own (`gbaa-read crate`), with what is
-//!    written by hand for it (`hand/NAME.rs`), if anything, and built, as is
-//!    the play build that it is held against.
+//!    written by hand for it (`hand`), if anything, and built, as is the play
+//!    build that it is held against.
 //! 2. `route-check --native` plays it on the program's route: every frame's
 //!    picture, sound, memory and registers are the play build's.
 //! 3. If they are, the same is done to the ROM with one store taken out
 //!    (`plant`), a fault that the check must see.
+//!
+//! A program that is known to fail (`known`) must fail in that way: it fails
+//! the check if it fails in another, or passes.
 //!
 //! N programs are worked at once (default 4). Cargo builds one crate at a
 //! time. One that fails stops no other. The last lines group the failures by
@@ -20,7 +23,8 @@
 mod cause;
 mod programs;
 
-use programs::Program;
+use codegen::names::sha1_hex;
+use programs::{Program, Verdict};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -75,6 +79,19 @@ fn run(command: &mut Command, log: &str, what: &str) -> Result<(), String> {
     Err(format!("{what} ({at}): {why}"))
 }
 
+/// The facts in the folder `hand` as a facts file of `rom`, in a folder of its
+/// own: the ROM with the fault is another, and has the same ones.
+fn facts(hand: &str, of: &str, rom: &Path) -> Result<String, String> {
+    let (from, to) = (format!("{hand}/facts.toml"), format!("{LOGS}/{of}.facts"));
+    let said = std::fs::read_to_string(&from).map_err(|e| format!("{from}: {e}"))?;
+    let sha = sha1_hex(&std::fs::read(rom).map_err(|e| format!("{}: {e}", rom.display()))?);
+    let all = format!("[facts]\nformat = 1\nrom_sha1 = \"{sha}\"\n\n{said}");
+    let written = std::fs::create_dir_all(&to);
+    let written = written.and_then(|()| std::fs::write(format!("{to}/hand.toml"), all));
+    written.map_err(|e| format!("{to}: {e}"))?;
+    Ok(to)
+}
+
 struct Check<'a> {
     data: &'a Path,
     /// Cargo waits for its own lock anyway, but says nothing of whose turn
@@ -84,7 +101,7 @@ struct Check<'a> {
 
 /// How a program went.
 struct Went {
-    passed: Result<(), String>,
+    verdict: Verdict,
     /// Why functions weren't converted, one line each.
     missing: Vec<String>,
 }
@@ -100,14 +117,14 @@ impl Check<'_> {
         let why = |l: &str| Some(l.split_once(": ")?.1.to_string());
         let missing = report.lines().take_while(|l| l.starts_with("0x"));
         Went {
-            passed,
+            verdict: p.verdict(passed),
             missing: missing.filter_map(why).collect(),
         }
     }
 
     fn played(&self, name: &str, p: &Program) -> Result<(), String> {
         let rom = self.data.join(&p.rom);
-        self.lifted(name, name, &rom)?;
+        self.lifted(p, name, &rom)?;
         let play = format!("out/{name}");
         let mut recompile = Command::new("target/release/gbaa-recompile");
         recompile.arg(&rom).arg(&play).args(["--timing", "native"]);
@@ -141,20 +158,21 @@ impl Check<'_> {
         programs::without_store(&mut bytes, p.plant)?;
         let rom = PathBuf::from(format!("{LOGS}/{other}.gba"));
         std::fs::write(&rom, bytes).map_err(|e| format!("{}: {e}", rom.display()))?;
-        self.lifted(name, &other, &rom)?;
+        self.lifted(p, &other, &rom)?;
         route(Some(&other))
     }
 
-    /// The program `name` from `rom`, printed and built as `of`.
-    fn lifted(&self, name: &str, of: &str, rom: &Path) -> Result<(), String> {
+    /// The program `p` from `rom`, printed and built as `of`.
+    fn lifted(&self, p: &Program, of: &str, rom: &Path) -> Result<(), String> {
         let out = format!("out/lift-{of}");
         let mut read = Command::new("target/release/gbaa-read");
         read.arg("crate").arg(rom).args(["--out", &out]);
         read.args(["--name", &format!("gbaa-native-{of}")]);
         read.args(["--names", "names"]);
-        let hand = format!("hand/{name}.rs");
-        if Path::new(&hand).is_file() {
-            read.args(["--hand", &hand]);
+        if let Some(hand) = &p.hand {
+            read.args(["--hand", &format!("{hand}/hand.rs")]);
+            let facts = facts(hand, of, rom)?;
+            read.args(["--facts", &facts]);
         }
         // Programs share the cores, not one's functions.
         read.env("RAYON_NUM_THREADS", "1");
@@ -199,9 +217,10 @@ fn check() -> Result<bool, String> {
             threads.spawn(|| {
                 while let Some((name, p)) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let went_ = check.program(name, p);
-                    match &went_.passed {
-                        Ok(()) => println!("lift-check: {name}: passed"),
-                        Err(why) => println!("lift-check: {name}: FAIL: {why}"),
+                    match &went_.verdict {
+                        Verdict::Passed => println!("lift-check: {name}: passed"),
+                        Verdict::Known(why) => println!("lift-check: {name}: known: {why}"),
+                        Verdict::Failed(why) => println!("lift-check: {name}: FAIL: {why}"),
                     }
                     let mut went = went.lock().unwrap_or_else(|held| held.into_inner());
                     went.insert(name.as_str(), went_);
@@ -222,11 +241,28 @@ fn check() -> Result<bool, String> {
         programs.dedup();
         println!("  {functions} in {}: {cause}", programs.len());
     }
-    let failed = all(|w| w.passed.clone().err().into_iter().collect());
+    let known = all(|w| match &w.verdict {
+        Verdict::Known(why) => vec![why.clone()],
+        _ => vec![],
+    });
+    let failed = all(|w| match &w.verdict {
+        Verdict::Failed(why) => vec![why.clone()],
+        _ => vec![],
+    });
     let (of, bad) = (went.len(), failed.len());
-    println!("lift-check: {} of {of} programs passed", of - bad);
-    for (cause, programs) in cause::by_cause(&failed) {
-        println!("  {} ({}): {cause}", programs.len(), programs.join(", "));
+    let passed = of - bad - known.len();
+    println!(
+        "lift-check: {passed} of {of} programs passed, {} fail as known",
+        known.len()
+    );
+    for (how, which) in [("known: ", &known), ("", &failed)] {
+        for (cause, programs) in cause::by_cause(which) {
+            println!(
+                "  {how}{} ({}): {cause}",
+                programs.len(),
+                programs.join(", ")
+            );
+        }
     }
     Ok(bad == 0)
 }

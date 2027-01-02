@@ -12,6 +12,32 @@ pub struct Program {
     pub rom: String,
     pub route: String,
     pub plant: u32,
+    /// A folder with what is written by hand for it: `hand.rs`, and what
+    /// its callers must know of it in `facts.toml`.
+    pub hand: Option<String>,
+    /// Why it fails for now: words of its failure.
+    pub known: Option<String>,
+}
+
+impl Program {
+    /// What the check says of it. One that is known to fail must fail as
+    /// known: else its mark is out of date.
+    pub fn verdict(&self, passed: Result<(), String>) -> Verdict {
+        match (&self.known, passed) {
+            (None, Ok(())) => Verdict::Passed,
+            (None, Err(why)) => Verdict::Failed(why),
+            (Some(known), Err(why)) if why.contains(known) => Verdict::Known(why),
+            (Some(_), Err(why)) => Verdict::Failed(format!("not its known failure: {why}")),
+            (Some(_), Ok(())) => Verdict::Failed(format!("passes: take its `known` out of {FILE}")),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Verdict {
+    Passed,
+    Known(String),
+    Failed(String),
 }
 
 #[derive(Deserialize)]
@@ -75,10 +101,34 @@ mod tests {
         let all = programs(&std::fs::read_to_string(root.join(FILE)).unwrap()).unwrap();
         for (name, p) in &all {
             assert!(root.join(&p.route).is_file(), "{name}: no {}", p.route);
+            if let Some(hand) = &p.hand {
+                for of in ["hand.rs", "facts.toml"] {
+                    assert!(root.join(hand).join(of).exists(), "{name}: no {hand}/{of}");
+                }
+            }
             let stem = Path::new(&p.rom).file_stem().unwrap().to_string_lossy();
             assert_eq!(stem, *name);
         }
         assert!(programs("[program.a]\nrom = \"a.gba\"\nroute = \"r\"\nbars = {}\n").is_err());
+    }
+
+    #[test]
+    fn a_known_failure_must_be_that_one() {
+        let program = |known: Option<&str>| Program {
+            rom: "a.gba".into(),
+            route: "a.toml".into(),
+            plant: 0,
+            hand: None,
+            known: known.map(String::from),
+        };
+        let stop = || Err("panic=a call of 0x0, which isn't printed: why".to_string());
+        let known = program(Some("isn't printed: why"));
+        assert!(matches!(known.verdict(stop()), Verdict::Known(_)));
+        for went in [Ok(()), Err("frame 2: EWRAM".into())] {
+            assert!(matches!(known.verdict(went), Verdict::Failed(_)));
+        }
+        assert_eq!(program(None).verdict(Ok(())), Verdict::Passed);
+        assert!(matches!(program(None).verdict(stop()), Verdict::Failed(_)));
     }
 
     #[test]

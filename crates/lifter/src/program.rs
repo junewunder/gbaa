@@ -5,7 +5,7 @@
 //! game/             the crate, with src/entries.rs: each function by what
 //!                   it takes and gives in registers, for a call by address
 //! src/main.rs       the program
-//! src/hand.rs       functions written by hand, which go before a printed one
+//! src/hand.rs       functions written by hand, which aren't printed
 //! rom.gba           the cartridge, for its data
 //! report.txt        each function that isn't here, and why
 //! metrics.toml      how many there are, for a script
@@ -15,7 +15,7 @@ use crate::game::Game;
 use crate::print::func_name;
 use crate::value::At;
 use crate::whole::{Crate, Face, of_word, reg, to_words};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
 
@@ -41,6 +41,16 @@ fn main() -> std::process::ExitCode {
     console::main(env!("CARGO_PKG_NAME"), &all, game::entries::MISSING)
 }
 "#;
+
+/// The functions a `hand.rs` has: each line of a list of entries that starts
+/// with an address.
+pub fn by_hand(text: &str) -> BTreeSet<u32> {
+    let at = |l: &str| {
+        let (at, _) = l.trim_start().strip_prefix("(0x")?.split_once(',')?;
+        Some(u32::from_str_radix(&at.replace('_', ""), 16).ok()? & !1)
+    };
+    text.lines().filter_map(at).collect()
+}
 
 /// What a program is called, if nobody says.
 pub const NAME: &str = "printed-game";
@@ -129,5 +139,18 @@ fn entry(g: &Game, k: u32) -> String {
             )
         }
         None => format!("|r, g| {{ {call}; r.gives(&[]); Ok(()) }}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hand_says_what_it_has() {
+        let text = "pub const ALL: &[Entry] = &[\n    (0x0800_0194, guard),\n    \
+                    (0x80001c9, |r, g| back(r, g)),\n];\nconst A: u32 = f(0x0300_0000, 1);\n";
+        assert_eq!(by_hand(text), [0x0800_0194, 0x0800_01c8].into());
+        assert_eq!(by_hand(NO_HANDS), BTreeSet::new());
     }
 }

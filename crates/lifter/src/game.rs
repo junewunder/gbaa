@@ -40,6 +40,8 @@ pub struct Game {
     /// The same by what its code and its callers' show, no word of anyone
     /// else's in it, nor of the values': what the check holds `sigs` to.
     pub code: BTreeMap<u32, Sig>,
+    /// Those someone wrote by hand for the program, by address.
+    pub by_hand: BTreeSet<u32>,
     /// The functions called by name.
     pub called: BTreeSet<u32>,
     /// Those whose address is stored ([`crate::callers::held`]).
@@ -422,6 +424,7 @@ impl Game {
             facts,
             sigs: BTreeMap::new(),
             code: BTreeMap::new(),
+            by_hand: BTreeSet::new(),
             called: (sums.by_entry.values())
                 .flat_map(|s| s.callees.iter().copied())
                 .collect(),
@@ -790,6 +793,10 @@ impl Game {
     }
 
     // ---- what the levels ask ----
+
+    pub fn is_by_hand(&self, k: u32) -> bool {
+        self.by_hand.contains(&(k & !1))
+    }
 
     /// A function's name, by its key.
     pub fn name(&self, k: u32) -> Option<String> {

@@ -340,7 +340,7 @@ fn modes_are_printed() {
     assert!(said.values().all(|v| v.starts_with("same ")), "{said:?}");
     let to = dir.join("game/src/code/rom_08000000.rs");
     let was = std::fs::read_to_string(&to).unwrap();
-    assert!(was.contains("set_cpsr((cpsr(g) | "), "{was}");
+    assert!(was.contains("set_cpsr(cpsr(g) | "), "{was}");
     for (k, old, new, why) in [
         (at[0], "g.sp = v2 - 4", "g.sp = v2 - 8", "call 1"),
         (at[0], "set_cpsr(0x92, g)", "set_cpsr(0x12, g)", "call 2"),

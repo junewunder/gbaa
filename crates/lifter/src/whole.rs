@@ -141,9 +141,11 @@ impl Named {
 }
 
 /// The functions `ks` of `g` as a crate on the one at `guest`. What they call
-/// and isn't there is handed the console: whoever has it needs one.
+/// and isn't there is handed the console: whoever has it needs one. Those
+/// written by hand are called by their address, printed or not.
 pub fn whole(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
-    let has: BTreeSet<u32> = ks.iter().copied().collect();
+    let ks = ks.iter().copied();
+    let has: BTreeSet<u32> = ks.filter(|&k| !g.is_by_hand(k)).collect();
     let others: Vec<u32> = g.quiet.difference(&has).copied().collect();
     hand(g, &others);
     let g = &*g;
@@ -154,7 +156,7 @@ pub fn whole(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
             l.map(|l| (crate::lift::text(g, &l).text, Named::of(&l.tree))),
         )
     };
-    let all: BTreeMap<u32, _> = ks.par_iter().map(one).collect();
+    let all: BTreeMap<u32, _> = has.par_iter().map(one).collect();
     let mut c = Crate::default();
     let mut named = Named::default();
     let mut code: BTreeMap<String, Vec<&str>> = BTreeMap::new();
@@ -199,10 +201,13 @@ pub fn whole(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
         let why = match all.get(&k) {
             Some(Ok(_)) => continue,
             Some(Err(e)) => e,
+            None if g.is_by_hand(k) => "written by hand",
             None => "not asked for",
         };
         let _ = write!(out, "\n/// {why}\n{}", elsewhere(g, k));
-        c.missing.insert(k, why.into());
+        if !g.is_by_hand(k) {
+            c.missing.insert(k, why.into());
+        }
     }
     c.put("src/externs.rs", out);
     let ours = taken(g, &named);
