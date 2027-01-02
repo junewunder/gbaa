@@ -4,6 +4,8 @@
 mod build;
 pub mod compare;
 mod coverage;
+mod each;
+mod items;
 mod maps;
 mod replay;
 mod runner;

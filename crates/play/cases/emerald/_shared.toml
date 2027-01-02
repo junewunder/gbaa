@@ -40,6 +40,16 @@ set = { "gTrainerBattleOpponent_A" = 318, "sGlobalScriptContext.mode" = 1, "sGlo
 keys = "wait:1"
 set = { "gTrainerBattleOpponent_A" = 481, "sGlobalScriptContext.mode" = 1, "sGlobalScriptContext.stackDepth" = 0, "sGlobalScriptContext.scriptPtr" = "EventScript_DoTrainerBattle", "sGlobalScriptContextStatus" = 0 }
 
+# Janice, a Lass with one Marill.
+[[prefix.janice]]
+keys = "wait:1"
+set = { "gTrainerBattleOpponent_A" = 605, "sGlobalScriptContext.mode" = 1, "sGlobalScriptContext.stackDepth" = 0, "sGlobalScriptContext.scriptPtr" = "EventScript_DoTrainerBattle", "sGlobalScriptContextStatus" = 0 }
+
+# Before `wild`: a Safari Game is on, so the wild battle is the Safari Zone's.
+[[prefix.safari]]
+keys = "wait:1"
+set = { "gSaveBlock1Ptr->flags[273]" = 16, "gNumSafariBalls" = 30 }
+
 # Open the Fly map from the party menu, outdoors in a town with badge 6.
 # No saved party knows Fly, so SUMMARY in the first Pokémon's open menu is
 # made FLY (MENU_FIELD_MOVES + FIELD_MOVE_FLY). The menu's own code checks
@@ -80,3 +90,28 @@ expect = ["gBattleScripting.drawlvlupboxState == 6"]
 [[prefix.level-up]]
 keys = "a wait:30"
 expect = ["gBattleScripting.drawlvlupboxState == 8"]
+
+# In the Pokémon Center, after `center`: three Potions in the bag, which was
+# empty, and by the party menu's SWITCH Wurmple before Mudkip. Then SAVE, and
+# YES to saving and to writing over the old file. Nothing of this is in the
+# save the game started from. An item's count is stored XOR the low half of
+# gSaveBlock2Ptr->encryptionKey, here 0xcbcf.
+[[prefix.saved]]
+keys = "start wait:36 down a wait:130 a wait:20 down a wait:20 down a wait:100"
+set = { "gSaveBlock1Ptr->bagPocket_Items[0].itemId" = 13, "gSaveBlock1Ptr->bagPocket_Items[0].quantity" = 0xcbcc }
+expect = ["gSaveBlock2Ptr->encryptionKey == 0xff36cbcf", "gMain.callback2 == CB2_UpdatePartyMenu", "gPlayerParty[0].box.personality == 0x5e6f7081", "gPlayerParty[1].box.personality == 0x1a2b3c4d"]
+
+[[prefix.saved]]
+keys = "b wait:100 down*4 a wait:200"
+expect = ["gMain.callback2 == CB2_Overworld", "sSaveDialogCallback != 0", "gSaveCounter == 0"]
+
+[[prefix.saved]]
+keys = "a wait:250"
+
+[[prefix.saved]]
+keys = "a wait:400"
+expect = ["gSaveCounter == 1", "gSaveAttemptStatus == 1"]
+
+[[prefix.saved]]
+keys = "b wait:60"
+expect = ["sLockFieldControls == 0"]

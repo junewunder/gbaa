@@ -1,12 +1,15 @@
 //! Go to every room a game has and compare its lift with the ROM there, as a
-//! case of compare-lift does, each from a start of its own. The rooms come
-//! from the ROM's own table, so that none is left out: a game's file in
-//! [`SWEEPS`] says where the table is, and what a door of the game sets.
-//! Emerald's are its maps ([`Maps`]).
+//! case of compare-lift does, each from a start of its own. The rooms come from
+//! the ROM's own table, so that none is left out: a game's file in [`SWEEPS`]
+//! says where the table is, and what a door of the game sets. Emerald's file
+//! has its maps ([`Maps`]), every item to use ([`Items`]) and each thing of a
+//! kind to do ([`Each`]) instead.
 use super::{
     Value,
     build::Failed,
     compare::{self, Action, End, How, Route},
+    each::Each,
+    items::Items,
     maps::Maps,
 };
 use crate::{
@@ -24,13 +27,17 @@ const MAX: usize = 300;
 /// What a game's file holds.
 enum Plan {
     Rooms(Box<Sweep>),
-    /// `[maps]`.
-    Maps(Maps),
+    Things(Box<Things>),
 }
+/// What Emerald has, in place of rooms.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OfMaps {
-    maps: Maps,
+struct Things {
+    maps: Option<Maps>,
+    items: Option<Items>,
+    /// Once for each kind of thing.
+    #[serde(default)]
+    each: Vec<Each>,
 }
 
 #[derive(Deserialize)]
@@ -116,7 +123,7 @@ impl Rom<'_> {
     }
 }
 impl Memory for Rom<'_> {
-    /// 0 past its end and in RAM, which nothing in a ROM's tables needs.
+    /// 0 outside it: what a table in the ROM says needs no RAM.
     fn read8(&self, addr: u32) -> u8 {
         self.bytes(addr).map_or(0, |[byte]| byte)
     }
@@ -169,9 +176,12 @@ impl Plan {
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let text = fs::read_to_string(path).map_err(|e| fail(&e))?;
         let keys: toml::Table = toml::from_str(&text).map_err(|e| fail(&e))?;
-        if keys.contains_key("maps") {
-            let OfMaps { maps } = toml::from_str(&text).map_err(|e| fail(&e))?;
-            return Ok(Self::Maps(maps));
+        if ["maps", "items", "each"]
+            .iter()
+            .any(|k| keys.contains_key(*k))
+        {
+            let things = toml::from_str(&text).map_err(|e| fail(&e))?;
+            return Ok(Self::Things(Box::new(things)));
         }
         let sweep: Sweep = toml::from_str(&text).map_err(|e| fail(&e))?;
         if sweep.kind.iter().any(|kind| kind.keys.is_empty()) {
@@ -180,16 +190,29 @@ impl Plan {
         Ok(Self::Rooms(Box::new(sweep)))
     }
 
-    /// The way to each room, in the table's order.
+    /// Every route of it, by the names it is asked for.
     fn routes(&self, entry: &GameEntry) -> Result<Vec<Route>, String> {
-        let bytes = book::read(&entry.rom())?;
-        let rom = Rom(&bytes);
+        let rom = book::read(&entry.rom())?;
+        let rom = Rom(&rom);
         match self {
             Self::Rooms(sweep) => {
                 let all = rooms(&rom, &sweep.table, &sweep.layout)?;
                 all.iter().map(|room| sweep.route(room)).collect()
             }
-            Self::Maps(maps) => maps.routes(&rom, &crate::map_of(entry)?),
+            Self::Things(things) => {
+                let map = crate::map_of(entry)?;
+                let mut routes = Vec::new();
+                if let Some(maps) = &things.maps {
+                    routes.extend(maps.routes(&rom, &map)?);
+                }
+                if let Some(items) = &things.items {
+                    routes.extend(items.routes(&map, &rom)?);
+                }
+                for each in &things.each {
+                    routes.extend(each.routes(&map)?);
+                }
+                Ok(routes)
+            }
         }
     }
 }
@@ -230,9 +253,10 @@ impl Sweep {
     }
 }
 
-/// Whether a room is one asked for: by its name, or its stage's or level's.
-fn asked(only: &[String], room: &str) -> bool {
-    let within = |of: &String| room.strip_prefix(of.as_str());
+/// Whether a route is one asked for: by its name, or the start of it, as a
+/// room is by its stage or level.
+fn asked(only: &[String], route: &str) -> bool {
+    let within = |of: &String| route.strip_prefix(of.as_str());
     only.is_empty()
         || only
             .iter()
@@ -240,7 +264,7 @@ fn asked(only: &[String], room: &str) -> bool {
             .any(|rest| rest.is_empty() || rest.starts_with('-'))
 }
 
-/// The count's line, and whether every room the ROM went to was the same.
+/// The count's line, and whether everything the ROM got to was the same.
 pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut game = "kirby-nightmare";
     let mut how = How::default();
@@ -266,16 +290,18 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut routes = plan.routes(&entry)?;
     routes.retain(|route| asked(&only, route.name()));
     if routes.is_empty() {
-        return Err("the game has no such room".into());
+        return Err("the sweep has nothing of that name".into());
     }
-    let wide = routes.iter().map(|route| route.name().len()).max();
-    let wide = wide.unwrap_or_default();
+    let wide = routes.iter().map(|route| route.name().len());
+    let wide = wide.max().unwrap_or_default();
     let mut counts = BTreeMap::<&str, usize>::new();
-    // The rooms that failed, by what differed or stopped.
+    // Those that failed, by what differed or stopped.
     let mut causes = BTreeMap::<String, Vec<String>>::new();
     // How many steps should move on the ROM, for the sweeps that say so.
-    let tries: BTreeMap<&str, usize> = routes.iter().map(|r| (r.name(), r.moves())).collect();
+    let walks = routes.iter().filter(|route| route.walks);
+    let tries: BTreeMap<&str, usize> = walks.map(|r| (r.name(), r.moves())).collect();
     let (mut moved, mut stayed) = (0, Vec::new());
+    let look = how.look;
     compare::play_all(&entry, "sweep", &routes, how, |name, outcome| {
         let (word, said, cause) = match outcome.end {
             End::Same => ("same", String::new(), None),
@@ -283,13 +309,18 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
                 let said = format!("{what} from frame {frame}");
                 ("different", said, Some(format!("different in {what}")))
             }
-            End::Stopped { frame, function } => {
-                let said = format!("in {function}, frame {frame}");
+            End::Stopped {
+                frame,
+                function,
+                why,
+            } => {
+                let said = format!("in {function}, frame {frame}: {why}");
                 ("stopped", said, Some(format!("stopped in {function}")))
             }
             End::Skipped(why) => ("skipped", why, None),
         };
-        let tried = tries[name];
+        let walks = tries.get(name).copied();
+        let tried = walks.unwrap_or(0);
         let walk = match outcome.still.len() {
             _ if tried == 0 || word == "skipped" => String::new(),
             0 => format!("moved {tried} of {tried} ways"),
@@ -298,26 +329,29 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
                 format!("moved {} of {tried} ways, not by {still}", tried - n)
             }
         };
-        if word != "skipped" {
+        if walks.is_some() && word != "skipped" {
             if tried > outcome.still.len() {
                 moved += 1;
-            } else if tries.values().any(|n| *n > 0) {
+            } else {
                 stayed.push(name.to_string());
             }
         }
         let parts = [said, walk].into_iter().filter(|s| !s.is_empty());
         let said = parts.collect::<Vec<_>>().join("; ");
         *counts.entry(word).or_default() += 1;
+        println!("{}", format!("{name:wide$} {word:9} {said}").trim_end());
         if let Some(cause) = cause {
             causes.entry(cause).or_default().push(name.into());
+            if look {
+                print!("{}", outcome.text);
+            }
         }
-        println!("{}", format!("{name:wide$} {word:9} {said}").trim_end());
     })?;
     let good = causes.is_empty();
     let mut causes: Vec<_> = causes.into_iter().collect();
-    causes.sort_by_key(|(_, rooms)| std::cmp::Reverse(rooms.len()));
-    for (cause, rooms) in causes {
-        println!("{} {cause}: {}", rooms.len(), rooms.join(" "));
+    causes.sort_by_key(|(_, names)| std::cmp::Reverse(names.len()));
+    for (cause, names) in causes {
+        println!("{} {cause}: {}", names.len(), names.join(" "));
     }
     if moved > 0 || !stayed.is_empty() {
         println!(
@@ -328,7 +362,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     }
     let count = |word| counts.get(word).copied().unwrap_or(0);
     let line = format!(
-        "sweep: {} same, {} different, {} stopped, {} skipped, {} rooms",
+        "sweep: {} same, {} different, {} stopped, {} skipped, {} in all",
         count("same"),
         count("different"),
         count("stopped"),

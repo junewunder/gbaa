@@ -307,7 +307,9 @@ impl Maps {
                 ..Action::default()
             });
         }
-        Route::new(name.into(), self.start.clone(), step)
+        let mut route = Route::new(name.into(), self.start.clone(), step);
+        route.walks = true;
+        route
     }
 }
 
@@ -384,12 +386,12 @@ rom_sha1 = "00"
     #[test]
     fn a_held_player_is_freed_before_the_walks() {
         let text = fs::read_to_string("sweeps/emerald.toml").unwrap();
-        let mut file: BTreeMap<String, Maps> = toml::from_str(&text).unwrap();
-        let maps = file.remove("maps").unwrap();
+        let mut file: toml::Table = toml::from_str(&text).unwrap();
+        let maps: Maps = file.remove("maps").unwrap().try_into().unwrap();
         let entry = |open| Entry { at: (4, 5), open };
         let route = maps.route("a", [1, 2], &entry([0, 1, 3, 0]));
         assert_eq!(route.moves(), 2);
-        let steps = route.steps();
+        let steps = &route.step;
         let first = steps.iter().position(|a| a.moves.is_some()).unwrap();
         let [again, quiet] = &steps[first - 2..first] else {
             unreachable!()
@@ -403,7 +405,7 @@ rom_sha1 = "00"
         assert!(quiet.set.contains_key("gMapHeader.mapScripts"));
         assert!(quiet.set.contains_key("gObjectEvents[15].trainerType"));
         let shut = maps.route("b", [1, 2], &entry([0; 4]));
-        assert!(shut.steps().iter().all(|a| a.unless.is_empty()));
+        assert!(shut.step.iter().all(|a| a.unless.is_empty()));
         assert_eq!(shut.moves(), 0);
     }
 

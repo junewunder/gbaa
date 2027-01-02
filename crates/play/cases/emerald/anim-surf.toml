@@ -1,0 +1,20 @@
+# Surf, whose wave is a background of its own over the whole battle. From the
+# sweep of every battle animation (crates/play/sweeps/emerald.toml), as are the
+# other cases whose names begin with anim.
+start = "rustboro"
+before = ["wild", "sturdy", "choose"]
+
+[[step]]
+keys = "a wait:20 a"
+set = { "gBattleMons[0].moves[0]" = 57, "gBattleMons[0].pp[0]" = 20, "gBattleMons[0].speed" = 300 }
+until = "sAnimMoveIndex == 57"
+max = 1200
+
+[[step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 0"
+max = 1800
+
+[[step]]
+keys = "b*100"
+until = "gBattleBufferA[0][0] == 18"

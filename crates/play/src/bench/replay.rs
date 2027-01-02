@@ -21,7 +21,8 @@
 //!   nobody set, and fails.
 //!
 //! Left out are the stacks, from the lowest the ROM's run had one to
-//! [`STACKS_END`], the video memory (the pictures are compared) and the saves.
+//! [`STACKS_END`], and the video memory (the pictures are compared). The save
+//! chip is compared whole in each frame, as a picture is.
 use super::{
     Value, edit,
     runner::{self, Runner},
@@ -210,8 +211,8 @@ pub struct Replay {
     rom: Runner,
     hosts: [(&'static str, Runner); 2],
     bytes: Bytes,
-    /// What else went differently first, a picture, a sound or a stop, and in
-    /// which frame.
+    /// What else went differently first, a picture, a sound, the save chip or
+    /// a stop, and in which frame.
     wrong: Option<(usize, String)>,
 }
 
@@ -238,9 +239,16 @@ impl Replay {
         edit(&mut self.rom, map, set)
     }
 
+    pub fn write_chip(&mut self, at: usize, value: u8) -> Result<(), String> {
+        for (_, host) in &mut self.hosts {
+            host.write_chip(at, value)?;
+        }
+        self.rom.write_chip(at, value)
+    }
+
     /// Frame `n`, which today's build and the ROM have played with the same
     /// `keys`.
-    /// Nothing more is looked at once a picture or a sound differs.
+    /// Nothing more is looked at once one of them differs.
     pub fn frame(&mut self, n: usize, keys: Option<u16>, [today, plain]: [(&Runner, &Sound); 2]) {
         if self.wrong.is_some() {
             return;
@@ -256,6 +264,7 @@ impl Replay {
             let what = match host.picture() == today.0.picture() {
                 false => "picture",
                 true if !same => "sound",
+                true if host.chip() != today.0.chip() => "save chip",
                 true => continue,
             };
             self.wrong = Some((n, format!("the {name} build's {what} differs in frame {n}")));

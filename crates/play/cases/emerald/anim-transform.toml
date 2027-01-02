@@ -1,0 +1,20 @@
+# Transform: the lead's picture becomes the foe's, from behind.
+start = "rustboro"
+before = ["wild", "sturdy", "choose"]
+
+[[step]]
+keys = "a wait:20 a"
+set = { "gBattleMons[0].moves[0]" = 144, "gBattleMons[0].pp[0]" = 20, "gBattleMons[0].speed" = 300 }
+until = "sAnimMoveIndex == 144"
+max = 1200
+
+[[step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 0"
+max = 1800
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1800
+expect = ["gBattleMons[0].species == 74"]

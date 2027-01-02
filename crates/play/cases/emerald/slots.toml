@@ -1,0 +1,239 @@
+# The slot machine in Mauville's Game Corner: its help page, a loss, a win that
+# charges the Pikachu bar, a Reel Time whose machine blows up, and one that
+# gives two spins. The first of the two wins, the second is three red 7s. Then
+# quit, back to the Game Corner with the coins.
+# The saved player has no Coin Case and no coins, so the second step gives
+# both, and clears the key that money, coins and item counts are stored under.
+# What a spin may become is drawn at random as the bet is made. gRngValue is
+# set just before, to a seed whose draws come out as the step says. The draws,
+# the reels and the payouts are the game's own.
+# sSlotMachine->state is 5 when a bet can be made and 12 when A stops a reel.
+# matches has a bit for each kind of match: 1 is a cherry, 8 Lotad, 32 the
+# bolts and 128 the red 7s. machineBias has the draw: 16 the bolts, 32 Reel Time.
+start = "mauville"
+
+# Load the Game Corner, between the two rows of machines.
+[[step]]
+keys = "wait:200"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 10, "gSaveBlock1Ptr->location.mapNum" = 3, "gSaveBlock1Ptr->pos.x" = 5, "gSaveBlock1Ptr->pos.y" = 7, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld"]
+
+[[step]]
+keys = "right:32 wait:10"
+set = { "gSaveBlock2Ptr->encryptionKey" = 0, "gSaveBlock1Ptr->money" = 3000, "gSaveBlock1Ptr->coins" = 50, "gSaveBlock1Ptr->bagPocket_KeyItems[3].itemId" = 260, "gSaveBlock1Ptr->bagPocket_KeyItems[3].quantity" = 1 }
+expect = ["gSaveBlock1Ptr->pos.x == 6", "gSaveBlock1Ptr->pos.y == 7"]
+
+[[step]]
+keys = "a"
+until = "gMain.callback2 == CB2_SlotMachine"
+
+[[step]]
+keys = "wait:60"
+expect = ["sSlotMachine->state == 5", "sSlotMachine->coins == 50", "sSlotMachine->luckyGame == 0"]
+
+# The help page.
+[[step]]
+keys = "select wait:90"
+expect = ["sSlotMachine->state == 8"]
+
+[[step]]
+keys = "select wait:10"
+until = "sSlotMachine->state == 5"
+
+# A loss. R bets three coins, and nothing is drawn.
+[[step]]
+keys = "r:2"
+set = { "gRngValue" = 0 }
+expect = ["sSlotMachine->bet == 3", "sSlotMachine->machineBias == 0"]
+
+[[step]]
+keys = "wait:40"
+
+[[step]]
+keys = "a wait:60"
+
+[[step]]
+keys = "a wait:60"
+
+[[step]]
+keys = "a wait:50"
+expect = ["sSlotMachine->matches == 0", "sSlotMachine->coins == 47", "sSlotMachine->netCoinLoss == 3"]
+
+[[step]]
+until = "sSlotMachine->state == 5"
+
+# A win. The coins go in one at a time, and the third starts the reels. The
+# game draws the bolts, and turns each reel on a little to line them up.
+[[step]]
+keys = "down*2"
+expect = ["sSlotMachine->bet == 2"]
+
+[[step]]
+keys = "down:2"
+set = { "gRngValue" = 13 }
+expect = ["sSlotMachine->bet == 3", "sSlotMachine->machineBias == 16"]
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+until = "sSlotMachine->reelPositions[0] == 15"
+
+[[step]]
+keys = "a wait:40"
+
+[[step]]
+until = "sSlotMachine->reelPositions[1] == 10"
+
+[[step]]
+keys = "a wait:40"
+
+[[step]]
+until = "sSlotMachine->reelPositions[2] == 10"
+
+[[step]]
+keys = "a wait:40"
+expect = ["sSlotMachine->matches == 32", "sSlotMachine->payout == 3", "sSlotMachine->pikaPowerBolts == 1"]
+
+[[step]]
+until = "sSlotMachine->state == 5"
+expect = ["sSlotMachine->coins == 47"]
+
+# Reel Time, with no spins drawn: the machine blows up, and the bolt stays.
+[[step]]
+keys = "r:2"
+set = { "gRngValue" = 160 }
+expect = ["sSlotMachine->machineBias == 32", "sSlotMachine->reelTimeDraw == 0"]
+
+[[step]]
+keys = "wait:150"
+
+[[step]]
+until = "sSlotMachine->reelTimeExplosionSpriteId != 0"
+max = 1200
+
+[[step]]
+keys = "wait:16"
+
+[[step]]
+until = "sSlotMachine->reelTimeBrokenMachineSpriteId != 0"
+
+[[step]]
+keys = "wait:40"
+
+[[step]]
+until = "sSlotMachine->state == 12"
+expect = ["sSlotMachine->reelTimeSpinsLeft == 0", "sSlotMachine->pikaPowerBolts == 1"]
+
+[[step]]
+keys = "a wait:60"
+
+[[step]]
+keys = "a wait:60"
+
+[[step]]
+keys = "a wait:50"
+expect = ["sSlotMachine->matches == 0", "sSlotMachine->coins == 44"]
+
+[[step]]
+until = "sSlotMachine->state == 5"
+
+# Reel Time, with two spins drawn. Landing on them empties the bar.
+[[step]]
+keys = "r:2"
+set = { "gRngValue" = 105995 }
+expect = ["sSlotMachine->machineBias == 32", "sSlotMachine->reelTimeDraw == 2"]
+
+[[step]]
+until = "sSlotMachine->pikaPowerBolts == 0"
+max = 1200
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+until = "sSlotMachine->reelTimeSpinsLeft == 2"
+
+[[step]]
+keys = "wait:40"
+
+# The first spin. In Reel Time a reel stops where A is pressed: Lotad, along
+# the top.
+[[step]]
+until = "sSlotMachine->state == 12"
+
+[[step]]
+until = "sSlotMachine->reelPositions[0] == 13"
+
+[[step]]
+keys = "a wait:60"
+
+[[step]]
+until = "sSlotMachine->reelPositions[1] == 14"
+
+[[step]]
+keys = "a wait:60"
+
+[[step]]
+until = "sSlotMachine->reelPositions[2] == 14"
+
+[[step]]
+keys = "a wait:60"
+expect = ["sSlotMachine->matches == 8", "sSlotMachine->payout == 6", "sSlotMachine->coins == 41", "sSlotMachine->reelTimeSpinsLeft == 1"]
+
+[[step]]
+until = "sSlotMachine->state == 5"
+expect = ["sSlotMachine->coins == 47"]
+
+# The second spin: three red 7s, and a cherry. That ends Reel Time.
+[[step]]
+keys = "r:2"
+expect = ["sSlotMachine->bet == 3", "sSlotMachine->reelTimeSpinsLeft == 1"]
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+until = "sSlotMachine->reelPositions[0] == 20"
+
+[[step]]
+keys = "a wait:60"
+
+[[step]]
+until = "sSlotMachine->reelPositions[1] == 20"
+
+[[step]]
+keys = "a wait:60"
+
+[[step]]
+until = "sSlotMachine->reelPositions[2] == 20"
+
+[[step]]
+keys = "a wait:60"
+expect = ["sSlotMachine->matches == 129", "sSlotMachine->payout == 302", "sSlotMachine->coins == 44", "sSlotMachine->reelTimeSpinsLeft == 0"]
+
+# The coins are paid one by one. Once the fanfare is over, Start pays the rest.
+[[step]]
+keys = "wait:460"
+expect = ["sSlotMachine->payout > 200"]
+
+[[step]]
+keys = "start wait:10"
+expect = ["sSlotMachine->payout == 0", "sSlotMachine->coins == 346"]
+
+[[step]]
+until = "sSlotMachine->state == 5"
+
+# "Quit the game?"
+[[step]]
+keys = "b wait:40"
+expect = ["sSlotMachine->state == 22"]
+
+[[step]]
+keys = "a"
+until = "gMain.callback2 == CB2_Overworld"
+
+# Loading the map made a new key. 13849 is 346 under its low half, 0x3743.
+[[step]]
+keys = "wait:100"
+expect = ["gSaveBlock2Ptr->encryptionKey == 0x4ab63743", "gSaveBlock1Ptr->coins == 13849", "sLockFieldControls == 0"]
