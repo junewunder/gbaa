@@ -472,13 +472,14 @@ const CASES: &str = "crates/play/cases";
 
 /// `gbaa compare-lift [ARGS]`: Emerald lifted into out/lift-emerald, then
 /// every playthrough case played on the lift and on the ROM, comparing each
-/// frame's picture and sound (`gbaa-play compare-lift`, which takes ARGS).
+/// frame's picture, sound and RAM (`gbaa-play compare-lift`, which takes ARGS).
 /// It fails when a passing case breaks or a known failure changes. 75 with
 /// no ROM or save, or too little RAM.
 pub fn compare_lift(repo: &Repo, args: &[OsString]) -> Done {
     let out = player(repo)?.1;
-    // It builds the lift with a host of its own, in a scope of its own.
-    compare(repo, "4G", &[os("--base"), out.into()], args)
+    // It builds the lift with a host of its own, in a scope of its own, and
+    // once more with junk in its locals. Each case has two interpreters.
+    compare(repo, "16G", &[os("--base"), out.into()], args)
 }
 
 /// gbaa-play built and Emerald lifted: its ROM, and where the lift is.

@@ -1835,6 +1835,7 @@ dependencies = [
  "assets",
  "codegen",
  "disc-check",
+ "guest",
  "native-record",
  "netplay",
  "png",

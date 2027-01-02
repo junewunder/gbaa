@@ -23,7 +23,7 @@ reads like pret's C"): **a game can be modded by editing its native lift.**
 Two scores say how near it is, in this order (june, 2026-12-29):
 1. **It plays correctly.** The lifted Emerald and the cartridge run the same
    keys from saved starts (`gbaa-play compare-lift`), and every picture and
-   every sample of sound must match. The score is the cases that pass; a passing case never breaks.
+   every sample of sound must match, and all of RAM. The score is the cases that pass; a passing case never breaks.
 2. **Mods succeed.** A benchmark of small Emerald mods, each with a check of
    its own: the same model tries each from the lift alone and from pret's C
    alone, and success rate and tokens are compared. A few mods on a held-out
@@ -163,7 +163,7 @@ without judgement calls, it belongs in git.
   The heavy tools enforce it: `gbaa-lift`, `gbaa-recompile`, `gbaa-holes`,
   `lift-check` and `route-check` exit 2 unless they run under a
   memory cap of their own (one shared with the session's shell doesn't
-  count; `crates/analysis/src/cap.rs`); `GBAA_UNCAPPED=1` runs one anyway.
+  count, except inside a job; `crates/analysis/src/cap.rs`); `GBAA_UNCAPPED=1` runs one anyway.
   A command killed for going over the cap says "killed: out of memory at
   <cap>": that's the cap, not the pipeline, so record it as such.
 - **CPU:** a heavy job takes the machine's `heavy` slot, whose capacity is

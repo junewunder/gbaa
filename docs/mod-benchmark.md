@@ -132,13 +132,16 @@ built by this checker) in place of the side and attempt.
 `gbaa compare-lift` lifts Emerald and runs every case. The factory's gate
 runs it for a unit that can break one (`harness/README.md`, Checks). To
 look into a failure, use `gbaa-play` itself on Emerald's lift (`gbaa
-lift`). The first command builds a copy with the benchmark host and runs every case.
-The second reuses that binary for selected cases. Lift again and rebuild
+lift`). The first command builds the lift with the benchmark's host, and once more
+with junk in its locals (`RAM` below), and runs every case.
+The second reuses those programs for selected cases; without `--filled` it
+compares no RAM. Lift again and rebuild
 after a change to the lifter.
 
 ```
 target/release/gbaa-play compare-lift --base out/lift-emerald
-target/release/gbaa-play compare-lift --bin target/recompiled/release/gbaa-native-compare-emerald --look grass escape
+target/release/gbaa-play compare-lift --bin target/recompiled/release/gbaa-native-compare-emerald \
+    --filled target/recompiled/release/gbaa-native-filled-emerald --look grass escape
 target/release/gbaa-play compare-lift --game kirby-nightmare
 ```
 
@@ -158,6 +161,7 @@ Each frame's picture is compared, and its sound sample for sample: what
 the FIFOs gave at each pop and the PSG's samples, the same streams whose
 count and hash `route-check --native` compares. The two results are apart:
 each has its own first differing frame, and neither hides the other.
+All of RAM is compared after each frame too (below).
 The comparison allows no frame drift, pixel or sample tolerance. A native
 stop ends comparison for that case. The ROM finishes the script so the
 destination can still be checked.
@@ -199,17 +203,41 @@ differs = 1007
 cause = "One sentence on why."
 ```
 
-`differs` is the first frame whose sound differs. A case that fails
+`differs` is the first frame whose sound differs. `[known_ram]` says the same
+of a case's RAM: the first frame with a byte that is wrong. A case that fails
 exactly as marked is reported as `KNOWN`. If it passes, or fails earlier,
 later or in another way, it is an error until the mark is changed. A route
 error or a time limit is never a known failure.
 
-The native program is built once, then the cases run side by side, each
-with its own host process, interpreter and folder. `--jobs N` sets how many
+### RAM
+
+A lost store shows in RAM where no picture ever does, so every byte of the
+lift's is held against the ROM's after every frame, until a picture or a sound
+differs (`crates/play/src/bench/ram.rs`). Left out are the stacks (from the
+lowest address the ROM's run had one at to 0x03007FF0; the words above are
+compared), video memory, whose pictures are compared, and the saves.
+
+C copies bytes that it never set, and the lift leaves other things on its
+stack than the ROM, so some bytes differ with nothing wrong. Two more runs tell
+them from a fault: the lift built with junk in its functions' locals, and the
+ROM in the interpreter with the same junk in what each `sub sp` opens. A byte
+that the ROM sets, which junk then doesn't change, has to be the ROM's in the
+lift, with junk and without; else the case fails, also where the byte is right
+by chance. One that is junk in the ROM nobody set there. In the lift it may be
+the same junk. If it is neither that nor the ROM's, and junk doesn't change it,
+the case passes and the byte is listed as not proven: the lift sets a byte that
+the ROM doesn't. Look at those. The list at the end names the store of each
+that nobody set, where `mods/GAME/leftovers.toml` has it. Being on that list
+excuses nothing.
+
+### Running them
+
+The native programs are built once, then the cases run side by side, each
+with its own hosts, interpreters and folder. `--jobs N` sets how many
 run at once, and `--jobs 1` runs them one after another. The default is one
 for each core, or fewer if the memory available less 3 GB can't hold them
-all: each counts as 640 MB, of which its host may take 512 MB at most and
-no swap. If not even one fits, the command stops with an error before any
+all: each counts as 1,280 MB, of which each of its two hosts may take 512 MB at
+most and no swap. If not even one fits, the command stops with an error before any
 case; an explicit N is not held to the memory. Results are printed in the
 order of the cases' names, whatever order they finish in, so the output is
 the same for every N.
@@ -226,7 +254,7 @@ in red. `side-N.png` shows the first differing frame N and `peak-K.png`
 the largest difference in stretch K. For the first three stretches of differing sound it prints how many
 samples of each stream differ, and the first one's values on both sides. A
 case's result line also says in how many frames each stream was heard, as
-two silent streams always match. `native.log` holds native diagnostics.
+two silent streams always match. `native.log` holds native diagnostics, `filled.log` those of the lift with junk.
 `--look` adds `route.png` with the ROM at the end of each step.
 
 `--coverage` prints, before the count, how much of the game the cases

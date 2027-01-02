@@ -151,15 +151,29 @@ pub fn lift(game: &GameEntry, attempt: &Path) -> Result<PathBuf, Failed> {
     compile(&dir, "bench", &[])
 }
 
-/// The lift at `base`, with the benchmark's host, in a copy of its own for
+/// The programs that compare-lift plays, built.
+pub struct Bins {
+    pub lift: PathBuf,
+    /// The same with junk in the frames of its functions (`bench::ram`). None
+    /// compares no RAM.
+    pub filled: Option<PathBuf>,
+}
+
+/// The lift at `base`, with the benchmark's host, in copies of its own for
 /// each game.
-pub fn stock(base: &Path, game: &GameEntry) -> Result<PathBuf, Failed> {
+pub fn stock(base: &Path, game: &GameEntry) -> Result<Bins, Failed> {
     of_game(base, game)?;
-    let kind = format!("compare-{}", game.name);
-    let dir = Path::new(OUT).join(&kind);
     let functions = std::path::absolute(base.join("game")).map_err(|e| e.to_string())?;
-    copy_program(base, &dir, &kind, &functions, NEW)?;
-    compile(&dir, &kind, &[])
+    let one = |kind: &str, features: &[&str]| {
+        let kind = format!("{kind}-{}", game.name);
+        let dir = Path::new(OUT).join(&kind);
+        copy_program(base, &dir, &kind, &functions, NEW)?;
+        compile(&dir, &kind, features)
+    };
+    Ok(Bins {
+        lift: one("compare", &[])?,
+        filled: Some(one("filled", &["--features", "fill"])?),
+    })
 }
 
 /// The lift at `base`, each of whose functions counts when it starts, for the

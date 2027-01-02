@@ -4,6 +4,7 @@
 pub mod build;
 pub mod compare;
 mod coverage;
+mod ram;
 mod runner;
 pub mod series;
 mod solver;

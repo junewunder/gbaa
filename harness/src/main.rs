@@ -413,7 +413,7 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
         (
             Cli::new("compare-lift")
                 .about(
-                    "Play every case of crates/play/cases/emerald on Emerald's lift (from the lift cache) and on the ROM. Fails when a passing case breaks or a known failure changes. Exit 75 for a missing ROM or save, or too little RAM.",
+                    "Play every case of crates/play/cases/emerald on Emerald's lift (from the lift cache) and on the ROM, and compare pictures, sound and RAM. Fails when a passing case breaks or a known failure changes. Exit 75 for a missing ROM or save, or too little RAM.",
                 )
                 .arg(
                     Arg::new("if-cases-changed")

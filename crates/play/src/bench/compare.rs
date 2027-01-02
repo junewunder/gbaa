@@ -7,6 +7,7 @@ use super::{
     build::{self, Failed},
     coverage::{Coverage, Named, Ran},
     edit,
+    ram::{self, Ram},
     runner::{self, Runner},
 };
 use crate::{
@@ -58,7 +59,8 @@ struct Route {
     #[serde(default)]
     before: Vec<String>,
     known: Option<Known>,
-    known_sound: Option<KnownSound>,
+    known_sound: Option<KnownPart>,
+    known_ram: Option<KnownPart>,
     step: Vec<Action>,
 }
 
@@ -74,11 +76,12 @@ struct Known {
     /// One sentence on the cause.
     cause: String,
 }
-/// Where a case's sound is known to go wrong, whatever its picture does.
+/// Where a case's sound, or its RAM, is known to go wrong, whatever its
+/// picture does.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct KnownSound {
-    /// The first frame whose sound differs.
+struct KnownPart {
+    /// The first frame whose sound or RAM differs.
     differs: usize,
     /// One sentence on the cause.
     cause: String,
@@ -133,10 +136,12 @@ impl Suite {
                     "a known failure needs `differs` or `stop`, and its cause".into(),
                 ));
             }
-            if let Some(known) = &route.known_sound
-                && known.cause.trim().is_empty()
-            {
-                return Err(fail("a known failure of sound needs its cause".into()));
+            let parts = [&route.known_sound, &route.known_ram];
+            let unsaid = |k: &KnownPart| k.cause.trim().is_empty();
+            if parts.iter().any(|k| k.as_ref().is_some_and(unsaid)) {
+                return Err(fail(
+                    "a known failure of sound or RAM needs its cause".into(),
+                ));
             }
             case.push(route);
         }
@@ -204,7 +209,7 @@ fn judge(known: Option<&Known>, first: Option<usize>, stop: Option<&Stopped>) ->
 }
 
 /// The sound's own result, against its own mark.
-fn judge_sound(known: Option<&KnownSound>, first: Option<usize>) -> Verdict {
+fn judge_sound(known: Option<&KnownPart>, first: Option<usize>) -> Verdict {
     match (known.map(|k| k.differs), first) {
         (None, None) => Verdict::Pass,
         (Some(marked), Some(now)) if marked == now => Verdict::Known,
@@ -220,7 +225,31 @@ fn judge_sound(known: Option<&KnownSound>, first: Option<usize>) -> Verdict {
     }
 }
 
+/// The RAM's own result: the first byte that is wrong, and how, or how one of
+/// the runs with junk went another way.
+fn judge_ram(known: Option<&KnownPart>, wrong: Option<&(usize, String)>) -> Verdict {
+    match (known.map(|k| k.differs), wrong) {
+        (None, None) => Verdict::Pass,
+        (Some(marked), Some((now, _))) if marked == *now => Verdict::Known,
+        (None, Some((_, why))) => Verdict::Unexpected(format!("RAM: {why}")),
+        (Some(_), None) => Verdict::Unexpected("RAM passes now: take out its [known_ram]".into()),
+        (Some(marked), Some((_, why))) => {
+            Verdict::Unexpected(format!("RAM: {why}, but its [known_ram] says {marked}"))
+        }
+    }
+}
+
 impl Verdict {
+    /// This, and its RAM's.
+    fn with_ram(self, ram: Verdict) -> Verdict {
+        match (self, ram) {
+            (Self::Unexpected(a), Self::Unexpected(b)) => Self::Unexpected(format!("{a}; {b}")),
+            (Self::Unexpected(why), _) | (_, Self::Unexpected(why)) => Self::Unexpected(why),
+            (rest, Self::Pass) => rest,
+            _ => Self::Known,
+        }
+    }
+
     /// A case's verdict, from its picture's (and stop's) and its sound's.
     fn with_sound(self, sound: Verdict) -> Verdict {
         match (self, sound) {
@@ -624,6 +653,8 @@ struct Pair<'a> {
     rom: Runner,
     lift: Option<Runner>,
     report: Report,
+    /// What compares the RAM, if it is compared.
+    ram: Option<Ram>,
     /// What plays the ROM's frames, if they are watched.
     eyes: Option<&'a mut dyn Eyes>,
 }
@@ -689,6 +720,9 @@ impl Pair<'_> {
             self.report
                 .compare(&self.dir, lift.picture(), self.rom.picture())?;
             self.report.compare_sound(&sound, &rom_sound);
+            if let Some(ram) = &mut self.ram {
+                ram.frame(n, keys, [(lift, &sound), (&self.rom, &rom_sound)]);
+            }
             if self.report.picture.first.is_none()
                 && let (Some(eyes), Some(counts)) = (&mut self.eyes, lift.counts())
             {
@@ -723,6 +757,9 @@ impl Pair<'_> {
         edit(&mut self.rom, map, &a.set)?;
         if let Some(lift) = &mut self.lift {
             edit(lift, map, &a.set)?;
+        }
+        if let Some(ram) = &mut self.ram {
+            ram.edit(map, &a.set)?;
         }
         self.play(&a.keys, a.until.as_deref(), a.max.unwrap_or(600))?;
         for name in &a.read {
@@ -808,20 +845,22 @@ fn prepare(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// MB one case may take: its host's cap, and room for its interpreter.
-const CASE_MB: u64 = runner::COMPARE_MB + 128;
+/// MB one case may take: for each host its cap, and room for its interpreter.
+const fn case_mb(hosts: u64) -> u64 {
+    hosts * (runner::COMPARE_MB + 128)
+}
 /// MB left to the rest of the machine.
 const KEPT_MB: u64 = 3 * 1024;
 
-/// How many cases to run at once: one a core, if all of them fit in the
+/// How many cases of so many hosts to run at once: one a core, if all of them fit in the
 /// memory available even with every host at its cap. An error if not even
 /// one does.
-fn default_jobs(available_mb: u64, cores: usize) -> Result<usize, Failed> {
-    let fit = available_mb.saturating_sub(KEPT_MB) / CASE_MB;
+fn default_jobs(available_mb: u64, cores: usize, hosts: u64) -> Result<usize, Failed> {
+    let fit = available_mb.saturating_sub(KEPT_MB) / case_mb(hosts);
     if fit == 0 {
         return Err(Failed::could_not_run(format!(
             "only {available_mb} MB available, need {} MB to run a case; try again later",
-            KEPT_MB + CASE_MB
+            KEPT_MB + case_mb(hosts)
         )));
     }
     Ok(usize::try_from(fit).unwrap_or(cores).min(cores))
@@ -879,7 +918,7 @@ struct Bench<'a> {
     entry: &'a GameEntry,
     suite: &'a Suite,
     names: Names,
-    bin: PathBuf,
+    bins: build::Bins,
     cartridge: Cartridge,
     look: bool,
 }
@@ -931,8 +970,10 @@ struct Outcome {
     verdict: Verdict,
     /// The functions it ran, if asked for.
     ran: Option<Ran>,
-    /// [`Report::unmatched`].
+    /// The first frame where a part of it didn't match ([`Report::unmatched`]).
     unmatched: usize,
+    /// The bytes of RAM that aren't the ROM's or change with junk.
+    bytes: ram::Bytes,
 }
 
 impl Bench<'_> {
@@ -947,12 +988,19 @@ impl Bench<'_> {
         let save = self.cartridge.save(&start)?;
         let g = self.cartridge.boot(&save);
         let log = fs::File::create(dir.join("native.log")).map_err(|e| e.to_string())?;
-        let lift = match Runner::lift(&self.bin, &save, Some(log)) {
+        let lift = match Runner::lift(&self.bins.lift, &save, Some(log)) {
             Ok(lift) => Some(lift),
             Err(e) => {
                 report.stopped(1, self.names.stop(&dir.join("native.log"), &e));
                 None
             }
+        };
+        let ram = match &self.bins.filled {
+            Some(filled) => {
+                let log = dir.join("filled.log");
+                Some(Ram::start(filled, self.cartridge.boot(&save), &save, &log)?)
+            }
+            None => None,
         };
         let mut covers = named.map(|named| Covers {
             named,
@@ -965,16 +1013,25 @@ impl Bench<'_> {
             rom: Runner::C(g),
             lift,
             report,
+            ram,
             eyes: covers.as_mut().map(|covers| covers as &mut dyn Eyes),
         };
         let result = pair.run(&start, self.suite, route, self.look);
         pair.report.finish_stretch(&pair.dir)?;
+        let Runner::C(g) = &pair.rom else {
+            unreachable!()
+        };
+        let ram = pair.ram.take().map(|ram| ram.end(g.low_sp));
+        let (bytes, wrong) = ram.unwrap_or_default();
         let r = &mut pair.report;
-        let unmatched = r.unmatched();
+        let unmatched = r
+            .unmatched()
+            .min(wrong.as_ref().map_or(usize::MAX, |w| w.0));
         let verdict = match result {
             Err(e) => Verdict::Unexpected(format!("route error: {e}")),
             Ok(()) => judge(route.known.as_ref(), r.picture.first, r.stop.as_ref())
-                .with_sound(judge_sound(route.known_sound.as_ref(), r.sound.first)),
+                .with_sound(judge_sound(route.known_sound.as_ref(), r.sound.first))
+                .with_ram(judge_ram(route.known_ram.as_ref(), wrong.as_ref())),
         };
         let word = match &verdict {
             Verdict::Unexpected(why) => {
@@ -988,18 +1045,27 @@ impl Bench<'_> {
                 if let Some(known) = &route.known_sound {
                     r.say(&format!("  sound: {}", known.cause));
                 }
+                if let Some(known) = &route.known_ram {
+                    r.say(&format!("  RAM: {}", known.cause));
+                }
                 "KNOWN"
             }
             Verdict::Pass => "PASS",
         };
+        let ram_line = match (&self.bins.filled, &wrong) {
+            (None, _) => "not compared".into(),
+            (_, None) => "the same".into(),
+            (_, Some((n, _))) => format!("wrong first {n}"),
+        };
         let line = format!(
-            "{word} {id}: {} frames compared of {}, picture {}, sound {} (FIFO heard in {}, PSG in {}), stop {}",
+            "{word} {id}: {} frames compared of {}, picture {}, sound {} (FIFO heard in {}, PSG in {}), RAM {}, stop {}",
             r.compared,
             r.frame,
             r.picture.line(),
             r.sound.line(),
             r.heard[0],
             r.heard[1],
+            ram_line,
             r.stop.as_ref().map_or("-".into(), |s| s.frame.to_string())
         );
         r.say(&line);
@@ -1007,6 +1073,7 @@ impl Bench<'_> {
             text: std::mem::take(&mut r.text),
             verdict,
             unmatched,
+            bytes,
             ran: covers.map(|covers| covers.ran),
         })
     }
@@ -1064,6 +1131,7 @@ pub fn watch<W: Eyes, R: Send>(
         None => default_jobs(
             build::available_mb()?,
             thread::available_parallelism().map_or(1, usize::from),
+            1,
         )?,
     };
     in_order(
@@ -1094,6 +1162,7 @@ pub fn watch<W: Eyes, R: Send>(
                 rom: Runner::C(cartridge.boot(&save)),
                 lift: host,
                 report,
+                ram: None,
                 eyes: Some(&mut eyes),
             };
             let played = pair.run(&start, &suite, route, false);
@@ -1110,6 +1179,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut args = args.iter();
     let mut game = "emerald";
     let mut bin = None;
+    let mut filled = None;
     let mut base = None;
     let mut look = false;
     let mut quiet = false;
@@ -1130,6 +1200,11 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
                 );
             }
             "--bin" => bin = Some(PathBuf::from(args.next().ok_or("--bin needs a program")?)),
+            "--filled" => {
+                filled = Some(PathBuf::from(
+                    args.next().ok_or("--filled needs a program")?,
+                ));
+            }
             "--base" => base = Some(Path::new(args.next().ok_or("--base needs a crate")?)),
             _ if arg.starts_with('-') => return Err(format!("unknown option {arg}").into()),
             _ => only.push(arg),
@@ -1156,12 +1231,16 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         }
     }
     let names = Names::load(&entry)?;
-    let bin = match (bin, base) {
+    if bin.is_none() && filled.is_some() {
+        return Err("--filled goes with --bin".into());
+    }
+    let bins = match (bin, base) {
         (Some(_), Some(_)) => return Err("choose either --base or --bin".into()),
-        (Some(path), None) => path,
+        (Some(lift), None) => build::Bins { lift, filled },
         (None, Some(base)) => build::stock(base, &entry)?,
         (None, None) => build::stock(&Path::new("out").join(format!("lift-{game}")), &entry)?,
     };
+    let known = ram::Known::load(game)?;
     let cartridge = Cartridge::read(&entry)?;
     let cases: Vec<&Route> = suite.case.iter().filter(chosen).collect();
     if cases.is_empty() {
@@ -1173,6 +1252,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         None => default_jobs(
             build::available_mb()?,
             thread::available_parallelism().map_or(1, usize::from),
+            1 + u64::from(bins.filled.is_some()),
         )?,
     };
     if !quiet {
@@ -1182,7 +1262,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         entry: &entry,
         suite: &suite,
         names,
-        bin,
+        bins,
         cartridge,
         look,
     };
@@ -1191,12 +1271,14 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         .then(|| Named::new(&bench.names.map, &bench.names.labels));
     let mut score = Score::default();
     let mut unexpected = Vec::new();
+    let mut bytes = BTreeMap::new();
     in_order(
         jobs,
         &cases,
         |route| Ok((route.name.clone(), bench.case(route, named.as_ref())?)),
         |(name, outcome)| {
             score.add(&outcome.verdict);
+            ram::add(&mut bytes, &outcome.bytes);
             if let (Some(all), Some(ran)) = (&mut coverage, &outcome.ran) {
                 all.add(ran, outcome.unmatched);
             }
@@ -1210,6 +1292,9 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     )?;
     if let (Some(all), Some(named)) = (&coverage, &named) {
         println!("{}", all.report(named, bench.names.missed.len()));
+    }
+    if bench.bins.filled.is_some() && !quiet {
+        print!("{}", ram::report(&bytes, &known, &bench.names.map));
     }
     // Again at the end: the factory shows a session a check's last lines.
     if !quiet {
@@ -1279,8 +1364,34 @@ mod tests {
     }
 
     #[test]
+    fn wrong_ram_fails_a_case_unless_it_is_marked_where_it_starts() {
+        let known = KnownPart {
+            differs: 700,
+            cause: "A lost store.".into(),
+        };
+        let wrong = (700, String::from("a byte"));
+        let unexpected = |v| matches!(v, Verdict::Unexpected(_));
+        assert_eq!(judge_ram(None, None), Verdict::Pass);
+        assert_eq!(judge_ram(Some(&known), Some(&wrong)), Verdict::Known);
+        assert!(unexpected(judge_ram(None, Some(&wrong))));
+        assert!(unexpected(judge_ram(Some(&known), None)));
+        assert!(unexpected(judge_ram(
+            Some(&known),
+            Some(&(701, String::new()))
+        )));
+        let why = || judge_ram(None, Some(&wrong));
+        assert!(unexpected(Verdict::Pass.with_ram(why())));
+        assert!(unexpected(Verdict::Known.with_ram(why())));
+        assert_eq!(
+            Verdict::KnownSound.with_ram(Verdict::Pass),
+            Verdict::KnownSound
+        );
+        assert_eq!(Verdict::Pass.with_ram(Verdict::Known), Verdict::Known);
+    }
+
+    #[test]
     fn the_sound_is_judged_apart_from_the_picture() {
-        let known = KnownSound {
+        let known = KnownPart {
             differs: 700,
             cause: "A cry.".into(),
         };
@@ -1431,12 +1542,12 @@ keys = "a"
 
     #[test]
     fn the_default_count_fits_the_memory_and_the_cores() {
-        assert_eq!(default_jobs(64 * 1024, 24), Ok(24));
-        assert_eq!(default_jobs(KEPT_MB + 5 * CASE_MB + 1, 24), Ok(5));
-        assert_eq!(default_jobs(KEPT_MB + CASE_MB, 24), Ok(1));
+        assert_eq!(default_jobs(64 * 1024, 24, 1), Ok(24));
+        assert_eq!(default_jobs(KEPT_MB + 5 * case_mb(1) + 1, 24, 1), Ok(5));
+        assert_eq!(default_jobs(KEPT_MB + case_mb(1), 24, 1), Ok(1));
         // Too little for one runs none.
-        for short in [32, KEPT_MB, KEPT_MB + CASE_MB - 1] {
-            let why = default_jobs(short, 24).unwrap_err();
+        for short in [32, KEPT_MB, KEPT_MB + case_mb(1) - 1] {
+            let why = default_jobs(short, 24, 1).unwrap_err();
             assert!(why.could_not_run);
             let why = why.why;
             assert!(why.starts_with(&format!("only {short} MB")), "{why}");

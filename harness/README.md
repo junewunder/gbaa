@@ -127,8 +127,8 @@ push access, including the last editor. An untrusted body stops the attempt
 and untrusted comments are omitted.
 
 `gbaa compare-lift` lifts Emerald and plays every case in
-`crates/play/cases/emerald` on the lift and on the ROM (see
-`docs/mod-benchmark.md`). It fails if a passing case breaks or a known
+`crates/play/cases/emerald` on the lift and on the ROM, and compares
+every picture, all sound and all of RAM (see `docs/mod-benchmark.md`). It fails if a passing case breaks or a known
 failure changes, better or worse. The unit's `crates` decide whether
 `compare-lift` runs, so a card says nothing about it:
 

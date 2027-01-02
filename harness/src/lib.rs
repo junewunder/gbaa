@@ -250,14 +250,14 @@ pub fn route_check(game: Game) -> RunCheck {
 }
 
 /// `gbaa compare-lift`: the playthrough cases, on Emerald's lift and on the
-/// ROM. It builds the lift once more, with a host of its own, so it needs
-/// what Emerald's route does.
+/// ROM, all of RAM compared. It builds the lift twice more, with a host of its
+/// own and with junk in its locals, so it needs what Emerald's route does.
 pub fn compare_lift_check() -> RunCheck {
     heavy(
         "compare-lift",
         &["gbaa", "compare-lift"],
         Game::Emerald.route_minutes(),
-        8,
+        16,
         Game::Emerald.gen_need_gib() + 3,
     )
 }
