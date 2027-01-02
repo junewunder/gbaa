@@ -1,0 +1,10 @@
+# 0x03002438:u8 is 5 while the help page is up and 0 back on the map.
+start = "vegetable-valley"
+
+[[step]]
+keys = "start wait:60"
+expect = ["0x03002438:u8 == 5"]
+
+[[step]]
+keys = "start wait:70"
+expect = ["0x03002438:u8 == 0", "0x020055e0:u16 == 64"]

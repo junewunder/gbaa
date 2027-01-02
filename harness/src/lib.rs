@@ -267,26 +267,52 @@ const LIFTED_BY: [&str; 6] = [
     "analysis", "codegen", "console", "guest", "lifter", "runtime",
 ];
 
-/// Whether, and how, a unit's gate and landing play the cases. A change to
-/// what makes the lift always does. A unit of `play` does if it changed a
-/// case, which only its work tree can say, so the command looks.
-fn playthroughs(rule: &Rule) -> Option<RunCheck> {
+/// When a unit's gate and landing play the cases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plays {
+    Always,
+    /// Only its work tree can say ([`commands::cases_changed`]), and the
+    /// factory looks before it asks for the check: a check waits for its slot
+    /// and memory before its command can look at anything.
+    IfCasesChanged,
+    Never,
+}
+
+/// A change to what makes the lift always plays the cases, one to `play` if
+/// it changed a case.
+pub fn plays(rule: &Rule) -> Plays {
     let names = |some: &[&str]| rule.crates.iter().any(|name| some.contains(&name.as_str()));
-    let mut check = compare_lift_check();
     if names(&LIFTED_BY) {
-        Some(check)
+        Plays::Always
     } else if names(&["play"]) {
-        check.command.push(String::from("--if-cases-changed"));
-        Some(check)
+        Plays::IfCasesChanged
     } else {
-        None
+        Plays::Never
     }
+}
+
+fn playthroughs(rule: &Rule, cases_changed: bool) -> Option<RunCheck> {
+    match plays(rule) {
+        Plays::IfCasesChanged if !cases_changed => Some(cases_unchanged_check()),
+        Plays::Always | Plays::IfCasesChanged => Some(compare_lift_check()),
+        Plays::Never => None,
+    }
+}
+
+/// `gbaa cases-unchanged`: stands in for the playthrough cases when they are
+/// left out, with no slot to wait for. wf can merge what others pushed to the
+/// pull request's branch after the factory looked, and gates that head with
+/// the checks chosen before. This looks at the head itself. Where it fails, wf
+/// has the repair's checks chosen anew, on the merged tree.
+pub fn cases_unchanged_check() -> RunCheck {
+    check("cases-unchanged", &["gbaa", "cases-unchanged"], 5, 2)
 }
 
 /// The checks a session may run and the gate runs, cheap ones first:
 /// Kirby before the pret gate, then the playthrough cases, and Emerald's
-/// route last.
-pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
+/// route last. `cases_changed` counts only for [`Plays::IfCasesChanged`]; a
+/// session, which may yet change a case, is given the checks with it true.
+pub fn unit_checks(rule: &Rule, cases_changed: bool) -> Vec<RunCheck> {
     let mut checks = crate_checks(&rule.crates);
     checks.push(leak_check());
     if rule.routes.contains(&Game::Kirby) {
@@ -295,7 +321,7 @@ pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
     if let Some(gate) = &rule.pret_gate {
         checks.push(pret_gate_check(gate));
     }
-    checks.extend(playthroughs(rule));
+    checks.extend(playthroughs(rule, cases_changed));
     if rule.routes.contains(&Game::Emerald) {
         checks.push(route_check(Game::Emerald));
     }
@@ -306,12 +332,12 @@ pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
 /// check`, then pret-gate and the playthrough cases again. wf doesn't run
 /// them on the first head, so [`unit_checks`] must hold what every change
 /// has to pass.
-pub fn landing_checks(rule: &Rule) -> Vec<Check> {
+pub fn landing_checks(rule: &Rule, cases_changed: bool) -> Vec<Check> {
     let mut landing = vec![Check::Run(gbaa_check())];
     if let Some(gate) = &rule.pret_gate {
         landing.push(Check::Run(pret_gate_check(gate)));
     }
-    landing.extend(playthroughs(rule).map(Check::Run));
+    landing.extend(playthroughs(rule, cases_changed).map(Check::Run));
     landing
 }
 
@@ -531,7 +557,7 @@ mod tests {
 
     #[test]
     fn a_rule_runs_cheap_checks_first_and_emeralds_route_last() {
-        let checks = unit_checks(&rule());
+        let checks = unit_checks(&rule(), false);
         assert_eq!(
             names(&checks),
             [
@@ -565,7 +591,7 @@ mod tests {
             }),
             routes: Vec::new(),
         };
-        let checks = unit_checks(&tool);
+        let checks = unit_checks(&tool, true);
         assert_eq!(
             names(&checks),
             ["fmt", "clippy", "tests", "leak-check", "pret-gate"]
@@ -585,39 +611,46 @@ mod tests {
                 "warnings"
             ]
         );
-        assert_eq!(landing_checks(&tool).len(), 2);
+        assert_eq!(landing_checks(&tool, true).len(), 2);
     }
 
     #[test]
     fn the_cases_are_played_by_units_that_can_break_them() {
-        let played = |crates: &[&str]| {
+        let played = |crates: &[&str], cases_changed: bool| {
             let rule = Rule {
                 crates: crates.iter().map(|name| (*name).to_owned()).collect(),
                 pret_gate: None,
                 routes: Vec::new(),
             };
             let of = |checks: Vec<RunCheck>| {
+                let looks = checks.contains(&cases_unchanged_check());
+                let only_looks = !cases_changed && crates == ["play"];
+                assert_eq!(looks, only_looks);
                 let mut found = checks.into_iter().filter(|c| c.name == "compare-lift");
-                found.next().map(|check| check.command.join(" "))
+                found.next().map(|check| {
+                    assert_eq!(check.slots, ["heavy"]);
+                    check.command.join(" ")
+                })
             };
-            let gate = of(unit_checks(&rule));
-            let landing = landing_checks(&rule).into_iter().filter_map(|c| match c {
-                Check::Run(run) => Some(run),
-                Check::MayChange(_) => None,
-            });
+            let gate = of(unit_checks(&rule, cases_changed));
+            let landing =
+                landing_checks(&rule, cases_changed)
+                    .into_iter()
+                    .filter_map(|c| match c {
+                        Check::Run(run) => Some(run),
+                        Check::MayChange(_) => None,
+                    });
             assert_eq!(gate, of(landing.collect()));
             gate
         };
         let always = Some(String::from("gbaa compare-lift"));
         for name in LIFTED_BY {
-            assert_eq!(played(&[name]), always);
+            assert_eq!(played(&[name], false), always);
         }
-        assert_eq!(played(&["play", "codegen"]), always);
-        assert_eq!(
-            played(&["play"]).as_deref(),
-            Some("gbaa compare-lift --if-cases-changed")
-        );
-        assert_eq!(played(&["pret-score", "armv4t"]), None);
+        assert_eq!(played(&["play", "codegen"], false), always);
+        assert_eq!(played(&["play"], true), always);
+        assert_eq!(played(&["play"], false), None);
+        assert_eq!(played(&["pret-score", "armv4t"], true), None);
     }
 
     #[test]

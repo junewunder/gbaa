@@ -41,7 +41,6 @@ static CODE: Code<Headless> = Code {
     ram_extents: &[],
     inner: &[],
     inner_extents: &[],
-    modded: &[],
     folded: &[],
     overlays: &[],
     rom_hash: 0,
@@ -95,7 +94,6 @@ fn entries_are_each_functions_first_block() {
         ram_extents: &[],
         inner: &[],
         inner_extents: &[],
-        modded: &[],
         folded: &[],
         overlays: &[],
         rom_hash: 0,
@@ -206,7 +204,6 @@ static SETTLE: Code<Headless> = Code {
     ram_extents: &[],
     inner: &[],
     inner_extents: &[],
-    modded: &[],
     folded: &[],
     overlays: &[],
     rom_hash: 0,
@@ -341,7 +338,6 @@ static LOOP: Code<Headless> = Code {
     ram_extents: &[],
     inner: &[],
     inner_extents: &[],
-    modded: &[],
     folded: &[],
     overlays: &[],
     rom_hash: 0,
@@ -529,7 +525,6 @@ static OVERLAY_CODE: Code<Headless> = Code {
     ram_extents: &[],
     inner: &[],
     inner_extents: &[],
-    modded: &[],
     folded: &[],
     overlays: &[
         Overlay {
@@ -686,7 +681,6 @@ static TWO: Code<Headless> = Code {
     ram_extents: &[],
     inner: &[],
     inner_extents: &[],
-    modded: &[],
     folded: &[],
     overlays: &[],
     rom_hash: 0,
@@ -830,11 +824,7 @@ fn a_mod_call_returns_to_its_reserved_key() {
     // Each call came back to the mod: one count a call, none lost.
     assert!(m.cpu.r[0] > 1000, "r0 = {}", m.cpu.r[0]);
     assert!(m.cpu.r[2].abs_diff(m.cpu.r[0]) <= 1, "{:?}", m.cpu.r);
-    assert_eq!(
-        (stats.mod_call_resumes, stats.mod_resumes),
-        (0, 0),
-        "{stats:?}"
-    );
+    assert_eq!(stats.resumes, 0, "{stats:?}");
     assert!(m.fault.is_none());
 }
 
@@ -865,11 +855,7 @@ fn a_mod_call_whose_frame_is_lost_goes_on_where_its_block_began() {
     assert_eq!(stop, Stop::At(0x0800_0001));
     assert_eq!((m.cpu.r[5], m.cpu.r[2], m.cpu.r[13]), (77, 40, sp));
     assert!(m.cpu.thumb());
-    assert_eq!(
-        (stats.mod_call_resumes, stats.mod_resumes, stats.resumes),
-        (1, 1, 1),
-        "{stats:?}"
-    );
+    assert_eq!(stats.resumes, 1, "{stats:?}");
     // Then the mod runs on as before.
     assert_eq!(
         run(&mut m, Some(&MOD_CALL), None, &mut stats),
@@ -1003,7 +989,6 @@ fn a_bios_stall_is_not_the_fallbacks() {
         ram_extents: &[],
         inner: &[],
         inner_extents: &[],
-        modded: &[],
         folded: &[],
         overlays: &[],
         rom_hash: 0,

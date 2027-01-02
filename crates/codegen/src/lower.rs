@@ -392,22 +392,6 @@ fn stalls_of(gb: &GBlock, instrs: &BTreeMap<u32, &Instr>, ram: bool) -> Vec<Opti
     stalls
 }
 
-/// How many of `f`'s blocks the readable form prints with their registers
-/// out of `Machine` until their exits, and how many blocks it has: the
-/// rest keep the play view's statements ([`Readable::of`]).
-pub fn readable_blocks(f: &Func) -> (usize, usize) {
-    let ram = f.overlay.is_some();
-    let n = f
-        .blocks
-        .values()
-        .filter(|gb| {
-            let instrs: BTreeMap<u32, &Instr> = gb.insns.iter().map(|(a, i)| (*a, i)).collect();
-            !ram && Readable::of(gb, &instrs, &stalls_of(gb, &instrs, ram), &|_| None).is_some()
-        })
-        .count();
-    (n, f.blocks.len())
-}
-
 /// One block as a `match` arm's body. `ram`: it is an overlay's.
 /// `cfg`: its function's ([`Ctx::cfg_for`]).
 pub fn lower_block(ctx: &Ctx, cfg: &Config, gb: &GBlock, ram: bool, loc: &Locals) -> TokenStream {

@@ -1,0 +1,20 @@
+# Another, in an arena off the second hub.
+start = "stage-1-1"
+before = ["by-door"]
+
+[known]
+stop = { frame = 1113, function = "0x08098fd1" }
+cause = "The lift has no function at 0x08098fd0: code discovery missed it, the first in the table of an object's states at 0x08745634, which 0x08002e98 calls by."
+
+[[step]]
+set = { "0x0300238c:u8" = 8, "0x030023ec:u8" = 1, "0x03002468:u8" = 2, "0x020055e0:u16" = 56, "0x0200aef0:u16" = 133, "0x03002438:u8" = 3, "0x030023d8:u16" = 19 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x83a34e4"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x83a34e4"]
+
+[[step]]
+keys = "right:45"
+expect = ["0x030023cc:u16 > 90", "0x030055ec:u32 == 0x83a34e4"]

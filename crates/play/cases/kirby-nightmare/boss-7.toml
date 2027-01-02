@@ -1,0 +1,32 @@
+# Fight the king until he yields the rod.
+start = "vegetable-valley"
+before = ["enter-door", "level-7", "mike"]
+
+[[step]]
+keys = "b:6 wait:170"
+expect = ["0x02006020:u32 == 0", "0x02006a02:u16 < 32"]
+
+[[step]]
+set = { "0x0300217d:u8" = 7, "0x0300217e:u8" = 3 }
+keys = "b:6 wait:100 b:6 wait:100 b:6 wait:130"
+expect = ["0x02006a02:u16 == 9"]
+
+[[step]]
+set = { "0x0300217d:u8" = 7, "0x0300217e:u8" = 3, "0x02005588:u16" = 48 }
+keys = "b:6 wait:100 b:6 wait:100 b:6 wait:130"
+expect = ["0x02006a02:u16 == 9"]
+
+[[step]]
+set = { "0x0300217d:u8" = 7, "0x0300217e:u8" = 3, "0x02005588:u16" = 48 }
+keys = "b:6 wait:100 b:6 wait:100 b:6 wait:130"
+expect = ["0x02006a02:u16 == 5"]
+
+[[step]]
+set = { "0x0300217d:u8" = 7, "0x0300217e:u8" = 3, "0x02005588:u16" = 48 }
+keys = "b:6 wait:100 b:6 wait:100 b:6 wait:130"
+expect = ["0x02006a02:u16 == 0"]
+
+[[step]]
+set = { "0x0300217d:u8" = 7, "0x0300217e:u8" = 3, "0x02005588:u16" = 48 }
+keys = "b:6 wait:100 b:6 wait:100 b:6 wait:130"
+expect = ["0x02006020:u32 == 160000", "0x02005588:u16 > 0", "0x02007d48:u8 == 2"]

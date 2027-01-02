@@ -1,0 +1,20 @@
+# A background taller than the screen, which follows him up.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 6, "0x03002468:u8" = 0, "0x020055e0:u16" = 40, "0x0200aef0:u16" = 21, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x839ee14"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x839ee14", "0x020055b0:u8 == 1"]
+
+[[step]]
+keys = "wait:30 up:150"
+expect = ["0x03002388:u16 < 200"]
+
+[[step]]
+keys = "right:60 b wait:100"
+expect = ["0x030055ec:u32 == 0x839ee14"]

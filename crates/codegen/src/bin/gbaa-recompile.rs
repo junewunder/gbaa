@@ -1,6 +1,6 @@
 //! `gbaa-recompile ROM [OUT] [--name NAME] [--no-flag-liveness]
 //! [--no-structured] [--no-dead-reg-writes] [--locals] [--callee-saves]
-//! [--asm-text | --asm-comments]`: discover a ROM's code and write it as a
+//! [--asm-text | --asm-comments] [--names FILE]...`: discover a ROM's code and write it as a
 //! Rust crate to OUT (`just recompile`), by default `out/<name>`. The name
 //! is the game's, the key its saves are filed under, baked into the build:
 //! NAME, or else the ROM's file name, in the one form
@@ -13,46 +13,21 @@
 //! `Config::locals`, and `--callee-saves` (with it) `Config::callee_saves`.
 //! `--asm-text` prints each `insn!` marker's instruction as assembly, and
 //! `--asm-comments` as a `// 0x0805_9810 push {r4, lr}` comment instead
-//! (`Config::insn`); a readable function prints none without one. Each `--names FILE` layers a source map
-//! ([`codegen::names`]) over the ones before: the crate is the named
-//! print, the mod view. `--readable FILE`
-//! prints the functions FILE lists (by key or name, `*` for every one, `#`
-//! comments; [`codegen::names::readable_list`]) in the readable form, the rest as
-//! the flags say ([`codegen::func::Ctx::cfg_for`]). `--mod DIR` builds a
-//! mod copy in: its functions leave the parts for a `modded` part crate
-//! compiling the mod's `src/*.rs` ([`codegen::modcopy`]). With no
-//! `--names`, `--names-dir DIR` names the readable form and a mod from the
-//! map files in DIR that name the ROM by sha1
-//! ([`codegen::names::files_for`]), as fn-diff does; a plain recompile, the
-//! play build, stays unnamed unless `--names` names it.
+//! (`Config::insn`). Each `--names FILE` layers a source map
+//! ([`codegen::names`]) over the ones before, and the crate prints its
+//! functions and data by name; with none, by address.
 //!
 //! `gbaa-recompile --messages-check ROM JSON`: decode every message of an
 //! index game's table (`crates/codegen/text-tables.toml`, `[game.index]`)
 //! and compare each with JSON, its decomp's text by bank and message
 //! (tmc's `translations/USA.json`); exits 1 if any differ.
 //!
-//! `gbaa-recompile ROM --names FILE... --cut DIR FUNC...`: cut FUNC (keys
-//! or names) into the mod copy at DIR, printed readable and named
-//! ([`codegen::modcopy`]). `--names-dir DIR` in place
-//! of `--names` too, here and below.
-//!
-//! `gbaa-recompile --find ROM FIELD --names FILE...`: the functions whose
-//! readable print reads or writes the struct field FIELD, writers and
-//! readers apart, by pret line ([`codegen::find`]; `just mod-find`).
-//!
-//! `gbaa-recompile --names-check ROM --names FILE... [--readable LIST]`:
-//! print every function unnamed and named and check the two token by token
-//! ([`codegen::names::check`]); LIST's functions readable, with their
-//! DWARF names and comments counted.
-//!
-//! `gbaa-recompile --fn-diff ROM OUT [--hand FILE KEYS] [--names-dir DIR] [FUNCS]`: write the
+//! `gbaa-recompile --fn-diff ROM OUT [--hand FILE KEYS] [FUNCS]`: write the
 //! crate of the per-function differential runs (`just fn-diff`,
 //! [`codegen::fn_diff`]): FUNCS functions (200) in every configuration.
 //! With `--hand`, only KEYS (comma-separated hex) are picked, and a `hand`
 //! form compiles FILE's fns in place of their generated code
-//! ([`codegen::fn_diff::Opts::hand`]). With `--names-dir`, the map files in
-//! DIR that name this ROM ([`codegen::names::files_for`]) name and type the
-//! readable form ([`codegen::fn_diff::Opts::names`]).
+//! ([`codegen::fn_diff::Opts::hand`]).
 //!
 //! `gbaa-recompile --print ROM KEY...`: print those functions to stdout
 //! with registers in locals, no reloads after calls to functions that keep
@@ -79,15 +54,13 @@
 //!
 //! `gbaa-recompile --snapshots ROM FILE`: write to FILE the smallest
 //! structured function of each shape ([`codegen::snapshot`], `just
-//! snapshots`). With `--names FILE... --readable LIST`, the functions LIST
-//! names instead, printed readable (`just snapshots-readable`).
+//! snapshots`).
 //!
 //! `gbaa-recompile --sst OUT [PER_FILE [SEQS]]`: write a crate with one
 //! generated fn per sampled SingleStepTests case, which checks each against
 //! the expected state and the interpreter, and SEQS sequence cases (random
 //! blocks and short functions of the suite's opcodes), checked against the
-//! interpreter with their timing (`just sst-gen`). With `--readable`, each
-//! is printed in the readable form.
+//! interpreter with their timing (`just sst-gen`).
 
 #[path = "../../../armv4t/tests/common/sst.rs"]
 #[allow(dead_code)]
@@ -105,7 +78,7 @@ use codegen::func::{Clock, Config, Ctx, Func, GBlock, Insn, build_func, key};
 use codegen::lower::{fn_name, hex, lower_func, lower_func_named};
 use codegen::names::SourceMap;
 use quote::{format_ident, quote};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// As it was compiled in, links and all: the factory builds a lane's tree
@@ -123,11 +96,15 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [flag, out, rest @ ..] if flag == "--sst" => {
-            let readable = rest.iter().any(|a| a == "--readable");
-            let rest: Vec<_> = rest.iter().filter(|a| *a != "--readable").collect();
-            let per_file = rest.first().map_or(100, |n| n.parse().expect("PER_FILE"));
-            let seqs = rest.get(1).map_or(2000, |n| n.parse().expect("SEQS"));
-            sst_crate(Path::new(out), per_file, seqs, readable);
+            if rest.len() > 2 {
+                usage()
+            }
+            let num = |i: usize, default: usize| {
+                rest.get(i)
+                    .map_or(default, |n| n.parse().unwrap_or_else(|_| usage()))
+            };
+            let (per_file, seqs) = (num(0, 100), num(1, 2000));
+            sst_crate(Path::new(out), per_file, seqs);
         }
         [flag, rom, out, rest @ ..] if flag == "--fn-diff" => {
             let mut opts = codegen::fn_diff::Opts::default();
@@ -142,38 +119,12 @@ fn main() {
                 opts.hand = Some((PathBuf::from(file), keys));
                 rest = more;
             }
-            let mut names_dir = None;
-            if let [flag, dir, more @ ..] = rest
-                && flag == "--names-dir"
-            {
-                names_dir = Some(PathBuf::from(dir));
-                rest = more;
+            match rest {
+                [] => {}
+                [n] => opts.funcs = n.parse().unwrap_or_else(|_| usage()),
+                _ => usage(),
             }
-            if let Some(n) = rest.first() {
-                opts.funcs = n.parse().expect("FUNCS");
-            }
-            fn_diff(Path::new(rom), Path::new(out), names_dir.as_deref(), opts);
-        }
-        [flag, rom_path, file, rest @ ..] if flag == "--snapshots" && !rest.is_empty() => {
-            // The readable snapshot: `--names FILE... --readable LIST`.
-            let Opts {
-                names,
-                names_dir,
-                readable: list,
-                ..
-            } = options(rest, Clock::Exact).unwrap_or_else(|| usage());
-            let rom = std::fs::read(rom_path).unwrap_or_else(|e| panic!("{rom_path}: {e}"));
-            let names = mod_view_names(&rom, &names, names_dir.as_deref());
-            let disc = discover(rom.clone());
-            let all: Vec<u32> = disc.funcs.keys().copied().collect();
-            let list = read_list(&list.unwrap_or_else(|| usage()), names.as_ref(), &all);
-            let mut ctx = Ctx::new(&rom, &disc);
-            ctx.names = names.as_ref();
-            ctx.readable = Some(&list);
-            ctx.prove_saves(&codegen::emit::build_all(&ctx).funcs);
-            let name = Path::new(rom_path).file_stem().unwrap().to_string_lossy();
-            let text = codegen::snapshot::readable(&ctx, &name);
-            write_if_changed(Path::new(file), text).expect("writing the snapshot");
+            fn_diff(Path::new(rom), Path::new(out), opts);
         }
         [flag, rom_path, file] if flag == "--snapshots" => {
             let rom = std::fs::read(rom_path).unwrap_or_else(|e| panic!("{rom_path}: {e}"));
@@ -210,38 +161,13 @@ fn main() {
         [flag, rom, json] if flag == "--messages-check" => {
             messages_check(Path::new(rom), Path::new(json))
         }
-        [flag, rom, rest @ ..] if flag == "--names-check" => {
-            let o = options(rest, Clock::Exact).unwrap_or_else(|| usage());
-            names_check(
-                Path::new(rom),
-                o.cfg,
-                &o.names,
-                o.names_dir.as_deref(),
-                o.readable.as_deref(),
-            )
-        }
-        [flag, rom, field, rest @ ..] if flag == "--find" => {
-            let o = options(rest, Clock::Exact).unwrap_or_else(|| usage());
-            find(Path::new(rom), o, field)
-        }
-        [rom, rest @ ..] if !rom.starts_with("--") && rest.iter().any(|a| a == "--cut") => {
-            let i = rest.iter().position(|a| a == "--cut").unwrap();
-            let o = options(&rest[..i], Clock::Instant).unwrap_or_else(|| usage());
-            let [dir, funcs @ ..] = &rest[i + 1..] else {
-                usage()
-            };
-            if funcs.is_empty() || o.modded.is_some() {
-                usage()
-            }
-            cut(Path::new(rom), o, Path::new(dir), funcs)
-        }
         [rom, rest @ ..] if !rom.starts_with("--") => {
             // OUT is optional: the first argument, if it isn't a switch.
             let (out, rest) = match rest {
                 [out, rest @ ..] if !out.starts_with("--") => (Some(Path::new(out)), rest),
                 _ => (None, rest),
             };
-            let o = options(rest, Clock::Instant).unwrap_or_else(|| usage());
+            let o = options(rest).unwrap_or_else(|| usage());
             recompile(Path::new(rom), out, o)
         }
         _ => usage(),
@@ -254,36 +180,22 @@ struct Opts {
     cfg: Config,
     /// Each `--names FILE`, in order.
     names: Vec<PathBuf>,
-    /// `--names-dir DIR`.
-    names_dir: Option<PathBuf>,
-    /// `--readable FILE`.
-    readable: Option<PathBuf>,
-    /// `--mod DIR`.
-    modded: Option<PathBuf>,
     /// `--name NAME`: the game's name, in place of the ROM's file name's.
     name: Option<String>,
 }
 
-/// The switches of a recompile: [`FLAGS`], each `--names FILE` in order,
-/// the `--names-dir DIR`, the `--readable FILE`, the `--mod DIR`, the
-/// `--name NAME` and the `--timing` clock, `clock` if not given: instant for
-/// a game's build and a cut (what june plays and mods, 2026-10-30), exact
-/// for the printer's checks. `None` if one isn't known.
-fn options(args: &[String], clock: Clock) -> Option<Opts> {
+/// The switches of a recompile: [`FLAGS`], each `--names FILE` in
+/// order, the `--name NAME` and the `--timing` clock, instant if not given (what june plays, 2026-10-30).
+/// `None` if one isn't known.
+fn options(args: &[String]) -> Option<Opts> {
     let mut names = Vec::new();
-    let mut names_dir = None;
-    let mut readable = None;
-    let mut modded = None;
     let mut name = None;
-    let mut clock = clock;
+    let mut clock = Clock::Instant;
     let mut flags = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--names" => names.push(PathBuf::from(it.next()?)),
-            "--names-dir" => names_dir = Some(PathBuf::from(it.next()?)),
-            "--readable" => readable = Some(PathBuf::from(it.next()?)),
-            "--mod" => modded = Some(PathBuf::from(it.next()?)),
             "--name" => name = Some(it.next()?.clone()),
             "--timing" => {
                 clock = match it.next()?.as_str() {
@@ -316,29 +228,19 @@ fn options(args: &[String], clock: Clock) -> Option<Opts> {
         clock,
         idle_exits: false,
     };
-    Some(Opts {
-        cfg,
-        names,
-        names_dir,
-        readable,
-        modded,
-        name,
-    })
+    Some(Opts { cfg, names, name })
 }
 
 fn usage() -> ! {
     eprintln!(
-        "usage: gbaa-recompile ROM [OUT] [--name NAME] [--no-flag-liveness] [--no-structured] [--no-dead-reg-writes] [--locals] [--asm-text | --asm-comments] [--callee-saves] [--timing instant|static|exact|native] [--names FILE]... [--names-dir DIR] [--readable FILE] [--mod DIR] | \
-         gbaa-recompile ROM [--names FILE]... [--names-dir DIR] [--readable FILE] [flags] --cut DIR FUNC... | \
-         gbaa-recompile --find ROM FIELD (--names FILE... | --names-dir DIR) | \
+        "usage: gbaa-recompile ROM [OUT] [--name NAME] [--no-flag-liveness] [--no-structured] [--no-dead-reg-writes] [--locals] [--asm-text | --asm-comments] [--callee-saves] [--timing instant|static|exact|native] [--names FILE]... | \
          gbaa-recompile --messages-check ROM JSON | \
-         gbaa-recompile --names-check ROM (--names FILE [--names FILE]... | --names-dir DIR) [--readable LIST] [flags] | \
-         gbaa-recompile --fn-diff ROM OUT [--hand FILE KEYS] [--names-dir DIR] [FUNCS] | \
+         gbaa-recompile --fn-diff ROM OUT [--hand FILE KEYS] [FUNCS] | \
          gbaa-recompile --print ROM KEY... | \
          gbaa-recompile --saves ROM [KEY...] | \
          gbaa-recompile --summaries ROM [--names FILE]... [--names-dir DIR] [--show N] [--callee-sets] [--allocators KEY,...] [KEY...] | \
-         gbaa-recompile --snapshots ROM FILE [--names FILE... | --names-dir DIR] [--readable LIST] | \
-         gbaa-recompile --sst OUT [PER_FILE [SEQS]] [--readable]"
+         gbaa-recompile --snapshots ROM FILE | \
+         gbaa-recompile --sst OUT [PER_FILE [SEQS]]"
     );
     std::process::exit(2);
 }
@@ -381,46 +283,24 @@ fn messages_check(rom: &Path, json: &Path) {
     }
 }
 
-/// The source map `paths` layer, for `rom`; `None` with no paths.
-fn load_names(rom: &[u8], paths: &[PathBuf]) -> Option<SourceMap> {
-    if paths.is_empty() {
-        return None;
-    }
-    let sha = codegen::names::sha1_hex(rom);
-    match SourceMap::load(&sha, paths) {
-        Ok(m) => Some(m),
-        Err(e) => {
-            eprintln!("gbaa-recompile: {e}");
-            std::process::exit(2);
-        }
-    }
-}
-
-/// The source map of a readable or mod-view print: `paths` layered, or
-/// with none, the map files in `dir` that name `rom` by sha1
+/// The source map a recompile prints names from, or `--summaries` checks
+/// against: `paths` layered, or with none, the map files in `dir` that name `rom` by sha1
 /// ([`codegen::names::files_for`], the order they layer in). `None` if
-/// neither gives a file.
-fn mod_view_names(rom: &[u8], paths: &[PathBuf], dir: Option<&Path>) -> Option<SourceMap> {
-    if !paths.is_empty() {
-        return load_names(rom, paths);
+/// neither gives a file. The lift reads the same summaries, so their check
+/// stays.
+fn source_map(rom: &[u8], mut paths: Vec<PathBuf>, dir: Option<&Path>) -> Option<SourceMap> {
+    let fail = |e: String| -> ! {
+        eprintln!("gbaa-recompile: {e}");
+        std::process::exit(2);
+    };
+    let sha = codegen::names::sha1_hex(rom);
+    if paths.is_empty()
+        && let Some(dir) = dir
+    {
+        paths = codegen::names::files_for(dir, &sha)
+            .unwrap_or_else(|e| fail(format!("{}: {e}", dir.display())));
     }
-    let dir = dir?;
-    let files =
-        codegen::names::files_for(dir, &codegen::names::sha1_hex(rom)).unwrap_or_else(|e| {
-            eprintln!("gbaa-recompile: {}: {e}", dir.display());
-            std::process::exit(2);
-        });
-    if !files.is_empty() {
-        eprintln!(
-            "gbaa-recompile: named from {}",
-            files
-                .iter()
-                .map(|f| f.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-    load_names(rom, &files)
+    (!paths.is_empty()).then(|| SourceMap::load(&sha, &paths).unwrap_or_else(|e| fail(e)))
 }
 
 /// `--saves`: how many functions keep r4-r11 and sp ([`codegen::saves`]),
@@ -491,7 +371,7 @@ fn summaries(rom: &[u8], rest: &[String]) {
             ),
         }
     }
-    let names = mod_view_names(rom, &paths, dir.as_deref());
+    let names = source_map(rom, paths, dir.as_deref());
     let disc = discover(rom.to_vec());
     let ctx = Ctx::new(rom, &disc);
     let funcs = codegen::emit::build_all(&ctx).funcs;
@@ -684,184 +564,6 @@ fn summaries(rom: &[u8], rest: &[String]) {
     }
 }
 
-/// The readable list at `path` ([`codegen::names::readable_list`]), `*`
-/// standing for every function in `all`.
-fn read_list(path: &Path, names: Option<&SourceMap>, all: &[u32]) -> BTreeSet<u32> {
-    std::fs::read_to_string(path)
-        .map_err(|e| e.to_string())
-        .and_then(|t| codegen::names::readable_list(&t, names, all))
-        .unwrap_or_else(|e| {
-            eprintln!("gbaa-recompile: {}: {e}", path.display());
-            std::process::exit(2);
-        })
-}
-
-/// `--names-check`: every function printed unnamed and named, compared
-/// token by token ([`codegen::names::check`]); with `--readable LIST`,
-/// LIST's functions printed readable, their DWARF names and comments too
-/// (with `[types]` and prototypes off).
-fn names_check(
-    rom_path: &Path,
-    cfg: Config,
-    paths: &[PathBuf],
-    dir: Option<&Path>,
-    list: Option<&Path>,
-) {
-    let rom = std::fs::read(rom_path).unwrap_or_else(|e| panic!("{}: {e}", rom_path.display()));
-    if paths.is_empty() && dir.is_none() {
-        usage()
-    }
-    let Some(mut names) = mod_view_names(&rom, paths, dir) else {
-        eprintln!(
-            "gbaa-recompile: --names-check: no map file names {}",
-            rom_path.display()
-        );
-        std::process::exit(2);
-    };
-    // A typed access (`gTasks.idx(15).next()`) restructures what it
-    // folds in, which no token walk inverts: the readable functions are
-    // checked as `[types]` would leave them untyped, and so without
-    // their prototypes' `arg!`s and `return`s (`codegen::types::Proto`).
-    if list.is_some() {
-        names.typed = Default::default();
-    }
-    let t = std::time::Instant::now();
-    let disc = discover(rom.clone());
-    let all: Vec<u32> = match list {
-        Some(_) => codegen::emit::all_entries(&rom, &disc, codegen::variants::FRAMES, cfg)
-            .into_iter()
-            .collect(),
-        None => Vec::new(),
-    };
-    let readable = list.map(|p| read_list(p, Some(&names), &all));
-    let rep = codegen::names::check::check_rom(
-        &rom,
-        &disc,
-        codegen::variants::FRAMES,
-        cfg,
-        &names,
-        readable.as_ref(),
-    );
-    for (k, e) in rep.failed.iter().take(20) {
-        eprintln!("{}: {e}", fn_name(*k));
-    }
-    println!(
-        "names-check: {} functions, {} failed; {} function names and {} addr! constants printed, in {:.1?}",
-        rep.funcs,
-        rep.failed.len(),
-        rep.named.idents,
-        rep.named.addrs,
-        t.elapsed()
-    );
-    if readable.is_some() {
-        let n = rep.named;
-        println!(
-            "names-check: readable: of {} DWARF register variables, {} printed by name, {} only as comments, {} neither; comments: {} lines, {} stack slots, {} calls, {} texts, {} text tables, {} byte previews",
-            rep.vars,
-            n.vars_named,
-            n.vars_commented,
-            rep.vars.saturating_sub(n.vars_named + n.vars_commented),
-            n.lines,
-            n.slots,
-            n.calls,
-            n.texts,
-            n.text_tables,
-            n.previews
-        );
-    }
-    if !rep.failed.is_empty() {
-        std::process::exit(1);
-    }
-}
-
-/// `--find`: every function printed readable and named, and those whose
-/// print reads or writes `field` ([`codegen::find`]).
-fn find(rom_path: &Path, o: Opts, field: &str) {
-    let rom = std::fs::read(rom_path).unwrap_or_else(|e| panic!("{}: {e}", rom_path.display()));
-    let Some(names) = mod_view_names(&rom, &o.names, o.names_dir.as_deref()) else {
-        eprintln!("gbaa-recompile: --find: no source map names the ROM");
-        std::process::exit(2);
-    };
-    let disc = discover(rom.clone());
-    let all: BTreeSet<u32> = disc.funcs.keys().copied().collect();
-    let mut ctx = Ctx::new(&rom, &disc);
-    ctx.cfg = o.cfg;
-    ctx.names = Some(&names);
-    ctx.readable = Some(&all);
-    let r = codegen::emit::build_all(&ctx);
-    ctx.prove_saves(&r.funcs);
-    let hits = codegen::find::find(&ctx, &r.funcs, field);
-    print!("{}", codegen::find::report(field, &hits, r.funcs.len()));
-    if hits.is_empty() {
-        std::process::exit(1);
-    }
-}
-
-/// `--cut DIR FUNCS`: print FUNCS (keys or names, as `--readable` takes
-/// them) readable and named into the mod at DIR
-/// ([`codegen::modcopy::cut`]).
-fn cut(rom_path: &Path, o: Opts, dir: &Path, funcs: &[String]) {
-    let rom = std::fs::read(rom_path).unwrap_or_else(|e| panic!("{}: {e}", rom_path.display()));
-    let names = mod_view_names(&rom, &o.names, o.names_dir.as_deref());
-    let keys = codegen::names::readable_list(&funcs.join("\n"), names.as_ref(), &[])
-        .unwrap_or_else(|e| {
-            eprintln!("gbaa-recompile: --cut: {e}");
-            std::process::exit(2);
-        });
-    let disc = discover(rom.clone());
-    let all: Vec<u32> = disc.funcs.keys().copied().collect();
-    let mut readable = o
-        .readable
-        .map(|p| read_list(&p, names.as_ref(), &all))
-        .unwrap_or_default();
-    readable.extend(&keys);
-    let mut ctx = Ctx::new(&rom, &disc);
-    ctx.cfg = o.cfg;
-    ctx.names = names.as_ref();
-    ctx.readable = Some(&readable);
-    let r = codegen::emit::build_all(&ctx);
-    ctx.prove_saves(&r.funcs);
-    let picked: Vec<&Func> = r.funcs.iter().filter(|f| keys.contains(&f.entry)).collect();
-    if let Some(k) = keys.iter().find(|k| !picked.iter().any(|f| f.entry == **k)) {
-        eprintln!("gbaa-recompile: --cut: 0x{k:08x} isn't a function of the ROM");
-        std::process::exit(2);
-    }
-    let commit = std::process::Command::new("git")
-        .args([
-            "-C",
-            &crates_dir().display().to_string(),
-            "rev-parse",
-            "--short=12",
-            "HEAD",
-        ])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    let sha = codegen::names::sha1_hex(&rom);
-    let c = codegen::modcopy::cut(&ctx, &picked, dir, &sha, &commit).unwrap_or_else(|e| {
-        eprintln!("gbaa-recompile: --cut: {e}");
-        std::process::exit(1);
-    });
-    println!(
-        "cut {} functions into {} ({} fresh, {} merged)",
-        picked.len(),
-        dir.display(),
-        c.fresh.len(),
-        c.merged.len()
-    );
-    for (n, conflicts) in &c.merged {
-        println!("  merged {n}: {conflicts} conflicts");
-    }
-    for (k, w) in &c.unchecked {
-        println!("  0x{k:08x}: registers stay in Machine: {w}");
-    }
-    if c.merged.iter().any(|(_, n)| *n > 0) {
-        std::process::exit(1);
-    }
-}
-
 /// Recompile the ROM at `rom_path` into `out`, by default `out/<name>`,
 /// the game's name: `--name`'s, or else the ROM's file name's, in the one
 /// form ([`runtime::name::GameName`]). The build carries that name.
@@ -869,9 +571,6 @@ fn recompile(rom_path: &Path, out: Option<&Path>, o: Opts) {
     let Opts {
         cfg,
         names,
-        names_dir,
-        readable,
-        modded,
         name: game,
     } = o;
     let game = match &game {
@@ -885,13 +584,7 @@ fn recompile(rom_path: &Path, out: Option<&Path>, o: Opts) {
     let default_out = Path::new("out").join(&game);
     let out = out.unwrap_or(&default_out);
     let rom = std::fs::read(rom_path).unwrap_or_else(|e| panic!("{}: {e}", rom_path.display()));
-    // `--names-dir` names only a readable or mod-view print: the play build
-    // stays as it was.
-    let names = if readable.is_some() || modded.is_some() {
-        mod_view_names(&rom, &names, names_dir.as_deref())
-    } else {
-        load_names(&rom, &names)
-    };
+    let names = source_map(&rom, names, None);
     let t = std::time::Instant::now();
     let disc = codegen::pass_cache::discover(&rom, &[]);
     eprintln!(
@@ -900,36 +593,6 @@ fn recompile(rom_path: &Path, out: Option<&Path>, o: Opts) {
         disc.code.len(),
         t.elapsed()
     );
-    // `*` lists every function printed, the IWRAM copies' and the
-    // continuation roots' too.
-    let all: Vec<u32> = match readable {
-        Some(_) => codegen::emit::all_entries(&rom, &disc, codegen::variants::FRAMES, cfg)
-            .into_iter()
-            .collect(),
-        None => Vec::new(),
-    };
-    let mut readable = readable.map(|p| read_list(&p, names.as_ref(), &all));
-    // A mod's functions print readable, as cut (for the check that they
-    // still print as cut; they aren't in the parts).
-    let modded = modded.map(|d| {
-        let m = codegen::modcopy::Mod::load(&d).unwrap_or_else(|e| {
-            eprintln!("gbaa-recompile: --mod: {e}");
-            std::process::exit(2);
-        });
-        let sha = codegen::names::sha1_hex(&rom);
-        if !m.rom_sha1.eq_ignore_ascii_case(&sha) {
-            eprintln!(
-                "gbaa-recompile: --mod: {} was cut from ROM {}, not this one",
-                d.display(),
-                m.rom_sha1
-            );
-            std::process::exit(2);
-        }
-        readable
-            .get_or_insert_with(Default::default)
-            .extend(m.funcs.keys());
-        m
-    });
     let name = out
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -945,8 +608,6 @@ fn recompile(rom_path: &Path, out: Option<&Path>, o: Opts) {
         frames,
         cfg,
         names.as_ref(),
-        readable.as_ref(),
-        modded.as_ref(),
     )
     .unwrap_or_else(|e| {
         eprintln!("gbaa-recompile: {}: {e}", out.display());
@@ -962,15 +623,9 @@ fn recompile(rom_path: &Path, out: Option<&Path>, o: Opts) {
     );
 }
 
-fn fn_diff(
-    rom_path: &Path,
-    out: &Path,
-    names_dir: Option<&Path>,
-    mut opts: codegen::fn_diff::Opts,
-) {
+fn fn_diff(rom_path: &Path, out: &Path, opts: codegen::fn_diff::Opts) {
     let rom = std::fs::read(rom_path).unwrap_or_else(|e| panic!("{}: {e}", rom_path.display()));
     let rom: &'static [u8] = rom.leak();
-    opts.names = mod_view_names(rom, &[], names_dir);
     let t = std::time::Instant::now();
     let disc = discover(rom.to_vec());
     let name = out
@@ -986,8 +641,7 @@ fn fn_diff(
 /// The SingleStepTests crate: `per_file` cases spread evenly over each
 /// file, each built as a one-instruction block and lowered as its own fn,
 /// and `seqs` sequence cases ([`seq_cases`]).
-/// `readable`: each fn printed in the readable form, on the list alone.
-fn sst_crate(out: &Path, per_file: usize, seqs: usize, readable: bool) {
+fn sst_crate(out: &Path, per_file: usize, seqs: usize) {
     let dir = sst::data_dir();
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e} (run `just fetch-tests`)", dir.display()))
@@ -1051,9 +705,7 @@ fn sst_crate(out: &Path, per_file: usize, seqs: usize, readable: bool) {
                 calls: Default::default(),
             };
             let fname = format_ident!("c{}", ci);
-            let one = BTreeSet::from([k]);
-            let mut ctx = Ctx::new(&[], &disc);
-            ctx.readable = readable.then_some(&one);
+            let ctx = Ctx::new(&[], &disc);
             fns.push(lower_func_named(&ctx, &f, &fname));
             let m = format_ident!("f{:02}", fi);
             cases.push(quote!((#name, #ci, #m::#fname)));
@@ -1066,7 +718,7 @@ fn sst_crate(out: &Path, per_file: usize, seqs: usize, readable: bool) {
         write_if_changed(&src.join(format!("{m}.rs")), pretty(file)).unwrap();
         mods.push(m);
     }
-    let (seq_mods, seq_list) = seq_cases(&src, &out.join("image.bin"), &pools, seqs, readable);
+    let (seq_mods, seq_list) = seq_cases(&src, &out.join("image.bin"), &pools, seqs);
     mods.extend(seq_mods);
     let head = lib_head(
         quote!(crate::rt),
@@ -1212,7 +864,6 @@ fn seq_cases(
     image_path: &Path,
     pools: &[Pool; 2],
     n: usize,
-    readable: bool,
 ) -> (Vec<proc_macro2::Ident>, Vec<proc_macro2::TokenStream>) {
     let mut rng = Rng(0x2545_F491_4F6C_DD1D);
     let mut image = vec![0u8; (SEQ_BASE - ROM_BASE) as usize + n * SEQ_ROOM as usize];
@@ -1278,9 +929,7 @@ fn seq_cases(
                 };
                 disc.code.insert(at + size * j, code);
             }
-            let one = BTreeSet::from([entry]);
-            let mut ctx = Ctx::new(&image, &disc);
-            ctx.readable = readable.then_some(&one);
+            let ctx = Ctx::new(&image, &disc);
             let f = build_func(&ctx, entry);
             fns.push(lower_func(&ctx, &f));
             let blocks = f.blocks.values().map(|gb| {

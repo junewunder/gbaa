@@ -1,0 +1,39 @@
+# A wild win takes a Pokémon that knows four moves to level 16. The stat
+# window shows both its pages, and the Pokémon forgets Growl, its second move,
+# for Mud Shot. `level-up` is in _shared.toml.
+start = "rustboro"
+before = ["four-moves", "wild", "choose", "level-up"]
+
+# "Delete a move to make room for MUD SHOT?" YES opens the summary screen,
+# whose callback is its own MainCB2 (several files have one).
+[[step]]
+keys = "b*90"
+until = "gBattleScripting.learnMoveState == 1"
+expect = ["gMoveToLearn == 341"]
+
+[[step]]
+keys = "wait:20 a"
+until = "gMain.callback2 == 0x081bfab5"
+expect = ["gBattleScripting.learnMoveState == 3"]
+
+[[step]]
+keys = "wait:60 down wait:30"
+expect = ["sMonSummaryScreen->firstMoveIndex == 1", "sMonSummaryScreen->newMove == 341"]
+
+[[step]]
+keys = "a"
+until = "gMain.callback2 == BattleMainCB2"
+
+# The move and its PP in battle, and the first two moves in the party, which
+# are stored encrypted: Water Gun and Mud Shot.
+[[step]]
+keys = "wait:150"
+expect = ["gBattleMons[0].moves[1] == 341", "gBattleMons[0].pp[1] == 15", "0x02024530:u32 == 0xcf4f0c43"]
+
+[[step]]
+keys = "b*90"
+until = "gMain.callback2 == CB2_Overworld"
+expect = ["gBattleOutcome == 1"]
+
+[[step]]
+keys = "wait:120"

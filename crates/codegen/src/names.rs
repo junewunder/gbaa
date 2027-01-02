@@ -158,9 +158,6 @@ pub struct SourceMap {
     pub messages: Option<crate::text::Messages>,
     /// The readable form's types, made from `types` and `data` at load.
     pub typed: crate::types::Types,
-    /// Each layer's `[map] source` (`pret/pokeemerald@731ad5bf`), in
-    /// order: what the names came from, for a mod's `mod.toml`.
-    pub sources: Vec<String>,
     /// Each key's identifier.
     idents: BTreeMap<(Kind, u32), String>,
     /// Each identifier's key: the table's inverse.
@@ -649,9 +646,6 @@ impl SourceMap {
             None | Some(Some(1)) => {}
             Some(f) => return Err(format!("[map] format {f:?}: only 1 is known")),
         }
-        if let Some(src) = head.get("source").and_then(|v| v.as_str()) {
-            self.sources.push(src.to_string());
-        }
         let mut funcs = BTreeMap::new();
         let mut data = BTreeMap::new();
         let table = |name: &str| doc.get(name).and_then(|v| v.as_table());
@@ -987,40 +981,6 @@ pub fn files_for(dir: &Path, rom_sha1: &str) -> std::io::Result<Vec<std::path::P
     out.sort();
     Ok(out)
 }
-
-/// The readable list (`gbaa-recompile --readable FILE`): one function a line,
-/// by key (`0x0806e415`, `f_0806e415`) or by its identifier in `names`;
-/// `#` starts a comment; a line `*` lists every function in `all`. The
-/// keys, or the first line naming no function.
-pub fn readable_list(
-    text: &str,
-    names: Option<&SourceMap>,
-    all: &[u32],
-) -> Result<BTreeSet<u32>, String> {
-    let mut keys = BTreeSet::new();
-    for (n, line) in text.lines().enumerate() {
-        let w = line.split('#').next().unwrap_or("").trim();
-        if w.is_empty() {
-            continue;
-        }
-        if w == "*" {
-            keys.extend(all);
-            continue;
-        }
-        let hex = w.strip_prefix("0x").or_else(|| w.strip_prefix("f_"));
-        let key = match hex.map(|h| u32::from_str_radix(h, 16)) {
-            Some(Ok(k)) => Some(k),
-            _ => names.and_then(|m| match m.key_of(w) {
-                Some((Kind::Func, k)) => Some(k),
-                _ => None,
-            }),
-        };
-        keys.insert(key.ok_or_else(|| format!("line {}: no function {w:?}", n + 1))?);
-    }
-    Ok(keys)
-}
-
-pub mod check;
 
 #[cfg(test)]
 mod tests;

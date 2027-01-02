@@ -390,16 +390,6 @@ impl<'a> FnDwarf<'a> {
             _ => format!("r0 = {call}: {ret}"),
         })
     }
-
-    /// The identifiers this function's locals can print as.
-    pub fn idents(names: &SourceMap, entry: u32) -> Vec<String> {
-        let locals = names.locals.get(&entry).map_or(&[][..], Vec::as_slice);
-        locals
-            .iter()
-            .filter(|l| matches!(l.home, Home::Reg(_)))
-            .filter_map(|l| names.local_ident(&l.name))
-            .collect()
-    }
 }
 
 /// Whether inst `i`'s value can be a variable of C type `ty`, where

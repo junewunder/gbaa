@@ -1,0 +1,7 @@
+# Level 7-2, room 23. The third use leaves the opponent stunned.
+start = "vegetable-valley"
+before = ["enter-door", "mid-23", "mid-boss"]
+
+[[step]]
+keys = "b:6 wait:170"
+expect = ["0x02006020:u32 == 1500", "0x02005588:u16 > 0", "0x02007d48:u8 == 2"]

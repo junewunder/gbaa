@@ -1,0 +1,47 @@
+# A wild win takes Mudkip from level 15 to 16, and it evolves to the end of
+# the scene, learning Mud Shot on the way. Its experience is stored
+# encrypted, so the word is given as it is in memory, with its checksum:
+# 2530, 5 short of level 16. The win is the one of `faint`.
+start = "rustboro"
+before = ["wild", "choose"]
+
+[[step]]
+keys = "a a wait:150"
+set = { "0x02024510:u32" = 0xce1a0596, "gPlayerParty[0].box.checksum" = 34787, "gBattleMons[0].moves[0]" = 55, "gBattleMons[1].hp" = 1, "gBattleMons[1].maxHP" = 1 }
+
+[[step]]
+keys = "b*90"
+until = "gMain.callback2 == CB2_EvolutionSceneUpdate"
+expect = ["gBattleOutcome == 1", "gPlayerParty[0].level == 16"]
+
+# The scene's task: data[0] is its state, 8 while the two shapes take turns.
+[[step]]
+until = "gTasks[0].data[0] == 8"
+max = 1200
+expect = ["gTasks[0].func == Task_EvolutionScene"]
+
+[[step]]
+until = "gTasks[0].data[0] == 15"
+max = 2400
+expect = ["gTasks[0].func == Task_EvolutionScene"]
+
+[[step]]
+keys = "wait:240"
+
+# A closes the message. In state 21 it says "MARSHTOMP learned MUD SHOT!".
+[[step]]
+keys = "a*100"
+until = "gTasks[0].data[0] == 21"
+expect = ["gTasks[0].func == Task_EvolutionScene"]
+
+[[step]]
+keys = "wait:80"
+
+# The species is stored encrypted: this is Marshtomp.
+[[step]]
+keys = "a*100"
+until = "gMain.callback2 == CB2_Overworld"
+expect = ["0x0202450c:u32 == 0xce1a0d68"]
+
+[[step]]
+keys = "wait:120"

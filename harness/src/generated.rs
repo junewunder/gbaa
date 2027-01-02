@@ -163,7 +163,7 @@ fn install(src: &Path, dst: &Path) -> std::io::Result<()> {
     copy_changed(src, dst)?;
     // Match codegen::emit::Files::prune. In particular an old src/bin
     // can otherwise make Cargo build programs the new crate never wrote.
-    for dir in ["src", "base", "parts", "modded"] {
+    for dir in ["src", "base", "parts"] {
         let old = dst.join(dir);
         if old.is_dir() && !old.is_symlink() {
             prune(&src.join(dir), &old)?;

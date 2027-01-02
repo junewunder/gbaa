@@ -1,0 +1,35 @@
+# The evolution of `evolve`, stopped: B held while the two shapes take turns.
+# The battle and the edits are the same.
+start = "rustboro"
+before = ["wild", "choose"]
+
+[[step]]
+keys = "a a wait:150"
+set = { "0x02024510:u32" = 0xce1a0596, "gPlayerParty[0].box.checksum" = 34787, "gBattleMons[0].moves[0]" = 55, "gBattleMons[1].hp" = 1, "gBattleMons[1].maxHP" = 1 }
+
+[[step]]
+keys = "b*90"
+until = "gMain.callback2 == CB2_EvolutionSceneUpdate"
+expect = ["gBattleOutcome == 1", "gPlayerParty[0].level == 16"]
+
+# The scene's task: data[0] is its state, 8 while the two shapes take turns.
+[[step]]
+until = "gTasks[0].data[0] == 8"
+max = 1200
+expect = ["gTasks[0].func == Task_EvolutionScene"]
+
+[[step]]
+keys = "b:60"
+expect = ["gTasks[0].func == Task_EvolutionScene", "gTasks[0].data[0] >= 17"]
+
+[[step]]
+keys = "wait:240"
+
+# A closes the message. The species is stored encrypted: this is still Mudkip.
+[[step]]
+keys = "a*100"
+until = "gMain.callback2 == CB2_Overworld"
+expect = ["0x0202450c:u32 == 0xce1a0d6f"]
+
+[[step]]
+keys = "wait:120"

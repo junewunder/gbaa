@@ -88,8 +88,8 @@ name = "vegetable-valley"
 keys = "wait:250 start*5 wait:10 a*8 wait:200 a"
 then = "wait:200"
 
-# Stage 1-1's first room, through that door. 0x020055e0 is the number of the
-# room last gone into.
+# Stage 1-1's first room, through that door. 0x020055e0 is where he comes into
+# a room, in pixels from its left.
 [[game.start]]
 name = "stage-1-1"
 keys = "wait:250 start*5 wait:10 a*8 wait:200 a wait:200 up:40"

@@ -51,7 +51,7 @@ struct Shared {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Route {
+pub(super) struct Route {
     /// The file's name.
     #[serde(skip)]
     name: String,
@@ -92,6 +92,21 @@ struct KnownStop {
     frame: usize,
     /// The function the lift stops in, or the missing one it calls.
     function: String,
+}
+
+impl Route {
+    /// One that no file holds.
+    pub(super) fn new(name: String, start: String, step: Vec<Action>) -> Self {
+        Self {
+            name,
+            start,
+            before: Vec::new(),
+            known: None,
+            known_sound: None,
+            known_ram: None,
+            step,
+        }
+    }
 }
 
 impl Suite {
@@ -300,13 +315,13 @@ impl Score {
 }
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
-struct Action {
-    keys: String,
-    until: Option<String>,
-    max: Option<usize>,
-    set: BTreeMap<String, Value>,
-    expect: Vec<String>,
-    read: Vec<String>,
+pub(super) struct Action {
+    pub(super) keys: String,
+    pub(super) until: Option<String>,
+    pub(super) max: Option<usize>,
+    pub(super) set: BTreeMap<String, Value>,
+    pub(super) expect: Vec<String>,
+    pub(super) read: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -922,6 +937,8 @@ struct Bench<'a> {
     stacks: Stacks,
     cartridge: Cartridge,
     look: bool,
+    /// Where each case gets a folder for its pictures.
+    out: PathBuf,
 }
 
 /// The ROM's side of every case.
@@ -964,11 +981,49 @@ impl Cartridge {
     }
 }
 
+/// What a case came to, whatever its file expects.
+pub(super) enum End {
+    Same,
+    /// From `frame` on, in the picture, or else the sound, or else only RAM.
+    Differs {
+        what: &'static str,
+        frame: usize,
+    },
+    /// Whether or not something differed before.
+    Stopped {
+        frame: usize,
+        function: String,
+    },
+    /// The ROM didn't get where it should, and why.
+    Skipped(String),
+}
+
+impl End {
+    fn of(route: &Result<(), String>, report: &Report, ram: Option<&(usize, String)>) -> Self {
+        let differs = |what, of: &Differs| of.first.map(|frame| Self::Differs { what, frame });
+        if let Err(why) = route {
+            return Self::Skipped(why.clone());
+        }
+        if let Some(stop) = &report.stop {
+            let function = stop.function.as_deref().unwrap_or("no known function");
+            return Self::Stopped {
+                frame: stop.frame,
+                function: function.into(),
+            };
+        }
+        differs("picture", &report.picture)
+            .or_else(|| differs("sound", &report.sound))
+            .or_else(|| ram.map(|&(frame, _)| Self::Differs { what: "RAM", frame }))
+            .unwrap_or(Self::Same)
+    }
+}
+
 /// How one case went.
-struct Outcome {
+pub(super) struct Outcome {
     /// What it prints.
     text: String,
     verdict: Verdict,
+    pub(super) end: End,
     /// The functions it ran, if asked for.
     ran: Option<Ran>,
     /// The first frame where a part of it didn't match ([`Report::unmatched`]).
@@ -983,7 +1038,7 @@ impl Bench<'_> {
         let id = &route.name;
         let mut report = Report::default();
         report.say(id);
-        let dir = Path::new(OUT).join(&self.entry.name).join(id);
+        let dir = self.out.join(id);
         prepare(&dir).map_err(|e| e.to_string())?;
         let start = self.entry.start(&route.start)?;
         let save = self.cartridge.save(&start)?;
@@ -1028,9 +1083,9 @@ impl Bench<'_> {
         let ram = pair.ram.take().map(|ram| ram.end(g.low_sp));
         let (bytes, wrong) = ram.unwrap_or((ram::Bytes::new(), unstarted));
         let r = &mut pair.report;
-        let unmatched = r
-            .unmatched()
-            .min(wrong.as_ref().map_or(usize::MAX, |w| w.0));
+        let end = End::of(&result, r, wrong.as_ref());
+        let wrong_at = wrong.as_ref().map_or(usize::MAX, |w| w.0);
+        let unmatched = r.unmatched().min(wrong_at);
         let verdict = match result {
             Err(e) => Verdict::Unexpected(format!("route error: {e}")),
             Ok(()) => judge(route.known.as_ref(), r.picture.first, r.stop.as_ref())
@@ -1077,6 +1132,7 @@ impl Bench<'_> {
         Ok(Outcome {
             text: std::mem::take(&mut r.text),
             verdict,
+            end,
             unmatched,
             bytes,
             ran: covers.map(|covers| covers.ran),
@@ -1131,14 +1187,7 @@ pub fn watch<W: Eyes, R: Send>(
     let cases: Vec<(usize, &Route)> = suite.case.iter().filter(chosen).enumerate().collect();
     let names = Names::load(entry)?;
     let cartridge = Cartridge::read(entry)?;
-    let jobs = match jobs {
-        Some(n) => n,
-        None => default_jobs(
-            build::available_mb()?,
-            thread::available_parallelism().map_or(1, usize::from),
-            1,
-        )?,
-    };
+    let jobs = jobs_for(jobs, 1)?;
     in_order(
         jobs,
         &cases,
@@ -1177,6 +1226,83 @@ pub fn watch<W: Eyes, R: Send>(
         },
         |(name, seen, counted)| show(name, seen, counted),
     )
+}
+
+/// The programs to compare: `bin` and `filled`, or what the crate at `base`
+/// (default the game's lift in out/) builds.
+fn programs(
+    bin: Option<PathBuf>,
+    filled: Option<PathBuf>,
+    base: Option<&Path>,
+    entry: &GameEntry,
+) -> Result<build::Bins, Failed> {
+    if bin.is_none() && filled.is_some() {
+        return Err("--filled goes with --bin".into());
+    }
+    Ok(match (bin, base) {
+        (Some(_), Some(_)) => return Err("choose either --base or --bin".into()),
+        (Some(lift), None) => build::Bins { lift, filled },
+        (None, Some(base)) => build::stock(base, entry)?,
+        (None, None) => {
+            let lift = Path::new("out").join(format!("lift-{}", entry.name));
+            build::stock(&lift, entry)?
+        }
+    })
+}
+
+/// How many cases to run at once, if the caller doesn't say.
+fn jobs_for(asked: Option<usize>, hosts: u64) -> Result<usize, Failed> {
+    match asked {
+        Some(n) => Ok(n),
+        None => default_jobs(
+            build::available_mb()?,
+            thread::available_parallelism().map_or(1, usize::from),
+            hosts,
+        ),
+    }
+}
+
+/// How [`play_all`] is to go.
+#[derive(Default)]
+pub(super) struct How {
+    pub(super) bin: Option<PathBuf>,
+    pub(super) filled: Option<PathBuf>,
+    pub(super) base: Option<PathBuf>,
+    pub(super) jobs: Option<usize>,
+    pub(super) look: bool,
+}
+
+/// Play routes that no file holds as cases are played, and `show` how each
+/// ended, in their order. Each has a folder in `out/compare-lift/GAME-NAME`.
+pub(super) fn play_all(
+    entry: &GameEntry,
+    name: &str,
+    routes: &[Route],
+    how: How,
+    mut show: impl FnMut(&str, Outcome),
+) -> Result<(), Failed> {
+    let bench = Bench {
+        entry,
+        suite: &Suite {
+            prefix: HashMap::new(),
+            case: Vec::new(),
+        },
+        names: Names::load(entry)?,
+        bins: programs(how.bin, how.filled, how.base.as_deref(), entry)?,
+        stacks: Stacks::of(&entry.name)?,
+        cartridge: Cartridge::read(entry)?,
+        look: how.look,
+        out: Path::new(OUT).join(format!("{}-{name}", entry.name)),
+    };
+    // After the build, whose memory is free again.
+    let jobs = jobs_for(how.jobs, bench.bins.hosts())?;
+    in_order(
+        jobs,
+        routes,
+        |route| Ok((route.name.clone(), bench.case(route, None)?)),
+        |(name, outcome)| show(&name, outcome),
+    )?;
+    Ok(())
 }
 
 /// The score's line, and whether every case did what its file says.
@@ -1236,15 +1362,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         }
     }
     let names = Names::load(&entry)?;
-    if bin.is_none() && filled.is_some() {
-        return Err("--filled goes with --bin".into());
-    }
-    let bins = match (bin, base) {
-        (Some(_), Some(_)) => return Err("choose either --base or --bin".into()),
-        (Some(lift), None) => build::Bins { lift, filled },
-        (None, Some(base)) => build::stock(base, &entry)?,
-        (None, None) => build::stock(&Path::new("out").join(format!("lift-{game}")), &entry)?,
-    };
+    let bins = programs(bin, filled, base, &entry)?;
     let known = ram::Known::load(game)?;
     let cartridge = Cartridge::read(&entry)?;
     let cases: Vec<&Route> = suite.case.iter().filter(chosen).collect();
@@ -1252,14 +1370,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         return Err(format!("no cases in {}", folder.display()).into());
     }
     // After the build, whose memory is free again.
-    let jobs = match jobs {
-        Some(n) => n,
-        None => default_jobs(
-            build::available_mb()?,
-            thread::available_parallelism().map_or(1, usize::from),
-            1 + u64::from(bins.filled.is_some()),
-        )?,
-    };
+    let jobs = jobs_for(jobs, bins.hosts())?;
     if !quiet {
         eprintln!("{} cases, {} at a time", cases.len(), jobs.min(cases.len()));
     }
@@ -1271,6 +1382,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         stacks: Stacks::of(game)?,
         cartridge,
         look,
+        out: Path::new(OUT).join(game),
     };
     let named = coverage
         .is_some()

@@ -267,6 +267,32 @@ those alone. The file table is where to look for a new case, but a case
 can't reach link play from one machine's save, nor code the game no longer
 uses.
 
+### Every room of a game
+
+`gbaa-play sweep` goes to each room of Kirby, as the map sweep does for
+Emerald's maps: from a restored state it does what a door does, waits for
+the fade, moves a little, and compares with the cartridge throughout.
+
+```
+target/release/gbaa-play sweep --bin target/recompiled/release/gbaa-native-compare-kirby-nightmare
+target/release/gbaa-play sweep --bin target/recompiled/release/gbaa-native-compare-kirby-nightmare --look 4-1 8-1-2
+```
+
+Without `--bin` it builds the lift in `out/lift-kirby-nightmare` first. A
+room is named by level, stage and room, all from 0, with the hubs as level 8;
+`4-1` is a whole stage. Each gets a line: `same`, `different`, `stopped` (the
+native program gave up), or `skipped` (the cartridge didn't get there
+either). The failures follow again by cause, largest first, then the count.
+It returns 1 if a room differs or stops. The pictures go to
+`out/compare-lift/GAME-sweep/ROOM/`: look at them, as two sides that both
+show a wall are the same too.
+
+All 333 rooms take about 4 minutes with 24 at once. What the sweep knows of
+the game (the table of rooms, what a door sets, the keys) is in
+`crates/play/sweeps/GAME.toml`. A failure worth keeping becomes a case.
+
+### The speed of two lifts
+
 To compare the speed of two lifts, count instructions (`perf stat -e instructions:u`)
 of each program on the input of one case, as this machine is shared. **A
 run that hits its time limit gives no number**: two programs cut off at the

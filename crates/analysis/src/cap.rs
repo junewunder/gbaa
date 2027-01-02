@@ -7,7 +7,7 @@
 //! A cap is a cgroup v2 `memory.max` other than `max`, on the process's
 //! cgroup or any ancestor. A cap that is also over the session leader (the
 //! shell the command was typed in) doesn't count: that's the agent's or the
-//! terminal's own cgroup (an agent's session scope, an app slice), which a
+//! terminal's own cgroup (a lane's session scope, an app slice), which a
 //! bare run shares with everything else there. Inside a job (a lane's, where
 //! the factory sets `FACTORY_CAPPED_IN`, or one of `gbaa job start`, where wf
 //! sets `WF_LAUNCHED_AT`) the leader is the job's own, so there any cap

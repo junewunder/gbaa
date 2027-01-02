@@ -1,0 +1,30 @@
+# With Fire (1 at 0x02004b50) he lights the fuse, gets into the cannon on time,
+# and is shot into another room of the trial stage.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 7, "0x030023ec:u8" = 2, "0x03002468:u8" = 6, "0x020055e0:u16" = 64, "0x0200aef0:u16" = 61, "0x03002438:u8" = 3, "0x02004b50:u16" = 1 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x83a142c"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x83a142c"]
+
+# In the cannon.
+[[step]]
+keys = "b:40 right:85 a:20 right:25 wait:60"
+expect = ["0x030023cc:u16 == 216", "0x03002388:u16 == 24"]
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x83a142c"]
+
+[[step]]
+keys = "wait:100"
+expect = ["0x030055ec:u32 == 0x83a0058"]
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x83a0058"]

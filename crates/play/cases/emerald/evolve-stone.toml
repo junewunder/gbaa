@@ -1,0 +1,45 @@
+# Use a Fire Stone from the bag on an Eevee. No saved party has a Pokémon
+# that a stone evolves, so Mudkip's species is made Eevee: its data is stored
+# encrypted, so the word is given as it is in memory, with its checksum. The
+# stone goes in the first item slot with a clear quantity key.
+start = "rustboro"
+before = ["menu"]
+
+[[step]]
+keys = "down*2 a wait:130"
+set = { "0x0202450c:u32" = 0xce1a0cf1, "gPlayerParty[0].box.checksum" = 34142, "gSaveBlock1Ptr->bagPocket_Items[0].itemId" = 95, "gSaveBlock1Ptr->bagPocket_Items[0].quantity" = 1, "gSaveBlock2Ptr->encryptionKey" = 0 }
+expect = ["gMain.callback2 == CB2_BagMenuRun"]
+
+[[step]]
+keys = "a wait:30"
+
+[[step]]
+keys = "a wait:120"
+expect = ["gMain.callback2 == CB2_UpdatePartyMenu"]
+
+[[step]]
+keys = "a"
+until = "gMain.callback2 == CB2_EvolutionSceneUpdate"
+
+# The scene's task: data[0] is its state, 8 while the two shapes take turns.
+[[step]]
+until = "gTasks[0].data[0] == 8"
+max = 1200
+expect = ["gTasks[0].func == Task_EvolutionScene"]
+
+[[step]]
+until = "gTasks[0].data[0] == 15"
+max = 2400
+expect = ["gTasks[0].func == Task_EvolutionScene"]
+
+[[step]]
+keys = "wait:240"
+
+# A closes the message. The species is stored encrypted: this is Flareon.
+[[step]]
+keys = "a*100"
+until = "gMain.callback2 == CB2_BagMenuRun"
+expect = ["0x0202450c:u32 == 0xce1a0cfc", "gSaveBlock1Ptr->bagPocket_Items[0].itemId == 0"]
+
+[[step]]
+keys = "wait:120"

@@ -159,6 +159,13 @@ pub struct Bins {
     pub filled: Option<PathBuf>,
 }
 
+impl Bins {
+    /// How many play a case at once.
+    pub fn hosts(&self) -> u64 {
+        1 + u64::from(self.filled.is_some())
+    }
+}
+
 /// The lift at `base`, with the benchmark's host, in copies of its own for
 /// each game.
 pub fn stock(base: &Path, game: &GameEntry) -> Result<Bins, Failed> {

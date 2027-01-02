@@ -47,6 +47,15 @@ usage: gbaa-play COMMAND ...
                                --score prints only the last line, the count;
                                --coverage adds the game's functions the cases
                                check, by source file, and the largest they miss
+  sweep [--game GAME] [--base DIR | --bin PATH [--filled PATH]]
+        [--jobs N] [--look] [ROOM...]
+                               go to every room of GAME (default
+                               kirby-nightmare; crates/play/sweeps/GAME.toml),
+                               move a little, and compare as compare-lift
+                               does: a line a room, same, different, stopped
+                               or skipped (the ROM didn't get there), then
+                               the failures by cause. ROOM is LEVEL-STAGE-ROOM
+                               from 0, or the start of one: 1-2 is a stage
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
   bench run NAME [--model MODEL --tokens N --minutes N] [--mods 1,5]
             [--sides lift,c] [--tries N] [--jobs N] [--lift DIR]
@@ -94,6 +103,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let said = match args.split_first() {
         Some((command, rest)) if command == "compare-lift" => bench::compare::run(rest),
+        Some((command, rest)) if command == "sweep" => bench::sweep::run(rest),
         Some((command, rest)) if command == "check-mod" => {
             bench::run(rest).map(|said| (said, true))
         }

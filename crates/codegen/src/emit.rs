@@ -240,15 +240,9 @@ pub struct FnRec {
 /// Every function of `all`'s ROM bytes, sorted by entry
 /// (`runtime::dispatch::stale`): the ROM instructions of its blocks, the
 /// ROM stubs it calls through and its baked loads, hashed in `rom`; its
-/// direct callees, and for a function a mod replaces (in `cut`), every
-/// function the mod's code calls (`added`) as well; and its block starts.
+/// direct callees; and its block starts.
 /// IWRAM code needs no bytes here: its overlays' guards check them.
-pub fn fn_bytes(
-    rom: &[u8],
-    all: &[(&Ctx, &Func)],
-    cut: &std::collections::BTreeSet<u32>,
-    added: &std::collections::BTreeSet<u32>,
-) -> Vec<FnRec> {
+pub fn fn_bytes(rom: &[u8], all: &[(&Ctx, &Func)]) -> Vec<FnRec> {
     let in_rom = |a: u32| (0x0800_0000..0x0E00_0000).contains(&a);
     let at = |a: u32| 0x0800_0000 | a & 0x01FF_FFFF;
     let mut order: Vec<usize> = (0..all.len()).collect();
@@ -278,9 +272,9 @@ pub fn fn_bytes(
             baked_loads(ctx, f, &mut ranges);
             let ranges = merge(ranges);
             let hash = runtime::dispatch::fn_hash(rom, &ranges).expect("its bytes are in the ROM");
-            let callees = f.calls.iter();
-            let callees = callees.chain(added.iter().filter(|_| cut.contains(&f.entry)));
-            let mut calls: Vec<u32> = callees
+            let mut calls: Vec<u32> = f
+                .calls
+                .iter()
                 .flat_map(|e| index.get(e).into_iter().flatten().copied())
                 .collect();
             calls.sort_unstable();
@@ -340,8 +334,7 @@ fn extent(ctx: &Ctx, gb: &crate::func::GBlock) -> Extent {
     }
 }
 
-/// The readable form's prelude (the hand-written spike's, in
-/// `mods/emerald/decomp-spike/prelude.rs`, moved here): typed guest
+/// The readable form's prelude: typed guest
 /// addresses and the machine's accesses through them. In every generated
 /// crate's `prelude`; [`readable_impl`] implements [`Game`] for its `M`.
 pub fn readable_items(clock: Clock) -> TokenStream {
@@ -950,7 +943,7 @@ pub(crate) fn symbol(entry: u32) -> String {
 
 /// A named function's doc comment: its name and file, and its prototype
 /// if the map has one. Nothing for a function the map doesn't name.
-pub(crate) fn fn_doc(names: &SourceMap, entry: u32) -> TokenStream {
+fn fn_doc(names: &SourceMap, entry: u32) -> TokenStream {
     let Some(item) = names.functions.get(&entry) else {
         return TokenStream::new();
     };
@@ -968,9 +961,7 @@ pub(crate) fn fn_doc(names: &SourceMap, entry: u32) -> TokenStream {
 /// `base`'s `names` module and `addr!`, for a named print: each named
 /// datum, and each named function's key, as a `u32` constant; and the
 /// typed `globals` ([`crate::types`]). Empty for the play view.
-/// `exported`: `addr!` is the crate's (`#[macro_export]`, `base`'s), else
-/// a macro of the module it is printed into (a `fn-diff` form's).
-pub(crate) fn names_module(names: Option<&SourceMap>, exported: bool) -> TokenStream {
+fn names_module(names: Option<&SourceMap>) -> TokenStream {
     let Some(n) = names else {
         return TokenStream::new();
     };
@@ -979,41 +970,24 @@ pub(crate) fn names_module(names: Option<&SourceMap>, exported: bool) -> TokenSt
         quote!(pub const #id: u32 = #v;)
     });
     let globals = n.typed.module(n);
-    let addr = if exported {
-        quote! {
-            /// A data address by name, `addr!(gHeap)`, or an offset into one,
-            /// `addr!(gHeap + 8)`, or a function's key, `addr!(TaskDummy)`:
-            /// one `u32` expression.
-            #[macro_export]
-            macro_rules! addr {
-                ($n:ident) => {
-                    $crate::names::$n
-                };
-                ($n:ident + $o:literal) => {
-                    ($crate::names::$n + $o)
-                };
-            }
-        }
-    } else {
-        quote! {
-            /// As `base`'s `addr!`, from this module's `names`.
-            macro_rules! addr {
-                ($n:ident) => {
-                    names::$n
-                };
-                ($n:ident + $o:literal) => {
-                    (names::$n + $o)
-                };
-            }
-        }
-    };
     quote! {
         /// The source map's data and functions, by name: addresses and keys.
         #[allow(non_upper_case_globals)]
         pub mod names {
             #(#consts)*
         }
-        #addr
+        /// A data address by name, `addr!(gHeap)`, or an offset into one,
+        /// `addr!(gHeap + 8)`, or a function's key, `addr!(TaskDummy)`:
+        /// one `u32` expression.
+        #[macro_export]
+        macro_rules! addr {
+            ($n:ident) => {
+                $crate::names::$n
+            };
+            ($n:ident + $o:literal) => {
+                ($crate::names::$n + $o)
+            };
+        }
         #globals
     }
 }
@@ -1034,9 +1008,14 @@ pub fn write_part(
     for (i, chunk) in funcs.chunks(PER_MODULE).enumerate() {
         let name = quote::format_ident!("m{:03}", i);
         let fns = chunk.iter().map(|(ctx, f)| {
-            let (tokens, why) = print_fn(ctx, f, exported.contains(&f.entry));
+            let attr = exported.contains(&f.entry).then(|| {
+                let s = symbol(f.entry);
+                quote!(#[unsafe(export_name = #s)])
+            });
+            let (body, why) = lower_func_checked(ctx, f, &ctx.fn_ident(f.entry));
             unchecked.extend(why.map(|w| (f.entry, w)));
-            tokens
+            let doc = ctx.names.map(|n| fn_doc(n, f.entry));
+            quote!(#doc #attr #body)
         });
         let fns: Vec<_> = fns.collect();
         let file = quote! {
@@ -1049,35 +1028,13 @@ pub fn write_part(
         mods.push(name);
     }
     let mods = quote!(#(mod #mods; pub use #mods::*;)*);
-    files.write(
-        &src.join("lib.rs"),
-        pretty(part_lib(funcs, &Default::default(), mods, true)),
-    )?;
+    files.write(&src.join("lib.rs"), pretty(part_lib(funcs, mods)))?;
     Ok(unchecked)
 }
 
-/// `f` as its part prints it: its doc comment if `ctx` names it, its
-/// symbol if `export`, and its fn; with why its registers stay in
-/// `Machine`, if they do ([`crate::lower::lower_func_checked`]).
-pub(crate) fn print_fn(ctx: &Ctx, f: &Func, export: bool) -> (TokenStream, Option<String>) {
-    let attr = export.then(|| {
-        let s = symbol(f.entry);
-        quote!(#[unsafe(export_name = #s)])
-    });
-    let (body, why) = lower_func_checked(ctx, f, &ctx.fn_ident(f.entry));
-    let doc = ctx.names.map(|n| fn_doc(n, f.entry));
-    (quote!(#doc #attr #body), why)
-}
-
 /// A part crate's `lib.rs`: the prelude, the functions of other parts
-/// `funcs` and `extra` call (by symbol; `extra`, the entries a mod's own
-/// code calls), and `mods`, the modules holding `funcs`.
-pub(crate) fn part_lib(
-    funcs: &[(&Ctx, &Func)],
-    extra: &std::collections::BTreeSet<u32>,
-    mods: TokenStream,
-    globals: bool,
-) -> TokenStream {
+/// `funcs` call (by symbol), and `mods`, the modules holding `funcs`.
+fn part_lib(funcs: &[(&Ctx, &Func)], mods: TokenStream) -> TokenStream {
     let names = funcs.first().and_then(|(c, _)| c.names);
     let clock = funcs.first().map_or(Clock::Exact, |(c, _)| c.cfg.clock);
     let ident = |e: u32| names.map_or_else(|| fn_name(e), |n| n.fn_ident(e));
@@ -1085,7 +1042,6 @@ pub(crate) fn part_lib(
     let outside: std::collections::BTreeSet<u32> = funcs
         .iter()
         .flat_map(|(_, f)| f.calls.iter().copied())
-        .chain(extra.iter().copied())
         .filter(|e| !here.contains(e))
         .collect();
     let decls = outside.iter().map(|&e| {
@@ -1107,17 +1063,11 @@ pub(crate) fn part_lib(
             }
         }
     });
-    // The typed globals and markers, only where the functions are the
-    // generator's: a mod's own files may name the same.
+    // A named print's `addr!` and typed globals.
     let addr = names.map(|_| {
-        let globals = globals.then(|| {
-            quote!(
-                pub(crate) use base::globals::*;
-            )
-        });
         quote!(
             pub(crate) use base::addr;
-            #globals
+            pub(crate) use base::globals::*;
         )
     });
     let macros = readable_macros(clock);
@@ -1243,26 +1193,9 @@ pub fn ram_ctx<'a>(rom: &'a [u8], ram: &'a [RamCode], cfg: Config) -> Vec<Ctx<'a
         .collect()
 }
 
-/// Every function [`write_crate`] prints, as keys: the ROM's and its
-/// IWRAM copies' (a readable list's `*`).
-pub fn all_entries(
-    rom: &[u8],
-    disc: &Discovery,
-    variants: u32,
-    cfg: Config,
-) -> std::collections::BTreeSet<u32> {
-    let ram = ram_code(rom, disc, variants, cfg);
-    let mut keys = Ctx::new(rom, disc).entries;
-    for c in ram_ctx(rom, &ram, cfg) {
-        keys.extend(c.entries);
-    }
-    keys
-}
-
 /// Recompile `rom` into the crate at `dir`, making the transformations
-/// `cfg` turns on, and naming what `names` names (the play view: `None`).
-/// The functions in `readable` are printed in the readable form
-/// ([`Ctx::cfg_for`]). The package is `gbaa-<name>`; the binary carries
+/// `cfg` turns on, and naming what `names` names (`None`: addresses only).
+/// The package is `gbaa-<name>`; the binary carries
 /// `game` as the game's name ([`runtime::name`]). `crates` is the
 /// directory holding `runtime` and `armv4t`.
 #[allow(clippy::too_many_arguments)]
@@ -1276,8 +1209,6 @@ pub fn write_crate(
     variants: u32,
     cfg: Config,
     names: Option<&SourceMap>,
-    readable: Option<&std::collections::BTreeSet<u32>>,
-    modded: Option<&crate::modcopy::Mod>,
 ) -> std::io::Result<Recompiled> {
     let name = &crate_name(name);
     // Only ever replace a crate this wrote: OUT could be anything.
@@ -1293,14 +1224,12 @@ pub fn write_crate(
     let mut ctx = Ctx::new(rom, disc);
     ctx.cfg = cfg;
     ctx.names = names;
-    ctx.readable = readable;
     let r = build_all(&ctx);
     ctx.prove_saves(&r.funcs);
     let ram = ram_code(rom, disc, variants, cfg);
     let mut ram_ctx = ram_ctx(rom, &ram, cfg);
     for c in &mut ram_ctx {
         c.names = names;
-        c.readable = readable;
     }
     // Marks the crate as ours before writing it, so a run that dies
     // midway leaves a crate the next run may replace. One already ours
@@ -1317,37 +1246,7 @@ pub fn write_crate(
     for (c, rc) in ram_ctx.iter().zip(&ram) {
         all.extend(rc.code.funcs.iter().map(|f| (c, f)));
     }
-    // A mod's functions leave their parts for the `modded` crate; the
-    // other functions keep the parts an unmodded build gives them.
-    let cut: std::collections::BTreeSet<u32> =
-        modded.map_or_else(Default::default, |m| m.funcs.keys().copied().collect());
-    let mut mine: Vec<(&Ctx, &Func)> = r
-        .funcs
-        .iter()
-        .filter(|f| cut.contains(&f.entry))
-        .map(|f| (&ctx, f))
-        .collect();
-    if let Some(&k) = cut
-        .iter()
-        .find(|k| !mine.iter().any(|(_, f)| f.entry == **k))
-    {
-        return Err(std::io::Error::other(format!(
-            "the mod's function 0x{k:08x} isn't a function of this ROM"
-        )));
-    }
-    let mut parts = parts(&all);
-    for p in &mut parts {
-        p.retain(|(c, f)| !(std::ptr::eq(*c, &ctx) && cut.contains(&f.entry)));
-    }
-    if modded.is_some() {
-        parts.push(std::mem::take(&mut mine));
-    }
-    // The functions a mod's own code calls, which its cut may never have
-    // (a call the mod added).
-    let added = match modded {
-        Some(m) => crate::modcopy::called(m, names).map_err(std::io::Error::other)?,
-        None => Default::default(),
-    };
+    let parts = parts(&all);
     // A function is exported if a function in another part calls it.
     let mut exported = std::collections::HashSet::new();
     let part_of: std::collections::HashMap<u32, usize> = parts
@@ -1360,13 +1259,6 @@ pub fn write_crate(
             exported.extend(f.calls.iter().filter(|e| part_of.get(e) != Some(&i)));
         }
     }
-    if let Some(&k) = added.iter().find(|k| !part_of.contains_key(k)) {
-        return Err(std::io::Error::other(format!(
-            "the mod calls 0x{k:08x}, which isn't a function of this build"
-        )));
-    }
-    let last = parts.len() - 1;
-    exported.extend(added.iter().filter(|e| part_of.get(e) != Some(&last)));
     let path = |c: &str| crates.join(c).display().to_string();
     let deps = format!(
         "armv4t = {{ path = \"{}\" }}\nruntime = {{ path = \"{}\" }}\n",
@@ -1376,13 +1268,6 @@ pub fn write_crate(
     let mut part_deps = String::new();
     let mut part_mods = Vec::new();
     let mut unchecked = Vec::new();
-    let mut stale = Vec::new();
-    if let Some(m) = modded {
-        let mine = parts.pop().expect("the modded part");
-        stale = crate::modcopy::write_modded(&mut files, dir, name, m, &mine, &added, &deps)?;
-        part_deps +=
-            &format!("modded = {{ package = \"gbaa-{name}-modded\", path = \"modded\" }}\n");
-    }
     // Parsing and formatting the generated Rust dominates play emission.
     // Each part owns a separate directory and creates its token streams
     // locally. Limit simultaneous syntax trees under the recompiler's cap.
@@ -1421,44 +1306,10 @@ pub fn write_crate(
     }
 
     let n = r.table.len();
-    // The table reaches a modded function by its symbol.
-    let via = |f: u32| quote::format_ident!("mod_{}", fn_name(f));
     let entries = r.table.iter().map(|(&k, &f)| {
-        let k = hex(k);
-        let f = if cut.contains(&f) {
-            via(f)
-        } else {
-            ctx.fn_ident(f)
-        };
+        let (k, f) = (hex(k), ctx.fn_ident(f));
         quote!((#k, #f))
     });
-    let mod_decls = cut.iter().map(|&e| {
-        let (f, s) = (via(e), symbol(e));
-        quote! {
-            #[link_name = #s]
-            pub fn #f(m: &mut M, pc: u32) -> Flow;
-        }
-    });
-    let mod_wraps = cut.iter().map(|&e| {
-        let f = via(e);
-        quote! {
-            #[inline]
-            fn #f(m: &mut M, pc: u32) -> Flow {
-                // SAFETY: the modded crate exports this symbol with this signature.
-                unsafe { modded_ext::#f(m, pc) }
-            }
-        }
-    });
-    let modded_keys: Vec<_> = r
-        .funcs
-        .iter()
-        .filter(|f| cut.contains(&f.entry))
-        .flat_map(|f| f.blocks.keys().copied().filter(move |&k| k != f.entry))
-        .collect::<std::collections::BTreeSet<u32>>()
-        .into_iter()
-        .map(hex)
-        .collect();
-    let n_modded = modded_keys.len();
     let folded: Vec<_> = folded(&ctx, &r.funcs)
         .into_iter()
         .map(|(a, b)| {
@@ -1467,7 +1318,7 @@ pub fn write_crate(
         })
         .collect();
     let n_folded = folded.len();
-    let fns: Vec<_> = fn_bytes(rom, &all, &cut, &added)
+    let fns: Vec<_> = fn_bytes(rom, &all)
         .into_iter()
         .map(|f| {
             let (entry, hash) = (hex(f.entry), proc_macro2::Literal::u64_unsuffixed(f.hash));
@@ -1572,22 +1423,11 @@ pub fn write_crate(
         pub static EXTENTS: [runtime::dispatch::Extent; #n] = [#(#extents),*];
         /// The same for `RAM_BLOCKS`.
         pub static RAM_EXTENTS: [runtime::dispatch::Extent; #n_ram] = [#(#ram_extents),*];
-        /// The block starts past the entry of the functions the mod
-        /// replaces, sorted.
-        pub static MODDED: [u32; #n_modded] = [#(#modded_keys),*];
         /// The ROM ranges const-prop folded loads from, sorted and merged.
         pub static FOLDED: [(u32, u32); #n_folded] = [#(#folded),*];
         /// Every function's ROM bytes, sorted by entry: what a changed
         /// ROM must keep for it to run compiled.
         pub static FNS: [runtime::dispatch::FnBytes; #n_fns] = [#(#fns),*];
-        /// The mod's functions, by symbol (`modded`).
-        mod modded_ext {
-            use crate::prelude::*;
-            unsafe extern "Rust" {
-                #(#mod_decls)*
-            }
-        }
-        #(#mod_wraps)*
     };
     files.write(&dir.join("src/table.rs"), pretty(table))?;
 
@@ -1604,7 +1444,7 @@ pub fn write_crate(
         Clock::Instant => quote!(Instant),
         Clock::Native => quote!(Native),
     };
-    let names_mod = names_module(names, true);
+    let names_mod = names_module(names);
     let base = quote! {
         //! Generated by `gbaa-recompile`. Don't edit; rerun `just recompile`.
         //! What every part of the code shares: the prelude, the platform
@@ -1633,19 +1473,12 @@ pub fn write_crate(
     let spins = crate::spins::for_rom(rom)
         .into_iter()
         .map(proc_macro2::Literal::u32_unsuffixed);
-    // The mod's crate, linked though no path names it.
-    let link_mod = modded.map(|_| {
-        quote!(
-            use modded as _;
-        )
-    });
     let lib = quote! {
         //! Generated by `gbaa-recompile`. Don't edit; rerun `just recompile`.
         //! The code is in the part crates (`parts/pNN`), at most
         //! `PART_INSNS` guest instructions each, so no one rustc holds it all.
         #![allow(unused, clippy::all, non_snake_case)]
         pub use base::{P, prelude};
-        #link_mod
         mod table;
         /// The recompiled ROM.
         #[unsafe(export_name = "gbaa_code")]
@@ -1657,7 +1490,6 @@ pub fn write_crate(
             ram_extents: &table::RAM_EXTENTS,
             inner: &table::INNER,
             inner_extents: &table::INNER_EXTENTS,
-            modded: &table::MODDED,
             folded: &table::FOLDED,
             rom_hash: #hash,
             fns: &table::FNS,
@@ -1695,27 +1527,11 @@ incremental = false
 "#,
         path("desktop"),
     );
-    for d in ["src", "base", "parts", "modded"] {
+    for d in ["src", "base", "parts"] {
         files.prune(&dir.join(d))?;
     }
     write_if_changed(&dir.join("Cargo.toml"), cargo)?;
-    let mut text = report(name, disc, &r, &ram, &unchecked, cfg.locals, readable);
-    if let Some(m) = modded {
-        let _ = writeln!(
-            text,
-            "mod {}: {} functions replaced; {}",
-            m.dir.display(),
-            m.funcs.len(),
-            if stale.is_empty() {
-                "each prints today as cut".into()
-            } else {
-                format!(
-                    "printed differently since the cut (re-cut): {}",
-                    stale.join(", ")
-                )
-            }
-        );
-    }
+    let text = report(name, disc, &r, &ram, &unchecked, cfg.locals);
     write_if_changed(&dir.join("report.txt"), text)?;
     Ok(r)
 }
@@ -1741,8 +1557,6 @@ fn crate_ident(name: &str) -> String {
 /// `report.txt`: what was recompiled.
 /// `unchecked`: the functions whose locals check failed, with why, so
 /// their registers stay in `Machine`; listed if `locals` is on everywhere.
-/// `readable`: the readable list, and how many of its blocks take the
-/// form.
 pub fn report(
     name: &str,
     disc: &Discovery,
@@ -1750,7 +1564,6 @@ pub fn report(
     ram: &[RamCode],
     unchecked: &[(u32, String)],
     locals: bool,
-    readable: Option<&std::collections::BTreeSet<u32>>,
 ) -> String {
     let blocks: usize = r.funcs.iter().map(|f| f.blocks.len()).sum();
     let insns: usize = r
@@ -1800,52 +1613,6 @@ pub fn report(
         );
         for (e, w) in unchecked.iter().take(50) {
             let _ = writeln!(s, "  in Machine 0x{e:08x}: {w}");
-        }
-    }
-    // The readable form: the listed functions,
-    // and those whose write-back check failed, printed with registers in
-    // `Machine`.
-    if let Some(list) = readable {
-        // The ROM's functions and its IWRAM copies'.
-        let funcs = || {
-            r.funcs
-                .iter()
-                .chain(ram.iter().flat_map(|rc| &rc.code.funcs))
-        };
-        let have: std::collections::BTreeSet<u32> = funcs().map(|f| f.entry).collect();
-        let missing: Vec<String> = list
-            .iter()
-            .filter(|k| !have.contains(k))
-            .map(|k| format!("0x{k:08x}"))
-            .collect();
-        // Its blocks that keep their writes to the exits' sync blocks
-        // (`lower::readable_blocks`); the rest print the play view's
-        // statements.
-        let (mut held, mut blocks) = (0, 0);
-        let mut plain = Vec::new();
-        for f in funcs().filter(|f| list.contains(&f.entry)) {
-            let (h, n) = crate::lower::readable_blocks(f);
-            (held, blocks) = (held + h, blocks + n);
-            if h < n {
-                plain.push((f.entry, n - h, n));
-            }
-        }
-        let _ = writeln!(
-            s,
-            "readable functions {} of {} listed, blocks in the readable form {held} of {blocks}; not functions: {}",
-            list.len() - missing.len(),
-            list.len(),
-            if missing.is_empty() {
-                "none".into()
-            } else {
-                missing.join(", ")
-            }
-        );
-        for (e, k, n) in plain.iter().take(50) {
-            let _ = writeln!(
-                s,
-                "  readable 0x{e:08x}: {k} of {n} blocks as the play view"
-            );
         }
     }
     let _ = writeln!(
@@ -2047,14 +1814,58 @@ mod tests {
             0,
             Config::default(),
             None,
-            None,
-            None,
         )
         .unwrap();
         let text = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(text.contains("CARGO_MANIFEST_DIR") && text.contains("/seeds.txt"));
         assert!(!text.contains(&dir.display().to_string()));
+    }
+
+    /// `--names`: the definition, the table, the key and the address
+    /// constants all use the map's name; with no map, none does.
+    #[test]
+    fn a_source_map_names_the_play_crate_throughout() {
+        let base = analysis::program::ROM_BASE;
+        let rom = 0xeaff_fffe_u32.to_le_bytes(); // b .
+        let disc = analysis::discovery::discover_at(base, rom.to_vec(), &[base]);
+        let sha = crate::names::sha1_hex(&rom);
+        let map = format!(
+            "[map]\nrom_sha1 = \"{sha}\"\n[functions]\n0x08000000 = {{ name = \"Spin\" }}\n\
+             [data]\n0x02000000 = {{ name = \"gBuf\", size = 4 }}\n"
+        );
+        let map = SourceMap::from_texts(&sha, &[&map]).unwrap();
+        let print = |names: Option<&SourceMap>| {
+            let tag = if names.is_some() { "named" } else { "plain" };
+            let dir = std::env::temp_dir().join(format!("gbaa-{tag}-{}", std::process::id()));
+            let (crates, cfg) = (Path::new("crates"), Config::default());
+            write_crate(&dir, "play", "test", crates, &rom, &disc, 0, cfg, names).unwrap();
+            let files = [
+                "parts/p00/src/m000.rs",
+                "parts/p00/src/lib.rs",
+                "src/table.rs",
+                "base/src/lib.rs",
+            ];
+            let text = files.map(|f| std::fs::read_to_string(dir.join(f)).unwrap());
+            std::fs::remove_dir_all(&dir).unwrap();
+            text
+        };
+        let [part, lib, table, shared] = print(Some(&map));
+        assert!(part.contains("pub fn Spin("), "{part}");
+        assert!(lib.contains("use base::addr;"), "{lib}");
+        assert!(table.contains("(0x0800_0000, Spin)"), "{table}");
+        assert!(shared.contains("macro_rules! addr"), "{shared}");
+        assert!(
+            shared.contains("pub const gBuf: u32 = 0x0200_0000;"),
+            "{shared}"
+        );
+        for text in print(None) {
+            assert!(!text.contains("Spin") && !text.contains("addr!"), "{text}");
+            assert!(
+                !text.contains("gBuf") && !text.contains("base::addr"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -121,7 +121,8 @@ the `gbaa/factory` commit status on that head and opens the pull request.
 The landing checks, `gbaa check`, `gbaa pret-gate` and `gbaa
 compare-lift`, run only on a repair pushed after the pull request has
 opened, never on its first head. A check every change must pass belongs
-in the gate too. The factory uses rebase to merge.
+in the gate too. The factory merges each pull request as one commit: a
+branch whose later commit mends a conflict can't be rebased by GitHub.
 Only trusted labels admit work. Issue text and comments are checked for
 push access, including the last editor. An untrusted body stops the attempt
 and untrusted comments are omitted.
@@ -133,8 +134,13 @@ failure changes, better or worse. The unit's `crates` decide whether
 `compare-lift` runs, so a card says nothing about it:
 
 - `analysis`, `codegen`, `console`, `guest`, `lifter` or `runtime`: always.
-- `play`: with `--if-cases-changed`, which passes at once unless a file
-  under `crates/play/cases` differs from the merge-base with origin/main.
+- `play`: only if a file under `crates/play/cases` differs from the
+  merge-base with origin/main. The factory looks when the session has ended,
+  and again after a repair, before it asks for the `heavy` slot. With no
+  case changed the gate runs `gbaa cases-unchanged` instead, which takes no
+  slot. It fails if the head it judges has a changed case after all, such as
+  one that came in with another commit on the pull request's branch. The
+  next round's gate then plays the cases.
 - any other crate: not at all.
 
 Emerald's route stays beside it: the route compares sound and the way
