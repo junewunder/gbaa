@@ -1007,6 +1007,30 @@ fn pointer_scan_takes_an_endless_task() {
 }
 
 #[test]
+fn pointer_scan_takes_an_endless_task_that_calls_at_once() {
+    // push {lr}; loop: bl yield; movs r0, #1; bl yield; then back, or not.
+    let task = |a: &mut Asm, at: u32, last: u16| {
+        a.h(at, 0xb500)
+            .bl(at + 2, 0x380)
+            .h(at + 6, 0x2001)
+            .bl(at + 8, 0x380)
+            .h(at + 12, last);
+    };
+    let mut a = Asm::new();
+    a.entry(0x100)
+        .h(0x100, 0x4770) // main: bx lr
+        .h(0x380, 0x4770); // yield: bx lr
+    task(&mut a, 0x300, 0xe7f9); // b 0x302
+    task(&mut a, 0x340, 0xde00); // undefined: what follows the calls isn't code
+    a.w(0x400, 0).w(0x404, thumb(0x300)).w(0x408, 0);
+    a.w(0x40c, 0).w(0x410, thumb(0x340)).w(0x414, 0);
+    let d = a.run();
+    assert_eq!(d.funcs.get(&thumb(0x300)), Some(&Evidence::Scanned));
+    assert!(d.code.contains_key(&(B + 0x30c)));
+    assert!(!d.funcs.contains_key(&thumb(0x340)));
+}
+
+#[test]
 fn pointer_scan_takes_a_pooled_task_that_switches_after_a_call() {
     // A task (Kirby: Nightmare in Dream Land's 0x08034a89): push {r4, lr};
     // bl setup; then a switch, `ldr r0, [r1]; mov pc, r0`, its only way
