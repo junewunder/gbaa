@@ -214,8 +214,8 @@ error or a time limit is never a known failure.
 A lost store shows in RAM where no picture ever does, so every byte of the
 lift's is held against the ROM's after every frame, until a picture or a sound
 differs (`crates/play/src/bench/ram.rs`). Left out are the stacks (from the
-lowest address that the ROM's run or the lift's had one at to 0x03007FF0; the
-words above are compared; and what a task opened of a `[[stack]]` in `mods/GAME/holes.toml`), video memory, whose pictures are compared, and the saves.
+lowest address the ROM's run had one at to 0x03007FF0; the words above are
+compared; and what a task opened of a `[[stack]]` in `mods/GAME/holes.toml`), video memory, whose pictures are compared, and the saves.
 
 C copies bytes that it never set, and the lift leaves other things on its
 stack than the ROM, so some bytes differ with nothing wrong. Two more runs tell
@@ -234,7 +234,10 @@ One thing a lift can't have: where a task goes on, a return address that the
 game's switcher stores. `[[returns]]` in the same file says where such words
 are (`start`, `end`, `why`) and the one word that the switcher written by hand
 stores there (`lift`). Only that word is let pass, and only where the ROM has
-the address of Thumb code in the cartridge.
+the address of Thumb code in the cartridge. And a lift opens a function's whole
+frame as it starts, so its stack can go lower than the ROM's did in that run.
+What differs between the two is let pass where the ROM never set anything. The
+report counts the bytes that each of the two let pass.
 
 ### Running them
 

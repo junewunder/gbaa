@@ -173,6 +173,11 @@ type Seen = (usize, Held);
 /// most last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Is {
+    /// The switcher's own word for where a task goes on ([`Returns`]).
+    Goes,
+    /// On the lift's stack, lower than the ROM's ever was, where the ROM
+    /// sets nothing either.
+    Deeper,
     /// From a local that nobody set, here and in the ROM.
     Left,
     /// From one in the ROM, and not the ROM's: nothing shows what it is here.
@@ -181,6 +186,10 @@ pub enum Is {
 }
 
 impl Is {
+    /// Whether it is no fault only because a lift can't do as the ROM does.
+    fn let_pass(self) -> bool {
+        matches!(self, Is::Goes | Is::Deeper)
+    }
     /// Junk goes by where it was in the local, not where it is now.
     fn of([lift, filled, rom, with]: Held) -> Is {
         match () {
@@ -225,10 +234,9 @@ fn compare(bytes: &mut Bytes, n: usize, all: [&[u8]; 4], returns: &[Returns]) {
                     u32::from_le_bytes(word.unwrap_or_default())
                 })
             };
-            if !returns.is_empty() && Returns::hold(returns, runner::address(word), words()) {
-                continue;
-            }
-            let is = Is::of(held);
+            let goes =
+                !returns.is_empty() && Returns::hold(returns, runner::address(word), words());
+            let is = if goes { Is::Goes } else { Is::of(held) };
             let b = bytes.entry(runner::address(i)).or_insert(Byte {
                 chance: true,
                 is,
@@ -304,6 +312,7 @@ pub struct Ram<'a> {
     /// The words that tasks have opened so far.
     opened: BTreeSet<u32>,
     bytes: Bytes,
+    unset: Unset,
     /// Nothing more is looked at once a picture, a sound or a stop shows that
     /// one went another way, and how, if it was one of these two.
     over: bool,
@@ -326,6 +335,7 @@ impl<'a> Ram<'a> {
             stacks,
             opened: BTreeSet::new(),
             bytes: Bytes::new(),
+            unset: Unset::default(),
             over: false,
             wrong: None,
         })
@@ -384,6 +394,7 @@ impl<'a> Ram<'a> {
             return Err(format!("{name} makes another sound"));
         }
         let ram = |g: &Game| [&g.bus.ewram[..], &g.bus.iwram[..]].concat();
+        self.unset.frame(&was.bus.iwram[..]);
         let (was, with) = (ram(was), ram(with));
         compare(
             &mut self.bytes,
@@ -396,15 +407,48 @@ impl<'a> Ram<'a> {
 
     /// The bytes that differ outside the stacks, whose lowest in IWRAM was at
     /// `low_sp` in the ROM, and what is wrong first, if anything, and in which
-    /// frame. A lift opens all of a function's frame as it starts, which the
-    /// ROM's may do after a call, so its own can be lower.
+    /// frame.
     pub fn end(mut self, low_sp: u32) -> (Bytes, Option<(usize, String)>) {
-        let low_sp = low_sp.min(self.filled.low_sp());
         self.bytes
             .retain(|&a, _| !self.stacks.have(a, low_sp, &self.opened));
+        deeper(&mut self.bytes, self.filled.low_sp()..low_sp, &self.unset);
         let wrong = first_wrong(&self.bytes).into_iter().chain(self.wrong);
         let wrong = wrong.min_by_key(|w| w.0);
         (self.bytes, wrong)
+    }
+}
+
+/// IWRAM as the ROM had it first, and where it was ever something else.
+#[derive(Default)]
+struct Unset {
+    first: Vec<u8>,
+    set: Vec<bool>,
+}
+
+impl Unset {
+    fn frame(&mut self, iwram: &[u8]) {
+        if self.first.is_empty() {
+            self.first = iwram.to_vec();
+            self.set = vec![false; iwram.len()];
+        }
+        for ((set, was), now) in self.set.iter_mut().zip(&self.first).zip(iwram) {
+            *set |= was != now;
+        }
+    }
+    fn has(&self, a: u32) -> bool {
+        let at = a.wrapping_sub(STACKS_START) as usize;
+        self.set.get(at).is_some_and(|set| !set)
+    }
+}
+
+/// A lift opens all of a function's frame as it starts, which the ROM's may
+/// do after a call, so its stack can go lower. What differs there, in
+/// `below`, is no fault where the ROM never set anything.
+fn deeper(bytes: &mut Bytes, below: Range<u32>, unset: &Unset) {
+    for (&a, b) in bytes.range_mut(below.start.min(below.end)..below.end) {
+        if unset.has(a) {
+            (b.is, b.wrong) = (Is::Deeper, None);
+        }
     }
 }
 
@@ -427,15 +471,19 @@ type Of = (usize, Is, bool);
 pub fn report(cases: &BTreeMap<u32, Of>, known: &Known, map: &SourceMap) -> String {
     let count = |of: &dyn Fn(u32, &Of) -> bool| cases.iter().filter(|c| of(*c.0, c.1)).count();
     let of = |is: Is| count(&|_, c| c.1 == is);
-    let chance = count(&|_, c| c.2);
+    let chance = count(&|_, c| c.2 && !c.1.let_pass());
+    let passed = count(&|_, c| c.1.let_pass());
     let named = count(&|a, c| c.1 == Is::Left && known.from(a).is_some());
     let mut out = format!(
         "RAM: {} bytes aren't the ROM's and {chance} could be others: {} a local's that nobody \
-         set, the ROM neither ({named} by a known store), {} not proven, {} wrong\n",
-        cases.len() - chance,
+         set, the ROM neither ({named} by a known store), {} not proven, {} wrong\n\
+         RAM let pass: {} bytes of where tasks go on, {} on the lift's stack below the ROM's\n",
+        cases.len() - chance - passed,
         of(Is::Left),
         of(Is::Unproven),
         of(Is::Wrong),
+        of(Is::Goes),
+        of(Is::Deeper),
     );
     let mut all = cases.iter().peekable();
     while let Some((&a, c)) = all.next() {
@@ -454,6 +502,8 @@ pub fn report(cases: &BTreeMap<u32, Of>, known: &Known, map: &SourceMap) -> Stri
         };
         let from = match (c.1, from) {
             (Is::Wrong, _) => "WRONG",
+            (Is::Goes, _) => "let pass: where a task goes on",
+            (Is::Deeper, _) => "let pass: the lift's stack, below the ROM's",
             (Is::Unproven, _) => {
                 "the ROM leaves it unset, and junk didn't reach it in the lift: not proven"
             }
@@ -474,7 +524,7 @@ pub fn report(cases: &BTreeMap<u32, Of>, known: &Known, map: &SourceMap) -> Stri
 /// Adds one case's to all.
 pub fn add(all: &mut BTreeMap<u32, Of>, case: &Bytes) {
     for (&a, b) in case {
-        let of = all.entry(a).or_insert((0, Is::Left, true));
+        let of = all.entry(a).or_insert((0, Is::Goes, true));
         *of = (of.0 + 1, of.1.max(b.is), of.2 & b.chance);
     }
 }
@@ -519,7 +569,7 @@ mod tests {
             let (lift, rom) = (put(lift), put(rom));
             let mut bytes = Bytes::new();
             compare(&mut bytes, 1, [&lift, &lift, &rom, &rom], &returns);
-            bytes.len()
+            bytes.values().filter(|b| b.is != Is::Goes).count()
         };
         let own = [1, 0, 0, 1];
         assert_eq!(differ(own, goes, 0), 0);
@@ -528,6 +578,33 @@ mod tests {
         assert_eq!(differ([0; 4], goes, 0), 3);
         assert_eq!(differ([0x15, 0x94, 0, 8], goes, 0), 1);
         assert_eq!(differ(own, [1, 2, 3, 4], 0), 3);
+    }
+
+    #[test]
+    fn a_lifts_stack_may_go_lower_where_the_rom_sets_nothing() {
+        let mut unset = Unset::default();
+        unset.frame(&[0; 32]);
+        let mut ram = [0; 32];
+        ram[17] = 5;
+        unset.frame(&ram);
+        unset.frame(&[0; 32]);
+        let b = Byte {
+            chance: true,
+            is: Is::Wrong,
+            wrong: Some((1, [0, J, 0, 0])),
+        };
+        let at = |i: u32| STACKS_START + i;
+        let mut bytes: Bytes = [15, 16, 17, 23, 24].map(|i| (at(i), b)).into();
+        deeper(&mut bytes, at(16)..at(24), &unset);
+        let passed = bytes.iter().filter(|b| b.1.is == Is::Deeper);
+        let passed: Vec<u32> = passed.map(|b| *b.0).collect();
+        // Not below it, not what the ROM set for a while, not the ROM's own.
+        assert_eq!(passed, [at(16), at(23)]);
+        assert_eq!(first_wrong(&bytes).unwrap().0, 1);
+        // A build that doesn't say how low it went lets nothing pass.
+        let mut bytes: Bytes = [(at(16), b)].into();
+        deeper(&mut bytes, u32::MAX..at(24), &unset);
+        assert_eq!(bytes[&at(16)].is, Is::Wrong);
     }
 
     #[test]
@@ -719,9 +796,9 @@ mod tests {
             "RAM: 4 bytes aren't the ROM's and 1 could be others: 4 a local's that nobody set, \
              the ROM neither (2 by a known store), 1 not proven, 0 wrong"
         );
-        assert!(lines[1].contains("0x02000010 2 bytes") && lines[1].ends_with("copy's local"));
-        assert!(lines[2].contains("0x02000012 1 bytes") && lines[2].ends_with("not known"));
-        assert!(lines[3].contains("0x02000015 1 bytes") && lines[3].contains("by chance"));
-        assert!(lines[4].contains("0x02000017 1 bytes") && lines[4].ends_with("not proven"));
+        assert!(lines[2].contains("0x02000010 2 bytes") && lines[2].ends_with("copy's local"));
+        assert!(lines[3].contains("0x02000012 1 bytes") && lines[3].ends_with("not known"));
+        assert!(lines[4].contains("0x02000015 1 bytes") && lines[4].contains("by chance"));
+        assert!(lines[5].contains("0x02000017 1 bytes") && lines[5].ends_with("not proven"));
     }
 }
