@@ -4,14 +4,123 @@
 # party is a male Mudkip and a Wurmple. The Day Care must leave two that can
 # battle, so there are two more: BOB's female Mudkip and a Zigzagoon. The male
 # gets moves the Egg can take after him: Mud-Slap, which both parents know,
-# Curse (an Egg move) and Toxic (a TM). What a Pokémon is made of is stored
-# encrypted, so the words are as they are in memory, with their checksum.
+# Curse (an Egg move) and Toxic (a TM). Species, moves and the like are
+# stored encrypted, in the 12 words of `box.secure`. `set` can't name them, so
+# they go by address, as they are in memory. Names are in the
+# game's own letters (0xbb is A, 0xff the end).
 start = "mauville"
 
 [[step]]
 keys = "wait:200"
-set = { "gPlayerPartyCount" = 4, "0x02024508:u32" = 0xb181, "0x02024530:u32" = 0xce370cc9, "0x02024534:u32" = 0xce460cda, "0x02024538:u32" = 0xc410247e, "0x020245b4:u32" = 0xabcd05, "0x020245b8:u32" = 0x12345678, "0x020245bc:u32" = 0xc5becfc7, "0x020245c0:u32" = 0xffffcac3, "0x020245c4:u32" = 0x202ffff, "0x020245c8:u32" = 0xffbcc9bc, "0x020245cc:u32" = 0xffffff, "0x020245d0:u32" = 0x52ee, "0x020245d4:u32" = 0x33078b7d, "0x020245d8:u32" = 0x108f171e, "0x020245dc:u32" = 0x129f9b7d, "0x020245e0:u32" = 0x12be9bc0, "0x020245e4:u32" = 0x129f9b7d, "0x020245e8:u32" = 0x129fb877, "0x020245ec:u32" = 0x129f9b7d, "0x020245f0:u32" = 0x129f9b7d, "0x020245f4:u32" = 0x129f9b7d, "0x020245f8:u32" = 0x129f9a66, "0x020245fc:u32" = 0x129fbc9d, "0x02024600:u32" = 0x129fdd7d, "0x02024608:u32" = 0x3dff18, "0x0202460c:u32" = 0x2e003d, "0x02024610:u32" = 0x1b001c, "0x02024614:u32" = 0x200020, "0x02024618:u32" = 0x5e6f7081, "0x0202461c:u32" = 0xd4313039, "0x02024620:u32" = 0xd4c1c3d4, "0x02024624:u32" = 0xc9c9c1bb, "0x02024628:u32" = 0x202ffc8, "0x0202462c:u32" = 0xbdc3c6bb, "0x02024630:u32" = 0xffffbf, "0x02024634:u32" = 0xb40f, "0x02024638:u32" = 0x8a5e40b8, "0x0202463c:u32" = 0x8a5e40b8, "0x02024640:u32" = 0x8a5e40b8, "0x02024644:u32" = 0xabc650b8, "0x02024648:u32" = 0x94a9fd57, "0x0202464c:u32" = 0x8a5e40b8, "0x02024650:u32" = 0x8a734099, "0x02024654:u32" = 0x8a5e40b8, "0x02024658:u32" = 0x8a5e689b, "0x0202465c:u32" = 0x8a5e4198, "0x02024660:u32" = 0x8a5e76b8, "0x02024664:u32" = 0x8a5e06b8, "0x0202466c:u32" = 0x3aff18, "0x02024670:u32" = 0x18003a, "0x02024674:u32" = 0x3a001e, "0x02024678:u32" = 0x1e0018, "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 32, "gSaveBlock1Ptr->pos.x" = 51, "gSaveBlock1Ptr->pos.y" = 6, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
 expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 32", "sLockFieldControls == 0"]
+
+[step.set]
+gPlayerPartyCount = 4
+
+# The male's four moves and their PP.
+"gPlayerParty[0].box.checksum" = 0xb181
+"0x02024530:u32" = 0xce370cc9
+"0x02024534:u32" = 0xce460cda
+"0x02024538:u32" = 0xc410247e
+
+# BOB's female Mudkip.
+"gPlayerParty[2].box.personality" = 0x00abcd05
+"gPlayerParty[2].box.otId" = 0x12345678
+"gPlayerParty[2].box.nickname[0]" = 0xc7
+"gPlayerParty[2].box.nickname[1]" = 0xcf
+"gPlayerParty[2].box.nickname[2]" = 0xbe
+"gPlayerParty[2].box.nickname[3]" = 0xc5
+"gPlayerParty[2].box.nickname[4]" = 0xc3
+"gPlayerParty[2].box.nickname[5]" = 0xca
+"gPlayerParty[2].box.nickname[6]" = 0xff
+"gPlayerParty[2].box.nickname[7]" = 0xff
+"gPlayerParty[2].box.nickname[8]" = 0xff
+"gPlayerParty[2].box.nickname[9]" = 0xff
+"gPlayerParty[2].box.language" = 2
+"gPlayerParty[2].box.hasSpecies" = 1
+"gPlayerParty[2].box.otName[0]" = 0xbc
+"gPlayerParty[2].box.otName[1]" = 0xc9
+"gPlayerParty[2].box.otName[2]" = 0xbc
+"gPlayerParty[2].box.otName[3]" = 0xff
+"gPlayerParty[2].box.otName[4]" = 0xff
+"gPlayerParty[2].box.otName[5]" = 0xff
+"gPlayerParty[2].box.otName[6]" = 0xff
+"gPlayerParty[2].box.checksum" = 0x52ee
+"0x020245d4:u32" = 0x33078b7d
+"0x020245d8:u32" = 0x108f171e
+"0x020245dc:u32" = 0x129f9b7d
+"0x020245e0:u32" = 0x12be9bc0
+"0x020245e4:u32" = 0x129f9b7d
+"0x020245e8:u32" = 0x129fb877
+"0x020245ec:u32" = 0x129f9b7d
+"0x020245f0:u32" = 0x129f9b7d
+"0x020245f4:u32" = 0x129f9b7d
+"0x020245f8:u32" = 0x129f9a66
+"0x020245fc:u32" = 0x129fbc9d
+"0x02024600:u32" = 0x129fdd7d
+"gPlayerParty[2].level" = 24
+"gPlayerParty[2].mail" = 255
+"gPlayerParty[2].hp" = 61
+"gPlayerParty[2].maxHP" = 61
+"gPlayerParty[2].attack" = 46
+"gPlayerParty[2].defense" = 28
+"gPlayerParty[2].speed" = 27
+"gPlayerParty[2].spAttack" = 32
+"gPlayerParty[2].spDefense" = 32
+
+# The Zigzagoon.
+"gPlayerParty[3].box.personality" = 0x5e6f7081
+"gPlayerParty[3].box.otId" = 0xd4313039
+"gPlayerParty[3].box.nickname[0]" = 0xd4
+"gPlayerParty[3].box.nickname[1]" = 0xc3
+"gPlayerParty[3].box.nickname[2]" = 0xc1
+"gPlayerParty[3].box.nickname[3]" = 0xd4
+"gPlayerParty[3].box.nickname[4]" = 0xbb
+"gPlayerParty[3].box.nickname[5]" = 0xc1
+"gPlayerParty[3].box.nickname[6]" = 0xc9
+"gPlayerParty[3].box.nickname[7]" = 0xc9
+"gPlayerParty[3].box.nickname[8]" = 0xc8
+"gPlayerParty[3].box.nickname[9]" = 0xff
+"gPlayerParty[3].box.language" = 2
+"gPlayerParty[3].box.hasSpecies" = 1
+"gPlayerParty[3].box.otName[0]" = 0xbb
+"gPlayerParty[3].box.otName[1]" = 0xc6
+"gPlayerParty[3].box.otName[2]" = 0xc3
+"gPlayerParty[3].box.otName[3]" = 0xbd
+"gPlayerParty[3].box.otName[4]" = 0xbf
+"gPlayerParty[3].box.otName[5]" = 0xff
+"gPlayerParty[3].box.otName[6]" = 0xff
+"gPlayerParty[3].box.checksum" = 0xb40f
+"0x02024638:u32" = 0x8a5e40b8
+"0x0202463c:u32" = 0x8a5e40b8
+"0x02024640:u32" = 0x8a5e40b8
+"0x02024644:u32" = 0xabc650b8
+"0x02024648:u32" = 0x94a9fd57
+"0x0202464c:u32" = 0x8a5e40b8
+"0x02024650:u32" = 0x8a734099
+"0x02024654:u32" = 0x8a5e40b8
+"0x02024658:u32" = 0x8a5e689b
+"0x0202465c:u32" = 0x8a5e4198
+"0x02024660:u32" = 0x8a5e76b8
+"0x02024664:u32" = 0x8a5e06b8
+"gPlayerParty[3].level" = 24
+"gPlayerParty[3].mail" = 255
+"gPlayerParty[3].hp" = 58
+"gPlayerParty[3].maxHP" = 58
+"gPlayerParty[3].attack" = 24
+"gPlayerParty[3].defense" = 30
+"gPlayerParty[3].speed" = 58
+"gPlayerParty[3].spAttack" = 24
+"gPlayerParty[3].spDefense" = 30
+
+# The field, below the door.
+"gSaveBlock1Ptr->location.mapGroup" = 0
+"gSaveBlock1Ptr->location.mapNum" = 32
+"gSaveBlock1Ptr->pos.x" = 51
+"gSaveBlock1Ptr->pos.y" = 6
+"gMain.callback1" = 0
+"gMain.callback2" = "CB2_LoadMap2"
+"gMain.state" = 0
 
 # In, and up to the Day-Care Lady's counter.
 [[step]]
