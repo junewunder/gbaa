@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! Counted loops to a bound that isn't a constant, printed as `for`
 //! (unit `native/lift-for-bounds`).
 //!

@@ -65,7 +65,7 @@ route `units/<name>.toml` per ROM path (its checkpoints, one check;
 (source only; builds go to `$GBAA_DATA/agb/`), docs in `docs/` (plan docs
 hold the plan: a unit's measured numbers go in its report, never
 in a committed doc; the tool that measured them prints them again, and
-`docs/budgets.toml` caps the docs' lines). Outputs go
+`docs/budgets.toml` caps the docs' sizes). Outputs go
 in `out/units/<name>/`, generated crates in `out/<game>/`.
 
 ## The oracle
