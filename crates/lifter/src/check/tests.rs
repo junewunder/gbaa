@@ -3059,13 +3059,13 @@ fn a_handler_that_calls_in_another_mode_is_converted() {
         .collect();
     let is = [
         "    let v1: u32 = spsr(g);",
-        "    set_cpsr(g, 0x1f);",
+        "    set_cpsr(0x1f, g);",
         "    let v2: u32 = g.sp;",
         "    g.sp = v2 - 4;",
         &format!("    f_{:08x}(g);", g.sigs.keys().last().unwrap() & !1),
         "    g.sp = v2;",
-        "    set_cpsr(g, 0x92);",
-        "    set_spsr(g, v1);",
+        "    set_cpsr(0x92, g);",
+        "    set_spsr(v1, g);",
         "}",
     ];
     assert!(lines.ends_with(&is), "{text}");

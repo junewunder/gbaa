@@ -193,13 +193,13 @@ fn gbaa_spsr(g: &mut Game) -> u32 {
     theirs(g).spsr
 }
 #[unsafe(no_mangle)]
-fn gbaa_set_spsr(g: &mut Game, to: u32) {
+fn gbaa_set_spsr(to: u32, g: &mut Game) {
     theirs(g).spsr = to & 0xFF;
 }
 /// `msr`: another mode has its own stack; interrupts no longer held back
 /// come at once.
 #[unsafe(no_mangle)]
-fn gbaa_set_cpsr(g: &mut Game, to: u32) {
+fn gbaa_set_cpsr(to: u32, g: &mut Game) {
     apart::forget(g);
     let m = theirs(g);
     let held = m.cpsr & 0x80 != 0;

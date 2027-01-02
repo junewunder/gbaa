@@ -84,12 +84,12 @@ unsafe extern "Rust" {
     /// Another mode has a stack of its own, which is then [`Game::sp`]; and an
     /// interrupt that is no longer held back comes at once.
     #[link_name = "gbaa_set_cpsr"]
-    pub safe fn set_cpsr(g: &mut Game, to: u32);
+    pub safe fn set_cpsr(to: u32, g: &mut Game);
     /// The same byte of who was interrupted.
     #[link_name = "gbaa_spsr"]
     pub safe fn spsr(g: &mut Game) -> u32;
     #[link_name = "gbaa_set_spsr"]
-    pub safe fn set_spsr(g: &mut Game, to: u32);
+    pub safe fn set_spsr(to: u32, g: &mut Game);
 }
 
 impl Game {
