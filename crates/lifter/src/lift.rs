@@ -194,14 +194,23 @@ impl Game {
                     }
                 }
             }
-            odd::grant(self, &fs, &mut first);
-            let moved: BTreeSet<u32> = (keys.iter().copied())
-                .filter(|&k| before[&k] != face(self, k))
-                .collect();
-            let calls = |f: &Fun| {
+            let moved = |g: &Game| -> BTreeSet<u32> {
+                let all = keys.iter().copied();
+                all.filter(|&k| before[&k] != face(g, k)).collect()
+            };
+            let calls = |f: &Fun, moved: &BTreeSet<u32>| {
                 let mut ops = f.ops.iter();
                 ops.any(|o| matches!(o, Op::Call(To::Fn(k), _) if moved.contains(k)))
             };
+            // One that calls what is called in another way from now on may
+            // ask for what it then has no use for.
+            let now = moved(self);
+            let sure: Vec<&Fun> = (fs.par_iter().copied())
+                .filter(|f| !now.contains(&f.key) && !calls(f, &now))
+                .collect();
+            odd::grant(self, &sure, &mut first);
+            let moved = moved(self);
+            let calls = |f: &Fun| calls(f, &moved);
             redo = (values.iter())
                 .filter(|(k, f)| moved.contains(k) || f.as_ref().map_or(!moved.is_empty(), calls))
                 .map(|(&k, _)| k)

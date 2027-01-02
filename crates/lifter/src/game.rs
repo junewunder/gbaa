@@ -178,9 +178,13 @@ fn leaves(s: &Summary, out: Out) -> u8 {
     }
     if s.lr_left & 1 != 0 || out == Out::OverR0 {
         0
-    } else if s.results & s.defines() & 2 != 0 && (read != 0 || s.read_by.contains_key(&1)) {
+    } else if s.results & s.defines() & 2 != 0
+        && !s.exit[1].entry
+        && (read != 0 || s.read_by.contains_key(&1))
+    {
         // A remainder may be all that anyone reads of two: then some
-        // instruction does, or r1 is only what was left there.
+        // instruction does, or r1 is only what was left there, as it also is
+        // where some way out leaves it as it came.
         2
     } else {
         read | s.exit[0].def as u8
@@ -268,34 +272,55 @@ fn copies(rom: &'static [u8], disc: &Discovery) -> Vec<Copied> {
 
 /// Gives each function the code in work RAM that it jumps to, as if it were
 /// written after it: m4a's mixer goes on there with its frame as it is, and
-/// comes back to who called the function.
-fn join(ctx: &Ctx, copies: &[Copied], blocks: &mut BTreeMap<u32, Func>) {
+/// comes back to who called the function. What the code there calls of itself
+/// are functions like any others.
+fn join(ctx: &Ctx<'static>, copies: &[Copied], blocks: &mut BTreeMap<u32, Func>) {
+    let copy = |k: u32| copies.iter().find(|c| c.has(k) && c.ctx.is_code(k));
+    let mut called = vec![];
     for f in blocks.values_mut() {
-        let mut todo: Vec<u32> = f.blocks.keys().copied().collect();
-        while let Some(k) = todo.pop() {
-            let here = copies.iter().find(|c| c.has(k)).map_or(ctx, |c| &c.ctx);
-            for e in exits(here, &f.blocks[&k]) {
-                let to = match e.plan {
-                    Plan::Static(t) | Plan::Rekey(t) => t,
-                    Plan::Dynamic {
-                        ret: None,
-                        target: Some(t),
-                        ..
-                    } => t,
-                    _ => continue,
-                };
-                let Some(c) = copies.iter().find(|c| c.has(to)) else {
-                    continue;
-                };
-                if f.blocks.contains_key(&to) || !c.ctx.is_code(to) {
+        called.extend(go_on(ctx, &copy, f));
+    }
+    while let Some(k) = called.pop() {
+        if let Some(c) = copy(k).filter(|_| !blocks.contains_key(&k)) {
+            let mut f = build_func(&c.ctx, k);
+            called.extend(go_on(ctx, &copy, &mut f));
+            blocks.insert(k, f);
+        }
+    }
+}
+
+/// The same for one function; gives whom it calls.
+fn go_on<'a>(
+    ctx: &'a Ctx<'static>,
+    copy: &dyn Fn(u32) -> Option<&'a Copied>,
+    f: &mut Func,
+) -> Vec<u32> {
+    let mut called = vec![];
+    let mut todo: Vec<u32> = f.blocks.keys().copied().collect();
+    while let Some(k) = todo.pop() {
+        let here = copy(k).map_or(ctx, |c| &c.ctx);
+        for e in exits(here, &f.blocks[&k]) {
+            let to = match e.plan {
+                Plan::Static(t) | Plan::Rekey(t) => t,
+                Plan::Call { target, .. } => {
+                    called.push(target);
                     continue;
                 }
+                Plan::Dynamic {
+                    ret: None,
+                    target: Some(t),
+                    ..
+                } => t,
+                _ => continue,
+            };
+            if let Some(c) = copy(to).filter(|_| !f.blocks.contains_key(&to)) {
                 let more = build_func(&c.ctx, to).blocks;
                 todo.extend(more.keys());
                 f.blocks.extend(more);
             }
         }
     }
+    called
 }
 
 fn leak<T>(x: T) -> &'static T {
@@ -322,27 +347,38 @@ impl Game {
     /// The same from what is in memory.
     pub fn of(rom: Vec<u8>, names: Vec<String>, doc: Doc) -> Result<Game, String> {
         let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
-        let g = Game::with(rom, &names, &doc, &BTreeMap::new())?;
-        let more = crate::tables::found(&g);
-        match more.is_empty() {
-            true => Ok(g),
-            false => Game::with(rom, &names, &doc, &more),
+        let (mut jumps, mut starts) = (BTreeMap::new(), vec![]);
+        loop {
+            let g = Game::with(rom, &names, &doc, &jumps, &starts)?;
+            let more = crate::tables::found(&g);
+            if more.keys().all(|at| jumps.contains_key(at)) {
+                return Ok(g);
+            }
+            jumps.extend(more);
+            // Nobody else goes to some of them, so nobody saw that they are
+            // code; there may be more tables there.
+            let to = jumps.values().flatten().copied();
+            starts.extend(to.filter(|&t| !g.ctx.is_code(t)));
+            starts.sort();
+            starts.dedup();
         }
     }
 
-    /// `jumps`: where those go that discovery can't tell of.
+    /// `jumps`: where those go that discovery can't tell of; `starts`: which
+    /// of these only they go to.
     fn with(
         rom: &'static [u8],
         names: &[String],
         doc: &Doc,
         jumps: &BTreeMap<u32, Vec<u32>>,
+        starts: &[u32],
     ) -> Result<Game, String> {
         let sha = sha1_hex(rom);
         let texts: Vec<&str> = names.iter().map(String::as_str).collect();
         let decomp = SourceMap::from_texts(&sha, &texts)?;
         let mut facts = Facts::default();
         let (map, wrong) = doc.clone().meet(&sha, &texts, decomp.clone(), &mut facts)?;
-        let disc: &Discovery = leak(codegen::pass_cache::discover(rom, &[]));
+        let disc: &Discovery = leak(codegen::pass_cache::discover(rom, starts));
         let mut ctx = (Ctx::new(rom, disc).with_library())
             .with_jumps(jumps.iter().map(|(a, t)| (*a, &t[..])));
         // Code inside a function that a far jump's `bl` goes to is no
@@ -353,7 +389,7 @@ impl Game {
             .filter(|w| parts.contains(w))
             .collect();
         ctx.entries
-            .retain(|k| !parts.contains(k) || held.contains(k));
+            .retain(|k| !parts.contains(k) && !starts.contains(k) || held.contains(k));
         let ctx: &Ctx = leak(ctx);
         let fs: Vec<Func> = (ctx.entries.par_iter())
             .map(|&e| build_func(ctx, e))

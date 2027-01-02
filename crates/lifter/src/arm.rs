@@ -320,7 +320,9 @@ impl Checker<'_> {
             a.1 = None;
         }
         if let (Some(x), Some(y)) = (&a.1, &b.1) {
-            a.0.loose.ret |= x.ret != y.ret;
+            let other = x.ret.iter().zip(&y.ret).enumerate();
+            let other = other.filter(|(_, (p, q))| p != q).map(|r| r.0);
+            a.0.loose.ret.extend(other);
             a.0.loose.mem.extend(junk(&x.mem, &y.mem));
         }
         Ok(())
@@ -377,7 +379,8 @@ impl Checker<'_> {
             set(&mut cpu, at, p);
         }
         cpu.r[13] = SP;
-        cpu.r[14] = SENTINEL | 1;
+        // Who calls it is code of its own kind: `pop {pc}` changes none.
+        cpu.r[14] = SENTINEL | self.f.key & 1;
         // Arguments we don't know of are no junk: whether the code looks at
         // one is asked apart.
         let mut others = Rng(i.seed ^ i.unsaid);
@@ -469,7 +472,11 @@ impl Checker<'_> {
                 asks.before(at, &cpu.r, &instr);
             }
             let next = at + size(&cpu);
+            mem.over = false;
             cpu.execute_decoded(mem, instr);
+            if mem.over {
+                return Err(Bad::Other("the code writes over itself"));
+            }
             // Every branch ends a stretch.
             if next >= here.end
                 && let Some(ways) = self.arm.ways.get(&at)
@@ -719,7 +726,7 @@ pub fn callee(
         }
     }
     cpu.r[13] = LOW;
-    cpu.r[14] = SENTINEL | 1;
+    cpu.r[14] = SENTINEL | to & 1;
     cpu.pc = to & !1;
     while *steps > 0 {
         *steps -= 1;

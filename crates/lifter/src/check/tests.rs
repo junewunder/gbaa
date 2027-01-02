@@ -2722,7 +2722,7 @@ fn what_c_has_no_place_for_is_passed() {
     use At::{Flag, Reg};
     // Called by main, what it calls, and what that takes and gives.
     type Case = (Vec<I>, &'static [u16], &'static [At], &'static [At]);
-    let all: [Case; 7] = [
+    let all: [Case; 8] = [
         // push {r4, lr}; r4 = 5; bl f; pop {r4}; pop {r1}; bx r1.
         // f: r0 += r4; bx lr
         (
@@ -2786,6 +2786,14 @@ fn what_c_has_no_place_for_is_passed() {
             &[Reg(0), Reg(4)],
             &[Reg(4)],
         ),
+        // push {r4, lr}; r4 = 5; bl f; pop {r4}; pop {r1}; bx r1.
+        // f: push {r4, lr}; r0 += r4; pop {r4}; pop {r1}; bx r1
+        (
+            vec![H(0xb510), H(0x2405), Bl(2), H(0xbc10), H(0xbc02), H(0x4708)],
+            &[0xb510, 0x1900, 0xbc10, 0xbc02, 0x4708],
+            &[Reg(0), Reg(4)],
+            &[Reg(0)],
+        ),
     ];
     for (n, (f, callee, takes, gives)) in all.into_iter().enumerate() {
         let (g, k) = cartridge(&[main(), f, code(callee)]);
@@ -2830,7 +2838,7 @@ fn what_c_has_no_place_for_is_passed() {
 /// base on by it, or returns by what it loads.
 #[test]
 fn a_conditional_load_or_store_is_converted() {
-    let all: [&[u32]; 6] = [
+    let all: [&[u32]; 7] = [
         // cmp r0, #9; ldrhisb r0, [r1]; ldr r2, [r1, #4]; add r2, r2, r0;
         // mul r0, r2, r0; bx lr
         &[
@@ -2839,6 +2847,20 @@ fn a_conditional_load_or_store_is_converted() {
             0xe591_2004,
             0xe082_2000,
             0xe000_0092,
+            0xe12f_ff1e,
+        ],
+        // mov ip, sp; push {fp, ip, lr, pc}; cmp r0, #9; sub fp, ip, #4;
+        // ldmdbeq fp, {fp, sp, lr}; bxeq lr; mov r0, #5;
+        // ldmdb fp, {fp, sp, lr}; bx lr
+        &[
+            0xe1a0_c00d,
+            0xe92d_d800,
+            0xe350_0009,
+            0xe24c_b004,
+            0x091b_6800,
+            0x012f_ff1e,
+            0xe3a0_0005,
+            0xe91b_6800,
             0xe12f_ff1e,
         ],
         // cmp r0, #9; ldrhi r0, [r1]; bx lr
@@ -2874,8 +2896,17 @@ fn a_conditional_load_or_store_is_converted() {
         main.extend([Bl(1), H(0x2102), H(0x0609), H(0x6008), H(0xe7fe)]);
         let (g, k) = cartridge(&[main, f]);
         fine(&g, k[1]);
-        let v = agrees(&g, &values(&g, k[1]));
+        let f = values(&g, k[1]);
+        let v = agrees(&g, &f);
         assert!(v.unreached.is_empty() && v.untaken.is_empty(), "{n} {v:?}");
+        for b in f.live_blocks() {
+            for &p in &f.blocks[b].phis {
+                let Op::Phi(a) = &f.ops[p] else { continue };
+                let from: BTreeSet<usize> = a.iter().map(|a| a.0).collect();
+                let preds: BTreeSet<usize> = f.preds()[b].iter().copied().collect();
+                assert_eq!(from, preds, "{n} {}", f.text(&|_| None));
+            }
+        }
     }
 }
 
@@ -2924,4 +2955,68 @@ fn an_array_filled_by_a_pointer_has_all_its_words() {
     let f = values(&g, k[1]);
     agrees(&g, &f);
     assert_eq!(f.objs.iter().map(|o| o.size).collect::<Vec<_>>(), [8]);
+}
+
+/// Where one of two results is what nothing set, the other is still held to
+/// the code's.
+#[test]
+fn a_result_beside_one_nothing_set_is_compared() {
+    // push {lr}; bl f; r0 += r3; pop {r1}; bx r1
+    let caller = vec![H(0xb500), Bl(2), H(0x18c0), H(0xbc02), H(0x4708)];
+    // push {lr}; r1 = [r0]; bl (bx r1); r0 = 7; pop {r1}; bx r1
+    let f = vec![H(0xb500), H(0x6801), Bl(3), H(0x2007), H(0xbc02), H(0x4708)];
+    let (g, k) = cartridge(&[main(), caller, f, code(&[0x4708])]);
+    assert_eq!(g.sigs[&k[2]].gives, [At::Reg(0), At::Reg(3)]);
+    let mut f = values(&g, k[2]);
+    agrees(&g, &f);
+    for op in &mut f.ops {
+        if *op == Op::Const(7) {
+            *op = Op::Const(8);
+        }
+    }
+    caught(&g, &f, "returns");
+}
+
+/// What a call left where nobody says that it gives anything is told, though
+/// every way comes from that call; and a callee's own return address is no
+/// result of it, whoever reads it.
+#[test]
+fn what_a_call_left_is_told() {
+    // push {r4, lr}; r4 = r0; r1 = [r0]; bl (bx r1); [r4] = r1; pop {r4};
+    // pop {r0}; bx r0
+    let by_pointer = vec![
+        H(0xb510),
+        H(0x1c04),
+        H(0x6801),
+        Bl(3),
+        H(0x6021),
+        H(0xbc10),
+        H(0xbc01),
+        H(0x4700),
+    ];
+    // The same by `bl f`. f: push {lr}; [r0] = r0; pop {r1}; bx r1
+    let by_name = vec![
+        H(0xb510),
+        H(0x1c04),
+        Bl(2),
+        H(0x6021),
+        H(0xbc10),
+        H(0xbc01),
+        H(0x4700),
+    ];
+    let back = code(&[0xb500, 0x6000, 0xbc02, 0x4708]);
+    let (g, k) = cartridge(&[main(), by_pointer, back.clone(), code(&[0x4708])]);
+    only_if(
+        &g,
+        k[1],
+        "r1, as a call left it, is set wherever it is used",
+    );
+    let (g, k) = cartridge(&[main(), by_name, back]);
+    assert!(!g.sigs[&k[2]].gives.contains(&At::Reg(1)));
+    only_if(
+        &g,
+        k[1],
+        "r1, as a call left it, is set wherever it is used",
+    );
+    fine(&g, k[2]);
 }

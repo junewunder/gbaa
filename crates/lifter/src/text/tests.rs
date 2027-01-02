@@ -191,6 +191,7 @@ fn a_loop_without_end_shows_what_it_does() {
     let said = verdicts(&dir);
     assert_eq!(said.len(), 6, "{said:?}");
     assert!(said.values().all(|v| v.starts_with("same ")), "{said:?}");
+    assert!(said[&calls].contains("of them till the tree was stopped"));
 
     let at = dir.join("game/src/code/rom_08000000.rs");
     let was = std::fs::read_to_string(&at).unwrap();
@@ -297,10 +298,10 @@ impl Host for Bare {
     }
 }
 
-/// A run in which the work ran out shows nothing, neither that the print is
-/// right nor that it is wrong; and the tree's work isn't taken off the print's.
+/// A print that goes on where the tree's run has long ended is wrong, and so
+/// is one that was wrong before its work ran out.
 #[test]
-fn a_run_whose_work_ran_out_is_not_seen() {
+fn a_print_that_goes_on_and_on_differs() {
     fn tire() {
         // SAFETY: as in `Now::get`.
         let m = unsafe { &mut *now().mem };
@@ -314,19 +315,22 @@ fn a_run_whose_work_ran_out_is_not_seen() {
         one::<Bare>((&g, &w), AT | 1, f, 12, &mut m, &mut ram)
     };
     let right = said(|a, _| Ok(vec![a[0].wrapping_add(5)]));
-    assert!(matches!(right, Said::Same(6.., _)), "{right:?}");
+    assert!(matches!(right, Said::Same(6.., 0, _)), "{right:?}");
     assert!(matches!(said(|a, _| Ok(vec![a[0]])), Said::Differs(_)));
-    let tired: [F<Bare>; 2] = [
-        |a, _| {
-            tire();
-            Ok(vec![a[0]])
-        },
-        |a, _| {
-            tire();
-            Ok(vec![a[0].wrapping_add(5)])
-        },
-    ];
-    for f in tired {
-        assert!(matches!(said(f), Said::Unseen(w) if w.contains("ran out")));
-    }
+    let on = said(|a, _| {
+        tire();
+        Ok(vec![a[0].wrapping_add(5)])
+    });
+    assert!(
+        matches!(&on, Said::Differs(w) if w.contains("twice the work")),
+        "{on:?}"
+    );
+    let wrong = said(|a, _| {
+        tire();
+        Ok(vec![a[0]])
+    });
+    assert!(
+        matches!(&wrong, Said::Differs(w) if w.contains("returns")),
+        "{wrong:?}"
+    );
 }

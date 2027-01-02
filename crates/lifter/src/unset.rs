@@ -5,7 +5,7 @@
 //! given (`if (c) x = 1; .. if (c) f(x);`, or a `found`).
 
 use crate::game::Game;
-use crate::value::{Fun, Op, Rel, Term, To, V};
+use crate::value::{Fun, Op, Rel, Term, To, V, Why};
 use crate::word::eval_rel;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,14 +24,21 @@ struct Known {
 }
 
 /// Those variables, by where they are joined: a way there leaves what was in
-/// the register or the stack word before.
+/// the register or the stack word before. And those that no way sets.
 pub fn not_set(w: &Game, f: &Fun) -> BTreeSet<String> {
     let origins = f.origins();
     let name = |(_, b, v): (usize, usize, V)| match origins.get(&v) {
         Some(o) => o.to_string(),
         None => format!("what is joined at 0x{:08x}", f.blocks[b].at),
     };
-    ways(w, f).into_iter().map(name).collect()
+    // What no way at all sets is used as it is.
+    let used = crate::frame::lacks(w, f).into_iter();
+    let used = used.filter_map(|(why, _)| match why {
+        Why::Left(None, at) => Some(format!("{at}, as a call left it,")),
+        Why::Said(_) => Some("a variable that nothing sets".to_string()),
+        _ => None,
+    });
+    ways(w, f).into_iter().map(name).chain(used).collect()
 }
 
 /// The ways on which nothing set what may be read after: from which block to

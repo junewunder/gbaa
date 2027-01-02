@@ -849,7 +849,7 @@ fn objects(
     if let Some(why) = off {
         return Err(why);
     }
-    nobodys(f);
+    nobodys(w, f);
     rules.run(f);
     Ok(())
 }
@@ -858,13 +858,29 @@ fn objects(
 /// had in the register.
 pub const NOT_SET: &str = "a variable not set on some way";
 
-/// Has those of r4-r11 that it puts by on the stack be nothing where it reads
-/// them as they came: they are its own from there on, and what it reads is a
-/// variable that not every way sets. What it doesn't put by it was given.
-fn nobodys(f: &mut Fun) {
+/// Has those of r4-r11 and r14 that it puts by on the stack be nothing where
+/// it reads them as they came: they are its own from there on, and what it
+/// reads is a variable that not every way sets. What it doesn't put by it was
+/// given, and so was the rest of a function that is given any of r4-r12: it
+/// was written by hand, and goes by no rule of C. So was one that uses such a
+/// register without any way setting it, if all who call it can be asked to
+/// pass it: it may be an argument, and if not, no harm is done.
+fn nobodys(w: &Game, f: &mut Fun) {
+    if (f.sig.params.iter()).any(|p| matches!(p.at, At::Reg(4..=12))) {
+        return;
+    }
+    let named = w.called.contains(&f.key) && !w.held.contains(&f.key);
+    // Whether anything but a join uses `v`.
+    let live = f.live();
+    let direct = |f: &Fun, v: V| {
+        let other = |o: &Op| !matches!(o, Op::Phi(_)) && o.any_use(|x| x == v);
+        (0..f.ops.len()).any(|u| live[u] && other(&f.ops[u]))
+            || (f.live_blocks()).any(|b| f.blocks[b].term.uses().contains(&v))
+    };
     for v in 0..f.ops.len() {
-        if let Op::Entry(r @ 4..=11) = f.ops[v]
+        if let Op::Entry(r @ (4..=11 | 14)) = f.ops[v]
             && f.saves.contains(&At::Reg(r))
+            && !(r != 14 && named && direct(f, v))
         {
             f.ops[v] = Op::Undef(Why::Said(NOT_SET));
         }
