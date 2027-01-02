@@ -88,6 +88,10 @@ pub struct Game {
     /// Every rule has been through them once ([`Game::settle`]), so that what
     /// a function reads of its arguments is known.
     pub through: bool,
+    /// Nothing ended the rounds that carry what functions show but their limit:
+    /// how many functions were to be built again then. Those may call others
+    /// in another way than these are now.
+    pub unsettled: Option<usize>,
     /// What in the facts files couldn't be read.
     pub wrong: Vec<String>,
     objects: std::sync::OnceLock<HashMap<Ty, Vec<Object>>>,
@@ -452,6 +456,7 @@ impl Game {
             quiet: BTreeSet::new(),
             stops: BTreeSet::new(),
             through: false,
+            unsettled: None,
             wrong,
             objects: Default::default(),
             mentioned: Default::default(),
