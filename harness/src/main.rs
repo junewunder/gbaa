@@ -465,7 +465,7 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
         (
             Cli::new("replay")
                 .about(
-                    "Play every case on Emerald in the new lifter's form beside today's form and the ROM, and compare all of RAM (both lifts from the lift cache). Fails on a byte that differs and isn't from a local nobody set. Exit 75 for a missing ROM or save, or too little RAM.",
+                    "Play every case on Emerald in the new lifter's form beside today's form and the ROM, and compare all of RAM (both lifts from the lift cache). Fails on a byte that differs from today's and isn't the ROM's, unless the ROM leaves it unset. Exit 75 for a missing ROM or save, or too little RAM.",
                 )
                 .arg(passed_on("gbaa-play compare-lift's arguments: --jobs N, CASE…")),
             |matches, hand| finish("replay", commands::replay(&repo(hand)?, &os_args(matches))),
