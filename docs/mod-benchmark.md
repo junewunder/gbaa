@@ -275,12 +275,13 @@ the game (the table of rooms, what a door sets, the keys) is in
 
 ### Every item of Emerald
 
-`gbaa-play sweep --game emerald` uses each item that has a use, each from the
-same save, through its message and back to the bag, the field or the next turn
-of the battle.
+`gbaa-play sweep --game emerald` uses each item that has a use, and then plays
+every battle animation (below). An item's use starts from the same save as the
+others, and goes through its message and back to the bag, the field or the next
+turn of the battle. By name the items alone are:
 
 ```
-target/release/gbaa-play sweep --game emerald
+target/release/gbaa-play sweep --game emerald field plant battle
 target/release/gbaa-play sweep --game emerald --look battle field-potion
 ```
 
@@ -292,6 +293,26 @@ left out unseen. That file says what each kind of item needs (a hurt Pokémon, a
 stone's species, water to fish in) and what to press. For every item the
 cartridge has to have used that item, and to have it gone from the bag unless
 it is one that stays. The lines and the pictures are as above.
+
+### Every battle animation
+
+The same command then plays each animation in Emerald's four
+tables (moves, general, status, special) in a battle of its own, every one
+from the same save and the same turn. A move is put in the lead's first slot
+and used; the others are played by the command the game's own scripts give. By
+name the animations alone are:
+
+```
+target/release/gbaa-play sweep --game emerald move general status special
+target/release/gbaa-play sweep --game emerald --look status move-surf
+```
+
+The lines and the pictures are as above (`out/compare-lift/emerald-sweep/`).
+`crates/play/sweeps/emerald.toml` says how each is set up: the moves come from
+the names map, and those that fail without something (a sleeping foe, an item
+to recycle) get it there. All 405 took 25 minutes with 7 at once on a busy
+machine. A new kind of thing to go through is one more
+`[[each]]` in that file.
 
 ### The new lifter's build beside it
 

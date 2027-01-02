@@ -1,0 +1,62 @@
+# Four animations that no move has, each as the game's scripts ask the
+# player's side for it: the command in gBattleBufferA (27 a status, 52 one of
+# the general table), and the function that reads it in place of the one that
+# waits for an action.
+start = "rustboro"
+before = ["wild", "sturdy", "choose"]
+
+# Infatuation.
+[[step]]
+keys = "wait:1"
+set = { "gBattlerControllerFuncs[0]" = "PlayerBufferRunCommand", "gBattleBufferA[0][0]" = 27, "gBattleBufferA[0][1]" = 1, "gBattleBufferA[0][2]" = 0, "gBattleBufferA[0][3]" = 0, "gBattleBufferA[0][4]" = 1, "gBattleBufferA[0][5]" = 0 }
+until = "gAnimScriptActive == 1"
+max = 60
+
+[[step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 0"
+
+# Trapped in a Whirlpool.
+[[step]]
+keys = "wait:30"
+
+[[step]]
+keys = "wait:1"
+set = { "gBattlerControllerFuncs[0]" = "PlayerBufferRunCommand", "gBattleControllerExecFlags" = 1, "gBattleBufferA[0][0]" = 52, "gBattleBufferA[0][1]" = 6, "gBattleBufferA[0][2]" = 250, "gBattleBufferA[0][3]" = 0, "gEffectBattler" = 1 }
+until = "gAnimScriptActive == 1"
+max = 60
+
+[[step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 0"
+
+# Attack rises.
+[[step]]
+keys = "wait:30"
+
+[[step]]
+keys = "wait:1"
+set = { "gBattlerControllerFuncs[0]" = "PlayerBufferRunCommand", "gBattleControllerExecFlags" = 1, "gBattleBufferA[0][0]" = 52, "gBattleBufferA[0][1]" = 1, "gBattleBufferA[0][2]" = 15, "gBattleBufferA[0][3]" = 0, "gEffectBattler" = 1 }
+until = "gAnimScriptActive == 1"
+max = 60
+
+[[step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 0"
+
+# Snatch takes the foe's move.
+[[step]]
+keys = "wait:30"
+
+[[step]]
+keys = "wait:1"
+set = { "gBattlerControllerFuncs[0]" = "PlayerBufferRunCommand", "gBattleControllerExecFlags" = 1, "gBattleBufferA[0][0]" = 52, "gBattleBufferA[0][1]" = 17, "gBattleBufferA[0][2]" = 0, "gBattleBufferA[0][3]" = 0, "gEffectBattler" = 1 }
+until = "gAnimScriptActive == 1"
+max = 60
+
+[[step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 0"
+
+[[step]]
+keys = "wait:30"

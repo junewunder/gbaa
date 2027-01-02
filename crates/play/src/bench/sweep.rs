@@ -1,12 +1,13 @@
-//! Go to every room a game has, or use every item ([`Items`]), and compare its
-//! lift with the ROM there, as a case of compare-lift does, each from a start
-//! of its own. The rooms come from the ROM's own table, so that none is left
-//! out: a game's file in [`SWEEPS`] says where the table is, and what a door of
-//! the game sets.
+//! Go to every room a game has, or use every item ([`Items`]) and do each thing
+//! of a kind it has ([`Each`]), and compare its lift with the ROM there, as a
+//! case of compare-lift does, each from a start of its own. The rooms come from
+//! the ROM's own table, so that none is left out: a game's file in [`SWEEPS`]
+//! says where the table is, and what a door of the game sets.
 use super::{
     Value,
     build::Failed,
     compare::{self, Action, End, How, Route},
+    each::Each,
     items::Items,
 };
 use crate::{
@@ -24,13 +25,16 @@ const MAX: usize = 300;
 /// What a game's file holds.
 enum Plan {
     Rooms(Box<Sweep>),
-    /// `[items]`.
-    Items(Box<Items>),
+    Things(Box<Things>),
 }
+/// What a game has, in place of rooms.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OfItems {
-    items: Items,
+struct Things {
+    items: Option<Items>,
+    /// Once for each kind of thing.
+    #[serde(default)]
+    each: Vec<Each>,
 }
 
 #[derive(Deserialize)]
@@ -169,9 +173,9 @@ impl Plan {
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let text = fs::read_to_string(path).map_err(|e| fail(&e))?;
         let keys: toml::Table = toml::from_str(&text).map_err(|e| fail(&e))?;
-        if keys.contains_key("items") {
-            let OfItems { items } = toml::from_str(&text).map_err(|e| fail(&e))?;
-            return Ok(Self::Items(Box::new(items)));
+        if keys.contains_key("items") || keys.contains_key("each") {
+            let things = toml::from_str(&text).map_err(|e| fail(&e))?;
+            return Ok(Self::Things(Box::new(things)));
         }
         let sweep: Sweep = toml::from_str(&text).map_err(|e| fail(&e))?;
         if sweep.kind.iter().any(|kind| kind.keys.is_empty()) {
@@ -189,7 +193,17 @@ impl Plan {
                 let all = rooms(&rom, &sweep.table, &sweep.layout)?;
                 all.iter().map(|room| sweep.route(room)).collect()
             }
-            Self::Items(items) => items.routes(&crate::map_of(entry)?, &rom),
+            Self::Things(things) => {
+                let map = crate::map_of(entry)?;
+                let mut routes = Vec::new();
+                if let Some(items) = &things.items {
+                    routes.extend(items.routes(&map, &rom)?);
+                }
+                for each in &things.each {
+                    routes.extend(each.routes(&map)?);
+                }
+                Ok(routes)
+            }
         }
     }
 }
@@ -282,8 +296,12 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
                 let said = format!("{what} from frame {frame}");
                 ("different", said, Some(format!("different in {what}")))
             }
-            End::Stopped { frame, function } => {
-                let said = format!("in {function}, frame {frame}");
+            End::Stopped {
+                frame,
+                function,
+                why,
+            } => {
+                let said = format!("in {function}, frame {frame}: {why}");
                 ("stopped", said, Some(format!("stopped in {function}")))
             }
             End::Skipped(why) => ("skipped", why, None),

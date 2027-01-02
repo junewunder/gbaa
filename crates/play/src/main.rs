@@ -53,15 +53,17 @@ usage: gbaa-play COMMAND ...
                                lift, and compares all RAM too: a byte may differ
                                only if the ROM has it too or nobody set it there
   sweep [--game GAME] [--base DIR | --bin PATH] [--jobs N] [--look] [NAME...]
-                               go to every room of GAME (default
-                               kirby-nightmare; crates/play/sweeps/GAME.toml)
-                               and move a little, or with emerald use every
-                               item, and compare as compare-lift does: a line
-                               each, same, different, stopped or skipped (the
-                               ROM didn't get there), then the failures by
-                               cause. NAME is a room, LEVEL-STAGE-ROOM from 0,
-                               or an item's use, field-potion, or the start of
-                               some: 1-2 is a stage, battle all used in battle.
+                               play all that crates/play/sweeps/GAME.toml
+                               lists, each from a start of its own, and compare
+                               as compare-lift does: a line each, same,
+                               different, stopped or skipped (the ROM didn't get
+                               there), then the failures by cause.
+                               kirby-nightmare (the default) goes to every room,
+                               LEVEL-STAGE-ROOM from 0; emerald uses every item,
+                               field-potion, and plays every battle animation,
+                               move-tackle or general-mon-hit. NAME is one, or
+                               the start of some: 1-2 is a stage, battle all
+                               items used in battle, status a table.
                                --look adds all that compare-lift says of one
                                that fails, and a picture of each step
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch

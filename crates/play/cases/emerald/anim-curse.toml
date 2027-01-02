@@ -1,0 +1,26 @@
+# Curse from a Ghost type: a black box grows out of the lead over the field,
+# a nail goes in, and a ghost goes to the foe.
+start = "rustboro"
+before = ["wild", "sturdy", "choose"]
+
+[known]
+differs = 1865
+cause = "AnimTask_CurseStretchingBlackBg_Step1 works out the box with doubles, and the lifted __muldf3, __adddf3 and __subdf3 take no operands (#156)."
+
+[[step]]
+keys = "a wait:20 a"
+set = { "gBattleMons[0].moves[0]" = 174, "gBattleMons[0].types[0]" = 7, "gBattleMons[0].pp[0]" = 20, "gBattleMons[0].speed" = 300 }
+until = "sAnimMoveIndex == 174"
+max = 1200
+
+[[step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 0"
+max = 1800
+expect = ["gBattleMons[0].hp > 0"]
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1800
+expect = ["gBattleMons[1].status2 & 0x10000000"]

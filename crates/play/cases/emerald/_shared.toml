@@ -40,6 +40,16 @@ set = { "gTrainerBattleOpponent_A" = 318, "sGlobalScriptContext.mode" = 1, "sGlo
 keys = "wait:1"
 set = { "gTrainerBattleOpponent_A" = 481, "sGlobalScriptContext.mode" = 1, "sGlobalScriptContext.stackDepth" = 0, "sGlobalScriptContext.scriptPtr" = "EventScript_DoTrainerBattle", "sGlobalScriptContextStatus" = 0 }
 
+# Janice, a Lass with one Marill.
+[[prefix.janice]]
+keys = "wait:1"
+set = { "gTrainerBattleOpponent_A" = 605, "sGlobalScriptContext.mode" = 1, "sGlobalScriptContext.stackDepth" = 0, "sGlobalScriptContext.scriptPtr" = "EventScript_DoTrainerBattle", "sGlobalScriptContextStatus" = 0 }
+
+# Before `wild`: a Safari Game is on, so the wild battle is the Safari Zone's.
+[[prefix.safari]]
+keys = "wait:1"
+set = { "gSaveBlock1Ptr->flags[273]" = 16, "gNumSafariBalls" = 30 }
+
 # Open the Fly map from the party menu, outdoors in a town with badge 6.
 # No saved party knows Fly, so SUMMARY in the first Pokémon's open menu is
 # made FLY (MENU_FIELD_MOVES + FIELD_MOVE_FLY). The menu's own code checks

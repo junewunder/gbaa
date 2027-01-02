@@ -1,0 +1,19 @@
+# Run from a Pokémon that floats, all the way back to the field. Its shadow is
+# still a sprite while the screen fades, after the battle's data is freed.
+start = "rustboro"
+before = ["wild", "choose"]
+
+[known]
+stop = { frame = 1889, function = "CallCallbacks" }
+cause = "SpriteCB_EnemyShadow reads through gBattleSpritesDataPtr, which is freed and NULL by then: the console reads on, the lift stops."
+
+[[step]]
+keys = "right down a wait:60"
+expect = ["gBattleOutcome == 4"]
+
+[[step]]
+keys = "b*200"
+until = "gMain.callback2 == CB2_Overworld"
+
+[[step]]
+keys = "wait:60"
