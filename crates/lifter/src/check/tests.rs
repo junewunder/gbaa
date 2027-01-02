@@ -176,6 +176,17 @@ fn pairs() -> (Game, u32) {
     (g, k[1])
 }
 
+/// What a loop steps through isn't over after its first element, where the
+/// second has an address of its own.
+#[test]
+fn a_local_goes_on_as_far_as_a_loop() {
+    let (g, k) = pairs();
+    let f = values(&g, k);
+    let objs: Vec<(i32, u32)> = f.objs.iter().map(|o| (o.off, o.size)).collect();
+    assert_eq!(objs, [(-32, 24)], "{}", f.text(&|_| None));
+    fine(&g, k);
+}
+
 /// Where a loop goes on from one local into the next, which lies beside it on
 /// the stack only.
 #[test]

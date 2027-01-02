@@ -262,11 +262,12 @@ fn through(w: &Game, f: &Fun, to: &To, args: &[V], i: usize) -> u32 {
     n.min(FAR)
 }
 
-/// What every index added to a stack address is a multiple of, and whether
-/// to add one is all it is used for.
+/// What every index added to a stack address is a multiple of, whether to add
+/// one is all it is used for, and whether all else is to step on from it.
 struct Steps {
     by: u32,
     only: bool,
+    walks: bool,
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
@@ -315,7 +316,11 @@ fn steps(f: &Fun) -> BTreeMap<i32, Steps> {
     }
     let live = f.live();
     let mut out: BTreeMap<i32, Steps> = BTreeMap::new();
-    let none = || Steps { by: 0, only: true };
+    let none = || Steps {
+        by: 0,
+        only: true,
+        walks: true,
+    };
     for v in (0..f.ops.len()).filter(|&v| live[v]) {
         let uses = match &f.ops[v] {
             Op::Load(..) => continue,
@@ -337,6 +342,8 @@ fn steps(f: &Fun) -> BTreeMap<i32, Steps> {
             s.only = false;
             if matches!(f.ops[v], Op::Phi(_)) {
                 s.by = gcd(s.by, multiple(f, v, &mut vec![]));
+            } else {
+                s.walks = false;
             }
         }
     }
@@ -371,7 +378,8 @@ fn astray(
     }
     // One before the first, and the second.
     for &o in starts {
-        let Some(s) = of(o).filter(|s| s.only) else {
+        // One that a loop steps through from there has an element there.
+        let Some(s) = of(o).filter(|s| s.walks) else {
             continue;
         };
         if let Some(r) = out.get(&o) {
@@ -384,7 +392,7 @@ fn astray(
         let Some(&n) = starts.iter().find(|n| **n - o == s.by as i32) else {
             continue;
         };
-        if used(o, o + s.by.min(4) as i32, W::B) {
+        if !s.only || used(o, o + s.by.min(4) as i32, W::B) {
             if of(n).is_some_and(|t| t.by == s.by && t.only) {
                 out.insert(n, o);
             }
