@@ -929,6 +929,7 @@ impl Walk<'_> {
                             }
                             To::Swi(n) => BIOS | *n as u32,
                             To::Wait(w, at) => w.id(*at),
+                            To::Cpu(c) => c.id(),
                         };
                         let vals = args.iter().map(|&a| self.p.nodes[a].val).collect();
                         let before = mem.undo.len();

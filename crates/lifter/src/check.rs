@@ -20,19 +20,23 @@
 //! - the decoded blocks, which both sides run, and the interpreter;
 //! - that the runs reach what matters: a path no input takes isn't checked
 //!   ([`Verdict::unreached`] has the code none was in, [`Verdict::untaken`]
-//!   the ways out of a branch none took). What an ARM instruction does only
-//!   on a condition is no branch: of that nothing is said;
+//!   the ways out of a branch none took, and the loads and stores on a
+//!   condition that none did). Of what else an ARM instruction does only on
+//!   a condition nothing is said;
 //! - which argument registers a call through a pointer passes. What is on
 //!   the stack for it is seen, but a register may hold a leftover;
+//! - that no interrupt comes while the function runs, also where a handler
+//!   lets others in again. Of those only the status is seen that they leave
+//!   in the handler's mode;
 //! - what the summaries say of functions that weren't converted;
 //! - a made-up callee does only what its parameters' types let it, and keeps
 //!   r4-r11; one in four runs calls the real ones.
 
-use crate::arm::{DONE, Handed, OUT, PASSED};
+use crate::arm::{DONE, Handed, OUT, PASSED, Status};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
-use crate::value::{At, Fun, Op, Term, To, V, W, Wait};
+use crate::value::{At, Cpu, Fun, Op, Term, To, V, W, Wait};
 use crate::view::{Called, Typed, View, World};
 use crate::word::pointer;
 use codegen::types::Ty;
@@ -49,6 +53,8 @@ pub struct Event {
     pub mem: BTreeMap<u32, u8>,
     /// What it did with devices since.
     pub regs: Vec<Reg>,
+    /// The CPU's mode and stacks, for who has to do with them.
+    pub status: Option<Status>,
     /// What only the ARM code's run says.
     pub arm: Seen,
 }
@@ -95,6 +101,7 @@ pub struct End {
     pub mem: BTreeMap<u32, u8>,
     /// What it did with devices since its last call.
     pub regs: Vec<Reg>,
+    pub status: Option<Status>,
 }
 
 /// A run: its calls, and its end if it got there.
@@ -227,6 +234,8 @@ pub struct Trace {
     /// Where time passed unseen, each after so many events and accesses to
     /// devices since the last.
     pub waits: Vec<(usize, usize, u32)>,
+    /// The CPU's mode and stacks now.
+    pub status: Option<Status>,
     /// Memory's writes up to the last call.
     pub from: usize,
     /// What the calls gave, where this run made it up.
@@ -550,6 +559,7 @@ impl<'a> Checker<'a> {
         Trace {
             events: vec![],
             waits: vec![],
+            status: self.arm.status(i.seed),
             from: mem.undo.len(),
             gave: vec![],
             loose: Loose::default(),
@@ -595,6 +605,7 @@ impl<'a> Checker<'a> {
             ret,
             mem,
             regs,
+            status: t.status.clone(),
         }
     }
 
@@ -652,6 +663,19 @@ impl<'a> Checker<'a> {
             t.waits.push((n, mem.touches.len(), to));
             return Ok(vec![]);
         }
+        let cpu = Cpu::ALL.into_iter().find(|c| c.id() == to);
+        let ask = |t: &mut Trace, what| {
+            let x = args.first().copied().unwrap_or(0);
+            let s = t
+                .status
+                .as_mut()
+                .ok_or(Bad::Other("no mode was looked for"))?;
+            Ok(vec![s.ask(what, x)])
+        };
+        // Of these only what has come of them is compared, at the next call.
+        if let Some(what) = cpu.filter(|c| *c != Cpu::SetCpsr) {
+            return ask(t, what);
+        }
         if n >= i.calls {
             return Err(Bad::Stopped);
         }
@@ -663,10 +687,18 @@ impl<'a> Checker<'a> {
             to,
             args: args.clone(),
             regs: self.regs(mem, t.from),
+            status: t.status.clone(),
             mem: mem.written(t.from, |a| !self.stack(a) || self.in_obj(a)),
             arm: Seen::default(),
         });
         t.from = mem.undo.len();
+        if let Some(what) = cpu {
+            t.gave.push(Gave {
+                to,
+                ..Gave::default()
+            });
+            return ask(t, what);
+        }
         mem.aside(|mem| self.given(t, mem, i, to, &args))
     }
 
@@ -1027,6 +1059,7 @@ impl Values<'_> {
                             To::Ptr(p) => self.get(*p)?,
                             To::Swi(n) => BIOS | *n as u32,
                             To::Wait(w, at) => w.id(*at),
+                            To::Cpu(c) => c.id(),
                         };
                         let all = self.c.answer(t, mem, self.i, to, args)?;
                         for &(n, v) in self.c.parts.get(&e).into_iter().flatten() {
@@ -1195,6 +1228,12 @@ impl Checker<'_> {
                     ));
                 }
             }
+            if x.status != y.status {
+                let (x, y) = (&x.status, &y.status);
+                return Some(format!(
+                    "at call {n} ({to:#x}) the CPU has {y:x?}, not {x:x?}"
+                ));
+            }
             if let Some(d) = memdiff(&x.mem, &y.mem, &x.arm.junk_mem) {
                 return Some(format!("memory at call {n} ({to:#x}): {d}"));
             }
@@ -1238,6 +1277,10 @@ impl Checker<'_> {
             return memdiff(&end.mem, &ours.mem, &r.0.loose.mem)
                 .map(|d| format!("memory in its last loop: {d}"))
                 .or_else(|| touched(&end.regs, &ours.regs, false));
+        }
+        if end.status != ours.status {
+            let (x, y) = (&end.status, &ours.status);
+            return Some(format!("at the end the CPU has {y:x?}, not {x:x?}"));
         }
         let d = memdiff(&end.mem, &ours.mem, &r.0.loose.mem);
         if let Some(d) = d {

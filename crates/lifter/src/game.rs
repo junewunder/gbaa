@@ -44,6 +44,9 @@ pub struct Game {
     pub called: BTreeSet<u32>,
     /// Those whose address is stored ([`crate::callers::held`]).
     pub held: BTreeSet<u32>,
+    /// The registers that a function reads as they came though nobody passes
+    /// anything there ([`crate::odd::unpassed`]).
+    pub nobodys: BTreeSet<(u32, At)>,
     /// The arguments whose narrow type all callers bear out
     /// ([`crate::callers::borne`]).
     pub borne: BTreeSet<(u32, usize)>,
@@ -420,6 +423,7 @@ impl Game {
                 .flat_map(|s| s.callees.iter().copied())
                 .collect(),
             held: crate::callers::held(rom, blocks),
+            nobodys: BTreeSet::new(),
             borne: BTreeSet::new(),
             devices: Devices::default(),
             memory: Default::default(),

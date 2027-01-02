@@ -19,13 +19,14 @@
 //! pointer to where nothing of its kind can be, and what the tree has no run
 //! for to hold it to.
 
-use crate::check::{self, BIOS, Bad, Checker, End, JUNK, Ran, Reg, SP, Trace, UP};
+use crate::arm::Status;
+use crate::check::{self, BIOS, Bad, Checker, End, Event, JUNK, Ran, Reg, SP, Trace, UP};
 use crate::game::Game;
 use crate::inputs::{Gave, Input};
 use crate::mem::{Mem, REGIONS, device, real, stack};
 use crate::print::func_name;
 use crate::tree::Prog;
-use crate::value::W;
+use crate::value::{Cpu, W};
 use crate::view::{Whole, World};
 use crate::views::{view, whole as whole_of};
 use crate::whole::{Crate, Face, of_word, of_words, to_words, whole, word, write};
@@ -138,8 +139,9 @@ fn stub(g: &Game, k: u32) -> String {
         .map(|(i, t)| format!("a{i}: {t}"))
         .collect();
     if f.console {
-        ps.push("_: &mut Game".into());
+        ps.push("g: &mut Game".into());
     }
+    let stands = if f.console { "stands(g.sp);\n    " } else { "" };
     let words: Vec<String> = (f.takes.iter().enumerate())
         .map(|(i, t)| word(t, &format!("a{i}")))
         .collect();
@@ -152,7 +154,7 @@ fn stub(g: &Game, k: u32) -> String {
         false => (ret.into(), back),
     };
     format!(
-        "pub fn {}({}) -> {ret} {{\n    let r = hook({k:#010x}, &[{}]);\n    {back}\n}}\n",
+        "pub fn {}({}) -> {ret} {{\n    {stands}let r = hook({k:#010x}, &[{}]);\n    {back}\n}}\n",
         func_name(g, k),
         ps.join(", "),
         words.join(", ")
@@ -283,6 +285,8 @@ struct Now {
     /// to the last time, or that call.
     used: usize,
     from: usize,
+    /// Its console's stack pointer, if that was said since the last call.
+    sp: Option<u32>,
     lent: Vec<Lent>,
 }
 
@@ -458,6 +462,27 @@ impl Now {
         (self.unused()).or_else(|| (!ours.starts_with(&trees)).then(waits))
     }
 
+    /// The stack pointer of the console in the mode it is in now.
+    fn stack(&mut self) -> u32 {
+        // SAFETY: as in `get`.
+        unsafe {
+            let own = (*self.t).status.as_mut().and_then(Status::sp);
+            own.map_or((*self.c).sp(), |sp| *sp)
+        }
+    }
+
+    /// Notes in the status where the console's stack is; or where the tree's
+    /// was at call `e`, if whom it calls isn't handed the console.
+    fn stacks(&mut self, e: Option<&Event>) {
+        let said = self.sp.take();
+        // SAFETY: as in `get`.
+        let Some(sp) = (unsafe { (*self.t).status.as_mut().and_then(Status::sp) }) else {
+            return;
+        };
+        let trees = || e?.status.clone()?.sp().copied();
+        *sp = said.or_else(trees).unwrap_or(*sp);
+    }
+
     /// Notes in the check's memory what the print wrote in its RAM.
     fn out(&mut self) {
         self.back();
@@ -580,6 +605,25 @@ pub fn spin(at: u32) {
 pub fn bios(n: u8, args: &[u32]) -> u32 {
     first(hook(BIOS | n as u32, args))
 }
+/// The console's stack pointer, which goes with every call that is handed the
+/// console.
+pub fn stands(sp: u32) {
+    now().sp = Some(sp);
+}
+/// What the print asks of the CPU.
+pub fn cpu(what: Cpu, x: u32) -> u32 {
+    // SAFETY: as in `Now::get`.
+    match unsafe { &mut (*now().t).status } {
+        Some(s) => s.ask(what, x),
+        None => stop(Stop::Wrong("has to do with the CPU's mode".into())),
+    }
+}
+/// The stack pointer in the next mode, from that in this.
+pub fn set_cpsr(sp: u32, to: u32) -> u32 {
+    stands(sp);
+    hook(Cpu::SetCpsr.id(), &[to]);
+    now().stack()
+}
 /// Round again in a loop.
 pub fn tick() {
     let c = now();
@@ -609,6 +653,7 @@ pub fn hook(to: u32, mut args: &[u32]) -> Vec<u32> {
     n.out();
     // SAFETY: as in `Now::get`.
     let (c, i, t, mem, tree) = unsafe { (&*n.c, &*n.i, &mut *n.t, &mut *n.mem, &*n.tree) };
+    n.stacks(tree.0.events.get(t.events.len()));
     let wait = [crate::value::Wait::Left, crate::value::Wait::Spin];
     let passes = wait.iter().any(|w| w.id(0) >> 28 == to >> 28);
     if c.w.division(to).is_none() && !passes {
@@ -626,6 +671,10 @@ pub fn hook(to: u32, mut args: &[u32]) -> Vec<u32> {
                 let differ = match () {
                     _ if e.to != to => Some(format!("goes to {to:#x}, not {:#x}", e.to)),
                     _ if e.args != args => Some(format!("has {args:x?}, not {:x?}", e.args)),
+                    _ if e.status != t.status => Some(format!(
+                        "finds the CPU with {:x?}, not {:x?}",
+                        t.status, e.status
+                    )),
                     _ => memory(c, t.from, mem, &e.mem, n.locals).or_else(|| n.unused()),
                 };
                 if let Some(d) = differ {
@@ -696,7 +745,7 @@ pub trait Host {
     type Exit;
     /// One with its work RAM there, and its stack.
     fn new(ram: *mut [u8; RAM], sp: u32) -> Self::Console;
-    fn sp(g: &Self::Console) -> u32;
+    fn sp(g: &mut Self::Console) -> &mut u32;
 }
 
 /// What the program ends with at a function that crashed.
@@ -725,6 +774,7 @@ fn beside<H: Host>(
     ram[..EWRAM].copy_from_slice(&mem.ram[1]);
     ram[EWRAM..].copy_from_slice(&mem.ram[2]);
     let at: *mut [u8; RAM] = &raw mut **ram;
+    let mut g = H::new(at, c.sp());
     let mut n = Now {
         c: (&raw const *c).cast(),
         i,
@@ -736,18 +786,21 @@ fn beside<H: Host>(
         ticks: 0,
         used: 0,
         from: t.from,
+        sp: None,
         lent: vec![],
     };
+    *H::sp(&mut g) = n.stack();
     NOW.set(&raw mut n);
-    let mut g = H::new(at, c.sp());
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&i.params, &mut g)));
     let wrong = match r {
         Ok(Ok(_)) if matches!(tree.1, Some(End { back: false, .. })) => further(i),
         Ok(Ok(ret)) => {
             now().out();
+            stands(*H::sp(&mut g));
+            now().stacks(None);
             ended(c, mem, &t, tree, ret)
                 .or_else(|| now().unused())
-                .or_else(|| (H::sp(&g) != c.sp()).then(|| "leaves its stack".into()))
+                .or_else(|| (*H::sp(&mut g) != c.sp()).then(|| "leaves its stack".into()))
                 .map_or(Ok(()), |w| Err(Not::Wrong(w)))
         }
         Ok(Err(_)) => Err(Not::Wrong("ends the program".into())),
@@ -768,6 +821,10 @@ fn ended(c: &Checker, mem: &Mem, t: &Trace, tree: &Ran, ret: Vec<u32>) -> Option
     }
     if let Some(d) = memory(c, t.from, mem, &end.mem, false) {
         return Some(format!("its end {d}"));
+    }
+    if t.status != end.status {
+        let (ours, trees) = (&t.status, &end.status);
+        return Some(format!("leaves the CPU with {ours:x?}, not {trees:x?}"));
     }
     if ret != end.ret {
         return Some(format!("returns {ret:x?}, not {:x?}", end.ret));

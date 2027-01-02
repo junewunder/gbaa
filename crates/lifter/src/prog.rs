@@ -2,7 +2,7 @@
 //! What makes a tree is in [`crate::tree`]; this file is apart because every
 //! verdict rests on it ([`crate::view`]).
 
-use crate::value::{Bin, Rel, V, Wait};
+use crate::value::{Bin, Cpu, Rel, V, Wait};
 use crate::word::T;
 use codegen::types::Ty;
 
@@ -45,6 +45,7 @@ pub enum Callee {
     Ptr(Box<X>),
     Bios(u8),
     Wait(Wait, u32),
+    Cpu(Cpu),
 }
 
 #[derive(Clone, Debug, PartialEq, Hash)]
