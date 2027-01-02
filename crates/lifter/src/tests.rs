@@ -2778,6 +2778,42 @@ fn a_tables_way_no_run_took_is_told() {
     assert_eq!(v.untaken.iter().collect::<Vec<_>>(), [&(AT + 18, AT + 22)]);
 }
 
+/// A table is as long as the check before its jump says, not one of the same
+/// word on some other way.
+#[test]
+fn a_tables_limit_is_the_check_before_it() {
+    let code = [
+        0x4a0a, // ldr r2, =0x02000000
+        0x2800, // cmp r0, #0
+        0xd004, // beq 1f
+        0x6811, // ldr r1, [r2]
+        0x2907, // cmp r1, #7
+        0xd80b, // bhi 2f
+        0x2003, // movs r0, #3
+        0x4770, // bx lr
+        0x6811, // 1: ldr r1, [r2]
+        0x2901, // cmp r1, #1
+        0xd806, // bhi 2f
+        0x6810, // ldr r0, [r2]
+        0x0080, // lsls r0, r0, #2
+        0x4905, // ldr r1, =the table
+        0x1840, // adds r0, r0, r1
+        0x6800, // ldr r0, [r0]
+        0x4687, // mov pc, r0
+        0x46c0, 0x4770, // 2: bx lr
+        0x2009, // movs r0, #9
+        0x4770, // bx lr
+        0x0000,
+    ];
+    let at = AT + 2 * code.len() as u32;
+    let g = game(&code, &[0x0200_0000, at + 8, AT + 36, AT + 38], "");
+    let said = all(&g, &[AT | 1], Level::Tree, 40);
+    let Said::Agrees(v) = &said[0].1 else {
+        panic!("{said:?}");
+    };
+    assert!(v.unreached.is_empty() && v.untaken.is_empty(), "{v:?}");
+}
+
 /// A variable that not every way sets: the code goes on with what its caller
 /// had in r4, which is nobody's, and whatever comes of it is no fault.
 #[test]
