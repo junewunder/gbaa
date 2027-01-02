@@ -31,7 +31,7 @@ pub struct Code {
     /// after a call that doesn't come back.
     pub parts: BTreeMap<u32, u32>,
     /// Of each branch with more than one way out, where they go: to code, or
-    /// [`OUT`].
+    /// [`OUT`]. Of a load or store on a condition, [`DONE`] and [`PASSED`].
     pub ways: BTreeMap<u32, BTreeSet<u32>>,
     /// The branches back at which time passes.
     pub waits: BTreeMap<u32, Wait>,
@@ -43,6 +43,11 @@ pub struct Code {
 /// Where a way goes that leads to none of the function's blocks: back, or to
 /// another function.
 pub const OUT: u32 = 0;
+
+/// The ways of a load or store on a condition, which goes on to the next
+/// instruction by both: it was done, or not.
+pub const DONE: u32 = 1;
+pub const PASSED: u32 = 2;
 
 /// What a load makes of its address where that isn't a multiple of its
 /// width.
@@ -447,7 +452,8 @@ impl Checker<'_> {
                 cpu.pc = at + size(&cpu);
                 continue;
             }
-            if let Some(x) = access(&cpu, &instr) {
+            let done = cpu.cond_passes(instr.cond());
+            if let Some(x) = access(&cpu, &instr).filter(|_| done) {
                 // What it loads by an argument it makes nothing of.
                 let idle = x.load && i.unsaid != 0;
                 if !x.at.is_multiple_of(x.w.bytes()) && !idle {
@@ -478,10 +484,15 @@ impl Checker<'_> {
                 return Err(Bad::Other("the code writes over itself"));
             }
             // Every branch ends a stretch.
-            if next >= here.end
-                && let Some(ways) = self.arm.ways.get(&at)
+            if let Some(ways) = self.arm.ways.get(&at)
+                && (next >= here.end || ways.contains(&DONE))
             {
-                let to = if ways.contains(&cpu.pc) { cpu.pc } else { OUT };
+                let to = match ways.contains(&DONE) {
+                    true if done => DONE,
+                    true => PASSED,
+                    false if ways.contains(&cpu.pc) => cpu.pc,
+                    false => OUT,
+                };
                 t.went.entry((at, to)).or_insert(t.events.len());
             }
             if cpu.cpsr & 0x1f == mode::UND {

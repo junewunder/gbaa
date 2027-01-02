@@ -2334,14 +2334,18 @@ fn an_argument_is_what_a_table_has_take_it() {
             let to = at + 4 * n * mentioned as u32;
             let g = code(&[0x4800, 0x4770, to as u16, (to >> 16) as u16]);
             let table = own.iter().chain(&next).copied().collect();
-            let all = [main(), f, code(&[0x4770]), code(&[0x4728]), one(), two(), g];
+            // puts(): [0x03000000] = r4
+            let puts = code(&[0x2303, 0x061b, 0x601c, 0x4770]);
+            let v = code(&[0x4728]);
+            let all = [main(), f, code(&[0x4770]), v, one(), two(), g, puts];
             cartridge(&[&all[..], &[table]].concat())
         };
-        let at = make(0x0800_0000).1[7] & !1;
+        let at = make(0x0800_0000).1[8] & !1;
         make(at)
     };
     const ONE: I = Word(4);
     const TWO: I = Word(5);
+    const PUTS: I = Word(7);
     let none = || vec![H(1), H(0)];
     let cut = |(g, k): (Game, Vec<u32>)| {
         let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
@@ -2369,6 +2373,13 @@ fn an_argument_is_what_a_table_has_take_it() {
     assert!(!named && t.contains("&[1]"), "{t}");
     let (named, t) = cut(game(vec![ONE, ONE], none(), false));
     assert!(named && t.contains("&[1]"), "{t}");
+    // What takes r4 isn't called so: nobody passes that.
+    let (g, k) = game(vec![ONE, PUTS], none(), true);
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("{:?}", said(&g, k[1]));
+    };
+    let call = format!("isn't to {:#010x}, which takes r4", k[7]);
+    assert!(v.trusts[0].ends_with(&call), "{v:?}");
 }
 
 /// f(a), which fills an array on one way only, lends it to h and stores what
@@ -2895,8 +2906,10 @@ fn a_conditional_load_or_store_is_converted() {
         let mut main = code(&[0xb500, 0x2102, 0x0609, 0x6808]);
         main.extend([Bl(1), H(0x2102), H(0x0609), H(0x6008), H(0xe7fe)]);
         let (g, k) = cartridge(&[main, f]);
-        fine(&g, k[1]);
-        let f = values(&g, k[1]);
+        // The code in ARM is a function of its own.
+        let k = (k[1] & !1) + 4;
+        fine(&g, k);
+        let f = values(&g, k);
         let v = agrees(&g, &f);
         assert!(v.unreached.is_empty() && v.untaken.is_empty(), "{n} {v:?}");
         for b in f.live_blocks() {
@@ -2908,6 +2921,38 @@ fn a_conditional_load_or_store_is_converted() {
             }
         }
     }
+}
+
+/// A load on a condition is a way like a branch's: where no run took it, or
+/// each did, that is told.
+#[test]
+fn a_conditional_load_no_run_did_is_told() {
+    // bx pc; nop; mul r2, r0, r0; and r2, r2, #3: 0 or 1; cmp r2, `n`;
+    // ldreq r0, [r1]; bx lr
+    let of = |n: u32| {
+        let arm = [
+            0xe002_0090,
+            0xe202_2003,
+            0xe352_0000 | n,
+            0x0591_0000,
+            0xe12f_ff1e,
+        ];
+        let mut f = code(&[0x4778, 0x46c0]);
+        f.extend(
+            arm.iter()
+                .flat_map(|&w: &u32| [H(w as u16), H((w >> 16) as u16)]),
+        );
+        let (g, k) = cartridge(&[main(), f]);
+        // The code in ARM is a function of its own.
+        let k = (k[1] & !1) + 4;
+        fine(&g, k);
+        (agrees(&g, &values(&g, k)), k + 12)
+    };
+    let (v, at) = of(2);
+    assert_eq!(v.untaken, BTreeSet::from([(at, DONE)]));
+    let line = Said::Agrees(v).line(&|_| String::new());
+    assert!(line.contains(&format!("{at:#010x}-done")), "{line}");
+    assert!(of(1).0.untaken.is_empty());
 }
 
 /// A jump to what a register has is a call, if the function it goes to

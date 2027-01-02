@@ -28,7 +28,7 @@
 //! - a made-up callee does only what its parameters' types let it, and keeps
 //!   r4-r11; one in four runs calls the real ones.
 
-use crate::arm::{Handed, OUT};
+use crate::arm::{DONE, Handed, OUT, PASSED};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
@@ -1185,7 +1185,9 @@ impl Checker<'_> {
                     None => self.passes.get(&x.arm.at).copied().unwrap_or(0),
                 };
                 if let Some(k) = (y.args.len()..takes).find(|&k| bits(k) != 0) {
-                    return Some(format!("call {n} ({to:#x}) argument {k} isn't passed"));
+                    let at = callee.map(|c| c.to.at(k)).filter(|at| *at != At::arg(k));
+                    let at = at.map_or(String::new(), |at| format!(", {at},"));
+                    return Some(format!("call {n} ({to:#x}) argument {k}{at} isn't passed"));
                 }
                 if let Some(o) = x.arm.lost.first() {
                     return Some(format!(
@@ -1884,6 +1886,8 @@ impl Said {
         let code = v.unreached.iter().map(|b| format!("{b:#010x}"));
         let ways = v.skipped().map(|(at, to)| match to {
             OUT => format!("{at:#010x}-out"),
+            DONE => format!("{at:#010x}-done"),
+            PASSED => format!("{at:#010x}-passed-over"),
             _ => format!("{at:#010x}-{to:#010x}"),
         });
         let (code, ways): (Vec<_>, Vec<_>) = (code.collect(), ways.collect());

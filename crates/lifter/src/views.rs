@@ -2,7 +2,7 @@
 //! Nothing here has to be right for a kept verdict to be good: what a check
 //! sees is what comes out of here, and that is its key.
 
-use crate::arm::{Code, OUT, Turn};
+use crate::arm::{Code, DONE, OUT, PASSED, Turn};
 use crate::check::{
     self, LOW, Level, Others, Room, SP, Said, Side, Trust, Verdict, bits_of, by_pointer, named,
     told,
@@ -17,7 +17,7 @@ use crate::shape::{change, each_mut};
 use crate::tree::{Place, Prog, Root, T};
 use crate::value::{Fun, Op, Sig, To, Wait};
 use crate::view::{Any, Called, Face, Given, Moves, Told, Tree, Typed, View, Whole, Words, World};
-use armv4t::decode::{Instr, MemSize};
+use armv4t::decode::{Cond, Instr, MemSize};
 use codegen::func::{ExitInfo, Plan, exits};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -91,23 +91,38 @@ fn alone(g: &Game, f: &Fun) -> View {
     }
 }
 
-/// What has to be so for the calls whose last arguments `f` leaves out.
+/// What has to be so for the calls whose last arguments `f` leaves out, and
+/// for those by a table with a function in it that takes what no call through
+/// a pointer passes.
 fn cut(g: &Game, f: &Fun) -> Vec<(bool, String)> {
+    // By the first half of a Thumb `bl`, as in the facts.
+    let half = |at: u32| {
+        let half = |a: u32| g.rom.get((a & 0x1ff_ffff) as usize + 1).map(|b| b >> 3);
+        let bl = (half(at - 2), half(at)) == (Some(0x1e), Some(0x1f));
+        if bl { at - 2 } else { at }
+    };
     let some = by_pointer(f).filter(|c| f.cut.contains_key(&c.0));
     let one = |(at, n): (u32, usize)| match g.facts.passes(at) {
         Some(said) if said <= n => {
             let t = Trust::Passes(at);
             (by(t, g) >= By::Decompilation, say(t, g))
         }
-        _ => {
-            // By the first half of a Thumb `bl`, as in the facts.
-            let half = |a: u32| g.rom.get((a & 0x1ff_ffff) as usize + 1).map(|b| b >> 3);
-            let bl = (half(at - 2), half(at)) == (Some(0x1e), Some(0x1f));
-            let at = if bl { at - 2 } else { at };
-            (false, format!("call.0x{at:08x} passes no more than {n}"))
-        }
+        _ => (
+            false,
+            format!("call.0x{:08x} passes no more than {n}", half(at)),
+        ),
     };
-    some.map(one).collect()
+    let odd = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    let odd = odd.filter_map(|e| {
+        let Op::Call(To::Ptr(p), _) = f.ops[*e] else {
+            return None;
+        };
+        let (k, at) = crate::callers::table(g, f, p)?.odd?;
+        let call = half(*f.at.get(e)?);
+        let what = format!("call.0x{call:08x} isn't to 0x{k:08x}, which takes {at}");
+        Some((false, what))
+    });
+    some.map(one).chain(odd).collect()
 }
 
 /// Without what is only for the reader, and how it came to be.
@@ -320,7 +335,8 @@ fn parts(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, u32> {
 }
 
 /// Where the branches in the `real` blocks of `k` go that have more than one
-/// way out: on a condition, or by a table. None that leads to no code.
+/// way out: on a condition, or by a table. None that leads to no code. And the
+/// loads and stores on a condition.
 fn ways(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<u32>> {
     let blocks = &w.blocks[&k].blocks;
     let mut ways: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
@@ -358,9 +374,21 @@ fn ways(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<u32>> 
             let all = ways.entry(e.at).or_default();
             all.extend(on.into_iter().flatten().chain(past));
         }
+        for (at, i) in gb.insns.iter().filter(|(_, i)| touches(i)) {
+            let may = !matches!(i.cond(), Cond::Al | Cond::Nv);
+            if may && !ways.contains_key(&(at & !1)) {
+                ways.insert(at & !1, BTreeSet::from([DONE, PASSED]));
+            }
+        }
     }
     ways.retain(|_, to| to.len() > 1);
     ways
+}
+
+/// Whether an instruction loads or stores.
+fn touches(i: &Instr) -> bool {
+    use Instr::{Block, Load, Store, Swap};
+    matches!(i, Load { .. } | Store { .. } | Block { .. } | Swap { .. })
 }
 
 fn turns(w: &Game, k: u32) -> BTreeMap<u32, Turn> {

@@ -5,7 +5,7 @@ use crate::facts::Type;
 use crate::game::Game;
 use crate::mem::device;
 use crate::simp::{mask, maybe_bits};
-use crate::value::{Bin, Fun, Op, Term, To, V, W, Where};
+use crate::value::{At, Bin, Fun, Op, Term, To, V, W, Where};
 use codegen::func::{Func, Plan, exits};
 use codegen::types::Ty;
 use rayon::prelude::*;
@@ -353,6 +353,9 @@ pub struct Table {
     /// The same with the functions that come right after its end: where a
     /// table ends nobody says, only what else is known to start there.
     pub near: usize,
+    /// The first of its functions that takes something where C passes
+    /// nothing, such as r4, and where: nobody passes that through a pointer.
+    pub odd: Option<(u32, At)>,
 }
 
 /// The table that `p`, which is called, is loaded from by an index: all its
@@ -387,16 +390,23 @@ pub fn table(g: &Game, f: &Fun, p: V) -> Option<Table> {
         let at = (a - 0x0800_0000) as usize;
         let k = u32::from_le_bytes(*g.rom.get(at..)?.first_chunk()?);
         g.sums.get(k).filter(|s| !s.stopped)?;
-        Some(g.code.get(&k)?.params.len())
+        let params = g.code.get(&k)?.params.iter().enumerate();
+        Some((k, params.filter(|(n, p)| p.at == At::arg(*n)).count()))
     };
     let end = *g.mentioned().range(start + 1..).next()?;
-    let all: Option<Vec<usize>> = (start..end).step_by(step as usize).map(takes).collect();
-    let own = all?.into_iter().max()?;
+    let all: Option<Vec<(u32, usize)>> = (start..end).step_by(step as usize).map(takes).collect();
+    let all = all?;
+    let own = all.iter().map(|x| x.1).max()?;
+    let odd = all.iter().find_map(|&(k, _)| {
+        let mut params = g.sigs.get(&k)?.params.iter().enumerate();
+        Some((k, params.find(|(n, p)| p.at != At::arg(*n))?.1.at))
+    });
     let next = (start + (end - start).next_multiple_of(step)..).step_by(step as usize);
-    let near = next.map_while(takes).max().unwrap_or(0);
+    let near = next.map_while(takes).map(|x| x.1).max().unwrap_or(0);
     Some(Table {
         takes: own,
         near: near.max(own),
+        odd,
     })
 }
 
