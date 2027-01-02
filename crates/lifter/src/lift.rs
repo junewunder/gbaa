@@ -34,12 +34,19 @@ fn settled(g: &Game, k: u32) -> Result<Fun, String> {
 }
 
 fn made(g: &Game, k: u32, by_hand: bool) -> Result<Fun, String> {
-    let mut f = build::build(g, k, by_hand)?;
+    let mut f = build::build(g, k, by_hand, &BTreeSet::new())?;
     let r = simp::Rules { w: g };
     let sizes = (g.facts.stack(k & !1))
         .filter_map(|(o, t)| Some((-(o as i32), g.size(t.ty.as_ref()?))))
         .collect();
-    frame::resolve(g, &mut f, &r, &sizes)?;
+    if let Err(why) = frame::resolve(g, &mut f, &r, &sizes) {
+        if f.tails.is_empty() {
+            return Err(why);
+        }
+        // Again, with its jumps that are no return as calls.
+        f = build::build(g, k, by_hand, &f.tails)?;
+        frame::resolve(g, &mut f, &r, &sizes)?;
+    }
     r.induction(&mut f);
     r.flags(&mut f);
     Ok(f)

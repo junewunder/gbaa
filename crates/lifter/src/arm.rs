@@ -36,6 +36,8 @@ pub struct Code {
     /// The branches back at which time passes.
     pub waits: BTreeMap<u32, Wait>,
     pub turns: BTreeMap<u32, Turn>,
+    /// Code of its own that runs in work RAM: where, and its bytes.
+    pub copied: Option<(u32, &'static [u8])>,
 }
 
 /// Where a way goes that leads to none of the function's blocks: back, or to

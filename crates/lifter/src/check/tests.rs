@@ -2825,3 +2825,62 @@ fn what_c_has_no_place_for_is_passed() {
         assert!(checked(&g, &cut).wrong.is_some(), "{n}");
     }
 }
+
+/// An ARM instruction that loads or stores only on a condition, moves its
+/// base on by it, or returns by what it loads.
+#[test]
+fn a_conditional_load_or_store_is_converted() {
+    let all: [&[u32]; 5] = [
+        // cmp r0, #9; ldrhi r0, [r1]; bx lr
+        &[0xe350_0009, 0x8591_0000, 0xe12f_ff1e],
+        // cmp r0, #9; strhi r0, [r1], #4; strls r1, [r1, #8]; mov r0, r1;
+        // bx lr
+        &[
+            0xe350_0009,
+            0x8481_0004,
+            0x9581_1008,
+            0xe1a0_0001,
+            0xe12f_ff1e,
+        ],
+        // cmp r0, #9; ldmhi r1, {r0, r1}; add r0, r0, r1; bx lr
+        &[0xe350_0009, 0x8891_0003, 0xe080_0001, 0xe12f_ff1e],
+        // cmp r0, #9; ldrhi r0, [r1]; bxhi lr; ldr r0, [r1, #4]; bx lr
+        &[
+            0xe350_0009,
+            0x8591_0000,
+            0x812f_ff1e,
+            0xe591_0004,
+            0xe12f_ff1e,
+        ],
+        // cmp r0, #9; ldrhih r0, [r1]; ldrlssb r0, [r1]; bx lr
+        &[0xe350_0009, 0x81d1_00b0, 0x91d1_00d0, 0xe12f_ff1e],
+    ];
+    for (n, arm) in all.into_iter().enumerate() {
+        // bx pc; nop; the code
+        let mut f = code(&[0x4778, 0x46c0]);
+        f.extend(arm.iter().flat_map(|&w| [H(w as u16), H((w >> 16) as u16)]));
+        // push {lr}; r1 = 0x02000000; r0 = [r1]; bl; [0x02000000] = r0; stays
+        let mut main = code(&[0xb500, 0x2102, 0x0609, 0x6808]);
+        main.extend([Bl(1), H(0x2102), H(0x0609), H(0x6008), H(0xe7fe)]);
+        let (g, k) = cartridge(&[main, f]);
+        fine(&g, k[1]);
+        let v = agrees(&g, &values(&g, k[1]));
+        assert!(v.unreached.is_empty() && v.untaken.is_empty(), "{n} {v:?}");
+    }
+}
+
+/// A jump to what a register has is a call, if the function it goes to
+/// returns to who called this one.
+#[test]
+fn a_jump_through_a_pointer_is_a_call() {
+    // push {r4, lr}; r4 = [r0]; r0 = 5; r3 = r4; pop {r4}; pop {r1}; lr = r1;
+    // bx r3
+    let f = code(&[
+        0xb510, 0x6804, 0x2005, 0x1c23, 0xbc10, 0xbc02, 0x468e, 0x4718,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    fine(&g, k[1]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    assert_eq!(by_pointer(&f).count(), 1);
+}

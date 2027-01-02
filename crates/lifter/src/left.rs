@@ -105,15 +105,15 @@ fn ends(g: &Game, f: &Func, gb: &GBlock) -> Vec<End> {
             true => Way::Nowhere,
             false => Way::On(vec![t]),
         },
-        (Plan::Dynamic { .. }, None) => match g.ctx.table_targets(e.at, e.thumb) {
+        (Plan::Dynamic { .. }, None) => match g.ctx_at(e.at).table_targets(e.at, e.thumb) {
             Some(all) => Way::On(all),
             None if returns(g, f, gb, e.at) => Way::Return,
             None => Way::Away,
         },
-        (Plan::Swi { next }, _) => Way::Bios(g.ctx.read_swi(e.at, e.thumb), next),
+        (Plan::Swi { next }, _) => Way::Bios(g.ctx_at(e.at).read_swi(e.at, e.thumb), next),
         (Plan::Undefined { .. } | Plan::Unwind, _) => Way::Nowhere,
     };
-    let all = exits(g.ctx, gb);
+    let all = exits(g.ctx_at(gb.key), gb);
     all.iter()
         .map(|e| End {
             index: e.index,

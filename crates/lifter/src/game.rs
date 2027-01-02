@@ -25,6 +25,9 @@ use std::path::Path;
 pub struct Game {
     pub rom: &'static [u8],
     pub ctx: &'static Ctx<'static>,
+    /// Code that the game copies to work RAM and jumps to there
+    /// ([`Game::join`]).
+    pub copies: &'static [Copied],
     /// Every function's blocks, by key (its address, with the Thumb bit).
     pub blocks: &'static BTreeMap<u32, Func>,
     pub sums: &'static Summaries,
@@ -201,7 +204,7 @@ fn scratch(f: &Fun) -> bool {
     let mut todo = vec![];
     for b in f.live_blocks() {
         match &f.blocks[b].term {
-            Term::Leave(_, regs) => todo.push(regs[0]),
+            Term::Leave(_, regs, _) => todo.push(regs[0]),
             t => used.extend(t.uses()),
         }
     }
@@ -234,6 +237,67 @@ fn scratch(f: &Fun) -> bool {
     true
 }
 
+/// Code that the game copies to work RAM.
+pub struct Copied {
+    /// Where it runs, and its bytes.
+    at: u32,
+    code: &'static [u8],
+    ctx: Ctx<'static>,
+}
+
+impl Copied {
+    fn has(&self, a: u32) -> bool {
+        (self.at..self.at + self.code.len() as u32).contains(&(a & !1))
+    }
+}
+
+fn copies(rom: &'static [u8], disc: &Discovery) -> Vec<Copied> {
+    let all = analysis::discovery::overlays(rom, disc)
+        .into_iter()
+        .map(|o| {
+            let from = (o.src & 0x01ff_ffff) as usize;
+            let code = &rom[from..from + o.len as usize];
+            Copied {
+                at: o.dst,
+                code,
+                ctx: Ctx::at(o.dst, code, leak(o.disc)),
+            }
+        });
+    all.collect()
+}
+
+/// Gives each function the code in work RAM that it jumps to, as if it were
+/// written after it: m4a's mixer goes on there with its frame as it is, and
+/// comes back to who called the function.
+fn join(ctx: &Ctx, copies: &[Copied], blocks: &mut BTreeMap<u32, Func>) {
+    for f in blocks.values_mut() {
+        let mut todo: Vec<u32> = f.blocks.keys().copied().collect();
+        while let Some(k) = todo.pop() {
+            let here = copies.iter().find(|c| c.has(k)).map_or(ctx, |c| &c.ctx);
+            for e in exits(here, &f.blocks[&k]) {
+                let to = match e.plan {
+                    Plan::Static(t) | Plan::Rekey(t) => t,
+                    Plan::Dynamic {
+                        ret: None,
+                        target: Some(t),
+                        ..
+                    } => t,
+                    _ => continue,
+                };
+                let Some(c) = copies.iter().find(|c| c.has(to)) else {
+                    continue;
+                };
+                if f.blocks.contains_key(&to) || !c.ctx.is_code(to) {
+                    continue;
+                }
+                let more = build_func(&c.ctx, to).blocks;
+                todo.extend(more.keys());
+                f.blocks.extend(more);
+            }
+        }
+    }
+}
+
 fn leak<T>(x: T) -> &'static T {
     Box::leak(Box::new(x))
 }
@@ -257,14 +321,30 @@ impl Game {
 
     /// The same from what is in memory.
     pub fn of(rom: Vec<u8>, names: Vec<String>, doc: Doc) -> Result<Game, String> {
-        let sha = sha1_hex(&rom);
+        let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
+        let g = Game::with(rom, &names, &doc, &BTreeMap::new())?;
+        let more = crate::tables::found(&g);
+        match more.is_empty() {
+            true => Ok(g),
+            false => Game::with(rom, &names, &doc, &more),
+        }
+    }
+
+    /// `jumps`: where those go that discovery can't tell of.
+    fn with(
+        rom: &'static [u8],
+        names: &[String],
+        doc: &Doc,
+        jumps: &BTreeMap<u32, Vec<u32>>,
+    ) -> Result<Game, String> {
+        let sha = sha1_hex(rom);
         let texts: Vec<&str> = names.iter().map(String::as_str).collect();
         let decomp = SourceMap::from_texts(&sha, &texts)?;
         let mut facts = Facts::default();
-        let (map, wrong) = doc.meet(&sha, &texts, decomp.clone(), &mut facts)?;
-        let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
+        let (map, wrong) = doc.clone().meet(&sha, &texts, decomp.clone(), &mut facts)?;
         let disc: &Discovery = leak(codegen::pass_cache::discover(rom, &[]));
-        let mut ctx = Ctx::new(rom, disc).with_library();
+        let mut ctx = (Ctx::new(rom, disc).with_library())
+            .with_jumps(jumps.iter().map(|(a, t)| (*a, &t[..])));
         // Code inside a function that a far jump's `bl` goes to is no
         // function, unless some word may be a pointer to it.
         let parts = &disc.rec.parts;
@@ -279,10 +359,14 @@ impl Game {
             .map(|&e| build_func(ctx, e))
             .collect();
         let sums = leak(summarize(ctx, &fs));
-        let blocks = leak(fs.into_iter().map(|f| (f.entry, f)).collect());
+        let mut blocks: BTreeMap<u32, Func> = fs.into_iter().map(|f| (f.entry, f)).collect();
+        let copies = leak(copies(rom, disc));
+        join(ctx, copies, &mut blocks);
+        let blocks = leak(blocks);
         let mut g = Game {
             rom,
             ctx,
+            copies,
             blocks,
             sums,
             map,
@@ -456,7 +540,7 @@ impl Game {
     fn hand_back(&mut self) {
         let jumps: Vec<(u32, u32)> = (self.blocks.par_iter())
             .flat_map_iter(|(&k, f)| {
-                let all = f.blocks.values().flat_map(|b| exits(self.ctx, b));
+                let all = f.blocks.values().flat_map(|b| exits(self.ctx_at(b.key), b));
                 all.filter_map(move |e| match e.plan {
                     Plan::Static(t) | Plan::Rekey(t) => Some(t),
                     Plan::Dynamic {
@@ -558,7 +642,10 @@ impl Game {
         let none: Vec<u32> = (self.sigs.par_iter())
             .filter(|(k, s)| s.gives.len() == 1 && !s.given && !shown(**k))
             .filter(|(k, _)| !self.facts.settled(&Spot::Returns(**k & !1)))
-            .filter(|(k, _)| crate::build::build(self, **k, false).is_ok_and(|f| scratch(&f)))
+            .filter(|(k, _)| {
+                crate::build::build(self, **k, false, &Default::default())
+                    .is_ok_and(|f| scratch(&f))
+            })
             .map(|(k, _)| *k)
             .collect();
         for k in none {
@@ -624,7 +711,7 @@ impl Game {
     fn stack_params(&mut self) {
         let found: Vec<(u32, usize)> = (self.blocks.par_iter())
             .filter_map(|(&k, _)| {
-                let f = crate::build::build(self, k, false).ok()?;
+                let f = crate::build::build(self, k, false, &Default::default()).ok()?;
                 let n = crate::frame::incoming(&f);
                 (n > 0).then_some((k, n))
             })
@@ -787,6 +874,18 @@ impl Game {
             Some(Type { ty: Some(new), .. }) if *t == Ty::U32 && self.size(new) == 4 => new.clone(),
             _ => t.clone(),
         }
+    }
+
+    /// What is known of the code at `a`, which may be in work RAM.
+    pub fn ctx_at(&self, a: u32) -> &Ctx<'static> {
+        let c = self.copies.iter().find(|c| c.has(a));
+        c.map_or(self.ctx, |c| &c.ctx)
+    }
+
+    /// The code of `k` that is in work RAM: where, and its bytes.
+    pub fn copied(&self, k: u32) -> Option<(u32, &'static [u8])> {
+        let c = (self.copies.iter()).find(|c| self.blocks[&k].blocks.keys().any(|b| c.has(*b)))?;
+        Some((c.at, c.code))
     }
 
     pub fn word(&self, a: u32) -> Option<u32> {

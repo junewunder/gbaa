@@ -95,6 +95,7 @@ pub mod simp;
 mod stated;
 pub mod steer;
 pub mod stuck;
+pub mod tables;
 #[cfg(test)]
 mod tests;
 pub mod text;
