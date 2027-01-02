@@ -47,7 +47,7 @@ fn score(g: &pret_score::Game, data: &Path) -> Result<Score, String> {
         "{}: no `names (gbaa-lift --names): N of M functions named` line: lifted without a names map?",
         lift.join("report.txt").display()
     ))?;
-    let run = codegen::native::first_stop::Run::read(&mtext)?
+    let run = codegen::first_stop::Run::read(&mtext)?
         .map(|r| r.summary())
         .unwrap_or_default();
     let c = c_lines(&data.join(&g.decomp).join("src"))?;

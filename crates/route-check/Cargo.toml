@@ -18,6 +18,6 @@ png = "0.18"
 # ROM's code copies, which it skips.
 native-record = { path = "../native-record" }
 analysis = { path = "../analysis" }
-# The lifter's holes file (`codegen::native::Holes`): its `[[copy]]`
-# entries, code the game copies to RAM itself, which `--native` skips too.
+# The discovery of the ROM's code, kept between runs, and (until the mod
+# benchmark's cuts go) the names of a lift's RAM.
 codegen = { path = "../codegen" }
