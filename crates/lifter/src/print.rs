@@ -20,7 +20,7 @@ use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, Var, X};
 use crate::value::{Bin, Fun, Rel, Wait};
 use codegen::io_regs;
 use codegen::types::Ty;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
 
@@ -47,6 +47,8 @@ pub struct Printer<'a> {
     uses: RefCell<BTreeSet<String>>,
     /// The globals it names, in a remark or as what they are called.
     globals: RefCell<BTreeSet<u32>>,
+    /// Whether each number says its type: nothing around it does.
+    bare: Cell<bool>,
 }
 
 /// Where the names of a value come from.
@@ -280,6 +282,7 @@ impl<'a> Printer<'a> {
             notes: RefCell::default(),
             uses: RefCell::default(),
             globals: RefCell::default(),
+            bare: Cell::new(false),
             words: RefCell::default(),
             faults: RefCell::default(),
             given: BTreeMap::new(),
@@ -676,7 +679,10 @@ impl<'a> Printer<'a> {
     fn prec(&self, x: &X) -> (String, u8) {
         match &x.k {
             K::Int(c) => {
-                let s = self.int(*c, &x.t, false);
+                let mut s = self.int(*c, &x.t, false);
+                if self.bare.get() && !matches!(x.t, T::Bool | T::Ptr(_)) {
+                    s += &self.t(&x.t);
+                }
                 if x.t.bits() == 32 {
                     self.remark_at(*c, &format!("{c:#x}"));
                 }
@@ -709,8 +715,8 @@ impl<'a> Printer<'a> {
                 (T::Ptr(_), T::U32) => (format!("{}.addr()", self.x(a, 12)), 12),
                 (T::Ptr(_), t) => (format!("{}.addr() as {}", self.x(a, 12), self.t(t)), 10),
                 (T::U32, T::Ptr(_)) => (format!("Ptr::at({})", self.x(a, 0)), 12),
-                (_, T::Ptr(_)) => (format!("Ptr::at({} as u32)", self.x(a, 10)), 12),
-                _ => (format!("{} as {}", self.x(a, 10), self.t(&x.t)), 10),
+                (_, T::Ptr(_)) => (format!("Ptr::at({})", self.cast(a, &T::U32)), 12),
+                (_, to) => (self.cast(a, to), 10),
             },
             K::Bin(o, a, b) => {
                 let word = match o {
@@ -746,7 +752,9 @@ impl<'a> Printer<'a> {
                 let bits = matches!(o, Bin::And | Bin::Or | Bin::Xor);
                 let side = |y: &X, min: u8| match y.k {
                     // No address, whatever is there.
-                    K::Int(c) if !matches!(o, Bin::Add | Bin::Sub) => self.int(c, &y.t, bits),
+                    K::Int(c) if !matches!(o, Bin::Add | Bin::Sub) && !self.bare.get() => {
+                        self.int(c, &y.t, bits)
+                    }
                     _ => self.x(y, min),
                 };
                 // `a as u32 << 2` doesn't parse, and `a + b << 2` misleads.
@@ -1032,6 +1040,15 @@ impl<'a> Printer<'a> {
             }
         }
         self.forget();
+    }
+
+    /// `a as to`, its numbers with their types where that would give them
+    /// another: `-1i32 as u32`.
+    fn cast(&self, a: &X, to: &T) -> String {
+        let was = self.bare.replace(self.bare.get() || misread(a, to));
+        let s = self.x(a, 10);
+        self.bare.set(was);
+        format!("{s} as {}", self.t(to))
     }
 
     /// A number with its type, where nothing else gives it.
@@ -1667,7 +1684,7 @@ impl<'a> Printer<'a> {
                 let t = t.filter(holds).unwrap_or(x.t.clone());
                 let on = match t == x.t {
                     true => self.x(x, 0),
-                    false => format!("{} as {}", self.x(x, 10), self.t(&t)),
+                    false => self.cast(x, &t),
                 };
                 self.line(out, d, &format!("match {on} {{"), None);
                 for (k, a) in c {
@@ -1787,6 +1804,27 @@ fn counted(t: &Ty, size: u32, n: u32, there: &Ty) -> Ty {
     match n / size.max(1) {
         0 => there.clone(),
         k => Ty::Array(Box::new(t.clone()), k),
+    }
+}
+
+/// Whether a cast to `to` would be read as the type of the numbers in `x`,
+/// which alone say none, and make them others.
+fn misread(x: &X, to: &T) -> bool {
+    fn untyped(x: &X) -> bool {
+        match &x.k {
+            K::Int(_) => true,
+            K::Not(a) | K::Neg(a) => untyped(a),
+            K::Bin(Bin::Shl | Bin::Shr | Bin::Sar | Bin::Ror, a, _) => untyped(a),
+            K::Bin(_, a, b) | K::If(_, a, b) => untyped(a) && untyped(b),
+            _ => false,
+        }
+    }
+    match x.k {
+        K::Int(c) => {
+            let c = x.t.wrap(c);
+            x.t.signed() && !to.signed() && (c as i32) < 0 || to.wrap(c) != c
+        }
+        _ => untyped(x),
     }
 }
 
