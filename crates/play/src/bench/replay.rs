@@ -3,16 +3,20 @@
 //!
 //! C copies what it never set: a struct's padding, a name past its end mark.
 //! That is whatever was on the stack before, which the two builds use
-//! differently, so some bytes differ with nothing wrong. Those are told from
-//! a fault by two more runs: the new build with [`JUNK`] in every new
-//! function's locals as it starts (`guest`'s `fill`), and the ROM in the
-//! interpreter with the same in the stack that each `sub sp` opens
-//! ([`Opens`]). Where a byte differs it has to hold junk in both, the
-//! same byte of it, and something else in the build and the ROM without.
-//! So neither sets it. Junk in the new build alone is a store that it lost,
-//! also where it has today's byte by chance without the junk. Any other byte
-//! that differs fails the check, as does one that junk changed to something
-//! else: that was worked out from a local nobody set.
+//! differently, so some bytes differ with nothing wrong. The ROM tells those
+//! from a fault: it runs in the interpreter once more with [`JUNK`] in the
+//! stack that each `sub sp` opens ([`Opens`]), and the new build with the
+//! same in every new function's locals as it starts (`guest`'s `fill`).
+//! Where a byte differs from today's build or changes with the junk:
+//!
+//! - One that the ROM has with junk and without is set. The new build has to
+//!   have the ROM's, with junk and without: else it lost a store, also where
+//!   it has the right byte by chance.
+//! - One that is junk in the ROM nobody set. In the new build it is the same
+//!   byte of junk, or what it is without: a function in today's form, which
+//!   gets none, had the local.
+//! - One that junk changed to something else was worked out from a local
+//!   nobody set, and fails.
 //!
 //! Left out are the stacks, from the lowest the ROM's run had one to
 //! [`STACKS_END`], the video memory (the pictures are compared) and the saves.
@@ -96,11 +100,13 @@ pub struct Byte {
 /// The bytes that differ, by address.
 pub type Bytes = BTreeMap<u32, Byte>;
 
-/// Whether what a byte holds is a local's that nobody set. Both have the same
-/// byte of junk, which goes by where it was in the local, not where it is now.
-/// What has it without the junk may have set it.
-fn left([_, new, filled, rom, with]: Held) -> bool {
-    JUNK.contains(&filled) && with == filled && new != filled && rom != filled
+/// Whether the new build has what the ROM has in a byte, or neither set it.
+/// Junk goes by where it was in the local, not where it is now.
+fn right([_, new, filled, rom, with]: Held) -> bool {
+    if rom == with {
+        return new == rom && filled == rom;
+    }
+    JUNK.contains(&with) && new != with && (filled == with || filled == new)
 }
 
 /// Adds what differs in frame `n`, of the RAM of each in [`Held`]'s order.
@@ -124,7 +130,7 @@ fn compare(bytes: &mut Bytes, n: usize, all: [&[u8]; 5]) {
                 wrong: None,
             });
             b.chance &= t == w;
-            if !left(seen.1) {
+            if !right(seen.1) {
                 b.wrong.get_or_insert(seen);
             }
         }
@@ -273,7 +279,7 @@ fn first_wrong(bytes: &Bytes) -> Option<(usize, String)> {
     let why = format!(
         "{a:#010x} in frame {n} is {t:#04x} in today's build, {w:#04x} in the new one \
          and {f:#04x} there with junk in locals, {r:#04x} in the ROM and {j:#04x} there \
-         with junk: not a local that nobody set"
+         with junk"
     );
     Some((n, why))
 }
@@ -289,8 +295,8 @@ pub fn report(cases: &BTreeMap<u32, Of>, known: &Known, map: &SourceMap) -> Stri
     let chance = count(&|_, c| c.2 && !c.1);
     let named = count(&|a, c| !c.1 && known.from(a).is_some());
     let mut out = format!(
-        "replay: {} bytes of RAM differ from today's build and {chance} could, {} a local's that \
-         nobody set, the ROM neither ({named} by a known store), {wrong} wrong\n",
+        "replay: {} bytes of RAM differ from today's build and {chance} could, {} as the ROM has \
+         them or a local's that nobody set ({named} by a known store), {wrong} wrong\n",
         cases.len() - chance,
         cases.len() - wrong,
     );
@@ -367,6 +373,12 @@ mod tests {
         assert_eq!(found([1, 2, J, 1, JUNK[1]]), Some((true, false)));
         // It doesn't come from a local: junk in them changes nothing.
         assert_eq!(found([1, 2, 2, 1, 1]), Some((true, false)));
+        // The ROM's, and not today's.
+        assert_eq!(found([1, 2, 2, 2, 2]), Some((false, false)));
+        assert_eq!(found([1, 2, J, 2, 2]), Some((true, false)));
+        // A function in today's form had the local: no junk there.
+        assert_eq!(found([1, 2, 2, 2, J]), Some((false, false)));
+        assert_eq!(found([1, 2, 2, 1, J]), Some((false, false)));
         // It had that before there was junk.
         assert_eq!(found([1, J, J, 1, J]), Some((true, false)));
         // It is worked out from a local that nobody set.
@@ -423,12 +435,12 @@ mod tests {
         let j = JUNK[0];
         let mut bytes = Bytes::new();
         compare(&mut bytes, 1, [&[1], &[2], &[j], &[1], &[j]]);
-        compare(&mut bytes, 2, [&[1], &[2], &[2], &[1], &[j]]);
+        compare(&mut bytes, 2, [&[1], &[2], &[2], &[1], &[1]]);
         compare(&mut bytes, 3, [&[1], &[2], &[j], &[1], &[j]]);
         let b = bytes[&0x0200_0000];
-        assert_eq!((b.first.0, b.wrong), (1, Some((2, [1, 2, 2, 1, j]))));
+        assert_eq!((b.first.0, b.wrong), (1, Some((2, [1, 2, 2, 1, 1]))));
         // What is wrong first is told, not what comes first in memory.
-        compare(&mut bytes, 1, [&[1, 1], &[1, 2], &[j, 2], &[1, 1], &[j, j]]);
+        compare(&mut bytes, 1, [&[1, 1], &[1, 2], &[j, 2], &[1, 1], &[j, 1]]);
         assert_eq!(first_wrong(&bytes).unwrap().0, 1);
         bytes.remove(&0x0200_0001);
         assert_eq!(first_wrong(&bytes).unwrap().0, 2);
