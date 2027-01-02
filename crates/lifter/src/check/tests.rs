@@ -228,6 +228,28 @@ fn a_loop_past_a_local_is_caught() {
     assert!(d.contains("goes outside a local, to stack[-24]"), "{d}");
 }
 
+/// An array that a loop enters at its first element starts there, though all
+/// that is used of it is by an index, and the next element has an address of
+/// its own.
+#[test]
+fn an_array_starts_where_a_loop_enters_it() {
+    // push {r4, lr}; sub sp, #16; r2 = 0; l: r3 = r2 * 4; r3 += sp;
+    // [r3] = r2; r2 += 1; cmp r2, #3; ble l; r2 = 0; m: r3 = r2 * 4; r1 = sp;
+    // r0 = r1 + r3; r2 += 1; r3 = r2 * 4; r1 += r3; r0 = [r0]; r1 = [r1];
+    // r0 -= r1; [0x02000000 + r3] = r0; cmp r2, #2; ble m; add sp, #16;
+    // pop {r4}; pop {r1}; bx r1
+    let f = code(&[
+        0xb510, 0xb084, 0x2200, 0x0093, 0x446b, 0x601a, 0x3201, 0x2a03, 0xddf9, 0x2200, 0x0093,
+        0x4669, 0x18c8, 0x3201, 0x0093, 0x18c9, 0x6800, 0x6809, 0x1a40, 0x2102, 0x0609, 0x50c8,
+        0x2a02, 0xddf1, 0xb004, 0xbc10, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let f = values(&g, k[1]);
+    let objs: Vec<(i32, u32)> = f.objs.iter().map(|o| (o.off, o.size)).collect();
+    assert_eq!(objs, [(-24, 16)], "{}", f.text(&|_| None));
+    fine(&g, k[1]);
+}
+
 /// A pointer to where there is no memory isn't taken for anything else a run
 /// has a number for.
 #[test]
