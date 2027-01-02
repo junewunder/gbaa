@@ -1,11 +1,11 @@
-//! What a program says at its end of its loads where there is no memory.
-//! They read as the play build's do, so nothing stops at one; a wrong address
-//! may be behind it, though.
+//! What a program says at its end of its loads and stores where it has no
+//! memory, through a null pointer too. They do what the play build's do, so
+//! nothing stops at one; a wrong address may be behind it, though.
 
 /// How often, and where the first was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Nowhere {
-    pub reads: u64,
+    pub times: u64,
     pub first: u32,
     /// The function that the first was in, as its print is called.
     pub function: String,
@@ -18,7 +18,7 @@ impl Nowhere {
     pub fn line(&self) -> String {
         format!(
             "{PREFIX}\t{}\t{:#010x}\t{}",
-            self.reads, self.first, self.function
+            self.times, self.first, self.function
         )
     }
 
@@ -28,7 +28,7 @@ impl Nowhere {
             let mut it = l.split('\t');
             (it.next()? == PREFIX).then_some(())?;
             Some(Nowhere {
-                reads: it.next()?.parse().ok()?,
+                times: it.next()?.parse().ok()?,
                 first: u32::from_str_radix(it.next()?.strip_prefix("0x")?, 16).ok()?,
                 function: it.next()?.into(),
             })
@@ -39,7 +39,7 @@ impl Nowhere {
 #[test]
 fn a_line_reads_back() {
     let n = Nowhere {
-        reads: 12,
+        times: 12,
         first: 0xE55E_C006,
         function: "Show".into(),
     };

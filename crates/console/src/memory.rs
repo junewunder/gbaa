@@ -105,11 +105,6 @@ fn eeprom_at(g: &Machine, a: u32) -> bool {
         && (rom().len() <= 16 << 20 || a & 0x00FF_FF00 == 0x00FF_FF00)
 }
 
-/// Whether nothing is at `a` that takes a store: the BIOS, or no memory.
-pub fn lost(a: u32) -> bool {
-    !(0x0200_0000..0x1000_0000).contains(&a)
-}
-
 /// What a load gives where there is no memory. The cartridge gives the
 /// opcode it fetched last, two after the load's own, and no load here knows
 /// its place in the code; nor does the play build's compiled code, whose bus
@@ -360,21 +355,25 @@ pub(crate) mod tests {
         assert!(m.ram.iter().all(|&b| b == 0));
     }
 
-    /// Each such load is counted.
+    /// Each such load and store is counted, a null pointer's too.
     #[test]
-    fn loads_where_no_memory_is_are_counted() {
+    fn what_goes_nowhere_is_counted() {
         use guest::Ptr;
         let (mut m, a) = (machine(), 0xE55E_C006);
         let mut g = m.game(0);
         let count = || {
-            let n = native_host::read_nowhere();
-            n.map_or(0, |n| n.reads)
+            let n = native_host::so_far_nowhere();
+            n.map_or(0, |n| n.times)
         };
         let had = count();
-        _ = Ptr::<u8>::at(a).load(&mut g);
-        _ = g[Ptr::<[u16; 2]>::at(a)];
-        assert!(count() >= had + 2);
-        let first = native_host::read_nowhere().unwrap().first;
+        for a in [a, 4] {
+            _ = Ptr::<u8>::at(a).load(&mut g);
+            _ = g[Ptr::<[u16; 2]>::at(a)];
+            Ptr::<u8>::at(a).store(1, &mut g);
+            g[Ptr::<[u16; 2]>::at(a)] = [1, 2];
+        }
+        assert!(count() >= had + 8);
+        let first = native_host::so_far_nowhere().unwrap().first;
         assert!(runtime::bus::nowhere(first));
     }
 

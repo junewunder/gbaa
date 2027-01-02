@@ -1,9 +1,9 @@
 //! References to memory that no array of ours has in one piece.
 
-use crate::memory::{ld8, ld16, ld32, lost, ram_at, st8, st16, st32};
+use crate::memory::{ld8, ld16, ld32, ram_at, st8, st16, st32};
 use crate::{EWRAM, Machine, rom, theirs};
 use guest::{Game, RAM, To};
-use runtime::bus::nowhere;
+use runtime::bus::{BIOS_SIZE, nowhere};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 
@@ -92,12 +92,13 @@ fn far(m: *mut Machine, a: u32, n: usize, to: To) -> *const u8 {
 /// What is at each of the `n` bytes at `a`.
 fn many(m: *mut Machine, a: u32, n: usize, lies: bool) -> Vec<u32> {
     let end = a.wrapping_add(n as u32 - 1);
-    let bios = a <= end && end < 0x4000;
+    let bios = end < BIOS_SIZE as u32;
+    let gone = |a| nowhere(a) && a >= BIOS_SIZE as u32;
     // Off its alignment a word comes turned, and a byte of it doesn't: who
     // has the reference isn't known to ask for one or the other. It is the
     // same where there is no memory, and in the BIOS, which reads as its last
     // opcode over and over.
-    let same = bios && a.is_multiple_of(2) || a <= end && nowhere(a) && nowhere(end);
+    let same = a <= end && (bios && a.is_multiple_of(2) || gone(a) && gone(end));
     assert!(
         lies || same,
         "{n} bytes at {a:#010x}, off their alignment: what is there goes by how it is loaded"
@@ -128,7 +129,7 @@ fn far_mut(m: *mut Machine, a: u32, n: usize, to: To) -> *mut u8 {
     let o = (a & 0x1FF_FFFF) as usize;
     let end = a.wrapping_add(n as u32 - 1);
     assert!(
-        lost(a) && lost(end) || matches!(a >> 24, 8..=0xD) && !has_pins(o, n),
+        nowhere(a) && nowhere(end) || matches!(a >> 24, 8..=0xD) && !has_pins(o, n),
         "{n} bytes at {a:#010x}, to write at once: not all of them are in work RAM"
     );
     let was = far(m, a, n, to);
@@ -207,6 +208,9 @@ fn load(m: *mut Machine, a: u32, n: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 fn gbaa_store(g: &mut Game, a: u32, n: u32, x: u32) {
+    if nowhere(a) {
+        native_host::nowhere(a);
+    }
     let g = theirs(g);
     match n {
         1 => st8(g, a, x),
