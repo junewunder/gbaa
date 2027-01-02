@@ -10,7 +10,7 @@
 #   0x03002380:u8   3 once he has a Waddle Doo in his mouth, and while he then
 #                   has Beam; 0 with neither. Spitting it out leaves the 3
 #   0x020061d4:u8   the ability's panel in the status bar: 0 none, 3 once it is
-#                   up (seen with Beam alone)
+#                   up (seen with Beam and Sword)
 
 # Fly over stage 1-1's first two rooms, to the start of its third. A flight
 # ends at the right edge, beside the door; B lets the air out.
@@ -33,3 +33,46 @@ until = "0x020055e0:u16 == 56"
 [[prefix.third-room]]
 keys = "wait:150"
 expect = ["0x02005588:u16 > 0", "0x02007d48:u8 == 2"]
+
+# 0x030023d8:u8 distinguishes the title (3), selection menus (4), hub (5),
+# instructions (13), the three solo games (14-16), warp (17), museum (18) and boss run (20).
+# 0x0200e608:u8 in the first slot's RAM copy is 0 empty, 1 on creation,
+# 2 after the first clear. 0x0200e612:u8 then has bit zero set.
+[[prefix.new-file]]
+keys = "wait:250 start*5 wait:10"
+expect = ["0x030023d8:u8 == 3"]
+
+[[prefix.new-file]]
+keys = "a wait:50"
+expect = ["0x030023d8:u8 == 4", "0x0200e608:u8 == 0"]
+
+[[prefix.new-file]]
+keys = "a wait:50"
+expect = ["0x0200e608:u8 == 1"]
+
+# 0x020055e4:u8 retains the menu choice (1 sub-games, 2 sound, 3 erase).
+[[prefix.solo]]
+keys = "down a wait:60"
+expect = ["0x020055e4:u8 == 1"]
+
+# Return to file select before changing the in-memory copy of slot one.
+[[prefix.reselect]]
+keys = "b wait:60"
+
+# Set the unlock flags together. With these the menu offers both difficulty
+# choices, all five sub-games and the sound test. No save on disk is needed.
+[[prefix.unlocked]]
+set = { "0x0200e610:u8" = 255 }
+keys = "a wait:60"
+
+# Stage progress for the first map. 0xe60c and 0xe61c advance from 1 and 0
+# on the first clear, 0xe612 gains a bit and 0xe628 becomes 2. Extend the
+# same pattern to four stages. The loaded stage bytes start at 0x03002400.
+[[prefix.open-map]]
+set = { "0x0200e60c:u8" = 5, "0x0200e612:u8" = 15, "0x0200e61c:u8" = 4, "0x0200e628:u32" = 0x02020202 }
+keys = "a wait:50 a wait:60 a wait:200 a wait:240"
+expect = ["0x030023d8:u8 == 5", "0x03002403:u8 == 2"]
+
+# Map progress and switch bits for the star above the boss door.
+[[prefix.stars]]
+set = { "0x0200e61a:u8" = 1, "0x0200e620:u8" = 255 }

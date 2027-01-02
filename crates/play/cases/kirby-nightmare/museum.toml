@@ -1,0 +1,12 @@
+start = "reset"
+before = ["new-file", "reselect", "open-map"]
+
+# Fly back left from door 3 into the museum (room 184).
+[[step]]
+keys = "right:110 up+right:92 b wait:100 up+left:54 b wait:90 up:10 wait:120"
+expect = ["0x020055e0:u16 == 184", "0x030023d8:u8 == 13"]
+
+# Jump to the pedestal and swallow the exhibit.
+[[step]]
+keys = "a wait:150 left:50 a+left:13 b:70 down wait:90"
+expect = ["0x030023d8:u8 == 18", "0x020061d4:u8 == 3"]
