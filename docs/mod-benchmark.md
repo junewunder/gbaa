@@ -251,34 +251,53 @@ to `out/mod-bench/unchecked.txt`.
 
 ### Every room of a game
 
-`gbaa-play sweep` goes to each room of Kirby, as the map sweep does for
-Emerald's maps: from a restored state it does what a door does, waits for
-the fade, moves a little, and compares with the cartridge throughout.
+`gbaa-play sweep` goes to each room of Kirby, and to each map of Emerald:
+from a start of its own it does what a door does, waits for the fade, moves a
+little, and compares with the cartridge throughout.
 
 ```
 target/release/gbaa-play sweep --bin target/recompiled/release/gbaa-native-compare-kirby-nightmare
 target/release/gbaa-play sweep --bin target/recompiled/release/gbaa-native-compare-kirby-nightmare --look 4-1 8-1-2
+target/release/gbaa-play sweep --game emerald --look 0 24-7
+target/release/gbaa-play sweep --game emerald $(seq 0 33)
 ```
 
-Without `--bin` it builds the lift in `out/lift-kirby-nightmare` first. A
-room is named by level, stage and room, all from 0, with the hubs as level 8;
-`4-1` is a whole stage. Each gets a line: `same`, `different`, `stopped` (the
-native program gave up), or `skipped` (the cartridge didn't get there
-either). The failures follow again by cause, largest first, then the count.
-It returns 1 if a room differs or stops. The pictures go to
-`out/compare-lift/GAME-sweep/ROOM/`: look at them, as two sides that both
-show a wall are the same too.
+Without `--bin` it builds the lift in `out/lift-GAME` first. A room of Kirby
+is named by level, stage and room, all from 0, with the hubs as level 8; `4-1`
+is a whole stage. A map of Emerald is named by group, number and pret's name,
+as in `24-7-GraniteCave_1F`; `24-7` is enough, and `0` is the whole group of
+towns and routes. The last line above is all the maps alone: without names
+Emerald's sweep goes on to its items and battle animations (below). Each gets
+a line: `same`, `different`, `stopped` (the native program gave up), or
+`skipped` (the cartridge didn't get there either). The failures follow again
+by cause, largest first, then the count. It returns 1 if a room differs or
+stops. The pictures go to `out/compare-lift/GAME-sweep/ROOM/`: look at them,
+as two sides that both show a wall are the same too.
 
-All 333 rooms take about 4 minutes with 24 at once. What the sweep knows of
-the game (the table of rooms, what a door sets, the keys) is in
-`crates/play/sweeps/GAME.toml`. A failure worth keeping becomes a case.
+All 333 rooms of Kirby take about 4 minutes with 24 at once. What the sweep
+knows of the game (the table of rooms, what a door sets, the keys) is in
+`crates/play/sweeps/GAME.toml`. Emerald's maps and where there is room to walk
+on each come from the ROM, through the names map: the player stands for two
+seconds near the map's first door, then walks up to three squares each open
+way and back, with no wild Pokémon and no calls from trainers. Where a script
+of the map's own has the controls after the two seconds (a greeting, a
+question, a trainer), the map is loaded once more without the scripts that run
+from frame to frame, and the player walks then. Each line says how many of the
+open ways moved the player on the cartridge (a person or a current can be in
+the way), and the end lists the maps where none did: seven unused ones with no
+square to walk on. All 518 maps take about 11 minutes with 7 at once. Two are
+skipped: the Union Room, which needs a link, and the Battle Pike's ordinary
+room, which doesn't finish loading from this save. A failure worth keeping
+becomes a case. The cases `weather`, `tilesets-outdoors` and
+`tilesets-indoors` are Emerald's ordinary share: a map for each kind of
+weather and of tileset animation.
 
 ### Every item of Emerald
 
-`gbaa-play sweep --game emerald` uses each item that has a use, and then plays
-every battle animation (below). An item's use starts from the same save as the
-others, and goes through its message and back to the bag, the field or the next
-turn of the battle. By name the items alone are:
+After the maps, `gbaa-play sweep --game emerald` uses each item that has a
+use, and then plays every battle animation (below). An item's use starts from
+the same save as the others, and goes through its message and back to the bag,
+the field or the next turn of the battle. By name the items alone are:
 
 ```
 target/release/gbaa-play sweep --game emerald field plant battle

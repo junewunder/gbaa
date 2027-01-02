@@ -62,6 +62,9 @@ pub(super) struct Route {
     known: Option<Known>,
     known_sound: Option<KnownSound>,
     pub(super) step: Vec<Action>,
+    /// Whether it is one of those that walk about, if there is a way to.
+    #[serde(skip)]
+    pub(super) walks: bool,
 }
 
 /// How a case is known to fail: a wrong picture, a stop, or a wrong
@@ -103,10 +106,17 @@ impl Route {
             known: None,
             known_sound: None,
             step,
+            walks: false,
         }
     }
+
     pub(super) fn name(&self) -> &str {
         &self.name
+    }
+
+    /// How many of its steps should move something.
+    pub(super) fn moves(&self) -> usize {
+        self.step.iter().filter(|a| a.moves.is_some()).count()
     }
 }
 
@@ -348,6 +358,11 @@ pub(super) struct Action {
     pub(super) chip: BTreeMap<String, u8>,
     pub(super) expect: Vec<String>,
     pub(super) read: Vec<String>,
+    /// Leave the step out if all of these hold on the ROM.
+    pub(super) unless: Vec<String>,
+    /// A variable that should change on the ROM over the step. If it
+    /// doesn't, the route goes on, and [`Outcome::still`] has the keys.
+    pub(super) moves: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -466,6 +481,8 @@ struct Report {
     heard: [usize; 2],
     peak: Option<Peak>,
     stop: Option<Stopped>,
+    /// [`Outcome::still`].
+    still: Vec<String>,
     /// What the case prints, kept until its turn comes.
     text: String,
 }
@@ -823,6 +840,15 @@ impl Pair<'_> {
     }
     fn action(&mut self, a: &Action) -> Result<(), String> {
         let map = &self.names.map;
+        let met = |text: &String| Ok(Condition::parse(map, text)?.holds(map, &self.rom));
+        let met = a
+            .unless
+            .iter()
+            .map(met)
+            .collect::<Result<Vec<_>, String>>()?;
+        if !met.is_empty() && met.iter().all(|met| *met) {
+            return Ok(());
+        }
         edit(&mut self.rom, map, &a.set)?;
         if let Some(lift) = &mut self.lift {
             edit(lift, map, &a.set)?;
@@ -840,7 +866,15 @@ impl Pair<'_> {
                 replay.write_chip(at, value)?;
             }
         }
+        let moving = |rom: &Runner| match &a.moves {
+            Some(name) => Ok(Some(Place::find(map, rom, name)?.number(rom))),
+            None => Ok::<_, String>(None),
+        };
+        let before = moving(&self.rom)?;
         self.play(&a.keys, a.until.as_deref(), a.max.unwrap_or(600))?;
+        if before.is_some() && before == moving(&self.rom)? {
+            self.report.still.push(a.keys.clone());
+        }
         for name in &a.read {
             let p = Place::find(map, &self.rom, name)?;
             self.report.say(&format!(
@@ -1099,6 +1133,8 @@ pub(super) struct Outcome {
     pub(super) text: String,
     verdict: Verdict,
     pub(super) end: End,
+    /// The keys of each step that should have moved something and didn't.
+    pub(super) still: Vec<String>,
     /// The functions it ran, if asked for.
     ran: Option<Ran>,
     /// [`Report::unmatched`].
@@ -1196,6 +1232,7 @@ impl Bench<'_> {
             text: std::mem::take(&mut r.text),
             verdict,
             end,
+            still: std::mem::take(&mut r.still),
             unmatched,
             bytes,
             ran: covers.map(|covers| covers.ran),

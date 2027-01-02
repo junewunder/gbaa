@@ -1,0 +1,133 @@
+# Every weather the game's maps have, and a walk in each. Battles have cases of
+# their own for theirs. Snow, slanting fog and the plain underwater weather are
+# in the code, but no map has them.
+start = "league"
+
+[known_sound]
+differs = 4938
+cause = "The V-count and V-blank interrupts come due together while a map loads, and hw::dispatch runs the game's IntrMain once, for V-count alone: the V-blank handler, with the music's registers, waits for the next sync, as in trade."
+
+# Sun, in Petalburg City.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 0, "gSaveBlock1Ptr->pos.x" = 10, "gSaveBlock1Ptr->pos.y" = 21, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 0"]
+
+[[step]]
+keys = "left:48 wait:16 right:48 wait:16"
+expect = ["gWeatherPtr->currWeather == 2"]
+
+# Clouds over Route 120, from the squares north of (36, 65).
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 35, "gSaveBlock1Ptr->pos.x" = 36, "gSaveBlock1Ptr->pos.y" = 65, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 35"]
+
+[[step]]
+keys = "up:32 wait:240"
+expect = ["gWeatherPtr->currWeather == 1"]
+
+# And its rain, from the bridge's north end.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 35, "gSaveBlock1Ptr->pos.x" = 7, "gSaveBlock1Ptr->pos.y" = 18, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 35"]
+
+[[step]]
+keys = "up:32 wait:240"
+expect = ["gWeatherPtr->currWeather == 3"]
+
+# Route 119's weather changes by the day: this is the day of its thunderstorm.
+[[step]]
+keys = "wait:400"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 34, "gSaveBlock1Ptr->pos.x" = 6, "gSaveBlock1Ptr->pos.y" = 34, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0, "gSaveBlock1Ptr->weatherCycleStage" = 2 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 34"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["gWeatherPtr->currWeather == 5"]
+
+# Fog on Mt. Pyre's summit.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 24, "gSaveBlock1Ptr->location.mapNum" = 22, "gSaveBlock1Ptr->pos.x" = 22, "gSaveBlock1Ptr->pos.y" = 29, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 24", "gSaveBlock1Ptr->location.mapNum == 22"]
+
+[[step]]
+keys = "up:48 wait:16 down:48 wait:16"
+expect = ["gWeatherPtr->currWeather == 6"]
+
+# Ash on Mt. Chimney.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 24, "gSaveBlock1Ptr->location.mapNum" = 12, "gSaveBlock1Ptr->pos.x" = 20, "gSaveBlock1Ptr->pos.y" = 37, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 24", "gSaveBlock1Ptr->location.mapNum == 12"]
+
+[[step]]
+keys = "up:48 wait:16 down:48 wait:16"
+expect = ["gWeatherPtr->currWeather == 7"]
+
+# The desert's sandstorm, on Route 111.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 26, "gSaveBlock1Ptr->pos.x" = 14, "gSaveBlock1Ptr->pos.y" = 95, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 26"]
+
+[[step]]
+keys = "left:32 wait:16 right:32 wait:16"
+expect = ["gWeatherPtr->currWeather == 8"]
+
+# The shade of Petalburg Woods.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 24, "gSaveBlock1Ptr->location.mapNum" = 11, "gSaveBlock1Ptr->pos.x" = 14, "gSaveBlock1Ptr->pos.y" = 7, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 24", "gSaveBlock1Ptr->location.mapNum == 11"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["gWeatherPtr->currWeather == 11"]
+
+# Groudon's drought on Route 114: VAR_ABNORMAL_WEATHER_LOCATION says where.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 29, "gSaveBlock1Ptr->pos.x" = 8, "gSaveBlock1Ptr->pos.y" = 65, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0, "gSaveBlock1Ptr->vars[55]" = 1 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 29"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["gWeatherPtr->currWeather == 12"]
+
+# Kyogre's downpour on Route 105.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 20, "gSaveBlock1Ptr->pos.x" = 9, "gSaveBlock1Ptr->pos.y" = 21, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0, "gSaveBlock1Ptr->vars[55]" = 9 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 20"]
+
+[[step]]
+keys = "left:32 wait:16 right:32 wait:16"
+expect = ["gWeatherPtr->currWeather == 13"]
+
+# Bubbles, under Route 124.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 50, "gSaveBlock1Ptr->pos.x" = 44, "gSaveBlock1Ptr->pos.y" = 37, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 50"]
+
+[[step]]
+keys = "right:48 wait:16 left:48 wait:16"
+expect = ["gWeatherPtr->currWeather == 14"]
+
+# The two in turn, 600 frames each, over Ever Grande City, while
+# FLAG_SYS_WEATHER_CTRL (bit 2 of flags[273]) is set.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 8, "gSaveBlock1Ptr->pos.x" = 18, "gSaveBlock1Ptr->pos.y" = 7, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0, "gSaveBlock1Ptr->flags[273]" = 4 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 8"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["gWeatherPtr->currWeather == 13"]
+
+[[step]]
+keys = "wait:600"
+expect = ["gWeatherPtr->currWeather == 12"]

@@ -1,14 +1,16 @@
-//! Go to every room a game has, or use every item ([`Items`]) and do each thing
-//! of a kind it has ([`Each`]), and compare its lift with the ROM there, as a
+//! Go to every room a game has and compare its lift with the ROM there, as a
 //! case of compare-lift does, each from a start of its own. The rooms come from
 //! the ROM's own table, so that none is left out: a game's file in [`SWEEPS`]
-//! says where the table is, and what a door of the game sets.
+//! says where the table is, and what a door of the game sets. Emerald's file
+//! has its maps ([`Maps`]), every item to use ([`Items`]) and each thing of a
+//! kind to do ([`Each`]) instead.
 use super::{
     Value,
     build::Failed,
     compare::{self, Action, End, How, Route},
     each::Each,
     items::Items,
+    maps::Maps,
 };
 use crate::{
     book::{self, GameEntry},
@@ -27,10 +29,11 @@ enum Plan {
     Rooms(Box<Sweep>),
     Things(Box<Things>),
 }
-/// What a game has, in place of rooms.
+/// What Emerald has, in place of rooms.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Things {
+    maps: Option<Maps>,
     items: Option<Items>,
     /// Once for each kind of thing.
     #[serde(default)]
@@ -104,7 +107,7 @@ impl Room {
     }
 }
 
-struct Rom<'a>(&'a [u8]);
+pub(super) struct Rom<'a>(pub(super) &'a [u8]);
 impl Rom<'_> {
     fn bytes<const N: usize>(&self, at: u32) -> Result<[u8; N], String> {
         at.checked_sub(0x0800_0000)
@@ -112,10 +115,10 @@ impl Rom<'_> {
             .copied()
             .ok_or_else(|| format!("{at:#010x} is not in the ROM"))
     }
-    fn u16(&self, at: u32) -> Result<u16, String> {
+    pub(super) fn u16(&self, at: u32) -> Result<u16, String> {
         self.bytes(at).map(u16::from_le_bytes)
     }
-    fn u32(&self, at: u32) -> Result<u32, String> {
+    pub(super) fn u32(&self, at: u32) -> Result<u32, String> {
         self.bytes(at).map(u32::from_le_bytes)
     }
 }
@@ -173,7 +176,10 @@ impl Plan {
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let text = fs::read_to_string(path).map_err(|e| fail(&e))?;
         let keys: toml::Table = toml::from_str(&text).map_err(|e| fail(&e))?;
-        if keys.contains_key("items") || keys.contains_key("each") {
+        if ["maps", "items", "each"]
+            .iter()
+            .any(|k| keys.contains_key(*k))
+        {
             let things = toml::from_str(&text).map_err(|e| fail(&e))?;
             return Ok(Self::Things(Box::new(things)));
         }
@@ -196,6 +202,9 @@ impl Plan {
             Self::Things(things) => {
                 let map = crate::map_of(entry)?;
                 let mut routes = Vec::new();
+                if let Some(maps) = &things.maps {
+                    routes.extend(maps.routes(&rom, &map)?);
+                }
                 if let Some(items) = &things.items {
                     routes.extend(items.routes(&map, &rom)?);
                 }
@@ -288,6 +297,10 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut counts = BTreeMap::<&str, usize>::new();
     // Those that failed, by what differed or stopped.
     let mut causes = BTreeMap::<String, Vec<String>>::new();
+    // How many steps should move on the ROM, for the sweeps that say so.
+    let walks = routes.iter().filter(|route| route.walks);
+    let tries: BTreeMap<&str, usize> = walks.map(|r| (r.name(), r.moves())).collect();
+    let (mut moved, mut stayed) = (0, Vec::new());
     let look = how.look;
     compare::play_all(&entry, "sweep", &routes, how, |name, outcome| {
         let (word, said, cause) = match outcome.end {
@@ -306,6 +319,25 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
             }
             End::Skipped(why) => ("skipped", why, None),
         };
+        let walks = tries.get(name).copied();
+        let tried = walks.unwrap_or(0);
+        let walk = match outcome.still.len() {
+            _ if tried == 0 || word == "skipped" => String::new(),
+            0 => format!("moved {tried} of {tried} ways"),
+            n => {
+                let still = outcome.still.join(", ");
+                format!("moved {} of {tried} ways, not by {still}", tried - n)
+            }
+        };
+        if walks.is_some() && word != "skipped" {
+            if tried > outcome.still.len() {
+                moved += 1;
+            } else {
+                stayed.push(name.to_string());
+            }
+        }
+        let parts = [said, walk].into_iter().filter(|s| !s.is_empty());
+        let said = parts.collect::<Vec<_>>().join("; ");
         *counts.entry(word).or_default() += 1;
         println!("{}", format!("{name:wide$} {word:9} {said}").trim_end());
         if let Some(cause) = cause {
@@ -320,6 +352,13 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     causes.sort_by_key(|(_, names)| std::cmp::Reverse(names.len()));
     for (cause, names) in causes {
         println!("{} {cause}: {}", names.len(), names.join(" "));
+    }
+    if moved > 0 || !stayed.is_empty() {
+        println!(
+            "moved in {moved} rooms, in {} not: {}",
+            stayed.len(),
+            stayed.join(" ")
+        );
     }
     let count = |word| counts.get(word).copied().unwrap_or(0);
     let line = format!(

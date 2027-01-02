@@ -59,11 +59,13 @@ usage: gbaa-play COMMAND ...
                                different, stopped or skipped (the ROM didn't get
                                there), then the failures by cause.
                                kirby-nightmare (the default) goes to every room,
-                               LEVEL-STAGE-ROOM from 0; emerald uses every item,
-                               field-potion, and plays every battle animation,
-                               move-tackle or general-mon-hit. NAME is one, or
-                               the start of some: 1-2 is a stage, battle all
-                               items used in battle, status a table.
+                               LEVEL-STAGE-ROOM from 0; emerald goes to every
+                               map, GROUP-MAP, and walks a little, uses every
+                               item, field-potion, and plays every battle
+                               animation, move-tackle or general-mon-hit. NAME
+                               is one, or the start of some: 1-2 is a stage, 24
+                               a group of maps, battle all items used in battle,
+                               status a table.
                                --look adds all that compare-lift says of one
                                that fails, and a picture of each step
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
