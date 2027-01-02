@@ -343,6 +343,9 @@ impl Builder<'_> {
         let mut last = None;
         // Where a conditional one does what it does with memory.
         let mut aside = None;
+        // What was made from such a load: the block before, the one apart and
+        // the one after.
+        let mut apart: BTreeMap<V, (usize, usize, usize)> = BTreeMap::new();
         for (i, inst) in gb.block.insts.iter().enumerate() {
             let m = |v: ir::ValueId| map[v.index()];
             let guard = inst.guard.map(m);
@@ -388,8 +391,18 @@ impl Builder<'_> {
                     n: bits as u8,
                     signed: true,
                 },
+                // A choice is made after both: what was only loaded on one of
+                // two ways is joined where they meet.
                 ir::Op::Select { c, a, b } | ir::Op::BSelect { c, a, b } => {
-                    Op::Sel(m(c), m(a), m(b))
+                    match apart.get(&m(a)) {
+                        Some(&(from, way, on)) => {
+                            let v = self.f.add(Op::Phi(vec![(from, m(b)), (way, m(a))]));
+                            self.f.blocks[on].phis.push(v);
+                            map.push(v);
+                            continue;
+                        }
+                        None => Op::Sel(m(c), m(a), m(b)),
+                    }
                 }
                 ir::Op::BitToWord(x) => Op::Copy(m(x)),
                 ir::Op::Bit(x) => Op::Const(x as u32),
@@ -455,10 +468,14 @@ impl Builder<'_> {
                 }
                 ir::Op::YieldFlag(..) | ir::Op::Timing(_) => Op::Undef(Why::Said("marker")),
                 ir::Op::Load { width: w, addr } => {
+                    let from = b;
                     if let (Some(g), None) = (guard, aside) {
                         (aside, b) = self.aside(b, g, at);
                     }
                     let v = self.eff(aside.unwrap_or(b), at, Op::Load(width(w), m(addr)));
+                    if let Some(way) = aside {
+                        apart.insert(v, (from, way, b));
+                    }
                     last = (width(w) != W::B).then_some(v);
                     // The block may not say where it goes: a write to a
                     // register it writes again is dropped.
@@ -511,7 +528,16 @@ impl Builder<'_> {
                     };
                     let target = match e {
                         Exit::Jump(v) | Exit::JumpExchange(v) | Exit::ExceptionReturn(v) => {
-                            Some(m(v))
+                            let v = m(v);
+                            // `mov pc`: the code there is of the same kind.
+                            let same = matches!(e, Exit::Jump(_)) && self.f.tails.contains(&x.at);
+                            Some(match gb.block.thumb {
+                                true if same => {
+                                    let one = self.f.add(Op::Const(1));
+                                    self.f.add(Op::Bin(Bin::Or, v, one))
+                                }
+                                _ => v,
+                            })
                         }
                         _ => None,
                     };
@@ -540,7 +566,9 @@ impl Builder<'_> {
                 }
             };
             let op = last.and_then(|l| turned(&self.f, &op, l)).unwrap_or(op);
+            let of = op.uses().iter().find_map(|a| apart.get(a).copied());
             let v = self.f.add(op);
+            apart.extend(of.map(|of| (v, of)));
             map.push(v);
         }
         Err("a block without an end".into())

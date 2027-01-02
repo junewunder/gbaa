@@ -529,9 +529,11 @@ fn objects(
         if let Some(&s) = sizes.get(&o) {
             end = o + s as i32;
         } else if !whole {
-            // Up to the next word the code uses as a variable of its own.
+            // Up to the next word the code uses as a variable of its own: one
+            // it only reads was set by who has this address.
             let least = o + known.unwrap_or(1) as i32;
-            for a in acc.iter().filter(|a| a.0 >= least && a.0 > o) {
+            let set = |o: i32| acc.iter().any(|a| a.2 && a.0 & !3 == o & !3);
+            for a in acc.iter().filter(|a| a.0 >= least && a.0 > o && set(a.0)) {
                 let part = if known.is_some() || elem == 0 {
                     a.1 != W::W
                 } else {
