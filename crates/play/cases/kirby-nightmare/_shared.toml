@@ -1,0 +1,35 @@
+# The game has no names yet, so cases go by these addresses. What each holds
+# was seen by playing; its type may be wider.
+#   0x020055e0:u16  the room last gone into: 64 a new game's hub; 41, 40 and 56
+#                   stage 1-1's three; 118 its goal game, which stays on the
+#                   way back to the hub; 48 stage 1-2's first
+#   0x020055e8:u8   0 until stage 1-1 is cleared, 1 from door 2's opening on
+#   0x030023cc:u16  how far right in the room he is, in pixels
+#   0x02005588:u16  his health, 8 a block, 48 when full
+#   0x02007d48:u8   the lives the status bar shows, 2 in a new game
+#   0x03002380:u8   3 once he has a Waddle Doo in his mouth, and while he then
+#                   has Beam; 0 with neither. Spitting it out leaves the 3
+#   0x020061d4:u8   the ability's panel in the status bar: 0 none, 3 once it is
+#                   up (seen with Beam alone)
+
+# Fly over stage 1-1's first two rooms, to the start of its third. A flight
+# ends at the right edge, beside the door; B lets the air out.
+[[prefix.third-room]]
+keys = "right:150 up+right:1000"
+until = "0x030023cc:u16 >= 1007"
+
+[[prefix.third-room]]
+keys = "b wait:90 left:16 wait:20 up:6"
+until = "0x020055e0:u16 == 40"
+
+[[prefix.third-room]]
+keys = "wait:150 up+right:1400"
+until = "0x030023cc:u16 >= 1007"
+
+[[prefix.third-room]]
+keys = "b wait:90 left:16 wait:20 up:6"
+until = "0x020055e0:u16 == 56"
+
+[[prefix.third-room]]
+keys = "wait:150"
+expect = ["0x02005588:u16 > 0", "0x02007d48:u8 == 2"]

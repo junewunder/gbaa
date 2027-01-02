@@ -1,7 +1,89 @@
 //! The lookups behind the session tools that the transcripts showed
-//! sessions doing by hand, each in many sessions: grep over a lift, `grep
-//! -n` then `sed -n` ranges to find a Rust item, a program's section of
+//! sessions doing by hand, each in many sessions: grep over a game's print,
+//! `grep -n` then `sed -n` ranges to find a Rust item, a program's section of
 //! lift-check.toml, and a name in a names map.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// Keeps beside `bin` when the build that made it was asked for.
+pub fn asked_for(bin: &Path, at: SystemTime) -> std::io::Result<()> {
+    fs::File::create(bin.with_extension("asked"))?.set_modified(at)
+}
+
+/// Whether the program `bin` is there, and `others` and every source that
+/// cargo lists beside it (`bin.d`: `PROGRAM: SOURCE SOURCE…`) are older than
+/// its build was asked for ([`asked_for`]). Not if PROGRAM is another path:
+/// work trees can share a target folder, and the last build was another's. Its own time won't do: it is the
+/// build's end, and a source may have changed while it ran.
+pub fn unchanged_since_asked(bin: &Path, others: &[PathBuf]) -> bool {
+    let time = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
+    let asked = time(&bin.with_extension("asked")).filter(|_| bin.is_file());
+    let (Some(asked), Ok(list)) = (asked, fs::read_to_string(bin.with_extension("d"))) else {
+        return false;
+    };
+    let Some((program, sources)) = list.trim_end().split_once(": ") else {
+        return false;
+    };
+    if Path::new(&program.replace("\\ ", " ")) != bin {
+        return false;
+    }
+    // A space in a path is written `\\ `.
+    let sources = sources.replace("\\ ", "\0");
+    let sources = sources
+        .split(' ')
+        .map(|s| PathBuf::from(s.replace('\0', " ")));
+    let older = |path: &Path| time(path).is_some_and(|at| at < asked);
+    others.iter().all(|path| older(path)) && sources.into_iter().all(|path| older(&path))
+}
+
+/// The functions of what `gbaa-read print` gives, each with its name: a line
+/// that is an address and nothing else (`// 0x08000160`) starts one. What
+/// comes before the first says what its structs and globals are for.
+pub fn functions(print: &str) -> Vec<(String, String)> {
+    let starts = |line: &str| {
+        line.strip_prefix("// 0x")
+            .is_some_and(|at| at.len() == 8 && at.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let mut all = vec![(String::from("before the functions"), String::new())];
+    for line in print.lines() {
+        if starts(line) {
+            all.push((line[3..].to_owned(), format!("{line}\n")));
+            continue;
+        }
+        let in_one = all.len() > 1;
+        let Some((name, text)) = all.last_mut() else {
+            continue;
+        };
+        if in_one && let Some(head) = line.strip_prefix("pub fn ") {
+            *name = head.split(['(', '<']).next().unwrap_or(head).to_owned();
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    all
+}
+
+/// The address of the first function in what `gbaa-read print` gives.
+pub fn address(print: &str) -> Option<u32> {
+    let all = functions(print);
+    let line = all.get(1)?.1.lines().next()?;
+    u32::from_str_radix(line.strip_prefix("// 0x")?, 16).ok()
+}
+
+/// What the names file `map` has for the function at `at`: its name in C and
+/// its source file. Only that line is read: the file has 300,000.
+pub fn in_c(map: &str, at: u32) -> Option<(String, String)> {
+    let head = [at | 1, at].map(|at| format!("{at:#010x} = "));
+    let rows = map.split_once("[functions]\n")?.1;
+    let row = (rows.lines().take_while(|line| !line.starts_with('[')))
+        .find(|line| head.iter().any(|head| line.starts_with(head)))?;
+    let row: toml::Table = row.parse().ok()?;
+    let row = row.values().next()?;
+    let text = |key| row.get(key)?.as_str().map(str::to_owned);
+    Some((text("name")?, text("src")?))
+}
 
 /// Lines of `sources` that contain `pattern`, as `file:line: text`, at most
 /// `max` of them, then how many more there were.
@@ -337,6 +419,76 @@ mod tests {
 
     fn one(text: &str) -> Vec<(String, String)> {
         vec![(String::from("a.rs"), text.to_owned())]
+    }
+
+    #[test]
+    fn a_program_is_built_again_when_a_source_is_newer_or_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let [bin, source, manifest] = ["tool", "a b.rs", "Cargo.toml"].map(|f| dir.path().join(f));
+        let listed = source.to_str().unwrap().replace(' ', "\\ ");
+        let list = format!("{}: {listed}\n", bin.display());
+        fs::write(dir.path().join("tool.d"), list).unwrap();
+        let write = |path: &Path, second: u64| {
+            let file = fs::File::create(path).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(second);
+            file.set_modified(at).unwrap();
+        };
+        let fresh = || unchanged_since_asked(&bin, std::slice::from_ref(&manifest));
+        write(&source, 1);
+        write(&manifest, 1);
+        assert!(!fresh(), "no program");
+        write(&bin, 9);
+        assert!(!fresh(), "nobody asked");
+        let second = std::time::Duration::from_secs(2);
+        asked_for(&bin, std::time::UNIX_EPOCH + second).unwrap();
+        assert!(fresh());
+        write(&source, 3);
+        assert!(!fresh(), "a source changed while it was built");
+        write(&source, 1);
+        write(&manifest, 3);
+        assert!(!fresh(), "a newer manifest");
+        write(&manifest, 1);
+        let list = dir.path().join("tool.d");
+        let ours = fs::read_to_string(&list).unwrap();
+        fs::write(&list, format!("/other/tree/tool: {listed}\n")).unwrap();
+        assert!(!fresh(), "another tree's build");
+        fs::write(&list, ours).unwrap();
+        assert!(fresh());
+        fs::remove_file(&source).unwrap();
+        assert!(!fresh(), "a source that is gone");
+    }
+
+    #[test]
+    fn a_line_of_a_print_is_found_by_its_function() {
+        let print = "// gCount: how many\n\n\
+            // 0x08000160\n// agrees: 16 runs\npub fn Count(g: &mut Game) {\n    g[gCount] += 1; // 0x08000164-r2\n}\n\n\
+            // 0x0800018c\n// Wait: not converted: BIOS wait 0x5\n\n";
+        let all = functions(print);
+        let names: Vec<&str> = all.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["before the functions", "Count", "0x0800018c"]);
+        assert_eq!(
+            grep(&all, "gCount", 9),
+            "before the functions:1: // gCount: how many\nCount:4:     g[gCount] += 1; // 0x08000164-r2"
+        );
+        assert_eq!(
+            grep(&all, "not converted", 9),
+            "0x0800018c:2: // Wait: not converted: BIOS wait 0x5"
+        );
+    }
+
+    #[test]
+    fn two_functions_of_one_name_have_each_their_own_c() {
+        let map = "[map]\n0x08000161 = { name = \"No\", src = \"no.c\" }\n[functions]\n\
+            0x08000161 = { name = \"Go\", size = 4, src = \"src/a.c\" }\n\
+            0x08000201 = { name = \"Go\", size = 4, src = \"src/b.c\" }\n\
+            0x08000300 = { name = \"Arm\" }\n[data]\n0x08000401 = { name = \"D\", src = \"d.c\" }\n";
+        let print = "// uses\n\n// 0x08000200\n// agrees\npub fn Go_08000200() {\n}\n";
+        assert_eq!(address(print), Some(0x0800_0200));
+        let of = |at| in_c(map, at);
+        assert_eq!(of(0x0800_0200), Some(("Go".into(), "src/b.c".into())));
+        assert_eq!(of(0x0800_0160), Some(("Go".into(), "src/a.c".into())));
+        assert_eq!(of(0x0800_0300), None);
+        assert_eq!(of(0x0800_0400), None);
     }
 
     #[test]

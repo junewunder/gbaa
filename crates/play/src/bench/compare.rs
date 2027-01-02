@@ -1,6 +1,6 @@
 //! Compare every frame of the stock lift, its picture and its sound, with
 //! route-check's native-timing interpreter. Drive both from the ROM even after a difference or stop.
-//! Each case is a file of its own under [`CASES`]; one that is known to
+//! Each case is a file of its own in the game's folder under [`CASES`]; one that is known to
 //! fail says where ([`Known`]), and is an error once that changes.
 use super::{
     Value,
@@ -18,7 +18,10 @@ use crate::{
 };
 use codegen::names::SourceMap;
 use native_record::stop::{Stop, Why};
-use runtime::platform::{Frame, HEIGHT, WIDTH};
+use runtime::{
+    platform::{Frame, HEIGHT, WIDTH},
+    save::Kind,
+};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -32,15 +35,16 @@ use std::{
 };
 
 const OUT: &str = "out/compare-lift";
-const CASES: &str = "crates/play/cases/emerald";
-/// The steps cases share. No case can take this name: it has a `_`.
+/// A folder of cases for each game, by its name in games.toml.
+const CASES: &str = "crates/play/cases";
+/// The steps cases share, if they do. No case can take this name: it has a `_`.
 const SHARED: &str = "_shared.toml";
 
 struct Suite {
     prefix: HashMap<String, Vec<Action>>,
     case: Vec<Route>,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Shared {
     prefix: HashMap<String, Vec<Action>>,
@@ -95,7 +99,11 @@ impl Suite {
             let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
         }
-        let Shared { prefix } = read(&dir.join(SHARED))?;
+        let shared = dir.join(SHARED);
+        let Shared { prefix } = match shared.is_file() {
+            true => read(&shared)?,
+            false => Shared::default(),
+        };
         let mut case = Vec::new();
         for file in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
             let path = file.map_err(|e| e.to_string())?.path();
@@ -109,7 +117,12 @@ impl Suite {
             if !route.name.chars().all(fits) {
                 return Err(fail("a case's name is letters, digits and -".into()));
             }
-            entry.start(&route.start).map_err(fail)?;
+            if entry.start(&route.start).map_err(fail)?.state.is_some() {
+                return Err(fail(format!(
+                    "a lift can't start from a state, as {} does",
+                    route.start
+                )));
+            }
             if let Some(name) = route.before.iter().find(|n| !prefix.contains_key(*n)) {
                 return Err(fail(format!("no prefix {name} in {SHARED}")));
             }
@@ -488,9 +501,11 @@ impl Report {
 
 // SourceMap deliberately skips [missed], where omitted entries are named,
 // and which functions are only an asm label.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Extra {
+    #[serde(default)]
     missed: HashMap<String, Missed>,
+    #[serde(default)]
     functions: HashMap<String, Function>,
 }
 #[derive(Deserialize)]
@@ -509,9 +524,12 @@ struct Names {
 }
 impl Names {
     fn load(entry: &GameEntry) -> Result<Self, String> {
-        let text =
-            fs::read_to_string(entry.names().ok_or("no names")?).map_err(|e| e.to_string())?;
-        let extra: Extra = toml::from_str(&text).map_err(|e| e.to_string())?;
+        // A game may have no names: a case then goes by addresses.
+        let extra = match entry.names() {
+            Some(names) => toml::from_slice(&book::read(&names)?)
+                .map_err(|e| format!("{}: {e}", names.display()))?,
+            None => Extra::default(),
+        };
         let key = |addr: &str| u32::from_str_radix(addr.trim_start_matches("0x"), 16).ok();
         let missed = extra
             .missed
@@ -858,12 +876,16 @@ impl Bench<'_> {
         let id = &route.name;
         let mut report = Report::default();
         report.say(id);
-        let dir = Path::new(OUT).join(id);
+        let dir = Path::new(OUT).join(&self.entry.name).join(id);
         prepare(&dir).map_err(|e| e.to_string())?;
         let start = self.entry.start(&route.start)?;
-        let save = book::read(&book::data(
-            start.save.as_deref().ok_or("expected a cartridge save")?,
-        ))?;
+        let save = cartridge_save(
+            match &start.save {
+                Some(save) => Some(book::read(&book::data(save))?),
+                None => None,
+            },
+            Kind::detect(self.rom),
+        )?;
         let boot = || {
             let pad = game::Pad {
                 sound: Some(Sound::default()),
@@ -950,6 +972,21 @@ impl Bench<'_> {
     }
 }
 
+/// What both sides' save chip, a `kind`, holds at the start: the file's
+/// bytes, or a new cartridge's.
+fn cartridge_save(file: Option<Vec<u8>>, kind: Kind) -> Result<Vec<u8>, String> {
+    let size = kind.file_size();
+    match file {
+        // The host reads just as many.
+        Some(save) if save.len() != size => Err(format!(
+            "expected a save of {size} bytes, got {}",
+            save.len()
+        )),
+        Some(save) => Ok(save),
+        None => Ok(vec![0xff; size]),
+    }
+}
+
 /// The first frame a case checks nothing in any more: what runs after either
 /// build went `wrong` is checked by neither.
 fn unmatched(today: usize, wrong: Option<&(usize, String)>) -> usize {
@@ -959,6 +996,7 @@ fn unmatched(today: usize, wrong: Option<&(usize, String)>) -> usize {
 /// The score's line, and whether every case did what its file says.
 pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut args = args.iter();
+    let mut game = "emerald";
     let mut bin = None;
     let mut base = None;
     let mut new = None;
@@ -970,6 +1008,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut only = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--game" => game = args.next().ok_or("--game needs a game")?,
             "--look" => look = true,
             "--score" => quiet = true,
             "--coverage" => coverage = Some(Coverage::default()),
@@ -991,8 +1030,9 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
             _ => only.push(arg),
         }
     }
-    let entry = GameEntry::named("emerald")?;
-    let suite = Suite::load(Path::new(CASES), &entry)?;
+    let entry = GameEntry::named(game)?;
+    let folder = Path::new(CASES).join(game);
+    let suite = Suite::load(&folder, &entry)?;
     for id in &only {
         if !suite.case.iter().any(|c| c.name == **id) {
             return Err(format!("unknown case {id}").into());
@@ -1020,9 +1060,10 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let bin = match (bin, base) {
         (Some(_), Some(_)) => return Err("choose either --base or --bin".into()),
         (Some(path), None) => path,
-        (None, base) => build::stock(base.unwrap_or(Path::new("out/lift-emerald")), &entry)?,
+        (None, Some(base)) => build::stock(base, &entry)?,
+        (None, None) => build::stock(&Path::new("out").join(format!("lift-{game}")), &entry)?,
     };
-    let known = replay::Known::load()?;
+    let known = replay::Known::load(game)?;
     let both = |new| Ok::<_, Failed>((build::replay(new, &entry)?, Stacks::of(&entry.name)?));
     let replay = new.map(both).transpose()?;
     let rom = Box::leak(book::read(&entry.rom())?.into_boxed_slice());
@@ -1032,7 +1073,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let spins = Box::leak(spins.into_boxed_slice());
     let cases: Vec<&Route> = suite.case.iter().filter(chosen).collect();
     if cases.is_empty() {
-        return Err(format!("no cases in {CASES}").into());
+        return Err(format!("no cases in {}", folder.display()).into());
     }
     // After the build, whose memory is free again.
     let jobs = match jobs {
@@ -1375,12 +1416,28 @@ keys = "a"
     fn every_case_file_reads() {
         // Relative to the package, where cargo runs tests: lanes share built
         // binaries, and a path compiled in names the lane that built this.
-        let dir = Path::new("cases/emerald");
-        let suite = Suite::load(dir, &GameEntry::named("emerald").unwrap()).unwrap();
-        assert!(!suite.case.is_empty());
-        let steps = suite.case.iter().flat_map(|c| &c.step);
-        for step in steps.chain(suite.prefix.values().flatten()) {
-            keys::parse(&step.keys).unwrap();
+        let games: Vec<_> = fs::read_dir("cases")
+            .unwrap()
+            .map(|dir| dir.unwrap().path())
+            .collect();
+        assert!(games.iter().any(|dir| dir.ends_with("emerald")));
+        for dir in games {
+            let game = dir.file_name().unwrap().to_str().unwrap();
+            let suite = Suite::load(&dir, &GameEntry::named(game).unwrap()).unwrap();
+            assert!(!suite.case.is_empty(), "{game}");
+            let steps = suite.case.iter().flat_map(|c| &c.step);
+            for step in steps.chain(suite.prefix.values().flatten()) {
+                keys::parse(&step.keys).unwrap();
+            }
         }
+    }
+
+    #[test]
+    fn a_start_with_no_save_has_an_erased_chip() {
+        let sram = |file| cartridge_save(file, Kind::Sram);
+        assert_eq!(sram(None), Ok(vec![0xff; 0x8000]));
+        assert_eq!(sram(Some(vec![3; 0x8000])), Ok(vec![3; 0x8000]));
+        // The host would take what is left over for its first keys.
+        assert!(sram(Some(vec![3; 0x2_0000])).is_err());
     }
 }

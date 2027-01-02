@@ -410,15 +410,6 @@ pub fn data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".local/share/gbaa"))
 }
 
-/// One function from a lift's `src/*.rs`, from its `pub fn NAME(` line to
-/// the `}` that closes it at column 0.
-pub fn lifted_function(sources: &[(String, String)], name: &str) -> Option<String> {
-    let head = format!("pub fn {name}(");
-    sources
-        .iter()
-        .find_map(|(file, text)| block_from(text, |line| line.starts_with(&head), file))
-}
-
 /// One function's definition from C sources: a line at column 0 that names
 /// it before its `(` and is not a declaration, to the `}` at column 0.
 pub fn c_function(sources: &[(String, String)], name: &str) -> Option<String> {
@@ -648,21 +639,6 @@ mod tests {
             }))
             .is_err()
         );
-    }
-
-    #[test]
-    fn a_function_comes_out_of_a_lift_whole() {
-        let lift = vec![(
-            String::from("out/lift-emerald/src/a.rs"),
-            String::from(
-                "pub fn Other(g: &mut G) {\n}\npub fn AnimateSprites(g: &mut G) {\n    let a = 1;\n    if a {\n    }\n}\npub fn Next() {\n}\n",
-            ),
-        )];
-        assert_eq!(
-            lifted_function(&lift, "AnimateSprites").unwrap(),
-            "out/lift-emerald/src/a.rs:3\npub fn AnimateSprites(g: &mut G) {\n    let a = 1;\n    if a {\n    }\n}\n"
-        );
-        assert!(lifted_function(&lift, "Animate").is_none());
     }
 
     #[test]
