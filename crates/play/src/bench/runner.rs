@@ -118,11 +118,16 @@ impl Runner {
     }
 
     /// An error if `path`, a program built before, has a host that compare
-    /// mode can't talk to. One that ends at once is left to the cases, which
-    /// say why.
+    /// mode can't talk to. One that ends at once, before or after it has read
+    /// the save, is left to the cases, which say why.
     pub fn check(path: &Path, save: &[u8]) -> Result<(), String> {
+        if !path.is_file() {
+            return Err(format!("no program {}", path.display()));
+        }
         let log = std::fs::File::create("/dev/null").map_err(|e| e.to_string())?;
-        let mut l = Self::spawn(path, save, Some(log), false)?;
+        let Ok(mut l) = Self::spawn(path, save, Some(log), false) else {
+            return Ok(());
+        };
         let first = l.first();
         // It may be sending a frame that nobody will read.
         let _ = l.child.kill();
@@ -380,6 +385,8 @@ mod tests {
             );
             assert!(why.contains("--base"), "{why}");
         }
+        let why = Runner::check(Path::new("no/such/program"), &[]).unwrap_err();
+        assert!(why.contains("no/such/program"), "{why}");
         let said = std::str::from_utf8(GREETING).unwrap();
         assert!(include_str!("host.rs").contains(said));
     }
