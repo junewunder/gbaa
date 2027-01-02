@@ -58,9 +58,7 @@ fn wait(f: &Fun, e: V) -> Option<(Wait, u32)> {
 /// It is a search for such loops, no proof that there is none. What is in
 /// memory a function that the loop calls may change, for all that is known
 /// here: such a loop isn't told of. A store through a pointer that has
-/// nothing to do with what is looked at is taken not to change that. The
-/// remedy is the game's list, which every build reads, and not a wait in
-/// this print alone.
+/// nothing to do with what is looked at is taken not to change that.
 pub fn endless(f: &Fun) -> Vec<u32> {
     let mut found = vec![];
     // Blocks to look in, and the loop whose waits were taken out of them.

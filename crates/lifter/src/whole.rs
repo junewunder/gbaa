@@ -177,7 +177,7 @@ pub fn whole(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
         format!(
             "[package]\nname = \"game\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
              [dependencies]\nguest = {{ path = {:?} }}\n\n\
-             [features]\nfill = [\"guest/fill\"]\n\n[workspace]\n\n\
+             [workspace]\n\n\
              # Arithmetic wraps, and an address may be at any byte.\n\
              [profile.dev]\noverflow-checks = false\ndebug-assertions = false\n",
             guest.to_string()

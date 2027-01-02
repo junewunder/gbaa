@@ -362,94 +362,10 @@ pub struct Table {
 /// entries are functions, up to the next thing that anybody mentions. `None`
 /// if that can't be told.
 pub fn table(g: &Game, f: &Fun, p: V) -> Option<Table> {
-    let Spread {
-        start,
-        by: None,
-        step,
-    } = spread(f, p)?
-    else {
-        return None;
-    };
-    // Of one whose code goes where nobody sees there is no telling.
-    let takes = |k: &u32| {
-        g.sums.get(*k).filter(|s| !s.stopped)?;
-        let params = g.code.get(k)?.params.iter().enumerate();
-        Some(params.filter(|(n, p)| p.at == At::arg(*n)).count())
-    };
-    let odd = |&k: &u32| {
-        let mut params = g.sigs.get(&k)?.params.iter().enumerate();
-        Some((k, params.find(|(n, p)| p.at != At::arg(*n))?.1.at))
-    };
-    let (own, past) = entries(g, start, step)?;
-    let all: Option<Vec<usize>> = own.iter().map(takes).collect();
-    let odd = own.iter().find_map(odd);
-    let own = all?.into_iter().max()?;
-    let near = past.iter().map_while(takes).max().unwrap_or(0);
-    Some(Table {
-        takes: own,
-        near: near.max(own),
-        odd,
-    })
-}
-
-/// Every function that `p`, which is called, may be, where it is loaded by an
-/// index from a table in the cartridge: one it names, or one that each of its
-/// callers does. What comes right after such a table counts too. `None` if an
-/// entry is no function, or that can't be told.
-pub fn targets(g: &Game, f: &Fun, p: V) -> Option<BTreeSet<u32>> {
-    let mut out = BTreeSet::new();
-    for (start, step) in tables(g, f, p)? {
-        let (own, past) = entries(g, start, step)?;
-        let known = |k: &u32| g.blocks.contains_key(k);
-        // No entry of a table is no call either.
-        if !own.iter().all(|k| *k == 0 || known(k)) {
-            return None;
-        }
-        out.extend(own.into_iter().filter(|k| *k != 0));
-        out.extend(past.into_iter().take_while(known));
-    }
-    Some(out)
-}
-
-/// The tables in the cartridge that functions are called from, by an index
-/// of each, and their entries that are no function's address: where they
-/// are. One without any function in it is not a table of them.
-pub fn holes(g: &Game) -> BTreeMap<u32, Vec<u32>> {
-    let of = |f: &Fun| {
-        let called = |o: &Op| match o {
-            Op::Call(To::Ptr(p), _) => tables(g, f, *p),
-            _ => None,
-        };
-        f.ops.iter().filter_map(called).flatten().collect()
-    };
-    let all: Vec<Vec<(u32, u32)>> = (g.values.par_iter())
-        .filter_map(|(_, f)| Some(of(f.as_ref().ok()?)))
-        .collect();
-    let all: BTreeSet<(u32, u32)> = all.into_iter().flatten().collect();
-    let none = |&(start, step): &(u32, u32)| {
-        let own = entries(g, start, step)?.0;
-        let known = |k: u32| g.blocks.contains_key(&k);
-        let at = (start..).step_by(step as usize).zip(&own);
-        let none = at.filter(|x| *x.1 != 0 && !known(*x.1)).map(|x| x.0);
-        let none: Vec<u32> = none.collect();
-        (!none.is_empty() && own.iter().any(|&k| known(k))).then_some((start, none))
-    };
-    all.iter().filter_map(none).collect()
-}
-
-/// A word loaded from `start` and, if said so, what an argument is, and some
-/// number of steps.
-struct Spread {
-    start: u32,
-    by: Option<usize>,
-    step: u32,
-}
-
-fn spread(f: &Fun, p: V) -> Option<Spread> {
     let Op::Load(W::W, at) = f.ops[p] else {
         return None;
     };
-    let (mut start, mut by, mut step) = (0u32, None, 0u32);
+    let (mut start, mut step) = (0u32, 0u32);
     let mut work = vec![(at, 1u32, 0)];
     while let Some((v, k, deep)) = work.pop() {
         let times = |x: V, c: u32| (x, k.wrapping_mul(c), deep + 1);
@@ -461,61 +377,37 @@ fn spread(f: &Fun, p: V) -> Option<Spread> {
             Op::Bin(Bin::Shl, a, c) if let Some(c) = f.konst(c).filter(|c| *c < 32) => {
                 work.push(times(a, 1 << c))
             }
-            Op::Param(n) if k == 1 && by.is_none() => by = Some(n),
             _ => step = gcd(step, k),
         }
     }
+    let fits = matches!(start >> 24, 8 | 9) && start.is_multiple_of(4);
     // By no index it is one pointer, and no table.
-    let fits = step.is_multiple_of(4) && (4..0x1000).contains(&step);
-    fits.then_some(Spread { start, by, step })
-}
-
-/// Where the tables start that `p` is loaded from, and the step of each.
-fn tables(g: &Game, f: &Fun, p: V) -> Option<Vec<(u32, u32)>> {
-    let Spread { start, by, step } = spread(f, p)?;
-    let Some(n) = by else {
-        return Some(vec![(start, step)]);
+    if !fits || !step.is_multiple_of(4) || !(4..0x1000).contains(&step) {
+        return None;
+    }
+    // Of one whose code goes where nobody sees there is no telling.
+    let takes = |a: u32| {
+        let at = (a - 0x0800_0000) as usize;
+        let k = u32::from_le_bytes(*g.rom.get(at..)?.first_chunk()?);
+        g.sums.get(k).filter(|s| !s.stopped)?;
+        let params = g.code.get(&k)?.params.iter().enumerate();
+        Some((k, params.filter(|(n, p)| p.at == At::arg(*n)).count()))
     };
-    if g.held.contains(&f.key) || !g.called.contains(&f.key) {
-        return None;
-    }
-    // Who isn't converted may call it with anything.
-    let mut out = BTreeSet::new();
-    for (k, h) in &g.values {
-        let Ok(h) = h else {
-            if goes(g, &g.blocks[k]).contains(&f.key) {
-                return None;
-            }
-            continue;
-        };
-        for o in &h.ops {
-            if let Op::Call(To::Fn(t), args) = o
-                && *t == f.key
-            {
-                out.insert(start.wrapping_add(h.konst(*args.get(n)?)?));
-            }
-        }
-    }
-    Some(out.into_iter().map(|at| (at, step)).collect())
-}
-
-/// The words of the table at `start`, up to the next thing that anybody
-/// mentions, and those right after it, to the first that is in no code.
-fn entries(g: &Game, start: u32, step: u32) -> Option<(Vec<u32>, Vec<u32>)> {
-    if !matches!(start >> 24, 8 | 9) || !start.is_multiple_of(4) {
-        return None;
-    }
     let end = *g.mentioned().range(start + 1..).next()?;
-    let own: Option<Vec<u32>> = (start..end)
-        .step_by(step as usize)
-        .map(|a| g.word(a))
-        .collect();
-    let next = start + (end - start).next_multiple_of(step);
-    let past = (next..).step_by(step as usize).map_while(|a| g.word(a));
-    Some((
-        own?,
-        past.take_while(|k| g.blocks.contains_key(k)).collect(),
-    ))
+    let all: Option<Vec<(u32, usize)>> = (start..end).step_by(step as usize).map(takes).collect();
+    let all = all?;
+    let own = all.iter().map(|x| x.1).max()?;
+    let odd = all.iter().find_map(|&(k, _)| {
+        let mut params = g.sigs.get(&k)?.params.iter().enumerate();
+        Some((k, params.find(|(n, p)| p.at != At::arg(*n))?.1.at))
+    });
+    let next = (start + (end - start).next_multiple_of(step)..).step_by(step as usize);
+    let near = next.map_while(takes).map(|x| x.1).max().unwrap_or(0);
+    Some(Table {
+        takes: own,
+        near: near.max(own),
+        odd,
+    })
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
