@@ -748,8 +748,9 @@ pub mod ram_t {
             self.0.len()
         )
         .unwrap();
+        let plant = plant.and_then(ram_at);
         for g in self.0.values() {
-            let slip = match plant == Some(guest(g.lo)) {
+            let slip = match plant == Some(g.lo) {
                 true => " + 4",
                 false => "",
             };
@@ -1097,6 +1098,9 @@ mod tests {
             planted.replace(") + 4)", "))"),
             g.ram_struct(Layout::Packed, None)
         );
+        // A mirror of its address names the same global.
+        assert!(g.starts_at(0x0204_000c));
+        assert_eq!(planted, g.ram_struct(Layout::Packed, Some(0x0204_000c)));
     }
     fn pen_types() -> Arc<Types> {
         let sha = "0000000000000000000000000000000000000000";
