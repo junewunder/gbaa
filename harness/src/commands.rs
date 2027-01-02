@@ -1,8 +1,8 @@
 //! gbaa's own commands, which the factory's checks and jobs run and june
 //! can run by hand: `gbaa check`, `gbaa lift`, `gbaa native-route`,
-//! `gbaa compare-lift`, `gbaa replay`, `gbaa pret-gate`, `gbaa pret-score`
-//! and `gbaa pret-score-ci`. Each but `compare-lift` and
-//! `replay`, which have no recipe, does what the justfile recipe of the same name does,
+//! `gbaa compare-lift`, `gbaa pret-gate`, `gbaa pret-score`
+//! and `gbaa pret-score-ci`. Each but `compare-lift`,
+//! which has no recipe, does what the justfile recipe of the same name does,
 //! without just. They keep what the recipes guaranteed: every compile takes the machine's build lock (`scripts/build-lock`, at
 //! CARGO_BUILD_JOBS=6), and a heavy tool runs under a memory cap of its own
 //! (the justfile's `{{cap}}`: a `systemd-run --scope` with MemoryMax and no
@@ -479,38 +479,6 @@ pub fn compare_lift(repo: &Repo, args: &[OsString]) -> Done {
     let out = player(repo)?.1;
     // It builds the lift with a host of its own, in a scope of its own.
     compare(repo, "4G", &[os("--base"), out.into()], args)
-}
-
-/// `gbaa replay [ARGS]`: the same cases on that lift, on the old lifter's
-/// (out/lift-today) and on the ROM, with all of RAM compared (`gbaa-play
-/// compare-lift --replay`, which takes ARGS). A byte that differs from the
-/// old one's has to be the ROM's, or one that the ROM leaves unset, which
-/// two more runs show. 75 as `compare-lift`.
-/// Goes when the old lifter does (#185).
-pub fn replay(repo: &Repo, args: &[OsString]) -> Done {
-    let (rom, out) = player(repo)?;
-    run(&mut repo.cargo(&[
-        "build",
-        "-q",
-        "--release",
-        "-p",
-        "codegen",
-        "--bin",
-        "gbaa-lift",
-    ]))?;
-    let name = crate::Game::Emerald.name();
-    let today = "out/lift-today";
-    let mut lift = repo.capped("16G", repo.bin("gbaa-lift"));
-    lift.arg(rom).args([today, "--name", name]);
-    for kind in ["holes", "helpers", "protos"] {
-        let file = format!("mods/{name}/{kind}.toml");
-        if repo.root.join(&file).is_file() {
-            lift.args([format!("--{kind}"), file]);
-        }
-    }
-    run(&mut lift)?;
-    let builds = [os("--base"), os(today), os("--replay"), out.into()];
-    compare(repo, "16G", &builds, args)
 }
 
 /// gbaa-play built and Emerald lifted: its ROM, and where the lift is.

@@ -5,9 +5,8 @@
 use super::{
     Value,
     build::{self, Failed},
-    coverage::{self, Coverage, Named, Ran},
+    coverage::{Coverage, Named, Ran},
     edit,
-    replay::{self, Bins, Replay, Stacks},
     runner::{self, Runner},
 };
 use crate::{
@@ -410,6 +409,23 @@ struct Peak {
 }
 
 impl Report {
+    /// While the lift's pictures were the ROM's.
+    fn counted(&self) -> Counted {
+        let differs = self
+            .picture
+            .first
+            .map(|n| (n, "its picture differs".into()));
+        let stop = self.stop.as_ref().map(|stop| {
+            let function = stop.function.as_deref().unwrap_or("no known function");
+            (stop.frame, format!("it stopped in {function}"))
+        });
+        let stop = differs.or(stop);
+        Counted {
+            frames: stop.as_ref().map_or(self.frame, |(n, _)| n - 1),
+            stop,
+        }
+    }
+
     fn say(&mut self, line: &str) {
         self.text.push_str(line);
         self.text.push('\n');
@@ -607,21 +623,42 @@ struct Pair<'a> {
     dir: PathBuf,
     rom: Runner,
     lift: Option<Runner>,
-    /// The new lifter's builds beside the lift, if asked for.
-    replay: Option<Replay>,
     report: Report,
-    /// The functions the ROM ran, if coverage was asked for.
-    ran: Option<(&'a Named<'a>, Ran)>,
+    /// What plays the ROM's frames, if they are watched.
+    eyes: Option<&'a mut dyn Eyes>,
+}
+
+/// Plays a frame of the ROM and watches it.
+pub trait Eyes {
+    fn frame(&mut self, game: &mut game::Game);
+    /// How often each function started in that frame on the lift, by its
+    /// place among the keys: after [`Eyes::frame`], while a build that
+    /// counts shows what the ROM does.
+    fn counts(&mut self, _: &[(u32, u32)]) {}
+}
+
+/// The functions the ROM runs, for coverage.
+struct Covers<'a> {
+    named: &'a Named<'a>,
+    ran: Ran,
+    frame: usize,
+}
+
+impl Eyes for Covers<'_> {
+    fn frame(&mut self, game: &mut game::Game) {
+        self.frame += 1;
+        self.ran.frame(game, self.named, self.frame);
+    }
 }
 
 impl Pair<'_> {
     /// The ROM's next frame.
     fn rom_frame(&mut self, keys: u16) -> Result<(), String> {
-        let (Some((named, ran)), Runner::C(g)) = (&mut self.ran, &mut self.rom) else {
+        let (Some(eyes), Runner::C(g)) = (&mut self.eyes, &mut self.rom) else {
             return self.rom.play(&[keys]);
         };
         g.platform.keys = keys;
-        ran.frame(g, named, self.report.frame);
+        eyes.frame(g);
         g.fault.as_ref().map_or(Ok(()), |f| Err(f.to_string()))
     }
     fn frame(&mut self, keys: Option<u16>) -> Result<(), String> {
@@ -641,9 +678,6 @@ impl Pair<'_> {
                 self.lift = None;
                 let stop = self.names.stop(&self.dir.join("native.log"), &e);
                 self.report.stopped(n, stop);
-                if let Some(replay) = &mut self.replay {
-                    replay.stop(n);
-                }
             }
         } else {
             self.rom_frame(0)?;
@@ -655,8 +689,10 @@ impl Pair<'_> {
             self.report
                 .compare(&self.dir, lift.picture(), self.rom.picture())?;
             self.report.compare_sound(&sound, &rom_sound);
-            if let Some(replay) = &mut self.replay {
-                replay.frame(n, keys, [(lift, &sound), (&self.rom, &rom_sound)]);
+            if self.report.picture.first.is_none()
+                && let (Some(eyes), Some(counts)) = (&mut self.eyes, lift.counts())
+            {
+                eyes.counts(counts);
             }
         }
         Ok(())
@@ -687,9 +723,6 @@ impl Pair<'_> {
         edit(&mut self.rom, map, &a.set)?;
         if let Some(lift) = &mut self.lift {
             edit(lift, map, &a.set)?;
-        }
-        if let Some(replay) = &mut self.replay {
-            replay.edit(map, &a.set)?;
         }
         self.play(&a.keys, a.until.as_deref(), a.max.unwrap_or(600))?;
         for name in &a.read {
@@ -775,23 +808,20 @@ fn prepare(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// MB one case may take: its hosts' caps, and room for its interpreter, or
-/// for both with a replay.
-const fn case_mb(hosts: u64) -> u64 {
-    hosts * runner::COMPARE_MB + if hosts > 1 { 256 } else { 128 }
-}
+/// MB one case may take: its host's cap, and room for its interpreter.
+const CASE_MB: u64 = runner::COMPARE_MB + 128;
 /// MB left to the rest of the machine.
 const KEPT_MB: u64 = 3 * 1024;
 
 /// How many cases to run at once: one a core, if all of them fit in the
 /// memory available even with every host at its cap. An error if not even
 /// one does.
-fn default_jobs(available_mb: u64, cores: usize, hosts: u64) -> Result<usize, Failed> {
-    let fit = available_mb.saturating_sub(KEPT_MB) / case_mb(hosts);
+fn default_jobs(available_mb: u64, cores: usize) -> Result<usize, Failed> {
+    let fit = available_mb.saturating_sub(KEPT_MB) / CASE_MB;
     if fit == 0 {
         return Err(Failed::could_not_run(format!(
             "only {available_mb} MB available, need {} MB to run a case; try again later",
-            KEPT_MB + case_mb(hosts)
+            KEPT_MB + CASE_MB
         )));
     }
     Ok(usize::try_from(fit).unwrap_or(cores).min(cores))
@@ -850,11 +880,48 @@ struct Bench<'a> {
     suite: &'a Suite,
     names: Names,
     bin: PathBuf,
-    /// The new lifter's, to replay beside it.
-    replay: Option<(Bins, Stacks)>,
+    cartridge: Cartridge,
+    look: bool,
+}
+
+/// The ROM's side of every case.
+struct Cartridge {
     rom: &'static [u8],
     spins: &'static [u32],
-    look: bool,
+}
+
+impl Cartridge {
+    fn read(entry: &GameEntry) -> Result<Self, String> {
+        let rom = Box::leak(book::read(&entry.rom())?.into_boxed_slice());
+        let mut spins = Vec::new();
+        runtime::spins::listed(&runtime::sha1::sha1(rom), |e| spins.push(e));
+        spins.sort_unstable();
+        Ok(Self {
+            rom,
+            spins: Box::leak(spins.into_boxed_slice()),
+        })
+    }
+
+    /// What the save chip holds at a start.
+    fn save(&self, start: &book::Start) -> Result<Vec<u8>, String> {
+        let file = start
+            .save
+            .as_ref()
+            .map(|save| book::read(&book::data(save)));
+        cartridge_save(file.transpose()?, Kind::detect(self.rom))
+    }
+
+    fn boot(&self, save: &[u8]) -> Box<game::Game> {
+        let pad = game::Pad {
+            sound: Some(Sound::default()),
+            ..game::Pad::default()
+        };
+        let mut g = Box::new(game::Game::new(self.rom, pad));
+        g.set_timing(runtime::Timing::Native);
+        g.spin_list = self.spins;
+        game::insert_save(&mut g, save);
+        g
+    }
 }
 
 /// How one case went.
@@ -866,8 +933,6 @@ struct Outcome {
     ran: Option<Ran>,
     /// [`Report::unmatched`].
     unmatched: usize,
-    /// The bytes of RAM that differ in the replay.
-    bytes: replay::Bytes,
 }
 
 impl Bench<'_> {
@@ -879,25 +944,8 @@ impl Bench<'_> {
         let dir = Path::new(OUT).join(&self.entry.name).join(id);
         prepare(&dir).map_err(|e| e.to_string())?;
         let start = self.entry.start(&route.start)?;
-        let save = cartridge_save(
-            match &start.save {
-                Some(save) => Some(book::read(&book::data(save))?),
-                None => None,
-            },
-            Kind::detect(self.rom),
-        )?;
-        let boot = || {
-            let pad = game::Pad {
-                sound: Some(Sound::default()),
-                ..game::Pad::default()
-            };
-            let mut g = Box::new(game::Game::new(self.rom, pad));
-            g.set_timing(runtime::Timing::Native);
-            g.spin_list = self.spins;
-            game::insert_save(&mut g, &save);
-            g
-        };
-        let g = boot();
+        let save = self.cartridge.save(&start)?;
+        let g = self.cartridge.boot(&save);
         let log = fs::File::create(dir.join("native.log")).map_err(|e| e.to_string())?;
         let lift = match Runner::lift(&self.bin, &save, Some(log)) {
             Ok(lift) => Some(lift),
@@ -906,31 +954,24 @@ impl Bench<'_> {
                 None
             }
         };
-        let replay = match &self.replay {
-            Some((bins, stacks)) => Some(Replay::start(bins, stacks, boot(), &save, &dir)?),
-            None => None,
-        };
+        let mut covers = named.map(|named| Covers {
+            named,
+            ran: Ran::default(),
+            frame: 0,
+        });
         let mut pair = Pair {
             names: &self.names,
             dir,
             rom: Runner::C(g),
             lift,
-            replay,
             report,
-            ran: named.map(|named| (named, Ran::default())),
+            eyes: covers.as_mut().map(|covers| covers as &mut dyn Eyes),
         };
         let result = pair.run(&start, self.suite, route, self.look);
         pair.report.finish_stretch(&pair.dir)?;
-        let Runner::C(g) = &pair.rom else {
-            unreachable!()
-        };
-        let replayed = pair.replay.take().map(|r| r.end(g.low_sp));
-        let (bytes, wrong) = replayed.unwrap_or_default();
         let r = &mut pair.report;
-        let unmatched = unmatched(r.unmatched(), wrong.as_ref());
+        let unmatched = r.unmatched();
         let verdict = match result {
-            // First: while one of its builds hangs, today's runs out of time.
-            _ if let Some((_, wrong)) = wrong => Verdict::Unexpected(format!("replay: {wrong}")),
             Err(e) => Verdict::Unexpected(format!("route error: {e}")),
             Ok(()) => judge(route.known.as_ref(), r.picture.first, r.stop.as_ref())
                 .with_sound(judge_sound(route.known_sound.as_ref(), r.sound.first)),
@@ -966,8 +1007,7 @@ impl Bench<'_> {
             text: std::mem::take(&mut r.text),
             verdict,
             unmatched,
-            bytes,
-            ran: pair.ran.map(|(_, ran)| ran),
+            ran: covers.map(|covers| covers.ran),
         })
     }
 }
@@ -987,10 +1027,82 @@ fn cartridge_save(file: Option<Vec<u8>>, kind: Kind) -> Result<Vec<u8>, String> 
     }
 }
 
-/// The first frame a case checks nothing in any more: what runs after either
-/// build went `wrong` is checked by neither.
-fn unmatched(today: usize, wrong: Option<&(usize, String)>) -> usize {
-    wrong.map_or(today, |w| today.min(w.0))
+/// How far a lift that counted got in a case.
+pub struct Counted {
+    pub frames: usize,
+    /// Why it counted no more, and in which frame.
+    pub stop: Option<(usize, String)>,
+}
+
+/// Play the cases named (all of them if none is) on the ROM, each with a
+/// watcher that `make` gives its place among them, and beside it on `lift`,
+/// a build that counts, if there is one. `end` takes what it saw, on the same
+/// thread, and `show` gets that in the cases' order.
+pub fn watch<W: Eyes, R: Send>(
+    entry: &GameEntry,
+    only: &[String],
+    jobs: Option<usize>,
+    lift: Option<&Path>,
+    make: impl Fn(usize) -> W + Sync,
+    end: impl Fn(W) -> R + Sync,
+    mut show: impl FnMut(&str, R, Option<Counted>),
+) -> Result<(), String> {
+    let folder = Path::new(CASES).join(&entry.name);
+    let suite = Suite::load(&folder, entry)?;
+    if let Some(id) = only
+        .iter()
+        .find(|id| !suite.case.iter().any(|c| c.name == **id))
+    {
+        return Err(format!("unknown case {id}"));
+    }
+    let chosen = |c: &&Route| only.is_empty() || only.contains(&c.name);
+    let cases: Vec<(usize, &Route)> = suite.case.iter().filter(chosen).enumerate().collect();
+    let names = Names::load(entry)?;
+    let cartridge = Cartridge::read(entry)?;
+    let jobs = match jobs {
+        Some(n) => n,
+        None => default_jobs(
+            build::available_mb()?,
+            thread::available_parallelism().map_or(1, usize::from),
+        )?,
+    };
+    in_order(
+        jobs,
+        &cases,
+        |(i, route)| {
+            let start = entry.start(&route.start)?;
+            // Apart from compare-lift's own pictures.
+            let dir = Path::new(OUT).join("evidence").join(&entry.name);
+            let dir = dir.join(&route.name);
+            prepare(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let save = cartridge.save(&start)?;
+            let mut eyes = make(*i);
+            let mut report = Report::default();
+            let host = lift.and_then(|bin| {
+                let log = fs::File::create(dir.join("native.log")).map_err(|e| e.to_string());
+                match log.and_then(|log| Runner::counting(bin, &save, log)) {
+                    Ok(host) => Some(host),
+                    Err(e) => {
+                        report.stopped(1, names.stop(&dir.join("native.log"), &e));
+                        None
+                    }
+                }
+            });
+            let mut pair = Pair {
+                names: &names,
+                dir,
+                rom: Runner::C(cartridge.boot(&save)),
+                lift: host,
+                report,
+                eyes: Some(&mut eyes),
+            };
+            let played = pair.run(&start, &suite, route, false);
+            played.map_err(|e| format!("{}: {e}", route.name))?;
+            let counted = lift.map(|_| pair.report.counted());
+            Ok((route.name.as_str(), end(eyes), counted))
+        },
+        |(name, seen, counted)| show(name, seen, counted),
+    )
 }
 
 /// The score's line, and whether every case did what its file says.
@@ -999,11 +1111,9 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut game = "emerald";
     let mut bin = None;
     let mut base = None;
-    let mut new = None;
     let mut look = false;
     let mut quiet = false;
     let mut coverage = None;
-    let mut forms = None;
     let mut jobs = None;
     let mut only = Vec::new();
     while let Some(arg) = args.next() {
@@ -1012,10 +1122,6 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
             "--look" => look = true,
             "--score" => quiet = true,
             "--coverage" => coverage = Some(Coverage::default()),
-            "--forms" => {
-                forms = Some(Path::new(args.next().ok_or("--forms needs a list")?));
-                coverage.get_or_insert_default();
-            }
             "--jobs" => {
                 let n = args.next().and_then(|n| n.parse().ok());
                 jobs = Some(
@@ -1025,7 +1131,6 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
             }
             "--bin" => bin = Some(PathBuf::from(args.next().ok_or("--bin needs a program")?)),
             "--base" => base = Some(Path::new(args.next().ok_or("--base needs a crate")?)),
-            "--replay" => new = Some(Path::new(args.next().ok_or("--replay needs a crate")?)),
             _ if arg.starts_with('-') => return Err(format!("unknown option {arg}").into()),
             _ => only.push(arg),
         }
@@ -1051,26 +1156,13 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         }
     }
     let names = Names::load(&entry)?;
-    let forms = forms.map(book::read).transpose()?;
-    let forms = forms
-        .map(String::from_utf8)
-        .transpose()
-        .map_err(|e| e.to_string())?;
-    let forms = forms.as_deref().map(coverage::forms).transpose()?;
     let bin = match (bin, base) {
         (Some(_), Some(_)) => return Err("choose either --base or --bin".into()),
         (Some(path), None) => path,
         (None, Some(base)) => build::stock(base, &entry)?,
         (None, None) => build::stock(&Path::new("out").join(format!("lift-{game}")), &entry)?,
     };
-    let known = replay::Known::load(game)?;
-    let both = |new| Ok::<_, Failed>((build::replay(new, &entry)?, Stacks::of(&entry.name)?));
-    let replay = new.map(both).transpose()?;
-    let rom = Box::leak(book::read(&entry.rom())?.into_boxed_slice());
-    let mut spins = Vec::new();
-    runtime::spins::listed(&runtime::sha1::sha1(rom), |e| spins.push(e));
-    spins.sort_unstable();
-    let spins = Box::leak(spins.into_boxed_slice());
+    let cartridge = Cartridge::read(&entry)?;
     let cases: Vec<&Route> = suite.case.iter().filter(chosen).collect();
     if cases.is_empty() {
         return Err(format!("no cases in {}", folder.display()).into());
@@ -1081,7 +1173,6 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         None => default_jobs(
             build::available_mb()?,
             thread::available_parallelism().map_or(1, usize::from),
-            if replay.is_some() { 3 } else { 1 },
         )?,
     };
     if !quiet {
@@ -1092,27 +1183,20 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         suite: &suite,
         names,
         bin,
-        replay,
-        rom,
-        spins,
+        cartridge,
         look,
     };
-    let mut named = coverage
+    let named = coverage
         .is_some()
         .then(|| Named::new(&bench.names.map, &bench.names.labels));
-    if let (Some(named), Some(forms)) = (&mut named, &forms) {
-        named.also(forms);
-    }
     let mut score = Score::default();
     let mut unexpected = Vec::new();
-    let mut bytes = BTreeMap::new();
     in_order(
         jobs,
         &cases,
         |route| Ok((route.name.clone(), bench.case(route, named.as_ref())?)),
         |(name, outcome)| {
             score.add(&outcome.verdict);
-            replay::add(&mut bytes, &outcome.bytes);
             if let (Some(all), Some(ran)) = (&mut coverage, &outcome.ran) {
                 all.add(ran, outcome.unmatched);
             }
@@ -1126,15 +1210,6 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     )?;
     if let (Some(all), Some(named)) = (&coverage, &named) {
         println!("{}", all.report(named, bench.names.missed.len()));
-        if let Some(forms) = &forms {
-            let (said, list) = all.forms(forms);
-            let to = Path::new(build::OUT).join("unchecked.txt");
-            std::fs::write(&to, list).map_err(|e| format!("{}: {e}", to.display()))?;
-            println!("{said}  which: {}", to.display());
-        }
-    }
-    if bench.replay.is_some() && !quiet {
-        print!("{}", replay::report(&bytes, &known, &bench.names.map));
     }
     // Again at the end: the factory shows a session a check's last lines.
     if !quiet {
@@ -1148,13 +1223,6 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_case_checks_nothing_after_either_build_went_wrong() {
-        assert_eq!(unmatched(9, None), 9);
-        assert_eq!(unmatched(9, Some(&(4, String::new()))), 4);
-        assert_eq!(unmatched(3, Some(&(4, String::new()))), 3);
-    }
 
     #[test]
     fn single_bit_differences_at_the_edges_count() {
@@ -1363,13 +1431,12 @@ keys = "a"
 
     #[test]
     fn the_default_count_fits_the_memory_and_the_cores() {
-        assert_eq!(default_jobs(64 * 1024, 24, 1), Ok(24));
-        assert_eq!(default_jobs(KEPT_MB + 5 * case_mb(1) + 1, 24, 1), Ok(5));
-        assert_eq!(default_jobs(KEPT_MB + case_mb(1), 24, 1), Ok(1));
-        assert_eq!(default_jobs(KEPT_MB + 2 * case_mb(3), 24, 3), Ok(2));
+        assert_eq!(default_jobs(64 * 1024, 24), Ok(24));
+        assert_eq!(default_jobs(KEPT_MB + 5 * CASE_MB + 1, 24), Ok(5));
+        assert_eq!(default_jobs(KEPT_MB + CASE_MB, 24), Ok(1));
         // Too little for one runs none.
-        for short in [32, KEPT_MB, KEPT_MB + case_mb(1) - 1] {
-            let why = default_jobs(short, 24, 1).unwrap_err();
+        for short in [32, KEPT_MB, KEPT_MB + CASE_MB - 1] {
+            let why = default_jobs(short, 24).unwrap_err();
             assert!(why.could_not_run);
             let why = why.why;
             assert!(why.starts_with(&format!("only {short} MB")), "{why}");

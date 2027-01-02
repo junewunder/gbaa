@@ -438,14 +438,6 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
             },
         ),
         (
-            Cli::new("replay")
-                .about(
-                    "Play every case on Emerald's lift beside the old lifter's and the ROM, and compare all of RAM. Fails on a byte that differs from the old one's and isn't the ROM's, unless the ROM leaves it unset. Exit 75 for a missing ROM or save, or too little RAM.",
-                )
-                .arg(passed_on("gbaa-play compare-lift's arguments: --jobs N, CASE…")),
-            |matches, hand| finish("replay", commands::replay(&repo(hand)?, &os_args(matches))),
-        ),
-        (
             Cli::new("pret-gate")
                 .about(
                     "Compare Emerald's leftovers at HEAD with the merge-base with origin/main. Reuse matching lifts and clean summaries.",

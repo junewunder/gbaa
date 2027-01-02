@@ -1,8 +1,8 @@
 //! Build only in out/. An attempt can be a whole pret tree, a unified
 //! diff against the built tree, or a lift cut.
-use super::replay::Bins;
 use crate::book::{GameEntry, data};
 use play::cuts::{self, put};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -154,31 +154,115 @@ pub fn lift(game: &GameEntry, attempt: &Path) -> Result<PathBuf, Failed> {
 /// The lift at `base`, with the benchmark's host, in a copy of its own for
 /// each game.
 pub fn stock(base: &Path, game: &GameEntry) -> Result<PathBuf, Failed> {
-    copied(base, "compare", game, &[])
+    of_game(base, game)?;
+    let kind = format!("compare-{}", game.name);
+    let dir = Path::new(OUT).join(&kind);
+    let functions = std::path::absolute(base.join("game")).map_err(|e| e.to_string())?;
+    copy_program(base, &dir, &kind, &functions, NEW)?;
+    compile(&dir, &kind, &[])
 }
 
-/// The same of the new lifter's beside it, and with junk in the locals of
-/// its functions.
-pub fn replay(new: &Path, game: &GameEntry) -> Result<Bins, Failed> {
-    Ok(Bins {
-        new: copied(new, "new", game, &[])?,
-        filled: copied(new, "filled", game, &["--features", "fill"])?,
-    })
+/// The lift at `base`, each of whose functions counts when it starts, for the
+/// host to send (`GBAA_COUNT`). With the program, each count's function, by
+/// its key.
+pub fn counting(base: &Path, game: &GameEntry) -> Result<(PathBuf, Vec<u32>), Failed> {
+    of_game(base, game)?;
+    let kind = format!("count-{}", game.name);
+    let dir = Path::new(OUT).join(&kind);
+    let keys = counted(base, &dir, &kind)?;
+    Ok((compile(&dir, &kind, &[])?, keys))
 }
 
-fn copied(base: &Path, kind: &str, game: &GameEntry, features: &[&str]) -> Result<PathBuf, Failed> {
+fn of_game(base: &Path, game: &GameEntry) -> Result<(), String> {
     if crate::book::read(&base.join("rom.gba"))? != crate::book::read(&game.rom())? {
         return Err("the lift and the game's ROM differ".into());
     }
-    let kind = format!("{kind}-{}", game.name);
-    let dir = Path::new(OUT).join(&kind);
-    // The new lifter's (`gbaa-read crate`) has its functions in a crate.
-    if base.join("game").is_dir() {
-        copy_program(base, &dir, &kind)?;
-    } else {
-        copy_crate(base, &dir, &kind, Vec::new())?;
+    Ok(())
+}
+
+/// A copy of the program at `base` in `dir`, with functions of its own that
+/// count, each at its key's place in the keys given back.
+fn counted(base: &Path, dir: &Path, kind: &str) -> Result<Vec<u32>, String> {
+    let entries = read_text(&base.join("game/src/entries.rs"))?;
+    let keys: BTreeMap<&str, u32> = entries.lines().filter_map(entry).collect();
+    let mut places: Vec<u32> = keys.values().copied().collect();
+    places.sort_unstable();
+    places.dedup();
+    let (from, to) = (base.join("game"), dir.join("game"));
+    let mut files = vec![PathBuf::from("Cargo.toml")];
+    let mut folders = vec![PathBuf::from("src")];
+    while let Some(folder) = folders.pop() {
+        let at = from.join(&folder);
+        let say = |e: std::io::Error| format!("{}: {e}", at.display());
+        fs::create_dir_all(to.join(&folder)).map_err(say)?;
+        for file in fs::read_dir(&at).map_err(say)? {
+            let file = file.map_err(say)?;
+            let is_dir = file.file_type().map_err(say)?.is_dir();
+            if is_dir { &mut folders } else { &mut files }.push(folder.join(file.file_name()));
+        }
     }
-    compile(&dir, &kind, features)
+    for file in files {
+        let mut text = read_text(&from.join(&file))?;
+        if file == Path::new("src/lib.rs") {
+            text += "pub mod ran;\n";
+        } else if file.starts_with("src/code") {
+            text = counts(&text, &keys, &places);
+        } else if file == Path::new("Cargo.toml") {
+            // Cargo would take it for the one it is a copy of.
+            let name = crate_name(&text)?.to_string();
+            text = text.replacen(&name, &format!("gbaa-native-{kind}-game"), 1);
+        }
+        put(&to.join(&file), text.as_bytes())?;
+    }
+    put(&to.join("src/ran.rs"), RAN.as_bytes())?;
+    let game = std::path::absolute(&to).map_err(|e| e.to_string())?;
+    copy_program(base, dir, kind, &game, NEW_COUNTS)?;
+    Ok(places)
+}
+
+const RAN: &str = "\
+//! How often each function started, by its place among the keys.
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+pub static RAN: [AtomicU32; 1 << 16] = [const { AtomicU32::new(0) }; 1 << 16];
+
+pub fn ran(place: usize) {
+    RAN[place].fetch_add(1, Relaxed);
+}
+";
+
+/// The name and the key of a line of a printed game's `ALL`:
+/// `(0x08000101, |r, g| { let x = name(`.
+fn entry(line: &str) -> Option<(&str, u32)> {
+    let (key, rest) = line
+        .trim_start()
+        .strip_prefix("(0x")?
+        .split_once(", |r, g| { ")?;
+    let (name, _) = rest
+        .strip_prefix("let x = ")
+        .unwrap_or(rest)
+        .split_once('(')?;
+    Some((name, u32::from_str_radix(key, 16).ok()?))
+}
+
+/// A module whose functions count.
+fn counts(src: &str, keys: &BTreeMap<&str, u32>, places: &[u32]) -> String {
+    let mut out = String::with_capacity(src.len() + src.len() / 16);
+    for line in src.split_inclusive('\n') {
+        out += line;
+        let starts = line.trim_end().ends_with('{');
+        let name = line.strip_prefix("pub fn ").filter(|_| starts);
+        let name = name.and_then(|l| l.split_once('('));
+        let key = name.and_then(|(name, _)| keys.get(name));
+        if let Some(place) = key.and_then(|key| places.binary_search(key).ok()) {
+            out += &format!("    crate::ran::ran({place});\n");
+        }
+    }
+    out
+}
+
+fn read_text(at: &Path) -> Result<String, String> {
+    fs::read_to_string(at).map_err(|e| format!("{}: {e}", at.display()))
 }
 
 /// What [`host`] calls a game and its work RAM, in today's lift and in the
@@ -195,6 +279,8 @@ pub fn make(host: native_host::AnyHost) -> Box<Game> {
 fn ram(g: &mut Game) -> &mut [u8] {
     &mut g.ram[..]
 }
+
+static RAN: &[std::sync::atomic::AtomicU32] = &[];
 ";
 const NEW: &str = "
 use console::Machine as Game;
@@ -202,6 +288,18 @@ use console::Machine as Game;
 fn ram(g: &mut Game) -> &mut [u8] {
     g.ram()
 }
+
+static RAN: &[std::sync::atomic::AtomicU32] = &[];
+";
+/// The same for functions that count.
+const NEW_COUNTS: &str = "
+use console::Machine as Game;
+
+fn ram(g: &mut Game) -> &mut [u8] {
+    g.ram()
+}
+
+static RAN: &[std::sync::atomic::AtomicU32] = &game::ran::RAN;
 ";
 
 /// The benchmark's host, for a lift with these.
@@ -253,16 +351,19 @@ fn from_stock(base: &Path, dir: &Path, attempt: &Path) -> Result<(), String> {
 }
 
 fn copy_crate(base: &Path, dir: &Path, kind: &str, edits: cuts::Edits) -> Result<(), String> {
-    cuts::copy(base, dir, edits, &hosted)?;
+    cuts::copy(base, dir, edits, &|file, src| match file {
+        "main.rs" => hosted(&src),
+        _ => Ok(src),
+    })?;
     put(&dir.join("src/bench_host.rs"), host(TODAYS).as_bytes())?;
     let src = fs::read_to_string(base.join("Cargo.toml")).map_err(|e| e.to_string())?;
     let cargo = src.replace(crate_name(&src)?, &format!("gbaa-native-{kind}"));
     put(&dir.join("Cargo.toml"), profiled(&cargo, kind).as_bytes())
 }
 
-/// The program at `base` in `dir`, with the benchmark's host. Its functions
-/// stay where they are, so they are compiled once for all of them.
-fn copy_program(base: &Path, dir: &Path, kind: &str) -> Result<(), String> {
+/// The program at `base` in `dir`, with the benchmark's host (`has` as in
+/// [`host`]) and its functions from `game`: where they are, or a copy.
+fn copy_program(base: &Path, dir: &Path, kind: &str, game: &Path, has: &str) -> Result<(), String> {
     let read = |file: &str| {
         let at = base.join(file);
         fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))
@@ -280,7 +381,7 @@ fn copy_program(base: &Path, dir: &Path, kind: &str) -> Result<(), String> {
         "console::main_with(env!(\"CARGO_PKG_NAME\"), &all, game::entries::MISSING, bench_host::set)",
     )?;
     put(&dir.join("src/main.rs"), main.as_bytes())?;
-    put(&dir.join("src/bench_host.rs"), host(NEW).as_bytes())?;
+    put(&dir.join("src/bench_host.rs"), host(has).as_bytes())?;
     let mut cargo: toml::Table = text("Cargo.toml")?
         .parse()
         .map_err(|e| format!("{}: {e}", base.join("Cargo.toml").display()))?;
@@ -302,16 +403,19 @@ fn copy_program(base: &Path, dir: &Path, kind: &str) -> Result<(), String> {
         .and_then(|at| Path::new(at).parent())
         .ok_or_else(odd)?
         .to_path_buf();
-    let game = std::path::absolute(base.join("game")).map_err(|e| e.to_string())?;
     // What the host names, as the console has them.
-    for (name, at) in [
-        ("game", game),
-        ("native-host", crates.join("native-host")),
-        ("runtime", crates.join("runtime")),
-    ] {
+    for name in ["native-host", "runtime"] {
+        let at = crates.join(name);
         let at = at.to_str().ok_or_else(odd)?;
         on.insert(name.into(), toml::toml! { path = at }.into());
     }
+    let package = crate_name(&read_text(&game.join("Cargo.toml"))?)?.to_string();
+    let at = game.to_str().ok_or_else(odd)?;
+    let game = toml::toml! {
+        path = at
+        package = package
+    };
+    on.insert("game".into(), game.into());
     put(&dir.join("Cargo.toml"), cargo.to_string().as_bytes())
 }
 
@@ -379,11 +483,11 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[test]
-    fn a_printed_game_gets_the_host_and_keeps_its_functions_where_they_are() {
-        let root = std::env::temp_dir().join(format!("gbaa-copy-program-{}", std::process::id()));
-        let (base, dir) = (root.join("lift"), root.join("compare"));
+    /// A printed game's program in `base`, with a function called by its
+    /// address, and one that only hands on to it.
+    fn printed(base: &Path) {
         fs::create_dir_all(base.join("src")).unwrap();
+        fs::create_dir_all(base.join("game/src/code")).unwrap();
         for (file, text) in [
             ("rom.gba", "rom"),
             ("src/hand.rs", "hand"),
@@ -394,13 +498,37 @@ mod tests {
             (
                 "Cargo.toml",
                 "[package]\nname = \"gbaa-native-emerald\"\n[features]\nfill = [\"game/fill\"]\n\
-                 [dependencies]\ngame = { path = \"game\" }\n\
+                 [dependencies]\ngame = { path = \"game\", package = \"gbaa-native-emerald-game\" }\n\
                  console = { path = \"/r/crates/console\" }\n",
+            ),
+            (
+                "game/Cargo.toml",
+                "[package]\nname = \"gbaa-native-emerald-game\"\n\n[lib]\nname = \"game\"\n",
+            ),
+            ("game/src/lib.rs", "pub mod code;\npub mod entries;\n"),
+            (
+                "game/src/entries.rs",
+                "pub const ALL: &[Entry] = &[\n\
+                 \x20   (0x08000201, |r, g| { let x = Two(r.takes(Reg::R0), g); Ok(()) }),\n\
+                 \x20   (0x08000101, |r, g| { f_08000100(g)?; r.gives(&[]); Ok(()) }),\n];\n",
+            ),
+            (
+                "game/src/code/a.rs",
+                "pub fn f_08000100(g: &mut Game) -> Result<(), Exit> {\n    Ok(())\n}\n\
+                 #[stack(0x8)]\npub fn Two(a: u32, g: &mut Game) -> u32 {\n    a\n}\n\
+                 pub fn three() {\n}\n",
             ),
         ] {
             fs::write(base.join(file), text).unwrap();
         }
-        copy_program(&base, &dir, "compare-x").unwrap();
+    }
+
+    #[test]
+    fn a_printed_game_gets_the_host_and_keeps_its_functions_where_they_are() {
+        let root = std::env::temp_dir().join(format!("gbaa-copy-program-{}", std::process::id()));
+        let (base, dir) = (root.join("lift"), root.join("compare"));
+        printed(&base);
+        copy_program(&base, &dir, "compare-x", &base.join("game"), NEW).unwrap();
         let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
         assert!(read("src/main.rs").contains("MISSING, bench_host::set)\nmod bench_host;"));
         assert!(read("src/bench_host.rs").contains("g.ram()"));
@@ -409,9 +537,33 @@ mod tests {
             cargo["package"]["name"].as_str(),
             Some("gbaa-native-compare-x")
         );
-        let path = |name: &str| cargo["dependencies"][name]["path"].as_str().unwrap();
-        assert_eq!(Path::new(path("game")), base.join("game"));
-        assert_eq!(path("runtime"), "/r/crates/runtime");
+        let on = |name: &str, what: &str| cargo["dependencies"][name][what].as_str().unwrap();
+        assert_eq!(Path::new(on("game", "path")), base.join("game"));
+        assert_eq!(on("game", "package"), "gbaa-native-emerald-game");
+        assert_eq!(on("runtime", "path"), "/r/crates/runtime");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_function_counts_in_a_copy_that_is_a_package_of_its_own() {
+        let root = std::env::temp_dir().join(format!("gbaa-counted-{}", std::process::id()));
+        let (base, dir) = (root.join("lift"), root.join("count"));
+        printed(&base);
+        let keys = counted(&base, &dir, "count-x").unwrap();
+        assert_eq!(keys, [0x0800_0101, 0x0800_0201]);
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+        let code = read("game/src/code/a.rs");
+        assert!(
+            code.contains("Exit> {\n    crate::ran::ran(0);\n"),
+            "{code}"
+        );
+        assert!(code.contains("u32 {\n    crate::ran::ran(1);\n"), "{code}");
+        assert_eq!(code.matches("ran::ran").count(), 2, "{code}");
+        assert!(read("game/src/lib.rs").ends_with("pub mod ran;\n"));
+        assert!(read("src/bench_host.rs").contains("&game::ran::RAN"));
+        let name = "gbaa-native-count-x-game";
+        assert_eq!(crate_name(&read("game/Cargo.toml")), Ok(name));
+        assert!(read("Cargo.toml").contains(name));
         fs::remove_dir_all(root).unwrap();
     }
 }

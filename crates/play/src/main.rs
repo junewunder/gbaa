@@ -19,6 +19,7 @@
 mod bench;
 mod book;
 mod compare;
+mod evidence;
 mod expr;
 mod game;
 mod keys;
@@ -35,7 +36,7 @@ const USAGE: &str = "\
 usage: gbaa-play COMMAND ...
 
   compare-lift [--game GAME] [--base DIR | --bin PATH] [--jobs N] [--look]
-               [--score] [--coverage] [--forms LIST] [--replay NEW] [CASE...]
+               [--score] [--coverage] [CASE...]
                                play the cases of crates/play/cases/GAME (default
                                emerald) on its lift (default out/lift-GAME) and
                                the ROM, and compare every picture and every
@@ -44,13 +45,7 @@ usage: gbaa-play COMMAND ...
                                the memory available allow);
                                --score prints only the last line, the count;
                                --coverage adds the game's functions the cases
-                               check, by source file, and the largest they miss;
-                               --forms adds what LIST (gbaa-read forms) leaves in
-                               today's form and why, and which of the new form
-                               no case checks;
-                               --replay plays NEW beside the
-                               lift, and compares all RAM too: a byte may differ
-                               only if the ROM has it too or nobody set it there
+                               check, by source file, and the largest they miss
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
   bench run NAME [--model MODEL --tokens N --minutes N] [--mods 1,5]
             [--sides lift,c] [--tries N] [--jobs N] [--lift DIR]
@@ -60,6 +55,10 @@ usage: gbaa-play COMMAND ...
   bench table NAME             the series' results so far, both sides
   bench box DIR CMD...         run CMD as a session would, in its box with
                                DIR as the work folder
+  evidence GAME [--out DIR] [--lift DIR] [--jobs N] [CASE...]
+                               play the game's cases and write down what each
+                               function does in them, with pictures, in
+                               out/evidence/GAME (docs/evidence.md)
   games                        the games and their starts
   start NAME GAME [START]      a new playthrough, from reset or a start
   go NAME [--from STEP] [--keys KEYS] [--until CONDITION] [--max FRAMES] ASK...
@@ -97,6 +96,9 @@ fn main() -> ExitCode {
         Some((command, rest)) if command == "check-mod" => {
             bench::run(rest).map(|said| (said, true))
         }
+        Some((command, rest)) if command == "evidence" => evidence::run(rest)
+            .map(|said| (said, true))
+            .map_err(Into::into),
         Some((command, rest)) if command == "bench" => bench::series::run(rest),
         _ => run(args).map(|said| (said, true)).map_err(Into::into),
     };

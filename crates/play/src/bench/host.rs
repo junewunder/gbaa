@@ -1,9 +1,11 @@
 //! Compiled into a lift's program, in place of its own host: the stock
 //! headless one has no cartridge save or way to change RAM between key
-//! presses. `build.rs` adds what a `Game` is there and its `ram`.
+//! presses. `build.rs` adds what a `Game` is there, its `ram`, and `RAN`: how often
+//! each function started, where the build counts.
 use runtime::hw::{Exit, Host};
 use runtime::platform::{AudioChunk, Frame};
 use std::io::{Read, Write};
+use std::sync::atomic::Ordering::Relaxed;
 
 struct Pad;
 
@@ -43,6 +45,7 @@ pub fn set(g: &mut Game) {
     std::io::stdin()
         .read_exact(&mut g.hw.save.data[..size])
         .unwrap();
+    COUNT.set(std::env::var_os("GBAA_COUNT").is_some());
     g.hw.on_frame_end(boundary);
 }
 
@@ -50,10 +53,13 @@ pub fn set(g: &mut Game) {
 // picture, then take the next batch's edits and keys. A zero count ends it.
 // In compare mode frame 1 is sent too, and after each picture the sound
 // since the last: the FIFOs' bytes and the PSG's, each after its length.
+// A build that counts then sends how many functions started since the last,
+// and the place and count of each.
 thread_local! {
     static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
     static SOUND: std::cell::RefCell<Option<(Vec<u8>, Vec<u8>)>> =
         const { std::cell::RefCell::new(None) };
+    static COUNT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn boundary(g: &mut Game) {
@@ -75,6 +81,18 @@ fn boundary(g: &mut Game) {
                 bytes.clear();
             }
         });
+        if COUNT.get() {
+            let all: Vec<(u32, u32)> = (0..)
+                .zip(RAN)
+                .map(|(i, n)| (i, n.swap(0, Relaxed)))
+                .filter(|(_, n)| *n > 0)
+                .collect();
+            out.write_all(&(all.len() as u32).to_le_bytes()).unwrap();
+            for (i, n) in all {
+                out.write_all(&i.to_le_bytes()).unwrap();
+                out.write_all(&n.to_le_bytes()).unwrap();
+            }
+        }
         out.flush().unwrap();
     }
     let mut input = std::io::stdin().lock();

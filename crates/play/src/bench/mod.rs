@@ -1,10 +1,9 @@
 //! Hidden checks for finished attempts (docs/mod-benchmark.md). The same
 //! play expressions, save and key script on both sides. Only the symbol
 //! addresses and the stock pictures depend on the build.
-mod build;
+pub mod build;
 pub mod compare;
 mod coverage;
-mod replay;
 mod runner;
 pub mod series;
 mod solver;

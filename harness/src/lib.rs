@@ -262,18 +262,6 @@ pub fn compare_lift_check() -> RunCheck {
     )
 }
 
-/// `gbaa replay`: the same cases on Emerald's lift beside the old lifter's, all
-/// of RAM compared.
-pub fn replay_check() -> RunCheck {
-    heavy(
-        "replay",
-        &["gbaa", "replay"],
-        Game::Emerald.route_minutes(),
-        16,
-        Game::Emerald.gen_need_gib() + 3,
-    )
-}
-
 /// The crates that decide what a lift does when it runs.
 const LIFTED_BY: [&str; 6] = [
     "analysis", "codegen", "console", "guest", "lifter", "runtime",
@@ -370,7 +358,7 @@ pub fn pret_score_ci() -> RunCheck {
 /// The heavy commands a session june started may run as jobs, so they
 /// wait for the machine's memory and `heavy` slot beside the lanes' instead
 /// of taking it from them: the two lifts, the playthrough cases, the merge
-/// gate, both native routes, the replay, the pret-score gate on Emerald holding, and
+/// gate, both native routes, the pret-score gate on Emerald holding, and
 /// the pret-score measure.
 pub fn operator_jobs(roms: &Path) -> Vec<Run> {
     let mut jobs = session_jobs(roms);
@@ -384,7 +372,6 @@ pub fn operator_jobs(roms: &Path) -> Vec<Run> {
             gbaa_check(),
             route_check(Game::Kirby),
             route_check(Game::Emerald),
-            replay_check(),
             pret_gate_check(&hold),
             pret_score_ci(),
         ]
@@ -535,7 +522,6 @@ mod tests {
                 "check",
                 "kirby-nightmare route",
                 "emerald route",
-                "replay",
                 "pret-gate",
                 "pret-score",
             ]

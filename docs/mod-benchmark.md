@@ -146,6 +146,9 @@ target/release/gbaa-play compare-lift --game kirby-nightmare
 of cases, and plays them on `out/lift-GAME` (`gbaa lift ROM out/lift-GAME
 --name GAME`). `gbaa compare-lift`, and so the gate, plays Emerald's alone.
 
+`gbaa-play evidence GAME` plays the same cases on the ROM alone and writes
+down what each function does in them ([evidence.md](evidence.md)).
+
 The reference runs the original cartridge in play's interpreter with
 native timing and the ROM's spin list, as in the `--timing native --interp`
 pass of `route-check --native`. Frame 1 is the first VBlank from reset.
@@ -234,34 +237,9 @@ first differs or the lift stops. That says only that the pictures matched
 while it ran, not that each of its branches did. With named cases it counts
 those alone. The file table is where to look for a new case, but a case
 can't reach link play from one machine's save, nor code the game no longer
-uses. `--forms LIST` adds why each function that `gbaa-read forms` left in
-today's form is there, and writes those in the new form that no case checked
-to `out/mod-bench/unchecked.txt`.
+uses.
 
-### The old lifter's build beside it
-
-`gbaa replay` plays the same cases on Emerald's lift (`out/lift-emerald`), on
-the old lifter's (`out/lift-today`) and on the ROM, and compares all of RAM
-after every frame, with the picture and the sound
-(`crates/play/src/bench/replay.rs`). It goes when the old lifter
-does. Left out are the stacks (from
-the lowest address the ROM's run had one at to 0x03007FF0; the words above
-are compared), video memory, whose pictures are compared, and the saves.
-
-C copies bytes that it never set, and the two builds leave different things
-on the stack, so some bytes differ with nothing wrong. Two more runs tell
-them from a fault: the new crate built with junk in every new function's
-locals, and the ROM in the interpreter with the same junk in what each
-`sub sp` opens. A byte that the ROM sets, which junk then doesn't change,
-has to be the ROM's in the new build, with junk and without; else the check
-fails, also where the byte is today's by chance. One that is junk in the ROM
-nobody set there. In the new build it may be the same junk, or the ROM's. If
-it is neither and junk doesn't change it, the check passes and lists it as
-not proven: the new build sets a byte that the ROM doesn't. Look at those. The list at the end names the
-store of each that nobody set, where `mods/emerald/leftovers.toml` has it.
-Being on that list excuses nothing.
-
-To compare their speed, count instructions (`perf stat -e instructions:u`)
+To compare the speed of two lifts, count instructions (`perf stat -e instructions:u`)
 of each program on the input of one case, as this machine is shared. **A
 run that hits its time limit gives no number**: two programs cut off at the
 same moment have done different amounts of the case. Count only runs that

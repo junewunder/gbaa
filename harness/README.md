@@ -129,8 +129,7 @@ and untrusted comments are omitted.
 `gbaa compare-lift` lifts Emerald and plays every case in
 `crates/play/cases/emerald` on the lift and on the ROM (see
 `docs/mod-benchmark.md`). It fails if a passing case breaks or a known
-failure changes, better or worse. `gbaa replay` also plays the old lifter's
-build and compares all of RAM. The unit's `crates` decide whether
+failure changes, better or worse. The unit's `crates` decide whether
 `compare-lift` runs, so a card says nothing about it:
 
 - `analysis`, `codegen`, `console`, `guest`, `lifter` or `runtime`: always.
@@ -149,7 +148,7 @@ Metroid's totals are for review only. A runtime fix uses `hold` and a
 test that exposes the fault independently of the score.
 
 Those commands, with `gbaa lift` and `gbaa pret-score`, are the factory's
-own (`src/commands.rs`). Each but `compare-lift` and `replay`, which have no recipe,
+own (`src/commands.rs`). Each but `compare-lift`, which has no recipe,
 does what the justfile recipe of the same name does, and keeps what the
 recipe guaranteed:
 
@@ -316,7 +315,7 @@ the unit's checks, the lifts and `compare-lift`.
 
 A session june starts in the repo works in june's own checkout. Its `start_job`
 runs the heavy commands as jobs that wait for memory beside the lanes'
-(`operator_jobs` in `src/lib.rs`: both lifts, `compare-lift`, `check`, both routes, `replay`,
+(`operator_jobs` in `src/lib.rs`: both lifts, `compare-lift`, `check`, both routes,
 `pret-gate` with Emerald holding, `pret-score`), and `take` works a unit from
 that session in the unit's own work tree under `.wf/`, as a lane would, under
 the same gate and landing as a lane's; june's checkout keeps its branch and
