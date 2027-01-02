@@ -3501,9 +3501,9 @@ fn a_word_for_a_call_after_a_branch_is_passed() {
 /// as for any.
 #[test]
 fn an_argument_put_on_the_stack_for_a_pointer_is_one() {
-    // f(a, x, y): push {lr}; sp -= 4; [sp] = r2; r3 = [r0]; bl (bx r3);
-    // sp += 4; pop {r1}; bx r1
-    let mut f = code(&[0xb500, 0xb081, 0x9200, 0x6803]);
+    // f(a, x, y): push {lr}; sp -= 4; [sp] = r2; r1 = 1; r2 = 5; r3 = [r0];
+    // bl (bx r3); sp += 4; pop {r1}; bx r1
+    let mut f = code(&[0xb500, 0xb081, 0x9200, 0x2101, 0x2205, 0x6803]);
     f.push(Bl(4));
     f.extend(code(&[0xb001, 0xbc02, 0x4708]));
     // g(a): push {lr}; r1 = 1; r2 = 2; bl f; pop {r1}; bx r1

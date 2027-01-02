@@ -1087,9 +1087,15 @@ fn trailing(w: &Game, f: &mut Fun) {
                     None => false,
                 }
         };
-        let keep = args.iter().copied().enumerate().rposition(asked);
+        let stored = |(i, v): (usize, V)| matches!(to, To::Ptr(_)) && i >= 4 && came[v].is_some();
+        let keep = (args.iter().copied().enumerate()).rposition(|a| asked(a) || stored(a));
         args.truncate(set(args, &undef).max(keep.map_or(0, |n| n + 1)));
         let To::Ptr(p) = to else { continue };
+        // What was put on the stack for it as it came is one: whoever calls
+        // this function is to say what it is.
+        if args.iter().skip(4).any(|&a| came[a].is_some()) {
+            continue;
+        }
         // Nor does anyone pass where it comes back to.
         let set = |args: &[V], gone: &[bool]| {
             let last = args.iter().rposition(|&a| !gone[a] && !back[a]);
