@@ -1,14 +1,6 @@
 # Launch the minigame from its special with enough credit for one spin.
 start = "rustboro"
 
-[known]
-differs = 1005
-cause = "The lift calls the soft-float helpers without their operands, so the ball's path is worked out from zeros (#156)."
-
-[known_sound]
-differs = 1007
-cause = "The same zeros: the ball's rolling sound isn't panned with the ball, and the sound that follows it starts at once (#156)."
-
 [[step]]
 keys = "wait:1"
 set = { "gMain.callback1" = "PlayRoulette", "gSaveBlock1Ptr->coins" = 100, "gSaveBlock2Ptr->encryptionKey" = 0, "gSpecialVar_0x8004" = 0 }

@@ -3,10 +3,6 @@
 start = "rustboro"
 before = ["wild", "choose"]
 
-[known]
-stop = { frame = 1889, function = "CallCallbacks" }
-cause = "SpriteCB_EnemyShadow reads through gBattleSpritesDataPtr, which is freed and NULL by then: the console reads on, the lift stops."
-
 [[step]]
 keys = "right down a wait:60"
 expect = ["gBattleOutcome == 4"]

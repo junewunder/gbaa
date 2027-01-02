@@ -23,7 +23,9 @@
 //! frame could end in the middle of a loop on one side only. Left out are the
 //! stacks ([`Stacks`]), the video memory (the pictures are compared) and the
 //! saves. Where a game that switches tasks stores a return address, a lift
-//! has another word ([`Returns`]).
+//! has another word ([`Returns`]). And what a function stores of a register it
+//! never set is its caller's in the ROM, where no junk shows it: a lift has
+//! junk there, and only what is named may ([`Known`]).
 use super::{
     Value, edit,
     runner::{self, Runner},
@@ -43,7 +45,7 @@ use std::{
 };
 
 /// Bytes that are known to be copied from where nobody set them.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Left {
     start: u32,
@@ -78,11 +80,14 @@ impl Returns {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Known {
     #[serde(default)]
     leftover: Vec<Left>,
+    /// The same of a register: what a function's caller had in it.
+    #[serde(default)]
+    register: Vec<Left>,
     #[serde(default)]
     returns: Vec<Returns>,
 }
@@ -101,6 +106,12 @@ impl Known {
         let of = |l: &&Left| (l.start..l.end).contains(&a);
         self.leftover.iter().find(of).map(|l| &*l.from)
     }
+    /// Whether the byte at `a` is a register's that nobody set: it is one that
+    /// is named, and the lift has nothing but junk there.
+    fn unset(&self, a: u32, [lift, filled, rom, with]: Held) -> bool {
+        let named = self.register.iter().any(|l| (l.start..l.end).contains(&a));
+        named && lift == JUNK[a as usize % 4] && lift == filled && rom == with
+    }
 }
 
 /// Where the stacks end: above are the words the BIOS and its handler share.
@@ -115,21 +126,21 @@ pub struct Stacks {
     /// Those outside IWRAM, as the holes file has them (`[[stack]]`): a task
     /// switcher's, one a task.
     tasks: Vec<Range<u32>>,
-    returns: Vec<Returns>,
+    known: Known,
 }
 
 impl Stacks {
     /// Those of the game of that name.
     pub fn of(game: &str) -> Result<Self, String> {
-        let returns = Known::load(game)?.returns;
+        let known = Known::load(game)?;
         let at = format!("mods/{game}/holes.toml");
         if !Path::new(&at).is_file() {
             let tasks = vec![];
-            return Ok(Self { tasks, returns });
+            return Ok(Self { tasks, known });
         }
         let text = fs::read_to_string(&at).map_err(|e| format!("{at}: {e}"))?;
         let all = Self::parse(&text).map_err(|e| format!("{at}: {e}"))?;
-        Ok(Self { returns, ..all })
+        Ok(Self { known, ..all })
     }
     fn parse(holes: &str) -> Result<Self, String> {
         /// The file's other tables are another's.
@@ -147,7 +158,7 @@ impl Stacks {
         let tasks = all.stack.iter().map(|s| s.start..s.end).collect();
         Ok(Self {
             tasks,
-            returns: vec![],
+            known: Known::default(),
         })
     }
     /// Whether `to..from` is in one: what an instruction opens of it.
@@ -175,6 +186,8 @@ type Seen = (usize, Held);
 pub enum Is {
     /// The switcher's own word for where a task goes on ([`Returns`]).
     Goes,
+    /// A register's that nobody set ([`Known::unset`]).
+    Register,
     /// On the lift's stack, lower than the ROM's ever was, where the ROM
     /// sets nothing either.
     Deeper,
@@ -188,7 +201,7 @@ pub enum Is {
 impl Is {
     /// Whether it is no fault only because a lift can't do as the ROM does.
     fn let_pass(self) -> bool {
-        matches!(self, Is::Goes | Is::Deeper)
+        matches!(self, Is::Goes | Is::Register | Is::Deeper)
     }
     /// Junk goes by where it was in the local, not where it is now.
     fn of([lift, filled, rom, with]: Held) -> Is {
@@ -215,7 +228,7 @@ pub struct Byte {
 pub type Bytes = BTreeMap<u32, Byte>;
 
 /// Adds what differs in frame `n`, of the RAM of each in [`Held`]'s order.
-fn compare(bytes: &mut Bytes, n: usize, all: [&[u8]; 4], returns: &[Returns]) {
+fn compare(bytes: &mut Bytes, n: usize, all: [&[u8]; 4], known: &Known) {
     const PAGE: usize = 256;
     for p in (0..all[0].len()).step_by(PAGE) {
         let [lift, filled, rom, _] = all.map(|ram| &ram[p..ram.len().min(p + PAGE)]);
@@ -234,9 +247,14 @@ fn compare(bytes: &mut Bytes, n: usize, all: [&[u8]; 4], returns: &[Returns]) {
                     u32::from_le_bytes(word.unwrap_or_default())
                 })
             };
+            let returns = &known.returns;
             let goes =
                 !returns.is_empty() && Returns::hold(returns, runner::address(word), words());
-            let is = if goes { Is::Goes } else { Is::of(held) };
+            let is = match () {
+                _ if goes => Is::Goes,
+                _ if known.unset(runner::address(i), held) => Is::Register,
+                _ => Is::of(held),
+            };
             let b = bytes.entry(runner::address(i)).or_insert(Byte {
                 chance: true,
                 is,
@@ -342,11 +360,18 @@ impl<'a> Ram<'a> {
     }
 
     pub fn edit(&mut self, map: &SourceMap, set: &BTreeMap<String, Value>) -> Result<(), String> {
+        // They stand still, where a pointer may lead nowhere yet.
+        if self.over {
+            return Ok(());
+        }
         edit(&mut self.filled, map, set)?;
         edit(&mut self.with, map, set)
     }
 
     pub fn write_chip(&mut self, at: usize, value: u8) -> Result<(), String> {
+        if self.over {
+            return Ok(());
+        }
         self.filled.write_chip(at, value)?;
         self.with.write_chip(at, value)
     }
@@ -409,7 +434,7 @@ impl<'a> Ram<'a> {
             &mut self.bytes,
             n,
             [lift.0.ram(), self.filled.ram(), &was, &with],
-            &self.stacks.returns,
+            &self.stacks.known,
         );
         Ok(())
     }
@@ -486,12 +511,14 @@ pub fn report(cases: &BTreeMap<u32, Of>, known: &Known, map: &SourceMap) -> Stri
     let mut out = format!(
         "RAM: {} bytes aren't the ROM's and {chance} could be others: {} a local's that nobody \
          set, the ROM neither ({named} by a known store), {} not proven, {} wrong\n\
-         RAM let pass: {} bytes of where tasks go on, {} on the lift's stack below the ROM's\n",
+         RAM let pass: {} bytes of where tasks go on, {} of registers nobody set, {} on the \
+         lift's stack below the ROM's\n",
         cases.len() - chance - passed,
         of(Is::Left),
         of(Is::Unproven),
         of(Is::Wrong),
         of(Is::Goes),
+        of(Is::Register),
         of(Is::Deeper),
     );
     let mut all = cases.iter().peekable();
@@ -512,6 +539,7 @@ pub fn report(cases: &BTreeMap<u32, Of>, known: &Known, map: &SourceMap) -> Stri
         let from = match (c.1, from) {
             (Is::Wrong, _) => "WRONG",
             (Is::Goes, _) => "let pass: where a task goes on",
+            (Is::Register, _) => "let pass: of a register that nobody set",
             (Is::Deeper, _) => "let pass: the lift's stack, below the ROM's",
             (Is::Unproven, _) => {
                 "the ROM leaves it unset, and junk didn't reach it in the lift: not proven"
@@ -553,7 +581,12 @@ mod tests {
             ram
         });
         let mut bytes = Bytes::new();
-        compare(&mut bytes, 1, [0, 1, 2, 3].map(|i| &all[i][..]), &[]);
+        compare(
+            &mut bytes,
+            1,
+            [0, 1, 2, 3].map(|i| &all[i][..]),
+            &Known::default(),
+        );
         assert!(bytes.keys().all(|&k| k == 0x0200_0000 + AT as u32));
         let b = bytes.values().next()?;
         assert_eq!(b.wrong.is_some(), b.is == Is::Wrong);
@@ -562,12 +595,15 @@ mod tests {
 
     #[test]
     fn a_task_goes_on_where_a_lift_cant_say() {
-        let returns = [Returns {
-            start: 0x0200_0000,
-            end: 0x0200_0004,
-            lift: 0x0100_0001,
-            _why: String::new(),
-        }];
+        let known = Known {
+            returns: vec![Returns {
+                start: 0x0200_0000,
+                end: 0x0200_0004,
+                lift: 0x0100_0001,
+                _why: String::new(),
+            }],
+            ..Known::default()
+        };
         let goes = 0x0800_9413u32.to_le_bytes();
         let differ = |lift: [u8; 4], rom: [u8; 4], at: usize| {
             let put = |w: [u8; 4]| {
@@ -577,7 +613,7 @@ mod tests {
             };
             let (lift, rom) = (put(lift), put(rom));
             let mut bytes = Bytes::new();
-            compare(&mut bytes, 1, [&lift, &lift, &rom, &rom], &returns);
+            compare(&mut bytes, 1, [&lift, &lift, &rom, &rom], &known);
             bytes.values().filter(|b| b.is != Is::Goes).count()
         };
         let own = [1, 0, 0, 1];
@@ -587,6 +623,29 @@ mod tests {
         assert_eq!(differ([0; 4], goes, 0), 3);
         assert_eq!(differ([0x15, 0x94, 0, 8], goes, 0), 1);
         assert_eq!(differ(own, [1, 2, 3, 4], 0), 3);
+    }
+
+    #[test]
+    fn a_register_nobody_set_is_let_pass_only_where_it_is_named() {
+        let known = Known {
+            register: vec![Left {
+                start: 0x0200_0002,
+                end: 0x0200_0004,
+                from: String::new(),
+            }],
+            ..Known::default()
+        };
+        let is = |lift: [u8; 4], filled: [u8; 4], rom: [u8; 4], with: [u8; 4]| {
+            let mut bytes = Bytes::new();
+            compare(&mut bytes, 1, [&lift, &filled, &rom, &with], &known);
+            bytes.values().map(|b| b.is).collect::<Vec<_>>()
+        };
+        let (rom, junk) = ([1, 2, 0, 3], [1, 2, JUNK[2], JUNK[3]]);
+        assert_eq!(is(junk, junk, rom, rom), [Is::Register; 2]);
+        // Beside it, a value that isn't junk, and one that the ROM sets.
+        assert_eq!(is(JUNK, JUNK, rom, rom)[..2], [Is::Wrong; 2]);
+        assert_eq!(is([1, 2, 4, 3], [1, 2, 4, 3], rom, rom), [Is::Wrong]);
+        assert_eq!(is(junk, rom, rom, rom), [Is::Wrong; 2]);
     }
 
     #[test]
@@ -662,7 +721,7 @@ mod tests {
         g.run_frame_debug(&mut Opens {
             stacks: &Stacks {
                 tasks: vec![],
-                returns: vec![],
+                known: Known::default(),
             },
             opened: &mut BTreeSet::new(),
             was: [0; 3],
@@ -677,7 +736,12 @@ mod tests {
         let (was, stale) = ([7, 0, 1, 2], [3, 4, 5, 6]);
         let wrong = |lift: [u8; 4], filled: [u8; 4]| {
             let mut bytes = Bytes::new();
-            compare(&mut bytes, 1, [&lift, &filled, &was, rom], &[]);
+            compare(
+                &mut bytes,
+                1,
+                [&lift, &filled, &was, rom],
+                &Known::default(),
+            );
             let wrong = bytes.values().map(|b| b.wrong.is_some());
             wrong.collect::<Vec<_>>()
         };
@@ -739,7 +803,7 @@ mod tests {
         let task = 0x0203_f000..0x0204_0000;
         let stacks = Stacks {
             tasks: vec![task],
-            returns: vec![],
+            known: Known::default(),
         };
         let mut opened = BTreeSet::new();
         g.run_frame_debug(&mut Opens {
@@ -762,13 +826,18 @@ mod tests {
     fn a_byte_wrong_in_one_frame_is_wrong() {
         let j = JUNK[0];
         let mut bytes = Bytes::new();
-        compare(&mut bytes, 1, [&[2], &[j], &[1], &[j]], &[]);
-        compare(&mut bytes, 2, [&[2], &[2], &[1], &[1]], &[]);
-        compare(&mut bytes, 3, [&[2], &[j], &[1], &[j]], &[]);
+        compare(&mut bytes, 1, [&[2], &[j], &[1], &[j]], &Known::default());
+        compare(&mut bytes, 2, [&[2], &[2], &[1], &[1]], &Known::default());
+        compare(&mut bytes, 3, [&[2], &[j], &[1], &[j]], &Known::default());
         let b = bytes[&0x0200_0000];
         assert_eq!(b.wrong, Some((2, [2, 2, 1, 1])));
         // What is wrong first is told, not what comes first in memory.
-        compare(&mut bytes, 1, [&[1, 2], &[j, 2], &[1, 1], &[j, 1]], &[]);
+        compare(
+            &mut bytes,
+            1,
+            [&[1, 2], &[j, 2], &[1, 1], &[j, 1]],
+            &Known::default(),
+        );
         assert_eq!(first_wrong(&bytes).unwrap().0, 1);
         bytes.remove(&0x0200_0001);
         assert_eq!(first_wrong(&bytes).unwrap().0, 2);

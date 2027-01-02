@@ -3,10 +3,6 @@
 start = "rustboro"
 before = ["wild", "sturdy", "choose"]
 
-[known]
-differs = 1865
-cause = "AnimTask_CurseStretchingBlackBg_Step1 works out the box with doubles, and the lifted __muldf3, __adddf3 and __subdf3 take no operands (#156)."
-
 [[step]]
 keys = "a wait:20 a"
 set = { "gBattleMons[0].moves[0]" = 174, "gBattleMons[0].types[0]" = 7, "gBattleMons[0].pp[0]" = 20, "gBattleMons[0].speed" = 300 }
