@@ -23,6 +23,13 @@ until = "gBattleBufferA[0][0] == 18"
 [[prefix.choose]]
 keys = "wait:80"
 
+# Between `wild` and `choose`: HP for a battle of many turns, before the battle
+# reads the parties. It ends the special too, as `choose` does, or that would
+# run again.
+[[prefix.sturdy]]
+keys = "wait:1"
+set = { "gMain.callback1" = "CB1_Overworld", "gPlayerParty[0].hp" = 400, "gPlayerParty[0].maxHP" = 400, "gEnemyParty[0].hp" = 999, "gEnemyParty[0].maxHP" = 999 }
+
 # Start the ordinary trainer battle script with Calvin or Amy and Liv.
 # The twins' actual team supplies both opponents and enables doubles.
 [[prefix.trainer]]
