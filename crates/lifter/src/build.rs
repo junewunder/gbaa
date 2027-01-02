@@ -3,7 +3,7 @@
 use crate::facts::{Home, Origin};
 use crate::game::Game;
 use crate::mode::{Modes, START};
-use crate::value::{At, Bin, Block, Cpu, Fun, Op, Rel, Term, To, V, W, Wait, Why};
+use crate::value::{At, Bin, Block, Cpu, Fun, Op, Rel, Seen, Term, To, V, W, Wait, Why};
 use crate::waits;
 use crate::word::{bios_divides, bios_takes};
 use analysis::ir::{self, BinOp, BitOp, Exit};
@@ -129,7 +129,7 @@ fn width(w: Width) -> W {
 }
 
 /// What a load does to what it got where the address isn't its width's
-/// multiple is in [`Op::Load`]: `op`, of the instruction that loaded `l`, if it
+/// multiple is in [`Op::Load`], but for [`crate::value::Seen::odd`]: `op`, of the instruction that loaded `l`, if it
 /// is that.
 fn turned(f: &Fun, op: &Op, l: V) -> Option<Op> {
     match *op {
@@ -214,6 +214,10 @@ impl Builder<'_> {
 
     fn call(&mut self, b: usize, at: u32, to: To) -> Result<(), String> {
         let w = self.w;
+        let to = match (to, self.f.seen.known.get(&at)) {
+            (To::Ptr(_), Some(&k)) => To::Fn(k),
+            (to, _) => to,
+        };
         let c_like = |n: usize| (0..n).map(At::arg).collect::<Vec<At>>();
         let (takes, gives) = match &to {
             To::Fn(k) => {
@@ -556,11 +560,19 @@ impl Builder<'_> {
                         way = (from, b - 1, b);
                         open = aside.map(|t| (g, t));
                     }
-                    let v = self.eff(aside.unwrap_or(b), at, Op::Load(width(w), m(addr)));
+                    let odd = w == Width::Half && self.f.seen.odd.contains(&at);
+                    let from = match odd {
+                        true => {
+                            let even = self.f.add(Op::Const(!1));
+                            self.f.add(Op::Bin(Bin::And, m(addr), even))
+                        }
+                        false => m(addr),
+                    };
+                    let v = self.eff(aside.unwrap_or(b), at, Op::Load(width(w), from));
                     if aside.is_some() {
                         apart.insert(v, way);
                     }
-                    last = (width(w) != W::B).then_some(v);
+                    last = (width(w) != W::B && !odd).then_some(v);
                     // The block may not say where it goes: a write to a
                     // register it writes again is dropped.
                     if let Some(r) = self.loads(at, gb.block.thumb) {
@@ -624,7 +636,8 @@ impl Builder<'_> {
                         Exit::Jump(v) | Exit::JumpExchange(v) | Exit::ExceptionReturn(v) => {
                             let v = m(v);
                             // `mov pc`: the code there is of the same kind.
-                            let same = matches!(e, Exit::Jump(_)) && self.f.tails.contains(&x.at);
+                            let same =
+                                matches!(e, Exit::Jump(_)) && self.f.seen.tails.contains(&x.at);
                             let v = one_way.map_or(v, |t| self.come(v, t));
                             Some(match gb.block.thumb {
                                 true if same => {
@@ -796,7 +809,7 @@ impl Builder<'_> {
                 }
                 // Who is jumped to returns where r14 says.
                 let own = self.modes.as_ref().is_some_and(|m| m.own);
-                let to = match self.f.tails.contains(&at) || own {
+                let to = match self.f.seen.tails.contains(&at) || own {
                     true => {
                         let lr = self.reg(b, 14);
                         self.call(b, at, To::Ptr(v))?;
@@ -851,8 +864,8 @@ impl Swi for codegen::func::Ctx<'_> {
 }
 
 /// The function at `key` as SSA, its stack still memory. `by_hand`: see
-/// [`Fun::by_hand`]; `tails`: [`Fun::tails`].
-pub fn build(w: &Game, key: u32, by_hand: bool, tails: &BTreeSet<u32>) -> Result<Fun, String> {
+/// [`Fun::by_hand`]; `seen`: what it showed the last time.
+pub fn build(w: &Game, key: u32, by_hand: bool, seen: &Seen) -> Result<Fun, String> {
     let func = w.blocks.get(&key).ok_or("no such function")?;
     let modes = crate::mode::of(w, key)?;
     let f = Fun {
@@ -868,7 +881,7 @@ pub fn build(w: &Game, key: u32, by_hand: bool, tails: &BTreeSet<u32>) -> Result
         small: vec![],
         cut: BTreeMap::new(),
         by_hand,
-        tails: tails.clone(),
+        seen: seen.clone(),
         spoils: BTreeSet::new(),
         saves: BTreeSet::new(),
         assumed: Default::default(),
@@ -932,10 +945,47 @@ pub fn build(w: &Game, key: u32, by_hand: bool, tails: &BTreeSet<u32>) -> Result
             }
         }
     }
-    f.frame = match down.into_iter().collect::<Vec<_>>()[..] {
+    f.frame = match down.iter().copied().collect::<Vec<_>>()[..] {
         [] => Some(0),
         [Some(o)] if o <= 0 => Some(-o as u32),
-        _ => None,
+        _ => most(w, &f, &seen),
     };
     Ok(f)
+}
+
+/// The most stack it can have at a call, where an array on it is as long as
+/// some number says: `all`, the stack pointers there, are each so far below
+/// one that is known. `None`: nobody knows, or it is more than such an array
+/// could be.
+fn most(w: &Game, f: &Fun, all: &BTreeSet<V>) -> Option<u32> {
+    let mut f = f.clone();
+    f.clean();
+    let f = &f;
+    let live = f.live();
+    let maybe = crate::simp::maybe_bits(f, &|f, v| w.narrow(f, v));
+    // Of what nothing uses no bits are known.
+    let up_to = |v: V| live[v].then_some(maybe[v] as i64);
+    let deep = |v: V| {
+        let (mut v, mut deep) = (f.now(v), 0i64);
+        for _ in 0..8 {
+            if let Some(o) = crate::frame::sp_of(f, v, 0) {
+                return Some(deep - o as i64);
+            }
+            let Op::Bin(Bin::Add, a, b) = f.ops[v] else {
+                return None;
+            };
+            // The code's `a - x` is `a + !x + 1`.
+            deep += match f.ops[b] {
+                Op::Const(c) => -(c as i32 as i64),
+                Op::Not(x) => up_to(x)? + 1,
+                _ => return None,
+            };
+            v = a;
+        }
+        None
+    };
+    let phi = |v: &&V| !matches!(f.ops[**v], Op::Phi(_));
+    let all: Option<Vec<i64>> = all.iter().filter(phi).map(|&v| deep(v)).collect();
+    let most = all?.into_iter().max()?;
+    (0..0x1000).contains(&most).then_some(most as u32)
 }

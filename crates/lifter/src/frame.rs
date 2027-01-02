@@ -709,12 +709,23 @@ fn objects(
             }
         }
     }
+    // Put by with others only to make room: what nothing had set.
+    let room = |o: i32| {
+        let mut effs = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+        effs.all(|&e| match f.ops[e] {
+            Op::Store(_, a, x) if matches!(f.ops[a], Op::Sp(p) if p == o) => {
+                matches!(f.ops[x], Op::Undef(_))
+            }
+            _ => true,
+        })
+    };
     let mut passed: Vec<i32> = vec![];
     if by_ptr && let Some(low) = acc.iter().map(|a| a.0).min() {
         let mut o = low;
         while o < saved
             && !in_obj(o)
             && acc.iter().any(|a| a.0 == o && a.2)
+            && !room(o)
             && !read.get(&o).is_some_and(|r| r.1)
         {
             passed.push(o);
@@ -747,7 +758,24 @@ fn objects(
         objs.iter()
             .any(|b| (b.off..b.off + b.size as i32).contains(&o))
     };
-    let mut found: BTreeSet<i32> = BTreeSet::new();
+    // Those of them written right before some call. One that isn't may be for
+    // any call after it, and if there is none it is for nobody.
+    let mut near: BTreeSet<i32> = BTreeSet::new();
+    for b in f.live_blocks() {
+        let mut fresh = BTreeSet::new();
+        for &e in &f.blocks[b].effs {
+            match &f.ops[e] {
+                Op::Store(_, a, _) if let Op::Sp(o) = f.ops[*a] => _ = fresh.insert(o),
+                Op::Call(to, _) => {
+                    if matches!(to, To::Ptr(_)) {
+                        near.extend(passed.iter().take_while(|o| fresh.contains(o)));
+                    }
+                    fresh.clear();
+                }
+                _ => {}
+            }
+        }
+    }
 
     let mut j = Joins::new(f.blocks.len());
     for b in f.live_blocks().collect::<Vec<_>>() {
@@ -758,12 +786,18 @@ fn objects(
             {
                 fresh.insert(o, x);
             }
-            if let Op::Call(to, args) = &mut f.ops[e] {
+            if let Op::Call(to, _) = &f.ops[e] {
                 if matches!(to, To::Ptr(_)) {
                     for o in &passed {
-                        let Some(&x) = fresh.get(o) else { break };
+                        let x = match fresh.get(o) {
+                            Some(&x) => x,
+                            None if near.contains(o) => break,
+                            None => j.read(f, b, *o),
+                        };
+                        let Op::Call(_, args) = &mut f.ops[e] else {
+                            unreachable!()
+                        };
                         args.push(x);
-                        found.insert(*o);
                     }
                 }
                 fresh.clear();
@@ -790,12 +824,6 @@ fn objects(
                 _ => f.blocks[b].effs.push(e),
             }
         }
-    }
-    if passed
-        .iter()
-        .any(|o| !found.contains(o) && !read.get(o).is_some_and(|r| r.0))
-    {
-        return Err("a stack argument no call takes".into());
     }
     let sig = f.sig.clone();
     let home = |o: i32| u32::try_from(-o).ok().map(Home::Stack);
@@ -827,7 +855,7 @@ fn objects(
                      what was checked may be another load of it"
                 ));
             }
-            f.tails.insert(at);
+            f.seen.tails.insert(at);
             off = Some(format!(
                 "leaves by a jump that isn't a return ({:?})",
                 f.ops[to]

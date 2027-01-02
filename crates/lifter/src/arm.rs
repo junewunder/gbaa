@@ -43,6 +43,11 @@ pub struct Code {
     pub copied: Option<(u32, &'static [u8])>,
 }
 
+/// The mode a program is started in. What code that never returns came in no
+/// return says: it is this, as is that of a function which only holds
+/// interrupts back for a while.
+pub const START: u32 = mode::SYS;
+
 /// What only code that changes the CPU's mode sees of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
@@ -281,6 +286,11 @@ impl Frame {
                 }
             } else if !(SP - c.arm.deep..SP).contains(&a) {
                 // A wild pointer's doing, and no frame of ours.
+            } else if (0..4)
+                .any(|r| self.saved[r] == word && c.f.sig.takes(At::Reg(r as u8)).is_none())
+            {
+                // A register that has nothing, put by to make room.
+                self.put.remove(&(a & !3));
             } else if c.arm.loads.contains(&(a & !3)) || self.saved[4..].contains(&word) {
                 self.put.remove(&(a & !3));
                 if self.saved[4..].contains(&word) {

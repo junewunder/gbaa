@@ -57,7 +57,7 @@ pub fn view(g: &Game, f: &Fun, p: Option<&Prog>) -> View {
 /// The same of a function that is only tried, or before any is.
 fn alone(g: &Game, f: &Fun) -> View {
     // What was converted could be built.
-    let raw = crate::build::build(g, f.key, f.by_hand, &f.tails).unwrap_or_else(|_| f.clone());
+    let raw = crate::build::build(g, f.key, f.by_hand, &f.seen).unwrap_or_else(|_| f.clone());
     let given = |n: usize| Given {
         borne: g.borne.contains(&(f.key, n)),
         memory: g.memory.given(f.key, n),
@@ -122,7 +122,12 @@ fn cut(g: &Game, f: &Fun) -> Vec<(bool, String)> {
         let what = format!("call.0x{call:08x} isn't to 0x{k:08x}, which takes {at}");
         Some((false, what))
     });
-    some.map(one).chain(odd).collect()
+    let given = crate::mode::of(g, f.key).ok().flatten();
+    let given = given.filter(|m| m.given).map(|_| {
+        let what = "what it is given to put back in the CPU's status has the mode it is in";
+        (false, what.to_string())
+    });
+    some.map(one).chain(odd).chain(given).collect()
 }
 
 /// Without what is only for the reader, and how it came to be.

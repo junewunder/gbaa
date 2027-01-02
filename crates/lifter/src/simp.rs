@@ -4,7 +4,7 @@
 
 use crate::game::Game;
 use crate::mem::Quick;
-use crate::value::{Bin, Cpu, Fun, Obj, Op, Rel, Term, To, V, W};
+use crate::value::{At, Bin, Cpu, Fun, Obj, Op, Rel, Term, To, V, W};
 pub use crate::word::{eval_bin, eval_rel, mask};
 use std::collections::{BTreeSet, HashMap};
 
@@ -583,10 +583,15 @@ impl Rules<'_> {
                 }
             }
             Op::Call(To::Ptr(p), ref args) => {
+                // One that isn't called as C calls is when it is built again
+                // ([`crate::value::Seen`]).
                 if let Some(k) = f.konst(p)
-                    && self.w.sigs.contains_key(&k)
+                    && let Some(s) = self.w.sigs.get(&k)
+                    && crate::odd::plain(s)
+                    && s.gives == [At::Reg(0)]
+                    && s.params.len() <= args.len()
                 {
-                    let n = self.w.sigs[&k].params.len().min(args.len());
+                    let n = s.params.len();
                     return Some((
                         "call of a known function",
                         Op::Call(To::Fn(k), args[..n].to_vec()),
@@ -722,7 +727,7 @@ impl Rules<'_> {
                 if lo == 0 || matches!(o, And | Or | Xor) =>
             {
                 let top = lo + n;
-                let (a2, b2) = (self.low(f, a, top), self.low(f, b, top));
+                let (a2, b2) = (self.low(f, m, a, top), self.low(f, m, b, top));
                 if (a2, b2) != (a, b) {
                     let y = f.add(Op::Bin(o, a2, b2));
                     return Some((
@@ -838,10 +843,13 @@ impl Rules<'_> {
     }
 
     /// `x` without the extensions that change only bits at `top` and up.
-    fn low(&self, f: &mut Fun, x: V, top: u8) -> V {
+    fn low(&self, f: &mut Fun, m: &[u32], x: V, top: u8) -> V {
+        let none = |v: V| m.get(v).is_some_and(|m| m & mask(top) == 0);
         match f.ops[x] {
             Op::Bits { v, lo: 0, n, .. } if n >= top => v,
             Op::Bin(Bin::And, v, c) if f.konst(c).is_some_and(|c| c & mask(top) == mask(top)) => v,
+            Op::Bin(Bin::Or | Bin::Xor, v, y) if none(y) => v,
+            Op::Bin(Bin::Or | Bin::Xor, y, v) if none(y) => v,
             _ => x,
         }
     }

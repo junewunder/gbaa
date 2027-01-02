@@ -78,7 +78,8 @@ pub fn grant(g: &mut Game, fs: &[&Fun], first: &mut BTreeMap<u32, Sig>) {
 /// the way up to one that is called through a pointer, or by the machine.
 /// Such a register is a local that not every way sets, so none of them takes
 /// it any more ([`Game::nobodys`]). One that a function reads and doesn't put
-/// by it was given, whoever calls it.
+/// by it was given, whoever calls it. And one that turned out not to matter
+/// (a field set in it, and the rest of it, too) is nobody's to pass.
 pub fn unpassed(g: &mut Game, first: &mut BTreeMap<u32, Sig>) -> BTreeSet<u32> {
     type Place = (u32, At);
     let asked = |p: &&Par| matches!(p.at, At::Reg(4..=11));
@@ -119,16 +120,22 @@ pub fn unpassed(g: &mut Game, first: &mut BTreeMap<u32, Sig>) -> BTreeSet<u32> {
     {
         passed.insert(to);
     }
-    all.retain(|p| !passed.contains(p));
+    let unread = |p: &Place| {
+        !g.sigs[&p.0]
+            .takes(p.1)
+            .is_some_and(|n| g.sigs[&p.0].params[n].read())
+    };
+    all.retain(|p| !passed.contains(p) || unread(p));
     // Of these, those that are its own, or are only handed on to one's own.
-    let own = |&(k, at): &Place| match &g.values[&k] {
-        Ok(f) => f.saves.contains(&at) || !reads(f, at),
+    let own = |p @ &(k, at): &Place| match &g.values[&k] {
+        Ok(f) => unread(p) || f.saves.contains(&at) || !reads(f, at),
         Err(_) => false,
     };
     all.retain(own);
     while let Some(&(p, _)) = (on.iter()).find(|(p, to)| {
         let puts_by = |f: &Fun| f.saves.contains(&p.1);
         all.contains(p)
+            && !unread(p)
             && !passed.contains(to)
             && !all.contains(to)
             && !g.values[&p.0].as_ref().is_ok_and(puts_by)

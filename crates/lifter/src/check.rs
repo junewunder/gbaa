@@ -28,12 +28,16 @@
 //! - that no interrupt comes while the function runs, also where a handler
 //!   lets others in again. Of those only the status is seen that they leave
 //!   in the handler's mode;
+//! - that an address a function is given is on its alignment, as C has it: one
+//!   that is off it is put right for a run, or the run is left out. Only what
+//!   the function loads by an address that is seen to be odd sometimes is
+//!   compared there, too;
 //! - what the summaries say of functions that weren't converted;
 //! - a made-up callee does only what its parameters' types let it, and keeps
 //!   r4-r11; one in four runs calls the real ones.
 
 use crate::arm::{DONE, Handed, OUT, PASSED, Status};
-use crate::inputs::{Gave, Input, Maker, Rng, slot};
+use crate::inputs::{Gave, Input, Maker, Rng, Use, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
 use crate::value::{At, Cpu, Fun, Op, Term, To, V, W, Wait};
@@ -473,6 +477,15 @@ impl<'a> Checker<'a> {
             let t = t.filter(|_| self.trusts(trust));
             t.is_none_or(|t| self.make.of_type(&mut Rng(0), t, x) == x)
         };
+        let m = &self.make;
+        let role = match l {
+            Leaf::Param(n) => m.roles.params.get(&n).copied(),
+            Leaf::Gave(_, to) => m.roles.result(to),
+            Leaf::Mem(a, ..) => m.seen.roles.get(&a).map(|r| r.1),
+        };
+        if role.is_some_and(|r| r.of == Use::Status && !r.fits(x)) {
+            return false;
+        }
         match l {
             Leaf::Param(n) => {
                 let k = self.f.key;
@@ -1570,6 +1583,14 @@ enum Tried {
     Spent,
 }
 
+/// The first instruction that accessed something off its alignment in run `t`
+/// where the function takes it to be on it: where it doesn't, it has to do it
+/// right ([`crate::value::Seen::odd`]).
+fn off(c: &Checker, t: &Trace) -> Option<u32> {
+    let mut all = t.off.iter();
+    all.find(|at| !c.f.seen.odd.contains(at)).copied()
+}
+
 /// The ARM code on `i`, if that is a run to compare with.
 fn arm(c: &mut Checker, base: &mut Mem, i: &mut Input) -> Result<Ran, String> {
     let on = || Err("runs on without a call".into());
@@ -1581,7 +1602,7 @@ fn arm(c: &mut Checker, base: &mut Mem, i: &mut Input) -> Result<Ran, String> {
             Err(Bad::Other(e)) => return Err(e.to_string()),
             Err(_) => return on(),
         };
-        if a.0.off.is_empty() || left == 0 {
+        if off(c, &a.0).is_none() || left == 0 {
             break a;
         }
         left -= 1;
@@ -1626,7 +1647,7 @@ fn off_later(c: &Checker, base: &mut Mem, i: &Input, arm: &Ran) -> Option<u32> {
     };
     let later = c.arm(base, &on, None);
     base.reset();
-    let at = *later.ok()?.0.off.first()?;
+    let at = off(c, &later.ok()?.0)?;
     let own = matches!(Path::of(c, c.raw, base, &on).straight(&on), Straight::Own);
     (!own).then_some(at)
 }
@@ -1666,7 +1687,7 @@ fn meet(
         return Tried::Spent;
     }
     let mut off = || {
-        let at = arm.0.off.first().copied();
+        let at = off(c, &arm.0);
         at.or_else(|| match arm.1 {
             Some(_) => None,
             None => off_later(c, base, i, arm),

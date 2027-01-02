@@ -9,7 +9,7 @@ use crate::simp::Rules;
 use crate::value::{Bin, Fun, Op, Rel, Term, V, W};
 use codegen::func::{Plan, exits, key};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// By the jump's address, where each word of its table goes.
 pub fn found(g: &Game) -> BTreeMap<u32, Vec<u32>> {
@@ -37,7 +37,7 @@ pub fn found(g: &Game) -> BTreeMap<u32, Vec<u32>> {
         })
     });
     let of = all.filter_map(|(&k, _)| {
-        let mut f = crate::build::build(g, k, false, &BTreeSet::new()).ok()?;
+        let mut f = crate::build::build(g, k, false, &Default::default()).ok()?;
         Rules { w: g }.run(&mut f);
         Some(jumps(g, &f))
     });

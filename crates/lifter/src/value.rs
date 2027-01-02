@@ -452,6 +452,21 @@ impl std::fmt::Display for Origin {
     }
 }
 
+/// What only a function's values show of its jumps and calls, each by its
+/// address: it is built again with them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Seen {
+    /// The jumps that are calls through a pointer, whose callee returns to
+    /// this function's caller.
+    pub tails: BTreeSet<u32>,
+    /// The calls through a pointer that always are to one function, and to
+    /// which.
+    pub known: BTreeMap<u32, u32>,
+    /// The loads of a half whose address may be odd ([`crate::parity`]), by
+    /// what its callers show too.
+    pub odd: BTreeSet<u32>,
+}
+
 #[derive(Clone, Debug, Hash)]
 pub struct Fun {
     pub key: u32,
@@ -459,7 +474,8 @@ pub struct Fun {
     pub ops: Vec<Op>,
     pub blocks: Vec<Block>,
     pub objs: Vec<Obj>,
-    /// How many bytes of stack it has when it calls, if always as many.
+    /// How many bytes of stack it has when it calls, or at most has if that is
+    /// not always as many.
     pub frame: Option<u32>,
     /// Where an effect came from, for messages.
     pub at: BTreeMap<V, u32>,
@@ -478,9 +494,8 @@ pub struct Fun {
     /// It counts on registers that C takes to be gone after a call: only
     /// code written by hand does.
     pub by_hand: bool,
-    /// The jumps that are calls through a pointer, whose callee returns to
-    /// this function's caller.
-    pub tails: BTreeSet<u32>,
+    /// What its values showed of where it goes, when it was built before.
+    pub seen: Seen,
     /// Registers it doesn't give back to its caller as they were, and isn't
     /// said to give.
     pub spoils: BTreeSet<At>,
