@@ -996,19 +996,16 @@ impl Bench<'_> {
                 None
             }
         };
-        let ram = match &self.bins.filled {
-            Some(filled) => {
-                let log = dir.join("filled.log");
-                Some(Ram::start(
-                    filled,
-                    &self.stacks,
-                    self.cartridge.boot(&save),
-                    &save,
-                    &log,
-                )?)
+        // Of a lift that doesn't start, its stop says it all.
+        let mut ram = None;
+        let mut unstarted = None;
+        if let (Some(filled), Some(_)) = (&self.bins.filled, &lift) {
+            let (rom, log) = (self.cartridge.boot(&save), dir.join("filled.log"));
+            match Ram::start(filled, &self.stacks, rom, &save, &log) {
+                Ok(started) => ram = Some(started),
+                Err(why) => unstarted = Some((1, why)),
             }
-            None => None,
-        };
+        }
         let mut covers = named.map(|named| Covers {
             named,
             ran: Ran::default(),
@@ -1029,7 +1026,7 @@ impl Bench<'_> {
             unreachable!()
         };
         let ram = pair.ram.take().map(|ram| ram.end(g.low_sp));
-        let (bytes, wrong) = ram.unwrap_or_default();
+        let (bytes, wrong) = ram.unwrap_or((ram::Bytes::new(), unstarted));
         let r = &mut pair.report;
         let unmatched = r
             .unmatched()
@@ -1059,9 +1056,10 @@ impl Bench<'_> {
             }
             Verdict::Pass => "PASS",
         };
-        let ram_line = match (&self.bins.filled, &wrong) {
-            (None, _) => "not compared".into(),
-            (_, None) => "the same".into(),
+        let compared = self.bins.filled.is_some() && r.compared > 0;
+        let ram_line = match (compared, &wrong) {
+            (false, None) => "not compared".into(),
+            (true, None) => "the same".into(),
             (_, Some((n, _))) => format!("wrong first {n}"),
         };
         let line = format!(
