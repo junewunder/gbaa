@@ -692,109 +692,84 @@ pub fn rebuildable(repo: &Repo) -> Done {
     missing.map_err(|_| failed(1, "rebuildable: files on disk with no source (above)"))
 }
 
-/// The justfile's `native-check`: the native check on three agb programs,
-/// planted faults included. Needs `just agb-tests`' ROMs in $GBAA_DATA.
+/// The lift check's program the merge gate runs: a game's hardware at
+/// once (c/hw/SCENE.md), its table in lift-check.toml.
+const GATE_PROGRAM: &str = "c-hw-agbcc";
+
+/// What the native check reads of a program's table.
+#[derive(serde::Deserialize)]
+struct GateProgram {
+    rom: PathBuf,
+    route: String,
+    planted_store: u32,
+    planted_layout: u32,
+}
+
+fn gate_program(text: &str) -> Result<GateProgram, String> {
+    let mut file: toml::Table = text.parse().map_err(|error| format!("{error}"))?;
+    file.get_mut("program")
+        .and_then(|programs| programs.as_table_mut()?.remove(GATE_PROGRAM))
+        .ok_or_else(|| format!("no [program.{GATE_PROGRAM}]"))?
+        .try_into()
+        .map_err(|error| format!("program.{GATE_PROGRAM}: {error}"))
+}
+
+/// `gbaa native-check`: [`GATE_PROGRAM`]'s lift against its play build on
+/// its route, every frame, at the guest's layout and the play layout, and
+/// two planted faults that must be caught: a wrong store, and a global the
+/// play layout misplaces. Needs `just c-tests`' ROM in $GBAA_DATA.
 pub fn native_check(repo: &Repo) -> Done {
-    let agb = repo.data.join("agb");
-    let programs = [
-        ("native-spike", agb.join("native-spike.gba")),
-        ("psg-square", agb.join("psg-square.gba")),
-        ("direct-sound", agb.join("direct-sound.gba")),
-    ];
-    for (_, rom) in &programs {
-        if !rom.is_file() {
-            return Err(failed(
-                1,
-                format!("no {}: run just agb-tests", rom.display()),
-            ));
+    let file = "crates/codegen/lift-check.toml";
+    let program = std::fs::read_to_string(repo.root.join(file))
+        .map_err(|error| error.to_string())
+        .and_then(|text| gate_program(&text))
+        .map_err(|error| failed(1, format!("{file}: {error}")))?;
+    let rom = repo.data.join(&program.rom);
+    if !rom.is_file() {
+        return Err(failed(1, format!("no {}: run just c-tests", rom.display())));
+    }
+    build_tools(
+        repo,
+        &[
+            "-p",
+            "route-check",
+            "--bin",
+            "route-check",
+            "--bin",
+            "gbaa-recompile",
+        ],
+    )?;
+    let out = PathBuf::from(format!("out/{GATE_PROGRAM}"));
+    crate::generated::play(repo, &rom, &out, GATE_PROGRAM)?;
+    build_recompiled(repo, &out, None, gen_need_gib())?;
+    let lift = |suffix: &str, flags: &[&str]| -> Result<String, Failed> {
+        let name = format!("{GATE_PROGRAM}{suffix}");
+        let out = PathBuf::from(format!("out/lift-{name}"));
+        let mut words = vec![os("--name"), os(&name)];
+        words.extend(flags.iter().map(|flag| os(flag)));
+        match crate::generated::lift(repo, &rom, &out, &words)? {
+            0 => build_recompiled(repo, &out, Some("guest-pc"), gen_need_gib())?,
+            code => return Err(failed(code, format!("gbaa-lift of {name} exited {code}"))),
         }
-    }
-    std::fs::create_dir_all(repo.root.join("out"))
-        .map_err(|error| failed(1, format!("out/: {error}")))?;
-    for (name, rom) in &programs {
-        let out = PathBuf::from(format!("out/{name}"));
-        let report = PathBuf::from(format!("out/{name}.recompile.txt"));
-        recompile(repo, rom, &out, &["--timing", "native"], Some(&report))?;
-        build_recompiled(repo, &out, None, gen_need_gib())?;
-    }
-    let build = |args: &[&str]| run(&mut repo.cargo(args));
-    let copy = |from: &str, to: &str| {
-        std::fs::copy(repo.bin(from), repo.bin(to))
-            .map(|_| ())
-            .map_err(|error| failed(1, format!("copying {from} to {to}: {error}")))
+        Ok(format!("target/recompiled/release/gbaa-native-{name}"))
     };
-    build(&["build", "-q", "--release", "-p", "route-check"])?;
-    build(&[
-        "build",
-        "-q",
-        "--release",
-        "-p",
-        "native-spike",
-        "--features",
-        "guest-layout,plant",
-        "--bin",
-        "native-spike",
-        "--bin",
-        "native-psg-square",
-    ])?;
-    copy("native-spike", "native-spike-planted-guest")?;
-    copy("native-psg-square", "native-psg-square-planted-guest")?;
-    build(&[
-        "build",
-        "-q",
-        "--release",
-        "-p",
-        "native-spike",
-        "--features",
-        "guest-layout",
-        "--bin",
-        "native-spike",
-        "--bin",
-        "native-psg-square",
-        "--bin",
-        "native-direct-sound",
-    ])?;
-    copy("native-spike", "native-spike-guest")?;
-    build(&[
-        "build",
-        "-q",
-        "--release",
-        "-p",
-        "native-spike",
-        "--bin",
-        "native-spike",
-    ])?;
-    let route_check = |args: &[&str]| run(repo.capped("8G", repo.bin("route-check")).args(args));
-    route_check(&[
-        "--native",
-        "target/release/native-spike-guest",
-        "target/recompiled/release/gbaa-native-spike",
-        "units/native-spike.toml",
-        "--replaced",
-        "crates/native-spike/check/native-spike.replaced.toml",
-        "--packed",
-        "target/release/native-spike",
-        "--planted",
-        "target/release/native-spike-planted-guest",
-    ])?;
-    route_check(&[
-        "--native",
-        "target/release/native-psg-square",
-        "target/recompiled/release/gbaa-psg-square",
-        "units/psg-square.toml",
-        "--replaced",
-        "crates/native-spike/check/psg-square.replaced.toml",
-        "--planted",
-        "target/release/native-psg-square-planted-guest",
-    ])?;
-    route_check(&[
-        "--native",
-        "target/release/native-direct-sound",
-        "target/recompiled/release/gbaa-direct-sound",
-        "units/direct-sound.toml",
-        "--replaced",
-        "crates/native-spike/check/direct-sound.replaced.toml",
-    ])
+    let store = format!("{:#010x}", program.planted_store);
+    let misplaced = format!("--plant-layout={:#010x}", program.planted_layout);
+    run(repo
+        .capped("8G", repo.bin("route-check"))
+        .arg("--native")
+        .arg(lift("", &[])?)
+        .arg(format!("target/recompiled/release/gbaa-{GATE_PROGRAM}"))
+        .arg(&program.route)
+        .arg("--packed")
+        .arg(lift("-packed", &["--layout", "packed"])?)
+        .arg("--planted")
+        .arg(lift("-planted", &["--plant", &store])?)
+        .arg("--planted-packed")
+        .arg(lift(
+            "-planted-packed",
+            &["--layout", "packed", &misplaced],
+        )?))
 }
 
 /// `gbaa check`: the merge gate, as `just check`: the no_std builds,
@@ -842,6 +817,17 @@ mod tests {
             data: PathBuf::from("/data"),
             uncapped,
         }
+    }
+
+    #[test]
+    fn the_gate_program_has_a_route_and_both_planted_faults() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let text = std::fs::read_to_string(root.join("crates/codegen/lift-check.toml")).unwrap();
+        let program = gate_program(&text).unwrap();
+        assert!(root.join(&program.route).is_file());
+        // Without one of them the check would pass and prove nothing.
+        let bare = text.replace("planted_layout = ", "# ");
+        assert!(gate_program(&bare).is_err());
     }
 
     #[test]

@@ -376,13 +376,6 @@ impl Video {
         self.palette[2 * i..2 * i + 2].copy_from_slice(&c.to_le_bytes());
     }
 
-    /// Colours from `i` on: the palette half of a DMA or `CpuSet`.
-    pub fn copy_colors(&mut self, i: usize, src: &[u16]) {
-        for (k, &c) in src.iter().enumerate() {
-            self.set_color(i + k, c);
-        }
-    }
-
     /// The VRAM halfword at byte offset `off` (even).
     pub fn vram16(&self, off: usize) -> u16 {
         u16::from_le_bytes([self.vram[off], self.vram[off + 1]])

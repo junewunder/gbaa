@@ -243,7 +243,7 @@ mod tests {
             functions_in(bt),
             vec![0x0800_a285, 0x0800_02d1, 0x0800_00c0]
         );
-        assert!(functions_in("native_spike::game::main\n").is_empty());
+        assert!(functions_in("other_program::game::main\n").is_empty());
         let many: String = (0..20)
             .map(|i| format!("  {i}: p::m::x_{:08x}\n", 0x0800_0000 + i))
             .collect();

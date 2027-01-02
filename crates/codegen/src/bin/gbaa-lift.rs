@@ -108,7 +108,10 @@
 //! `--plant-aligned=KEY` takes the function at KEY to be passed r0-r3
 //! word-aligned whatever its callers pass, so its loads through them drop
 //! their rotates, which a guest-pc build's `ld32`/`ld16` must stop on
-//! where one isn't, on `c-align` (unit `native/lift-aligned-params`).
+//! where one isn't, on `c-align` (unit `native/lift-aligned-params`);
+//! `--plant-layout=AT`, with `--layout packed`, places the global at guest
+//! address AT a word past its field, which `route-check --planted-packed`
+//! must catch, on `c-hw`.
 //!
 //! Where the names files give a function's prototype, its parameters and
 //! result are the prototype's, hole or not, unless its summary proves
@@ -285,7 +288,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
         eprintln!(
-            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--protos FILE] [--plant-protos=FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--fn-check-helper NAME]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
+            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--plant-layout=AT] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--protos FILE] [--plant-protos=FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--fn-check-helper NAME]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
         );
         ExitCode::FAILURE
     };
@@ -319,6 +322,7 @@ fn main() -> ExitCode {
     let (mut plant_slot, mut shadow, mut copies) = (None, false, 1);
     let mut plant_lent = None;
     let mut plant_div = None;
+    let mut plant_layout = None;
     let mut plant_aligned = None;
     let (mut fn_check, mut replace, mut seed, mut runs) = (Vec::new(), None, None, None);
     let mut fn_check_helpers: Vec<String> = Vec::new();
@@ -462,6 +466,13 @@ fn main() -> ExitCode {
         if let Some(at) = a.strip_prefix("--plant-div=") {
             match hex(at) {
                 Some(at) => plant_div = Some(at),
+                None => return usage(),
+            }
+            continue;
+        }
+        if let Some(at) = a.strip_prefix("--plant-layout=") {
+            match hex(at) {
+                Some(at) => plant_layout = Some(at),
                 None => return usage(),
             }
             continue;
@@ -691,6 +702,7 @@ fn main() -> ExitCode {
     holes.plant_slot = plant_slot;
     holes.plant_lent = plant_lent;
     holes.plant_div = plant_div;
+    holes.plant_layout = plant_layout;
     holes.plant_aligned = plant_aligned;
     holes.shadow_locals = shadow;
     holes.copies = copies;

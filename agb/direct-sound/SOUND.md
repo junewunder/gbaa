@@ -2,16 +2,14 @@
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/direct-sound.gba`. It
 plays direct sound the way a software mixer (agb's, the m4a engine's)
-drives it, and nothing else: no PSG. It is the native check's direct-sound
-program (`just native-check`, `units/direct-sound.toml`; its native port is
-`crates/native-spike/src/direct_sound.rs`).
+drives it, and nothing else: no PSG. `gbaa audio-suite direct-sound`
+compares what it plays with mGBA.
 
 The screen is in forced blank (white) throughout.
 
 ## How it plays
 
-- **Buffers** at fixed IWRAM addresses (not statics, so the native port
-  keeps them at the same place and the check compares them): FIFO A's two
+- **Buffers** at fixed IWRAM addresses (not statics): FIFO A's two
   halves at `0x03004000` and `0x03004100`, FIFO B's at `0x03004200` and
   `0x03004300`, 256 signed samples each; the synth's state (buffers filled,
   A's phase, B's phase) at `0x03004400`.
@@ -50,5 +48,3 @@ the buffers are at fixed addresses.
 - From mGBA's state after frame 1 (`mgba-dump ROM --frames 1 --save-state
   S`), `just mgba-audio-diff ROM 299 S`: 81945 FIFO records and 164038 PSG
   samples byte-identical with mGBA's (2026-11-06).
-- `just native-check`: the native port against the play build, samples
-  equal every frame.

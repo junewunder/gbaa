@@ -1,4 +1,4 @@
-//! What the native programs share (`native-spike`, `native-psg-square`):
+//! What the native programs, the stage-A lifter's output, share:
 //! gbaa-desktop's headless flags, a host that hashes each frame, the
 //! native check's record (`--native-record`), and gbaa-desktop's window
 //! to play in.
@@ -289,34 +289,6 @@ impl Host for AnyHost {
     fn save(&mut self, save: &mut Save) {
         self.0.save(save);
     }
-}
-
-/// Where agb's crt0 (agb 0.25's `entrypoint.s`) copies its sections from:
-/// the ROM addresses of `.ewram` and `.iwram` (the ELF's load addresses),
-/// and their sizes in bytes.
-pub struct Sections {
-    pub ewram: (u32, u32),
-    pub iwram: (u32, u32),
-}
-
-/// agb's crt0 before `main`, as the native program keeps it: as time
-/// only. It `CpuSet`s `.ewram` into EWRAM (agb's globals: replaced by the
-/// library), sets `WAITCNT` and `CpuSet`s `.iwram` (agb's IRQ handler and
-/// copy routines: run as Rust), then sets `IME`. The copies' bytes aren't
-/// the program's; their time is the play build's (`hw::spend`), which a
-/// frame drawn during boot shows.
-pub fn agb_crt0<G: Native>(g: &mut G, s: &Sections) -> Result<(), Exit> {
-    use runtime::hw::{self, bios::cpu_set_cycles};
-    let hw = g.hw();
-    let ctl = |bytes: u32| bytes / 2;
-    let c = cpu_set_cycles(hw.waitcnt, s.ewram.0, 0x0200_0000, ctl(s.ewram.1));
-    hw::spend(g, c)?;
-    g.hw().write16(runtime::io::reg::WAITCNT, 0x4317);
-    let hw = g.hw();
-    let c = cpu_set_cycles(hw.waitcnt, s.iwram.0, 0x0300_0000, ctl(s.iwram.1));
-    hw::spend(g, c)?;
-    g.hw().irq.master_enable = true;
-    Ok(())
 }
 
 thread_local! {

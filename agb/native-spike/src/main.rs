@@ -2,9 +2,9 @@
 //! over a background a dead-zone camera scrolls, set up and driven by
 //! writing the display registers directly, as `agb/template` does.
 //!
-//! `crates/native-spike` is this program lifted by hand to a native Rust
-//! program (docs/native-port-design.md); the two must draw the same frames
-//! for the same presses (`just native-spike`). What it draws: `SCENE.md`.
+//! The stage-A lifter's check lifts this program to a native Rust one
+//! (docs/native-port-design.md); the two must draw the same frames for
+//! the same presses (`just lift-check`). What it draws: `SCENE.md`.
 //!
 //! The first frame is drawn before anything is set up, so set-up leaves
 //! DISPCNT at 0 (no layer on) and the backdrop colour at 0: that frame is

@@ -1,6 +1,7 @@
-# agb/native-spike (the native spike's program, agb/native-spike/SCENE.md)
-# along crates/native-spike/check.toml's script: the native check's route
-# (`just native-check`, route-check --native), built by `just agb-tests`.
+# agb/native-spike (agb/native-spike/SCENE.md) for the lift check (`just
+# lift-check`), built by `just agb-tests`. Right (B: faster) until the
+# camera follows, down until it does, left into the world's edge, up into
+# the top one, then down and right together; A steps the palette.
 rom = "$GBAA_DATA/agb/native-spike.gba"
 
 [[press]]
@@ -66,4 +67,4 @@ frame = 600
 hash = "e40446740c70e154"
 # Verified: mGBA 0.10.5 (mgba-dump --hash) draws the same at frame 600, as
 # do the play build at --timing native and the native program
-# (`just native-check`, 2026-11-01).
+# (2026-11-01).

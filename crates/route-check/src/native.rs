@@ -1,5 +1,5 @@
-//! `route-check --native NATIVE PLAY ROUTE [--replaced FILE] [--holes
-//! FILE] [--name NAME] [--packed BIN] [--dense BIN] [--planted BIN]`: a native program against its play build
+//! `route-check --native NATIVE PLAY ROUTE [--holes
+//! FILE] [--name NAME] [--packed BIN] [--planted-packed BIN] [--dense BIN] [--planted BIN]`: a native program against its play build
 //! (docs/native-port-design.md, section 7; `just native-check`).
 //!
 //! Runs PLAY (the ROM's recompiled build, at `--timing native`, concurrently
@@ -22,9 +22,7 @@
 //!   it, by the game's name: `holes/<name>.toml`, else
 //!   `mods/<name>/holes.toml`, the name `--name NAME`'s or the ROM's file
 //!   name lowercased), its `[[stack]]`s and `[[garbage]]` (bytes the game
-//!   writes and never reads, a struct's padding) and the ranges `--replaced` FILE names
-//!   (`[[replaced]]`: the globals of a library the native program replaces,
-//!   each with its why);
+//!   writes and never reads, a struct's padding);
 //! - the I/O registers the library models ([`IO`]): the display's,
 //!   `DISPSTAT`'s writable bits, `VCOUNT`, the sound registers (with
 //!   `SOUNDCNT_X`'s channel status, which the shared mixer sets), wave
@@ -32,8 +30,7 @@
 //!   serial port's registers and `KEYCNT` (kept as stored, with no
 //!   partner), `IE`, `IF`, `WAITCNT`, `IME`. Not DMA or `KEYINPUT` (latched
 //!   after the present, when the play build records);
-//! - palette, VRAM and OAM, but FILE's ranges there too (a replaced
-//!   library's state kept in VRAM: agb's tile allocator's free list);
+//! - palette, VRAM and OAM;
 //! - each frame's audio (its samples' count and hash), when both make
 //!   some: the library mixes with the play build's own sound path, so a
 //!   native program records its samples as the play build does. Play's
@@ -47,6 +44,9 @@
 //! its records must be NATIVE's, nothing skipped (RAM as the guest lays it
 //! out, which a packed program records); a difference there names the
 //! guest layout's value and the play layout's.
+//! `--planted-packed BIN`: a play layout with a planted fault (`gbaa-lift
+//! --plant-layout`, a global placed wrong), which that comparison must
+//! catch; its first difference is printed.
 //! `--dense BIN`: the program lifted with dense function IDs
 //! (`gbaa-lift --fn-ids dense`, unit `native/fnref-dense`) must draw
 //! NATIVE's frames and record the same but RAM, which holds its IDs
@@ -98,24 +98,9 @@ pub struct Skip {
     pub why: String,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReplacedFile {
-    replaced: Vec<Replaced>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Replaced {
-    start: u32,
-    end: u32,
-    why: String,
-}
-
 /// The options after `--native NATIVE PLAY ROUTE`.
 #[derive(Default)]
 pub struct Extra {
-    pub replaced: Option<String>,
     /// `--holes FILE`: the lifter's holes file, whose `[[copy]]`
     /// destinations are skipped. Without it, found by the game's name.
     pub holes: Option<String>,
@@ -123,6 +108,9 @@ pub struct Extra {
     /// find its holes file (default: the ROM's file name lowercased).
     pub name: Option<String>,
     pub packed: Option<String>,
+    /// `--planted-packed BIN`: a play layout whose planted fault
+    /// `--packed`'s comparison must catch.
+    pub planted_packed: Option<String>,
     /// `--dense BIN`: the program lifted with dense function IDs
     /// (`gbaa-lift --fn-ids dense`).
     pub dense: Option<String>,
@@ -138,10 +126,10 @@ pub fn parse_extra(rest: &[String]) -> Result<Extra, String> {
     while let Some(a) = it.next() {
         let v = it.next().ok_or(format!("{a} needs a value"))?.clone();
         match a.as_str() {
-            "--replaced" => e.replaced = Some(v),
             "--holes" => e.holes = Some(v),
             "--name" => e.name = Some(v),
             "--packed" => e.packed = Some(v),
+            "--planted-packed" => e.planted_packed = Some(v),
             "--dense" => e.dense = Some(v),
             "--planted" => e.planted.push(v),
             "--no-audio" => e.no_audio = Some(v),
@@ -179,8 +167,7 @@ pub fn run(
     let frames = r.frames();
 
     // What the native program never writes, known before any run: code
-    // copies and replaced libraries. Printed now, so they show even when
-    // a run fails.
+    // copies. Printed now, so they show even when a run fails.
     let rom = std::fs::read(&r.rom).map_err(|e| Unrun(format!("{}: {e}", r.rom.display())))?;
     let mut fixed = code_copies(rom);
     let mut stacks = Vec::new();
@@ -191,9 +178,6 @@ pub fn run(
         stacks = ram.stacks;
         fixed.extend(stacks.iter().cloned());
         fixed.extend(ram.garbage);
-    }
-    if let Some(f) = &extra.replaced {
-        fixed.extend(replaced(f)?);
     }
     for s in &fixed {
         println!(
@@ -294,37 +278,26 @@ pub fn run(
 
     if let Some(p) = &extra.packed {
         runner(&out, "packed", p, &r, &[], true)?;
-        let (a, b) = (
-            read_hashes(&out.join("native-hashes.txt"))?,
-            read_hashes(&out.join("packed-hashes.txt"))?,
-        );
-        if let Some(i) = (0..a.len().max(b.len())).find(|&i| a.get(i) != b.get(i)) {
-            return Err(Fail(format!(
-                "the play layout draws differently from the guest layout at frame {}: {} and {}",
-                i + 1,
-                a.get(i).map_or("(none)", String::as_str),
-                b.get(i).map_or("(none)", String::as_str)
-            )));
-        }
-        // Its records too, whole: both are native programs, so nothing is
-        // skipped (a byte the layout moved shows here first).
-        compare(
-            &out.join("native.rec"),
-            &out.join("packed.rec"),
-            ("guest layout", "play layout"),
-            &[],
-            frames,
-        )
-        .map_err(|e| match e {
-            Differ::Fail(f) => Fail(format!(
-                "the play layout's record differs from the guest layout's: {f}"
-            )),
-            Differ::Unrun(f) => Unrun(f),
-        })?;
+        same_as_guest_layout(&out, "packed", frames)?;
         parts.push(format!(
-            "the play layout draws the same {} frames, its records the same",
-            a.len()
+            "the play layout draws the same {frames} frames, its records the same"
         ));
+    }
+    if let Some(p) = &extra.planted_packed {
+        let bin = p.split_whitespace().next().unwrap_or_default();
+        runner(&out, "planted-packed", p, &r, &[], true)?;
+        match same_as_guest_layout(&out, "planted-packed", frames) {
+            Ok(()) => {
+                return Err(Fail(format!(
+                    "the planted layout fault ({bin}) matched the guest layout: the check can't see it"
+                )));
+            }
+            Err(Fail(f)) => {
+                println!("native {name}: planted layout fault caught ({bin}): {f}");
+                parts.push(format!("planted layout fault caught ({bin}: {f})"));
+            }
+            Err(e) => return Err(e),
+        }
     }
     if let Some(p) = &extra.dense {
         // Dense function IDs (native/fnref-dense): RAM holds IDs where
@@ -394,6 +367,39 @@ pub fn run(
         }
     }
     Ok(parts.join("; "))
+}
+
+/// Whether RUN, a play-layout build's run in `out`, drew NATIVE's frames
+/// and recorded what it did; `Fail` names the first difference.
+fn same_as_guest_layout(out: &Path, run: &str, frames: u64) -> Result<(), Stop> {
+    let (a, b) = (
+        read_hashes(&out.join("native-hashes.txt"))?,
+        read_hashes(&out.join(format!("{run}-hashes.txt")))?,
+    );
+    if let Some(i) = (0..a.len().max(b.len())).find(|&i| a.get(i) != b.get(i)) {
+        return Err(Fail(format!(
+            "the play layout draws differently from the guest layout at frame {}: {} and {}",
+            i + 1,
+            a.get(i).map_or("(none)", String::as_str),
+            b.get(i).map_or("(none)", String::as_str)
+        )));
+    }
+    // Its records too, whole: both are native programs, so nothing is
+    // skipped (a byte the layout moved shows here first).
+    compare(
+        &out.join("native.rec"),
+        &out.join(format!("{run}.rec")),
+        ("guest layout", "play layout"),
+        &[],
+        frames,
+    )
+    .map(|_| ())
+    .map_err(|e| match e {
+        Differ::Fail(f) => Fail(format!(
+            "the play layout's record differs from the guest layout's: {f}"
+        )),
+        Differ::Unrun(f) => Unrun(f),
+    })
 }
 
 /// Run `cmd` (a binary and its flags) along `r` into `out`: NAME.rec (if
@@ -536,19 +542,6 @@ fn holes_file(root: &Path, rom: &Path, extra: &Extra) -> Option<PathBuf> {
     ]
     .into_iter()
     .find(|p| p.is_file())
-}
-
-fn replaced(path: &str) -> Result<Vec<Skip>, Stop> {
-    let text = std::fs::read_to_string(path).map_err(|e| Bad(format!("{path}: {e}")))?;
-    let f: ReplacedFile = toml::from_str(&text).map_err(|e| Bad(format!("{path}: {e}")))?;
-    Ok(f.replaced
-        .into_iter()
-        .map(|r| Skip {
-            start: r.start,
-            end: r.end,
-            why: format!("replaced: {}", r.why),
-        })
-        .collect())
 }
 
 fn read_hashes(p: &Path) -> Result<Vec<String>, Stop> {

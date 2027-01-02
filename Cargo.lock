@@ -1499,19 +1499,6 @@ name = "native-record"
 version = "0.1.0"
 
 [[package]]
-name = "native-spike"
-version = "0.1.0"
-dependencies = [
- "desktop",
- "native-host",
- "native-record",
- "runtime",
- "serde",
- "toml",
- "zerocopy",
-]
-
-[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,9 +1,8 @@
 # native-spike: what it draws
 
-`just agb-tests` builds this into `$GBAA_DATA/agb/native-spike.gba`. It is
-the program native/agb-spike lifts by hand to `crates/native-spike`; `just
-native-spike` checks the two draw the same frames for the same presses
-(docs/research/native-agb-spike.md).
+`just agb-tests` builds this into `$GBAA_DATA/agb/native-spike.gba`. The
+stage-A lifter's check runs it (`just lift-check`, the `native-spike` table
+of `crates/codegen/lift-check.toml`, on `units/native-spike.toml`).
 
 Mode 0, BG0 and OBJ on, 1D OBJ mapping. Colours are BGR555.
 

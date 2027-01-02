@@ -313,26 +313,20 @@ impl<G> Clone for HblankDma<G> {
     }
 }
 
-/// The DMA channels' repeating kinds, as typed calls.
+/// The DMA channels: H-blank's repeating kind as a typed call.
 /// Immediate copies are plain copies into [`Video`]
 /// ([`Video::copy_vram16`] and friends). A program that sets channels up
 /// by address gets [`dma_regs`]'s channels, kept here too.
 pub struct Dma<G> {
     hblank: [Option<HblankDma<G>>; 4],
-    vblank: [Option<VblankCopy<G>>; 4],
     /// The channels as their registers set them up.
     pub regs: dma_regs::Channels,
 }
-
-/// A V-blank DMA's copy: it runs over the game and returns its price in
-/// cycles ([`dma_cycles`]).
-pub type VblankCopy<G> = fn(&mut G) -> u32;
 
 impl<G> Default for Dma<G> {
     fn default() -> Dma<G> {
         Dma {
             hblank: [None, None, None, None],
-            vblank: [None; 4],
             regs: dma_regs::Channels::default(),
         }
     }
@@ -342,7 +336,6 @@ impl<G> Clone for Dma<G> {
     fn clone(&self) -> Dma<G> {
         Dma {
             hblank: self.hblank.clone(),
-            vblank: self.vblank,
             regs: self.regs,
         }
     }
@@ -353,23 +346,6 @@ impl<G> Dma<G> {
     /// `src(g, i)` to the display register at offset `dst` for the `i`th.
     pub fn hblank_to(&mut self, n: usize, dst: u32, src: fn(&G, usize) -> u16) {
         self.hblank[n] = Some(HblankDma { dst, src, next: 0 });
-        self.vblank[n] = None;
-    }
-
-    /// Channel `n` repeats at each V-blank, before the frame is presented
-    /// (an OAM copy from a shadow buffer). `f` copies and returns what the
-    /// copy costs ([`dma_cycles`], or 0): the play build adds it to the
-    /// clock after the V-blank's channels have run, which moves where its
-    /// sound's frame ends.
-    pub fn vblank(&mut self, n: usize, f: VblankCopy<G>) {
-        self.vblank[n] = Some(f);
-        self.hblank[n] = None;
-    }
-
-    /// Channel `n` off.
-    pub fn stop(&mut self, n: usize) {
-        self.hblank[n] = None;
-        self.vblank[n] = None;
     }
 }
 
@@ -525,8 +501,8 @@ impl<G: Native> crate::sound::Audio for Run<'_, G> {
 
 /// What a DMA transfer of `count` units of `bytes` (2 or 4) from `src` to
 /// `dst` costs under `WAITCNT` `waitcnt`: the play build's price, which
-/// its V-blank DMA adds to the clock (a [`Dma::vblank`] callback returns
-/// it). The addresses only say which memories it touches.
+/// its V-blank DMA adds to the clock. The addresses only say which memories
+/// it touches.
 pub fn dma_cycles(waitcnt: u16, bytes: u32, src: u32, dst: u32, count: u32) -> u32 {
     let mut w = crate::waits::Waits::default();
     w.set_waitcnt(waitcnt);
@@ -1125,13 +1101,7 @@ fn line_event<G: Native>(g: &mut G) -> Result<bool, Exit> {
     }
     // The channels run at the line's cycle; what they cost goes on the
     // clock after them all, as the play build's DMA trigger adds it.
-    let mut cycles = 0;
-    for n in 0..4 {
-        if let Some(f) = g.hw().dma.vblank[n] {
-            cycles += f(g) as u64;
-        }
-    }
-    cycles += dma_regs::trigger(g, crate::dma::Timing::VBlank) as u64;
+    let cycles = dma_regs::trigger(g, crate::dma::Timing::VBlank) as u64;
     let hw = g.hw();
     hw.sound.io.now += cycles;
     hand_off(hw);
