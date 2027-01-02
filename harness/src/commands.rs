@@ -327,12 +327,7 @@ pub fn recompile(
         "gbaa-recompile",
     ]))?;
     let mut command = repo.capped("8G", repo.bin("gbaa-recompile"));
-    command
-        .arg(rom)
-        .arg(out)
-        .args(flags)
-        .arg("--names-dir")
-        .arg(repo.data.join("names"));
+    command.arg(rom).arg(out).args(flags);
     if let Some(path) = stdout {
         let file = File::create(repo.root.join(path))
             .map_err(|error| failed(1, format!("{}: {error}", path.display())))?;

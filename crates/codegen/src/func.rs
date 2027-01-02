@@ -47,8 +47,8 @@ pub struct Ctx<'a> {
     /// [`Config::callee_saves`], a call to one doesn't reload them; in a
     /// readable function, a constant one of them holds outlasts the call.
     pub kept: BTreeSet<u32>,
-    /// The functions printed in the readable form (`gbaa-recompile
-    /// --readable`): [`Ctx::cfg_for`] turns on
+    /// The functions printed in the readable form (`--fn-diff`'s picks
+    /// and `xmatch judge`'s): [`Ctx::cfg_for`] turns on
     /// their registers in locals and assembly text. `None`: none.
     pub readable: Option<&'a BTreeSet<u32>>,
     /// The cartridge addresses the code's literal pools hold, made on

@@ -31,9 +31,10 @@ same sha1 the katam decomp builds.
    boxes every frame. Each input lands in its own state, so the trace names them. The per-frame
    speeds give the constants. The decomp's C confirmed each one, e.g. the slide's `0x340` for 10
    frames, then `0x200`.
-3. **The mod view.** Its cut works on Kirby with a 42-entry source map (`names/kirby-amazing-mirror.toml`). It prints the
-   exact form, so `KirbyGroundAccel`, 30 lines of C, is 345 lines of Rust with `0x14c`, `0x1ac`
-   and `0xee << 1` in it. That form is readable enough to check a constant, but the decomp's C was
+3. **A cut of the code.** The mod view's cut (since removed; `gbaa-lift ROM OUT --cut DIR KEY...`
+   cuts now) worked on Kirby with a 42-entry source map (`names/kirby-amazing-mirror.toml`). It printed the
+   exact form, so `KirbyGroundAccel`, 30 lines of C, was 345 lines of Rust with `0x14c`, `0x1ac`
+   and `0xee << 1` in it. That form was readable enough to check a constant, but the decomp's C was
    far quicker to read. For a game without a decomp, the trace plus this cut is the way in.
 4. **Discovery** (`just discover`) found all 41 functions named here as function starts (5677 in
    the ROM). Where the decomp gives no address (`kirbyFlyUp`, `ObjectSetBounds`), the start next to

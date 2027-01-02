@@ -264,28 +264,6 @@ fn a_qualified_form_meeting_a_given_name_takes_its_address() {
 }
 
 #[test]
-fn the_readable_list_takes_keys_and_names() {
-    let text = format!(
-        "{}[functions]\n0x08000101 = {{ name = \"AgbMain\" }}\n[data]\n0x02000000 = {{ name = \"gBuf\" }}\n",
-        head(SHA)
-    );
-    let m = SourceMap::from_texts(SHA, &[&text]).unwrap();
-    let list = "# picks\n0x08000201\nf_08000301  # by link name\n\nAgbMain\n";
-    let keys = readable_list(list, Some(&m), &[]).unwrap();
-    assert_eq!(
-        keys,
-        BTreeSet::from([0x0800_0101, 0x0800_0201, 0x0800_0301])
-    );
-    // Data isn't a function, and a name needs a map.
-    let e = readable_list("gBuf\n", Some(&m), &[]).unwrap_err();
-    assert!(e.contains("line 1"), "{e}");
-    assert!(readable_list("AgbMain\n", None, &[]).is_err());
-    // `*` is every function.
-    let keys = readable_list("*\n0x08000201\n", None, &[0x0800_0101]).unwrap();
-    assert_eq!(keys, BTreeSet::from([0x0800_0101, 0x0800_0201]));
-}
-
-#[test]
 fn locals_and_lines_load_and_a_later_list_replaces_the_whole() {
     let a = format!(
         "{}[functions]\n0x08000001 = {{ name = \"F\", src = \"src/f.c\", proto = \"u32 F(u8 x)\" }}\n\

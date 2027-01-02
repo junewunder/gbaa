@@ -426,7 +426,7 @@ disc-agb:
     done
     exit $status
 
-# Recompiles ROM into a crate at OUT (default out/<name>; gbaa-recompile's doc and usage list FLAGS). `--readable`/`--mod` prints are named from $GBAA_DATA/names.
+# Recompiles ROM into a crate at OUT (default out/<name>; gbaa-recompile's doc and usage list FLAGS).
 [positional-arguments]
 recompile rom out="" *flags:
     #!/usr/bin/env bash
@@ -438,7 +438,7 @@ recompile rom out="" *flags:
     [ -n "$2" ] || out=()
     shift 2
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile "$rom" "${out[@]}" "$@" --names-dir {{quote(gbaa_data / "names")}}
+    {{cap}} MemoryMax=8G target/release/gbaa-recompile "$rom" "${out[@]}" "$@"
 
 # Per-function differential runs (codegen::fn_diff): up to FUNCS functions in every configuration against the reference; ARGS: --exact. Heavy.
 fn-diff rom funcs="200" *args:
@@ -448,7 +448,7 @@ fn-diff rom funcs="200" *args:
     name=$(basename "$rom" .gba | tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g')
     out=out/fn-diff-"$name"
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile --fn-diff "$rom" "$out" --names-dir {{quote(gbaa_data / "names")}} {{funcs}}
+    {{cap}} MemoryMax=8G target/release/gbaa-recompile --fn-diff "$rom" "$out" {{funcs}}
     just build-recompiled "$out"
     systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0 \
         target/recompiled/release/gbaa-fn-diff-"$name" "$rom" {{args}}
@@ -483,16 +483,6 @@ library-names roms=roms:
         {{quote(gbaa_data / "src/tmc/tmc.gba")}} {{quote(gbaa_data / "names/tmc.toml")}} \
         {{quote(gbaa_data / "src/mzm/mzm_us.gba")}} {{quote(gbaa_data / "names/mzm.toml")}} \
         {{quote(gbaa_data / "src/katam/katam.gba")}} {{quote(gbaa_data / "names/katam.toml")}}
-
-# Cuts FUNCS into a mod copy at DIR (gbaa-recompile --cut; codegen::modcopy). NAMES "": the maps in $GBAA_DATA/names. Light.
-mod-cut rom names dir +funcs:
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile {{quote(rom)}} {{ if names == "" { "--names-dir " + quote(gbaa_data / "names") } else { "--names " + quote(names) } }} --cut {{quote(dir)}} {{funcs}}
-
-# Lists the functions that write and read FIELD (gbaa-recompile --find; codegen::find). NAMES "": the maps in $GBAA_DATA/names. Light.
-mod-find rom names field:
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile --find {{quote(rom)}} {{quote(field)}} {{ if names == "" { "--names-dir " + quote(gbaa_data / "names") } else { "--names " + quote(names) } }}
 
 # The recompiled build against --interp-blocks, exact states along ROUTEs (route-check --same-states; ARGS: [--every N] ROUTE…). Heavy.
 block-timed-states rom +args:
@@ -611,13 +601,13 @@ play-extract-check:
     session=$(ls -d "$out"/play-* | tail -1)
     target/release/gbaa-assets check-extract "$out" "$session" --before out/assets/emerald/manifest.toml --min-new 5
 
-# Kirby & the Amazing Mirror's controller and sprites into OUT (docs/research/kirby-controller.md); fails unless every move's state shows in the trace. About 25 s once built.
+# Kirby & the Amazing Mirror's move trace and sprites into OUT (docs/research/kirby-controller.md); fails unless every move's state shows in the trace. About 25 s once built.
 kirby-assets rom=(roms / "Kirby & The Amazing Mirror.gba") out="out/assets/kirby":
     #!/usr/bin/env bash
     set -eu
     rom={{quote(rom)}}
     out={{quote(out)}}
-    {{lock}} cargo build -q --release -p assets -p codegen --bin gbaa-assets --bin gbaa-recompile
+    {{lock}} cargo build -q --release -p assets --bin gbaa-assets
     {{lock}} cargo build -q --release -p desktop --features provenance --target-dir target/prov
     rm -rf "$out"
     mkdir -p "$out/moves"
@@ -633,8 +623,6 @@ kirby-assets rom=(roms / "Kirby & The Amazing Mirror.gba") out="out/assets/kirby
     # Whole frames from the game's own sprite tables: every animation plain Kirby's AnimInfo table uses, in the pink palette.
     target/release/gbaa-assets sprite-tables "$rom" "$out" --tables 0x083B909C --anim-info 0x0834C5D4:185 \
         --palette 0x084BB12C --labels scripts/kirby/anims.toml
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile "$rom" --names names/kirby-amazing-mirror.toml --cut "$out/controller" \
-        KirbyTask KirbyReadInput KirbyGroundAccel KirbyGroundFriction KirbyWalk KirbyJumpRise KirbyFall KirbyFloatFlap KirbySlide SpawnSlideAttack SpawnAirPuff
 
 # The timing lab on Kirby (docs/research/why-timing-is-runtime.md): the real timing against four wrong ones; OUT/report.txt. About 90 s once built.
 timing-lab rom=(roms / "Kirby & The Amazing Mirror.gba") out="out/timing-lab/kirby" train="3000" frames="4500":
@@ -721,11 +709,6 @@ read *args:
 snapshots rom=(roms / "Pokemon - Emerald Version.gba") file="mods/emerald/snapshots/emerald.rs":
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
     {{cap}} MemoryMax=8G target/release/gbaa-recompile --snapshots {{quote(rom)}} {{quote(file)}}
-
-# Rewrites FILE with LIST's functions printed readable and named from NAMES (gbaa-recompile --snapshots --readable); rerun after a printer change and commit the diff.
-snapshots-readable rom=(roms / "Pokemon - Emerald Version.gba") names=(gbaa_data / "names/pokeemerald.toml") list="mods/emerald/snapshots/emerald-readable.list" file="mods/emerald/snapshots/emerald-readable.rs":
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile --snapshots {{quote(rom)}} {{quote(file)}} --names {{quote(names)}} --readable {{quote(list)}}
 
 # Builds a generated crate in release into target/recompiled, capped at available - 3 GB (heavy: refuses below GBAA_GEN_NEED_GB, default 4, + 3 available, with exit 75: couldn't run here, not a verdict). FEATURES: e.g. a lift's `guest-pc`.
 build-recompiled out features="":
@@ -1202,10 +1185,10 @@ audio-window rom frames="600":
     n=$(sed -n 's/^audio: \([0-9]*\) samples delivered.*/\1/p' <<< "$out")
     [ "${n:-0}" -gt 0 ] || { echo "no sound delivered" >&2; exit 1; }
 
-# SingleStepTests and random sequences through generated Rust against the interpreter (gbaa-recompile --sst). ARGS: --readable. Heavy. Needs `just fetch-tests`.
-sst-gen per_file="500" seqs="4000" *args:
+# SingleStepTests and random sequences through generated Rust against the interpreter (gbaa-recompile --sst). Heavy. Needs `just fetch-tests`.
+sst-gen per_file="500" seqs="4000":
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile --sst out/sst-gen {{per_file}} {{seqs}} {{args}}
+    {{cap}} MemoryMax=8G target/release/gbaa-recompile --sst out/sst-gen {{per_file}} {{seqs}}
     just run-recompiled out/sst-gen
 
 # ROM against mGBA for FRAMES frames (mgba-dump); fails unless the last frames' hashes match, but for crates/mgba-dump/known-mismatches.tsv. Writes out/mgba-diff/<name>/ on a mismatch.

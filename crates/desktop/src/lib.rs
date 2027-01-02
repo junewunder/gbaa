@@ -2223,14 +2223,6 @@ pub fn run(
                 " (now in the fallback)"
             },
         );
-        if !c.modded.is_empty() {
-            eprintln!(
-                "mod: {} of the resumes landed inside a modded function ({} at a \
-                 call the mod added whose frame was gone, going on where its \
-                 block began)",
-                stats.mod_resumes, stats.mod_call_resumes
-            );
-        }
         // Decision 1's "would change our minds", in guest cycles: the share
         // of the running (not halted, not in a BIOS call's stall) time the
         // fallback took.

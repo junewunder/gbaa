@@ -7,10 +7,9 @@
 //! frame: flag liveness on and off (`docs/structured-codegen-design.md`,
 //! step 2), or a recompiled build and its block-timed interpreter
 //! (`--interp-blocks`, validation item 1). Each build runs each route once,
-//! writing a state after each frame compared (`--dump-states`), and a
-//! modded build's `mod:` line (its resumes inside modded functions) is
-//! printed. A pair that differs is kept in `out/same-states/<route>/`;
-//! one that matches is deleted.
+//! writing a state after each frame compared (`--dump-states`). A pair
+//! that differs is kept in `out/same-states/<route>/`; one that matches is
+//! deleted.
 
 use crate::{Stop, Stop::*, file, tail};
 use route::{Route, Vars};
@@ -36,13 +35,6 @@ pub fn run(a: &str, b: &str, every: u64, routes: &[String], vars: &Vars) -> Resu
         let (da, db) = (out.join("a"), out.join("b"));
         states(a, &r, &points, &da, true)?;
         states(b, &r, &points, &db, true)?;
-        // A modded build's resume count (`gbaa-desktop`'s `mod:` line).
-        for (side, d) in [("a", &da), ("b", &db)] {
-            let log = std::fs::read_to_string(d.join("run.log")).unwrap_or_default();
-            for l in log.lines().filter(|l| l.starts_with("mod: ")) {
-                println!("{name} {side}: {l}");
-            }
-        }
         for (&frame, at) in &points {
             let file = format!("frame-{frame}.state");
             let read = |d: &Path| {
