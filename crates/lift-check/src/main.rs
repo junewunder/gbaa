@@ -5,12 +5,12 @@
 //! For each program:
 //!
 //! 1. It is made a program of its own (`gbaa-read crate`), with what is
-//!    written by hand for it (`hand/NAME.rs`), if anything. So is its ROM
-//!    with one store taken out (`plant`), a fault that the check must see.
-//! 2. They are built, and the play build that they are held against.
-//! 3. `route-check --native` plays them on the program's route: every
-//!    frame's picture, sound, memory and registers are the play build's, and
-//!    the one with the fault differs.
+//!    written by hand for it (`hand/NAME.rs`), if anything, and built, as is
+//!    the play build that it is held against.
+//! 2. `route-check --native` plays it on the program's route: every frame's
+//!    picture, sound, memory and registers are the play build's.
+//! 3. If they are, the same is done to the ROM with one store taken out
+//!    (`plant`), a fault that the check must see.
 //!
 //! N programs are worked at once (default 4). Cargo builds one crate at a
 //! time. One that fails stops no other. The last lines group the failures by
@@ -117,23 +117,33 @@ impl Check<'_> {
         self.built(&play, &log("play"))?;
         let built = |of: &str| format!("target/recompiled/release/gbaa-{of}");
         let native = |of: &str| built(&format!("native-{of}"));
-        let mut route = Command::new("target/release/route-check");
-        route.args(["--native", &native(name), &built(name), &p.route]);
-        if let Some(at) = p.plant {
-            let other = format!("{name}-planted");
-            let say = |e: std::io::Error| format!("{}: {e}", rom.display());
-            let mut bytes = std::fs::read(&rom).map_err(say)?;
-            programs::without_store(&mut bytes, at)?;
-            let rom = PathBuf::from(format!("{LOGS}/{other}.gba"));
-            std::fs::write(&rom, bytes).map_err(|e| format!("{}: {e}", rom.display()))?;
-            self.lifted(name, &other, &rom)?;
-            route.args(["--planted", &native(&other)]);
-        }
-        let log = log("route");
-        run(&mut route, &log, "").map_err(|why| {
-            let said = std::fs::read_to_string(format!("{LOGS}/{log}.txt"));
-            said.map_or(why, |said| cause::of_route(&said).to_string())
-        })
+        let route = |planted: Option<&str>| {
+            let mut route = Command::new("target/release/route-check");
+            route.args(["--native", &native(name), &built(name), &p.route]);
+            if let Some(other) = planted {
+                route.args(["--planted", &native(other)]);
+            }
+            let log = log(if planted.is_some() {
+                "planted"
+            } else {
+                "route"
+            });
+            run(&mut route, &log, "").map_err(|why| {
+                let said = std::fs::read_to_string(format!("{LOGS}/{log}.txt"));
+                said.map_or(why, |said| cause::of_route(&said).to_string())
+            })
+        };
+        // The fault is only worth making where there's a pass to doubt.
+        route(None)?;
+        let Some(at) = p.plant else { return Ok(()) };
+        let other = format!("{name}-planted");
+        let say = |e: std::io::Error| format!("{}: {e}", rom.display());
+        let mut bytes = std::fs::read(&rom).map_err(say)?;
+        programs::without_store(&mut bytes, at)?;
+        let rom = PathBuf::from(format!("{LOGS}/{other}.gba"));
+        std::fs::write(&rom, bytes).map_err(|e| format!("{}: {e}", rom.display()))?;
+        self.lifted(name, &other, &rom)?;
+        route(Some(&other))
     }
 
     /// The program `name` from `rom`, printed and built as `of`.

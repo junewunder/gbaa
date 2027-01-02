@@ -17,8 +17,10 @@ pub fn of_route(said: &str) -> &str {
 /// A failure without what is its program's own: names of files and functions,
 /// frames, addresses and values.
 fn cause(program: &str, why: &str) -> String {
-    static OWN: LazyLock<[(Regex, &str); 4]> = LazyLock::new(|| {
+    static OWN: LazyLock<[(Regex, &str); 6]> = LazyLock::new(|| {
         [
+            (r"^.*\bpanic=(.*?)(?: \(in [^)]*\))?\)?$", "stops: $1"),
+            (r"(which isn't printed): [^:]+:", "$1:"),
             (r" \((?:out|target)/[^)]*\)", ""),
             (r"\bf_[0-9a-f]{8}\b", "f_…"),
             (r"\b0x[0-9a-fA-F]+\b", "0x…"),
@@ -72,6 +74,18 @@ mod tests {
              IWRAM"
         );
         assert!(groups[1].0.ends_with("(DISPCNT)"));
+    }
+
+    #[test]
+    fn a_stop_is_its_panic() {
+        let stop = "target/x/gbaa-native-c-switch exited with an error (out/x/native.log: \
+                    native-stop:\tframes=62\tasked=600\tat=crates/console/src/calls.rs:68\t\
+                    panic=a call of 0x08000369, which isn't printed: main_cb_run: a stack \
+                    argument no call takes (in AgbMain))";
+        assert_eq!(
+            cause("c-switch", stop),
+            "stops: a call of 0x…, which isn't printed: a stack argument no call takes"
+        );
     }
 
     #[test]
