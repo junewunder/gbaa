@@ -73,20 +73,22 @@ impl Runner {
             game::insert_save(&mut g, save);
             return Ok(Self::C(g));
         }
-        Self::lift(path, save, None)
-    }
-
-    /// Compare mode reports frame one, before the first key latch, sends
-    /// the sound beside each picture, and saves the native stop record on
-    /// stderr. Benchmark runs keep the original request/reply protocol for
-    /// already built binaries.
-    pub fn lift(path: &Path, save: &[u8], log: Option<std::fs::File>) -> Result<Self, String> {
+        // All the benchmark's games are Emerald's.
         if save.len() != runtime::save::SAVE_SIZE {
             return Err(format!(
                 "expected a full Emerald save, got {} bytes",
                 save.len()
             ));
         }
+        Self::lift(path, save, None)
+    }
+
+    /// Compare mode reports frame one, before the first key latch, sends
+    /// the sound beside each picture, and saves the native stop record on
+    /// stderr. Benchmark runs keep the original request/reply protocol for
+    /// already built binaries. `save` is all its chip holds: the host reads
+    /// that much before the first keys.
+    pub fn lift(path: &Path, save: &[u8], log: Option<std::fs::File>) -> Result<Self, String> {
         let mut cmd = Command::new("systemd-run");
         let compare = log.is_some();
         // The limit is wall time, the interpreter's turns included, and
