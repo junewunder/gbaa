@@ -388,6 +388,30 @@ fn lz77_from_rom_overlaps_prefetch() {
     assert_eq!(took(0x0300_0104, 0x4317), plain);
 }
 
+/// Native timing prices each call as a native program does, whatever came
+/// before: Emerald's party menu was a few cycles behind its lift, and a frame
+/// ended between other copies.
+#[test]
+fn a_native_lz77_takes_what_a_native_program_says() {
+    let mut m = machine();
+    m.set_timing(crate::Timing::Native);
+    m.bus.write16(IO + 0x204, 0x4317);
+    put(&mut m, EWRAM, &LZ77);
+    let want = crate::hw::bios::lz77_cycles(0x4317, AT, false, EWRAM, VRAM, true, |a| {
+        LZ77[(a - EWRAM) as usize]
+    });
+    for _ in 0..3 {
+        m.cpu.pc = NEXT;
+        regs(&mut m, &[EWRAM, VRAM]);
+        let t = m.now();
+        swi(&mut m, (call::LZ77_UNCOMP_VRAM as u32) << 16).unwrap();
+        while m.cpu.pc == STALL_LOOP {
+            m.step();
+        }
+        assert_eq!(m.now() - t, want as u64);
+    }
+}
+
 /// A long LZ77 runs its time as a stall at [`STALL_LOOP`], a piece at a
 /// time up to each event, and an IRQ returns into it: Emerald Imperium's
 /// intro decompresses into VRAM for two frames, and run at once it merged
