@@ -57,7 +57,7 @@ pub fn view(g: &Game, f: &Fun, p: Option<&Prog>) -> View {
 /// The same of a function that is only tried, or before any is.
 fn alone(g: &Game, f: &Fun) -> View {
     // What was converted could be built.
-    let raw = crate::build::build(g, f.key, f.by_hand).unwrap_or_else(|_| f.clone());
+    let raw = crate::build::build(g, f.key, f.by_hand, &f.tails).unwrap_or_else(|_| f.clone());
     let given = |n: usize| Given {
         borne: g.borne.contains(&(f.key, n)),
         memory: g.memory.given(f.key, n),
@@ -264,6 +264,7 @@ fn code(w: &Game, f: &Fun, raw: &Fun) -> Code {
         parts: parts(w, f.key, &real),
         ways: ways(w, f.key, &real),
         turns: turns(w, f.key),
+        copied: w.copied(f.key),
         // As decoded: one a rule loses is missed.
         waits: (crate::waits::all(raw))
             .filter(|w| w.0 != Wait::Left)
@@ -277,7 +278,7 @@ fn real(w: &Game, k: u32) -> BTreeSet<u32> {
     let blocks = &w.blocks[&k].blocks;
     let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for (&b, gb) in blocks {
-        let all = exits(w.ctx, gb);
+        let all = exits(w.ctx_at(gb.key), gb);
         let on = |e: &ExitInfo| match e.plan {
             Plan::Static(t) | Plan::Rekey(t) => Some(t),
             _ => None,
@@ -307,7 +308,7 @@ fn parts(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, u32> {
     for &b in real {
         let (gb, size) = (&blocks[&b], if b & 1 != 0 { 2 } else { 4 });
         let (mut from, end) = (b & !1, gb.end);
-        for to in exits(w.ctx, gb).iter().map(|e| e.at + size) {
+        for to in exits(w.ctx_at(gb.key), gb).iter().map(|e| e.at + size) {
             if (from + 1..end).contains(&to) {
                 parts.insert(from, to);
                 from = to;
@@ -329,7 +330,7 @@ fn ways(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<u32>> 
     };
     for gb in real.iter().map(|b| &blocks[b]) {
         let (thumb, size) = (gb.key & 1, if gb.key & 1 != 0 { 2 } else { 4 });
-        for e in exits(w.ctx, gb) {
+        for e in exits(w.ctx_at(gb.key), gb) {
             let on: Vec<Option<u32>> = match e.plan {
                 Plan::Static(t) | Plan::Rekey(t) => vec![to(t)],
                 Plan::Dynamic {
@@ -337,10 +338,12 @@ fn ways(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<u32>> 
                     target: Some(t),
                     ..
                 } => vec![to(t)],
-                Plan::Dynamic { ret: None, .. } => match w.ctx.table_targets(e.at, e.thumb) {
-                    Some(all) => all.into_iter().map(to).collect(),
-                    None => vec![Some(OUT)],
-                },
+                Plan::Dynamic { ret: None, .. } => {
+                    match w.ctx_at(e.at).table_targets(e.at, e.thumb) {
+                        Some(all) => all.into_iter().map(to).collect(),
+                        None => vec![Some(OUT)],
+                    }
+                }
                 Plan::Call { .. } | Plan::CallVia { .. } | Plan::Dynamic { .. } => {
                     vec![Some(OUT)]
                 }
