@@ -354,8 +354,9 @@ pub struct Table {
     /// table ends nobody says, only what else is known to start there.
     pub near: usize,
     /// The first of its functions that takes something where C passes
-    /// nothing, such as r4, and where: nobody passes that through a pointer.
-    pub odd: Option<(u32, At)>,
+    /// nothing, such as r4, or changes what C has every function keep, which
+    /// of the two, and where: who calls through a pointer knows of neither.
+    pub odd: Option<(u32, &'static str, At)>,
 }
 
 /// The table that `p`, which is called, is loaded from by an index: all its
@@ -398,8 +399,11 @@ pub fn table(g: &Game, f: &Fun, p: V) -> Option<Table> {
     let all = all?;
     let own = all.iter().map(|x| x.1).max()?;
     let odd = all.iter().find_map(|&(k, _)| {
-        let mut params = g.sigs.get(&k)?.params.iter().enumerate();
-        Some((k, params.find(|(n, p)| p.at != At::arg(*n))?.1.at))
+        let s = g.sigs.get(&k)?;
+        let c = |at: &At| matches!(at, At::Reg(0..=3) | At::Stack(_));
+        let takes = s.params.iter().map(|p| p.at).find(|at| !c(at));
+        let changes = s.gives.iter().copied().find(|at| at.saved());
+        (takes.map(|at| (k, "takes", at))).or(changes.map(|at| (k, "changes", at)))
     });
     let next = (start + (end - start).next_multiple_of(step)..).step_by(step as usize);
     let near = next.map_while(takes).map(|x| x.1).max().unwrap_or(0);

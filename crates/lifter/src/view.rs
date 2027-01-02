@@ -203,6 +203,8 @@ pub struct View {
     /// How many arguments its calls through a pointer pass, where there may be
     /// more; each with whether the decompilation or a person says so.
     pub cut: Vec<(bool, String)>,
+    /// How many of its calls go through a pointer to where nobody knows.
+    pub blind: usize,
     /// The stretches of its frame its callees can get at, if all are known.
     pub lent: Option<Vec<Range<i32>>>,
     /// Its own, and of each it calls by name.

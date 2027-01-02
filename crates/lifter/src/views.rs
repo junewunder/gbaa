@@ -79,6 +79,7 @@ fn alone(g: &Game, f: &Fun) -> View {
         unset: frame::unset(f),
         not_set: crate::unset::not_set(g, f),
         cut: cut(g, f),
+        blind: blind(g, f),
         lent: frame::lent(g, f),
         faces: of.map(|k| (k, face(g, k, f.sig.params.len()))).collect(),
         given: (0..f.sig.params.len()).map(given).collect(),
@@ -117,9 +118,9 @@ fn cut(g: &Game, f: &Fun) -> Vec<(bool, String)> {
         let Op::Call(To::Ptr(p), _) = f.ops[*e] else {
             return None;
         };
-        let (k, at) = crate::callers::table(g, f, p)?.odd?;
+        let (k, does, at) = crate::callers::table(g, f, p)?.odd?;
         let call = half(*f.at.get(e)?);
-        let what = format!("call.0x{call:08x} isn't to 0x{k:08x}, which takes {at}");
+        let what = format!("call.0x{call:08x} isn't to 0x{k:08x}, which {does} {at}");
         Some((false, what))
     });
     let given = crate::mode::of(g, f.key).ok().flatten();
@@ -127,7 +128,21 @@ fn cut(g: &Game, f: &Fun) -> Vec<(bool, String)> {
         let what = "what it is given to put back in the CPU's status has the mode it is in";
         (false, what.to_string())
     });
-    some.map(one).chain(odd).chain(given).collect()
+    let index = f.assumed.get(crate::tables::INDEX);
+    let index = index.map(|what| (false, what.to_string()));
+    let all = some.map(one).chain(odd).chain(given);
+    all.chain(index).collect()
+}
+
+/// How many of its calls go through a pointer that isn't from a table whose
+/// functions are all known.
+fn blind(g: &Game, f: &Fun) -> usize {
+    let all = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    all.filter(|&&e| match f.ops[e] {
+        Op::Call(To::Ptr(p), _) => crate::callers::table(g, f, p).is_none(),
+        _ => false,
+    })
+    .count()
 }
 
 /// Without what is only for the reader, and how it came to be.

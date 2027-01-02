@@ -800,9 +800,7 @@ impl Builder<'_> {
                         cases.push((t, t2));
                     }
                     if ctx.given_jumps.contains_key(&at) {
-                        self.f
-                            .assumed
-                            .insert("the index of a table is as it was when it was checked");
+                        self.f.assumed.insert(crate::tables::INDEX);
                     }
                     self.f.blocks[b].term = Term::Switch(v, cases, None);
                     return Ok(());
@@ -926,12 +924,20 @@ pub fn build(w: &Game, key: u32, by_hand: bool, seen: &Seen) -> Result<Fun, Stri
     f.clean();
     // What another mode's r14 was is put on that one's stack and taken back,
     // and is of no use to anyone here.
+    let on = theirs(&f);
     for b in 0..f.blocks.len() {
-        let mut effs = std::mem::take(&mut f.blocks[b].effs);
-        effs.retain(|&e| match f.ops[e] {
-            Op::Store(_, _, v) => f.ops[f.now(v)] != Op::Undef(THEIRS),
-            _ => true,
+        let effs = std::mem::take(&mut f.blocks[b].effs);
+        let (gone, effs): (Vec<V>, Vec<V>) = effs.into_iter().partition(|&e| match f.ops[e] {
+            Op::Store(_, _, v) => f.ops[f.now(v)] == Op::Undef(THEIRS),
+            _ => false,
         });
+        for e in gone {
+            if let Op::Store(_, a, _) = f.ops[e]
+                && !on(&f, a)
+            {
+                return Err("stores another mode's r14 where that one's stack isn't".into());
+            }
+        }
         f.blocks[b].effs = effs;
     }
     // Through joins: where loops nest, each can be of another and the same.
@@ -951,6 +957,43 @@ pub fn build(w: &Game, key: u32, by_hand: bool, seen: &Seen) -> Result<Fun, Stri
         _ => most(w, &f, &seen),
     };
     Ok(f)
+}
+
+/// Which addresses are on the stack of another mode: so far from what it has in
+/// r13, or is given there.
+fn theirs(f: &Fun) -> impl Fn(&Fun, V) -> bool + use<> {
+    let sps = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    let of: BTreeSet<V> = sps
+        .flat_map(|&e| match &f.ops[e] {
+            Op::Call(To::Cpu(Cpu::Sp), _) => vec![e],
+            Op::Call(To::Cpu(Cpu::SetSp), args) => vec![far(f, args[0])],
+            _ => vec![],
+        })
+        .collect();
+    // Of two numbers one is near the other.
+    let near = |a: u32, b: u32| a.wrapping_sub(b).wrapping_add(NEAR) < 2 * NEAR;
+    move |f, a| {
+        let a = far(f, a);
+        of.contains(&a)
+            || of.iter().any(|&b| match (&f.ops[a], &f.ops[b]) {
+                (Op::Const(a), Op::Const(b)) => near(*a, *b),
+                _ => false,
+            })
+    }
+}
+
+/// How far from a stack pointer something put on its stack is, at most.
+const NEAR: u32 = 0x100;
+
+/// What `v` is a known number away from.
+fn far(f: &Fun, v: V) -> V {
+    let v = f.now(v);
+    if let Op::Bin(Bin::Add | Bin::Sub, x, n) = f.ops[v]
+        && let Op::Const(_) = f.ops[f.now(n)]
+    {
+        return far(f, x);
+    }
+    v
 }
 
 /// The most stack it can have at a call, where an array on it is as long as
