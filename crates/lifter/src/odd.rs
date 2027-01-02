@@ -12,8 +12,10 @@
 //! stack to give it back is not what it takes: a local of C that nothing set
 //! is in such a register, and has what was there before.
 
+use crate::facts::Spot;
 use crate::frame::lacks;
 use crate::game::Game;
+use crate::unset::Use;
 use crate::value::{At, Fun, Op, Par, Sig, To, V, Why};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +52,21 @@ impl Asked {
     }
 }
 
+/// What `f` makes something of though only a call left it there, and nobody
+/// has said so yet: it is another result of who was called. C may have a local
+/// there that not every way sets, and the machine reads what was left either
+/// way. To ask only once every rule is through: until then a function may look
+/// as if it read what it doesn't ([`Game::settle`]).
+pub fn left(g: &Game, f: &Fun) -> BTreeSet<(u32, At)> {
+    let all = crate::unset::junk(g, f);
+    // Who says for sure that it gives none is told ([`crate::astray`]).
+    let guess = |u: &&Use| match u.why {
+        Why::Mute(k) => !g.facts.settled(&Spot::Returns(k & !1)),
+        _ => true,
+    };
+    all.iter().filter(guess).filter_map(Use::of).collect()
+}
+
 /// Has each function of `fs` get what it needs, and give what it changes, by
 /// its signature and those of whom it calls; `first` are the same before any
 /// rule.
@@ -67,7 +84,12 @@ pub fn grant(g: &mut Game, fs: &[&Fun], first: &mut BTreeMap<u32, Sig>) {
             s.params.push(Par { name, at, bits: !0 });
         }
     }
-    for (k, at) in all.gives {
+    give(g, &all.gives, first);
+}
+
+/// Has each of these functions give what it leaves there.
+pub fn give(g: &mut Game, all: &BTreeSet<(u32, At)>, first: &mut BTreeMap<u32, Sig>) {
+    for &(k, at) in all {
         for s in [first.get_mut(&k), g.sigs.get_mut(&k)] {
             if let Some(s) = s.filter(|s| !s.gives.contains(&at)) {
                 s.gives.push(at);

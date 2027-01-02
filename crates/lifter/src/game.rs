@@ -85,11 +85,15 @@ pub struct Game {
     /// The functions that may not come back: the program can be told to end
     /// wherever time passes.
     pub stops: BTreeSet<u32>,
+    /// Every rule has been through them once ([`Game::settle`]), so that what
+    /// a function reads of its arguments is known.
+    pub through: bool,
     /// What in the facts files couldn't be read.
     pub wrong: Vec<String>,
     objects: std::sync::OnceLock<HashMap<Ty, Vec<Object>>>,
     /// What in the cartridge anything has the address of.
     mentioned: std::sync::OnceLock<BTreeSet<u32>>,
+    mute: std::sync::OnceLock<Option<(u32, usize)>>,
 }
 
 /// Objects of a type that the game has: where, how many in a row, and how far
@@ -445,9 +449,11 @@ impl Game {
             parts: BTreeSet::new(),
             quiet: BTreeSet::new(),
             stops: BTreeSet::new(),
+            through: false,
             wrong,
             objects: Default::default(),
             mentioned: Default::default(),
+            mute: Default::default(),
         };
         if let Some(at) = crate::waits::no_loop(&g) {
             return Err(format!("spins.toml: no branch goes back at {at:#010x}"));
@@ -686,12 +692,27 @@ impl Game {
         start || !read && self.called.contains(&k) && !self.held.contains(&k)
     }
 
+    /// Of the functions that may be called through a pointer, the first that
+    /// leaves something in r0 and is said to give nothing, and how many do.
+    pub fn mute(&self) -> Option<(u32, usize)> {
+        *self.mute.get_or_init(|| {
+            let gives =
+                |k: &u32, s: &BTreeMap<u32, Sig>| s.get(k).is_some_and(|s| !s.gives.is_empty());
+            let all = self.held.iter();
+            let mut all = all.filter(|k| gives(k, &self.code) && !gives(k, &self.sigs));
+            let first = all.next()?;
+            Some((*first, 1 + all.count()))
+        })
+    }
+
     /// Takes back the results that only show in what is left in r0, and are
     /// only what was there for another use.
     fn no_scratch(&mut self) {
         let shown = |k: u32| {
             let read = self.sums.get(k).is_none_or(read);
-            read || Out::of(&self.blocks[&k]) == Out::PastR0
+            // Who calls it through a pointer may read it.
+            let held = self.held.contains(&k) && matches!(crate::mode::of(self, k), Ok(None));
+            read || held || Out::of(&self.blocks[&k]) == Out::PastR0
         };
         let none: Vec<u32> = (self.sigs.par_iter())
             .filter(|(k, s)| s.gives.len() == 1 && !s.given && !shown(**k))

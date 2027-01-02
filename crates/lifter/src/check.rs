@@ -1224,6 +1224,9 @@ pub struct Verdict {
     /// How many bytes of its stack that nothing had set it carried out in a
     /// run, at most, where that was all it did with any ([`crate::carried`]).
     pub carries: usize,
+    /// What it does with what nothing set, place by place: the ROM has what was
+    /// left there.
+    pub junk: Vec<String>,
     /// The stretches of code its branches make of the function, start and
     /// end, and those no run that was compared was in: of them it says
     /// nothing.
@@ -1545,13 +1548,15 @@ pub fn check(
 ) -> Verdict {
     let (not_set, cuts, blind) = (&v.not_set, &v.cut, v.blind);
     let Some(t) = &v.tree else {
+        let all = &v.junk;
         let mut v = compared((w, v), base, runs, seed, false, side);
         v.blind = blind;
         cut(cuts, &mut v);
         unset(not_set, &mut v);
+        leftovers(all, &mut v);
         return v;
     };
-    let m = &t.moved;
+    let (m, all) = (&t.moved, &v.junk);
     let mut v = compared((w, v), base, runs, seed, m.any, side);
     v.blind = blind;
     if v.wrong.is_some() {
@@ -1576,7 +1581,18 @@ pub fn check(
     v.trusts.extend(rests);
     cut(cuts, &mut v);
     unset(not_set, &mut v);
+    leftovers(all, &mut v);
     v
+}
+
+/// Has the verdict say what becomes of what nothing set. Where that is what a
+/// callee leaves, no run shows it: what a callee leaves is junk there, and
+/// whatever goes by it is left out. The machine has it, and we don't.
+fn leftovers(all: &[(bool, String)], v: &mut Verdict) {
+    if v.wrong.is_none() {
+        v.wrong = all.iter().find(|u| u.0).map(|u| u.1.clone());
+    }
+    v.junk = all.iter().map(|u| u.1.clone()).collect();
 }
 
 /// Has the verdict rest on `all` that is said of how many arguments calls
@@ -2118,6 +2134,9 @@ impl Said {
         if v.not_set.is_none() && v.carries > 0 {
             let n = v.carries;
             s += &format!("; carries {n} bytes nobody set, as the code does, and goes by none");
+        }
+        if !v.junk.is_empty() {
+            s += &format!("; {}", v.junk.join("; "));
         }
         if v.untried {
             s += "; perhaps not all of these facts are needed";

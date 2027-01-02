@@ -1334,6 +1334,24 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
         let sum = w.sums.get(k).filter(|_| i < 4);
         sum.is_none_or(|s| s.params >> i & 1 != 0)
     };
+    // What a call left in the next places and the callee does read is passed,
+    // whatever C would have there.
+    let real = |v: V| -> usize {
+        let Op::Call(To::Fn(k), args) = &f.ops[v] else {
+            return 0;
+        };
+        let with = crate::unset::given(f, args);
+        let real = |(i, &a): (usize, &V)| {
+            let left = matches!(f.ops[a], Op::Undef(Why::Left(Some(_), _) | Why::Mute(_)));
+            left && crate::unset::uses(w, *k, i, &with) == crate::unset::Reads::Yes
+        };
+        let all = args.iter().enumerate();
+        all.map(real).rposition(|r| r).map_or(0, |n| n + 1)
+    };
+    let real: Vec<usize> = match w.through {
+        true => (0..f.ops.len()).map(real).collect(),
+        false => vec![0; f.ops.len()],
+    };
     for v in 0..f.ops.len() {
         // r3 as it came, which the call may leave there.
         if let Op::Call(To::Swi(_), _) = f.ops[v]
@@ -1369,7 +1387,8 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
         let more: Vec<bool> = args.iter().map(|&a| handed_on[a]).collect();
         let stored = |(i, v): (usize, V)| matches!(to, To::Ptr(_)) && i >= 4 && came[v].is_some();
         let keep = (args.iter().copied().enumerate()).rposition(|a| asked(a) || stored(a));
-        args.truncate(set(args, &undef).max(keep.map_or(0, |n| n + 1)));
+        let keep = keep.map_or(0, |n| n + 1).max(real[v]);
+        args.truncate(set(args, &undef).max(keep));
         let To::Ptr(p) = to else { continue };
         // What was put on the stack for it as it came is one: whoever calls
         // this function is to say what it is.
