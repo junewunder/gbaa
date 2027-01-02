@@ -1,0 +1,361 @@
+# The Day Care on Route 117: leave two Mudkip, take the Egg they have, walk its
+# cycles off, and see it hatch.
+# Load Route 117 below the Day Care's door, with a party for it. The saved
+# party is a male Mudkip and a Wurmple. The Day Care must leave two that can
+# battle, so there are two more: BOB's female Mudkip and a Zigzagoon. The male
+# gets moves the Egg can take after him: Mud-Slap, which both parents know,
+# Curse (an Egg move) and Toxic (a TM). Species, moves and the like are
+# stored encrypted, in the 12 words of `box.secure`. `set` can't name them, so
+# they go by address, as they are in memory. Names are in the
+# game's own letters (0xbb is A, 0xff the end).
+start = "mauville"
+
+[[step]]
+keys = "wait:200"
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 32", "sLockFieldControls == 0"]
+
+[step.set]
+gPlayerPartyCount = 4
+
+# The male's four moves and their PP.
+"gPlayerParty[0].box.checksum" = 0xb181
+"0x02024530:u32" = 0xce370cc9
+"0x02024534:u32" = 0xce460cda
+"0x02024538:u32" = 0xc410247e
+
+# BOB's female Mudkip.
+"gPlayerParty[2].box.personality" = 0x00abcd05
+"gPlayerParty[2].box.otId" = 0x12345678
+"gPlayerParty[2].box.nickname[0]" = 0xc7
+"gPlayerParty[2].box.nickname[1]" = 0xcf
+"gPlayerParty[2].box.nickname[2]" = 0xbe
+"gPlayerParty[2].box.nickname[3]" = 0xc5
+"gPlayerParty[2].box.nickname[4]" = 0xc3
+"gPlayerParty[2].box.nickname[5]" = 0xca
+"gPlayerParty[2].box.nickname[6]" = 0xff
+"gPlayerParty[2].box.nickname[7]" = 0xff
+"gPlayerParty[2].box.nickname[8]" = 0xff
+"gPlayerParty[2].box.nickname[9]" = 0xff
+"gPlayerParty[2].box.language" = 2
+"gPlayerParty[2].box.hasSpecies" = 1
+"gPlayerParty[2].box.otName[0]" = 0xbc
+"gPlayerParty[2].box.otName[1]" = 0xc9
+"gPlayerParty[2].box.otName[2]" = 0xbc
+"gPlayerParty[2].box.otName[3]" = 0xff
+"gPlayerParty[2].box.otName[4]" = 0xff
+"gPlayerParty[2].box.otName[5]" = 0xff
+"gPlayerParty[2].box.otName[6]" = 0xff
+"gPlayerParty[2].box.checksum" = 0x52ee
+"0x020245d4:u32" = 0x33078b7d
+"0x020245d8:u32" = 0x108f171e
+"0x020245dc:u32" = 0x129f9b7d
+"0x020245e0:u32" = 0x12be9bc0
+"0x020245e4:u32" = 0x129f9b7d
+"0x020245e8:u32" = 0x129fb877
+"0x020245ec:u32" = 0x129f9b7d
+"0x020245f0:u32" = 0x129f9b7d
+"0x020245f4:u32" = 0x129f9b7d
+"0x020245f8:u32" = 0x129f9a66
+"0x020245fc:u32" = 0x129fbc9d
+"0x02024600:u32" = 0x129fdd7d
+"gPlayerParty[2].level" = 24
+"gPlayerParty[2].mail" = 255
+"gPlayerParty[2].hp" = 61
+"gPlayerParty[2].maxHP" = 61
+"gPlayerParty[2].attack" = 46
+"gPlayerParty[2].defense" = 28
+"gPlayerParty[2].speed" = 27
+"gPlayerParty[2].spAttack" = 32
+"gPlayerParty[2].spDefense" = 32
+
+# The Zigzagoon.
+"gPlayerParty[3].box.personality" = 0x5e6f7081
+"gPlayerParty[3].box.otId" = 0xd4313039
+"gPlayerParty[3].box.nickname[0]" = 0xd4
+"gPlayerParty[3].box.nickname[1]" = 0xc3
+"gPlayerParty[3].box.nickname[2]" = 0xc1
+"gPlayerParty[3].box.nickname[3]" = 0xd4
+"gPlayerParty[3].box.nickname[4]" = 0xbb
+"gPlayerParty[3].box.nickname[5]" = 0xc1
+"gPlayerParty[3].box.nickname[6]" = 0xc9
+"gPlayerParty[3].box.nickname[7]" = 0xc9
+"gPlayerParty[3].box.nickname[8]" = 0xc8
+"gPlayerParty[3].box.nickname[9]" = 0xff
+"gPlayerParty[3].box.language" = 2
+"gPlayerParty[3].box.hasSpecies" = 1
+"gPlayerParty[3].box.otName[0]" = 0xbb
+"gPlayerParty[3].box.otName[1]" = 0xc6
+"gPlayerParty[3].box.otName[2]" = 0xc3
+"gPlayerParty[3].box.otName[3]" = 0xbd
+"gPlayerParty[3].box.otName[4]" = 0xbf
+"gPlayerParty[3].box.otName[5]" = 0xff
+"gPlayerParty[3].box.otName[6]" = 0xff
+"gPlayerParty[3].box.checksum" = 0xb40f
+"0x02024638:u32" = 0x8a5e40b8
+"0x0202463c:u32" = 0x8a5e40b8
+"0x02024640:u32" = 0x8a5e40b8
+"0x02024644:u32" = 0xabc650b8
+"0x02024648:u32" = 0x94a9fd57
+"0x0202464c:u32" = 0x8a5e40b8
+"0x02024650:u32" = 0x8a734099
+"0x02024654:u32" = 0x8a5e40b8
+"0x02024658:u32" = 0x8a5e689b
+"0x0202465c:u32" = 0x8a5e4198
+"0x02024660:u32" = 0x8a5e76b8
+"0x02024664:u32" = 0x8a5e06b8
+"gPlayerParty[3].level" = 24
+"gPlayerParty[3].mail" = 255
+"gPlayerParty[3].hp" = 58
+"gPlayerParty[3].maxHP" = 58
+"gPlayerParty[3].attack" = 24
+"gPlayerParty[3].defense" = 30
+"gPlayerParty[3].speed" = 58
+"gPlayerParty[3].spAttack" = 24
+"gPlayerParty[3].spDefense" = 30
+
+# The field, below the door.
+"gSaveBlock1Ptr->location.mapGroup" = 0
+"gSaveBlock1Ptr->location.mapNum" = 32
+"gSaveBlock1Ptr->pos.x" = 51
+"gSaveBlock1Ptr->pos.y" = 6
+"gMain.callback1" = 0
+"gMain.callback2" = "CB2_LoadMap2"
+"gMain.state" = 0
+
+# In, and up to the Day-Care Lady's counter.
+[[step]]
+keys = "up:24 wait:120 up:80 wait:10"
+expect = ["gSaveBlock1Ptr->location.mapGroup == 22", "gSaveBlock1Ptr->location.mapNum == 0", "gSaveBlock1Ptr->pos.x == 2", "gSaveBlock1Ptr->pos.y == 4", "sLockFieldControls == 0"]
+
+# Leave the male.
+[[step]]
+keys = "a*60"
+until = "gMain.callback2 == CB2_UpdatePartyMenu"
+expect = ["sLockFieldControls == 1"]
+
+[[step]]
+keys = "wait:60 a wait:20 a"
+until = "gMain.callback2 == CB2_Overworld"
+
+# And then the female, second in the party now.
+[[step]]
+keys = "a*60"
+until = "gMain.callback2 == CB2_UpdatePartyMenu"
+expect = ["gPlayerPartyCount == 3", "gSaveBlock1Ptr->daycare.mons[0].mon.personality == 439041101"]
+
+[[step]]
+keys = "wait:60 down a wait:20 a"
+until = "gMain.callback2 == CB2_Overworld"
+
+[[step]]
+keys = "b*60"
+until = "sLockFieldControls == 0"
+expect = ["gPlayerPartyCount == 2", "gSaveBlock1Ptr->daycare.mons[1].mon.otId == 305419896", "gSaveBlock1Ptr->daycare.offspringPersonality == 0"]
+
+# Out, and up to the Day-Care Man at the fence. He says how the two get along.
+[[step]]
+keys = "wait:10 down:96 wait:120"
+expect = ["gSaveBlock1Ptr->location.mapNum == 32", "gSaveBlock1Ptr->pos.x == 51", "gSaveBlock1Ptr->pos.y == 6", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "left:64 wait:10 up:24 wait:10"
+expect = ["gSaveBlock1Ptr->pos.x == 47", "gSaveBlock1Ptr->pos.y == 5"]
+
+[[step]]
+keys = "a wait:120"
+expect = ["sLockFieldControls == 1"]
+
+[[step]]
+keys = "a wait:160"
+expect = ["sLockFieldControls == 1"]
+
+[[step]]
+keys = "a*20"
+until = "sLockFieldControls == 0"
+expect = ["gSaveBlock1Ptr->daycare.offspringPersonality == 0"]
+
+# Every 256th step the two may have an Egg: make the next step that one.
+# They have one 7 times in 10; waiting a frame more or less rolls again.
+[[step]]
+keys = "wait:11 down:24 wait:10"
+set = { "gSaveBlock1Ptr->daycare.mons[1].steps" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.mons[1].steps == 255", "gSaveBlock1Ptr->daycare.offspringPersonality != 0", "gSaveBlock1Ptr->flags[16] & 64"]
+
+# Take it.
+[[step]]
+keys = "up:24 wait:10 a*40"
+until = "gSpecialVar_Result == 255"
+expect = ["sLockFieldControls == 1"]
+
+[[step]]
+keys = "wait:10 a wait:60"
+expect = ["gSpecialVar_Result == 2", "gPlayerPartyCount == 2"]
+
+[[step]]
+keys = "wait:200 a*20"
+until = "sLockFieldControls == 0"
+expect = ["gPlayerPartyCount == 3", "gPlayerParty[2].box.isEgg == 1", "gPlayerParty[2].box.isBadEgg == 0", "gSaveBlock1Ptr->daycare.offspringPersonality == 0", "gSaveBlock1Ptr->daycare.stepCounter == 0"]
+
+# To the open ground south-east, clear of the trainers.
+[[step]]
+keys = "wait:10 down:48 right:48 wait:10"
+expect = ["gSaveBlock1Ptr->pos.x == 50", "gSaveBlock1Ptr->pos.y == 8", "sLockFieldControls == 0"]
+
+# An Egg has 20 cycles of 256 steps. Walk round a square, and make each step
+# the last of a cycle: the game takes the 20 off one by one.
+[[step]]
+keys = "right:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "right:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "down:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "down:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "left:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "left:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "up:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "up:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "right:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "right:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "down:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "down:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "left:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "left:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "up:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "up:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "right:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "right:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "down:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+[[step]]
+keys = "down:16 wait:12"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["gSaveBlock1Ptr->daycare.stepCounter == 255", "sLockFieldControls == 0"]
+
+# No cycle is left, so at the next it hatches: "Huh?", and the scene.
+[[step]]
+keys = "left:16 wait:60"
+set = { "gSaveBlock1Ptr->daycare.stepCounter" = 254 }
+expect = ["sLockFieldControls == 1", "gPlayerParty[2].box.isEgg == 1"]
+
+[[step]]
+keys = "a"
+until = "gMain.callback2 == CB2_EggHatch"
+expect = ["sEggHatchData->eggPartyId == 2", "sEggHatchData->species == 283"]
+
+# The Egg shakes three times and cracks.
+[[step]]
+until = "sEggHatchData->state == 3"
+expect = ["sEggHatchData->eggSpriteId == 1"]
+
+[[step]]
+until = "gSprites[1].callback == SpriteCB_Egg_Hatch"
+
+# Mudkip comes out.
+[[step]]
+until = "sEggHatchData->state == 5"
+
+[[step]]
+keys = "wait:60"
+expect = ["sEggHatchData->state == 6"]
+
+# No nickname.
+[[step]]
+until = "sEggHatchData->state == 10"
+
+[[step]]
+keys = "wait:30 b"
+until = "gMain.callback2 == CB2_Overworld"
+
+[[step]]
+keys = "wait:120"
+expect = ["gMain.callback2 == CB2_Overworld", "sLockFieldControls == 0", "gPlayerPartyCount == 3", "gPlayerParty[2].box.isEgg == 0", "gPlayerParty[2].box.isBadEgg == 0", "gPlayerParty[2].level == 5", "gPlayerParty[2].hp > 0"]
+
+# Its summary: the moves it took after its parents.
+[[step]]
+keys = "start wait:36"
+
+[[step]]
+keys = "down a"
+until = "gMain.callback2 == CB2_UpdatePartyMenu"
+
+[[step]]
+keys = "wait:60 down*2 a wait:20"
+
+[[step]]
+keys = "a wait:120"
+
+[[step]]
+keys = "right wait:60 right wait:60"
+expect = ["sMonSummaryScreen->currPageIndex == 2", "sMonSummaryScreen->summary.species == 283", "sMonSummaryScreen->summary.moves[0] == 45", "sMonSummaryScreen->summary.moves[1] == 174", "sMonSummaryScreen->summary.moves[2] == 92", "sMonSummaryScreen->summary.moves[3] == 189"]
