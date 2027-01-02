@@ -43,9 +43,9 @@ max_bytes = 20000
 path = "AGENTS.md"
 max_bytes = 5000
 
-# The old lifter (docs/decisions.md, 17): 75128 lines on 2027-01-02.
+# The old lifter (docs/decisions.md, 17): 74689 lines on 2027-01-02.
 [[condemned]]
 paths = ["crates/codegen/src/native.rs", "crates/codegen/src/native"]
-max_lines = 75328
+max_lines = 74889
 instead = "the new lifter (crates/lifter)"
 deleted_by = "#185"
