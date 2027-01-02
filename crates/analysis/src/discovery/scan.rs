@@ -737,9 +737,10 @@ fn validate(
     // that never leaves itself, if it opens with `push {…, lr}`: a task
     // run as a coroutine (Kirby: Nightmare in Dream Land's game states,
     // each an endless loop that yields every frame, listed in a table of
-    // pointers).
+    // pointers). Its soft instructions count: that every path closed says the
+    // calls come back, and a task may open with one (0x08098fd0).
     let endless = closed
-        && hard.len() >= JUMP_BODY_MIN
+        && seen.len() >= JUMP_BODY_MIN
         && prog.decode(start, thumb).is_some_and(|i| is_push_lr(&i));
     let own = ends || (jumps && hard.len() >= JUMP_BODY_MIN) || endless;
     // A body opening with `push {…, lr}` whose only way on is a switch
