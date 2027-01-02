@@ -1076,7 +1076,7 @@ impl Values<'_> {
                             .collect::<Result<Vec<_>, _>>()?;
                         let to = match to {
                             To::Fn(k) => *k,
-                            To::Ptr(p) => self.get(*p)?,
+                            To::Ptr(p) => crate::value::pointed(self.get(*p)?),
                             To::Swi(n) => BIOS | *n as u32,
                             To::Wait(w, at) => w.id(*at),
                             To::Cpu(c) => c.id(),

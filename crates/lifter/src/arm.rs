@@ -671,6 +671,7 @@ impl Checker<'_> {
                 Some(x) => cpu.r[x],
                 None => key,
             };
+            let to = value::pointed(to);
             let known = self.callee(to).map(|c| c.to.clone());
             let handed = known.clone().unwrap_or_default();
             let all = match known {

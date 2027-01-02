@@ -6,7 +6,7 @@ use crate::check::{BIOS, Bad, Checker, JUNK, Ran, Trace};
 use crate::inputs::Input;
 use crate::mem::{Mem, REGIONS, real};
 use crate::prog::{Callee, K, Place, Root, S, Step, X};
-use crate::value::{Bin, Rel, W};
+use crate::value::{Bin, Rel, W, pointed};
 use crate::view::Tree;
 use crate::word::T;
 use codegen::types::Ty;
@@ -334,7 +334,7 @@ impl Run<'_, '_> {
             K::Call(c, args, _) => {
                 let to = match c {
                     Callee::Fn(k) => *k,
-                    Callee::Ptr(x) => self.x(x, mem, t)?,
+                    Callee::Ptr(x) => pointed(self.x(x, mem, t)?),
                     Callee::Bios(n) => BIOS | *n as u32,
                     Callee::Wait(w, at) => w.id(*at),
                     Callee::Cpu(c) => c.id(),

@@ -26,6 +26,7 @@ use crate::inputs::{Gave, Input};
 use crate::mem::{Mem, REGIONS, device, real, stack};
 use crate::print::func_name;
 use crate::tree::Prog;
+pub use crate::value::pointed;
 use crate::value::{Cpu, W};
 use crate::view::{Whole, World};
 use crate::views::{view, whole as whole_of};

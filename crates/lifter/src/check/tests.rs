@@ -199,6 +199,22 @@ fn a_loop_past_a_local_is_caught() {
     assert!(d.contains("goes outside a local, to stack[-24]"), "{d}");
 }
 
+/// A pointer to where there is no memory isn't taken for anything else a run
+/// has a number for.
+#[test]
+fn a_call_to_nowhere_is_a_call() {
+    // push {lr}; r0 = 5; ldr r3, =0x46323334; bl (bx r3); pop {r0}; bx r0
+    let mut f = code(&[0xb500, 0x2005, 0x4b02]);
+    f.push(Bl(2));
+    f.extend(code(&[0xbc01, 0x4700, 0, 0x3334, 0x4632]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4718])]);
+    let mut f = values(&g, k[1]);
+    agrees(&g, &f);
+    let five = f.ops.iter_mut().find(|o| **o == Op::Const(5)).unwrap();
+    *five = Op::Const(6);
+    caught(&g, &f, "argument 0");
+}
+
 /// An argument a named function takes.
 #[test]
 fn an_argument_not_passed_is_caught() {
