@@ -1,0 +1,20 @@
+# Freeze the jumping enemy. Its x stays put until contact, then the block
+# travels to the right faster than the player.
+start = "stage-1-1"
+before = ["inhale", "ice", "flat"]
+
+[[step]]
+keys = "b:40"
+expect = ["0x03002172:u8 == 44", "0x03003af8:u16 == 455"]
+
+[[step]]
+keys = "wait:25"
+expect = ["0x03002172:u8 == 1", "0x03003af8:u16 == 455"]
+
+[[step]]
+keys = "a+right:9 right:16"
+expect = ["0x030027da:u16 < 117", "0x03003af8:u16 > 520"]
+
+[[step]]
+keys = "wait:26 select"
+expect = ["0x0300217d:u8 == 0", "0x020061d4:u8 == 0", "0x02005588:u16 == 48"]

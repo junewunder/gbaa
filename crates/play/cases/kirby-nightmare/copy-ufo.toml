@@ -1,0 +1,56 @@
+# Fire at all four charge levels at ground height and in flight.
+start = "stage-1-1"
+before = ["inhale"]
+
+[[step]]
+set = { "0x0300217b:u8" = 24 }
+keys = "down:10 wait:110"
+expect = ["0x0300217d:u8 == 24", "0x020061d4:u8 == 3"]
+
+# Tap for the beam.
+[[step]]
+keys = "b:4 wait:8"
+expect = ["0x03002172:u8 == 55", "0x030027da:u16 == 117", "0x03002803:u8 == 2"]
+
+# Short charge.
+[[step]]
+keys = "wait:45 b:24 wait:9"
+expect = ["0x03002172:u8 == 55", "0x030027da:u16 == 117", "0x0300219a:u8 == 6"]
+
+# Medium charge.
+[[step]]
+keys = "wait:45 b:65 wait:9"
+expect = ["0x03002172:u8 == 55", "0x030027da:u16 == 117", "0x0300219a:u8 == 7"]
+
+# Full charge.
+[[step]]
+keys = "wait:45 b:125 wait:9"
+expect = ["0x03002172:u8 == 55", "0x030027da:u16 == 117", "0x0300219a:u8 == 8"]
+
+[[step]]
+keys = "wait:50 up:18"
+expect = ["0x03002172:u8 == 55", "0x030027da:u16 < 117"]
+
+# Tap for the beam.
+[[step]]
+keys = "b:4 wait:8"
+expect = ["0x03002172:u8 == 55", "0x030027da:u16 < 117", "0x03002803:u8 == 2"]
+
+# Short charge.
+[[step]]
+keys = "wait:45 b:24 wait:9"
+expect = ["0x03002172:u8 == 55", "0x030027da:u16 < 117", "0x0300219a:u8 == 6"]
+
+# Medium charge.
+[[step]]
+keys = "wait:45 b:65 wait:9"
+expect = ["0x03002172:u8 == 55", "0x030027da:u16 < 117", "0x0300219a:u8 == 7"]
+
+# Full charge.
+[[step]]
+keys = "wait:45 b:125 wait:9"
+expect = ["0x03002172:u8 == 55", "0x030027da:u16 < 117", "0x0300219a:u8 == 8"]
+
+[[step]]
+keys = "wait:50 select wait:120"
+expect = ["0x0300217d:u8 == 0", "0x020061d4:u8 == 0", "0x02005588:u16 == 48"]

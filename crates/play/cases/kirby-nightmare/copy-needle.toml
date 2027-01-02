@@ -1,0 +1,27 @@
+start = "stage-1-1"
+before = ["inhale"]
+
+[[step]]
+set = { "0x0300217b:u8" = 12 }
+keys = "down:10 wait:110"
+expect = ["0x0300217d:u8 == 12", "0x020061d4:u8 == 3"]
+
+[[step]]
+keys = "b:18"
+expect = ["0x03002172:u8 == 43", "0x030027da:u16 == 117"]
+
+[[step]]
+keys = "wait:65 a:15"
+expect = ["0x03002172:u8 == 5", "0x030027da:u16 < 117"]
+
+[[step]]
+keys = "b:12"
+expect = ["0x03002172:u8 == 43", "0x030027da:u16 < 117"]
+
+[[step]]
+keys = "wait:90"
+expect = ["0x0300217d:u8 == 12", "0x02005588:u16 == 48"]
+
+[[step]]
+keys = "select wait:120"
+expect = ["0x0300217d:u8 == 0", "0x020061d4:u8 == 0", "0x02005588:u16 == 48"]
