@@ -1,0 +1,45 @@
+# A save from the menu, a soft reset, and CONTINUE: the map, the party and the
+# bag are as saved, and not as they were at the start or at the reset. The
+# save chip is compared in every frame, so what the save writes is checked too.
+start = "rustboro"
+before = ["center", "saved"]
+
+# What isn't saved: some steps up, no Potions, and 7 HP.
+[[step]]
+keys = "up:48 wait:30"
+set = { "gSaveBlock1Ptr->bagPocket_Items[0].itemId" = 0, "gSaveBlock1Ptr->bagPocket_Items[0].quantity" = 0xcbcf, "gPlayerParty[0].hp" = 7 }
+expect = ["gSaveBlock1Ptr->pos.y == 5"]
+
+# The soft reset clears the RAM and starts the game again. gSaveFileStatus is
+# 0 until the chip is read.
+[[step]]
+keys = "a+b+start+select:4 wait:60"
+expect = ["gMain.callback2 != CB2_Overworld", "gPlayerPartyCount == 0"]
+
+[[step]]
+keys = "wait:439 start wait:119 start wait:119"
+expect = ["gSaveFileStatus == 1", "gSaveCounter == 1"]
+
+# The main menu, with CONTINUE.
+[[step]]
+keys = "start wait:300"
+expect = ["gMain.callback2 == CB2_MainMenu"]
+
+# CONTINUE: the Pokémon Center's door, Wurmple first with all its HP, and
+# three Potions, stored with a new key.
+[[step]]
+keys = "a*40"
+until = "gMain.callback2 == CB2_Overworld"
+
+[[step]]
+keys = "wait:120"
+expect = ["gSaveBlock1Ptr->location.mapGroup == 11", "gSaveBlock1Ptr->location.mapNum == 5", "gSaveBlock1Ptr->pos.x == 7", "gSaveBlock1Ptr->pos.y == 8", "gPlayerPartyCount == 2", "gPlayerParty[0].box.personality == 0x5e6f7081", "gPlayerParty[0].hp == 40", "gPlayerParty[1].box.personality == 0x1a2b3c4d", "gSaveBlock1Ptr->bagPocket_Items[0].itemId == 13", "gSaveBlock2Ptr->encryptionKey == 0x157d8e62", "gSaveBlock1Ptr->bagPocket_Items[0].quantity == 0x8e61"]
+
+# The party and the bag on the screen.
+[[step]]
+keys = "start wait:36 down a wait:130"
+expect = ["gMain.callback2 == CB2_UpdatePartyMenu"]
+
+[[step]]
+keys = "b wait:100 down a wait:130"
+expect = ["gMain.callback2 == CB2_BagMenuRun"]

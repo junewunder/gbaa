@@ -37,6 +37,8 @@ pub const COMPARE_MB: u64 = 512;
 pub struct Lift {
     child: Child,
     ram: Vec<u8>,
+    /// In compare mode, all the save chip holds.
+    chip: Vec<u8>,
     edits: Vec<(usize, u8)>,
     picture: Box<Frame>,
     /// In compare mode, the sound of the last frames played.
@@ -87,7 +89,7 @@ impl Runner {
     }
 
     /// Compare mode reports frame one, before the first key latch, sends
-    /// the sound beside each picture, and saves the native stop record on
+    /// the sound and the save chip beside each picture, and saves the native stop record on
     /// stderr. Benchmark runs keep the original request/reply protocol for
     /// already built binaries. `save` is all its chip holds: the host reads
     /// that much before the first keys.
@@ -147,6 +149,7 @@ impl Runner {
         let mut l = Lift {
             child,
             ram: vec![0; EWRAM_SIZE + IWRAM_SIZE],
+            chip: save.to_vec(),
             edits: vec![],
             picture: Box::new([0; WIDTH * HEIGHT]),
             sound: compare.then(Sound::default),
@@ -168,6 +171,30 @@ impl Runner {
             }
         }
         Ok(())
+    }
+
+    /// Change a byte of the save chip, by its place in a `.sav`.
+    pub fn write_chip(&mut self, at: usize, value: u8) -> Result<(), String> {
+        let size = self.chip().len();
+        if at >= size {
+            return Err(format!("{at:#x} is past the save chip's {size:#x} bytes"));
+        }
+        match self {
+            Self::C(g) => g.bus.save.data[at] = value,
+            Self::Lift(l) => {
+                l.chip[at] = value;
+                l.edits.push((l.ram.len() + at, value));
+            }
+        }
+        Ok(())
+    }
+
+    /// What the save chip holds: a `.sav`.
+    pub fn chip(&self) -> &[u8] {
+        match self {
+            Self::C(g) => &g.bus.save.data[..g.bus.save.kind.file_size()],
+            Self::Lift(l) => &l.chip,
+        }
     }
 
     /// EWRAM and IWRAM as a lift last sent them, at [`address`].
@@ -263,6 +290,14 @@ impl Lift {
             sound.psg.extend(
                 psg.map(|&[a, b, c, d]| (i16::from_le_bytes([a, b]), i16::from_le_bytes([c, d]))),
             );
+        }
+        if self.sound.is_some() {
+            let mut len = [0; 4];
+            out.read_exact(&mut len)?;
+            // The whole chip, or nothing if it wasn't written to.
+            if u32::from_le_bytes(len) > 0 {
+                out.read_exact(&mut self.chip)?;
+            }
         }
         if let Some(counts) = &mut self.counts {
             let mut word = || -> std::io::Result<u32> {

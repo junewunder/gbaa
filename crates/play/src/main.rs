@@ -39,8 +39,8 @@ usage: gbaa-play COMMAND ...
                [--score] [--coverage] [--forms LIST] [--replay NEW] [CASE...]
                                play the cases of crates/play/cases/GAME (default
                                emerald) on its lift (default out/lift-GAME) and
-                               the ROM, and compare every picture and every
-                               sample of sound,
+                               the ROM, and compare every picture, every
+                               sample of sound and the save chip,
                                N cases at a time (default: what the cores and
                                the memory available allow);
                                --score prints only the last line, the count;

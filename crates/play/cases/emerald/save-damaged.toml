@@ -1,0 +1,64 @@
+# Two saves from the menu, then damage to the newest: the main menu says that
+# the file is corrupted, and CONTINUE loads the older save. The game saves to
+# its two slots in turn: the first save here is in sectors 14 to 27 and the
+# second in 0 to 13.
+start = "rustboro"
+before = ["center", "saved"]
+
+# What only the second save has: some steps up, five Potions and 7 HP.
+[[step]]
+keys = "up:48 wait:30"
+set = { "gSaveBlock1Ptr->bagPocket_Items[0].quantity" = 0xcbca, "gPlayerParty[0].hp" = 7 }
+expect = ["gSaveBlock1Ptr->pos.y == 5"]
+
+# The menu's cursor is still on SAVE.
+[[step]]
+keys = "start wait:36 a wait:200"
+expect = ["sSaveDialogCallback != 0", "gSaveCounter == 1"]
+
+[[step]]
+keys = "a wait:250"
+
+[[step]]
+keys = "a wait:400"
+expect = ["gSaveCounter == 2", "gSaveAttemptStatus == 1"]
+
+[[step]]
+keys = "b wait:60"
+expect = ["sLockFieldControls == 0"]
+
+# One byte of the newest save goes wrong, and so its sector's checksum. The
+# soft reset clears the RAM and starts the game again. gSaveFileStatus is 0
+# until the chip is read: 0xff is that one slot is good and the other isn't.
+[[step]]
+keys = "a+b+start+select:4 wait:60"
+chip = { "0x01010" = 0x5a }
+expect = ["gMain.callback2 != CB2_Overworld", "gPlayerPartyCount == 0"]
+
+[[step]]
+keys = "wait:439 start wait:119 start wait:119"
+expect = ["gSaveFileStatus == 0xff", "gSaveCounter == 1"]
+
+# The main menu, and over it that "The save file is corrupted."
+[[step]]
+keys = "start wait:300"
+expect = ["gMain.callback2 == CB2_MainMenu"]
+
+# A closes the message. CONTINUE is the older save: the Pokémon Center's door,
+# Wurmple first with all its HP, and three Potions, stored with a new key.
+[[step]]
+keys = "a*40"
+until = "gMain.callback2 == CB2_Overworld"
+
+[[step]]
+keys = "wait:120"
+expect = ["gSaveBlock1Ptr->location.mapGroup == 11", "gSaveBlock1Ptr->location.mapNum == 5", "gSaveBlock1Ptr->pos.x == 7", "gSaveBlock1Ptr->pos.y == 8", "gPlayerPartyCount == 2", "gPlayerParty[0].box.personality == 0x5e6f7081", "gPlayerParty[0].hp == 40", "gPlayerParty[1].box.personality == 0x1a2b3c4d", "gSaveBlock1Ptr->bagPocket_Items[0].itemId == 13", "gSaveBlock2Ptr->encryptionKey == 0xda79c532", "gSaveBlock1Ptr->bagPocket_Items[0].quantity == 0xc531"]
+
+# The party and the bag on the screen.
+[[step]]
+keys = "start wait:36 down a wait:130"
+expect = ["gMain.callback2 == CB2_UpdatePartyMenu"]
+
+[[step]]
+keys = "b wait:100 down a wait:130"
+expect = ["gMain.callback2 == CB2_BagMenuRun"]

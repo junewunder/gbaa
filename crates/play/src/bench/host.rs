@@ -53,6 +53,8 @@ pub fn make(_: native_host::AnyHost) -> Box<Game> {
 // picture, then take the next batch's edits and keys. A zero count ends it.
 // In compare mode frame 1 is sent too, and after each picture the sound
 // since the last: the FIFOs' bytes and the PSG's, each after its length.
+// Then the save chip if the game wrote to it since the last, after its length,
+// which is zero otherwise. An edit past the RAM's end is to the chip.
 // A build that counts then sends how many functions started since the last,
 // and the place and count of each.
 thread_local! {
@@ -90,6 +92,13 @@ fn boundary(g: &mut Game) {
                 bytes.clear();
             }
         });
+        if SOUND.with_borrow(|s| s.is_some()) {
+            let save = &mut g.hw.save;
+            let size = if save.dirty { save.kind.file_size() } else { 0 };
+            save.dirty = false;
+            out.write_all(&(size as u32).to_le_bytes()).unwrap();
+            out.write_all(&save.data[..size]).unwrap();
+        }
         if COUNT.get() {
             let all: Vec<(u32, u32)> = (0..)
                 .zip(&RAN)
@@ -117,6 +126,10 @@ fn boundary(g: &mut Game) {
     NEXT.set(frame + count as u64);
     for _ in 0..word() {
         let offset = word() as usize;
-        g.ram[offset] = word() as u8;
+        let value = word() as u8;
+        match offset.checked_sub(g.ram.len()) {
+            None => g.ram[offset] = value,
+            Some(i) => g.hw.save.data[i] = value,
+        }
     }
 }

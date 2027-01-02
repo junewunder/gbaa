@@ -22,8 +22,9 @@ ROMs june supplies. The direction, not the finish.
 reads like pret's C"): **a game can be modded by editing its native lift.**
 Two scores say how near it is, in this order (june, 2026-12-29):
 1. **It plays correctly.** The lifted Emerald and the cartridge run the same
-   keys from saved starts (`gbaa-play compare-lift`), and every picture and
-   every sample of sound must match. The score is the cases that pass; a passing case never breaks.
+   keys from saved starts (`gbaa-play compare-lift`), and every picture, every
+   sample of sound and the save chip must match. The score is the cases
+   that pass; a passing case never breaks.
 2. **Mods succeed.** A benchmark of small Emerald mods, each with a check of
    its own: the same model tries each from the lift alone and from pret's C
    alone, and success rate and tokens are compared. A few mods on a held-out
