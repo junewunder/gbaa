@@ -281,7 +281,6 @@ pub mod field_base;
 pub mod fields;
 pub mod find_field;
 pub mod find_route;
-pub mod first_stop;
 pub mod flag_gives;
 pub mod fn_check_names;
 mod fn_check_text;
@@ -368,7 +367,7 @@ pub const TEXT_NOTE: &str = "// text: ";
 /// Whether a printed line is a source line's comment ([`Holes::lines`]):
 /// `// c/switch/main.c:42`, one word ending in `:<line>`. Not lifted code:
 /// `lines` leaves these out, `line_notes` counts them.
-pub fn is_line_note(l: &str) -> bool {
+fn is_line_note(l: &str) -> bool {
     l.trim_start()
         .strip_prefix("// ")
         .filter(|r| !r.contains(char::is_whitespace))

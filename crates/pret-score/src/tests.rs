@@ -30,6 +30,19 @@ fn helper() -> u32 {
 ";
 
 #[test]
+fn a_line_note_is_one_word_that_ends_in_a_line() {
+    assert!(is_line_note("    // c/switch/main.c:42"));
+    for not in [
+        "// sp+8: x",
+        "// r4: keyInput",
+        "// c/main.c:",
+        "c/main.c:42",
+    ] {
+        assert!(!is_line_note(not), "{not}");
+    }
+}
+
+#[test]
 fn functions_are_named_and_their_lines_counted() {
     let f = fn_lines([LIFT]);
     assert_eq!(
