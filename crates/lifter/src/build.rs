@@ -4,6 +4,7 @@ use crate::facts::{Home, Origin};
 use crate::game::Game;
 use crate::value::{Bin, Block, Fun, Op, Rel, Term, To, V, W, Wait};
 use crate::waits;
+use crate::word::{bios_divides, bios_takes};
 use analysis::ir::{self, BinOp, BitOp, Exit};
 use armv4t::decode::{Instr, decode_arm, decode_thumb};
 use armv4t::sem::{Reg, ShiftType, Width};
@@ -184,23 +185,13 @@ impl Builder<'_> {
             To::Ptr(_) => (4, 1),
             To::Wait(..) => unreachable!("a wait is made where its branch is"),
             To::Swi(n) => {
-                // What each BIOS call reads and gives (GBATEK).
-                let s = match n {
-                    0x02..=0x05 => return Err(format!("BIOS wait {n:#x}")),
-                    0x06 | 0x07 => (2, 1),
-                    0x08 => (1, 1),
-                    0x09 => (1, 1),
-                    0x0a => (2, 1),
-                    0x0b | 0x0c => (3, 0),
-                    0x0e | 0x0f => (3 + (*n == 0x0f) as usize, 0),
-                    0x10 => (3, 0),
-                    0x11..=0x18 => (2, 0),
-                    _ => return Err(format!("BIOS call {n:#x}")),
-                };
-                if *n == 6 {
-                    return Err("BIOS Div gives three values".into());
+                if let Some((a, by)) = bios_divides(*n) {
+                    let (a, by) = (self.reg(b, a as Var), self.reg(b, by as Var));
+                    self.divide(b, a, by);
+                    return Ok(());
                 }
-                s
+                let (n, gives) = bios_takes(*n).ok_or_else(|| format!("BIOS call {n:#x}"))?;
+                (n, gives as u8)
             }
         };
         let mut args = Vec::new();
@@ -265,6 +256,21 @@ impl Builder<'_> {
             self.j.write(b, result as Var, c);
         }
         Ok(())
+    }
+
+    /// The BIOS's division: the quotient, the rest and how big the quotient
+    /// is.
+    fn divide(&mut self, b: usize, x: V, by: V) {
+        let f = &mut self.f;
+        let q = f.add(Op::Bin(Bin::SDiv, x, by));
+        let rest = f.add(Op::Bin(Bin::SRem, x, by));
+        let zero = f.add(Op::Const(0));
+        let less = f.add(Op::Rel(Rel::Slt, q, zero));
+        let turned = f.add(Op::Neg(q));
+        let size = f.add(Op::Sel(less, turned, q));
+        for (r, v) in [(0, q), (1, rest), (3, size)] {
+            self.j.write(b, r, v);
+        }
     }
 
     /// The register the instruction at `at` loads.
@@ -589,6 +595,11 @@ impl Builder<'_> {
             Plan::Swi { next } => {
                 let n = self.w.ctx.read_swi(at, thumb);
                 self.call(b, at, To::Swi(n))?;
+                // The program starts anew.
+                if let 0 | 0x26 = n {
+                    self.f.blocks[b].term = Term::Stop;
+                    return Ok(());
+                }
                 self.goto(b, next, at)
             }
             Plan::Undefined { .. } => {

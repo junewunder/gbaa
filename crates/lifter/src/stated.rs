@@ -1013,9 +1013,9 @@ fn what_only_code_without_a_print_mentions_is_listed() {
     // Where `a` is, which main calls.
     const AT: u32 = 0x0800_0081;
     // Each has r0 = 0x02000300 and ends in that word.
-    let all: [(&[u16], &str); 8] = [
-        // swi 5; [r0] = r0; bx lr
-        (&[0x4801, 0xdf05, 0x6000, 0x4770], "BIOS wait 0x5"),
+    let all: [(&[u16], &str); 7] = [
+        // swi 0x30; [r0] = r0; bx lr
+        (&[0x4801, 0xdf30, 0x6000, 0x4770], "BIOS call 0x30"),
         // r4 = r0; [r0] = r4; bx lr
         (&[0x4801, 0x1c04, 0x6004, 0x4770], "doesn't give r4 back"),
         // sub sp, #4; [r0] = r0; bx lr
@@ -1026,8 +1026,6 @@ fn what_only_code_without_a_print_mentions_is_listed() {
         (&[0x4801, 0x6004, 0x4770, 0], "reads r4 as it came"),
         // r1 = r12; [r0] = r1; bx lr
         (&[0x4801, 0x4661, 0x6001, 0x4770], "reads r12 as it came"),
-        // r1 += r2; bvs 1f; [r0] = r1; 1: bx lr
-        (&[0x4802, 0x1889, 0xd600, 0x6001, 0x4770, 0], "no form for"),
         // r0 = 1; bx lr
         (&[0x4801, 0x2001, 0x4770, 0], ""),
     ];

@@ -222,6 +222,86 @@ impl Rules<'_> {
         f.clean();
     }
 
+    /// The flags that no rule has made a comparison of, worked out from what
+    /// they are the flags of.
+    pub fn flags(&self, f: &mut Fun) {
+        use Bin::*;
+        let live = f.live();
+        let mut any = false;
+        for v in (0..live.len()).filter(|&v| live[v]) {
+            let bit = |v: V, lo: u8| Op::Bits {
+                v,
+                lo,
+                n: 1,
+                signed: false,
+            };
+            let op = match f.ops[v].clone() {
+                Op::Over(a, b, c) => {
+                    let (s, b) = self.sum(f, a, b, c);
+                    // It has another sign than both, or as a difference than
+                    // the first of two that don't have one sign.
+                    let (x, y) = match b {
+                        Ok(b) => (f.add(Op::Bin(Xor, a, s)), f.add(Op::Bin(Xor, b, s))),
+                        Err(y) => (f.add(Op::Bin(Xor, a, y)), f.add(Op::Bin(Xor, a, s))),
+                    };
+                    bit(f.add(Op::Bin(And, x, y)), 31)
+                }
+                Op::Carry(a, b, c) => {
+                    let s = f.add(Op::Bin(Add, a, b));
+                    let s = f.add(Op::Bin(Add, s, c));
+                    let (both, one) = (f.add(Op::Bin(And, a, b)), f.add(Op::Bin(Or, a, b)));
+                    let s = f.add(Op::Not(s));
+                    let one = f.add(Op::Bin(And, one, s));
+                    bit(f.add(Op::Bin(Or, both, one)), 31)
+                }
+                Op::ShCarry {
+                    kind,
+                    v: x,
+                    amt,
+                    cin,
+                } => {
+                    let low = f.add(Op::Const(0xff));
+                    let n = f.add(Op::Bin(And, amt, low));
+                    let (zero, one) = (f.add(Op::Const(0)), f.add(Op::Const(1)));
+                    let last = match kind {
+                        0 => {
+                            let all = f.add(Op::Const(32));
+                            let by = f.add(Op::Bin(Sub, all, n));
+                            bit(f.add(Op::Bin(Shr, x, by)), 0)
+                        }
+                        3 => bit(f.add(Op::Bin(Ror, x, n)), 31),
+                        _ => {
+                            let by = f.add(Op::Bin(Sub, n, one));
+                            let to = if kind == 1 { Shr } else { Sar };
+                            bit(f.add(Op::Bin(to, x, by)), 0)
+                        }
+                    };
+                    let last = f.add(last);
+                    let none = f.add(Op::Rel(Rel::Eq, n, zero));
+                    Op::Sel(none, cin, last)
+                }
+                _ => continue,
+            };
+            f.ops[v] = op;
+            any = true;
+        }
+        if any {
+            *f.fired.entry("flags worked out").or_default() += 1;
+            self.run(f);
+        }
+    }
+
+    /// `a + b + c`, and `b`; or where that is `a - y`, `y`.
+    fn sum(&self, f: &mut Fun, a: V, b: V, c: V) -> (V, Result<V, V>) {
+        use Bin::*;
+        if f.konst(c) == Some(1) {
+            let y = self.unnot(f, b);
+            return (f.add(Op::Bin(Sub, a, y)), Err(y));
+        }
+        let s = f.add(Op::Bin(Add, a, b));
+        (f.add(Op::Bin(Add, s, c)), Ok(b))
+    }
+
     /// A narrow loop variable that everything reads as signed, kept signed:
     /// C's `s16 i`, which the compiler counts with `lsl; lsr`.
     fn signed_phis(&self, f: &mut Fun) -> bool {

@@ -459,6 +459,60 @@ fn a_pointer_call_said_to_pass_less_is_named() {
     }
 }
 
+/// Every flag has a form, whatever it is the flag of.
+#[test]
+fn every_flag_has_a_form() {
+    let sets: [&[u16]; 9] = [
+        &[0x1843],         // adds r3, r0, r1
+        &[0x1a43],         // subs r3, r0, r1
+        &[0x4288],         // cmp r0, r1
+        &[0x42c8],         // cmn r0, r1
+        &[0x2805],         // cmp r0, #5
+        &[0x1843, 0x4148], // adds r3, r0, r1; adcs r0, r1
+        &[0x1a43, 0x4188], // subs r3, r0, r1; sbcs r0, r1
+        &[0x1843, 0x4088], // adds r3, r0, r1; lsls r0, r1
+        &[0x1843, 0x41c8], // adds r3, r0, r1; rors r0, r1
+    ];
+    for set in sets {
+        for cond in 2..14u16 {
+            // b<cond> 1f; r0 = 7; bx lr; 1: r0 = 9; bx lr
+            let mut f = code(set);
+            f.extend(code(&[0xd001 | cond << 8, 0x2007, 0x4770, 0x2009, 0x4770]));
+            let (g, k) = cartridge(&[main(), f]);
+            agrees(&g, &values(&g, k[1]));
+            let s = said(&g, k[1]);
+            assert!(matches!(s, Said::Agrees(_)), "{set:x?} {cond}: {s:?}");
+        }
+    }
+    // asrs and lsrs by a register.
+    for shift in [0x4108, 0x40c8] {
+        let f = code(&[0x1843, shift, 0xd201, 0x2007, 0x4770, 0x2009, 0x4770]);
+        let (g, k) = cartridge(&[main(), f]);
+        agrees(&g, &values(&g, k[1]));
+    }
+}
+
+/// The BIOS's division gives the rest and the size too, and a wait is a call
+/// like any other.
+#[test]
+fn what_the_bios_divides_and_waits_for() {
+    for swi in [0xdf06, 0xdf07] {
+        // swi; r0 += r1; r0 += r3; bx lr
+        let (g, k) = cartridge(&[main(), code(&[swi, 0x1840, 0x18c0, 0x4770])]);
+        assert!(matches!(said(&g, k[1]), Said::Agrees(_)));
+    }
+    // push {r4, lr}; r4 = r0; r0 = [r4]; swi 5; r1 = [r4]; r0 = r1 - r0
+    // (kept in r5); pop ..
+    let wait = code(&[
+        0xb530, 0x1c04, 0x6825, 0xdf05, 0x6821, 0x1b48, 0xbc30, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), wait]);
+    let s = said(&g, k[1]);
+    assert!(matches!(s, Said::Agrees(_)), "{s:?}");
+    let p = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    assert!(p.contains("long_bios(0x5, &[], g)?"), "{p}");
+}
+
 /// A name makes no division of a function that does something else.
 #[test]
 fn a_division_is_one_by_its_code() {
