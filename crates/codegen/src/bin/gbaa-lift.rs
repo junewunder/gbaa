@@ -19,7 +19,7 @@
 //!
 //! RAM's globals (`codegen::native::globals`, unit `native/ram-globals`)
 //! take their names from the names files in DIR whose `[map]` names this
-//! ROM (default `$GBAA_DATA/names`, the mod view's maps, library ones
+//! ROM (default `$GBAA_DATA/names`, the games' maps, library ones
 //! included, with the repo's `names/` layered over it, unit
 //! `native/lift-names-default`; `--no-data-names` leaves out
 //! `$GBAA_DATA/names`; none is fine; `--names` again layers
@@ -733,7 +733,7 @@ fn main() -> ExitCode {
     holes.find_touches = find.is_some();
     holes.spans_only = find_route.is_some();
     holes.holes_flow = holes_flow;
-    // By default the mod view's maps (`$GBAA_DATA/names`, which apply only
+    // By default the games' maps (`$GBAA_DATA/names`, which apply only
     // by the ROM's sha1), with the repo's hand names over them.
     if names.is_empty() {
         if !no_data_names {

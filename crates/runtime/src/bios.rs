@@ -128,59 +128,6 @@ pub mod call {
     pub const SOUND_DRIVER_VSYNC_ON: u8 = 0x29;
     pub const SOUND_DRIVER_GET_JUMP_LIST: u8 = 0x2A;
 
-    /// Each call's name, by number: pret's `libagbsyscall` and GBATEK's,
-    /// for the readable form's comments.
-    pub const NAMES: [&str; 0x2B] = [
-        "SoftReset",
-        "RegisterRamReset",
-        "Halt",
-        "Stop",
-        "IntrWait",
-        "VBlankIntrWait",
-        "Div",
-        "DivArm",
-        "Sqrt",
-        "ArcTan",
-        "ArcTan2",
-        "CpuSet",
-        "CpuFastSet",
-        "GetBiosChecksum",
-        "BgAffineSet",
-        "ObjAffineSet",
-        "BitUnPack",
-        "LZ77UnCompWram",
-        "LZ77UnCompVram",
-        "HuffUnComp",
-        "RLUnCompWram",
-        "RLUnCompVram",
-        "Diff8bitUnFilterWram",
-        "Diff8bitUnFilterVram",
-        "Diff16bitUnFilter",
-        "SoundBias",
-        "SoundDriverInit",
-        "SoundDriverMode",
-        "SoundDriverMain",
-        "SoundDriverVSync",
-        "SoundChannelClear",
-        "MidiKey2Freq",
-        "MusicPlayerOpen",
-        "MusicPlayerStart",
-        "MusicPlayerStop",
-        "MusicPlayerContinue",
-        "MusicPlayerFadeOut",
-        "MultiBoot",
-        "HardReset",
-        "CustomHalt",
-        "SoundDriverVSyncOff",
-        "SoundDriverVSyncOn",
-        "SoundGetJumpList",
-    ];
-
-    /// Call `n`'s name, if it is a call.
-    pub fn name(n: u8) -> Option<&'static str> {
-        NAMES.get(n as usize).copied()
-    }
-
     /// The sound driver's calls, which return at once as in mGBA's HLE
     /// BIOS: a game that plays music through the BIOS's driver is silent.
     pub const SOUND_DRIVER: &[u8] = &[

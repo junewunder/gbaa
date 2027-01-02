@@ -17,22 +17,13 @@
 //! ([`codegen::names`]) over the ones before, and the crate prints its
 //! functions and data by name; with none, by address.
 //!
-//! `gbaa-recompile --messages-check ROM JSON`: decode every message of an
-//! index game's table (`crates/codegen/text-tables.toml`, `[game.index]`)
-//! and compare each with JSON, its decomp's text by bank and message
-//! (tmc's `translations/USA.json`); exits 1 if any differ.
-//!
-//! `gbaa-recompile --fn-diff ROM OUT [--hand FILE KEYS] [FUNCS]`: write the
+//! `gbaa-recompile --fn-diff ROM OUT [FUNCS]`: write the
 //! crate of the per-function differential runs (`just fn-diff`,
 //! [`codegen::fn_diff`]): FUNCS functions (200) in every configuration.
-//! With `--hand`, only KEYS (comma-separated hex) are picked, and a `hand`
-//! form compiles FILE's fns in place of their generated code
-//! ([`codegen::fn_diff::Opts::hand`]).
 //!
 //! `gbaa-recompile --print ROM KEY...`: print those functions to stdout
 //! with registers in locals, no reloads after calls to functions that keep
-//! r4-r11 ([`codegen::saves`]) and assembly text, as the readable form
-//! starts from.
+//! r4-r11 ([`codegen::saves`]) and assembly text.
 //!
 //! `gbaa-recompile --saves ROM [KEY...]`: how many functions keep r4-r11
 //! and sp ([`codegen::saves`]), why the others don't, and each KEY's
@@ -108,17 +99,6 @@ fn main() {
         }
         [flag, rom, out, rest @ ..] if flag == "--fn-diff" => {
             let mut opts = codegen::fn_diff::Opts::default();
-            let mut rest = rest;
-            if let [flag, file, keys, more @ ..] = rest
-                && flag == "--hand"
-            {
-                let keys = keys
-                    .split(',')
-                    .map(|k| u32::from_str_radix(k.trim_start_matches("0x"), 16).expect("KEY"))
-                    .collect();
-                opts.hand = Some((PathBuf::from(file), keys));
-                rest = more;
-            }
             match rest {
                 [] => {}
                 [n] => opts.funcs = n.parse().unwrap_or_else(|_| usage()),
@@ -157,9 +137,6 @@ fn main() {
             let rom = std::fs::read(rom_path).unwrap_or_else(|e| panic!("{rom_path}: {e}"));
             let disc = discover(rom.clone());
             saves(&rom, &disc, keys);
-        }
-        [flag, rom, json] if flag == "--messages-check" => {
-            messages_check(Path::new(rom), Path::new(json))
         }
         [rom, rest @ ..] if !rom.starts_with("--") => {
             // OUT is optional: the first argument, if it isn't a switch.
@@ -224,7 +201,6 @@ fn options(args: &[String]) -> Option<Opts> {
             Insn::Debug
         },
         callee_saves: has("--callee-saves"),
-        readable: false,
         clock,
         idle_exits: false,
     };
@@ -234,8 +210,7 @@ fn options(args: &[String]) -> Option<Opts> {
 fn usage() -> ! {
     eprintln!(
         "usage: gbaa-recompile ROM [OUT] [--name NAME] [--no-flag-liveness] [--no-structured] [--no-dead-reg-writes] [--locals] [--asm-text | --asm-comments] [--callee-saves] [--timing instant|static|exact|native] [--names FILE]... | \
-         gbaa-recompile --messages-check ROM JSON | \
-         gbaa-recompile --fn-diff ROM OUT [--hand FILE KEYS] [FUNCS] | \
+         gbaa-recompile --fn-diff ROM OUT [FUNCS] | \
          gbaa-recompile --print ROM KEY... | \
          gbaa-recompile --saves ROM [KEY...] | \
          gbaa-recompile --summaries ROM [--names FILE]... [--names-dir DIR] [--show N] [--callee-sets] [--allocators KEY,...] [KEY...] | \
@@ -255,33 +230,6 @@ const FLAGS: [&str; 7] = [
     "--asm-comments",
     "--callee-saves",
 ];
-
-/// `--messages-check ROM JSON`: every message the ROM's `[game.index]`
-/// table holds against JSON's (`codegen::text::Messages::check`).
-fn messages_check(rom: &Path, json: &Path) {
-    let fail = |e: String| -> ! {
-        eprintln!("gbaa-recompile: {e}");
-        std::process::exit(2);
-    };
-    let rom = std::fs::read(rom).unwrap_or_else(|e| fail(format!("{}: {e}", rom.display())));
-    let text =
-        std::fs::read_to_string(json).unwrap_or_else(|e| fail(format!("{}: {e}", json.display())));
-    let want = codegen::text::parse_json_banks(&text).unwrap_or_else(|e| fail(e));
-    let sha = codegen::names::sha1_hex(&rom);
-    let Some(m) = codegen::text::Table::messages_for_rom(&sha).unwrap_or_else(|e| fail(e)) else {
-        fail(format!("no index table (or its file) for ROM sha1 {sha}"))
-    };
-    let (ok, bad) = m.check(&rom, &want);
-    for (n, got) in bad.iter().take(20) {
-        let (b, i) = ((n >> 8) as usize, (n & 0xff) as usize);
-        println!("message 0x{n:04x}: want {:?}", want[b][i]);
-        println!("               got  {got:?}");
-    }
-    println!("messages: {ok} match, {} differ", bad.len());
-    if !bad.is_empty() {
-        std::process::exit(1);
-    }
-}
 
 /// The source map a recompile prints names from, or `--summaries` checks
 /// against: `paths` layered, or with none, the map files in `dir` that name `rom` by sha1
@@ -722,26 +670,21 @@ fn sst_crate(out: &Path, per_file: usize, seqs: usize) {
     mods.extend(seq_mods);
     let head = lib_head(
         quote!(crate::rt),
-        {
-            let game = codegen::emit::readable_impl(quote!(M<'_>), Clock::Exact);
-            quote!(
-                pub type M<'a> = crate::Sst<'a>;
-                #game
-                /// No table: an indirect call always unwinds.
-                pub fn call(_m: &mut M<'_>, key: u32) -> Flow {
-                    Flow::Jump(key)
-                }
-                /// Nor a dispatcher: a call that came back elsewhere unwinds.
-                pub fn settle(_m: &mut M<'_>, key: u32, _ret: u32, _sp0: u32) -> u32 {
-                    key
-                }
-                /// Nor IRQs taken in the tick: a yield unwinds.
-                pub fn yield_at(_m: &mut M<'_>, key: u32) -> Option<u32> {
-                    Some(key)
-                }
-            )
-        },
-        Clock::Exact,
+        quote!(
+            pub type M<'a> = crate::Sst<'a>;
+            /// No table: an indirect call always unwinds.
+            pub fn call(_m: &mut M<'_>, key: u32) -> Flow {
+                Flow::Jump(key)
+            }
+            /// Nor a dispatcher: a call that came back elsewhere unwinds.
+            pub fn settle(_m: &mut M<'_>, key: u32, _ret: u32, _sp0: u32) -> u32 {
+                key
+            }
+            /// Nor IRQs taken in the tick: a yield unwinds.
+            pub fn yield_at(_m: &mut M<'_>, key: u32) -> Option<u32> {
+                Some(key)
+            }
+        ),
     );
     let (n, n_seqs) = (cases.len(), seq_list.len());
     let lib = quote! {

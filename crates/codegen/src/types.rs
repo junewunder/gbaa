@@ -1,7 +1,6 @@
-//! The readable form's types: each typed datum of the source map as a `Ptr<T>` constant,
-//! each struct and union of its `[types]` as a marker type with one
-//! accessor per field, and the path an access at a constant offset into
-//! one names (`gTasks.idx(15).next()`).
+//! The source map's types: each typed datum's, each struct and union of its
+//! `[types]` as a marker type with one accessor per field, and the path an
+//! access at a constant offset into one names (`gTasks.idx(15).next()`).
 //!
 //! Types are C's as the map writes them, read only as far as layout goes:
 //! every scalar is `u8`, `u16` or `u32` by its size, or `i8`, `i16` or
@@ -17,9 +16,8 @@
 //! deepest object that holds it.
 //!
 //! A field that takes a family of pret's named values (`[values]`,
-//! mod/value-names) has its value-to-name table here, and each name is a
-//! `u32` constant of the `globals` module, so a store or compare of the
-//! field prints `OPTIONS_TEXT_SPEED_MID`, not `1`.
+//! mod/value-names) has its value-to-name table here, so a store or
+//! compare of the field prints `OPTIONS_TEXT_SPEED_MID`, not `1`.
 
 use crate::names::{Kind, SourceMap};
 use proc_macro2::TokenStream;
@@ -163,8 +161,7 @@ pub struct Bitfield<'a> {
 /// whether it is a bitfield.
 pub type FieldOf<'a> = (&'a str, u32, &'a Ty, bool);
 
-/// A function's prototype as the readable form prints it (the spike's gap
-/// 7): what arrives in r0–r3 and whether r0 is the value it returns.
+/// A function's prototype as the lift prints it: what arrives in r0–r3 and whether r0 is the value it returns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Proto {
     /// Each argument register's parameter, as its identifier and, for a
@@ -228,7 +225,7 @@ impl Types {
             .filter(|(_, d)| d.kind == "enum")
             .map(|(n, d)| (n.as_str(), d.size))
             .collect();
-        // The named values first: their names are the globals module's,
+        // The named values first: their names are the lifted crate's consts,
         // so none may be a datum's, a marker's or an I/O register's.
         let mut takes: BTreeMap<(&str, &str), &str> = BTreeMap::new();
         for (fam, v) in &m.values {
@@ -1341,59 +1338,9 @@ impl Types {
         }
     }
 
-    /// The generated `globals` module: every typed datum of `names` as a
-    /// `Ptr<T>` constant, every struct and union as a marker type with
-    /// its size and its fields' accessors.
-    pub fn module(&self, names: &SourceMap) -> TokenStream {
-        let consts = self.globals.iter().filter_map(|(&k, (ty, c))| {
-            let id = format_ident!("{}", names.ident(Kind::Data, k)?);
-            let (t, a) = (self.rust(ty), crate::lower::hex(k));
-            let doc = format!(" `{c}`");
-            Some(quote!(#[doc = #doc] pub const #id: Ptr<#t> = Ptr::at(#a);))
-        });
-        let markers = self.markers();
-        let values = self.named.iter().map(|(n, (x, fam, file))| {
-            let (id, x) = (
-                format_ident!("{n}"),
-                proc_macro2::Literal::u32_unsuffixed(*x),
-            );
-            // A `#define` family is keyed by its prefix (one narrowed to
-            // its header blocks, `MON:MON_MALE`: by the prefix and its
-            // first name), an enum by its type name (native/lift-value-names).
-            let doc = match (
-                fam.contains(|c: char| c.is_ascii_lowercase()),
-                file.as_str(),
-            ) {
-                (false, _) => match fam.split_once(':') {
-                    Some((p, first)) => {
-                        format!(" One of `{p}_*` from `{first}`'s block, pret's `{file}`.")
-                    }
-                    None => format!(" One of `{fam}_*`, pret's `{file}`."),
-                },
-                (true, "") => format!(" One of enum `{fam}`'s values."),
-                (true, f) => format!(" One of enum `{fam}`'s values, `{f}`."),
-            };
-            quote!(#[doc = #doc] pub const #id: u32 = #x;)
-        });
-        let io = crate::io_regs::consts();
-        quote! {
-            /// The source map's typed data as `Ptr<T>`s and its structs and
-            /// unions as marker types, each field an accessor, and the
-            /// GBA's I/O registers ([`crate::io_regs`]).
-            #[allow(non_upper_case_globals, non_camel_case_types, non_snake_case)]
-            pub mod globals {
-                use super::prelude::*;
-                #(#consts)*
-                #(#values)*
-                #io
-                #markers
-            }
-        }
-    }
-
     /// Every struct and union as a marker type with its size and its
-    /// fields' accessors, as [`Types::module`] declares them: over `Ptr`,
-    /// `Guest` and `Bits`, which the module they go in imports.
+    /// fields' accessors, over `Ptr`, `Guest` and `Bits`, which the module
+    /// they go in imports.
     pub fn markers(&self) -> TokenStream {
         let markers = self.defs.values().map(|d| {
             let id = format_ident!("{}", d.ident);
@@ -1795,7 +1742,7 @@ fields = [
             (vec![f("beats")], None)
         );
         assert_eq!(t.path(&clock, 0, 1, Some((0, 4))), (vec![f("a")], None));
-        let text = t.module(&m).to_string();
+        let text = t.markers().to_string();
         let want =
             "pub const fn beats (self) -> Ptr < Bits < u32 , 8 , 10 > > { self . field (0) }";
         assert!(text.contains(want), "{want} in {text}");
@@ -1807,12 +1754,10 @@ fields = [
     }
 
     #[test]
-    fn the_module_declares_globals_and_accessors() {
+    fn the_markers_declare_sizes_and_accessors() {
         let m = map();
-        let text = m.typed.module(&m).to_string();
+        let text = m.typed.markers().to_string();
         for want in [
-            "pub const gTasks : Ptr < [Task ; 2] > = Ptr :: at (0x0300_5e00) ;",
-            "pub const gSavePtr : Ptr < Ptr < Save > >",
             "pub enum Task { }",
             "const SIZE : u32 = 40 ;",
             "pub const fn data (self) -> Ptr < [i16 ; 16] > { self . field (8) }",

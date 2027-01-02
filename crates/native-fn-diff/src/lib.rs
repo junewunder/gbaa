@@ -6,8 +6,7 @@
 //! - **Entry states** are `fn-diff`'s ([`fn_diff::record`]): the
 //!   interpreter runs the ROM with no input and saves the machine at the
 //!   first entries of each function. A function the run never enters
-//!   borrows other functions' states with its pc set, as `fn-diff --hand`
-//!   does. Each state then runs in [`Spec::variants`] variants: the
+//!   borrows other functions' states with its pc set. Each state then runs in [`Spec::variants`] variants: the
 //!   game's [`Func::inputs`] sets the parameters and the globals the
 //!   function reads from a seeded generator (variant 0 of a state the
 //!   function was entered in is that state unchanged).

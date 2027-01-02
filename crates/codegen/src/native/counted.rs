@@ -1,12 +1,11 @@
 //! Counted loops printed as `for` (unit `native/lift-for-loops`).
 //!
-//! The mod view's `lower::For` (`mod/readable-for-loops`) on the native
-//! lift's structured form: a loop of one block whose branch back to itself
-//! is taken while a register, its variable, steps through a range, entered
-//! from one block that leaves the variable a constant. The range is proven
-//! by running the block's IR over it from the registers and flags its one
-//! way in leaves known ([`values`]), at most [`MAX`] times, and must step
-//! evenly ([`crate::lower::counted`], shared with the mod view).
+//! On the native lift's structured form: a loop of one block whose branch
+//! back to itself is taken while a register, its variable, steps through
+//! a range, entered from one block that leaves the variable a constant.
+//! The range is proven by running the block's IR over it from the
+//! registers and flags its one way in leaves known ([`values`]), at most
+//! [`MAX`] times, and must step evenly ([`evenly`]).
 //!
 //! Printed as `'lN: for rK in (lo..=hi) { … }` with the block's write of
 //! the step left out: the binding is the register's value at the block's
@@ -154,7 +153,7 @@ impl For {
     /// The range the variable steps through, as `vs` (its values in order)
     /// does.
     pub fn of(reg: usize, vs: &[u32]) -> Option<For> {
-        let (first, last, step) = crate::lower::counted(vs)?;
+        let (first, last, step) = evenly(vs)?;
         Some(For {
             reg,
             mutable: false,
@@ -185,6 +184,20 @@ impl For {
         }
         s
     }
+}
+
+/// The values a `for` variable takes, `vs` in order, as a range: its
+/// first and last value and its step, if there are two or more and they
+/// step evenly without wrapping.
+fn evenly(vs: &[u32]) -> Option<(u32, u32, i32)> {
+    if vs.len() < 2 {
+        return None;
+    }
+    let by = |w: &[u32]| w[1].wrapping_sub(w[0]) as i32;
+    let (first, last, step) = (vs[0], *vs.last()?, by(vs));
+    let even = step != 0 && vs.windows(2).all(|w| by(w) == step);
+    let span = (vs.len() as i64 - 1) * step as i64;
+    (even && last as i64 - first as i64 == span).then_some((first, last, step))
 }
 
 #[cfg(test)]

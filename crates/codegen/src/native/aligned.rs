@@ -256,10 +256,7 @@ pub fn load_shift(insts: &[Inst], v: ValueId, amount: ValueId) -> Option<usize> 
         Width::Half => 1,
         Width::Word => 3,
     };
-    let konst = |x: ValueId| match insts[x.index()].op {
-        Op::Const(c) | Op::Pool(c) => Some(c),
-        _ => None,
-    };
+    let konst = |x: ValueId| super::fields::literal(insts, x);
     let Op::Shift {
         kind: ShiftType::Lsl,
         v: low,

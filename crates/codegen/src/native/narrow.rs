@@ -4,8 +4,7 @@
 //! an `ands` by a register it loaded 0xff into, often before a loop. The
 //! shift pair is a bit identity within a block's IR; the mask needs the
 //! register's constant carried into the block, which [`starts`] finds
-//! (the play build's `lower::known`, over the edges the native printer
-//! prints).
+//! over the edges the native printer prints.
 //!
 //! What prints, over the value `x` narrowed:
 //! - a shift left by `c` then right by `c`, logical: `x as u8 as u32`
@@ -29,7 +28,6 @@
 //! `narrowing_casts` (no bar, it should rise) those that did, with the
 //! masks.
 
-use crate::lower::{Sets, Val, known};
 use analysis::ir::{BinOp, Inst, Op, ValueId};
 use armv4t::decode::{AluOp, Cond, Instr, Operand2, Shift};
 use armv4t::sem::ShiftType;
@@ -48,6 +46,15 @@ pub enum After {
     Unknown,
 }
 
+/// What a block writes a register: a constant, another register's
+/// value at the block's start, or something else.
+#[derive(Clone, Copy)]
+enum Val {
+    Const(u32),
+    Reg(usize),
+    Other,
+}
+
 /// One edge between a function's blocks: its block, the exit inst's
 /// index, its target and how it leaves the registers.
 pub struct Edge {
@@ -58,23 +65,52 @@ pub struct Edge {
 }
 
 /// The registers each block of a function starts with a known constant
-/// in (`lower::known`): nothing at `entry`, and at another block what
-/// every edge in agrees on. `edges` must be every edge between the
+/// in, whichever way it is entered: set to it, or carried on, by the
+/// block of every edge in, a jump or a call. Nothing is known at `entry`
+/// or after any other edge. `edges` must be every edge between the
 /// function's blocks; `insts` gives a block's IR by key.
 pub fn starts<'a>(entry: u32, edges: &[Edge], insts: impl Fn(u32) -> &'a [Inst]) -> Starts {
-    let sets: Vec<Option<Sets>> = edges
-        .iter()
-        .map(|e| match e.after {
-            After::Unknown => None,
-            a => Some((exit_sets(insts(e.from), e.exit), a == After::KeptCall)),
-        })
-        .collect();
-    let steps: Vec<_> = edges
-        .iter()
-        .zip(&sets)
-        .map(|(e, s)| (e.from, e.to, s.as_ref()))
-        .collect();
-    known(entry, &steps)
+    let sets = |e: &Edge| (e.after != After::Unknown).then(|| exit_sets(insts(e.from), e.exit));
+    let sets: Vec<Option<Vec<(usize, Val)>>> = edges.iter().map(sets).collect();
+    // The blocks an edge was seen into so far.
+    let mut at = Starts::new();
+    loop {
+        let mut next = Starts::from([(entry, BTreeMap::new())]);
+        for (e, sets) in edges.iter().zip(&sets) {
+            let into = match (sets, at.get(&e.from)) {
+                (None, _) => BTreeMap::new(),
+                // Its block not reached yet.
+                (Some(_), None) => continue,
+                (Some(sets), Some(k)) => {
+                    let mut out = k.clone();
+                    for &(r, v) in sets {
+                        let v = match v {
+                            Val::Const(c) => Some(c),
+                            Val::Reg(q) => k.get(&q).copied(),
+                            Val::Other => None,
+                        };
+                        match v {
+                            Some(c) => out.insert(r, c),
+                            None => out.remove(&r),
+                        };
+                    }
+                    if e.after == After::KeptCall {
+                        out.retain(|&r, _| crate::saves::KEPT & 1 << r != 0);
+                    }
+                    out
+                }
+            };
+            next.entry(e.to)
+                .and_modify(|a| a.retain(|r, c| into.get(r) == Some(c)))
+                .or_insert(into);
+        }
+        if next == at {
+            break;
+        }
+        at = next;
+    }
+    at.retain(|_, v| !v.is_empty());
+    at
 }
 
 /// What a block writes each register's local by the exit at inst `x`

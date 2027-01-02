@@ -77,10 +77,7 @@ pub fn flow(
             };
             let insts = blocks[b];
             let mut vt: Vec<Option<P>> = vec![None; insts.len()];
-            let konst = |x: ValueId| match insts[x.index()].op {
-                Op::Const(c) | Op::Pool(c) => Some(c),
-                _ => None,
-            };
+            let konst = |x: ValueId| super::fields::literal(insts, x);
             let moved = |p: Option<P>, c: u32| p.map(|(r, o)| (r, o.wrapping_add(c)));
             for (i, inst) in insts.iter().enumerate() {
                 match inst.op {

@@ -188,7 +188,7 @@ pub fn real_table(sha1: &str) -> Result<(usize, u32, Codes), String> {
     };
     let end = code_at(&t.enc.end, 0, t.enc.unit);
     let mut cs = codes(&entries, t.enc.unit);
-    // As the readable print has it (`codegen::text::Charmap::with`): a
+    // As the lift's comments have it (`codegen::text::Charmap::with`): a
     // Japanese character the English text doesn't use isn't text.
     cs.retain(|_, e| match e {
         Some(ch) => !japanese(ch) || ch.chars().all(|c| t.enc.extra.contains(c)),

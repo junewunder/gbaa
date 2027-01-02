@@ -47,7 +47,7 @@
 //!
 //! **A wrong type changes no byte read.** The printed access calls the
 //! same `ld*`/`st*` on the same address as the untyped one: the accessors
-//! ([`crate::types::Types::markers`], the mod view's) only add the
+//! ([`crate::types::Types::markers`]) only add the
 //! field's offset, which is the constant the code added. So nothing is
 //! checked at run time, and the type is a label: a temporary in a
 //! variable's register that happens to be dereferenced at one of its
@@ -59,7 +59,7 @@
 use std::collections::BTreeMap;
 
 use analysis::ir::{BinOp, Inst, Op, ValueId};
-use armv4t::sem::Width;
+use armv4t::sem::{ShiftType, Width};
 
 use super::reg_facts::{self, Fact, Known};
 use crate::names::{Home, Local};
@@ -274,10 +274,7 @@ pub fn flow_stepped(
             let unread = named.get(b).copied().unwrap_or(0);
             let mut vt: Vec<Option<At>> = vec![None; insts.len()];
             let mut pc = 0u32;
-            let konst = |x: ValueId| match insts[x.index()].op {
-                Op::Const(c) | Op::Pool(c) => Some(c),
-                _ => None,
-            };
+            let konst = |x: ValueId| literal(insts, x);
             for (i, inst) in insts.iter().enumerate() {
                 match inst.op {
                     Op::Insn(a) => pc = a,
@@ -473,10 +470,7 @@ fn stepped_at(
     b: usize,
     addr: ValueId,
 ) -> Option<Indexed> {
-    let konst = |x: ValueId| match insts[x.index()].op {
-        Op::Const(c) | Op::Pool(c) => Some(c),
-        _ => None,
-    };
+    let konst = |x: ValueId| literal(insts, x);
     let read = |x: ValueId| stepped.get(&(b, x.index()));
     if let Some(x) = read(addr) {
         return Some(x.clone());
@@ -500,10 +494,7 @@ fn stepped_at(
 /// maybe constants added or taken off, in the scaled sum or after; `c`
 /// all of them.
 fn indexed_at(insts: &[Inst], vt: &[Option<At>], addr: ValueId) -> Option<Indexed> {
-    let konst = |x: ValueId| match insts[x.index()].op {
-        Op::Const(c) | Op::Pool(c) => Some(c),
-        _ => None,
-    };
+    let konst = |x: ValueId| literal(insts, x);
     let no_carry = |c: ValueId| insts[c.index()].op == Op::Bit(false);
     // The two operands of an add, with no carry in.
     let add = |x: ValueId| match insts[x.index()].op {
@@ -540,7 +531,7 @@ fn indexed_at(insts: &[Inst], vt: &[Option<At>], addr: ValueId) -> Option<Indexe
         },
         _ => (other, 0),
     };
-    let (k, i) = crate::print::linear(insts, &|_| None, other, 8);
+    let (k, i) = linear(insts, other, 8);
     let (i, s) = i?;
     if s == 0 || konst(i).is_some() {
         return None;
@@ -556,6 +547,58 @@ fn indexed_at(insts: &[Inst], vt: &[Option<At>], addr: ValueId) -> Option<Indexe
         j: None,
         narrow: None,
     })
+}
+
+/// `x` if it is a literal or a pool word.
+pub(super) fn literal(insts: &[Inst], x: ValueId) -> Option<u32> {
+    match insts[x.index()].op {
+        Op::Const(c) | Op::Pool(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// `x` as `c + leaf * s`: `(c, Some((leaf, s)))`, or `(c, None)` for a
+/// constant. Through adds with no carry in, shifts left and multiplies
+/// by constants, `depth` deep; a sum of two other values is a leaf.
+fn linear(insts: &[Inst], x: ValueId, depth: u32) -> (u32, Option<(ValueId, u32)>) {
+    let leaf = (0, Some((x, 1)));
+    if depth == 0 {
+        return leaf;
+    }
+    let lin = |y: ValueId| linear(insts, y, depth - 1);
+    let konst = |y: ValueId| literal(insts, y);
+    let sum = |a: ValueId, b: ValueId| {
+        let ((ca, ta), (cb, tb)) = (lin(a), lin(b));
+        let c = ca.wrapping_add(cb);
+        match (ta, tb) {
+            (None, t) | (t, None) => (c, t),
+            (Some((la, sa)), Some((lb, sb))) if la == lb => (c, Some((la, sa.wrapping_add(sb)))),
+            _ => leaf,
+        }
+    };
+    let scale = |y: ValueId, k: u32| {
+        let (c, t) = lin(y);
+        (c.wrapping_mul(k), t.map(|(l, s)| (l, s.wrapping_mul(k))))
+    };
+    match insts[x.index()].op {
+        Op::Const(c) | Op::Pool(c) => (c, None),
+        Op::Bin(BinOp::Add, a, b) => sum(a, b),
+        Op::Adc { a, b, c } if insts[c.index()].op == Op::Bit(false) => sum(a, b),
+        Op::Shift {
+            kind: ShiftType::Lsl,
+            v,
+            amount,
+        } => match konst(amount).map(|n| n & 0xFF) {
+            Some(n) if n < 32 => scale(v, 1 << n),
+            _ => leaf,
+        },
+        Op::Bin(BinOp::Mul, a, b) => match (konst(a), konst(b)) {
+            (_, Some(k)) => scale(a, k),
+            (Some(k), _) => scale(b, k),
+            _ => leaf,
+        },
+        _ => leaf,
+    }
 }
 
 /// `addr` as an element ([`Indexed`]): [`indexed_sum`]'s, which follows
@@ -646,12 +689,8 @@ fn affine(
     regs: u16,
     at: usize,
 ) -> Option<reg_facts::Sum<(Leaf, u32)>> {
-    use armv4t::sem::ShiftType;
     let fact = |y: ValueId| known.fact(insts, y).filter(|_| vt[y.index()].is_none());
-    let plain = |y: ValueId| match insts[y.index()].op {
-        Op::Const(c) | Op::Pool(c) => Some(c),
-        _ => None,
-    };
+    let plain = |y: ValueId| literal(insts, y);
     let pre = |y: ValueId| match insts[y.index()].op {
         Op::Const(_) | Op::Pool(_) if vt[y.index()].is_some() => {
             Some((0, vec![((Leaf::Val(y), 32), 1)]))
@@ -1198,9 +1237,40 @@ mod tests {
     use super::*;
     use crate::names::SourceMap;
     use analysis::ir::Exit;
-    use armv4t::sem::Reg;
+    use armv4t::sem::{Reg, ShiftType};
 
     const SHA: &str = "0000000000000000000000000000000000000000";
+
+    /// ((i << 2) + i) << 3, plus gTasks, plus 4: agbcc's `&gTasks[i].isActive`.
+    #[test]
+    fn a_strength_reduced_index_is_a_scale_of_its_value() {
+        let mut b: Vec<Inst> = Vec::new();
+        let mut op = |op| {
+            b.push(Inst { op, guard: None });
+            ValueId(b.len() as u32 - 1)
+        };
+        let (i, r6) = (op(Op::GetReg(Reg(4))), op(Op::GetReg(Reg(6))));
+        let (tasks, f) = (op(Op::Const(0x0300_5e00)), op(Op::Bit(false)));
+        let [two, three, four, k] = [2, 3, 4, 36].map(|c| op(Op::Const(c)));
+        let lsl = |v, amount| Op::Shift {
+            kind: ShiftType::Lsl,
+            v,
+            amount,
+        };
+        let x4 = op(lsl(i, two));
+        let x5 = op(Op::Adc { a: x4, b: i, c: f });
+        let x40 = op(lsl(x5, three));
+        let sum = op(Op::Bin(BinOp::Add, x40, tasks));
+        let at = op(Op::Bin(BinOp::Add, sum, four));
+        // With the array in a register, the sum of two values is a leaf.
+        let sum6 = op(Op::Bin(BinOp::Add, x40, r6));
+        let at6 = op(Op::Bin(BinOp::Add, sum6, four));
+        // A multiply by a constant scales too.
+        let m = op(Op::Bin(BinOp::Mul, k, i));
+        assert_eq!(linear(&b, at, 8), (0x0300_5e04, Some((i, 40))));
+        assert_eq!(linear(&b, at6, 8), (4, Some((sum6, 1))));
+        assert_eq!(linear(&b, m, 8), (0, Some((i, 36))));
+    }
 
     #[test]
     fn joined_accessors_need_reprinting_when_an_earlier_batch_claimed_the_name() {
