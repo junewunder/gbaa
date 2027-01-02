@@ -34,11 +34,12 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage: gbaa-play COMMAND ...
 
-  compare-lift [--base DIR | --bin PATH] [--jobs N] [--look] [--score]
-               [--coverage] [--forms LIST] [--replay NEW] [CASE...]
-                               play the cases of crates/play/cases/emerald on
-                               the lift and the ROM, and compare every picture
-                               and every sample of sound,
+  compare-lift [--game GAME] [--base DIR | --bin PATH] [--jobs N] [--look]
+               [--score] [--coverage] [--forms LIST] [--replay NEW] [CASE...]
+                               play the cases of crates/play/cases/GAME (default
+                               emerald) on its lift (default out/lift-GAME) and
+                               the ROM, and compare every picture and every
+                               sample of sound,
                                N cases at a time (default: what the cores and
                                the memory available allow);
                                --score prints only the last line, the count;
