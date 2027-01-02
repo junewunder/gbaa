@@ -18,28 +18,6 @@
 #   0x03002803:u8   varies by action, distinguishes throws and slams
 #   0x0300219a:u8   after the three charged shots we see 6, 7 and 8
 
-# Fly over stage 1-1's first two rooms, to the start of its third. A flight
-# ends at the right edge, beside the door; B lets the air out.
-[[prefix.third-room]]
-keys = "right:150 up+right:1000"
-until = "0x030023cc:u16 >= 1007"
-
-[[prefix.third-room]]
-keys = "b wait:90 left:16 wait:20 up:6"
-until = "0x020055e0:u16 == 40"
-
-[[prefix.third-room]]
-keys = "wait:150 up+right:1400"
-until = "0x030023cc:u16 >= 1007"
-
-[[prefix.third-room]]
-keys = "b wait:90 left:16 wait:20 up:6"
-until = "0x020055e0:u16 == 56"
-
-[[prefix.third-room]]
-keys = "wait:150"
-expect = ["0x02005588:u16 > 0", "0x02007d48:u8 == 2"]
-
 # Copy cases all inhale the same enemy. The unedited case swallows it as is.
 # The rest change the pending reward before Down so the game still handles
 # the transformation, including limited uses and automatic effects.
@@ -101,7 +79,7 @@ expect = ["0x03002172:u8 == 31", "0x030027da:u16 < 101"]
 keys = "b:22"
 expect = ["0x03002172:u8 == 54", "0x03002803:u8 == 3"]
 
-[[prefix.mike]]
+[[prefix.copy-mike]]
 set = { "0x0300217b:u8" = 7, "0x0300217c:u8" = 3 }
 keys = "down:10 wait:110"
 expect = ["0x0300217d:u8 == 7", "0x020061d4:u8 == 3", "0x0300217e:u8 == 3"]
@@ -110,6 +88,28 @@ expect = ["0x0300217d:u8 == 7", "0x020061d4:u8 == 3", "0x0300217e:u8 == 3"]
 set = { "0x0300217b:u8" = 13 }
 keys = "down:10 wait:110"
 expect = ["0x0300217d:u8 == 13", "0x020061d4:u8 == 3"]
+
+# Fly over stage 1-1's first two rooms, to the start of its third. A flight
+# ends at the right edge, beside the door; B lets the air out.
+[[prefix.third-room]]
+keys = "right:150 up+right:1000"
+until = "0x030023cc:u16 >= 1007"
+
+[[prefix.third-room]]
+keys = "b wait:90 left:16 wait:20 up:6"
+until = "0x020055e0:u16 == 40"
+
+[[prefix.third-room]]
+keys = "wait:150 up+right:1400"
+until = "0x030023cc:u16 >= 1007"
+
+[[prefix.third-room]]
+keys = "b wait:90 left:16 wait:20 up:6"
+until = "0x020055e0:u16 == 56"
+
+[[prefix.third-room]]
+keys = "wait:150"
+expect = ["0x02005588:u16 > 0", "0x02007d48:u8 == 2"]
 
 # 0x030023d8:u8 distinguishes the title (3), selection menus (4), hub (5),
 # instructions (13), the three solo games (14-16), warp (17), museum (18) and boss run (20).

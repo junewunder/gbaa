@@ -1,6 +1,6 @@
 # Reverse the ground and air order so each of the three attacks sees both.
 start = "stage-1-1"
-before = ["inhale", "mike"]
+before = ["inhale", "copy-mike"]
 
 [[step]]
 keys = "a:15 b:20"

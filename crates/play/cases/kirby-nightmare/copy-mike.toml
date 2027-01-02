@@ -1,6 +1,6 @@
 # Use all three attacks. The third consumes the ability.
 start = "stage-1-1"
-before = ["inhale", "mike"]
+before = ["inhale", "copy-mike"]
 
 [[step]]
 keys = "b:20"
