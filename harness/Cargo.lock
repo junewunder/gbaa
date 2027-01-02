@@ -118,9 +118,10 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 [[package]]
 name = "cache"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "jiff",
+ "kept-results",
  "machines",
  "rusqlite",
  "serde",
@@ -160,7 +161,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "change-notes"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "anyhow",
 ]
@@ -168,7 +169,7 @@ dependencies = [
 [[package]]
 name = "checked-out"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 
 [[package]]
 name = "clang-sys"
@@ -275,7 +276,7 @@ dependencies = [
 [[package]]
 name = "failures"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 
 [[package]]
 name = "fallible-iterator"
@@ -367,7 +368,7 @@ dependencies = [
 [[package]]
 name = "git-places"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "thiserror",
 ]
@@ -394,7 +395,7 @@ dependencies = [
 [[package]]
 name = "harness-file"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "globset",
  "jiff",
@@ -441,7 +442,7 @@ dependencies = [
 [[package]]
 name = "instructions"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "anyhow",
  "globset",
@@ -460,7 +461,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 [[package]]
 name = "issue-reading"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "jiff",
  "lane",
@@ -531,7 +532,7 @@ dependencies = [
 [[package]]
 name = "jobs"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "jiff",
  "machines",
@@ -560,9 +561,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kept-results"
+version = "0.2.0"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
+dependencies = [
+ "git-places",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "lane"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "cache",
  "failures",
@@ -659,7 +672,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "logdb"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "jiff",
  "os",
@@ -674,7 +687,7 @@ dependencies = [
 [[package]]
 name = "machines"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "strum",
 ]
@@ -725,7 +738,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "os"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "jiff",
  "libproc",
@@ -743,7 +756,7 @@ dependencies = [
 [[package]]
 name = "packages"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "globset",
  "os",
@@ -791,7 +804,7 @@ dependencies = [
 [[package]]
 name = "proof"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "anyhow",
  "clap",
@@ -892,7 +905,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "repo-checks"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "anyhow",
  "globset",
@@ -965,7 +978,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 [[package]]
 name = "secrets"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "regex",
  "serde_json",
@@ -1113,7 +1126,7 @@ dependencies = [
 [[package]]
 name = "store"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "jiff",
  "machines",
@@ -1356,7 +1369,7 @@ dependencies = [
 [[package]]
 name = "tracker"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "jiff",
  "jobs",
@@ -1487,7 +1500,7 @@ dependencies = [
 [[package]]
 name = "wf"
 version = "0.2.0"
-source = "git+https://github.com/junewunder/wfactory?rev=f505dfd3455316e33b6f59b46e7efb8585fd9f0e#f505dfd3455316e33b6f59b46e7efb8585fd9f0e"
+source = "git+https://github.com/junewunder/wfactory?rev=895dd84d63d2115efcd3b66e6f2478c06e121b0a#895dd84d63d2115efcd3b66e6f2478c06e121b0a"
 dependencies = [
  "anyhow",
  "cache",

@@ -14,9 +14,11 @@ armv4t = { path = "../armv4t" }
 # The names files and their types, and each function's decoded blocks.
 # Nothing from `codegen::native`. What the factory keeps, by `codegen::pass_cache`.
 codegen = { path = "../codegen" }
+# Any commit of it works with any wf the harness has: where they no longer
+# understand each other, nothing is kept and the tool says so.
+kept-results = { git = "https://github.com/junewunder/wfactory", rev = "895dd84d63d2115efcd3b66e6f2478c06e121b0a" }
 rayon = "1.12"
 blake3 = "1"
-postcard = { version = "1", default-features = false, features = ["alloc"] }
 smallvec = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
