@@ -1,7 +1,7 @@
 //! Small made-up functions through every level: checked beside the ARM
 //! interpreter, and read as they print.
 
-use crate::check::{Level, Said};
+use crate::check::{Level, Said, Verdict};
 use crate::facts::file::Doc;
 use crate::game::Game;
 use crate::lift::{lift, text};
