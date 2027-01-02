@@ -676,14 +676,12 @@ impl Driver {
             });
             // A copy longer than its code (m4a's `SoundMainRAM`, copied
             // 2 KiB at a time) reads the ROM functions after it: its
-            // source ends at the first extra start inside it.
+            // source ends at the first extra start in it. At its own start
+            // it is a function that the game runs in RAM, and no data.
             let extra = &self.extra;
-            let copies = r.copies.iter().map(|&(s, _, n)| {
-                (
-                    s,
-                    extra.range(s + 1..s + n).next().copied().unwrap_or(s + n),
-                )
-            });
+            let copies = (r.copies.iter())
+                .map(|&(s, _, n)| (s, extra.range(s..s + n).next().copied().unwrap_or(s + n)))
+                .filter(|(from, to)| from < to);
             for d in r.pools.iter().copied().chain(tables).chain(copies) {
                 if self.data.insert(d) {
                     new_data.push(d);

@@ -237,6 +237,19 @@ fn leak<T>(x: T) -> &'static T {
     Box::leak(Box::new(x))
 }
 
+/// Where the cartridge has the functions that a game runs from RAM, if their
+/// code is there for nothing but to be copied. What they are is the same in
+/// both places, and who calls one in RAM finds it by that (crates/console).
+fn copied(d: &Discovery) -> Vec<u32> {
+    let of = |&k: &u32| {
+        let at = |c: &&(u32, u32, u32)| (c.1..c.1 + c.2).contains(&(k & !1));
+        let (from, to, _) = d.copies.iter().find(at)?;
+        let k = k - to + from;
+        (!d.code.contains_key(&(k & !1))).then_some(k)
+    };
+    d.ram_entries.iter().filter_map(of).collect()
+}
+
 impl Game {
     /// `names`: the folder of names files. `facts`: the game's facts files.
     pub fn load(rom: &Path, names: &Path, facts: Option<&Path>) -> Result<Game, String> {
@@ -262,7 +275,12 @@ impl Game {
         let mut facts = Facts::default();
         let (map, wrong) = doc.meet(&sha, &texts, decomp.clone(), &mut facts)?;
         let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
-        let disc: &Discovery = leak(codegen::pass_cache::discover(rom, &[]));
+        let mut disc = codegen::pass_cache::discover(rom, &[]);
+        let copied = copied(&disc);
+        if !copied.is_empty() {
+            disc = codegen::pass_cache::discover(rom, &copied);
+        }
+        let disc: &Discovery = leak(disc);
         let mut ctx = Ctx::new(rom, disc).with_library();
         // Code inside a function that a far jump's `bl` goes to is no
         // function, unless some word may be a pointer to it.

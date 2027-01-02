@@ -73,6 +73,7 @@ pub mod mem;
 pub mod order;
 pub mod print;
 pub mod prog;
+pub mod program;
 pub mod proto;
 pub mod prove;
 pub mod reach;

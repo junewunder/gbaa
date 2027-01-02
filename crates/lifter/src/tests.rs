@@ -775,6 +775,18 @@ fn a_crate_compiles() {
         );
         assert_eq!(wrong, "", "{code}");
     }
+    // As a program: each by what its registers have, and the one it lacks.
+    let c = crate::whole::whole(&mut g, &ks[..1], &guest).unwrap();
+    let c = crate::program::program(&g, c, &guest.join(".."));
+    let entries = &c.files["game/src/entries.rs"];
+    assert!(entries.contains(&format!("({:#010x}, |r, g| {{ ", ks[0])), "{entries}");
+    assert!(entries.contains(&format!("({:#010x}, \"", ks[1])), "{entries}");
+    crate::whole::write(&c.files, &dir).unwrap();
+    let wrong = rustc(
+        &[&["--crate-name=game", "--extern=guest"], &META[..]].concat(),
+        &dir.join("game/src/lib.rs"),
+    );
+    assert_eq!(wrong, "", "{entries}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

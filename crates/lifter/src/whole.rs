@@ -34,6 +34,8 @@ pub struct Crate {
     pub files: BTreeMap<String, String>,
     /// The functions it calls and hasn't, and why not.
     pub missing: BTreeMap<u32, String>,
+    /// Those it was to have and hasn't, called or not.
+    pub failed: BTreeMap<u32, String>,
     /// Those it has, and what each calls.
     pub calls: BTreeMap<u32, BTreeSet<u32>>,
 }
@@ -45,9 +47,8 @@ const NEAR: u32 = 0x4000;
 
 /// Words every file has from `guest`, or from here. A glob's name gives
 /// way to them in silence, so nothing of a game's may have one.
-const OURS: [&str; 24] = [
+const OURS: [&str; 23] = [
     "Arr",
-    "Console",
     "Exit",
     "Data",
     "Game",
@@ -94,94 +95,14 @@ pub mod types;
 pub mod values;
 ";
 
-const GAME: &str = r#"//! What every file here starts from, and the console as far as it is the same
-//! for everyone: whoever links this has the rest.
+const GAME: &str = "\
+//! What every file here starts from.
 
 pub use crate::{code::*, externs::*, functions, globals::*, types::*, values::*};
-pub use guest::{Arr, At as _, Console as _, Part, Ptr, stack};
+pub use guest::{Arr, At as _, Data, Exit, Game, Part, Ptr, stack};
 pub use guest::{at, bits, div, func, mul_hi, ptr, rem, shl, shr, uninit, with_bits};
-
-/// A console whose work RAM is at `ram` while this is in use. `host` is the
-/// linker's own.
-pub struct Game {
-    pub ram: *mut guest::Ram,
-    pub sp: u32,
-    pub host: *mut (),
-}
-guest::game!(Game);
-
-/// The program was told to end.
-pub struct Exit;
-
-unsafe extern "Rust" {
-    #[link_name = "gbaa_rom"]
-    safe fn rom() -> &'static [u8];
-    #[link_name = "gbaa_far"]
-    safe fn far(g: &Game, a: u32, n: usize) -> *const u8;
-    #[link_name = "gbaa_far_mut"]
-    safe fn far_mut(g: &mut Game, a: u32, n: usize) -> *mut u8;
-    #[link_name = "gbaa_load"]
-    safe fn load(g: &mut Game, a: u32, n: u32) -> u32;
-    #[link_name = "gbaa_store"]
-    safe fn store(g: &mut Game, a: u32, n: u32, x: u32);
-    #[link_name = "gbaa_idle"]
-    safe fn idle(g: &mut Game) -> Result<(), Exit>;
-    #[link_name = "gbaa_waited"]
-    safe fn waited(g: &mut Game) -> Result<(), Exit>;
-    #[link_name = "gbaa_spin"]
-    safe fn spin(g: &mut Game, at: u32) -> Result<(), Exit>;
-    /// The function at an address, whoever has it.
-    #[link_name = "gbaa_call"]
-    pub safe fn call(f: u32, args: &[u32], g: &mut Game) -> Result<u32, Exit>;
-    /// The BIOS function of a number: done at once, or while time passes.
-    #[link_name = "gbaa_bios"]
-    pub safe fn bios(n: u8, args: &[u32], g: &mut Game) -> u32;
-    #[link_name = "gbaa_long_bios"]
-    pub safe fn long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, Exit>;
-}
-
-impl guest::Console for Game {
-    fn rom() -> &'static [u8] {
-        rom()
-    }
-    #[inline]
-    fn ram(&self) -> &guest::Ram {
-        // SAFETY: whoever made this says so.
-        unsafe { &*self.ram }
-    }
-    #[inline]
-    fn ram_mut(&mut self) -> &mut guest::Ram {
-        // SAFETY: as above.
-        unsafe { &mut *self.ram }
-    }
-    fn far(&self, a: u32, n: usize) -> *const u8 {
-        far(self, a, n)
-    }
-    fn far_mut(&mut self, a: u32, n: usize) -> *mut u8 {
-        far_mut(self, a, n)
-    }
-    fn load(&mut self, a: u32, n: u32) -> u32 {
-        load(self, a, n)
-    }
-    fn store(&mut self, a: u32, n: u32, x: u32) {
-        store(self, a, n, x)
-    }
-    #[inline]
-    fn sp(&mut self) -> &mut u32 {
-        &mut self.sp
-    }
-    type Exit = Exit;
-    fn idle(&mut self) -> Result<(), Exit> {
-        idle(self)
-    }
-    fn waited(&mut self) -> Result<(), Exit> {
-        waited(self)
-    }
-    fn spin(&mut self, at: u32) -> Result<(), Exit> {
-        spin(self, at)
-    }
-}
-"#;
+pub use guest::{bios, call, long_bios};
+";
 
 /// What the functions of a game name.
 #[derive(Default)]
@@ -229,7 +150,13 @@ pub fn whole(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
     let mut named = Named::default();
     let mut code: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (&k, f) in &all {
-        let Ok((text, n)) = f else { continue };
+        let (text, n) = match f {
+            Ok(f) => f,
+            Err(why) => {
+                c.failed.insert(k, why.clone());
+                continue;
+            }
+        };
         c.calls.insert(k, n.calls.clone());
         named.globals.extend(&n.globals);
         named.calls.extend(&n.calls);
@@ -324,14 +251,21 @@ impl Crate {
 /// Writes a crate's files in the folder `to`, in place of what was there of
 /// it.
 pub fn write(files: &BTreeMap<String, String>, to: &Path) -> Result<(), String> {
-    let code = to.join("src/code");
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    if code.exists() {
-        std::fs::remove_dir_all(&code).map_err(|e| err(&code, e))?;
+    let code: BTreeSet<&Path> = (files.keys())
+        .filter_map(|p| Path::new(p).parent())
+        .filter(|p| p.ends_with("src/code"))
+        .collect();
+    for old in code {
+        let old = to.join(old);
+        if old.exists() {
+            std::fs::remove_dir_all(&old).map_err(|e| err(&old, e))?;
+        }
     }
-    std::fs::create_dir_all(&code).map_err(|e| err(&code, e))?;
     for (p, t) in files {
         let p = to.join(p);
+        let dir = p.parent().unwrap_or(to);
+        std::fs::create_dir_all(dir).map_err(|e| err(dir, e))?;
         std::fs::write(&p, t).map_err(|e| err(&p, e))?;
     }
     Ok(())
