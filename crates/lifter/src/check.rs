@@ -120,6 +120,9 @@ pub enum Bad {
     /// The print refers to what is at this address, which isn't a multiple
     /// of its alignment.
     Misaligned(u32),
+    /// The print goes from a local of its own to this address, which isn't in
+    /// that. On the stack the next one is there, in the print nothing.
+    Past(u32),
     Other(&'static str),
 }
 
@@ -1677,6 +1680,10 @@ fn meet(
     let wrong = match &ours {
         Ok(o) => c.differ(arm, o, false),
         Err(Bad::Misaligned(a)) => Some(format!("refers to {a:#x}, off its alignment")),
+        Err(Bad::Past(a)) => Some(format!(
+            "goes outside a local, to stack[{}]",
+            a.wrapping_sub(c.sp()) as i32
+        )),
         Err(e) => Some(format!("{e:?} where the code goes on")),
     };
     let takes = Trust::Takes(c.f.key & !1);

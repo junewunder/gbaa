@@ -1023,6 +1023,7 @@ fn twice<H: Host>(
 fn no_run(e: &Bad) -> String {
     match e {
         Bad::Misaligned(a) => format!("the tree refers to {a:#x}, off its alignment"),
+        Bad::Past(a) => format!("the tree goes outside a local, to {a:#x}"),
         Bad::Other(e) => format!("the tree's run ends: {e}"),
         e => format!("the tree has no run: {e:?}"),
     }

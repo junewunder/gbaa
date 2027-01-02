@@ -202,7 +202,11 @@ impl Run<'_, '_> {
         let all = room(from, mem.rom.len() as u32).filter(|_| !own);
         let (o, all) = all.unwrap_or((0, size));
         let (lo, hi) = (o as i64 + lo, o as i64 + hi.max(lo + w.bytes() as i64));
-        mem.astray |= lo < 0 || hi > all as i64;
+        let out = lo < 0 || hi > all as i64;
+        mem.astray |= out;
+        if own && out {
+            return Err(Bad::Past(a));
+        }
         // Only what is printed as the CPU's load or store can be off.
         if p.bits.is_none() && a % w.bytes() != 0 && referred {
             return Err(Bad::Misaligned(a));
