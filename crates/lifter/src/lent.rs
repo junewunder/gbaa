@@ -105,6 +105,11 @@ const SAME: usize = 3;
 /// How much work ([`Mem::work`]) a look may be, apart from what the runs are.
 const WORK: u64 = 3_000_000;
 
+/// How many steps one callee that is lent something takes at most, and all of
+/// a run.
+const EACH: usize = 200_000;
+const ALL: usize = 1_000_000;
+
 /// The calls of a run that lend what not everything is set in.
 #[derive(Clone, Debug, Default)]
 pub struct Lends {
@@ -112,6 +117,8 @@ pub struct Lends {
     pub shown: Vec<usize>,
     /// Those that it couldn't.
     pub blind: Vec<usize>,
+    /// How many steps that code took in all.
+    pub steps: usize,
 }
 
 /// Looks at the way through the function that the run `arm` on `i` went.
@@ -246,7 +253,11 @@ impl Checker<'_> {
         }
         if self.w.has_code(to) {
             let (from, asks) = (mem.undo.len(), mem.asks.clone());
-            let r = crate::arm::callee(mem, to, &args, self.w.result(to), &mut t.steps);
+            // One long callee leaves the others theirs.
+            let most = EACH.min(ALL.saturating_sub(t.lends.steps));
+            let mut left = most;
+            let r = crate::arm::callee(mem, to, &args, self.w.result(to), &mut left);
+            t.lends.steps += most - left;
             let past = std::mem::take(&mut mem.touched);
             if let (Ok(r), false) = (r, past) {
                 t.lends.shown.push(n);
