@@ -1,0 +1,126 @@
+# A Normal Rank Coolness Contest at Lilycove: the reception, the four entries'
+# introduction and the audience's vote, one full round of appeals, the
+# results, and back to the lobby. A answers each question with its first
+# choice.
+start = "league"
+
+[known]
+stop = { frame = 12052, function = "CallCallbacks" }
+cause = "LoadContestMonIcon packs two u16 values with the constant 0x02000000, and the lift takes that for the address of gHeap: for the second Pokémon it asks for element 0x100000 of the heap and panics as the results screen loads."
+
+# Load the lobby, in front of the receptionist.
+[[step]]
+keys = "wait:200"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 13, "gSaveBlock1Ptr->location.mapNum" = 4, "gSaveBlock1Ptr->pos.x" = 14, "gSaveBlock1Ptr->pos.y" = 4, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 4"]
+
+# ENTER, NORMAL RANK, COOLNESS CONTEST. The party menu asks who enters.
+[[step]]
+keys = "up:3 wait:20 a*120"
+until = "gMain.callback2 == CB2_UpdatePartyMenu"
+
+[[step]]
+keys = "wait:40"
+
+# The first Pokémon enters, and the receptionist leads the way to the hall.
+[[step]]
+keys = "a*60"
+until = "gSaveBlock1Ptr->location.mapNum == 37"
+expect = ["gSaveBlock1Ptr->location.mapGroup == 25", "gSpecialVar_ContestCategory == 0", "gSpecialVar_ContestRank == 0", "gContestMonPartyIndex == 0"]
+
+# The MC introduces each entry with its picture. gSpecialVar_0x8006 counts
+# those shown.
+[[step]]
+keys = "a*50"
+until = "gTasks[1].func == Task_ShowContestEntryMonPic"
+
+[[step]]
+keys = "wait:60"
+expect = ["gTasks[1].func == Task_ShowContestEntryMonPic", "gSpecialVar_0x8006 == 0"]
+
+[[step]]
+keys = "a*120"
+until = "gSpecialVar_0x8006 == 4"
+
+# The audience votes, and the appeals begin.
+[[step]]
+keys = "a*160"
+until = "gMain.callback2 == CB2_ContestMain"
+expect = ["gContestPlayerMonIndex == 3", "gContestResources->contest->appealNumber == 0"]
+
+[[step]]
+keys = "a*40"
+until = "gTasks[2].func == Task_HandleMoveSelectInput"
+
+[[step]]
+keys = "wait:30"
+
+# Growl, the second move.
+[[step]]
+keys = "down wait:30"
+expect = ["gContestResources->contest->playerMoveChoice == 1"]
+
+# All four appeal in turn; a picture of each.
+[[step]]
+keys = "a*10"
+expect = ["gTasks[2].func == Task_DoAppeals", "gContestResources->status[3].currMove == 45", "gContestResources->contest->currentContestant == 2"]
+
+[[step]]
+keys = "a*48"
+
+[[step]]
+keys = "a*48"
+
+[[step]]
+keys = "a*40"
+
+[[step]]
+keys = "a*30"
+expect = ["gTasks[2].func == Task_DoAppeals", "gContestResources->contest->currentContestant == 3"]
+
+# The round's result: "MUDKIP attracted a lot of attention."
+[[step]]
+keys = "a*60"
+until = "gTasks[2].func == Task_ReUpdateHeartSliders"
+expect = ["gContestResources->contest->appealNumber == 0", "gContestResources->contest->turnNumber == 4", "gContestResources->status[0].pointTotal > 0", "gContestResources->status[1].pointTotal > 0", "gContestResources->status[2].pointTotal > 0", "gContestResources->status[3].pointTotal > 0"]
+
+# Make this round the last of the five. The game ends the appeals, works out
+# the scores and goes to the results.
+[[step]]
+keys = "a*60"
+set = { "gContestResources->contest->appealNumber" = 4 }
+until = "gMain.callback2 == CB2_ShowContestResults"
+
+[[step]]
+keys = "wait:200"
+
+[[step]]
+until = "gTasks[0].func == Task_ShowPreliminaryResults"
+
+[[step]]
+until = "gTasks[0].func == Task_ShowRound2Results"
+
+[[step]]
+until = "gTasks[0].func == Task_ShowWinnerMonBanner"
+
+# The winner's banner, with confetti.
+[[step]]
+keys = "wait:100"
+expect = ["gTasks[0].func == Task_ShowWinnerMonBanner", "gMain.callback2 == CB2_ShowContestResults", "gContestFinalStandings[0] == 0", "gContestFinalStandings[3] == 3"]
+
+# The hall again, where the winner is congratulated, and the lobby.
+[[step]]
+keys = "a*30"
+until = "gMain.callback2 == CB2_Overworld"
+expect = ["gSaveBlock1Ptr->location.mapNum == 37"]
+
+[[step]]
+keys = "a*10"
+
+[[step]]
+keys = "a*60"
+until = "gSaveBlock1Ptr->location.mapNum == 4"
+
+[[step]]
+keys = "wait:200"
+expect = ["gMain.callback2 == CB2_Overworld", "sLockFieldControls == 0"]
