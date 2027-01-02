@@ -507,7 +507,13 @@ fn takes(g: &Game, standins: &Standins) -> BTreeMap<u32, Takes> {
     let one = |&k: &u32| {
         if let Some(Some(r)) = standins.get(&k).filter(|_| by_hand(g, k)) {
             let hand = *r as Regs;
-            return (k, Takes { hand, ..Takes::default() });
+            return (
+                k,
+                Takes {
+                    hand,
+                    ..Takes::default()
+                },
+            );
         }
         let Some(s) = g.sums.get(k).filter(|_| by_hand(g, k)) else {
             let all = g.sigs[&k].params.iter().take(4).enumerate();
@@ -842,9 +848,18 @@ pub fn left(g: &Game, standins: &Standins) -> Left {
 /// Where a call of `f` through a pointer may leave what another gets.
 fn hangs(g: &Game, f: &Func, sets: &Sets, takes: &BTreeMap<u32, Takes>) -> Vec<Hang> {
     let none = Reads::default();
-    let blind = Reads { blind: MORE, ..none };
+    let blind = Reads {
+        blind: MORE,
+        ..none
+    };
     let by_pointer = |((at, t), r): (&(u32, u32), &Regs)| {
-        let r = r & MORE & if *t == 0 { MORE } else { *sets.unknown.get(t).unwrap_or(&MORE) };
+        let r = r
+            & MORE
+            & if *t == 0 {
+                MORE
+            } else {
+                *sets.unknown.get(t).unwrap_or(&MORE)
+            };
         (r != 0).then_some((*at, *t, r))
     };
     let any = Walk::new(g, f, takes, blind, 0).run();

@@ -359,7 +359,12 @@ pub struct Table {
 /// entries are functions, up to the next thing that anybody mentions. `None`
 /// if that can't be told.
 pub fn table(g: &Game, f: &Fun, p: V) -> Option<Table> {
-    let Spread { start, by: None, step } = spread(f, p)? else {
+    let Spread {
+        start,
+        by: None,
+        step,
+    } = spread(f, p)?
+    else {
         return None;
     };
     // Of one whose code goes where nobody sees there is no telling.
@@ -491,10 +496,16 @@ fn entries(g: &Game, start: u32, step: u32) -> Option<(Vec<u32>, Vec<u32>)> {
         return None;
     }
     let end = *g.mentioned().range(start + 1..).next()?;
-    let own: Option<Vec<u32>> = (start..end).step_by(step as usize).map(|a| g.word(a)).collect();
+    let own: Option<Vec<u32>> = (start..end)
+        .step_by(step as usize)
+        .map(|a| g.word(a))
+        .collect();
     let next = start + (end - start).next_multiple_of(step);
     let past = (next..).step_by(step as usize).map_while(|a| g.word(a));
-    Some((own?, past.take_while(|k| g.blocks.contains_key(k)).collect()))
+    Some((
+        own?,
+        past.take_while(|k| g.blocks.contains_key(k)).collect(),
+    ))
 }
 
 fn gcd(a: u32, b: u32) -> u32 {

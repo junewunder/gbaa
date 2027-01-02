@@ -1,35 +1,21 @@
 //! The lift scored against pret (native/lift-pret-score): for each game of
-//! `games.toml`, its lift's numbers (`metrics.toml`, `report.txt`, the
-//! printed source) beside what the pret names map it was lifted with
-//! offers (`[functions]`, `[lines]`, `[locals]`, `[values]`) and the
-//! decomp's C lines; one table, a row per measure, a column per game.
+//! `games.toml`, its lift (`gbaa-read crate`: `metrics.toml` and the printed
+//! functions) beside what the pret names map it was lifted with offers and
+//! the decomp's C; one table, a row per measure, a column per game.
 //! `just pret-score`.
 //!
-//! The rows, each the lift's number(s) / what the map offers:
-//! functions named (`report.txt`'s count) of the map's `[functions]`;
-//! `lines` of the decomp's C lines (every `src/**/*.c`); `line_notes` of
-//! `[lines]`' rows; `locals_named` + `locals_noted` of `[locals]`'
-//! variables; `values_named` of `[values]`' names; `named_field_accesses`
-//! of the computed accesses (it plus `computed_unknown_unnamed`);
-//! `text_statics` and `texts_left`; `loops_for` and `loops_not_for`;
-//! `fn_words_proven` of the fn words; the pointer parameters the lift
-//! proves a type of with no names file's type (`proven_types_agree`,
-//! `_disagree`, `_unproven`: their accesses all fields of the
-//! prototype's DWARF type or not, or none; native/lift-proven-pointer-
-//! types, the share agreeing of all three); the built lift's run (`[run]`, which
-//! `just lift` writes; `not run` without it). And one direct measure from
-//! the printed source ([`fn_lines`]): each function's printed lines (not
-//! blank, not a comment) per distinct `// file:line` note in it; the
-//! median over the functions with a note, and under the table the
-//! [`WORST`] by name (an `x_<key>` entry named by its one-line wrapper).
-//! And results against the map's prototypes ([`results`],
+//! The rows, each the lift's number(s) / what the map offers: the functions
+//! written of the game's; those printed under a name of the map's
+//! `[functions]`; their lines of the decomp's C lines (every `src/**/*.c`);
+//! results against the map's prototypes ([`results`],
 //! native/lift-returns-read): of the functions with a `proto` that print
 //! under its name, how many give back what C does (none for `void`, one
-//! value otherwise), and how many give back several registers or the
-//! four-register form.
+//! value otherwise); and the built lift's run (`[run]`, which `just lift`
+//! writes; `not run` without it). Then what the print has that C hasn't
+//! ([`leftovers`]).
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// One game of `games.toml`.
@@ -44,9 +30,6 @@ pub struct Game {
     /// The ROM's file name in the ROMs folder, for `--lift`.
     #[serde(default)]
     pub rom: String,
-    /// Its stand-ins for `--lift` (none when empty or missing).
-    #[serde(default)]
-    pub holes: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,33 +58,11 @@ pub fn c_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
 pub struct Offer {
     /// `[functions]` rows.
     pub functions: u64,
-    /// `[lines]` rows.
-    pub lines: u64,
-    /// Variables of `[locals]`, every function's.
-    pub locals: u64,
-    /// Names of `[values]`, every family's.
-    pub values: u64,
     /// The decomp's C lines (every `src/**/*.c`).
     pub c_lines: u64,
 }
 
-/// A function's printed lines against the source lines its notes name.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct FnLines {
-    pub name: String,
-    /// Its printed lines: not blank, not a comment.
-    pub lines: u64,
-    /// The distinct `// file:line` notes in it.
-    pub source_lines: u64,
-}
-
-impl FnLines {
-    pub fn ratio(&self) -> f64 {
-        self.lines as f64 / self.source_lines as f64
-    }
-}
-
-/// How many worst functions the summary keeps.
+/// How many functions with the most leftovers of a kind the summary keeps.
 pub const WORST: usize = 20;
 
 /// The printed functions' results against the map's prototypes.
@@ -116,15 +77,10 @@ pub struct Results {
     /// out), and those printed giving back one register.
     pub one: u64,
     pub one_agree: u64,
-    /// Printed giving back two or three registers, and all four (the
-    /// four-register form).
-    pub several: u64,
-    pub four: u64,
 }
 
 /// How many of r0-r3 a printed signature's return type gives back: `()` or
-/// `!` none, `u32` one, a tuple its length, `[u32; 4]` four; a `Result`'s
-/// `Ok` type.
+/// `!` none, `u32` one, `u64` two; a `Result`'s `Ok` type.
 fn returned(ty: &str) -> Option<u64> {
     let t = ty.trim();
     let t = t
@@ -136,8 +92,6 @@ fn returned(ty: &str) -> Option<u64> {
         "u32" | "u16" | "u8" | "i32" | "i16" | "i8" | "bool" => Some(1),
         "u64" | "i64" => Some(2),
         _ if t.starts_with("Ptr<") => Some(1),
-        "[u32; 4]" => Some(4),
-        _ if t.starts_with('(') && t.ends_with(')') => Some(t.split(',').count() as u64),
         _ => None,
     }
 }
@@ -203,11 +157,6 @@ pub fn results<'a>(map: &str, files: impl IntoIterator<Item = &'a str>) -> Resul
             continue;
         };
         r.found += 1;
-        match k {
-            2 | 3 => r.several += 1,
-            4 => r.four += 1,
-            _ => {}
-        }
         if ret == "void" {
             r.void += 1;
             r.void_agree += u64::from(k == 0);
@@ -224,21 +173,17 @@ pub fn results<'a>(map: &str, files: impl IntoIterator<Item = &'a str>) -> Resul
 pub struct Score {
     pub name: String,
     pub note: String,
-    /// The lift's metrics (`metrics.toml`'s top level).
+    /// The lift's metrics (`metrics.toml`'s top level: the game's
+    /// `functions`, and those `written`).
     pub lift: BTreeMap<String, u64>,
-    /// `report.txt`'s "N of M functions named".
+    /// The lines of its functions' files.
+    pub lines: u64,
+    /// The functions printed under a name of the map's.
     pub functions_named: u64,
-    pub functions: u64,
     pub offer: Offer,
     /// The built lift's run ([`codegen::first_stop::Run::summary`]),
     /// empty when it wasn't run.
     pub run: String,
-    /// Functions with a line note.
-    pub fns_noted: u64,
-    /// The median of their lines per source line.
-    pub median: f64,
-    /// The [`WORST`] highest, worst first.
-    pub worst: Vec<FnLines>,
     /// Results against the prototypes (missing from a summary written
     /// before they were scored).
     #[serde(default)]
@@ -247,35 +192,7 @@ pub struct Score {
     /// summary written before they were counted).
     #[serde(default)]
     pub leftovers: leftovers::Leftovers,
-    /// Whether functions of the new lifter's are in it, of which not all can
-    /// be counted ([`NOT_IN_NEW`], [`KINDS_NOT_IN_NEW`]).
-    #[serde(default)]
-    pub new_form: bool,
 }
-
-/// The rows that a build with functions of the new lifter's (`scripts/lift`)
-/// has no number for. All but the last are what today's lifter counts as it
-/// writes, so only the functions it still has are in them ([`all_lines`] counts
-/// the lines anew). The last goes by
-/// the notes of source lines (`// file:line`), which the new form hasn't.
-const NOT_IN_NEW: [&str; 9] = [
-    "line notes / [lines]",
-    "locals named + noted / [locals]",
-    "values_named / [values] names",
-    "named fields / computed accesses",
-    "texts: statics, left",
-    "loops: for, loop",
-    "fn words proven / all",
-    "proven ptr types: agree/not/none",
-    "lines per source line (median)",
-];
-
-/// The kind of leftovers it has none for: a name is off its line by the same
-/// notes.
-pub const KINDS_NOT_IN_NEW: [&str; 1] = ["names_off_line"];
-
-/// What stands for a number there.
-const NOT_COUNTED: &str = "not counted";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Summary {
@@ -291,23 +208,8 @@ pub fn offer(map: &str, c_lines: u64) -> Result<Offer, String> {
             .and_then(|v| v.as_table())
             .map_or(0, |t| t.len() as u64)
     };
-    let locals = t.get("locals").and_then(|v| v.as_table()).map_or(0, |l| {
-        l.values()
-            .filter_map(|v| v.as_array())
-            .map(|a| a.len() as u64)
-            .sum()
-    });
-    let values = t.get("values").and_then(|v| v.as_table()).map_or(0, |vs| {
-        vs.values()
-            .filter_map(|f| f.get("names").and_then(|n| n.as_array()))
-            .map(|a| a.len() as u64)
-            .sum()
-    });
     Ok(Offer {
         functions: len("functions"),
-        lines: len("lines"),
-        locals,
-        values,
         c_lines,
     })
 }
@@ -338,14 +240,18 @@ pub fn metrics(text: &str) -> Result<BTreeMap<String, u64>, String> {
         .collect())
 }
 
-/// `report.txt`'s `names (gbaa-lift --names): N of M functions named`.
-pub fn functions_named(report: &str) -> Option<(u64, u64)> {
-    let l = report
-        .lines()
-        .find_map(|l| l.strip_prefix("names (gbaa-lift --names): "))?;
-    let (n, rest) = l.split_once(" of ")?;
-    let m = rest.split_once(" functions named")?.0;
-    Some((n.parse().ok()?, m.parse().ok()?))
+/// How many of `names` the map's `[functions]` have.
+pub fn functions_named<'a>(
+    map: &str,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<u64, String> {
+    let t: toml::Table = map.parse().map_err(|e| format!("{e}"))?;
+    let rows = t.get("functions").and_then(|v| v.as_table());
+    let of_map: BTreeSet<&str> = (rows.into_iter().flat_map(|f| f.values()))
+        .filter_map(|row| row.get("name")?.as_str())
+        .collect();
+    let named: BTreeSet<&str> = names.into_iter().filter(|n| of_map.contains(n)).collect();
+    Ok(named.len() as u64)
 }
 
 /// The identifier `s` starts with.
@@ -363,90 +269,46 @@ fn head(l: &str) -> &str {
         .trim_end()
 }
 
-/// The list of a game's functions in the new lifter's form, if it has one: it
-/// is built with them then (`scripts/lift`).
-pub fn forms(tree: &Path, game: &str) -> Option<PathBuf> {
-    let list = Path::new("mods").join(game).join("forms.txt");
-    tree.join(&list).is_file().then_some(list)
+/// What people give the lifter for a game, in a checkout at `tree`, each with
+/// its option: what they say of it, and the functions written by hand.
+pub fn given(tree: &Path, game: &str) -> Vec<(&'static str, PathBuf)> {
+    let given = [("--facts", "facts"), ("--hand", "hand.rs")];
+    let at = |(flag, file)| (flag, Path::new("mods").join(game).join(file));
+    let mut given: Vec<_> = given.map(at).into();
+    given.retain(|(_, at)| tree.join(at).exists());
+    given
 }
 
-/// All that a build with that list goes by there: the list, and the facts
-/// beside it.
-pub fn forms_files(tree: &Path, game: &str) -> Result<Vec<PathBuf>, String> {
-    let Some(list) = forms(tree, game) else {
-        return Ok(vec![]);
-    };
-    let dir = tree.join(list.with_file_name("facts"));
-    let mut all = vec![tree.join(list)];
-    if dir.is_dir() {
-        let say = |e: std::io::Error| format!("{}: {e}", dir.display());
-        for f in std::fs::read_dir(&dir).map_err(say)? {
-            all.push(f.map_err(say)?.path());
+/// The files of [`given`]: those of a folder that are read.
+pub fn given_files(tree: &Path, game: &str) -> Result<Vec<PathBuf>, String> {
+    let mut all = vec![];
+    for (_, at) in given(tree, game) {
+        let at = tree.join(at);
+        if !at.is_dir() {
+            all.push(at);
+            continue;
         }
-        all.retain(|p| p.extension().is_some_and(|x| x == "toml" || x == "txt"));
+        let say = |e: std::io::Error| format!("{}: {e}", at.display());
+        for f in std::fs::read_dir(&at).map_err(say)? {
+            let f = f.map_err(say)?.path();
+            if f.extension().is_some_and(|x| x == "toml") {
+                all.push(f);
+            }
+        }
     }
     Ok(all)
 }
 
-/// Whether functions of the new lifter's are in the lift at `dir`.
-pub fn new_form(dir: &Path) -> bool {
-    dir.join("src/bridge.rs").is_file()
-}
-
-/// The source of a lift at `dir`. With functions of the new lifter's in it
-/// (`scripts/lift`), theirs is in `DIR/game`, and it has only a stand-in for
-/// each, which is left out. Goes with the bridge.
+/// The text of each of the lift's functions' files at `dir`, by name.
 pub fn sources(dir: &Path) -> Result<Vec<String>, String> {
-    let mut out = files(&dir.join("src"))?;
-    if new_form(dir) {
-        out.iter_mut().for_each(|t| *t = without_standins(t));
-        out.extend(files(&dir.join("game/src/code"))?);
-    }
-    Ok(out)
-}
-
-/// The text of each `.rs` file in `dir`, by name.
-fn files(dir: &Path) -> Result<Vec<String>, String> {
-    let files = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dir = dir.join("game/src/code");
+    let files = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut files: Vec<_> = files.filter_map(|e| e.ok().map(|e| e.path())).collect();
     files.retain(|p| p.extension().is_some_and(|x| x == "rs"));
     files.sort();
     let read =
         |p: &PathBuf| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
     files.iter().map(read).collect()
-}
-
-/// The lines of the lift at `dir`, of which today's lifter counted `counted`:
-/// with functions of the new lifter's in it, theirs are in place of their
-/// stand-ins. Goes with the bridge.
-pub fn all_lines(dir: &Path, counted: u64) -> Result<u64, String> {
-    if !new_form(dir) {
-        return Ok(counted);
-    }
-    let lines = |t: &[String]| t.iter().map(|t| t.lines().count() as u64).sum::<u64>();
-    let with = files(&dir.join("src"))?;
-    let without: Vec<String> = with.iter().map(|t| without_standins(t)).collect();
-    let standins = lines(&with) - lines(&without);
-    let new = lines(&files(&dir.join("game/src/code"))?);
-    Ok(counted.saturating_sub(standins) + new)
-}
-
-fn without_standins(text: &str) -> String {
-    let (mut out, mut one) = (String::new(), String::new());
-    for l in text.lines() {
-        if fn_start(l).is_some() {
-            out += &std::mem::take(&mut one);
-        }
-        one += l;
-        one.push('\n');
-        if l == "}" {
-            let own = std::mem::take(&mut one);
-            if !own.contains("\n    crate::bridge::enter(") {
-                out += &own;
-            }
-        }
-    }
-    out + &one
 }
 
 /// A top-level `fn`'s name, if `l` starts one.
@@ -457,43 +319,9 @@ fn fn_start(l: &str) -> Option<&str> {
     Some(ident(r)).filter(|n| !n.is_empty())
 }
 
-/// An `x_<key>` or `a_<key>` entry's name.
-fn is_entry(n: &str) -> bool {
-    (n.starts_with("x_") || n.starts_with("a_"))
-        && n.len() == 10
-        && n[2..].bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// The entries' names as a reader sees them: an `x_<key>` entry by the
-/// function its one-line wrapper calls or is called by.
-fn entry_names<'a>(files: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, String> {
-    let mut names: BTreeMap<String, String> = BTreeMap::new();
-    for t in files {
-        for l in t.lines() {
-            let Some(a) = fn_start(l) else { continue };
-            let Some(body) = l.trim_end().strip_suffix(" }") else {
-                continue;
-            };
-            let Some(b) = body.rsplit_once("{ ").map(|(_, b)| ident(b)) else {
-                continue;
-            };
-            match (is_entry(a), is_entry(b)) {
-                (true, false) if !b.is_empty() => names.insert(a.to_string(), b.to_string()),
-                (false, true) => names.insert(b.to_string(), a.to_string()),
-                _ => None,
-            };
-        }
-    }
-    names
-}
-
-/// The printed functions of a lift's source files, each named as a reader
-/// sees it ([`entry_names`]), with its body's lines (the `fn` line and the
-/// closing `}` left out); one-line functions (wrappers) left out.
-pub fn lift_functions<'a>(
-    files: impl IntoIterator<Item = &'a str> + Clone,
-) -> Vec<(String, Vec<&'a str>)> {
-    let names = entry_names(files.clone());
+/// The printed functions of a lift's source files, each with its body's
+/// lines (the `fn` line and the closing `}` left out).
+pub fn lift_functions<'a>(files: impl IntoIterator<Item = &'a str>) -> Vec<(String, Vec<&'a str>)> {
     let mut out = Vec::new();
     for t in files {
         let mut cur: Option<(String, Vec<&'a str>)> = None;
@@ -501,8 +329,7 @@ pub fn lift_functions<'a>(
             if let Some(n) = fn_start(l) {
                 out.extend(cur.take());
                 if head(l).ends_with('{') {
-                    let name = names.get(n).cloned().unwrap_or_else(|| n.to_string());
-                    cur = Some((name, Vec::new()));
+                    cur = Some((n.to_string(), Vec::new()));
                 }
                 continue;
             }
@@ -520,83 +347,17 @@ pub fn lift_functions<'a>(
     out
 }
 
-/// The `fn` lines of the printed functions, by the name
-/// [`lift_functions`] gives them: a function named by its one-line
-/// wrapper has the wrapper's (the signature a caller sees).
+/// The `fn` lines of the printed functions, by name.
 pub fn lift_heads<'a>(files: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     for t in files {
         for l in t.lines() {
             let Some(n) = fn_start(l) else { continue };
-            if is_entry(n) {
-                continue;
-            }
-            let wrapper = !head(l).ends_with('{');
-            if wrapper || !out.contains_key(n) {
-                out.insert(n.to_string(), head(l).to_string());
-            }
+            out.entry(n.to_string())
+                .or_insert_with(|| head(l).to_string());
         }
     }
     out
-}
-
-/// Whether a printed line is a source line's comment:
-/// `// c/switch/main.c:42`, one word ending in `:<line>`.
-fn is_line_note(l: &str) -> bool {
-    l.trim_start()
-        .strip_prefix("// ")
-        .filter(|r| !r.contains(char::is_whitespace))
-        .and_then(|r| r.rsplit_once(':'))
-        .is_some_and(|(f, n)| {
-            !f.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
-        })
-}
-
-/// The printed functions of a lift's source files, named as
-/// [`lift_functions`] names them, with their printed lines and the source
-/// lines their notes name; those with no note left out.
-pub fn fn_lines<'a>(files: impl IntoIterator<Item = &'a str> + Clone) -> Vec<FnLines> {
-    let mut out = Vec::new();
-    for (name, body) in lift_functions(files) {
-        let mut lines = 0;
-        let mut notes = std::collections::BTreeSet::new();
-        for l in body {
-            let s = l.trim();
-            if is_line_note(l) {
-                notes.insert(&s[3..]);
-            } else if !s.is_empty() && !s.starts_with("//") {
-                lines += 1;
-            }
-        }
-        if !notes.is_empty() {
-            out.push(FnLines {
-                name,
-                lines,
-                source_lines: notes.len() as u64,
-            });
-        }
-    }
-    out
-}
-
-/// The median ratio and the [`WORST`] functions, worst first (ties by name).
-pub fn worst(mut fns: Vec<FnLines>) -> (f64, Vec<FnLines>) {
-    if fns.is_empty() {
-        return (0.0, vec![]);
-    }
-    fns.sort_by(|a, b| {
-        b.ratio()
-            .total_cmp(&a.ratio())
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    let n = fns.len();
-    let median = if n % 2 == 1 {
-        fns[n / 2].ratio()
-    } else {
-        (fns[n / 2 - 1].ratio() + fns[n / 2].ratio()) / 2.0
-    };
-    fns.truncate(WORST);
-    (median, fns)
 }
 
 /// `n` with its change from `was` in brackets, when there is a `was`.
@@ -618,10 +379,19 @@ fn pct(n: u64, of: u64) -> String {
 
 /// The table: a row per measure, a column per game, each cell the lift's
 /// number(s) / what the map offers; `against`'s numbers' changes in
-/// brackets. Then each game's note and its worst functions.
+/// brackets. Then each game's note, and the leftovers.
 pub fn table(now: &Summary, against: Option<&Summary>) -> String {
     type Row = (&'static str, fn(&Score, Option<&Score>) -> String);
-    let rows: [Row; 14] = [
+    let rows: [Row; 5] = [
+        ("functions written / the game's", |s, w| {
+            let n = get(s, "written");
+            format!(
+                "{} / {}{}",
+                with(n, w.map(|w| get(w, "written"))),
+                get(s, "functions"),
+                pct(n, get(s, "functions"))
+            )
+        }),
         ("functions named / map's functions", |s, w| {
             format!(
                 "{} / {}{}",
@@ -631,85 +401,12 @@ pub fn table(now: &Summary, against: Option<&Summary>) -> String {
             )
         }),
         ("lines / decomp's C lines", |s, w| {
-            let l = get(s, "lines");
             format!(
                 "{} / {} ({:.2}x)",
-                with(l, w.map(|w| get(w, "lines"))),
+                with(s.lines, w.map(|w| w.lines)),
                 s.offer.c_lines,
-                l as f64 / s.offer.c_lines.max(1) as f64
+                s.lines as f64 / s.offer.c_lines.max(1) as f64
             )
-        }),
-        ("line notes / [lines]", |s, w| {
-            let n = get(s, "line_notes");
-            format!(
-                "{} / {}{}",
-                with(n, w.map(|w| get(w, "line_notes"))),
-                s.offer.lines,
-                pct(n, s.offer.lines)
-            )
-        }),
-        ("locals named + noted / [locals]", |s, w| {
-            let (a, b) = (get(s, "locals_named"), get(s, "locals_noted"));
-            format!(
-                "{} + {} / {}{}",
-                with(a, w.map(|w| get(w, "locals_named"))),
-                with(b, w.map(|w| get(w, "locals_noted"))),
-                s.offer.locals,
-                pct(a, s.offer.locals)
-            )
-        }),
-        ("values_named / [values] names", |s, w| {
-            let n = get(s, "values_named");
-            format!(
-                "{} / {}",
-                with(n, w.map(|w| get(w, "values_named"))),
-                s.offer.values
-            )
-        }),
-        ("named fields / computed accesses", |s, w| {
-            let (a, b) = (
-                get(s, "named_field_accesses"),
-                get(s, "computed_unknown_unnamed"),
-            );
-            format!(
-                "{} / {}{}",
-                with(a, w.map(|w| get(w, "named_field_accesses"))),
-                a + b,
-                pct(a, a + b)
-            )
-        }),
-        ("texts: statics, left", |s, w| {
-            format!(
-                "{}, {}",
-                with(get(s, "text_statics"), w.map(|w| get(w, "text_statics"))),
-                with(get(s, "texts_left"), w.map(|w| get(w, "texts_left")))
-            )
-        }),
-        ("loops: for, loop", |s, w| {
-            format!(
-                "{}, {}",
-                with(get(s, "loops_for"), w.map(|w| get(w, "loops_for"))),
-                with(get(s, "loops_not_for"), w.map(|w| get(w, "loops_not_for")))
-            )
-        }),
-        ("fn words proven / all", |s, w| {
-            let (a, b) = (get(s, "fn_words_proven"), get(s, "fn_words_not_proven"));
-            format!(
-                "{} / {}{}",
-                with(a, w.map(|w| get(w, "fn_words_proven"))),
-                a + b,
-                pct(a, a + b)
-            )
-        }),
-        ("proven ptr types: agree/not/none", |s, w| {
-            let k = [
-                "proven_types_agree",
-                "proven_types_disagree",
-                "proven_types_unproven",
-            ];
-            let [a, d, u] = k.map(|k| with(get(s, k), w.map(|w| get(w, k))));
-            let all: u64 = k.iter().map(|k| get(s, k)).sum();
-            format!("{a}, {d}, {u}{}", pct(get(s, k[0]), all))
         }),
         ("results void, one / prototypes", |s, w| {
             let r = &s.results;
@@ -723,21 +420,6 @@ pub fn table(now: &Summary, against: Option<&Summary>) -> String {
                 r.found,
                 pct(r.void_agree + r.one_agree, r.void + r.one)
             )
-        }),
-        ("results: several registers, four", |s, w| {
-            let w = w.map(|w| &w.results);
-            format!(
-                "{}, {}",
-                with(s.results.several, w.map(|w| w.several)),
-                with(s.results.four, w.map(|w| w.four))
-            )
-        }),
-        ("lines per source line (median)", |s, w| {
-            let mut t = format!("{:.2} of {} fns", s.median, s.fns_noted);
-            if let Some(w) = w {
-                t += &format!(" ({:+.2})", s.median - w.median);
-            }
-            t
         }),
         ("built and run", |s, _| {
             if s.run.is_empty() {
@@ -756,10 +438,7 @@ pub fn table(now: &Summary, against: Option<&Summary>) -> String {
         let mut r = vec![label.to_string()];
         for g in &now.game {
             let was = against.and_then(|a| a.game.iter().find(|w| w.name == g.name));
-            r.push(match g.new_form && NOT_IN_NEW.contains(&label) {
-                true => NOT_COUNTED.into(),
-                false => f(g, was),
-            });
+            r.push(f(g, was));
         }
         cells.push(r);
     }
@@ -769,22 +448,6 @@ pub fn table(now: &Summary, against: Option<&Summary>) -> String {
             t += &format!("\n{}: {}\n", g.name, g.note);
         } else {
             t += &format!("\n{}:\n", g.name);
-        }
-        if g.worst.is_empty() {
-            continue;
-        }
-        t += &format!(
-            "  the {} with the most lines per source line:\n",
-            g.worst.len()
-        );
-        for f in &g.worst {
-            t += &format!(
-                "    {:.1}  {} ({} lines, {} source lines)\n",
-                f.ratio(),
-                f.name,
-                f.lines,
-                f.source_lines
-            );
         }
     }
     t += &leftover_table(now, against);
@@ -823,7 +486,7 @@ pub fn leftover_table(now: &Summary, against: Option<&Summary>) -> String {
         let mut r = vec![label.to_string()];
         for g in &now.game {
             let Some(s) = g.leftovers.kinds.get(*k) else {
-                r.push(NOT_COUNTED.into());
+                r.push("not counted".into());
                 continue;
             };
             let w = was(g).and_then(|w| w.leftovers.kinds.get(*k));

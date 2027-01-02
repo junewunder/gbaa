@@ -195,33 +195,13 @@ pub fn both(
     Ok((of(TUNED)?, of(HELD_OUT)?))
 }
 
-/// What is to be said of a game whose list of functions in the new lifter's
-/// form (`mods/GAME/forms.txt`) is `now` and was `was`, if that isn't the
-/// same: both sides are given the list as it is now.
-pub fn list_changed(game: &str, was: Option<&str>, now: Option<&str>) -> Option<String> {
-    let new = |l: Option<&str>| match l {
-        Some(l) => {
-            let new = l.lines().filter_map(|l| l.split_once(": "));
-            let new = new.filter(|(_, how)| how.starts_with("new")).count();
-            format!("{new} functions in the new form")
-        }
-        None => "no list".into(),
-    };
-    (was != now).then(|| {
-        format!(
-            "mods/{game}/forms.txt CHANGED ({} -> {}): both sides were given the new one, so these numbers don't show what that does",
-            new(was),
-            new(now)
-        )
-    })
-}
-
-/// The same of the facts files beside that list, `n` of which changed.
-pub fn facts_changed(game: &str, n: usize) -> Option<String> {
+/// What is to be said of a game of whose facts and functions written by hand
+/// `n` files aren't as they were: both sides are given them as they are now.
+pub fn given_changed(game: &str, n: usize) -> Option<String> {
     let files = if n == 1 { "file" } else { "files" };
     (n != 0).then(|| {
         format!(
-            "mods/{game}/facts CHANGED ({n} {files} of it): both sides were given the new ones, so these numbers don't show what that does"
+            "mods/{game} CHANGED ({n} {files} of facts/ and hand.rs): both sides were given the new ones, so these numbers don't show what that does"
         )
     })
 }
@@ -531,23 +511,6 @@ total = 9
         assert_eq!(metroid, (8, 5003, vec!["casts".into(), "off".into()]));
         let (_, metroid) = both(&base, &head, &["casts".into()]).unwrap();
         assert_eq!((metroid.0, metroid.1), (3, 3));
-    }
-
-    #[test]
-    fn another_list_is_told_of() {
-        let list = "0x08000000 A: new\n0x08000010 B: new (x)\n0x08000020 C: not\n";
-        assert_eq!(list_changed("g", Some(list), Some(list)), None);
-        assert_eq!(list_changed("g", None, None), None);
-        let said = list_changed("g", None, Some(list)).unwrap();
-        assert!(
-            said.contains("(no list -> 2 functions in the new form)"),
-            "{said}"
-        );
-        // As many, but others.
-        let other = list
-            .replace(" A: new", " A: not")
-            .replace(" C: not", " C: new");
-        assert!(list_changed("g", Some(list), Some(&other)).is_some());
     }
 
     #[test]
@@ -880,12 +843,7 @@ total = 9
         assert_eq!(games[0].name, TUNED);
         assert_eq!(games[1].name, HELD_OUT);
         for g in games {
-            assert!(
-                !g.holes.is_empty()
-                    && !g.rom.is_empty()
-                    && !g.map.is_empty()
-                    && !g.decomp.is_empty()
-            );
+            assert!(!g.rom.is_empty() && !g.map.is_empty() && !g.decomp.is_empty());
         }
     }
 }

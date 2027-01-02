@@ -211,15 +211,6 @@ fn build_tools(repo: &Repo, extra: &[&str]) -> Done {
         .args(extra))
 }
 
-fn with_lift_cache<'a>(repo: &Repo, command: &'a mut Command) -> Result<&'a mut Command, Failed> {
-    Ok(command
-        .env(
-            "GBAA_LIFT_WRAPPER",
-            std::env::current_exe().map_err(|e| failed(1, e.to_string()))?,
-        )
-        .env("GBAA_LIFT_STATE", &repo.state_dir))
-}
-
 /// `gbaa pret-score-ci [ARGS]` scores both games and exits 79 for a missing ROM.
 pub fn pret_score_ci(repo: &Repo, args: &[OsString]) -> Done {
     build_tools(repo, &[])?;
@@ -393,31 +384,36 @@ pub fn lift_files(root: &Path, name: &str, flags: &[OsString]) -> Vec<OsString> 
     words
 }
 
-/// `gbaa lift ROM [OUT] [FLAGS]`: ROM lifted to OUT (default
-/// out/lift-<name>) with its own files, built (guest-pc), and where the
-/// built program stops recorded (gbaa-first-stop). A failed build's code
-/// comes first, then the lift's, then first-stop's.
+/// `gbaa lift ROM [OUT] [--name NAME]`: ROM as a program of its own in OUT
+/// (default out/lift-<name>), built, and where it stops recorded
+/// (gbaa-first-stop). A failed build's code comes before first-stop's.
 pub fn lift(repo: &Repo, rom: &Path, out: Option<&Path>, flags: &[OsString], need: u64) -> Done {
-    build_tools(repo, &["--bin", "gbaa-first-stop"])?;
-    lift_built(repo, rom, out, flags, need)
+    if !matches!(flags, [] | [_, _]) || flags.first().is_some_and(|flag| flag != "--name") {
+        return Err(failed(2, "lift: no option but --name NAME"));
+    }
+    build_first_stop(repo)?;
+    lift_built(repo, rom, out, &lift_name(rom, flags), need)
 }
 
-fn lift_built(repo: &Repo, rom: &Path, out: Option<&Path>, flags: &[OsString], need: u64) -> Done {
-    let name = lift_name(rom, flags);
+fn build_first_stop(repo: &Repo) -> Done {
+    run(&mut repo.cargo(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "codegen",
+        "--bin",
+        "gbaa-first-stop",
+    ]))
+}
+
+fn lift_built(repo: &Repo, rom: &Path, out: Option<&Path>, name: &str, need: u64) -> Done {
     let out = out.map_or_else(
         || PathBuf::from(format!("out/lift-{name}")),
         Path::to_path_buf,
     );
-    // Spell out the default too, so an ordinary lift and a route share a key.
-    let mut inputs = lift_files(&repo.root, &name, flags);
-    if flags.is_empty()
-        && let Some(stem) = rom.file_stem()
-    {
-        inputs.extend([os("--name"), os(&stem.to_string_lossy().to_lowercase())]);
-    }
-    inputs.extend_from_slice(flags);
-    let lifted = crate::generated::lift(repo, rom, &out, &inputs)?;
-    let built = build_recompiled(repo, &out, Some("guest-pc"), need);
+    lifted(repo, rom, &out, name)?;
+    let built = build_recompiled(repo, &out, None, need);
     if let Err(why) = &built {
         eprintln!("gbaa lift: {}", why.why);
     }
@@ -428,26 +424,37 @@ fn lift_built(repo: &Repo, rom: &Path, out: Option<&Path>, flags: &[OsString], n
     }
     let first = code_of(&mut first_stop)?;
     built?;
-    if lifted != 0 {
-        return Err(failed(lifted, format!("gbaa-lift exited {lifted}")));
-    }
     if first != 0 {
         return Err(failed(first, format!("gbaa-first-stop exited {first}")));
     }
     Ok(())
 }
 
-/// The scorer already built the tool and runs both games in its own capped scope.
-pub fn score_lift(repo: &Repo, args: &[OsString]) -> Done {
-    let [rom, out, flags @ ..] = args else {
-        return Err(failed(2, "expected ROM OUT [FLAGS]"));
-    };
-    let code = crate::generated::lift(repo, Path::new(rom), Path::new(out), flags)?;
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(failed(code, format!("gbaa-lift exited {code}")))
+/// ROM as a program in OUT, its binary gbaa-native-NAME (`gbaa-read crate`,
+/// which keeps what it makes), with what people say of the game
+/// (`mods/NAME/facts`) and the functions written by hand
+/// (`mods/NAME/hand.rs`), if there are any.
+fn lifted(repo: &Repo, rom: &Path, out: &Path, name: &str) -> Done {
+    run(&mut repo.cargo(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "lifter",
+        "--bin",
+        "gbaa-read",
+    ]))?;
+    let mut command = repo.capped("16G", repo.bin("gbaa-read"));
+    command.arg("crate").arg(rom).arg("--out").arg(out);
+    command.args(["--name", &format!("gbaa-native-{name}")]);
+    command.arg("--names").arg(repo.data.join("names"));
+    for (flag, file) in [("--facts", "facts"), ("--hand", "hand.rs")] {
+        let file = Path::new("mods").join(name).join(file);
+        if repo.root.join(&file).exists() {
+            command.arg(flag).arg(file);
+        }
     }
+    run(&mut command)
 }
 
 /// The ROM a route file's header names (`rom = "…"`, `$HOME` expanded).
@@ -477,22 +484,24 @@ pub fn native_route(repo: &Repo, name: &str, need: u64) -> Done {
             format!("native-route: no ROM at {}", rom.display()),
         ));
     }
-    build_tools(
-        repo,
-        &[
-            "-p",
-            "route-check",
-            "--bin",
-            "route-check",
-            "--bin",
-            "gbaa-recompile",
-            "--bin",
-            "gbaa-first-stop",
-        ],
-    )?;
+    run(&mut repo.cargo(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "codegen",
+        "-p",
+        "route-check",
+        "--bin",
+        "route-check",
+        "--bin",
+        "gbaa-recompile",
+        "--bin",
+        "gbaa-first-stop",
+    ]))?;
     let native = || {
         let out = PathBuf::from(format!("out/lift-{name}"));
-        lift_built(repo, &rom, Some(&out), &[os("--name"), os(name)], need)
+        lift_built(repo, &rom, Some(&out), name, need)
     };
     let play = || {
         let out = PathBuf::from(format!("out/{name}-play"));

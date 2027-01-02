@@ -202,7 +202,11 @@ fn passes_less(g: &Game, told: &Told, t: u32) -> bool {
 /// that both are in, or if that stays, which goes on as the machine does, of
 /// those the first may call.
 fn hung(all: &mut [Form], left: &Left) {
-    let new: BTreeSet<u32> = all.iter().filter(|f| f.stays.is_none()).map(|f| f.k).collect();
+    let new: BTreeSet<u32> = all
+        .iter()
+        .filter(|f| f.stays.is_none())
+        .map(|f| f.k)
+        .collect();
     let mut at: BTreeMap<u32, BTreeSet<(u32, u32)>> = BTreeMap::new();
     for (k, hangs) in &left.hangs {
         for h in hangs {
