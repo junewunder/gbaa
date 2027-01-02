@@ -7,6 +7,8 @@
 //! src/main.rs       the program
 //! src/hand.rs       functions written by hand, which go before a printed one
 //! rom.gba           the cartridge, for its data
+//! report.txt        each function that isn't here, and why
+//! metrics.toml      how many there are, for a script
 //! ```
 
 use crate::game::Game;
@@ -39,22 +41,39 @@ fn main() -> std::process::ExitCode {
 }
 "#;
 
-/// The program of `c`, on the crates in `crates`; `rom.gba` and
+/// What a program is called, if nobody says.
+pub const NAME: &str = "printed-game";
+
+/// The program `name` of `c`, on the crates in `crates`; `rom.gba` and
 /// `src/hand.rs` are for who writes it to put there.
-pub fn program(g: &Game, mut c: Crate, crates: &Path) -> Crate {
+pub fn program(g: &Game, mut c: Crate, crates: &Path, name: &str) -> Crate {
+    let report = (c.failed.iter())
+        .map(|(k, why)| format!("{k:#010x} {}: {why}\n", func_name(g, *k)))
+        .collect();
     c.files.insert("src/entries.rs".into(), entries(g, &c));
     *c.files.get_mut("src/lib.rs").unwrap() += "pub mod entries;\n";
     let files = std::mem::take(&mut c.files).into_iter();
     c.files = files.map(|(p, t)| (format!("game/{p}"), t)).collect();
     let of = |name: &str| format!("{name} = {{ path = {:?} }}\n", crates.join(name));
-    let head = "[package]\nname = \"printed-game\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
-                publish = false\n\n[workspace]\nexclude = [\"game\"]\n\n[dependencies]\n\
-                game = { path = \"game\" }\n";
+    let head = format!(
+        "[package]\nname = {name:?}\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+         publish = false\n\n[workspace]\nexclude = [\"game\"]\n\n\
+         # Junk in the locals that nobody sets.\n[features]\nfill = [\"game/fill\"]\n\n\
+         [dependencies]\ngame = {{ path = \"game\" }}\n"
+    );
     // As for the crate alone.
     let wraps = "\n[profile.dev]\noverflow-checks = false\ndebug-assertions = false\n";
-    let toml = [head, &of("console"), &of("guest"), wraps].concat();
+    let toml = [&head, &of("console"), &of("guest"), wraps].concat();
     c.files.insert("Cargo.toml".into(), toml);
     c.files.insert("src/main.rs".into(), MAIN.into());
+    let (written, failed, missing) = (c.calls.len(), c.failed.len(), c.missing.len());
+    let metrics = format!(
+        "# Of the game's functions, those written here, and those called that aren't.\n\
+         functions = {}\nwritten = {written}\nmissing = {missing}\n",
+        written + failed
+    );
+    c.files.insert("metrics.toml".into(), metrics);
+    c.files.insert("report.txt".into(), report);
     c
 }
 
@@ -69,7 +88,11 @@ fn entries(g: &Game, c: &Crate) -> String {
     out += "];\n\n/// Those that aren't here, and why.\npub const MISSING: &[(u32, &str)] = &[\n";
     let all: BTreeMap<_, _> = c.failed.iter().chain(&c.missing).collect();
     for (k, why) in all {
-        let _ = writeln!(out, "    ({k:#010x}, {:?}),", format!("{}: {why}", func_name(g, *k)));
+        let _ = writeln!(
+            out,
+            "    ({k:#010x}, {:?}),",
+            format!("{}: {why}", func_name(g, *k))
+        );
     }
     out + "];\n"
 }

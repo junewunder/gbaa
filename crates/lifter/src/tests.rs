@@ -777,10 +777,18 @@ fn a_crate_compiles() {
     }
     // As a program: each by what its registers have, and the one it lacks.
     let c = crate::whole::whole(&mut g, &ks[..1], &guest).unwrap();
-    let c = crate::program::program(&g, c, &guest.join(".."));
+    let c = crate::program::program(&g, c, &guest.join(".."), "x");
+    assert!(c.files["metrics.toml"].contains("functions = 1\nwritten = 1\nmissing = 1\n"));
+    assert!(c.files["Cargo.toml"].contains("name = \"x\""));
     let entries = &c.files["game/src/entries.rs"];
-    assert!(entries.contains(&format!("({:#010x}, |r, g| {{ ", ks[0])), "{entries}");
-    assert!(entries.contains(&format!("({:#010x}, \"", ks[1])), "{entries}");
+    assert!(
+        entries.contains(&format!("({:#010x}, |r, g| {{ ", ks[0])),
+        "{entries}"
+    );
+    assert!(
+        entries.contains(&format!("({:#010x}, \"", ks[1])),
+        "{entries}"
+    );
     crate::whole::write(&c.files, &dir).unwrap();
     let wrong = rustc(
         &[&["--crate-name=game", "--extern=guest"], &META[..]].concat(),
@@ -1757,7 +1765,9 @@ fn a_branch_into_data_may_be_taken() {
     for reads in [0xe3a0_0000, 0xe51f_0020] {
         let g = game(&code, &arm(reads), "");
         assert!(
-            crate::left::left(&g, &Default::default()).gives.contains(&(AT + 52)),
+            crate::left::left(&g, &Default::default())
+                .gives
+                .contains(&(AT + 52)),
             "{reads:#x}"
         );
     }
@@ -1838,7 +1848,9 @@ fn what_is_only_handed_on_is_not_read() {
         ];
         let data = [AT + 48, (AT + 40) | 1];
         let g = game(&code, &data, "");
-        crate::left::left(&g, &Default::default()).gives.contains(&((AT + 40) | 1))
+        crate::left::left(&g, &Default::default())
+            .gives
+            .contains(&((AT + 40) | 1))
     };
     assert!(!held(0x46c0)); // nop
     assert!(held(0x6003)); // str r3, [r0]
@@ -2884,7 +2896,10 @@ fn a_stand_ins_rust_says_what_it_reads() {
         ("Ok(a)", Some(0)),
         ("Ok([0, a[1], a[2], a[3]])", Some(0)),
         ("Ok([a[1], a[1], a[2], a[3]])", Some(2)),
-        ("st32(g, 4, a[0]); // and a[3]\nOk([a[0], 0, 0, g.a])", Some(1)),
+        (
+            "st32(g, 4, a[0]); // and a[3]\nOk([a[0], 0, 0, g.a])",
+            Some(1),
+        ),
         ("go(g, [a[0], a[1], 0, 0])", Some(3)),
         ("let b = a; Ok(b)", None),
         ("Ok([a[n], 0, 0, 0])", None),
@@ -2932,7 +2947,10 @@ fn what_a_stand_in_reads_counts() {
     assert!(more(stays(agents, 1, None)));
     // No r1 is passed, and it reads one.
     let fewer = stays(person, 1, Some(0b0011));
-    assert_eq!(fewer[0].as_deref(), Some("passes a stand-in fewer than it reads"));
+    assert_eq!(
+        fewer[0].as_deref(),
+        Some("passes a stand-in fewer than it reads")
+    );
 }
 
 /// What one call through a pointer leaves and another may read is told of,
@@ -2946,7 +2964,8 @@ fn what_a_pointers_call_leaves_for_another_is_told() {
         a, b, c, e, 0xbd10, 0x46c0, // bl stub; bl uses; pop {r4, pc}
         0x4720, 0x46c0, // stub: bx r4
         0x4710, 0x46c0, // by r2: bx r2
-        0xb500, 0x46c0, 0x6802, x, y, 0xbd00, // uses: push {lr}; ldr r2, [r0]; bl by r2; pop {pc}
+        0xb500, 0x46c0, 0x6802, x, y,
+        0xbd00, // uses: push {lr}; ldr r2, [r0]; bl by r2; pop {pc}
         0x680b, 0x4770, // held: ldr r3, [r1]; bx lr
         0x6003, 0x4770, // end: str r3, [r0]; bx lr
     ];
@@ -2973,7 +2992,8 @@ fn a_tables_functions_are_asked_what_they_read() {
             0xb510, 0x1c0c, 0x6842, 0x46c0, // push {r4, lr}; r4 = r1; ldr r2, [r0, #4]; nop
             a, b, // bl by r2
             0x00a4, 0x4a09, 0x58a2, // lsls r4, #2; ldr r2, =table; ldr r2, [r4, r2]
-            c, e, 0x2000, 0xbc10, 0xbc02, 0x4708, // bl by r2; r0 = 0; pop {r4}; pop {r1}; bx r1
+            c, e, 0x2000, 0xbc10, 0xbc02,
+            0x4708, // bl by r2; r0 = 0; pop {r4}; pop {r1}; bx r1
             0x46c0, 0x46c0, 0x46c0, // nop
             0x4710, 0x46c0, // by r2: bx r2
             0x680b, 0x4770, // held: ldr r3, [r1]; bx lr
@@ -2989,7 +3009,10 @@ fn a_tables_functions_are_asked_what_they_read() {
         let g = game(&code, &data, &next);
         let all = crate::forms::forms(&g, &[AT | 1], 16, &Default::default());
         assert_eq!(all[0].stays, None);
-        let notes = all[0].unseen.iter().filter(|u| u.contains(" is there at the one at "));
+        let notes = all[0]
+            .unseen
+            .iter()
+            .filter(|u| u.contains(" is there at the one at "));
         (notes.count(), crate::callers::holes(&g))
     };
     let end = (AT + 44) | 1;

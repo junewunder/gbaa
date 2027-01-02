@@ -4,7 +4,7 @@
 //! gbaa-read near ROM NAME [--facts DIR] [--count N]
 //! gbaa-read stuck ROM [NAME..] [--facts DIR] [--count N]
 //! gbaa-read forms ROM [NAME..] --out FILE [--facts DIR] [--runs N] [--holes FILE] [--text FILE]
-//! gbaa-read crate ROM [NAME..] --out DIR [--facts DIR] [--hand FILE]
+//! gbaa-read crate ROM [NAME..] --out DIR [--facts DIR] [--hand FILE] [--name NAME]
 //! gbaa-read bridge ROM --forms FILE --out DIR [--facts DIR] [--holes FILE]
 //! gbaa-read check ROM [NAME..] [--facts DIR] [--level values|tree] [--runs N] [--unreached]
 //! gbaa-read text ROM [NAME..] --out FILE [--facts DIR] [--runs N]
@@ -41,7 +41,7 @@
 //! says what they name (`whole.rs`), and lists what they call that isn't in
 //! it; and around it the program that plays the game (`program.rs`).
 //! `--hand` has functions written by hand in Rust, for those of a print's
-//! that no print can have. It is the game's code: keep it in `out/`.
+//! that no print can have; `--name` is the program's name. It is the game's code: keep it in `out/`.
 //!
 //! `text` has the compiler build what `crate` writes and runs each function of
 //! it beside the tree that `check` holds to the ARM code, on the same inputs
@@ -125,6 +125,7 @@ struct Args {
     holes: Option<PathBuf>,
     text: Option<PathBuf>,
     hand: Option<PathBuf>,
+    name: String,
 }
 
 impl Args {
@@ -152,6 +153,7 @@ fn args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         holes: None,
         text: None,
         hand: None,
+        name: lifter::program::NAME.into(),
     };
     while let Some(w) = it.next() {
         let mut next = || it.next().ok_or(format!("{w} what?"));
@@ -163,6 +165,7 @@ fn args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--text" => a.text = Some(next()?.into()),
             "--holes" => a.holes = Some(next()?.into()),
             "--hand" => a.hand = Some(next()?.into()),
+            "--name" => a.name = next()?,
             "--names" => a.names = next()?.into(),
             "--values" => a.values = true,
             "--help" => {
@@ -317,6 +320,7 @@ fn asks(a: &Args, game: Key, b: &Beside) -> Key {
         text: _,
         // Goes as it is beside what is kept.
         hand: _,
+        name,
     } = a;
     let Beside {
         holes,
@@ -325,7 +329,15 @@ fn asks(a: &Args, game: Key, b: &Beside) -> Key {
         facts,
     } = b;
     // Where the ROM is doesn't count; it is in `game`.
-    let asked = (&words[..1], &words[2..], count, level, runs, unreached);
+    let asked = (
+        &words[..1],
+        &words[2..],
+        count,
+        level,
+        runs,
+        unreached,
+        name,
+    );
     verdicts::of(&(game, asked, holes, text, forms, facts, guest()))
 }
 
@@ -723,7 +735,9 @@ fn run() -> Result<bool, String> {
         }
         if what == "crate" {
             let hand = a.hand.as_ref().map(std::fs::read_to_string).transpose();
-            let hand = hand.map_err(say)?.unwrap_or(lifter::program::NO_HANDS.into());
+            let hand = hand
+                .map_err(say)?
+                .unwrap_or(lifter::program::NO_HANDS.into());
             std::fs::write(out.join("src/hand.rs"), hand).map_err(say)?;
             std::fs::copy(path, out.join("rom.gba")).map_err(say)?;
         }
@@ -758,7 +772,7 @@ fn make(what: &str, g: &mut Game, ks: &[u32], a: &Args, b: &Beside) -> Result<Ou
         "crate" => {
             let c = lifter::whole::whole(g, ks, &guest())?;
             missing(g, &c, ks.len(), to);
-            files = lifter::program::program(g, c, &root().join("crates")).files;
+            files = lifter::program::program(g, c, &root().join("crates"), &a.name).files;
         }
         "bridge" => {
             let told = b.holes.as_deref().map_or(Ok(Told::default()), holes)?;
