@@ -137,6 +137,8 @@ pub const STEPS: usize = 60_000;
 /// again that try which facts it can do without. Some seconds: a wrong fact
 /// about one function can make the runs of many others long.
 const WORK: u64 = 40_000_000;
+/// Why a run is left out that goes where nothing of the function's is.
+pub const OUTSIDE: &str = "runs past an object of its frame";
 /// A run ends here if the function's whole check has cost too much.
 pub const SPENT: Bad = Bad::Other("too much work");
 /// How many steps all the real callees of a run take at most.
@@ -169,7 +171,7 @@ pub struct Checker<'a> {
     /// that stack goes.
     frame: std::cell::Cell<(u32, u32)>,
     /// What the view says of each place of its tree.
-    pub places: HashMap<usize, (u32, bool)>,
+    pub places: HashMap<usize, &'a crate::view::Placed>,
     /// The values that are parts of what a call gives, by the call, and which.
     pub parts: HashMap<V, Vec<(usize, V)>>,
 }
@@ -422,7 +424,7 @@ impl<'a> Checker<'a> {
             let mut of = t.places.iter();
             crate::prog::places(&t.body, &mut |p| {
                 let of = of.next().expect("as many as there are");
-                places.insert(crate::run::address(p), *of);
+                places.insert(crate::run::address(p), of);
             });
         }
         Checker {
@@ -1146,6 +1148,10 @@ pub struct Verdict {
     /// who is called there takes and keeps what C has it is only taken so.
     #[serde(default)]
     pub blind: usize,
+    /// In how many runs that agree an index goes out of the memory it goes
+    /// into: on the console something else is there, and the print stops.
+    #[serde(default)]
+    pub astray: usize,
     /// Whether looking for that ended because it cost too much.
     #[serde(skip)]
     pub cut: bool,
@@ -1665,6 +1671,20 @@ fn off_later(c: &Checker, base: &mut Mem, i: &Input, arm: &Ran) -> Option<u32> {
     (!own).then_some(at)
 }
 
+/// Whether the ARM code itself goes on `i` to `a`, which is nowhere near its
+/// frame: where the print goes there from a local too, what was made up for an
+/// index is at fault.
+fn far(c: &Checker, base: &mut Mem, i: &Input, a: u32) -> bool {
+    if c.arm.near(a) {
+        return false;
+    }
+    base.sought = Some(a);
+    let ran = c.arm(base, i, None).is_ok();
+    let found = base.sought.take().is_none();
+    base.reset();
+    ran && found
+}
+
 /// Compares `side` with the ARM code's run on `i`, `run`'s.
 fn meet(
     c: &Checker,
@@ -1675,8 +1695,16 @@ fn meet(
     v: &mut Verdict,
     side: &mut Side,
 ) -> Tried {
+    base.astray = false;
     let ours = side(c, base, i);
+    let astray = std::mem::take(&mut base.astray);
     base.reset();
+    if let Err(Bad::Past(a)) = ours
+        && far(c, base, i, a)
+    {
+        *v.skips.entry(OUTSIDE.into()).or_default() += 1;
+        return Tried::Spent;
+    }
     let wrong = match &ours {
         Ok(o) => c.differ(arm, o, false),
         Err(Bad::Misaligned(a)) => Some(format!("refers to {a:#x}, off its alignment")),
@@ -1723,6 +1751,7 @@ fn meet(
         v.wrong = Some(format!("{run} ({how} callees): {d}"));
         return Tried::Wrong;
     }
+    v.astray += astray as usize;
     let new = v.note(arm);
     match arm.1 {
         Some(_) => v.runs += 1,
@@ -1993,6 +2022,10 @@ impl Said {
         }
         if v.spent {
             s += "; stopped early, at the most work one function may be";
+        }
+        if v.astray > 0 {
+            let n = v.astray;
+            s += &format!("; in {n} of them an index goes out of the memory it goes into");
         }
         if v.blind > 0 {
             let n = v.blind;

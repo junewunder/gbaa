@@ -256,9 +256,10 @@ impl Checker<'_> {
             // One long callee leaves the others theirs.
             let most = EACH.min(ALL.saturating_sub(t.lends.steps));
             let mut left = most;
+            mem.over = false;
             let r = crate::arm::callee(mem, to, &args, &self.handed(to), &mut left);
             t.lends.steps += most - left;
-            let past = std::mem::take(&mut mem.touched);
+            let past = std::mem::take(&mut mem.touched) | std::mem::take(&mut mem.over);
             if let (Ok(r), false) = (r, past) {
                 t.lends.shown.push(n);
                 return Some(r);

@@ -246,10 +246,20 @@ pub struct Tree {
     pub lent: BTreeSet<usize>,
     pub ret: bool,
     pub body: Vec<S>,
-    /// Of each place ([`crate::prog::places`]), how big what it is in is, and
-    /// whether the print has a reference there.
-    pub places: Vec<(u32, bool)>,
+    /// Of each place ([`crate::prog::places`]).
+    pub places: Vec<Placed>,
     pub moved: Moves,
+}
+
+#[derive(Clone, Debug, Hash)]
+pub struct Placed {
+    /// How big what it is in is.
+    pub size: u32,
+    /// Whether the print has a reference there.
+    pub referred: bool,
+    /// How many elements each array has that a step of it goes into, by the
+    /// step, if it is in a local that is a variable of the print's.
+    pub arrays: Vec<Option<u32>>,
 }
 
 /// What a program does in another order than its code, or not as often, for

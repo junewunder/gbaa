@@ -228,6 +228,104 @@ fn a_loop_past_a_local_is_caught() {
     assert!(d.contains("goes outside a local, to stack[-24]"), "{d}");
 }
 
+/// An array that a loop enters at its first element starts there, though all
+/// that is used of it is by an index, and the next element has an address of
+/// its own.
+#[test]
+fn an_array_starts_where_a_loop_enters_it() {
+    // push {r4, lr}; sub sp, #16; r2 = 0; l: r3 = r2 * 4; r3 += sp;
+    // [r3] = r2; r2 += 1; cmp r2, #3; ble l; r2 = 0; m: r3 = r2 * 4; r1 = sp;
+    // r0 = r1 + r3; r2 += 1; r3 = r2 * 4; r1 += r3; r0 = [r0]; r1 = [r1];
+    // r0 -= r1; [0x02000000 + r3] = r0; cmp r2, #2; ble m; add sp, #16;
+    // pop {r4}; pop {r1}; bx r1
+    let f = code(&[
+        0xb510, 0xb084, 0x2200, 0x0093, 0x446b, 0x601a, 0x3201, 0x2a03, 0xddf9, 0x2200, 0x0093,
+        0x4669, 0x18c8, 0x3201, 0x0093, 0x18c9, 0x6800, 0x6809, 0x1a40, 0x2102, 0x0609, 0x50c8,
+        0x2a02, 0xddf1, 0xb004, 0xbc10, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let f = values(&g, k[1]);
+    let objs: Vec<(i32, u32)> = f.objs.iter().map(|o| (o.off, o.size)).collect();
+    assert_eq!(objs, [(-24, 16)], "{}", f.text(&|_| None));
+    fine(&g, k[1]);
+}
+
+/// Where the code itself goes far from its frame, by an index made up for it,
+/// the print needn't.
+#[test]
+fn a_run_far_from_its_frame_is_not_compared() {
+    // f(p): push {lr}; sub sp, #8; r1 = 1; [sp] = r1; r1 = 2; [sp, #4] = r1;
+    // r0 = halfword [p]; r0 <<= 16; r0 >>= 14 (signed); r0 += sp; r0 = [r0];
+    // add sp, #8; pop {r1}; bx r1
+    let f = code(&[
+        0xb500, 0xb082, 0x2101, 0x9100, 0x2102, 0x9101, 0x8800, 0x0400, 0x1380, 0x4468, 0x6800,
+        0xb002, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let f = values(&g, k[1]);
+    let p = crate::tree::program(&g, &f).unwrap();
+    let mut m = Mem::new(g.rom);
+    let v = check_tree(&g, (&f, &p), &mut m, 24, 1, &mut |c, m, i| c.tree(m, i));
+    assert_eq!(v.wrong, None);
+    assert!(
+        v.runs > 0 && v.skips.contains_key(OUTSIDE),
+        "{} {:?}",
+        v.runs,
+        v.skips
+    );
+}
+
+/// Where every run does, there is none to go by.
+#[test]
+fn a_function_that_only_goes_far_from_its_frame_has_no_run() {
+    // As before, with r1 = 0x80; r1 <<= 8; r0 |= r1; r0 <<= 2 for the index.
+    let f = code(&[
+        0xb500, 0xb082, 0x2101, 0x9100, 0x2102, 0x9101, 0x8800, 0x2180, 0x0209, 0x4308, 0x0080,
+        0x4468, 0x6800, 0xb002, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let Said::NoRun(_) = said(&g, k[1]) else {
+        panic!("{}", line(&g, k[1]))
+    };
+    assert!(line(&g, k[1]).contains(OUTSIDE), "{}", line(&g, k[1]));
+}
+
+/// The type made up for a local has as many bytes as the local.
+#[test]
+fn a_local_is_no_bigger_than_it_is() {
+    let (g, k) = pairs(false);
+    let mut f = values(&g, k);
+    for size in [6, 7, 24] {
+        f.objs[0].size = size;
+        let p = crate::tree::program(&g, &f).unwrap();
+        assert_eq!(g.size(&p.objs[0].2), size);
+    }
+}
+
+/// The same from one row of a local's table into the next.
+#[test]
+fn a_loop_past_a_row_is_caught() {
+    let (g, k) = pairs(false);
+    let f = values(&g, k);
+    let mut p = crate::tree::program(&g, &f).unwrap();
+    let mut tree = |rows: bool| {
+        let ty = |n| Ty::Array(Box::new(Ty::U32), n);
+        let two = rows.then(|| Ty::Array(Box::new(ty(2)), 3));
+        p.objs[0].2 = two.unwrap_or_else(|| ty(6));
+        crate::views::each_place(&mut p.body, &mut |at| {
+            if rows && matches!(at.root, Root::Local(0)) {
+                at.steps
+                    .insert(0, crate::prog::Step::Idx(crate::tree::int(0), 8));
+            }
+        });
+        let mut m = Mem::new(g.rom);
+        check_tree(&g, (&f, &p), &mut m, 24, 1, &mut |c, m, i| c.tree(m, i)).wrong
+    };
+    assert_eq!(tree(false), None);
+    let d = tree(true).expect("nothing caught");
+    assert!(d.contains("goes outside a local"), "{d}");
+}
+
 /// A pointer to where there is no memory isn't taken for anything else a run
 /// has a number for.
 #[test]
@@ -1777,6 +1875,10 @@ fn what_is_left_out_is_told() {
     let n: usize = v.skips.values().sum();
     assert!(n > 0);
     let told = format!("; {n} more runs can't be compared: runs past an object of its frame (");
+    assert!(line(&g, k[1]).contains(&told), "{}", line(&g, k[1]));
+    // And one that gets out of the RAM it is in, where the print stops.
+    assert!(v.astray > 0);
+    let told = format!("; in {} of them an index goes out of", v.astray);
     assert!(line(&g, k[1]).contains(&told), "{}", line(&g, k[1]));
 }
 

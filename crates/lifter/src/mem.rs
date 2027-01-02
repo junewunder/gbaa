@@ -154,6 +154,9 @@ pub struct Mem {
     /// Whether a run of the tree went from one thing to elsewhere than where
     /// the machine has it from there: an index past what it goes into.
     pub astray: bool,
+    /// An address, until ARM code loads or stores there by another register
+    /// than sp.
+    pub sought: Option<u32>,
     /// Loads and bytes stored so far, over all runs, with what else costs
     /// as much as one, and how many of them there may be: what a function's
     /// check costs, whatever the clock says.
@@ -194,6 +197,7 @@ impl Mem {
             shut: BTreeSet::new(),
             touched: false,
             astray: false,
+            sought: None,
             work: 0,
             most: u64::MAX,
             asks: None,
@@ -217,6 +221,7 @@ impl Mem {
         self.shut.clear();
         self.touched = false;
         self.astray = false;
+        self.sought = None;
         self.work = 0;
         self.most = u64::MAX;
     }

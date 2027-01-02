@@ -224,11 +224,17 @@ impl<'a> Maker<'a> {
             Some(W::W) => Ty::U32,
             None => Ty::U8,
         };
+        // Not more than it has: the next local may start there.
+        let e = match o.size % types.size(&e) {
+            0 => e,
+            _ if o.size.is_multiple_of(2) => Ty::U16,
+            _ => Ty::U8,
+        };
         let s = types.size(&e);
         if o.size == s {
             e
         } else {
-            Ty::Array(Box::new(e), o.size.div_ceil(s))
+            Ty::Array(Box::new(e), o.size / s)
         }
     }
 

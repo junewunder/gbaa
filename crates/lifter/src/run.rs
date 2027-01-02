@@ -198,7 +198,7 @@ impl Run<'_, '_> {
         let (a, from, (lo, hi)) = self.address(p, mem, t)?;
         let own = matches!(p.root, Root::Local(i) if !self.p.lent.contains(&i));
         // Its size, and whether the print has a reference there.
-        let (size, referred) = self.c.places[&address(p)];
+        let crate::view::Placed { size, referred, .. } = *self.c.places[&address(p)];
         let all = room(from, mem.rom.len() as u32).filter(|_| !own);
         let (o, all) = all.unwrap_or((0, size));
         let (lo, hi) = (o as i64 + lo, o as i64 + hi.max(lo + w.bytes() as i64));
@@ -229,11 +229,23 @@ impl Run<'_, '_> {
             Root::Local(i) => self.c.sp().wrapping_add(self.p.objs[*i] as u32),
         };
         let (mut from, mut off, mut all) = (a, 0, (0, 0));
-        for s in &p.steps {
+        let arrays = &self
+            .c
+            .places
+            .get(&address(p))
+            .map_or(&[][..], |p| &p.arrays);
+        for (k, s) in p.steps.iter().enumerate() {
             let by = match s {
                 Step::Field(_, o) => *o as i64,
                 Step::Off(o) => *o as i64,
-                Step::Idx(x, n) | Step::At(x, n) => self.x(x, mem, t)? as i32 as i64 * *n as i64,
+                Step::Idx(x, n) | Step::At(x, n) => {
+                    let x = self.x(x, mem, t)?;
+                    // Into the next row of a table that is its own.
+                    if arrays.get(k).is_some_and(|has| has.is_some_and(|n| x >= n)) {
+                        return Err(Bad::Past(a.wrapping_add(x.wrapping_mul(*n))));
+                    }
+                    x as i32 as i64 * *n as i64
+                }
             };
             a = a.wrapping_add(by as u32);
             off += by;

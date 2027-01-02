@@ -430,6 +430,54 @@ fn last(f: &Fun, v: V, lasts: &BTreeMap<V, Most>) -> Option<Most> {
     }
 }
 
+/// What `v` is where each variable in it is the least number it is ever set to
+/// outright: a loop's, in its first round. `over`: the variables it is in the
+/// middle of.
+fn first(f: &Fun, v: V, over: &mut Vec<V>) -> Option<Most> {
+    let v = f.now(v);
+    match &f.ops[v] {
+        Op::Sp(o) => Some((Some(*o), 0)),
+        Op::Const(c) => Some((None, *c as i32 as i64)),
+        Op::Phi(_) if over.contains(&v) || over.len() > 4 => None,
+        Op::Phi(a) => {
+            over.push(v);
+            let all = a.iter().filter_map(|x| first(f, x.1, over));
+            let least = all.filter(|x| x.0.is_none()).min();
+            over.pop();
+            least
+        }
+        Op::Bits { v, lo: 0, n, .. } => {
+            first(f, *v, over).filter(|x| x.0.is_none() && (0..1 << (n - 1)).contains(&x.1))
+        }
+        Op::Bin(o, a, b) => {
+            let ((sp, x), (tp, y)) = (first(f, *a, over)?, first(f, *b, over)?);
+            match (o, sp, tp) {
+                (Bin::Add, _, None) | (Bin::Add, None, _) => Some((sp.or(tp), x + y)),
+                (Bin::Mul, None, None) => Some((None, x.checked_mul(y)?)),
+                (Bin::Shl, None, None) if (0..16).contains(&y) => {
+                    Some((None, x.checked_mul(1 << y)?))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The stack addresses an index is added to that is 0 for some load or store:
+/// there is an element there.
+fn entered(f: &Fun) -> BTreeSet<i32> {
+    let mut out = BTreeSet::new();
+    for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
+        if let Op::Load(_, a) | Op::Store(_, a, _) = f.ops[e]
+            && let Some((Some(o), 0)) = first(f, a, &mut vec![])
+        {
+            out.insert(o);
+        }
+    }
+    out
+}
+
 /// How far loops that count load and store from each stack address: where the
 /// last of it ends.
 fn walked(f: &Fun) -> BTreeMap<i32, i32> {
@@ -458,7 +506,7 @@ fn astray(
     used: &dyn Fn(i32, i32, W) -> bool,
     given: &dyn Fn(i32) -> bool,
 ) -> BTreeMap<i32, i32> {
-    let steps = steps(f);
+    let (steps, entered) = (steps(f), entered(f));
     let of = |o: i32| steps.get(&o).filter(|_| !given(o));
     let mut out: BTreeMap<i32, i32> = BTreeMap::new();
     // Parts of a row.
@@ -488,7 +536,7 @@ fn astray(
         let Some(&n) = starts.iter().find(|n| **n - o == s.by as i32) else {
             continue;
         };
-        if !s.only || used(o, o + s.by.min(4) as i32, W::B) {
+        if !s.only || entered.contains(&o) || used(o, o + s.by.min(4) as i32, W::B) {
             if of(n).is_some_and(|t| t.by == s.by && t.only) {
                 out.insert(n, o);
             }
