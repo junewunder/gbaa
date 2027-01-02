@@ -61,10 +61,10 @@ usage: gbaa-play COMMAND ...
   bench table NAME             the series' results so far, both sides
   bench box DIR CMD...         run CMD as a session would, in its box with
                                DIR as the work folder
-  evidence GAME [--out DIR] [--jobs N] [CASE...]
-                               play the game's cases on the ROM and write down
-                               what each function does in them, with pictures,
-                               in out/evidence/GAME (docs/evidence.md)
+  evidence GAME [--out DIR] [--lift DIR] [--jobs N] [CASE...]
+                               play the game's cases and write down what each
+                               function does in them, with pictures, in
+                               out/evidence/GAME (docs/evidence.md)
   games                        the games and their starts
   start NAME GAME [START]      a new playthrough, from reset or a start
   go NAME [--from STEP] [--keys KEYS] [--until CONDITION] [--max FRAMES] ASK...

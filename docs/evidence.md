@@ -2,14 +2,16 @@
 
 ```
 cargo build --release -p play
-target/release/gbaa-play evidence GAME [--out DIR] [--jobs N] [CASE...]
+target/release/gbaa-play evidence GAME [--out DIR] [--lift DIR] [--jobs N] [CASE...]
 ```
 
 plays the game's cases (`crates/play/cases/GAME/`) and writes a folder for
 whoever names the game's functions: what each did, where in the game, and a
 picture. The folder is `out/evidence/GAME`, and everything in it comes from
-the game, so it never goes in this repo. Three cases, 12,976 frames in all,
-take 45 seconds.
+the game, so it never goes in this repo.
+
+Where there is a lift, in `out/lift-GAME` or the folder given (`gbaa lift ROM
+out/lift-GAME --name GAME`), it counts the calls.
 
 ## The folder
 
@@ -17,6 +19,7 @@ take 45 seconds.
 |---|---|
 | `README.md` | the totals, and a line for each file of functions |
 | `functions/NNN-ADDRESS.md` | 40 neighbouring functions each, those that no case ran at the end |
+| `functions/NNN-ADDRESS-all.md` | the lists of those functions that have more than six entries, whole |
 | `pictures/` | the screens that those files show, the object or the tiles in question outlined |
 | `scenes.md` | each scene, with up to six pictures |
 | `objects.md` | each kind of object: who makes it, in which scene first, its sheet |
@@ -31,8 +34,8 @@ a caller is of calls.
 
 The picture is from the first frame that shows the object it ran for, the
 sprites it drew, or the background it had loaded. One from a fade, or with the
-object over the edge, is replaced if a better one comes within 600 frames,
-and the line says so if none did. A function that ran for an object isn't
+object over the edge, is replaced if a better one comes among the first 600
+frames that show it, and the line says so if none did. A function that ran for an object isn't
 always one about that object: see whether it ran for other kinds too.
 
 Of a function that no case ran there is only what the ROM says:
@@ -79,8 +82,16 @@ kind = 8
 ## How it knows
 
 The cases play on the ROM in the interpreter, as the other side of
-`compare-lift`, and a watcher sees each instruction, load and store. It needs
-no lift, and doesn't stop where a lift does.
+`compare-lift`, and a watcher sees each instruction, load and store. What was
+touched, loaded and drawn, and for which object and caller, comes from that.
+
+Beside it plays a build of the lift of its own, in which each function counts
+when it starts. In every frame that it plays, its counts are the ones given.
+The interpreter's are given for what the lift has no count of: a function that
+it does without or has a stand-in for, and every frame from where it stops or
+its picture differs from the ROM's. The folder's `README.md` says how many
+functions and frames the lift counted, and each function says who counted it
+and in how many frames the two differ.
 
 Beside the console's memory it keeps, for each halfword, the ROM address its
 value came from and who wrote it. A value that is copied, by code, DMA or the
@@ -94,4 +105,6 @@ what put it in the list of sprites and not to what sent the list on.
 - A fade is told by the console's own, or by most colours not being the
   ROM's any more. A game that works out all its colours looks as if it
   always fades.
-- Background pictures are of text backgrounds, and not of rotated ones.
+- Background pictures are of text backgrounds, and not of rotated ones. Each
+  frame is looked at for them, by who wrote each map entry and tile on the
+  screen. The sheets' tiles are taken every fourth frame.
