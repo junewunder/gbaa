@@ -1,0 +1,22 @@
+# Take the offered sword and keep slashing through the duel.
+start = "vegetable-valley"
+before = ["enter-door", "level-6"]
+
+[[step]]
+keys = "wait:105 right:90"
+expect = ["0x0300217d:u8 == 4"]
+
+[[step]]
+set = { "0x02005588:u16" = 48 }
+keys = "b*25"
+expect = ["0x02006a02:u16 == 19"]
+
+[[step]]
+set = { "0x02005588:u16" = 48 }
+keys = "b*25"
+expect = ["0x02006a02:u16 == 9"]
+
+[[step]]
+set = { "0x02005588:u16" = 48 }
+keys = "b*25"
+expect = ["0x02006020:u32 == 120000", "0x02005588:u16 > 0", "0x02007d48:u8 == 2"]

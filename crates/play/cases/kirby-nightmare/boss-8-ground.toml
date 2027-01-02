@@ -1,0 +1,51 @@
+# Enter directly so the lift can exercise the ground phase even when
+# the transfer from the airborne fight stops it.
+start = "vegetable-valley"
+before = ["enter-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 7, "0x030023ec:u8" = 0, "0x03002468:u8" = 1 }
+keys = "wait:750"
+expect = ["0x030055ec:u32 == 0x0839f684", "0x02006020:u32 == 0", "0x02006a02:u16 == 32"]
+
+[[step]]
+set = { "0x02005588:u16" = 48 }
+keys = """
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+"""
+expect = ["0x02006a02:u16 == 21"]
+
+[[step]]
+set = { "0x02005588:u16" = 48 }
+keys = """
+right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30
+right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30
+right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30
+right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30
+right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30
+right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30
+right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30
+right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30 right:2 a:17 b:6 wait:30
+"""
+expect = ["0x02006a02:u16 == 10"]
+
+[[step]]
+set = { "0x02005588:u16" = 48 }
+keys = """
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+"""
+expect = ["0x02006020:u32 == 400000", "0x02005588:u16 > 0", "0x02007d48:u8 == 2"]
