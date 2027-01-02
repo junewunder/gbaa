@@ -474,7 +474,8 @@ pub struct Fun {
     pub ops: Vec<Op>,
     pub blocks: Vec<Block>,
     pub objs: Vec<Obj>,
-    /// How many bytes of stack it has when it calls, if always as many.
+    /// How many bytes of stack it has when it calls, or at most has if that is
+    /// not always as many.
     pub frame: Option<u32>,
     /// Where an effect came from, for messages.
     pub at: BTreeMap<V, u32>,

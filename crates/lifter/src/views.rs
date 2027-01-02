@@ -122,7 +122,12 @@ fn cut(g: &Game, f: &Fun) -> Vec<(bool, String)> {
         let what = format!("call.0x{call:08x} isn't to 0x{k:08x}, which takes {at}");
         Some((false, what))
     });
-    some.map(one).chain(odd).collect()
+    let given = crate::mode::of(g, f.key).ok().flatten();
+    let given = given.filter(|m| m.given).map(|_| {
+        let what = "what it is given to put back in the CPU's status has the mode it is in";
+        (false, what.to_string())
+    });
+    some.map(one).chain(odd).chain(given).collect()
 }
 
 /// Without what is only for the reader, and how it came to be.
