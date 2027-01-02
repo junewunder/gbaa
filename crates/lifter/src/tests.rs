@@ -2155,6 +2155,12 @@ fn a_jump_to_a_copy_goes_on_there() {
         + &of("takes = { is = 1")
         + &of("returns = { is = \"u32\"");
     let g = game(&code, &[from, 0x0300_1000, 8, 0x0300_1001], &facts);
+    // Where the cartridge has it, it is nobody's.
+    assert!(
+        !g.blocks.contains_key(&(from | 1)),
+        "{:x?}",
+        g.blocks.keys()
+    );
     let l = lift(&g, AT | 1).unwrap();
     let t = text(&g, &l).text;
     assert!(!t.contains("call("), "{t}");
@@ -2220,6 +2226,90 @@ fn what_a_copy_calls_is_a_function() {
             .count(),
         0
     );
+}
+
+/// And so is what it calls through a register.
+#[test]
+fn what_a_copy_calls_by_its_address_is_a_function() {
+    let code = [
+        0xb510, 0xb082, // push {r4, lr}; sub sp, #8
+        0x9000, 0x4c0a, // str r0, [sp]; ldr r4, =the copy's source
+        0x1c20, 0x490a, // adds r0, r4, #0; ldr r1, =where it goes
+        0x4a0a, 0xdf0b, // ldr r2, =20 halves; swi 0x0b (CpuSet)
+        0x4b0a, 0x4718, // ldr r3, =there, in ARM; bx r3
+        0x46c0, 0x46c0, 0x46c0, 0x46c0, // nops
+    ];
+    let there: [u32; 10] = [
+        0xe59d_0000, // ldr r0, [sp]
+        0xe59f_c018, // ldr r12, =1f
+        0xe1a0_e00f, // mov lr, pc
+        0xe12f_ff1c, // bx r12
+        0xe28d_d008, // add sp, sp, #8
+        0xe8bd_4010, // pop {r4, lr}
+        0xe12f_ff1e, // bx lr
+        0xe280_0005, // 1: add r0, r0, #5
+        0xe12f_ff1e, // bx lr
+        0x0300_101c,
+    ];
+    let halves = there.iter().flat_map(|w| [*w as u16, (w >> 16) as u16]);
+    // The words that it loads come first.
+    let mut code: Vec<u16> = code.into_iter().chain([0; 18]).collect();
+    let from = AT + 2 * code.len() as u32;
+    let words = [from, 0x0300_1000, 20, 0x0300_1000];
+    for (i, w) in words.iter().enumerate() {
+        let o = 24 + 2 * i;
+        (code[o], code[o + 1]) = (*w as u16, (w >> 16) as u16);
+    }
+    code.extend(halves);
+    let g = game(&code, &[], "");
+    assert!(
+        g.blocks.contains_key(&0x0300_101c),
+        "{:x?}",
+        g.blocks.keys()
+    );
+    let said = all(&g, &[AT | 1], Level::Tree, 40);
+    let (Said::Agrees(v) | Said::AgreesIf(v)) = &said[0].1 else {
+        panic!("{said:?}");
+    };
+    assert!(v.unreached.is_empty(), "{v:?}");
+}
+
+/// Code that is changed before it runs isn't what the cartridge has, and
+/// what is printed is that.
+#[test]
+fn who_writes_over_a_copys_code_is_refused() {
+    let code = [
+        0xb510, 0xb082, // push {r4, lr}; sub sp, #8
+        0x9000, 0x4c0a, // str r0, [sp]; ldr r4, =the copy's source
+        0x1c20, 0x490a, // adds r0, r4, #0; ldr r1, =where it goes
+        0x4a0a, 0xdf0b, // ldr r2, =8 halves; swi 0x0b (CpuSet)
+        0x490b, 0x800c, // ldr r1, =`to`; strh r4, [r1]
+        0x4b09, 0x4718, // ldr r3, =there, in Thumb; bx r3
+        0x46c0, 0x46c0, // nops
+        // What is copied: ldr r0, [sp]; add sp, #8; pop {r4, pc}; nops
+        0x9800, 0xb002, 0xbd10, 0x46c0, 0x46c0, 0x46c0, 0x46c0, 0x46c0, 0x0000, 0x0000,
+    ];
+    let why = |to: u32| {
+        let g = game(&code, &[AT + 28, 0x0300_1000, 8, 0x0300_1001, to], "");
+        lift(&g, AT | 1).err().unwrap_or_default()
+    };
+    assert_eq!(why(0x0300_1002), "writes over the code at 0x03001002");
+    assert!(!why(0x0300_2000).contains("writes over"));
+}
+
+/// A BIOS call changes what the BIOS's memory reads as, and a division is
+/// printed as no call.
+#[test]
+fn reads_of_the_bios_are_refused_where_it_divides() {
+    let why = |swi: u16| {
+        // movs r0, #8; movs r1, #2; `swi`; movs r1, #0; ldr r0, [r1]; bx lr
+        let code = [0x2008, 0x2102, swi, 0x2100, 0x6808, 0x4770];
+        lift(&game(&code, &[], ""), AT | 1)
+            .err()
+            .unwrap_or_default()
+    };
+    assert!(why(0xdf06).starts_with("reads the BIOS's memory"));
+    assert_eq!(why(0x46c0), "");
 }
 
 /// Code that only such a table leads to is found with it.

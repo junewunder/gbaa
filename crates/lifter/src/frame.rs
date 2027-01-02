@@ -1369,11 +1369,31 @@ pub fn missing(w: &Game, f: &Fun) -> Option<String> {
     Some(format!("needs {why}{what}"))
 }
 
+/// Where the BIOS's memory ends.
+const BIOS_END: u32 = 0x4000;
+
 /// Why it is no function that can be called: it uses what it has no way to
 /// get ([`crate::odd`] is done).
 pub fn holes(w: &Game, f: &Fun) -> Option<String> {
     if let Some(r) = f.spoils.first() {
         return Some(format!("doesn't give {r} back"));
+    }
+    // What it makes there isn't what is printed.
+    let to = |e: &V| match f.ops[*e] {
+        Op::Store(_, a, _) => f.konst(a),
+        _ => None,
+    };
+    let mut stores = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    if let Some(a) = stores.find_map(|e| to(e).filter(|&a| w.runs_there(a))) {
+        return Some(format!("writes over the code at {a:#010x}"));
+    }
+    let from = |v: V| match f.ops[v] {
+        Op::Load(_, a) => f.konst(a).is_some_and(|a| a < BIOS_END),
+        _ => false,
+    };
+    let live = f.live();
+    if w.bios_divides && (0..f.ops.len()).any(|v| live[v] && from(v)) {
+        return Some("reads the BIOS's memory, which its division changes".into());
     }
     let said = |w: &Why| match w {
         Why::Said(what) => *what != crate::build::THEIR_FLAGS,

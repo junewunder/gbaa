@@ -3,6 +3,7 @@
 //! type, they ask here.
 
 use crate::arm::Handed;
+use crate::build::Swi;
 use crate::callers::Devices;
 use crate::consts::Consts;
 use crate::facts::{By, Facts, Said, Spot, Thing, Type, file::Doc, file::read_type};
@@ -14,7 +15,7 @@ use crate::whole;
 pub use crate::word::pointer;
 use analysis::discovery::Discovery;
 use armv4t::decode::{Instr, Reg};
-use codegen::func::{Ctx, Func, GBlock, Plan, build_func, exits};
+use codegen::func::{Ctx, ExitInfo, Func, GBlock, Plan, build_func, exits};
 use codegen::names::{Kind, SourceMap, files_for, sha1_hex};
 use codegen::saves::{Summaries, Summary, summarize};
 use codegen::types::Ty;
@@ -28,6 +29,9 @@ pub struct Game {
     /// Code that the game copies to work RAM and jumps to there
     /// ([`Game::join`]).
     pub copies: &'static [Copied],
+    /// Whether the BIOS divides for the game. That changes what the BIOS's
+    /// memory reads as, and a printed division doesn't.
+    pub bios_divides: bool,
     /// Every function's blocks, by key (its address, with the Thumb bit).
     pub blocks: &'static BTreeMap<u32, Func>,
     pub sums: &'static Summaries,
@@ -251,6 +255,8 @@ fn scratch(f: &Fun) -> bool {
 
 /// Code that the game copies to work RAM.
 pub struct Copied {
+    /// Where the cartridge has it.
+    from: u32,
     /// Where it runs, and its bytes.
     at: u32,
     code: &'static [u8],
@@ -270,6 +276,7 @@ fn copies(rom: &'static [u8], disc: &Discovery) -> Vec<Copied> {
             let from = (o.src & 0x01ff_ffff) as usize;
             let code = &rom[from..from + o.len as usize];
             Copied {
+                from: o.src,
                 at: o.dst,
                 code,
                 ctx: Ctx::at(o.dst, code, leak(o.disc)),
@@ -281,27 +288,86 @@ fn copies(rom: &'static [u8], disc: &Discovery) -> Vec<Copied> {
 /// Gives each function the code in work RAM that it jumps to, as if it were
 /// written after it: m4a's mixer goes on there with its frame as it is, and
 /// comes back to who called the function. What the code there calls of itself
-/// are functions like any others.
-fn join(ctx: &Ctx<'static>, copies: &[Copied], blocks: &mut BTreeMap<u32, Func>) {
+/// are functions like any others. What is only jumped to there is then none
+/// where the cartridge has it, as nobody calls it; gives those.
+fn join(ctx: &Ctx<'static>, copies: &[Copied], blocks: &mut BTreeMap<u32, Func>) -> Vec<u32> {
     let copy = |k: u32| copies.iter().find(|c| c.has(k) && c.ctx.is_code(k));
-    let mut called = vec![];
+    let (mut called, mut joined) = (vec![], BTreeSet::new());
     for f in blocks.values_mut() {
-        called.extend(go_on(ctx, &copy, f));
+        called.extend(go_on(ctx, &copy, f, &mut joined));
     }
+    let mut calls = BTreeSet::new();
     while let Some(k) = called.pop() {
+        calls.insert(k);
         if let Some(c) = copy(k).filter(|_| !blocks.contains_key(&k)) {
             let mut f = build_func(&c.ctx, k);
-            called.extend(go_on(ctx, &copy, &mut f));
+            called.extend(go_on(ctx, &copy, &mut f, &mut joined));
             blocks.insert(k, f);
+        }
+    }
+    let there = |k: &u32| copy(*k).map(|c| k - c.at + c.from);
+    joined.difference(&calls).filter_map(there).collect()
+}
+
+/// Whether a function asks the BIOS to divide, where the cartridge has it.
+fn divides_there(ctx: &Ctx, f: &Func) -> bool {
+    let here = |b: &&GBlock| ctx.is_code(b.block.start | b.block.thumb as u32);
+    f.blocks.values().filter(here).any(|b| {
+        let swi = |e: &ExitInfo| matches!(e.plan, Plan::Swi { .. });
+        let mut all = exits(ctx, b).into_iter().filter(swi);
+        all.any(|e| crate::word::bios_divides(ctx.read_swi(e.at, b.block.thumb)).is_some())
+    })
+}
+
+/// Where a function goes by a call or a jump, as far as its code says.
+fn goes_to(ctx: &Ctx, f: &Func) -> BTreeSet<u32> {
+    let all = f.blocks.values().flat_map(|b| exits(ctx, b));
+    let to = all.filter_map(|e| match e.plan {
+        Plan::Static(t) | Plan::Rekey(t) | Plan::Call { target: t, .. } => Some(t),
+        Plan::Dynamic { target, .. } => target,
+        _ => None,
+    });
+    to.collect()
+}
+
+/// Of the starts that `copied` gave discovery: those `joined` to who jumps
+/// there, and where only they go, if it was no function `before`.
+fn nobodys_copies(
+    joined: &[u32],
+    copied: &[u32],
+    before: &BTreeSet<u32>,
+    goes: &BTreeMap<u32, BTreeSet<u32>>,
+) -> BTreeSet<u32> {
+    let mut out = BTreeSet::new();
+    let mut todo: Vec<u32> = (joined.iter().copied())
+        .filter(|k| copied.contains(k))
+        .collect();
+    while let Some(k) = todo.pop() {
+        if !before.contains(&k)
+            && let Some(to) = goes.get(&k)
+            && out.insert(k)
+        {
+            todo.extend(to);
+        }
+    }
+    loop {
+        let others = goes.iter().filter(|(k, _)| !out.contains(*k));
+        let wanted: BTreeSet<u32> = others.flat_map(|(_, to)| to).copied().collect();
+        let n = out.len();
+        out.retain(|k| !wanted.contains(k));
+        if out.len() == n {
+            return out;
         }
     }
 }
 
-/// The same for one function; gives whom it calls.
+/// The same as [`join`] for one function; gives whom it calls, and adds where it jumps to
+/// to `joined`.
 fn go_on<'a>(
     ctx: &'a Ctx<'static>,
     copy: &dyn Fn(u32) -> Option<&'a Copied>,
     f: &mut Func,
+    joined: &mut BTreeSet<u32>,
 ) -> Vec<u32> {
     let mut called = vec![];
     let mut todo: Vec<u32> = f.blocks.keys().copied().collect();
@@ -310,7 +376,12 @@ fn go_on<'a>(
         for e in exits(here, &f.blocks[&k]) {
             let to = match e.plan {
                 Plan::Static(t) | Plan::Rekey(t) => t,
-                Plan::Call { target, .. } => {
+                Plan::Call { target, .. }
+                | Plan::Dynamic {
+                    ret: Some(_),
+                    target: Some(target),
+                    ..
+                } => {
                     called.push(target);
                     continue;
                 }
@@ -322,6 +393,7 @@ fn go_on<'a>(
                 _ => continue,
             };
             if let Some(c) = copy(to).filter(|_| !f.blocks.contains_key(&to)) {
+                joined.insert(to);
                 let more = build_func(&c.ctx, to).blocks;
                 todo.extend(more.keys());
                 f.blocks.extend(more);
@@ -388,8 +460,16 @@ impl Game {
         let (map, wrong) = doc.clone().meet(&sha, &texts, decomp.clone(), &mut facts)?;
         let mut disc = codegen::pass_cache::discover(rom, starts);
         // A game's code in RAM is the same as where the cartridge has it, and
-        // who calls it there finds it by that (crates/console).
-        let copied = disc.copied_code();
+        // who calls it there finds it by that (crates/console). What goes to
+        // EWRAM is a program of its own (Emerald sends two over the cable),
+        // which `overlays` doesn't read either.
+        let iwram = |k: &u32| {
+            let mut of = disc.copies.iter().filter(|c| (c.0..c.0 + c.2).contains(k));
+            of.any(|c| c.1 >> 24 == 3)
+        };
+        let mut copied = disc.copied_code();
+        copied.retain(iwram);
+        let before: BTreeSet<u32> = disc.funcs.keys().copied().collect();
         if !copied.is_empty() {
             disc = codegen::pass_cache::discover(rom, &[starts, &copied].concat());
         }
@@ -411,13 +491,19 @@ impl Game {
             .collect();
         let sums = leak(summarize(ctx, &fs));
         let mut blocks: BTreeMap<u32, Func> = fs.into_iter().map(|f| (f.entry, f)).collect();
+        let goes = blocks.iter().map(|(&k, f)| (k, goes_to(ctx, f))).collect();
         let copies = leak(copies(rom, disc));
-        join(ctx, copies, &mut blocks);
+        let joined = join(ctx, copies, &mut blocks);
+        for k in nobodys_copies(&joined, &copied, &before, &goes) {
+            blocks.remove(&k);
+        }
         let blocks = leak(blocks);
+        let bios_divides = blocks.values().any(|f| divides_there(ctx, f));
         let mut g = Game {
             rom,
             ctx,
             copies,
+            bios_divides,
             blocks,
             sums,
             map,
@@ -938,6 +1024,12 @@ impl Game {
     pub fn ctx_at(&self, a: u32) -> &Ctx<'static> {
         let c = self.copies.iter().find(|c| c.has(a));
         c.map_or(self.ctx, |c| &c.ctx)
+    }
+    /// Whether the code that the game copies to work RAM has an instruction
+    /// at `a`.
+    pub fn runs_there(&self, a: u32) -> bool {
+        let code = |c: &Copied| [a & !3, a & !1 | 1].iter().any(|&k| c.ctx.is_code(k));
+        self.copies.iter().any(|c| c.has(a) && code(c))
     }
 
     /// The code of `k` that is in work RAM: where, and its bytes.
