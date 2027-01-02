@@ -8,9 +8,9 @@ use gbaa_factory::commands::{self, Done, Failed, Repo};
 use gbaa_factory::lookup;
 use gbaa_factory::mods::{self, Half, Landing};
 use gbaa_factory::{
-    GATE_HEADING, Game, c_function, compare_lift_check, data_dir, landing_checks, operator_jobs,
-    pret_score_ci, read_sources, refuse_held_out, roms_dir, rule_in_issue, session_jobs,
-    unit_checks,
+    GATE_HEADING, Game, Plays, Rule, c_function, compare_lift_check, data_dir, landing_checks,
+    operator_jobs, plays, pret_score_ci, read_sources, refuse_held_out, roms_dir, rule_in_issue,
+    session_jobs, unit_checks,
 };
 use serde::{Deserialize, Serialize};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command as Cli};
@@ -434,26 +434,9 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
                 .about(
                     "Play every case of crates/play/cases/emerald on Emerald's lift (from the lift cache) and on the ROM. Fails when a passing case breaks or a known failure changes. Exit 75 for a missing ROM or save, or too little RAM.",
                 )
-                .arg(
-                    Arg::new("if-cases-changed")
-                        .long("if-cases-changed")
-                        .help("Do nothing unless a case differs from the merge-base with origin/main")
-                        .action(ArgAction::SetTrue),
-                )
                 .arg(passed_on("gbaa-play compare-lift's arguments: --score, --coverage, --jobs N, --look, CASE…")),
             |matches, hand| {
-                let repo = repo(hand)?;
-                if matches.get_flag("if-cases-changed") {
-                    match commands::cases_changed(&repo) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            println!("compare-lift: not run, since no playthrough case changed");
-                            return Ok(());
-                        }
-                        Err(why) => return finish("compare-lift", Err(why)),
-                    }
-                }
-                finish("compare-lift", commands::compare_lift(&repo, &os_args(matches)))
+                finish("compare-lift", commands::compare_lift(&repo(hand)?, &os_args(matches)))
             },
         ),
         (
@@ -909,9 +892,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             });
         }
     };
-    let may_run = unit_checks(&rule);
-    let gate: Vec<Check> = may_run.iter().cloned().map(Check::Run).collect();
-    let landing = landing_checks(&rule);
+    let may_run = unit_checks(&rule, true);
     let roms = roms_dir();
     let may_start = session_jobs(&roms);
     // A saved branch can predate the harness and even the scoring tool.
@@ -937,7 +918,12 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             discussion(&issue),
             may_run
                 .iter()
-                .map(|check| format!("- {}: `{}`", check.name, check.command.join(" ")))
+                .map(|check| {
+                    let conditional = check.name == compare_lift_check().name
+                        && plays(&rule) == Plays::IfCasesChanged;
+                    let when = if conditional { ONLY_FOR_CASES } else { "" };
+                    format!("- {}: `{}`{when}", check.name, check.command.join(" "))
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         ))
@@ -1040,6 +1026,11 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 continue;
             }
         };
+        let changed = cases_changed(cx, &workspace, &rule)?;
+        let gate: Vec<Check> = unit_checks(&rule, changed)
+            .into_iter()
+            .map(Check::Run)
+            .collect();
         let gate = private.checks(&gate);
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
@@ -1102,7 +1093,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                                 ..ask.clone()
                             },
                             review: Some(judge.of_a_landing_fix(unit)),
-                            gate: landing.clone(),
+                            gate: landing_checks(&rule, changed),
                             after_review: vec![status],
                             rounds: 3,
                             base_moved: BaseMoved::MergesAsChecked,
@@ -1110,14 +1101,18 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                             resolvers: Vec::new(),
                             remarks_send_it_back: true,
                         };
-                        let (title, checks) = (title.clone(), landing.clone());
+                        let (title, rule) = (title.clone(), rule.clone());
                         cx.gate_fixes_with(move |cx, workspace, _, _| {
-                            Ok(
-                                mods_half(cx, workspace, &title, "")?.map(|private| FixGate {
-                                    checks: private.checks(&checks),
-                                    told_to_the_reviewer: private.told(),
-                                }),
-                            )
+                            let private = match mods_half(cx, workspace, &title, "")? {
+                                Ok(private) => private,
+                                Err(why) => return Ok(Err(why)),
+                            };
+                            // The fix may have changed a case.
+                            let changed = cases_changed(cx, workspace, &rule)?;
+                            Ok(Ok(FixGate {
+                                checks: private.checks(&landing_checks(&rule, changed)),
+                                told_to_the_reviewer: private.told(),
+                            }))
                         });
                         let ended = cx.land_by_pull_request(&workspace, checked, &pr)?;
                         let Outcome::Landed(_) = &ended else {
@@ -1167,6 +1162,22 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             "\"{}\" did not pass the gate and the review in {ROUNDS} rounds. Its work is kept on its branch; the last round's findings are in its log.",
             unit.title
         ),
+    })
+}
+
+/// What the card says of the playthrough cases to a unit whose gate may
+/// leave them out.
+const ONLY_FOR_CASES: &str = ", only if a file under `crates/play/cases` changed: otherwise the gate leaves it out, and running it here only waits for the `heavy` slot";
+
+/// Whether the finished work changed a playthrough case, looked up only for a
+/// unit whose checks depend on it. An attempt begun before the factory looked
+/// plays them.
+fn cases_changed(cx: &mut Cx<'_>, workspace: &Workspace, rule: &Rule) -> Result<bool, Stop> {
+    if plays(rule) != Plays::IfCasesChanged {
+        return Ok(false);
+    }
+    cx.observe_unless_begun_without(workspace, "cases changed", true, |tree| {
+        commands::cases_changed(&Repo::at(&tree.path)).map_err(|failed| failed.why)
     })
 }
 

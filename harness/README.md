@@ -135,8 +135,9 @@ the new lifter's build and compares all of RAM. The unit's `crates` decide wheth
 runs, so a card says nothing about it:
 
 - `analysis`, `codegen` or `runtime`: always.
-- `play`: with `--if-cases-changed`, which passes at once unless a file
-  under `crates/play/cases` differs from the merge-base with origin/main.
+- `play`: only if a file under `crates/play/cases` differs from the
+  merge-base with origin/main. The factory looks when the session has ended,
+  and again after a repair, before it asks for the `heavy` slot.
 - any other crate: not at all.
 
 Emerald's route stays beside it: the route compares sound and the way
