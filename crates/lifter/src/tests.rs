@@ -303,6 +303,10 @@ fn a_shift_by_a_counter_is_before_its_step() {
 }
 
 /// Three words stored, one of them in a global.
+/// `[]` alone has no type: `serde_json`, which `kept-results` brings, compares
+/// numbers with its own values too.
+const NONE: [u32; 0] = [];
+
 const NAMES: &[u16] = &[
     0x6001, // str r1, [r0]
     0x6042, // str r2, [r0, #4]
@@ -949,9 +953,9 @@ fn a_loop_that_nothing_in_it_ends_is_told() {
     let polls = |store: u16| [&[store, 0x8842], &end[..]].concat();
     // back: strh r1, [r0]; ldrh r2, [r0, #2]
     assert_eq!(found(&polls(0x8001), &[]), [AT]);
-    assert_eq!(found(&polls(0x8001), &[AT + 6]), []);
+    assert_eq!(found(&polls(0x8001), &[AT + 6]), NONE);
     // strh r1, [r0, #2]: what it reads next.
-    assert_eq!(found(&polls(0x8041), &[]), []);
+    assert_eq!(found(&polls(0x8041), &[]), NONE);
     // strh r1, [r1]: through another pointer.
     assert_eq!(found(&polls(0x8009), &[]), [AT]);
     // A flag in RAM, and a store through a pointer; then one to that flag.
@@ -966,7 +970,7 @@ fn a_loop_that_nothing_in_it_ends_is_told() {
         [&start[..], &back].concat()
     };
     assert_eq!(found(&flag(0x8001), &[]), [AT + 4]);
-    assert_eq!(found(&flag(0x80d1), &[]), []); // strh r1, [r2, #6]
+    assert_eq!(found(&flag(0x80d1), &[]), NONE); // strh r1, [r2, #6]
     // Through a pointer that is read anew for the store and for the look.
     let anew = |from: u16| {
         let start = [0x2203, 0x0612]; // movs r2, #3; lsls r2, #24
@@ -979,13 +983,13 @@ fn a_loop_that_nothing_in_it_ends_is_told() {
         ];
         [&start[..], &back].concat()
     };
-    assert_eq!(found(&anew(0x6813), &[]), []);
+    assert_eq!(found(&anew(0x6813), &[]), NONE);
     assert_eq!(found(&anew(0x6803), &[]), [AT + 4]);
     // strh r1, [r0]; ldrh r2, [r0, #2]; gather it in r3, or add it up.
     let gathers = |op: u16| [0x2300, 0x8001, 0x8842, op, 0x2b00, 0xd0fa, 0x4770];
     assert_eq!(found(&gathers(0x4313), &[]), [AT + 2]); // orrs r3, r2
     assert_eq!(found(&gathers(0x4053), &[]), [AT + 2]); // eors r3, r2
-    assert_eq!(found(&gathers(0x189b), &[]), []); // adds r3, r3, r2
+    assert_eq!(found(&gathers(0x189b), &[]), NONE); // adds r3, r3, r2
     // Two ways round, with a wait on one.
     let two = [
         0x8001, // back: strh r1, [r0]
@@ -999,7 +1003,7 @@ fn a_loop_that_nothing_in_it_ends_is_told() {
     ];
     assert_eq!(found(&two, &[AT + 6]), [AT]);
     assert_eq!(found(&two, &[AT + 12]), [AT]);
-    assert_eq!(found(&two, &[AT + 6, AT + 12]), []);
+    assert_eq!(found(&two, &[AT + 6, AT + 12]), NONE);
     // A whole game's: it has no way out, and the wait may be in what it calls.
     let game = |call: [u16; 2]| {
         let code = [
@@ -1013,7 +1017,7 @@ fn a_loop_that_nothing_in_it_ends_is_told() {
         ];
         found(&code, &[AT + 16])
     };
-    assert_eq!(game([0xf000, 0xf804]), []);
+    assert_eq!(game([0xf000, 0xf804]), NONE);
     assert_eq!(game([0x46c0, 0x46c0]), [AT + 6]);
     // Looked at once before it, and no more at what was read then.
     let first = [
@@ -1035,7 +1039,7 @@ fn a_loop_that_nothing_in_it_ends_is_told() {
         0xd9fa, // bls back
         0x4770, // bx lr
     ];
-    assert_eq!(found(&along, &[]), []);
+    assert_eq!(found(&along, &[]), NONE);
     let counts = [
         0x8001, // back: strh r1, [r0]
         0x3b01, // subs r3, #1
@@ -1046,7 +1050,7 @@ fn a_loop_that_nothing_in_it_ends_is_told() {
         0x4770, // end: bx lr
     ];
     let code = [&[0x2309], &counts[..]].concat(); // movs r3, #9
-    assert_eq!(found(&code, &[]), []);
+    assert_eq!(found(&code, &[]), NONE);
     // It calls as it waits: for a line, or for what the call may change.
     let calls = |high: u16| {
         let nops = [0x46c0; 64]; // longer than the rule's loops
@@ -1067,7 +1071,7 @@ fn a_loop_that_nothing_in_it_ends_is_told() {
         [&code[..], &nops, &end].concat()
     };
     assert_eq!(found(&calls(4), &[]).len(), 1);
-    assert_eq!(found(&calls(3), &[]), []);
+    assert_eq!(found(&calls(3), &[]), NONE);
 }
 
 /// The check sees a wait that is gone.

@@ -1,5 +1,4 @@
 mod audio;
-mod pages;
 mod pass_cache;
 mod play;
 use std::path::{Path, PathBuf};
@@ -77,9 +76,6 @@ fn take_work(take: &mut wf::Take<'_>) -> Result<Took, TakeFailed> {
 fn main() -> ExitCode {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--pass-cache")) {
         return pass_cache::serve();
-    }
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--pages")) {
-        return pages::serve();
     }
     let model = std::env::var("GBAA_FACTORY_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
     let codex_model = std::env::var("GBAA_FACTORY_CODEX_MODEL")

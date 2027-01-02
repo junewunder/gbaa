@@ -1,5 +1,5 @@
 //! `gbaa-first-stop OUT [--frames N] [--time-limit SECONDS] [--bin FILE]
-//! [--not-built]`: where a built lift stops (`codegen::native::first_stop`;
+//! [--not-built]`: where a built lift stops (`codegen::first_stop`;
 //! unit `native/native-first-stop`). The last step of `just lift`; `just
 //! first-stop OUT` runs it alone. Run from the repo root.
 //!
@@ -32,8 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use codegen::native::first_stop::{Ended, FRAMES, Run, TIME_LIMIT};
-use codegen::native::metrics::Metrics;
+use codegen::first_stop::{Ended, FRAMES, Run, TIME_LIMIT};
 use native_record::stop::{Stop, Why};
 
 /// The memory cap of the program's scope.
@@ -203,9 +202,11 @@ fn first_stop(a: &Args) -> Result<(), String> {
     let metrics = read(&metrics_path)?;
     let report = read(&report_path)?;
     let bad_metrics = |e: String| format!("{}: {e}", metrics_path.display());
-    let hard_holes = Metrics::from_toml(&metrics)
-        .map_err(bad_metrics)?
+    let hard_holes = metrics
+        .parse::<toml::Table>()
+        .map_err(|e| bad_metrics(e.to_string()))?
         .get("hard_holes")
+        .and_then(|n| u64::try_from(n.as_integer()?).ok())
         .ok_or_else(|| bad_metrics("no hard_holes: not a lift's metrics".into()))?;
     let mut r = if hard_holes > 0 {
         Run::not_built(a.frames, hard_holes, &report)

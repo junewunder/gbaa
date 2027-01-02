@@ -230,7 +230,7 @@ pub struct Score {
     pub functions_named: u64,
     pub functions: u64,
     pub offer: Offer,
-    /// The built lift's run ([`codegen::native::first_stop::Run::summary`]),
+    /// The built lift's run ([`codegen::first_stop::Run::summary`]),
     /// empty when it wasn't run.
     pub run: String,
     /// Functions with a line note.
@@ -540,6 +540,18 @@ pub fn lift_heads<'a>(files: impl IntoIterator<Item = &'a str>) -> BTreeMap<Stri
     out
 }
 
+/// Whether a printed line is a source line's comment:
+/// `// c/switch/main.c:42`, one word ending in `:<line>`.
+fn is_line_note(l: &str) -> bool {
+    l.trim_start()
+        .strip_prefix("// ")
+        .filter(|r| !r.contains(char::is_whitespace))
+        .and_then(|r| r.rsplit_once(':'))
+        .is_some_and(|(f, n)| {
+            !f.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
 /// The printed functions of a lift's source files, named as
 /// [`lift_functions`] names them, with their printed lines and the source
 /// lines their notes name; those with no note left out.
@@ -550,7 +562,7 @@ pub fn fn_lines<'a>(files: impl IntoIterator<Item = &'a str> + Clone) -> Vec<FnL
         let mut notes = std::collections::BTreeSet::new();
         for l in body {
             let s = l.trim();
-            if codegen::native::is_line_note(l) {
+            if is_line_note(l) {
                 notes.insert(&s[3..]);
             } else if !s.is_empty() && !s.starts_with("//") {
                 lines += 1;

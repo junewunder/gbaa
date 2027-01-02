@@ -63,7 +63,7 @@ pub struct Step {
     pub why: String,
 }
 
-/// The lift's headless run (`codegen::native::first_stop::Run`), as
+/// The lift's headless run (`codegen::first_stop::Run`), as
 /// much of it as the diff needs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -561,9 +561,9 @@ pub fn main(args: &[String]) -> ExitCode {
             );
             let r = std::fs::read_to_string(lift_dir.join("metrics.toml"))
                 .ok()
-                .and_then(|t| codegen::native::first_stop::Run::read(&t).ok().flatten());
+                .and_then(|t| codegen::first_stop::Run::read(&t).ok().flatten());
             if let Some(r) = r {
-                st.built = r.stop != codegen::native::first_stop::kind::NOT_BUILT;
+                st.built = r.stop != codegen::first_stop::kind::NOT_BUILT;
                 game.run = Some(RunLine {
                     frames_run: r.frames_run,
                     frames_asked: r.frames_asked,
