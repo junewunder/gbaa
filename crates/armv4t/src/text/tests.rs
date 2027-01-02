@@ -1,7 +1,6 @@
 //! One test per instruction class. Each expected text is what
 //! arm-none-eabi-objdump 15.2 (`-m armv4t`) prints for the encoding, in this
-//! module's style (no comments, `r11` for `fp`, hex above 255); the
-//! `insn-text` check compares the two on whole ROMs.
+//! module's style (no comments, `r11` for `fp`, hex above 255).
 
 use super::*;
 use crate::decode::{decode_arm, decode_thumb};

@@ -71,16 +71,13 @@
 //!   plain run's, and the edited one's differ at each frame `N`.
 //! - `gbaa-assets coverage ROM PRET --names MAP --out DIR RUN…`: pret's
 //!   image, palette and tilemap files joined to the ROM, the ones never
-//!   used in play left out with the reason, and each `RUN` (a fuzz run's
-//!   folder, scored as its route phase and whole, or a route's
+//!   used in play left out with the reason, and each `RUN` (a route's
 //!   `manifest.toml`) scored against the rest ([`assets::coverage`]):
 //!   `DIR/coverage.txt` and `coverage.tsv`. With `--scan`, a "scan only"
-//!   column: files a run missed that the static scan finds. With `--curve
-//!   SECS`, `DIR/coverage-curve.tsv`: the one fuzz run's used files found
-//!   every `SECS` of run time.
+//!   column: files a run missed that the static scan finds.
 //! - `gbaa-assets scan ROM OUT [--run RUN]…`: every LZ77 blob in the ROM by
 //!   Nintenlord's rule ([`assets::scan`]), no pret needed; the ones no
-//!   `RUN` reached (a fuzz run's folder or a route's `manifest.toml`)
+//!   `RUN` reached (a route's `manifest.toml`)
 //!   written as greyscale sheets, `OUT/scan/*.png` and `OUT/scan/scan.toml`,
 //!   marked found by scan, with no palette or layout.
 
@@ -94,7 +91,7 @@ use assets::songs;
 
 mod instruments;
 
-const USAGE: &str = "usage: gbaa-assets songs ROM M4A_LOG OUT [--names MAP]\n       gbaa-assets samples ROM OUT [--names MAP]\n       gbaa-assets check-pret samples ROM OUT PRET [--min-exact N]\n       gbaa-assets check-pret songs ROM OUT PRET [--min-exact N] [--min-events N]\n       gbaa-assets check-load-log ROM DIR [--names MAP]\n       gbaa-assets graphics ROM OUT [--names MAP] [--names-out FILE]\n       gbaa-assets sprite-tables ROM OUT --tables ADDR [--anim-info ADDR:N] [--anims LIST] [--palette ADDR] [--labels FILE]\n       gbaa-assets check-pret graphics ROM OUT PRET --names MAP [--min-bytes N] [--min-rebuilds N]\n       gbaa-assets check-pret sprites ROM OUT PRET --names MAP [--min-strips N]\n       gbaa-assets check-overrides round-trip ROM OUT\n       gbaa-assets check-overrides edit OUT --sprite ADDR --sheet ADDR\n       gbaa-assets check-overrides frames PLAIN UNEDITED EDITED --differ N,…\n       gbaa-assets check-extract OUT SESSION [--before MANIFEST] [--min-new N]\n       gbaa-assets coverage ROM PRET --names MAP --out DIR [--scan] [--curve SECS] RUN…\n       gbaa-assets scan ROM OUT [--run RUN]…";
+const USAGE: &str = "usage: gbaa-assets songs ROM M4A_LOG OUT [--names MAP]\n       gbaa-assets samples ROM OUT [--names MAP]\n       gbaa-assets check-pret samples ROM OUT PRET [--min-exact N]\n       gbaa-assets check-pret songs ROM OUT PRET [--min-exact N] [--min-events N]\n       gbaa-assets check-load-log ROM DIR [--names MAP]\n       gbaa-assets graphics ROM OUT [--names MAP] [--names-out FILE]\n       gbaa-assets sprite-tables ROM OUT --tables ADDR [--anim-info ADDR:N] [--anims LIST] [--palette ADDR] [--labels FILE]\n       gbaa-assets check-pret graphics ROM OUT PRET --names MAP [--min-bytes N] [--min-rebuilds N]\n       gbaa-assets check-pret sprites ROM OUT PRET --names MAP [--min-strips N]\n       gbaa-assets check-overrides round-trip ROM OUT\n       gbaa-assets check-overrides edit OUT --sprite ADDR --sheet ADDR\n       gbaa-assets check-overrides frames PLAIN UNEDITED EDITED --differ N,…\n       gbaa-assets check-extract OUT SESSION [--before MANIFEST] [--min-new N]\n       gbaa-assets coverage ROM PRET --names MAP --out DIR [--scan] RUN…\n       gbaa-assets scan ROM OUT [--run RUN]…";
 
 /// The song headers the log saw started, in order, each with the first
 /// frame it was.
@@ -318,10 +315,6 @@ fn coverage(rom: &str, pret: &str, rest: &[String]) -> Result<(), String> {
     let map = flag(rest, "--names")?.ok_or("coverage needs --names MAP")?;
     let out = flag(rest, "--out")?.ok_or("coverage needs --out DIR")?;
     let scan = rest.iter().any(|a| a == "--scan");
-    let step = flag(rest, "--curve")?
-        .map(|v| v.parse::<f64>())
-        .transpose()
-        .map_err(|_| "--curve needs seconds")?;
     let mut skip = false;
     let runs_in: Vec<&String> = rest
         .iter()
@@ -346,15 +339,8 @@ fn coverage(rom: &str, pret: &str, rest: &[String]) -> Result<(), String> {
     let files = cov::files(&incs, &data, &rom_bytes, &unscripted);
     let mut runs = Vec::new();
     for &r in &runs_in {
-        let p = Path::new(r);
-        if p.is_dir() {
-            let (route, all) = cov::from_fuzz(p)?;
-            runs.push((format!("{r} (route phase)"), cov::score(&files, &route)));
-            runs.push((r.clone(), cov::score(&files, &all)));
-        } else {
-            let text = std::fs::read_to_string(p).map_err(|e| format!("{r}: {e}"))?;
-            runs.push((r.clone(), cov::score(&files, &cov::from_manifest(&text)?)));
-        }
+        let text = std::fs::read_to_string(r).map_err(|e| format!("{r}: {e}"))?;
+        runs.push((r.clone(), cov::score(&files, &cov::from_manifest(&text)?)));
     }
     let mut summary = String::new();
     if scan {
@@ -378,16 +364,6 @@ fn coverage(rom: &str, pret: &str, rest: &[String]) -> Result<(), String> {
         let p = dir.join(n);
         std::fs::write(&p, body).map_err(|e| format!("{}: {e}", p.display()))?;
     }
-    if let Some(step) = step {
-        let fuzz: Vec<&&String> = runs_in.iter().filter(|r| Path::new(r).is_dir()).collect();
-        let [run] = fuzz[..] else {
-            return Err("--curve takes one fuzz run's folder".into());
-        };
-        let body = cov::curve(&files, Path::new(run), step)?;
-        let p = dir.join("coverage-curve.tsv");
-        std::fs::write(&p, &body).map_err(|e| format!("{}: {e}", p.display()))?;
-        print!("{body}");
-    }
     print!("{text}");
     println!("(per file: {})", dir.join("coverage.tsv").display());
     Ok(())
@@ -398,41 +374,12 @@ fn scan(rom: &str, out: &str, rest: &[String]) -> Result<(), String> {
     use assets::coverage as cov;
     let rom_bytes = std::fs::read(rom).map_err(|e| format!("{rom}: {e}"))?;
     let blobs = assets::scan::lz77_blobs(&rom_bytes);
-    let step = match rest.iter().position(|a| a == "--curve") {
-        Some(i) => Some(
-            rest.get(i + 1)
-                .and_then(|v| v.parse::<f64>().ok())
-                .filter(|&v| v > 0.0)
-                .ok_or("--curve needs seconds")?,
-        ),
-        None => None,
-    };
     let mut runs = Vec::new();
     for (i, a) in rest.iter().enumerate() {
         match (a.as_str(), rest.get(i + 1)) {
             ("--run", Some(r)) => {
-                let p = Path::new(r);
-                runs.push(if p.is_dir() {
-                    let (route, all) = cov::from_fuzz(p)?;
-                    let n = |f: &cov::Found| {
-                        blobs.iter().filter(|b| assets::scan::reached(f, b)).count()
-                    };
-                    println!(
-                        "{r}: its route phase reached {} blobs, the whole run {}",
-                        n(&route),
-                        n(&all)
-                    );
-                    if let Some(step) = step {
-                        let text = assets::scan::curve(&blobs, p, step)?;
-                        let out = p.join("scan-curve.tsv");
-                        std::fs::write(&out, text)
-                            .map_err(|e| format!("{}: {e}", out.display()))?;
-                    }
-                    all
-                } else {
-                    let text = std::fs::read_to_string(p).map_err(|e| format!("{r}: {e}"))?;
-                    cov::from_manifest(&text)?
-                });
+                let text = std::fs::read_to_string(r).map_err(|e| format!("{r}: {e}"))?;
+                runs.push(cov::from_manifest(&text)?);
             }
             ("--run", None) => return Err("--run needs a value".into()),
             _ => {}

@@ -10,8 +10,7 @@
 //! decimal, larger ones hex; addresses are hex.
 //!
 //! The halves of a Thumb `bl` print on their own as `bl.hi`/`bl.lo` with
-//! their offsets; [`Bl`] prints the joined call. `just insn-text` checks the
-//! text against objdump's.
+//! their offsets; [`Bl`] prints the joined call.
 
 use core::fmt::{self, Display, Formatter};
 

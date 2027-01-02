@@ -34,10 +34,7 @@
 //!
 //! `--line FILE` also writes the ranking line's numbers to FILE as TOML
 //! ([`corpus::Line`]). `gbaa-holes --corpus FILE …` runs every game of a
-//! corpus file and prints one table ([`corpus`], `just holes-all`);
-//! `gbaa-holes --nightly FILE …` takes each game through the hole report,
-//! its play build and its lift, and diffs that with the run
-//! before ([`nightly`], `just nightly`).
+//! corpus file and prints one table ([`corpus`], `just holes-all`).
 //!
 //! What the run records, per instruction executed: the address and
 //! instruction set, its first raw value (and whether a later one differed:
@@ -55,7 +52,6 @@ use std::process::ExitCode;
 
 mod corpus;
 mod cover;
-mod nightly;
 
 use analysis::holes::{self, CpuWhere, RetArith, Run, STACK_SWITCH, Seen};
 use armv4t::decode::{Instr, Reg, decode_arm, decode_thumb};
@@ -475,10 +471,9 @@ fn new_rec(rom: &[u8], far_jumps: BTreeSet<u32>) -> Rec {
     }
 }
 
-/// One start point played for `frames` into `rec`: from reset (`boot`:
-/// its first frame is the boot frame) or a loaded state. Returns the
+/// One start point played from reset for `frames` into `rec`. Returns the
 /// instructions run.
-fn run(rec: &mut Rec, m: &mut Machine<Script>, frames: u32, boot: bool) -> Result<u64, String> {
+fn run(rec: &mut Rec, m: &mut Machine<Script>, frames: u32) -> Result<u64, String> {
     rec.stack.clear();
     let mut steps = 0u64;
     let mut watch = Watcher {
@@ -493,7 +488,7 @@ fn run(rec: &mut Rec, m: &mut Machine<Script>, frames: u32, boot: bool) -> Resul
     let mut loops: std::collections::HashMap<u32, Loop> = std::collections::HashMap::new();
     for frame in 0..frames {
         m.platform.frame = frame;
-        rec.after_boot = !boot || frame > 0;
+        rec.after_boot = frame > 0;
         m.sched.frame_ended = false;
         while !m.sched.frame_ended {
             if let Some(f) = &m.fault {
@@ -723,9 +718,6 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|a| a == "--corpus") {
         return corpus::main(&args[1..]);
     }
-    if args.first().is_some_and(|a| a == "--nightly") {
-        return nightly::main(&args[1..]);
-    }
     let (mut rom_path, mut frames, mut presses) = (None, 5400u32, Vec::new());
     let (mut sums, mut show, mut run_roots) = (true, 12usize, true);
     let (mut cover_path, mut update, mut line_path) = (None, false, None);
@@ -847,7 +839,7 @@ fn main() -> ExitCode {
         },
     );
     m.timing = Timing::Instant;
-    let mut steps = match run(&mut rec, &mut m, frames, true) {
+    let mut steps = match run(&mut rec, &mut m, frames) {
         Ok(n) => n,
         Err(e) => {
             eprintln!("{game}: the run stopped: {e}");
@@ -897,22 +889,11 @@ fn main() -> ExitCode {
                     },
                 );
                 m.timing = Timing::Instant;
-                let boot = match start {
-                    cover::Start::Reset => true,
-                    cover::Start::Save(s) => {
-                        let len = s.len().min(m.bus.save.data.len());
-                        m.bus.save.data[..len].copy_from_slice(&s[..len]);
-                        true
-                    }
-                    cover::Start::State(s, f) => {
-                        if let Err(e) = m.load_mgba_state(s) {
-                            eprintln!("run {}: {}: {e}", spec.name, f.display());
-                            return ExitCode::from(2);
-                        }
-                        false
-                    }
-                };
-                match run(&mut rec, &mut m, spec.frames, boot) {
+                if let cover::Start::Save(s) = start {
+                    let len = s.len().min(m.bus.save.data.len());
+                    m.bus.save.data[..len].copy_from_slice(&s[..len]);
+                }
+                match run(&mut rec, &mut m, spec.frames) {
                     Ok(k) => n += k,
                     Err(e) => {
                         // A random walk can crash a game; the run's
@@ -1405,7 +1386,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: gbaa-holes ROM [--holes FILE] [--flow] [--frames N] [--press KEY@F | KEY@F-G/E]... [--cover FILE [--update]] [--no-summaries] [--no-run-roots] [--show N] [--line FILE]\n       gbaa-holes --corpus FILE --roms DIR [--out DIR] [--against DIR] [--only NAME]... [--cover] [flags above...]\n       gbaa-holes --corpus FILE --from DIR\n       gbaa-holes --nightly FILE --roms DIR [--out DIR] [--against DIR] [--only NAME]... [--skip STEP]... [--step-minutes N]"
+        "usage: gbaa-holes ROM [--holes FILE] [--flow] [--frames N] [--press KEY@F | KEY@F-G/E]... [--cover FILE [--update]] [--no-summaries] [--no-run-roots] [--show N] [--line FILE]\n       gbaa-holes --corpus FILE --roms DIR [--out DIR] [--against DIR] [--only NAME]... [--cover] [flags above...]\n       gbaa-holes --corpus FILE --from DIR"
     );
     ExitCode::from(2)
 }

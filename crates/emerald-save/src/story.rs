@@ -1,6 +1,5 @@
-//! Story-point saves (assets/fuzz-story-seeds): the crafted save moved
-//! along the main story, for the fuzzer to start from where story-gated
-//! screens are (menus, contests, the Battle Frontier, later maps).
+//! Story-point saves: the crafted save moved along the main story, for a
+//! playthrough or a coverage run to start from where story-gated screens are (menus, contests, the Battle Frontier, later maps).
 //!
 //! `crates/emerald-save/story.toml` lists the points in story order, each what
 //! the game's scripts change since the one before (taken from pret's

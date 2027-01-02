@@ -13,7 +13,6 @@
 //! - [`lower`]: IR to Rust tokens: functions, blocks and exits;
 //! - [`print`]: a block's insts as Rust expressions and statements;
 //! - [`emit`]: the generated crate's files;
-//! - [`fn_diff`]: the crate of the per-function differential runs;
 //! - [`io_regs`]: the GBA's I/O registers by name, for the native lift;
 //! - [`names`]: the source map: names by address, and their identifiers;
 //! - [`dwarf`]: what the names files' DWARF says of a function;
@@ -24,7 +23,6 @@ pub mod cfg;
 pub mod dwarf;
 pub mod emit;
 pub mod first_stop;
-pub mod fn_diff;
 pub mod func;
 pub mod io_regs;
 pub mod locals;

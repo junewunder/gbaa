@@ -9,7 +9,6 @@ use super::*;
 pub(super) fn fn_check_main<'a>(
     pre: &str,
     keys: impl Iterator<Item = &'a u32>,
-    helpers: impl Iterator<Item = &'a String>,
     interp: u32,
 ) -> String {
     let on = "pub const FN_CHECK: bool = false;";
@@ -25,10 +24,6 @@ pub(super) fn fn_check_main<'a>(
     pre.push_str("\n// The per-function check (gbaa-lift --fn-check): the functions it runs.\nmod fn_check;\npub static FN_CHECKS: &[&fn_check::Spec] = &[");
     for k in keys {
         write!(pre, "&CHECK_{k:08x}, ").unwrap();
-    }
-    pre.push_str("];\n/// The helpers whose own body it checks (gbaa-lift --fn-check-helper).\npub static FN_CHECK_HELPERS: &[&fn_check::Helper] = &[");
-    for h in helpers {
-        write!(pre, "&HCHECK_{h}, ").unwrap();
     }
     write!(
         pre,

@@ -12,27 +12,16 @@
 # mGBA master (fd9dc5c, 2026-10-18) was tried as a sharper oracle: it passes
 # jsmolka's bios test 001 but still fails thumb 230 and now arm 522 (stmfd
 # with the base in rlist), so 0.10.5 stays.
-#
-# `fetch-mgba.sh tas` builds BizHawk 2.9's mGBA instead (TASEmulators' fork
-# at 645282a, 0.11-dev) into $GBAA_DATA/tools/mgba-tas/, for a TAS-only
-# mgba-dump that replays movies made on it (june's OK, 2026-10-30). The
-# oracle stays on 0.10.5.
 set -euo pipefail
 
 tag=0.10.5
 repo=https://github.com/mgba-emu/mgba
-lib=mgba
-if [[ "${1:-}" == tas ]]; then
-  tag=645282a39
-  repo=https://github.com/TASEmulators/mgba
-  lib=mgba-tas
-fi
 data="${GBAA_DATA:-$HOME/.local/share/gbaa}"
 if [[ "$data" != /* ]]; then
   echo "GBAA_DATA must be an absolute path, got: $data" >&2
   exit 1
 fi
-dest="$data/tools/$lib"
+dest="$data/tools/mgba"
 src="$dest/src"
 build="$dest/build"
 
@@ -76,13 +65,9 @@ ffc9ab245a79fc2b2dbf2a270d91688bd6c3c96f7d885654e1c9fa929a130934 logo-bounce.lua
 08df266400933d3178d081a45f94a08814c3e55b4b7dd2e0ff69cb1329f13ab6 SourceSans3-Regular.otf
 SUMS
 
-# The checkout's tag, or for the fork (no tags) its short commit.
+# The checkout's tag.
 at() {
-  if [[ "$lib" == mgba ]]; then
-    git -C "$src" describe --tags --exact-match 2>/dev/null
-  else
-    git -C "$src" rev-parse --short=9 HEAD 2>/dev/null
-  fi
+  git -C "$src" describe --tags --exact-match 2>/dev/null
 }
 
 # The flags the library was built with, so changing them here rebuilds it.
@@ -90,7 +75,7 @@ stamp="$build/gbaa-flags"
 if [[ -d "$src/.git" ]] && [[ "$(at)" == "$tag" ]] \
   && [[ -f "$build/libmgba.a" ]] && [[ "$(cat "$stamp" 2>/dev/null)" == "${flags[*]}" ]]; then
   [[ -f "$build/gbaa-defines" ]] || defines
-  echo "$lib: up to date ($tag, $build/libmgba.a)"
+  echo "mgba: up to date ($tag, $build/libmgba.a)"
   exit 0
 fi
 
@@ -98,12 +83,7 @@ if ! [[ -d "$src/.git" ]] || [[ "$(at)" != "$tag" ]]; then
   echo "mgba: fetching $tag"
   rm -rf "$src" "$build"
   mkdir -p "$dest"
-  if [[ "$lib" == mgba ]]; then
-    git clone -q --depth 1 --branch "$tag" "$repo" "$src"
-  else
-    git clone -q "$repo" "$src"
-    git -C "$src" checkout -q "$tag"
-  fi
+  git clone -q --depth 1 --branch "$tag" "$repo" "$src"
 fi
 
 rm -rf "$build"
@@ -112,4 +92,4 @@ cmake -S "$src" -B "$build" "${flags[@]}"
 flock /tmp/gbaa-build.lock cmake --build "$build" -j 6 --target mgba
 defines
 echo "${flags[*]}" > "$stamp"
-echo "$lib: built $build/libmgba.a"
+echo "mgba: built $build/libmgba.a"

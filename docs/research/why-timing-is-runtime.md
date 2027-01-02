@@ -4,9 +4,9 @@ research/why-timing-is-runtime, 2026-10-30. In exact timing every load in
 the generated code carries its ROM address (`m.get(0x0803_ee2c, …)`), and
 some lines are `rt::stall(m, 8, 0x0803_ee5a, false)`. Why can't the
 recompiler work those costs out ahead of time and print a number? And is
-"exact timing ahead of time" the halting problem? `just timing-lab` runs
-the experiment (Kirby & the Amazing Mirror, 4500 frames of a fixed route)
-and its `report.txt` prints every count; what follows is what they showed.
+"exact timing ahead of time" the halting problem? An experiment answered it
+(Kirby & the Amazing Mirror, 4500 frames of a fixed route); its code was
+deleted once it had, and is at the tag `before-new-lifter-2026-12-31`.
 
 ## What the address is for
 
@@ -18,7 +18,7 @@ address the buffer has fetched up to, and each `m.get(at, …)` and
 `Waits::stall`). The address is the only way the runtime knows where this
 instruction sits relative to the buffer.
 
-## What the lab found
+## What the experiment found
 
 - **Most sites always cost the same.** 98.7% of the 36.7 million memory
   instruction runs were at sites with a single cost. The few that vary do

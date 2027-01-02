@@ -263,25 +263,12 @@ impl Bus {
         if d == 0 {
             return;
         }
-        #[cfg(feature = "timing-lab")]
-        let ahead = self.prefetched.wrapping_sub(pc);
         let cost = if !self.waits.prefetch || cart {
             d
         } else {
             let i = load as i32;
             self.waits.stall(r, pc, &mut self.prefetched, d + i) - i
         };
-        #[cfg(feature = "timing-lab")]
-        let cost = crate::timing_lab::cost(&crate::timing_lab::Stall {
-            region: r,
-            pc,
-            load,
-            data: d,
-            cart,
-            waitcnt: self.io.raw16(io::reg::WAITCNT),
-            ahead,
-            cost,
-        });
         self.stall_cycles += cost;
     }
 
@@ -612,8 +599,6 @@ impl Bus {
             Width::Half => self.read16(addr) as u32,
             Width::Word => self.read32(addr),
         };
-        #[cfg(feature = "trace")]
-        crate::trace::access(false, w.bytes(), addr, v);
         #[cfg(feature = "provenance")]
         crate::prov::cpu_load(w.bytes(), addr, v);
         v
@@ -622,8 +607,6 @@ impl Bus {
     #[inline(always)]
     fn store_any(&mut self, w: Width, addr: u32, v: u32) {
         self.count_data(w.bytes(), addr);
-        #[cfg(feature = "trace")]
-        crate::trace::access(true, w.bytes(), addr, v);
         match w {
             Width::Byte => self.write8(addr, v as u8),
             Width::Half => self.write16(addr, v as u16),

@@ -7,7 +7,7 @@
 //!
 //! This part needs no ROM: [`Fun`] is a function's fingerprint, made from
 //! codegen's IR by `main.rs`, and [`Matcher`] matches two sets of them.
-//! Names never enter it; [`score`] compares its pairs with the truth after.
+//! Names never enter it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -257,7 +257,7 @@ impl<'s> Matcher<'s> {
                 .iter()
                 .copied()
                 .filter(|p| {
-                    let (ag, dis) = agreement_in(self.a, self.b, &of_a, p);
+                    let (ag, dis) = agreement(self.a, self.b, &of_a, p);
                     dis <= ag
                 })
                 .collect();
@@ -553,16 +553,10 @@ impl<'s> Matcher<'s> {
     }
 }
 
-/// For pair `p` among `pairs`: how many of its A function's matched
+/// For pair `p` among the pairs `of_a` maps from A index to B index: how many of its A function's matched
 /// callees and callers are matched to the B function's (agree), and how
 /// many to something else (disagree).
-pub fn agreement(a: &Side, b: &Side, pairs: &[Pair], p: &Pair) -> (usize, usize) {
-    let of_a: HashMap<usize, usize> = pairs.iter().map(|q| (q.a, q.b)).collect();
-    agreement_in(a, b, &of_a, p)
-}
-
-/// [`agreement`], with the pairs as a map from A index to B index.
-pub fn agreement_in(a: &Side, b: &Side, of_a: &HashMap<usize, usize>, p: &Pair) -> (usize, usize) {
+fn agreement(a: &Side, b: &Side, of_a: &HashMap<usize, usize>, p: &Pair) -> (usize, usize) {
     let near = |s: &Side, i: usize| -> BTreeSet<usize> {
         let mut out: BTreeSet<usize> = s.funs[i]
             .calls
@@ -588,7 +582,7 @@ pub fn agreement_in(a: &Side, b: &Side, of_a: &HashMap<usize, usize>, p: &Pair) 
 }
 
 /// Cosine of two weighted token vectors, times how close the sizes are.
-pub fn similarity(a: &(Vec_, f64), b: &(Vec_, f64), na: usize, nb: usize) -> f64 {
+fn similarity(a: &(Vec_, f64), b: &(Vec_, f64), na: usize, nb: usize) -> f64 {
     if a.1 == 0.0 || b.1 == 0.0 {
         return 0.0;
     }
@@ -606,137 +600,4 @@ pub fn similarity(a: &(Vec_, f64), b: &(Vec_, f64), na: usize, nb: usize) -> f64
     }
     let (lo, hi) = (na.min(nb).max(1) as f64, na.max(nb).max(1) as f64);
     dot / (a.1 * b.1) * (lo / hi).powf(0.25)
-}
-
-/// For each of B's functions `ys`, A's `n` functions most like it by
-/// their own tokens (round 0's cosine, weighted over every function of
-/// both sides, nothing matched), best first: the candidates a judge is
-/// shown (`xmatch judge`).
-pub fn nearest(a: &Side, b: &Side, ys: &[usize], n: usize) -> Vec<Vec<(usize, f64)>> {
-    let mut df: HashMap<Tok, usize> = HashMap::new();
-    for f in a.funs.iter().chain(&b.funs) {
-        for k in f.toks.keys() {
-            *df.entry(*k).or_insert(0) += 1;
-        }
-    }
-    let total = (a.funs.len() + b.funs.len()).max(1) as f64;
-    let weigh = |t: &BTreeMap<Tok, u32>| -> (Vec_, f64) {
-        let v: Vec_ = t
-            .iter()
-            .map(|(k, &c)| (*k, (1.0 + (c as f64).ln()) * (total / df[k] as f64).ln()))
-            .filter(|(_, w)| *w > 0.0)
-            .collect();
-        let norm = v.iter().map(|(_, w)| w * w).sum::<f64>().sqrt();
-        (v, norm)
-    };
-    let va: Vec<(Vec_, f64)> = a.funs.iter().map(|f| weigh(&f.toks)).collect();
-    ys.iter()
-        .map(|&y| {
-            let vb = weigh(&b.funs[y].toks);
-            let mut s: Vec<(usize, f64)> = va
-                .iter()
-                .enumerate()
-                .map(|(x, v)| (x, similarity(v, &vb, a.funs[x].insns, b.funs[y].insns)))
-                .filter(|&(_, s)| s > 0.0)
-                .collect();
-            s.sort_by(|p, q| q.1.total_cmp(&p.1).then(p.0.cmp(&q.0)));
-            s.truncate(n);
-            s
-        })
-        .collect()
-}
-
-/// A function's size class, by guest instructions: under 16, 16–100, over 100.
-pub fn class(insns: usize) -> usize {
-    match insns {
-        0..16 => 0,
-        16..=100 => 1,
-        _ => 2,
-    }
-}
-
-pub const CLASSES: [&str; 3] = ["small (<16)", "mid (16-100)", "large (>100)"];
-
-/// What a pair is, against the truth.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Verdict {
-    /// B's counterpart in A.
-    Right,
-    /// Part of it: a piece the new compiler split out (`Foo.part.0`
-    /// for `Foo`), or the body inlined into it.
-    Partial,
-    /// Neither side has a name (discovery took the same data for code).
-    Unnamed,
-    Wrong,
-}
-
-/// Pairs against the truth, by size class of the B function.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Score {
-    /// Per class: B functions with a counterpart in A, pairs made, and of
-    /// those, right, partial and unnamed.
-    pub matchable: [usize; 3],
-    pub made: [usize; 3],
-    pub right: [usize; 3],
-    pub partial: [usize; 3],
-    pub unnamed: [usize; 3],
-    /// Right pairs whose sizes differ by half or more (inlining).
-    pub resized: usize,
-}
-
-impl Score {
-    pub fn total(x: &[usize; 3]) -> usize {
-        x.iter().sum()
-    }
-    /// Pairs judged: the unnamed are neither right nor wrong.
-    pub fn judged(&self, c: usize) -> usize {
-        self.made[c] - self.unnamed[c]
-    }
-    pub fn judged_all(&self) -> usize {
-        (0..3).map(|c| self.judged(c)).sum()
-    }
-    /// Right over judged, a partial pair counted wrong.
-    pub fn precision(&self) -> f64 {
-        Self::total(&self.right) as f64 / self.judged_all().max(1) as f64
-    }
-    /// Right or partial over judged.
-    pub fn lenient(&self) -> f64 {
-        (Self::total(&self.right) + Self::total(&self.partial)) as f64
-            / self.judged_all().max(1) as f64
-    }
-    pub fn recall(&self) -> f64 {
-        Self::total(&self.right) as f64 / Self::total(&self.matchable).max(1) as f64
-    }
-}
-
-/// Scores `pairs`: `truth` gives each B index with a counterpart its A
-/// index, `judge` says what a pair is.
-pub fn score(
-    a: &Side,
-    b: &Side,
-    pairs: &[Pair],
-    truth: &BTreeMap<usize, usize>,
-    judge: impl Fn(usize, usize) -> Verdict,
-) -> Score {
-    let mut s = Score::default();
-    for &y in truth.keys() {
-        s.matchable[class(b.funs[y].insns)] += 1;
-    }
-    for p in pairs {
-        let c = class(b.funs[p.b].insns);
-        s.made[c] += 1;
-        match judge(p.a, p.b) {
-            Verdict::Right => {
-                s.right[c] += 1;
-                let (na, nb) = (a.funs[p.a].insns as f64, b.funs[p.b].insns as f64);
-                if na.max(nb) >= 1.5 * na.min(nb) {
-                    s.resized += 1;
-                }
-            }
-            Verdict::Partial => s.partial[c] += 1,
-            Verdict::Unnamed => s.unnamed[c] += 1,
-            Verdict::Wrong => {}
-        }
-    }
-    s
 }

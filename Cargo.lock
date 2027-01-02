@@ -424,7 +424,6 @@ dependencies = [
  "analysis",
  "armv4t",
  "blake3",
- "fn-diff",
  "native-record",
  "netplay",
  "postcard",
@@ -911,14 +910,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fn-diff"
-version = "0.1.0"
-dependencies = [
- "armv4t",
- "runtime",
-]
-
-[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -974,14 +965,6 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "fuzz"
-version = "0.1.0"
-dependencies = [
- "emerald-save",
- "runtime",
 ]
 
 [[package]]
@@ -1143,14 +1126,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown",
-]
-
-[[package]]
-name = "insn-text-check"
-version = "0.1.0"
-dependencies = [
- "analysis",
- "armv4t",
 ]
 
 [[package]]
@@ -1471,18 +1446,6 @@ dependencies = [
  "png",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "native-fn-diff"
-version = "0.1.0"
-dependencies = [
- "analysis",
- "armv4t",
- "codegen",
- "fn-diff",
- "runtime",
- "zerocopy",
 ]
 
 [[package]]
@@ -3035,7 +2998,6 @@ dependencies = [
  "analysis",
  "armv4t",
  "codegen",
- "fn-diff",
  "runtime",
  "toml",
 ]

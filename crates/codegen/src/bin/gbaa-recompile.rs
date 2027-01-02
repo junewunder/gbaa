@@ -17,10 +17,6 @@
 //! ([`codegen::names`]) over the ones before, and the crate prints its
 //! functions and data by name; with none, by address.
 //!
-//! `gbaa-recompile --fn-diff ROM OUT [FUNCS]`: write the
-//! crate of the per-function differential runs (`just fn-diff`,
-//! [`codegen::fn_diff`]): FUNCS functions (200) in every configuration.
-//!
 //! `gbaa-recompile --print ROM KEY...`: print those functions to stdout
 //! with registers in locals, no reloads after calls to functions that keep
 //! r4-r11 ([`codegen::saves`]) and assembly text.
@@ -96,15 +92,6 @@ fn main() {
             };
             let (per_file, seqs) = (num(0, 100), num(1, 2000));
             sst_crate(Path::new(out), per_file, seqs);
-        }
-        [flag, rom, out, rest @ ..] if flag == "--fn-diff" => {
-            let mut opts = codegen::fn_diff::Opts::default();
-            match rest {
-                [] => {}
-                [n] => opts.funcs = n.parse().unwrap_or_else(|_| usage()),
-                _ => usage(),
-            }
-            fn_diff(Path::new(rom), Path::new(out), opts);
         }
         [flag, rom_path, file] if flag == "--snapshots" => {
             let rom = std::fs::read(rom_path).unwrap_or_else(|e| panic!("{rom_path}: {e}"));
@@ -210,7 +197,6 @@ fn options(args: &[String]) -> Option<Opts> {
 fn usage() -> ! {
     eprintln!(
         "usage: gbaa-recompile ROM [OUT] [--name NAME] [--no-flag-liveness] [--no-structured] [--no-dead-reg-writes] [--locals] [--asm-text | --asm-comments] [--callee-saves] [--timing instant|static|exact|native] [--names FILE]... | \
-         gbaa-recompile --fn-diff ROM OUT [FUNCS] | \
          gbaa-recompile --print ROM KEY... | \
          gbaa-recompile --saves ROM [KEY...] | \
          gbaa-recompile --summaries ROM [--names FILE]... [--names-dir DIR] [--show N] [--callee-sets] [--allocators KEY,...] [KEY...] | \
@@ -569,21 +555,6 @@ fn recompile(rom_path: &Path, out: Option<&Path>, o: Opts) {
         r.funcs.len(),
         t.elapsed()
     );
-}
-
-fn fn_diff(rom_path: &Path, out: &Path, opts: codegen::fn_diff::Opts) {
-    let rom = std::fs::read(rom_path).unwrap_or_else(|e| panic!("{}: {e}", rom_path.display()));
-    let rom: &'static [u8] = rom.leak();
-    let t = std::time::Instant::now();
-    let disc = discover(rom.to_vec());
-    let name = out
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "rom".into());
-    let what = codegen::fn_diff::write(out, &name, &crates_dir(), rom, &disc, &opts)
-        .expect("writing the crate");
-    println!("{what}");
-    eprintln!("wrote {} in {:.1?}", out.display(), t.elapsed());
 }
 
 /// The SingleStepTests crate: `per_file` cases spread evenly over each

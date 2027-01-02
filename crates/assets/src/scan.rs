@@ -1,5 +1,5 @@
 //! `gbaa-assets scan`: every LZ77 blob in a ROM found statically, with no run and
-//! no pret, for the graphics fuzzing and routes didn't reach.
+//! no pret, for the graphics routes didn't reach.
 //!
 //! - **The rule** (Nintenlord's, as NLZ-GBA Advance and its kin scan): a
 //!   word-aligned `0x10` header byte, an unpacked size from [`MIN`] to
@@ -8,11 +8,7 @@
 //!   found is skipped over, so nothing inside its packed bytes is taken
 //!   for another.
 //! - **Not reached**: a blob whose start a run neither decompressed nor
-//!   copied a byte of (a fuzz run's `packed`, `copied` and `load` rows, or
-//!   a route's manifest; [`crate::coverage::Found`]).
-//! - **Curve** (`--curve STEP`, assets/kirby-fuzz): for a fuzz run, the
-//!   blobs reached every STEP seconds of run time, `RUN/scan-curve.tsv`;
-//!   the scan is the only denominator for a game with no decomp.
+//!   copied a byte of (a route's manifest; [`crate::coverage::Found`]).
 //! - **Export**: each one not reached as a greyscale 4bpp sheet,
 //!   `scan/lz_<addr>.png`, its PNG text and `scan/scan.toml` marking it
 //!   found by scan, with no palette and no layout (a scan knows neither
@@ -66,40 +62,14 @@ pub fn lz77_blobs(rom: &[u8]) -> Vec<Blob> {
     out
 }
 
-/// Whether a run reached `b`: decompressed it, loaded from its start, or
-/// copied any of its packed bytes.
+/// Whether a run reached `b`: decompressed it, or copied any of its packed bytes.
 pub fn reached(found: &Found, b: &Blob) -> bool {
     found.packed.contains(&b.addr)
-        || found.loads.contains_key(&b.addr)
         || found
             .bytes
             .range(b.addr..b.addr + b.packed)
             .next()
             .is_some()
-}
-
-/// A fuzz run's blobs reached over time (assets/kirby-fuzz): a TSV line
-/// every `step` seconds of run time and at its end, of the seconds, the
-/// blobs reached, all of them, and the share.
-pub fn curve(blobs: &[Blob], dir: &Path, step: f64) -> Result<String, String> {
-    let (_, _, end) = crate::coverage::from_fuzz_until(dir, f64::INFINITY)?;
-    let mut out = String::from("secs\treached\tblobs\tshare\n");
-    let mut t = step;
-    loop {
-        let t_now = t.min(end);
-        let (_, all, _) = crate::coverage::from_fuzz_until(dir, t_now)?;
-        let n = blobs.iter().filter(|b| reached(&all, b)).count();
-        let _ = writeln!(
-            out,
-            "{t_now:.0}\t{n}\t{}\t{:.1}",
-            blobs.len(),
-            100.0 * n as f64 / blobs.len().max(1) as f64
-        );
-        if t >= end {
-            return Ok(out);
-        }
-        t += step;
-    }
 }
 
 /// What the PNG text and the manifest say of a scanned sheet.

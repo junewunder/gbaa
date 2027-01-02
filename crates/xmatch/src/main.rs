@@ -1,16 +1,7 @@
-//! `xmatch score A.gba A.toml B.gba B.toml [SHOW]`: matches every function
-//! of ROM B to one of ROM A's (or to none) with names hidden, then scores
-//! the pairs against both source maps: by stage, by size, and at other
-//! bars, with up to SHOW wrong pairs.
-//!
-//! `xmatch name [--library] [--frames N] A.gba A.toml [A2.gba A2.toml…]
+//! `xmatch name [--library] A.gba A.toml [A2.gba A2.toml…]
 //! B.gba OUT.toml`: matches B (a ROM with no symbols) to each reference and
 //! writes the names they give, each function's strongest claim, as a source
-//! map for B; with `--frames N`, runs B that long from reset in the
-//! interpreter and lists the functions entered, named or not.
-//!
-//! `xmatch matrix [--library] ROM MAP ROM MAP…`: every ROM's names scored
-//! on every other one.
+//! map for B.
 //!
 //! `xmatch library-names ROMS NAMES A.gba A.toml [A2.gba A2.toml…]`: for
 //! every ROM in the folder ROMS that no full map in NAMES names (one from
@@ -18,12 +9,8 @@
 //! references, written to NAMES/<rom>-library.toml, where codegen finds it
 //! by the ROM's sha1 (`codegen::names::files_for`).
 //!
-//! `xmatch judge OUT ROM MAP ROM MAP… [--limit N] [--model M] [--effort E]
-//! [--jobs N] [--gap N] [--min S] [--seed N]`: a model judges the library functions
-//! `--library` leaves unnamed (`judge.rs`).
-//!
 //! `--library` cuts each reference to its library functions
-//! (`libraries.toml`); `--no-spread` leaves out the call-graph rounds.
+//! (`libraries.toml`).
 
 use analysis::discovery::discover;
 use analysis::ir::{BinOp, Block, Exit, Op, ValueId};
@@ -33,10 +20,7 @@ use codegen::names::{SourceMap, sha1_hex};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::process::ExitCode;
-use xmatch::{Config, Fun, Matcher, Pair, Region, Score, Side, Stage, Tok, Verdict, class, score};
-
-mod claude;
-mod judge;
+use xmatch::{Config, Fun, Matcher, Pair, Region, Side, Stage, Tok};
 
 const ROM_BASE: u32 = 0x0800_0000;
 
@@ -211,16 +195,12 @@ fn fingerprint(ctx: &Ctx, rom: &[u8], f: &Func) -> Fun {
     fun
 }
 
-#[derive(Clone)]
 struct Rom {
     side: Side,
     /// Each function's (name, file) from the source map, if it has one.
     names: Vec<Option<(String, Option<String>)>>,
     sha: String,
     source: String,
-    /// The ROM's path, and its map's if it has one.
-    path: String,
-    map: Option<String>,
 }
 
 fn load(rom_path: &str, map: Option<&str>) -> Result<Rom, String> {
@@ -255,13 +235,9 @@ fn load(rom_path: &str, map: Option<&str>) -> Result<Rom, String> {
         names,
         sha,
         source,
-        path: rom_path.to_string(),
-        map: map.map(str::to_string),
     })
 }
 
-/// Each B function's counterpart in A by name: the same name, and the same
-/// file where a name is on more than one function.
 /// A decomp's placeholder for a function it hasn't named
 /// (`sub_08001234`, `nullsub_12`): it says nothing in another game.
 fn placeholder(name: &str) -> bool {
@@ -272,357 +248,11 @@ fn placeholder(name: &str) -> bool {
     .any(|p| name.starts_with(p))
 }
 
-/// A name as truth compares it: decomps spell some library names in
+/// A name as two references' are compared: decomps spell some library names in
 /// another case (`LZ77UncompVram`), so case doesn't count. Underscores do:
 /// `umul3232H32` and `__umul3232H32` are a stub and its body.
 fn norm(name: &str) -> String {
     name.to_lowercase()
-}
-
-/// Each B function's counterpart in A by name: the same name, and the same
-/// file where a name is on more than one function. Placeholders have none.
-fn truth(a: &Rom, b: &Rom) -> BTreeMap<usize, usize> {
-    fn index(r: &Rom) -> BTreeMap<String, Vec<usize>> {
-        let mut by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (i, n) in r.names.iter().enumerate() {
-            if let Some((n, _)) = n
-                && !placeholder(n)
-            {
-                by.entry(norm(n)).or_default().push(i);
-            }
-        }
-        by
-    }
-    let (ia, ib) = (index(a), index(b));
-    let mut out = BTreeMap::new();
-    for (n, ys) in &ib {
-        let Some(xs) = ia.get(n) else { continue };
-        if let ([x], [y]) = (xs.as_slice(), ys.as_slice()) {
-            out.insert(*y, *x);
-            continue;
-        }
-        for &y in ys {
-            let fy = &b.names[y].as_ref().unwrap().1;
-            let same: Vec<usize> = xs
-                .iter()
-                .copied()
-                .filter(|&x| &a.names[x].as_ref().unwrap().1 == fy)
-                .collect();
-            if let [x] = same[..] {
-                out.insert(y, x);
-            }
-        }
-    }
-    out
-}
-
-fn pct(n: usize, d: usize) -> String {
-    if d == 0 {
-        "-".into()
-    } else {
-        format!("{:.1}%", 100.0 * n as f64 / d as f64)
-    }
-}
-
-fn table(label: &str, s: &Score) {
-    let mut cells = Vec::new();
-    for c in 0..3 {
-        cells.push(format!(
-            "{} / {}",
-            pct(s.right[c], s.judged(c)),
-            pct(s.right[c], s.matchable[c]),
-        ));
-    }
-    println!(
-        "| {label} | {} | {} | {} | {} | {} | {} | {} |",
-        pct(Score::total(&s.right), s.judged_all()),
-        pct(
-            Score::total(&s.right) + Score::total(&s.partial),
-            s.judged_all()
-        ),
-        pct(Score::total(&s.right), Score::total(&s.matchable)),
-        Score::total(&s.made),
-        cells[0],
-        cells[1],
-        cells[2]
-    );
-}
-
-/// What pair (`x`, `y`) is: see [`Verdict`].
-fn judge(
-    a: &Rom,
-    b: &Rom,
-    t: &BTreeMap<usize, usize>,
-    inb: &BTreeSet<usize>,
-    x: usize,
-    y: usize,
-) -> Verdict {
-    if t.get(&y) == Some(&x) {
-        return Verdict::Right;
-    }
-    let (na, nb) = (&a.names[x], &b.names[y]);
-    let blank =
-        |n: &Option<(String, Option<String>)>| n.as_ref().is_none_or(|(n, _)| placeholder(n));
-    // Nothing to judge: either side has no name, or a placeholder (a
-    // decomp's unnamed function may well be the library one).
-    if blank(na) || blank(nb) {
-        return Verdict::Unnamed;
-    }
-    if let (Some((na, _)), Some((nb, _))) = (na, nb)
-        && let Some((base, _)) = nb.split_once('.')
-        && base == na
-    {
-        return Verdict::Partial;
-    }
-    // A's x was inlined into y's counterpart: it has none of its own in B.
-    if !inb.contains(&x)
-        && let Some(&ty) = t.get(&y)
-        && a.side.funs[ty].calls.contains(&a.side.funs[x].key)
-    {
-        return Verdict::Partial;
-    }
-    Verdict::Wrong
-}
-
-fn name_of(r: &Rom, i: usize) -> String {
-    match &r.names[i] {
-        Some((n, _)) => n.clone(),
-        None => format!("(no name) 0x{:08x}", r.side.funs[i].key),
-    }
-}
-
-fn run_score(a: &Rom, b: &Rom, show: usize, full: Config) {
-    let t = truth(a, b);
-    let (na, nb) = (a.side.funs.len(), b.side.funs.len());
-    let named_b = b.names.iter().filter(|n| n.is_some()).count();
-    println!(
-        "A: {} functions ({}); B: {nb} functions ({}), {named_b} named",
-        na, a.source, b.source
-    );
-    println!(
-        "B functions with a counterpart in A: {} (small {}, mid {}, large {}); without: {}",
-        t.len(),
-        t.keys()
-            .filter(|&&y| class(b.side.funs[y].insns) == 0)
-            .count(),
-        t.keys()
-            .filter(|&&y| class(b.side.funs[y].insns) == 1)
-            .count(),
-        t.keys()
-            .filter(|&&y| class(b.side.funs[y].insns) == 2)
-            .count(),
-        nb - t.len()
-    );
-    println!(
-        "A functions with no counterpart in B (inlined, dropped or not found): {} of {na}",
-        na - t.len()
-    );
-    println!();
-    let inb: BTreeSet<usize> = t.values().copied().collect();
-    let j = |x: usize, y: usize| judge(a, b, &t, &inb, x, y);
-    println!(
-        "| stages | precision | with partial | recall | pairs | small: precision / recall | mid | large |"
-    );
-    println!("|---|---|---|---|---|---|---|---|");
-    let runs = [
-        (
-            "fingerprints",
-            Config {
-                bytes: false,
-                spread: false,
-                prune: false,
-                ..full
-            },
-        ),
-        (
-            "bytes + fingerprints",
-            Config {
-                spread: false,
-                prune: false,
-                ..full
-            },
-        ),
-        (
-            "fingerprints + spreading",
-            Config {
-                bytes: false,
-                local_min: None,
-                prune: false,
-                ..full
-            },
-        ),
-        (
-            "bytes + fingerprints + spreading",
-            Config {
-                local_min: None,
-                prune: false,
-                ..full
-            },
-        ),
-        (
-            "+ neighbourhood step",
-            Config {
-                prune: false,
-                ..full
-            },
-        ),
-        ("+ prune (the default)", full),
-    ];
-    let mut pairs = Vec::new();
-    for (label, cfg) in runs {
-        let p = Matcher::new(&a.side, &b.side, cfg).run();
-        table(label, &score(&a.side, &b.side, &p, &t, j));
-        pairs = p;
-    }
-    println!();
-    println!("All, by the stage that found the pair:");
-    println!();
-    println!("| stage | pairs | right | partial | unnamed | precision |");
-    println!("|---|---|---|---|---|---|");
-    for st in [Stage::Bytes, Stage::Print, Stage::Spread, Stage::Local] {
-        let ps: Vec<Pair> = pairs.iter().copied().filter(|p| p.stage == st).collect();
-        let s = score(&a.side, &b.side, &ps, &t, j);
-        println!(
-            "| {st:?} | {} | {} | {} | {} | {} |",
-            ps.len(),
-            Score::total(&s.right),
-            Score::total(&s.partial),
-            Score::total(&s.unnamed),
-            pct(Score::total(&s.right), s.judged_all())
-        );
-    }
-    println!();
-    println!("All, by call-graph agreement (matched neighbours that agree / disagree):");
-    println!();
-    println!("| agreement | pairs | precision |");
-    println!("|---|---|---|");
-    type Bucket = (&'static str, fn(usize, usize) -> bool);
-    let buckets: [Bucket; 4] = [
-        ("no matched neighbour", |a, d| a + d == 0),
-        ("agree only", |a, d| a > 0 && d == 0),
-        ("both", |a, d| a > 0 && d > 0),
-        ("disagree only", |a, d| a == 0 && d > 0),
-    ];
-    let of_a: std::collections::HashMap<usize, usize> = pairs.iter().map(|q| (q.a, q.b)).collect();
-    for (label, f) in buckets {
-        let ps: Vec<Pair> = pairs
-            .iter()
-            .copied()
-            .filter(|p| {
-                let (ag, dis) = xmatch::agreement_in(&a.side, &b.side, &of_a, p);
-                f(ag, dis)
-            })
-            .collect();
-        let s = score(&a.side, &b.side, &ps, &t, j);
-        println!(
-            "| {label} | {} | {} |",
-            ps.len(),
-            pct(Score::total(&s.right), s.judged_all())
-        );
-    }
-    let s = score(&a.side, &b.side, &pairs, &t, j);
-    println!();
-    println!(
-        "Right pairs whose sizes differ by half or more (inlining): {} of {}",
-        s.resized,
-        Score::total(&s.right)
-    );
-    println!();
-    println!("Wrong pairs (B name <- A name, score, stage, round, B/A instructions):");
-    for p in pairs
-        .iter()
-        .filter(|p| j(p.a, p.b) == Verdict::Wrong)
-        .take(show)
-    {
-        println!(
-            "  {} <- {} ({:.2}, {:?}, {}, {}/{})",
-            name_of(b, p.b),
-            name_of(a, p.a),
-            p.score,
-            p.stage,
-            p.round,
-            b.side.funs[p.b].insns,
-            a.side.funs[p.a].insns
-        );
-    }
-}
-
-/// Every ROM's names (cut to its libraries with `--library`) scored on
-/// every other ROM: one row per ordered pair (`xmatch matrix`).
-fn run_matrix(roms: &[Rom], cfg: Config, cut: Option<&BTreeSet<String>>) {
-    println!("| reference | named | precision | with partial | recall | pairs |");
-    println!("|---|---|---|---|---|---|");
-    for (i, a) in roms.iter().enumerate() {
-        let a = match cut {
-            Some(o) => library_only(a.clone(), o),
-            None => a.clone(),
-        };
-        for (k, b) in roms.iter().enumerate() {
-            if i == k {
-                continue;
-            }
-            let t = truth(&a, b);
-            let inb: BTreeSet<usize> = t.values().copied().collect();
-            let p = Matcher::new(&a.side, &b.side, cfg).run();
-            let s = score(&a.side, &b.side, &p, &t, |x, y| {
-                judge(&a, b, &t, &inb, x, y)
-            });
-            println!(
-                "| {} | {} | {} | {} | {} of {} | {} |",
-                a.source,
-                b.source,
-                pct(Score::total(&s.right), s.judged_all()),
-                pct(
-                    Score::total(&s.right) + Score::total(&s.partial),
-                    s.judged_all()
-                ),
-                pct(Score::total(&s.right), Score::total(&s.matchable)),
-                Score::total(&s.matchable),
-                s.judged_all()
-            );
-        }
-    }
-}
-
-/// Settings tried side by side (`xmatch sweep`), for the write-up.
-fn run_sweep(a: &Rom, b: &Rom, d: Config) {
-    let t = truth(a, b);
-    let inb: BTreeSet<usize> = t.values().copied().collect();
-    let j = |x: usize, y: usize| judge(a, b, &t, &inb, x, y);
-    println!(
-        "| first bar | later bar | neighbourhood | prune | precision | with partial | recall | pairs |"
-    );
-    println!("|---|---|---|---|---|---|---|---|");
-    for (fm, fg) in [(0.5, 0.1), (0.6, 0.15), (0.7, 0.2)] {
-        for (ms, mg) in [(0.5, 0.1), (0.6, 0.15)] {
-            for local in [None, Some(0.3), Some(0.5)] {
-                for prune in [false, true] {
-                    let cfg = Config {
-                        first_min: fm,
-                        first_margin: fg,
-                        min_score: ms,
-                        margin: mg,
-                        local_min: local,
-                        prune,
-                        ..d
-                    };
-                    let p = Matcher::new(&a.side, &b.side, cfg).run();
-                    let s = score(&a.side, &b.side, &p, &t, j);
-                    println!(
-                        "| {fm}/{fg} | {ms}/{mg} | {} | {prune} | {} | {} | {} | {} |",
-                        local.map_or("off".into(), |l| l.to_string()),
-                        pct(Score::total(&s.right), s.judged_all()),
-                        pct(
-                            Score::total(&s.right) + Score::total(&s.partial),
-                            s.judged_all()
-                        ),
-                        pct(Score::total(&s.right), Score::total(&s.matchable)),
-                        Score::total(&s.made)
-                    );
-                }
-            }
-        }
-    }
 }
 
 fn quoted(s: &str) -> String {
@@ -684,14 +314,7 @@ fn claims(refs: &[Rom], b: &Rom, cfg: Config) -> BTreeMap<usize, (Claim, usize)>
     best
 }
 
-fn run_name(
-    refs: &[Rom],
-    b: &Rom,
-    out: &str,
-    frames: Option<u32>,
-    rom_b: &str,
-    cfg: Config,
-) -> Result<(), String> {
+fn run_name(refs: &[Rom], b: &Rom, out: &str, cfg: Config) -> Result<(), String> {
     let best = claims(refs, b, cfg);
     let sources: Vec<&str> = refs.iter().map(|r| r.source.as_str()).collect();
     let mut o = String::new();
@@ -745,36 +368,6 @@ fn run_name(
         );
     }
     SourceMap::load(&b.sha, &[out])?;
-    let Some(frames) = frames else {
-        return Ok(());
-    };
-    let rom = std::fs::read(rom_b).map_err(|e| format!("{rom_b}: {e}"))?;
-    let rom: &'static [u8] = Box::leak(rom.into_boxed_slice());
-    let keys: BTreeSet<u32> = b.side.funs.iter().map(|f| f.key).collect();
-    let hits = fn_diff::hits(rom, &keys, frames);
-    let n = hits
-        .keys()
-        .filter(|k| best.contains_key(&b.side.at[k]))
-        .count();
-    println!(
-        "entered in {frames} frames: {} functions, {n} named",
-        hits.len()
-    );
-    for (k, cnt) in &hits {
-        let y = b.side.at[k];
-        let f = &b.side.funs[y];
-        match best.get(&y) {
-            Some((c, _)) => println!(
-                "  0x{k:08x} {:>6}x {:>4} insns  {} ({:.2} {:?})",
-                cnt,
-                f.insns,
-                name_of(&refs[c.r], c.p.a),
-                c.p.score,
-                c.p.stage
-            ),
-            None => println!("  0x{k:08x} {:>6}x {:>4} insns  -", cnt, f.insns),
-        }
-    }
     Ok(())
 }
 
@@ -829,7 +422,7 @@ fn run_library_names(refs: &[Rom], roms: &str, names: &str, cfg: Config) -> Resu
         let out = dir.join(format!("{}-library.toml", slug(&stem)));
         let r = load(&shown, None).and_then(|b| {
             println!("{shown}:");
-            run_name(refs, &b, &out.display().to_string(), None, &shown, cfg)
+            run_name(refs, &b, &out.display().to_string(), cfg)
         });
         if let Err(e) = r {
             eprintln!("xmatch: {shown}: {e}");
@@ -890,65 +483,27 @@ fn library_only(r: Rom, objects: &BTreeSet<String>) -> Rom {
         names,
         sha: r.sha,
         source: format!("{} (libraries)", r.source),
-        path: r.path,
-        map: r.map,
     }
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    let usage = "usage: xmatch score|sweep [--library] A.gba A.toml B.gba B.toml [SHOW] | xmatch name [--library] [--frames N] A.gba A.toml [A2.gba A2.toml…] B.gba OUT.toml | xmatch matrix [--library] ROM MAP ROM MAP… | xmatch library-names ROMS NAMES A.gba A.toml [A2.gba A2.toml…] | xmatch judge OUT ROM MAP ROM MAP… [--limit N] [--model M] [--effort E] [--jobs N] [--gap N] [--min S] [--seed N]";
+    let usage = "usage: xmatch name [--library] A.gba A.toml [A2.gba A2.toml…] B.gba OUT.toml | xmatch library-names ROMS NAMES A.gba A.toml [A2.gba A2.toml…]";
     // --library: only the reference's library functions are matched;
     // library-names always is.
     let library = args
         .iter()
         .any(|a| a == "--library" || a == "library-names");
-    let mut frames = None;
-    let mut jo = judge::Opts {
-        limit: 0,
-        model: "claude-opus-5-5".into(),
-        effort: None,
-        jobs: 4,
-        min: 0.0,
-        gap: 16,
-        seed: 1,
-    };
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let mut value = || it.next().cloned().ok_or(usage);
-        fn num<T: std::str::FromStr>(flag: &str, v: String) -> Result<T, String>
-        where
-            T::Err: std::fmt::Display,
-        {
-            v.parse().map_err(|e| format!("{flag} {v}: {e}"))
-        }
-        match a.as_str() {
-            "--library" | "--no-spread" => {}
-            "--frames" => frames = Some(num(a, value()?)?),
-            "--limit" => jo.limit = num(a, value()?)?,
-            "--jobs" => jo.jobs = num(a, value()?)?,
-            "--min" => jo.min = num(a, value()?)?,
-            "--gap" => jo.gap = num(a, value()?)?,
-            "--seed" => jo.seed = num(a, value()?)?,
-            "--model" => jo.model = value()?,
-            "--effort" => jo.effort = Some(value()?),
-            _ => rest.push(a.clone()),
-        }
-    }
+    let rest: Vec<String> = args.iter().filter(|a| *a != "--library").cloned().collect();
     let objects = if library {
         Some(library_objects()?)
     } else {
         None
     };
-    let mut cfg = if library {
+    let cfg = if library {
         Config::library()
     } else {
         Config::default()
     };
-    // --no-spread: fingerprints (and bytes) only, no call-graph rounds.
-    if args.iter().any(|a| a == "--no-spread") {
-        cfg.spread = false;
-    }
     let load_a = |rom: &str, map: &str| -> Result<Rom, String> {
         let a = load(rom, Some(map))?;
         Ok(match &objects {
@@ -957,21 +512,6 @@ fn run(args: &[String]) -> Result<(), String> {
         })
     };
     match rest.as_slice() {
-        [cmd, ra, ma, rb, mb, more @ ..] if cmd == "score" => {
-            let show = match more {
-                [] => 20,
-                [n] => n.parse().map_err(|e| format!("SHOW {n}: {e}"))?,
-                _ => return Err(usage.into()),
-            };
-            let (a, b) = (load_a(ra, ma)?, load(rb, Some(mb))?);
-            run_score(&a, &b, show, cfg);
-            Ok(())
-        }
-        [cmd, ra, ma, rb, mb] if cmd == "sweep" => {
-            let (a, b) = (load_a(ra, ma)?, load(rb, Some(mb))?);
-            run_sweep(&a, &b, cfg);
-            Ok(())
-        }
         [cmd, more @ ..] if cmd == "name" && more.len() >= 4 && more.len() % 2 == 0 => {
             let (pairs, tail) = more.split_at(more.len() - 2);
             let refs = pairs
@@ -979,7 +519,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 .map(|c| load_a(&c[0], &c[1]))
                 .collect::<Result<Vec<_>, _>>()?;
             let b = load(&tail[0], None)?;
-            run_name(&refs, &b, &tail[1], frames, &tail[0], cfg)
+            run_name(&refs, &b, &tail[1], cfg)
         }
         [cmd, roms, names, more @ ..]
             if cmd == "library-names" && !more.is_empty() && more.len() % 2 == 0 =>
@@ -989,21 +529,6 @@ fn run(args: &[String]) -> Result<(), String> {
                 .map(|c| load_a(&c[0], &c[1]))
                 .collect::<Result<Vec<_>, _>>()?;
             run_library_names(&refs, roms, names, cfg)
-        }
-        [cmd, out, more @ ..] if cmd == "judge" && more.len() >= 4 && more.len() % 2 == 0 => {
-            let roms = more
-                .chunks(2)
-                .map(|c| load(&c[0], Some(&c[1])))
-                .collect::<Result<Vec<_>, _>>()?;
-            judge::run(&roms, &library_objects()?, std::path::Path::new(out), &jo)
-        }
-        [cmd, more @ ..] if cmd == "matrix" && more.len() >= 4 && more.len() % 2 == 0 => {
-            let roms = more
-                .chunks(2)
-                .map(|c| load(&c[0], Some(&c[1])))
-                .collect::<Result<Vec<_>, _>>()?;
-            run_matrix(&roms, cfg, objects.as_ref());
-            Ok(())
         }
         _ => Err(usage.into()),
     }
@@ -1083,8 +608,6 @@ mod tests {
                 .collect(),
             sha: String::new(),
             source: "test".into(),
-            path: "test.gba".into(),
-            map: None,
         }
     }
 
@@ -1146,8 +669,6 @@ mod tests {
             ],
             sha: String::new(),
             source: "test".into(),
-            path: "test.gba".into(),
-            map: None,
         };
         let objs: BTreeSet<String> = ["m4a.o".to_string()].into();
         let l = library_only(r, &objs);

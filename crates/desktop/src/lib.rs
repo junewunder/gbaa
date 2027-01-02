@@ -39,8 +39,6 @@ mod scripting;
 pub mod settings;
 pub mod slots;
 pub mod state_file;
-#[cfg(feature = "timing-lab")]
-mod timing_lab;
 pub mod window;
 pub mod wireless;
 
@@ -1622,8 +1620,6 @@ pub fn run(
     if opts.server.is_some() {
         return room::run(opts, code.filter(|_| !opts.interp), timing, screen, carry);
     }
-    #[cfg(feature = "timing-lab")]
-    timing_lab::install()?;
     let rom = opts.load_rom()?;
     let platform = if opts.headless {
         let d = Desktop::headless();
@@ -2181,8 +2177,6 @@ pub fn run(
             eprintln!("gbaa-desktop: lowest sp not kept by compiled code (run with --interp)");
         }
     }
-    #[cfg(feature = "timing-lab")]
-    timing_lab::finish()?;
     if let (Some(path), Some(s)) = (&opts.frame_times, &times) {
         std::fs::write(path, s).map_err(|e| format!("{}: {e}", path.display()))?;
     }

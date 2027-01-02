@@ -52,6 +52,4 @@ june, 2026-12-28. The big projects the mod benchmark works towards
   or loops with a small bound, a solver could prove the two equal on every
   input: both sides as formulas over registers and memory, an SMT query for
   any input where they differ. Bounded, and only for leaves to start, but
-  it would turn the LLM pilot's "passed its tests" into "proved" for the
-  functions it covers. june (2026-11-13): park it until the pilot shows how
-  often tests miss.
+  it would turn "passed its tests" into "proved" for the functions it covers.

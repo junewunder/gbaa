@@ -495,8 +495,8 @@ raw blob spans, no framing of the assistant's own, and the channel
 numbers, sizes and packet flags above match. Not yet tried against a real
 mGBA with the assistant (Windows only), but **two gbaa games meet through
 C ENet 1.3.17** (2026-11-19, three runs of three):
-`spikes/enet-relay/relay.c`, built against 1.3.17's sources (the build
-line is in its header), connects to the hosting game and only then
+a relay built against 1.3.17's sources (`spikes/enet-relay/relay.c` at the
+tag `before-new-lifter-2026-12-31`) connects to the hosting game and only then
 listens for the joining one, passing every packet across on its channel
 with its flags, so each game's whole session crosses C. Run as `relay
 47100 47101 40`, with the runs above, the host on `--rogue

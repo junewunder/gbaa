@@ -94,9 +94,9 @@ measure. The structured form removes the question.
 
 ## Measured
 
-`just cfg-survey ROM [TRUTH]` (`crates/codegen/src/bin/gbaa-cfg-survey.rs`)
-builds every ROM function as `gbaa-recompile` does (`emit::build_all`) and
-analyses codegen's own CFG. It reports:
+A survey (deleted since; at the tag `before-new-lifter-2026-12-31`)
+built every ROM function as `gbaa-recompile` does (`emit::build_all`) and
+analysed codegen's own CFG. It reported:
 
 - **Reducibility.** Every retreating edge of a DFS must go to a node that
   dominates its source (Cooper–Harvey–Kennedy dominators).
@@ -599,16 +599,3 @@ Irreducible Loops" (TOPLAS 1997), Ramalingam's comparison of loop-nesting
 forests (TOPLAS 2002), and Stanier and Watson's survey of irreducibility
 (SPE 2012). None of the sources measures ARM or GBA code; the table above
 is the only measurement for our ROMs.
-
-## Reproducing
-
-```text
-just cfg-survey EMERALD.gba "$GBAA_DATA/truth/pokeemerald.funcs.tsv"
-just cfg-survey "$GBAA_DATA/src/pokeemerald/pokeemerald_modern.gba" "$GBAA_DATA/truth/pokeemerald_modern.funcs.tsv"
-just cfg-survey ROM            # any other ROM, unnamed
-```
-
-Each run takes about 20 s and 300 MB on Emerald. The LLVM threading check
-is `objdump -d` on the built `gbaa-pokemon-emerald-version` binary, counting
-direct jumps to each function's dispatch head; it needs a built Emerald,
-which is heavy.
