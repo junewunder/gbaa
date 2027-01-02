@@ -58,6 +58,16 @@ fn made(g: &Game, k: u32, by_hand: bool) -> Result<Fun, String> {
                 *f.seen.bios.entry(at).or_default() |= r == At::Reg(3);
             }
         }
+        // Once the call gives r3, whoever reads it does so by that.
+        let live = f.live();
+        for v in (0..f.ops.len()).filter(|&v| live[v]) {
+            if let Op::Nth(c, 3) = f.ops[v]
+                && let Op::Call(To::Swi(_), _) = f.ops[c]
+                && let Some(&at) = f.at.get(&c)
+            {
+                f.seen.bios.insert(at, true);
+            }
+        }
         if f.seen == seen {
             done?;
             break f;
