@@ -290,12 +290,20 @@ pub fn plays(rule: &Rule) -> Plays {
 }
 
 fn playthroughs(rule: &Rule, cases_changed: bool) -> Option<RunCheck> {
-    let played = match plays(rule) {
-        Plays::Always => true,
-        Plays::IfCasesChanged => cases_changed,
-        Plays::Never => false,
-    };
-    played.then(compare_lift_check)
+    match plays(rule) {
+        Plays::IfCasesChanged if !cases_changed => Some(cases_unchanged_check()),
+        Plays::Always | Plays::IfCasesChanged => Some(compare_lift_check()),
+        Plays::Never => None,
+    }
+}
+
+/// `gbaa cases-unchanged`: stands in for the playthrough cases when they are
+/// left out, with no slot to wait for. wf can merge what others pushed to the
+/// pull request's branch after the factory looked, and gates that head with
+/// the checks chosen before. This looks at the head itself. Where it fails, wf
+/// has the repair's checks chosen anew, on the merged tree.
+pub fn cases_unchanged_check() -> RunCheck {
+    check("cases-unchanged", &["gbaa", "cases-unchanged"], 5, 2)
 }
 
 /// The checks a session may run and the gate runs, cheap ones first:
@@ -619,6 +627,9 @@ mod tests {
                 routes: Vec::new(),
             };
             let of = |checks: Vec<RunCheck>| {
+                let looks = checks.contains(&cases_unchanged_check());
+                let only_looks = !cases_changed && crates == ["play"];
+                assert_eq!(looks, only_looks);
                 let mut found = checks.into_iter().filter(|c| c.name == "compare-lift");
                 found.next().map(|check| {
                     assert_eq!(check.slots, ["heavy"]);

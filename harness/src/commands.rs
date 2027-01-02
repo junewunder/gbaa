@@ -652,6 +652,20 @@ pub fn cases_changed(repo: &Repo) -> Result<bool, Failed> {
     Ok(!changed.is_empty() || !new.is_empty())
 }
 
+/// `gbaa cases-unchanged`: fails if a playthrough case changed, for a gate
+/// that leaves the cases out.
+pub fn cases_unchanged(repo: &Repo) -> Done {
+    if cases_changed(repo)? {
+        return Err(failed(
+            1,
+            format!(
+                "a file under {CASES} differs from the merge-base with origin/main, but this gate was chosen without the playthrough cases: another commit on the branch brought it in. Nothing needs fixing for this: submit again, and the gate is chosen anew and plays them"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// The justfile's `rebuildable`: route-check --missing over units/*.toml,
 /// failing when a file there has no source; untracked files are listed.
 pub fn rebuildable(repo: &Repo) -> Done {
@@ -882,6 +896,49 @@ mod tests {
         std::fs::remove_file(new).unwrap();
         std::fs::remove_file(case).unwrap();
         assert!(changed());
+    }
+
+    #[test]
+    fn a_case_merged_in_after_the_gate_was_chosen_fails_it_and_is_then_played() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut repo = repo(true);
+        repo.root = tmp.path().to_path_buf();
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+            let done = repo.plain("git").args(who).args(args).output().unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        let commit = |file: &str| {
+            let path = repo.root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-qm", file]);
+        };
+        git(&["init", "-q", "-b", "repair"]);
+        commit("base");
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["checkout", "-q", "-b", "theirs"]);
+        commit(&format!("{CASES}/emerald/new.toml"));
+        git(&["checkout", "-q", "repair"]);
+        commit("crates/play/src.rs");
+
+        let rule = crate::Rule {
+            crates: vec![String::from("play")],
+            pret_gate: None,
+            routes: Vec::new(),
+        };
+        let landing = || crate::landing_checks(&rule, cases_changed(&repo).unwrap());
+        let looks = wf::Check::Run(crate::cases_unchanged_check());
+        let plays = wf::Check::Run(crate::compare_lift_check());
+        let chosen = landing();
+        assert!(chosen.contains(&looks) && !chosen.contains(&plays));
+        assert_eq!(cases_unchanged(&repo), Ok(()));
+
+        git(&["merge", "-q", "--no-edit", "theirs"]);
+        assert_eq!(cases_unchanged(&repo).unwrap_err().code, 1);
+        let chosen = landing();
+        assert!(chosen.contains(&plays) && !chosen.contains(&looks));
     }
 
     #[test]
