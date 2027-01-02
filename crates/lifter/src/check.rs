@@ -1148,6 +1148,10 @@ pub struct Verdict {
     /// who is called there takes and keeps what C has it is only taken so.
     #[serde(default)]
     pub blind: usize,
+    /// In how many runs that agree an index goes out of the memory it goes
+    /// into: on the console something else is there, and the print stops.
+    #[serde(default)]
+    pub astray: usize,
     /// Whether looking for that ended because it cost too much.
     #[serde(skip)]
     pub cut: bool,
@@ -1691,7 +1695,9 @@ fn meet(
     v: &mut Verdict,
     side: &mut Side,
 ) -> Tried {
+    base.astray = false;
     let ours = side(c, base, i);
+    let astray = std::mem::take(&mut base.astray);
     base.reset();
     if let Err(Bad::Past(a)) = ours
         && far(c, base, i, a)
@@ -1745,6 +1751,7 @@ fn meet(
         v.wrong = Some(format!("{run} ({how} callees): {d}"));
         return Tried::Wrong;
     }
+    v.astray += astray as usize;
     let new = v.note(arm);
     match arm.1 {
         Some(_) => v.runs += 1,
@@ -2015,6 +2022,10 @@ impl Said {
         }
         if v.spent {
             s += "; stopped early, at the most work one function may be";
+        }
+        if v.astray > 0 {
+            let n = v.astray;
+            s += &format!("; in {n} of them an index goes out of the memory it goes into");
         }
         if v.blind > 0 {
             let n = v.blind;

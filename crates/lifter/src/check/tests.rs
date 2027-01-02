@@ -1866,6 +1866,10 @@ fn what_is_left_out_is_told() {
     assert!(n > 0);
     let told = format!("; {n} more runs can't be compared: runs past an object of its frame (");
     assert!(line(&g, k[1]).contains(&told), "{}", line(&g, k[1]));
+    // And one that gets out of the RAM it is in, where the print stops.
+    assert!(v.astray > 0);
+    let told = format!("; in {} of them an index goes out of", v.astray);
+    assert!(line(&g, k[1]).contains(&told), "{}", line(&g, k[1]));
 }
 
 /// Where what callers pass is taken for all there is, a caller that nobody
