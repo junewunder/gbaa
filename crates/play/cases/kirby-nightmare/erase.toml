@@ -1,0 +1,15 @@
+start = "reset"
+before = ["new-file"]
+
+[[step]]
+keys = "up a wait:60"
+expect = ["0x020055e4:u8 == 3"]
+
+# The first Yes still leaves the file intact.
+[[step]]
+keys = "left a wait:100"
+expect = ["0x0200e608:u8 == 1"]
+
+[[step]]
+keys = "left a wait:100"
+expect = ["0x0200e608:u8 == 0", "0x030023d8:u8 == 4"]

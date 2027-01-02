@@ -1,0 +1,7 @@
+start = "reset"
+before = ["new-file", "reselect", "unlocked", "solo"]
+
+# The first fight starts in room 24.
+[[step]]
+keys = "up*2 a wait:80 a wait:200 a wait:280 right:60"
+expect = ["0x030023d8:u8 == 20", "0x020055e0:u16 == 24"]

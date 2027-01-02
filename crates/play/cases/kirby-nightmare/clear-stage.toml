@@ -1,5 +1,5 @@
 # Stage 1-1 from its first room to the star door, the goal game without a
-# jump, and through the hub into stage 1-2.
+# jump, then a soft reset and continuation through the hub into stage 1-2.
 start = "stage-1-1"
 before = ["third-room"]
 
@@ -17,6 +17,15 @@ expect = ["0x020055e8:u8 == 0"]
 [[step]]
 keys = "wait:800"
 expect = ["0x020055e8:u8 == 1"]
+
+[[step]]
+keys = "a+b+start+select:15 wait:270 start wait:60"
+expect = ["0x030023d8:u8 == 4", "0x0200e608:u8 == 2", "0x0200e612:u8 == 1"]
+
+# Continue the saved game and use the newly opened door.
+[[step]]
+keys = "a wait:50 a wait:60 a wait:200 a wait:200"
+expect = ["0x03002400:u8 == 2"]
 
 [[step]]
 keys = "right:200 wait:20 left:18 wait:10 up:6"
