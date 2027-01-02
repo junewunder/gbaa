@@ -17,10 +17,12 @@
 
 use crate::facts::{Spot, Thing};
 use crate::game::Game;
+use crate::odd::plain;
 use crate::print;
 use crate::reach::{hand, hands, may_stop, rom};
 use crate::shape::{stores, walk_all};
 use crate::tree::{Callee, K, Maker, Place, Prog, Root, T};
+use crate::value::At;
 use codegen::io_regs;
 use codegen::types::{Layout, Ty};
 use rayon::prelude::*;
@@ -47,17 +49,19 @@ const NEAR: u32 = 0x4000;
 
 /// Words every file has from `guest`, or from here. A glob's name gives
 /// way to them in silence, so nothing of a game's may have one.
-const OURS: [&str; 23] = [
+const OURS: [&str; 25] = [
     "Arr",
     "Exit",
     "Data",
     "Game",
     "Part",
     "Ptr",
+    "Reg",
     "at",
     "bios",
     "bits",
     "call",
+    "call_with",
     "code",
     "div",
     "func",
@@ -101,7 +105,7 @@ const GAME: &str = "\
 pub use crate::{code::*, externs::*, functions, globals::*, types::*, values::*};
 pub use guest::{Arr, At as _, Data, Exit, Game, Part, Ptr, stack};
 pub use guest::{at, bits, div, func, mul_hi, ptr, rem, shl, shr, uninit, with_bits};
-pub use guest::{bios, call, long_bios};
+pub use guest::{Reg, bios, call, call_with, long_bios};
 ";
 
 /// What the functions of a game name.
@@ -310,8 +314,30 @@ fn elsewhere(g: &Game, k: u32) -> String {
         .map(|(i, t)| word(t, &format!("a{i}")))
         .collect();
     let name = print::func_name(g, k);
-    let call = format!("call({k:#010x}, &[{}], g)", words.join(", "));
-    let back = f.gives.as_ref().map(|t| of_word(t, "r"));
+    let sig = g.sigs.get(&k);
+    let one = sig.is_none_or(|s| plain(s) && s.gives.len() < 2);
+    let (call, back) = if one {
+        let call = format!("call({k:#010x}, &[{}], g)", words.join(", "));
+        (call, f.gives.as_ref().map(|t| of_word(t, "r")))
+    } else {
+        // Only one written by hand is such and here, and none of those takes
+        // more than registers.
+        let passed: Option<Vec<String>> = (f.from.iter().zip(&words))
+            .map(|(at, x)| Some(format!("({}, {x})", reg(*at)?)))
+            .collect();
+        let wanted: Option<Vec<String>> = f.to.iter().map(|at| reg(*at)).collect();
+        let call = match (passed, wanted) {
+            (Some(p), Some(w)) => {
+                format!(
+                    "call_with({k:#010x}, [{}], [{}], g)",
+                    p.join(", "),
+                    w.join(", ")
+                )
+            }
+            _ => format!("panic!(\"{name} isn't here, and takes words on the stack\")"),
+        };
+        (call, f.gives.as_ref().map(|t| of_words(t, "r")))
+    };
     let (ret, call, back) = match (&f.gives, f.stops) {
         (Some(t), true) => (
             format!(" -> Result<{t}, Exit>"),
@@ -339,6 +365,9 @@ fn elsewhere(g: &Game, k: u32) -> String {
 pub struct Face {
     pub takes: Vec<String>,
     pub gives: Option<String>,
+    /// Where each of what it takes is, and each word of what it gives.
+    pub from: Vec<At>,
+    pub to: Vec<At>,
     /// Whether the console is handed to it, and whether it may stop.
     pub console: bool,
     pub stops: bool,
@@ -353,9 +382,20 @@ impl Face {
         Face {
             takes: (0..n).map(|i| t(Maker::param_of(g, k, i))).collect(),
             gives: gives.then(|| t(Maker::ret_of(g, k))),
+            from: sig.map_or(vec![], |s| s.params.iter().map(|p| p.at).collect()),
+            to: sig.map_or(vec![], |s| s.gives.clone()),
             console: hands(g, &Callee::Fn(k)),
             stops: may_stop(g, &Callee::Fn(k)),
         }
+    }
+}
+
+/// A register or a flag by its name in `guest`.
+pub fn reg(at: At) -> Option<String> {
+    match at {
+        At::Reg(n @ 0..=12) => Some(format!("Reg::R{n}")),
+        At::Flag(n @ 0..=3) => Some(format!("Reg::Flag{}", ["N", "Z", "C", "V"][n as usize])),
+        At::Reg(_) | At::Flag(_) | At::Stack(_) => None,
     }
 }
 
