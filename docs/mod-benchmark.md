@@ -266,6 +266,26 @@ All 333 rooms take about 4 minutes with 24 at once. What the sweep knows of
 the game (the table of rooms, what a door sets, the keys) is in
 `crates/play/sweeps/GAME.toml`. A failure worth keeping becomes a case.
 
+### Every item of Emerald
+
+`gbaa-play sweep --game emerald` uses each item that has a use, each from the
+same save, through its message and back to the bag, the field or the next turn
+of the battle.
+
+```
+target/release/gbaa-play sweep --game emerald
+target/release/gbaa-play sweep --game emerald --look battle field-potion
+```
+
+A name is the use and the item: `field-potion`, `battle-potion`, and
+`plant-oran-berry`, as any berry can be planted from the bag. Which items there
+are, and which function uses each, comes from the ROM's `gItems`. A function
+that `crates/play/sweeps/emerald.toml` doesn't list is an error, so no item is
+left out unseen. That file says what each kind of item needs (a hurt Pokémon, a
+stone's species, water to fish in) and what to press. For every item the
+cartridge has to have used that item, and to have it gone from the bag unless
+it is one that stays. The lines and the pictures are as above.
+
 ### The new lifter's build beside it
 
 `gbaa replay` lifts Emerald twice, from the cache: with the functions in
