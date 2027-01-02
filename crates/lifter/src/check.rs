@@ -786,6 +786,10 @@ impl<'a> Checker<'a> {
     pub fn handed(&self, to: u32) -> Handed {
         match self.callee(to) {
             Some(c) => c.to.clone(),
+            None if to >> 24 == BIOS >> 24 => Handed {
+                takes: vec![],
+                gives: (0..4).map(At::Reg).collect(),
+            },
             None => Handed {
                 takes: vec![],
                 gives: vec![At::Reg(self.w.result(to) as u8)],
@@ -805,8 +809,10 @@ impl<'a> Checker<'a> {
         let mut r = Rng(seed);
         // What happens while it waits may change what the function reads.
         if to >> 24 == BIOS >> 24 && !matches!(to as u8, 2..=5) {
-            let known = bios(mem, to as u8, args)?;
-            return Ok(vec![known.unwrap_or_else(|| r.word())]);
+            return Ok(match bios(mem, to as u8, args)? {
+                Some(all) => all.to_vec(),
+                None => left(to as u8, args, &mut r),
+            });
         }
         self.fill(mem, seed, to, args);
         // It may change what the function reads again: one call in three
@@ -832,6 +838,9 @@ impl<'a> Checker<'a> {
                 None if pointer(old) => mem.store(w, a, slot(&mut r)),
                 None => mem.store(w, a, v),
             }
+        }
+        if to >> 24 == BIOS >> 24 {
+            return Ok(left(to as u8, args, &mut r));
         }
         let mut v = self.make.any(&mut r);
         let ty = self.v.returns(to).filter(|_| self.callee(to).is_some());
@@ -907,14 +916,15 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// The BIOS calls that compute or copy; the rest (`None`) give something
-/// made up.
-pub fn bios(mem: &mut Mem, n: u8, a: &[u32]) -> Result<Option<u32>, Bad> {
-    let a = &[a, &[0; 4]].concat();
+/// The BIOS calls that compute or copy, and what they leave in r0-r3 where
+/// those had `a`; the rest (`None`) leave something made up ([`left`]).
+pub fn bios(mem: &mut Mem, n: u8, a: &[u32]) -> Result<Option<[u32; 4]>, Bad> {
+    let mut r = four(a);
     match n {
-        8 => Ok(Some((a[0] as f64).sqrt() as u32)),
+        8 => r[0] = (r[0] as f64).sqrt() as u32,
+        0x0b | 0x0c if r[0] < 0x0200_0000 => {}
         0x0b | 0x0c => {
-            let (mut s, mut d, c) = (a[0], a[1], a[2]);
+            let (mut s, mut d, c) = (r[0], r[1], r[2]);
             let word = n == 0x0c || c >> 26 & 1 != 0;
             let w = if word { W::W } else { W::H };
             let mut k = c & 0x1f_ffff;
@@ -925,18 +935,74 @@ pub fn bios(mem: &mut Mem, n: u8, a: &[u32]) -> Result<Option<u32>, Bad> {
                 return Err(Bad::Steps);
             }
             let fill = c >> 24 & 1 != 0;
-            for _ in 0..k {
+            let mut last = if n == 0x0c { c << 12 } else { 0x170 };
+            for i in 0..k {
                 let v = mem.load(w, s);
+                if n == 0x0c && i % 8 == 0 {
+                    last = v;
+                }
                 mem.store(w, d, v);
                 d = d.wrapping_add(w.bytes());
                 if !fill {
                     s = s.wrapping_add(w.bytes());
                 }
             }
-            Ok(Some(0))
+            r[3] = last;
+            if word {
+                // Only the one that fills by single words goes past that.
+                (r[0], r[1]) = (s.wrapping_add(if fill && n == 0x0b { 4 } else { 0 }), d);
+            }
         }
-        _ => Ok(None),
+        _ => return Ok(None),
     }
+    Ok(Some(r))
+}
+
+fn four(a: &[u32]) -> [u32; 4] {
+    std::array::from_fn(|k| a.get(k).copied().unwrap_or(0))
+}
+
+/// What BIOS call `n` leaves in r0-r3 where those had `a`: for what depends on
+/// memory or takes work to tell, something made up that it could be.
+fn left(n: u8, a: &[u32], r: &mut Rng) -> Vec<u32> {
+    let mut all = four(a);
+    let [x, y, k, step] = all;
+    let (one, two) = (r.word(), r.word());
+    let count = (k as i32).max(0) as u32;
+    let past = |a: u32, by: u32| a.wrapping_add(by);
+    match n {
+        // Those of the interrupts it waits for that came.
+        4 => {
+            all[0] = match one & y & 0xffff {
+                0 => y & 0xffff,
+                some => some,
+            }
+        }
+        5 => (all[0], all[1]) = (1, 1),
+        9 => (all[0], all[1], all[3]) = (one, two, r.word()),
+        0x0a => (all[0], all[1], all[3]) = (one, two, 0x170),
+        0x0d => (all[0], all[1], all[3]) = (0xbaae_187f, 1, 0x4000),
+        0x0e | 0x0f => {
+            let (from, to) = match n {
+                0x0e => (20, 16),
+                _ => (8, step.wrapping_mul(4)),
+            };
+            all[0] = past(x, count.wrapping_mul(from));
+            all[1] = past(y, count.wrapping_mul(to));
+            all[2] = ((k as i32).min(0) as u32).wrapping_sub(1);
+        }
+        0x10..=0x18 => {
+            all[0] = past(x, 4 + one % 0x400);
+            all[1] = past(y, two % 0x1000);
+            if matches!(n, 0x11 | 0x12) {
+                all[3] = 0;
+            }
+        }
+        0x2a => (all[0], all[1], all[3]) = (past(x, 4 * 36), 0, 0x1b0),
+        0x1f | 0x25 => all[0] = one,
+        _ => {}
+    }
+    all.to_vec()
 }
 
 /// The last words of RAM the run loaded, nothing of the stack's. Only the

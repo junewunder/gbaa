@@ -432,25 +432,26 @@ fn last(f: &Fun, v: V, lasts: &BTreeMap<V, Most>) -> Option<Most> {
 
 /// What `v` is where each variable in it is the least number it is ever set to
 /// outright: a loop's, in its first round. `over`: the variables it is in the
-/// middle of.
-fn first(f: &Fun, v: V, over: &mut Vec<V>) -> Option<Most> {
+/// middle of; `of`: gets all it goes through.
+fn first(f: &Fun, v: V, over: &mut Vec<V>, of: &mut BTreeSet<V>) -> Option<Most> {
     let v = f.now(v);
     match &f.ops[v] {
         Op::Sp(o) => Some((Some(*o), 0)),
         Op::Const(c) => Some((None, *c as i32 as i64)),
         Op::Phi(_) if over.contains(&v) || over.len() > 4 => None,
         Op::Phi(a) => {
+            of.insert(v);
             over.push(v);
-            let all = a.iter().filter_map(|x| first(f, x.1, over));
+            let all = a.iter().filter_map(|x| first(f, x.1, over, of));
             let least = all.filter(|x| x.0.is_none()).min();
             over.pop();
             least
         }
         Op::Bits { v, lo: 0, n, .. } => {
-            first(f, *v, over).filter(|x| x.0.is_none() && (0..1 << (n - 1)).contains(&x.1))
+            first(f, *v, over, of).filter(|x| x.0.is_none() && (0..1 << (n - 1)).contains(&x.1))
         }
         Op::Bin(o, a, b) => {
-            let ((sp, x), (tp, y)) = (first(f, *a, over)?, first(f, *b, over)?);
+            let ((sp, x), (tp, y)) = (first(f, *a, over, of)?, first(f, *b, over, of)?);
             match (o, sp, tp) {
                 (Bin::Add, _, None) | (Bin::Add, None, _) => Some((sp.or(tp), x + y)),
                 (Bin::Mul, None, None) => Some((None, x.checked_mul(y)?)),
@@ -465,14 +466,48 @@ fn first(f: &Fun, v: V, over: &mut Vec<V>) -> Option<Most> {
 }
 
 /// The stack addresses an index is added to that is 0 for some load or store:
-/// there is an element there.
+/// there is an element there. Not where a test of the same variables keeps it
+/// from that, as in `if (i > 0) a[i - 1]`.
 fn entered(f: &Fun) -> BTreeSet<i32> {
+    let (up, _) = crate::tree::dominators(f.blocks.len(), &|b| f.blocks[b].term.succs());
+    let preds = f.preds();
+    // Whether the way from `d` to what it has to go through to get to `b`
+    // isn't taken with the first values.
+    let kept = |d: usize, b: usize, of: &BTreeSet<V>| {
+        let Term::Br(c, yes, no) = f.blocks[d].term else {
+            return false;
+        };
+        let way = match (b == yes, b == no) {
+            (true, false) if preds[b].len() == 1 => true,
+            (false, true) if preds[b].len() == 1 => false,
+            _ => return false,
+        };
+        let Op::Rel(r, x, y) = f.ops[f.now(c)] else {
+            return false;
+        };
+        let mut all = BTreeSet::new();
+        let mut is = |v| match first(f, v, &mut vec![], &mut all) {
+            Some((None, n)) => Some(n as u32),
+            _ => None,
+        };
+        let (Some(x), Some(y)) = (is(x), is(y)) else {
+            return false;
+        };
+        !all.is_disjoint(of) && crate::word::eval_rel(r, x, y) != way
+    };
     let mut out = BTreeSet::new();
-    for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
-        if let Op::Load(_, a) | Op::Store(_, a, _) = f.ops[e]
-            && let Some((Some(o), 0)) = first(f, a, &mut vec![])
-        {
-            out.insert(o);
+    for b in f.live_blocks() {
+        for &e in &f.blocks[b].effs {
+            let mut of = BTreeSet::new();
+            if let Op::Load(_, a) | Op::Store(_, a, _) = f.ops[e]
+                && let Some((Some(o), 0)) = first(f, a, &mut vec![], &mut of)
+            {
+                let over = |&at: &usize| Some(up[at]).filter(|&d| d != at);
+                let mut ways = std::iter::successors(Some(b), over);
+                if ways.all(|at| up[at] == at || !kept(up[at], at, &of)) {
+                    out.insert(o);
+                }
+            }
         }
     }
     out
@@ -1243,6 +1278,8 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
         _ => None,
     };
     let came: Vec<Option<At>> = f.ops.iter().map(came).collect();
+    let left = |o: &Op| matches!(o, Op::Undef(Why::Bios(..) | Why::Left(Some(_), At::Reg(0))));
+    let left: Vec<bool> = f.ops.iter().map(left).collect();
     let via_phi = unset(f);
     let back = |v: V| f.ops[f.now(v)] == Op::Entry(14);
     let back: Vec<bool> = (0..f.ops.len()).map(back).collect();
@@ -1261,7 +1298,18 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
     {
         f.assumed.insert(ROOM);
     }
+    // Whether a function's code makes something of an argument.
+    let reads = |k: u32, i: usize| {
+        let sum = w.sums.get(k).filter(|_| i < 4);
+        sum.is_none_or(|s| s.params >> i & 1 != 0)
+    };
     for v in 0..f.ops.len() {
+        // r3 as it came, which the call may leave there.
+        if let Op::Call(To::Swi(_), _) = f.ops[v]
+            && f.at.get(&v).and_then(|at| f.seen.bios.get(at)) == Some(&true)
+        {
+            continue;
+        }
         let Op::Call(to, args) = &mut f.ops[v] else {
             continue;
         };
@@ -1271,13 +1319,18 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
         };
         let asked = |(i, v): (usize, V)| {
             let To::Fn(k) = *to else { return false };
+            if left[v] {
+                return reads(k, i) && crate::unset::looks(w, k, i);
+            }
             let at = w.sigs.get(&k).and_then(|s| Some(s.params.get(i)?.at));
             // Who says how many it takes knows of those it only hands on.
             let ours = w.code.get(&f.key).filter(|_| !f.sig.given);
+            // Nor does that know of one that the callee only gives back.
+            let back = || !reads(k, i) && !w.sigs[&k].given;
             crate::unset::looks(w, k, i)
                 && match came[v] {
                     _ if at.is_some_and(|at| at != At::arg(i)) => true,
-                    Some(at) => ours.is_some_and(|s| s.takes(at).is_some()),
+                    Some(at) => ours.is_some_and(|s| s.takes(at).is_some() || back()),
                     None => false,
                 }
         };
@@ -1345,8 +1398,10 @@ pub fn lacks(w: &Game, f: &Fun) -> Vec<(Why, String)> {
                 }
             }
             Op::Phi(a) => {
-                // A register as it came isn't what nothing set.
-                let came = a.iter().filter(|x| matches!(f.ops[x.1], Op::Entry(_)));
+                // A register as it came isn't what nothing set, nor as the
+                // BIOS left it.
+                let has = |o: &Op| matches!(o, Op::Entry(_) | Op::Undef(Why::Bios(..)));
+                let came = a.iter().filter(|x| has(&f.ops[x.1]));
                 out.extend(came.filter_map(|x| Some((none(x.1)?, String::new()))));
             }
             op => out.extend(

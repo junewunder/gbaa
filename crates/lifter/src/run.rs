@@ -234,6 +234,7 @@ impl Run<'_, '_> {
             .places
             .get(&address(p))
             .map_or(&[][..], |p| &p.arrays);
+        let mut past = false;
         for (k, s) in p.steps.iter().enumerate() {
             let by = match s {
                 Step::Field(_, o) => *o as i64,
@@ -241,9 +242,7 @@ impl Run<'_, '_> {
                 Step::Idx(x, n) | Step::At(x, n) => {
                     let x = self.x(x, mem, t)?;
                     // Into the next row of a table that is its own.
-                    if arrays.get(k).is_some_and(|has| has.is_some_and(|n| x >= n)) {
-                        return Err(Bad::Past(a.wrapping_add(x.wrapping_mul(*n))));
-                    }
+                    past |= arrays.get(k).is_some_and(|has| has.is_some_and(|n| x >= n));
                     x as i32 as i64 * *n as i64
                 }
             };
@@ -254,6 +253,9 @@ impl Run<'_, '_> {
                 Step::At(..) | Step::Off(_) => (from, off, all) = (a, 0, (0, 0)),
                 Step::Field(..) => {}
             }
+        }
+        if past {
+            return Err(Bad::Past(a));
         }
         Ok((a, from, (all.0.min(off), all.1.max(off))))
     }

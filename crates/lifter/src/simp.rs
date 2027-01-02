@@ -1664,6 +1664,11 @@ impl Rules<'_> {
 
     /// A jump through a table: the index and each case's block.
     fn table(&self, f: &Fun, v: V, cases: &[(u32, usize)]) -> Option<Term> {
+        // The Thumb bit, which `mov pc` has no use for.
+        let v = match f.ops[v] {
+            Op::Bin(Bin::Or, x, one) if f.konst(one) == Some(1) => x,
+            _ => v,
+        };
         let Op::Load(W::W, addr) = f.ops[v] else {
             return None;
         };

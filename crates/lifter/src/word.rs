@@ -135,6 +135,24 @@ pub fn bios_takes(n: u8) -> Option<(usize, bool)> {
     })
 }
 
+/// Which of r0-r3 BIOS call `n` changes, a bit for each, as the interpreter's
+/// BIOS does (crates/runtime, `bios.rs`). All else it leaves as it is.
+pub fn bios_changes(n: u8) -> u8 {
+    match n {
+        0x09..=0x0d | 0x11 | 0x12 | 0x2a => 0b1011,
+        0x0e | 0x0f => 0b0111,
+        0x05 | 0x10 | 0x13..=0x18 => 0b0011,
+        0x04 | 0x08 | 0x1f | 0x25 => 0b0001,
+        _ => 0,
+    }
+}
+
+/// Whether BIOS call `n` does nothing where it is to read the BIOS itself, so
+/// that its r3, no argument, may be left as it was.
+pub fn bios_declines(n: u8) -> bool {
+    matches!(n, 0x0b | 0x0c | 0x11 | 0x12)
+}
+
 /// Whether BIOS call `n` divides, and if so which of r0 and r1 by the other.
 pub fn bios_divides(n: u8) -> Option<(usize, usize)> {
     match n {

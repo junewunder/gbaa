@@ -286,6 +286,9 @@ struct Now {
     /// to the last time, or that call.
     used: usize,
     from: usize,
+    /// What it did with a device after the tree was stopped that the tree
+    /// hadn't since its last call.
+    strange: Option<String>,
     /// Its console's stack pointer, if that was said since the last call.
     sp: Option<u32>,
     lent: Vec<Lent>,
@@ -419,6 +422,12 @@ impl Now {
         let (all, more) = self.regs();
         let Some(r) = all.get(self.used).cloned() else {
             if more {
+                // In a loop that does nothing more it is one of its round's.
+                let its = |r: &Reg| (r.touch.at, r.touch.w, r.touch.put) == (a, w, put);
+                if !all.iter().any(its) {
+                    let did = || format!("uses {a:#x} ({w:?}, {put:x?}), and the tree doesn't");
+                    self.strange.get_or_insert_with(did);
+                }
                 return;
             }
             stop(Stop::Wrong(format!("uses {a:#x}, after the last device")));
@@ -603,8 +612,10 @@ pub fn waited() {
 pub fn spin(at: u32) {
     hook(crate::value::Wait::Spin.id(at), &[]);
 }
-pub fn bios(n: u8, args: &[u32]) -> u32 {
-    first(hook(BIOS | n as u32, args))
+/// What it leaves in r0-r3.
+pub fn bios(n: u8, args: &[u32]) -> (u32, u32, u32, u32) {
+    let all = hook(BIOS | n as u32, args);
+    (all[0], all[1], all[2], all[3])
 }
 /// The console's stack pointer, which goes with every call that is handed the
 /// console.
@@ -787,6 +798,7 @@ fn beside<H: Host>(
         ticks: 0,
         used: 0,
         from: t.from,
+        strange: None,
         sp: None,
         lent: vec![],
     };
@@ -881,10 +893,11 @@ fn stopped(
                 return wrong("stays in a loop where the tree goes on".into());
             };
             now().out();
-            let differs = match i.stays {
-                true => memory(c, now().from, mem, &end.mem, false),
-                false => None,
-            };
+            if !i.stays {
+                return cut();
+            }
+            let strange = || now().strange.take();
+            let differs = memory(c, now().from, mem, &end.mem, false).or_else(strange);
             differs.map_or_else(done, |d| wrong(format!("its last loop {d}")))
         }
         Stop::Bad(b) => wrong(format!("{b:?} where the tree goes on")),
@@ -1005,11 +1018,12 @@ fn twice<H: Host>(
         return Err(none(TIRED));
     }
     // As it does the same, it takes about as much; one that goes on and on
-    // is told.
+    // is told. Not where the tree was stopped in a loop: that was after so many
+    // steps, and the print is after as many rounds.
     let took = m.work - had;
     m.most = m.work.saturating_add(2 * took + 1000);
     let r = beside::<H>(c, m, &i, (p, &tree), f, ram);
-    let spent = m.spent();
+    let spent = m.spent() && (tree.1.is_none() || back(&tree));
     m.most = most;
     match (spent, r) {
         (true, r) => Err(Not::Wrong(match r {

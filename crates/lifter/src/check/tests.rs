@@ -4,7 +4,7 @@
 use super::*;
 use crate::facts::file::Doc;
 use crate::game::Game;
-use crate::tree::{K, Place, Prog, Root, S, T, X};
+use crate::tree::{K, Place, Prog, Root, S, Step, T, X};
 use crate::views::{all, check, check_tree, view, whole};
 
 #[derive(Clone, Copy)]
@@ -250,6 +250,26 @@ fn an_array_starts_where_a_loop_enters_it() {
     fine(&g, k[1]);
 }
 
+/// Nor an element before, by a loop that looks whether there is one first.
+#[test]
+fn an_array_does_not_start_before_what_a_loop_keeps_to() {
+    // push {r4, lr}; sub sp, #16; r2 = 0; l: r3 = r2 * 4; r3 += sp;
+    // [r3] = r2; r2 += 1; cmp r2, #3; ble l; r2 = 0; r0 = 0; o: r4 = r2;
+    // w: cmp r4, #0; ble n; r3 = r4 * 4; r1 = sp; r1 -= 4; r0 = [r1 + r3];
+    // r1 += 4; [r1 + r3] = r0; r4 -= 1; b w; n: r2 += 1; cmp r2, #3; ble o;
+    // add sp, #16; pop {r4}; pop {r1}; bx r1
+    let f = code(&[
+        0xb510, 0xb084, 0x2200, 0x0093, 0x446b, 0x601a, 0x3201, 0x2a03, 0xddf9, 0x2200, 0x2000,
+        0x1c14, 0x2c00, 0xdd07, 0x00a3, 0x4669, 0x3904, 0x58c8, 0x3104, 0x50c8, 0x3c01, 0xe7f5,
+        0x3201, 0x2a03, 0xddf1, 0xb004, 0xbc10, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let f = values(&g, k[1]);
+    let objs: Vec<(i32, u32)> = f.objs.iter().map(|o| (o.off, o.size)).collect();
+    assert_eq!(objs, [(-24, 16)], "{}", f.text(&|_| None));
+    fine(&g, k[1]);
+}
+
 /// Where the code itself goes far from its frame, by an index made up for it,
 /// the print needn't.
 #[test]
@@ -264,6 +284,45 @@ fn a_run_far_from_its_frame_is_not_compared() {
     let (g, k) = cartridge(&[main(), f]);
     let f = values(&g, k[1]);
     let p = crate::tree::program(&g, &f).unwrap();
+    let mut m = Mem::new(g.rom);
+    let v = check_tree(&g, (&f, &p), &mut m, 24, 1, &mut |c, m, i| c.tree(m, i));
+    assert_eq!(v.wrong, None);
+    assert!(
+        v.runs > 0 && v.skips.contains_key(OUTSIDE),
+        "{} {:?}",
+        v.runs,
+        v.skips
+    );
+}
+
+/// Nor where it is a part of an element that it goes to there: by where that
+/// is, not by where the element starts.
+#[test]
+fn a_run_far_from_its_frame_goes_to_a_part() {
+    // f(p): push {lr}; sub sp, #16; r1 = 1; [sp] = r1; [sp, #4] = r1;
+    // [sp, #8] = r1; [sp, #12] = r1; r0 = halfword [p]; r0 <<= 16;
+    // r0 >>= 13 (signed); r0 += sp; r0 = [r0, #4]; add sp, #16; pop {r1}; bx r1
+    let f = code(&[
+        0xb500, 0xb084, 0x2101, 0x9100, 0x9101, 0x9102, 0x9103, 0x8800, 0x0400, 0x1340, 0x4468,
+        0x6840, 0xb004, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let f = values(&g, k[1]);
+    let mut p = crate::tree::program(&g, &f).unwrap();
+    // As a table of pairs, from sp.
+    let pair = |n| Ty::Array(Box::new(Ty::Array(Box::new(Ty::U32), 2)), n);
+    p.objs[0] = (String::new(), -20, pair(2));
+    crate::views::each_place(&mut p.body, &mut |at| {
+        let [Step::Idx(x, 4)] = &at.steps[..] else {
+            return;
+        };
+        let (row, n) = match &x.k {
+            K::Int(k) => (crate::tree::int(k.div_ceil(2)), (k + 1) % 2),
+            K::Bin(_, x, _) => ((**x).clone(), 1),
+            k => panic!("{k:?}"),
+        };
+        at.steps = vec![Step::Idx(row, 8), Step::Idx(crate::tree::int(n), 4)];
+    });
     let mut m = Mem::new(g.rom);
     let v = check_tree(&g, (&f, &p), &mut m, 24, 1, &mut |c, m, i| c.tree(m, i));
     assert_eq!(v.wrong, None);
@@ -314,8 +373,7 @@ fn a_loop_past_a_row_is_caught() {
         p.objs[0].2 = two.unwrap_or_else(|| ty(6));
         crate::views::each_place(&mut p.body, &mut |at| {
             if rows && matches!(at.root, Root::Local(0)) {
-                at.steps
-                    .insert(0, crate::prog::Step::Idx(crate::tree::int(0), 8));
+                at.steps.insert(0, Step::Idx(crate::tree::int(0), 8));
             }
         });
         let mut m = Mem::new(g.rom);
@@ -324,6 +382,109 @@ fn a_loop_past_a_row_is_caught() {
     assert_eq!(tree(false), None);
     let d = tree(true).expect("nothing caught");
     assert!(d.contains("goes outside a local"), "{d}");
+}
+
+/// What a callee only gives back as it came is an argument of whoever calls
+/// it, too, though nobody goes by it there.
+#[test]
+fn what_is_given_back_as_it_came_is_passed() {
+    // f: push {lr}; bl g; r1 = 2; r1 <<= 24; [r1] = r1; pop {r0}; bx r0
+    let mut f = vec![H(0xb500), Bl(2)];
+    f.extend(code(&[0x2102, 0x0609, 0x6009, 0xbc01, 0x4700]));
+    // g: push {lr}; r1 = 2; r1 <<= 24; r1 = [r1]; cmp r1, #0; beq e; r0 = 5;
+    // e: pop {r1}; bx r1
+    let taken = code(&[
+        0xb500, 0x2102, 0x0609, 0x6809, 0x2900, 0xd000, 0x2005, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f, taken]);
+    let f = values(&g, k[1]);
+    let text = f.text(&|_| None);
+    assert!(text.contains(&format!("call f_{:08x}(a0)", k[2])), "{text}");
+    let l = line(&g, k[1]);
+    assert!(l.starts_with("agrees"), "{l}");
+}
+
+/// The print of the function at `k`.
+fn printed(g: &Game, k: u32) -> String {
+    crate::lift::text(g, &crate::lift::lift(g, k).unwrap()).text
+}
+
+/// What a BIOS call leaves in r0-r3 is its to give, to who reads it: what it
+/// changes as its results, and the rest as it was. Who reads a result in r0
+/// alone calls it by that.
+#[test]
+fn what_a_bios_call_leaves_is_read() {
+    // f(a, b, c, d): push {lr}; swi #`n`; r2 = r`r`; r3 = 2; r3 <<= 24;
+    // [r3] = r2; pop {r0}; bx r0
+    let reads = |n: u16, r: u16| {
+        let f = [
+            0xb500,
+            0xdf00 | n,
+            0x1c02 | r << 3,
+            0x2302,
+            0x061b,
+            0x601a,
+            0xbc01,
+            0x4700,
+        ];
+        let (g, k) = cartridge(&[main(), code(&f)]);
+        let p = printed(&g, k[1]);
+        assert!(
+            line(&g, k[1]).starts_with("agrees"),
+            "{p}{}",
+            line(&g, k[1])
+        );
+        p
+    };
+    let all = [
+        (0x0e, 0, "bios_left(0xe, &["),
+        (0x0e, 2, "bios_left(0xe, &["),
+        (0x0f, 1, "a1, a2, a3], g);"),
+        (0x0b, 1, "a1, a2], g)?;"),
+        // It is r3's own where the copy isn't made.
+        (0x0c, 3, "a1, a2, a3], g)?;"),
+        (0x0b, 2, "long_bios(0xb, &["),
+        (0x08, 0, "= bios(0x8, &["),
+        (0x19, 0, "bios_left(0x19, &["),
+    ];
+    for (n, r, calls) in all {
+        let p = reads(n, r);
+        assert!(p.contains(calls), "{n:#x}, r{r}: {p}");
+    }
+}
+
+/// So is what a function that takes it finds where the BIOS left it.
+#[test]
+fn what_a_bios_call_leaves_is_passed() {
+    // f(a, b, c): push {lr}; swi 0xb; bl g; pop {r0}; bx r0
+    // g(a, b): r2 = 2; r2 <<= 24; [r2] = r0; [r2, 4] = r1; bx lr
+    let mut f = code(&[0xb500, 0xdf0b]);
+    f.extend([Bl(2)]);
+    f.extend(code(&[0xbc01, 0x4700]));
+    let to = code(&[0x2202, 0x0612, 0x6010, 0x6051, 0x4770]);
+    let (g, k) = cartridge(&[main(), f, to]);
+    let p = printed(&g, k[1]);
+    assert!(p.contains("bios_left") && p.contains(".1"), "{p}");
+    assert!(line(&g, k[1]).starts_with("agrees"), "{p}");
+}
+
+/// The check has both sides find the same there, and tells who takes another.
+#[test]
+fn another_of_what_a_bios_call_leaves_is_caught() {
+    // f(a, b, c): push {lr}; swi 0xb; r3 = 2; r3 <<= 24; [r3] = r1;
+    // pop {r0}; bx r0
+    let f = code(&[0xb500, 0xdf0b, 0x2302, 0x061b, 0x6019, 0xbc01, 0x4700]);
+    let (g, k) = cartridge(&[main(), f]);
+    let mut f = values(&g, k[1]);
+    agrees(&g, &f);
+    let one = f
+        .ops
+        .iter_mut()
+        .find(|o| matches!(o, Op::Nth(_, 1)))
+        .unwrap();
+    let Op::Nth(c, _) = *one else { unreachable!() };
+    *one = Op::Nth(c, 0);
+    caught(&g, &f, "0x2000000");
 }
 
 /// A pointer to where there is no memory isn't taken for anything else a run
@@ -692,7 +853,7 @@ fn what_the_bios_divides_and_waits_for() {
     let (g, k) = cartridge(&[main(), wait]);
     let s = said(&g, k[1]);
     assert!(matches!(s, Said::Agrees(_)), "{s:?}");
-    let p = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    let p = printed(&g, k[1]);
     assert!(p.contains("long_bios(0x5, &[], g)?"), "{p}");
 }
 
@@ -752,7 +913,7 @@ fn what_is_called_by_hand_gives_and_keeps_other_registers() {
     assert!(matches!(said(&g, k[1]), Said::Agrees(_)));
     assert!(matches!(said(&g, k[3]), Said::Agrees(_)));
     assert_eq!((g.sigs[&k[3]].gives.len(), g.result(k[3])), (1, 3));
-    let p = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    let p = printed(&g, k[1]);
     assert!(p.contains(&format!("f_{:08x}(a0, a1", k[3] & !1)), "{p}");
     assert!(matches!(said(&g, k[2]), Said::NotConverted(_)));
 }
@@ -2444,7 +2605,7 @@ fn what_a_call_left_on_some_way_is_told() {
         panic!("a plain yes, or no");
     };
     assert!(v.not_set.is_some_and(|n| n > 0), "{v:?}");
-    let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    let t = printed(&g, k[1]);
     assert!(t.contains("uninit()"), "{t}");
 }
 
@@ -2487,7 +2648,7 @@ fn an_argument_set_on_some_ways_is_told() {
     assert_eq!((v.trusts, v.sure), (vec![what], true));
     // It is passed where someone says so.
     let (g, k) = told(&all, passes(2, "person"));
-    let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    let t = printed(&g, k[1]);
     assert!(t.contains("&[1, v"), "{t}");
 }
 
@@ -2533,7 +2694,7 @@ fn an_argument_is_what_a_table_has_take_it() {
     const SETS: I = Word(8);
     let none = || vec![H(1), H(0)];
     let cut = |(g, k): (Game, Vec<u32>)| {
-        let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+        let t = printed(&g, k[1]);
         match said(&g, k[1]) {
             Said::Agrees(_) => (false, t),
             Said::AgreesIf(v) => {
@@ -3847,4 +4008,61 @@ fn an_array_as_long_as_an_argument_says_is_converted() {
     agrees(&g, &f);
     let s = said(&g, k[1]);
     assert!(matches!(s, Said::Agrees(_) | Said::AgreesIf(_)), "{s:?}");
+}
+
+/// A jump into a table of bytes past itself: `mov pc` takes no Thumb bit, and
+/// the cases are told by it.
+#[test]
+fn a_jump_by_bytes_finds_its_cases() {
+    // r1 = 3; r0 &= r1; add r0, pc; ldrb r0, [r0, #4]; r0 <<= 1; add pc, r0;
+    // .byte (each case past there, halved); r0 = 1..4; bx lr
+    let f = code(&[
+        0x2103, 0x4008, 0x4478, 0x7900, 0x0040, 0x4487, 0x0301, 0x0705, 0x2001, 0x4770, 0x2002,
+        0x4770, 0x2003, 0x4770, 0x2004, 0x4770,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let f = values(&g, k[1]);
+    let of = |f: &Fun| {
+        f.live_blocks()
+            .any(|b| matches!(f.blocks[b].term, Term::Switch(..)))
+    };
+    assert!(of(&f), "{:?}", f.blocks);
+    let l = line(&g, k[1]);
+    assert!(l.starts_with("agrees"), "{l}");
+}
+
+/// What holds interrupts back gives what there was, to who puts that back,
+/// though nobody but its caller, by a number, says that it gives anything.
+#[test]
+fn a_status_kept_is_put_back() {
+    // f: push {r4, lr}; ldr r3, =hold; bl via; ldr r3, =put; bl via;
+    // pop {r4}; pop {r0}; bx r0; via: bx r3
+    let made = |hold: u32, put: u32| {
+        let word = |a: u32| code(&[a as u16, (a >> 16) as u16]);
+        let mut f = code(&[0xb510, 0x4b05]);
+        f.push(Bl(2));
+        f.extend(code(&[0x4b04, 0x46c0]));
+        f.push(Bl(2));
+        f.extend(code(&[0xbc10, 0xbc01, 0x4700, 0x46c0]));
+        f.extend(word(hold));
+        f.extend(word(put));
+        // mrs r0, cpsr; orr r1, r0, #0x80; msr cpsr_c, r1; bx lr
+        let hold = in_arm(&[0xe10f_0000, 0xe380_1080, 0xe121_f001, 0xe12f_ff1e], &[]);
+        // msr cpsr_c, r0; bx lr
+        let put = in_arm(&[0xe121_f000, 0xe12f_ff1e], &[]);
+        cartridge(&[main(), f, code(&[0x4718]), hold, put])
+    };
+    let (_, k) = made(0, 0);
+    let arm = |k: u32| (k & !1) + 4;
+    let (g, k) = made(arm(k[3]), arm(k[4]));
+    let l = line(&g, k[1]);
+    assert!(l.starts_with("agrees"), "{l}");
+    let p = printed(&g, k[1]);
+    assert!(!p.contains("uninit"), "{p}");
+    let f = values(&g, k[1]);
+    let puts = f.ops.iter().find_map(|o| match o {
+        Op::Call(To::Fn(to), args) if *to == arm(k[4]) => Some(args.clone()),
+        _ => None,
+    });
+    assert_eq!(puts.map_or(0, |a| a.len()), 1, "{p}");
 }

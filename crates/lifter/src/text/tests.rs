@@ -395,6 +395,16 @@ fn a_print_that_goes_on_and_on_differs() {
         matches!(&on, Said::Differs(w) if w.contains("twice the work")),
         "{on:?}"
     );
+    // Nor may it stay in a loop where the tree comes back, whatever it takes.
+    let stays = said(|_, _| {
+        loop {
+            crate::text::tick();
+        }
+    });
+    assert!(
+        matches!(&stays, Said::Differs(w) if w.contains("Steps where the tree goes on")),
+        "{stays:?}"
+    );
     let wrong = said(|a, _| {
         tire();
         Ok(vec![a[0]])
@@ -402,5 +412,67 @@ fn a_print_that_goes_on_and_on_differs() {
     assert!(
         matches!(&wrong, Said::Differs(w) if w.contains("returns")),
         "{wrong:?}"
+    );
+}
+
+/// Where the tree was stopped in a long loop, the print is stopped after more
+/// rounds of it: that it did more work says nothing.
+#[test]
+fn a_print_may_go_further_in_a_loop_that_was_cut() {
+    // push {r4, lr}; r4 = r0; bl g; movs r1, #0x40; lsls r1, #12;
+    // l: str r1, [r4]; subs r1, #1; bne l; pop {r4}; pop {r0}; bx r0; g: bx lr
+    let code = [
+        0xb510, 0x1c04, 0xf000, 0xf808, 0x2140, 0x0309, 0x6021, 0x3901, 0xd1fc, 0xbc10, 0xbc01,
+        0x4700, 0x4770,
+    ];
+    let g = game(&code, &[], "");
+    let w = whole_of(&g);
+    let (mut m, mut ram) = (crate::mem::Mem::new(g.rom), Box::new([0; RAM]));
+    let on: F<Bare> = |_, _| {
+        crate::text::hook((AT + 24) | 1, &[]);
+        // SAFETY: as in `Now::get`.
+        let m = unsafe { &mut *now().mem };
+        m.work = m.most;
+        loop {
+            crate::text::tick();
+        }
+    };
+    let said = one::<Bare>((&g, &w), AT | 1, on, 2, &mut m, &mut ram);
+    // Nor is anything seen past there.
+    assert!(matches!(said, Said::Same(n, of, _) if n == of), "{said:?}");
+}
+
+/// In a loop without end the print does nothing that the tree doesn't, however
+/// late it starts to.
+#[test]
+fn a_print_that_does_more_in_an_endless_loop_differs() {
+    // movs r1, #4; lsls r1, #24; l: adds r2, r3, #0; ldrh r3, [r1, #6]; b l
+    let g = game(&[0x2104, 0x0609, 0x1c1a, 0x88cb, 0xe7fc], &[], "");
+    let w = whole_of(&g);
+    let said = |f: F<Bare>| {
+        let (mut m, mut ram) = (crate::mem::Mem::new(g.rom), Box::new([0; RAM]));
+        one::<Bare>((&g, &w), AT | 1, f, 2, &mut m, &mut ram)
+    };
+    let right: F<Bare> = |_, _| loop {
+        crate::text::tick();
+        crate::text::load(0x0400_0006, 2);
+    };
+    let said_right = said(right);
+    assert!(matches!(said_right, Said::Same(_, 0, _)), "{said_right:?}");
+    let more: F<Bare> = |_, _| {
+        let mut n = 0;
+        loop {
+            n += 1;
+            crate::text::tick();
+            crate::text::load(0x0400_0006, 2);
+            if n > 150_000 {
+                crate::text::store(0x0400_0004, 2, 8);
+            }
+        }
+    };
+    let said_more = said(more);
+    assert!(
+        matches!(&said_more, Said::Differs(w) if w.contains("uses 0x4000004")),
+        "{said_more:?}"
     );
 }
