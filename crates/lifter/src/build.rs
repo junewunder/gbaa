@@ -924,7 +924,9 @@ pub fn build(w: &Game, key: u32, by_hand: bool, seen: &Seen) -> Result<Fun, Stri
     f.clean();
     // What another mode's r14 was is put on that one's stack and taken back,
     // and is of no use to anyone here.
-    let on = theirs(&f);
+    let moves = (f.live_blocks().flat_map(|b| &f.blocks[b].effs))
+        .filter(|&&e| matches!(f.ops[e], Op::Call(To::Cpu(Cpu::SetSp), _)));
+    let pushes: BTreeSet<u32> = moves.filter_map(|e| f.at.get(e).copied()).collect();
     for b in 0..f.blocks.len() {
         let effs = std::mem::take(&mut f.blocks[b].effs);
         let (gone, effs): (Vec<V>, Vec<V>) = effs.into_iter().partition(|&e| match f.ops[e] {
@@ -933,7 +935,7 @@ pub fn build(w: &Game, key: u32, by_hand: bool, seen: &Seen) -> Result<Fun, Stri
         });
         for e in gone {
             if let Op::Store(_, a, _) = f.ops[e]
-                && !on(&f, a)
+                && !theirs(&f, &pushes, e, a)
             {
                 return Err("stores another mode's r14 where that one's stack isn't".into());
             }
@@ -959,31 +961,12 @@ pub fn build(w: &Game, key: u32, by_hand: bool, seen: &Seen) -> Result<Fun, Stri
     Ok(f)
 }
 
-/// Which addresses are on the stack of another mode: so far from what it has in
-/// r13, or is given there.
-fn theirs(f: &Fun) -> impl Fn(&Fun, V) -> bool + use<> {
-    let sps = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
-    let of: BTreeSet<V> = sps
-        .flat_map(|&e| match &f.ops[e] {
-            Op::Call(To::Cpu(Cpu::Sp), _) => vec![e],
-            Op::Call(To::Cpu(Cpu::SetSp), args) => vec![far(f, args[0])],
-            _ => vec![],
-        })
-        .collect();
-    // Of two numbers one is near the other.
-    let near = |a: u32, b: u32| a.wrapping_sub(b).wrapping_add(NEAR) < 2 * NEAR;
-    move |f, a| {
-        let a = far(f, a);
-        of.contains(&a)
-            || of.iter().any(|&b| match (&f.ops[a], &f.ops[b]) {
-                (Op::Const(a), Op::Const(b)) => near(*a, *b),
-                _ => false,
-            })
-    }
+/// Whether store `e` to `a` is on the stack of another mode: a `push`, which
+/// moves that one's r13, or so far from what is in that.
+fn theirs(f: &Fun, pushes: &BTreeSet<u32>, e: V, a: V) -> bool {
+    f.at.get(&e).is_some_and(|at| pushes.contains(at))
+        || matches!(f.ops[far(f, a)], Op::Call(To::Cpu(Cpu::Sp), _))
 }
-
-/// How far from a stack pointer something put on its stack is, at most.
-const NEAR: u32 = 0x100;
 
 /// What `v` is a known number away from.
 fn far(f: &Fun, v: V) -> V {

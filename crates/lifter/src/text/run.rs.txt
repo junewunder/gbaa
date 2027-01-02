@@ -47,7 +47,7 @@ fn spin(g: &mut Game, at: u32) -> Result<(), Exit> {
 #[unsafe(export_name = "gbaa_call")]
 fn call(f: u32, args: &[u32], g: &mut Game) -> Result<u32, Exit> {
     text::stands(g.sp);
-    Ok(text::first(text::hook(f, args)))
+    Ok(text::first(text::hook(text::pointed(f), args)))
 }
 #[unsafe(export_name = "gbaa_bios")]
 fn bios(n: u8, args: &[u32], g: &mut Game) -> u32 {

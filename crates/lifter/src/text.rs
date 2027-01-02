@@ -26,6 +26,7 @@ use crate::inputs::{Gave, Input};
 use crate::mem::{Mem, REGIONS, device, real, stack};
 use crate::print::func_name;
 use crate::tree::Prog;
+pub use crate::value::pointed;
 use crate::value::{Cpu, W};
 use crate::view::{Whole, World};
 use crate::views::{view, whole as whole_of};
@@ -1023,6 +1024,7 @@ fn twice<H: Host>(
 fn no_run(e: &Bad) -> String {
     match e {
         Bad::Misaligned(a) => format!("the tree refers to {a:#x}, off its alignment"),
+        Bad::Past(a) => format!("the tree goes outside a local, to {a:#x}"),
         Bad::Other(e) => format!("the tree's run ends: {e}"),
         e => format!("the tree has no run: {e:?}"),
     }

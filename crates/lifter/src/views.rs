@@ -128,10 +128,11 @@ fn cut(g: &Game, f: &Fun) -> Vec<(bool, String)> {
         let what = "what it is given to put back in the CPU's status has the mode it is in";
         (false, what.to_string())
     });
-    let index = f.assumed.get(crate::tables::INDEX);
-    let index = index.map(|what| (false, what.to_string()));
+    let taken = [crate::tables::INDEX, frame::ROOM].into_iter();
+    let taken = taken.filter(|what| f.assumed.contains(what));
+    let taken = taken.map(|what| (false, what.to_string()));
     let all = some.map(one).chain(odd).chain(given);
-    all.chain(index).collect()
+    all.chain(taken).collect()
 }
 
 /// How many of its calls go through a pointer that isn't from a table whose

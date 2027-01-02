@@ -159,6 +159,91 @@ fn a_dropped_word_of_a_local_is_caught() {
     caught(&g, &cut, "the word put at stack[-8]");
 }
 
+/// An array of three pairs, which one loop steps through and another reads two
+/// neighbours of.
+/// `past`: so that it reads one more than there is, which is in the next array,
+/// where it puts what it finds.
+fn pairs(past: bool) -> (Game, u32) {
+    // push {r4, lr}; sub sp, #24; r1 = sp; r2 = 0; l: [r1] = r2;
+    // [r1, #4] = r2; r1 += 8; r2 += 1; cmp r2, #2; ble l; r2 = 0;
+    // m: r3 = r2 * 8; r1 = [sp + r3]; r0 = [sp + 8 + r3]; r0 -= r1;
+    // [0x02000000 + r3] = r0; r2 += 1; cmp r2, #1; ble m; r0 = [sp];
+    // add sp, #24; pop {r4}; pop {r1}; bx r1
+    let mut f = code(&[
+        0xb510, 0xb086, 0x4669, 0x2200, 0x600a, 0x604a, 0x3108, 0x3201, 0x2a02, 0xddf9, 0x2200,
+        0x00d3, 0x4668, 0x18c0, 0x6801, 0xac02, 0x18e4, 0x6820, 0x1a40, 0x2102, 0x0609, 0x50c8,
+        0x3201, 0x2a01, 0xddf1, 0x9800, 0xb006, 0xbc10, 0xbc02, 0x4708,
+    ]);
+    if past {
+        // sub sp, #48; .. [sp + 24 + r3] = r0; .. cmp r2, #2; ..
+        // r0 = [sp + 40]; add sp, #48
+        let other = [
+            (1, 0xb08c),
+            (19, 0xa906),
+            (20, 0x46c0),
+            (23, 0x2a02),
+            (25, 0x980a),
+            (26, 0xb00c),
+        ];
+        other.iter().for_each(|&(n, x)| f[n] = H(x));
+    }
+    let (g, k) = cartridge(&[main(), f]);
+    (g, k[1])
+}
+
+/// What a loop steps through isn't over after its first element, where the
+/// second has an address of its own; nor where the next array starts, if it
+/// goes on into that.
+#[test]
+fn a_local_goes_on_as_far_as_a_loop() {
+    for (past, is) in [(false, (-32, 24)), (true, (-56, 48))] {
+        let (g, k) = pairs(past);
+        let f = values(&g, k);
+        let objs: Vec<(i32, u32)> = f.objs.iter().map(|o| (o.off, o.size)).collect();
+        assert_eq!(objs, [is], "{}", f.text(&|_| None));
+        fine(&g, k);
+    }
+}
+
+/// Where a loop goes on from one local into the next, which lies beside it on
+/// the stack only.
+#[test]
+fn a_loop_past_a_local_is_caught() {
+    let (g, k) = pairs(false);
+    let mut f = values(&g, k);
+    let tree = |f: &Fun| {
+        let p = crate::tree::program(&g, f).unwrap();
+        let mut m = Mem::new(g.rom);
+        check_tree(&g, (f, &p), &mut m, 24, 1, &mut |c, m, i| c.tree(m, i)).wrong
+    };
+    let one = |off, size| crate::value::Obj {
+        off,
+        size,
+        guess: true,
+    };
+    f.objs = vec![one(-32, 24)];
+    assert_eq!(tree(&f), None);
+    f.objs = vec![one(-32, 8), one(-24, 16)];
+    let d = tree(&f).expect("nothing caught");
+    assert!(d.contains("goes outside a local, to stack[-24]"), "{d}");
+}
+
+/// A pointer to where there is no memory isn't taken for anything else a run
+/// has a number for.
+#[test]
+fn a_call_to_nowhere_is_a_call() {
+    // push {lr}; r0 = 5; ldr r3, =0x46323334; bl (bx r3); pop {r0}; bx r0
+    let mut f = code(&[0xb500, 0x2005, 0x4b02]);
+    f.push(Bl(2));
+    f.extend(code(&[0xbc01, 0x4700, 0, 0x3334, 0x4632]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4718])]);
+    let mut f = values(&g, k[1]);
+    agrees(&g, &f);
+    let five = f.ops.iter_mut().find(|o| **o == Op::Const(5)).unwrap();
+    *five = Op::Const(6);
+    caught(&g, &f, "argument 0");
+}
+
 /// An argument a named function takes.
 #[test]
 fn an_argument_not_passed_is_caught() {
@@ -3089,7 +3174,7 @@ fn a_handler_that_calls_in_another_mode_is_converted() {
 /// What there is no rule for is refused by its name.
 #[test]
 fn what_else_is_done_with_the_mode_is_refused() {
-    let all: [(&[u32], &str); 12] = [
+    let all: [(&[u32], &str); 13] = [
         // mov r1, #0x12; msr cpsr_c, r1; msr cpsr_c, r0
         (
             &[0xe3a0_1012, 0xe121_f001, 0xe121_f000],
@@ -3114,6 +3199,24 @@ fn what_else_is_done_with_the_mode_is_refused() {
                 0xe3a0_201f,
                 0xe121_f002,
                 0xe581_e000,
+                0xe3a0_2012,
+                0xe121_f002,
+                0xe169_f000,
+            ],
+            "another mode's r14",
+        ),
+        // mrs r0, spsr; mov r2, #0x1f; msr cpsr_c, r2; mov r1, #0x03000000;
+        // add r1, r1, #0x7f00; mov sp, r1; str lr, [r1, #-0x80];
+        // mov r2, #0x12; msr cpsr_c, r2; msr spsr_fc, r0
+        (
+            &[
+                0xe14f_0000,
+                0xe3a0_201f,
+                0xe121_f002,
+                0xe3a0_1403,
+                0xe281_1c7f,
+                0xe1a0_d001,
+                0xe501_e080,
                 0xe3a0_2012,
                 0xe121_f002,
                 0xe169_f000,
@@ -3472,15 +3575,16 @@ fn a_word_for_a_call_after_a_branch_is_passed() {
     let f = values(&g, k[1]);
     agrees(&g, &f);
     assert!(by_pointer(&f).all(|c| c.1 <= 4));
+    only_if(&g, k[1], crate::frame::ROOM);
 }
 
 /// But one stored there on its own is an argument: who calls it is asked for it
 /// as for any.
 #[test]
 fn an_argument_put_on_the_stack_for_a_pointer_is_one() {
-    // f(a, x, y): push {lr}; sp -= 4; [sp] = r2; r3 = [r0]; bl (bx r3);
-    // sp += 4; pop {r1}; bx r1
-    let mut f = code(&[0xb500, 0xb081, 0x9200, 0x6803]);
+    // f(a, x, y): push {lr}; sp -= 4; [sp] = r2; r1 = 1; r2 = 5; r3 = [r0];
+    // bl (bx r3); sp += 4; pop {r1}; bx r1
+    let mut f = code(&[0xb500, 0xb081, 0x9200, 0x2101, 0x2205, 0x6803]);
     f.push(Bl(4));
     f.extend(code(&[0xb001, 0xbc02, 0x4708]));
     // g(a): push {lr}; r1 = 1; r2 = 2; bl f; pop {r1}; bx r1
@@ -3494,7 +3598,37 @@ fn an_argument_put_on_the_stack_for_a_pointer_is_one() {
         let f = values(&g, k[1]);
         agrees(&g, &f);
         assert_eq!(by_pointer(&f).map(|c| c.1).collect::<Vec<_>>(), [5]);
+        let Said::Agrees(v) = said(&g, k[1]) else {
+            panic!("{:?}", said(&g, k[1]));
+        };
+        assert_eq!(v.blind, 1);
+        let line = Said::Agrees(v).line(&|_| String::new());
+        assert!(
+            line.contains("1 of its calls go through a pointer"),
+            "{line}"
+        );
     }
+}
+
+/// A handler that puts the status back that it came with is in its own mode
+/// again.
+#[test]
+fn a_status_put_back_is_of_the_mode_it_came_in() {
+    // mrs r0, spsr; mrs r3, cpsr; mov r2, #0x1f; msr cpsr_c, r2;
+    // msr cpsr_c, r3; msr spsr_fc, r0; bx lr
+    let arm = [
+        0xe14f_0000,
+        0xe10f_3000,
+        0xe3a0_201f,
+        0xe121_f002,
+        0xe121_f003,
+        0xe169_f000,
+        0xe12f_ff1e,
+    ];
+    let (g, k) = cartridge(&[main(), in_arm(&arm, &[])]);
+    let k = (k[1] & !1) + 4;
+    agrees(&g, &values(&g, k));
+    fine(&g, k);
 }
 
 /// The mode it came in is never a constant: who calls it from a handler is in

@@ -120,6 +120,9 @@ pub enum Bad {
     /// The print refers to what is at this address, which isn't a multiple
     /// of its alignment.
     Misaligned(u32),
+    /// The print goes from a local of its own to this address, which isn't in
+    /// that. On the stack the next one is there, in the print nothing.
+    Past(u32),
     Other(&'static str),
 }
 
@@ -745,7 +748,11 @@ impl<'a> Checker<'a> {
             let args = self
                 .callee(to)
                 .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(args));
+            mem.over = false;
             let r = crate::arm::callee(mem, to, &args, &self.handed(to), &mut t.steps);
+            if std::mem::take(&mut mem.over) {
+                return Err(Bad::Other("a real callee writes over the code"));
+            }
             if std::mem::take(&mut mem.touched) {
                 return Err(Bad::Other("a real callee goes past a local"));
             }
@@ -1069,7 +1076,7 @@ impl Values<'_> {
                             .collect::<Result<Vec<_>, _>>()?;
                         let to = match to {
                             To::Fn(k) => *k,
-                            To::Ptr(p) => self.get(*p)?,
+                            To::Ptr(p) => crate::value::pointed(self.get(*p)?),
                             To::Swi(n) => BIOS | *n as u32,
                             To::Wait(w, at) => w.id(*at),
                             To::Cpu(c) => c.id(),
@@ -1673,6 +1680,10 @@ fn meet(
     let wrong = match &ours {
         Ok(o) => c.differ(arm, o, false),
         Err(Bad::Misaligned(a)) => Some(format!("refers to {a:#x}, off its alignment")),
+        Err(Bad::Past(a)) => Some(format!(
+            "goes outside a local, to stack[{}]",
+            a.wrapping_sub(c.sp()) as i32
+        )),
         Err(e) => Some(format!("{e:?} where the code goes on")),
     };
     let takes = Trust::Takes(c.f.key & !1);

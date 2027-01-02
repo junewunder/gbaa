@@ -262,11 +262,12 @@ fn through(w: &Game, f: &Fun, to: &To, args: &[V], i: usize) -> u32 {
     n.min(FAR)
 }
 
-/// What every index added to a stack address is a multiple of, and whether
-/// to add one is all it is used for.
+/// What every index added to a stack address is a multiple of, whether to add
+/// one is all it is used for, and whether all else is to step on from it.
 struct Steps {
     by: u32,
     only: bool,
+    walks: bool,
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
@@ -315,7 +316,11 @@ fn steps(f: &Fun) -> BTreeMap<i32, Steps> {
     }
     let live = f.live();
     let mut out: BTreeMap<i32, Steps> = BTreeMap::new();
-    let none = || Steps { by: 0, only: true };
+    let none = || Steps {
+        by: 0,
+        only: true,
+        walks: true,
+    };
     for v in (0..f.ops.len()).filter(|&v| live[v]) {
         let uses = match &f.ops[v] {
             Op::Load(..) => continue,
@@ -337,10 +342,108 @@ fn steps(f: &Fun) -> BTreeMap<i32, Steps> {
             s.only = false;
             if matches!(f.ops[v], Op::Phi(_)) {
                 s.by = gcd(s.by, multiple(f, v, &mut vec![]));
+            } else {
+                s.walks = false;
             }
         }
     }
     out.retain(|_, s| s.by > 0);
+    out
+}
+
+/// How many rounds at most a loop is looked at.
+const ROUNDS: i64 = 0x1000;
+
+/// Of what each loop that counts to a number steps through, the value in its
+/// last round, or the first if that is more.
+fn lasts(f: &Fun) -> BTreeMap<V, Most> {
+    let mut out = BTreeMap::new();
+    for t in f.live_blocks() {
+        let Term::Br(c, a, b) = f.blocks[t].term else {
+            continue;
+        };
+        for (h, on) in [(a, true), (b, false)] {
+            // What each of the loop's variables starts at and is changed by.
+            let step = |&p: &V| {
+                let Op::Phi(all) = &f.ops[p] else { return None };
+                let back = f.now(all.iter().find(|x| x.0 == t)?.1);
+                let by = match f.ops[back] {
+                    Op::Bin(Bin::Add, x, n) if f.now(x) == p => f.konst(f.now(n))? as i32,
+                    _ => return None,
+                };
+                let mut from = all.iter().filter(|x| x.0 != t).map(|x| last(f, x.1, &out));
+                let first = from.next()??;
+                from.all(|x| x == Some(first))
+                    .then_some((p, back, first, by as i64))
+            };
+            let all: Vec<_> = f.blocks[h].phis.iter().filter_map(step).collect();
+            let rounds = all.iter().find_map(|&(p, back, (sp, first), by)| {
+                let of = |v: V, x: i64| match f.now(v) {
+                    v if v == p => Some(x as u32),
+                    v if v == back => Some((x + by) as u32),
+                    v => f.konst(v),
+                };
+                let goes = |x: i64| match f.ops[f.now(c)] {
+                    Op::Rel(r, a, b) => Some(crate::word::eval_rel(r, of(a, x)?, of(b, x)?) == on),
+                    _ => None,
+                };
+                let mut n = 0;
+                while sp.is_none() && n < ROUNDS {
+                    if !goes(first + n * by)? {
+                        return Some(n);
+                    }
+                    n += 1;
+                }
+                None
+            });
+            if let Some(n) = rounds {
+                let at = |(p, _, (sp, x), by): (V, V, Most, i64)| (p, (sp, x.max(x + n * by)));
+                out.extend(all.into_iter().map(at));
+            }
+        }
+    }
+    out
+}
+
+/// A number, or so far from a stack address.
+type Most = (Option<i32>, i64);
+
+/// What `v` is at most, as far as loops that count say.
+fn last(f: &Fun, v: V, lasts: &BTreeMap<V, Most>) -> Option<Most> {
+    let v = f.now(v);
+    match f.ops[v] {
+        Op::Sp(o) => Some((Some(o), 0)),
+        Op::Const(c) => Some((None, c as i32 as i64)),
+        Op::Phi(_) => lasts.get(&v).copied(),
+        Op::Bin(o, a, b) => {
+            let ((sp, x), (tp, y)) = (last(f, a, lasts)?, last(f, b, lasts)?);
+            match (o, sp, tp) {
+                (Bin::Add, _, None) | (Bin::Add, None, _) => Some((sp.or(tp), x + y)),
+                (Bin::Mul, None, None) if x >= 0 && y >= 0 => Some((None, x.checked_mul(y)?)),
+                (Bin::Shl, None, None) if x >= 0 && (0..16).contains(&y) => {
+                    Some((None, x.checked_mul(1 << y)?))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// How far loops that count load and store from each stack address: where the
+/// last of it ends.
+fn walked(f: &Fun) -> BTreeMap<i32, i32> {
+    let lasts = lasts(f);
+    let mut out = BTreeMap::new();
+    for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
+        if let Op::Load(w, a) | Op::Store(w, a, _) = f.ops[e]
+            && let Some((Some(o), n)) = last(f, a, &lasts)
+            && (1..FAR as i64).contains(&n)
+        {
+            let end = out.entry(o).or_insert(o);
+            *end = (*end).max(o + n as i32 + w.bytes() as i32);
+        }
+    }
     out
 }
 
@@ -371,7 +474,8 @@ fn astray(
     }
     // One before the first, and the second.
     for &o in starts {
-        let Some(s) = of(o).filter(|s| s.only) else {
+        // One that a loop steps through from there has an element there.
+        let Some(s) = of(o).filter(|s| s.walks) else {
             continue;
         };
         if let Some(r) = out.get(&o) {
@@ -384,7 +488,7 @@ fn astray(
         let Some(&n) = starts.iter().find(|n| **n - o == s.by as i32) else {
             continue;
         };
-        if used(o, o + s.by.min(4) as i32, W::B) {
+        if !s.only || used(o, o + s.by.min(4) as i32, W::B) {
             if of(n).is_some_and(|t| t.by == s.by && t.only) {
                 out.insert(n, o);
             }
@@ -493,7 +597,31 @@ fn objects(
     let mut starts: Vec<i32> = esc.keys().copied().filter(|&o| o < 0).collect();
     let used = |o: i32, end: i32, w: W| acc.iter().any(|a| (o..end).contains(&a.0) && a.1 >= w);
     let inside = astray(f, &starts, &used, &|o| sizes.contains_key(&o));
-    starts.retain(|o| !inside.contains_key(o));
+    // What a loop goes through is one thing, be it that the code goes on from
+    // one array into the next: there it finds what that one has.
+    let walked = walked(f);
+    let (mut ends, mut before) = (None::<(i32, i32)>, i32::MIN);
+    starts.retain(|o| {
+        let end = walked.get(o).copied().unwrap_or(*o);
+        match (inside.get(o), &mut ends) {
+            (Some(n), _) if n > o => {
+                before = before.max(end);
+                return false;
+            }
+            (Some(_), Some(e)) => e.1 = e.1.max(end),
+            (None, Some(e)) if *o < e.1 && ![o, &e.0].iter().any(|o| sizes.contains_key(o)) => {
+                e.1 = e.1.max(end);
+            }
+            (None, _) => {
+                ends = Some((*o, end.max(std::mem::replace(&mut before, i32::MIN))));
+            }
+            (Some(_), None) => {}
+        }
+        let (s, e) = ends.unwrap_or((*o, *o));
+        let n = far.entry(s).or_default();
+        *n = (*n).max((e - s) as u32);
+        s == *o && !inside.contains_key(o)
+    });
     // What it saves is nobody's to have the address of: that is past the end
     // of what lies below, where a copy ends, or an index goes back from.
     let below = starts.iter().any(|&o| o < saved);
@@ -733,6 +861,8 @@ fn objects(
         })
     };
     let mut passed: Vec<i32> = vec![];
+    // Whether there is such a word where the next argument would be.
+    let mut made = false;
     if by_ptr && let Some(low) = acc.iter().map(|a| a.0).min() {
         let mut o = low;
         while o < saved
@@ -744,6 +874,7 @@ fn objects(
             passed.push(o);
             o += 4;
         }
+        made = acc.iter().any(|a| a.0 == o && a.2) && o < saved && !in_obj(o) && room(o);
     }
     // A word written that nothing here reads: part of the object below it,
     // which whoever has that one's address reads (`frame.size = n`, where
@@ -853,7 +984,7 @@ fn objects(
             indexed(f, o, n);
         }
     }
-    trailing(w, f);
+    trailing(w, f, made);
     rules.run(f);
     // Leaving: to the caller, with its registers as they came.
     let mut off = None;
@@ -1041,6 +1172,11 @@ pub fn unset(f: &Fun) -> Vec<bool> {
     }
 }
 
+/// What is taken to be so of a `push {r3, lr}` in a function that calls through
+/// a pointer: an argument would look the same.
+pub const ROOM: &str =
+    "what is pushed along with the registers it gives back is no argument of a call by pointer";
+
 /// Drop a call's last arguments where nothing set them: the callee has a
 /// form that takes fewer (C's `GetMonData2` and `GetMonData3` at one
 /// address), or takes them from a pointer's type nobody knows. Not one that
@@ -1052,7 +1188,7 @@ pub fn unset(f: &Fun) -> Vec<bool> {
 /// that, unless the pointer is from a table in the cartridge: there it is
 /// passed if something in the table takes it. Else, unless someone says how
 /// many that call passes, what is dropped is noted in [`Fun::cut`].
-fn trailing(w: &Game, f: &mut Fun) {
+fn trailing(w: &Game, f: &mut Fun, made: bool) {
     let undef: Vec<bool> = f.ops.iter().map(|o| matches!(o, Op::Undef(_))).collect();
     let came = |o: &Op| match o {
         Op::Undef(Why::Came(at)) => Some(*at),
@@ -1067,6 +1203,16 @@ fn trailing(w: &Game, f: &mut Fun) {
         _ => None,
     };
     let tables: Vec<Option<Table>> = f.ops.iter().map(through).collect();
+    let more = |v: V| match &tables[v] {
+        Some(t) => t.takes.max(t.near) > 4,
+        None => matches!(f.ops[v], Op::Call(To::Ptr(_), _)),
+    };
+    if made
+        && f.live_blocks()
+            .any(|b| f.blocks[b].effs.iter().any(|&e| more(e)))
+    {
+        f.assumed.insert(ROOM);
+    }
     for v in 0..f.ops.len() {
         let Op::Call(to, args) = &mut f.ops[v] else {
             continue;
@@ -1087,9 +1233,15 @@ fn trailing(w: &Game, f: &mut Fun) {
                     None => false,
                 }
         };
-        let keep = args.iter().copied().enumerate().rposition(asked);
+        let stored = |(i, v): (usize, V)| matches!(to, To::Ptr(_)) && i >= 4 && came[v].is_some();
+        let keep = (args.iter().copied().enumerate()).rposition(|a| asked(a) || stored(a));
         args.truncate(set(args, &undef).max(keep.map_or(0, |n| n + 1)));
         let To::Ptr(p) = to else { continue };
+        // What was put on the stack for it as it came is one: whoever calls
+        // this function is to say what it is.
+        if args.iter().skip(4).any(|&a| came[a].is_some()) {
+            continue;
+        }
         // Nor does anyone pass where it comes back to.
         let set = |args: &[V], gone: &[bool]| {
             let last = args.iter().rposition(|&a| !gone[a] && !back[a]);

@@ -127,6 +127,16 @@ impl Wait {
     }
 }
 
+/// What a run knows one by that is called through pointer `to`: where there is
+/// no memory that is no [`Wait::id`] or any other such number, though made-up
+/// pointers can look like one.
+pub fn pointed(to: u32) -> u32 {
+    match to >> 28 {
+        0 => to,
+        _ => to | 0xf000_0000,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
     Const(u32),

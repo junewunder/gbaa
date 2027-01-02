@@ -2165,6 +2165,31 @@ fn a_jump_to_a_copy_goes_on_there() {
     assert!(v.unreached.is_empty(), "{v:?} {t}");
 }
 
+/// Who is called from there can't write over it.
+#[test]
+fn a_callee_that_writes_over_a_copy_is_told() {
+    let skips = |to: u32| {
+        let code = [
+            0xb510, 0xb082, // push {r4, lr}; sub sp, #8
+            0x9000, 0x4c0a, // str r0, [sp]; ldr r4, =the copy's source
+            0x1c20, 0x490a, // adds r0, r4, #0; ldr r1, =where it goes
+            0x4a0a, 0xdf0b, // ldr r2, =8 halves; swi 0x0b (CpuSet)
+            0x4b0a, 0x490b, // ldr r3, =there, in Thumb; ldr r1, =`to`
+            0x4718, 0x46c0, 0x46c0, 0x46c0, // bx r3; nops
+            // What is copied: ldr r0, [sp]; bl 1f; add sp, #8; pop {r4, pc};
+            // 1: strh r0, [r1]; bx lr; nop
+            0x9800, 0xf000, 0xf802, 0xb002, 0xbd10, 0x8008, 0x4770, 0x46c0, 0x0000, 0x0000,
+        ];
+        let g = game(&code, &[AT + 28, 0x0300_1000, 8, 0x0300_1001, to], "");
+        match all(&g, &[AT | 1], Level::Tree, 40).remove(0).1 {
+            Said::Agrees(v) | Said::AgreesIf(v) => v.skips,
+            s => panic!("{s:?}"),
+        }
+    };
+    let told = |to| skips(to).keys().any(|w| w.contains("writes over the code"));
+    assert!(!told(0x0300_2000) && told(0x0300_1000));
+}
+
 /// What code in work RAM calls there is a function of its own.
 #[test]
 fn what_a_copy_calls_is_a_function() {
