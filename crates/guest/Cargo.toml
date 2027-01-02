@@ -4,5 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+# What nobody sets in a function's locals is JUNK, for `gbaa-play
+# compare-lift`, which compares RAM: so a byte nobody set is told from a store
+# that was lost.
+fill = []
+
 [dependencies]
 guest-macros = { path = "../guest-macros" }

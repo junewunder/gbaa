@@ -315,6 +315,13 @@ impl<'a> Frame<'a> {
     #[inline]
     pub fn new(g: &'a mut Game, bytes: u32) -> Self {
         g.sp = g.sp.wrapping_sub(bytes);
+        #[cfg(feature = "fill")]
+        for a in 0..bytes {
+            let at = g.sp.wrapping_add(a);
+            if let Some(o) = in_ram::<u8>(at) {
+                g.ram_mut().0[o] = JUNK[a as usize % 4];
+            }
+        }
         Frame(g, bytes)
     }
 }

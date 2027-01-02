@@ -64,6 +64,7 @@ pub fn program(g: &Game, mut c: Crate, crates: &Path, name: &str) -> Crate {
     let head = format!(
         "[package]\nname = {name:?}\nversion = \"0.0.0\"\nedition = \"2024\"\n\
          publish = false\n\n[workspace]\nexclude = [\"game\"]\n\n\
+         # Junk in the locals that nobody sets, for `gbaa-play compare-lift`.\n[features]\nfill = [\"game/fill\"]\n\n\
          [dependencies]\n\
          game = {{ path = \"game\", package = \"{name}-game\" }}\n"
     );
