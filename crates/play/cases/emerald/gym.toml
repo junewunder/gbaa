@@ -1,0 +1,131 @@
+# Beat Brawly in Dewford's gym: the defeat text, the lights, the Knuckle
+# Badge, TM08, the Match Call, and a word with him after.
+# Load the field map just below Brawly, in the dark, as with no gym trainer
+# beaten. The script, the battle and what follows it are the game's own, but
+# for what `faint` also edits: the first move is Water Gun, and each of the
+# three opponents has 1 HP.
+# flags[] holds one bit a flag: [20] & 0x40 TM08 received, [58] & 0x10
+# Brawly's Match Call, [158] & 2 Dewford's gym beaten, [182] & 8 gym trainer
+# Takao beaten, [193] & 4 Brawly beaten, [269] & 1 the badge.
+start = "rustboro"
+
+[[step]]
+keys = "wait:200"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 3, "gSaveBlock1Ptr->location.mapNum" = 3, "gSaveBlock1Ptr->pos.x" = 4, "gSaveBlock1Ptr->pos.y" = 6, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 3", "gSaveBlock1Ptr->flashLevel == 7"]
+
+# None of it is the player's yet: the save has one badge and one TM.
+[[step]]
+keys = "up:40 wait:20"
+expect = ["gSaveBlock1Ptr->pos.x == 4", "gSaveBlock1Ptr->pos.y == 4", "sLockFieldControls == 0", "gSaveBlock1Ptr->flags[20] == 0", "gSaveBlock1Ptr->flags[58] == 0", "gSaveBlock1Ptr->flags[158] == 1", "gSaveBlock1Ptr->flags[182] == 0", "gSaveBlock1Ptr->flags[193] == 2", "gSaveBlock1Ptr->flags[269] == 0x80", "gSaveBlock1Ptr->bagPocket_TMHM[1].itemId == 0"]
+
+[[step]]
+keys = "a wait:150"
+expect = ["sLockFieldControls == 1", "gTrainerBattleOpponent_A == 266"]
+
+[[step]]
+keys = "b*150"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+expect = ["gBattleTypeFlags & 8"]
+
+[[step]]
+keys = "wait:80"
+
+# Machop.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[0].moves[0]" = 55, "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 66"]
+
+[[step]]
+keys = "b*150"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+
+[[step]]
+keys = "wait:80"
+
+# Meditite.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 356"]
+
+[[step]]
+keys = "b*150"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+
+[[step]]
+keys = "wait:80"
+
+# Makuhita.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 335"]
+
+[[step]]
+keys = "b*150"
+until = "gBattleOutcome == 1"
+
+[[step]]
+keys = "wait:300"
+
+# Brawly slides in to speak.
+[[step]]
+keys = "b wait:200"
+expect = ["gMain.callback2 == BattleMainCB2"]
+
+# The win took Mudkip to level 16: B also stops its evolution.
+[[step]]
+keys = "b*200"
+until = "gMain.callback2 == CB2_EvolutionSceneUpdate"
+
+[[step]]
+keys = "b*200"
+until = "gMain.callback2 == CB2_Overworld"
+expect = ["gPlayerParty[0].level == 16"]
+
+# The gym lights up, then the badge and its fanfare.
+[[step]]
+keys = "wait:200"
+expect = ["gSaveBlock1Ptr->flags[193] & 4", "gSaveBlock1Ptr->location.mapNum == 3"]
+
+[[step]]
+keys = "wait:280"
+expect = ["gSaveBlock1Ptr->flashLevel == 0", "sLockFieldControls == 1"]
+
+[[step]]
+keys = "b*200"
+until = "gSaveBlock1Ptr->flags[269] & 1"
+expect = ["gSaveBlock1Ptr->flags[158] & 2", "gSaveBlock1Ptr->bagPocket_TMHM[1].itemId == 296", "gSaveBlock1Ptr->flags[182] & 8"]
+
+[[step]]
+keys = "wait:200"
+
+[[step]]
+keys = "b*200"
+until = "gSaveBlock1Ptr->flags[20] & 0x40"
+
+[[step]]
+keys = "wait:120"
+
+[[step]]
+keys = "b*200"
+until = "sLockFieldControls == 0"
+expect = ["gSaveBlock1Ptr->flags[58] & 0x10"]
+
+# Spoken to again, he has other words and no battle.
+[[step]]
+keys = "wait:60 a wait:150"
+expect = ["gMain.callback2 == CB2_Overworld", "sLockFieldControls == 1"]
+
+[[step]]
+keys = "b*30"
+until = "sLockFieldControls == 0"
+
+[[step]]
+keys = "down:40 wait:20"
+expect = ["gMain.callback2 == CB2_Overworld", "sLockFieldControls == 0", "gSaveBlock1Ptr->pos.x == 4", "gSaveBlock1Ptr->pos.y == 6"]
