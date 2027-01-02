@@ -48,7 +48,7 @@ fn gbaa_long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, guest::Exit>
         0x05 => intr_wait(g, sp, true, 1).map(|x| r[0] = x),
         0x0B => cpu_set(g, sp, &mut r),
         0x0C => cpu_fast_set(g, sp, &mut r),
-        0x11 | 0x12 => lz77(g, sp, &mut r, n == 0x12, 0, true),
+        0x11 | 0x12 => lz77(g, sp, &mut r, n == 0x12),
         _ => panic!("BIOS call {n:#x}"),
     };
     end.map_err(|_| guest::Exit)?;
@@ -218,22 +218,16 @@ fn unpack_put(g: &mut Machine, d: &mut u32, half: &mut u32, b: u32, vram: bool) 
 
 /// `LZ77UnCompWram` (`vram` false) or `Vram` (r0 source, r1
 /// destination), as the play build's: a back-reference reads the output
-/// as it stands; r0 and r1 end past the data, r3 0; and its time, which
-/// the prefetch buffer makes depend on where the `swi` is (`at`, Thumb if
-/// `thumb`).
-pub fn lz77(
-    g: &mut Machine,
-    sp: u32,
-    r: &mut [u32; 4],
-    vram: bool,
-    at: u32,
-    thumb: bool,
-) -> Result<(), Exit> {
+/// as it stands; r0 and r1 end past the data, r3 0; and its time. That
+/// depends on where the `swi` is if the prefetch buffer is on, by its part of
+/// the memory alone: the library's calls are in the cartridge.
+pub fn lz77(g: &mut Machine, sp: u32, r: &mut [u32; 4], vram: bool) -> Result<(), Exit> {
     if r[0] & 0x0E00_0000 == 0 {
         return Ok(());
     }
     let w = g.hw.waitcnt;
-    let cycles = hw::bios::lz77_cycles(w, at, thumb, r[0], r[1], vram, |a| ld8(g, a) as u8);
+    let cycles =
+        hw::bios::lz77_cycles(w, crate::START, true, r[0], r[1], vram, |a| ld8(g, a) as u8);
     let mut remaining = ld32(g, r[0] & !3) >> 8;
     let (mut s, mut d, mut half) = (r[0].wrapping_add(4), r[1], 0);
     'blocks: while remaining > 0 {
@@ -442,4 +436,32 @@ pub fn sound_bias(g: &mut Machine, level: u32) {
         SOUNDBIAS,
         old & !0x3FF | if level == 0 { 0 } else { 0x200 },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::machine;
+
+    /// With the prefetch buffer on, a call from the cartridge takes another
+    /// time than one from the BIOS would.
+    #[test]
+    fn unpacking_takes_the_time_of_a_call_from_the_cartridge() {
+        const SRC: u32 = 0x0200_0000;
+        const DST: u32 = 0x0200_1000;
+        const PREFETCH: u16 = 0x4017;
+        let mut m = machine();
+        m.hw.waitcnt = PREFETCH;
+        // 16 bytes as they are: a header, and zeros before each eight.
+        st32(&mut m, SRC, 16 << 8 | 0x10);
+        let bytes: Vec<u8> = m.ram[..64].to_vec();
+        let takes = |at| {
+            let byte = |a: u32| bytes[(a - SRC) as usize];
+            hw::bios::lz77_cycles(PREFETCH, at, true, SRC, DST, false, byte)
+        };
+        assert_ne!(takes(0x080c_0000), takes(0));
+        let from = m.hw.now();
+        lz77(&mut m, crate::STACK, &mut [SRC, DST, 0, 0], false).unwrap();
+        assert_eq!(m.hw.now() - from, u64::from(takes(0x080c_0000)));
+    }
 }
