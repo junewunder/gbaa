@@ -270,12 +270,15 @@ knows of the game (the table of rooms, what a door sets, the keys) is in
 `crates/play/sweeps/GAME.toml`. Emerald's maps and where there is room to walk
 on each come from the ROM, through the names map: the player stands for two
 seconds near the map's first door, then walks up to three squares each open
-way and back, with no wild Pokémon and no calls from trainers. All 518 maps
-take about 17 minutes with 7 at once. Two are skipped: the Union Room, which
-needs a link, and the Battle Pike's ordinary room, which doesn't finish loading
-from this save. In about 66 a script of the map's own has the player behind a message
-box, so there is no walk: the secret bases, upstairs in the Pokémon Centers,
-some battle rooms. A failure worth keeping becomes a case. The cases `weather`, `tilesets-outdoors` and
+way and back, with no wild Pokémon and no calls from trainers. Where a script
+of the map's own has the controls after the two seconds (a greeting, a
+question, a trainer), the map is loaded once more without the scripts that
+run from frame to frame, and the player walks then. Each line says how many of
+the open ways moved the player on the cartridge (a person or a current can be
+in the way), and the end lists the maps where none did: seven unused ones with
+no square to walk on. All 518 maps take about 11 minutes with 7 at once. Two are
+skipped: the Union Room, which needs a link, and the Battle Pike's ordinary
+room, which doesn't finish loading from this save. A failure worth keeping becomes a case. The cases `weather`, `tilesets-outdoors` and
 `tilesets-indoors` are Emerald's ordinary share: a map for each kind of weather
 and of tileset animation.
 

@@ -273,6 +273,9 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut counts = BTreeMap::<&str, usize>::new();
     // The rooms that failed, by what differed or stopped.
     let mut causes = BTreeMap::<String, Vec<String>>::new();
+    // How many steps should move on the ROM, for the sweeps that say so.
+    let tries: BTreeMap<&str, usize> = routes.iter().map(|r| (r.name(), r.moves())).collect();
+    let (mut moved, mut stayed) = (0, Vec::new());
     compare::play_all(&entry, "sweep", &routes, how, |name, outcome| {
         let (word, said, cause) = match outcome.end {
             End::Same => ("same", String::new(), None),
@@ -286,6 +289,24 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
             }
             End::Skipped(why) => ("skipped", why, None),
         };
+        let tried = tries[name];
+        let walk = match outcome.still.len() {
+            _ if tried == 0 || word == "skipped" => String::new(),
+            0 => format!("moved {tried} of {tried} ways"),
+            n => {
+                let still = outcome.still.join(", ");
+                format!("moved {} of {tried} ways, not by {still}", tried - n)
+            }
+        };
+        if word != "skipped" {
+            if tried > outcome.still.len() {
+                moved += 1;
+            } else if tries.values().any(|n| *n > 0) {
+                stayed.push(name.to_string());
+            }
+        }
+        let parts = [said, walk].into_iter().filter(|s| !s.is_empty());
+        let said = parts.collect::<Vec<_>>().join("; ");
         *counts.entry(word).or_default() += 1;
         if let Some(cause) = cause {
             causes.entry(cause).or_default().push(name.into());
@@ -297,6 +318,13 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     causes.sort_by_key(|(_, rooms)| std::cmp::Reverse(rooms.len()));
     for (cause, rooms) in causes {
         println!("{} {cause}: {}", rooms.len(), rooms.join(" "));
+    }
+    if moved > 0 || !stayed.is_empty() {
+        println!(
+            "moved in {moved} rooms, in {} not: {}",
+            stayed.len(),
+            stayed.join(" ")
+        );
     }
     let count = |word| counts.get(word).copied().unwrap_or(0);
     let line = format!(

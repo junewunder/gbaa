@@ -15,6 +15,8 @@ const MAX: usize = 300;
 /// The squares to walk each way, at most, and the frames one takes.
 const STEPS: i32 = 3;
 const STEP_FRAMES: i32 = 16;
+/// How many people the game keeps track of at once.
+const PEOPLE: u32 = 16;
 const WAYS: [(&str, &str, i32, i32); 4] = [
     ("down", "up", 0, 1),
     ("up", "down", 0, -1),
@@ -35,7 +37,12 @@ pub(super) struct Maps {
     /// time to stand there before walking.
     fade: String,
     stand: String,
-    /// What to set before each walk.
+    /// All hold while the player has the controls. If not after the stand,
+    /// a script of the map's own has them, and the map is loaded again.
+    free: Vec<String>,
+    /// What to set then, so that no script takes them before the walk.
+    quiet: BTreeMap<String, Value>,
+    /// What to set before each walk, and before the way back.
     walk: BTreeMap<String, Value>,
 }
 
@@ -194,14 +201,20 @@ impl Reader<'_> {
     }
 }
 
-/// What to press to walk each open way and back. A turn takes less than a
-/// step, so a step that a turn came before ends in the wait.
-fn walk(open: [i32; 4]) -> Vec<String> {
+/// What to press to walk each open way, the coordinate that changes, and what
+/// to press to walk back. A turn takes less than a step, so a step that a turn
+/// came before ends in the wait.
+fn walk(open: [i32; 4]) -> Vec<(String, &'static str, String)> {
     let there = WAYS.iter().zip(open).filter(|(_, n)| *n > 0);
     there
-        .map(|((way, back, _, _), n)| {
+        .map(|((way, back, dx, _), n)| {
             let held = n * STEP_FRAMES;
-            format!("{way}:{held} wait:{STEP_FRAMES} {back}:{held} wait:{STEP_FRAMES}")
+            let keys = |way| format!("{way}:{held} wait:{STEP_FRAMES}");
+            let axis = match dx {
+                0 => "gSaveBlock1Ptr->pos.y",
+                _ => "gSaveBlock1Ptr->pos.x",
+            };
+            (keys(way), axis, keys(back))
         })
         .collect()
 }
@@ -240,21 +253,24 @@ impl Maps {
         ] {
             set.insert(field.into(), Value::Number(value));
         }
+        let here = vec![
+            format!("{group_at} == {group}"),
+            format!("{number_at} == {number}"),
+            self.loaded.clone(),
+        ];
+        let load = |unless| Action {
+            keys: "wait:1".into(),
+            until: Some(self.loaded.clone()),
+            max: Some(MAX),
+            set: set.clone(),
+            unless,
+            ..Action::default()
+        };
         let mut step = vec![
-            Action {
-                keys: "wait:1".into(),
-                until: Some(self.loaded.clone()),
-                max: Some(MAX),
-                set,
-                ..Action::default()
-            },
+            load(Vec::new()),
             Action {
                 keys: self.fade.clone(),
-                expect: vec![
-                    format!("{group_at} == {group}"),
-                    format!("{number_at} == {number}"),
-                    self.loaded.clone(),
-                ],
+                expect: here.clone(),
                 ..Action::default()
             },
         ];
@@ -262,11 +278,35 @@ impl Maps {
             keys: self.stand.clone(),
             ..Action::default()
         });
-        step.extend(walk(entry.open).into_iter().map(|keys| Action {
-            keys,
-            set: self.walk.clone(),
-            ..Action::default()
-        }));
+        // A trainer who sees the player would take the controls too.
+        let alone = |set: &BTreeMap<String, Value>| {
+            let sees = (0..PEOPLE).map(|i| format!("gObjectEvents[{i}].trainerType"));
+            let mut set = set.clone();
+            set.extend(sees.map(|sees| (sees, Value::Number(0))));
+            set
+        };
+        let ways = walk(entry.open);
+        if !ways.is_empty() {
+            step.push(load([here, self.free.clone()].concat()));
+            step.push(Action {
+                keys: self.fade.clone(),
+                set: alone(&self.quiet),
+                ..Action::default()
+            });
+        }
+        for (there, axis, back) in ways {
+            step.push(Action {
+                keys: there,
+                set: alone(&self.walk),
+                moves: Some(axis.into()),
+                ..Action::default()
+            });
+            step.push(Action {
+                keys: back,
+                set: alone(&self.walk),
+                ..Action::default()
+            });
+        }
         Route::new(name.into(), self.start.clone(), step)
     }
 }
@@ -274,6 +314,7 @@ impl Maps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     /// `#` blocks, a digit is a square of that height.
     fn grid(rows: &[&str], taken: &[(i32, i32)]) -> Grid {
@@ -338,14 +379,47 @@ rom_sha1 = "00"
         assert_eq!(reader.groups().unwrap(), [2, 1]);
     }
 
+    /// What holds the player is cleared before the first walk, and each walk
+    /// has to move the player. A map with no open way has neither.
+    #[test]
+    fn a_held_player_is_freed_before_the_walks() {
+        let text = fs::read_to_string("sweeps/emerald.toml").unwrap();
+        let mut file: BTreeMap<String, Maps> = toml::from_str(&text).unwrap();
+        let maps = file.remove("maps").unwrap();
+        let entry = |open| Entry { at: (4, 5), open };
+        let route = maps.route("a", [1, 2], &entry([0, 1, 3, 0]));
+        assert_eq!(route.moves(), 2);
+        let steps = route.steps();
+        let first = steps.iter().position(|a| a.moves.is_some()).unwrap();
+        let [again, quiet] = &steps[first - 2..first] else {
+            unreachable!()
+        };
+        assert!(
+            again
+                .unless
+                .contains(&"sLockFieldControls == 0".to_string())
+        );
+        assert!(again.set.contains_key("gSaveBlock1Ptr->location.mapNum"));
+        assert!(quiet.set.contains_key("gMapHeader.mapScripts"));
+        assert!(quiet.set.contains_key("gObjectEvents[15].trainerType"));
+        let shut = maps.route("b", [1, 2], &entry([0; 4]));
+        assert!(shut.steps().iter().all(|a| a.unless.is_empty()));
+        assert_eq!(shut.moves(), 0);
+    }
+
     #[test]
     fn a_walk_goes_each_open_way_and_back() {
         assert_eq!(
             walk([0, 1, 3, 0]),
             [
-                "up:16 wait:16 down:16 wait:16",
-                "left:48 wait:16 right:48 wait:16"
+                ("up:16 wait:16", "gSaveBlock1Ptr->pos.y", "down:16 wait:16"),
+                (
+                    "left:48 wait:16",
+                    "gSaveBlock1Ptr->pos.x",
+                    "right:48 wait:16"
+                ),
             ]
+            .map(|(there, axis, back)| (there.to_string(), axis, back.to_string()))
         );
     }
 }

@@ -10,6 +10,11 @@ set = { "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" 
 loaded = "gMain.callback2 == CB2_Overworld"
 fade = "wait:60"
 stand = "wait:120"
+# A script that runs as the player comes in may ask something and wait. It is
+# compared while the player stands; then the map is loaded again, without the
+# scripts that run from frame to frame.
+free = ["sLockFieldControls == 0"]
+quiet = { "gMapHeader.mapScripts" = 0 }
 # A trainer, and Scott for his part of the story, call after ten steps outdoors,
 # and would end the walk. vars[243] is VAR_SCOTT_FORTREE_CALL_STEP_COUNTER.
 walk = { "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
