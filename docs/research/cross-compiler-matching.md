@@ -234,11 +234,10 @@ other tokens already score within the margin, rather than in the cosine.
 
 Unit "Trial Opus as judge for unmatched library functions"
 (mod/opus-library-judge): for the library functions `xmatch name --library`
-leaves unnamed, show a model the function's print (the readable one then,
-the play build's since the readable printer was deleted) and the three
+leaves unnamed, show a model the function's readable print and the three
 nearest reference library functions, named, and ask which one it is, or none.
-Each of the six ROMs with
-symbols was named in turn from the other five's libraries.
+Each of the six ROMs with symbols was named in turn from the other five's
+libraries.
 
 **Which unnamed functions look like library code.** The nearest
 reference function's own-token similarity doesn't tell: at every bar from
