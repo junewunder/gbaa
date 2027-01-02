@@ -33,3 +33,150 @@ until = "0x020055e0:u16 == 56"
 [[prefix.third-room]]
 keys = "wait:150"
 expect = ["0x02005588:u16 > 0", "0x02007d48:u8 == 2"]
+
+# Boss routes redirect the first door during the fade. The three bytes
+# select world, stage and room (zero based). Check the room pointer the
+# game loads at 0x030055ec, since 0x020055e0 alone repeats across arenas.
+# 0x02006020 counts points. The boss meter at 0x02006a02 can freeze above
+# zero when the HUD switches back to points, so check the award on a win.
+# 0x0300217d equips Kirby for attacks, even without changing the HUD panel.
+# For Mike, 0x0300217e gives the three uses. Refill it between volleys.
+
+[[prefix.enter-door]]
+keys = "up:20"
+
+[[prefix.mid-boss]]
+set = { "0x0300217d:u8" = 7 }
+keys = "wait:45"
+
+[[prefix.mid-boss]]
+set = { "0x0300217e:u8" = 3 }
+keys = "wait:20"
+
+[[prefix.mid-boss]]
+keys = "b:6 wait:90 b:6 wait:110"
+expect = ["0x02006020:u32 == 0", "0x0300217e:u8 == 1"]
+
+[[prefix.mid-13]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 1, "0x03002468:u8" = 13 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x08397680", "0x02006020:u32 == 0"]
+
+[[prefix.mid-14]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 1, "0x03002468:u8" = 14 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x08397804", "0x02006020:u32 == 0"]
+
+[[prefix.mid-15]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 1, "0x03002468:u8" = 15 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x08397970", "0x02006020:u32 == 0"]
+
+[[prefix.mid-16]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 1, "0x03002468:u8" = 16 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x08397b54", "0x02006020:u32 == 0"]
+
+[[prefix.mid-17]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 1, "0x03002468:u8" = 17 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x08397cfc", "0x02006020:u32 == 0"]
+
+[[prefix.mid-18]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 1, "0x03002468:u8" = 18 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x08397ed0", "0x02006020:u32 == 0"]
+
+[[prefix.mid-19]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 1, "0x03002468:u8" = 19 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x0839804c", "0x02006020:u32 == 0"]
+
+[[prefix.mid-20]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 1, "0x03002468:u8" = 20 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x08398220", "0x02006020:u32 == 0"]
+
+[[prefix.mid-21]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 1, "0x03002468:u8" = 21 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x083983d8", "0x02006020:u32 == 0"]
+
+[[prefix.mid-22]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 1, "0x03002468:u8" = 22 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x083985d0", "0x02006020:u32 == 0"]
+
+[[prefix.mid-23]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 1, "0x03002468:u8" = 23 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x0839875c", "0x02006020:u32 == 0"]
+
+[[prefix.mike]]
+set = { "0x0300217d:u8" = 7 }
+keys = "wait:105"
+
+[[prefix.mike]]
+set = { "0x0300217e:u8" = 3 }
+keys = "wait:88 b:6 wait:120 b:6 wait:120"
+
+[[prefix.level-1]]
+set = { "0x0300238c:u8" = 0, "0x030023ec:u8" = 4, "0x03002468:u8" = 0 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x08362ad0", "0x02006020:u32 == 0"]
+
+[[prefix.level-2]]
+set = { "0x0300238c:u8" = 1, "0x030023ec:u8" = 5, "0x03002468:u8" = 0 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x0836a89c", "0x02006020:u32 == 0"]
+
+[[prefix.level-3]]
+set = { "0x0300238c:u8" = 2, "0x030023ec:u8" = 6, "0x03002468:u8" = 0 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x083723b0", "0x02006020:u32 == 0"]
+
+[[prefix.level-4]]
+set = { "0x0300238c:u8" = 3, "0x030023ec:u8" = 6, "0x03002468:u8" = 0 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x0837d968", "0x02006020:u32 == 0"]
+
+[[prefix.level-5]]
+set = { "0x0300238c:u8" = 4, "0x030023ec:u8" = 6, "0x03002468:u8" = 0 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x0838928c", "0x02006020:u32 == 0"]
+
+[[prefix.level-6]]
+set = { "0x0300238c:u8" = 5, "0x030023ec:u8" = 6, "0x03002468:u8" = 0 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x08393ef4", "0x02006020:u32 == 0"]
+
+[[prefix.level-7]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 6, "0x03002468:u8" = 0 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x0839ee14", "0x02006020:u32 == 0"]
+
+[[prefix.orb]]
+set = { "0x0300238c:u8" = 7, "0x030023ec:u8" = 0, "0x03002468:u8" = 0 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x0839f3d8", "0x02006020:u32 == 0"]
+
+[[prefix.orb]]
+keys = "wait:105"
+expect = ["0x0300217d:u8 == 25"]
+
+# Fire every five frames before the landscape below catches up.
+[[prefix.shoot]]
+set = { "0x02005588:u16" = 48 }
+keys = """
+b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3
+b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3
+b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3
+b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3
+b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3
+b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3
+b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3
+b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3
+b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3
+b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3 b:2 wait:3
+"""
+expect = ["0x02005588:u16 > 0"]

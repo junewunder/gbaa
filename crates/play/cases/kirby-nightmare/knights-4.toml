@@ -1,0 +1,22 @@
+# Level 4. Clear the successive waves of knights to open the star door.
+start = "vegetable-valley"
+before = ["enter-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 3, "0x030023ec:u8" = 4, "0x03002468:u8" = 6 }
+keys = "wait:15"
+expect = ["0x030055ec:u32 == 0x0837af10", "0x02006020:u32 == 0"]
+
+[[step]]
+set = { "0x0300217d:u8" = 7 }
+keys = "wait:200"
+
+[[step]]
+set = { "0x0300217d:u8" = 7, "0x0300217e:u8" = 3 }
+keys = "b:6 wait:115 b:6 wait:115 b:6 wait:146"
+expect = ["0x02006020:u32 == 8000"]
+
+[[step]]
+set = { "0x0300217d:u8" = 7, "0x0300217e:u8" = 3 }
+keys = "b:6 wait:115 b:6 wait:115 b:6 wait:146"
+expect = ["0x02006020:u32 == 9000", "0x02005588:u16 > 0", "0x02007d48:u8 == 2"]

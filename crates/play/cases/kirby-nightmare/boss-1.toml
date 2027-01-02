@@ -1,0 +1,12 @@
+# Drop through the gaps to the tree, then hold Fire.
+start = "vegetable-valley"
+before = ["enter-door", "level-1"]
+
+[[step]]
+set = { "0x0300217d:u8" = 1 }
+keys = "wait:105 right:85 wait:80 left:40 wait:80 right:66 wait:120"
+expect = ["0x02006a02:u16 == 32"]
+
+[[step]]
+keys = "b:500"
+expect = ["0x02006020:u32 == 20000", "0x02005588:u16 > 0", "0x02007d48:u8 == 2"]
