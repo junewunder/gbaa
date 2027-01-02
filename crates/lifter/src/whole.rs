@@ -49,7 +49,7 @@ const NEAR: u32 = 0x4000;
 
 /// Words every file has from `guest`, or from here. A glob's name gives
 /// way to them in silence, so nothing of a game's may have one.
-const OURS: [&str; 25] = [
+const OURS: [&str; 29] = [
     "Arr",
     "Exit",
     "Data",
@@ -63,6 +63,7 @@ const OURS: [&str; 25] = [
     "call",
     "call_with",
     "code",
+    "cpsr",
     "div",
     "func",
     "functions",
@@ -70,8 +71,11 @@ const OURS: [&str; 25] = [
     "long_bios",
     "mul_hi",
     "rem",
+    "set_cpsr",
+    "set_spsr",
     "shl",
     "shr",
+    "spsr",
     "stack",
     "uninit",
     "with_bits",
@@ -105,7 +109,7 @@ const GAME: &str = "\
 pub use crate::{code::*, externs::*, functions, globals::*, types::*, values::*};
 pub use guest::{Arr, At as _, Data, Exit, Game, Part, Ptr, stack};
 pub use guest::{at, bits, div, func, mul_hi, ptr, rem, shl, shr, uninit, with_bits};
-pub use guest::{Reg, bios, call, call_with, long_bios};
+pub use guest::{Reg, bios, call, call_with, cpsr, long_bios, set_cpsr, set_spsr, spsr};
 ";
 
 /// What the functions of a game name.

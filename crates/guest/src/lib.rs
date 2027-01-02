@@ -78,6 +78,18 @@ unsafe extern "Rust" {
     pub safe fn bios(n: u8, args: &[u32], g: &mut Game) -> u32;
     #[link_name = "gbaa_long_bios"]
     pub safe fn long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, Exit>;
+    /// The low byte of the CPU's status: its mode, and what it holds back.
+    #[link_name = "gbaa_cpsr"]
+    pub safe fn cpsr(g: &mut Game) -> u32;
+    /// Another mode has a stack of its own, which is then [`Game::sp`]; and an
+    /// interrupt that is no longer held back comes at once.
+    #[link_name = "gbaa_set_cpsr"]
+    pub safe fn set_cpsr(g: &mut Game, to: u32);
+    /// The same byte of who was interrupted.
+    #[link_name = "gbaa_spsr"]
+    pub safe fn spsr(g: &mut Game) -> u32;
+    #[link_name = "gbaa_set_spsr"]
+    pub safe fn set_spsr(g: &mut Game, to: u32);
 }
 
 impl Game {
