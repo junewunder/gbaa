@@ -18,6 +18,8 @@ png = "0.18"
 # ROM's code copies, which it skips.
 native-record = { path = "../native-record" }
 analysis = { path = "../analysis" }
+# What a variable of a native program has that nothing set.
+guest = { path = "../guest" }
 # The discovery of the ROM's code, kept between runs, and (until the mod
 # benchmark's cuts go) the names files and the names of a lift's RAM.
 codegen = { path = "../codegen" }

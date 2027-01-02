@@ -59,8 +59,9 @@
 //! Each binary may be followed by its own flags, space-separated, as
 //! `--same-states` takes them.
 
-use crate::ram::{Ram, returns};
+use crate::ram::{Ram, left};
 use crate::{Stop, Stop::*, file, tail};
+use guest::JUNK;
 use native_record::{Frame, Reader, Region};
 use route::{Route, Vars};
 use std::fmt::Write as _;
@@ -96,9 +97,18 @@ pub struct Skip {
     pub start: u32,
     pub end: u32,
     pub why: String,
-    /// Only where the native program has this word and the ROM's is where its
-    /// code goes on: a task switcher's ([`crate::ram::returns`]).
-    pub lift: Option<u32>,
+    pub only: Option<Only>,
+}
+
+/// What the native program must have for bytes to be skipped
+/// ([`crate::ram::left`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Only {
+    /// This word, where the ROM has an address its code goes on at: a task
+    /// switcher's.
+    GoesOn(u32),
+    /// What a variable has that nothing set.
+    Junk,
 }
 
 /// The options after `--native NATIVE PLAY ROUTE`.
@@ -186,11 +196,15 @@ pub fn run(
         && f.is_file()
     {
         let text = std::fs::read_to_string(&f).map_err(|e| Bad(format!("{}: {e}", f.display())))?;
-        let goes_on = returns(&text).map_err(|e| Bad(format!("{}: {e}", f.display())))?;
-        fixed.extend(goes_on);
+        let all = left(&text).map_err(|e| Bad(format!("{}: {e}", f.display())))?;
+        fixed.extend(all);
     }
     for s in &fixed {
-        let only = (s.lift).map_or(String::new(), |l| format!(" where the lift has {l:#010x}"));
+        let only = match s.only {
+            Some(Only::GoesOn(word)) => format!(" where the lift has {word:#010x}"),
+            Some(Only::Junk) => " where the lift has junk".into(),
+            None => String::new(),
+        };
         println!(
             "native {name}: not compared {:#010x}..{:#010x}{only}: {}",
             s.start, s.end, s.why
@@ -241,7 +255,7 @@ pub fn run(
         start: low_sp,
         end: IWRAM_END,
         why: format!("the guest stack, from the lowest sp {low_sp:#010x}"),
-        lift: None,
+        only: None,
     };
     println!(
         "native {name}: not compared {:#010x}..{:#010x}: {}",
@@ -320,7 +334,7 @@ pub fn run(
             start: 0x0200_0000,
             end: IWRAM_END,
             why: "dense IDs where the guest has keys".into(),
-            lift: None,
+            only: None,
         }];
         compare(
             &out.join("native.rec"),
@@ -533,7 +547,7 @@ fn code_copies(rom: Vec<u8>) -> Vec<Skip> {
             start: dst,
             end: (dst + n).min(IWRAM_END),
             why: format!("code copied from ROM {src:#010x} (and any variables copied with it)"),
-            lift: None,
+            only: None,
         })
         .collect()
 }
@@ -670,7 +684,7 @@ fn frame_diff(a: &Frame, b: &Frame, (na, nb): Sides, skips: &[Skip]) -> Option<S
             }
             let addr = r.base() + i as u32;
             let mask = mask(r, addr, skips);
-            if (x[i] ^ y[i]) & mask == 0 || goes_on(addr, word(x, i), word(y, i), skips) {
+            if (x[i] ^ y[i]) & mask == 0 || let_pass(addr, word(x, i), word(y, i), skips) {
                 continue;
             }
             count += 1;
@@ -718,11 +732,17 @@ fn word(ram: &[u8], i: usize) -> u32 {
     word.map_or(0, |w| u32::from_le_bytes(*w))
 }
 
-/// Whether the word at `addr` is where a task goes on, which the play build has
-/// as the ROM does, and the native program has its own for ([`Skip::lift`]).
-fn goes_on(addr: u32, play: u32, native: u32, skips: &[Skip]) -> bool {
-    let at = |s: &Skip| (s.start..s.end).contains(&addr) && s.lift == Some(native);
-    matches!(play >> 24, 8 | 9) && play & 1 != 0 && skips.iter().any(at)
+/// Whether the byte at `addr`, of these words, is one that the native program
+/// can't have as the ROM does, and it has there what it is said to.
+fn let_pass(addr: u32, play: u32, native: u32, skips: &[Skip]) -> bool {
+    let all = skips.iter().filter(|s| (s.start..s.end).contains(&addr));
+    all.filter_map(|s| s.only).any(|only| match only {
+        Only::GoesOn(word) => word == native && matches!(play >> 24, 8 | 9) && play & 1 != 0,
+        Only::Junk => {
+            let i = addr as usize % 4;
+            native.to_le_bytes()[i] == JUNK[i]
+        }
+    })
 }
 
 /// The bits of byte `addr` of region `r` compared.
@@ -734,7 +754,7 @@ fn mask(r: Region, addr: u32, skips: &[Skip]) -> u8 {
             .find(|&&(s, e, _, _)| (s..e).contains(&(o & !1)))
             .map_or(0, |&(_, _, m, _)| (m >> (8 * (o & 1))) as u8);
     }
-    if (skips.iter()).any(|s| s.lift.is_none() && (s.start..s.end).contains(&addr)) {
+    if (skips.iter()).any(|s| s.only.is_none() && (s.start..s.end).contains(&addr)) {
         0
     } else {
         0xFF
@@ -760,7 +780,7 @@ mod tests {
             start: 0x0300_7F00,
             end: IWRAM_END,
             why: "stack".into(),
-            lift: None,
+            only: None,
         }];
         // In the stack: skipped.
         b.region_mut(Region::Iwram)[0x7F10] = 1;
@@ -851,7 +871,7 @@ mod tests {
 
     #[test]
     fn a_task_goes_on_where_the_native_program_cant_say() {
-        let skips = returns(
+        let skips = left(
             "[[leftover]]\nstart = 0x02000000\nend = 0x02000004\nfrom = \"x\"\n\
              [[returns]]\nstart = 0x03000010\nend = 0x03000014\nlift = 0x08000301\nwhy = \"x\"\n",
         )
@@ -869,7 +889,22 @@ mod tests {
         assert!(!same(0x10, 0, 0x0800_0301));
         assert!(!same(0x10, 0x0800_9412, 0x0800_0301));
         let bad = "[[returns]]\nstart = 0x10\nend = 0x10\nlift = 1\nwhy = \"x\"\n";
-        assert!(returns(bad).is_err());
+        assert!(left(bad).is_err());
+    }
+
+    #[test]
+    fn a_register_that_nobody_set_may_be_junk() {
+        let skips =
+            left("[[register]]\nstart = 0x03000012\nend = 0x03000014\nfrom = \"x\"\n").unwrap();
+        let same = |at: usize, native: u8| {
+            let (a, mut b) = (Frame::new(), Frame::new());
+            b.region_mut(Region::Iwram)[at] = native;
+            frame_diff(&a, &b, PLAY_NATIVE, &skips).is_none()
+        };
+        assert!(same(0x12, JUNK[2]) && same(0x13, JUNK[3]));
+        // Another value, and the bytes beside them.
+        assert!(!same(0x12, JUNK[3]));
+        assert!(!same(0x11, JUNK[1]) && !same(0x14, JUNK[0]));
     }
 
     #[test]

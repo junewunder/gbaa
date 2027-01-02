@@ -2,7 +2,7 @@
 //! the ranges the native check doesn't compare byte for byte. The file's
 //! other tables are the lifter's.
 
-use crate::native::Skip;
+use crate::native::{Only, Skip};
 use serde::Deserialize;
 use std::path::Path;
 
@@ -78,7 +78,7 @@ impl Ram {
                 start: r.start,
                 end: r.end,
                 why: format!("{what}: {}", r.why),
-                lift: None,
+                only: None,
             };
             ranges.into_iter().map(skip).collect()
         };
@@ -89,7 +89,7 @@ impl Ram {
                 "code the game copies from ROM {:#010x} ({file}'s [[copy]])",
                 c.src
             ),
-            lift: None,
+            only: None,
         };
         Ok(Ram {
             stacks: skips(
@@ -110,6 +110,16 @@ impl Ram {
 struct Left {
     #[serde(default)]
     returns: Vec<Returns>,
+    #[serde(default)]
+    register: Vec<Register>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Register {
+    start: u32,
+    end: u32,
+    from: String,
 }
 
 #[derive(Deserialize)]
@@ -121,24 +131,32 @@ struct Returns {
     why: String,
 }
 
-/// Where the text of a game's `leftovers.toml` (`[[returns]]`) says that its
-/// task switcher keeps the places tasks go on at, and the one word that the
-/// native program has there for all of them.
-pub fn returns(text: &str) -> Result<Vec<Skip>, String> {
+/// What the text of a game's `leftovers.toml` lets pass: where its task
+/// switcher keeps the places tasks go on at, and the one word that the native
+/// program has there for all of them (`[[returns]]`), and what a function
+/// stores of a register that it never set (`[[register]]`).
+pub fn left(text: &str) -> Result<Vec<Skip>, String> {
     let all: Left = toml::from_str(text).map_err(|e| e.to_string())?;
-    let skip = |r: Returns| {
-        if r.start >= r.end {
-            let (a, b) = (r.start, r.end);
-            return Err(format!("returns: {a:#010x} not below {b:#010x}"));
+    let returns = all.returns.into_iter();
+    let returns = returns.map(|r| (r.start, r.end, r.why, Only::GoesOn(r.lift)));
+    let registers = all.register.into_iter();
+    let registers = registers.map(|r| {
+        let why = format!("a register that nobody set: {}", r.from);
+        (r.start, r.end, why, Only::Junk)
+    });
+    let skip = |(start, end, why, only)| {
+        if start >= end {
+            return Err(format!("{start:#010x} not below {end:#010x}"));
         }
+        let only = Some(only);
         Ok(Skip {
-            start: r.start,
-            end: r.end,
-            why: r.why,
-            lift: Some(r.lift),
+            start,
+            end,
+            why,
+            only,
         })
     };
-    all.returns.into_iter().map(skip).collect()
+    returns.chain(registers).map(skip).collect()
 }
 
 #[cfg(test)]
