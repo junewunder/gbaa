@@ -647,6 +647,9 @@ once with every playthrough case's verdict unchanged
 - A function takes the new form only when its check against the ARM
   interpreter passes, and the solver's where that applies. The rest keep
   today's form until the last one moves. Then today's form is deleted.
+  june, 2027-01-01: that a game moves is settled, as nobody uses gbaa yet.
+  Emerald moved then. The next step on `main` is whole games with nothing in
+  today's form, with no more builds that mix the two.
 - **Types an LLM gives** are kept when two agents working apart agree, the
   code doesn't contradict them and behaviour doesn't change. What the code
   can't show is recorded as not known. A fixed rule never overrules one
@@ -663,6 +666,10 @@ once with every playthrough case's verdict unchanged
   (`overjt/knidl`, no licence): it is for scoring at the end only, and nobody
   working on Kirby reads it. Metroid stays held out.
 - **The mod layer waits** and is designed against the new code.
+  june, 2027-01-02: today's way of making mods (`--cut`, `--replace` and what
+  rests on them) may stop working until that design is built, so it doesn't
+  hold up deleting the old lifter. The mod files stay, and the tag has the
+  code that builds them.
 
 **Costs:** two lifters until the switch. That is the state this repo has been
 stuck in before, so the old one may only shrink
