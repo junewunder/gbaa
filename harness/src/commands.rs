@@ -854,7 +854,19 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "-qm", "base"]);
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        let changed = || cases_changed(&repo).unwrap();
+        let rule = crate::Rule {
+            crates: vec![String::from("play")],
+            pret_gate: None,
+            routes: Vec::new(),
+        };
+        // What the gate then asks of the machine: the slot only to play.
+        let changed = || {
+            let changed = cases_changed(&repo).unwrap();
+            let gate = crate::unit_checks(&rule, changed);
+            let waits = gate.iter().any(|check| !check.slots.is_empty());
+            assert_eq!(waits, changed);
+            changed
+        };
         assert!(!changed());
         std::fs::write(&other, "two").unwrap();
         assert!(!changed());
