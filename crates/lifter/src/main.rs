@@ -33,7 +33,7 @@
 //! which functions it calls don't agree themselves; those that just agree
 //! are only counted, unless 20 or fewer are named.
 //! What the runs don't get to isn't checked: it counts the functions with
-//! such code, and `--unreached` lists where. `faults` says how good that is:
+//! such code, or a way out of a branch that none took, and `--unreached` lists where. `faults` says how good that is:
 //! it puts faults of the kinds a lifter makes into functions, `--count` of
 //! each kind, and counts those `check` lets pass.
 //!
@@ -474,7 +474,7 @@ fn check(g: &Game, ks: &[u32], a: &Args, to: &mut String) -> bool {
             Said::NotConverted(_) => (3, None),
         };
         n[i] += 1;
-        let part = v.is_some_and(|v| !v.unreached.is_empty());
+        let part = v.is_some_and(|v| !v.whole());
         partly += part as usize;
         short += v.is_some_and(|v| v.runs == 0 && v.ends) as usize;
         resting += v.is_some_and(|v| !v.rests.is_empty()) as usize;
@@ -495,7 +495,7 @@ fn check(g: &Game, ks: &[u32], a: &Args, to: &mut String) -> bool {
     };
     let _ = writeln!(
         to,
-        "of those that agree, {partly} have code no compared run reached{how}, {short} an end none got to, and {resting} call one that doesn't agree itself"
+        "of those that agree, {partly} have code no compared run reached or a way out of a branch none took{how}, {short} an end none got to, and {resting} call one that doesn't agree itself"
     );
     let _ = writeln!(
         to,

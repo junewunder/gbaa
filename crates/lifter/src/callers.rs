@@ -343,3 +343,63 @@ impl Fits<'_> {
         }
     }
 }
+
+/// What a pointer loaded from a table in the cartridge may call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Table {
+    /// How many arguments the one of its functions that takes the most does,
+    /// by its own code.
+    pub takes: usize,
+    /// The same with the functions that come right after its end: where a
+    /// table ends nobody says, only what else is known to start there.
+    pub near: usize,
+}
+
+/// The table that `p`, which is called, is loaded from by an index: all its
+/// entries are functions, up to the next thing that anybody mentions. `None`
+/// if that can't be told.
+pub fn table(g: &Game, f: &Fun, p: V) -> Option<Table> {
+    let Op::Load(W::W, at) = f.ops[p] else {
+        return None;
+    };
+    let (mut start, mut step) = (0u32, 0u32);
+    let mut work = vec![(at, 1u32, 0)];
+    while let Some((v, k, deep)) = work.pop() {
+        let times = |x: V, c: u32| (x, k.wrapping_mul(c), deep + 1);
+        match f.ops[v] {
+            _ if deep > 8 => return None,
+            Op::Const(c) => start = start.wrapping_add(c.wrapping_mul(k)),
+            Op::Bin(Bin::Add, a, b) => work.extend([times(a, 1), times(b, 1)]),
+            Op::Bin(Bin::Mul, a, c) if let Some(c) = f.konst(c) => work.push(times(a, c)),
+            Op::Bin(Bin::Shl, a, c) if let Some(c) = f.konst(c).filter(|c| *c < 32) => {
+                work.push(times(a, 1 << c))
+            }
+            _ => step = gcd(step, k),
+        }
+    }
+    let fits = matches!(start >> 24, 8 | 9) && start.is_multiple_of(4);
+    // By no index it is one pointer, and no table.
+    if !fits || !step.is_multiple_of(4) || !(4..0x1000).contains(&step) {
+        return None;
+    }
+    // Of one whose code goes where nobody sees there is no telling.
+    let takes = |a: u32| {
+        let at = (a - 0x0800_0000) as usize;
+        let k = u32::from_le_bytes(*g.rom.get(at..)?.first_chunk()?);
+        g.sums.get(k).filter(|s| !s.stopped)?;
+        Some(g.code.get(&k)?.params.len())
+    };
+    let end = *g.mentioned().range(start + 1..).next()?;
+    let all: Option<Vec<usize>> = (start..end).step_by(step as usize).map(takes).collect();
+    let own = all?.into_iter().max()?;
+    let next = (start + (end - start).next_multiple_of(step)..).step_by(step as usize);
+    let near = next.map_while(takes).max().unwrap_or(0);
+    Some(Table {
+        takes: own,
+        near: near.max(own),
+    })
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}

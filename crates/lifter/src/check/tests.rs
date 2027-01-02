@@ -7,6 +7,7 @@ use crate::game::Game;
 use crate::tree::{K, Place, Prog, Root, S, T, X};
 use crate::views::{all, check, check_tree, view, whole};
 
+#[derive(Clone, Copy)]
 pub(crate) enum I {
     H(u16),
     /// A call of the function so many on.
@@ -666,6 +667,30 @@ fn a_pointer_call_ends_at_a_register_nothing_set() {
     assert_eq!(by_pointer(&f).map(|c| c.1).collect::<Vec<_>>(), [1]);
 }
 
+/// But one that is set past it is left out, which is told.
+#[test]
+fn what_is_set_past_a_register_nothing_set_is_told() {
+    // push {r4, lr}; bl h; r3 = [0x02000000]; r0 = 1; r2 = 5; bl (bx r3);
+    // pop {r4}; pop {r0}; bx r0
+    let mut f = vec![H(0xb510), Bl(2), H(0x2302), H(0x061b), H(0x681b)];
+    f.extend([H(0x2001), H(0x2205), Bl(3)]);
+    f.extend(code(&[0xbc10, 0xbc01, 0x4700]));
+    let (g, k) = cartridge(&[main(), f, code(&[0x4770]), code(&[0x4718])]);
+    assert_eq!(
+        by_pointer(&values(&g, k[1]))
+            .map(|c| c.1)
+            .collect::<Vec<_>>(),
+        [1]
+    );
+    let Said::AgreesIf(v) = said(&g, k[1]) else {
+        panic!("{:?}", said(&g, k[1]));
+    };
+    assert!(v.trusts[0].ends_with(" passes no more than 1"), "{v:?}");
+    let all = crate::forms::forms(&g, &[k[1]], 16, &Default::default());
+    let stays = all[0].stays.as_deref();
+    assert_eq!(stays, Some("agrees only if a guess is right"));
+}
+
 /// What no input gets to is said.
 #[test]
 fn code_no_run_reached_is_listed() {
@@ -676,6 +701,73 @@ fn code_no_run_reached_is_listed() {
     let v = agrees(&g, &values(&g, k[1]));
     assert_eq!(v.stretches.len(), 3);
     assert_eq!(v.unreached, BTreeSet::from([k[1] - 1 + 10]));
+    // That the way there wasn't taken says no more.
+    assert_eq!(v.skipped().count(), 0);
+}
+
+/// Nor is the way past an `if`, which leads to no code of its own.
+#[test]
+fn a_way_no_run_took_is_listed() {
+    // The same, but beq on: it is never taken.
+    let f = code(&[0x4340, 0x2203, 0x4010, 0x2803, 0xd000, 0x6008, 0x4770]);
+    let (g, k) = cartridge(&[main(), f]);
+    let v = agrees(&g, &values(&g, k[1]));
+    let at = k[1] - 1;
+    assert_eq!(v.unreached, BTreeSet::new());
+    assert_eq!(v.untaken, BTreeSet::from([(at + 8, at + 12)]));
+    let line = said(&g, k[1]).line(&|k| format!("f_{k:x}"));
+    assert!(line.starts_with("agrees where it ran: "), "{line}");
+    let way = format!(
+        " runs, in all its code; none took 1 of the ways out of its branches: {:#010x}-{:#010x}",
+        at + 8,
+        at + 12
+    );
+    assert!(line.ends_with(&way), "{line}");
+}
+
+/// A way out of the function that none took is one, too.
+#[test]
+fn a_return_no_run_took_is_listed() {
+    // bx pc; nop; mul r2, r0, r0; and r2, r2, #3; cmp r2, #3; bxeq lr;
+    // str r2, [r1]; bx lr
+    let arm = [
+        0xe002_0090u32,
+        0xe202_2003,
+        0xe352_0003,
+        0x012f_ff1e,
+        0xe581_2000,
+        0xe12f_ff1e,
+    ];
+    let mut f = code(&[0x4778, 0x46c0]);
+    f.extend(arm.iter().flat_map(|&w| [H(w as u16), H((w >> 16) as u16)]));
+    let (g, k) = cartridge(&[main(), f]);
+    // The ARM code is a function of its own.
+    let at = k[1] - 1 + 4;
+    let v = agrees(&g, &values(&g, at));
+    assert_eq!(v.unreached, BTreeSet::new());
+    assert_eq!(v.untaken, BTreeSet::from([(at + 12, OUT)]));
+}
+
+/// `if (p[1] != 0x12345678) p[0] = 7;`: all of it runs at once, and only who
+/// looks for the way past the store finds it gone.
+#[test]
+fn a_rare_way_past_an_if_is_taken() {
+    // As `rare`, but beq out.
+    let f = code(&[
+        0x6841, 0x4a03, 0x4291, 0xd001, 0x2107, 0x6001, 0x4770, 0, 0x5678, 0x1234,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let mut f = values(&g, k[1]);
+    assert!(agrees(&g, &f).whole());
+    let (b, x, y) = (f.live_blocks())
+        .find_map(|b| match f.blocks[b].term {
+            Term::Br(_, x, y) => Some((b, x, y)),
+            _ => None,
+        })
+        .unwrap();
+    let stores = (f.blocks[x].effs.iter()).any(|e| matches!(f.ops[*e], Op::Store(..)));
+    f.blocks[b].term = Term::Jump(if stores { x } else { y });
+    caught(&g, &f, "0x");
 }
 
 /// What a function leaves in r0 is its result unless every caller is known
@@ -2167,28 +2259,275 @@ fn an_argument_set_on_some_ways_is_told() {
     assert!(t.contains("&[1, v"), "{t}");
 }
 
+/// Where the pointer is from a table in the cartridge, all it may call is
+/// known, and so is whether any of it takes that argument.
+#[test]
+fn an_argument_is_what_a_table_has_take_it() {
+    // one(a), two(a, b) and one that goes who knows where.
+    let one = || code(&[0x2303, 0x061b, 0x6018, 0x4770]);
+    let two = || code(&[0x2303, 0x061b, 0x1840, 0x6018, 0x4770]);
+    // A table of `own`, then something else, which g mentions: `next`.
+    let game = |own: Vec<I>, next: Vec<I>, mentioned: bool| {
+        let n = own.len() as u32;
+        let make = |at: u32| {
+            // f(a, i): push {r4, r5, lr}; r4 = r0; r5 = r1; h(); r3 = table;
+            // r5 = [r3, r5 * 4]; if r4 isn't 0, r1 = 7; r0 = 1; r5(..);
+            // pop {r4, r5}; pop {r0}; bx r0. v: bx r5
+            let mut f = vec![H(0xb530), H(0x1c04), H(0x1c0d), Bl(2)];
+            f.extend(code(&[
+                0x4b06, 0x00ad, 0x595d, 0x2c00, 0xd000, 0x2107, 0x2001,
+            ]));
+            f.push(Bl(3));
+            f.extend(code(&[0xbc30, 0xbc01, 0x4700, 0]));
+            f.extend(code(&[at as u16, (at >> 16) as u16]));
+            // g(): r0 = `next`; bx lr
+            let to = at + 4 * n * mentioned as u32;
+            let g = code(&[0x4800, 0x4770, to as u16, (to >> 16) as u16]);
+            let table = own.iter().chain(&next).copied().collect();
+            let all = [main(), f, code(&[0x4770]), code(&[0x4728]), one(), two(), g];
+            cartridge(&[&all[..], &[table]].concat())
+        };
+        let at = make(0x0800_0000).1[7] & !1;
+        make(at)
+    };
+    const ONE: I = Word(4);
+    const TWO: I = Word(5);
+    let none = || vec![H(1), H(0)];
+    let cut = |(g, k): (Game, Vec<u32>)| {
+        let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+        match said(&g, k[1]) {
+            Said::Agrees(_) => (false, t),
+            Said::AgreesIf(v) => {
+                assert!(!v.sure, "{v:?}");
+                let all = v.trusts.iter();
+                (all.clone().any(|t| t.ends_with("passes no more than 1")), t)
+            }
+            s => panic!("{s:?}\n{t}"),
+        }
+    };
+    // None takes it: it is nobody's.
+    let (named, t) = cut(game(vec![ONE, ONE], none(), true));
+    assert!(!named && t.contains("&[1]") && !t.contains('7'), "{t}");
+    // One does, and it is passed.
+    let (named, t) = cut(game(vec![ONE, TWO], none(), true));
+    assert!(!named && t.contains("&[1, "), "{t}");
+    // Where it ends isn't told: another table of functions may be more of it,
+    // and what is no function isn't called.
+    let (named, t) = cut(game(vec![ONE, ONE], vec![TWO, H(1), H(0)], true));
+    assert!(named && t.contains("&[1]"), "{t}");
+    let (named, t) = cut(game(vec![ONE, ONE], vec![ONE, H(1), H(0)], true));
+    assert!(!named && t.contains("&[1]"), "{t}");
+    let (named, t) = cut(game(vec![ONE, ONE], none(), false));
+    assert!(named && t.contains("&[1]"), "{t}");
+}
+
+/// f(a), which fills an array on one way only, lends it to h and stores what
+/// is there, after `more` has r0 = that: h is `h`.
+fn lends(more: &[u16], h: &[u16]) -> (Game, u32) {
+    // f(a): push {lr}; sub sp, #8; if a is odd, [sp] = a; r0 = sp; h(r0);
+    // r0 = [sp]; `more`; [0x03000000] = r0; add sp, #8; pop {r0}; bx r0.
+    let mut f = code(&[0xb500, 0xb082, 0x2101, 0x4208, 0xd000, 0x9000, 0x4668]);
+    f.extend([Bl(2), H(0x9800)]);
+    f.extend(code(more));
+    f.extend(code(&[0x2303, 0x061b, 0x6018, 0xb002, 0xbc01, 0x4700]));
+    let (g, k) = cartridge(&[main(), f, code(h)]);
+    (g, k[1])
+}
+
+/// h(p): r1 = 5; [p, #4] = r1; bx lr
+const LEAVES: &[u16] = &[0x2105, 0x6041, 0x4770];
+
 /// What is in an array on the stack that not every way fills gets out too,
-/// and no variable says so.
+/// and no variable says so. That something goes by it is told.
 #[test]
 fn what_was_on_the_stack_before_is_told() {
+    let all: [(&str, &[u16], &[u16]); 8] = [
+        ("added to", &[0x3001], LEAVES),
+        // movs r1, #15; ands r0, r1
+        ("masked", &[0x210f, 0x4008], LEAVES),
+        // lsls r0, r0, #4
+        ("shifted by half a byte", &[0x0100], LEAVES),
+        // cmp r0, #5; bne to the next: nothing it does shows that.
+        ("compared", &[0x2805, 0xd1ff], LEAVES),
+        // r1 = 0x04000000; strh r0, [r1]
+        ("given to a device", &[0x2104, 0x0609, 0x8008], LEAVES),
+        // ldrb r1, [p]; lsls r1, #24; lsrs r1, #24; cmp r1, #7; bne to the
+        // next; and the rest
+        (
+            "compared by its callee",
+            &[],
+            &[
+                0x7801, 0x0609, 0x0e09, 0x2907, 0xd1ff, 0x2105, 0x6041, 0x4770,
+            ],
+        ),
+        // ldr r1, [p]; lsrs r1, #31; str r1, [p, #4]
+        ("cut by its callee", &[], &[0x6801, 0x0fc9, 0x6041, 0x4770]),
+        // ldr r1, [p]; lsls r1, #2; cpsr's carry: bcs to the next
+        (
+            "turned by its callee",
+            &[],
+            &[0x6801, 0x0089, 0xd2ff, 0x4770],
+        ),
+    ];
+    for (what, more, h) in all {
+        let (g, k) = lends(more, h);
+        let Said::AgreesIf(v) = said(&g, k) else {
+            panic!("{what}: a plain yes, or no: {:?}", said(&g, k));
+        };
+        let why = ["nothing goes by what was on the stack before"];
+        assert_eq!(v.trusts, why, "{what}");
+        assert!(v.not_set.is_some_and(|n| n > 0) && !v.sure, "{what} {v:?}");
+        let all = crate::forms::forms(&g, &[k], 24, &Default::default());
+        let stays = all[0].stays.as_deref();
+        assert_eq!(stays, Some("uses what not every way sets"), "{what}");
+    }
+}
+
+/// What is only carried along from there is the game's own doing: it is said,
+/// with how many bytes, and a build may have it.
+#[test]
+fn what_is_only_carried_is_told_and_no_more() {
+    let all: [(&str, &[u16], &[u16], usize); 4] = [
+        ("as it is", &[], LEAVES, 4),
+        // lsls r0, r0, #16; lsrs r0, r0, #16
+        ("half of it", &[0x0400, 0x0c00], LEAVES, 2),
+        // ldr r1, [p]; str r1, [p, #4]
+        ("by its callee", &[], &[0x6801, 0x6041, 0x4770], 4),
+        // ldrb r1, [p]; r2 = 0x02000000; strb r1, [r2]
+        (
+            "out by its callee",
+            &[0x2000],
+            &[0x7801, 0x2202, 0x0612, 0x7011, 0x4770],
+            1,
+        ),
+    ];
+    for (what, more, h, n) in all {
+        let (g, k) = lends(more, h);
+        let Said::Agrees(v) = said(&g, k) else {
+            panic!("{what}: {:?}", said(&g, k));
+        };
+        assert_eq!((v.carries, v.not_set), (n, None), "{what}");
+        let told = format!("; carries {n} bytes nobody set, as the code does");
+        assert!(line(&g, k).contains(&told), "{what} {}", line(&g, k));
+        let all = crate::forms::forms(&g, &[k], 24, &Default::default());
+        assert_eq!(all[0].stays, None, "{what}");
+        let unseen = &all[0].unseen;
+        assert!(unseen.iter().any(|u| u == "carries bytes nobody set"));
+    }
+    // A print that brings out something else there than the code.
+    let (g, k) = lends(&[], LEAVES);
+    let mut f = values(&g, k);
+    assert!(agrees(&g, &f).carries > 0);
+    let (at, to, x) = (0..f.ops.len())
+        .find_map(|v| match f.ops[v] {
+            Op::Store(W::W, a, x) if f.konst(a) == Some(0x0300_0000) => Some((v, a, x)),
+            _ => None,
+        })
+        .unwrap();
+    let one = f.add(Op::Const(1));
+    let more = f.add(Op::Bin(crate::value::Bin::Add, x, one));
+    f.ops[at] = Op::Store(W::W, to, more);
+    let v = checked(&g, &f);
+    assert!(v.wrong.is_some() || v.not_set.is_some(), "{v:?}");
+}
+
+/// So it does whatever the callees made up do with it: the game's own show it,
+/// through a pointer too, and what those store or give back of it is the
+/// caller's. What only decides a branch counts.
+#[test]
+fn what_real_callees_leave_unset_is_told() {
     // f(a): push {lr}; sub sp, #8; if a isn't 0, [sp] = a; r0 = sp; h(r0);
-    // r0 = [sp]; [0x03000000] = r0; add sp, #8; pop {r0}; bx r0.
-    // h(p): r1 = [p, #4]; [p, #4] = r1; bx lr
-    let mut f = vec![H(0xb500), H(0xb082), H(0x2800), H(0xd000), H(0x9000)];
-    f.extend([H(0x4668), Bl(2)]);
-    f.extend(code(&[
-        0x9800, 0x2303, 0x061b, 0x6018, 0xb002, 0xbc01, 0x4700,
-    ]));
-    let h = code(&[0x2105, 0x6041, 0x4770]);
-    let (g, k) = cartridge(&[main(), f, h]);
-    let Said::AgreesIf(v) = said(&g, k[1]) else {
-        panic!("a plain yes, or no: {:?}", said(&g, k[1]));
+    // `then`; add sp, #8; pop {r0}; bx r0. `more`: with a call in front of the
+    // end through a pointer in RAM, which is lent nothing: r3 = [0x03000004];
+    // r0 = 1; bl (bx r3)
+    let f = |then: &[u16], more: bool| {
+        let mut f = vec![H(0xb500), H(0xb082), H(0x2800), H(0xd000), H(0x9000)];
+        f.extend([H(0x4668), Bl(2)]);
+        f.extend(code(then));
+        if more {
+            f.extend(code(&[0x2303, 0x061b, 0x685b, 0x2001]));
+            f.push(Bl(3));
+        }
+        f.extend(code(&[0xb002, 0xbc01, 0x4700]));
+        f
     };
-    assert_eq!(v.trusts, ["nothing goes by what was on the stack before"]);
-    assert!(v.not_set.is_some_and(|n| n > 0) && !v.sure, "{v:?}");
-    let all = crate::forms::forms(&g, &[k[1]], 24, &Default::default());
-    let stays = all[0].stays.as_deref();
-    assert_eq!(stays, Some("uses what not every way sets"));
+    // r1 = [p]; and [p] = 5
+    let (reads, fills) = (&[0x6801, 0x4770][..], &[0x2105, 0x6001, 0x4770][..]);
+    // r1 = [p]; [0x03000000] = r1; and r0 = [p]
+    let (stores, gives) = (
+        &[0x6801, 0x2203, 0x0612, 0x6011, 0x4770][..],
+        &[0x6800, 0x4770][..],
+    );
+    // [0x03000000] = [sp]; the same of what h gives
+    let out = &[0x9800, 0x2303, 0x061b, 0x6018][..];
+    let given = &[0x2303, 0x061b, 0x6018][..];
+    // if [sp] is 5, or is below it, [0x03000000] = 1
+    let is = &[0x9800, 0x2303, 0x061b, 0x2101, 0x2805, 0xd100, 0x6019][..];
+    let below = &[0x9800, 0x2303, 0x061b, 0x2101, 0x2805, 0xd200, 0x6019][..];
+    let all = [
+        ("only read", out, reads, false, true),
+        ("is 5", is, reads, true, false),
+        ("is below 5", below, reads, true, false),
+        ("stored", &[], stores, false, true),
+        ("given back", given, gives, false, true),
+        ("filled", out, fills, false, false),
+        ("filled and is 5", is, fills, false, false),
+        ("read for nothing", &[], reads, false, false),
+    ];
+    let mut wrong = String::new();
+    for (what, then, h, told, carried) in all {
+        for more in [false, true] {
+            let fs = [main(), f(then, more), code(h), code(&[0x4718])];
+            let (g, k) = cartridge(&fs);
+            let all = crate::forms::forms(&g, &[k[1]], 16, &Default::default());
+            let why = told.then_some("uses what not every way sets");
+            let unseen = |u: &String| u == "carries bytes nobody set";
+            let along = all[0].unseen.iter().any(unseen);
+            if all[0].stays.as_deref() != why || along != carried {
+                let line = said(&g, k[1]).line(&|_| String::new());
+                wrong += &format!("{what}, {more}: {:?}, {line}\n", all[0].stays);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// What is lent through a pointer is followed where the ROM has it; else the
+/// verdict says that nothing shows it is filled.
+#[test]
+fn what_is_lent_through_a_pointer_is_followed_or_told() {
+    // f: push {lr}; sub sp, #8; `r3`; r0 = sp; bl (bx r3);
+    // [0x03000000] = [sp]; add sp, #8; pop {r0}; bx r0; h's address
+    let f = |r3: &[u16]| {
+        let mut f = vec![H(0xb500), H(0xb082)];
+        f.extend(code(r3));
+        f.extend([H(0x4668), Bl(3)]);
+        f.extend(code(&[
+            0x9800, 0x2303, 0x061b, 0x6018, 0xb002, 0xbc01, 0x4700,
+        ]));
+        if f.len() % 2 == 0 {
+            f.push(H(0));
+        }
+        f.push(Word(2));
+        f
+    };
+    // r3 = [pc, #24]; nop; nop
+    let (known, ram) = ([0x4b06, 0x46c0, 0x46c0], [0x2303, 0x061b, 0x685b]);
+    let (fills, reads) = ([0x2105, 0x6001, 0x4770], [0x6801, 0x4770]);
+    let why = |r3: &[u16], h: &[u16]| {
+        let (g, k) = cartridge(&[main(), f(r3), code(h), code(&[0x4718])]);
+        let all = crate::forms::forms(&g, &[k[1]], 16, &Default::default());
+        let s = said(&g, k[1]);
+        (all[0].stays.clone(), s.line(&|_| String::new()))
+    };
+    assert_eq!(why(&known, &fills).0, None);
+    let (stays, line) = why(&known, &reads);
+    assert_eq!(stays, None);
+    assert!(line.contains("; carries 4 bytes nobody set"), "{line}");
+    let (stays, line) = why(&ram, &fills);
+    let lends = "lends through a pointer what not every way fills";
+    assert_eq!(stays.as_deref(), Some(lends), "{line}");
+    assert!(line.contains(" is lent is filled there: "), "{line}");
 }
 
 /// A tree that loads more at once than the code does rests on that being

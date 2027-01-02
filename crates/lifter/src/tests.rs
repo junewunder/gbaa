@@ -1230,11 +1230,12 @@ fn locals_lie_together() {
             0x9000, // str r0, [sp]
             0x466b, // mov r3, sp
             0x1d1b, // adds r3, r3, #4
+            0x701a, // strb r2, [r3]
             0x2001, // movs r0, #1
             0x4001, // ands r1, r0
             0x545a, // strb r2, [r3, r1]
             0x4668, // mov r0, sp
-            0xf000, 0xf804, // bl more
+            0xf000, 0xf805, // bl more
             0x466b, // mov r3, sp
             0x7918, // ldrb r0, [r3, #4]
             0xb002, // add sp, #8
@@ -2763,6 +2764,34 @@ fn an_index_loaded_again_is_told() {
     let why = lift(&g, AT | 1).err().unwrap();
     let table = format!("jumps by the table at {:#010x}", at + 8);
     assert!(why.starts_with(&table), "{why}");
+}
+
+/// Of a table's ways out, too, the one that no index leads to is told, though
+/// the code there ran.
+#[test]
+fn a_tables_way_no_run_took_is_told() {
+    let code = [
+        0x280f, // cmp r0, #15
+        0xd808, // bhi 1f
+        0x4340, // muls r0, r0
+        0x2203, // movs r2, #3
+        0x4010, // ands r0, r2: 0 or 1
+        0x0080, // lsls r0, r0, #2
+        0x4a02, // ldr r2, =the table
+        0x1880, // adds r0, r0, r2
+        0x6800, // ldr r0, [r0]
+        0x4687, // mov pc, r0
+        0x2005, // movs r0, #5
+        0x4770, // 1: bx lr
+    ];
+    let at = AT + 2 * code.len() as u32;
+    let g = game(&code, &[at + 4, AT + 20, AT + 20, AT + 22, AT + 20], "");
+    let said = all(&g, &[AT | 1], Level::Tree, 40);
+    let Said::Agrees(v) = &said[0].1 else {
+        panic!("{said:?}");
+    };
+    assert!(v.unreached.is_empty(), "{v:?}");
+    assert_eq!(v.untaken.iter().collect::<Vec<_>>(), [&(AT + 18, AT + 22)]);
 }
 
 /// A variable that not every way sets: the code goes on with what its caller

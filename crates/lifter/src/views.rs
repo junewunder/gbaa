@@ -2,7 +2,7 @@
 //! Nothing here has to be right for a kept verdict to be good: what a check
 //! sees is what comes out of here, and that is its key.
 
-use crate::arm::{Code, Turn};
+use crate::arm::{Code, OUT, Turn};
 use crate::check::{
     self, LOW, Level, Others, Room, SP, Said, Side, Trust, Verdict, bits_of, by_pointer, named,
     told,
@@ -250,6 +250,7 @@ fn in_memory(w: &Game, s: &Spot) -> (bool, String) {
 /// rule was at them.
 fn code(w: &Game, f: &Fun, raw: &Fun) -> Code {
     let blocks = w.blocks[&f.key].blocks.values();
+    let real = real(w, f.key);
     let u = crate::frame::uses(raw);
     let word = |o: &i32| SP.wrapping_add_signed(*o) & !3;
     let loads: BTreeSet<u32> = u.loads.iter().map(word).collect();
@@ -259,7 +260,8 @@ fn code(w: &Game, f: &Fun, raw: &Fun) -> Code {
         words: u.stores.iter().map(word).chain(loads.clone()).collect(),
         loads,
         direct: u.at,
-        parts: parts(w, f.key),
+        parts: parts(w, f.key, &real),
+        ways: ways(w, f.key, &real),
         turns: turns(w, f.key),
         // As decoded: one a rule loses is missed.
         waits: (crate::waits::all(raw))
@@ -269,9 +271,8 @@ fn code(w: &Game, f: &Fun, raw: &Fun) -> Code {
     }
 }
 
-/// The code of `k` from one branch to the next, in the blocks that can go on
-/// to code, or leave.
-fn parts(w: &Game, k: u32) -> BTreeMap<u32, u32> {
+/// The blocks of `k` that can go on to code, or leave.
+fn real(w: &Game, k: u32) -> BTreeSet<u32> {
     let blocks = &w.blocks[&k].blocks;
     let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for (&b, gb) in blocks {
@@ -293,11 +294,16 @@ fn parts(w: &Game, k: u32) -> BTreeMap<u32, u32> {
         let dead: Vec<u32> = dead.map(|(&b, _)| b).collect();
         real.retain(|b| !dead.contains(b));
         if real.len() == n {
-            break;
+            return real;
         }
     }
+}
+
+/// The code of `k` from one branch to the next, in its `real` blocks.
+fn parts(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, u32> {
+    let blocks = &w.blocks[&k].blocks;
     let mut parts = BTreeMap::new();
-    for b in real {
+    for &b in real {
         let (gb, size) = (&blocks[&b], if b & 1 != 0 { 2 } else { 4 });
         let (mut from, end) = (b & !1, gb.end);
         for to in exits(w.ctx, gb).iter().map(|e| e.at + size) {
@@ -309,6 +315,48 @@ fn parts(w: &Game, k: u32) -> BTreeMap<u32, u32> {
         parts.insert(from, end);
     }
     parts
+}
+
+/// Where the branches in the `real` blocks of `k` go that have more than one
+/// way out: on a condition, or by a table. None that leads to no code.
+fn ways(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<u32>> {
+    let blocks = &w.blocks[&k].blocks;
+    let mut ways: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let to = |t: u32| match blocks.contains_key(&t) {
+        true => real.contains(&t).then_some(t & !1),
+        false => w.sigs.contains_key(&t).then_some(OUT),
+    };
+    for gb in real.iter().map(|b| &blocks[b]) {
+        let (thumb, size) = (gb.key & 1, if gb.key & 1 != 0 { 2 } else { 4 });
+        for e in exits(w.ctx, gb) {
+            let on: Vec<Option<u32>> = match e.plan {
+                Plan::Static(t) | Plan::Rekey(t) => vec![to(t)],
+                Plan::Dynamic {
+                    ret: None,
+                    target: Some(t),
+                    ..
+                } => vec![to(t)],
+                Plan::Dynamic { ret: None, .. } => match w.ctx.table_targets(e.at, e.thumb) {
+                    Some(all) => all.into_iter().map(to).collect(),
+                    None => vec![Some(OUT)],
+                },
+                Plan::Call { .. } | Plan::CallVia { .. } | Plan::Dynamic { .. } => {
+                    vec![Some(OUT)]
+                }
+                Plan::Swi { .. } | Plan::Undefined { .. } | Plan::Unwind => vec![],
+            };
+            let next = e.at + size;
+            let past = match gb.block.insts[e.index].guard {
+                Some(_) if next < gb.end => Some(next),
+                Some(_) => to(next | thumb),
+                None => None,
+            };
+            let all = ways.entry(e.at).or_default();
+            all.extend(on.into_iter().flatten().chain(past));
+        }
+    }
+    ways.retain(|_, to| to.len() > 1);
+    ways
 }
 
 fn turns(w: &Game, k: u32) -> BTreeMap<u32, Turn> {
