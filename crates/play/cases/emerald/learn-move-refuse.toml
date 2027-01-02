@@ -1,0 +1,60 @@
+# The level-up of `learn-move`, with the move refused. NO, then NO to giving
+# up, which asks again; then YES, B on the summary screen, and YES to giving
+# up. The Pokémon keeps its four moves.
+start = "rustboro"
+before = ["four-moves", "wild", "choose", "level-up"]
+
+# "Delete a move to make room for MUD SHOT?"
+[[step]]
+keys = "b*90"
+until = "gBattleScripting.learnMoveState == 1"
+expect = ["gMoveToLearn == 341"]
+
+[[step]]
+keys = "wait:20 b wait:2"
+expect = ["gBattleScripting.learnMoveState != 1"]
+
+# "Stop learning MUD SHOT?" NO leaves the state at 1 until it asks again.
+[[step]]
+keys = "b*90"
+until = "gBattleScripting.learnMoveState == 1"
+
+[[step]]
+keys = "wait:20 b*90"
+until = "gBattleScripting.learnMoveState == 0"
+
+[[step]]
+until = "gBattleScripting.learnMoveState == 1"
+
+# The summary screen's callback is its own MainCB2 (several files have one).
+[[step]]
+keys = "wait:20 a"
+until = "gMain.callback2 == 0x081bfab5"
+expect = ["gBattleScripting.learnMoveState == 3", "sMonSummaryScreen->newMove == 341"]
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+keys = "b"
+until = "gMain.callback2 == BattleMainCB2"
+
+[[step]]
+until = "gBattleScripting.learnMoveState == 0"
+
+[[step]]
+keys = "b*90"
+until = "gBattleScripting.learnMoveState == 1"
+
+[[step]]
+keys = "wait:20 a wait:80"
+
+# The moves in battle, and all four in the party, which are stored encrypted:
+# as they were.
+[[step]]
+keys = "b*90"
+until = "gMain.callback2 == CB2_Overworld"
+expect = ["gBattleOutcome == 1", "gBattleMons[0].moves[1] == 45", "0x02024530:u32 == 0xce370c43", "0x02024534:u32 == 0xce3b0cc9"]
+
+[[step]]
+keys = "wait:120"

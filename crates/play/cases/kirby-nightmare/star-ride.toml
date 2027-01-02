@@ -1,0 +1,20 @@
+# He takes the star, which carries him out of the room.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 1, "0x03002468:u8" = 10, "0x020055e0:u16" = 136, "0x0200aef0:u16" = 869, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x839706c"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x839706c"]
+
+[[step]]
+keys = "up:400"
+expect = ["0x03002388:u16 == 500"]
+
+[[step]]
+keys = "b wait:120"
+expect = ["0x030055ec:u32 == 0x839706c"]

@@ -1,0 +1,291 @@
+# The programs of the lift check (`just lift-check`, src/main.rs): agb's in
+# agb/ and C's in c/, one table each, by the ROM's file stem.
+#   rom      the ROM, under $GBAA_DATA (`just agb-tests`, `just c-tests`)
+#   route    what `route-check --native` plays on the lift and its play build
+#   plant    a store in the ROM that keeps what the program is there to show,
+#            by its address, odd in Thumb code. The ROM is lifted again without
+#            it, and the native check must see that that one plays differently
+#   hand     a folder with what is written by hand for it, if anything: hand.rs,
+#            and facts.toml for who calls that
+#   known    only for one that fails and may for now: words of its failure. It
+#            fails the check if it fails otherwise, or passes
+
+[program.affine]
+rom = "agb/affine.gba"
+route = "units/affine-600.toml"
+plant = 0x08000459
+
+[program.mosaic-modes]
+rom = "agb/mosaic-modes.gba"
+route = "units/mosaic-modes-600.toml"
+plant = 0x0800092b
+
+[program.native-spike]
+rom = "agb/native-spike.gba"
+route = "units/native-spike.toml"
+plant = 0x08000187
+
+[program.native-fallthrough]
+rom = "agb/native-fallthrough.gba"
+route = "units/native-fallthrough-600.toml"
+plant = 0x080002e5
+
+[program.native-irq-hold]
+rom = "agb/native-irq-hold.gba"
+route = "units/native-irq-hold-601.toml"
+plant = 0x080001eb
+
+[program.native-frame-locals]
+rom = "agb/native-frame-locals.gba"
+route = "units/native-frame-locals-600.toml"
+plant = 0x08000183
+
+[program.native-ime-release]
+rom = "agb/native-ime-release.gba"
+route = "units/native-ime-release-601.toml"
+plant = 0x080001bb
+
+[program.native-bios-calls]
+rom = "agb/native-bios-calls.gba"
+route = "units/native-bios-calls-600.toml"
+plant = 0x0800044f
+
+[program.native-bios-more]
+rom = "agb/native-bios-more.gba"
+route = "units/native-bios-more-600.toml"
+plant = 0x080004b1
+
+[program.native-tasks]
+rom = "agb/native-tasks.gba"
+route = "units/native-tasks-600.toml"
+plant = 0x08000289
+
+[program.native-dma]
+rom = "agb/native-dma.gba"
+route = "units/native-dma-600.toml"
+plant = 0x08000181
+
+[program.native-save]
+rom = "agb/native-save.gba"
+route = "units/native-save-600.toml"
+plant = 0x080002ad
+
+[program.native-bios-region]
+rom = "agb/native-bios-region.gba"
+route = "units/native-bios-region-601.toml"
+plant = 0x080003c3
+
+[program.native-bios-affine]
+rom = "agb/native-bios-affine.gba"
+route = "units/native-bios-affine-600.toml"
+plant = 0x080002fb
+
+[program.native-serial]
+rom = "agb/native-serial.gba"
+route = "units/native-serial-600.toml"
+plant = 0x0800017d
+
+[program.native-irq-wrapper]
+rom = "agb/native-irq-wrapper.gba"
+route = "units/native-irq-wrapper-600.toml"
+plant = 0x080001f4
+
+[program.native-takes]
+rom = "agb/native-takes.gba"
+route = "units/native-takes-600.toml"
+plant = 0x080001d3
+
+[program.native-ram-jump]
+rom = "agb/native-ram-jump.gba"
+route = "units/native-ram-jump-600.toml"
+plant = 0x08024ac4
+
+[program.native-patched-loop]
+rom = "agb/native-patched-loop.gba"
+route = "units/native-patched-loop-600.toml"
+plant = 0x08024b44
+
+[program.native-copy-takes]
+rom = "agb/native-copy-takes.gba"
+route = "units/native-copy-takes-600.toml"
+plant = 0x080001a4
+
+[program.native-gives]
+rom = "agb/native-gives.gba"
+route = "units/native-gives-600.toml"
+plant = 0x08000194
+
+[program.c-fnptr-agbcc]
+rom = "c/c-fnptr-agbcc.gba"
+route = "units/c-fnptr-agbcc-600.toml"
+plant = 0x080005d5
+
+[program.c-fnptr-gcc]
+rom = "c/c-fnptr-gcc.gba"
+route = "units/c-fnptr-gcc-600.toml"
+plant = 0x08000391
+
+[program.c-switch-agbcc]
+rom = "c/c-switch-agbcc.gba"
+route = "units/c-switch-agbcc-600.toml"
+plant = 0x080005cb
+
+[program.c-switch-gcc]
+rom = "c/c-switch-gcc.gba"
+route = "units/c-switch-gcc-600.toml"
+plant = 0x080005a1
+
+[program.c-chain-agbcc]
+rom = "c/c-chain-agbcc.gba"
+route = "units/c-chain-agbcc-600.toml"
+plant = 0x0800058f
+
+[program.c-chain-gcc]
+rom = "c/c-chain-gcc.gba"
+route = "units/c-chain-gcc-600.toml"
+plant = 0x08000551
+
+[program.c-lent-agbcc]
+rom = "c/c-lent-agbcc.gba"
+route = "units/c-lent-agbcc-600.toml"
+plant = 0x0800031b
+
+[program.c-lent-gcc]
+rom = "c/c-lent-gcc.gba"
+route = "units/c-lent-gcc-600.toml"
+plant = 0x08000311
+
+[program.c-align-agbcc]
+rom = "c/c-align-agbcc.gba"
+route = "units/c-align-agbcc-600.toml"
+plant = 0x0800036f
+
+[program.c-align-gcc]
+rom = "c/c-align-gcc.gba"
+route = "units/c-align-gcc-600.toml"
+plant = 0x08000359
+
+[program.c-heap-agbcc]
+rom = "c/c-heap-agbcc.gba"
+route = "units/c-heap-agbcc-600.toml"
+plant = 0x08000693
+
+[program.c-heap-gcc]
+rom = "c/c-heap-gcc.gba"
+route = "units/c-heap-gcc-600.toml"
+plant = 0x0800060f
+
+[program.c-bits-agbcc]
+rom = "c/c-bits-agbcc.gba"
+route = "units/c-bits-agbcc-600.toml"
+plant = 0x08000293
+
+[program.c-bits-gcc]
+rom = "c/c-bits-gcc.gba"
+route = "units/c-bits-gcc-600.toml"
+plant = 0x080002a3
+
+[program.c-loops-agbcc]
+rom = "c/c-loops-agbcc.gba"
+route = "units/c-loops-agbcc-600.toml"
+plant = 0x0800081f
+
+[program.c-loops-gcc]
+rom = "c/c-loops-gcc.gba"
+route = "units/c-loops-gcc-600.toml"
+plant = 0x080007f7
+
+[program.c-list-agbcc]
+rom = "c/c-list-agbcc.gba"
+route = "units/c-list-agbcc-600.toml"
+plant = 0x080005f9
+
+[program.c-list-gcc]
+rom = "c/c-list-gcc.gba"
+route = "units/c-list-gcc-600.toml"
+plant = 0x08000613
+
+# setjmp comes back twice, into the middle of its caller (#247).
+[program.c-jump-agbcc]
+rom = "c/c-jump-agbcc.gba"
+route = "units/c-jump-agbcc-600.toml"
+plant = 0x080004af
+known = "a call of 0x08000194, which isn't printed: f_08000194: takes an address in its caller's frame"
+
+[program.c-jump-gcc]
+rom = "c/c-jump-gcc.gba"
+route = "units/c-jump-gcc-600.toml"
+plant = 0x0800047d
+known = "a call of 0x08000194, which isn't printed: f_08000194: takes an address in its caller's frame"
+
+[program.native-entry-jump]
+rom = "agb/native-entry-jump.gba"
+route = "units/native-entry-jump-600.toml"
+plant = 0x08000335
+
+[program.native-ime-i-set]
+rom = "agb/native-ime-i-set.gba"
+route = "units/native-ime-i-set-601.toml"
+plant = 0x08000207
+
+[program.c-resume-agbcc]
+rom = "c/c-resume-agbcc.gba"
+route = "units/c-resume-agbcc-600.toml"
+plant = 0x080004d7
+hand = "c/resume/hand"
+
+[program.c-resume-gcc]
+rom = "c/c-resume-gcc.gba"
+route = "units/c-resume-gcc-600.toml"
+plant = 0x080004e5
+hand = "c/resume/hand"
+
+[program.c-div-agbcc]
+rom = "c/c-div-agbcc.gba"
+route = "units/c-div-agbcc-600.toml"
+plant = 0x080003f7
+
+[program.c-div-gcc]
+rom = "c/c-div-gcc.gba"
+route = "units/c-div-gcc-600.toml"
+plant = 0x080003e1
+
+[program.c-borrow-agbcc]
+rom = "c/c-borrow-agbcc.gba"
+route = "units/c-borrow-agbcc-600.toml"
+plant = 0x08000357
+
+[program.c-borrow-gcc]
+rom = "c/c-borrow-gcc.gba"
+route = "units/c-borrow-gcc-600.toml"
+plant = 0x08000333
+
+[program.c-macro-agbcc]
+rom = "c/c-macro-agbcc.gba"
+route = "units/c-macro-agbcc-600.toml"
+plant = 0x080002b7
+
+[program.c-macro-gcc]
+rom = "c/c-macro-gcc.gba"
+route = "units/c-macro-gcc-600.toml"
+plant = 0x080002d5
+
+[program.c-flow-agbcc]
+rom = "c/c-flow-agbcc.gba"
+route = "units/c-flow-agbcc-600.toml"
+plant = 0x08000279
+
+[program.c-flow-gcc]
+rom = "c/c-flow-gcc.gba"
+route = "units/c-flow-gcc-600.toml"
+plant = 0x08000287
+
+[program.c-stackargs-agbcc]
+rom = "c/c-stackargs-agbcc.gba"
+route = "units/c-stackargs-agbcc-600.toml"
+plant = 0x0800027b
+
+[program.c-stackargs-gcc]
+rom = "c/c-stackargs-gcc.gba"
+route = "units/c-stackargs-gcc-600.toml"
+plant = 0x0800028b

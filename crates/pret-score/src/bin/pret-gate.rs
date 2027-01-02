@@ -4,7 +4,7 @@
 //! the arithmetic is `pret_score::gate`).
 //!
 //! Measures Emerald's and Metroid's leftovers at HEAD (what `just
-//! pret-score-ci` runs: pret-score and gbaa-lift built under the build
+//! pret-score-ci` runs: pret-score and gbaa-read built under the build
 //! lock, then `pret-score --lift` under a 6 GB cap: both lifted afresh,
 //! then scored), and gets the base's, the merge-base of
 //! HEAD and origin/main (or REV), from a cache keyed by commit:
@@ -14,8 +14,7 @@
 //! base is measured in a work tree of its own,
 //! `$GBAA_DATA/pret-score-cache/base-tree` (its own `target`, `mods` linked
 //! to the measuring tree's), one base at a time. If the external inputs change
-//! the gate measures the games again. The factory shares the generated
-//! crates with native routes through GBAA_LIFT_WRAPPER.
+//! the gate measures the games again.
 //!
 //! Compares each game's total over KINDs (default: every leftover kind both
 //! summaries count). Emerald's must fall (`--need fall`, the default: a
@@ -28,8 +27,8 @@
 //! the row records the change and the reason. Metroid is held out: never a
 //! failure, but a rise of more than N (default 100) is flagged in the row
 //! for the owner. Each game's total is over its own kinds. Both sides are
-//! given the list of functions in the new lifter's form that `mods` has now:
-//! if it isn't the one on that repository's main, the message says so.
+//! given the facts and the functions written by hand that `mods` has now: if
+//! they aren't those on that repository's main, the message says so.
 //!
 //! Prints one tab-separated row and appends it to
 //! `$WF_STATE_DIR/kept/pret-score-gate.tsv` (task and attempt from
@@ -146,10 +145,7 @@ fn fingerprint(games_toml: &str, tree: &Path, a: &Args) -> Result<String, Stop> 
             )));
         }
         files.insert(rom);
-        if !game.holes.is_empty() && tree.join(&game.holes).is_file() {
-            files.insert(tree.join(game.holes));
-        }
-        files.extend(pret_score::forms_files(tree, &game.name)?);
+        files.extend(pret_score::given_files(tree, &game.name)?);
         files.insert(a.data.join(game.map));
         files.extend(pret_score::c_files(&a.data.join(game.decomp).join("src"))?);
     }
@@ -182,12 +178,7 @@ fn fingerprint(games_toml: &str, tree: &Path, a: &Args) -> Result<String, Stop> 
     // A/B experiments must not read or replace the default score.
     for (name, value) in std::env::vars_os().collect::<std::collections::BTreeMap<_, _>>() {
         if name.as_encoded_bytes().starts_with(b"GBAA_")
-            && !matches!(
-                name.to_str(),
-                Some(
-                    "GBAA_LIFT_STATE" | "GBAA_LIFT_WRAPPER" | "GBAA_LIFT_TIMINGS" | "GBAA_BUILT_BY"
-                )
-            )
+            && !matches!(name.to_str(), Some("GBAA_BUILT_BY"))
         {
             parts.push(name.into_encoded_bytes());
             parts.push(value.into_encoded_bytes());
@@ -217,7 +208,7 @@ fn store(cache: &Path, commit: &str, fp: &str, summary: &str) -> Result<(), Stri
 }
 
 /// What `just pret-score-ci --out OUT` runs, in `tree`, without just:
-/// pret-score and gbaa-lift built under the build lock
+/// pret-score and gbaa-read built under the build lock
 /// (`scripts/build-lock`, 6 jobs), then `pret-score --lift` under a 6 GB
 /// memory cap of its own (none when FACTORY_CAPPED_IN says the caller's
 /// scope caps it, or off Linux). Gives the summary's text.
@@ -253,14 +244,8 @@ fn measure(tree: &Path, out: &Path, a: &Args) -> Result<String, Stop> {
             ))),
         }
     };
-    let both = ["--bin", "pret-score", "--bin", "gbaa-lift"];
-    build(&[&["-p", "pret-score", "-p", "codegen"], &both[..]].concat())?;
-    if [TUNED, HELD_OUT]
-        .iter()
-        .any(|g| pret_score::forms(tree, g).is_some())
-    {
-        build(&["-p", "lifter", "--bin", "gbaa-read"])?;
-    }
+    build(&["-p", "pret-score", "--bin", "pret-score"])?;
+    build(&["-p", "lifter", "--bin", "gbaa-read"])?;
     let score = tree.join("target/release/pret-score");
     let uncapped = std::env::var_os("FACTORY_CAPPED_IN").is_some_and(|v| !v.is_empty())
         || !cfg!(target_os = "linux");
@@ -354,12 +339,10 @@ fn link_mods(here: &Path, tree: &Path) -> Result<(), String> {
     }
 }
 
-/// What is to be said of `game`'s list of functions in the new lifter's form
-/// and of the facts beside it: they are in `mods`, whose own merge-base with
-/// its origin/main is the base's.
-fn list(here: &Path, game: &str) -> Vec<String> {
+/// What is to be said of what people give the lifter for `game`: it is in
+/// `mods`, whose own merge-base with its origin/main is the base's.
+fn given_changed(here: &Path, game: &str) -> Option<String> {
     let mods = here.join("mods");
-    let now = fs::read_to_string(mods.join(game).join("forms.txt")).ok();
     let base = git(&mods, &["rev-parse", "--show-toplevel"])
         // A folder that is no repository of its own is in this one.
         .and_then(
@@ -368,45 +351,30 @@ fn list(here: &Path, game: &str) -> Vec<String> {
                 false => Err("mods is no repository".into()),
             },
         );
-    let said = base.and_then(|base| {
-        let at = format!("{game}/forms.txt");
-        let was = match git(&mods, &["ls-tree", "--name-only", &base, &at])?.is_empty() {
-            true => None,
-            false => Some(git(&mods, &["show", &format!("{base}:{at}")])?),
-        };
-        let list = gate::list_changed(game, was.as_deref(), now.as_deref().map(str::trim));
-        // Without a list nobody reads them.
-        let facts = match now {
-            Some(_) => gate::facts_changed(game, facts(&mods, &base, game)?),
-            None => None,
-        };
-        Ok(list.into_iter().chain(facts).collect())
-    });
-    said.unwrap_or_else(|why| {
-        let say = |_| {
-            format!("whether mods/{game}/forms.txt or the facts beside it changed isn't known ({why}): both sides were given these")
-        };
-        now.map(say).into_iter().collect()
-    })
+    let changed = base.and_then(|base| changed(here, &base, game));
+    match changed {
+        Ok(n) => gate::given_changed(game, n),
+        Err(why) => (!pret_score::given(here, game).is_empty()).then(|| {
+            format!("whether mods/{game}'s facts/ and hand.rs changed isn't known ({why}): both sides were given these")
+        }),
+    }
 }
 
-/// How many of `game`'s facts files aren't as they are at `base`.
-fn facts(mods: &Path, base: &str, game: &str) -> Result<usize, String> {
-    let dir = format!("{game}/facts");
-    let is = |f: &str| f.ends_with(".toml");
+/// How many of the files given for `game` aren't as they are at `base`.
+fn changed(here: &Path, base: &str, game: &str) -> Result<usize, String> {
+    let mods = here.join("mods");
     let mut now = BTreeSet::new();
-    for f in fs::read_dir(mods.join(&dir)).into_iter().flatten() {
-        let f = f.map_err(|e| format!("{dir}: {e}"))?.file_name();
-        let at = format!("{dir}/{}", f.to_string_lossy());
-        if is(&at) {
-            now.insert((git(mods, &["hash-object", "--", &at])?, at));
-        }
+    for f in pret_score::given_files(here, game)? {
+        let at = f.strip_prefix(&mods).unwrap_or(&f).to_string_lossy();
+        now.insert((git(&mods, &["hash-object", "--", &at])?, at.into_owned()));
     }
     // MODE blob HASH\tPATH
-    let was = git(mods, &["ls-tree", base, &format!("{dir}/")])?;
+    let (facts, hand) = (format!("{game}/facts/"), format!("{game}/hand.rs"));
+    let was = git(&mods, &["ls-tree", base, &facts, &hand])?;
     let was = was.lines().filter_map(|l| {
         let (of, at) = l.split_once('\t')?;
-        is(at).then_some((of.rsplit(' ').next()?.to_string(), at.to_string()))
+        let read = at.ends_with(".toml") || at == hand;
+        read.then_some((of.rsplit(' ').next()?.to_string(), at.to_string()))
     });
     let changed = was.collect::<BTreeSet<_>>();
     let changed = changed.symmetric_difference(&now);
@@ -511,7 +479,10 @@ fn run(a: &Args) -> Result<bool, Stop> {
         &kinds,
         &side,
     );
-    for said in [TUNED, HELD_OUT].iter().flat_map(|g| list(&here, g)) {
+    for said in [TUNED, HELD_OUT]
+        .iter()
+        .filter_map(|g| given_changed(&here, g))
+    {
         v.message += &format!(". {said}");
     }
     let task = std::env::var("WF_TASK").unwrap_or_default();
@@ -567,10 +538,10 @@ mod tests {
         for unit in ["one", "two"] {
             let here = dir.join(unit);
             fs::create_dir_all(here.join("mods")).unwrap();
-            fs::write(here.join("mods/holes.toml"), unit).unwrap();
+            fs::write(here.join("mods/facts.toml"), unit).unwrap();
             link_mods(&here, &base).unwrap();
             assert_eq!(
-                fs::read_to_string(base.join("mods/holes.toml")).unwrap(),
+                fs::read_to_string(base.join("mods/facts.toml")).unwrap(),
                 unit
             );
             fs::remove_dir_all(here).unwrap();
@@ -579,65 +550,36 @@ mod tests {
     }
 
     #[test]
-    fn a_list_is_held_against_the_one_on_mods_main() {
-        let here = std::env::temp_dir().join(format!("pret-gate-list-{}", std::process::id()));
+    fn what_a_game_is_given_is_held_against_mods_main() {
+        let here = std::env::temp_dir().join(format!("pret-gate-given-{}", std::process::id()));
         let mods = here.join("mods");
-        fs::create_dir_all(mods.join("g")).unwrap();
-        assert!(list(&here, "g").is_empty());
-        let put = |text: &str| fs::write(mods.join("g/forms.txt"), text).unwrap();
-        put("0x08000000 A: new\n");
-        assert!(list(&here, "g")[0].contains("isn't known"));
-        for args in [
-            &["init", "-q"][..],
-            &["add", "."],
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "a",
-            ],
-            &["update-ref", "refs/remotes/origin/main", "HEAD"],
-        ] {
-            git(&mods, args).unwrap();
-        }
-        assert!(list(&here, "g").is_empty());
-        put("0x08000000 A: new\n0x08000010 B: new\n");
-        assert!(list(&here, "g")[0].contains("CHANGED (1 "));
-        // The facts beside it: one more, which git needn't know, another
-        // than on main, and one that is gone. No other file is one.
-        put("0x08000000 A: new\n");
         fs::create_dir_all(mods.join("g/facts")).unwrap();
-        let fact = |f: &str, text: &str| fs::write(mods.join("g/facts").join(f), text).unwrap();
-        fact("notes.md", "a");
-        assert!(list(&here, "g").is_empty());
-        fact("a.toml", "a");
-        fact("b.toml", "b");
-        let said = list(&here, "g");
-        assert!(said.len() == 1 && said[0].contains("2 files"), "{said:?}");
-        let commit = [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "b",
-        ];
-        for args in [
-            &["add", "."][..],
-            &commit,
-            &["update-ref", "refs/remotes/origin/main", "HEAD"],
-        ] {
-            git(&mods, args).unwrap();
-        }
-        assert!(list(&here, "g").is_empty());
-        fact("a.toml", "other");
-        assert!(list(&here, "g")[0].contains("1 file "));
+        let said = || given_changed(&here, "g");
+        let put = |file: &str, text: &str| fs::write(mods.join("g").join(file), text).unwrap();
+        put("hand.rs", "a");
+        assert!(said().unwrap().contains("isn't known"));
+        let land = || {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            git(&mods, &["add", "."]).unwrap();
+            git(&mods, &[&who[..], &["commit", "-qm", "a"]].concat()).unwrap();
+            git(&mods, &["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
+        };
+        git(&mods, &["init", "-q"]).unwrap();
+        land();
+        assert_eq!(said(), None);
+        put("hand.rs", "b");
+        assert!(said().unwrap().contains("CHANGED (1 file "));
+        // Two more, which git needn't know. No other file is one.
+        put("facts/notes.md", "a");
+        put("facts/a.toml", "a");
+        put("facts/b.toml", "b");
+        assert!(said().unwrap().contains("3 files"));
+        land();
+        assert_eq!(said(), None);
+        // Another than on main, and one that is gone.
+        put("facts/a.toml", "other");
         fs::remove_file(mods.join("g/facts/b.toml")).unwrap();
-        assert!(list(&here, "g")[0].contains("2 files"));
+        assert!(said().unwrap().contains("2 files"));
         fs::remove_dir_all(here).unwrap();
     }
 
@@ -658,14 +600,12 @@ mod tests {
 name = "test"
 rom = "test.gba"
 lift = "out/lift-test"
-holes = "mods/test/holes.toml"
 map = "names/test.toml"
 decomp = "test"
 "#;
         let inputs = [
             "roms/test.gba",
-            "mods/test/holes.toml",
-            "mods/test/forms.txt",
+            "mods/test/hand.rs",
             "mods/test/facts/a.toml",
             "data/names/test.toml",
             "data/names/extra.toml",

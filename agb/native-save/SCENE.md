@@ -2,7 +2,7 @@
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-save.gba`. The
 native lifter's check runs it (`just lift-check`, the `native-save` table
-of `crates/codegen/lift-check.toml`, on `units/native-save-600.toml`);
+of `crates/lift-check/programs.toml`, on `units/native-save-600.toml`);
 what it exercises is in `src/main.rs`'s header (unit
 `native/lift-save-memory`).
 

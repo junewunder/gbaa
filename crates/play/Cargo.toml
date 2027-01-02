@@ -8,11 +8,13 @@ publish = false
 # it must build in seconds when a session first asks for it.
 
 [dependencies]
+analysis = { path = "../analysis" }
 armv4t = { path = "../armv4t" }
+assets = { path = "../assets" }
 disc-check = { path = "../disc-check" }
 # The source maps: names, struct layouts, value names, the text table.
 codegen = { path = "../codegen" }
-# What the new lifter's functions start with in their locals, for --replay.
+# What a lift's functions start with in their locals, for compare-lift's RAM.
 guest = { path = "../guest" }
 native-record = { path = "../native-record" }
 netplay = { path = "../netplay" }

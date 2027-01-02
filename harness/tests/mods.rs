@@ -446,14 +446,14 @@ fn work_in_mods_that_a_later_round_reverts_is_not_pushed() {
 
 #[test]
 fn a_pass_is_reused_only_with_the_same_mods() {
-    let gate = [wf::Check::Run(gbaa_factory::lift_metrics())];
+    let gate = [wf::Check::Run(gbaa_factory::pret_score_ci())];
     let command = |tree: &str| match mods::keyed(&gate, tree).remove(0) {
         wf::Check::Run(run) => run.command,
         other => panic!("{other:?}"),
     };
     assert_eq!(
         command("abc"),
-        ["env", "MODS_TREE=abc", "gbaa", "lift-metrics"]
+        ["env", "MODS_TREE=abc", "gbaa", "pret-score-ci"]
     );
     assert_ne!(command("abc"), command("def"));
 }

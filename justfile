@@ -4,7 +4,7 @@ lock := "env CARGO_BUILD_JOBS=6 " + justfile_directory() + "/scripts/build-lock"
 # rustup installs nothing by itself for a recipe (scripts/build-lock says why): a missing toolchain or target is an error that says so.
 export RUSTUP_AUTO_INSTALL := env("RUSTUP_AUTO_INSTALL", "0")
 
-# A memory cap for a heavy tool: `{{cap}} MemoryMax=8G <cmd>` runs it in a systemd scope of its own with that cap and no swap. gbaa-lift, gbaa-recompile, gbaa-holes, gbaa-lift-check and route-check (but its --args and --missing) refuse to run without one (crates/analysis/src/cap.rs; GBAA_UNCAPPED=1 skips that). Inside a job the factory starts (FACTORY_CAPPED_IN is set) it makes no scope, so the tool stays in the job's, under its cap and in its peak (a `systemd-run --scope` would leave it); off Linux there is no systemd. Either way `env MemoryMax=…` just runs the command.
+# A memory cap for a heavy tool: `{{cap}} MemoryMax=8G <cmd>` runs it in a systemd scope of its own with that cap and no swap. gbaa-lift, gbaa-recompile, gbaa-holes, lift-check and route-check (but its --args and --missing) refuse to run without one (crates/analysis/src/cap.rs; GBAA_UNCAPPED=1 skips that). Inside a job the factory starts (FACTORY_CAPPED_IN is set) it makes no scope, so the tool stays in the job's, under its cap and in its peak (a `systemd-run --scope` would leave it); off Linux there is no systemd. Either way `env MemoryMax=…` just runs the command.
 cap := if env("FACTORY_CAPPED_IN", "") != "" { "env" } else if os() != "linux" { "env" } else { "systemd-run --user --scope -q -p MemorySwapMax=0 -p" }
 
 # Lists the recipes.
@@ -426,7 +426,7 @@ disc-agb:
     done
     exit $status
 
-# Recompiles ROM into a crate at OUT (default out/<name>; gbaa-recompile's doc and usage list FLAGS). `--readable`/`--mod` prints are named from $GBAA_DATA/names.
+# Recompiles ROM into a crate at OUT (default out/<name>; gbaa-recompile's doc and usage list FLAGS).
 [positional-arguments]
 recompile rom out="" *flags:
     #!/usr/bin/env bash
@@ -438,7 +438,7 @@ recompile rom out="" *flags:
     [ -n "$2" ] || out=()
     shift 2
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile "$rom" "${out[@]}" "$@" --names-dir {{quote(gbaa_data / "names")}}
+    {{cap}} MemoryMax=8G target/release/gbaa-recompile "$rom" "${out[@]}" "$@"
 
 # Per-function differential runs (codegen::fn_diff): up to FUNCS functions in every configuration against the reference; ARGS: --exact. Heavy.
 fn-diff rom funcs="200" *args:
@@ -448,7 +448,7 @@ fn-diff rom funcs="200" *args:
     name=$(basename "$rom" .gba | tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g')
     out=out/fn-diff-"$name"
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile --fn-diff "$rom" "$out" --names-dir {{quote(gbaa_data / "names")}} {{funcs}}
+    {{cap}} MemoryMax=8G target/release/gbaa-recompile --fn-diff "$rom" "$out" {{funcs}}
     just build-recompiled "$out"
     systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0 \
         target/recompiled/release/gbaa-fn-diff-"$name" "$rom" {{args}}
@@ -483,16 +483,6 @@ library-names roms=roms:
         {{quote(gbaa_data / "src/tmc/tmc.gba")}} {{quote(gbaa_data / "names/tmc.toml")}} \
         {{quote(gbaa_data / "src/mzm/mzm_us.gba")}} {{quote(gbaa_data / "names/mzm.toml")}} \
         {{quote(gbaa_data / "src/katam/katam.gba")}} {{quote(gbaa_data / "names/katam.toml")}}
-
-# Cuts FUNCS into a mod copy at DIR (gbaa-recompile --cut; codegen::modcopy). NAMES "": the maps in $GBAA_DATA/names. Light.
-mod-cut rom names dir +funcs:
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile {{quote(rom)}} {{ if names == "" { "--names-dir " + quote(gbaa_data / "names") } else { "--names " + quote(names) } }} --cut {{quote(dir)}} {{funcs}}
-
-# Lists the functions that write and read FIELD (gbaa-recompile --find; codegen::find). NAMES "": the maps in $GBAA_DATA/names. Light.
-mod-find rom names field:
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile --find {{quote(rom)}} {{quote(field)}} {{ if names == "" { "--names-dir " + quote(gbaa_data / "names") } else { "--names " + quote(names) } }}
 
 # The recompiled build against --interp-blocks, exact states along ROUTEs (route-check --same-states; ARGS: [--every N] ROUTE…). Heavy.
 block-timed-states rom +args:
@@ -611,13 +601,13 @@ play-extract-check:
     session=$(ls -d "$out"/play-* | tail -1)
     target/release/gbaa-assets check-extract "$out" "$session" --before out/assets/emerald/manifest.toml --min-new 5
 
-# Kirby & the Amazing Mirror's controller and sprites into OUT (docs/research/kirby-controller.md); fails unless every move's state shows in the trace. About 25 s once built.
+# Kirby & the Amazing Mirror's move trace and sprites into OUT (docs/research/kirby-controller.md); fails unless every move's state shows in the trace. About 25 s once built.
 kirby-assets rom=(roms / "Kirby & The Amazing Mirror.gba") out="out/assets/kirby":
     #!/usr/bin/env bash
     set -eu
     rom={{quote(rom)}}
     out={{quote(out)}}
-    {{lock}} cargo build -q --release -p assets -p codegen --bin gbaa-assets --bin gbaa-recompile
+    {{lock}} cargo build -q --release -p assets --bin gbaa-assets
     {{lock}} cargo build -q --release -p desktop --features provenance --target-dir target/prov
     rm -rf "$out"
     mkdir -p "$out/moves"
@@ -633,8 +623,6 @@ kirby-assets rom=(roms / "Kirby & The Amazing Mirror.gba") out="out/assets/kirby
     # Whole frames from the game's own sprite tables: every animation plain Kirby's AnimInfo table uses, in the pink palette.
     target/release/gbaa-assets sprite-tables "$rom" "$out" --tables 0x083B909C --anim-info 0x0834C5D4:185 \
         --palette 0x084BB12C --labels scripts/kirby/anims.toml
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile "$rom" --names names/kirby-amazing-mirror.toml --cut "$out/controller" \
-        KirbyTask KirbyReadInput KirbyGroundAccel KirbyGroundFriction KirbyWalk KirbyJumpRise KirbyFall KirbyFloatFlap KirbySlide SpawnSlideAttack SpawnAirPuff
 
 # The timing lab on Kirby (docs/research/why-timing-is-runtime.md): the real timing against four wrong ones; OUT/report.txt. About 90 s once built.
 timing-lab rom=(roms / "Kirby & The Amazing Mirror.gba") out="out/timing-lab/kirby" train="3000" frames="4500":
@@ -721,11 +709,6 @@ read *args:
 snapshots rom=(roms / "Pokemon - Emerald Version.gba") file="mods/emerald/snapshots/emerald.rs":
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
     {{cap}} MemoryMax=8G target/release/gbaa-recompile --snapshots {{quote(rom)}} {{quote(file)}}
-
-# Rewrites FILE with LIST's functions printed readable and named from NAMES (gbaa-recompile --snapshots --readable); rerun after a printer change and commit the diff.
-snapshots-readable rom=(roms / "Pokemon - Emerald Version.gba") names=(gbaa_data / "names/pokeemerald.toml") list="mods/emerald/snapshots/emerald-readable.list" file="mods/emerald/snapshots/emerald-readable.rs":
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile --snapshots {{quote(rom)}} {{quote(file)}} --names {{quote(names)}} --readable {{quote(list)}}
 
 # Builds a generated crate in release into target/recompiled, capped at available - 3 GB (heavy: refuses below GBAA_GEN_NEED_GB, default 4, + 3 available, with exit 75: couldn't run here, not a verdict). FEATURES: e.g. a lift's `guest-pc`.
 build-recompiled out features="":
@@ -903,7 +886,7 @@ native-check:
     {{cap}} MemoryMax=8G target/release/route-check --native target/release/native-direct-sound target/recompiled/release/gbaa-direct-sound \
         units/direct-sound.toml --replaced crates/native-spike/check/direct-sound.replaced.toml
 
-# Lifts ROM to OUT (gbaa-lift's doc; FLAGS go to it), with its holes file (holes/<name>.toml or mods/<name>/holes.toml), builds it and records the first stop (`just first-stop`). Heavy.
+# Prints ROM as a program of its own in OUT (`gbaa-read crate`; default out/lift-<name>), with what mods/<name>/ says of the game (facts/) and has written by hand (hand.rs), builds it and records the first stop (`just first-stop`). --name NAME is for a file name with spaces. Heavy.
 [positional-arguments]
 lift rom out="" *flags:
     #!/usr/bin/env bash
@@ -912,38 +895,24 @@ lift rom out="" *flags:
     name=$(basename "$rom" .gba | tr '[:upper:]' '[:lower:]')
     out=${2-}
     shift 2 || shift $#
-    # --name NAME (for a file name with spaces) names the crate and the holes file.
-    prev=""
-    for a in "$@"; do [ "$prev" = --name ] && name=$a; prev=$a; done
+    case $# in
+        0) ;;
+        2) [ "$1" = --name ] && name=$2 || { echo "lift: no option but --name NAME" >&2; exit 2; } ;;
+        *) echo "lift: no option but --name NAME" >&2; exit 2 ;;
+    esac
     out=${out:-out/lift-$name}
-    holes=()
-    # A game's holes file is game-derived, so it lives in the private mods/<name>/.
-    if [ -f "holes/$name.toml" ]; then holes=(--holes "holes/$name.toml")
-    elif [ -f "mods/$name/holes.toml" ]; then holes=(--holes "mods/$name/holes.toml"); fi
-    # Its helpers declared by example (native/lift-helper-match); a game's are private too.
-    if [ -f "helpers/$name.toml" ]; then holes+=(--helpers "helpers/$name.toml")
-    elif [ -f "mods/$name/helpers.toml" ]; then holes+=(--helpers "mods/$name/helpers.toml"); fi
-    # Its own prototypes, over the names files' (native/lift-proto-overrides); a game's are private.
-    if [ -f "protos/$name.toml" ]; then holes+=(--protos "protos/$name.toml")
-    elif [ -f "mods/$name/protos.toml" ]; then holes+=(--protos "mods/$name/protos.toml"); fi
-    # A commercial game's bars (its lift-check table's, private too): mods/<name>/bars.toml.
-    bars=()
-    if [ -f "mods/$name/bars.toml" ] && [[ " $* " != *" --bars "* ]]; then bars=(--bars "mods/$name/bars.toml"); fi
-    # The functions in the new lifter's form (scripts/lift), if the game has a list.
-    forms=()
-    if [ -f "mods/$name/forms.txt" ] && [[ " $* " != *" --forms "* ]]; then forms=(--forms "mods/$name/forms.txt"); fi
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-lift --bin gbaa-first-stop
+    given=()
+    if [ -d "mods/$name/facts" ]; then given+=(--facts "mods/$name/facts"); fi
+    if [ -f "mods/$name/hand.rs" ]; then given+=(--hand "mods/$name/hand.rs"); fi
+    {{lock}} cargo build -q --release -p codegen --bin gbaa-first-stop
     {{lock}} cargo build -q --release -p lifter --bin gbaa-read
-    # A hard hole fails the lift, and the build too (a compile_error! names each).
-    lifted=0
-    {{cap}} MemoryMax=16G scripts/lift "$rom" "$out" "${holes[@]}" "${bars[@]}" "${forms[@]}" "$@" || lifted=$?
+    {{cap}} MemoryMax=16G target/release/gbaa-read crate "$rom" --out "$out" --name "gbaa-native-$name" --names {{quote(gbaa_data / "names")}} "${given[@]}"
     built=0
-    just build-recompiled "$out" guest-pc || built=$?
+    just build-recompiled "$out" || built=$?
     # Where the built program stops, or that it didn't build: into OUT's report.txt and metrics.toml.
     first=0
     if [ "$built" = 0 ]; then target/release/gbaa-first-stop "$out" || first=$?; else target/release/gbaa-first-stop "$out" --not-built || first=$?; fi
     [ "$built" = 0 ] || exit "$built"
-    [ "$lifted" = 0 ] || exit "$lifted"
     exit "$first"
 
 # Runs what the new lifter prints for ROM, built by the compiler, beside the trees it was printed from (gbaa-read text; crates/lifter/src/text.rs): a line a function in OUT, `0xADDRESS same N`, `differs: why` or `unseen: why`; fails if one differs. NAMES: only those. Heavy: Kirby 2 min, Emerald 6, 5 GB.
@@ -1085,17 +1054,11 @@ first-stop out *args:
     {{lock}} cargo build -q --release -p codegen --bin gbaa-first-stop
     target/release/gbaa-first-stop {{quote(out)}} {{args}}
 
-# The lifter's check (gbaa-lift-check's doc) over crates/codegen/lift-check.toml: bars, the native check, planted controls, packed and dense layouts. ARGS: --only NAME. Heavy: many generated crates; about half an hour.
+# The test programs (crates/lift-check/programs.toml) lifted, built and played against their play builds, each with a planted fault that must be caught (lift-check's doc). ARGS: --only NAME, --jobs N. Heavy: up to three crates a program.
 lift-check *args:
-    {{lock}} cargo build -q --release -p route-check
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-lift --bin gbaa-lift-check
-    {{cap}} MemoryMax=8G target/release/gbaa-lift-check crates/codegen/lift-check.toml --data {{quote(gbaa_data)}} {{args}}
-
-# The lift's metrics against their bars, nothing built (gbaa-lift-check --metrics-only). ARGS: --only NAME, --metric REGEX, --lower-bars. About 15 s.
-[positional-arguments]
-lift-metrics *args:
-    {{lock}} cargo build -q --release -p codegen --bin gbaa-lift --bin gbaa-lift-check
-    {{cap}} MemoryMax=4G target/release/gbaa-lift-check crates/codegen/lift-check.toml --data {{quote(gbaa_data)}} --metrics-only "$@"
+    {{lock}} cargo build -q --release -p lifter -p route-check -p lift-check
+    {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
+    {{cap}} MemoryMax=8G target/release/lift-check --data {{quote(gbaa_data)}} {{args}}
 
 # The lifts in out/lift-<name> scored against pret (pret-score's doc; crates/pret-score/games.toml). Lift them first, or use `just pret-score-ci`. About 15 s.
 [positional-arguments]
@@ -1106,7 +1069,7 @@ pret-score *args:
 # The readable group's CI step: lifts Emerald and Metroid afresh, then `just pret-score` (pret-score --lift); exits 79 when a ROM is missing. About 30 min.
 [positional-arguments]
 pret-score-ci *args:
-    {{lock}} cargo build -q --release -p pret-score -p codegen --bin pret-score --bin gbaa-lift
+    {{lock}} cargo build -q --release -p pret-score
     {{lock}} cargo build -q --release -p lifter --bin gbaa-read
     {{cap}} MemoryMax=6G target/release/pret-score --data {{quote(gbaa_data)}} --lift "$@"
 
@@ -1116,7 +1079,7 @@ pret-gate *args:
     {{lock}} cargo build -q --release -p pret-score --bin pret-gate
     target/release/pret-gate --data {{quote(gbaa_data)}} "$@"
 
-# A game's native route against a fresh lift, as units/NAME-native.toml's header runs it: `just lift` (its guest-pc build with GBAA_GEN_NEED_GB=NEED: Emerald's is 7, so 10 GB available), the play build at --timing native into out/NAME-play, then route-check --native. Exit 75: no ROM, or too little RAM to build (couldn't run here). Metroid about 6 min, Emerald 25-60. Heavy.
+# A game's native route against a fresh lift, as units/NAME-native.toml's header runs it: `just lift` (its build with GBAA_GEN_NEED_GB=NEED: Emerald's is 7, so 10 GB available), the play build at --timing native into out/NAME-play, then route-check --native. Exit 75: no ROM, or too little RAM to build (couldn't run here). Metroid about 6 min, Emerald 25-60. Heavy.
 native-route name need="4":
     #!/usr/bin/env bash
     set -eu
@@ -1202,10 +1165,10 @@ audio-window rom frames="600":
     n=$(sed -n 's/^audio: \([0-9]*\) samples delivered.*/\1/p' <<< "$out")
     [ "${n:-0}" -gt 0 ] || { echo "no sound delivered" >&2; exit 1; }
 
-# SingleStepTests and random sequences through generated Rust against the interpreter (gbaa-recompile --sst). ARGS: --readable. Heavy. Needs `just fetch-tests`.
-sst-gen per_file="500" seqs="4000" *args:
+# SingleStepTests and random sequences through generated Rust against the interpreter (gbaa-recompile --sst). Heavy. Needs `just fetch-tests`.
+sst-gen per_file="500" seqs="4000":
     {{lock}} cargo build -q --release -p codegen --bin gbaa-recompile
-    {{cap}} MemoryMax=8G target/release/gbaa-recompile --sst out/sst-gen {{per_file}} {{seqs}} {{args}}
+    {{cap}} MemoryMax=8G target/release/gbaa-recompile --sst out/sst-gen {{per_file}} {{seqs}}
     just run-recompiled out/sst-gen
 
 # ROM against mGBA for FRAMES frames (mgba-dump); fails unless the last frames' hashes match, but for crates/mgba-dump/known-mismatches.tsv. Writes out/mgba-diff/<name>/ on a mismatch.

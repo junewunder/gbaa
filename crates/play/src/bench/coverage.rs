@@ -50,42 +50,6 @@ impl<'a> Named<'a> {
         }
         Self { functions, entries }
     }
-
-    /// Looks out for these too, each by its even address: the map may have
-    /// no name for one.
-    pub fn also(&mut self, all: &[Form]) {
-        for f in all {
-            for key in [f.at, f.at | 1] {
-                self.entries.entry(key).or_insert(key);
-            }
-        }
-    }
-}
-
-/// A line of `gbaa-read forms`: `0xADDRESS NAME: new PRINT`, or why the
-/// function stays in today's form.
-pub struct Form<'a> {
-    at: u32,
-    line: &'a str,
-    stays: Option<&'a str>,
-}
-
-fn form(line: &str) -> Option<Form<'_>> {
-    let (at, rest) = line.strip_prefix("0x")?.split_once(' ')?;
-    let (_, how) = rest.split_once(": ")?;
-    Some(Form {
-        at: u32::from_str_radix(at, 16).ok()?,
-        line,
-        stays: (!how.starts_with("new ")).then_some(how),
-    })
-}
-
-/// All the lines of `gbaa-read forms` after the first, which says with what
-/// facts it was made. Goes with the bridge.
-pub fn forms(text: &str) -> Result<Vec<Form<'_>>, String> {
-    let lines = text.lines().skip_while(|l| l.starts_with("facts: "));
-    let all = lines.map(|l| form(l).ok_or(format!("{l}: no form")));
-    all.collect()
 }
 
 /// The first frame each function ran in, in one case.
@@ -149,51 +113,6 @@ impl Coverage {
         for (&key, &first) in &case.0 {
             *self.ran.entry(key).or_default() |= first < unmatched;
         }
-    }
-
-    /// Why functions stay in today's form and how many, and the list of those
-    /// in the new one that no case checked.
-    pub fn forms(&self, all: &[Form]) -> (String, String) {
-        let mut why: BTreeMap<&str, usize> = BTreeMap::new();
-        let (mut list, mut new, mut left, mut late) = (String::new(), 0, 0, 0);
-        for f in all {
-            if let Some(stays) = f.stays {
-                *why.entry(stays).or_default() += 1;
-                continue;
-            }
-            new += 1;
-            let ran = self
-                .ran
-                .get(&f.at)
-                .into_iter()
-                .chain(self.ran.get(&(f.at | 1)));
-            let ran = ran.copied().max();
-            if ran != Some(true) {
-                left += 1;
-                late += usize::from(ran.is_some());
-                let ran = if ran.is_some() {
-                    " (ran after a failure)"
-                } else {
-                    ""
-                };
-                let _ = writeln!(list, "{}{ran}", f.line);
-            }
-        }
-        let mut out = format!(
-            "forms: {new} of {} functions in the new form, {} in today's:\n",
-            all.len(),
-            all.len() - new
-        );
-        let mut why: Vec<_> = why.into_iter().collect();
-        why.sort_by_key(|w| std::cmp::Reverse(w.1));
-        for (why, n) in why {
-            let _ = writeln!(out, "  {n:5}  {why}");
-        }
-        let _ = writeln!(
-            out,
-            "  of those in the new form no case checked {left}; {late} of them ran once their case had failed"
-        );
-        (out, list)
     }
 
     /// The whole report. `left_out` is how many functions the map
@@ -309,31 +228,6 @@ rom_sha1 = "00"
         assert_eq!(coverage.ran, HashMap::from([(small, true), (late, false)]));
         coverage.add(&Ran(HashMap::from([(late, 900)])), 901);
         assert_eq!(coverage.ran, HashMap::from([(small, true), (late, true)]));
-    }
-
-    #[test]
-    fn the_new_forms_that_no_case_checked_are_listed() {
-        let map = map();
-        let mut named = Named::new(&map, &HashSet::new());
-        let text = "facts: none\n0x08000200 Small: new 01\n0x08000300 Large: new 02 (a: b)\n\
-                    0x08000400 Late: new unrun\n0x08000500 f_08000500: new 03\n\
-                    0x08000600 A: no run\n0x08000700 B: no run\n";
-        let all = forms(text).unwrap();
-        named.also(&all);
-        assert_eq!(named.entries[&0x0800_0500], 0x0800_0500);
-        let mut coverage = Coverage::default();
-        let ran = [(0x0800_0201, 1), (0x0800_0401, 7), (0x0800_0500, 2)];
-        coverage.add(&Ran(HashMap::from(ran)), 7);
-        let (said, list) = coverage.forms(&all);
-        assert!(said.starts_with("forms: 4 of 6 functions in the new form, 2 in today's:\n"));
-        assert!(said.contains("      2  no run\n"), "{said}");
-        assert!(said.contains("no case checked 2; 1 of them"), "{said}");
-        let (large, late) = (
-            "0x08000300 Large: new 02 (a: b)",
-            "0x08000400 Late: new unrun",
-        );
-        assert_eq!(list, format!("{large}\n{late} (ran after a failure)\n"));
-        assert!(forms("Small: new").is_err());
     }
 
     #[test]

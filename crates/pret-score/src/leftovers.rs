@@ -46,13 +46,9 @@
 //!   most once (`mon_copy`, `v14 = v9`; `ptr_copies` counts these too).
 //!   C the same, `T x = 0;`.
 //! - `reg_params` (C 0): parameters named `r0`-`r3`, `a0`-`a3` or `_`
-//!   where C names one (a wrapper's `a: [u32; 4]`, each of C's), and
-//!   results beyond C's (`(u32, u32)` for `void`: two).
+//!   where C names one, and results beyond C's (`(u32, u32)` for `void`: two).
 //! - `stack_slots` (C 0): memory calls at `r13`/`sp` or a local holding
 //!   it plus a number, taken out of `raw_addr`.
-//! - `names_off_line` (C 0): assignments to a local named after a C
-//!   variable (case and `_` aside: `hp_ev` is `hpEV`) under a `//
-//!   file:N` note whose C statement at N never names it.
 //! - `unnamed_numbers`: numbers but 0 and 1 (and code addresses) in
 //!   compares, match arms (C's `case`), a free function's arguments and
 //!   `return`s.
@@ -68,7 +64,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// How many kinds are counted.
-pub const N: usize = 17;
+pub const N: usize = 16;
 
 /// The kinds counted, in the order printed.
 pub const KINDS: [&str; N] = [
@@ -84,7 +80,6 @@ pub const KINDS: [&str; N] = [
     "decl_then_assign",
     "reg_params",
     "stack_slots",
-    "names_off_line",
     "unnamed_numbers",
     "code_addr_values",
     "compiler_shapes",
@@ -105,7 +100,6 @@ pub const KIND_LABELS: [&str; N] = [
     "set before read, copies of a fixed local",
     "register-named params, extra results",
     "loads/stores at r13 + K",
-    "C names held off their C lines",
     "unnamed numbers",
     "code addresses as values",
     "bottom-tested loops, range arms",
@@ -410,12 +404,12 @@ pub fn count(body: &str, rust: bool) -> Counts {
     }
     c[0] = regs.len() as u64;
     c[9] = kinds::decl_then_assign(&t, rust);
-    c[13] = kinds::unnamed_numbers(&t, rust);
+    c[12] = kinds::unnamed_numbers(&t, rust);
     if rust {
-        c[14] = kinds::code_addr_values(&t);
+        c[13] = kinds::code_addr_values(&t);
     }
-    c[15] = kinds::compiler_shapes(&t, rust);
-    c[16] = if rust {
+    c[14] = kinds::compiler_shapes(&t, rust);
+    c[15] = if rust {
         crate::nesting::rust_depth(body)
     } else {
         crate::nesting::c_depth(body, &t)
@@ -894,9 +888,8 @@ fn median(v: &[u64]) -> f64 {
 }
 
 /// The leftovers of the lift's functions against the decomp's (`c`, a
-/// name defined twice left out of both), with the C files' lines `src`
-/// for `names_off_line`.
-pub fn score(lift: &[Func], c: &[Func], src: &kinds::Sources) -> Leftovers {
+/// name defined twice left out of both).
+pub fn score(lift: &[Func], c: &[Func]) -> Leftovers {
     let mut cmap: BTreeMap<&str, Option<&Func>> = BTreeMap::new();
     for f in c {
         cmap.entry(f.name.as_str())
@@ -916,7 +909,6 @@ pub fn score(lift: &[Func], c: &[Func], src: &kinds::Sources) -> Leftovers {
         let mut l = count(b, true);
         (l[7], l[8]) = wrong_types(b, cb);
         l[10] = kinds::reg_params(&f.head, &cf.head);
-        l[12] = kinds::names_off_line(b, &kinds::c_names(&cf.head, cb), src);
         rows.push((f.name.clone(), l, count(cb, false)));
     }
     let mut out = Leftovers {

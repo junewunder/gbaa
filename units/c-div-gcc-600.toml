@@ -1,6 +1,6 @@
 # c/div built by modern GCC (`just c-tests`) for 600 frames with no input: a C
 # program of the stage-A lifter's check (native/lift-libgcc-div; `just
-# lift-check`), its lift (gbaa-lift) against the play build at --timing
+# lift-check`), its lift against the play build at --timing
 # native by route-check --native. What it draws: c/div/SCENE.md.
 rom = "$GBAA_DATA/c/c-div-gcc.gba"
 

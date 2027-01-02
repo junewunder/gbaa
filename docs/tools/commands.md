@@ -7,7 +7,7 @@ changing one.
 
 ## Caps and heavy runs
 
-`gbaa-lift`, `gbaa-recompile`, `gbaa-holes`, `gbaa-lift-check` and
+`gbaa-lift`, `gbaa-recompile`, `gbaa-holes`, `lift-check` and
 `route-check` (but `--args` and `--missing`) refuse to run unless under a
 memory cap of their own (`analysis::cap`). The recipes give them one
 (the justfile's `cap`); by hand, run one through `just capped MEM …`,

@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! [`lift`], the driver, which prints a whole program: the order it works
 //! in is in `native.rs`'s map.
 
@@ -2405,11 +2406,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         &holes.fn_names,
     ));
     let clones = clones::list(&clone_list, &holes.fn_names);
-    writeln!(
-        report,
-        "metrics (`name value`; bars: crates/codegen/lift-check.toml):"
-    )
-    .unwrap();
+    writeln!(report, "metrics (`name value`):").unwrap();
     report.push_str(&m.lines());
     timed("clones");
     Lifted {

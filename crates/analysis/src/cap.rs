@@ -1,5 +1,5 @@
 //! The memory-cap guard of the heavy tools (`gbaa-lift`, `gbaa-recompile`,
-//! `gbaa-holes`, `gbaa-lift-check`, `route-check`): [`require_cap`], first
+//! `gbaa-holes`, `lift-check`, `route-check`): [`require_cap`], first
 //! thing in their `main`, refuses to run unless the process is under a
 //! memory cap of its own (`docs/factory.md`, "Resources"), so a runaway
 //! dies in its own scope instead of taking the desktop down.
@@ -8,10 +8,11 @@
 //! cgroup or any ancestor. A cap that is also over the session leader (the
 //! shell the command was typed in) doesn't count: that's the agent's or the
 //! terminal's own cgroup (a lane's session scope, an app slice), which a
-//! bare run shares with everything else there. Inside a job the factory
-//! starts (which sets `FACTORY_CAPPED_IN`) the leader is the job's own, so
-//! there any cap counts. `GBAA_UNCAPPED=1` skips the
-//! check; no cgroup v2 to read (another OS, cgroup v1) allows the run.
+//! bare run shares with everything else there. Inside a job (a lane's, where
+//! the factory sets `FACTORY_CAPPED_IN`, or one of `gbaa job start`, where wf
+//! sets `WF_LAUNCHED_AT`) the leader is the job's own, so there any cap
+//! counts. `GBAA_UNCAPPED=1` skips the check; no cgroup v2 to read (another
+//! OS, cgroup v1) allows the run.
 
 /// What the cgroups say about the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +54,7 @@ fn covers(outer: &str, inner: &str) -> bool {
 }
 
 /// The verdict for a process in cgroup `own` whose session leader is in
-/// `leader` (`None`: unknown), `in_job` if inside a factory capped job.
+/// `leader` (`None`: unknown), `in_job` if inside a job.
 /// `memory_max` reads a cgroup's `memory.max` (`None`: no such file).
 pub fn verdict(
     own: &str,
@@ -110,7 +111,9 @@ fn here() -> Cap {
         .and_then(session_of)
         .and_then(|s| read(&format!("/proc/{s}/cgroup")));
     let leader = leader.as_deref().and_then(cgroup_path);
-    let in_job = std::env::var_os("FACTORY_CAPPED_IN").is_some_and(|v| !v.is_empty());
+    let in_job = ["FACTORY_CAPPED_IN", "WF_LAUNCHED_AT"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()));
     verdict(own, leader, in_job, |cg| {
         read(&format!("/sys/fs/cgroup{cg}/memory.max"))
     })

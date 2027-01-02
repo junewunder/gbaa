@@ -1,0 +1,12 @@
+start = "reset"
+before = ["new-file", "reselect", "stars", "open-map"]
+
+# Enter the star room and ride to level four. 0x020055e0, where he came in, is
+# 120 in the star room and 11 after the ride.
+[[step]]
+keys = "right:110 up+right:300 left:45 b wait:90 up:12 wait:240 a wait:240"
+expect = ["0x030023d8:u8 == 17", "0x020055e0:u16 == 120"]
+
+[[step]]
+keys = "up+left:110 wait:240"
+expect = ["0x030023d8:u8 == 17", "0x020055e0:u16 == 11"]

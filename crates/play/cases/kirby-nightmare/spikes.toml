@@ -1,0 +1,20 @@
+# Onto spikes, twice.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 7, "0x030023ec:u8" = 2, "0x03002468:u8" = 5, "0x020055e0:u16" = 344, "0x0200aef0:u16" = 133, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x83a0f00"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x83a0f00", "0x02005588:u16 == 48"]
+
+[[step]]
+keys = "right:45 wait:20"
+expect = ["0x02005588:u16 == 40"]
+
+[[step]]
+keys = "wait:120"
+expect = ["0x02005588:u16 == 32", "0x030055ec:u32 == 0x83a0f00"]

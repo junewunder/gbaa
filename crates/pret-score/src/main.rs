@@ -7,14 +7,15 @@
 //! hash>[-dirty]`) and prints the table, with changes from `--against`
 //! DIR's summary in brackets (by default the last run's: the newest other
 //! summary beside OUT). `--from DIR` reads nothing else and prints DIR's
-//! summary. `--lift` first lifts each game afresh, all at once
-//! (`scripts/lift ROMS/<rom> <lift> --holes <holes> --name <name>`, ROMS from `--roms DIR`, default `~/ROMs/gba`; its output in
-//! `<lift>.log`), with no build: the group's CI (`just pret-score-ci`).
+//! summary. `--lift` first lifts each game afresh, all at once (`gbaa-read
+//! crate ROMS/<rom> --out <lift>`, ROMS from `--roms DIR`, default
+//! `~/ROMs/gba`; its output in `<lift>.log`), with no build: the group's CI
+//! (`just pret-score-ci`).
 //! A ROM missing there exits 79: it couldn't run here.
 
 use pret_score::{
-    Games, Score, Summary, c_files, c_lines, fn_lines, functions_named, leftovers, lift_functions,
-    metrics, offer,
+    Games, Score, Summary, c_files, c_lines, functions_named, leftovers, lift_functions, metrics,
+    offer,
 };
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -38,16 +39,7 @@ fn read_summary(dir: &Path) -> Result<Summary, String> {
 fn score(g: &pret_score::Game, data: &Path) -> Result<Score, String> {
     let lift = Path::new(&g.lift);
     let mtext = read(&lift.join("metrics.toml"))?;
-    let mut lift_metrics = metrics(&mtext)?;
-    if let Some(n) = lift_metrics.get_mut("lines") {
-        *n = pret_score::all_lines(lift, *n)?;
-    }
-    let report = read(&lift.join("report.txt"))?;
-    let (named, functions) = functions_named(&report).ok_or(format!(
-        "{}: no `names (gbaa-lift --names): N of M functions named` line: lifted without a names map?",
-        lift.join("report.txt").display()
-    ))?;
-    let run = codegen::native::first_stop::Run::read(&mtext)?
+    let run = codegen::first_stop::Run::read(&mtext)?
         .map(|r| r.summary())
         .unwrap_or_default();
     let c = c_lines(&data.join(&g.decomp).join("src"))?;
@@ -55,7 +47,6 @@ fn score(g: &pret_score::Game, data: &Path) -> Result<Score, String> {
     let offer = offer(&map, c)?;
     let files = pret_score::sources(lift)?;
     let results = pret_score::results(&map, files.iter().map(String::as_str))?;
-    let fns = fn_lines(files.iter().map(String::as_str));
     let heads = pret_score::lift_heads(files.iter().map(String::as_str));
     let lifted: Vec<leftovers::Func> = lift_functions(files.iter().map(String::as_str))
         .into_iter()
@@ -67,50 +58,34 @@ fn score(g: &pret_score::Game, data: &Path) -> Result<Score, String> {
         })
         .collect();
     let mut c = Vec::new();
-    let mut sources = pret_score::kinds::Sources::new();
     let root = data.join(&g.decomp);
     for f in c_files(&root.join("src"))? {
         let text = read(&f)?;
-        // The path the line notes give: from the decomp's root.
         let rel = f
             .strip_prefix(&root)
             .unwrap_or(&f)
             .to_string_lossy()
             .into_owned();
         c.extend(leftovers::c_definitions(&text, &rel));
-        sources.insert(rel, text.lines().map(str::to_string).collect());
     }
-    let mut leftovers = leftovers::score(&lifted, &c, &sources);
-    let new_form = pret_score::new_form(lift);
-    if new_form {
-        let not = |k: &str| pret_score::KINDS_NOT_IN_NEW.contains(&k);
-        leftovers.kinds.retain(|k, _| !not(k));
-    }
-    let noted = fns.len() as u64;
-    let (median, worst) = match new_form {
-        true => (0.0, vec![]),
-        false => pret_score::worst(fns),
-    };
+    let leftovers = leftovers::score(&lifted, &c);
+    let named = functions_named(&map, lifted.iter().map(|f| f.name.as_str()))?;
     Ok(Score {
         name: g.name.clone(),
         note: g.note.clone(),
-        lift: lift_metrics,
+        lift: metrics(&mtext)?,
+        lines: files.iter().map(|t| t.lines().count() as u64).sum(),
         functions_named: named,
-        functions,
         offer,
         run,
-        fns_noted: noted,
-        median,
-        worst,
         results,
         leftovers,
-        new_form,
     })
 }
 
 /// Each game lifted afresh into its `lift` folder, all at once, each
 /// one's output in `<lift>.log`.
-fn lift_all(games: &[&pret_score::Game], roms: &Path) -> Result<(), String> {
+fn lift_all(games: &[&pret_score::Game], roms: &Path, data: &Path) -> Result<(), String> {
     let mut running = Vec::new();
     for g in games {
         if g.rom.is_empty() {
@@ -121,32 +96,20 @@ fn lift_all(games: &[&pret_score::Game], roms: &Path) -> Result<(), String> {
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
         let f = std::fs::File::create(&log).map_err(|e| format!("{log}: {e}"))?;
-        // The factory shares the generated crate with native-route. Standalone
-        // runs (including just) keep invoking the checked-out lifter directly.
-        let mut cmd = if let Some(wrapper) = std::env::var_os("GBAA_LIFT_WRAPPER") {
-            let mut cmd = std::process::Command::new(wrapper);
-            if let Some(state) = std::env::var_os("GBAA_LIFT_STATE") {
-                cmd.arg("--state-dir").arg(state);
-            }
-            cmd.arg("score-lift");
-            cmd
-        } else {
-            std::process::Command::new("scripts/lift")
-        };
-        cmd.arg(roms.join(&g.rom)).arg(&g.lift);
-        if !g.holes.is_empty() && Path::new(&g.holes).exists() {
-            cmd.arg("--holes").arg(&g.holes);
+        let mut cmd = std::process::Command::new("target/release/gbaa-read");
+        cmd.arg("crate").arg(roms.join(&g.rom)).arg("--out");
+        cmd.arg(&g.lift);
+        cmd.args(["--name", &format!("gbaa-native-{}", g.name)]);
+        cmd.arg("--names").arg(data.join("names"));
+        for (flag, file) in pret_score::given(Path::new("."), &g.name) {
+            cmd.arg(flag).arg(file);
         }
-        if let Some(list) = pret_score::forms(Path::new("."), &g.name) {
-            cmd.arg("--forms").arg(list);
-        }
-        cmd.arg("--name").arg(&g.name);
         let err = f.try_clone().map_err(|e| format!("{log}: {e}"))?;
         let child = cmd
             .stdout(f)
             .stderr(err)
             .spawn()
-            .map_err(|e| format!("target/release/gbaa-lift: {e}"))?;
+            .map_err(|e| format!("target/release/gbaa-read: {e}"))?;
         println!("pret-score: lifting {} into {} (log {log})", g.name, g.lift);
         running.push((g.name.clone(), log, child));
     }
@@ -267,7 +230,7 @@ fn main() -> ExitCode {
             );
             return ExitCode::from(79);
         }
-        if lift && let Err(e) = lift_all(&games, &roms) {
+        if lift && let Err(e) = lift_all(&games, &roms, &data) {
             eprintln!("pret-score: --lift: {e}");
             return ExitCode::FAILURE;
         }

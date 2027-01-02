@@ -1,0 +1,20 @@
+# A room in the sky, with a background of its own kind.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 3, "0x030023ec:u8" = 2, "0x03002468:u8" = 1, "0x020055e0:u16" = 40, "0x0200aef0:u16" = 149, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x83761d0"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x83761d0", "0x0200b050:u8 == 2"]
+
+[[step]]
+keys = "up+right:200"
+expect = ["0x030023cc:u16 > 350"]
+
+[[step]]
+keys = "b right:100"
+expect = ["0x030023cc:u16 > 600", "0x030055ec:u32 == 0x83761d0"]

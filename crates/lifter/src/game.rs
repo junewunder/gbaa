@@ -40,6 +40,8 @@ pub struct Game {
     /// The same by what its code and its callers' show, no word of anyone
     /// else's in it, nor of the values': what the check holds `sigs` to.
     pub code: BTreeMap<u32, Sig>,
+    /// Those someone wrote by hand for the program, by address.
+    pub by_hand: BTreeSet<u32>,
     /// The functions called by name.
     pub called: BTreeSet<u32>,
     /// Those whose address is stored ([`crate::callers::held`]).
@@ -384,7 +386,14 @@ impl Game {
         let decomp = SourceMap::from_texts(&sha, &texts)?;
         let mut facts = Facts::default();
         let (map, wrong) = doc.clone().meet(&sha, &texts, decomp.clone(), &mut facts)?;
-        let disc: &Discovery = leak(codegen::pass_cache::discover(rom, starts));
+        let mut disc = codegen::pass_cache::discover(rom, starts);
+        // A game's code in RAM is the same as where the cartridge has it, and
+        // who calls it there finds it by that (crates/console).
+        let copied = disc.copied_code();
+        if !copied.is_empty() {
+            disc = codegen::pass_cache::discover(rom, &[starts, &copied].concat());
+        }
+        let disc: &Discovery = leak(disc);
         let mut ctx = (Ctx::new(rom, disc).with_library())
             .with_jumps(jumps.iter().map(|(a, t)| (*a, &t[..])));
         // Code inside a function that a far jump's `bl` goes to is no
@@ -415,6 +424,7 @@ impl Game {
             facts,
             sigs: BTreeMap::new(),
             code: BTreeMap::new(),
+            by_hand: BTreeSet::new(),
             called: (sums.by_entry.values())
                 .flat_map(|s| s.callees.iter().copied())
                 .collect(),
@@ -783,6 +793,10 @@ impl Game {
     }
 
     // ---- what the levels ask ----
+
+    pub fn is_by_hand(&self, k: u32) -> bool {
+        self.by_hand.contains(&(k & !1))
+    }
 
     /// A function's name, by its key.
     pub fn name(&self, k: u32) -> Option<String> {

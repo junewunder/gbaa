@@ -21,9 +21,7 @@ pointer parameter alone, which nothing but the callers make aligned
   `ldr`s) on each pair: a word address by every caller, so the lift drops
   those loads' rotates.
 
-Each is masked to 5 bits; `gSum` keeps their xor. The lift check's planted
-control (`--plant-aligned`, rd32's key) takes rd32 to be passed a word
-address: its guest-pc build must stop on the first odd one.
+Each is masked to 5 bits; `gSum` keeps their xor.
 
 Frame 600: hash `bc55af3569763b25`, the same in mGBA 0.10.5 and our
 interpreter (`just mgba-diff`, 2026-11-27).

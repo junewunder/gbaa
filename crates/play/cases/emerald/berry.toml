@@ -1,0 +1,177 @@
+# Berries on Route 104: pick a ripe Cheri tree, plant one of its berries in the
+# empty soil beside it, water the plant at each of its four stages as it grows,
+# and pick what it bears.
+# Load the flower shop, where a girl gives the Wailmer Pail, and then the route
+# below the trees. The saved game's clock was never set, so set its flag, the
+# day and the time of the trees' last update. A Cheri grows a stage in three
+# hours: put that update three hours back, and the frame counter just before
+# the tick at which the field looks at the clock. The game does the rest.
+# A YES/NO box sets gSpecialVar_Result to 255 as it opens, and then to 1 for
+# YES. Trees 8 and 9 of the save are the Cheri tree and the soil to its right.
+start = "rustboro"
+
+[[step]]
+keys = "wait:200"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 17, "gSaveBlock1Ptr->location.mapNum" = 1, "gSaveBlock1Ptr->pos.x" = 6, "gSaveBlock1Ptr->pos.y" = 4, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 17", "gSaveBlock1Ptr->bagPocket_KeyItems[1].itemId == 0", "gSaveBlock1Ptr->bagPocket_Berries[0].itemId == 0"]
+
+# The Wailmer Pail.
+[[step]]
+keys = "up:3 wait:20 a wait:100"
+expect = ["sLockFieldControls == 1"]
+
+[[step]]
+keys = "b*200"
+until = "sLockFieldControls == 0"
+expect = ["gSaveBlock1Ptr->bagPocket_KeyItems[1].itemId == 268"]
+
+# The route, below the Cheri tree. The soil is empty.
+[[step]]
+keys = "wait:200"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 19, "gSaveBlock1Ptr->pos.x" = 34, "gSaveBlock1Ptr->pos.y" = 7, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0, "gSaveBlock1Ptr->flags[274]" = 35, "gSaveBlock1Ptr->vars[64]" = 1721, "gSaveBlock2Ptr->lastBerryTreeUpdate.days" = 1721, "gSaveBlock2Ptr->lastBerryTreeUpdate.hours" = 12 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 19", "gSaveBlock1Ptr->berryTrees[8].stage == 5", "gSaveBlock1Ptr->berryTrees[8].berryYield == 2", "gSaveBlock1Ptr->berryTrees[9].stage == 0"]
+
+# "You found 2 CHERI BERRIES! Do you want to pick the CHERI BERRIES?" YES.
+[[step]]
+keys = "up:3 wait:20 a wait:20 b*100"
+until = "gSpecialVar_Result == 255"
+
+[[step]]
+keys = "wait:20 a wait:80"
+expect = ["gSpecialVar_Result == 1", "gSaveBlock1Ptr->berryTrees[8].stage == 0", "gSaveBlock1Ptr->bagPocket_Berries[0].itemId == 133"]
+
+[[step]]
+keys = "b*200"
+until = "sLockFieldControls == 0"
+
+# To the soil. "Want to plant a BERRY?" YES, and the bag.
+[[step]]
+keys = "right:16 wait:20 up:3 wait:20"
+expect = ["gSaveBlock1Ptr->pos.x == 35", "gSaveBlock1Ptr->pos.y == 7"]
+
+[[step]]
+keys = "a b*100"
+until = "gSpecialVar_Result == 255"
+
+[[step]]
+keys = "wait:20 a wait:200"
+expect = ["gMain.callback2 == CB2_BagMenuRun"]
+
+[[step]]
+keys = "a wait:140"
+expect = ["gMain.callback2 == CB2_Overworld", "gSpecialVar_ItemId == 133", "gSaveBlock1Ptr->berryTrees[9].berry == 1", "gSaveBlock1Ptr->berryTrees[9].stage == 1", "gSaveBlock1Ptr->berryTrees[9].minutesUntilNextStage == 180"]
+
+[[step]]
+keys = "b*100"
+until = "sLockFieldControls == 0"
+
+# The plant, planted: "Want to water the CHERI with the WAILMER PAIL?" YES.
+[[step]]
+keys = "a b*100"
+until = "gSpecialVar_Result == 255"
+
+[[step]]
+keys = "wait:20 a wait:100"
+expect = ["gSpecialVar_Result == 1", "gSaveBlock1Ptr->berryTrees[9].watered1 == 1"]
+
+[[step]]
+keys = "b*200"
+until = "sLockFieldControls == 0"
+
+# Three hours on. The tree sparkles, and until it stops says only "!".
+[[step]]
+keys = "wait:30"
+set = { "gSaveBlock2Ptr->lastBerryTreeUpdate.hours" = 9, "gMain.vblankCounter1" = 4090 }
+expect = ["gSaveBlock1Ptr->berryTrees[9].stage == 2", "gSaveBlock2Ptr->lastBerryTreeUpdate.hours == 12"]
+
+[[step]]
+keys = "wait:300"
+
+# The plant, a sprout: "Want to water the CHERI with the WAILMER PAIL?" YES.
+[[step]]
+keys = "a b*100"
+until = "gSpecialVar_Result == 255"
+
+[[step]]
+keys = "wait:20 a wait:100"
+expect = ["gSpecialVar_Result == 1", "gSaveBlock1Ptr->berryTrees[9].watered2 == 1"]
+
+[[step]]
+keys = "b*200"
+until = "sLockFieldControls == 0"
+
+# Three hours on. The tree sparkles, and until it stops says only "!".
+[[step]]
+keys = "wait:30"
+set = { "gSaveBlock2Ptr->lastBerryTreeUpdate.hours" = 9, "gMain.vblankCounter1" = 4090 }
+expect = ["gSaveBlock1Ptr->berryTrees[9].stage == 3", "gSaveBlock2Ptr->lastBerryTreeUpdate.hours == 12"]
+
+[[step]]
+keys = "wait:300"
+
+# The plant, a taller plant: "Want to water the CHERI with the WAILMER PAIL?" YES.
+[[step]]
+keys = "a b*100"
+until = "gSpecialVar_Result == 255"
+
+[[step]]
+keys = "wait:20 a wait:100"
+expect = ["gSpecialVar_Result == 1", "gSaveBlock1Ptr->berryTrees[9].watered3 == 1"]
+
+[[step]]
+keys = "b*200"
+until = "sLockFieldControls == 0"
+
+# Three hours on. The tree sparkles, and until it stops says only "!".
+[[step]]
+keys = "wait:30"
+set = { "gSaveBlock2Ptr->lastBerryTreeUpdate.hours" = 9, "gMain.vblankCounter1" = 4090 }
+expect = ["gSaveBlock1Ptr->berryTrees[9].stage == 4", "gSaveBlock2Ptr->lastBerryTreeUpdate.hours == 12"]
+
+[[step]]
+keys = "wait:300"
+
+# The plant, in flower: "Want to water the CHERI with the WAILMER PAIL?" YES.
+[[step]]
+keys = "a b*100"
+until = "gSpecialVar_Result == 255"
+
+[[step]]
+keys = "wait:20 a wait:100"
+expect = ["gSpecialVar_Result == 1", "gSaveBlock1Ptr->berryTrees[9].watered4 == 1"]
+
+[[step]]
+keys = "b*200"
+until = "sLockFieldControls == 0"
+
+# Three hours on. The tree sparkles, and until it stops says only "!".
+[[step]]
+keys = "wait:30"
+set = { "gSaveBlock2Ptr->lastBerryTreeUpdate.hours" = 9, "gMain.vblankCounter1" = 4090 }
+expect = ["gSaveBlock1Ptr->berryTrees[9].stage == 5", "gSaveBlock2Ptr->lastBerryTreeUpdate.hours == 12"]
+
+[[step]]
+keys = "wait:300"
+
+# Watered four times, the tree bears the most a Cheri can, 3. Pick them.
+# gSpecialVar_0x8004 is 1 when they went into the bag.
+[[step]]
+keys = "a b*100"
+until = "gSpecialVar_Result == 255"
+expect = ["gSaveBlock1Ptr->berryTrees[9].berryYield == 3"]
+
+[[step]]
+keys = "wait:20 a wait:80"
+expect = ["gSpecialVar_Result == 1", "gSpecialVar_0x8004 == 1", "gSaveBlock1Ptr->berryTrees[9].stage == 0", "gSaveBlock1Ptr->berryTrees[9].berry == 0"]
+
+[[step]]
+keys = "b*200"
+until = "sLockFieldControls == 0"
+
+# The bag's Berries pocket: 1 left and 3 picked.
+[[step]]
+keys = "start wait:36"
+
+[[step]]
+keys = "down*2 a wait:130"
+expect = ["gMain.callback2 == CB2_BagMenuRun"]

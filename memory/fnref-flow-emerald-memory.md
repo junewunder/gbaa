@@ -49,8 +49,7 @@ events on quack). Write output to files (`> x.out 2> x.log`): a piped grep
 loses its buffer when the cap kills the job. Copy the binary out before
 rebuilding ("Text file busy").
 
-**Checking a flow change costs nothing elsewhere.** `just lift-metrics`
-(15 s) must print "0 over their bars, 0 under": the agb and C programs
+**Checking a flow change costs nothing elsewhere.** The agb and C programs
 never reach the three bounds. Metroid settles in 20 s: run main's binary
 and yours with `GBAA_FNREF_TRACE=1` and `cmp` the outputs (but for the
 seconds) and the `hole at` lines; its last round must read 17 rounds, pile

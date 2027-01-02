@@ -7,6 +7,16 @@
 # budget is fine with a reason: say it in a comment here.
 #   path       from the repo root
 #   max_bytes  the most bytes it may have
+#
+# At the end, the code that is condemned: what replaces it is being built,
+# and until an issue deletes it, it may only shrink. `just check` fails
+# when it has more than max_lines, and when it has over 400 fewer, so the
+# limit follows it down (set it to the lines there are, plus 200 so that
+# a bug fix fits). Never raise one.
+#   paths       its folders and files, counted together, every file in them
+#   max_lines   the most lines they may have
+#   instead     where new code goes
+#   deleted_by  the issue that deletes it, and this entry
 
 # Cut to the plan's checking rule and known gaps on 2026-12-05 (8.5 KB).
 [[doc]]
@@ -32,3 +42,10 @@ max_bytes = 20000
 [[doc]]
 path = "AGENTS.md"
 max_bytes = 5000
+
+# The old lifter (docs/decisions.md, 17): 75414 lines on 2027-01-01.
+[[condemned]]
+paths = ["crates/codegen/src/native.rs", "crates/codegen/src/native"]
+max_lines = 75346
+instead = "the new lifter (crates/lifter)"
+deleted_by = "#185"

@@ -64,10 +64,6 @@ pub struct Code<P: Platform + 'static> {
     /// Where each of [`inner`](Code::inner) ticks, for [`run_blocks`],
     /// which runs them as blocks too (empty in a build without extents).
     pub inner_extents: &'static [Extent],
-    /// The block starts past the entry of the functions a mod replaces
-    /// (`gbaa-recompile --mod`, `codegen::modcopy`),
-    /// sorted: a resume at one is counted in [`Stats::mod_resumes`].
-    pub modded: &'static [u32],
     /// The ROM ranges (start, end) const-prop read loads from and folded
     /// into the code (`analysis::ir::constprop`), sorted and merged: a
     /// mod's patched ROM copy mustn't change these bytes, since the code
@@ -144,12 +140,6 @@ impl<P: Platform> Code<P> {
     fn find_inner(&self, bus: &Bus, key: u32) -> Option<usize> {
         let i = self.inner.binary_search(&key).ok()?;
         (!is_stale(bus, key)).then_some(i)
-    }
-
-    /// Whether `key` is a block of a modded function past its entry.
-    #[inline]
-    fn is_modded(&self, key: u32) -> bool {
-        !self.modded.is_empty() && self.modded.binary_search(&key).is_ok()
     }
 
     /// Whether `key` is the first block of its function in
@@ -376,15 +366,6 @@ pub struct Stats {
     /// a structured function that isn't a key ([`Code::inner`]), where v1
     /// would have called compiled code.
     pub resumes: u64,
-    /// The part of `resumes` that landed inside a modded function
-    /// ([`Code::modded`]): the interpreter runs the ROM's code there, or
-    /// the mod's copy is entered past its start, so the mod may be skipped
-    /// for that call.
-    pub mod_resumes: u64,
-    /// Returns to a call a mod added ([`modcall`]) that found the call's
-    /// frame gone (a state load, a rewind or an unwind inside it) and went
-    /// on at the key its block began at. Each is one of `mod_resumes` too.
-    pub mod_call_resumes: u64,
     /// Calls into generated code that came back with the run loop needing
     /// control ([`yielding`]: an IRQ, a halt or the frame end), unwinding
     /// every compiled frame.
@@ -450,8 +431,6 @@ impl Default for Stats {
         Stats {
             calls: 0,
             resumes: 0,
-            mod_resumes: 0,
-            mod_call_resumes: 0,
             yields: 0,
             interpreted: 0,
             compiled_cycles: 0,
@@ -773,18 +752,15 @@ fn run_inner<P: Platform>(
         }
         // A call a mod added came back with nobody waiting there: go on
         // where its block began. A resume at an inner key counts itself
-        // as a mod resume below; one at the modded function's entry (the
-        // mod runs again from its top) is counted here.
+        // below; one at the function's entry (the mod runs again from its
+        // top) is counted here.
         if modcall::is_call_key(k) {
             let Some(at) = modcall::resume(m, k) else {
                 m.fault = Some(crate::machine::Fault::ModCall(k));
                 return Stop::Fault;
             };
-            let s = m.nest.stats();
-            s.mod_call_resumes += 1;
             if code.is_some_and(|c| c.is_entry(at)) {
-                s.resumes += 1;
-                s.mod_resumes += 1;
+                m.nest.stats().resumes += 1;
             }
             continue;
         }
@@ -826,9 +802,6 @@ fn run_inner<P: Platform>(
                 m.nest.stats().calls += 1;
                 if is_rom(k) && code.is_some_and(|c| !c.is_entry(k)) {
                     m.nest.stats().resumes += 1;
-                    if code.is_some_and(|c| c.is_modded(k)) {
-                        m.nest.stats().mod_resumes += 1;
-                    }
                 }
                 let Flow::Jump(next) = f(m, k);
                 if yielding(m) {
@@ -849,7 +822,6 @@ fn run_inner<P: Platform>(
         // started or run on into one, where v1 would have stopped at the
         // block's key, it is a resume.
         let mut resumed = inner.is_some();
-        let mut modded = resumed && code.is_some_and(|c| c.is_modded(k));
         if !resumed {
             m.nest.stats().seed(k);
         }
@@ -877,7 +849,6 @@ fn run_inner<P: Platform>(
                     break;
                 }
                 resumed = true;
-                modded = code.is_some_and(|c| c.is_modded(k));
                 // The block-timed interpreter runs it as a block.
                 if blocks {
                     break;
@@ -889,9 +860,6 @@ fn run_inner<P: Platform>(
         }
         if resumed {
             m.nest.stats().resumes += 1;
-            if modded {
-                m.nest.stats().mod_resumes += 1;
-            }
         }
         let ran = m.now() - t;
         let s = m.nest.stats();

@@ -17,20 +17,18 @@
 //! - [`io_regs`]: the GBA's I/O registers by name, for the readable form and the native lift;
 //! - [`names`]: the source map: names by address, and their identifiers;
 //! - [`dwarf`]: what a readable block prints from DWARF: names, lines, calls;
-//! - [`modcopy`]: a mod copy: functions cut out as Rust, built back in;
-//! - [`find`]: which functions read or write a struct field;
+//! - [`first_stop`]: how far a built native program ran, and where it stopped;
 //! - [`snapshot`]: the smallest structured function of each shape, printed.
 
 pub mod cfg;
 pub mod dwarf;
 pub mod emit;
-pub mod find;
+pub mod first_stop;
 pub mod fn_diff;
 pub mod func;
 pub mod io_regs;
 pub mod locals;
 pub mod lower;
-pub mod modcopy;
 pub mod names;
 pub mod native;
 pub mod pass_cache;

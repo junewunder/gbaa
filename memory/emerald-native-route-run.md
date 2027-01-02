@@ -6,8 +6,8 @@ hook: wf lift reuse, stage timings and what to compare after a speed-up (2026-12
 ## Timing the factory checks
 
 Run `GBAA_LIFT_TIMINGS=1 gbaa native-route emerald` twice. Look for
-`gbaa-lift cache` and `gbaa-recompile cache` in stderr. A miss on either
-can still hit the individual passes. The tool build, the two generations,
+`gbaa-recompile cache` in stderr (the lift is `gbaa-read`'s, which keeps its
+own, since 2027-01-01). A miss can still hit the individual passes. The tool build, the two generations,
 Cargo, first-stop and route-check each report wall time. Some overlap.
 In particular the play build and lift can run concurrently, and the
 two Cargo builds share a target directory.

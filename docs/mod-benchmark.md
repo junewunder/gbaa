@@ -131,16 +131,26 @@ built by this checker) in place of the side and attempt.
 
 `gbaa compare-lift` lifts Emerald and runs every case. The factory's gate
 runs it for a unit that can break one (`harness/README.md`, Checks). To
-look into a failure, use `gbaa-play` itself on the unmodified guest-layout
-crate from `gbaa-lift` for Emerald. The first
-command builds a copy with the benchmark host and runs every case.
-The second reuses that binary for selected cases. Regenerate the stock
-crate and rebuild after a change to the lifter.
+look into a failure, use `gbaa-play` itself on Emerald's lift (`gbaa
+lift`). The first command builds the lift with the benchmark's host, and once more
+with junk in its locals (`RAM` below), and runs every case.
+The second reuses those programs for selected cases; without `--filled` it
+compares no RAM. Lift again and rebuild
+after a change to the lifter.
 
 ```
 target/release/gbaa-play compare-lift --base out/lift-emerald
-target/release/gbaa-play compare-lift --bin target/recompiled/release/gbaa-native-compare --look grass escape
+target/release/gbaa-play compare-lift --bin target/recompiled/release/gbaa-native-compare-emerald \
+    --filled target/recompiled/release/gbaa-native-filled-emerald --look grass escape
+target/release/gbaa-play compare-lift --game kirby-nightmare
 ```
+
+`--game` takes another game of `crates/play/games.toml` that has a folder
+of cases, and plays them on `out/lift-GAME` (`gbaa lift ROM out/lift-GAME
+--name GAME`). `gbaa compare-lift`, and so the gate, plays Emerald's alone.
+
+`gbaa-play evidence GAME` plays the same cases on the ROM alone and writes
+down what each function does in them ([evidence.md](evidence.md)).
 
 The reference runs the original cartridge in play's interpreter with
 native timing and the ROM's spin list, as in the `--timing native --interp`
@@ -151,18 +161,21 @@ Each frame's picture is compared, and its sound sample for sample: what
 the FIFOs gave at each pop and the PSG's samples, the same streams whose
 count and hash `route-check --native` compares. The two results are apart:
 each has its own first differing frame, and neither hides the other.
+All of RAM is compared after each frame too (below).
 The comparison allows no frame drift, pixel or sample tolerance. A native
 stop ends comparison for that case. The ROM finishes the script so the
 destination can still be checked.
 
-Each case is a file, `crates/play/cases/emerald/NAME.toml`. To add one,
+Each case is a file, `crates/play/cases/GAME/NAME.toml`. To add one,
 add its file: the folder is read at every run, with no list to keep and
 nothing to rebuild. The cases are public, so they hold keys, variable
-names and conditions, never game code. A case starts at a named play save
-(`start`), runs the shared steps in `before` in order, then its own
-`[[step]]`s. The shared steps are in `_shared.toml` beside the cases. A
-step applies `set` before the first frame of `keys`. A string value names
-a function or data symbol. With `until`, the step tests after each frame
+names and conditions, never game code; a game with no names gives addresses
+(`0x02005588:u16`), each with a comment. A case starts at one of the game's
+named starts (`start`), on a new cartridge if that has no save. It runs the
+shared steps in `before` in order, then its own `[[step]]`s. The shared
+steps, if any, are in `_shared.toml` beside the cases. A step applies `set`
+before the first frame of `keys`. A string value names a function or data
+symbol. With `until`, the step tests after each frame
 and waits up to `max` additional frames (default 600) with no keys held.
 
 A case that fails for a known reason says where, before its steps:
@@ -175,7 +188,8 @@ cause = "One sentence on why."
 
 `stop` is the frame the lift stops in and the function it stops in, or
 the missing function it calls. The `STOP` line names that function first
-when it is missing, and after `in` otherwise. A case whose pictures differ
+when it is missing, and after `in` otherwise; one without a name goes by
+its address, as printed there (`0x08034a89`). A case whose pictures differ
 says `differs = N`, the first differing frame, in place of `stop`, or
 beside it if the lift also stops later. What isn't marked must not happen:
 with only `stop`, every picture before it must match.
@@ -189,17 +203,50 @@ differs = 1007
 cause = "One sentence on why."
 ```
 
-`differs` is the first frame whose sound differs. A case that fails
+`differs` is the first frame whose sound differs. `[known_ram]` says the same
+of a case's RAM: the first frame with a byte that is wrong. A case that fails
 exactly as marked is reported as `KNOWN`. If it passes, or fails earlier,
 later or in another way, it is an error until the mark is changed. A route
 error or a time limit is never a known failure.
 
-The native program is built once, then the cases run side by side, each
-with its own host process, interpreter and folder. `--jobs N` sets how many
+### RAM
+
+A lost store shows in RAM where no picture ever does, so every byte of the
+lift's is held against the ROM's after every frame, until a picture or a sound
+differs (`crates/play/src/bench/ram.rs`). Left out are the stacks (from the
+lowest address the ROM's run had one at to 0x03007FF0; the words above are
+compared; and what a task opened of a `[[stack]]` in `mods/GAME/holes.toml`), video memory, whose pictures are compared, and the saves.
+
+C copies bytes that it never set, and the lift leaves other things on its
+stack than the ROM, so some bytes differ with nothing wrong. Two more runs tell
+them from a fault: the lift built with junk in its functions' locals, and the
+ROM in the interpreter with the same junk in what each `sub sp` opens. A byte
+that the ROM sets, which junk then doesn't change, has to be the ROM's in the
+lift, with junk and without; else the case fails, also where the byte is right
+by chance. One that is junk in the ROM nobody set there. In the lift it may be
+the same junk. If it is neither that nor the ROM's, and junk doesn't change it,
+the case passes and the byte is listed as not proven: the lift sets a byte that
+the ROM doesn't. Look at those. The list at the end names the store of each
+that nobody set, where `mods/GAME/leftovers.toml` has it. Being on that list
+excuses nothing.
+
+One thing a lift can't have: where a task goes on, a return address that the
+game's switcher stores. `[[returns]]` in the same file says where such words
+are (`start`, `end`, `why`) and the one word that the switcher written by hand
+stores there (`lift`). Only that word is let pass, and only where the ROM has
+the address of Thumb code in the cartridge. And a lift opens a function's whole
+frame as it starts, so its stack can go lower than the ROM's did in that run.
+What differs between the two is let pass where the ROM never set anything. The
+report counts the bytes that each of the two let pass.
+
+### Running them
+
+The native programs are built once, then the cases run side by side, each
+with its own hosts, interpreters and folder. `--jobs N` sets how many
 run at once, and `--jobs 1` runs them one after another. The default is one
 for each core, or fewer if the memory available less 3 GB can't hold them
-all: each counts as 640 MB, of which its host may take 512 MB at most and
-no swap. If not even one fits, the command stops with an error before any
+all: each counts as 1,280 MB, of which each of its two hosts may take 512 MB at
+most and no swap. If not even one fits, the command stops with an error before any
 case; an explicit N is not held to the memory. Results are printed in the
 order of the cases' names, whatever order they finish in, so the output is
 the same for every N.
@@ -211,12 +258,12 @@ They are listed again just above it, and make the command return 1 after
 all cases. It returns 75, no verdict, when memory or a save is missing.
 `--score` prints only the last line. The command counts all differing
 frames and reports the first three consecutive stretches per case under
-`out/compare-lift/CASE/`. Each sheet shows the lift, ROM and changed pixels
+`out/compare-lift/GAME/CASE/`. Each sheet shows the lift, ROM and changed pixels
 in red. `side-N.png` shows the first differing frame N and `peak-K.png`
 the largest difference in stretch K. For the first three stretches of differing sound it prints how many
 samples of each stream differ, and the first one's values on both sides. A
 case's result line also says in how many frames each stream was heard, as
-two silent streams always match. `native.log` holds native diagnostics.
+two silent streams always match. `native.log` holds native diagnostics, `filled.log` those of the lift with junk.
 `--look` adds `route.png` with the ROM at the end of each step.
 
 `--coverage` prints, before the count, how much of the game the cases
@@ -227,32 +274,35 @@ first differs or the lift stops. That says only that the pictures matched
 while it ran, not that each of its branches did. With named cases it counts
 those alone. The file table is where to look for a new case, but a case
 can't reach link play from one machine's save, nor code the game no longer
-uses. `--forms LIST` adds why each function that `gbaa-read forms` left in
-today's form is there, and writes those in the new form that no case checked
-to `out/mod-bench/unchecked.txt`.
+uses.
 
-### The new lifter's build beside it
+### Every room of a game
 
-`gbaa replay` lifts Emerald twice, from the cache: with the functions in
-`mods/emerald/forms.txt` as the new lifter prints them (`out/lift-emerald`)
-and all in today's form (`out/lift-today`). It plays the same cases on both
-and the ROM, and compares all of RAM after every frame, with the picture and
-the sound (`crates/play/src/bench/replay.rs`). It goes when today's lifter
-does. Left out are the stacks (from
-the lowest address the ROM's run had one at to 0x03007FF0; the words above
-are compared), video memory, whose pictures are compared, and the saves.
+`gbaa-play sweep` goes to each room of Kirby, as the map sweep does for
+Emerald's maps: from a restored state it does what a door does, waits for
+the fade, moves a little, and compares with the cartridge throughout.
 
-C copies bytes that it never set, and the two builds leave different things
-on the stack, so some bytes differ with nothing wrong. The replay proves
-that for each by two more runs: the new crate built with junk in every new
-function's locals, and the ROM in the interpreter with the same junk in what
-each `sub sp` opens. A byte that differs has to hold the same byte of that
-junk in both. Junk in the new build alone is a store it lost, and fails the
-check, also where the byte is today's by chance; so does any other byte that
-differs. The list at the end names the store of each, where
-`mods/emerald/leftovers.toml` has it. Being on that list excuses nothing.
+```
+target/release/gbaa-play sweep --bin target/recompiled/release/gbaa-native-compare-kirby-nightmare
+target/release/gbaa-play sweep --bin target/recompiled/release/gbaa-native-compare-kirby-nightmare --look 4-1 8-1-2
+```
 
-To compare their speed, count instructions (`perf stat -e instructions:u`)
+Without `--bin` it builds the lift in `out/lift-kirby-nightmare` first. A
+room is named by level, stage and room, all from 0, with the hubs as level 8;
+`4-1` is a whole stage. Each gets a line: `same`, `different`, `stopped` (the
+native program gave up), or `skipped` (the cartridge didn't get there
+either). The failures follow again by cause, largest first, then the count.
+It returns 1 if a room differs or stops. The pictures go to
+`out/compare-lift/GAME-sweep/ROOM/`: look at them, as two sides that both
+show a wall are the same too.
+
+All 333 rooms take about 4 minutes with 24 at once. What the sweep knows of
+the game (the table of rooms, what a door sets, the keys) is in
+`crates/play/sweeps/GAME.toml`. A failure worth keeping becomes a case.
+
+### The speed of two lifts
+
+To compare the speed of two lifts, count instructions (`perf stat -e instructions:u`)
 of each program on the input of one case, as this machine is shared. **A
 run that hits its time limit gives no number**: two programs cut off at the
 same moment have done different amounts of the case. Count only runs that
@@ -269,7 +319,9 @@ sent every frame: the same bytes out of both.
 - Record: passed or not, tokens, wall time, builds, and which part failed.
 
 `gbaa-play bench` runs the sessions, a *series* at a time. Build the tools
-as above and lift Emerald (`gbaa lift`) first.
+as above and lift Emerald with the old lifter first, whose functions the
+cuts are (`target/release/gbaa-lift ROM out/lift-today --name emerald
+--holes mods/emerald/holes.toml`, under a memory cap: `just capped 16G …`).
 
 ```
 target/release/gbaa-play bench run NAME --model MODEL --tokens N --minutes N

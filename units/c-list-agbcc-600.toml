@@ -1,6 +1,6 @@
 # c/list built by agbcc (`just c-tests`) for 600 frames with no input: a C
 # program of the stage-A lifter's check (native/c-list-test-program; `just
-# lift-check`), its lift (gbaa-lift) against the play build at --timing
+# lift-check`), its lift against the play build at --timing
 # native by route-check --native. What it draws: c/list/SCENE.md.
 rom = "$GBAA_DATA/c/c-list-agbcc.gba"
 

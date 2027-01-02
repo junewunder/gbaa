@@ -1,6 +1,6 @@
 # Pokémon Emerald (US, sha1 f3ae0881…, the pokeemerald build): reset, the intro, Start at the title, A
 # through the main menu, Birch's speech and the naming screen to the truck, units/emerald-newgame.toml's
-# presses. The lift (`just lift ROM out/lift-emerald --name emerald`, holes file mods/emerald/holes.toml)
+# presses. The lift (`just lift ROM out/lift-emerald --name emerald`)
 # against the play build at --timing native (`just recompile ROM out/emerald-play --timing native --name
 # emerald-play`, then `just build-recompiled out/emerald-play`), by route-check --native
 # target/recompiled/release/gbaa-native-emerald target/recompiled/release/gbaa-emerald-play

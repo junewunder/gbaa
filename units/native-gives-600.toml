@@ -1,6 +1,6 @@
 # agb/native-gives for 600 frames with no input: the gives-back program of the
 # stage-A lifter's check (native/lift-gives; `just lift-check`),
-# its lift (gbaa-lift) against the play build at --timing native by
+# its lift against the play build at --timing native by
 # route-check --native. What it draws: agb/native-gives/SCENE.md.
 rom = "$GBAA_DATA/agb/native-gives.gba"
 

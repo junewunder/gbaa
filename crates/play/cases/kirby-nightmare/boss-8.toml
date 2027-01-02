@@ -1,0 +1,78 @@
+# Stay with the orb through the chase, catch the star, then fight on foot.
+start = "vegetable-valley"
+before = ["enter-door", "orb", "shoot", "shoot", "shoot", "shoot", "shoot"]
+
+[known]
+stop = { frame = 3953, function = "0x08074ac9" }
+cause = "The lift has no function entry for the indirect call target reached after the orb fight."
+
+[[step]]
+keys = "wait:300"
+expect = ["0x02006020:u32 == 100000"]
+
+[[step]]
+keys = "up+right:15 right:120 wait:1150"
+expect = ["0x030055ec:u32 == 0x0839f684", "0x02006020:u32 == 100000"]
+
+[[step]]
+keys = "wait:630"
+expect = ["0x02006a02:u16 == 32"]
+
+# Face right and shoot at the top of the jump.
+[[step]]
+set = { "0x02005588:u16" = 48 }
+keys = """
+left:50 wait:10
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+right:2 a:17 b:6 wait:25 right:2 a:17 b:6 wait:25
+"""
+expect = ["0x02006a02:u16 == 21"]
+
+[[step]]
+set = { "0x02005588:u16" = 48 }
+keys = """
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+right:2 a:17 b:6 wait:45 right:2 a:17 b:6 wait:45
+"""
+expect = ["0x02006a02:u16 == 5"]
+
+[[step]]
+set = { "0x02005588:u16" = 48 }
+keys = """
+right:2 a:17 b:6 wait:40 right:2 a:17 b:6 wait:40
+right:2 a:17 b:6 wait:40 right:2 a:17 b:6 wait:40
+right:2 a:17 b:6 wait:40 right:2 a:17 b:6 wait:40
+right:2 a:17 b:6 wait:40 right:2 a:17 b:6 wait:40
+right:2 a:17 b:6 wait:40 right:2 a:17 b:6 wait:40
+right:2 a:17 b:6 wait:40 right:2 a:17 b:6 wait:40
+right:2 a:17 b:6 wait:40 right:2 a:17 b:6 wait:40
+right:2 a:17 b:6 wait:40 right:2 a:17 b:6 wait:40
+right:2 a:17 b:6 wait:40 right:2 a:17 b:6 wait:40
+right:2 a:17 b:6 wait:40 right:2 a:17 b:6 wait:40
+right:2 a:17 b:6 wait:40 right:2 a:17 b:6 wait:40
+right:2 a:17 b:6 wait:40 right:2 a:17 b:6 wait:40
+"""
+expect = ["0x02006020:u32 == 500000", "0x02005588:u16 > 0", "0x02007d48:u8 == 2"]
+
+[[step]]
+keys = "wait:240"
+expect = ["0x02006020:u32 == 500000", "0x02005588:u16 > 0", "0x02007d48:u8 == 2"]

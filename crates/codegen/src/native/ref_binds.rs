@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! Pointer variables declared as what they point at (unit
 //! `native/lift-pointer-types`, its first part): a parameter or `let`
 //! the printer gives `u32` whose typed accesses all make one type of it

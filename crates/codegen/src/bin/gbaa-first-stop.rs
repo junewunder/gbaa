@@ -1,5 +1,5 @@
 //! `gbaa-first-stop OUT [--frames N] [--time-limit SECONDS] [--bin FILE]
-//! [--not-built]`: where a built lift stops (`codegen::native::first_stop`;
+//! [--not-built]`: where a built lift stops (`codegen::first_stop`;
 //! unit `native/native-first-stop`). The last step of `just lift`; `just
 //! first-stop OUT` runs it alone. Run from the repo root.
 //!
@@ -11,7 +11,9 @@
 //! printing it. N defaults to 600, SECONDS to 120; a program still running
 //! 15 s after its time limit is killed.
 //!
-//! A lift with hard holes can't build (each is a `compile_error!`), so
+//! A program of the new lifter's (`gbaa-read crate`) has no hard holes: what
+//! it lacks stops it only where that is called. Today's with hard holes
+//! can't build (each is a `compile_error!`), so
 //! nothing is run: the stop is `not-built`, the holes counted from
 //! `metrics.toml`, whatever binary an older lift left. `--not-built` says
 //! the build failed (`just lift` passes it): with hard holes that is the
@@ -19,7 +21,7 @@
 //! killed at its cap, which is no finding about the game, so no run is
 //! recorded and an earlier one is removed. Otherwise the program must be
 //! there and no older than the crate's `Cargo.toml`, `rom.gba` and
-//! `src/`: an older build's binary never stands in for one that failed.
+//! `src/`, and than `game/`: an older build's binary never stands in for one that failed.
 //!
 //! The run keeps the commit it was made at (`[run]`'s `commit`).
 //!
@@ -32,8 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use codegen::native::first_stop::{Ended, FRAMES, Run, TIME_LIMIT};
-use codegen::native::metrics::Metrics;
+use codegen::first_stop::{Ended, FRAMES, Run, TIME_LIMIT};
 use native_record::stop::{Stop, Why};
 
 /// The memory cap of the program's scope.
@@ -177,7 +178,7 @@ fn run(bin: &Path, a: &Args, log: &Path) -> Result<Ended, String> {
 }
 
 /// The newest change time among the files of OUT a build reads:
-/// `Cargo.toml`, `rom.gba` and `src/`'s.
+/// `Cargo.toml`, `rom.gba`, `src/`'s and the functions' in `game/`.
 fn newest_source(out: &Path) -> Result<std::time::SystemTime, String> {
     let time = |p: &Path| {
         std::fs::metadata(p)
@@ -185,10 +186,17 @@ fn newest_source(out: &Path) -> Result<std::time::SystemTime, String> {
             .map_err(|e| format!("{}: {e}", p.display()))
     };
     let mut newest = time(&out.join("Cargo.toml"))?.max(time(&out.join("rom.gba"))?);
-    let src = out.join("src");
-    for e in std::fs::read_dir(&src).map_err(|e| format!("{}: {e}", src.display()))? {
-        let p = e.map_err(|e| format!("{}: {e}", src.display()))?.path();
-        newest = newest.max(time(&p)?);
+    let mut dirs = vec![out.join("src")];
+    dirs.extend(Some(out.join("game")).filter(|d| d.is_dir()));
+    while let Some(dir) = dirs.pop() {
+        let say = |e: std::io::Error| format!("{}: {e}", dir.display());
+        for e in std::fs::read_dir(&dir).map_err(say)? {
+            let p = e.map_err(say)?.path();
+            match p.is_dir() {
+                true => dirs.push(p),
+                false => newest = newest.max(time(&p)?),
+            }
+        }
     }
     Ok(newest)
 }
@@ -203,10 +211,12 @@ fn first_stop(a: &Args) -> Result<(), String> {
     let metrics = read(&metrics_path)?;
     let report = read(&report_path)?;
     let bad_metrics = |e: String| format!("{}: {e}", metrics_path.display());
-    let hard_holes = Metrics::from_toml(&metrics)
-        .map_err(bad_metrics)?
+    let hard_holes = metrics
+        .parse::<toml::Table>()
+        .map_err(|e| bad_metrics(e.to_string()))?
         .get("hard_holes")
-        .ok_or_else(|| bad_metrics("no hard_holes: not a lift's metrics".into()))?;
+        .map_or(Some(0), |n| u64::try_from(n.as_integer()?).ok())
+        .ok_or_else(|| bad_metrics("hard_holes is no count".into()))?;
     let mut r = if hard_holes > 0 {
         Run::not_built(a.frames, hard_holes, &report)
     } else if a.not_built {
@@ -230,14 +240,14 @@ fn first_stop(a: &Args) -> Result<(), String> {
             .and_then(|m| m.modified())
             .map_err(|e| {
                 format!(
-                    "{}: {e} (`just build-recompiled {} guest-pc`; a build that failed is `--not-built`)",
+                    "{}: {e} (`just build-recompiled {}`; a build that failed is `--not-built`)",
                     bin.display(),
                     a.out.display()
                 )
             })?;
         if built < newest_source(&a.out)? {
             return Err(format!(
-                "{}: older than {}'s sources, so not this lift's build (`just build-recompiled {} guest-pc`; a build that failed is `--not-built`)",
+                "{}: older than {}'s sources, so not this lift's build (`just build-recompiled {}`; a build that failed is `--not-built`)",
                 bin.display(),
                 a.out.display(),
                 a.out.display()

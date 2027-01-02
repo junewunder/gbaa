@@ -41,6 +41,12 @@ pub struct Lift {
     picture: Box<Frame>,
     /// In compare mode, the sound of the last frames played.
     sound: Option<Sound>,
+    /// The functions that started in the last frames played, by their place
+    /// in `build::counting`'s, and how often, if the build counts.
+    counts: Option<Vec<(u32, u32)>>,
+    /// In compare mode, the lowest sp of a build that keeps it, else the
+    /// highest number.
+    low_sp: u32,
 }
 
 impl Drop for Lift {
@@ -73,20 +79,36 @@ impl Runner {
             game::insert_save(&mut g, save);
             return Ok(Self::C(g));
         }
-        Self::lift(path, save, None)
-    }
-
-    /// Compare mode reports frame one, before the first key latch, sends
-    /// the sound beside each picture, and saves the native stop record on
-    /// stderr. Benchmark runs keep the original request/reply protocol for
-    /// already built binaries.
-    pub fn lift(path: &Path, save: &[u8], log: Option<std::fs::File>) -> Result<Self, String> {
+        // All the benchmark's games are Emerald's.
         if save.len() != runtime::save::SAVE_SIZE {
             return Err(format!(
                 "expected a full Emerald save, got {} bytes",
                 save.len()
             ));
         }
+        Self::lift(path, save, None)
+    }
+
+    /// Compare mode reports frame one, before the first key latch, sends
+    /// the sound beside each picture, and saves the native stop record on
+    /// stderr. Benchmark runs keep the original request/reply protocol for
+    /// already built binaries. `save` is all its chip holds: the host reads
+    /// that much before the first keys.
+    pub fn lift(path: &Path, save: &[u8], log: Option<std::fs::File>) -> Result<Self, String> {
+        Self::host(path, save, log, false)
+    }
+
+    /// [`Runner::lift`] in compare mode, of a build that counts.
+    pub fn counting(path: &Path, save: &[u8], log: std::fs::File) -> Result<Self, String> {
+        Self::host(path, save, Some(log), true)
+    }
+
+    fn host(
+        path: &Path,
+        save: &[u8],
+        log: Option<std::fs::File>,
+        count: bool,
+    ) -> Result<Self, String> {
         let mut cmd = Command::new("systemd-run");
         let compare = log.is_some();
         // The limit is wall time, the interpreter's turns included, and
@@ -99,6 +121,9 @@ impl Runner {
         };
         if let Some(log) = log {
             cmd.env("GBAA_COMPARE", "1").stderr(log);
+        }
+        if count {
+            cmd.env("GBAA_COUNT", "1");
         }
         let mut child = cmd
             .args([
@@ -128,6 +153,8 @@ impl Runner {
             edits: vec![],
             picture: Box::new([0; WIDTH * HEIGHT]),
             sound: compare.then(Sound::default),
+            counts: count.then(Vec::new),
+            low_sp: u32::MAX,
         };
         if compare {
             l.receive().map_err(|e| format!("native startup: {e}"))?;
@@ -152,6 +179,22 @@ impl Runner {
         match self {
             Self::C(_) => unreachable!("only a lift sends its RAM"),
             Self::Lift(l) => &l.ram,
+        }
+    }
+
+    /// The lowest sp of a lift's frames in IWRAM, if its build keeps that.
+    pub fn low_sp(&self) -> u32 {
+        match self {
+            Self::C(_) => unreachable!("the machine has it"),
+            Self::Lift(l) => l.low_sp,
+        }
+    }
+
+    /// What a build that counts said of the last frames played.
+    pub fn counts(&self) -> Option<&[(u32, u32)]> {
+        match self {
+            Self::C(_) => None,
+            Self::Lift(l) => l.counts.as_deref(),
         }
     }
 
@@ -232,6 +275,20 @@ impl Lift {
             sound.psg.extend(
                 psg.map(|&[a, b, c, d]| (i16::from_le_bytes([a, b]), i16::from_le_bytes([c, d]))),
             );
+            let mut low = [0; 4];
+            out.read_exact(&mut low)?;
+            self.low_sp = u32::from_le_bytes(low);
+        }
+        if let Some(counts) = &mut self.counts {
+            let mut word = || -> std::io::Result<u32> {
+                let mut bytes = [0; 4];
+                out.read_exact(&mut bytes)?;
+                Ok(u32::from_le_bytes(bytes))
+            };
+            counts.clear();
+            for _ in 0..word()? {
+                counts.push((word()?, word()?));
+            }
         }
         Ok(())
     }

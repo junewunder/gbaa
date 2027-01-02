@@ -1,6 +1,6 @@
 # agb/native-save for 600 frames with no input: the save program of the native
 # lifter's check (native/lift-save-memory; `just lift-check`), its lift
-# (gbaa-lift) against the play build at --timing native by route-check
+# against the play build at --timing native by route-check
 # --native. What it draws: agb/native-save/SCENE.md.
 rom = "$GBAA_DATA/agb/native-save.gba"
 

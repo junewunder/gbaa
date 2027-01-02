@@ -1,0 +1,90 @@
+# Five turns of sun, to its end, against a burned Pokémon that knows Ember.
+# The moves are set in battle RAM; the moves themselves bring the sun and the
+# burn.
+# The waits before a move is chosen pick the random numbers it hits with.
+start = "rustboro"
+before = ["wild", "sturdy", "choose"]
+
+# Sunny Day. This step ends as the sun is counted down, and the next with
+# "The sunlight is strong."
+[[step]]
+keys = "a wait:20 a"
+set = { "gBattleMons[0].moves[0]" = 241, "gBattleMons[0].moves[1]" = 261, "gBattleMons[0].moves[2]" = 55, "gBattleMons[0].pp[0]" = 20, "gBattleMons[0].pp[1]" = 20, "gBattleMons[0].pp[2]" = 20, "gBattleMons[1].moves[0]" = 52, "gBattleMons[1].moves[1]" = 0, "gBattleMons[1].moves[2]" = 0, "gBattleMons[1].moves[3]" = 0, "gBattleMons[1].pp[0]" = 20 }
+until = "gWishFutureKnock.weatherDuration == 4"
+max = 2400
+expect = ["gBattleWeather == 32"]
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+keys = "b*90"
+until = "gBattleBufferA[0][0] == 18"
+max = 2400
+expect = ["gBattleWeather == 32", "gWishFutureKnock.weatherDuration == 4"]
+
+[[step]]
+keys = "wait:80"
+
+# Will-O-Wisp. It ends on the burn's first damage.
+[[step]]
+keys = "a wait:20 right wait:9 a"
+until = "gBattleMons[1].hp < 999"
+max = 2400
+expect = ["gBattleMons[1].status1 == 16", "gBattleMons[1].hp == 875"]
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+keys = "b*90"
+until = "gBattleBufferA[0][0] == 18"
+max = 2400
+expect = ["gBattleWeather == 32", "gWishFutureKnock.weatherDuration == 3", "gBattleMons[1].status1 == 16"]
+
+[[step]]
+keys = "wait:80"
+
+# Water Gun, which the sun makes weaker.
+[[step]]
+keys = "a wait:20 left down wait:7 a wait:60"
+
+[[step]]
+keys = "b*90"
+until = "gBattleBufferA[0][0] == 18"
+max = 2400
+expect = ["gBattleWeather == 32", "gWishFutureKnock.weatherDuration == 2", "gBattleMons[1].status1 == 16", "gBattleMons[1].hp < 751"]
+
+[[step]]
+keys = "wait:80"
+
+# The same again.
+[[step]]
+keys = "a wait:20 a wait:60"
+
+[[step]]
+keys = "b*90"
+until = "gBattleBufferA[0][0] == 18"
+max = 2400
+expect = ["gBattleWeather == 32", "gWishFutureKnock.weatherDuration == 1", "gBattleMons[1].status1 == 16", "gBattleMons[1].hp < 627"]
+
+[[step]]
+keys = "wait:80"
+
+# On the fifth turn the weather ends.
+[[step]]
+keys = "a wait:20 a"
+until = "gBattleWeather == 0"
+max = 3000
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+keys = "b*90"
+until = "gBattleBufferA[0][0] == 18"
+max = 2400
+expect = ["gBattleWeather == 0", "gBattleMons[1].status1 == 16"]
+
+[[step]]
+keys = "wait:80"

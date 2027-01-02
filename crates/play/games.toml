@@ -75,6 +75,27 @@ names = "katam.toml"
 name = "bridge"
 keys = "wait:399 start wait:299 start wait:99 a wait:149 a wait:149 a wait:199 a wait:199 a wait:300"
 
+# No names of its own yet: the map has library functions alone, and cases go
+# by addresses. Starts are on a new cartridge.
+[[game]]
+name = "kirby-nightmare"
+rom = "Kirby - Nightmare in Dream Land.gba"
+names = "kirby-nightmare-in-dream-land-library.toml"
+
+# Level 1's hub, Vegetable Valley, as Kirby comes down beside stage 1-1's door.
+[[game.start]]
+name = "vegetable-valley"
+keys = "wait:250 start*5 wait:10 a*8 wait:200 a"
+then = "wait:200"
+
+# Stage 1-1's first room, through that door. 0x020055e0 is where he comes into
+# a room, in pixels from its left.
+[[game.start]]
+name = "stage-1-1"
+keys = "wait:250 start*5 wait:10 a*8 wait:200 a wait:200 up:40"
+until = "0x020055e0:u16 == 41"
+then = "wait:120"
+
 [[game]]
 name = "minish-cap"
 rom = "Legend of Zelda, The - The Minish Cap (USA).gba"

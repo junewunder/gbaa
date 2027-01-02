@@ -1,13 +1,14 @@
 //! Hidden checks for finished attempts (docs/mod-benchmark.md). The same
 //! play expressions, save and key script on both sides. Only the symbol
 //! addresses and the stock pictures depend on the build.
-mod build;
+pub mod build;
 pub mod compare;
 mod coverage;
-mod replay;
+mod ram;
 mod runner;
 pub mod series;
 mod solver;
+pub mod sweep;
 
 use crate::{
     book::{self, GameEntry},
@@ -60,7 +61,7 @@ struct Step {
     trace: Option<Picture>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged)]
 enum Value {
     Number(u32),

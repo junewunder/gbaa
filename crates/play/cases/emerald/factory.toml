@@ -1,0 +1,178 @@
+# The Battle Factory's single battles at level 50: the talk at the desk, the
+# save, the hint about the opponent, the choice of three of six rental
+# Pokémon, the first battle with them, and the heal before the second.
+# Load the field map in the lobby, below the desk. The scripts, the rentals and
+# the battle are the game's own, but for the 1 HP of each opponent.
+# A menu of a script sets gSpecialVar_Result to 255 as it opens, and then to
+# the line chosen.
+start = "frontier"
+
+[[step]]
+keys = "wait:200"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 26, "gSaveBlock1Ptr->location.mapNum" = 31, "gSaveBlock1Ptr->pos.x" = 4, "gSaveBlock1Ptr->pos.y" = 10, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 31", "gPlayerPartyCount == 2", "gSaveBlock2Ptr->frontier.challengeStatus == 0", "gSaveBlock2Ptr->frontier.factoryWinStreaks[0][0] == 0"]
+
+[[step]]
+keys = "up:60 wait:20"
+expect = ["gSaveBlock1Ptr->pos.x == 4", "gSaveBlock1Ptr->pos.y == 8"]
+
+[[step]]
+keys = "a wait:150"
+expect = ["sLockFieldControls == 1"]
+
+[[step]]
+keys = "b*200"
+until = "gSpecialVar_Result == 255"
+
+# CHALLENGE, then LV. 50.
+[[step]]
+keys = "wait:20"
+
+[[step]]
+keys = "a wait:20"
+expect = ["gSpecialVar_Result == 0"]
+
+[[step]]
+keys = "b*200"
+until = "gSpecialVar_Result == 255"
+
+[[step]]
+keys = "wait:20"
+
+[[step]]
+keys = "a wait:20"
+expect = ["gSpecialVar_Result == 0"]
+
+[[step]]
+keys = "b*200"
+until = "gSpecialVar_Result == 255"
+
+# YES to saving, and to each question of the save. Then the room with the
+# rentals.
+[[step]]
+keys = "wait:20 a*100"
+until = "gSaveBlock1Ptr->location.mapNum == 32"
+max = 2000
+expect = ["gSaveBlock2Ptr->frontier.challengeStatus == 1", "gSaveBlock2Ptr->frontier.lvlMode == 0"]
+
+[[step]]
+keys = "wait:400"
+
+[[step]]
+keys = "b*200"
+until = "gMain.callback2 == CB2_SelectScreen"
+
+[[step]]
+keys = "wait:100"
+expect = ["sFactorySelectScreen->cursorPos == 0", "sFactorySelectScreen->selectingMonsState == 1"]
+
+# RENT the first, Grovyle.
+[[step]]
+keys = "a wait:60"
+
+[[step]]
+keys = "down wait:20"
+expect = ["sFactorySelectScreen->menuCursorPos == 1"]
+
+[[step]]
+keys = "a wait:60"
+expect = ["sFactorySelectScreen->selectingMonsState == 2", "sFactorySelectScreen->mons[0].selectedId == 1"]
+
+# The second, Anorith: its SUMMARY, then RENT.
+[[step]]
+keys = "right wait:20 a wait:60 a wait:120"
+expect = ["sMonSummaryScreen->curMonIndex == 1"]
+
+[[step]]
+keys = "b wait:120"
+expect = ["gMain.callback2 == CB2_SelectScreen"]
+
+[[step]]
+keys = "down wait:20 a wait:60"
+expect = ["sFactorySelectScreen->selectingMonsState == 3", "sFactorySelectScreen->mons[1].selectedId == 2"]
+
+# Past the third to the fourth, Aipom. Then YES, these three.
+[[step]]
+keys = "right wait:10 right wait:20 a wait:60 down wait:20 a wait:100"
+expect = ["sFactorySelectScreen->cursorPos == 3", "sFactorySelectScreen->selectingMonsState == 4", "sFactorySelectScreen->mons[3].selectedId == 3"]
+
+# The party is the rentals, at level 50.
+[[step]]
+keys = "a wait:200"
+expect = ["gMain.callback2 == CB2_Overworld", "gPlayerPartyCount == 3", "gPlayerParty[0].level == 50", "gPlayerParty[1].level == 50", "gPlayerParty[2].level == 50"]
+
+# The battle room, where the opponent comes in and speaks.
+[[step]]
+keys = "b*200"
+until = "gSaveBlock1Ptr->location.mapNum == 33"
+
+[[step]]
+keys = "wait:400"
+
+# 0x80000 is a battle of the Battle Factory. Grovyle is sent out.
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+expect = ["gBattleTypeFlags & 0x80000", "gBattleMons[0].species == 278", "gEnemyParty[0].level == 50"]
+
+[[step]]
+keys = "wait:80"
+
+# Clamperl.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 373"]
+
+[[step]]
+keys = "b*150"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+
+[[step]]
+keys = "wait:80"
+
+# Azumarill.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 184"]
+
+[[step]]
+keys = "b*150"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+
+[[step]]
+keys = "wait:80"
+
+# Croconaw.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 159"]
+
+[[step]]
+keys = "b*150"
+until = "gBattleOutcome == 1"
+expect = ["gBattleMons[0].species == 278"]
+
+[[step]]
+keys = "b*200"
+until = "gMain.callback2 == CB2_Overworld"
+max = 1200
+
+# Back to the room with the rentals, with the win counted.
+[[step]]
+keys = "wait:300"
+expect = ["gSaveBlock1Ptr->location.mapNum == 32", "gSaveBlock2Ptr->frontier.curChallengeBattleNum == 1", "gSaveBlock2Ptr->frontier.factoryWinStreaks[0][0] == 1"]
+
+# "The 2nd match is next! Are you ready?"
+[[step]]
+keys = "b*200"
+until = "gSpecialVar_Result == 255"
+
+[[step]]
+keys = "wait:20"
+expect = ["gPlayerPartyCount == 3"]

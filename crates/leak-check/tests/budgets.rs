@@ -1,10 +1,11 @@
-//! Every doc in `docs/budgets.toml` is within its size budget
+//! Every doc and all condemned code in `docs/budgets.toml` is within its
+//! size budget
 //! (src/budgets.rs says why).
 
 use std::path::Path;
 
 #[test]
-fn docs_are_within_their_size_budgets() {
+fn docs_and_condemned_code_are_within_their_size_budgets() {
     // Relative to the package, where cargo runs tests: lanes share built
     // binaries, and a path compiled in names the lane that built this.
     let root = Path::new("../..");

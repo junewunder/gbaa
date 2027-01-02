@@ -51,20 +51,6 @@ pub struct Holes {
     /// or an earlier one, leaves the ROM or its RAM region, or has a root
     /// outside it is a hard hole.
     pub copies_seen: Vec<SeenCopy>,
-    /// RAM the game keeps stacks in outside IWRAM (`[[stack]] start =
-    /// 0x…, end = 0x…, why = "…"`): a task switcher's stacks (Kirby -
-    /// Nightmare's in EWRAM). The lift doesn't use them; the native check
-    /// (`route-check --native`) skips them as it skips IWRAM's stack, and
-    /// fails unless every `sp` outside IWRAM the play build's interpreter
-    /// saw lies in one (`start..=end`, an empty stack's `sp` its end).
-    pub stacks: Vec<SeenStack>,
-    /// RAM whose bytes the game writes but never reads, so they may hold
-    /// anything (`[[garbage]] start = 0x…, end = 0x…, why = "…"`): a
-    /// struct's padding that a whole-struct copy carries along with a
-    /// stack's leftovers (Emerald's text printers'). The lift doesn't use
-    /// them; the native check (`route-check --native`) skips them and
-    /// prints that it does. Each lies in EWRAM or IWRAM.
-    pub garbage: Vec<SeenGarbage>,
     /// Loads the game makes of unmapped memory (`[[open_bus]] at = 0x…,
     /// why = "…"`, by the load's instruction address): a lookup through a
     /// table entry that isn't a pointer, which the hardware answers with
@@ -345,7 +331,7 @@ pub struct Holes {
     pub fn_check_helpers: BTreeMap<String, FnCheck>,
     /// The bar past which a repeated region prints as a generated helper
     /// (readable/lift-helper-auto; [`helpers::generate`]): `gbaa-lift`
-    /// reads it from lift-check.toml's `[generated_helpers]`. None makes
+    /// reads it from generated-helpers.toml's `[generated_helpers]`. None makes
     /// none.
     pub generated_helpers: Option<helpers::Bar>,
 }
@@ -378,7 +364,7 @@ impl Holes {
     /// [`Holes::sp_to`], `check = { seed, runs,
     /// digest }` for [`Holes::checks`]), `[[jump]] at = 0x…, targets = [0x…], why = "…"`,
     /// `[[takes]]` ([`Holes::takes`]), `[[roots]]` ([`Holes::roots`]), `[[copy]]` ([`Holes::copies_seen`]),
-    /// `[[stack]]` ([`Holes::stacks`]), `[[garbage]]` ([`Holes::garbage`]), `[[open_bus]] at = 0x…, why = "…"`
+    /// `[[open_bus]] at = 0x…, why = "…"`
     /// ([`Holes::open_bus`]), and at the top, `skip_fn_flow =
     /// "why"` and `allocators = [0x…]` ([`Holes::allocators`]).
     pub fn parse(text: &str) -> Result<Holes, String> {
@@ -551,27 +537,8 @@ impl Holes {
                             return Err(format!("open_bus: {at:#010x} twice"));
                         }
                     }
-                    "stack" | "garbage" => {
-                        let field = |f: &str| -> Result<u32, String> {
-                            int(e.get(f).ok_or(format!("{k}: missing {f}"))?, f)
-                        };
-                        let (start, end) = (field("start")?, field("end")?);
-                        if start >= end {
-                            return Err(format!("{k}: {start:#010x} not below {end:#010x}"));
-                        }
-                        let why = str_of(e, "why")?;
-                        if k == "stack" {
-                            h.stacks.push(SeenStack { start, end, why });
-                            continue;
-                        }
-                        let in_ram = |lo: u32, hi: u32| start >= lo && end <= hi;
-                        if !in_ram(0x0200_0000, 0x0204_0000) && !in_ram(0x0300_0000, 0x0300_8000) {
-                            return Err(format!(
-                                "garbage: {start:#010x}..{end:#010x} isn't inside EWRAM or IWRAM"
-                            ));
-                        }
-                        h.garbage.push(SeenGarbage { start, end, why });
-                    }
+                    // The native check's own (route-check's `ram.rs`).
+                    "stack" | "garbage" => {}
                     _ => return Err(format!("unknown table {k}")),
                 }
             }
@@ -587,22 +554,6 @@ pub struct SeenCopy {
     pub dst: u32,
     pub len: u32,
     pub roots: Vec<u32>,
-    pub why: String,
-}
-
-/// One `[[stack]]` of the holes file ([`Holes::stacks`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SeenStack {
-    pub start: u32,
-    pub end: u32,
-    pub why: String,
-}
-
-/// One `[[garbage]]` of the holes file ([`Holes::garbage`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SeenGarbage {
-    pub start: u32,
-    pub end: u32,
     pub why: String,
 }
 

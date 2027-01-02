@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! Heap pointers as typed references (`native/ref-heap`;
 //! `docs/native-port-design.md`,
 //! section 1, "Pointers into state", form 3).

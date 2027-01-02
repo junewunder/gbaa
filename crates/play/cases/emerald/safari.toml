@@ -1,0 +1,142 @@
+# A Safari Game: the entrance fee at the counter, a wild Pokémon in the tall
+# grass, a Pokéblock and a Safari Ball thrown at it, and out through RETIRE in
+# the start menu. The saved player has the case but no Pokéblock, so the first
+# step gives one.
+# A menu of a script sets gSpecialVar_Result to 255 as it opens, and then to
+# the line chosen.
+start = "league"
+
+# Load the entrance hall, beside the counter.
+[[step]]
+keys = "wait:200"
+set = { "gSaveBlock1Ptr->pokeblocks[0].color" = 1, "gSaveBlock1Ptr->pokeblocks[0].spicy" = 10, "gSaveBlock1Ptr->pokeblocks[0].feel" = 20, "gSaveBlock1Ptr->location.mapGroup" = 23, "gSaveBlock1Ptr->location.mapNum" = 0, "gSaveBlock1Ptr->pos.x" = 9, "gSaveBlock1Ptr->pos.y" = 4, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 23", "gNumSafariBalls == 0"]
+
+[[step]]
+keys = "left:20 wait:60"
+expect = ["gSaveBlock1Ptr->pos.x == 8", "sLockFieldControls == 1"]
+
+[[step]]
+keys = "b*200"
+until = "gSpecialVar_Result == 255"
+
+# YES: ¥500 for 30 Safari Balls, and through the door.
+[[step]]
+keys = "wait:20 a*100"
+until = "gSaveBlock1Ptr->location.mapGroup == 26"
+max = 2000
+expect = ["gSaveBlock1Ptr->location.mapNum == 3", "gNumSafariBalls == 30", "sSafariZoneStepCounter == 500", "gSaveBlock1Ptr->flags[273] & 16"]
+
+[[step]]
+keys = "wait:250"
+expect = ["gMain.callback2 == CB2_Overworld", "sLockFieldControls == 0", "gSaveBlock1Ptr->pos.x == 32", "gSaveBlock1Ptr->pos.y == 35"]
+
+# To the tall grass, and up and down in it. The one frame's wait decides the
+# random numbers: without it a trainer calls before a wild Pokémon comes.
+[[step]]
+keys = "left:80 wait:10 up:48 wait:10"
+expect = ["gSaveBlock1Ptr->pos.x == 27", "sSafariZoneStepCounter < 500"]
+
+[[step]]
+keys = "wait:1 up:32 wait:10 down:32 wait:10 up:32 wait:10 down:32 wait:10 up:32 wait:10 down:32 wait:10 up:32 wait:10 down:32 wait:10"
+until = "gBattleTypeFlags & 128"
+max = 10
+
+# 0x80 is a battle of the Safari Zone, and 18 the command to choose an action.
+[[step]]
+keys = "b*100"
+until = "gBattleBufferA[0][0] == 18"
+
+[[step]]
+keys = "wait:80"
+expect = ["gBattleTypeFlags & 128", "gBattleStruct->safariPkblThrowCounter == 0", "gBattleStruct->safariEscapeFactor == 3"]
+
+# The Pokéblock case.
+[[step]]
+keys = "right wait:10 a wait:120"
+expect = ["gActionSelectionCursor[0] == 1", "gMain.callback2 == CB2_PokeblockMenu", "gSaveBlock1Ptr->pokeblocks[0].color == 1"]
+
+# USE, in the menu of the first.
+[[step]]
+keys = "a wait:20"
+
+[[step]]
+keys = "a wait:30"
+until = "gBattleStruct->safariPkblThrowCounter == 1"
+expect = ["gSaveBlock1Ptr->pokeblocks[0].color == 0", "gBattleResults.pokeblockThrows == 1"]
+
+# The player throws it, and the Pokémon eats it.
+[[step]]
+keys = "wait:210"
+
+[[step]]
+keys = "wait:40"
+
+[[step]]
+keys = "wait:110"
+
+[[step]]
+keys = "b*100"
+until = "gBattleBufferA[0][0] == 18"
+
+[[step]]
+keys = "wait:110"
+expect = ["gNumSafariBalls == 30"]
+
+# BALL. Pikachu breaks free of the first.
+[[step]]
+keys = "left wait:10 a wait:60"
+expect = ["gNumSafariBalls == 29", "gLastUsedItem == 5"]
+
+[[step]]
+keys = "wait:60"
+
+[[step]]
+keys = "wait:200"
+
+[[step]]
+keys = "b*30"
+until = "gBattleBufferA[0][0] == 18"
+expect = ["gBattleOutcome == 0"]
+
+# The second catches it. The wait before it decides the random numbers.
+[[step]]
+keys = "wait:80"
+
+[[step]]
+keys = "a wait:60"
+expect = ["gNumSafariBalls == 28"]
+
+[[step]]
+keys = "b*100"
+until = "gBattleOutcome == 7"
+
+[[step]]
+keys = "b*100"
+until = "gMain.callback2 == CB2_Overworld"
+expect = ["gPlayerPartyCount == 3"]
+
+[[step]]
+keys = "wait:100"
+expect = ["gSaveBlock1Ptr->location.mapGroup == 26", "sLockFieldControls == 0", "sSafariZoneCaughtMons == 1", "sSafariZonePkblkUses == 1"]
+
+# RETIRE is the start menu's first line.
+[[step]]
+keys = "start wait:36"
+
+[[step]]
+keys = "a"
+until = "gSpecialVar_Result == 255"
+
+[[step]]
+keys = "wait:20"
+
+# YES, and back in the entrance hall the player walks away from the door.
+[[step]]
+keys = "a wait:20"
+until = "gSaveBlock1Ptr->location.mapGroup == 23"
+expect = ["gNumSafariBalls == 0", "sSafariZoneStepCounter == 0", "gSaveBlock1Ptr->flags[273] < 16"]
+
+[[step]]
+keys = "wait:300"
+expect = ["gMain.callback2 == CB2_Overworld", "sLockFieldControls == 0", "gSaveBlock1Ptr->pos.x == 9", "gSaveBlock1Ptr->pos.y == 4", "gSaveBlock1Ptr->vars[164] == 0", "gPlayerPartyCount == 3"]

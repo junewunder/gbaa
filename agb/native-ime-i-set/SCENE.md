@@ -1,8 +1,8 @@
 # native-ime-i-set: what it draws
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-ime-i-set.gba`.
-The stage-A lifter's check runs it (`just lift-check`, the
-`native-ime-i-set` table of `crates/codegen/lift-check.toml`, on
+The lifter's check runs it (`just lift-check`, the
+`native-ime-i-set` table of `crates/lift-check/programs.toml`, on
 `units/native-ime-i-set-601.toml`); what it exercises is in
 `src/main.rs`'s header (unit `native/ime-i-set-test-program`).
 

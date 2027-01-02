@@ -23,5 +23,3 @@ How the 13 modern-GCC switches of Rogue and Imperium were found
 - A main baseline for `just holes-all --against`: `git worktree add` was
   refused by the session's permissions; `git archive origin/main | tar -x
   -C work/<lane>/main`, with `mods` linked in, builds and runs it.
-- Analysis changes move lift bars (crates/codegen/lift-check.toml) on agb
-  and C programs; `codegen --test lift_bars` in `just check` fails first.

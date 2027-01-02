@@ -1,0 +1,69 @@
+# How `gbaa-play sweep` gets to every room of the game, and what it does there
+# (crates/play/src/bench/sweep.rs says what each setting is for). What the
+# addresses are is in the facts of mods/kirby-nightmare, which is private.
+
+# Any stage will do: this one's first room is the nearest to reset.
+start = "stage-1-1"
+
+level = "0x0300238c:u8"
+stage = "0x030023ec:u8"
+room = "0x03002468:u8"
+x = "0x020055e0:u16"
+y = "0x0200aef0:u16"
+set = { "0x02006170:u8" = 1, "0x020069f0:u8" = 0, "0x0200af00:u8" = 0, "0x03002438:u8" = 3 }
+
+# The proof that he got there.
+record = "0x030055ec:u32"
+
+[table]
+at = 0x087e1d58
+levels = 9
+stages = 8
+
+[layout]
+kind = 0x57
+start = 0x50
+doors = 0x44
+door_count = 0x3a
+door_size = 12
+door_to = 6
+rise = 3
+
+# What to set and press in each kind of room. The first wait is short, as some
+# rooms don't stay on the screen for long.
+[[kind]]
+kinds = [0, 5]
+set = { "0x030023d8:u16" = 8 }
+keys = ["wait:60", "wait:90 right:45 wait:10 left:30 wait:10", "a:20 wait:30 up:30 right+a:20 b wait:40"]
+
+[[kind]]
+kinds = [1, 8]
+# With every stage cleared, or he would come in behind a wall.
+set = { "0x030023d8:u16" = 5, "0x03002400:u32" = 0x02020202, "0x03002404:u32" = 0x02020202, "0x03002408:u32" = 0x02020202, "0x0300240c:u32" = 0x02020202, "0x03002410:u32" = 0x02020202, "0x03002414:u32" = 0x02020202, "0x03002418:u32" = 0x02020202, "0x0300241c:u32" = 0x02020202, "0x03002420:u32" = 0x02020202, "0x03002424:u32" = 0x02020202, "0x03002428:u32" = 0x02020202, "0x0300242c:u32" = 0x02020202, "0x03002430:u8" = 2 }
+keys = ["wait:60", "wait:90 right:45 wait:10 left:30 wait:10", "a:20 wait:30 up:30 right+a:20 b wait:40"]
+
+[[kind]]
+kinds = [2]
+set = { "0x030023d8:u16" = 17 }
+keys = ["wait:60", "wait:90 right:45 wait:10 left:30 wait:10", "a:20 wait:30 up:30 right+a:20 b wait:40"]
+
+[[kind]]
+kinds = [3]
+set = { "0x030023d8:u16" = 18 }
+keys = ["wait:60", "wait:90 right:45 wait:10 left:30 wait:10", "a:20 wait:30 up:30 right+a:20 b wait:40"]
+
+[[kind]]
+kinds = [4]
+set = { "0x030023d8:u16" = 19 }
+keys = ["wait:60", "wait:90 right:45 wait:10 left:30 wait:10", "a:20 wait:30 up:30 right+a:20 b wait:40"]
+
+# No buttons here.
+[[kind]]
+kinds = [6]
+set = { "0x030023d8:u16" = 7, "0x02007fc0:u8" = 1, "0x03002150:u16" = 5 }
+keys = ["wait:60", "wait:340"]
+
+[[kind]]
+kinds = [7]
+set = { "0x030023d8:u16" = 10 }
+keys = ["wait:60", "wait:150 a wait:200"]

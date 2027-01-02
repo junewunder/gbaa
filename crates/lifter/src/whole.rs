@@ -17,10 +17,12 @@
 
 use crate::facts::{Spot, Thing};
 use crate::game::Game;
+use crate::odd::plain;
 use crate::print;
 use crate::reach::{hand, hands, may_stop, rom};
 use crate::shape::{stores, walk_all};
 use crate::tree::{Callee, K, Maker, Place, Prog, Root, T};
+use crate::value::At;
 use codegen::io_regs;
 use codegen::types::{Layout, Ty};
 use rayon::prelude::*;
@@ -34,6 +36,8 @@ pub struct Crate {
     pub files: BTreeMap<String, String>,
     /// The functions it calls and hasn't, and why not.
     pub missing: BTreeMap<u32, String>,
+    /// Those it was to have and hasn't, called or not.
+    pub failed: BTreeMap<u32, String>,
     /// Those it has, and what each calls.
     pub calls: BTreeMap<u32, BTreeSet<u32>>,
 }
@@ -45,18 +49,19 @@ const NEAR: u32 = 0x4000;
 
 /// Words every file has from `guest`, or from here. A glob's name gives
 /// way to them in silence, so nothing of a game's may have one.
-const OURS: [&str; 28] = [
+const OURS: [&str; 30] = [
     "Arr",
-    "Console",
     "Exit",
     "Data",
     "Game",
     "Part",
     "Ptr",
+    "Reg",
     "at",
     "bios",
     "bits",
     "call",
+    "call_with",
     "code",
     "cpsr",
     "div",
@@ -73,6 +78,7 @@ const OURS: [&str; 28] = [
     "spsr",
     "stack",
     "uninit",
+    "unpassed",
     "with_bits",
 ];
 
@@ -98,104 +104,14 @@ pub mod types;
 pub mod values;
 ";
 
-const GAME: &str = r#"//! What every file here starts from, and the console as far as it is the same
-//! for everyone: whoever links this has the rest.
+const GAME: &str = "\
+//! What every file here starts from.
 
 pub use crate::{code::*, externs::*, functions, globals::*, types::*, values::*};
-pub use guest::{Arr, At as _, Console as _, Part, Ptr, stack};
+pub use guest::{Arr, At as _, Data, Exit, Game, Part, Ptr, stack};
 pub use guest::{at, bits, div, func, mul_hi, ptr, rem, shl, shr, uninit, with_bits};
-
-/// A console whose work RAM is at `ram` while this is in use. `host` is the
-/// linker's own.
-pub struct Game {
-    pub ram: *mut guest::Ram,
-    pub sp: u32,
-    pub host: *mut (),
-}
-guest::game!(Game);
-
-/// The program was told to end.
-pub struct Exit;
-
-unsafe extern "Rust" {
-    #[link_name = "gbaa_rom"]
-    safe fn rom() -> &'static [u8];
-    #[link_name = "gbaa_far"]
-    safe fn far(g: &Game, a: u32, n: usize) -> *const u8;
-    #[link_name = "gbaa_far_mut"]
-    safe fn far_mut(g: &mut Game, a: u32, n: usize) -> *mut u8;
-    #[link_name = "gbaa_load"]
-    safe fn load(g: &mut Game, a: u32, n: u32) -> u32;
-    #[link_name = "gbaa_store"]
-    safe fn store(g: &mut Game, a: u32, n: u32, x: u32);
-    #[link_name = "gbaa_idle"]
-    safe fn idle(g: &mut Game) -> Result<(), Exit>;
-    #[link_name = "gbaa_waited"]
-    safe fn waited(g: &mut Game) -> Result<(), Exit>;
-    #[link_name = "gbaa_spin"]
-    safe fn spin(g: &mut Game, at: u32) -> Result<(), Exit>;
-    /// The function at an address, whoever has it.
-    #[link_name = "gbaa_call"]
-    pub safe fn call(f: u32, args: &[u32], g: &mut Game) -> Result<u32, Exit>;
-    /// The BIOS function of a number: done at once, or while time passes.
-    #[link_name = "gbaa_bios"]
-    pub safe fn bios(n: u8, args: &[u32], g: &mut Game) -> u32;
-    #[link_name = "gbaa_long_bios"]
-    pub safe fn long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, Exit>;
-    /// The CPU's status and that of who was interrupted: their low bytes, the
-    /// mode and what is held back. Another mode has another `sp`.
-    #[link_name = "gbaa_cpsr"]
-    pub safe fn cpsr(g: &mut Game) -> u32;
-    #[link_name = "gbaa_set_cpsr"]
-    pub safe fn set_cpsr(g: &mut Game, to: u32);
-    #[link_name = "gbaa_spsr"]
-    pub safe fn spsr(g: &mut Game) -> u32;
-    #[link_name = "gbaa_set_spsr"]
-    pub safe fn set_spsr(g: &mut Game, to: u32);
-}
-
-impl guest::Console for Game {
-    fn rom() -> &'static [u8] {
-        rom()
-    }
-    #[inline]
-    fn ram(&self) -> &guest::Ram {
-        // SAFETY: whoever made this says so.
-        unsafe { &*self.ram }
-    }
-    #[inline]
-    fn ram_mut(&mut self) -> &mut guest::Ram {
-        // SAFETY: as above.
-        unsafe { &mut *self.ram }
-    }
-    fn far(&self, a: u32, n: usize) -> *const u8 {
-        far(self, a, n)
-    }
-    fn far_mut(&mut self, a: u32, n: usize) -> *mut u8 {
-        far_mut(self, a, n)
-    }
-    fn load(&mut self, a: u32, n: u32) -> u32 {
-        load(self, a, n)
-    }
-    fn store(&mut self, a: u32, n: u32, x: u32) {
-        store(self, a, n, x)
-    }
-    #[inline]
-    fn sp(&mut self) -> &mut u32 {
-        &mut self.sp
-    }
-    type Exit = Exit;
-    fn idle(&mut self) -> Result<(), Exit> {
-        idle(self)
-    }
-    fn waited(&mut self) -> Result<(), Exit> {
-        waited(self)
-    }
-    fn spin(&mut self, at: u32) -> Result<(), Exit> {
-        spin(self, at)
-    }
-}
-"#;
+pub use guest::{Reg, bios, call, call_with, cpsr, long_bios, set_cpsr, set_spsr, spsr, unpassed};
+";
 
 /// What the functions of a game name.
 #[derive(Default)]
@@ -225,9 +141,11 @@ impl Named {
 }
 
 /// The functions `ks` of `g` as a crate on the one at `guest`. What they call
-/// and isn't there is handed the console: whoever has it needs one.
+/// and isn't there is handed the console: whoever has it needs one. Those
+/// written by hand are called by their address, printed or not.
 pub fn whole(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
-    let has: BTreeSet<u32> = ks.iter().copied().collect();
+    let ks = ks.iter().copied();
+    let has: BTreeSet<u32> = ks.filter(|&k| !g.is_by_hand(k)).collect();
     let others: Vec<u32> = g.quiet.difference(&has).copied().collect();
     hand(g, &others);
     let g = &*g;
@@ -238,12 +156,18 @@ pub fn whole(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
             l.map(|l| (crate::lift::text(g, &l).text, Named::of(&l.tree))),
         )
     };
-    let all: BTreeMap<u32, _> = ks.par_iter().map(one).collect();
+    let all: BTreeMap<u32, _> = has.par_iter().map(one).collect();
     let mut c = Crate::default();
     let mut named = Named::default();
     let mut code: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (&k, f) in &all {
-        let Ok((text, n)) = f else { continue };
+        let (text, n) = match f {
+            Ok(f) => f,
+            Err(why) => {
+                c.failed.insert(k, why.clone());
+                continue;
+            }
+        };
         c.calls.insert(k, n.calls.clone());
         named.globals.extend(&n.globals);
         named.calls.extend(&n.calls);
@@ -277,10 +201,13 @@ pub fn whole(g: &mut Game, ks: &[u32], guest: &Path) -> Result<Crate, String> {
         let why = match all.get(&k) {
             Some(Ok(_)) => continue,
             Some(Err(e)) => e,
+            None if g.is_by_hand(k) => "written by hand",
             None => "not asked for",
         };
         let _ = write!(out, "\n/// {why}\n{}", elsewhere(g, k));
-        c.missing.insert(k, why.into());
+        if !g.is_by_hand(k) {
+            c.missing.insert(k, why.into());
+        }
     }
     c.put("src/externs.rs", out);
     let ours = taken(g, &named);
@@ -336,19 +263,39 @@ impl Crate {
 }
 
 /// Writes a crate's files in the folder `to`, in place of what was there of
-/// it.
+/// it. What is the same stays as it is, and is not compiled again.
 pub fn write(files: &BTreeMap<String, String>, to: &Path) -> Result<(), String> {
-    let code = to.join("src/code");
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    if code.exists() {
-        std::fs::remove_dir_all(&code).map_err(|e| err(&code, e))?;
+    let code: BTreeSet<&Path> = (files.keys())
+        .filter_map(|p| Path::new(p).parent())
+        .filter(|p| p.ends_with("src/code"))
+        .collect();
+    for dir in code {
+        let Ok(old) = std::fs::read_dir(to.join(dir)) else {
+            continue;
+        };
+        for old in old.flatten() {
+            let here = dir.join(old.file_name());
+            if !here.to_str().is_some_and(|p| files.contains_key(p)) {
+                std::fs::remove_file(old.path()).map_err(|e| err(&old.path(), e))?;
+            }
+        }
     }
-    std::fs::create_dir_all(&code).map_err(|e| err(&code, e))?;
     for (p, t) in files {
-        let p = to.join(p);
-        std::fs::write(&p, t).map_err(|e| err(&p, e))?;
+        put(&to.join(p), t.as_bytes())?;
     }
     Ok(())
+}
+
+/// Writes a file, unless it has just that.
+pub fn put(p: &Path, text: &[u8]) -> Result<(), String> {
+    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    if std::fs::read(p).is_ok_and(|was| was == text) {
+        return Ok(());
+    }
+    let dir = p.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| err(dir, e))?;
+    std::fs::write(p, text).map_err(|e| err(p, e))
 }
 
 /// The module a function goes in.
@@ -377,8 +324,30 @@ fn elsewhere(g: &Game, k: u32) -> String {
         .map(|(i, t)| word(t, &format!("a{i}")))
         .collect();
     let name = print::func_name(g, k);
-    let call = format!("call({k:#010x}, &[{}], g)", words.join(", "));
-    let back = f.gives.as_ref().map(|t| of_word(t, "r"));
+    let sig = g.sigs.get(&k);
+    let one = sig.is_none_or(|s| plain(s) && s.gives.len() < 2);
+    let (call, back) = if one {
+        let call = format!("call({k:#010x}, &[{}], g)", words.join(", "));
+        (call, f.gives.as_ref().map(|t| of_word(t, "r")))
+    } else {
+        // Only one written by hand is such and here, and none of those takes
+        // more than registers.
+        let passed: Option<Vec<String>> = (f.from.iter().zip(&words))
+            .map(|(at, x)| Some(format!("({}, {x})", reg(*at)?)))
+            .collect();
+        let wanted: Option<Vec<String>> = f.to.iter().map(|at| reg(*at)).collect();
+        let call = match (passed, wanted) {
+            (Some(p), Some(w)) => {
+                format!(
+                    "call_with({k:#010x}, [{}], [{}], g)",
+                    p.join(", "),
+                    w.join(", ")
+                )
+            }
+            _ => format!("panic!(\"{name} isn't here, and takes words on the stack\")"),
+        };
+        (call, f.gives.as_ref().map(|t| of_words(t, "r")))
+    };
     let (ret, call, back) = match (&f.gives, f.stops) {
         (Some(t), true) => (
             format!(" -> Result<{t}, Exit>"),
@@ -406,6 +375,9 @@ fn elsewhere(g: &Game, k: u32) -> String {
 pub struct Face {
     pub takes: Vec<String>,
     pub gives: Option<String>,
+    /// Where each of what it takes is, and each word of what it gives.
+    pub from: Vec<At>,
+    pub to: Vec<At>,
     /// Whether the console is handed to it, and whether it may stop.
     pub console: bool,
     pub stops: bool,
@@ -420,9 +392,20 @@ impl Face {
         Face {
             takes: (0..n).map(|i| t(Maker::param_of(g, k, i))).collect(),
             gives: gives.then(|| t(Maker::ret_of(g, k))),
+            from: sig.map_or(vec![], |s| s.params.iter().map(|p| p.at).collect()),
+            to: sig.map_or(vec![], |s| s.gives.clone()),
             console: hands(g, &Callee::Fn(k)),
             stops: may_stop(g, &Callee::Fn(k)),
         }
+    }
+}
+
+/// A register or a flag by its name in `guest`.
+pub fn reg(at: At) -> Option<String> {
+    match at {
+        At::Reg(n @ 0..=12) => Some(format!("Reg::R{n}")),
+        At::Flag(n @ 0..=3) => Some(format!("Reg::Flag{}", ["N", "Z", "C", "V"][n as usize])),
+        At::Reg(_) | At::Flag(_) | At::Stack(_) => None,
     }
 }
 

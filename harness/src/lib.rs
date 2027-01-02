@@ -10,7 +10,7 @@ pub mod lookup;
 pub mod memory;
 pub mod mods;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use wf::{Check, MustRunTests, Run, RunCheck, SignedDuration};
 
 pub const GIB: u64 = 1 << 30;
@@ -49,7 +49,20 @@ pub struct Rule {
     /// changes nothing pret-score reads.
     pub pret_gate: Option<PretGate>,
     /// The games whose native route (`gbaa native-route`) the gate runs.
+    #[serde(deserialize_with = "routes")]
     pub routes: Vec<Game>,
+}
+
+/// A unit's routes. Metroid's lift doesn't run yet, so none can ask for its
+/// route.
+fn routes<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Game>, D::Error> {
+    let routes = Vec::<Game>::deserialize(from)?;
+    if routes.contains(&Game::Metroid) {
+        return Err(serde::de::Error::custom(
+            "routes: metroid has no native route until its lift runs. Write \"kirby-nightmare\" in its place",
+        ));
+    }
+    Ok(routes)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +91,8 @@ pub enum Need {
 #[serde(rename_all = "lowercase")]
 pub enum Game {
     Metroid,
+    #[serde(rename = "kirby-nightmare")]
+    Kirby,
     Emerald,
 }
 
@@ -85,6 +100,7 @@ impl Game {
     pub fn name(self) -> &'static str {
         match self {
             Game::Metroid => "metroid",
+            Game::Kirby => "kirby-nightmare",
             Game::Emerald => "emerald",
         }
     }
@@ -93,6 +109,7 @@ impl Game {
     pub fn rom(self) -> &'static str {
         match self {
             Game::Metroid => "Metroid - Zero Mission (USA).gba",
+            Game::Kirby => "Kirby - Nightmare in Dream Land.gba",
             Game::Emerald => "Pokemon - Emerald Version.gba",
         }
     }
@@ -102,16 +119,16 @@ impl Game {
     /// about 7.1 GB.
     fn gen_need_gib(self) -> u64 {
         match self {
-            Game::Metroid => 4,
+            Game::Metroid | Game::Kirby => 4,
             Game::Emerald => 7,
         }
     }
 
-    /// Metroid's route: 6 minutes on quack. Emerald's: lift 22 minutes,
+    /// A small game's route: 6 minutes on quack. Emerald's: lift 22 minutes,
     /// play build 7, route 2, up to an hour behind a queue.
     fn route_minutes(self) -> i64 {
         match self {
-            Game::Metroid => 20,
+            Game::Metroid | Game::Kirby => 20,
             Game::Emerald => 90,
         }
     }
@@ -119,9 +136,10 @@ impl Game {
     pub fn parse(text: &str) -> Result<Game, String> {
         match text {
             "metroid" => Ok(Game::Metroid),
+            "kirby-nightmare" => Ok(Game::Kirby),
             "emerald" => Ok(Game::Emerald),
             other => Err(format!(
-                "no game {other:?}: gbaa's factory knows emerald and metroid"
+                "no game {other:?}: gbaa's factory knows emerald, kirby-nightmare and metroid"
             )),
         }
     }
@@ -197,12 +215,6 @@ pub fn leak_check() -> RunCheck {
     }
 }
 
-/// `gbaa lift-metrics`: the lift's metrics against lift-check.toml's bars,
-/// nothing built, about 15 s. The lane sessions ran it 964 times by hand.
-pub fn lift_metrics() -> RunCheck {
-    check("lift-metrics", &["gbaa", "lift-metrics"], 10, 4)
-}
-
 /// Compare HEAD to its base, reusing matching lifts and clean summaries.
 pub fn pret_gate_check(gate: &PretGate) -> RunCheck {
     let mut command = vec!["gbaa", "pret-gate", "--need"];
@@ -238,24 +250,12 @@ pub fn route_check(game: Game) -> RunCheck {
 }
 
 /// `gbaa compare-lift`: the playthrough cases, on Emerald's lift and on the
-/// ROM. It builds the lift once more, with a host of its own, so it needs
-/// what Emerald's route does.
+/// ROM, all of RAM compared. It builds the lift twice more, with a host of its
+/// own and with junk in its locals, so it needs what Emerald's route does.
 pub fn compare_lift_check() -> RunCheck {
     heavy(
         "compare-lift",
         &["gbaa", "compare-lift"],
-        Game::Emerald.route_minutes(),
-        8,
-        Game::Emerald.gen_need_gib() + 3,
-    )
-}
-
-/// `gbaa replay`: the same cases on Emerald in the new lifter's form beside
-/// today's, all of RAM compared.
-pub fn replay_check() -> RunCheck {
-    heavy(
-        "replay",
-        &["gbaa", "replay"],
         Game::Emerald.route_minutes(),
         16,
         Game::Emerald.gen_need_gib() + 3,
@@ -263,40 +263,65 @@ pub fn replay_check() -> RunCheck {
 }
 
 /// The crates that decide what a lift does when it runs.
-const LIFTED_BY: [&str; 3] = ["analysis", "codegen", "runtime"];
+const LIFTED_BY: [&str; 6] = [
+    "analysis", "codegen", "console", "guest", "lifter", "runtime",
+];
 
-/// Whether, and how, a unit's gate and landing play the cases. A change to
-/// what makes the lift always does. A unit of `play` does if it changed a
-/// case, which only its work tree can say, so the command looks.
-fn playthroughs(rule: &Rule) -> Option<RunCheck> {
+/// When a unit's gate and landing play the cases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plays {
+    Always,
+    /// Only its work tree can say ([`commands::cases_changed`]), and the
+    /// factory looks before it asks for the check: a check waits for its slot
+    /// and memory before its command can look at anything.
+    IfCasesChanged,
+    Never,
+}
+
+/// A change to what makes the lift always plays the cases, one to `play` if
+/// it changed a case.
+pub fn plays(rule: &Rule) -> Plays {
     let names = |some: &[&str]| rule.crates.iter().any(|name| some.contains(&name.as_str()));
-    let mut check = compare_lift_check();
     if names(&LIFTED_BY) {
-        Some(check)
+        Plays::Always
     } else if names(&["play"]) {
-        check.command.push(String::from("--if-cases-changed"));
-        Some(check)
+        Plays::IfCasesChanged
     } else {
-        None
+        Plays::Never
     }
 }
 
+fn playthroughs(rule: &Rule, cases_changed: bool) -> Option<RunCheck> {
+    match plays(rule) {
+        Plays::IfCasesChanged if !cases_changed => Some(cases_unchanged_check()),
+        Plays::Always | Plays::IfCasesChanged => Some(compare_lift_check()),
+        Plays::Never => None,
+    }
+}
+
+/// `gbaa cases-unchanged`: stands in for the playthrough cases when they are
+/// left out, with no slot to wait for. wf can merge what others pushed to the
+/// pull request's branch after the factory looked, and gates that head with
+/// the checks chosen before. This looks at the head itself. Where it fails, wf
+/// has the repair's checks chosen anew, on the merged tree.
+pub fn cases_unchanged_check() -> RunCheck {
+    check("cases-unchanged", &["gbaa", "cases-unchanged"], 5, 2)
+}
+
 /// The checks a session may run and the gate runs, cheap ones first:
-/// Metroid before the pret gate, then the playthrough cases, and Emerald's
-/// route last.
-pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
+/// Kirby before the pret gate, then the playthrough cases, and Emerald's
+/// route last. `cases_changed` counts only for [`Plays::IfCasesChanged`]; a
+/// session, which may yet change a case, is given the checks with it true.
+pub fn unit_checks(rule: &Rule, cases_changed: bool) -> Vec<RunCheck> {
     let mut checks = crate_checks(&rule.crates);
     checks.push(leak_check());
-    if rule.crates.iter().any(|name| name == "codegen") {
-        checks.push(lift_metrics());
-    }
-    if rule.routes.contains(&Game::Metroid) {
-        checks.push(route_check(Game::Metroid));
+    if rule.routes.contains(&Game::Kirby) {
+        checks.push(route_check(Game::Kirby));
     }
     if let Some(gate) = &rule.pret_gate {
         checks.push(pret_gate_check(gate));
     }
-    checks.extend(playthroughs(rule));
+    checks.extend(playthroughs(rule, cases_changed));
     if rule.routes.contains(&Game::Emerald) {
         checks.push(route_check(Game::Emerald));
     }
@@ -307,12 +332,12 @@ pub fn unit_checks(rule: &Rule) -> Vec<RunCheck> {
 /// check`, then pret-gate and the playthrough cases again. wf doesn't run
 /// them on the first head, so [`unit_checks`] must hold what every change
 /// has to pass.
-pub fn landing_checks(rule: &Rule) -> Vec<Check> {
+pub fn landing_checks(rule: &Rule, cases_changed: bool) -> Vec<Check> {
     let mut landing = vec![Check::Run(gbaa_check())];
     if let Some(gate) = &rule.pret_gate {
         landing.push(Check::Run(pret_gate_check(gate)));
     }
-    landing.extend(playthroughs(rule).map(Check::Run));
+    landing.extend(playthroughs(rule, cases_changed).map(Check::Run));
     landing
 }
 
@@ -359,7 +384,7 @@ pub fn pret_score_ci() -> RunCheck {
 /// The heavy commands a session june started may run as jobs, so they
 /// wait for the machine's memory and `heavy` slot beside the lanes' instead
 /// of taking it from them: the two lifts, the playthrough cases, the merge
-/// gate, both native routes, the replay, the pret-score gate on Emerald holding, and
+/// gate, both native routes, the pret-score gate on Emerald holding, and
 /// the pret-score measure.
 pub fn operator_jobs(roms: &Path) -> Vec<Run> {
     let mut jobs = session_jobs(roms);
@@ -371,9 +396,8 @@ pub fn operator_jobs(roms: &Path) -> Vec<Run> {
     jobs.extend(
         [
             gbaa_check(),
-            route_check(Game::Metroid),
+            route_check(Game::Kirby),
             route_check(Game::Emerald),
-            replay_check(),
             pret_gate_check(&hold),
             pret_score_ci(),
         ]
@@ -408,15 +432,6 @@ pub fn data_dir() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share/gbaa")))
         .unwrap_or_else(|| PathBuf::from(".local/share/gbaa"))
-}
-
-/// One function from a lift's `src/*.rs`, from its `pub fn NAME(` line to
-/// the `}` that closes it at column 0.
-pub fn lifted_function(sources: &[(String, String)], name: &str) -> Option<String> {
-    let head = format!("pub fn {name}(");
-    sources
-        .iter()
-        .find_map(|(file, text)| block_from(text, |line| line.starts_with(&head), file))
 }
 
 /// One function's definition from C sources: a line at column 0 that names
@@ -502,7 +517,7 @@ mod tests {
                 kinds: vec![String::from("sp_arith")],
                 accept: BTreeMap::new(),
             }),
-            routes: vec![Game::Emerald, Game::Metroid],
+            routes: vec![Game::Emerald, Game::Kirby],
         }
     }
 
@@ -531,9 +546,8 @@ mod tests {
                 "lift metroid",
                 "compare-lift",
                 "check",
-                "metroid route",
+                "kirby-nightmare route",
                 "emerald route",
-                "replay",
                 "pret-gate",
                 "pret-score",
             ]
@@ -543,7 +557,7 @@ mod tests {
 
     #[test]
     fn a_rule_runs_cheap_checks_first_and_emeralds_route_last() {
-        let checks = unit_checks(&rule());
+        let checks = unit_checks(&rule(), false);
         assert_eq!(
             names(&checks),
             [
@@ -551,24 +565,23 @@ mod tests {
                 "clippy",
                 "tests",
                 "leak-check",
-                "lift-metrics",
-                "metroid route",
+                "kirby-nightmare route",
                 "pret-gate",
                 "compare-lift",
                 "emerald route"
             ]
         );
         assert_eq!(
-            checks[6].command,
+            checks[5].command,
             ["gbaa", "pret-gate", "--need", "fall", "--kind", "sp_arith"]
         );
-        assert_eq!(checks[8].command, ["gbaa", "native-route", "emerald", "7"]);
-        assert_eq!(checks[8].memory_needed, Some(10 * GIB));
-        assert_eq!(checks[8].slots, ["heavy"]);
+        assert_eq!(checks[7].command, ["gbaa", "native-route", "emerald", "7"]);
+        assert_eq!(checks[7].memory_needed, Some(10 * GIB));
+        assert_eq!(checks[7].slots, ["heavy"]);
     }
 
     #[test]
-    fn a_tool_outside_codegen_runs_no_lift_metrics_and_no_route() {
+    fn a_tool_outside_codegen_runs_no_route() {
         let tool = Rule {
             crates: vec![String::from("pret-score")],
             pret_gate: Some(PretGate {
@@ -578,7 +591,7 @@ mod tests {
             }),
             routes: Vec::new(),
         };
-        let checks = unit_checks(&tool);
+        let checks = unit_checks(&tool, true);
         assert_eq!(
             names(&checks),
             ["fmt", "clippy", "tests", "leak-check", "pret-gate"]
@@ -598,39 +611,46 @@ mod tests {
                 "warnings"
             ]
         );
-        assert_eq!(landing_checks(&tool).len(), 2);
+        assert_eq!(landing_checks(&tool, true).len(), 2);
     }
 
     #[test]
     fn the_cases_are_played_by_units_that_can_break_them() {
-        let played = |crates: &[&str]| {
+        let played = |crates: &[&str], cases_changed: bool| {
             let rule = Rule {
                 crates: crates.iter().map(|name| (*name).to_owned()).collect(),
                 pret_gate: None,
                 routes: Vec::new(),
             };
             let of = |checks: Vec<RunCheck>| {
+                let looks = checks.contains(&cases_unchanged_check());
+                let only_looks = !cases_changed && crates == ["play"];
+                assert_eq!(looks, only_looks);
                 let mut found = checks.into_iter().filter(|c| c.name == "compare-lift");
-                found.next().map(|check| check.command.join(" "))
+                found.next().map(|check| {
+                    assert_eq!(check.slots, ["heavy"]);
+                    check.command.join(" ")
+                })
             };
-            let gate = of(unit_checks(&rule));
-            let landing = landing_checks(&rule).into_iter().filter_map(|c| match c {
-                Check::Run(run) => Some(run),
-                Check::MayChange(_) => None,
-            });
+            let gate = of(unit_checks(&rule, cases_changed));
+            let landing =
+                landing_checks(&rule, cases_changed)
+                    .into_iter()
+                    .filter_map(|c| match c {
+                        Check::Run(run) => Some(run),
+                        Check::MayChange(_) => None,
+                    });
             assert_eq!(gate, of(landing.collect()));
             gate
         };
         let always = Some(String::from("gbaa compare-lift"));
-        for name in ["analysis", "codegen", "runtime"] {
-            assert_eq!(played(&[name]), always);
+        for name in LIFTED_BY {
+            assert_eq!(played(&[name], false), always);
         }
-        assert_eq!(played(&["play", "codegen"]), always);
-        assert_eq!(
-            played(&["play"]).as_deref(),
-            Some("gbaa compare-lift --if-cases-changed")
-        );
-        assert_eq!(played(&["pret-score", "armv4t"]), None);
+        assert_eq!(played(&["play", "codegen"], false), always);
+        assert_eq!(played(&["play"], true), always);
+        assert_eq!(played(&["play"], false), None);
+        assert_eq!(played(&["pret-score", "armv4t"], true), None);
     }
 
     #[test]
@@ -638,7 +658,7 @@ mod tests {
         let read: Rule = serde_json::from_value(serde_json::json!({
             "crates": ["codegen"],
             "pret_gate": {"need": "fall", "kinds": ["sp_arith"]},
-            "routes": ["emerald", "metroid"]
+            "routes": ["emerald", "kirby-nightmare"]
         }))
         .unwrap();
         assert_eq!(read, rule());
@@ -648,21 +668,6 @@ mod tests {
             }))
             .is_err()
         );
-    }
-
-    #[test]
-    fn a_function_comes_out_of_a_lift_whole() {
-        let lift = vec![(
-            String::from("out/lift-emerald/src/a.rs"),
-            String::from(
-                "pub fn Other(g: &mut G) {\n}\npub fn AnimateSprites(g: &mut G) {\n    let a = 1;\n    if a {\n    }\n}\npub fn Next() {\n}\n",
-            ),
-        )];
-        assert_eq!(
-            lifted_function(&lift, "AnimateSprites").unwrap(),
-            "out/lift-emerald/src/a.rs:3\npub fn AnimateSprites(g: &mut G) {\n    let a = 1;\n    if a {\n    }\n}\n"
-        );
-        assert!(lifted_function(&lift, "Animate").is_none());
     }
 
     #[test]
@@ -687,7 +692,7 @@ mod tests {
 
     #[test]
     fn an_issues_gate_block_is_its_rule() {
-        let body = "Make loops read as for.\n\n## Gate\n\nWhat the gate runs:\n\n```toml\ncrates = [\"codegen\"]\nroutes = [\"metroid\", \"emerald\"]\n\n[pret_gate]\nneed = \"fall\"\nkinds = [\"loops\"]\n```\n\nMore words.\n";
+        let body = "Make loops read as for.\n\n## Gate\n\nWhat the gate runs:\n\n```toml\ncrates = [\"codegen\"]\nroutes = [\"kirby-nightmare\", \"emerald\"]\n\n[pret_gate]\nneed = \"fall\"\nkinds = [\"loops\"]\n```\n\nMore words.\n";
         assert_eq!(
             rule_in_issue(body).unwrap(),
             Rule {
@@ -697,9 +702,11 @@ mod tests {
                     kinds: vec![String::from("loops")],
                     accept: BTreeMap::new(),
                 }),
-                routes: vec![Game::Metroid, Game::Emerald],
+                routes: vec![Game::Kirby, Game::Emerald],
             }
         );
+        let gone = rule_in_issue(&body.replace("kirby-nightmare", "metroid")).unwrap_err();
+        assert!(gone.contains("Write \"kirby-nightmare\""), "{gone}");
         let tool = "## Gate\n```toml\ncrates = [\"armv4t\"]\nroutes = []\n```\n";
         assert_eq!(rule_in_issue(tool).unwrap().pret_gate, None);
     }

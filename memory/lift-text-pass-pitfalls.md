@@ -20,6 +20,5 @@ over `value_names::tokens` (single-byte punctuation):
 - **`let x = v;` nothing reads** raises the lift's `unread_lets` bar (agb programs): a declaration
   only written stays as `let mut x = 0; x = v;`.
 - **Fast loop before a game lift**: the C programs (`GBAA_UNCAPPED=1 gbaa-lift $GBAA_DATA/c/c-chain-agbcc.gba
-  /tmp/x --name c-chain-agbcc`) and `just lift-metrics --lower-bars` (reset the toml from git first
-  when rerunning, or it lowers to the previous run's values). They never hit the bugs above: only
+  /tmp/x --name c-chain-agbcc`). They never hit the bugs above: only
   Metroid's lift build (6 min in one job) did; run it before Emerald's (35+ min).

@@ -1,10 +1,12 @@
-//! Compiled into the generated guest-layout crate. The stock headless
-//! host has no cartridge save or way to change RAM between key presses.
-//! Use its normal entry point and timeout, with this pad in its place.
-use crate::Game;
+//! Compiled into a lift's program, in place of its own host: the stock
+//! headless one has no cartridge save or way to change RAM between key
+//! presses. `build.rs` adds what a `Game` is there, its `ram`, the lowest sp of its
+//! frames if the build keeps that, and `RAN`: how often each function started,
+//! where the build counts.
 use runtime::hw::{Exit, Host};
 use runtime::platform::{AudioChunk, Frame};
 use std::io::{Read, Write};
+use std::sync::atomic::Ordering::Relaxed;
 
 struct Pad;
 
@@ -34,27 +36,32 @@ impl Host for Pad {
     }
 }
 
-pub fn make(_: native_host::AnyHost) -> Box<Game> {
+/// Puts this host in the machine, before its start.
+pub fn set(g: &mut Game) {
     if std::env::var_os("GBAA_COMPARE").is_some() {
         SOUND.set(Some(Default::default()));
     }
-    let mut g = Game::new(native_host::AnyHost(Box::new(Pad)));
+    g.hw.host = native_host::AnyHost(Box::new(Pad));
     let size = g.hw.save.kind.file_size();
     std::io::stdin()
         .read_exact(&mut g.hw.save.data[..size])
         .unwrap();
+    COUNT.set(std::env::var_os("GBAA_COUNT").is_some());
     g.hw.on_frame_end(boundary);
-    g
 }
 
 // Frame 1 is the first keys latch. After each batch, send the RAM and
 // picture, then take the next batch's edits and keys. A zero count ends it.
 // In compare mode frame 1 is sent too, and after each picture the sound
-// since the last: the FIFOs' bytes and the PSG's, each after its length.
+// since the last: the FIFOs' bytes and the PSG's, each after its length, and
+// the lowest sp so far.
+// A build that counts then sends how many functions started since the last,
+// and the place and count of each.
 thread_local! {
     static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
     static SOUND: std::cell::RefCell<Option<(Vec<u8>, Vec<u8>)>> =
         const { std::cell::RefCell::new(None) };
+    static COUNT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn boundary(g: &mut Game) {
@@ -64,7 +71,7 @@ fn boundary(g: &mut Game) {
     }
     if frame > 1 || SOUND.with_borrow(|s| s.is_some()) {
         let mut out = std::io::BufWriter::with_capacity(80_000, std::io::stdout().lock());
-        out.write_all(&g.ram[..]).unwrap();
+        out.write_all(&ram(g)[..]).unwrap();
         for pixel in g.hw.frame() {
             out.write_all(&pixel.to_le_bytes()).unwrap();
         }
@@ -75,7 +82,20 @@ fn boundary(g: &mut Game) {
                 out.write_all(bytes).unwrap();
                 bytes.clear();
             }
+            out.write_all(&low_sp().to_le_bytes()).unwrap();
         });
+        if COUNT.get() {
+            let all: Vec<(u32, u32)> = (0..)
+                .zip(RAN)
+                .map(|(i, n)| (i, n.swap(0, Relaxed)))
+                .filter(|(_, n)| *n > 0)
+                .collect();
+            out.write_all(&(all.len() as u32).to_le_bytes()).unwrap();
+            for (i, n) in all {
+                out.write_all(&i.to_le_bytes()).unwrap();
+                out.write_all(&n.to_le_bytes()).unwrap();
+            }
+        }
         out.flush().unwrap();
     }
     let mut input = std::io::stdin().lock();
@@ -91,6 +111,6 @@ fn boundary(g: &mut Game) {
     NEXT.set(frame + count as u64);
     for _ in 0..word() {
         let offset = word() as usize;
-        g.ram[offset] = word() as u8;
+        ram(g)[offset] = word() as u8;
     }
 }

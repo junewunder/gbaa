@@ -1,0 +1,15 @@
+# Single use. The attack consumes the ability.
+start = "stage-1-1"
+before = ["inhale", "crash"]
+
+[[step]]
+keys = "a:15"
+expect = ["0x03002172:u8 == 5", "0x030027da:u16 < 117"]
+
+[[step]]
+keys = "b:34"
+expect = ["0x03002172:u8 == 51", "0x030027da:u16 < 117"]
+
+[[step]]
+keys = "wait:220"
+expect = ["0x0300217d:u8 == 0", "0x020061d4:u8 == 0", "0x02005588:u16 == 48"]

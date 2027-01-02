@@ -1,0 +1,24 @@
+# The big switch: the game shows what it opened in the hub, and comes back.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 3, "0x030023ec:u8" = 5, "0x03002468:u8" = 5, "0x020055e0:u16" = 88, "0x0200aef0:u16" = 53, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x837c424"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x837c424"]
+
+[[step]]
+keys = "right:45 wait:80"
+expect = ["0x030055ec:u32 == 0x83a4d80"]
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x837c424"]
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x837c424"]

@@ -1,0 +1,11 @@
+# Generated helpers (readable/lift-helper-auto; gbaa-lift reads this table
+# from here for every lift): a pure region of min_ops ops or more (a load's
+# rotate by its address's low bits not counted) repeated at min_sites sites
+# or more in min_functions functions or more prints once as a helper named
+# by its shape, h_<hash>, and a call at every exact match
+# (codegen::native::helpers::generate). A condition is never one: its
+# compare prints plainer.
+[generated_helpers]
+min_ops = 5
+min_sites = 3
+min_functions = 2

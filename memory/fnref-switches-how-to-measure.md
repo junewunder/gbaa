@@ -23,16 +23,13 @@ no names. WarioWare and Emerald were at main's cost there and 3 and 2
 times it in `just holes-all --flow`, from their holes files' RAM routines.
 Run both reports side by side before calling a cost fixed.
 
-**A change behind a switch leaves the other setting as it was.** `just
-lift-metrics` prints "0 over their bars, 0 under" by default. Metroid: lift
+**A change behind a switch leaves the other setting as it was.** Metroid: lift
 with main's binary and yours (same switches) with `GBAA_FNREF_TRACE=1` and
 `diff` the `hole at` and `fnref round` lines with the seconds cut out
 (`sed -E 's/round ([0-9]+): [0-9.]+m?s;/round \1:/'`). Copy each binary out
 of `target/` first: a rebuild under a running job is "Text file busy".
 
-**A piece off.** `GBAA_FNREF_RAM=0 just lift-metrics` (the env reaches
-`gbaa-lift` through the recipe's scope): the C programs'
-`fn_words_not_proven` cells show `v>b!`. Metroid's lift alone, no build: 30 to
+**A piece off.** Set `GBAA_FNREF_RAM=0` for `gbaa-lift`. Metroid's lift alone, no build: 30 to
 60 s, under `systemd-run --user --scope -q -p MemoryMax=3G`. Emerald:
 `gbaa-recompile --summaries ROM --callee-sets [--allocators K,K]` under `just
 long start NAME --mem 4G`, 9 to 25 minutes.

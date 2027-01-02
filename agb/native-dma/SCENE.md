@@ -2,7 +2,7 @@
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-dma.gba`. The
 stage-A lifter's check runs it (`just lift-check`, the `native-dma` table
-of `crates/codegen/lift-check.toml`, on `units/native-dma-600.toml`); what
+of `crates/lift-check/programs.toml`, on `units/native-dma-600.toml`); what
 it exercises is in `src/main.rs`'s header (unit `native/hw-dma-registers`).
 
 Mode 0 with no layer on: the screen is the backdrop colour, which H-blank
@@ -22,4 +22,4 @@ display memories.
 | Build | Frame 600 |
 |-------|-----------|
 | mGBA 0.10.5, our interpreter at `--timing exact` | hash `d8d698342cc0e045` |
-| the lift with `dma_set`'s `DMAxCNT` store one more (the planted control) | every transfer one unit longer: the check catches it on frame 1, the fill writing one unit past `FILL` in EWRAM (and H-blank DMA two lines a line, the bands moving twice as fast) |
+| the lift with `dma_set`'s `DMAxCNT` store one more | every transfer one unit longer: seen on frame 1, the fill writing one unit past `FILL` in EWRAM (and H-blank DMA two lines a line, the bands moving twice as fast) |

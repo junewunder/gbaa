@@ -107,9 +107,10 @@ nothing that touches the world rewinds for free. No middle ground for now:
 d/may-mod-view-deleted-happens).** The native lift is what the mod view
 (a readable form per function
 beside the play build, and mod copies cut from it) was meant to be, so
-modding a game means editing its lift. The mod view's code goes; Kirby's
-half-speed mod is ported to a lift cut, and Emerald's text-speed and
-main-menu mods are dropped, to be redone on the lift. Source maps and names
+modding a game means editing its lift. The mod view's modes are gone
+from `gbaa-recompile` (#50), and its mods with them: Kirby's half-speed
+port was dropped (june, 2026-12-31), as were Emerald's text-speed and
+main-menu mods, to be redone on the lift. Source maps and names
 carry over: the lift takes its names from them. The owner agreed to leave
 seven of the mod view's features out of the lift (2026-11-19,
 d/may-these-mod-view-features):
@@ -122,7 +123,7 @@ d/may-these-mod-view-features):
 | Resumes inside a modded function (run in the interpreter, counted) | A lifted program never resumes at a guest pc: no save states mid-function, no `MAX_DEPTH` unwind |
 | The naming loop for games with no decomp (agents name a sample, scored against pret, leak controls) | Unparked in a new form by decision 17. The owner had parked its gate ("june sees the naming score before it runs at scale", 2026-11: naming isn't ready). The loop writes a names file, and the lift reads names files as they are. Port it if she unparks it: the agent would see the lift's print of each function instead of the readable one |
 | `just mod-find` (the functions that read or write a struct field) | The lift prints typed accesses as text, so `grep 'Ref::<t::Pen>::new(.*)\.x()'` over `out/<game>/src` lists them. A tool isn't needed until a game's lift is too big to grep |
-| Snapshots of the readable print (`just snapshots`, `just snapshots-readable`) | They held a printer change against fixed Emerald prints in the private repo. The lift's equivalents are the C programs' lifts (public, rebuilt each check), their bars in `lift-check.toml`, and `just lift-metrics` |
+| Snapshots of the readable print (`just snapshots`, `just snapshots-readable`) | They held a printer change against fixed Emerald prints in the private repo. The lift's equivalents are the C programs' lifts (public, rebuilt and played by `just lift-check`) |
 
 **Trust pret's prototypes for two-form calls (june, 2026-11-27;
 d/getmondata-narrow-calls).** Emerald's `GetMonData` has a two-argument
@@ -647,6 +648,9 @@ once with every playthrough case's verdict unchanged
 - A function takes the new form only when its check against the ARM
   interpreter passes, and the solver's where that applies. The rest keep
   today's form until the last one moves. Then today's form is deleted.
+  june, 2027-01-01: that a game moves is settled, as nobody uses gbaa yet.
+  Emerald moved then. The next step on `main` is whole games with nothing in
+  today's form, with no more builds that mix the two.
 - **Types an LLM gives** are kept when two agents working apart agree, the
   code doesn't contradict them and behaviour doesn't change. What the code
   can't show is recorded as not known. A fixed rule never overrules one
@@ -663,9 +667,14 @@ once with every playthrough case's verdict unchanged
   (`overjt/knidl`, no licence): it is for scoring at the end only, and nobody
   working on Kirby reads it. Metroid stays held out.
 - **The mod layer waits** and is designed against the new code.
+  june, 2027-01-02: today's way of making mods (`--cut`, `--replace` and what
+  rests on them) may stop working until that design is built, so it doesn't
+  hold up deleting the old lifter. The mod files stay, and the tag has the
+  code that builds them.
 
 **Costs:** two lifters until the switch. That is the state this repo has been
-stuck in before, so the old one may only shrink, and the switch and the
+stuck in before, so the old one may only shrink
+(`docs/budgets.toml` holds its limit), and the switch and the
 deletion are issues of their own from the start.
 
 **Would change our minds:** functions that never pass the check in numbers

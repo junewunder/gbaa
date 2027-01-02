@@ -875,8 +875,7 @@ fn pool_calls() -> (Vec<u8>, Discovery) {
 }
 
 #[test]
-fn a_named_print_inverts_to_the_unnamed_one() {
-    use crate::names::check::{check_func, check_tokens};
+fn a_named_print_names_functions_and_pool_words() {
     use crate::names::{SourceMap, sha1_hex};
     let (rom, d) = pool_calls();
     let sha = sha1_hex(&rom);
@@ -898,13 +897,6 @@ rom_sha1 = "{sha}"
     let mut named = Ctx::new(&rom, &d);
     named.names = Some(&names);
     let r = build_all(&plain);
-    let mut addrs = 0;
-    for f in &r.funcs {
-        let n = check_func(&plain, &named, f).unwrap();
-        addrs += n.addrs;
-        assert!(n.idents >= 1, "{:x}: its own name", f.entry);
-    }
-    assert_eq!(addrs, 2);
     let caller = pretty(lower_func_checked(&named, &r.funcs[0], &named.fn_ident(0x0800_0000)).0);
     for want in [
         "fn CallBoth(",
@@ -920,43 +912,6 @@ rom_sha1 = "{sha}"
         !text.contains("addr!") && text.contains("0x200_0008"),
         "{text}"
     );
-
-    // A wrong offset, a name on the wrong key, or any other change fails.
-    let a = lower_func(&plain, &r.funcs[0]);
-    let b = lower_func_checked(&named, &r.funcs[0], &named.fn_ident(0x0800_0000)).0;
-    let b = b.to_string();
-    for bad in [
-        b.replace("sBuf__a + 8", "sBuf__a + 4"),
-        b.replace("sBuf__b", "sBuf__a"),
-        b.replace("loop_", "CallBoth"),
-        b.replacen("pc", "cp", 1),
-    ] {
-        assert_ne!(bad, b);
-        assert!(
-            check_tokens(&names, a.clone(), bad.parse().unwrap()).is_err(),
-            "{bad}"
-        );
-    }
-}
-
-#[test]
-fn an_io_register_name_inverts_to_its_address() {
-    use crate::names::SourceMap;
-    use crate::names::check::check_tokens;
-    let names = SourceMap::from_texts("00", &["[map]\nrom_sha1 = \"00\"\n"]).unwrap();
-    let check = |a: &str, b: &str| check_tokens(&names, a.parse().unwrap(), b.parse().unwrap());
-    let plain = "m.set(0x1, Ptr::<u16>::at(0x400_0208), 0); m.get(0x3, Ptr::<u8>::at(0x400_0006))";
-    let named = "m.set(0x1, REG_IME, 0); m.get(0x3, REG_VCOUNT.field::<u8>(0))";
-    check(plain, named).unwrap();
-    // Another register, offset or width fails.
-    for bad in [
-        named.replace("REG_IME", "REG_WAITCNT"),
-        named.replace("field::<u8>(0)", "field::<u8>(1)"),
-        named.replace("REG_VCOUNT.field::<u8>(0)", "REG_VCOUNT"),
-    ] {
-        assert!(check(plain, &bad).is_err(), "{bad}");
-    }
-    assert!(check(&plain.replace("u16", "u32"), named).is_err());
 }
 
 #[test]
@@ -2882,7 +2837,6 @@ fn an_io_register_prints_by_name() {
 
 #[test]
 fn a_function_key_in_the_pool_prints_as_its_name() {
-    use crate::names::check::check_func;
     use crate::names::{SourceMap, sha1_hex};
     let (rom, d) = pool_calls();
     let sha = sha1_hex(&rom);
@@ -2891,12 +2845,9 @@ fn a_function_key_in_the_pool_prints_as_its_name() {
          0x03001000 = {{ name = \"IwramFn\" }}\n[data]\n0x02000000 = {{ name = \"sBuf\", size = 16 }}\n"
     );
     let names = SourceMap::from_texts(&sha, &[&map]).unwrap();
-    let plain = Ctx::new(&rom, &d);
     let mut named = Ctx::new(&rom, &d);
     named.names = Some(&names);
-    let r = build_all(&plain);
-    let n = check_func(&plain, &named, &r.funcs[0]).unwrap();
-    assert_eq!(n.addrs, 2);
+    let r = build_all(&named);
     let text = pretty(lower_func_checked(&named, &r.funcs[0], &named.fn_ident(0x0800_0000)).0);
     assert!(text.contains("addr!(IwramFn)"), "{text}");
 }
@@ -2908,7 +2859,6 @@ fn a_function_key_in_the_pool_prints_as_its_name() {
 #[test]
 fn rom_data_with_no_table_prints_its_bytes() {
     use crate::lower::fn_name;
-    use crate::names::check::check_func;
     use crate::names::{SourceMap, sha1_hex};
     let mut halves = vec![
         0x4801, 0x4902, 0x4770, 0x46C0, 0x0010, 0x0800, 0x0014, 0x0800,
@@ -2931,8 +2881,6 @@ fn rom_data_with_no_table_prints_its_bytes() {
         [0x0800_0010, 0x0800_0014]
     );
     let r = build_all(&plain);
-    let n = check_func(&plain, &named, &r.funcs[0]).unwrap();
-    assert_eq!(n.previews, 2);
     let text = pretty(lower_func_checked(&named, &r.funcs[0], &named.fn_ident(0x0800_0001)).0);
     let cap = crate::text::Preview::get().max_bytes;
     let rest: Vec<String> = (5..5 + cap).map(|b| format!("0x{b:02x}")).collect();
@@ -2991,7 +2939,6 @@ fn a_counted_loop_prints_as_for() {
 
 #[test]
 fn dwarf_names_values_and_comments_lines_and_calls() {
-    use crate::names::check::check_func;
     use crate::names::{SourceMap, sha1_hex};
     let (rom, d) = thumb_readable();
     let sha = sha1_hex(&rom);
@@ -3037,8 +2984,6 @@ rom_sha1 = "{sha}"
     }
     assert!(!text.contains("ptr"), "{text}");
     assert!(!text.contains("note!"), "{text}");
-    let n = check_func(&plain, &named, f).unwrap();
-    assert_eq!((n.vars_named, n.lines, n.calls), (1, 3, 1), "{n:?}");
     // The play view, and the unnamed readable print, name nothing.
     let unnamed = pretty(lower_func_checked(&plain, f, &crate::lower::fn_name(f.entry)).0);
     assert!(
@@ -3159,8 +3104,7 @@ fn fn_bytes_cover_code_and_baked_loads_and_stale_spreads_to_callers() {
     let ctx = Ctx::new(&rom, &d);
     let r = build_all(&ctx);
     let all: Vec<_> = r.funcs.iter().rev().map(|f| (&ctx, f)).collect();
-    let none = Default::default();
-    let recs = crate::emit::fn_bytes(&rom, &all, &none, &none);
+    let recs = crate::emit::fn_bytes(&rom, &all);
     let shape: Vec<_> = recs
         .iter()
         .map(|f| (f.entry, f.ranges.clone(), f.calls.clone(), f.keys.clone()))
@@ -3206,7 +3150,6 @@ fn fn_bytes_cover_code_and_baked_loads_and_stale_spreads_to_callers() {
         ram_extents: &[],
         inner: &[],
         inner_extents: &[],
-        modded: &[],
         folded: &[],
         rom_hash: 0,
         fns: fns.leak(),

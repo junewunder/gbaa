@@ -8,8 +8,8 @@ use gbaa_factory::commands::{self, Done, Failed, Repo};
 use gbaa_factory::lookup;
 use gbaa_factory::mods::{self, Half, Landing};
 use gbaa_factory::{
-    GATE_HEADING, Game, c_function, compare_lift_check, data_dir, landing_checks, lifted_function,
-    operator_jobs, pret_score_ci, read_sources, refuse_held_out, roms_dir, rule_in_issue,
+    GATE_HEADING, Game, Plays, Rule, c_function, compare_lift_check, data_dir, landing_checks,
+    operator_jobs, plays, pret_score_ci, read_sources, refuse_held_out, roms_dir, rule_in_issue,
     session_jobs, unit_checks,
 };
 use serde::{Deserialize, Serialize};
@@ -121,13 +121,12 @@ fn main() -> ExitCode {
         .tool(SessionTool {
             name: String::from("lifted_function"),
             description: String::from(
-                "Print one function from a lift (default out/lift-emerald) and, beside it, pret's C for the same function, by its name such as AnimateSprites",
+                "One of Emerald's functions as this checkout's lifter prints it, with what the check against the ARM code says of it (or why it isn't converted) and, below, pret's C for the same function. No lift is needed: after an edit of the lifter the first call builds it and prints the game, which takes a while",
             ),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "description": "The function's name, as pret's C and the lift both call it" },
-                    "lift": { "type": "string", "description": "A lift's folder in this checkout, such as out/lift-emerald-b; default out/lift-emerald" }
+                    "name": { "type": "string", "description": "The function's name, such as AnimateSprites, as lift_grep gives it (of several with one name in C, all but one have their address added), or its address, such as 0x080069c0" }
                 },
                 "required": ["name"],
                 "additionalProperties": false
@@ -171,13 +170,12 @@ fn main() -> ExitCode {
         .tool(SessionTool {
             name: String::from("lift_grep"),
             description: String::from(
-                "Search a lift's Rust (default out/lift-emerald/src) for the lines holding a text, such as an address (0x8057825), a constant or a name: file:line and the line. Plain text, not a regex. Refuses Metroid's lift",
+                "Search Emerald as this checkout's lifter prints it for the lines holding a text, such as a field, a constant or a name: function:line and the line, for lifted_function to show. Plain text, not a regex. No lift is needed: after an edit of the lifter the first call builds it and prints the game, which takes a while",
             ),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "pattern": { "type": "string", "description": "The text the lines hold" },
-                    "lift": { "type": "string", "description": "A lift's folder in this checkout, such as out/lift-emerald-b; default out/lift-emerald" },
                     "max": { "type": "integer", "description": "Lines to show at most; default 100" }
                 },
                 "required": ["pattern"],
@@ -200,20 +198,6 @@ fn main() -> ExitCode {
                 "additionalProperties": false
             }),
             call: ToolFn::Anywhere(rust_item),
-        })
-        .tool(SessionTool {
-            name: String::from("lift_bars"),
-            description: String::from(
-                "One program's tables in crates/codegen/lift-check.toml: its settings and its bars ([program.NAME] and [program.NAME.*]). With no name, the programs it has",
-            ),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "program": { "type": "string", "description": "The program, such as native-spike or affine" }
-                },
-                "additionalProperties": false
-            }),
-            call: ToolFn::Anywhere(lift_bars),
         })
         .tool(SessionTool {
             name: String::from("names"),
@@ -278,6 +262,9 @@ fn main() -> ExitCode {
             .covers([
                 "crates/analysis/**",
                 "crates/codegen/**",
+                "crates/console/**",
+                "crates/guest/**",
+                "crates/lifter/**",
                 "crates/runtime/**",
                 "crates/play/cases/**",
             ])
@@ -383,17 +370,9 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
             |_, hand| finish("check", commands::check(&repo(hand)?)),
         ),
         (
-            Cli::new("score-lift").about("Supply pret-score with a cached lift using the tools it built").hide(true).arg(passed_on("gbaa-lift arguments")),
-            |matches, hand| {
-                let mut repo = repo(hand)?;
-                repo.uncapped = true;
-                finish("score-lift", commands::score_lift(&repo, &os_args(matches)))
-            },
-        ),
-        (
             Cli::new("lift")
                 .about(
-                    "Lift ROM to OUT (default out/lift-<name>) with its holes, helpers, protos and bars files, build it (guest-pc) and record where it stops. FLAGS go to gbaa-lift (--name NAME names the lift). Heavy; GBAA_GEN_NEED_GB (default 4) is what its build needs free beyond 3 GB",
+                    "Print ROM as a program of its own in OUT (default out/lift-<name>), with what mods/<name> says of it (facts, hand.rs), build it and record where it stops. --name NAME names the game. Heavy; GBAA_GEN_NEED_GB (default 4) is what its build needs free beyond 3 GB",
                 )
                 .arg(Arg::new("rom").required(true).value_parser(wf::clap::value_parser!(PathBuf)))
                 .arg(
@@ -401,7 +380,7 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
                         .help("The lift's folder; default out/lift-<name>")
                         .value_parser(wf::clap::value_parser!(PathBuf)),
                 )
-                .arg(passed_on("FLAGS for gbaa-lift")),
+                .arg(passed_on("--name NAME")),
             |matches, hand| {
                 let repo = repo(hand)?;
                 let rom = from_here(matches.get_one::<PathBuf>("rom").expect("required"));
@@ -434,37 +413,18 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
         (
             Cli::new("compare-lift")
                 .about(
-                    "Play every case of crates/play/cases/emerald on Emerald's lift (from the lift cache) and on the ROM. Fails when a passing case breaks or a known failure changes. Exit 75 for a missing ROM or save, or too little RAM.",
-                )
-                .arg(
-                    Arg::new("if-cases-changed")
-                        .long("if-cases-changed")
-                        .help("Do nothing unless a case differs from the merge-base with origin/main")
-                        .action(ArgAction::SetTrue),
+                    "Play every case of crates/play/cases/emerald on Emerald's lift (from the lift cache) and on the ROM, and compare pictures, sound and RAM. Fails when a passing case breaks or a known failure changes. Exit 75 for a missing ROM or save, or too little RAM.",
                 )
                 .arg(passed_on("gbaa-play compare-lift's arguments: --score, --coverage, --jobs N, --look, CASE…")),
             |matches, hand| {
-                let repo = repo(hand)?;
-                if matches.get_flag("if-cases-changed") {
-                    match commands::cases_changed(&repo) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            println!("compare-lift: not run, since no playthrough case changed");
-                            return Ok(());
-                        }
-                        Err(why) => return finish("compare-lift", Err(why)),
-                    }
-                }
-                finish("compare-lift", commands::compare_lift(&repo, &os_args(matches)))
+                finish("compare-lift", commands::compare_lift(&repo(hand)?, &os_args(matches)))
             },
         ),
         (
-            Cli::new("replay")
-                .about(
-                    "Play every case on Emerald in the new lifter's form beside today's form and the ROM, and compare all of RAM (both lifts from the lift cache). Fails on a byte that differs and isn't from a local nobody set. Exit 75 for a missing ROM or save, or too little RAM.",
-                )
-                .arg(passed_on("gbaa-play compare-lift's arguments: --jobs N, CASE…")),
-            |matches, hand| finish("replay", commands::replay(&repo(hand)?, &os_args(matches))),
+            Cli::new("cases-unchanged").about(
+                "Fail if a file under crates/play/cases differs from the merge-base with origin/main. A gate that leaves compare-lift out runs it on the head it judges.",
+            ),
+            |_, hand| finish("cases-unchanged", commands::cases_unchanged(&repo(hand)?)),
         ),
         (
             Cli::new("pret-gate")
@@ -488,16 +448,6 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
                 .arg(passed_on("pret-score's arguments")),
             |matches, hand| {
                 finish("pret-score-ci", commands::pret_score_ci(&repo(hand)?, &os_args(matches)))
-            },
-        ),
-        (
-            Cli::new("lift-metrics")
-                .about(
-                    "The lift's metrics against lift-check.toml's bars, nothing built (gbaa-lift-check --metrics-only). About 15 s",
-                )
-                .arg(passed_on("--only NAME, --metric REGEX, --lower-bars")),
-            |matches, hand| {
-                finish("lift-metrics", commands::lift_metrics(&repo(hand)?, &os_args(matches)))
             },
         ),
         (
@@ -672,24 +622,82 @@ fn in_tree(workspace: &Path, relative: &str) -> Result<PathBuf, String> {
 
 fn show_lifted_function(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
     let name = text_argument(arguments, "name", "lifted_function")?;
-    let lift = arguments["lift"].as_str().unwrap_or("out/lift-emerald");
-    refuse_held_out(lift)?;
-    let lifted = lifted_function(&lift_sources(checkout, lift)?, name).ok_or_else(|| {
-        format!(
-            "{lift} has no `pub fn {name}(`: lift Emerald first (the job `lift emerald`), or check the name against pret's"
-        )
-    })?;
-    let decomp = data_dir().join("src/pokeemerald/src");
-    let c = match read_sources(&decomp, "c") {
-        Ok(sources) => c_function(&sources, name).unwrap_or_else(|| {
-            format!(
-                "pret's C under {} has no definition of {name}\n",
-                decomp.display()
-            )
-        }),
-        Err(why) => format!("pret's C could not be read: {why}\n"),
-    };
+    let lifted = emerald_print(checkout, &[name])?;
+    let c = pret_c(&lifted).unwrap_or_else(|why| format!("{why}\n"));
     Ok(format!("# The lift\n\n{lifted}\n# pret's C\n\n{c}"))
+}
+
+/// pret's C for the function that `print` starts with: several files may have
+/// one of its name, so by its address.
+fn pret_c(print: &str) -> Result<String, String> {
+    let read = |path: PathBuf| {
+        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let at = lookup::address(print).ok_or("the print has no function")?;
+    let map = read(data_dir().join("names/pokeemerald.toml"))?;
+    let (name, file) =
+        lookup::in_c(&map, at).ok_or_else(|| format!("no C file is known for {at:#010x}"))?;
+    let source = read(data_dir().join("src/pokeemerald").join(&file))?;
+    let none = || format!("{file} has no definition of {name}: it may be made by a macro");
+    c_function(&[(file.clone(), source)], &name).ok_or_else(none)
+}
+
+/// This checkout's `bin` of `package`, built. If nothing it is made of has
+/// changed since the last build here was asked for, it is taken as it is: a
+/// build that finds nothing to do waits for a slot all the same
+/// (`scripts/build-lock`), behind the lanes' builds.
+fn built(checkout: &Checkout<'_>, package: &str, bin: &str) -> Result<PathBuf, String> {
+    let repo = Repo::at(checkout.root);
+    let at = repo.bin(bin);
+    // What cargo doesn't list among a program's sources.
+    let crates = std::fs::read_dir(checkout.root.join("crates"));
+    let manifests = [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+    ];
+    let manifests: Vec<PathBuf> = (manifests.iter().map(|file| checkout.root.join(file)))
+        .chain(
+            (crates.into_iter().flatten())
+                .filter_map(|dir| Some(dir.ok()?.path().join("Cargo.toml"))),
+        )
+        .filter(|file| file.exists())
+        .collect();
+    if lookup::unchanged_since_asked(&at, &manifests) {
+        return Ok(at);
+    }
+    let asked = std::time::SystemTime::now();
+    // The MCP server's stdin and stdout are its protocol: the build gets
+    // neither, and its errors come back to the session.
+    let built = repo
+        .cargo(&["build", "-q", "--release", "-p", package, "--bin", bin])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("building {bin}: {error}"))?;
+    if !built.status.success() {
+        return Err(format!(
+            "building {bin} failed ({}):\n{}",
+            built.status,
+            String::from_utf8_lossy(&built.stderr).trim()
+        ));
+    }
+    lookup::asked_for(&at, asked).map_err(|error| format!("{}: {error}", at.display()))?;
+    Ok(at)
+}
+
+/// Emerald's functions of these names, or all, as the lifter prints them.
+fn emerald_print(checkout: &Checkout<'_>, names: &[&str]) -> Result<String, String> {
+    let read = built(checkout, "lifter", "gbaa-read")?;
+    let (read, rom) = (read.to_string_lossy(), roms_dir().join(Game::Emerald.rom()));
+    let rom = rom.to_string_lossy();
+    let mut command = vec![read.as_ref(), "print", &rom];
+    command.extend(names);
+    let facts = "mods/emerald/facts";
+    if checkout.root.join(facts).is_dir() {
+        command.extend(["--facts", facts]);
+    }
+    run_in(checkout.root, &command)
 }
 
 fn disassemble(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
@@ -698,30 +706,7 @@ fn disassemble(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, Str
     let length = text_argument(arguments, "length", "disassemble")?;
     let rom = roms_dir().join(game.rom());
     let rom = rom.to_string_lossy();
-    let repo = Repo::at(checkout.root);
-    // The MCP server's stdin and stdout are its protocol: the build gets
-    // neither, and its errors come back to the session.
-    let built = repo
-        .cargo(&[
-            "build",
-            "-q",
-            "--release",
-            "-p",
-            "codegen",
-            "--bin",
-            "gbaa-dis",
-        ])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|error| format!("building gbaa-dis: {error}"))?;
-    if !built.status.success() {
-        return Err(format!(
-            "building gbaa-dis failed ({}):\n{}",
-            built.status,
-            String::from_utf8_lossy(&built.stderr).trim()
-        ));
-    }
-    let dis = repo.bin("gbaa-dis");
+    let dis = built(checkout, "codegen", "gbaa-dis")?;
     let dis = dis.to_string_lossy();
     let mut command = vec![dis.as_ref(), &rom, address, length];
     if arguments["arm"].as_bool() == Some(true) {
@@ -750,32 +735,14 @@ fn sources_under(
         .collect())
 }
 
-/// A lift's source. The new lifter's functions come first: the others' have a
-/// stand-in of the same name for each (`scripts/lift`).
-fn lift_sources(checkout: &Checkout<'_>, lift: &str) -> Result<Vec<(String, String)>, String> {
-    let dir = in_tree(checkout.root, lift)?;
-    let new = dir.join("game/src/code");
-    // A lift in today's form alone may lie over one that had them.
-    let mut all = match dir.join("src/bridge.rs").is_file() {
-        true => sources_under(checkout, &new, "rs")?,
-        false => Vec::new(),
-    };
-    all.extend(sources_under(checkout, &dir.join("src"), "rs")?);
-    Ok(all)
-}
-
 fn lift_grep(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
     let pattern = text_argument(arguments, "pattern", "lift_grep")?;
     if pattern.is_empty() {
         return Err(String::from("lift_grep takes a pattern that is not empty"));
     }
-    let lift = arguments["lift"].as_str().unwrap_or("out/lift-emerald");
-    refuse_held_out(lift)?;
     let max = arguments["max"].as_u64().unwrap_or(100) as usize;
-    let sources = lift_sources(checkout, lift).map_err(|why| {
-        format!("{why}: lift Emerald first (the job `lift emerald`), or name a lift that is there")
-    })?;
-    Ok(lookup::grep(&sources, pattern, max))
+    let print = emerald_print(checkout, &[])?;
+    Ok(lookup::grep(&lookup::functions(&print), pattern, max))
 }
 
 fn rust_item(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
@@ -788,37 +755,12 @@ fn rust_item(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, Strin
         .any(|top| under == *top || under.starts_with(&format!("{top}/")))
     {
         return Err(format!(
-            "rust_item reads gbaa's own code: give `under` as crates, harness or c, or a folder in one, not {under}; lifted_function and lift_grep read a lift"
+            "rust_item reads gbaa's own code: give `under` as crates, harness or c, or a folder in one, not {under}; lifted_function and lift_grep read a game"
         ));
     }
     refuse_held_out(under)?;
     let sources = sources_under(checkout, &in_tree(checkout.root, under)?, "rs")?;
     Ok(lookup::rust_item(&sources, name, 300))
-}
-
-const LIFT_CHECK: &str = "crates/codegen/lift-check.toml";
-
-fn lift_bars(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
-    let text = std::fs::read_to_string(checkout.root.join(LIFT_CHECK))
-        .map_err(|error| format!("{LIFT_CHECK}: {error}"))?;
-    let programs = || {
-        text.lines()
-            .filter_map(|line| line.trim().strip_prefix("[program.")?.strip_suffix(']'))
-            .filter(|name| !name.contains('.'))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    match arguments["program"].as_str() {
-        None => Ok(format!("{LIFT_CHECK}'s programs: {}", programs())),
-        Some(program) => {
-            lookup::toml_tables(&text, &format!("program.{program}")).ok_or_else(|| {
-                format!(
-                    "{LIFT_CHECK} has no program {program}; its programs: {}",
-                    programs()
-                )
-            })
-        }
-    }
 }
 
 fn names(_: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
@@ -894,9 +836,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             });
         }
     };
-    let may_run = unit_checks(&rule);
-    let gate: Vec<Check> = may_run.iter().cloned().map(Check::Run).collect();
-    let landing = landing_checks(&rule);
+    let may_run = unit_checks(&rule, true);
     let roms = roms_dir();
     let may_start = session_jobs(&roms);
     // A saved branch can predate the harness and even the scoring tool.
@@ -922,7 +862,12 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             discussion(&issue),
             may_run
                 .iter()
-                .map(|check| format!("- {}: `{}`", check.name, check.command.join(" ")))
+                .map(|check| {
+                    let conditional = check.name == compare_lift_check().name
+                        && plays(&rule) == Plays::IfCasesChanged;
+                    let when = if conditional { ONLY_FOR_CASES } else { "" };
+                    format!("- {}: `{}`{when}", check.name, check.command.join(" "))
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         ))
@@ -1025,6 +970,11 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 continue;
             }
         };
+        let changed = cases_changed(cx, &workspace, &rule)?;
+        let gate: Vec<Check> = unit_checks(&rule, changed)
+            .into_iter()
+            .map(Check::Run)
+            .collect();
         let gate = private.checks(&gate);
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
@@ -1077,7 +1027,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                             title: unit.title.clone(),
                             body: format!("Closes {}\n\n{report}{}", at.key(), judge.note()),
                             merges: Merges::Factory,
-                            method: MergeMethod::Rebase,
+                            method: MergeMethod::Squash,
                             fix: Ask {
                                 prompt: format!(
                                     "Work gbaa's unit \"{}\" again: its pull request needs a fix. unit.md says how a unit is worked and card.md what this one is.",
@@ -1087,7 +1037,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                                 ..ask.clone()
                             },
                             review: Some(judge.of_a_landing_fix(unit)),
-                            gate: landing.clone(),
+                            gate: landing_checks(&rule, changed),
                             after_review: vec![status],
                             rounds: 3,
                             base_moved: BaseMoved::MergesAsChecked,
@@ -1095,14 +1045,18 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                             resolvers: Vec::new(),
                             remarks_send_it_back: true,
                         };
-                        let (title, checks) = (title.clone(), landing.clone());
+                        let (title, rule) = (title.clone(), rule.clone());
                         cx.gate_fixes_with(move |cx, workspace, _, _| {
-                            Ok(
-                                mods_half(cx, workspace, &title, "")?.map(|private| FixGate {
-                                    checks: private.checks(&checks),
-                                    told_to_the_reviewer: private.told(),
-                                }),
-                            )
+                            let private = match mods_half(cx, workspace, &title, "")? {
+                                Ok(private) => private,
+                                Err(why) => return Ok(Err(why)),
+                            };
+                            // The fix may have changed a case.
+                            let changed = cases_changed(cx, workspace, &rule)?;
+                            Ok(Ok(FixGate {
+                                checks: private.checks(&landing_checks(&rule, changed)),
+                                told_to_the_reviewer: private.told(),
+                            }))
                         });
                         let ended = cx.land_by_pull_request(&workspace, checked, &pr)?;
                         let Outcome::Landed(_) = &ended else {
@@ -1152,6 +1106,22 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             "\"{}\" did not pass the gate and the review in {ROUNDS} rounds. Its work is kept on its branch; the last round's findings are in its log.",
             unit.title
         ),
+    })
+}
+
+/// What the card says of the playthrough cases to a unit whose gate may
+/// leave them out.
+const ONLY_FOR_CASES: &str = ", only if a file under `crates/play/cases` changed: otherwise the gate runs `gbaa cases-unchanged` instead, and running it here only waits for the `heavy` slot";
+
+/// Whether the finished work changed a playthrough case, looked up only for a
+/// unit whose checks depend on it. An attempt begun before the factory looked
+/// plays them.
+fn cases_changed(cx: &mut Cx<'_>, workspace: &Workspace, rule: &Rule) -> Result<bool, Stop> {
+    if plays(rule) != Plays::IfCasesChanged {
+        return Ok(false);
+    }
+    cx.observe_unless_begun_without(workspace, "cases changed", true, |tree| {
+        commands::cases_changed(&Repo::at(&tree.path)).map_err(|failed| failed.why)
     })
 }
 

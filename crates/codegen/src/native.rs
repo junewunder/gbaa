@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! The stage-A lifter (`docs/native-port-design.md`, sections 1-6, stage
 //! A; unit `native/lift-stage-a`): a whole program printed from the IR as
 //! plain Rust over byte RAM and the hardware library, with no `Machine`,
@@ -73,8 +74,7 @@
 //! fields, [`fields`]; metric names and bars,
 //! [`metrics`]; the crate's files, [`modules`]; functions and data by the
 //! names file's names, [`named`]; register locals and parameters by
-//! their DWARF variables' names, [`local_names`]; `lift-check.toml`'s
-//! programs, [`lift_check`]. A function's blocks and IR come from
+//! their DWARF variables' names, [`local_names`]. A function's blocks and IR come from
 //! [`crate::func`], its summary from [`crate::saves`].
 //!
 //! What each function becomes:
@@ -281,7 +281,6 @@ pub mod field_base;
 pub mod fields;
 pub mod find_field;
 pub mod find_route;
-pub mod first_stop;
 pub mod flag_gives;
 pub mod fn_check_names;
 mod fn_check_text;
@@ -295,7 +294,6 @@ mod holes;
 pub mod indent;
 pub mod joins;
 pub mod lent_types;
-pub mod lift_check;
 pub mod live;
 pub mod local_names;
 pub mod longjmp;
@@ -368,7 +366,7 @@ pub const TEXT_NOTE: &str = "// text: ";
 /// Whether a printed line is a source line's comment ([`Holes::lines`]):
 /// `// c/switch/main.c:42`, one word ending in `:<line>`. Not lifted code:
 /// `lines` leaves these out, `line_notes` counts them.
-pub fn is_line_note(l: &str) -> bool {
+fn is_line_note(l: &str) -> bool {
     l.trim_start()
         .strip_prefix("// ")
         .filter(|r| !r.contains(char::is_whitespace))

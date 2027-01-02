@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 use super::*;
 
 #[test]
@@ -1274,40 +1275,6 @@ why = "a table"
         }]
     );
     assert!(Holes::parse("[[copy]]\nsrc = 0x08000104\nwhy = \"x\"\n").is_err());
-    let h =
-        Holes::parse("[[stack]]\nstart = 0x0203bee0\nend = 0x0203ffe0\nwhy = \"task stacks\"\n")
-            .unwrap();
-    assert_eq!(
-        h.stacks,
-        vec![SeenStack {
-            start: 0x0203_bee0,
-            end: 0x0203_ffe0,
-            why: "task stacks".into(),
-        }]
-    );
-    assert!(Holes::parse("[[stack]]\nstart = 0x10\nend = 0x10\nwhy = \"x\"\n").is_err());
-    assert!(Holes::parse("[[stack]]\nstart = 0x10\nwhy = \"x\"\n").is_err());
-    // Garbage: RAM the game never reads, inside EWRAM or IWRAM.
-    let h = Holes::parse("[[garbage]]\nstart = 0x02020000\nend = 0x02020002\nwhy = \"padding\"\n")
-        .unwrap();
-    assert_eq!(
-        h.garbage,
-        vec![SeenGarbage {
-            start: 0x0202_0000,
-            end: 0x0202_0002,
-            why: "padding".into(),
-        }]
-    );
-    assert!(h.stacks.is_empty());
-    assert!(
-        Holes::parse("[[garbage]]\nstart = 0x08000000\nend = 0x08000002\nwhy = \"x\"\n").is_err()
-    );
-    assert!(
-        Holes::parse("[[garbage]]\nstart = 0x0203fffe\nend = 0x03000002\nwhy = \"x\"\n").is_err()
-    );
-    assert!(
-        Holes::parse("[[garbage]]\nstart = 0x02000002\nend = 0x02000002\nwhy = \"x\"\n").is_err()
-    );
     let h = Holes::parse("[[open_bus]]\nat = 0x0803500c\nwhy = \"no room\"\n").unwrap();
     assert_eq!(h.open_bus[&0x0803_500c], "no room");
     assert!(Holes::parse("[[open_bus]]\nwhy = \"x\"\n").is_err());

@@ -476,7 +476,7 @@ impl Series {
         let (base, new) = (self.dir.join("base"), self.dir.join("new"));
         if self.settings.sides.contains(&Side::Lift) && !base.exists() {
             clear(&new)?;
-            cuts::copy(lift, &new, Vec::new(), &|main| Ok(main.into()))?;
+            cuts::copy(lift, &new, Vec::new(), &|_, src| Ok(src))?;
             cuts::put(
                 &new.join("Cargo.toml"),
                 &crate::book::read(&lift.join("Cargo.toml"))?,
@@ -817,7 +817,7 @@ fn go(name: &str, args: &crate::Args) -> Result<(String, bool), Failed> {
         Ok(settings)
     })?;
     let series = Series { dir, settings };
-    series.prepare(Path::new(args.one("lift").unwrap_or("out/lift-emerald")))?;
+    series.prepare(Path::new(args.one("lift").unwrap_or("out/lift-today")))?;
     drop(turn);
     let mut left = series.left();
     left.reverse();

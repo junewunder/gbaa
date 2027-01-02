@@ -19,6 +19,7 @@
 mod bench;
 mod book;
 mod compare;
+mod evidence;
 mod expr;
 mod game;
 mod keys;
@@ -34,22 +35,27 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage: gbaa-play COMMAND ...
 
-  compare-lift [--base DIR | --bin PATH] [--jobs N] [--look] [--score]
-               [--coverage] [--forms LIST] [--replay NEW] [CASE...]
-                               play the cases of crates/play/cases/emerald on
-                               the lift and the ROM, and compare every picture
-                               and every sample of sound,
+  compare-lift [--game GAME] [--base DIR | --bin PATH [--filled PATH]]
+               [--jobs N] [--look] [--score] [--coverage] [CASE...]
+                               play the cases of crates/play/cases/GAME (default
+                               emerald) on its lift (default out/lift-GAME) and
+                               the ROM, and compare every picture, every sample
+                               of sound and all of RAM (with --bin PATH only if
+                               --filled is its build with junk in its locals),
                                N cases at a time (default: what the cores and
                                the memory available allow);
                                --score prints only the last line, the count;
                                --coverage adds the game's functions the cases
-                               check, by source file, and the largest they miss;
-                               --forms adds what LIST (gbaa-read forms) leaves in
-                               today's form and why, and which of the new form
-                               no case checks;
-                               --replay plays the new lifter's crate beside the
-                               lift, and compares all RAM too: a byte may differ
-                               only if it is from a local that nobody set
+                               check, by source file, and the largest they miss
+  sweep [--game GAME] [--base DIR | --bin PATH [--filled PATH]]
+        [--jobs N] [--look] [ROOM...]
+                               go to every room of GAME (default
+                               kirby-nightmare; crates/play/sweeps/GAME.toml),
+                               move a little, and compare as compare-lift
+                               does: a line a room, same, different, stopped
+                               or skipped (the ROM didn't get there), then
+                               the failures by cause. ROOM is LEVEL-STAGE-ROOM
+                               from 0, or the start of one: 1-2 is a stage
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
   bench run NAME [--model MODEL --tokens N --minutes N] [--mods 1,5]
             [--sides lift,c] [--tries N] [--jobs N] [--lift DIR]
@@ -59,6 +65,10 @@ usage: gbaa-play COMMAND ...
   bench table NAME             the series' results so far, both sides
   bench box DIR CMD...         run CMD as a session would, in its box with
                                DIR as the work folder
+  evidence GAME [--out DIR] [--lift DIR] [--jobs N] [CASE...]
+                               play the game's cases and write down what each
+                               function does in them, with pictures, in
+                               out/evidence/GAME (docs/evidence.md)
   games                        the games and their starts
   start NAME GAME [START]      a new playthrough, from reset or a start
   go NAME [--from STEP] [--keys KEYS] [--until CONDITION] [--max FRAMES] ASK...
@@ -93,9 +103,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let said = match args.split_first() {
         Some((command, rest)) if command == "compare-lift" => bench::compare::run(rest),
+        Some((command, rest)) if command == "sweep" => bench::sweep::run(rest),
         Some((command, rest)) if command == "check-mod" => {
             bench::run(rest).map(|said| (said, true))
         }
+        Some((command, rest)) if command == "evidence" => evidence::run(rest)
+            .map(|said| (said, true))
+            .map_err(Into::into),
         Some((command, rest)) if command == "bench" => bench::series::run(rest),
         _ => run(args).map(|said| (said, true)).map_err(Into::into),
     };
