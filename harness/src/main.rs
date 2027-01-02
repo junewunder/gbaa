@@ -265,8 +265,10 @@ fn main() -> ExitCode {
                 "crates/console/**",
                 "crates/guest/**",
                 "crates/lifter/**",
+                "crates/native-host/**",
+                "crates/native-record/**",
+                "crates/play/**",
                 "crates/runtime/**",
-                "crates/play/cases/**",
             ])
             .expect("playthrough paths"),
     );
@@ -428,7 +430,7 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
         ),
         (
             Cli::new("cases-unchanged").about(
-                "Fail if a file under crates/play/cases differs from the merge-base with origin/main. A gate that leaves compare-lift out runs it on the head it judges.",
+                "Fail if a playthrough case, or what plays and compares them, differs from the merge-base with origin/main. A gate that leaves compare-lift out runs it on the head it judges.",
             ),
             |_, hand| finish("cases-unchanged", commands::cases_unchanged(&repo(hand)?)),
         ),
@@ -1117,9 +1119,10 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 
 /// What the card says of the playthrough cases to a unit whose gate may
 /// leave them out.
-const ONLY_FOR_CASES: &str = ", only if a file under `crates/play/cases` changed: otherwise the gate runs `gbaa cases-unchanged` instead, and running it here only waits for the `heavy` slot";
+const ONLY_FOR_CASES: &str = ", only if a file under `crates/play/cases` or `crates/play/src` changed: otherwise the gate runs `gbaa cases-unchanged` instead, and running it here only waits for the `heavy` slot";
 
-/// Whether the finished work changed a playthrough case, looked up only for a
+/// Whether the finished work changed a playthrough case or what plays and
+/// compares them ([`commands::cases_changed`]), looked up only for a
 /// unit whose checks depend on it. An attempt begun before the factory looked
 /// plays them.
 fn cases_changed(cx: &mut Cx<'_>, workspace: &Workspace, rule: &Rule) -> Result<bool, Stop> {

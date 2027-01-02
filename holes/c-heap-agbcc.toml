@@ -1,4 +1,4 @@
-# The lift's holes file for c/heap built by agbcc (`just lift`,
+# The lift's holes file for c/heap built by agbcc (`gbaa-lift`,
 # crates/codegen/src/native.rs): no stand-ins, only its allocators
 # (`nm c-heap-agbcc.elf`: heap_alloc, heap_alloc_zeroed), which the
 # function flow gives an object a call site (not with GBAA_FNREF_HEAP=0)

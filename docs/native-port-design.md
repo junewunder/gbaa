@@ -251,6 +251,10 @@ pret's name. What's lost is pret's macros (`ISO_RANDOMIZE1`,
 
 ## LLM rewrites that add helpers and change signatures
 
+This is how the old lifter does it (`gbaa-lift`, which goes with #185). The
+lift check runs the new one, which has no `[[helper]]` or `[[proto]]` of its
+own yet, so nothing below is tested by it any more.
+
 An LLM pass should be able to name a repeated inlined shape as one Rust
 item (Mirror's task struct lookup, 1,070 times in the lift) and to change
 a signature. Tests, not proof, as for rewrites. Both additions are lifter
@@ -281,8 +285,8 @@ is one function in, one out, in the same shape.
   compares print plainer). A region nested in one taken isn't made too.
   An LLM's `[[helper]]` entry then names one and may give it a body
   (`native/lift-helper-match`). In `mods/<game>/helpers.toml` (private;
-  a test program's `helpers/<name>.toml`, passed by `just lift` and
-  lift-check as `gbaa-lift --helpers`), a `[[helper]]` gives `name`,
+  a test program's `helpers/<name>.toml`, passed as
+  `gbaa-lift --helpers`), a `[[helper]]` gives `name`,
   `like` (one site's first instruction), `params`, `returns`, `kind` and
   `why`, and `ops` where regions of one signature start at one site. The
   lifter takes that site's normal form as the pattern
@@ -322,15 +326,16 @@ refused override is a hard hole naming the read. A `[[standin]]` with
 `proto = true` prints in that shape, refused only on a caller's proven
 read after it; only then can a rewrite drop parameters. fn-check's
 four-register wrapper enters it in its shape. Planted control:
-`--plant-protos=FILE`, taken unchecked (lift-check's c-jump-agbcc).
+`--plant-protos=FILE`, taken unchecked.
 
 **The checks.**
 
 - *A helper with the pattern as its body:* exact if the matcher is right.
-  lift-check tests the matcher: a C program with one macro inlined at many
-  sites and a near miss (c/macro: five calls and one near miss in each
-  compiler's build; agbcc's declared `item_of`, gcc's generated), and a planted wrong derived body that the native
-  check must catch (`gbaa-lift --plant-helper`, its planted flag).
+  the lift check tested the matcher while it ran `gbaa-lift`: a C program
+  with one macro inlined at many sites and a near miss (c/macro: five calls and one near miss in each
+  compiler's build; agbcc's declared `item_of`, gcc's generated), and a planted
+  wrong derived body that the native check had to catch (`gbaa-lift
+  --plant-helper`).
 - *A helper with the LLM's body* (`native/fn-check-helper`; a
   `[[helper]]`'s `body`): `gbaa-lift --fn-check-helper NAME` runs the
   pattern's expansion (`ref_h_<name>`) and the body from the same state
@@ -349,5 +354,5 @@ four-register wrapper enters it in its shape. Planted control:
 
 **Mirror's task struct lookups** (`native/lift-task-struct`) are the first
 helper an LLM pass names, from the clone list, once the matcher and the
-generated helpers exist; checked by the count falling, lift-check and
+generated helpers exist; checked by the count falling and
 Mirror's route.

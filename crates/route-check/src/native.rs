@@ -16,13 +16,15 @@
 //!   stacks and the BIOS's words above them), the destinations of code copies
 //!   (`Discovery::copies` that a RAM entry lies in: the native program runs
 //!   that code as Rust and copies none of it), the destinations of the
-//!   lifter's holes file's `[[copy]]` entries (the code a game copies to
+//!   holes file's `[[copy]]` entries (the code a game copies to
 //!   RAM itself, which the native program likewise runs as Rust and never
-//!   writes; the file is `--holes FILE`, else found as `just lift` finds
-//!   it, by the game's name: `holes/<name>.toml`, else
+//!   writes; the file is `--holes FILE`, else found by
+//!   the game's name: `holes/<name>.toml`, else
 //!   `mods/<name>/holes.toml`, the name `--name NAME`'s or the ROM's file
 //!   name lowercased), its `[[stack]]`s and `[[garbage]]` (bytes the game
-//!   writes and never reads, a struct's padding);
+//!   writes and never reads, a struct's padding), and what
+//!   `mods/<name>/leftovers.toml` lets a native program have there
+//!   ([`crate::ram::left`]);
 //! - the I/O registers the library models ([`IO`]): the display's,
 //!   `DISPSTAT`'s writable bits, `VCOUNT`, the sound registers (with
 //!   `SOUNDCNT_X`'s channel status, which the shared mixer sets), wave
@@ -53,7 +55,8 @@
 //! where NATIVE has keys.
 //! `--planted BIN` (any number): a build with a planted fault (one wrong
 //! store, or an old behaviour a lifter flag brings back), which must
-//! differ; its first difference is printed. A lowest sp outside IWRAM
+//! differ; its first difference is printed. One that stops was not
+//! compared, so that fails. A lowest sp outside IWRAM
 //! fails: its skip would cover other RAM.
 //!
 //! Each binary may be followed by its own flags, space-separated, as
@@ -114,7 +117,7 @@ pub enum Only {
 /// The options after `--native NATIVE PLAY ROUTE`.
 #[derive(Default)]
 pub struct Extra {
-    /// `--holes FILE`: the lifter's holes file, whose `[[copy]]`
+    /// `--holes FILE`: the game's holes file, whose `[[copy]]`
     /// destinations are skipped. Without it, found by the game's name.
     pub holes: Option<String>,
     /// `--name NAME`: the game's name, as `gbaa-lift --name` takes it, to
@@ -359,21 +362,12 @@ pub fn run(
             _ => format!("planted-{}", i + 1),
         };
         let bin = p.split_whitespace().next().unwrap_or_default();
-        // A planted fault the build stops on (its own `native-stop:`, a
-        // check of the prelude's: a guest-pc build's misaligned load,
-        // native/lift-aligned-params) is caught, as a route would fail on it.
-        if let Err(e) = runner(&out, &run, p, &r, &[], true) {
-            let log = std::fs::read_to_string(out.join(format!("{run}.log"))).unwrap_or_default();
-            match (e, log.lines().find(|l| l.starts_with("native-stop:"))) {
-                (Fail(_), Some(stop)) => {
-                    let f = format!("it stopped: {}", stop.trim());
-                    println!("native {name}: planted fault caught ({bin}): {f}");
-                    parts.push(format!("planted fault caught ({bin}: {f})"));
-                    continue;
-                }
-                (e, _) => return Err(e),
-            }
-        }
+        // Only a difference is a catch. A program that stops, such as at a
+        // call of what isn't printed, was never compared.
+        runner(&out, &run, p, &r, &[], true).map_err(|e| match e {
+            Fail(why) => Fail(format!("the planted fault wasn't compared: {why}")),
+            e => e,
+        })?;
         match compare(
             &out.join("play.rec"),
             &out.join(format!("{run}.rec")),
@@ -552,9 +546,9 @@ fn code_copies(rom: Vec<u8>) -> Vec<Skip> {
         .collect()
 }
 
-/// The holes file the lifter takes for this ROM: `--holes FILE`, else
+/// The holes file of this ROM: `--holes FILE`, else
 /// `holes/<name>.toml`, else `mods/<name>/holes.toml` (a commercial game's,
-/// private), under ROOT (the checkout: `just lift` looks there); `None`
+/// private), under ROOT (the checkout); `None`
 /// if there is none.
 fn holes_file(root: &Path, rom: &Path, extra: &Extra) -> Option<PathBuf> {
     if let Some(f) = &extra.holes {

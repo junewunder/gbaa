@@ -1,7 +1,7 @@
 # native-dma: what it draws
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-dma.gba`. The
-stage-A lifter's check runs it (`just lift-check`, the `native-dma` table
+lift check runs it (`just lift-check`, the `native-dma` table
 of `crates/lift-check/programs.toml`, on `units/native-dma-600.toml`); what
 it exercises is in `src/main.rs`'s header (unit `native/hw-dma-registers`).
 

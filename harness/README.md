@@ -133,12 +133,13 @@ every picture, all sound and all of RAM (see `docs/mod-benchmark.md`). It fails 
 failure changes, better or worse. The unit's `crates` decide whether
 `compare-lift` runs, so a card says nothing about it:
 
-- `analysis`, `codegen`, `console`, `guest`, `lifter` or `runtime`: always.
-- `play`: only if a file under `crates/play/cases` differs from the
-  merge-base with origin/main. The factory looks when the session has ended,
-  and again after a repair, before it asks for the `heavy` slot. With no
-  case changed the gate runs `gbaa cases-unchanged` instead, which takes no
-  slot. It fails if the head it judges has a changed case after all, such as
+- `analysis`, `codegen`, `console`, `guest`, `lifter`, `native-host`,
+  `native-record` or `runtime`: always.
+- `play`: only if a file under `crates/play/cases` or `crates/play/src`
+  (what plays and compares them) differs from the merge-base with origin/main. The factory looks when the session has ended,
+  and again after a repair, before it asks for the `heavy` slot. With none
+  changed the gate runs `gbaa cases-unchanged` instead, which takes no
+  slot. It fails if the head it judges has one after all, such as
   one that came in with another commit on the pull request's branch. The
   next round's gate then plays the cases.
 - any other crate: not at all.

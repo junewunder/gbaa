@@ -262,9 +262,17 @@ pub fn compare_lift_check() -> RunCheck {
     )
 }
 
-/// The crates that decide what a lift does when it runs.
-const LIFTED_BY: [&str; 6] = [
-    "analysis", "codegen", "console", "guest", "lifter", "runtime",
+/// The crates that decide what a lift does when it runs, and what it is seen
+/// to do.
+const LIFTED_BY: [&str; 8] = [
+    "analysis",
+    "codegen",
+    "console",
+    "guest",
+    "lifter",
+    "native-host",
+    "native-record",
+    "runtime",
 ];
 
 /// When a unit's gate and landing play the cases.
@@ -279,7 +287,7 @@ pub enum Plays {
 }
 
 /// A change to what makes the lift always plays the cases, one to `play` if
-/// it changed a case.
+/// it changed a case or the comparison.
 pub fn plays(rule: &Rule) -> Plays {
     let names = |some: &[&str]| rule.crates.iter().any(|name| some.contains(&name.as_str()));
     if names(&LIFTED_BY) {

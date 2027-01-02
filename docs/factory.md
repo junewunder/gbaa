@@ -42,7 +42,8 @@ failed mod attempt shows they got in the way. june's read of ten functions
 Rules stay general: no Emerald-only rules, and Emerald stand-ins don't
 count as progress. pret's names, types and prototypes are given. Rules are
 designed looking at Emerald only; Metroid is held out, scored but never read
-while designing a rule. Both games' native route checks keep passing.
+while designing a rule. The native routes of Kirby and Emerald keep
+passing; Metroid's is out until its lift can change stacks (#268).
 
 **How we get there now (june, 2026-12-31):** the lifter's back half is
 rebuilt (`docs/decisions.md`, 17), and mods wait for it. Two things run beside

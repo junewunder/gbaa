@@ -511,8 +511,13 @@ fn compare(repo: &Repo, cap: &str, builds: &[OsString], args: &[OsString]) -> Do
         .args(args))
 }
 
-/// Whether the playthrough cases differ from the merge-base with
-/// origin/main, uncommitted and new files included.
+/// What a change to `play` must touch to call for the cases: a case, or the
+/// code that plays and compares them, as an old pass says nothing of a new
+/// comparison.
+const COMPARED_BY: [&str; 2] = [CASES, "crates/play/src"];
+
+/// Whether the playthrough cases, or what compares them, differ from the
+/// merge-base with origin/main, uncommitted and new files included.
 pub fn cases_changed(repo: &Repo) -> Result<bool, Failed> {
     let git = |args: &[&str]| -> Result<String, Failed> {
         let mut command = repo.plain("git");
@@ -533,19 +538,21 @@ pub fn cases_changed(repo: &Repo) -> Result<bool, Failed> {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     };
     let base = git(&["merge-base", "HEAD", "origin/main"])?;
-    let changed = git(&["diff", "--name-only", &base, "--", CASES])?;
-    let new = git(&["ls-files", "--others", "--exclude-standard", "--", CASES])?;
+    let of = |words: &[&str]| git(&[words, &["--"], &COMPARED_BY].concat());
+    let changed = of(&["diff", "--name-only", &base])?;
+    let new = of(&["ls-files", "--others", "--exclude-standard"])?;
     Ok(!changed.is_empty() || !new.is_empty())
 }
 
-/// `gbaa cases-unchanged`: fails if a playthrough case changed, for a gate
-/// that leaves the cases out.
+/// `gbaa cases-unchanged`: fails if a playthrough case changed, or what
+/// compares them, for a gate that leaves the cases out.
 pub fn cases_unchanged(repo: &Repo) -> Done {
     if cases_changed(repo)? {
         return Err(failed(
             1,
             format!(
-                "a file under {CASES} differs from the merge-base with origin/main, but this gate was chosen without the playthrough cases: another commit on the branch brought it in. Nothing needs fixing for this: submit again, and the gate is chosen anew and plays them"
+                "a file under {} differs from the merge-base with origin/main, but this gate was chosen without the playthrough cases: another commit on the branch brought it in. Nothing needs fixing for this: submit again, and the gate is chosen anew and plays them",
+                COMPARED_BY.join(" or ")
             ),
         ));
     }
@@ -654,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_added_or_removed_case_counts_and_other_files_do_not() {
+    fn a_changed_case_or_comparison_counts_and_other_files_do_not() {
         let tmp = tempfile::tempdir().unwrap();
         let mut repo = repo(true);
         repo.root = tmp.path().to_path_buf();
@@ -665,6 +672,7 @@ mod tests {
         };
         let case = repo.root.join(CASES).join("emerald/grass.toml");
         let other = repo.root.join("crates/play/src.rs");
+        let compares = repo.root.join("crates/play/src/bench/ram.rs");
         std::fs::create_dir_all(case.parent().unwrap()).unwrap();
         std::fs::write(&case, "one").unwrap();
         std::fs::write(&other, "one").unwrap();
@@ -687,6 +695,11 @@ mod tests {
         };
         assert!(!changed());
         std::fs::write(&other, "two").unwrap();
+        assert!(!changed());
+        std::fs::create_dir_all(compares.parent().unwrap()).unwrap();
+        std::fs::write(&compares, "").unwrap();
+        assert!(changed());
+        std::fs::remove_file(&compares).unwrap();
         assert!(!changed());
         std::fs::write(&case, "two").unwrap();
         assert!(changed());

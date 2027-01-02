@@ -10,10 +10,11 @@
 //! 2. `route-check --native` plays it on the program's route: every frame's
 //!    picture, sound, memory and registers are the play build's.
 //! 3. If they are, the same is done to the ROM with one store taken out
-//!    (`plant`), a fault that the check must see.
+//!    (`plant`), a fault that the check must see as a difference.
 //!
 //! A program that is known to fail (`known`) must fail in that way: it fails
-//! the check if it fails in another, or passes.
+//! the check if it fails in another, or passes. Likewise, the functions that
+//! the lifter can't convert must be those its table names (`missing`).
 //!
 //! N programs are worked at once (default 4). Cargo builds one crate at a
 //! time. One that fails stops no other. The last lines group the failures by
@@ -115,12 +116,10 @@ impl Check<'_> {
         let _ = std::fs::remove_file(&report);
         let passed = self.played(name, p);
         let report = std::fs::read_to_string(report).unwrap_or_default();
-        // 0xADDRESS NAME: WHY
-        let why = |l: &str| Some(l.split_once(": ")?.1.to_string());
-        let missing = report.lines().take_while(|l| l.starts_with("0x"));
+        let missing = programs::missing(&report);
         Went {
-            verdict: p.verdict(passed),
-            missing: missing.filter_map(why).collect(),
+            verdict: p.verdict(passed, &missing),
+            missing: missing.into_values().collect(),
         }
     }
 
