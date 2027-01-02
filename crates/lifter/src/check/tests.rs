@@ -384,6 +384,26 @@ fn a_loop_past_a_row_is_caught() {
     assert!(d.contains("goes outside a local"), "{d}");
 }
 
+/// What a callee only gives back as it came is an argument of whoever calls
+/// it, too, though nobody goes by it there.
+#[test]
+fn what_is_given_back_as_it_came_is_passed() {
+    // f: push {lr}; bl g; r1 = 2; r1 <<= 24; [r1] = r1; pop {r0}; bx r0
+    let mut f = vec![H(0xb500), Bl(2)];
+    f.extend(code(&[0x2102, 0x0609, 0x6009, 0xbc01, 0x4700]));
+    // g: push {lr}; r1 = 2; r1 <<= 24; r1 = [r1]; cmp r1, #0; beq e; r0 = 5;
+    // e: pop {r1}; bx r1
+    let taken = code(&[
+        0xb500, 0x2102, 0x0609, 0x6809, 0x2900, 0xd000, 0x2005, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f, taken]);
+    let f = values(&g, k[1]);
+    let text = f.text(&|_| None);
+    assert!(text.contains(&format!("call f_{:08x}(a0)", k[2])), "{text}");
+    let l = line(&g, k[1]);
+    assert!(l.starts_with("agrees"), "{l}");
+}
+
 /// What a BIOS call leaves in a register is there on the machine, and nobody
 /// here says what: who reads it isn't converted. r2 stays as it is but for the
 /// two that count down in it.

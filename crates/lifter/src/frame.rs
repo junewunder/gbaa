@@ -1309,10 +1309,15 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
             let at = w.sigs.get(&k).and_then(|s| Some(s.params.get(i)?.at));
             // Who says how many it takes knows of those it only hands on.
             let ours = w.code.get(&f.key).filter(|_| !f.sig.given);
+            // Nor does that know of one that the callee only gives back.
+            let back = || {
+                let reads = w.sums.get(k).is_none_or(|s| s.params >> i & 1 != 0);
+                !reads && !w.sigs[&k].given
+            };
             crate::unset::looks(w, k, i)
                 && match came[v] {
                     _ if at.is_some_and(|at| at != At::arg(i)) => true,
-                    Some(at) => ours.is_some_and(|s| s.takes(at).is_some()),
+                    Some(at) => ours.is_some_and(|s| s.takes(at).is_some() || back()),
                     None => false,
                 }
         };
