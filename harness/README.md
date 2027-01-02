@@ -114,9 +114,8 @@ casts = "pret casts here too"
 ## Checks
 
 The gate runs fmt, clippy and tests for the unit's crates, `leak-check`
-(no private string in a tracked file or commit message), the routes the card
-names of Metroid and Kirby (`gbaa native-route metroid`, `kirby-nightmare`),
-`gbaa pret-gate`, the playthrough cases (`gbaa compare-lift`),
+(no private string in a tracked file or commit message), Kirby's route (`gbaa native-route
+kirby-nightmare`; a card that asks for `metroid` is refused, as its lift doesn't run yet), `gbaa pret-gate`, the playthrough cases (`gbaa compare-lift`),
 then Emerald's route. After the gate and review pass the factory posts
 the `gbaa/factory` commit status on that head and opens the pull request.
 The landing checks, `gbaa check`, `gbaa pret-gate` and `gbaa
@@ -316,7 +315,7 @@ the unit's checks, the lifts and `compare-lift`.
 
 A session june starts in the repo works in june's own checkout. Its `start_job`
 runs the heavy commands as jobs that wait for memory beside the lanes'
-(`operator_jobs` in `src/lib.rs`: both lifts, `compare-lift`, `check`, the three routes,
+(`operator_jobs` in `src/lib.rs`: both lifts, `compare-lift`, `check`, both routes,
 `pret-gate` with Emerald holding, `pret-score`), and `take` works a unit from
 that session in the unit's own work tree under `.wf/`, as a lane would, under
 the same gate and landing as a lane's; june's checkout keeps its branch and
