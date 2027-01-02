@@ -1,8 +1,9 @@
 //! References to memory that no array of ours has in one piece.
 
-use crate::memory::{ld8, ld16, ld32, st8, st16, st32};
+use crate::memory::{ld8, ld16, ld32, lost, st8, st16, st32};
 use crate::{EWRAM, Machine, Work, rom, theirs};
 use guest::{Game, RAM};
+use runtime::bus::nowhere;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -32,13 +33,17 @@ fn gbaa_in_one(a: *const u8, b: *const u8, bytes: usize) -> bool {
 /// `g[p].list[g[q].i]`, but only out of a `&Game`: nobody has one where there
 /// is a `&mut Game`.
 #[derive(Default)]
-struct Apart(HashMap<Vec<u32>, *mut [u32]>);
+struct Apart {
+    read: HashMap<Vec<u32>, *mut [u32]>,
+    /// What takes a write that is lost: no later read finds it.
+    written: Option<*mut [u32]>,
+}
 impl Apart {
     /// Somewhere that has `all` and stays as it is until they are freed. What
     /// is asked for over and over is there once.
     fn hold(&mut self, all: Vec<u32>) -> *mut u8 {
         let new = |all: &Vec<u32>| Box::into_raw(all.clone().into_boxed_slice());
-        self.0.entry(all).or_insert_with_key(new).cast()
+        self.read.entry(all).or_insert_with_key(new).cast()
     }
 }
 /// Frees what was read so far.
@@ -47,8 +52,9 @@ pub fn forget(_: &mut Game) {
         // SAFETY: each is from `into_raw`, once. There is no `&Game`, so no
         // reference.
         let free = |p| drop(unsafe { Box::from_raw(p) });
-        if !a.0.is_empty() {
-            std::mem::take(&mut a.0).into_values().for_each(free);
+        a.written.take().into_iter().for_each(free);
+        if !a.read.is_empty() {
+            std::mem::take(&mut a.read).into_values().for_each(free);
         }
     });
 }
@@ -60,6 +66,13 @@ fn has_pins(o: usize, n: usize) -> bool {
 
 #[unsafe(no_mangle)]
 fn gbaa_far(g: &Game, a: u32, n: usize) -> *const u8 {
+    if nowhere(a) {
+        native_host::nowhere(a);
+    }
+    far(g, a, n)
+}
+
+fn far(g: &Game, a: u32, n: usize) -> *const u8 {
     let o = (a & 0x1FF_FFFF) as usize;
     match a >> 24 {
         8..=0xD if o + n <= rom().len() && !has_pins(o, n) => rom()[o..].as_ptr(),
@@ -75,8 +88,9 @@ fn gbaa_far(g: &Game, a: u32, n: usize) -> *const u8 {
             let mut all = vec![0u32; n.div_ceil(4)];
             for i in 0..n {
                 let at = a.wrapping_add(i as u32);
-                // A device's register does something when it is read.
-                if !matches!(at, 0..0x4000 | 0x200_0000..0x400_0000 | 0x500_0000..0xE00_0000) {
+                // A device's register does something when it is read, and the
+                // save may.
+                if matches!(at >> 24, 4 | 0xE | 0xF) {
                     panic!(
                         "{n} bytes at {a:#010x}: at {at:#010x} the program has no memory to read at once"
                     );
@@ -92,13 +106,15 @@ fn gbaa_far(g: &Game, a: u32, n: usize) -> *const u8 {
 
 #[unsafe(no_mangle)]
 fn gbaa_far_mut(g: &mut Game, a: u32, n: usize) -> *mut u8 {
-    // What neither the BIOS nor the cartridge takes is lost, but for its pins.
+    // What the BIOS, no memory or the cartridge has to take is lost, but for
+    // the cartridge's pins.
     let o = (a & 0x1FF_FFFF) as usize;
-    if !(a < 0x4000 || matches!(a >> 24, 8..=0xD) && !has_pins(o, n)) {
+    let end = a.wrapping_add(n as u32 - 1);
+    if !(lost(a) && lost(end) || matches!(a >> 24, 8..=0xD) && !has_pins(o, n)) {
         panic!("{n} bytes at {a:#010x}, to write at once: not all of them are in work RAM");
     }
     forget(g);
-    let was = gbaa_far(g, a, n);
+    let was = far(g, a, n);
     // SAFETY: there are `n` bytes, and room for as many.
     let mut all = vec![0u32; n.div_ceil(4)];
     unsafe {
@@ -108,11 +124,16 @@ fn gbaa_far_mut(g: &mut Game, a: u32, n: usize) -> *mut u8 {
     };
     // One of its own, which nobody else looks at while it is written.
     forget(g);
-    APART.with_borrow_mut(|a| a.hold(all))
+    let all = Box::into_raw(all.into_boxed_slice());
+    APART.with_borrow_mut(|a| a.written = Some(all));
+    all.cast()
 }
 
 #[unsafe(no_mangle)]
 fn gbaa_load(g: &mut Game, a: u32, n: u32) -> u32 {
+    if nowhere(a) {
+        native_host::nowhere(a);
+    }
     let g = theirs(g);
     match n {
         1 => ld8(g, a),
@@ -162,7 +183,7 @@ mod tests {
             }))
             .is_err()
         };
-        assert!(stops(0x0400_0000, 4, false) && stops(0x3FFC, 8, false));
+        assert!(stops(0x0400_0000, 4, false) && stops(0x03FF_FFFC, 8, false));
         assert!(stops(0x0300_7FFE, 4, true) && stops(0x0800_00C4, 2, true));
         assert!(!stops(0x0800_0100, 8, true));
     }
@@ -180,7 +201,7 @@ mod tests {
         let held = [at(0x0600_0010), at(0x0600_0020), at(0x0600_0030)];
         (0..300).for_each(|i| _ = at(0x0600_0000 + 4 * (i % 9)));
         assert_eq!(held.map(|l| l[0]), [0x08, 0x10, 0x18]);
-        let kept = || APART.with_borrow(|a| a.0.len());
+        let kept = || APART.with_borrow(|a| a.read.len());
         assert_eq!(kept(), 10);
         // One more is found without a look at all those before it.
         let start = std::time::Instant::now();

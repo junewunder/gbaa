@@ -86,6 +86,8 @@ pub struct Bus {
     /// opcode; the runner keeps it up to date if it cares (#27), so the
     /// accessors don't pay for it on every load.
     pub open_bus: u32,
+    /// How many of the CPU's loads were where there is no memory.
+    pub nowhere: u64,
     /// The guards of the code recompiled into IWRAM ([`crate::overlay`]):
     /// every IWRAM store tells them.
     pub overlays: Overlays,
@@ -138,6 +140,7 @@ impl crate::snap::Snap for Bus {
             rom: _,
             bios_latch,
             open_bus,
+            nowhere: _,
             overlays: _,
             gpio,
             waits,
@@ -189,6 +192,7 @@ impl Bus {
             rom,
             bios_latch: BIOS_LATCH_AFTER_BOOT,
             open_bus: 0,
+            nowhere: 0,
             overlays: Overlays::default(),
             gpio: Gpio::for_rom(rom),
             waits: Waits::default(),
@@ -633,6 +637,7 @@ impl Bus {
 
     #[inline(never)]
     fn load_slow(&mut self, w: Width, addr: u32) -> u32 {
+        self.nowhere += u64::from(nowhere(addr));
         self.load_any(w, addr)
     }
 
@@ -640,6 +645,12 @@ impl Bus {
     fn store_slow(&mut self, w: Width, addr: u32, v: u32) {
         self.store_any(w, addr, v)
     }
+}
+
+/// Whether there is no memory at `a`: past the BIOS, or past the cartridge's
+/// save.
+pub fn nowhere(a: u32) -> bool {
+    (BIOS_SIZE as u32..0x0200_0000).contains(&a) || a >= 0x1000_0000
 }
 
 #[inline(always)]

@@ -79,6 +79,7 @@ pub mod lent;
 pub mod lift;
 pub mod mem;
 pub mod mode;
+pub mod named;
 pub mod odd;
 pub mod order;
 pub mod parity;

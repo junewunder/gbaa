@@ -46,6 +46,8 @@ pub struct Prog {
     /// Its calls and loads that are written once more in front of their loop,
     /// for who jumps into that past its head.
     pub ahead: BTreeSet<V>,
+    /// The constants it has for nothing but a number, whatever is there.
+    pub numbers: BTreeSet<u32>,
 }
 
 /// An address in parts: what it starts from, a constant, and scaled values.
@@ -64,6 +66,8 @@ pub struct Maker<'a> {
     pub(crate) given: HashMap<V, &'a Type>,
     /// Those someone says nobody knows the type of.
     pub(crate) plain: BTreeSet<V>,
+    /// What each is used as.
+    used: Vec<crate::named::Used>,
     memo: RefCell<HashMap<V, Option<Ty>>>,
     /// Values with a variable of their own.
     pub(crate) var: HashMap<V, Var>,
@@ -101,6 +105,7 @@ impl<'a> Maker<'a> {
             f,
             given: HashMap::new(),
             plain: BTreeSet::new(),
+            used: crate::named::used(w, f),
             maybe,
             memo: Default::default(),
             var: HashMap::new(),
@@ -446,7 +451,7 @@ impl<'a> Maker<'a> {
                 _ => None,
             },
             Op::Const(c) => {
-                let (a, t) = self.w.datum(*c)?;
+                let (a, t) = self.datum(v, *c)?;
                 (a == *c).then_some(t)
             }
             Op::Phi(a) => {
@@ -644,6 +649,32 @@ impl<'a> Maker<'a> {
         }
     }
 
+    /// Whether `v` is used as nothing but a number.
+    pub(crate) fn number(&self, v: V) -> bool {
+        self.used[v] == crate::named::Used::Number
+    }
+
+    /// The constants that are used as nothing else.
+    fn numbers(&self) -> BTreeSet<u32> {
+        let live = self.live.get_or_init(|| self.f.live());
+        let all = self.f.ops.iter().enumerate().filter_map(|(v, o)| match o {
+            Op::Const(c) if live[v] => Some((*c, self.number(v))),
+            _ => None,
+        });
+        let (is, not): (Vec<_>, Vec<_>) = all.partition(|c| c.1);
+        let not: BTreeSet<u32> = not.into_iter().map(|c| c.0).collect();
+        is.into_iter()
+            .map(|c| c.0)
+            .filter(|c| !not.contains(c))
+            .collect()
+    }
+
+    /// The datum that holds address `c`, which `v` is or starts from, unless
+    /// that is only a number.
+    pub(crate) fn datum(&self, v: V, c: u32) -> Option<(u32, Ty)> {
+        self.w.datum(c).filter(|_| !self.number(v))
+    }
+
     /// Where address `v` is, in typed terms: for an access of a width and
     /// some of its bits, or (`None`) for the address itself.
     pub fn place(&self, v: V, want: Option<(W, Option<(u8, u8)>)>) -> Option<Place> {
@@ -695,7 +726,7 @@ impl<'a> Maker<'a> {
         }
         if s.c > 0 && s.c < 1 << 32 {
             let c = s.c as u32;
-            if let Some((a, t)) = self.w.datum(c)
+            if let Some((a, t)) = self.datum(v, c)
                 && let Some(p) =
                     self.path(Root::Global(a), &t, (c - a) as i64, s.terms.clone(), want)
             {
@@ -705,7 +736,7 @@ impl<'a> Maker<'a> {
             if !s.terms.is_empty() {
                 for back in 1..=4u32 {
                     let k = s.terms.iter().map(|t| t.1).min().unwrap();
-                    if let Some((a, t)) = self.w.datum(c.wrapping_add(k.wrapping_mul(back)))
+                    if let Some((a, t)) = self.datum(v, c.wrapping_add(k.wrapping_mul(back)))
                         && matches!(t, Ty::Array(..))
                         && a > c
                         && let Some(p) = self.path(
@@ -1869,6 +1900,7 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
         nparams: f.sig.params.len(),
         moved: Moved::default(),
         ahead: ahead.unwrap_or_default(),
+        numbers: m.numbers(),
         vars: std::mem::take(&mut m.vars),
         body,
     };

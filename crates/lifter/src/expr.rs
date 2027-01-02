@@ -361,7 +361,7 @@ impl Maker<'_> {
             };
         }
         let c = u32::try_from(s.c).ok()?;
-        let (a, t) = self.w.datum(c)?;
+        let (a, t) = self.datum(v, c)?;
         self.nearest(Root::Global(a), t, (c - a) as i64, s.terms)
     }
 
@@ -443,7 +443,7 @@ impl Maker<'_> {
     /// An address nobody has described: a start, what is scaled, a number.
     fn parts_of(&self, v: V) -> (X, Vec<Step>, i32) {
         let mut s = self.sum(v);
-        let (base, mut off) = self.base(&mut s);
+        let (base, mut off) = self.base(v, &mut s);
         let mut steps = vec![];
         for (t, k) in s.terms {
             // `p[i + 2]`, with the 2 in the offset.
@@ -464,7 +464,11 @@ impl Maker<'_> {
     /// An element of a table at a known address, as a number.
     fn element(&self, v: V) -> Option<X> {
         let s = self.sum(v);
-        if s.sp.is_some() || s.terms.is_empty() || !crate::game::pointer(s.c as u32) {
+        if s.sp.is_some()
+            || s.terms.is_empty()
+            || !crate::game::pointer(s.c as u32)
+            || self.number(v)
+        {
             return None;
         }
         let (base, steps, off) = self.parts_of(v);
@@ -487,7 +491,7 @@ impl Maker<'_> {
 
     /// What an address nobody has described starts from, taken out of its
     /// sum, and the constant part.
-    fn base(&self, s: &mut crate::tree::Sum) -> (X, i32) {
+    fn base(&self, v: V, s: &mut crate::tree::Sum) -> (X, i32) {
         let c = s.c as u32;
         if let Some(o) = s.sp {
             let at = o.wrapping_add(c as i32);
@@ -506,7 +510,7 @@ impl Maker<'_> {
             };
             return (address(whole), at - objs[i].off);
         }
-        if let Some((a, t)) = self.w.datum(c) {
+        if let Some((a, t)) = self.datum(v, c) {
             let p = self.path(Root::Global(a), &t, 0, vec![], None);
             if let Some(p) = p {
                 return (address(p), (c - a) as i32);
@@ -705,7 +709,7 @@ impl Maker<'_> {
     fn ring(&self, o: Bin, a: V, b: V, t: &T) -> X {
         if o == Bin::Add
             && let Some(c) = self.f.konst(b)
-            && self.w.datum(c).is_none()
+            && self.datum(b, c).is_none()
         {
             // How far it is from where a global is.
             let from = c.wrapping_neg();
@@ -714,7 +718,12 @@ impl Maker<'_> {
             }
             return plus(self.at(a, t), c, t);
         }
-        op(o, self.at(a, t), self.at(b, t), t.clone())
+        // A number is that here, whatever else has the same.
+        let side = |v: V| match self.f.konst(v) {
+            Some(c) if o != Bin::Add && o != Bin::Sub => to(self.digits(c), t),
+            _ => self.at(v, t),
+        };
+        op(o, side(a), side(b), t.clone())
     }
 
     /// Whether two values are both truth values.
@@ -737,6 +746,7 @@ impl Maker<'_> {
     fn natural(&self, v: V) -> X {
         let f = self.f;
         match &f.ops[v] {
+            Op::Const(c) if self.number(v) => self.digits(*c),
             Op::Const(c) => self.konst(*c),
             Op::Undef(_) => X {
                 k: K::Unset,
@@ -756,7 +766,7 @@ impl Maker<'_> {
             Op::Sp(_) => self.pointer(v).unwrap_or_else(|| {
                 // Nothing of its object is there: the object, and so far on.
                 let mut s = self.sum(v);
-                let (base, off) = self.base(&mut s);
+                let (base, off) = self.base(v, &mut s);
                 plus(to(base, &T::U32), off as u32, &T::U32)
             }),
             Op::Bin(Bin::Add, a, b) => match self.points(v).and_then(|_| self.pointer(v)) {
@@ -1007,19 +1017,27 @@ impl Maker<'_> {
         }
     }
 
-    fn konst(&self, c: u32) -> X {
+    /// A number, or the function that it is the address of: hardly a number
+    /// is that, and C hides it well, in two halves or behind a `^`.
+    fn digits(&self, c: u32) -> X {
         if c & 1 == 1 && (0x0800_0000..0x0a00_0000).contains(&c) && self.w.sigs.contains_key(&c) {
             return X {
                 k: K::Func(c),
                 t: T::U32,
             };
         }
-        if let Some((a, t)) = self.w.datum(c)
+        int(c)
+    }
+
+    fn konst(&self, c: u32) -> X {
+        let n = self.digits(c);
+        if !matches!(n.k, K::Func(_))
+            && let Some((a, t)) = self.w.datum(c)
             && let Some(p) = self.path(Root::Global(a), &t, (c - a) as i64, vec![], None)
         {
             return address(p);
         }
-        int(c)
+        n
     }
 
     pub fn truth(&self, v: V) -> X {

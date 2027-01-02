@@ -123,6 +123,7 @@ fn boundary(g: &mut Game) {
     };
     let count = word();
     if count == 0 {
+        native_host::say_nowhere();
         std::process::exit(0);
     }
     NEXT.set(frame + count as u64);
