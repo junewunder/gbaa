@@ -1,0 +1,20 @@
+# 5 at 0x54 of the room's record: the fight after star-rod.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 7, "0x030023ec:u8" = 0, "0x03002468:u8" = 1, "0x020055e0:u16" = 25, "0x0200aef0:u16" = 293, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x839f684"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x839f684", "0x0200b050:u8 == 5"]
+
+[[step]]
+keys = "right:60 b wait:60"
+expect = ["0x030023cc:u16 > 90"]
+
+[[step]]
+keys = "a:20 b wait:200"
+expect = ["0x030055ec:u32 == 0x839f684"]

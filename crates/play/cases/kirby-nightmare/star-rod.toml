@@ -1,0 +1,19 @@
+# 4 at 0x54 of the room's record: a fight in flight, the room moving down.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 7, "0x030023ec:u8" = 0, "0x03002468:u8" = 0, "0x020055e0:u16" = 24, "0x0200aef0:u16" = 849, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x839f3d8"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x839f3d8", "0x0200b050:u8 == 4"]
+
+[[step]]
+keys = "up:60 b wait:60"
+
+[[step]]
+keys = "down:60 b wait:200"
+expect = ["0x030055ec:u32 == 0x839f3d8"]

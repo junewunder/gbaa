@@ -1,0 +1,20 @@
+# 1 at 0x54 of the room's record: it moves on by itself, behind the boss.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 4, "0x030023ec:u8" = 6, "0x03002468:u8" = 0, "0x020055e0:u16" = 40, "0x0200aef0:u16" = 261, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x838928c"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x838928c", "0x0200b050:u8 == 3"]
+
+[[step]]
+keys = "right:200"
+expect = ["0x030023cc:u16 > 200"]
+
+[[step]]
+keys = "up+right:300"
+expect = ["0x030023cc:u16 > 300", "0x030055ec:u32 == 0x838928c"]

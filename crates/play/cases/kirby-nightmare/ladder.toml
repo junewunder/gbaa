@@ -1,0 +1,29 @@
+# Up a ladder, down it again and off its top.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 4, "0x030023ec:u8" = 3, "0x03002468:u8" = 1, "0x020055e0:u16" = 104, "0x0200aef0:u16" = 165, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x8383b28"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x8383b28", "0x03002388:u16 == 165"]
+
+[[step]]
+keys = "left:33 wait:15"
+expect = ["0x030023cc:u16 == 54"]
+
+# It takes him to its middle.
+[[step]]
+keys = "up:25"
+expect = ["0x030023cc:u16 == 56", "0x03002388:u16 < 160"]
+
+[[step]]
+keys = "wait:30 down:15"
+expect = ["0x030023cc:u16 == 56"]
+
+[[step]]
+keys = "up:60"
+expect = ["0x03002388:u16 < 110", "0x030055ec:u32 == 0x8383b28"]

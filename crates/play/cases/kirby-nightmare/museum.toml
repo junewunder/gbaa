@@ -1,7 +1,7 @@
 start = "reset"
 before = ["new-file", "reselect", "open-map"]
 
-# Fly back left from door 3 into the museum (room 184).
+# Fly back left from door 3 into the museum, where he comes in at 184.
 [[step]]
 keys = "right:110 up+right:92 b wait:100 up+left:54 b wait:90 up:10 wait:120"
 expect = ["0x020055e0:u16 == 184", "0x030023d8:u8 == 13"]

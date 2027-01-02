@@ -1,0 +1,22 @@
+# A dark room (6 at 0x54 of its record). Light, 21 at 0x02004b50, lights it.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 2, "0x030023ec:u8" = 5, "0x03002468:u8" = 5, "0x020055e0:u16" = 56, "0x0200aef0:u16" = 133, "0x03002438:u8" = 3, "0x02004b50:u16" = 21 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x8371728"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x8371728", "0x0200b078:u8 == 4"]
+
+[[step]]
+keys = "b wait:60"
+
+[[step]]
+keys = "wait:90"
+
+[[step]]
+keys = "a:20 right:60"
+expect = ["0x030023cc:u16 > 70", "0x030055ec:u32 == 0x8371728"]
