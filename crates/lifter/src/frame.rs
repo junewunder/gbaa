@@ -1280,6 +1280,11 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
     let came: Vec<Option<At>> = f.ops.iter().map(came).collect();
     let left = |o: &Op| matches!(o, Op::Undef(Why::Bios(..) | Why::Left(Some(_), At::Reg(0))));
     let left: Vec<bool> = f.ops.iter().map(left).collect();
+    let handed_on = |o: &Op| {
+        let Op::Undef(why) = o else { return false };
+        matches!(why, Why::Left(Some(_), _) | Why::Mute(_) | Why::Bios(..))
+    };
+    let handed_on: Vec<bool> = f.ops.iter().map(handed_on).collect();
     let via_phi = unset(f);
     let back = |v: V| f.ops[f.now(v)] == Op::Entry(14);
     let back: Vec<bool> = (0..f.ops.len()).map(back).collect();
@@ -1334,6 +1339,8 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
                     None => false,
                 }
         };
+        // What one called by name left in the next place may be passed too.
+        let more: Vec<bool> = args.iter().map(|&a| handed_on[a]).collect();
         let stored = |(i, v): (usize, V)| matches!(to, To::Ptr(_)) && i >= 4 && came[v].is_some();
         let keep = (args.iter().copied().enumerate()).rposition(|a| asked(a) || stored(a));
         args.truncate(set(args, &undef).max(keep.map_or(0, |n| n + 1)));
@@ -1367,8 +1374,9 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
         args.truncate(sure.max(said.unwrap_or(most)));
         // All it may call is known, and none of it takes more.
         let known = said.is_none() && table.as_ref().is_some_and(|t| t.near <= args.len());
-        if args.len() < all && !known {
-            f.cut.insert(at, all);
+        let more = args.len() < 4 && more.get(args.len()) == Some(&true);
+        if (args.len() < all || more) && !known {
+            f.cut.insert(at, all.max(args.len() + more as usize));
         }
     }
 }

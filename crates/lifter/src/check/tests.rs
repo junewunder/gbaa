@@ -1046,7 +1046,10 @@ fn an_argument_a_callee_only_seems_to_read_is_not_asked_for() {
         c.short.values().collect::<Vec<_>>(),
         [&BTreeSet::from([2, 3])]
     );
-    fine(&g, k[1]);
+    // The callee's values have it where neither sets r3, which never is.
+    let at = (k[1] & !1) + 4;
+    let says = format!("argument 3 of the call at 0x{at:08x} is set wherever it is used");
+    only_if(&g, k[1], &says);
 }
 
 /// A call through a pointer takes nothing past a register nobody set.
@@ -4065,4 +4068,40 @@ fn a_status_kept_is_put_back() {
         _ => None,
     });
     assert_eq!(puts.map_or(0, |a| a.len()), 1, "{p}");
+}
+
+/// What a call left in r1 is nobody's to pass, but a callee that takes it
+/// reads it: the verdict says so.
+#[test]
+fn an_argument_nobody_sets_is_said() {
+    // f: push {lr}; ldr r3, =g; bl via; bl h; pop {r0}; bx r0; via: bx r3
+    let mut f = code(&[0xb500, 0x4b03]);
+    f.extend([Bl(2), Bl(4)]);
+    f.extend(code(&[0xbc01, 0x4700]));
+    f.push(Word(3));
+    // g: r0 = 5; r1 = 6; bx lr
+    let to = code(&[0x2005, 0x2106, 0x4770]);
+    // h(a, b): r2 = 2; r2 <<= 24; [r2] = r0; [r2, 4] = r1; bx lr
+    let h = code(&[0x2202, 0x0612, 0x6010, 0x6051, 0x4770]);
+    let (g, k) = cartridge(&[main(), f, code(&[0x4718]), to, h]);
+    let l = line(&g, k[1]);
+    let at = (k[1] & !1) + 10;
+    let says = format!("argument 1 of the call at 0x{at:08x} is set wherever it is used");
+    assert!(l.contains(&says), "{l}\n{}", printed(&g, k[1]));
+}
+
+/// Who is called through a pointer may take what the call before left there.
+#[test]
+fn what_a_call_left_may_be_a_pointer_calls() {
+    // f(p, q): push {r4, lr}; r4 = r0; r0 = r1; bl g; r3 = [r4]; bl (bx r3);
+    // pop {r4}; pop {r0}; bx r0; g: [r0] = r0; r1 = 6; bx lr
+    let mut f = code(&[0xb510, 0x1c04, 0x1c08]);
+    f.extend([Bl(2), H(0x6823), Bl(3)]);
+    f.extend(code(&[0xbc10, 0xbc01, 0x4700]));
+    let g = code(&[0x6000, 0x2106, 0x4770]);
+    let (g, k) = cartridge(&[main(), f, g, code(&[0x4718])]);
+    let l = line(&g, k[1]);
+    let at = (k[1] & !1) + 12;
+    let says = format!("call.0x{at:08x} passes no more than 0");
+    assert!(l.contains(&says), "{l}\n{}", printed(&g, k[1]));
 }

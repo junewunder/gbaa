@@ -38,7 +38,26 @@ pub fn not_set(w: &Game, f: &Fun) -> BTreeSet<String> {
         Why::Said(_) => Some("a variable that nothing sets".to_string()),
         _ => None,
     });
-    ways(w, f).into_iter().map(name).chain(used).collect()
+    let all = ways(w, f).into_iter().map(name).chain(used);
+    all.chain(unpassed(w, f)).collect()
+}
+
+/// The arguments that a function called by name looks at and the call doesn't
+/// pass, as nothing here set them: the last ones ([`crate::frame`]). The
+/// machine has what was in the register, such as what another call left.
+fn unpassed(w: &Game, f: &Fun) -> Vec<String> {
+    let live = f.live();
+    let calls = (f.ops.iter().enumerate()).filter(|c| live[c.0]);
+    let short = calls.filter_map(|(v, o)| {
+        let Op::Call(To::Fn(k), args) = o else {
+            return None;
+        };
+        let (k, at) = (*k, *f.at.get(&v)?);
+        let takes = w.sigs.get(&k)?.params.len();
+        let not = (args.len()..takes).filter(move |&i| uses(w, (k, i), &mut BTreeSet::new()));
+        Some(not.map(move |i| format!("argument {i} of the call at 0x{at:08x}")))
+    });
+    short.flatten().collect()
 }
 
 /// The ways on which nothing set what may be read after: from which block to
@@ -62,6 +81,33 @@ pub fn ways(w: &Game, f: &Fun) -> BTreeSet<(usize, usize, V)> {
     let walk = Walk::new(w, f);
     let read = ways.into_iter().filter(|&(p, b, v)| walk.read(p, b, v));
     read.collect()
+}
+
+/// Whether function `k` makes something of its argument `i`, or hands it on to
+/// one that does: by its values, as they are in the end. `seen`: those that
+/// are being looked at.
+fn uses(w: &Game, (k, i): (u32, usize), seen: &mut BTreeSet<(u32, usize)>) -> bool {
+    if !looks(w, k, i) || !seen.insert((k, i)) {
+        return false;
+    }
+    let Some(Ok(f)) = w.values.get(&k) else {
+        return true;
+    };
+    let live = f.live();
+    let its = |v: V| matches!(f.ops[v], Op::Param(n) if n == i);
+    let mut ops = (0..f.ops.len()).filter(|&v| live[v]);
+    ops.any(|v| match &f.ops[v] {
+        Op::Call(To::Fn(to), args) => {
+            let mut on = (0..args.len()).filter(|&n| its(args[n]));
+            on.any(|n| uses(w, (*to, n), seen))
+        }
+        // As many as someone says it passes.
+        Op::Call(To::Ptr(p), args) => {
+            let n = f.at.get(&v).and_then(|&at| w.facts.passes(at));
+            its(*p) || args.iter().take(n.unwrap_or(args.len())).any(|&a| its(a))
+        }
+        op => op.any_use(its),
+    }) || (f.live_blocks()).any(|b| f.blocks[b].term.uses().into_iter().any(its))
 }
 
 /// Whether function `k` looks at its argument `i`, for all that is known.

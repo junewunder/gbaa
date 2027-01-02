@@ -136,7 +136,9 @@ pub fn bios_takes(n: u8) -> Option<(usize, bool)> {
 }
 
 /// Which of r0-r3 BIOS call `n` changes, a bit for each, as the interpreter's
-/// BIOS does (crates/runtime, `bios.rs`). All else it leaves as it is.
+/// BIOS does (crates/runtime, `bios.rs`). All else it leaves as it is. That r2
+/// is counted down by the two that fill in matrices may not be what the real
+/// BIOS does: it is said to put r2 back after every call.
 pub fn bios_changes(n: u8) -> u8 {
     match n {
         0x09..=0x0d | 0x11 | 0x12 | 0x2a => 0b1011,
