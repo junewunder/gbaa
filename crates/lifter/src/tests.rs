@@ -780,6 +780,9 @@ fn a_crate_compiles() {
     let c = crate::program::program(&g, c, &guest.join(".."), "x");
     assert!(c.files["metrics.toml"].contains("functions = 1\nwritten = 1\nmissing = 1\n"));
     assert!(c.files["Cargo.toml"].contains("name = \"x\""));
+    // Another program's `game` isn't this one's.
+    assert!(c.files["Cargo.toml"].contains("package = \"x-game\""));
+    assert!(c.files["game/Cargo.toml"].contains("name = \"x-game\""));
     let entries = &c.files["game/src/entries.rs"];
     assert!(
         entries.contains(&format!("({:#010x}, |r, g| {{ ", ks[0])),
