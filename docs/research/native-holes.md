@@ -390,9 +390,9 @@ still.
 ## Limits
 
 - One route of 5,400 frames per game, from reset, no save file (the
-  coverage runs add random walks, saves and Emerald's TAS states). Code
-  the route doesn't reach shows only through static finds (Recovery's
-  jumps, static return arithmetic, CPU-state instructions).
+  coverage runs add random walks and saves). Code the route doesn't
+  reach shows only through static finds (Recovery's jumps, static
+  return arithmetic, CPU-state instructions).
 - The return-arithmetic rule is a heuristic over the run; its filters
   removed every false positive seen (a long-call veneer, a switch in the
   callee, a RAM switch jumping to its ROM original).

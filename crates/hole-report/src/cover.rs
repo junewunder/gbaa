@@ -3,9 +3,9 @@
 //! saw at each unresolved indirect jump.
 //!
 //! FILE (`holes/coverage/<game>.toml`) has `[[run]]` tables, each a set of
-//! start points (reset, a save file or folder of them) played for `frames` with a press script and, from
-//! `random_from`, seeded random presses; and, after the [`MARKER`] line,
-//! the `[[jump]]` list `--update` writes: for every jump Recovery leaves
+//! start points (reset, a save file or folder of them) played for `frames`
+//! with a press script and, from `random_from`, seeded random presses; and,
+//! after the [`MARKER`] line, the `[[jump]]` list `--update` writes: for every jump Recovery leaves
 //! unresolved, the runs that reached it and the targets it took. Without
 //! `--update` the runs' sightings are checked against that list.
 
@@ -37,7 +37,7 @@ pub struct RunSpec {
     /// A save file, or a folder: each `.sav` in it is a start point.
     /// Relative paths are under `$GBAA_DATA`.
     pub save: Option<String>,
-    /// Of a folder's files (sorted by name), every Nth, from the first.
+    /// Of a folder's files (by name length, then name), every Nth, from the first.
     #[serde(default = "one")]
     pub every: usize,
     /// Frames played from each start point.
@@ -99,7 +99,8 @@ fn resolve(p: &str) -> PathBuf {
     }
 }
 
-/// The files of `p` (itself, or a folder's ending in `.ext`, sorted).
+/// The files of `p` (itself, or a folder's ending in `.ext`, by name
+/// length, then name), every `every`th.
 fn files(p: &str, ext: &str, every: usize) -> Result<Vec<PathBuf>, String> {
     let p = resolve(p);
     if !p.is_dir() {
@@ -110,7 +111,16 @@ fn files(p: &str, ext: &str, every: usize) -> Result<Vec<PathBuf>, String> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|f| f.extension().is_some_and(|x| x == ext))
         .collect();
-    v.sort();
+    // By length, then name: `every` picks by this order, so changing it
+    // changes which saves a run covers.
+    v.sort_by_key(|f| {
+        let n = f
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        (n.len(), n)
+    });
     Ok(v.into_iter().step_by(every.max(1)).collect())
 }
 
@@ -208,6 +218,26 @@ pub fn check(listed: &[Jump], seen: &[Jump]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Saves of unlike name lengths: sorted by name alone, `every = 2`
+    /// would pick 01, 03 and 05.
+    #[test]
+    fn every_nth_save_is_picked_by_name_length_first() {
+        let dir = std::env::temp_dir().join(format!("gbaa-cover-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["01-aa", "02-aaaa", "03-aaa", "04-a", "05-aaaaa"] {
+            std::fs::write(dir.join(format!("{n}.sav")), n).unwrap();
+        }
+        std::fs::write(dir.join("0.ss"), "").unwrap();
+        let picked = files(dir.to_str().unwrap(), "sav", 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let names: Vec<_> = picked
+            .unwrap()
+            .iter()
+            .map(|f| f.file_stem().unwrap().to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["04-a", "03-aaa", "05-aaaaa"]);
+    }
 
     #[test]
     fn written_list_reads_back_and_checks() {
