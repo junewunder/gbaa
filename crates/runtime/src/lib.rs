@@ -36,9 +36,6 @@ pub mod spins;
 pub mod state;
 pub mod text;
 pub mod timer;
-#[cfg(feature = "timing-lab")]
-pub mod timing_lab;
-pub mod trace;
 pub mod video;
 pub mod waits;
 

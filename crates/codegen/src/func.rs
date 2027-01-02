@@ -95,8 +95,8 @@ impl Library {
 }
 
 /// The transformations codegen makes, each of which can be turned off, so
-/// that a build with it and one without can be compared (`fn-diff`,
-/// `docs/structured-codegen-design.md`, "Validation").
+/// that a build with it and one without can be compared (`just
+/// liveness-states`; `docs/structured-codegen-design.md`, "Validation").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     /// Delete the flag writes no static edge reads (decision 9).

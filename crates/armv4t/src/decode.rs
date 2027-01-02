@@ -578,37 +578,6 @@ pub fn decode_arm(word: u32, addr: u32) -> Instr {
     instr
 }
 
-/// `word` with its should-be-zero/one bits as the ARM7TDMI reads them (the
-/// normalization above, without its parsing workarounds), or `word` itself
-/// if it is undefined. Tools that compare with a stricter decoder use it to
-/// tell those bits from a real difference.
-pub fn canonical_arm(word: u32) -> u32 {
-    match normalize_arm(word) {
-        Some((w, fix)) => {
-            let mut w = (w & 0x0FFF_FFFF) | (word & 0xF000_0000);
-            if fix.empty_regs {
-                w &= !1;
-            }
-            if fix.half_writeback {
-                w |= 1 << 21;
-            }
-            if fix.msr_no_fields {
-                w &= !0x1_0000;
-            }
-            w
-        }
-        None => word,
-    }
-}
-
-/// [`canonical_arm`] for Thumb: `bx` with bits [2:0] clear.
-pub fn canonical_thumb(half: u16) -> u16 {
-    match half {
-        0x4700..=0x477F => half & !0x7,
-        _ => half,
-    }
-}
-
 /// Rewrites `word` so that `unarm` accepts every encoding the ARM7TDMI
 /// executes. Returns `None` for encodings it doesn't execute.
 fn normalize_arm(word: u32) -> Option<(u32, Fixups)> {

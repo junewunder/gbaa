@@ -370,37 +370,6 @@ pub fn encode_mon(m: &Mon, t: &Trainer) -> [u8; 100] {
     out
 }
 
-/// Give an encoded `struct Pokemon` the ribbons in `ribbons` (the misc
-/// substructure's ribbon word: cool, beauty, cute, smart and tough ranks,
-/// three bits each from bit 0, then the others), its checksum kept.
-pub fn add_ribbons(mon: &mut [u8; 100], ribbons: u32) {
-    edit_word(mon, 3, 2, |w| w | ribbons);
-}
-
-/// Give an encoded `struct Pokemon` held item `item` (the growth
-/// substructure's first word: species, then held item), its checksum kept.
-pub fn set_held_item(mon: &mut [u8; 100], item: u16) {
-    edit_word(mon, 0, 0, |w| (w & 0xFFFF) | (item as u32) << 16);
-}
-
-/// Word `i` of substructure `kind` (growth, attacks, EVs, misc) of an
-/// encoded `struct Pokemon`, changed by `f`: decrypted, changed, encrypted
-/// again, and the checksum adjusted.
-fn edit_word(mon: &mut [u8; 100], kind: usize, i: usize, f: impl FnOnce(u32) -> u32) {
-    let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
-    let personality = word(mon, 0);
-    let key = personality ^ word(mon, 4);
-    let at = 32 + 12 * SUBSTRUCT_ORDER[(personality % 24) as usize][kind] + 4 * i;
-    let old = word(mon, at) ^ key;
-    let new = f(old);
-    mon[at..at + 4].copy_from_slice(&(new ^ key).to_le_bytes());
-    let halves = |w: u32| (w as u16).wrapping_add((w >> 16) as u16);
-    let sum = u16::from_le_bytes([mon[28], mon[29]])
-        .wrapping_sub(halves(old))
-        .wrapping_add(halves(new));
-    mon[28..30].copy_from_slice(&sum.to_le_bytes());
-}
-
 /// A `WarpData`: group, num, warp ID, pad, x, y.
 pub fn put_warp(b: &mut [u8], at: usize, map: Map, (x, y): (i16, i16)) {
     b[at] = map.group;

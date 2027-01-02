@@ -329,12 +329,6 @@ pub struct Holes {
     /// Make every helper's body wrong (`gbaa-lift --plant-helper`), which
     /// the native check must catch.
     pub plant_helper: bool,
-    /// The helpers whose own body is checked (`gbaa-lift --fn-check-helper
-    /// NAME`, native/fn-check-helper), each with its seed and budget: at
-    /// each call the region (`ref_h_<name>`) and the helpers file's body
-    /// run from the same state ([`helpers::module`]), in the per-function
-    /// check's build. One with no body of its own is a hard hole.
-    pub fn_check_helpers: BTreeMap<String, FnCheck>,
     /// The bar past which a repeated region prints as a generated helper
     /// (readable/lift-helper-auto; [`helpers::generate`]): `gbaa-lift`
     /// reads it from generated-helpers.toml's `[generated_helpers]`. None makes

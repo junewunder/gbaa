@@ -230,7 +230,7 @@ owes the routes, CPU suites and own-state-check with them on.
   reference for instruction semantics (`sst`, `sst-ir`, `sst-gen`) and
   for frames (routes).
 - **Per-function differential runs from real entry states** (VA 4;
-  `just fn-diff`): two configurations of one function from recorded,
+  the tool went once it had its answer): two configurations of one function from recorded,
   mutated entry states, comparing the full state, the bus trace and the
   ticks. One configuration that alone fails names the transformation; it
   is finer than a frame and needs no route.

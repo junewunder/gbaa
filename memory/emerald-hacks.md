@@ -31,5 +31,5 @@ hook: timelines, menus that A doesn't leave, where ours differed, and Rogue's ma
   naming and hub needed nothing else. Main menu and difficulty differ from
   mGBA only by its darken rounding (mgba_hash on both).
 - Rogue's main loop is at `080004ce` (a pass a frame), `gMain` at
-  `030014b4` (callback2 at +4): tracing it in both (scripts/debug/mgba-trace.c)
+  `030014b4` (callback2 at +4): tracing it in both
   shows which frames mGBA lags.

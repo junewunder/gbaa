@@ -244,7 +244,7 @@ return site writes them before it reads them. That machine share is what
 the native port removes.
 
 The same functions lifted to stage B by hand (`native/emerald-ten`,
-2026-11-01; the code is private, in `mods/emerald/native-ten/`) take 34
+2026-11-01) take 34
 lines for the eight, every global, field, parameter and enumerator with
 pret's name. What's lost is pret's macros (`ISO_RANDOMIZE1`,
 `NUM_TASKS`, `FALSE`), which DWARF doesn't carry.
@@ -283,10 +283,10 @@ is one function in, one out, in the same shape.
   the bar is generated-helpers.toml's `[generated_helpers]`: ops, sites and
   functions, a load's rotate not counted; conditions excluded, as their
   compares print plainer). A region nested in one taken isn't made too.
-  An LLM's `[[helper]]` entry then names one and may give it a body
-  (`native/lift-helper-match`). In `mods/<game>/helpers.toml` (private;
-  a test program's `helpers/<name>.toml`, passed as
-  `gbaa-lift --helpers`), a `[[helper]]` gives `name`,
+  An LLM's `[[helper]]` entry then names one (`native/lift-helper-match`).
+  In `mods/<game>/helpers.toml` (private; a test program's
+  `helpers/<name>.toml`, passed as `gbaa-lift --helpers`), a `[[helper]]`
+  gives `name`,
   `like` (one site's first instruction), `params`, `returns`, `kind` and
   `why`, and `ops` where regions of one signature start at one site. The
   lifter takes that site's normal form as the pattern
@@ -298,10 +298,9 @@ is one function in, one out, in the same shape.
   subtract, a commutative op's constant on its right). It prints a call at
   every exact match, a later match on the same inputs with no store
   between reusing the first call, and the report lists the calls and the
-  near misses (alike but for constants, by the constants that differ). By
-  default the helper's body is the pattern itself, printed once in
-  `helpers.rs`, which is exact by construction. An optional `body` written
-  by the LLM is tested (below). Built so far for expression trees (pure
+  near misses (alike but for constants, by the constants that differ). The
+  helper's body is the pattern itself, printed once in `helpers.rs`,
+  which is exact by construction. Built so far for expression trees (pure
   ops and loads with no store before the value), `kind = "fn"`, and
   diamonds `like` names, folded into the head as a `Select` on the guard
   where running both arms is exact (`native::fold` says when). Other
@@ -330,24 +329,18 @@ four-register wrapper enters it in its shape. Planted control:
 
 **The checks.**
 
-- *A helper with the pattern as its body:* exact if the matcher is right.
-  the lift check tested the matcher while it ran `gbaa-lift`: a C program
-  with one macro inlined at many sites and a near miss (c/macro: five calls and one near miss in each
-  compiler's build; agbcc's declared `item_of`, gcc's generated), and a planted
-  wrong derived body that the native check had to catch (`gbaa-lift
+- *A helper:* exact if the matcher is right. The lift check tested the
+  matcher while it ran `gbaa-lift`: a C program with one macro inlined at
+  many sites and a near miss (c/macro: five calls and one near miss in each
+  compiler's build; agbcc's declared `item_of`, gcc's generated), and a
+  planted wrong derived body that the native check had to catch (`gbaa-lift
   --plant-helper`).
-- *A helper with the LLM's body* (`native/fn-check-helper`; a
-  `[[helper]]`'s `body`): `gbaa-lift --fn-check-helper NAME` runs the
-  pattern's expansion (`ref_h_<name>`) and the body from the same state
-  at each call on the run, with variants of the inputs and the RAM
-  loaded, comparing values and state. The route covers the sites it
-  reaches.
 - *An override:* the function's own fn-check, the wrapper entering each
   side in its own shape. It doesn't see the callers; the native route and
   a planted wrong override on a C program do.
 - *Nothing catches* code that no run reaches (Mirror's link code and pause
   menu, Emerald off its route), the structured inputs that random variants
-  miss (round two's off-by-four, `docs/research/llm-pilot.md`), or a field
+  miss (an off-by-four in an allocator's split test passed 500 runs), or a field
   value no run passes. Only exactness covers unreached code. So the design
   prefers derived bodies, exact matches and proven forms where they are
   cheap, and the report counts the sites that some check ran.

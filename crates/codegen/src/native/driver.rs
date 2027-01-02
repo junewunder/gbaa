@@ -808,31 +808,6 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         let made = helpers::generate(blocks, bar, &helper_pats);
         helper_pats.extend(made);
     }
-    // A helper checked (`--fn-check-helper`) must be one with a body of
-    // its own: else there is nothing to check it against.
-    for name in holes.fn_check_helpers.keys() {
-        let what = match helper_pats.iter().find(|p| &p.spec.name == name) {
-            Some(p) if p.spec.body.is_some() => continue,
-            Some(p) => (
-                p.spec.like,
-                format!(
-                    "--fn-check-helper {name}: the helper has no body of its own, so its body is the region and there is nothing to check"
-                ),
-            ),
-            None => (
-                0,
-                format!(
-                    "--fn-check-helper {name}: no helper of that name was resolved (see the helpers file and the refusals above)"
-                ),
-            ),
-        };
-        hard.push(Hole {
-            func: what.0,
-            at: what.0,
-            kind: HoleKind::HolesFile,
-            what: what.1,
-        });
-    }
     let mut helper_texts = HelperTexts::default();
     for (n, p) in helper_pats.iter().enumerate() {
         helper_texts.exact.insert(p.text.clone(), n);
@@ -1289,15 +1264,10 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             pre = pre.replace(&set, &format!("pub const {flag}: bool = false;"));
         }
     }
-    // The per-function check's build: functions checked, or helpers.
-    let checking = !holes.fn_check.is_empty() || !holes.fn_check_helpers.is_empty();
+    // The per-function check's build.
+    let checking = !holes.fn_check.is_empty();
     if checking {
-        pre = fn_check_main(
-            &pre,
-            holes.fn_check.keys(),
-            holes.fn_check_helpers.keys(),
-            holes.fn_check_interp,
-        );
+        pre = fn_check_main(&pre, holes.fn_check.keys(), holes.fn_check_interp);
     }
     main.push_str(&pre);
     main.push('\n');
@@ -1439,12 +1409,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         .iter()
         .any(|p| p.generated.is_none() || soft.helpers.calls.contains_key(&p.spec.name))
     {
-        let text = helpers::module(
-            &helper_pats,
-            &soft.helpers,
-            holes.plant_helper,
-            &holes.fn_check_helpers,
-        );
+        let text = helpers::module(&helper_pats, &soft.helpers, holes.plant_helper);
         files.files[0].1.push_str("mod helpers;\nuse helpers::*;\n");
         files.wiring += 2 + 6;
         files.files.push(("helpers.rs".into(), text));

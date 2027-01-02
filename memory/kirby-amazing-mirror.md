@@ -17,16 +17,16 @@ hook: katam matches our ROM; gKirbys at 0x02020EE0; Lua keysRead drives Kirby on
 - `emu:setKeys` in a `keysRead` callback drives him reliably and deterministically:
   `scripts/kirby/moves.lua`, `just kirby-assets`. The research is in
   `docs/research/kirby-controller.md`.
-- Timing probes (research/why-timing-is-runtime, `scripts/kirby/timing.lua`): `gRngVal` 0x030068D8
+- Timing probes (`docs/research/why-timing-is-runtime.md`): `gRngVal` 0x030068D8
   (an LCG, drawn every other frame on the title), `gFrameCount` 0x03002E64 (counted in the V-blank
   handler, so lags don't show in it). A lag frame: `gMainFlags` (0x03002440) bit 24 clear when our
   frame ends (V-blank start); the main loop sets it just before `VBlankIntrWait`. 19 lags from
-  reset to frame 4500 on the timing-lab input, all boot and loading.
-- Screens and language (assets/kirby-fuzz-screens): `gLanguage` is a ROM halfword at 0x08D60A80
+  reset to frame 4500 on that experiment's input, all boot and loading.
+- Screens and language: `gLanguage` is a ROM halfword at 0x08D60A80
   (1 = English; 0 Japanese, 2 German, 3 French, 4 Spanish, 5 Italian), not RAM: patch a ROM copy.
   `sub_08020428(callback)` fades out, destroys every task, resets the heaps, then calls callback:
-  call it between frames to reach any screen (`crates/fuzz/src/kirby.rs`'s SCREENS lists them).
-- A screen's state by hand (assets/kirby-fuzz-last-misses): tasks are `gTasks` (0x030019F0, 0x80 of
+  call it between frames to reach any screen.
+- A screen's state by hand: tasks are `gTasks` (0x030019F0, 0x80 of
   0x14 bytes: `structOffset` +6, `main` +8, `flags` +0x12, 0x10 = EWRAM); the struct is at
   0x03000000 + offset (EWRAM: 0x02000000 + offset*4). Most screens keep a state function pointer
   in it (main menu +0x9CC, sub-game menu +0x154, link +0x40): set it to reach a drawing state.

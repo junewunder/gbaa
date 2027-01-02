@@ -4,7 +4,7 @@
 #   name    the short name: the report is DIR/<name>.txt, `--only NAME` picks it
 #   rom     the ROM's file name in the ROM directory (the justfile's `roms`)
 #   cover   its coverage runs (holes/coverage/), played with `holes-all --cover`
-#   lift    the --name its lift is made with (`just lift`, `just nightly`): it
+#   lift    the --name its lift is made with (`just lift`): it
 #           names the crate and finds the holes file (holes/<lift>.toml, else
 #           mods/<lift>/holes.toml)
 

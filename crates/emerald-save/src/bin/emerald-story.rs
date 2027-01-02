@@ -1,5 +1,5 @@
 //! `emerald-story ROM PRET STORY BASE OUT_DIR`: a save at each story point
-//! (assets/fuzz-story-seeds, `emerald_save::story`). STORY is
+//! (`emerald_save::story`). STORY is
 //! `crates/emerald-save/story.toml`, BASE the crafted `alice.sav` (`just
 //! emerald-saves`) it starts from, PRET pret's pokeemerald tree for the
 //! names. Writes `OUT_DIR/NN-name.sav`, point NN with every point before

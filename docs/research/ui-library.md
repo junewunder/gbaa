@@ -3,8 +3,7 @@
 What the desktop's in-game menus (rebinding, fast-forward speed, undoing a
 state load, save slots, fullscreen) and the Lua console are drawn with,
 and what the spikes taught. Researched 2026-10-23 on KDE Plasma Wayland
-at fractional scaling, with gamescope; the spikes are in `spikes/ui/`,
-outside the workspace. The desktop is now SDL3 for the window, renderer
+at fractional scaling, with gamescope. The desktop is now SDL3 for the window, renderer
 and pads, with egui for the menus and console (the owner's decision,
 decision 13 in `docs/decisions.md`).
 

@@ -204,7 +204,7 @@ fn differ(g: &Run, r: &Run, excused: bool) -> Option<String> {
 /// Whether a run's CPSR flags differ at a yield: flag liveness leaves
 /// them stale on a static edge whose target writes them before reading,
 /// until the yield path's fix (step 2 of
-/// `docs/structured-codegen-design.md`), as `fn-diff` excuses them.
+/// `docs/structured-codegen-design.md`).
 fn stale_flags(g: &Run, r: &Run) -> bool {
     g.ticks.len() >= BUDGET && (g.cpu.cpsr ^ r.cpu.cpsr) >> 28 != 0
 }

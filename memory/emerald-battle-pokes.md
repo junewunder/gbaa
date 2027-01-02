@@ -5,19 +5,18 @@ hook: a foreign OT above level 10 ignores orders (set 0x86E); moves that fail or
 
 - A battle from the overworld: `gEnemyParty`, `gBattleTypeFlags`,
   `gMain.savedCallback` = `CB2_ReturnToField`, `gMain.state` 0, callback2
-  = `CB2_InitBattle` (crates/fuzz/src/worker.rs `battle`, `move_battle`).
-- The party mons `emerald-save` encodes for the fuzzer have OT name
-  FUZZ, not the player's, so `IsMonDisobedient` treats them as traded:
-  above the badge level (10 with none) they ignore orders, "falls
-  asleep" or hit themselves (`BattleScript_IgnoresAndFallsAsleep`), and
+  = `CB2_InitBattle`.
+- A party mon encoded with `emerald-save` under an OT name that isn't
+  the player's is foreign, so `IsMonDisobedient` treats it as traded:
+  above the badge level (10 with none) it ignores orders, "falls
+  asleep" or hits itself (`BattleScript_IgnoresAndFallsAsleep`), and
   `gMoveResultFlags` reads 1 as if missed. Setting `FLAG_BADGE08_GET`
   (0x86E, in SaveBlock1's flags) makes any level obey.
 - A move's animation (`attackanimation`) is skipped when it misses, fails
   or doesn't affect: heal moves at full HP, Snore and Sleep Talk awake,
   Dream Eater and Nightmare on a waking foe, Attract between the same
   gender, Counter and Mirror Coat unhit, one-hit KOs (30 plus the level
-  gap in 100), Curse's Ghost form only from a Ghost. `MoveSetup` in
-  worker.rs sets each up.
+  gap in 100), Curse's Ghost form only from a Ghost.
 - 167 of pret's battle-animation files the coverage report counts as
   used belong to an `ANIM_TAG_*` that no script in
   `data/battle_anim_scripts.s` loads (fangs, fury_swipes, substitute...):

@@ -151,11 +151,7 @@ impl<P: Platform> Machine<P> {
         // The data accesses' cycles since the last tick ([`crate::waits`]);
         // a prefetch stall can make those negative, never the instructions'
         // whole cost.
-        #[cfg(feature = "trace")]
-        let given = cycles;
         let cycles = (cycles as i32 + self.bus.take_data_cycles()).max(0) as u32;
-        #[cfg(feature = "trace")]
-        crate::trace::TICKS.add((given as u64) << 32 | cycles as u64);
         let io = &mut self.bus.io;
         let now = io.now + cycles as u64;
         if now < self.sched.next_event && io.events == 0 && !self.sched.irq_line {
