@@ -250,6 +250,26 @@ fn an_array_starts_where_a_loop_enters_it() {
     fine(&g, k[1]);
 }
 
+/// Nor an element before, by a loop that looks whether there is one first.
+#[test]
+fn an_array_does_not_start_before_what_a_loop_keeps_to() {
+    // push {r4, lr}; sub sp, #16; r2 = 0; l: r3 = r2 * 4; r3 += sp;
+    // [r3] = r2; r2 += 1; cmp r2, #3; ble l; r2 = 0; r0 = 0; o: r4 = r2;
+    // w: cmp r4, #0; ble n; r3 = r4 * 4; r1 = sp; r1 -= 4; r0 = [r1 + r3];
+    // r1 += 4; [r1 + r3] = r0; r4 -= 1; b w; n: r2 += 1; cmp r2, #3; ble o;
+    // add sp, #16; pop {r4}; pop {r1}; bx r1
+    let f = code(&[
+        0xb510, 0xb084, 0x2200, 0x0093, 0x446b, 0x601a, 0x3201, 0x2a03, 0xddf9, 0x2200, 0x2000,
+        0x1c14, 0x2c00, 0xdd07, 0x00a3, 0x4669, 0x3904, 0x58c8, 0x3104, 0x50c8, 0x3c01, 0xe7f5,
+        0x3201, 0x2a03, 0xddf1, 0xb004, 0xbc10, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let f = values(&g, k[1]);
+    let objs: Vec<(i32, u32)> = f.objs.iter().map(|o| (o.off, o.size)).collect();
+    assert_eq!(objs, [(-24, 16)], "{}", f.text(&|_| None));
+    fine(&g, k[1]);
+}
+
 /// Where the code itself goes far from its frame, by an index made up for it,
 /// the print needn't.
 #[test]
@@ -314,8 +334,7 @@ fn a_loop_past_a_row_is_caught() {
         p.objs[0].2 = two.unwrap_or_else(|| ty(6));
         crate::views::each_place(&mut p.body, &mut |at| {
             if rows && matches!(at.root, Root::Local(0)) {
-                at.steps
-                    .insert(0, crate::prog::Step::Idx(crate::tree::int(0), 8));
+                at.steps.insert(0, crate::prog::Step::Idx(crate::tree::int(0), 8));
             }
         });
         let mut m = Mem::new(g.rom);

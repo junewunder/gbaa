@@ -432,25 +432,26 @@ fn last(f: &Fun, v: V, lasts: &BTreeMap<V, Most>) -> Option<Most> {
 
 /// What `v` is where each variable in it is the least number it is ever set to
 /// outright: a loop's, in its first round. `over`: the variables it is in the
-/// middle of.
-fn first(f: &Fun, v: V, over: &mut Vec<V>) -> Option<Most> {
+/// middle of; `of`: gets all it goes through.
+fn first(f: &Fun, v: V, over: &mut Vec<V>, of: &mut BTreeSet<V>) -> Option<Most> {
     let v = f.now(v);
     match &f.ops[v] {
         Op::Sp(o) => Some((Some(*o), 0)),
         Op::Const(c) => Some((None, *c as i32 as i64)),
         Op::Phi(_) if over.contains(&v) || over.len() > 4 => None,
         Op::Phi(a) => {
+            of.insert(v);
             over.push(v);
-            let all = a.iter().filter_map(|x| first(f, x.1, over));
+            let all = a.iter().filter_map(|x| first(f, x.1, over, of));
             let least = all.filter(|x| x.0.is_none()).min();
             over.pop();
             least
         }
         Op::Bits { v, lo: 0, n, .. } => {
-            first(f, *v, over).filter(|x| x.0.is_none() && (0..1 << (n - 1)).contains(&x.1))
+            first(f, *v, over, of).filter(|x| x.0.is_none() && (0..1 << (n - 1)).contains(&x.1))
         }
         Op::Bin(o, a, b) => {
-            let ((sp, x), (tp, y)) = (first(f, *a, over)?, first(f, *b, over)?);
+            let ((sp, x), (tp, y)) = (first(f, *a, over, of)?, first(f, *b, over, of)?);
             match (o, sp, tp) {
                 (Bin::Add, _, None) | (Bin::Add, None, _) => Some((sp.or(tp), x + y)),
                 (Bin::Mul, None, None) => Some((None, x.checked_mul(y)?)),
@@ -465,14 +466,48 @@ fn first(f: &Fun, v: V, over: &mut Vec<V>) -> Option<Most> {
 }
 
 /// The stack addresses an index is added to that is 0 for some load or store:
-/// there is an element there.
+/// there is an element there. Not where a test of the same variables keeps it
+/// from that, as in `if (i > 0) a[i - 1]`.
 fn entered(f: &Fun) -> BTreeSet<i32> {
+    let (up, _) = crate::tree::dominators(f.blocks.len(), &|b| f.blocks[b].term.succs());
+    let preds = f.preds();
+    // Whether the way from `d` to what it has to go through to get to `b`
+    // isn't taken with the first values.
+    let kept = |d: usize, b: usize, of: &BTreeSet<V>| {
+        let Term::Br(c, yes, no) = f.blocks[d].term else {
+            return false;
+        };
+        let way = match (b == yes, b == no) {
+            (true, false) if preds[b].len() == 1 => true,
+            (false, true) if preds[b].len() == 1 => false,
+            _ => return false,
+        };
+        let Op::Rel(r, x, y) = f.ops[f.now(c)] else {
+            return false;
+        };
+        let mut all = BTreeSet::new();
+        let mut is = |v| match first(f, v, &mut vec![], &mut all) {
+            Some((None, n)) => Some(n as u32),
+            _ => None,
+        };
+        let (Some(x), Some(y)) = (is(x), is(y)) else {
+            return false;
+        };
+        !all.is_disjoint(of) && crate::word::eval_rel(r, x, y) != way
+    };
     let mut out = BTreeSet::new();
-    for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
-        if let Op::Load(_, a) | Op::Store(_, a, _) = f.ops[e]
-            && let Some((Some(o), 0)) = first(f, a, &mut vec![])
-        {
-            out.insert(o);
+    for b in f.live_blocks() {
+        for &e in &f.blocks[b].effs {
+            let mut of = BTreeSet::new();
+            if let Op::Load(_, a) | Op::Store(_, a, _) = f.ops[e]
+                && let Some((Some(o), 0)) = first(f, a, &mut vec![], &mut of)
+            {
+                let over = |&at: &usize| Some(up[at]).filter(|&d| d != at);
+                let mut ways = std::iter::successors(Some(b), over);
+                if ways.all(|at| up[at] == at || !kept(up[at], at, &of)) {
+                    out.insert(o);
+                }
+            }
         }
     }
     out
