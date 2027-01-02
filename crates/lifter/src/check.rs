@@ -1663,7 +1663,7 @@ fn by_itself(view: &View, v: &mut Verdict) {
         let said = |t| view.trust.get(&t).filter(|_| v.wrong.is_none());
         match (said(Trust::Nothing(k & !1)), said(Trust::Returns(k & !1))) {
             (None, Some(t)) => cut(&[(t.sure, t.say.clone())], v),
-            _ if v.wrong.is_none() => {
+            _ if v.wrong.is_none() && !view.silent => {
                 v.wrong = Some(
                     "gives nothing, and leaves something in r0 for who calls it through a pointer"
                         .into(),

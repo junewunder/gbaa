@@ -15,7 +15,7 @@
 use crate::facts::Spot;
 use crate::frame::lacks;
 use crate::game::Game;
-use crate::unset::{How, Use};
+use crate::unset::Use;
 use crate::value::{At, Fun, Op, Par, Sig, To, V, Why};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,28 +57,20 @@ impl Asked {
 /// there that not every way sets, and the machine reads what was left either
 /// way. To ask only once every rule is through: until then a function may look
 /// as if it read what it doesn't ([`Game::settle`]).
+///
+/// Where a way leaves such a result as it came, nobody made it: it isn't asked
+/// for from caller to caller, most of which have nothing for it, and the
+/// verdict says so ([`crate::unset::junk`]).
 pub fn left(g: &Game, f: &Fun) -> Asked {
-    let all = crate::unset::junk(g, f);
-    // Where a way leaves such a result as it came, what came is what it gives.
-    let as_it_came = |u: &Use| match (u.how, u.why) {
-        (How::Back(n), Why::Came(at)) => {
-            let known = at == At::Reg(0) && f.sig.given;
-            (!known && f.sig.gives.get(n) == Some(&at)).then_some((f.key, at))
-        }
-        _ => None,
-    };
     // Who says for sure that it gives none is told ([`crate::astray`]).
-    let guess = |u: &&Use| match u.why {
+    let guess = |u: &Use| match u.why {
         Why::Mute(k) => !g.facts.settled(&Spot::Returns(k & !1)),
         _ => true,
     };
-    let mut gives: BTreeSet<(u32, At)> = all.iter().filter(guess).filter_map(Use::of).collect();
-    if g.silent(f) {
-        gives.insert((f.key, At::Reg(0)));
-    }
+    let all = crate::unset::junk(g, f).into_iter().filter(guess);
     Asked {
-        takes: all.iter().filter_map(as_it_came).collect(),
-        gives,
+        gives: all.filter_map(|u| u.of()).collect(),
+        ..Asked::default()
     }
 }
 

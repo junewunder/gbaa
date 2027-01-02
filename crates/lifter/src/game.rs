@@ -186,9 +186,8 @@ fn read(s: &Summary) -> bool {
 }
 
 /// How many words a function can give back, by its code: those it leaves in
-/// r0 and, if somebody reads it, r1. `held`: who calls it through a pointer
-/// may read whatever is in r0, its own argument too.
-fn leaves(s: &Summary, out: Out, held: bool) -> u8 {
+/// r0 and, if somebody reads it, r1.
+fn leaves(s: &Summary, out: Out) -> u8 {
     let read = s.results as u8 & 1;
     if result(s) > 0 {
         return 1;
@@ -204,8 +203,7 @@ fn leaves(s: &Summary, out: Out, held: bool) -> u8 {
         // where some way out leaves it as it came.
         2
     } else {
-        let e = s.exit[0];
-        read | (e.def || held && s.returns && (e.entry || e.clob)) as u8
+        read | s.exit[0].def as u8
     }
 }
 
@@ -596,7 +594,7 @@ impl Game {
         // That nobody reads a result says nothing against one; that its code
         // leaves none does, and so does who reads one of nothing.
         let s = self.sums.get(k)?;
-        let has = leaves(s, Out::of(&self.blocks[&k]), self.by_pointer(k));
+        let has = leaves(s, Out::of(&self.blocks[&k]));
         let fits = if n == 0 { s.results & 1 == 0 } else { has > 0 };
         fits.then_some(n)
     }
@@ -661,15 +659,14 @@ impl Game {
     /// register where a path left it alone gives back its argument.
     fn reads(&self, k: u32, s: &Summary) -> u8 {
         let r = result(s);
-        let e = s.exit[r];
-        let as_it_came = e.entry && (e.def || self.by_pointer(k)) && self.gives(k, s) > 0;
+        let as_it_came = s.exit[r].entry && s.exit[r].def && self.gives(k, s) > 0;
         s.params & 15 | (as_it_came as u8) << r
     }
 
     /// How many words `k` gives back, where nobody says.
     fn gives(&self, k: u32, s: &Summary) -> u8 {
         let out = Out::of(&self.blocks[&k]);
-        let n = leaves(s, out, self.by_pointer(k));
+        let n = leaves(s, out);
         if n == 1 && out != Out::PastR0 && self.unread(k) {
             return 0;
         }
@@ -705,19 +702,23 @@ impl Game {
         self.held.contains(&k) && matches!(crate::mode::of(self, k), Ok(None))
     }
 
-    /// Whether `f` comes back in a way that its summary doesn't know, such as by
-    /// r12, and so isn't known to leave anything for who calls it through a
-    /// pointer.
-    pub fn silent(&self, f: &Fun) -> bool {
-        let k = f.key;
-        let back = |b: usize| matches!(f.blocks[b].term, Term::Ret(_));
-        f.sig.gives.is_empty()
-            && !f.sig.given
-            && !self.facts.settled(&Spot::Returns(k & !1))
-            && self.sums.get(k).is_none_or(|s| !s.returns)
+    /// Whether `k` may be called through a pointer and makes nothing for r0 that
+    /// its code shows: what it leaves there, such as its own argument, is a
+    /// leftover, and the verdict of who reads that says so ([`Game::mute`]).
+    pub fn silent(&self, k: u32) -> bool {
+        let out = Out::of(&self.blocks[&k]);
+        let makes = |s: &Summary| s.returns && leaves(s, out) > 0;
+        let ends = |f: &Fun| {
+            let mut all = f.live_blocks().map(|b| &f.blocks[b].term);
+            all.any(|t| matches!(t, Term::Ret(_)))
+        };
+        out != Out::OverR0
             && self.by_pointer(k)
-            && Out::of(&self.blocks[&k]) != Out::OverR0
-            && f.live_blocks().any(back)
+            && !self.sums.get(k).is_some_and(makes)
+            && self
+                .values
+                .get(&k)
+                .is_some_and(|f| f.as_ref().is_ok_and(ends))
     }
 
     /// Of the functions that may be called through a pointer, the first that
@@ -727,7 +728,8 @@ impl Game {
             let gives =
                 |k: &u32, s: &BTreeMap<u32, Sig>| s.get(k).is_some_and(|s| !s.gives.is_empty());
             let all = self.held.iter();
-            let mut all = all.filter(|k| gives(k, &self.code) && !gives(k, &self.sigs));
+            let leaves = |k: &u32| gives(k, &self.code) || self.silent(*k);
+            let mut all = all.filter(|k| leaves(k) && !gives(k, &self.sigs));
             let first = all.next()?;
             Some((*first, 1 + all.count()))
         })
@@ -765,12 +767,7 @@ impl Game {
         Sig {
             name: format!("f_{:08x}", k & !1),
             params: (0..8 - params.leading_zeros()).map(par).collect(),
-            gives: self.places(
-                k,
-                sum.map_or(0, |s| {
-                    leaves(s, Out::of(&self.blocks[&k]), self.by_pointer(k))
-                }),
-            ),
+            gives: self.places(k, sum.map_or(0, |s| leaves(s, Out::of(&self.blocks[&k])))),
             given: false,
         }
     }

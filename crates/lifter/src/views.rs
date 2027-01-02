@@ -92,6 +92,7 @@ fn alone(g: &Game, f: &Fun) -> View {
         came: junk.iter().filter_map(came).collect(),
         idle: crate::unset::idle(g, f).into_keys().collect(),
         held: g.held.contains(&f.key),
+        silent: g.silent(f.key),
         cut: cut(g, f),
         tables: tables(g, f),
         blind: blind(g, f),
