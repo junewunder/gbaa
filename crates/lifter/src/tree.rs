@@ -46,6 +46,8 @@ pub struct Prog {
     /// Its calls and loads that are written once more in front of their loop,
     /// for who jumps into that past its head.
     pub ahead: BTreeSet<V>,
+    /// The constants it has for nothing but a number, whatever is there.
+    pub numbers: BTreeSet<u32>,
 }
 
 /// An address in parts: what it starts from, a constant, and scaled values.
@@ -64,6 +66,8 @@ pub struct Maker<'a> {
     pub(crate) given: HashMap<V, &'a Type>,
     /// Those someone says nobody knows the type of.
     pub(crate) plain: BTreeSet<V>,
+    /// What each is used as.
+    used: Vec<crate::named::Used>,
     memo: RefCell<HashMap<V, Option<Ty>>>,
     /// Values with a variable of their own.
     pub(crate) var: HashMap<V, Var>,
@@ -101,6 +105,7 @@ impl<'a> Maker<'a> {
             f,
             given: HashMap::new(),
             plain: BTreeSet::new(),
+            used: crate::named::used(w, f),
             maybe,
             memo: Default::default(),
             var: HashMap::new(),
@@ -224,11 +229,17 @@ impl<'a> Maker<'a> {
             Some(W::W) => Ty::U32,
             None => Ty::U8,
         };
+        // Not more than it has: the next local may start there.
+        let e = match o.size % types.size(&e) {
+            0 => e,
+            _ if o.size.is_multiple_of(2) => Ty::U16,
+            _ => Ty::U8,
+        };
         let s = types.size(&e);
         if o.size == s {
             e
         } else {
-            Ty::Array(Box::new(e), o.size.div_ceil(s))
+            Ty::Array(Box::new(e), o.size / s)
         }
     }
 
@@ -425,6 +436,8 @@ impl<'a> Maker<'a> {
                 let t = self.w.param(self.f.key, *n)?;
                 t.to().cloned().and_then(known)
             }
+            // Of several results none is the call's own value.
+            Op::Call(To::Fn(k), _) if matches!(self.ret_t(*k), T::Words(_)) => None,
             Op::Call(To::Fn(k), args) => {
                 let case = args
                     .iter()
@@ -440,7 +453,7 @@ impl<'a> Maker<'a> {
                 _ => None,
             },
             Op::Const(c) => {
-                let (a, t) = self.w.datum(*c)?;
+                let (a, t) = self.datum(v, *c)?;
                 (a == *c).then_some(t)
             }
             Op::Phi(a) => {
@@ -638,6 +651,32 @@ impl<'a> Maker<'a> {
         }
     }
 
+    /// Whether `v` is used as nothing but a number.
+    pub(crate) fn number(&self, v: V) -> bool {
+        self.used[v] == crate::named::Used::Number
+    }
+
+    /// The constants that are used as nothing else.
+    fn numbers(&self) -> BTreeSet<u32> {
+        let live = self.live.get_or_init(|| self.f.live());
+        let all = self.f.ops.iter().enumerate().filter_map(|(v, o)| match o {
+            Op::Const(c) if live[v] => Some((*c, self.number(v))),
+            _ => None,
+        });
+        let (is, not): (Vec<_>, Vec<_>) = all.partition(|c| c.1);
+        let not: BTreeSet<u32> = not.into_iter().map(|c| c.0).collect();
+        is.into_iter()
+            .map(|c| c.0)
+            .filter(|c| !not.contains(c))
+            .collect()
+    }
+
+    /// The datum that holds address `c`, which `v` is or starts from, unless
+    /// that is only a number.
+    pub(crate) fn datum(&self, v: V, c: u32) -> Option<(u32, Ty)> {
+        self.w.datum(c).filter(|_| !self.number(v))
+    }
+
     /// Where address `v` is, in typed terms: for an access of a width and
     /// some of its bits, or (`None`) for the address itself.
     pub fn place(&self, v: V, want: Option<(W, Option<(u8, u8)>)>) -> Option<Place> {
@@ -689,7 +728,7 @@ impl<'a> Maker<'a> {
         }
         if s.c > 0 && s.c < 1 << 32 {
             let c = s.c as u32;
-            if let Some((a, t)) = self.w.datum(c)
+            if let Some((a, t)) = self.datum(v, c)
                 && let Some(p) =
                     self.path(Root::Global(a), &t, (c - a) as i64, s.terms.clone(), want)
             {
@@ -699,7 +738,7 @@ impl<'a> Maker<'a> {
             if !s.terms.is_empty() {
                 for back in 1..=4u32 {
                     let k = s.terms.iter().map(|t| t.1).min().unwrap();
-                    if let Some((a, t)) = self.w.datum(c.wrapping_add(k.wrapping_mul(back)))
+                    if let Some((a, t)) = self.datum(v, c.wrapping_add(k.wrapping_mul(back)))
                         && matches!(t, Ty::Array(..))
                         && a > c
                         && let Some(p) = self.path(
@@ -840,7 +879,7 @@ impl T {
         match self {
             T::Bool | T::U8 => Ty::U8,
             T::U16 => Ty::U16,
-            T::U32 => Ty::U32,
+            T::U32 | T::Words(_) => Ty::U32,
             T::I8 => Ty::I8,
             T::I16 => Ty::I16,
             T::I32 => Ty::I32,
@@ -1174,6 +1213,10 @@ impl Maker<'_> {
                 named.insert(v);
             }
             if f.ops[v].is_effect() {
+                let parts = |u: &U| matches!(u, U::Val(p) if matches!(f.ops[*p], Op::Nth(..)));
+                if uses[v].iter().any(parts) {
+                    named.insert(v);
+                }
                 if uses[v].len() > 1 && !again(v) {
                     named.insert(v);
                 }
@@ -1492,15 +1535,25 @@ impl Maker<'_> {
                         d.map(|d| edge(self, d)),
                     )
                 }
-                Term::Ret(v) => Go::Ret(v.first().map(|&v| self.at(v, &self.ret_t(f.key)))),
+                Term::Ret(v) => Go::Ret(self.back(v)),
                 Term::Stop | Term::Leave(..) => Go::Stop,
             };
-            if f.sig.ret == 2 {
-                return Err("returns 64 bits".into());
-            }
             nodes.push(Node { s, to });
         }
         Ok(nodes)
+    }
+
+    /// What the function gives back.
+    fn back(&self, all: &[V]) -> Option<X> {
+        let t = self.ret_t(self.f.key);
+        match all {
+            [] => None,
+            [v] => Some(self.at(*v, &t)),
+            all => Some(X {
+                k: K::Many(all.iter().map(|&v| self.at(v, &T::U32)).collect()),
+                t,
+            }),
+        }
     }
 
     /// Whether, written into one statement, `a` runs before `b`.
@@ -1845,10 +1898,11 @@ fn written(w: &Game, f: &Fun, code: &Order, apart: &BTreeSet<V>) -> Result<Prog,
         lent: BTreeSet::new(),
         even: vec![],
         frame: f.frame.unwrap_or(0),
-        ret: (f.sig.ret > 0).then(|| m.ret_t(f.key)),
+        ret: (!f.sig.gives.is_empty()).then(|| m.ret_t(f.key)),
         nparams: f.sig.params.len(),
         moved: Moved::default(),
         ahead: ahead.unwrap_or_default(),
+        numbers: m.numbers(),
         vars: std::mem::take(&mut m.vars),
         body,
     };

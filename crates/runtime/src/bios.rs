@@ -312,6 +312,12 @@ pub fn swi<P: Platform>(m: &mut Machine<P>, comment: u32) -> Result<(), Unimplem
         }
         _ => {}
     }
+    if m.timing == crate::Timing::Native {
+        // Native timing prices a call alone, as a native program does
+        // (`hw::bios::lz77_cycles`): the prefetch buffer is empty, not as
+        // the last call left it.
+        m.bus.prefetched = 0;
+    }
     let (mut cycles, stall) = call(&mut m.cpu, &mut m.bus, &mut m.bios, comment)?;
     // A stall inside a handler that interrupted one runs at once.
     let at_once = if stall >= MIN_STALL && m.bios.stall == 0 {

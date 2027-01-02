@@ -25,7 +25,7 @@
 use crate::arm::Code;
 use crate::check::Trust;
 use crate::prog::S;
-use crate::value::{Bin, Fun};
+use crate::value::{At, Bin, Fun};
 use crate::word::T;
 use codegen::types::Ty;
 use std::cell::RefCell;
@@ -142,12 +142,13 @@ impl Typed {
     }
 }
 
-/// How a function is called: the bits of each argument it looks at, and the
-/// words it gives.
+/// How a function is called: where it finds each argument, the bits of it that
+/// it looks at, and where it leaves what it gives.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Called {
+    pub at: Vec<At>,
     pub bits: Vec<u32>,
-    pub ret: u8,
+    pub gives: Vec<At>,
 }
 
 /// What is asked of the function that is checked, and of each it calls by
@@ -199,9 +200,27 @@ pub struct View {
     pub unset: Vec<bool>,
     /// The variables that may be read where nothing set them.
     pub not_set: BTreeSet<String>,
+    /// What it does with what nothing set, and whether that is what a function
+    /// it calls by name gives.
+    pub junk: Vec<(bool, String)>,
+    /// The registers of r0-r3 that come to such a place as they came.
+    pub came: BTreeSet<u8>,
+    /// The arguments that nothing set, by the call and their number, of which
+    /// the callee makes nothing with what else it is given.
+    pub idle: BTreeSet<(u32, usize)>,
+    /// Whether it may be called through a pointer.
+    pub held: bool,
+    /// And makes nothing for r0: that what it leaves there is a leftover is for
+    /// the verdict of who reads it to say.
+    pub silent: bool,
     /// How many arguments its calls through a pointer pass, where there may be
     /// more; each with whether the decompilation or a person says so.
     pub cut: Vec<(bool, String)>,
+    /// Of its calls through a pointer that is loaded from a table in the
+    /// cartridge, whom that has.
+    pub tables: BTreeMap<u32, BTreeSet<u32>>,
+    /// How many of its calls go through a pointer to where nobody knows.
+    pub blind: usize,
     /// The stretches of its frame its callees can get at, if all are known.
     pub lent: Option<Vec<Range<i32>>>,
     /// Its own, and of each it calls by name.
@@ -243,10 +262,20 @@ pub struct Tree {
     pub lent: BTreeSet<usize>,
     pub ret: bool,
     pub body: Vec<S>,
-    /// Of each place ([`crate::prog::places`]), how big what it is in is, and
-    /// whether the print has a reference there.
-    pub places: Vec<(u32, bool)>,
+    /// Of each place ([`crate::prog::places`]).
+    pub places: Vec<Placed>,
     pub moved: Moves,
+}
+
+#[derive(Clone, Debug, Hash)]
+pub struct Placed {
+    /// How big what it is in is.
+    pub size: u32,
+    /// Whether the print has a reference there.
+    pub referred: bool,
+    /// How many elements each array has that a step of it goes into, by the
+    /// step, if it is in a local that is a variable of the print's.
+    pub arrays: Vec<Option<u32>>,
 }
 
 /// What a program does in another order than its code, or not as often, for

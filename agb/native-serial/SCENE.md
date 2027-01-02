@@ -2,7 +2,7 @@
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-serial.gba`. The
 native lifter's check runs it (`just lift-check`, the `native-serial`
-table of `crates/codegen/lift-check.toml`, on
+table of `crates/lift-check/programs.toml`, on
 `units/native-serial-600.toml`); what it exercises is in `src/main.rs`'s
 header (unit `native/hw-serial-registers`).
 

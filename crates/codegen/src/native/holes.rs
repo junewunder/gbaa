@@ -331,7 +331,7 @@ pub struct Holes {
     pub plant_helper: bool,
     /// The bar past which a repeated region prints as a generated helper
     /// (readable/lift-helper-auto; [`helpers::generate`]): `gbaa-lift`
-    /// reads it from lift-check.toml's `[generated_helpers]`. None makes
+    /// reads it from generated-helpers.toml's `[generated_helpers]`. None makes
     /// none.
     pub generated_helpers: Option<helpers::Bar>,
 }

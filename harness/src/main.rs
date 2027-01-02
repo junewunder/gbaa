@@ -200,20 +200,6 @@ fn main() -> ExitCode {
             call: ToolFn::Anywhere(rust_item),
         })
         .tool(SessionTool {
-            name: String::from("lift_bars"),
-            description: String::from(
-                "One program's tables in crates/codegen/lift-check.toml: its settings and its bars ([program.NAME] and [program.NAME.*]). With no name, the programs it has",
-            ),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "program": { "type": "string", "description": "The program, such as native-spike or affine" }
-                },
-                "additionalProperties": false
-            }),
-            call: ToolFn::Anywhere(lift_bars),
-        })
-        .tool(SessionTool {
             name: String::from("names"),
             description: String::from(
                 "Look a name, address or value up in a names map under $GBAA_DATA/names (default pokeemerald.toml): the lines that mention it, case ignored, each under its table. Refuses Metroid's map",
@@ -275,9 +261,16 @@ fn main() -> ExitCode {
         wf::OperatorCheck::from(compare_lift_check())
             .covers([
                 "crates/analysis/**",
+                "crates/armv4t/**",
                 "crates/codegen/**",
+                "crates/console/**",
+                "crates/guest/**",
+                "crates/guest-macros/**",
+                "crates/lifter/**",
+                "crates/native-host/**",
+                "crates/native-record/**",
+                "crates/play/**",
                 "crates/runtime/**",
-                "crates/play/cases/**",
             ])
             .expect("playthrough paths"),
     );
@@ -382,22 +375,14 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
         ),
         (
             Cli::new("native-check").about(
-                "The merge gate's last step alone: a lifted program against its play build, every frame, and two planted faults caught",
+                "The merge gate's last step alone: a lifted program against its play build, every frame, and a planted fault caught",
             ),
             |_, hand| finish("native-check", commands::native_check(&repo(hand)?)),
         ),
         (
-            Cli::new("score-lift").about("Supply pret-score with a cached lift using the tools it built").hide(true).arg(passed_on("gbaa-lift arguments")),
-            |matches, hand| {
-                let mut repo = repo(hand)?;
-                repo.uncapped = true;
-                finish("score-lift", commands::score_lift(&repo, &os_args(matches)))
-            },
-        ),
-        (
             Cli::new("lift")
                 .about(
-                    "Lift ROM to OUT (default out/lift-<name>) with its holes, helpers, protos and bars files, build it (guest-pc) and record where it stops. FLAGS go to gbaa-lift (--name NAME names the lift). Heavy; GBAA_GEN_NEED_GB (default 4) is what its build needs free beyond 3 GB",
+                    "Print ROM as a program of its own in OUT (default out/lift-<name>), with what mods/<name> says of it (facts, hand.rs), build it and record where it stops. --name NAME names the game. Heavy; GBAA_GEN_NEED_GB (default 4) is what its build needs free beyond 3 GB",
                 )
                 .arg(Arg::new("rom").required(true).value_parser(wf::clap::value_parser!(PathBuf)))
                 .arg(
@@ -405,7 +390,7 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
                         .help("The lift's folder; default out/lift-<name>")
                         .value_parser(wf::clap::value_parser!(PathBuf)),
                 )
-                .arg(passed_on("FLAGS for gbaa-lift")),
+                .arg(passed_on("--name NAME")),
             |matches, hand| {
                 let repo = repo(hand)?;
                 let rom = from_here(matches.get_one::<PathBuf>("rom").expect("required"));
@@ -438,7 +423,7 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
         (
             Cli::new("compare-lift")
                 .about(
-                    "Play every case of crates/play/cases/emerald on Emerald's lift (from the lift cache) and on the ROM. Fails when a passing case breaks or a known failure changes. Exit 75 for a missing ROM or save, or too little RAM.",
+                    "Play every case of crates/play/cases/emerald on Emerald's lift (from the lift cache) and on the ROM, and compare pictures, sound and RAM. Fails when a passing case breaks or a known failure changes. Exit 75 for a missing ROM or save, or too little RAM.",
                 )
                 .arg(passed_on("gbaa-play compare-lift's arguments: --score, --coverage, --jobs N, --look, CASE…")),
             |matches, hand| {
@@ -447,17 +432,9 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
         ),
         (
             Cli::new("cases-unchanged").about(
-                "Fail if a file under crates/play/cases differs from the merge-base with origin/main. A gate that leaves compare-lift out runs it on the head it judges.",
+                "Fail if a playthrough case, or what plays and compares them, differs from the merge-base with origin/main. A gate that leaves compare-lift out runs it on the head it judges.",
             ),
             |_, hand| finish("cases-unchanged", commands::cases_unchanged(&repo(hand)?)),
-        ),
-        (
-            Cli::new("replay")
-                .about(
-                    "Play every case on Emerald in the new lifter's form beside today's form and the ROM, and compare all of RAM (both lifts from the lift cache). Fails on a byte that differs from today's and isn't the ROM's, unless the ROM leaves it unset. Exit 75 for a missing ROM or save, or too little RAM.",
-                )
-                .arg(passed_on("gbaa-play compare-lift's arguments: --jobs N, CASE…")),
-            |matches, hand| finish("replay", commands::replay(&repo(hand)?, &os_args(matches))),
         ),
         (
             Cli::new("pret-gate")
@@ -481,16 +458,6 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
                 .arg(passed_on("pret-score's arguments")),
             |matches, hand| {
                 finish("pret-score-ci", commands::pret_score_ci(&repo(hand)?, &os_args(matches)))
-            },
-        ),
-        (
-            Cli::new("lift-metrics")
-                .about(
-                    "The lift's metrics against lift-check.toml's bars, nothing built (gbaa-lift-check --metrics-only). About 15 s",
-                )
-                .arg(passed_on("--only NAME, --metric REGEX, --lower-bars")),
-            |matches, hand| {
-                finish("lift-metrics", commands::lift_metrics(&repo(hand)?, &os_args(matches)))
             },
         ),
         (
@@ -804,31 +771,6 @@ fn rust_item(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, Strin
     refuse_held_out(under)?;
     let sources = sources_under(checkout, &in_tree(checkout.root, under)?, "rs")?;
     Ok(lookup::rust_item(&sources, name, 300))
-}
-
-const LIFT_CHECK: &str = "crates/codegen/lift-check.toml";
-
-fn lift_bars(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
-    let text = std::fs::read_to_string(checkout.root.join(LIFT_CHECK))
-        .map_err(|error| format!("{LIFT_CHECK}: {error}"))?;
-    let programs = || {
-        text.lines()
-            .filter_map(|line| line.trim().strip_prefix("[program.")?.strip_suffix(']'))
-            .filter(|name| !name.contains('.'))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    match arguments["program"].as_str() {
-        None => Ok(format!("{LIFT_CHECK}'s programs: {}", programs())),
-        Some(program) => {
-            lookup::toml_tables(&text, &format!("program.{program}")).ok_or_else(|| {
-                format!(
-                    "{LIFT_CHECK} has no program {program}; its programs: {}",
-                    programs()
-                )
-            })
-        }
-    }
 }
 
 fn names(_: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
@@ -1179,9 +1121,10 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 
 /// What the card says of the playthrough cases to a unit whose gate may
 /// leave them out.
-const ONLY_FOR_CASES: &str = ", only if a file under `crates/play/cases` changed: otherwise the gate runs `gbaa cases-unchanged` instead, and running it here only waits for the `heavy` slot";
+const ONLY_FOR_CASES: &str = ", only if a file under `crates/play/cases` or `crates/play/src` changed: otherwise the gate runs `gbaa cases-unchanged` instead, and running it here only waits for the `heavy` slot";
 
-/// Whether the finished work changed a playthrough case, looked up only for a
+/// Whether the finished work changed a playthrough case or what plays and
+/// compares them ([`commands::cases_changed`]), looked up only for a
 /// unit whose checks depend on it. An attempt begun before the factory looked
 /// plays them.
 fn cases_changed(cx: &mut Cx<'_>, workspace: &Workspace, rule: &Rule) -> Result<bool, Stop> {
@@ -1520,7 +1463,7 @@ fn next_judge(cx: &mut Cx<'_>, workspace: &Workspace, reviews: Reviews) -> Resul
 fn review_ask(unit: &Unit) -> ReviewAsk {
     ReviewAsk {
         prompt: format!(
-            "Review a change to gbaa, a GBA recompiler and lifter, for the unit below. It has passed its checks (fmt, clippy, tests, the pret-score gate and the native routes it names); judge what they cannot: bugs, a case the change gets wrong that no check covers, and overfitting. The readable work's rules are general lifter rules: a rule written for one Emerald function, or one that matches Emerald's names or addresses, is overfitting (docs/factory.md, Goal). For a readability change, identify the concrete source construct recovered and look for lost effects, fewer functions scored or a cost moved into another category. Ask for a fix if a check, bar or golden was weakened to pass. For a documented side effect, verify the cause and the evidence required by docs/native-stage-b.md.\n\n# The unit\n\n{}\n\n{}",
+            "Review a change to gbaa, a GBA recompiler and lifter, for the unit below. It has passed its checks (fmt, clippy, tests, the pret-score gate and the native routes it names); judge what they cannot: bugs, a case the change gets wrong that no check covers, and overfitting. The readable work's rules are general lifter rules: a rule written for one Emerald function, or one that matches Emerald's names or addresses, is overfitting (docs/factory.md, Goal). For a readability change, identify the concrete source construct recovered and look for lost effects, fewer functions scored or a cost moved into another category. Ask for a fix if a check, bar or golden was weakened to pass. For a documented side effect, verify the cause, and that a check or a played case shows it.\n\n# The unit\n\n{}\n\n{}",
             unit.title, unit.body
         ),
         read_first: Vec::new(),

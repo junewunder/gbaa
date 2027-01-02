@@ -27,3 +27,6 @@ frames each with it 1 from `step` itself with `i * 2`; others give `i * 3 +
 
 Frame 600: hash `cfb36ed68e58a109`, the same in mGBA 0.10.5 and our
 interpreter for both builds (`just mgba-diff`, 2026-11-24).
+
+No function of Rust's can be gone back into, so the guard, the loop and the
+two restores are written by hand for the lift check (`hand/`).

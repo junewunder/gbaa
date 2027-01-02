@@ -240,7 +240,7 @@ impl Checker<'_> {
         i: &Input,
         to: u32,
         args: &[u32],
-    ) -> Option<(u32, u32)> {
+    ) -> Option<Vec<u32>> {
         let n = t.events.len() - 1;
         let args = match (self.callee(to), self.passes.get(&t.at)) {
             (Some(c), None) => c.fit(args),
@@ -256,9 +256,10 @@ impl Checker<'_> {
             // One long callee leaves the others theirs.
             let most = EACH.min(ALL.saturating_sub(t.lends.steps));
             let mut left = most;
-            let r = crate::arm::callee(mem, to, &args, self.w.result(to), &mut left);
+            mem.over = false;
+            let r = crate::arm::callee(mem, to, &args, &self.handed(to), &mut left);
             t.lends.steps += most - left;
-            let past = std::mem::take(&mut mem.touched);
+            let past = std::mem::take(&mut mem.touched) | std::mem::take(&mut mem.over);
             if let (Ok(r), false) = (r, past) {
                 t.lends.shown.push(n);
                 return Some(r);

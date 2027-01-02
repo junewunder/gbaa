@@ -1,12 +1,17 @@
 //! Who hears what the print does (crates/lifter/src/text.rs), and the
 //! functions it calls, all of which go there.
 
+extern crate alloc;
+
 use crate::game::*;
 use crate::code;
+use alloc::{vec, vec::Vec};
 
 unsafe extern "Rust" {
     #[link_name = "gbaa_hook"]
-    safe fn hook(to: u32, args: &[u32]) -> u32;
+    safe fn hook(to: u32, args: &[u32]) -> Vec<u32>;
+    #[link_name = "gbaa_stands"]
+    safe fn stands(sp: u32);
     /// Round again in a loop.
     #[link_name = "gbaa_tick"]
     pub safe fn tick();
@@ -37,5 +42,5 @@ fn filled<T: Copy>(byte: impl Fn(usize) -> u8) -> T {
     unsafe { x.assume_init() }
 }
 
-pub type F = fn(&[u32], &mut Game) -> Result<Option<u32>, Exit>;
+pub type F = fn(&[u32], &mut Game) -> Result<Vec<u32>, Exit>;
 

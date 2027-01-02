@@ -4,8 +4,8 @@
 use crate::facts::{By, Spot, Type};
 use crate::game::Game;
 use crate::tree::{self, Prog};
-use crate::value::{Fun, Op, Sig, Term, To};
-use crate::{build, frame, infer, print, simp};
+use crate::value::{At, Fun, Op, Seen, Sig, Term, To, Why};
+use crate::{build, frame, infer, odd, print, simp};
 use codegen::types::Ty;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,28 +22,60 @@ pub fn values(g: &Game, k: u32) -> Result<&Fun, String> {
 /// The same with the holes left in: a value nothing defines is still there.
 fn settled(g: &Game, k: u32) -> Result<Fun, String> {
     let f = made(g, k, false);
-    let hole = match &f {
-        Ok(f) => frame::holes(g, f),
-        Err(why) => Some(why.clone()),
-    };
     // Who reads what a call left isn't made from C.
-    match hole {
-        Some(why) if why.contains(build::GONE) => match made(g, k, true) {
-            Ok(by_hand) if frame::holes(g, &by_hand).is_none() => Ok(by_hand),
-            _ => f,
-        },
+    let left = f.as_ref().map_or(true, |f| {
+        let mut all = frame::lacks(g, f).into_iter();
+        all.any(|(w, _)| matches!(w, Why::Left(Some(_), _)))
+    });
+    match left.then(|| made(g, k, true)) {
+        Some(Ok(by_hand)) => Ok(by_hand),
         _ => f,
     }
 }
 
 fn made(g: &Game, k: u32, by_hand: bool) -> Result<Fun, String> {
-    let mut f = build::build(g, k, by_hand)?;
     let r = simp::Rules { w: g };
     let sizes = (g.facts.stack(k & !1))
         .filter_map(|(o, t)| Some((-(o as i32), g.size(t.ty.as_ref()?))))
         .collect();
-    frame::resolve(g, &mut f, &r, &sizes)?;
+    let mut seen = Seen {
+        odd: g.odds.get(&k).cloned().unwrap_or_default(),
+        ..Default::default()
+    };
+    let mut f = loop {
+        let mut f = build::build(g, k, by_hand, &seen)?;
+        let done = frame::resolve(g, &mut f, &r, &sizes);
+        for v in 0..f.ops.len() {
+            if let Op::Call(To::Ptr(p), _) = f.ops[v]
+                && let Some(to) = f.konst(p).filter(|to| g.sigs.contains_key(to))
+                && let Some(&at) = f.at.get(&v)
+            {
+                f.seen.known.insert(at, to);
+            }
+        }
+        for (why, _) in frame::lacks(g, &f) {
+            if let Why::Bios(_, r, at) = why {
+                *f.seen.bios.entry(at).or_default() |= r == At::Reg(3);
+            }
+        }
+        // Once the call gives r3, whoever reads it does so by that.
+        let live = f.live();
+        for v in (0..f.ops.len()).filter(|&v| live[v]) {
+            if let Op::Nth(c, 3) = f.ops[v]
+                && let Op::Call(To::Swi(_), _) = f.ops[c]
+                && let Some(&at) = f.at.get(&c)
+            {
+                f.seen.bios.insert(at, true);
+            }
+        }
+        if f.seen == seen {
+            done?;
+            break f;
+        }
+        seen = f.seen;
+    };
     r.induction(&mut f);
+    r.flags(&mut f);
     Ok(f)
 }
 
@@ -107,6 +139,9 @@ fn face(g: &Game, k: u32) -> Face {
 /// How many calls deep an argument is followed ([`frame::reach`]).
 const DEEP: usize = 8;
 
+/// Where it stops, whatever is still new.
+const ROUNDS: usize = 80;
+
 impl Game {
     /// Lists the sizes given for locals that the code contradicts.
     fn too_small(&mut self) {
@@ -129,16 +164,40 @@ impl Game {
         }
     }
 
+    /// The functions that come out otherwise now: whether an argument is passed
+    /// that nothing here set goes by what the callee does with it
+    /// ([`crate::unset::uses`]), and that may have been built at the same time.
+    fn late(&self) -> Vec<u32> {
+        let unsure = |f: &Fun| {
+            f.ops.iter().any(|o| {
+                let Op::Call(To::Fn(k), args) = o else {
+                    return false;
+                };
+                let unset = |&a: &usize| matches!(f.ops[a], Op::Undef(_));
+                args.len() < self.sigs[k].params.len() || args.iter().any(unset)
+            })
+        };
+        let all = self.values.par_iter();
+        let all = all.filter_map(|(&k, f)| Some((k, f.as_ref().ok().filter(|f| unsure(f))?)));
+        let other = all.filter(|(k, f)| safely(|| settled(self, *k)).as_ref() != Ok(*f));
+        other.map(|(k, _)| k).collect()
+    }
+
     /// Runs the rules that carry what one function shows to the others,
-    /// until nothing is new. Gives the rounds it took.
+    /// until nothing is new. Gives the rounds it took. Where it has to stop
+    /// before, [`Game::unsettled`] says so.
     pub fn settle(&mut self) -> usize {
+        self.rounds(ROUNDS)
+    }
+
+    fn rounds(&mut self, most: usize) -> usize {
         let keys: Vec<u32> = self.blocks.keys().copied().collect();
         let mut redo = keys.clone();
-        let first = self.sigs.clone();
+        let mut first = self.sigs.clone();
         // What said something of itself, and what had to take it back: that
         // says nothing any more, so that this ends.
         let (mut told, mut back) = (BTreeSet::new(), BTreeSet::new());
-        for round in 1..=40 {
+        for round in 1..=most {
             let done: Vec<(u32, Result<Fun, String>)> = (redo.par_iter())
                 .map(|&k| (k, safely(|| settled(self, k))))
                 .collect();
@@ -152,6 +211,14 @@ impl Game {
                 .filter(|f| !back.contains(&f.key) && frame::missing(self, f).is_none())
                 .map(|f| (f.key, own(self, f)))
                 .collect();
+            // One that only lacks what it is granted next says something again.
+            let asks: BTreeSet<u32> = (fs.par_iter())
+                .filter(|f| {
+                    let granted = |w: &Why| matches!(w, Why::Left(Some(_), _));
+                    frame::lacks(self, f).iter().all(|(w, _)| granted(w))
+                })
+                .map(|f| f.key)
+                .collect();
             // One that passes more of its own argument on to itself gets
             // further every round.
             if round <= DEEP {
@@ -162,7 +229,7 @@ impl Game {
             for &k in &keys {
                 let s = self.sigs.get_mut(&k).unwrap();
                 let Some((read, b)) = said.get(&k).cloned() else {
-                    if told.contains(&k) {
+                    if told.contains(&k) && !asks.contains(&k) {
                         back.insert(k);
                     }
                     s.params.clone_from(&first[&k].params);
@@ -170,7 +237,7 @@ impl Game {
                     continue;
                 };
                 told.insert(k);
-                if s.ret == 1 && b != !0 {
+                if s.gives.len() == 1 && b != !0 {
                     self.bits.insert(k, b);
                 } else {
                     self.bits.remove(&k);
@@ -180,21 +247,65 @@ impl Game {
                 }
                 // Nobody said how many it takes: as many as it looks at.
                 if !s.given {
-                    while s.params.pop_if(|p| !p.read()).is_some() {}
+                    let c_like = |s: &Sig| At::arg(s.params.len().wrapping_sub(1));
+                    while let Some(p) = s.params.last()
+                        && !p.read()
+                        && p.at == c_like(s)
+                    {
+                        s.params.pop();
+                    }
                 }
             }
-            let moved: BTreeSet<u32> = (keys.iter().copied())
-                .filter(|&k| before[&k] != face(self, k))
-                .collect();
-            let calls = |f: &Fun| {
+            let moved = |g: &Game| -> BTreeSet<u32> {
+                let all = keys.iter().copied();
+                all.filter(|&k| before[&k] != face(g, k)).collect()
+            };
+            let calls = |f: &Fun, moved: &BTreeSet<u32>| {
                 let mut ops = f.ops.iter();
                 ops.any(|o| matches!(o, Op::Call(To::Fn(k), _) if moved.contains(k)))
             };
-            redo = (values.iter())
-                .filter(|(k, f)| moved.contains(k) || f.as_ref().map_or(!moved.is_empty(), calls))
-                .map(|(&k, _)| k)
+            // One that calls what is called in another way from now on may
+            // ask for what it then has no use for.
+            let now = moved(self);
+            let sure: Vec<&Fun> = (fs.par_iter().copied())
+                .filter(|f| !now.contains(&f.key) && !calls(f, &now))
                 .collect();
+            odd::grant(self, &sure, &mut first);
+            let moved = moved(self);
             self.values = values;
+            let again = |g: &Game, moved: &BTreeSet<u32>| -> Vec<u32> {
+                let to = |f: &Result<Fun, _>| {
+                    (f.as_ref()).map_or(!moved.is_empty(), |f: &Fun| calls(f, moved))
+                };
+                let all = g.values.iter();
+                all.filter(|(k, f)| moved.contains(k) || to(f))
+                    .map(|(&k, _)| k)
+                    .collect()
+            };
+            redo = again(self, &moved);
+            if new == 0 && redo.is_empty() && !self.through {
+                // From now on a call passes whatever its callee reads.
+                self.through = true;
+                redo = again(self, &keys.iter().copied().collect());
+            }
+            if new == 0 && redo.is_empty() {
+                let all = self.values.par_iter().filter_map(|v| v.1.as_ref().ok());
+                let all = all.map(|f| odd::left(self, f));
+                let all = all.reduce(odd::Asked::default, odd::Asked::or);
+                let new = odd::give(self, &all, &mut first);
+                redo = again(self, &new);
+            }
+            if new == 0 && redo.is_empty() {
+                redo = self.late();
+            }
+            if new == 0 && redo.is_empty() {
+                let gone = odd::unpassed(self, &mut first);
+                redo = again(self, &gone);
+            }
+            if new == 0 && redo.is_empty() {
+                let odd = crate::parity::find(self);
+                redo = again(self, &odd);
+            }
             if new == 0 && redo.is_empty() {
                 self.too_small();
                 self.borne = crate::callers::borne(self);
@@ -204,12 +315,13 @@ impl Game {
                 return round;
             }
         }
+        self.unsettled = Some(redo.len());
         self.too_small();
         self.borne = crate::callers::borne(self);
         self.devices = crate::callers::Devices::of(self);
         self.memory = crate::callers::Memory::of(self);
         crate::reach::faces(self);
-        40
+        most
     }
 }
 
@@ -252,6 +364,18 @@ pub(crate) mod tests {
         assert_eq!(g.wrong, Vec::<String>::new());
         g.settle();
         g
+    }
+
+    /// Rules that are stopped before nothing is new say so.
+    #[test]
+    fn what_does_not_settle_is_said() {
+        let of = |most: usize| {
+            let mut g = Game::of(rom(), vec![], Doc::default()).unwrap();
+            (g.rounds(most), g.unsettled.is_some())
+        };
+        assert_eq!(of(1), (1, true));
+        let (rounds, stopped) = of(super::ROUNDS);
+        assert!(rounds < super::ROUNDS && !stopped, "{rounds}");
     }
 
     const GET: u32 = 0x0800_0024;

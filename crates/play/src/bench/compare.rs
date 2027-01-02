@@ -6,9 +6,9 @@
 use super::{
     Value,
     build::{self, Failed},
-    coverage::{self, Coverage, Named, Ran},
+    coverage::{Coverage, Named, Ran},
     edit,
-    replay::{self, Bins, Replay},
+    ram::{self, Ram, Stacks},
     runner::{self, Runner},
 };
 use crate::{
@@ -18,6 +18,7 @@ use crate::{
     keys, sheet,
 };
 use codegen::names::SourceMap;
+use native_record::nowhere::Nowhere;
 use native_record::stop::{Stop, Why};
 use runtime::{
     platform::{Frame, HEIGHT, WIDTH},
@@ -60,7 +61,8 @@ pub(super) struct Route {
     #[serde(default)]
     pub(super) before: Vec<String>,
     known: Option<Known>,
-    known_sound: Option<KnownSound>,
+    known_sound: Option<KnownPart>,
+    known_ram: Option<KnownPart>,
     pub(super) step: Vec<Action>,
     /// Whether it is one of those that walk about, if there is a way to.
     #[serde(skip)]
@@ -79,11 +81,12 @@ struct Known {
     /// One sentence on the cause.
     cause: String,
 }
-/// Where a case's sound is known to go wrong, whatever its picture does.
+/// Where a case's sound, or its RAM, is known to go wrong, whatever its
+/// picture does.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct KnownSound {
-    /// The first frame whose sound differs.
+struct KnownPart {
+    /// The first frame whose sound or RAM differs.
     differs: usize,
     /// One sentence on the cause.
     cause: String,
@@ -105,6 +108,7 @@ impl Route {
             before: Vec::new(),
             known: None,
             known_sound: None,
+            known_ram: None,
             step,
             walks: false,
         }
@@ -170,10 +174,12 @@ impl Suite {
                     "a known failure needs `differs` or `stop`, and its cause".into(),
                 ));
             }
-            if let Some(known) = &route.known_sound
-                && known.cause.trim().is_empty()
-            {
-                return Err(fail("a known failure of sound needs its cause".into()));
+            let parts = [&route.known_sound, &route.known_ram];
+            let unsaid = |k: &KnownPart| k.cause.trim().is_empty();
+            if parts.iter().any(|k| k.as_ref().is_some_and(unsaid)) {
+                return Err(fail(
+                    "a known failure of sound or RAM needs its cause".into(),
+                ));
             }
             case.push(route);
         }
@@ -241,7 +247,7 @@ fn judge(known: Option<&Known>, first: Option<usize>, stop: Option<&Stopped>) ->
 }
 
 /// The sound's own result, against its own mark.
-fn judge_sound(known: Option<&KnownSound>, first: Option<usize>) -> Verdict {
+fn judge_sound(known: Option<&KnownPart>, first: Option<usize>) -> Verdict {
     match (known.map(|k| k.differs), first) {
         (None, None) => Verdict::Pass,
         (Some(marked), Some(now)) if marked == now => Verdict::Known,
@@ -257,7 +263,31 @@ fn judge_sound(known: Option<&KnownSound>, first: Option<usize>) -> Verdict {
     }
 }
 
+/// The RAM's own result: the first byte that is wrong, and how, or how one of
+/// the runs with junk went another way.
+fn judge_ram(known: Option<&KnownPart>, wrong: Option<&(usize, String)>) -> Verdict {
+    match (known.map(|k| k.differs), wrong) {
+        (None, None) => Verdict::Pass,
+        (Some(marked), Some((now, _))) if marked == *now => Verdict::Known,
+        (None, Some((_, why))) => Verdict::Unexpected(format!("RAM: {why}")),
+        (Some(_), None) => Verdict::Unexpected("RAM passes now: take out its [known_ram]".into()),
+        (Some(marked), Some((_, why))) => {
+            Verdict::Unexpected(format!("RAM: {why}, but its [known_ram] says {marked}"))
+        }
+    }
+}
+
 impl Verdict {
+    /// This, and its RAM's.
+    fn with_ram(self, ram: Verdict) -> Verdict {
+        match (self, ram) {
+            (Self::Unexpected(a), Self::Unexpected(b)) => Self::Unexpected(format!("{a}; {b}")),
+            (Self::Unexpected(why), _) | (_, Self::Unexpected(why)) => Self::Unexpected(why),
+            (rest, Self::Pass) => rest,
+            _ => Self::Known,
+        }
+    }
+
     /// A case's verdict, from its picture's (and stop's) and its sound's.
     fn with_sound(self, sound: Verdict) -> Verdict {
         match (self, sound) {
@@ -729,9 +759,9 @@ struct Pair<'a> {
     dir: PathBuf,
     rom: Runner,
     lift: Option<Runner>,
-    /// The new lifter's builds beside the lift, if asked for.
-    replay: Option<Replay>,
     report: Report,
+    /// What compares the RAM, if it is compared.
+    ram: Option<Ram<'a>>,
     /// What plays the ROM's frames, if they are watched.
     eyes: Option<&'a mut dyn Eyes>,
 }
@@ -786,9 +816,6 @@ impl Pair<'_> {
                 self.lift = None;
                 let stop = self.names.stop(&self.dir.join("native.log"), &e);
                 self.report.stopped(n, stop);
-                if let Some(replay) = &mut self.replay {
-                    replay.stop(n);
-                }
             }
         } else {
             self.rom_frame(0)?;
@@ -806,13 +833,13 @@ impl Pair<'_> {
             self.report.compare_sound(&sound, &rom_sound);
             self.report
                 .compare_chip(lift.chip(), self.rom.chip(), wrote);
+            if let Some(ram) = &mut self.ram {
+                ram.frame(n, keys, [(lift, &sound), (&self.rom, &rom_sound)]);
+            }
             if self.report.picture.first.is_none()
                 && let (Some(eyes), Some(counts)) = (&mut self.eyes, lift.counts())
             {
                 eyes.counts(counts);
-            }
-            if let Some(replay) = &mut self.replay {
-                replay.frame(n, keys, [(lift, &sound), (&self.rom, &rom_sound)]);
             }
         }
         Ok(())
@@ -853,8 +880,8 @@ impl Pair<'_> {
         if let Some(lift) = &mut self.lift {
             edit(lift, map, &a.set)?;
         }
-        if let Some(replay) = &mut self.replay {
-            replay.edit(map, &a.set)?;
+        if let Some(ram) = &mut self.ram {
+            ram.edit(map, &a.set)?;
         }
         for (at, &value) in &a.chip {
             let at = chip_place(at)?;
@@ -862,8 +889,8 @@ impl Pair<'_> {
             if let Some(lift) = &mut self.lift {
                 lift.write_chip(at, value)?;
             }
-            if let Some(replay) = &mut self.replay {
-                replay.write_chip(at, value)?;
+            if let Some(ram) = &mut self.ram {
+                ram.write_chip(at, value)?;
             }
         }
         let moving = |rom: &Runner| match &a.moves {
@@ -958,15 +985,14 @@ fn prepare(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// MB one case may take: its hosts' caps, and room for its interpreter, or
-/// for both with a replay.
+/// MB one case may take: for each host its cap, and room for its interpreter.
 const fn case_mb(hosts: u64) -> u64 {
-    hosts * runner::COMPARE_MB + if hosts > 1 { 256 } else { 128 }
+    hosts * (runner::COMPARE_MB + 128)
 }
 /// MB left to the rest of the machine.
 const KEPT_MB: u64 = 3 * 1024;
 
-/// How many cases to run at once: one a core, if all of them fit in the
+/// How many cases of so many hosts to run at once: one a core, if all of them fit in the
 /// memory available even with every host at its cap. An error if not even
 /// one does.
 fn default_jobs(available_mb: u64, cores: usize, hosts: u64) -> Result<usize, Failed> {
@@ -1032,9 +1058,8 @@ struct Bench<'a> {
     entry: &'a GameEntry,
     suite: &'a Suite,
     names: Names,
-    bin: PathBuf,
-    /// The new lifter's, to replay beside it.
-    replay: Option<Bins>,
+    bins: build::Bins,
+    stacks: Stacks,
     cartridge: Cartridge,
     look: bool,
     /// Where each case gets a folder for its pictures.
@@ -1085,7 +1110,7 @@ impl Cartridge {
 pub(super) enum End {
     Same,
     /// From `frame` on, in the picture, or else the sound, or else the save
-    /// chip alone.
+    /// chip, or else only RAM.
     Differs {
         what: &'static str,
         frame: usize,
@@ -1101,7 +1126,7 @@ pub(super) enum End {
 }
 
 impl End {
-    fn of(route: &Result<(), String>, report: &Report) -> Self {
+    fn of(route: &Result<(), String>, report: &Report, ram: Option<&(usize, String)>) -> Self {
         let differs = |what, of: &Differs| of.first.map(|frame| Self::Differs { what, frame });
         if let Err(why) = route {
             return Self::Skipped(why.clone());
@@ -1123,6 +1148,7 @@ impl End {
         differs("picture", &report.picture)
             .or_else(|| differs("sound", &report.sound))
             .or_else(|| differs("save chip", &report.chip))
+            .or_else(|| ram.map(|&(frame, _)| Self::Differs { what: "RAM", frame }))
             .unwrap_or(Self::Same)
     }
 }
@@ -1137,11 +1163,56 @@ pub(super) struct Outcome {
     pub(super) still: Vec<String>,
     /// The functions it ran, if asked for.
     ran: Option<Ran>,
-    /// [`Report::unmatched`].
+    /// The first frame where a part of it didn't match ([`Report::unmatched`]).
     unmatched: usize,
-    /// The bytes of RAM that differ in the replay.
-    bytes: replay::Bytes,
+    /// How many it played on the ROM.
+    pub(super) frames: usize,
+    pub(super) ram: ram::Seen,
+    /// How often the lift, and the ROM, read or wrote where there is no memory.
+    nowhere: [u64; 2],
 }
+
+/// What all the cases or routes of a run showed beside their pictures.
+#[derive(Default)]
+struct Shown {
+    ram: ram::All,
+    nowhere: [u64; 2],
+    /// Those where the two did it a different number of times.
+    apart: Vec<String>,
+}
+
+impl Shown {
+    fn add(&mut self, name: &str, outcome: &Outcome) {
+        self.ram.add(name, outcome.frames, &outcome.ram);
+        let [lift, rom] = outcome.nowhere;
+        self.nowhere = [self.nowhere[0] + lift, self.nowhere[1] + rom];
+        if lift != rom {
+            self.apart.push(format!("{name} {lift} and {rom}"));
+        }
+    }
+
+    /// `filled` is whether there was a build to compare RAM with.
+    fn report(&self, filled: bool, known: &ram::Known, map: &SourceMap) -> String {
+        let mut out = match filled {
+            true => self.ram.report(known, map),
+            false => format!("{NO_RAM}\n"),
+        };
+        let [lift, rom] = self.nowhere;
+        if lift + rom > 0 {
+            out += &format!(
+                "reads and writes where there is no memory: the lift {lift}, the ROM {rom}"
+            );
+            if !self.apart.is_empty() {
+                out += &format!("; not the same number in {}", self.apart.join(", "));
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// What a run says that has no build with junk in its locals.
+const NO_RAM: &str = "RAM NOT compared: there is no --filled build";
 
 impl Bench<'_> {
     /// Run one case, noting which functions it runs if given their names.
@@ -1153,20 +1224,25 @@ impl Bench<'_> {
         prepare(&dir).map_err(|e| e.to_string())?;
         let start = self.entry.start(&route.start)?;
         let save = self.cartridge.save(&start)?;
-        let boot = || self.cartridge.boot(&save);
-        let g = boot();
+        let g = self.cartridge.boot(&save);
         let log = fs::File::create(dir.join("native.log")).map_err(|e| e.to_string())?;
-        let lift = match Runner::lift(&self.bin, &save, Some(log)) {
+        let lift = match Runner::lift(&self.bins.lift, &save, Some(log)) {
             Ok(lift) => Some(lift),
             Err(e) => {
                 report.stopped(1, self.names.stop(&dir.join("native.log"), &e));
                 None
             }
         };
-        let replay = match &self.replay {
-            Some(bins) => Some(Replay::start(bins, boot(), &save, &dir)?),
-            None => None,
-        };
+        // Of a lift that doesn't start, its stop says it all.
+        let mut ram = None;
+        let mut unstarted = None;
+        if let (Some(filled), Some(_)) = (&self.bins.filled, &lift) {
+            let (rom, log) = (self.cartridge.boot(&save), dir.join("filled.log"));
+            match Ram::start(filled, &self.stacks, rom, &save, &log) {
+                Ok(started) => ram = Some(started),
+                Err(why) => unstarted = Some((1, why)),
+            }
+        }
         let mut covers = named.map(|named| Covers {
             named,
             ran: Ran::default(),
@@ -1177,8 +1253,8 @@ impl Bench<'_> {
             dir,
             rom: Runner::C(g),
             lift,
-            replay,
             report,
+            ram,
             eyes: covers.as_mut().map(|covers| covers as &mut dyn Eyes),
         };
         let result = pair.run(&start, self.suite, route, self.look);
@@ -1186,18 +1262,41 @@ impl Bench<'_> {
         let Runner::C(g) = &pair.rom else {
             unreachable!()
         };
-        let replayed = pair.replay.take().map(|r| r.end(g.low_sp));
-        let (bytes, wrong) = replayed.unwrap_or_default();
+        // It says at its end what it did where there is no memory.
+        drop(pair.lift.take());
+        let log = fs::read_to_string(pair.dir.join("native.log")).unwrap_or_default();
+        let nowhere = Nowhere::find(&log);
+        let astray = say_nowhere(&mut pair.report, nowhere.as_ref(), g.bus.nowhere);
+        let ram = pair.ram.take().map(|ram| ram.end(g.low_sp));
+        let ram = ram.unwrap_or(ram::Seen {
+            wrong: unstarted,
+            ..ram::Seen::default()
+        });
+        let wrong = &ram.wrong;
         let r = &mut pair.report;
-        let unmatched = unmatched(r.unmatched(), wrong.as_ref());
-        let end = End::of(&result, r);
+        if let Some(skip) = &ram.skip {
+            r.say(&format!("  RAM not compared: {skip}"));
+        }
+        let end = match End::of(&result, r, wrong.as_ref()) {
+            End::Same if astray.is_some() => End::Differs {
+                what: "where it reads and writes",
+                frame: r.frame,
+            },
+            end => end,
+        };
+        let wrong_at = wrong.as_ref().map_or(usize::MAX, |w| w.0);
+        let unmatched = r.unmatched().min(wrong_at);
         let verdict = match result {
-            // First: while one of its builds hangs, today's runs out of time.
-            _ if let Some((_, wrong)) = wrong => Verdict::Unexpected(format!("replay: {wrong}")),
             Err(e) => Verdict::Unexpected(format!("route error: {e}")),
             Ok(()) => judge(route.known.as_ref(), r.picture.first, r.stop.as_ref())
                 .with_sound(judge_sound(route.known_sound.as_ref(), r.sound.first))
-                .with_chip(judge_chip(r.chip.first)),
+                .with_chip(judge_chip(r.chip.first))
+                .with_ram(judge_ram(route.known_ram.as_ref(), wrong.as_ref())),
+        };
+        let verdict = match (verdict, astray) {
+            (Verdict::Unexpected(why), _) => Verdict::Unexpected(why),
+            (_, Some(why)) => Verdict::Unexpected(why),
+            (verdict, None) => verdict,
         };
         let word = match &verdict {
             Verdict::Unexpected(why) => {
@@ -1211,12 +1310,15 @@ impl Bench<'_> {
                 if let Some(known) = &route.known_sound {
                     r.say(&format!("  sound: {}", known.cause));
                 }
+                if let Some(known) = &route.known_ram {
+                    r.say(&format!("  RAM: {}", known.cause));
+                }
                 "KNOWN"
             }
             Verdict::Pass => "PASS",
         };
         let line = format!(
-            "{word} {id}: {} frames compared of {}, picture {}, sound {} (FIFO heard in {}, PSG in {}), save chip {} (written in {}), stop {}",
+            "{word} {id}: {} frames compared of {}, picture {}, sound {} (FIFO heard in {}, PSG in {}), save chip {} (written in {}), RAM {}, stop {}",
             r.compared,
             r.frame,
             r.picture.line(),
@@ -1225,6 +1327,7 @@ impl Bench<'_> {
             r.heard[1],
             r.chip.line(),
             r.wrote,
+            ram.line(r.frame),
             r.stop.as_ref().map_or("-".into(), |s| s.frame.to_string())
         );
         r.say(&line);
@@ -1234,10 +1337,40 @@ impl Bench<'_> {
             end,
             still: std::mem::take(&mut r.still),
             unmatched,
-            bytes,
+            frames: r.frame,
+            ram,
+            nowhere: [nowhere.map_or(0, |n| n.times), g.bus.nowhere],
             ran: covers.map(|covers| covers.ran),
         })
     }
+}
+
+/// So many times the ROM's reads and writes of no memory are more than a print
+/// makes of the same.
+const FAR_MORE: u64 = 4;
+
+/// Says how often the lift read or wrote where there is no memory, and the ROM
+/// by the end; why that is a fault, if the lift did far more of it. The counts
+/// themselves may differ: a print reads a thing twice or not at all where
+/// nothing else can tell.
+fn say_nowhere(r: &mut Report, lift: Option<&Nowhere>, rom: u64) -> Option<String> {
+    if lift.is_none() && rom == 0 {
+        return None;
+    }
+    let (times, first) = lift.map_or((0, String::new()), |n| {
+        (
+            n.times,
+            format!(", first {:#010x} in {}", n.first, n.function),
+        )
+    });
+    r.say(&format!(
+        "  reads and writes where there is no memory: the lift {times}{first}; the ROM {rom}"
+    ));
+    (times > FAR_MORE * rom).then(|| {
+        format!(
+            "it reads or writes {times} times where there is no memory, and the ROM {rom} times"
+        )
+    })
 }
 
 /// What both sides' save chip, a `kind`, holds at the start: the file's
@@ -1255,22 +1388,11 @@ fn cartridge_save(file: Option<Vec<u8>>, kind: Kind) -> Result<Vec<u8>, String> 
     }
 }
 
-/// The first frame a case checks nothing in any more: what runs after either
-/// build went `wrong` is checked by neither.
-fn unmatched(today: usize, wrong: Option<&(usize, String)>) -> usize {
-    wrong.map_or(today, |w| today.min(w.0))
-}
-
 /// How far a lift that counted got in a case.
 pub struct Counted {
     pub frames: usize,
     /// Why it counted no more, and in which frame.
     pub stop: Option<(usize, String)>,
-}
-
-/// The program of a lift whose functions count, and their keys.
-pub fn counting(base: &Path, entry: &GameEntry) -> Result<(PathBuf, Vec<u32>), String> {
-    Ok(build::counting(base, entry, &Names::load(entry)?.map)?)
 }
 
 /// Play the cases named (all of them if none is) on the ROM, each with a
@@ -1326,8 +1448,8 @@ pub fn watch<W: Eyes, R: Send>(
                 dir,
                 rom: Runner::C(cartridge.boot(&save)),
                 lift: host,
-                replay: None,
                 report,
+                ram: None,
                 eyes: Some(&mut eyes),
             };
             let played = pair.run(&start, &suite, route, false);
@@ -1339,27 +1461,33 @@ pub fn watch<W: Eyes, R: Send>(
     )
 }
 
-/// The program to compare: `bin`, or what the crate at `base` (default the
-/// game's lift in out/) builds.
-fn program(
+/// The programs to compare: `bin` and `filled`, or what the crate at `base`
+/// (default the game's lift in out/) builds.
+fn programs(
     bin: Option<PathBuf>,
+    filled: Option<PathBuf>,
     base: Option<&Path>,
     entry: &GameEntry,
-) -> Result<PathBuf, Failed> {
-    match (bin, base) {
-        (Some(_), Some(_)) => Err("choose either --base or --bin".into()),
-        (Some(path), None) => {
+) -> Result<build::Bins, Failed> {
+    if bin.is_none() && filled.is_some() {
+        return Err("--filled goes with --bin".into());
+    }
+    Ok(match (bin, base) {
+        (Some(_), Some(_)) => return Err("choose either --base or --bin".into()),
+        (Some(lift), None) => {
             // Before the cases, each of which would only say it again.
             let save = cartridge_save(None, Kind::detect(&book::read(&entry.rom())?))?;
-            Runner::check(&path, &save)?;
-            Ok(path)
+            for path in [Some(&lift), filled.as_ref()].into_iter().flatten() {
+                Runner::check(path, &save)?;
+            }
+            build::Bins { lift, filled }
         }
-        (None, Some(base)) => build::stock(base, entry),
+        (None, Some(base)) => build::stock(base, entry)?,
         (None, None) => {
             let lift = Path::new("out").join(format!("lift-{}", entry.name));
-            build::stock(&lift, entry)
+            build::stock(&lift, entry)?
         }
-    }
+    })
 }
 
 /// How many cases to run at once, if the caller doesn't say.
@@ -1378,6 +1506,7 @@ fn jobs_for(asked: Option<usize>, hosts: u64) -> Result<usize, Failed> {
 #[derive(Default)]
 pub(super) struct How {
     pub(super) bin: Option<PathBuf>,
+    pub(super) filled: Option<PathBuf>,
     pub(super) base: Option<PathBuf>,
     pub(super) jobs: Option<usize>,
     pub(super) look: bool,
@@ -1385,13 +1514,16 @@ pub(super) struct How {
 
 /// Play routes that no file holds as cases are played, and `show` how each
 /// ended, in their order. Each has a folder in `out/compare-lift/GAME-NAME`.
+/// What they showed beside their pictures, for the end.
 pub(super) fn play_all(
     entry: &GameEntry,
     name: &str,
     routes: &[Route],
     how: How,
     mut show: impl FnMut(&str, Outcome),
-) -> Result<(), Failed> {
+) -> Result<String, Failed> {
+    let known = ram::Known::load(&entry.name)?;
+    let mut shown = Shown::default();
     let bench = Bench {
         entry,
         suite: &Suite {
@@ -1399,21 +1531,24 @@ pub(super) fn play_all(
             case: Vec::new(),
         },
         names: Names::load(entry)?,
-        bin: program(how.bin, how.base.as_deref(), entry)?,
-        replay: None,
+        bins: programs(how.bin, how.filled, how.base.as_deref(), entry)?,
+        stacks: Stacks::of(&entry.name)?,
         cartridge: Cartridge::read(entry)?,
         look: how.look,
         out: Path::new(OUT).join(format!("{}-{name}", entry.name)),
     };
     // After the build, whose memory is free again.
-    let jobs = jobs_for(how.jobs, 1)?;
+    let jobs = jobs_for(how.jobs, bench.bins.hosts())?;
     in_order(
         jobs,
         routes,
         |route| Ok((route.name.clone(), bench.case(route, None)?)),
-        |(name, outcome)| show(&name, outcome),
+        |(name, outcome)| {
+            shown.add(&name, &outcome);
+            show(&name, outcome);
+        },
     )?;
-    Ok(())
+    Ok(shown.report(bench.bins.filled.is_some(), &known, &bench.names.map))
 }
 
 /// The score's line, and whether every case did what its file says.
@@ -1421,12 +1556,11 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut args = args.iter();
     let mut game = "emerald";
     let mut bin = None;
+    let mut filled = None;
     let mut base = None;
-    let mut new = None;
     let mut look = false;
     let mut quiet = false;
     let mut coverage = None;
-    let mut forms = None;
     let mut jobs = None;
     let mut only = Vec::new();
     while let Some(arg) = args.next() {
@@ -1435,10 +1569,6 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
             "--look" => look = true,
             "--score" => quiet = true,
             "--coverage" => coverage = Some(Coverage::default()),
-            "--forms" => {
-                forms = Some(Path::new(args.next().ok_or("--forms needs a list")?));
-                coverage.get_or_insert_default();
-            }
             "--jobs" => {
                 let n = args.next().and_then(|n| n.parse().ok());
                 jobs = Some(
@@ -1447,8 +1577,12 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
                 );
             }
             "--bin" => bin = Some(PathBuf::from(args.next().ok_or("--bin needs a program")?)),
+            "--filled" => {
+                filled = Some(PathBuf::from(
+                    args.next().ok_or("--filled needs a program")?,
+                ));
+            }
             "--base" => base = Some(Path::new(args.next().ok_or("--base needs a crate")?)),
-            "--replay" => new = Some(Path::new(args.next().ok_or("--replay needs a crate")?)),
             _ if arg.starts_with('-') => return Err(format!("unknown option {arg}").into()),
             _ => only.push(arg),
         }
@@ -1474,22 +1608,15 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         }
     }
     let names = Names::load(&entry)?;
-    let forms = forms.map(book::read).transpose()?;
-    let forms = forms
-        .map(String::from_utf8)
-        .transpose()
-        .map_err(|e| e.to_string())?;
-    let forms = forms.as_deref().map(coverage::forms).transpose()?;
-    let bin = program(bin, base, &entry)?;
-    let known = replay::Known::load(game)?;
-    let replay = new.map(|new| build::replay(new, &entry)).transpose()?;
+    let bins = programs(bin, filled, base, &entry)?;
+    let known = ram::Known::load(game)?;
     let cartridge = Cartridge::read(&entry)?;
     let cases: Vec<&Route> = suite.case.iter().filter(chosen).collect();
     if cases.is_empty() {
         return Err(format!("no cases in {}", folder.display()).into());
     }
     // After the build, whose memory is free again.
-    let jobs = jobs_for(jobs, if replay.is_some() { 3 } else { 1 })?;
+    let jobs = jobs_for(jobs, bins.hosts())?;
     if !quiet {
         eprintln!("{} cases, {} at a time", cases.len(), jobs.min(cases.len()));
     }
@@ -1497,28 +1624,25 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         entry: &entry,
         suite: &suite,
         names,
-        bin,
-        replay,
+        bins,
+        stacks: Stacks::of(game)?,
         cartridge,
         look,
         out: Path::new(OUT).join(game),
     };
-    let mut named = coverage
+    let named = coverage
         .is_some()
         .then(|| Named::new(&bench.names.map, &bench.names.labels));
-    if let (Some(named), Some(forms)) = (&mut named, &forms) {
-        named.also(forms);
-    }
     let mut score = Score::default();
     let mut unexpected = Vec::new();
-    let mut bytes = BTreeMap::new();
+    let mut shown = Shown::default();
     in_order(
         jobs,
         &cases,
         |route| Ok((route.name.clone(), bench.case(route, named.as_ref())?)),
         |(name, outcome)| {
             score.add(&outcome.verdict);
-            replay::add(&mut bytes, &outcome.bytes);
+            shown.add(&name, &outcome);
             if let (Some(all), Some(ran)) = (&mut coverage, &outcome.ran) {
                 all.add(ran, outcome.unmatched);
             }
@@ -1532,15 +1656,10 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     )?;
     if let (Some(all), Some(named)) = (&coverage, &named) {
         println!("{}", all.report(named, bench.names.missed.len()));
-        if let Some(forms) = &forms {
-            let (said, list) = all.forms(forms);
-            let to = Path::new(build::OUT).join("unchecked.txt");
-            std::fs::write(&to, list).map_err(|e| format!("{}: {e}", to.display()))?;
-            println!("{said}  which: {}", to.display());
-        }
     }
-    if bench.replay.is_some() && !quiet {
-        print!("{}", replay::report(&bytes, &known, &bench.names.map));
+    let filled = bench.bins.filled.is_some();
+    if !quiet {
+        print!("{}", shown.report(filled, &known, &bench.names.map));
     }
     // Again at the end: the factory shows a session a check's last lines.
     if !quiet {
@@ -1548,19 +1667,13 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
             println!("{line}");
         }
     }
-    Ok((score.line(), score.unexpected == 0))
+    let ram = if filled { "" } else { ", RAM not compared" };
+    Ok((score.line() + ram, score.unexpected == 0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_case_checks_nothing_after_either_build_went_wrong() {
-        assert_eq!(unmatched(9, None), 9);
-        assert_eq!(unmatched(9, Some(&(4, String::new()))), 4);
-        assert_eq!(unmatched(3, Some(&(4, String::new()))), 3);
-    }
 
     #[test]
     fn single_bit_differences_at_the_edges_count() {
@@ -1617,8 +1730,34 @@ mod tests {
     }
 
     #[test]
+    fn wrong_ram_fails_a_case_unless_it_is_marked_where_it_starts() {
+        let known = KnownPart {
+            differs: 700,
+            cause: "A lost store.".into(),
+        };
+        let wrong = (700, String::from("a byte"));
+        let unexpected = |v| matches!(v, Verdict::Unexpected(_));
+        assert_eq!(judge_ram(None, None), Verdict::Pass);
+        assert_eq!(judge_ram(Some(&known), Some(&wrong)), Verdict::Known);
+        assert!(unexpected(judge_ram(None, Some(&wrong))));
+        assert!(unexpected(judge_ram(Some(&known), None)));
+        assert!(unexpected(judge_ram(
+            Some(&known),
+            Some(&(701, String::new()))
+        )));
+        let why = || judge_ram(None, Some(&wrong));
+        assert!(unexpected(Verdict::Pass.with_ram(why())));
+        assert!(unexpected(Verdict::Known.with_ram(why())));
+        assert_eq!(
+            Verdict::KnownSound.with_ram(Verdict::Pass),
+            Verdict::KnownSound
+        );
+        assert_eq!(Verdict::Pass.with_ram(Verdict::Known), Verdict::Known);
+    }
+
+    #[test]
     fn the_sound_is_judged_apart_from_the_picture() {
-        let known = KnownSound {
+        let known = KnownPart {
             differs: 700,
             cause: "A cry.".into(),
         };
@@ -1659,6 +1798,61 @@ mod tests {
         report.frame = 5;
         report.compared += 1;
         assert_eq!(report.unmatched(), 4);
+    }
+
+    /// A route alone may have too few of these to fail, and all of them many.
+    #[test]
+    fn what_every_route_showed_is_added_up() {
+        let outcome = |lift, rom| Outcome {
+            text: String::new(),
+            verdict: Verdict::Pass,
+            end: End::Same,
+            still: vec![],
+            ran: None,
+            unmatched: 101,
+            frames: 100,
+            ram: ram::Seen {
+                compared: 90,
+                ..ram::Seen::default()
+            },
+            nowhere: [lift, rom],
+        };
+        let mut shown = Shown::default();
+        for (name, lift, rom) in [("a", 2, 2), ("b", 6, 2), ("c", 0, 0)] {
+            shown.add(name, &outcome(lift, rom));
+        }
+        let (known, map) = (ram::Known::default(), SourceMap::default());
+        let said = shown.report(true, &known, &map);
+        assert!(
+            said.contains("NOT compared in 30 frames of 3: a 10, b 10, c 10"),
+            "{said}"
+        );
+        let nowhere = "reads and writes where there is no memory: the lift 8, the ROM 4; not the \
+                       same number in b 6 and 2\n";
+        assert!(said.ends_with(nowhere), "{said}");
+        let without = shown.report(false, &known, &map);
+        assert_eq!(without, format!("{NO_RAM}\n{nowhere}"));
+    }
+
+    #[test]
+    fn far_more_to_no_memory_than_the_rom_is_a_fault() {
+        let lift = Nowhere {
+            times: 9,
+            first: 0xE55E_C006,
+            function: "Show".into(),
+        };
+        let mut r = Report::default();
+        assert_eq!(say_nowhere(&mut r, None, 0), None);
+        assert_eq!(r.text, "");
+        assert_eq!(say_nowhere(&mut r, Some(&lift), 3), None);
+        assert!(
+            r.text
+                .contains("the lift 9, first 0xe55ec006 in Show; the ROM 3")
+        );
+        assert_eq!(say_nowhere(&mut r, None, 5), None);
+        for rom in [0, 1, 2] {
+            assert!(say_nowhere(&mut r, Some(&lift), rom).is_some());
+        }
     }
 
     const MARK: &str = r#"
@@ -1773,7 +1967,6 @@ keys = "a"
         assert_eq!(default_jobs(64 * 1024, 24, 1), Ok(24));
         assert_eq!(default_jobs(KEPT_MB + 5 * case_mb(1) + 1, 24, 1), Ok(5));
         assert_eq!(default_jobs(KEPT_MB + case_mb(1), 24, 1), Ok(1));
-        assert_eq!(default_jobs(KEPT_MB + 2 * case_mb(3), 24, 3), Ok(2));
         // Too little for one runs none.
         for short in [32, KEPT_MB, KEPT_MB + case_mb(1) - 1] {
             let why = default_jobs(short, 24, 1).unwrap_err();

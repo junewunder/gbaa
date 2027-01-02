@@ -1,8 +1,8 @@
 # native-frame-locals: what it draws
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-frame-locals.gba`.
-The native lifter's check runs it (`just lift-check`, the
-`native-frame-locals` table of `crates/codegen/lift-check.toml`, on
+The lifter's check runs it (`just lift-check`, the
+`native-frame-locals` table of `crates/lift-check/programs.toml`, on
 `units/native-frame-locals-600.toml`); what it exercises is in
 `src/main.rs`'s header (unit `native/frame-locals`).
 
@@ -27,8 +27,7 @@ Nothing is ever cleared, so by frame 600 rows 0-2 and 80-82 hold frames
 | 101   | (101, 0)  | `0x65C6` | (101, 80)  | `0x00CB` |
 | 599   | (119, 2)  | `0x55B8` | (119, 82)  | `0x04AF` |
 
-A lift whose `fl_keep` stores `x + 8` for `x + 7` in its local (the check's
-planted control, `--plant-slot=0x08000182`) draws every top-row pixel one
+A lift whose `fl_keep` stores `x + 8` for `x + 7` in its local draws every top-row pixel one
 more (frame 0: `0x0062`). mGBA 0.10.5 draws the frames above (frame 600's
 hash `810ca660f7f77795`, `target/release/mgba-dump ROM --frames 600
 --hash`, 2026-11-06).

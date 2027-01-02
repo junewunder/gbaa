@@ -1,8 +1,8 @@
 # native-spike: what it draws
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-spike.gba`. The
-stage-A lifter's check runs it (`just lift-check`, the `native-spike` table
-of `crates/codegen/lift-check.toml`, on `units/native-spike.toml`).
+lifter's check runs it (`just lift-check`, the `native-spike` table of
+`crates/lift-check/programs.toml`, on `units/native-spike.toml`).
 
 Mode 0, BG0 and OBJ on, 1D OBJ mapping. Colours are BGR555.
 

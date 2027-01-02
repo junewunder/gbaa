@@ -6,7 +6,7 @@
 use crate::facts::{By, Func, Said, Spot, Thing, Type};
 use crate::game::Game;
 use crate::tree::{Step, T};
-use crate::value::{Bin, Fun, Op, To, V, W};
+use crate::value::{Bin, Fun, Op, To, V, W, Why};
 use codegen::types::Ty;
 use rayon::prelude::*;
 use std::cell::RefCell;
@@ -25,9 +25,9 @@ pub fn astray(g: &Game) -> Vec<String> {
             && let Some(k) = key(g, *f)
             && g.returns(k).is_some_and(|t| !t.is_void())
         {
-            if g.code[&k].ret == 0 {
+            if g.code[&k].gives.is_empty() {
                 out.insert(format!("{s}: the code returns nothing"));
-            } else if g.sigs[&k].ret == 0 && !g.facts.settled(s) {
+            } else if g.sigs[&k].gives.is_empty() && !g.facts.settled(s) {
                 // A rule took it back, which a guess gives way to.
                 let why = "nothing uses what is left in r0, which was there for another use";
                 out.insert(format!("{s}: {why}"));
@@ -206,14 +206,16 @@ fn against(g: &Game, who: &(dyn Fn(By) -> bool + Sync)) -> BTreeSet<String> {
         let me = f.key & !1;
         let live = f.live();
         let mut mute: BTreeSet<u32> = BTreeSet::new();
-        let mut more = false;
+        // What it needs it takes, whatever is said.
+        let more = g
+            .facts
+            .takes(me)
+            .is_some_and(|n| g.sigs[&f.key].params.len() > n);
         let ends = f.live_blocks().flat_map(|b| f.blocks[b].term.uses());
         let all = (0..f.ops.len()).filter(|&v| live[v] && !matches!(f.ops[v], Op::Phi(_)));
         for u in all.flat_map(|v| f.ops[v].uses()).chain(ends) {
-            match f.ops[u] {
-                Op::Undef(w) if w == crate::build::MUTE => mute.extend(f.at.get(&u)),
-                Op::Undef(w) if w == crate::build::UNPASSED => more = true,
-                _ => {}
+            if let Op::Undef(Why::Mute(k)) = f.ops[u] {
+                mute.insert(k);
             }
         }
         if more && g.facts.takes_by(me).is_some_and(who) {

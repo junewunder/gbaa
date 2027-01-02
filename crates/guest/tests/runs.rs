@@ -1,8 +1,8 @@
 //! Printed functions are Rust that runs.
 
-use console::Game;
 use guest::{
-    Arr, At, Console, Part, Ptr, bits, div, mul_hi, ptr, rem, shl, shr, uninit, with_bits,
+    Arr, At, FlagC, FlagZ, Game, Part, Ptr, R0, R4, bits, call_with, div, mul_hi, ptr, rem, shl,
+    shr, uninit, with_bits,
 };
 use printed::{Actor, D_02000100, DYING};
 
@@ -13,17 +13,43 @@ mod printed;
 /// A console with one device: a word at 0x04000000 that counts its loads.
 mod console {
     use super::printed::{f_0800013e, functions};
-    use guest::{RAM, Ram};
+    use guest::{Exit, FlagC, FlagZ, Game, R4, RAM, Ram, Regs, To};
     use std::cell::Cell;
 
-    #[derive(Debug)]
-    pub struct Exit;
-    pub struct Game {
-        ram: Vec<u32>,
-        sp: u32,
-        pub device: u32,
+    /// Lends its memory to a [`Game`], and is as long there.
+    pub struct Console {
+        pub g: Game,
+        _ram: Vec<u32>,
     }
-    guest::game!(Game);
+    impl std::ops::Deref for Console {
+        type Target = Game;
+        fn deref(&self) -> &Game {
+            &self.g
+        }
+    }
+    impl std::ops::DerefMut for Console {
+        fn deref_mut(&mut self) -> &mut Game {
+            &mut self.g
+        }
+    }
+
+    thread_local! {
+        static RAM_AT: Cell<*const Ram> = const { Cell::new(std::ptr::null()) };
+        pub static DEVICE: Cell<u32> = const { Cell::new(0) };
+    }
+
+    pub fn new() -> Console {
+        let mut ram = vec![0; RAM / 4];
+        let at: *mut Ram = ram.as_mut_ptr().cast();
+        RAM_AT.set(at);
+        DEVICE.set(0);
+        let g = Game {
+            ram: at,
+            sp: 0x0300_7f00,
+            host: std::ptr::null_mut(),
+        };
+        Console { g, _ram: ram }
+    }
 
     #[repr(align(4))]
     struct Rom([u8; 0x200]);
@@ -39,81 +65,106 @@ mod console {
         Rom(rom)
     };
 
-    impl guest::Console for Game {
-        fn rom() -> &'static [u8] {
-            &ROM.0
-        }
-        fn ram(&self) -> &Ram {
-            // SAFETY: as many bytes.
-            unsafe { &*self.ram.as_ptr().cast() }
-        }
-        fn ram_mut(&mut self) -> &mut Ram {
-            // SAFETY: as above.
-            unsafe { &mut *self.ram.as_mut_ptr().cast() }
-        }
-        fn far(&self, a: u32, n: usize) -> *const u8 {
-            ROM.0[(a - 0x0800_0000) as usize..][..n].as_ptr()
-        }
-        fn far_mut(&mut self, a: u32, _: usize) -> *mut u8 {
-            panic!("no struct to write at {a:#x}")
-        }
-        fn load(&mut self, a: u32, n: u32) -> u32 {
-            if a == 0x0400_0000 {
-                self.device += 1;
-                return self.device;
-            }
-            // As the CPU has it: off its alignment it comes turned.
-            let at = a & !(n - 1);
-            let byte = |a: u32| match a >> 24 {
-                2 => self.ram().0[a as usize % 0x4_0000],
-                _ => ROM.0[(a - 0x0800_0000) as usize],
-            };
-            let x = (0..n).fold(0, |x, i| x | (byte(at + i) as u32) << (8 * i));
-            x.rotate_right(8 * (a & (n - 1)))
-        }
-        fn store(&mut self, a: u32, _: u32, x: u32) {
-            assert_eq!(a, 0x0400_0000);
-            self.device = x;
-        }
-        fn sp(&mut self) -> &mut u32 {
-            &mut self.sp
-        }
-        type Exit = Exit;
-        fn idle(&mut self) -> Result<(), Exit> {
-            Err(Exit)
-        }
-        fn waited(&mut self) -> Result<(), Exit> {
-            Ok(())
-        }
-        fn spin(&mut self, _: u32) -> Result<(), Exit> {
-            Err(Exit)
-        }
-    }
-
-    thread_local!(static RAM_AT: Cell<usize> = const { Cell::new(0) });
     #[unsafe(no_mangle)]
-    fn gbaa_in_one(a: *const u8, b: *const u8, bytes: usize) -> bool {
-        let ram = RAM_AT.get();
-        let all = ram..ram + RAM + 1;
-        all.contains(&a.addr()) && all.contains(&b.addr()) && all.contains(&(b.addr() + bytes))
+    fn gbaa_rom() -> &'static [u8] {
+        &ROM.0
     }
-
-    pub fn new() -> Game {
-        let g = Game {
-            ram: vec![0; RAM / 4],
-            sp: 0x0300_7f00,
-            device: 0,
+    #[unsafe(no_mangle)]
+    fn gbaa_far(_: &Game, a: u32, n: usize, to: To) -> *const u8 {
+        assert!(to.lies(a, n), "{n} bytes at {a:#x}, off their alignment");
+        ROM.0[(a - 0x0800_0000) as usize..][..n].as_ptr()
+    }
+    #[unsafe(no_mangle)]
+    fn gbaa_far_mut(_: &mut Game, a: u32, _: usize, _: To) -> *mut u8 {
+        panic!("no struct to write at {a:#x}")
+    }
+    #[unsafe(no_mangle)]
+    fn gbaa_load(g: &mut Game, a: u32, n: u32) -> u32 {
+        if a == 0x0400_0000 {
+            DEVICE.set(DEVICE.get() + 1);
+            return DEVICE.get();
+        }
+        // As the CPU has it: off its alignment it comes turned.
+        let at = a & !(n - 1);
+        // SAFETY: `new`'s.
+        let ram = unsafe { &*g.ram };
+        let byte = |a: u32| match a >> 24 {
+            2 => ram.0[a as usize % 0x4_0000],
+            _ => ROM.0[(a - 0x0800_0000) as usize],
         };
-        RAM_AT.set(g.ram.as_ptr().addr());
-        g
+        let x = (0..n).fold(0, |x, i| x | (byte(at + i) as u32) << (8 * i));
+        x.rotate_right(8 * (a & (n - 1)))
     }
-
-    pub fn call(f: u32, a: &[u32], g: &mut Game) -> Result<u32, Exit> {
+    #[unsafe(no_mangle)]
+    fn gbaa_store(_: &mut Game, a: u32, _: u32, x: u32) {
+        assert_eq!(a, 0x0400_0000);
+        DEVICE.set(x);
+    }
+    #[unsafe(no_mangle)]
+    fn gbaa_idle(_: &mut Game) -> Result<(), Exit> {
+        Err(Exit)
+    }
+    #[unsafe(no_mangle)]
+    fn gbaa_waited(_: &mut Game) -> Result<(), Exit> {
+        Ok(())
+    }
+    #[unsafe(no_mangle)]
+    fn gbaa_spin(_: &mut Game, _: u32) -> Result<(), Exit> {
+        Err(Exit)
+    }
+    #[unsafe(no_mangle)]
+    fn gbaa_past(first: *mut u8, off: isize, n: usize, _: To, _: bool) -> *mut u8 {
+        let ram = RAM_AT.get().addr();
+        let (all, at) = (ram..=ram + RAM, first.wrapping_offset(off));
+        assert!(
+            [first.addr(), at.addr(), at.addr() + n]
+                .iter()
+                .all(|a| all.contains(a))
+        );
+        at
+    }
+    #[unsafe(no_mangle)]
+    fn gbaa_call(f: u32, a: &[u32], g: &mut Game) -> Result<u32, Exit> {
         match f {
             functions::f_0800013e::AT => Ok(f_0800013e(a[0], g)),
             _ => panic!("no function at {f:#x}"),
         }
     }
+    /// At 0x08000200 one in assembly: r4 plus the carry in r4, and whether
+    /// that is 0 in Z.
+    #[unsafe(no_mangle)]
+    fn gbaa_enter(f: u32, r: &mut Regs, _: &mut Game) -> Result<(), Exit> {
+        assert_eq!(f, 0x0800_0200);
+        let x = r.takes(R4) + r.takes(FlagC);
+        r.gives(&[(R4, x), (FlagZ, (x == 0) as u32)]);
+        Ok(())
+    }
+}
+
+#[test]
+fn called_by_what_they_take() {
+    let g = &mut console::new();
+    let Ok([x, zero]) = call_with(0x0800_0200, [(R4, 6), (FlagC, 1)], [R4, FlagZ], g) else {
+        panic!()
+    };
+    assert_eq!((x, zero), (7, 0));
+}
+
+#[test]
+#[should_panic(expected = "0x8000200 reads FlagC, and its caller passes none")]
+fn what_it_takes_is_passed() {
+    let _ = call_with(0x0800_0200, [(R4, 6)], [R4], &mut console::new());
+}
+
+#[test]
+#[should_panic(expected = "0x8000200 leaves nothing in R0, and its caller reads it")]
+fn what_is_read_was_given() {
+    let _ = call_with(
+        0x0800_0200,
+        [(R4, 6), (FlagC, 0)],
+        [R0],
+        &mut console::new(),
+    );
 }
 
 #[test]
@@ -155,6 +206,24 @@ fn past_a_table() {
     for wild in [0x10_0000, -0x81] {
         let all = std::panic::AssertUnwindSafe(&g);
         assert!(std::panic::catch_unwind(|| all[p][wild]).is_err());
+    }
+}
+
+/// An address that is only worked out wraps, however far off it is.
+#[test]
+fn an_address_is_only_a_number() {
+    let all = Ptr::<Arr<Actor, 4>>::at(0x0200_0000);
+    for i in [0x1_0000, -0x1_0000, 0x0CCC_CCCC, i32::MAX, i32::MIN] {
+        let at = (i as u32).wrapping_mul(20).wrapping_add(0x0200_0000);
+        assert_eq!(ptr!(all[i]).addr(), at);
+        assert_eq!(ptr!(all[i].friend).addr(), at.wrapping_add(8));
+        let j = ptr!(all[1].fc[i]).addr();
+        assert_eq!(
+            j,
+            ptr!(all[1].fc[0])
+                .addr()
+                .wrapping_add((i as u32).wrapping_mul(4))
+        );
     }
 }
 
@@ -266,7 +335,7 @@ fn what_is_printed_runs() {
     assert_eq!((g[counter.i16(0x3c)], g[0x0200_0120u32.u32(0)]), (0, 1));
     // Its stack is given back, and the local was where the machine has it:
     // under the 8 bytes of its caller's and the 4 of its own return address.
-    assert_eq!(*g.sp(), 0x0300_7f00);
+    assert_eq!(g.sp, 0x0300_7f00);
     let buf = Ptr::<[u32; 2]>::at(0x0300_7f00 - 8 - 12);
     assert_eq!(g[buf], [9, 7]);
 }

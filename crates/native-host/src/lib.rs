@@ -44,10 +44,12 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use desktop::sav_file::SavFile;
 use desktop::{Desktop, Script};
+use native_record::nowhere::Nowhere;
 use native_record::stop::{Stop, Why, functions_in, printed_in};
 use native_record::{Frame as Record, Region, Writer};
 use runtime::Platform;
@@ -350,12 +352,45 @@ pub fn main<G: Native<Host = AnyHost> + 'static>(
     main: fn(&mut G) -> Result<Infallible, Exit>,
 ) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match parse(&args).and_then(|o| run(name, o, guest, make, main)) {
+    let ran = parse(&args).and_then(|o| run(name, o, guest, make, main));
+    say_nowhere();
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{name}: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The program's loads and stores where it has no memory, so far.
+static NOWHERE: Mutex<Option<Nowhere>> = Mutex::new(None);
+
+/// The program loads from `a` or stores there, where it has no memory.
+#[cold]
+pub fn nowhere(a: u32) {
+    // A panic elsewhere leaves the count as it was.
+    let mut all = NOWHERE.lock().unwrap_or_else(|e| e.into_inner());
+    let n = all.get_or_insert_with(|| {
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        Nowhere {
+            times: 0,
+            first: a,
+            function: printed_in(&bt).unwrap_or("no known function").into(),
+        }
+    });
+    n.times += 1;
+}
+
+/// Those so far, if any.
+pub fn so_far_nowhere() -> Option<Nowhere> {
+    NOWHERE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Says on stderr that there were any: for who ends the program.
+pub fn say_nowhere() {
+    if let Some(n) = so_far_nowhere() {
+        eprintln!("{}", n.line());
     }
 }
 

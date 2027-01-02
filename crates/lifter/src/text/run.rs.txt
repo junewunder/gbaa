@@ -2,23 +2,25 @@
 //! of this.
 
 use game::game::{Exit, Game};
+use guest::{Reg, Regs, To};
 use lifter::text;
+use lifter::value::Cpu;
 
 #[unsafe(export_name = "gbaa_rom")]
 fn rom() -> &'static [u8] {
     text::rom()
 }
 #[unsafe(export_name = "gbaa_far")]
-fn far(_: &Game, a: u32, n: usize) -> *const u8 {
-    text::far(a, n)
+fn far(_: &Game, a: u32, n: usize, to: To) -> *const u8 {
+    text::far(a, n, to.lies(a, n))
 }
 #[unsafe(export_name = "gbaa_far_mut")]
-fn far_mut(_: &mut Game, a: u32, n: usize) -> *mut u8 {
-    text::far_mut(a, n)
+fn far_mut(_: &mut Game, a: u32, n: usize, to: To) -> *mut u8 {
+    text::far_mut(a, n, to.lies(a, n))
 }
-#[unsafe(export_name = "gbaa_in_one")]
-fn in_one(a: *const u8, b: *const u8, n: usize) -> bool {
-    text::in_one(a, b, n)
+#[unsafe(export_name = "gbaa_past")]
+fn past(first: *mut u8, off: isize, n: usize, _: To, _: bool) -> *mut u8 {
+    text::past(first, off, n)
 }
 #[unsafe(export_name = "gbaa_load")]
 fn load(_: &mut Game, a: u32, n: u32) -> u32 {
@@ -29,32 +31,70 @@ fn store(_: &mut Game, a: u32, n: u32, x: u32) {
     text::store(a, n, x)
 }
 #[unsafe(export_name = "gbaa_idle")]
-fn idle(_: &mut Game) -> Result<(), Exit> {
+fn idle(g: &mut Game) -> Result<(), Exit> {
+    text::stands(g.sp);
     Ok(text::idle())
 }
 #[unsafe(export_name = "gbaa_waited")]
-fn waited(_: &mut Game) -> Result<(), Exit> {
+fn waited(g: &mut Game) -> Result<(), Exit> {
+    text::stands(g.sp);
     Ok(text::waited())
 }
 #[unsafe(export_name = "gbaa_spin")]
-fn spin(_: &mut Game, at: u32) -> Result<(), Exit> {
+fn spin(g: &mut Game, at: u32) -> Result<(), Exit> {
+    text::stands(g.sp);
     Ok(text::spin(at))
 }
 #[unsafe(export_name = "gbaa_call")]
-fn call(f: u32, args: &[u32], _: &mut Game) -> Result<u32, Exit> {
-    Ok(text::hook(f, args))
+fn call(f: u32, args: &[u32], g: &mut Game) -> Result<u32, Exit> {
+    text::stands(g.sp);
+    Ok(text::first(text::hook(text::pointed(f), args)))
+}
+#[unsafe(export_name = "gbaa_enter")]
+fn enter(f: u32, r: &mut Regs, g: &mut Game) -> Result<(), Exit> {
+    use guest::Reg::*;
+    const ALL: [Reg; 17] = [
+        R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, FlagN, FlagZ, FlagC, FlagV,
+    ];
+    text::stands(g.sp);
+    let all = text::enter(text::pointed(f), |n| r.takes(ALL[n]));
+    let all: Vec<(Reg, u32)> = all.into_iter().map(|(n, x)| (ALL[n], x)).collect();
+    r.gives(&all);
+    Ok(())
 }
 #[unsafe(export_name = "gbaa_bios")]
-fn bios(n: u8, args: &[u32], _: &mut Game) -> u32 {
+fn bios(n: u8, args: &[u32], g: &mut Game) -> (u32, u32, u32, u32) {
+    text::stands(g.sp);
     text::bios(n, args)
 }
 #[unsafe(export_name = "gbaa_long_bios")]
-fn long_bios(n: u8, args: &[u32], _: &mut Game) -> Result<u32, Exit> {
+fn long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<(u32, u32, u32, u32), Exit> {
+    text::stands(g.sp);
     Ok(text::bios(n, args))
 }
+#[unsafe(export_name = "gbaa_cpsr")]
+fn cpsr(_: &mut Game) -> u32 {
+    text::cpu(Cpu::Cpsr, 0)
+}
+#[unsafe(export_name = "gbaa_set_cpsr")]
+fn set_cpsr(to: u32, g: &mut Game) {
+    g.sp = text::set_cpsr(g.sp, to);
+}
+#[unsafe(export_name = "gbaa_spsr")]
+fn spsr(_: &mut Game) -> u32 {
+    text::cpu(Cpu::Spsr, 0)
+}
+#[unsafe(export_name = "gbaa_set_spsr")]
+fn set_spsr(to: u32, _: &mut Game) {
+    text::cpu(Cpu::SetSpsr, to);
+}
 #[unsafe(export_name = "gbaa_hook")]
-fn hook(to: u32, args: &[u32]) -> u32 {
+fn hook(to: u32, args: &[u32]) -> Vec<u32> {
     text::hook(to, args)
+}
+#[unsafe(export_name = "gbaa_stands")]
+fn stands(sp: u32) {
+    text::stands(sp)
 }
 #[unsafe(export_name = "gbaa_tick")]
 fn tick() {
@@ -73,8 +113,8 @@ impl text::Host for Host {
         let host = std::ptr::null_mut();
         Game { ram: ram.cast(), sp, host }
     }
-    fn sp(g: &Game) -> u32 {
-        g.sp
+    fn sp(g: &mut Game) -> &mut u32 {
+        &mut g.sp
     }
 }
 

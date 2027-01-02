@@ -1,0 +1,15 @@
+[package]
+name = "console"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# The machine under a whole game that the lifter printed (`gbaa-read crate`):
+# crates/guest's other side.
+
+[dependencies]
+# A game's tasks, each on a stack of its own (src/tasks.rs).
+corosensei = "0.3.4"
+guest = { path = "../guest" }
+native-host = { path = "../native-host" }
+runtime = { path = "../runtime" }

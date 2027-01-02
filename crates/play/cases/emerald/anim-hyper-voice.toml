@@ -2,10 +2,6 @@
 start = "rustboro"
 before = ["wild", "sturdy", "choose"]
 
-[known]
-stop = { frame = 1901, function = "SoundMainRAM_Unk2" }
-cause = "The mixer reads a block of the compressed cry from before its start, where there is no memory: the console reads on, the lift stops."
-
 [[step]]
 keys = "a wait:20 a"
 set = { "gBattleMons[0].moves[0]" = 304, "gBattleMons[0].pp[0]" = 20, "gBattleMons[0].speed" = 300 }

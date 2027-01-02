@@ -458,3 +458,29 @@ fn a_flash_rom_gets_the_flash_chip() {
     assert_eq!(b.read8(0x0E00_0001), 0x13);
     assert_eq!(b.read16(0x0E00_0000), 0x6262);
 }
+
+/// The CPU's loads and stores through a null pointer, or where there is no
+/// memory, are counted, and no others.
+#[test]
+fn what_goes_nowhere_is_counted() {
+    use armv4t::interp::Bus as _;
+    let mut b = bus();
+    for (a, n) in [
+        (0, 2),
+        (0x3FFC, 2),
+        (0x4000, 2),
+        (0x01FF_FFFC, 2),
+        (0x1000_0000, 2),
+        (0xE55E_C006, 2),
+        (0x0200_0000, 0),
+        (0x0300_0000, 0),
+        (0x0600_0000, 0),
+        (0x0800_0200, 0),
+        (0x0E00_0000, 0),
+    ] {
+        let had = b.nowhere;
+        b.load(Width::Half, a);
+        b.store(Width::Half, a, 1);
+        assert_eq!(b.nowhere - had, n, "at {a:#x}");
+    }
+}

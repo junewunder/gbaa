@@ -476,6 +476,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "console"
+version = "0.1.0"
+dependencies = [
+ "corosensei",
+ "guest",
+ "native-host",
+ "runtime",
+]
+
+[[package]]
 name = "constant_time_eq"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1289,6 +1299,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lift-check"
+version = "0.1.0"
+dependencies = [
+ "analysis",
+ "codegen",
+ "regex",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "lifter"
 version = "0.1.0"
 dependencies = [
@@ -1994,6 +2015,7 @@ version = "0.1.0"
 dependencies = [
  "analysis",
  "codegen",
+ "guest",
  "native-record",
  "png",
  "route",

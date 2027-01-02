@@ -1,11 +1,7 @@
-# An object whose first state the lift lacks. The sweep stops for it in more
-# rooms.
+# An object whose first state only a table in the cartridge names. The sweep
+# met it in more rooms.
 start = "stage-1-1"
 before = ["by-door"]
-
-[known]
-stop = { frame = 1115, function = "0x0808fab5" }
-cause = "The lift has no function at 0x0808fab4: code discovery missed it, the first in the table of an object's states at 0x087432fc, which 0x08002e98 calls by."
 
 [[step]]
 set = { "0x0300238c:u8" = 0, "0x030023ec:u8" = 2, "0x03002468:u8" = 2, "0x020055e0:u16" = 72, "0x0200aef0:u16" = 53, "0x03002438:u8" = 3 }

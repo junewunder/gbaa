@@ -1,8 +1,8 @@
 # native-fallthrough: what it draws
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-fallthrough.gba`.
-The stage-A lifter's check runs it (`just lift-check`, the
-`native-fallthrough` table of `crates/codegen/lift-check.toml`, on
+The lifter's check runs it (`just lift-check`, the
+`native-fallthrough` table of `crates/lift-check/programs.toml`, on
 `units/native-fallthrough-600.toml`); what it exercises is in
 `src/main.rs`'s header (unit `native/lift-fallthrough`).
 

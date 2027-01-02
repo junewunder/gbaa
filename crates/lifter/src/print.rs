@@ -17,7 +17,7 @@ use crate::game::Game;
 use crate::reach::{Way, hands, may_stop, takes_time};
 use crate::shape::{walk, walk_all, walk_place};
 use crate::tree::{Callee, K, Place, Prog, Root, S, Step, T, Var, X};
-use crate::value::{Bin, Fun, Rel, Wait};
+use crate::value::{At, Bin, Cpu, Fun, Rel, Wait};
 use codegen::io_regs;
 use codegen::types::Ty;
 use std::cell::{Cell, RefCell};
@@ -250,8 +250,12 @@ pub fn spell(w: &Game, t: &Ty) -> String {
 pub fn spell_t(w: &Game, t: &T) -> String {
     match t {
         T::Bool => "bool".into(),
+        T::Words(n) => words(*n),
         t => spell(w, &t.ty()),
     }
+}
+fn words(n: u8) -> String {
+    format!("({})", vec!["u32"; n as usize].join(", "))
 }
 fn spelled(w: &Game, t: &Ty, name: &dyn Fn(&str) -> String) -> String {
     match t {
@@ -597,6 +601,7 @@ impl<'a> Printer<'a> {
     pub fn t(&self, t: &T) -> String {
         match t {
             T::Bool => "bool".into(),
+            T::Words(n) => words(*n),
             t => self.ty(&t.ty()),
         }
     }
@@ -633,6 +638,10 @@ impl<'a> Printer<'a> {
 
     /// An expression, in parentheses if it binds weaker than `min`.
     fn x(&self, x: &X, min: u8) -> String {
+        if let (K::Unset, 1..) = (&x.k, min) {
+            // In the middle of something nothing else says what it is.
+            return format!("uninit::<{}>()", self.t(&x.t));
+        }
         let (s, p) = self.prec(x);
         if p < min { format!("({s})") } else { s }
     }
@@ -683,7 +692,7 @@ impl<'a> Printer<'a> {
                 if self.bare.get() && !matches!(x.t, T::Bool | T::Ptr(_)) {
                     s += &self.t(&x.t);
                 }
-                if x.t.bits() == 32 {
+                if x.t.bits() == 32 && !self.p.numbers.contains(c) {
                     self.remark_at(*c, &format!("{c:#x}"));
                 }
                 let p = if s.starts_with('-') { 11 } else { 12 };
@@ -791,6 +800,11 @@ impl<'a> Printer<'a> {
                 ),
                 0,
             ),
+            K::Many(all) => {
+                let all: Vec<String> = all.iter().map(|x| self.val(x)).collect();
+                (format!("({})", all.join(", ")), 12)
+            }
+            K::Nth(x, n) => (format!("{}.{n}", self.x(x, 12)), 12),
             K::Call(c, args, _) => {
                 let k = if let Callee::Fn(k) = c {
                     Some(*k)
@@ -799,6 +813,10 @@ impl<'a> Printer<'a> {
                 };
                 let mut a = vec![];
                 for (i, x) in args.iter().enumerate() {
+                    if let (Callee::Cpu(_), K::Int(n)) = (c, &x.k) {
+                        a.push(format!("{n:#x}"));
+                        continue;
+                    }
                     let named = k.and_then(|k| {
                         let old = self.w.map.typed.values_of_arg(k, i).map(Kind::Family);
                         let kind = old.or_else(|| self.an_enum(&Spot::Param(k & !1, i)));
@@ -809,8 +827,17 @@ impl<'a> Printer<'a> {
                 let mut s = match c {
                     Callee::Fn(k) => {
                         // What the callee takes and nothing set.
-                        let takes = self.w.sigs.get(k).map_or(0, |s| s.params.len());
-                        a.resize(takes.max(a.len()), "uninit()".into());
+                        let takes = self.w.sigs.get(k).map_or(&[][..], |s| &s.params);
+                        a.resize(takes.len().max(a.len()), "uninit()".into());
+                        for (i, p) in takes.iter().enumerate() {
+                            // C's own four may lack; any other is read by
+                            // who counts on it.
+                            let c = matches!(p.at, At::Reg(0..4));
+                            let none = args.get(i).is_none_or(|x| x.k == K::Unset);
+                            if let (true, false, Some(r)) = (none, c, crate::whole::reg(p.at)) {
+                                a[i] = format!("unpassed({:#010x}, {r})", k & !1);
+                            }
+                        }
                         if hands(self.w, c) {
                             a.push("g".into());
                         }
@@ -818,13 +845,26 @@ impl<'a> Printer<'a> {
                     }
                     Callee::Ptr(p) => format!("call({}, &[{}], g)", self.x(p, 0), a.join(", ")),
                     Callee::Bios(n) => {
-                        let f = if takes_time(*n) { "long_bios" } else { "bios" };
+                        let f = match (takes_time(*n), matches!(x.t, T::Words(_))) {
+                            (false, false) => "bios",
+                            (true, false) => "long_bios",
+                            (false, true) => "bios_left",
+                            (true, true) => "long_bios_left",
+                        };
                         format!("{f}({n:#x}, &[{}], g)", a.join(", "))
                     }
                     Callee::Wait(w, at) => match w {
                         Wait::Idle => "g.idle()".into(),
                         Wait::Left => "g.waited()".into(),
                         Wait::Spin => format!("g.spin({at:#x})"),
+                    },
+                    Callee::Cpu(c) => match c {
+                        Cpu::Cpsr => "cpsr(g)".into(),
+                        Cpu::SetCpsr => format!("set_cpsr({}, g)", a[0]),
+                        Cpu::Spsr => "spsr(g)".into(),
+                        Cpu::SetSpsr => format!("set_spsr({}, g)", a[0]),
+                        Cpu::Sp => "g.sp".into(),
+                        Cpu::SetSp => format!("g.sp = {}", a[0]),
                     },
                 };
                 if may_stop(self.w, c) {
@@ -1062,6 +1102,7 @@ impl<'a> Printer<'a> {
                     s
                 }
             }
+            (K::Unset, _) => self.x(x, 1),
             _ => self.x(x, 0),
         }
     }
@@ -1922,6 +1963,9 @@ pub fn rust(w: &Game, f: &Fun, p: &Prog) -> Text {
     }
     for l in w.facts.about(&Thing::Func(me)).unwrap_or("").lines() {
         let _ = writeln!(top, "/// {l}");
+    }
+    if let Some(l) = w.sigs.get(&p.key).and_then(crate::odd::line) {
+        let _ = writeln!(top, "{l}");
     }
     Text {
         text: top + &s,

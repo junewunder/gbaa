@@ -20,19 +20,27 @@
 //! - the decoded blocks, which both sides run, and the interpreter;
 //! - that the runs reach what matters: a path no input takes isn't checked
 //!   ([`Verdict::unreached`] has the code none was in, [`Verdict::untaken`]
-//!   the ways out of a branch none took). What an ARM instruction does only
-//!   on a condition is no branch: of that nothing is said;
+//!   the ways out of a branch none took, and the loads and stores on a
+//!   condition that none did). Of what else an ARM instruction does only on
+//!   a condition nothing is said;
 //! - which argument registers a call through a pointer passes. What is on
 //!   the stack for it is seen, but a register may hold a leftover;
+//! - that no interrupt comes while the function runs, also where a handler
+//!   lets others in again. Of those only the status is seen that they leave
+//!   in the handler's mode;
+//! - that an address a function is given is on its alignment, as C has it: one
+//!   that is off it is put right for a run, or the run is left out. Only what
+//!   the function loads by an address that is seen to be odd sometimes is
+//!   compared there, too;
 //! - what the summaries say of functions that weren't converted;
 //! - a made-up callee does only what its parameters' types let it, and keeps
 //!   r4-r11; one in four runs calls the real ones.
 
-use crate::arm::OUT;
-use crate::inputs::{Gave, Input, Maker, Rng, slot};
+use crate::arm::{DONE, Handed, OUT, PASSED, Status};
+use crate::inputs::{Gave, Input, Junk, Maker, Rng, Use, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
-use crate::value::{Fun, Op, Term, To, V, W, Wait};
+use crate::value::{At, Cpu, Fun, Op, Term, To, V, W, Wait};
 use crate::view::{Called, Typed, View, World};
 use crate::word::pointer;
 use codegen::types::Ty;
@@ -49,6 +57,8 @@ pub struct Event {
     pub mem: BTreeMap<u32, u8>,
     /// What it did with devices since.
     pub regs: Vec<Reg>,
+    /// The CPU's mode and stacks, for who has to do with them.
+    pub status: Option<Status>,
     /// What only the ARM code's run says.
     pub arm: Seen,
 }
@@ -95,6 +105,7 @@ pub struct End {
     pub mem: BTreeMap<u32, u8>,
     /// What it did with devices since its last call.
     pub regs: Vec<Reg>,
+    pub status: Option<Status>,
 }
 
 /// A run: its calls, and its end if it got there.
@@ -109,6 +120,9 @@ pub enum Bad {
     /// The print refers to what is at this address, which isn't a multiple
     /// of its alignment.
     Misaligned(u32),
+    /// The print goes from a local of its own to this address, which isn't in
+    /// that. On the stack the next one is there, in the print nothing.
+    Past(u32),
     Other(&'static str),
 }
 
@@ -123,6 +137,8 @@ pub const STEPS: usize = 60_000;
 /// again that try which facts it can do without. Some seconds: a wrong fact
 /// about one function can make the runs of many others long.
 const WORK: u64 = 40_000_000;
+/// Why a run is left out that goes where nothing of the function's is.
+pub const OUTSIDE: &str = "runs past an object of its frame";
 /// A run ends here if the function's whole check has cost too much.
 pub const SPENT: Bad = Bad::Other("too much work");
 /// How many steps all the real callees of a run take at most.
@@ -146,8 +162,8 @@ pub struct Checker<'a> {
     pub passes: BTreeMap<u32, usize>,
     /// How many they pass where the callee's summary has it read more.
     pub short: BTreeMap<u32, BTreeSet<usize>>,
-    /// The words it gives back, by its code or by us, whichever is more.
-    pub ret: u8,
+    /// What it gives back, by us, or by its code if we say it is nothing.
+    pub gives: Vec<At>,
     trust: BTreeSet<Trust>,
     /// How often [`crate::lent`] has looked at each way through it.
     pub looked: std::cell::RefCell<BTreeMap<Ways, usize>>,
@@ -155,9 +171,9 @@ pub struct Checker<'a> {
     /// that stack goes.
     frame: std::cell::Cell<(u32, u32)>,
     /// What the view says of each place of its tree.
-    pub places: HashMap<usize, (u32, bool)>,
-    /// The value that is each call's r1, if anything uses it.
-    pub seconds: HashMap<V, V>,
+    pub places: HashMap<usize, &'a crate::view::Placed>,
+    /// The values that are parts of what a call gives, by the call, and which.
+    pub parts: HashMap<V, Vec<(usize, V)>>,
 }
 
 /// What a function called by name looks at and gives.
@@ -167,9 +183,10 @@ pub struct Callee {
     pub bits: Vec<u32>,
     /// Those taken to be a narrow type with a sign.
     signed: Vec<bool>,
-    /// How many words it gives, and the bits of the first.
-    pub ret: u8,
-    gives: u32,
+    /// Where those are, and what it gives.
+    pub to: Handed,
+    /// The bits of the first of that.
+    first: u32,
 }
 
 /// Something written in the facts that changes what the lift does, where
@@ -226,6 +243,8 @@ pub struct Trace {
     /// Where time passed unseen, each after so many events and accesses to
     /// devices since the last.
     pub waits: Vec<(usize, usize, u32)>,
+    /// The CPU's mode and stacks now.
+    pub status: Option<Status>,
     /// Memory's writes up to the last call.
     pub from: usize,
     /// What the calls gave, where this run made it up.
@@ -252,11 +271,18 @@ pub struct Trace {
     /// was given was off.
     pub off: Vec<u32>,
     pub own: bool,
+    /// What the ARM code left in r0 where it came back, unless nothing set it
+    /// or it is where to return to.
+    pub left: Option<u32>,
+    /// That it went another way, or made other calls or accesses, with other
+    /// words where nothing set any.
+    pub parted: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Loose {
-    pub ret: bool,
+    /// Which of the results.
+    pub ret: BTreeSet<usize>,
     pub mem: BTreeSet<u32>,
 }
 
@@ -273,7 +299,7 @@ impl Callee {
         let face = v.faces.get(&k)?;
         let (sig, code) = (face.sig.as_ref()?, face.code.as_ref()?);
         let a = k & !1;
-        let ours = sig.bits.clone();
+        let (mut at, mut bits) = (sig.at.clone(), sig.bits.clone());
         let tried = || {
             v.tried
                 .get(&k)
@@ -281,13 +307,17 @@ impl Callee {
                 .is_some_and(|(v, m)| shown(w, v, m))
         };
         let converted = face.converted || tried();
-        let mut bits = if converted || trust.contains(&Trust::Takes(a)) {
-            ours
-        } else {
-            let mut b = code.bits.clone();
-            b.resize(b.len().max(ours.len()), 0);
-            b
-        };
+        if !converted && !trust.contains(&Trust::Takes(a)) {
+            for (&to, &b) in code.at.iter().zip(&code.bits) {
+                match at.iter().position(|x| *x == to) {
+                    Some(n) => bits[n] = b,
+                    None => {
+                        at.push(to);
+                        bits.push(b);
+                    }
+                }
+            }
+        }
         let mut signed = vec![false; bits.len()];
         for (n, b) in bits.iter_mut().enumerate() {
             if let Some(t) = v.param(k, n)
@@ -298,11 +328,17 @@ impl Callee {
             }
         }
         let void = trust.contains(&Trust::Returns(a)) && v.returns(k).is_some_and(Typed::is_void);
+        // What its code leaves is there to read, though we say it gives less.
+        let gives = match (sig.gives.len() >= code.gives.len(), void) {
+            (_, true) => vec![],
+            (true, _) => sig.gives.clone(),
+            _ => code.gives.clone(),
+        };
         Some(Callee {
             bits,
             signed,
-            ret: if void { 0 } else { sig.ret.max(code.ret) },
-            gives: match face.gives {
+            to: Handed { takes: at, gives },
+            first: match face.gives {
                 Some(b) if converted => b,
                 _ => !0,
             },
@@ -365,8 +401,8 @@ impl<'a> Checker<'a> {
         let at = |o: i32| SP.wrapping_add_signed(o);
         let f = &v.fun;
         let own = v.own();
-        let code = own.and_then(|o| o.code.as_ref()).map_or(0, |s| s.ret);
-        let void = f.sig.ret == 0
+        let code = own.and_then(|o| o.code.as_ref());
+        let void = f.sig.gives.is_empty()
             && (own.is_some_and(|o| o.unread)
                 || trust.contains(&Trust::Returns(f.key & !1))
                 || trust.contains(&Trust::Nothing(f.key & !1)));
@@ -378,15 +414,23 @@ impl<'a> Checker<'a> {
                 return None;
             };
             let not = |n: &usize| a.get(*n).is_none_or(|x| v.unset[*x]);
-            let not: BTreeSet<usize> = (0..callees.get(k)?.bits.len().min(4)).filter(not).collect();
+            let all = callees.get(k)?.to.takes.iter().enumerate();
+            let regs = all.filter(|t| !matches!(t.1, At::Stack(_))).map(|t| t.0);
+            let not: BTreeSet<usize> = regs.filter(not).collect();
             (!not.is_empty()).then_some((*f.at.get(&e)?, not))
         });
+        let mut nth: HashMap<V, Vec<(usize, V)>> = HashMap::new();
+        for (v, o) in f.ops.iter().enumerate() {
+            if let Op::Nth(c, n) = o {
+                nth.entry(*c).or_default().push((*n, v));
+            }
+        }
         let mut places = HashMap::new();
         if let Some(t) = &v.tree {
             let mut of = t.places.iter();
             crate::prog::places(&t.body, &mut |p| {
                 let of = of.next().expect("as many as there are");
-                places.insert(crate::run::address(p), *of);
+                places.insert(crate::run::address(p), of);
             });
         }
         Checker {
@@ -394,12 +438,7 @@ impl<'a> Checker<'a> {
             v,
             f,
             places,
-            seconds: (f.ops.iter().enumerate())
-                .filter_map(|(v, o)| match o {
-                    Op::Hi(c) => Some((*c, v)),
-                    _ => None,
-                })
-                .collect(),
+            parts: nth,
             make: Maker::new(w, v),
             objs: (f.objs.iter())
                 .map(|o| at(o.off)..at(o.off) + o.size)
@@ -410,10 +449,9 @@ impl<'a> Checker<'a> {
             callees,
             passes: by_pointer(f).collect(),
             looked: Default::default(),
-            ret: if void || f.sig.ret > 0 {
-                f.sig.ret
-            } else {
-                code
+            gives: match code {
+                Some(c) if !void && f.sig.gives.is_empty() => c.gives.clone(),
+                _ => f.sig.gives.clone(),
             },
             trust: trust.clone(),
             frame: std::cell::Cell::new((SP, SP - STACK.0)),
@@ -450,13 +488,22 @@ impl<'a> Checker<'a> {
             let t = t.filter(|_| self.trusts(trust));
             t.is_none_or(|t| self.make.of_type(&mut Rng(0), t, x) == x)
         };
+        let m = &self.make;
+        let role = match l {
+            Leaf::Param(n) => m.roles.params.get(&n).copied(),
+            Leaf::Gave(_, to) => m.roles.result(to),
+            Leaf::Mem(a, ..) => m.seen.roles.get(&a).map(|r| r.1),
+        };
+        if role.is_some_and(|r| r.of == Use::Status && !r.fits(x)) {
+            return false;
+        }
         match l {
             Leaf::Param(n) => {
                 let k = self.f.key;
                 fits(self.v.param(k, n), Trust::Param(k & !1, n))
             }
             Leaf::Gave(_, to) => {
-                self.callee(to).is_none_or(|c| x & !c.gives == 0)
+                self.callee(to).is_none_or(|c| x & !c.first == 0)
                     && fits(self.v.returns(to), Trust::Returns(to & !1))
             }
             Leaf::Mem(..) => true,
@@ -483,6 +530,19 @@ impl<'a> Checker<'a> {
         .collect()
     }
 
+    /// `i` with no more in a flag than there can be.
+    pub fn fitted(&self, mut i: Input) -> Input {
+        for (x, p) in i.params.iter_mut().zip(&self.f.sig.params) {
+            *x &= p.at.mask();
+        }
+        for g in &mut i.gave {
+            for (x, at) in g.gives.iter_mut().zip(self.handed(g.to).gives) {
+                *x &= at.mask();
+            }
+        }
+        i
+    }
+
     pub fn in_obj(&self, a: u32) -> bool {
         self.objs.iter().any(|o| o.contains(&self.home(a)))
     }
@@ -490,6 +550,13 @@ impl<'a> Checker<'a> {
     /// The start state in `mem`, and no calls yet.
     pub fn enter(&self, mem: &mut Mem, i: &Input) -> Trace {
         mem.salt = i.seed as u32;
+        mem.code = 0..0;
+        if let Some((at, code)) = &self.arm.copied {
+            for (n, &x) in (*at..).zip(*code) {
+                mem.store(W::B, n, x as u32);
+            }
+            mem.code = *at..*at + code.len() as u32;
+        }
         let mut r = Rng(i.junk);
         for k in 1..=self.arm.deep.div_ceil(4) {
             let x = mem.given(i.unset_stack(&mut r));
@@ -498,13 +565,15 @@ impl<'a> Checker<'a> {
         for &(a, w, v) in &i.pokes {
             mem.store(w, a, v);
         }
-        let above = |n: usize| self.sp() + 4 * (n as u32 - 4);
-        let params = self.params(i);
-        for (n, &p) in params.iter().enumerate().skip(4) {
-            mem.store(W::W, above(n), p);
+        let above = |n: u32| self.sp() + 4 * n;
+        let takes = self.f.sig.params.iter().map(|p| p.at);
+        for (at, p) in takes.zip(self.params(i)) {
+            if let At::Stack(n) = at {
+                mem.store(W::W, above(n), p);
+            }
         }
         if i.unsaid != 0 {
-            for n in params.len().max(4)..16 {
+            for n in (0..12).filter(|&n| self.f.sig.takes(At::Stack(n)).is_none()) {
                 mem.store(W::W, above(n), r.word());
             }
         }
@@ -514,6 +583,7 @@ impl<'a> Checker<'a> {
         Trace {
             events: vec![],
             waits: vec![],
+            status: self.arm.status(i.seed),
             from: mem.undo.len(),
             gave: vec![],
             loose: Loose::default(),
@@ -526,6 +596,8 @@ impl<'a> Checker<'a> {
             went: BTreeMap::new(),
             off: vec![],
             own: false,
+            left: None,
+            parted: false,
         }
     }
 
@@ -559,6 +631,7 @@ impl<'a> Checker<'a> {
             ret,
             mem,
             regs,
+            status: t.status.clone(),
         }
     }
 
@@ -598,12 +671,12 @@ impl<'a> Checker<'a> {
         i: &Input,
         to: u32,
         args: Vec<u32>,
-    ) -> Result<(u32, u32), Bad> {
+    ) -> Result<Vec<u32>, Bad> {
         let n = t.events.len();
         if let Some(d) = self.w.division(to) {
             let by = |k: usize| args.get(k).copied().unwrap_or(0);
             return match crate::word::eval_bin(d, by(0), by(1)) {
-                Some(x) => Ok((x, 0)),
+                Some(x) => Ok(vec![x]),
                 None => Err(Bad::Other("divides by zero")),
             };
         }
@@ -614,7 +687,20 @@ impl<'a> Checker<'a> {
             .any(|w| w.id(0) == to >> 28 << 28)
         {
             t.waits.push((n, mem.touches.len(), to));
-            return Ok((0, 0));
+            return Ok(vec![]);
+        }
+        let cpu = Cpu::ALL.into_iter().find(|c| c.id() == to);
+        let ask = |t: &mut Trace, what| {
+            let x = args.first().copied().unwrap_or(0);
+            let s = t
+                .status
+                .as_mut()
+                .ok_or(Bad::Other("no mode was looked for"))?;
+            Ok(vec![s.ask(what, x)])
+        };
+        // Of these only what has come of them is compared, at the next call.
+        if let Some(what) = cpu.filter(|c| *c != Cpu::SetCpsr) {
+            return ask(t, what);
         }
         if n >= i.calls {
             return Err(Bad::Stopped);
@@ -627,10 +713,18 @@ impl<'a> Checker<'a> {
             to,
             args: args.clone(),
             regs: self.regs(mem, t.from),
+            status: t.status.clone(),
             mem: mem.written(t.from, |a| !self.stack(a) || self.in_obj(a)),
             arm: Seen::default(),
         });
         t.from = mem.undo.len();
+        if let Some(what) = cpu {
+            t.gave.push(Gave {
+                to,
+                ..Gave::default()
+            });
+            return ask(t, what);
+        }
         mem.aside(|mem| self.given(t, mem, i, to, &args))
     }
 
@@ -642,7 +736,7 @@ impl<'a> Checker<'a> {
         i: &Input,
         to: u32,
         args: &[u32],
-    ) -> Result<(u32, u32), Bad> {
+    ) -> Result<Vec<u32>, Bad> {
         let n = t.events.len() - 1;
         if n >= i.until {
             let gave = Gave {
@@ -650,43 +744,65 @@ impl<'a> Checker<'a> {
                 ..Gave::default()
             };
             t.gave.push(gave);
-            return Ok((0, 0));
+            return Ok(vec![0; self.handed(to).gives.len()]);
         }
         if i.lends
             && to >> 24 != BIOS >> 24
-            && let Some((r0, r1)) = self.lend(t, mem, i, to, args)
+            && let Some(r) = self.lend(t, mem, i, to, args)
         {
             t.gave.push(Gave::default());
-            return Ok((r0, r1));
+            return Ok(r);
         }
         if i.real && self.w.has_code(to) {
             t.gave.push(Gave::default());
             let args = self
                 .callee(to)
                 .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(args));
-            let r = crate::arm::callee(mem, to, &args, self.w.result(to), &mut t.steps);
+            mem.over = false;
+            let r = crate::arm::callee(mem, to, &args, &self.handed(to), &mut t.steps);
+            if std::mem::take(&mut mem.over) {
+                return Err(Bad::Other("a real callee writes over the code"));
+            }
             if std::mem::take(&mut mem.touched) {
                 return Err(Bad::Other("a real callee goes past a local"));
             }
-            let (r0, r1) = r?;
+            let mut r = r?;
             let ty = self.v.returns(to);
             let ty = ty.filter(|_| self.trusts(Trust::Returns(to & !1)));
-            let r0 = ty.map_or(r0, |t| self.make.of_type(&mut Rng(0), t, r0));
-            return Ok((r0, r1));
+            if let (Some(t), Some(x)) = (ty, r.first_mut()) {
+                *x = self.make.of_type(&mut Rng(0), t, *x);
+            }
+            return Ok(r);
         }
         if let Some(g) = i.gave.get(n).filter(|g| g.to == to) {
             for &(a, v) in &g.puts {
                 mem.put(a, v);
             }
-            let r = (g.r0, g.r1);
             t.gave.push(g.clone());
-            return Ok(r);
+            return Ok(g.gives.clone());
         }
-        let (r0, r1) = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, args)?;
+        let gives = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, args)?;
         let puts: BTreeSet<u32> = mem.undo[t.from..].iter().map(|u| u.0).collect();
         let puts = puts.into_iter().map(|a| (a, mem.get(a))).collect();
-        t.gave.push(Gave { to, r0, r1, puts });
-        Ok((r0, r1))
+        let had = gives.clone();
+        t.gave.push(Gave { to, gives, puts });
+        Ok(had)
+    }
+
+    /// Where the function at `to` finds and leaves things: through a pointer
+    /// one result is what the levels take.
+    pub fn handed(&self, to: u32) -> Handed {
+        match self.callee(to) {
+            Some(c) => c.to.clone(),
+            None if to >> 24 == BIOS >> 24 => Handed {
+                takes: vec![],
+                gives: (0..4).map(At::Reg).collect(),
+            },
+            None => Handed {
+                takes: vec![],
+                gives: vec![At::Reg(self.w.result(to) as u8)],
+            },
+        }
     }
 
     /// What the call gives, and does to memory.
@@ -697,11 +813,14 @@ impl<'a> Checker<'a> {
         seed: u64,
         to: u32,
         args: &[u32],
-    ) -> Result<(u32, u32), Bad> {
+    ) -> Result<Vec<u32>, Bad> {
         let mut r = Rng(seed);
-        if to >> 24 == BIOS >> 24 {
-            let known = bios(mem, to as u8, args)?;
-            return Ok(known.unwrap_or_else(|| (r.word(), r.word())));
+        // What happens while it waits may change what the function reads.
+        if to >> 24 == BIOS >> 24 && !matches!(to as u8, 2..=5) {
+            return Ok(match bios(mem, to as u8, args)? {
+                Some(all) => all.to_vec(),
+                None => left(to as u8, args, &mut r),
+            });
         }
         self.fill(mem, seed, to, args);
         // It may change what the function reads again: one call in three
@@ -728,6 +847,9 @@ impl<'a> Checker<'a> {
                 None => mem.store(w, a, v),
             }
         }
+        if to >> 24 == BIOS >> 24 {
+            return Ok(left(to as u8, args, &mut r));
+        }
         let mut v = self.make.any(&mut r);
         let ty = self.v.returns(to).filter(|_| self.callee(to).is_some());
         if let Some(p) = self.make.maybe_pointer(&mut r, ty) {
@@ -740,8 +862,17 @@ impl<'a> Checker<'a> {
         {
             v = self.make.play(&mut r, role, v);
         }
-        v &= self.callee(to).map_or(!0, |c| c.gives);
-        Ok((v, r.word()))
+        v &= self.callee(to).map_or(!0, |c| c.first);
+        let gives = self.handed(to).gives;
+        let mut all: Vec<u32> = gives.iter().map(|_| r.word()).collect();
+        match all.first_mut() {
+            Some(x) => *x = v,
+            None => all.push(v),
+        }
+        for (x, at) in all.iter_mut().zip(gives) {
+            *x &= at.mask();
+        }
+        Ok(all)
     }
 
     /// What callee `to` writes through the pointers it is given.
@@ -793,14 +924,15 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// The BIOS calls that compute or copy; the rest (`None`) give something
-/// made up.
-pub fn bios(mem: &mut Mem, n: u8, a: &[u32]) -> Result<Option<(u32, u32)>, Bad> {
-    let a = &[a, &[0; 4]].concat();
+/// The BIOS calls that compute or copy, and what they leave in r0-r3 where
+/// those had `a`; the rest (`None`) leave something made up ([`left`]).
+pub fn bios(mem: &mut Mem, n: u8, a: &[u32]) -> Result<Option<[u32; 4]>, Bad> {
+    let mut r = four(a);
     match n {
-        8 => Ok(Some(((a[0] as f64).sqrt() as u32, 0))),
+        8 => r[0] = (r[0] as f64).sqrt() as u32,
+        0x0b | 0x0c if r[0] < 0x0200_0000 => {}
         0x0b | 0x0c => {
-            let (mut s, mut d, c) = (a[0], a[1], a[2]);
+            let (mut s, mut d, c) = (r[0], r[1], r[2]);
             let word = n == 0x0c || c >> 26 & 1 != 0;
             let w = if word { W::W } else { W::H };
             let mut k = c & 0x1f_ffff;
@@ -811,18 +943,74 @@ pub fn bios(mem: &mut Mem, n: u8, a: &[u32]) -> Result<Option<(u32, u32)>, Bad> 
                 return Err(Bad::Steps);
             }
             let fill = c >> 24 & 1 != 0;
-            for _ in 0..k {
+            let mut last = if n == 0x0c { c << 12 } else { 0x170 };
+            for i in 0..k {
                 let v = mem.load(w, s);
+                if n == 0x0c && i % 8 == 0 {
+                    last = v;
+                }
                 mem.store(w, d, v);
                 d = d.wrapping_add(w.bytes());
                 if !fill {
                     s = s.wrapping_add(w.bytes());
                 }
             }
-            Ok(Some((0, 0)))
+            r[3] = last;
+            if word {
+                // Only the one that fills by single words goes past that.
+                (r[0], r[1]) = (s.wrapping_add(if fill && n == 0x0b { 4 } else { 0 }), d);
+            }
         }
-        _ => Ok(None),
+        _ => return Ok(None),
     }
+    Ok(Some(r))
+}
+
+fn four(a: &[u32]) -> [u32; 4] {
+    std::array::from_fn(|k| a.get(k).copied().unwrap_or(0))
+}
+
+/// What BIOS call `n` leaves in r0-r3 where those had `a`: for what depends on
+/// memory or takes work to tell, something made up that it could be.
+fn left(n: u8, a: &[u32], r: &mut Rng) -> Vec<u32> {
+    let mut all = four(a);
+    let [x, y, k, step] = all;
+    let (one, two) = (r.word(), r.word());
+    let count = (k as i32).max(0) as u32;
+    let past = |a: u32, by: u32| a.wrapping_add(by);
+    match n {
+        // Those of the interrupts it waits for that came.
+        4 => {
+            all[0] = match one & y & 0xffff {
+                0 => y & 0xffff,
+                some => some,
+            }
+        }
+        5 => (all[0], all[1]) = (1, 1),
+        9 => (all[0], all[1], all[3]) = (one, two, r.word()),
+        0x0a => (all[0], all[1], all[3]) = (one, two, 0x170),
+        0x0d => (all[0], all[1], all[3]) = (0xbaae_187f, 1, 0x4000),
+        0x0e | 0x0f => {
+            let (from, to) = match n {
+                0x0e => (20, 16),
+                _ => (8, step.wrapping_mul(4)),
+            };
+            all[0] = past(x, count.wrapping_mul(from));
+            all[1] = past(y, count.wrapping_mul(to));
+            all[2] = ((k as i32).min(0) as u32).wrapping_sub(1);
+        }
+        0x10..=0x18 => {
+            all[0] = past(x, 4 + one % 0x400);
+            all[1] = past(y, two % 0x1000);
+            if matches!(n, 0x11 | 0x12) {
+                all[3] = 0;
+            }
+        }
+        0x2a => (all[0], all[1], all[3]) = (past(x, 4 * 36), 0, 0x1b0),
+        0x1f | 0x25 => all[0] = one,
+        _ => {}
+    }
+    all.to_vec()
 }
 
 /// The last words of RAM the run loaded, nothing of the stack's. Only the
@@ -913,7 +1101,7 @@ impl Values<'_> {
                 armv4t::sem::prim::add_with_carry(g(*a)?, g(*b)?, g(*c)? != 0).2 as u32
             }
             Op::Entry(_) | Op::ShCarry { .. } => return Err(Bad::Other("not a value")),
-            Op::Load(..) | Op::Store(..) | Op::Call(..) | Op::Phi(_) | Op::Hi(_) => {
+            Op::Load(..) | Op::Store(..) | Op::Call(..) | Op::Phi(_) | Op::Nth(..) => {
                 return Err(Bad::Other("read before it is made"));
             }
         };
@@ -964,15 +1152,16 @@ impl Values<'_> {
                             .collect::<Result<Vec<_>, _>>()?;
                         let to = match to {
                             To::Fn(k) => *k,
-                            To::Ptr(p) => self.get(*p)?,
+                            To::Ptr(p) => crate::value::pointed(self.get(*p)?),
                             To::Swi(n) => BIOS | *n as u32,
                             To::Wait(w, at) => w.id(*at),
+                            To::Cpu(c) => c.id(),
                         };
-                        let (x, y) = self.c.answer(t, mem, self.i, to, args)?;
-                        if let Some(&h) = self.c.seconds.get(&e) {
-                            self.env.stays(h, y);
+                        let all = self.c.answer(t, mem, self.i, to, args)?;
+                        for &(n, v) in self.c.parts.get(&e).into_iter().flatten() {
+                            self.env.stays(v, all.get(n).copied().unwrap_or(JUNK));
                         }
-                        x
+                        all.first().copied().unwrap_or(JUNK)
                     }
                     _ => continue,
                 };
@@ -1029,12 +1218,30 @@ pub struct Verdict {
     /// Those by name where it could, in some run.
     #[serde(skip)]
     pub filled: BTreeSet<u32>,
+    /// How many of its calls go through a pointer to where nobody knows: that
+    /// who is called there takes and keeps what C has it is only taken so.
+    #[serde(default)]
+    pub blind: usize,
+    /// In how many runs that agree an index goes out of the memory it goes
+    /// into: the print asks the console for it, which stops where it has no
+    /// one answer.
+    #[serde(default)]
+    pub astray: usize,
     /// Whether looking for that ended because it cost too much.
     #[serde(skip)]
     pub cut: bool,
     /// How many bytes of its stack that nothing had set it carried out in a
     /// run, at most, where that was all it did with any ([`crate::carried`]).
     pub carries: usize,
+    /// What it does with what nothing set, place by place: the ROM has what was
+    /// left there.
+    pub junk: Vec<String>,
+    /// In how many runs the code goes by what nothing set, and nothing of ours
+    /// says that it does.
+    pub unnamed: usize,
+    /// In how many it leaves something in r0, where it may be called through a
+    /// pointer and is said to give nothing.
+    pub leaves: usize,
     /// The stretches of code its branches make of the function, start and
     /// end, and those no run that was compared was in: of them it says
     /// nothing.
@@ -1074,20 +1281,70 @@ impl Checker<'_> {
             let bits = self.callee(x.to).map(|c| &c.bits);
             // Through a pointer, those it passes: ours are no more.
             let n = self.passes.get(&x.arm.at).copied();
-            let n = n.or((x.arm.at == 0).then_some(x.args.len()));
             let used = |k: &usize| match bits {
                 Some(b) => b.get(*k).is_some_and(|b| *b != 0),
                 None => x.to >> 24 != BIOS >> 24 && n.is_some_and(|n| *k < n),
             };
-            x.arm.junk_args.iter().any(used)
+            let idle = |k: &&usize| !self.v.idle.contains(&(x.arm.at, **k));
+            x.arm.junk_args.iter().filter(idle).any(used)
         };
         let regs = |all: &[Reg]| all.iter().any(|x| x.junk || out(&x.junk_mem));
         let all = &r.0.events;
         all.iter()
             .any(|x| used(x) || out(&x.arm.junk_mem) || regs(&x.regs))
             || out(&r.0.loose.mem)
-            || r.0.loose.ret && self.f.sig.ret > 0
+            || !r.0.loose.ret.is_empty() && !self.f.sig.gives.is_empty()
             || r.1.as_ref().is_some_and(|e| regs(&e.regs))
+    }
+
+    /// Whether the code goes by a register that nothing set on `i`, or hands
+    /// one on: that the stack is no matter of, which [`crate::lent`] looks at.
+    fn by_registers(&self, mem: &mut Mem, i: &Input) -> bool {
+        let mut run = |junk_is| {
+            let r = self.arm(
+                mem,
+                &Input {
+                    junk_is,
+                    ..i.clone()
+                },
+                None,
+            );
+            mem.reset();
+            r
+        };
+        let (Ok(mut a), b) = (run(i.junk_is), run(Junk::Registers)) else {
+            return false;
+        };
+        let Ok(b) = b else { return true };
+        // Whom a pointer may not be to, as far as the verdict says, was only
+        // called here. What the call doesn't pass it is no matter.
+        let other = |x: &Event| {
+            let has = self.v.tables.get(&x.arm.at);
+            self.v.fun.cut.contains_key(&x.arm.at) || has.is_some_and(|t| !t.contains(&x.to))
+        };
+        // What it does goes by that, and so does all that comes after.
+        let mut all = a.0.events.iter().zip(&b.0.events);
+        let to = all.position(|(x, y)| other(x) && x.args != y.args);
+        let bad = self.nothings(&mut a, &b, false).is_err();
+        if let Some(n) = to.filter(|n| *n < a.0.events.len()) {
+            a.0.events.truncate(n + 1);
+            a.1 = None;
+            a.0.loose = Default::default();
+        } else if bad || a.0.parted {
+            return true;
+        }
+        // One that goes on with another stack puts what it came with there.
+        let stacks = |o: &Op| matches!(o, Op::Call(To::Cpu(Cpu::SetSp), _));
+        let stacks = self.v.fun.ops.iter().any(stacks);
+        for x in &mut a.0.events {
+            if other(x) {
+                x.arm.junk_args.clear();
+            }
+            if stacks {
+                x.arm.junk_mem.clear();
+            }
+        }
+        self.leaks(&a)
     }
 
     /// How run `c` differs from the ARM code's, `r`. `again`: it is another
@@ -1104,6 +1361,8 @@ impl Checker<'_> {
             // at, where the code says which function that is.
             let bits = |k: usize| match callee {
                 _ if x.arm.junk_args.contains(&k) || x.arm.idle.contains(&k) => 0,
+                // Of one that nothing of ours sets it makes nothing.
+                _ if self.v.idle.contains(&(x.arm.at, k)) => 0,
                 Some(c) => c.bits.get(k).copied().unwrap_or(0),
                 None if again => 0,
                 None => !0,
@@ -1125,13 +1384,21 @@ impl Checker<'_> {
                     None => self.passes.get(&x.arm.at).copied().unwrap_or(0),
                 };
                 if let Some(k) = (y.args.len()..takes).find(|&k| bits(k) != 0) {
-                    return Some(format!("call {n} ({to:#x}) argument {k} isn't passed"));
+                    let at = callee.map(|c| c.to.at(k)).filter(|at| *at != At::arg(k));
+                    let at = at.map_or(String::new(), |at| format!(", {at},"));
+                    return Some(format!("call {n} ({to:#x}) argument {k}{at} isn't passed"));
                 }
                 if let Some(o) = x.arm.lost.first() {
                     return Some(format!(
                         "the word put at stack[{o}], which call {n} ({to:#x}) can read, is nowhere"
                     ));
                 }
+            }
+            if x.status != y.status {
+                let (x, y) = (&x.status, &y.status);
+                return Some(format!(
+                    "at call {n} ({to:#x}) the CPU has {y:x?}, not {x:x?}"
+                ));
             }
             if let Some(d) = memdiff(&x.mem, &y.mem, &x.arm.junk_mem) {
                 return Some(format!("memory at call {n} ({to:#x}): {d}"));
@@ -1177,6 +1444,10 @@ impl Checker<'_> {
                 .map(|d| format!("memory in its last loop: {d}"))
                 .or_else(|| touched(&end.regs, &ours.regs, false));
         }
+        if end.status != ours.status {
+            let (x, y) = (&end.status, &ours.status);
+            return Some(format!("at the end the CPU has {y:x?}, not {x:x?}"));
+        }
         let d = memdiff(&end.mem, &ours.mem, &r.0.loose.mem);
         if let Some(d) = d {
             return Some(format!("memory at the end: {d}"));
@@ -1184,11 +1455,8 @@ impl Checker<'_> {
         if let Some(d) = touched(&end.regs, &ours.regs, true) {
             return Some(format!("after its last call, {d}"));
         }
-        if r.0.loose.ret {
-            return None;
-        }
         let k = self.f.key;
-        if !again && self.ret > 0 && ours.ret.is_empty() {
+        if !again && !self.gives.is_empty() && ours.ret.is_empty() {
             return Some(format!("returns nothing, not {:x?}", end.ret));
         }
         let mut bits = !0;
@@ -1197,7 +1465,7 @@ impl Checker<'_> {
         }
         let same = |(n, (a, b)): (usize, (&u32, &u32))| {
             let bits = if n == 0 { bits } else { !0 };
-            (a ^ b) & bits == 0
+            r.0.loose.ret.contains(&n) || (a ^ b) & bits == 0
         };
         if !end.ret.iter().zip(&ours.ret).enumerate().all(same) {
             return Some(format!("returns {:x?}, not {:x?}", ours.ret, end.ret));
@@ -1227,7 +1495,8 @@ impl Checker<'_> {
     fn more(&self, r: &Ran) -> Option<String> {
         let bits = self.v.own()?.gives?;
         let x = *r.1.as_ref()?.ret.first()?;
-        (x & !bits != 0 && !r.0.loose.ret).then(|| format!("returns {x:#x}, more bits than we say"))
+        (x & !bits != 0 && !r.0.loose.ret.contains(&0))
+            .then(|| format!("returns {x:#x}, more bits than we say"))
     }
 }
 
@@ -1275,8 +1544,8 @@ impl Verdict {
 }
 
 /// How `ours` did something else with devices than the code. `all`: neither
-/// was stopped on the way; else ours went on for longer, and did at least
-/// as much.
+/// was stopped on the way; else both stay in a loop that does nothing more, of
+/// which ours went more rounds.
 fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
     let say = |r: Option<&Reg>| match r.map(|r| &r.touch) {
         None => "none".to_string(),
@@ -1285,19 +1554,22 @@ fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
             None => format!("a load ({:?}) from {:#x}", t.w, t.at),
         },
     };
+    let same = |x: &Reg, y: &Reg| {
+        let (a, b) = (&x.touch, &y.touch);
+        (a.at, a.w) == (b.at, b.w) && (a.put == b.put || x.junk && b.put.is_some())
+    };
     for n in 0..code.len().max(ours.len()) {
         let (x, y) = (code.get(n), ours.get(n));
         if let (Some(x), Some(y)) = (x, y) {
-            let (a, b) = (&x.touch, &y.touch);
-            let same = a.put == b.put || x.junk && b.put.is_some();
-            if (a.at, a.w) == (b.at, b.w) && same {
+            if same(x, y) {
                 if let Some(d) = memdiff(&x.mem, &y.mem, &x.junk_mem) {
                     return Some(format!("memory at {}: {d}", say(Some(x))));
                 }
                 continue;
             }
-        } else if !all && x.is_none() {
-            return None;
+        } else if !all && y.is_some_and(|y| code.iter().any(|x| same(x, y))) {
+            // Another round of what the code does in its last loop.
+            continue;
         }
         return Some(format!(
             "access {n} to a device is {}, not {}",
@@ -1335,21 +1607,27 @@ const TRIES: usize = 6;
 /// the code is not left for a run to find. The verdict says what has to be so
 /// for it to do the same, and the runs take it as so.
 pub fn check(
-    (w, v): (&World, &View),
+    (w, view): (&World, &View),
     base: &mut Mem,
     runs: usize,
     seed: u64,
     side: Side,
 ) -> Verdict {
-    let (not_set, cuts) = (&v.not_set, &v.cut);
+    let v = view;
+    let (not_set, cuts, blind) = (&v.not_set, &v.cut, v.blind);
     let Some(t) = &v.tree else {
+        let all = &v.junk;
         let mut v = compared((w, v), base, runs, seed, false, side);
+        v.blind = blind;
         cut(cuts, &mut v);
         unset(not_set, &mut v);
+        leftovers(all, &mut v);
+        by_itself(view, &mut v);
         return v;
     };
-    let m = &t.moved;
+    let (m, all) = (&t.moved, &v.junk);
     let mut v = compared((w, v), base, runs, seed, m.any, side);
+    v.blind = blind;
     if v.wrong.is_some() {
         return v;
     }
@@ -1372,7 +1650,45 @@ pub fn check(
     v.trusts.extend(rests);
     cut(cuts, &mut v);
     unset(not_set, &mut v);
+    leftovers(all, &mut v);
+    by_itself(view, &mut v);
     v
+}
+
+/// Has the verdict say what the ROM's code shows by itself and nothing of ours
+/// says: that it goes by a register that nothing set, and that it leaves
+/// something in r0 for whoever calls it through a pointer.
+fn by_itself(view: &View, v: &mut Verdict) {
+    let k = view.fun.key;
+    if v.leaves > 0 {
+        let said = |t| view.trust.get(&t).filter(|_| v.wrong.is_none());
+        match (said(Trust::Nothing(k & !1)), said(Trust::Returns(k & !1))) {
+            (None, Some(t)) => cut(&[(t.sure, t.say.clone())], v),
+            _ if v.wrong.is_none() && !view.silent => {
+                v.wrong = Some(
+                    "gives nothing, and leaves something in r0 for who calls it through a pointer"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+    }
+    if v.unnamed > 0 && v.wrong.is_none() {
+        let n = v.unnamed;
+        v.wrong = Some(format!(
+            "goes by a register that nothing set in {n} runs, and nothing says so"
+        ));
+    }
+}
+
+/// Has the verdict say what becomes of what nothing set. Where that is what a
+/// callee leaves, no run shows it: what a callee leaves is junk there, and
+/// whatever goes by it is left out. The machine has it, and we don't.
+fn leftovers(all: &[(bool, String)], v: &mut Verdict) {
+    if v.wrong.is_none() {
+        v.wrong = all.iter().find(|u| u.0).map(|u| u.1.clone());
+    }
+    v.junk = all.iter().map(|u| u.1.clone()).collect();
 }
 
 /// Has the verdict rest on `all` that is said of how many arguments calls
@@ -1467,6 +1783,14 @@ enum Tried {
     Spent,
 }
 
+/// The first instruction that accessed something off its alignment in run `t`
+/// where the function takes it to be on it: where it doesn't, it has to do it
+/// right ([`crate::value::Seen::odd`]).
+fn off(c: &Checker, t: &Trace) -> Option<u32> {
+    let mut all = t.off.iter();
+    all.find(|at| !c.f.seen.odd.contains(at)).copied()
+}
+
 /// The ARM code on `i`, if that is a run to compare with.
 fn arm(c: &mut Checker, base: &mut Mem, i: &mut Input) -> Result<Ran, String> {
     let on = || Err("runs on without a call".into());
@@ -1478,7 +1802,7 @@ fn arm(c: &mut Checker, base: &mut Mem, i: &mut Input) -> Result<Ran, String> {
             Err(Bad::Other(e)) => return Err(e.to_string()),
             Err(_) => return on(),
         };
-        if a.0.off.is_empty() || left == 0 {
+        if off(c, &a.0).is_none() || left == 0 {
             break a;
         }
         left -= 1;
@@ -1523,9 +1847,23 @@ fn off_later(c: &Checker, base: &mut Mem, i: &Input, arm: &Ran) -> Option<u32> {
     };
     let later = c.arm(base, &on, None);
     base.reset();
-    let at = *later.ok()?.0.off.first()?;
+    let at = off(c, &later.ok()?.0)?;
     let own = matches!(Path::of(c, c.raw, base, &on).straight(&on), Straight::Own);
     (!own).then_some(at)
+}
+
+/// Whether the ARM code itself goes on `i` to `a`, which is nowhere near its
+/// frame: where the print goes there from a local too, what was made up for an
+/// index is at fault.
+fn far(c: &Checker, base: &mut Mem, i: &Input, a: u32) -> bool {
+    if c.arm.near(a) {
+        return false;
+    }
+    base.sought = Some(a);
+    let ran = c.arm(base, i, None).is_ok();
+    let found = base.sought.take().is_none();
+    base.reset();
+    ran && found
 }
 
 /// Compares `side` with the ARM code's run on `i`, `run`'s.
@@ -1538,11 +1876,23 @@ fn meet(
     v: &mut Verdict,
     side: &mut Side,
 ) -> Tried {
+    base.astray = false;
     let ours = side(c, base, i);
+    let astray = std::mem::take(&mut base.astray);
     base.reset();
+    if let Err(Bad::Past(a)) = ours
+        && far(c, base, i, a)
+    {
+        *v.skips.entry(OUTSIDE.into()).or_default() += 1;
+        return Tried::Spent;
+    }
     let wrong = match &ours {
         Ok(o) => c.differ(arm, o, false),
         Err(Bad::Misaligned(a)) => Some(format!("refers to {a:#x}, off its alignment")),
+        Err(Bad::Past(a)) => Some(format!(
+            "goes outside a local, to stack[{}]",
+            a.wrapping_sub(c.sp()) as i32
+        )),
         Err(e) => Some(format!("{e:?} where the code goes on")),
     };
     let takes = Trust::Takes(c.f.key & !1);
@@ -1563,7 +1913,7 @@ fn meet(
         return Tried::Spent;
     }
     let mut off = || {
-        let at = arm.0.off.first().copied();
+        let at = off(c, &arm.0);
         at.or_else(|| match arm.1 {
             Some(_) => None,
             None => off_later(c, base, i, arm),
@@ -1582,10 +1932,19 @@ fn meet(
         v.wrong = Some(format!("{run} ({how} callees): {d}"));
         return Tried::Wrong;
     }
+    v.astray += astray as usize;
     let new = v.note(arm);
     match arm.1 {
         Some(_) => v.runs += 1,
         None => v.parts += 1,
+    }
+    // The code itself says so, whatever our values do.
+    let named = !c.v.not_set.is_empty() || !c.v.junk.is_empty();
+    if !named && (arm.0.parted || c.leaks(arm)) && c.by_registers(base, i) {
+        v.unnamed += 1;
+    }
+    if c.v.held && c.f.sig.gives.is_empty() && arm.0.left.is_some() {
+        v.leaves += 1;
     }
     match c.v.not_set.is_empty() {
         true => crate::lent::look(c, base, i, arm, v, side),
@@ -1826,6 +2185,8 @@ impl Said {
         let code = v.unreached.iter().map(|b| format!("{b:#010x}"));
         let ways = v.skipped().map(|(at, to)| match to {
             OUT => format!("{at:#010x}-out"),
+            DONE => format!("{at:#010x}-done"),
+            PASSED => format!("{at:#010x}-passed-over"),
             _ => format!("{at:#010x}-{to:#010x}"),
         });
         let (code, ways): (Vec<_>, Vec<_>) = (code.collect(), ways.collect());
@@ -1851,6 +2212,14 @@ impl Said {
         if v.spent {
             s += "; stopped early, at the most work one function may be";
         }
+        if v.astray > 0 {
+            let n = v.astray;
+            s += &format!("; in {n} of them an index goes out of the memory it goes into");
+        }
+        if v.blind > 0 {
+            let n = v.blind;
+            s += &format!("; {n} of its calls go through a pointer to where isn't known");
+        }
         if let Some(at) = v.off.keys().next() {
             let n: usize = v.off.values().sum();
             s += &format!(
@@ -1869,6 +2238,9 @@ impl Said {
         if v.not_set.is_none() && v.carries > 0 {
             let n = v.carries;
             s += &format!("; carries {n} bytes nobody set, as the code does, and goes by none");
+        }
+        if !v.junk.is_empty() {
+            s += &format!("; {}", v.junk.join("; "));
         }
         if v.untried {
             s += "; perhaps not all of these facts are needed";

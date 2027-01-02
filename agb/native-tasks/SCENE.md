@@ -2,7 +2,7 @@
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-tasks.gba`. The
 native lifter's check runs it (`just lift-check`, the `native-tasks` table
-of `crates/codegen/lift-check.toml`, on `units/native-tasks-600.toml`);
+of `crates/lift-check/programs.toml`, on `units/native-tasks-600.toml`);
 what it exercises is in `src/main.rs`'s header (unit
 `native/task-coroutines`).
 
@@ -30,8 +30,7 @@ after five steps (frame 16: generation 2, `0x03e9`). Nothing is cleared,
 so by frame 600 rows 0-2, 50-52 and 100-102 hold frames 0-599. The rest of
 the frame buffer is what agb's start-up left in VRAM, the same every run.
 
-A lift whose `task_fib` stores one more (the check's planted control,
-`planted_store = 0x08000288`) draws row 50 one more from frame 0. mGBA
+A lift whose `task_fib` stores one more draws row 50 one more from frame 0. mGBA
 0.10.5 draws the frames above: every pixel of the three rows matches a
 model of the scheduler, and frame 600's hash is `ec4286836efdf369`
 (`just mgba-diff ROM 600`, 2026-11-12).

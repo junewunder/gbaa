@@ -154,6 +154,9 @@ pub struct Mem {
     /// Whether a run of the tree went from one thing to elsewhere than where
     /// the machine has it from there: an index past what it goes into.
     pub astray: bool,
+    /// An address, until ARM code loads or stores there by another register
+    /// than sp.
+    pub sought: Option<u32>,
     /// Loads and bytes stored so far, over all runs, with what else costs
     /// as much as one, and how many of them there may be: what a function's
     /// check costs, whatever the clock says.
@@ -163,6 +166,10 @@ pub struct Mem {
     pub asks: Option<crate::lent::Asks>,
     /// What ARM code goes through, if asked for.
     pub steps: Option<crate::carried::Steps>,
+    /// Code in work RAM, which stays as it is, and whether anything else was to
+    /// be put there.
+    pub code: std::ops::Range<u32>,
+    pub over: bool,
     decoded: Decoded,
 }
 
@@ -190,10 +197,13 @@ impl Mem {
             shut: BTreeSet::new(),
             touched: false,
             astray: false,
+            sought: None,
             work: 0,
             most: u64::MAX,
             asks: None,
             steps: None,
+            code: 0..0,
+            over: false,
             decoded: Decoded(vec![(u32::MAX, decode_thumb(0, 0), 0); DECODED]),
         }
     }
@@ -206,10 +216,12 @@ impl Mem {
         self.loads = None;
         self.asks = None;
         self.steps = None;
+        self.code = 0..0;
         self.salt = 0;
         self.shut.clear();
         self.touched = false;
         self.astray = false;
+        self.sought = None;
         self.work = 0;
         self.most = u64::MAX;
     }
@@ -257,6 +269,11 @@ impl Mem {
         }
     }
     pub fn put(&mut self, a: u32, v: u8) {
+        if self.code.contains(&real(a)) {
+            // The same again is its copy being put there.
+            self.over |= self.get(real(a)) != v;
+            return;
+        }
         let a = real(a);
         let old = self.get(a);
         if (0x0800_0000..0x0a00_0000).contains(&a) {

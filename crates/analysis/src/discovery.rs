@@ -180,6 +180,21 @@ pub fn discover(rom: Vec<u8>) -> Discovery {
     discover_with(rom, &[])
 }
 
+impl Discovery {
+    /// The functions that run only in RAM, where the ROM has them: the part of
+    /// a copy's source that an entry in RAM is a copy of. To [`discover`] they
+    /// are data, unless given as starts ([`discover_with`]).
+    pub fn copied_code(&self) -> Vec<u32> {
+        let source = |&k: &u32| {
+            let holds = |c: &&(u32, u32, u32)| (c.1..c.1 + c.2).contains(&(k & !1));
+            let (from, to, _) = self.copies.iter().find(holds)?;
+            let k = k - to + from;
+            (!self.code.contains_key(&(k & !1))).then_some(k)
+        };
+        self.ram_entries.iter().filter_map(source).collect()
+    }
+}
+
 /// [`discover`], with more function starts (interworking form) known to be
 /// code: the call targets a run saw (`gbaa-holes`: m4a's routines called
 /// through its table in RAM, code reached only through computed
@@ -676,14 +691,12 @@ impl Driver {
             });
             // A copy longer than its code (m4a's `SoundMainRAM`, copied
             // 2 KiB at a time) reads the ROM functions after it: its
-            // source ends at the first extra start inside it.
+            // source ends at the first extra start in it. At its own start
+            // it is a function that the game runs in RAM, and no data.
             let extra = &self.extra;
-            let copies = r.copies.iter().map(|&(s, _, n)| {
-                (
-                    s,
-                    extra.range(s + 1..s + n).next().copied().unwrap_or(s + n),
-                )
-            });
+            let copies = (r.copies.iter())
+                .map(|&(s, _, n)| (s, extra.range(s..s + n).next().copied().unwrap_or(s + n)))
+                .filter(|(from, to)| from < to);
             for d in r.pools.iter().copied().chain(tables).chain(copies) {
                 if self.data.insert(d) {
                     new_data.push(d);

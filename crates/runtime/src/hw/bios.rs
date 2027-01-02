@@ -40,9 +40,9 @@ pub fn cpu_fast_set_cycles(waitcnt: u16, src: u32, dst: u32, ctl: u32) -> u32 {
 /// (`crate::bios`'s `decomp::lz77`). With the prefetch buffer on and the
 /// call made from ROM, its loads and stores outside ROM go through the
 /// buffer's stall ([`crate::waits::Waits::stall`]) from an empty buffer;
-/// the play build's starts wherever the last memory instruction left it,
-/// so the two can differ by a few cycles when that was within 16 bytes
-/// before the `swi`. `byte` reads the compressed stream's byte at an
+/// the play build's does too under native timing. Under the others it starts
+/// wherever the last memory instruction left it, so the two can differ by a
+/// few cycles when that was within 16 bytes before the `swi`. `byte` reads the compressed stream's byte at an
 /// address (header first, at `src`); the tally walks the stream only,
 /// not the output.
 pub fn lz77_cycles(

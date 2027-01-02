@@ -35,24 +35,21 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage: gbaa-play COMMAND ...
 
-  compare-lift [--game GAME] [--base DIR | --bin PATH] [--jobs N] [--look]
-               [--score] [--coverage] [--forms LIST] [--replay NEW] [CASE...]
+  compare-lift [--game GAME] [--base DIR | --bin PATH [--filled PATH]]
+               [--jobs N] [--look] [--score] [--coverage] [CASE...]
                                play the cases of crates/play/cases/GAME (default
                                emerald) on its lift (default out/lift-GAME) and
                                the ROM, and compare every picture, every
-                               sample of sound and the save chip,
+                               sample of sound, the save chip and all of RAM
+                               (with --bin PATH only if --filled is its build
+                               with junk in its locals),
                                N cases at a time (default: what the cores and
                                the memory available allow);
                                --score prints only the last line, the count;
                                --coverage adds the game's functions the cases
-                               check, by source file, and the largest they miss;
-                               --forms adds what LIST (gbaa-read forms) leaves in
-                               today's form and why, and which of the new form
-                               no case checks;
-                               --replay plays the new lifter's crate beside the
-                               lift, and compares all RAM too: a byte may differ
-                               only if the ROM has it too or nobody set it there
-  sweep [--game GAME] [--base DIR | --bin PATH] [--jobs N] [--look] [NAME...]
+                               check, by source file, and the largest they miss
+  sweep [--game GAME] [--base DIR | --bin PATH [--filled PATH]]
+        [--jobs N] [--look] [NAME...]
                                play all that crates/play/sweeps/GAME.toml
                                lists, each from a start of its own, and compare
                                as compare-lift does: a line each, same,

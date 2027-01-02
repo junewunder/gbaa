@@ -67,7 +67,8 @@ fn did(x: &X, some: bool, out: &mut Vec<Did>) {
             a.iter().for_each(|a| did(a, some, out));
             out.push(Did::Act);
         }
-        K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) => did(a, some, out),
+        K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) | K::Nth(a, _) => did(a, some, out),
+        K::Many(a) => a.iter().for_each(|a| did(a, some, out)),
         K::Bin(_, a, b) | K::Rel(_, a, b) => {
             did(a, some, out);
             did(b, some, out);
@@ -1090,7 +1091,7 @@ fn subst(x: &mut X, f: &dyn Fn(Var) -> Option<X>) {
     fold(x);
 }
 
-/// Constants worked out, once a variable became one.
+/// Constants worked out, and a minus of a minus, once a variable became one.
 fn fold(x: &mut X) {
     let c = match &x.k {
         K::Cast(y) => match (&y.k, &x.t) {
@@ -1107,6 +1108,13 @@ fn fold(x: &mut X) {
         },
         K::LNot(a) => match a.k {
             K::Int(c) => (c == 0) as u32,
+            _ => return,
+        },
+        K::Neg(a) => match &a.k {
+            K::Neg(y) if y.t == x.t && a.t == x.t => {
+                *x = (**y).clone();
+                return;
+            }
             _ => return,
         },
         _ => return,
@@ -1141,7 +1149,8 @@ pub fn each_mut(x: &mut X, f: &mut dyn FnMut(&mut X)) {
                 }
             }
         }
-        K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) => f(a),
+        K::Not(a) | K::Neg(a) | K::LNot(a) | K::Cast(a) | K::Nth(a, _) => f(a),
+        K::Many(a) => a.iter_mut().for_each(f),
         K::Bin(_, a, b) | K::Rel(_, a, b) | K::And(a, b) | K::Or(a, b) => {
             f(a);
             f(b);

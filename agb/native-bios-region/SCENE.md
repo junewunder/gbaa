@@ -1,8 +1,8 @@
 # native-bios-region: what it draws
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-bios-region.gba`.
-The stage-A lifter's check runs it (`just lift-check`, the
-`native-bios-region` table of `crates/codegen/lift-check.toml`, on
+The lifter's check runs it (`just lift-check`, the
+`native-bios-region` table of `crates/lift-check/programs.toml`, on
 `units/native-bios-region-601.toml`); what it exercises is in
 `src/main.rs`'s header (unit `native/lift-bios-region`).
 

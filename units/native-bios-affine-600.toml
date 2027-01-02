@@ -1,6 +1,6 @@
 # agb/native-bios-affine for 600 frames with no input: the affine-BIOS program
 # of the native lifter's check (native/lift-bios-affine; `just lift-check`), its
-# lift (gbaa-lift) against the play build at --timing native by route-check
+# lift against the play build at --timing native by route-check
 # --native. What it draws: agb/native-bios-affine/SCENE.md.
 rom = "$GBAA_DATA/agb/native-bios-affine.gba"
 

@@ -16,6 +16,9 @@ pub enum T {
     I16,
     I32,
     Ptr(Ty),
+    /// So many words at once: what a function gives that gives more than one
+    /// thing.
+    Words(u8),
 }
 
 impl T {
@@ -108,6 +111,63 @@ pub fn eval_bin(o: Bin, a: u32, b: u32) -> Option<u32> {
         Bin::MulHiS => ((a as i32 as i64 * b as i32 as i64) >> 32) as u32,
         _ => return None,
     })
+}
+
+/// How many of r0-r3 a BIOS call reads, and whether it gives something in r0
+/// (GBATEK). `None`: there is no such call, or nobody says.
+pub fn bios_takes(n: u8) -> Option<(usize, bool)> {
+    Some(match n {
+        // It starts the program anew, or waits.
+        0 | 2 | 3 | 5 | 0x26 => (0, false),
+        1 => (1, false),
+        4 => (2, false),
+        0x06 | 0x07 | 0x0a => (2, true),
+        0x08 | 0x09 => (1, true),
+        0x0b | 0x0c | 0x0e | 0x10 | 0x27 => (3, false),
+        0x0d => (0, true),
+        0x0f => (4, false),
+        0x11..=0x18 => (2, false),
+        0x19..=0x1b | 0x2a => (1, false),
+        0x1c..=0x1e | 0x28 | 0x29 => (0, false),
+        0x1f => (3, true),
+        0x25 => (2, true),
+        _ => return None,
+    })
+}
+
+/// Which of r0-r3 BIOS call `n` changes, a bit for each, as the interpreter's
+/// BIOS does (crates/runtime, `bios.rs`). All else it leaves as it is. That r2
+/// is counted down by the two that fill in matrices may not be what the real
+/// BIOS does: it is said to put r2 back after every call.
+pub fn bios_changes(n: u8) -> u8 {
+    match n {
+        0x09..=0x0d | 0x11 | 0x12 | 0x2a => 0b1011,
+        0x0e | 0x0f => 0b0111,
+        0x05 | 0x10 | 0x13..=0x18 => 0b0011,
+        0x04 | 0x08 | 0x1f | 0x25 => 0b0001,
+        _ => 0,
+    }
+}
+
+/// Whether BIOS call `n` does nothing where it is to read the BIOS itself, so
+/// that its r3, no argument, may be left as it was.
+pub fn bios_declines(n: u8) -> bool {
+    matches!(n, 0x0b | 0x0c | 0x11 | 0x12)
+}
+
+/// Whether BIOS call `n` divides, and if so which of r0 and r1 by the other.
+pub fn bios_divides(n: u8) -> Option<(usize, usize)> {
+    match n {
+        6 => Some((0, 1)),
+        7 => Some((1, 0)),
+        _ => None,
+    }
+}
+
+/// What the BIOS leaves in r0, r1 and r3 where it divides `a` by `b`.
+pub fn bios_divided(a: u32, b: u32) -> Option<[u32; 3]> {
+    let q = eval_bin(Bin::SDiv, a, b)?;
+    Some([q, eval_bin(Bin::SRem, a, b)?, (q as i32).unsigned_abs()])
 }
 
 pub fn eval_rel(o: Rel, a: u32, b: u32) -> bool {

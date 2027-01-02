@@ -1,6 +1,6 @@
 # agb/native-ime-i-set for 601 frames with no input: the IME-with-I-set program
 # of the stage-A lifter's check (native/ime-i-set-test-program; `just
-# lift-check`), its lift (gbaa-lift) against the play build at --timing native
+# lift-check`), its lift against the play build at --timing native
 # by route-check --native. What it draws: agb/native-ime-i-set/SCENE.md. Frame
 # 601, not 600, as for native-irq-hold.
 rom = "$GBAA_DATA/agb/native-ime-i-set.gba"

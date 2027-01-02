@@ -1,8 +1,7 @@
 //! What the lifter prints of some made-up functions
 //! (`crates/lifter/src/tests.rs`), with what they name written out by hand.
 
-use super::console::{Exit, Game, call};
-use guest::{Arr, At as _, Console as _, Ptr, at, func, stack, uninit};
+use guest::{Arr, At as _, Exit, Game, Ptr, at, call, func, stack, uninit};
 
 #[repr(C)]
 #[derive(Clone, Copy)]

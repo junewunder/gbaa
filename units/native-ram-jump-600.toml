@@ -1,6 +1,6 @@
 # agb/native-ram-jump for 600 frames with no input: the RAM-jump program of
 # the stage-A lifter's check (native/ram-jump-passes-regs; `just lift-check`),
-# its lift (gbaa-lift) against the play build at --timing native by
+# its lift against the play build at --timing native by
 # route-check --native. What it draws: agb/native-ram-jump/SCENE.md.
 rom = "$GBAA_DATA/agb/native-ram-jump.gba"
 

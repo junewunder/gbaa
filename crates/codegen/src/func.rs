@@ -313,7 +313,8 @@ impl<'a> Ctx<'a> {
     /// ([`Ctx::given_jumps`]), if it gives any.
     pub fn table_targets(&self, at: u32, thumb: bool) -> Option<Vec<u32>> {
         let jumps = &self.disc.rec.jumps;
-        let mut at2 = std::iter::once(at).chain(thumb.then(|| at.wrapping_sub(2)));
+        let pair = thumb && self.code_at(at.wrapping_sub(2), true) == Some(4);
+        let mut at2 = std::iter::once(at).chain(pair.then(|| at.wrapping_sub(2)));
         let Some(a) = at2.clone().find(|a| jumps.contains_key(a)) else {
             return at2.find_map(|a| self.given_jumps.get(&a).cloned());
         };

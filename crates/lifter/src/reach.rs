@@ -298,13 +298,14 @@ pub fn may_stop(g: &Game, c: &Callee) -> bool {
         Callee::Fn(k) => g.stops.contains(k) || !g.values.contains_key(k),
         Callee::Ptr(_) | Callee::Wait(..) => true,
         Callee::Bios(n) => takes_time(*n),
+        Callee::Cpu(_) => false,
     }
 }
 
 /// Whether time passes in a BIOS function, or the program starts again:
 /// resets, waits, copies and what unpacks.
 pub fn takes_time(n: u8) -> bool {
-    matches!(n, 0 | 2..=5 | 0xb | 0xc | 0x11 | 0x12)
+    matches!(n, 0 | 2..=5 | 0xb | 0xc | 0x11 | 0x12 | 0x25..=0x27)
 }
 
 /// Finds who is handed the console and who may not come back.

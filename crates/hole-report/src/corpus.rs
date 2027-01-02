@@ -3,8 +3,8 @@
 //! over every game of FILE (`holes/corpus.toml`), one table at the end.
 //!
 //! Each game is its own `gbaa-holes ROM FLAGS… --line OUT/<name>.toml`
-//! child (with `--holes` its lift's holes file, `holes/<name>.toml` or
-//! `mods/<name>/holes.toml`, as `just lift` finds it), one at a time (so one memory cap holds the whole run), its
+//! child (with `--holes` the old lifter's holes file, `holes/<name>.toml` or
+//! `mods/<name>/holes.toml`), one at a time (so one memory cap holds the whole run), its
 //! report in `OUT/<name>.txt` and its timings in `OUT/<name>.log`. With
 //! `--cover` each game with a `cover` file gets `--cover FILE` too (10 to
 //! 30 minutes a game). The child writes its ranking line's numbers
@@ -171,11 +171,11 @@ pub struct Game {
     pub rom: String,
     pub cover: Option<String>,
     /// The `--name` its lift is made with (`just lift`), which names the
-    /// crate and finds its holes file; the game's name when absent.
+    /// crate, and its holes file's; the game's name when absent.
     pub lift: Option<String>,
 }
 
-/// The lift's holes file for `name`, where `just lift` finds it:
+/// The old lifter's holes file for `name`:
 /// `holes/<name>.toml`, else `mods/<name>/holes.toml` (a commercial
 /// game's is game-derived).
 pub fn holes_file(name: &str) -> Option<PathBuf> {
@@ -485,7 +485,7 @@ pub fn main(args: &[String]) -> ExitCode {
         if let (true, Some(f)) = (cover, &g.cover) {
             c.args(["--cover", f]);
         }
-        // The lift's holes file, where `just lift` finds it.
+        // The old lifter's holes file.
         if let Some(h) = holes_file(g.lift.as_deref().unwrap_or(&g.name)) {
             c.arg("--holes").arg(h);
         }

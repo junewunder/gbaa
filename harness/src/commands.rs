@@ -1,10 +1,9 @@
 //! gbaa's own commands, which the factory's checks and jobs run and june
 //! can run by hand: `gbaa check`, `gbaa lift`, `gbaa native-route`,
-//! `gbaa compare-lift`, `gbaa replay`, `gbaa pret-gate`, `gbaa pret-score`,
-//! `gbaa pret-score-ci` and `gbaa lift-metrics`. Each but `compare-lift` and
-//! `replay`, which have no recipe, does what the justfile recipe of the same
-//! name does, without just. They keep what the recipes guaranteed: every compile
-//! takes the machine's build lock (`scripts/build-lock`, at
+//! `gbaa compare-lift`, `gbaa pret-gate`, `gbaa pret-score`
+//! and `gbaa pret-score-ci`. Each but `compare-lift`,
+//! which has no recipe, does what the justfile recipe of the same name does,
+//! without just. They keep what the recipes guaranteed: every compile takes the machine's build lock (`scripts/build-lock`, at
 //! CARGO_BUILD_JOBS=6), and a heavy tool runs under a memory cap of its own
 //! (the justfile's `{{cap}}`: a `systemd-run --scope` with MemoryMax and no
 //! swap, skipped when FACTORY_CAPPED_IN is set, since the caller's scope
@@ -157,29 +156,6 @@ fn os(text: &str) -> OsString {
     OsString::from(text)
 }
 
-/// `gbaa lift-metrics [ARGS]`: the lift's metrics against their bars,
-/// nothing built (gbaa-lift-check --metrics-only), about 15 s.
-pub fn lift_metrics(repo: &Repo, args: &[OsString]) -> Done {
-    run(&mut repo.cargo(&[
-        "build",
-        "-q",
-        "--release",
-        "-p",
-        "codegen",
-        "--bin",
-        "gbaa-lift",
-        "--bin",
-        "gbaa-lift-check",
-    ]))?;
-    run(repo
-        .capped("4G", repo.bin("gbaa-lift-check"))
-        .arg("crates/codegen/lift-check.toml")
-        .arg("--data")
-        .arg(&repo.data)
-        .arg("--metrics-only")
-        .args(args))
-}
-
 /// `gbaa pret-score [ARGS]`: the lifts in out/lift-<name> scored against
 /// pret, about 15 s.
 pub fn pret_score(repo: &Repo, args: &[OsString]) -> Done {
@@ -191,45 +167,17 @@ pub fn pret_score(repo: &Repo, args: &[OsString]) -> Done {
         .args(args))
 }
 
-/// Build the tools together so Cargo chooses the same dependency features
-/// for gbaa-lift in every check (pret-score enables syn/visit).
-fn build_tools(repo: &Repo, extra: &[&str]) -> Done {
-    run(repo
-        .cargo(&[
-            "build",
-            "-q",
-            "--release",
-            "-p",
-            "pret-score",
-            "-p",
-            "codegen",
-            "--bin",
-            "pret-score",
-            "--bin",
-            "gbaa-lift",
-        ])
-        .args(extra))
-}
-
-fn with_lift_cache<'a>(repo: &Repo, command: &'a mut Command) -> Result<&'a mut Command, Failed> {
-    Ok(command
-        .env(
-            "GBAA_LIFT_WRAPPER",
-            std::env::current_exe().map_err(|e| failed(1, e.to_string()))?,
-        )
-        .env("GBAA_LIFT_STATE", &repo.state_dir))
-}
-
-/// `gbaa pret-score-ci [ARGS]` scores both games and exits 79 for a missing ROM.
+/// `gbaa pret-score-ci [ARGS]` lifts both games and scores them; it exits 79
+/// for a missing ROM.
 pub fn pret_score_ci(repo: &Repo, args: &[OsString]) -> Done {
-    build_tools(repo, &[])?;
-    run(
-        with_lift_cache(repo, &mut repo.capped("6G", repo.bin("pret-score")))?
-            .arg("--data")
-            .arg(&repo.data)
-            .arg("--lift")
-            .args(args),
-    )
+    run(&mut repo.cargo(&["build", "-q", "--release", "-p", "pret-score"]))?;
+    build_reader(repo)?;
+    run(repo
+        .capped("6G", repo.bin("pret-score"))
+        .arg("--data")
+        .arg(&repo.data)
+        .arg("--lift")
+        .args(args))
 }
 
 /// `gbaa pret-gate [ARGS]` measures HEAD and its base (pret-gate's doc).
@@ -243,12 +191,11 @@ pub fn pret_gate(repo: &Repo, args: &[OsString]) -> Done {
         "--bin",
         "pret-gate",
     ]))?;
-    run(
-        with_lift_cache(repo, &mut repo.plain(repo.bin("pret-gate")))?
-            .arg("--data")
-            .arg(&repo.data)
-            .args(args),
-    )
+    run(repo
+        .plain(repo.bin("pret-gate"))
+        .arg("--data")
+        .arg(&repo.data)
+        .args(args))
 }
 
 /// GB of RAM available, as `free -g`'s available column says it.
@@ -353,66 +300,36 @@ pub fn lift_name(rom: &Path, flags: &[OsString]) -> String {
     })
 }
 
-/// The lift's own files: holes, helpers and protos, the repo's
-/// (`holes/<name>.toml`) before the private one (`mods/<name>/holes.toml`),
-/// the list of its functions in the new lifter's form (`mods/<name>/forms.txt`:
-/// it turns all of a game's builds to them, `scripts/lift`) and a commercial
-/// game's bars (`mods/<name>/bars.toml`), each unless FLAGS give it.
-pub fn lift_files(root: &Path, name: &str, flags: &[OsString]) -> Vec<OsString> {
-    let mut words = Vec::new();
-    for (flag, kind) in [
-        ("--holes", "holes"),
-        ("--helpers", "helpers"),
-        ("--protos", "protos"),
-    ] {
-        let public = format!("{kind}/{name}.toml");
-        let private = format!("mods/{name}/{kind}.toml");
-        if let Some(found) = [public, private]
-            .into_iter()
-            .find(|path| root.join(path).is_file())
-        {
-            words.push(os(flag));
-            words.push(OsString::from(found));
-        }
-    }
-    let forms = format!("mods/{name}/forms.txt");
-    if root.join(&forms).is_file() && !flags.iter().any(|flag| flag == "--forms") {
-        words.push(os("--forms"));
-        words.push(OsString::from(forms));
-    }
-    let bars = format!("mods/{name}/bars.toml");
-    if root.join(&bars).is_file() && !flags.iter().any(|flag| flag == "--bars") {
-        words.push(os("--bars"));
-        words.push(OsString::from(bars));
-    }
-    words
-}
-
-/// `gbaa lift ROM [OUT] [FLAGS]`: ROM lifted to OUT (default
-/// out/lift-<name>) with its own files, built (guest-pc), and where the
-/// built program stops recorded (gbaa-first-stop). A failed build's code
-/// comes first, then the lift's, then first-stop's.
+/// `gbaa lift ROM [OUT] [--name NAME]`: ROM as a program of its own in OUT
+/// (default out/lift-<name>), built, and where it stops recorded
+/// (gbaa-first-stop). A failed build's code comes before first-stop's.
 pub fn lift(repo: &Repo, rom: &Path, out: Option<&Path>, flags: &[OsString], need: u64) -> Done {
-    build_tools(repo, &["--bin", "gbaa-first-stop"])?;
-    lift_built(repo, rom, out, flags, need)
+    if !matches!(flags, [] | [_, _]) || flags.first().is_some_and(|flag| flag != "--name") {
+        return Err(failed(2, "lift: no option but --name NAME"));
+    }
+    build_first_stop(repo)?;
+    lift_built(repo, rom, out, &lift_name(rom, flags), need)
 }
 
-fn lift_built(repo: &Repo, rom: &Path, out: Option<&Path>, flags: &[OsString], need: u64) -> Done {
-    let name = lift_name(rom, flags);
+fn build_first_stop(repo: &Repo) -> Done {
+    run(&mut repo.cargo(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "codegen",
+        "--bin",
+        "gbaa-first-stop",
+    ]))
+}
+
+fn lift_built(repo: &Repo, rom: &Path, out: Option<&Path>, name: &str, need: u64) -> Done {
     let out = out.map_or_else(
         || PathBuf::from(format!("out/lift-{name}")),
         Path::to_path_buf,
     );
-    // Spell out the default too, so an ordinary lift and a route share a key.
-    let mut inputs = lift_files(&repo.root, &name, flags);
-    if flags.is_empty()
-        && let Some(stem) = rom.file_stem()
-    {
-        inputs.extend([os("--name"), os(&stem.to_string_lossy().to_lowercase())]);
-    }
-    inputs.extend_from_slice(flags);
-    let lifted = crate::generated::lift(repo, rom, &out, &inputs)?;
-    let built = build_recompiled(repo, &out, Some("guest-pc"), need);
+    lifted(repo, rom, &out, name)?;
+    let built = build_recompiled(repo, &out, None, need);
     if let Err(why) = &built {
         eprintln!("gbaa lift: {}", why.why);
     }
@@ -423,26 +340,41 @@ fn lift_built(repo: &Repo, rom: &Path, out: Option<&Path>, flags: &[OsString], n
     }
     let first = code_of(&mut first_stop)?;
     built?;
-    if lifted != 0 {
-        return Err(failed(lifted, format!("gbaa-lift exited {lifted}")));
-    }
     if first != 0 {
         return Err(failed(first, format!("gbaa-first-stop exited {first}")));
     }
     Ok(())
 }
 
-/// The scorer already built the tool and runs both games in its own capped scope.
-pub fn score_lift(repo: &Repo, args: &[OsString]) -> Done {
-    let [rom, out, flags @ ..] = args else {
-        return Err(failed(2, "expected ROM OUT [FLAGS]"));
-    };
-    let code = crate::generated::lift(repo, Path::new(rom), Path::new(out), flags)?;
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(failed(code, format!("gbaa-lift exited {code}")))
+fn build_reader(repo: &Repo) -> Done {
+    run(&mut repo.cargo(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "lifter",
+        "--bin",
+        "gbaa-read",
+    ]))
+}
+
+/// ROM as a program in OUT, its binary gbaa-native-NAME (`gbaa-read crate`,
+/// which keeps what it makes), with what people say of the game
+/// (`mods/NAME/facts`) and the functions written by hand
+/// (`mods/NAME/hand.rs`), if there are any.
+fn lifted(repo: &Repo, rom: &Path, out: &Path, name: &str) -> Done {
+    build_reader(repo)?;
+    let mut command = repo.capped("16G", repo.bin("gbaa-read"));
+    command.arg("crate").arg(rom).arg("--out").arg(out);
+    command.args(["--name", &format!("gbaa-native-{name}")]);
+    command.arg("--names").arg(repo.data.join("names"));
+    for (flag, file) in [("--facts", "facts"), ("--hand", "hand.rs")] {
+        let file = Path::new("mods").join(name).join(file);
+        if repo.root.join(&file).exists() {
+            command.arg(flag).arg(file);
+        }
     }
+    run(&mut command)
 }
 
 /// The ROM a route file's header names (`rom = "…"`, `$HOME` expanded).
@@ -472,22 +404,24 @@ pub fn native_route(repo: &Repo, name: &str, need: u64) -> Done {
             format!("native-route: no ROM at {}", rom.display()),
         ));
     }
-    build_tools(
-        repo,
-        &[
-            "-p",
-            "route-check",
-            "--bin",
-            "route-check",
-            "--bin",
-            "gbaa-recompile",
-            "--bin",
-            "gbaa-first-stop",
-        ],
-    )?;
+    run(&mut repo.cargo(&[
+        "build",
+        "-q",
+        "--release",
+        "-p",
+        "codegen",
+        "-p",
+        "route-check",
+        "--bin",
+        "route-check",
+        "--bin",
+        "gbaa-recompile",
+        "--bin",
+        "gbaa-first-stop",
+    ]))?;
     let native = || {
         let out = PathBuf::from(format!("out/lift-{name}"));
-        lift_built(repo, &rom, Some(&out), &[os("--name"), os(name)], need)
+        lift_built(repo, &rom, Some(&out), name, need)
     };
     let play = || {
         let out = PathBuf::from(format!("out/{name}-play"));
@@ -531,54 +465,20 @@ pub fn native_route(repo: &Repo, name: &str, need: u64) -> Done {
 /// The playthrough cases, one file each (docs/mod-benchmark.md).
 const CASES: &str = "crates/play/cases";
 
-/// `gbaa compare-lift [ARGS]`: Emerald lifted through the cache into
-/// out/lift-emerald, then every playthrough case played on the lift and on
-/// the ROM, comparing each frame's picture and sound (`gbaa-play
-/// compare-lift`, which takes ARGS).
+/// `gbaa compare-lift [ARGS]`: Emerald lifted into out/lift-emerald, then
+/// every playthrough case played on the lift and on the ROM, comparing each
+/// frame's picture, sound and RAM (`gbaa-play compare-lift`, which takes ARGS).
 /// It fails when a passing case breaks or a known failure changes. 75 with
 /// no ROM or save, or too little RAM.
 pub fn compare_lift(repo: &Repo, args: &[OsString]) -> Done {
-    let rom = player(repo)?;
-    let name = crate::Game::Emerald.name();
-    let out = format!("out/lift-{name}");
-    emerald(repo, &rom, &out, lift_files(&repo.root, name, &[]))?;
-    // It builds the lift with a host of its own, in a scope of its own.
-    compare(repo, "4G", &[os("--base"), os(&out)], args)
+    let out = player(repo)?.1;
+    // It builds the lift with a host of its own, in a scope of its own, and
+    // once more with junk in its locals. Each case has two interpreters.
+    compare(repo, "16G", &[os("--base"), out.into()], args)
 }
 
-/// `gbaa replay [ARGS]`: the same cases on Emerald in the new lifter's form
-/// (out/lift-emerald), in today's (out/lift-today) and on the ROM, with all
-/// of RAM compared (`gbaa-play compare-lift --replay`, which takes ARGS).
-/// Both lifts are the cache's. A byte that differs from today's has to be
-/// the ROM's, or one that the ROM leaves unset, which two more runs show. 2
-/// where no list of functions in the new form (`mods/emerald/forms.txt`) is,
-/// 75 as `compare-lift`.
-/// Goes when today's lifter does (#185).
-pub fn replay(repo: &Repo, args: &[OsString]) -> Done {
-    let name = crate::Game::Emerald.name();
-    let new = lift_files(&repo.root, name, &[]);
-    let today = in_todays_form(&new)
-        .ok_or_else(|| failed(2, format!("replay: no mods/{name}/forms.txt")))?;
-    let rom = player(repo)?;
-    let out = format!("out/lift-{name}");
-    emerald(repo, &rom, &out, new)?;
-    emerald(repo, &rom, TODAY, today)?;
-    let builds = [os("--base"), os(TODAY), os("--replay"), os(&out)];
-    compare(repo, "16G", &builds, args)
-}
-
-/// Emerald's lift with every function in today's form.
-const TODAY: &str = "out/lift-today";
-
-/// A lift's FILES without its list of functions in the new form, if it has
-/// one.
-fn in_todays_form(files: &[OsString]) -> Option<Vec<OsString>> {
-    let at = files.iter().position(|word| word == "--forms")?;
-    Some([&files[..at], &files[at + 2..]].concat())
-}
-
-/// gbaa-play and gbaa-lift, built; Emerald's ROM, which they play and lift.
-fn player(repo: &Repo) -> Result<PathBuf, Failed> {
+/// gbaa-play built and Emerald lifted: its ROM, and where the lift is.
+fn player(repo: &Repo) -> Result<(PathBuf, PathBuf), Failed> {
     let rom = crate::roms_dir().join(crate::Game::Emerald.rom());
     if !rom.is_file() {
         return Err(failed(
@@ -586,9 +486,9 @@ fn player(repo: &Repo) -> Result<PathBuf, Failed> {
             format!("no ROM at {}", rom.display()),
         ));
     }
-    // Apart from gbaa-play, whose features could make another gbaa-lift of
-    // it, with a cache key of its own.
-    build_tools(repo, &[])?;
+    let name = crate::Game::Emerald.name();
+    let out = PathBuf::from(format!("out/lift-{name}"));
+    lifted(repo, &rom, &out, name)?;
     run(&mut repo.cargo(&[
         "build",
         "-q",
@@ -598,16 +498,7 @@ fn player(repo: &Repo) -> Result<PathBuf, Failed> {
         "--bin",
         "gbaa-play",
     ]))?;
-    Ok(rom)
-}
-
-/// Emerald's ROM lifted through the cache to OUT with FILES.
-fn emerald(repo: &Repo, rom: &Path, out: &str, mut files: Vec<OsString>) -> Done {
-    files.extend([os("--name"), os(crate::Game::Emerald.name())]);
-    match crate::generated::lift(repo, rom, Path::new(out), &files)? {
-        0 => Ok(()),
-        code => Err(failed(code, format!("gbaa-lift exited {code}"))),
-    }
+    Ok((rom, out))
 }
 
 /// The playthrough cases on BUILDS.
@@ -620,8 +511,13 @@ fn compare(repo: &Repo, cap: &str, builds: &[OsString], args: &[OsString]) -> Do
         .args(args))
 }
 
-/// Whether the playthrough cases differ from the merge-base with
-/// origin/main, uncommitted and new files included.
+/// What a change to `play` must touch to call for the cases: a case, or the
+/// code that plays and compares them, as an old pass says nothing of a new
+/// comparison.
+const COMPARED_BY: [&str; 2] = [CASES, "crates/play/src"];
+
+/// Whether the playthrough cases, or what compares them, differ from the
+/// merge-base with origin/main, uncommitted and new files included.
 pub fn cases_changed(repo: &Repo) -> Result<bool, Failed> {
     let git = |args: &[&str]| -> Result<String, Failed> {
         let mut command = repo.plain("git");
@@ -642,19 +538,21 @@ pub fn cases_changed(repo: &Repo) -> Result<bool, Failed> {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     };
     let base = git(&["merge-base", "HEAD", "origin/main"])?;
-    let changed = git(&["diff", "--name-only", &base, "--", CASES])?;
-    let new = git(&["ls-files", "--others", "--exclude-standard", "--", CASES])?;
+    let of = |words: &[&str]| git(&[words, &["--"], &COMPARED_BY].concat());
+    let changed = of(&["diff", "--name-only", &base])?;
+    let new = of(&["ls-files", "--others", "--exclude-standard"])?;
     Ok(!changed.is_empty() || !new.is_empty())
 }
 
-/// `gbaa cases-unchanged`: fails if a playthrough case changed, for a gate
-/// that leaves the cases out.
+/// `gbaa cases-unchanged`: fails if a playthrough case changed, or what
+/// compares them, for a gate that leaves the cases out.
 pub fn cases_unchanged(repo: &Repo) -> Done {
     if cases_changed(repo)? {
         return Err(failed(
             1,
             format!(
-                "a file under {CASES} differs from the merge-base with origin/main, but this gate was chosen without the playthrough cases: another commit on the branch brought it in. Nothing needs fixing for this: submit again, and the gate is chosen anew and plays them"
+                "a file under {} differs from the merge-base with origin/main, but this gate was chosen without the playthrough cases: another commit on the branch brought it in. Nothing needs fixing for this: submit again, and the gate is chosen anew and plays them",
+                COMPARED_BY.join(" or ")
             ),
         ));
     }
@@ -693,83 +591,26 @@ pub fn rebuildable(repo: &Repo) -> Done {
 }
 
 /// The lift check's program the merge gate runs: a game's hardware at
-/// once (c/hw/SCENE.md), its table in lift-check.toml.
+/// once (c/hw/SCENE.md).
 const GATE_PROGRAM: &str = "c-hw-agbcc";
 
-/// What the native check reads of a program's table.
-#[derive(serde::Deserialize)]
-struct GateProgram {
-    rom: PathBuf,
-    route: String,
-    planted_store: u32,
-    planted_layout: u32,
-}
-
-fn gate_program(text: &str) -> Result<GateProgram, String> {
-    let mut file: toml::Table = text.parse().map_err(|error| format!("{error}"))?;
-    file.get_mut("program")
-        .and_then(|programs| programs.as_table_mut()?.remove(GATE_PROGRAM))
-        .ok_or_else(|| format!("no [program.{GATE_PROGRAM}]"))?
-        .try_into()
-        .map_err(|error| format!("program.{GATE_PROGRAM}: {error}"))
-}
-
-/// `gbaa native-check`: [`GATE_PROGRAM`]'s lift against its play build on
-/// its route, every frame, at the guest's layout and the play layout, and
-/// two planted faults that must be caught: a wrong store, and a global the
-/// play layout misplaces. Needs `just c-tests`' ROM in $GBAA_DATA.
+/// `gbaa native-check`: the lift check of [`GATE_PROGRAM`]: every frame is
+/// its play build's, and a store taken out is caught. Needs `just c-tests`'
+/// ROM in $GBAA_DATA.
 pub fn native_check(repo: &Repo) -> Done {
-    let file = "crates/codegen/lift-check.toml";
-    let program = std::fs::read_to_string(repo.root.join(file))
-        .map_err(|error| error.to_string())
-        .and_then(|text| gate_program(&text))
-        .map_err(|error| failed(1, format!("{file}: {error}")))?;
-    let rom = repo.data.join(&program.rom);
-    if !rom.is_file() {
-        return Err(failed(1, format!("no {}: run just c-tests", rom.display())));
-    }
-    build_tools(
-        repo,
-        &[
-            "-p",
-            "route-check",
-            "--bin",
-            "route-check",
-            "--bin",
-            "gbaa-recompile",
-        ],
-    )?;
-    let out = PathBuf::from(format!("out/{GATE_PROGRAM}"));
-    crate::generated::play(repo, &rom, &out, GATE_PROGRAM)?;
-    build_recompiled(repo, &out, None, gen_need_gib())?;
-    let lift = |suffix: &str, flags: &[&str]| -> Result<String, Failed> {
-        let name = format!("{GATE_PROGRAM}{suffix}");
-        let out = PathBuf::from(format!("out/lift-{name}"));
-        let mut words = vec![os("--name"), os(&name)];
-        words.extend(flags.iter().map(|flag| os(flag)));
-        match crate::generated::lift(repo, &rom, &out, &words)? {
-            0 => build_recompiled(repo, &out, Some("guest-pc"), gen_need_gib())?,
-            code => return Err(failed(code, format!("gbaa-lift of {name} exited {code}"))),
-        }
-        Ok(format!("target/recompiled/release/gbaa-native-{name}"))
+    let build = |args: &str| {
+        let all = ["build", "-q", "--release"]
+            .into_iter()
+            .chain(args.split(' '));
+        run(&mut repo.cargo(&all.collect::<Vec<_>>()))
     };
-    let store = format!("{:#010x}", program.planted_store);
-    let misplaced = format!("--plant-layout={:#010x}", program.planted_layout);
+    build("-p lifter -p route-check -p lift-check")?;
+    build("-p codegen --bin gbaa-recompile")?;
     run(repo
-        .capped("8G", repo.bin("route-check"))
-        .arg("--native")
-        .arg(lift("", &[])?)
-        .arg(format!("target/recompiled/release/gbaa-{GATE_PROGRAM}"))
-        .arg(&program.route)
-        .arg("--packed")
-        .arg(lift("-packed", &["--layout", "packed"])?)
-        .arg("--planted")
-        .arg(lift("-planted", &["--plant", &store])?)
-        .arg("--planted-packed")
-        .arg(lift(
-            "-planted-packed",
-            &["--layout", "packed", &misplaced],
-        )?))
+        .capped("8G", repo.bin("lift-check"))
+        .arg("--data")
+        .arg(&repo.data)
+        .args(["--only", GATE_PROGRAM]))
 }
 
 /// `gbaa check`: the merge gate, as `just check`: the no_std builds,
@@ -820,18 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_program_has_a_route_and_both_planted_faults() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let text = std::fs::read_to_string(root.join("crates/codegen/lift-check.toml")).unwrap();
-        let program = gate_program(&text).unwrap();
-        assert!(root.join(&program.route).is_file());
-        // Without one of them the check would pass and prove nothing.
-        let bare = text.replace("planted_layout = ", "# ");
-        assert!(gate_program(&bare).is_err());
-    }
-
-    #[test]
-    fn a_changed_added_or_removed_case_counts_and_other_files_do_not() {
+    fn a_changed_case_or_comparison_counts_and_other_files_do_not() {
         let tmp = tempfile::tempdir().unwrap();
         let mut repo = repo(true);
         repo.root = tmp.path().to_path_buf();
@@ -842,6 +672,7 @@ mod tests {
         };
         let case = repo.root.join(CASES).join("emerald/grass.toml");
         let other = repo.root.join("crates/play/src.rs");
+        let compares = repo.root.join("crates/play/src/bench/ram.rs");
         std::fs::create_dir_all(case.parent().unwrap()).unwrap();
         std::fs::write(&case, "one").unwrap();
         std::fs::write(&other, "one").unwrap();
@@ -864,6 +695,11 @@ mod tests {
         };
         assert!(!changed());
         std::fs::write(&other, "two").unwrap();
+        assert!(!changed());
+        std::fs::create_dir_all(compares.parent().unwrap()).unwrap();
+        std::fs::write(&compares, "").unwrap();
+        assert!(changed());
+        std::fs::remove_file(&compares).unwrap();
         assert!(!changed());
         std::fs::write(&case, "two").unwrap();
         assert!(changed());
@@ -990,58 +826,5 @@ mod tests {
     fn available_memory_reads_as_free_g_does() {
         let meminfo = "MemTotal:       32000000 kB\nMemAvailable:   13950000 kB\n";
         assert_eq!(meminfo_available_gib(meminfo), Some(13));
-    }
-
-    #[test]
-    fn a_lift_finds_the_repos_files_before_the_private_ones() {
-        let root = std::env::temp_dir().join(format!("gbaa-lift-files-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for path in [
-            "holes/g.toml",
-            "mods/g/holes.toml",
-            "mods/g/protos.toml",
-            "mods/g/forms.txt",
-            "mods/g/bars.toml",
-        ] {
-            let path = root.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "").unwrap();
-        }
-        let found = |flags: &[OsString]| -> Vec<String> {
-            lift_files(&root, "g", flags)
-                .iter()
-                .map(|word| word.to_string_lossy().into_owned())
-                .collect()
-        };
-        assert_eq!(
-            found(&[]),
-            [
-                "--holes",
-                "holes/g.toml",
-                "--protos",
-                "mods/g/protos.toml",
-                "--forms",
-                "mods/g/forms.txt",
-                "--bars",
-                "mods/g/bars.toml"
-            ]
-        );
-        assert_eq!(
-            found(&[os("--bars"), os("x.toml"), os("--forms"), os("x.txt")]),
-            ["--holes", "holes/g.toml", "--protos", "mods/g/protos.toml"]
-        );
-        let words = |all: &[&str]| all.iter().map(|w| os(w)).collect::<Vec<_>>();
-        let today = in_todays_form(&lift_files(&root, "g", &[]));
-        let rest = [
-            "--holes",
-            "holes/g.toml",
-            "--protos",
-            "mods/g/protos.toml",
-            "--bars",
-            "mods/g/bars.toml",
-        ];
-        assert_eq!(today, Some(words(&rest)));
-        assert_eq!(in_todays_form(&words(&rest)), None);
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }

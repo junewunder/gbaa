@@ -2383,11 +2383,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
         &holes.fn_names,
     ));
     let clones = clones::list(&clone_list, &holes.fn_names);
-    writeln!(
-        report,
-        "metrics (`name value`; bars: crates/codegen/lift-check.toml):"
-    )
-    .unwrap();
+    writeln!(report, "metrics (`name value`):").unwrap();
     report.push_str(&m.lines());
     timed("clones");
     Lifted {

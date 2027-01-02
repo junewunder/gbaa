@@ -152,7 +152,7 @@ void on_irq(u32 due)
 
 /* Two words by hand in each FIFO before its DMA, then the clocks. A wrong
  * first word is heard and seen nowhere else: FIFO A's is the planted store
- * (crates/codegen/lift-check.toml). */
+ * (crates/lift-check/programs.toml). */
 NOINLINE void sound_init(void)
 {
     fill(0);

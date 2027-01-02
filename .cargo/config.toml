@@ -21,7 +21,7 @@ cmake = { path = "vendor/cmake" }
 [target.x86_64-apple-darwin]
 rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
 
-# The lift-bars integration test runs a complete analysis and hundreds of
+# The integration tests run a complete analysis and hundreds of
 # emulated frames. Keep test assertions and overflow checks on while
 # optimizing those loops.
 [profile.test.package.analysis]

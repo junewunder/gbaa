@@ -16,13 +16,15 @@
 //!   stacks and the BIOS's words above them), the destinations of code copies
 //!   (`Discovery::copies` that a RAM entry lies in: the native program runs
 //!   that code as Rust and copies none of it), the destinations of the
-//!   lifter's holes file's `[[copy]]` entries (the code a game copies to
+//!   holes file's `[[copy]]` entries (the code a game copies to
 //!   RAM itself, which the native program likewise runs as Rust and never
-//!   writes; the file is `--holes FILE`, else found as `just lift` finds
-//!   it, by the game's name: `holes/<name>.toml`, else
+//!   writes; the file is `--holes FILE`, else found by
+//!   the game's name: `holes/<name>.toml`, else
 //!   `mods/<name>/holes.toml`, the name `--name NAME`'s or the ROM's file
 //!   name lowercased), its `[[stack]]`s and `[[garbage]]` (bytes the game
-//!   writes and never reads, a struct's padding);
+//!   writes and never reads, a struct's padding), and what
+//!   `mods/<name>/leftovers.toml` lets a native program have there
+//!   ([`crate::ram::left`]);
 //! - the I/O registers the library models ([`IO`]): the display's,
 //!   `DISPSTAT`'s writable bits, `VCOUNT`, the sound registers (with
 //!   `SOUNDCNT_X`'s channel status, which the shared mixer sets), wave
@@ -53,16 +55,19 @@
 //! where NATIVE has keys.
 //! `--planted BIN` (any number): a build with a planted fault (one wrong
 //! store, or an old behaviour a lifter flag brings back), which must
-//! differ; its first difference is printed. A lowest sp outside IWRAM
+//! differ; its first difference is printed. One that stops was not
+//! compared, so that fails. A lowest sp outside IWRAM
 //! fails: its skip would cover other RAM.
 //!
 //! Each binary may be followed by its own flags, space-separated, as
 //! `--same-states` takes them.
 
-use crate::ram::Ram;
+use crate::ram::{Ram, left};
 use crate::{Stop, Stop::*, file, tail};
+use guest::JUNK;
 use native_record::{Frame, Reader, Region};
 use route::{Route, Vars};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -96,12 +101,24 @@ pub struct Skip {
     pub start: u32,
     pub end: u32,
     pub why: String,
+    pub only: Option<Only>,
+}
+
+/// What the native program must have for bytes to be skipped
+/// ([`crate::ram::left`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Only {
+    /// This word, where the ROM has an address its code goes on at: a task
+    /// switcher's.
+    GoesOn(u32),
+    /// What a variable has that nothing set.
+    Junk,
 }
 
 /// The options after `--native NATIVE PLAY ROUTE`.
 #[derive(Default)]
 pub struct Extra {
-    /// `--holes FILE`: the lifter's holes file, whose `[[copy]]`
+    /// `--holes FILE`: the game's holes file, whose `[[copy]]`
     /// destinations are skipped. Without it, found by the game's name.
     pub holes: Option<String>,
     /// `--name NAME`: the game's name, as `gbaa-lift --name` takes it, to
@@ -179,9 +196,21 @@ pub fn run(
         fixed.extend(stacks.iter().cloned());
         fixed.extend(ram.garbage);
     }
+    if let Some(f) = named(&r.rom, extra).map(|n| PathBuf::from(format!("mods/{n}/leftovers.toml")))
+        && f.is_file()
+    {
+        let text = std::fs::read_to_string(&f).map_err(|e| Bad(format!("{}: {e}", f.display())))?;
+        let all = left(&text).map_err(|e| Bad(format!("{}: {e}", f.display())))?;
+        fixed.extend(all);
+    }
     for s in &fixed {
+        let only = match s.only {
+            Some(Only::GoesOn(word)) => format!(" where the lift has {word:#010x}"),
+            Some(Only::Junk) => " where the lift has junk".into(),
+            None => String::new(),
+        };
         println!(
-            "native {name}: not compared {:#010x}..{:#010x}: {}",
+            "native {name}: not compared {:#010x}..{:#010x}{only}: {}",
             s.start, s.end, s.why
         );
     }
@@ -230,6 +259,7 @@ pub fn run(
         start: low_sp,
         end: IWRAM_END,
         why: format!("the guest stack, from the lowest sp {low_sp:#010x}"),
+        only: None,
     };
     println!(
         "native {name}: not compared {:#010x}..{:#010x}: {}",
@@ -308,6 +338,7 @@ pub fn run(
             start: 0x0200_0000,
             end: IWRAM_END,
             why: "dense IDs where the guest has keys".into(),
+            only: None,
         }];
         compare(
             &out.join("native.rec"),
@@ -332,21 +363,12 @@ pub fn run(
             _ => format!("planted-{}", i + 1),
         };
         let bin = p.split_whitespace().next().unwrap_or_default();
-        // A planted fault the build stops on (its own `native-stop:`, a
-        // check of the prelude's: a guest-pc build's misaligned load,
-        // native/lift-aligned-params) is caught, as a route would fail on it.
-        if let Err(e) = runner(&out, &run, p, &r, &[], true) {
-            let log = std::fs::read_to_string(out.join(format!("{run}.log"))).unwrap_or_default();
-            match (e, log.lines().find(|l| l.starts_with("native-stop:"))) {
-                (Fail(_), Some(stop)) => {
-                    let f = format!("it stopped: {}", stop.trim());
-                    println!("native {name}: planted fault caught ({bin}): {f}");
-                    parts.push(format!("planted fault caught ({bin}: {f})"));
-                    continue;
-                }
-                (e, _) => return Err(e),
-            }
-        }
+        // Only a difference is a catch. A program that stops, such as at a
+        // call of what isn't printed, was never compared.
+        runner(&out, &run, p, &r, &[], true).map_err(|e| match e {
+            Fail(why) => Fail(format!("the planted fault wasn't compared: {why}")),
+            e => e,
+        })?;
         match compare(
             &out.join("play.rec"),
             &out.join(format!("{run}.rec")),
@@ -520,28 +542,32 @@ fn code_copies(rom: Vec<u8>) -> Vec<Skip> {
             start: dst,
             end: (dst + n).min(IWRAM_END),
             why: format!("code copied from ROM {src:#010x} (and any variables copied with it)"),
+            only: None,
         })
         .collect()
 }
 
-/// The holes file the lifter takes for this ROM: `--holes FILE`, else
+/// The holes file of this ROM: `--holes FILE`, else
 /// `holes/<name>.toml`, else `mods/<name>/holes.toml` (a commercial game's,
-/// private), under ROOT (the checkout: `just lift` looks there); `None`
+/// private), under ROOT (the checkout); `None`
 /// if there is none.
 fn holes_file(root: &Path, rom: &Path, extra: &Extra) -> Option<PathBuf> {
     if let Some(f) = &extra.holes {
         return Some(PathBuf::from(f));
     }
-    let name = match &extra.name {
-        Some(n) => n.clone(),
-        None => rom.file_stem()?.to_string_lossy().to_lowercase(),
-    };
+    let name = named(rom, extra)?;
     [
         root.join(format!("holes/{name}.toml")),
         root.join(format!("mods/{name}/holes.toml")),
     ]
     .into_iter()
     .find(|p| p.is_file())
+}
+
+/// The game's name: `--name`'s, else its ROM's.
+fn named(rom: &Path, extra: &Extra) -> Option<String> {
+    let stem = || Some(rom.file_stem()?.to_string_lossy().to_lowercase());
+    extra.name.clone().or_else(stem)
 }
 
 fn read_hashes(p: &Path) -> Result<Vec<String>, Stop> {
@@ -582,6 +608,7 @@ pub fn compare(
     // Frames whose audio both made, or play's was silent (as the native
     // program's none is), or play's wasn't.
     let (mut compared, mut silent, mut loud) = (0, 0, 0);
+    let mut passed = Passed::default();
     loop {
         let fa = ra
             .read_frame()
@@ -600,7 +627,7 @@ pub fn compare(
             }
         };
         n += 1;
-        if let Some(d) = frame_diff(fa, fb, sides, skips) {
+        if let Some(d) = frame_diff(fa, fb, sides, skips, &mut passed) {
             return Err(Differ::Fail(d));
         }
         match (fa.audio, fb.audio) {
@@ -627,13 +654,57 @@ pub fn compare(
         "audio: neither makes any".into()
     };
     Ok((
-        format!("0 differences in pictures, RAM, I/O, palette, VRAM and OAM; {audio}"),
+        format!(
+            "0 differences in pictures, RAM, I/O, palette, VRAM and OAM{}; {audio}",
+            passed.line()
+        ),
         loud,
     ))
 }
 
-/// The first difference between two frames' records, named.
-fn frame_diff(a: &Frame, b: &Frame, (na, nb): Sides, skips: &[Skip]) -> Option<String> {
+/// What differed and was let pass ([`let_pass`]): the words that tasks go on
+/// at, the bytes of registers, and in how many frames.
+#[derive(Default)]
+struct Passed {
+    words: BTreeSet<u32>,
+    bytes: BTreeSet<u32>,
+    frames: usize,
+    last: Option<u64>,
+}
+
+impl Passed {
+    fn add(&mut self, frame: u64, addr: u32, only: Only) {
+        match only {
+            Only::GoesOn(_) => self.words.insert(addr & !3),
+            Only::Junk => self.bytes.insert(addr),
+        };
+        self.frames += usize::from(self.last.replace(frame) != Some(frame));
+    }
+
+    /// For the end of the pass line: nothing, if nothing was.
+    fn line(&self) -> String {
+        if self.frames == 0 {
+            return String::new();
+        }
+        format!(
+            "; let pass in {} frames: {} words of where a task goes on, {} bytes of registers \
+             that nobody set",
+            self.frames,
+            self.words.len(),
+            self.bytes.len()
+        )
+    }
+}
+
+/// The first difference between two frames' records, named. What differs and
+/// may is added to `passed`.
+fn frame_diff(
+    a: &Frame,
+    b: &Frame,
+    (na, nb): Sides,
+    skips: &[Skip],
+    passed: &mut Passed,
+) -> Option<String> {
     let f = a.frame;
     if a.frame != b.frame {
         return Some(format!("frame numbers {} and {}", a.frame, b.frame));
@@ -654,6 +725,10 @@ fn frame_diff(a: &Frame, b: &Frame, (na, nb): Sides, skips: &[Skip]) -> Option<S
             let addr = r.base() + i as u32;
             let mask = mask(r, addr, skips);
             if (x[i] ^ y[i]) & mask == 0 {
+                continue;
+            }
+            if let Some(only) = let_pass(addr, word(x, i), word(y, i), skips) {
+                passed.add(f, addr, only);
                 continue;
             }
             count += 1;
@@ -695,6 +770,25 @@ fn frame_diff(a: &Frame, b: &Frame, (na, nb): Sides, skips: &[Skip]) -> Option<S
     None
 }
 
+/// The word that byte `i` is of.
+fn word(ram: &[u8], i: usize) -> u32 {
+    let word = ram.get(i & !3..).and_then(|w| w.first_chunk());
+    word.map_or(0, |w| u32::from_le_bytes(*w))
+}
+
+/// What lets the byte at `addr`, of these words, pass: one that the native
+/// program can't have as the ROM does, and it has there what it is said to.
+fn let_pass(addr: u32, play: u32, native: u32, skips: &[Skip]) -> Option<Only> {
+    let all = skips.iter().filter(|s| (s.start..s.end).contains(&addr));
+    all.filter_map(|s| s.only).find(|only| match *only {
+        Only::GoesOn(word) => word == native && matches!(play >> 24, 8 | 9) && play & 1 != 0,
+        Only::Junk => {
+            let i = addr as usize % 4;
+            native.to_le_bytes()[i] == JUNK[i]
+        }
+    })
+}
+
 /// The bits of byte `addr` of region `r` compared.
 fn mask(r: Region, addr: u32, skips: &[Skip]) -> u8 {
     if r == Region::Io {
@@ -704,7 +798,7 @@ fn mask(r: Region, addr: u32, skips: &[Skip]) -> u8 {
             .find(|&&(s, e, _, _)| (s..e).contains(&(o & !1)))
             .map_or(0, |&(_, _, m, _)| (m >> (8 * (o & 1))) as u8);
     }
-    if skips.iter().any(|s| (s.start..s.end).contains(&addr)) {
+    if (skips.iter()).any(|s| s.only.is_none() && (s.start..s.end).contains(&addr)) {
         0
     } else {
         0xFF
@@ -730,25 +824,32 @@ mod tests {
             start: 0x0300_7F00,
             end: IWRAM_END,
             why: "stack".into(),
+            only: None,
         }];
         // In the stack: skipped.
         b.region_mut(Region::Iwram)[0x7F10] = 1;
-        assert_eq!(frame_diff(&a, &b, PLAY_NATIVE, &skips), None);
+        assert_eq!(
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default()),
+            None
+        );
         // DMA's registers and KEYINPUT: not compared.
         b.set_io16(0x0B0, 5);
         b.set_io16(0x130, 0x03FE);
-        assert_eq!(frame_diff(&a, &b, PLAY_NATIVE, &skips), None);
+        assert_eq!(
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default()),
+            None
+        );
         // The serial port's: compared, now the library keeps them.
         b.set_io16(0x128, 0x0080);
         assert!(
-            frame_diff(&a, &b, PLAY_NATIVE, &skips)
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default())
                 .unwrap()
                 .contains("serial")
         );
         b.set_io16(0x128, 0);
         b.set_io16(0x134, 0x8000);
         assert!(
-            frame_diff(&a, &b, PLAY_NATIVE, &skips)
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default())
                 .unwrap()
                 .contains("RCNT")
         );
@@ -756,26 +857,26 @@ mod tests {
         // A timer: compared, now the library has the play build's.
         b.set_io16(0x102, 0x0080);
         assert!(
-            frame_diff(&a, &b, PLAY_NATIVE, &skips)
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default())
                 .unwrap()
                 .contains("timers")
         );
         b.set_io16(0x102, 0);
         b.region_mut(Region::Ewram)[0xC0] = 2;
         assert_eq!(
-            frame_diff(&a, &b, PLAY_NATIVE, &skips).unwrap(),
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default()).unwrap(),
             "frame 3: EWRAM byte 0x020000c0: play 0x00, native 0x02; 1 bytes differ in EWRAM"
         );
         let mut c = Frame::new();
         c.frame = 3;
         c.set_io16(0x82, 0x100);
         assert!(
-            frame_diff(&a, &c, PLAY_NATIVE, &skips)
+            frame_diff(&a, &c, PLAY_NATIVE, &skips, &mut Passed::default())
                 .unwrap()
                 .contains("0x04000083")
         );
         assert!(
-            frame_diff(&a, &c, PLAY_NATIVE, &skips)
+            frame_diff(&a, &c, PLAY_NATIVE, &skips, &mut Passed::default())
                 .unwrap()
                 .contains("sound registers")
         );
@@ -786,7 +887,14 @@ mod tests {
         let (a, mut b) = (Frame::new(), Frame::new());
         b.region_mut(Region::Ewram)[0xC4] = 1;
         assert_eq!(
-            frame_diff(&a, &b, ("guest layout", "play layout"), &[]).unwrap(),
+            frame_diff(
+                &a,
+                &b,
+                ("guest layout", "play layout"),
+                &[],
+                &mut Passed::default()
+            )
+            .unwrap(),
             "frame 0: EWRAM byte 0x020000c4: guest layout 0x00, play layout 0x01; \
              1 bytes differ in EWRAM"
         );
@@ -819,6 +927,70 @@ mod tests {
     }
 
     #[test]
+    fn a_task_goes_on_where_the_native_program_cant_say() {
+        let skips = left(
+            "[[leftover]]\nstart = 0x02000000\nend = 0x02000004\nfrom = \"x\"\n\
+             [[returns]]\nstart = 0x03000010\nend = 0x03000014\nlift = 0x08000301\nwhy = \"x\"\n",
+        )
+        .unwrap();
+        let same = |at: usize, play: u32, native: u32| {
+            let (mut a, mut b) = (Frame::new(), Frame::new());
+            a.region_mut(Region::Iwram)[at..at + 4].copy_from_slice(&play.to_le_bytes());
+            b.region_mut(Region::Iwram)[at..at + 4].copy_from_slice(&native.to_le_bytes());
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default()).is_none()
+        };
+        assert!(same(0x10, 0x0800_9413, 0x0800_0301));
+        // Another place, another word of the native program's, and no address.
+        assert!(!same(0x14, 0x0800_9413, 0x0800_0301));
+        assert!(!same(0x10, 0x0800_9413, 0x0800_0303));
+        assert!(!same(0x10, 0, 0x0800_0301));
+        assert!(!same(0x10, 0x0800_9412, 0x0800_0301));
+        let bad = "[[returns]]\nstart = 0x10\nend = 0x10\nlift = 1\nwhy = \"x\"\n";
+        assert!(left(bad).is_err());
+    }
+
+    #[test]
+    fn what_is_let_pass_is_counted() {
+        let skips = left(
+            "[[returns]]\nstart = 0x03000010\nend = 0x03000018\nlift = 0x08000301\nwhy = \"x\"\n\
+             [[register]]\nstart = 0x03000020\nend = 0x03000024\nfrom = \"x\"\n",
+        )
+        .unwrap();
+        let (mut a, mut b) = (Frame::new(), Frame::new());
+        for at in [0x10, 0x14] {
+            a.region_mut(Region::Iwram)[at..at + 4].copy_from_slice(&0x0800_9413u32.to_le_bytes());
+            b.region_mut(Region::Iwram)[at..at + 4].copy_from_slice(&0x0800_0301u32.to_le_bytes());
+        }
+        b.region_mut(Region::Iwram)[0x22] = JUNK[2];
+        let mut passed = Passed::default();
+        for frame in 1..=3 {
+            (a.frame, b.frame) = (frame, frame);
+            assert_eq!(frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut passed), None);
+        }
+        assert_eq!(
+            passed.line(),
+            "; let pass in 3 frames: 2 words of where a task goes on, 1 bytes of registers that \
+             nobody set"
+        );
+        assert_eq!(Passed::default().line(), "");
+    }
+
+    #[test]
+    fn a_register_that_nobody_set_may_be_junk() {
+        let skips =
+            left("[[register]]\nstart = 0x03000012\nend = 0x03000014\nfrom = \"x\"\n").unwrap();
+        let same = |at: usize, native: u8| {
+            let (a, mut b) = (Frame::new(), Frame::new());
+            b.region_mut(Region::Iwram)[at] = native;
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default()).is_none()
+        };
+        assert!(same(0x12, JUNK[2]) && same(0x13, JUNK[3]));
+        // Another value, and the bytes beside them.
+        assert!(!same(0x12, JUNK[3]));
+        assert!(!same(0x11, JUNK[1]) && !same(0x14, JUNK[0]));
+    }
+
+    #[test]
     fn skips_the_holes_files_copies() {
         let text = r#"
 [[copy]]
@@ -848,10 +1020,13 @@ why = "a Thumb function"
         let (a, mut b) = (Frame::new(), Frame::new());
         b.region_mut(Region::Iwram)[0xC7C] = 1;
         b.region_mut(Region::Iwram)[0xEAB] = 1;
-        assert_eq!(frame_diff(&a, &b, PLAY_NATIVE, &skips), None);
+        assert_eq!(
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default()),
+            None
+        );
         b.region_mut(Region::Iwram)[0xEAC] = 1;
         assert!(
-            frame_diff(&a, &b, PLAY_NATIVE, &skips)
+            frame_diff(&a, &b, PLAY_NATIVE, &skips, &mut Passed::default())
                 .unwrap()
                 .contains("0x03000eac")
         );

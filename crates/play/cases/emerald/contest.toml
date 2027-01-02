@@ -4,10 +4,6 @@
 # choice.
 start = "league"
 
-[known]
-stop = { frame = 12052, function = "CallCallbacks" }
-cause = "LoadContestMonIcon packs two u16 values with the constant 0x02000000, and the lift takes that for the address of gHeap: for the second Pokémon it asks for element 0x100000 of the heap and panics as the results screen loads."
-
 # Load the lobby, in front of the receptionist.
 [[step]]
 keys = "wait:200"

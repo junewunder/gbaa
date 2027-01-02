@@ -1,4 +1,4 @@
-# The stage-A lift's holes for agb/mosaic-modes (`just lift`, crates/codegen/src/native.rs):
+# The stage-A lift's holes for agb/mosaic-modes (`gbaa-lift`, crates/codegen/src/native.rs):
 # hand-written stand-ins for the functions the lifter can't print, each
 # with why. agb 0.25's own code, the same in every agb program but for its
 # addresses (`nm agb/mosaic-modes.elf`).

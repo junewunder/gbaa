@@ -1,8 +1,8 @@
 # native-takes: what it draws
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-takes.gba`.
-The stage-A lifter's check runs it (`just lift-check`, the
-`native-takes` table of `crates/codegen/lift-check.toml`, on
+The lifter's check runs it (`just lift-check`, the
+`native-takes` table of `crates/lift-check/programs.toml`, on
 `units/native-takes-600.toml`); what it exercises is in `src/main.rs`'s
 header (unit `native/taker-test-program`).
 

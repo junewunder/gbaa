@@ -1,6 +1,6 @@
 # agb/native-dma for 600 frames with no input: the DMA-by-address program of
 # the stage-A lifter's check (native/hw-dma-registers; `just lift-check`), its
-# lift (gbaa-lift) against the play build at --timing native by route-check
+# lift against the play build at --timing native by route-check
 # --native. What it draws: agb/native-dma/SCENE.md.
 rom = "$GBAA_DATA/agb/native-dma.gba"
 

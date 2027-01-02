@@ -2,7 +2,7 @@
 //! Nothing here has to be right for a kept verdict to be good: what a check
 //! sees is what comes out of here, and that is its key.
 
-use crate::arm::{Code, OUT, Turn};
+use crate::arm::{Code, DONE, OUT, PASSED, Turn};
 use crate::check::{
     self, LOW, Level, Others, Room, SP, Said, Side, Trust, Verdict, bits_of, by_pointer, named,
     told,
@@ -15,10 +15,13 @@ use crate::prog::{K, S, Step, X};
 use crate::reach::Way;
 use crate::shape::{change, each_mut};
 use crate::tree::{Place, Prog, Root, T};
-use crate::value::{Fun, Op, Sig, To, Wait};
-use crate::view::{Any, Called, Face, Given, Moves, Told, Tree, Typed, View, Whole, Words, World};
-use armv4t::decode::{Instr, MemSize};
+use crate::value::{At, Fun, Op, Sig, To, Wait, Why};
+use crate::view::{
+    Any, Called, Face, Given, Moves, Placed, Told, Tree, Typed, View, Whole, Words, World,
+};
+use armv4t::decode::{Cond, Instr, MemSize};
 use codegen::func::{ExitInfo, Plan, exits};
+use codegen::types::Ty;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,7 +60,7 @@ pub fn view(g: &Game, f: &Fun, p: Option<&Prog>) -> View {
 /// The same of a function that is only tried, or before any is.
 fn alone(g: &Game, f: &Fun) -> View {
     // What was converted could be built.
-    let raw = crate::build::build(g, f.key, f.by_hand).unwrap_or_else(|_| f.clone());
+    let raw = crate::build::build(g, f.key, f.by_hand, &f.seen).unwrap_or_else(|_| f.clone());
     let given = |n: usize| Given {
         borne: g.borne.contains(&(f.key, n)),
         memory: g.memory.given(f.key, n),
@@ -74,11 +77,25 @@ fn alone(g: &Game, f: &Fun) -> View {
         ours: by(t, g).of_ours(),
     };
     let of = named(f).chain([f.key]);
+    let junk = crate::unset::junk(g, f);
+    let came = |u: &crate::unset::Use| match u.why {
+        Why::Came(At::Reg(r @ 0..=3)) => Some(r),
+        _ => None,
+    };
     View {
         arm: code(g, f, &raw),
         unset: frame::unset(f),
         not_set: crate::unset::not_set(g, f),
+        junk: (junk.iter())
+            .map(|u| (u.of().is_some(), u.to_string()))
+            .collect(),
+        came: junk.iter().filter_map(came).collect(),
+        idle: crate::unset::idle(g, f).into_keys().collect(),
+        held: g.held.contains(&f.key),
+        silent: g.silent(f.key),
         cut: cut(g, f),
+        tables: tables(g, f),
+        blind: blind(g, f),
         lent: frame::lent(g, f),
         faces: of.map(|k| (k, face(g, k, f.sig.params.len()))).collect(),
         given: (0..f.sig.params.len()).map(given).collect(),
@@ -91,23 +108,127 @@ fn alone(g: &Game, f: &Fun) -> View {
     }
 }
 
-/// What has to be so for the calls whose last arguments `f` leaves out.
+/// What has to be so for the calls whose last arguments `f` leaves out, and
+/// for those by a table with a function in it that takes what no call through
+/// a pointer passes; and for those whose result it reads though who is called
+/// may be said to give none.
 fn cut(g: &Game, f: &Fun) -> Vec<(bool, String)> {
+    // By the first half of a Thumb `bl`, as in the facts.
+    let half = |at: u32| {
+        let half = |a: u32| g.rom.get((a & 0x1ff_ffff) as usize + 1).map(|b| b >> 3);
+        let bl = (half(at - 2), half(at)) == (Some(0x1e), Some(0x1f));
+        if bl { at - 2 } else { at }
+    };
     let some = by_pointer(f).filter(|c| f.cut.contains_key(&c.0));
     let one = |(at, n): (u32, usize)| match g.facts.passes(at) {
         Some(said) if said <= n => {
             let t = Trust::Passes(at);
             (by(t, g) >= By::Decompilation, say(t, g))
         }
-        _ => {
-            // By the first half of a Thumb `bl`, as in the facts.
-            let half = |a: u32| g.rom.get((a & 0x1ff_ffff) as usize + 1).map(|b| b >> 3);
-            let bl = (half(at - 2), half(at)) == (Some(0x1e), Some(0x1f));
-            let at = if bl { at - 2 } else { at };
-            (false, format!("call.0x{at:08x} passes no more than {n}"))
-        }
+        _ => (
+            false,
+            format!("call.0x{:08x} passes no more than {n}", half(at)),
+        ),
     };
-    some.map(one).collect()
+    let odd = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    let odd = odd.filter_map(|e| {
+        let Op::Call(To::Ptr(p), _) = f.ops[*e] else {
+            return None;
+        };
+        let (k, does, at) = crate::callers::table(g, f, p)?.odd?;
+        let call = half(*f.at.get(e)?);
+        let what = format!("call.0x{call:08x} isn't to 0x{k:08x}, which {does} {at}");
+        Some((false, what))
+    });
+    let mute = g.mute();
+    let silent = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    let silent = silent.filter_map(|&e| {
+        let Op::Call(To::Ptr(p), _) = f.ops[e] else {
+            return None;
+        };
+        let call = half(*f.at.get(&e)?);
+        let who = crate::callers::table(g, f, p).map(|t| t.all);
+        let gives = |k: &&u32| g.sigs.get(*k).is_some_and(|s| !s.gives.is_empty());
+        let what = match &who {
+            Some(all) => {
+                let k = all
+                    .iter()
+                    .find(|k| !gives(k) && g.sums.get(**k).is_some_and(|s| s.returns))?;
+                format!(
+                    "call.0x{call:08x} isn't to 0x{:08x}, which gives nothing",
+                    k & !1
+                )
+            }
+            None => {
+                let (k, n) = mute?;
+                let k = k & !1;
+                let more = match n {
+                    1 => String::new(),
+                    n => format!(" and {} more", n - 1),
+                };
+                let of = "said to give nothing though something is left in r0";
+                format!("call.0x{call:08x} isn't to 0x{k:08x}{more}, {of}")
+            }
+        };
+        reads(f, e).then_some((false, what))
+    });
+    let given = crate::mode::of(g, f.key).ok().flatten();
+    let given = given.filter(|m| m.given).map(|_| {
+        let what = "what it is given to put back in the CPU's status has the mode it is in";
+        (false, what.to_string())
+    });
+    // What a callee looks at and is said to pass on to nobody.
+    let told: BTreeSet<u32> = crate::unset::idle(g, f).into_values().flatten().collect();
+    let told = told.into_iter().map(|at| {
+        let t = Trust::Passes(at);
+        (by(t, g) >= By::Decompilation, say(t, g))
+    });
+    // Who calls it by name knows what it does to r4-r11.
+    let saved = f.sig.gives.iter().filter(|at| at.saved());
+    let saved: Vec<String> = saved.map(|at| at.to_string()).collect();
+    let spoils = (g.held.contains(&f.key) && !saved.is_empty()).then(|| {
+        let what = format!(
+            "nobody who calls it through a pointer keeps anything in {}",
+            saved.join(", ")
+        );
+        (false, what)
+    });
+    let taken = [crate::tables::INDEX, frame::ROOM].into_iter();
+    let taken = taken.filter(|what| f.assumed.contains(what));
+    let taken = taken.map(|what| (false, what.to_string()));
+    let all = some.map(one).chain(odd).chain(silent).chain(given);
+    all.chain(taken).chain(told).chain(spoils).collect()
+}
+
+/// Of each call by a table in the cartridge, whom that has.
+fn tables(g: &Game, f: &Fun) -> BTreeMap<u32, BTreeSet<u32>> {
+    let calls = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    let calls = calls.filter_map(|e| {
+        let Op::Call(To::Ptr(p), _) = f.ops[*e] else {
+            return None;
+        };
+        let all = crate::callers::table(g, f, p)?.all;
+        Some((*f.at.get(e)?, all.into_iter().collect()))
+    });
+    calls.collect()
+}
+
+/// Whether `f` makes something of what the call `e` gives.
+fn reads(f: &Fun, e: usize) -> bool {
+    let live = f.live();
+    (0..f.ops.len()).any(|v| live[v] && f.ops[v].any_use(|u| u == e))
+        || (f.live_blocks()).any(|b| f.blocks[b].term.uses().contains(&e))
+}
+
+/// How many of its calls go through a pointer that isn't from a table whose
+/// functions are all known.
+fn blind(g: &Game, f: &Fun) -> usize {
+    let all = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    all.filter(|&&e| match f.ops[e] {
+        Op::Call(To::Ptr(p), _) => crate::callers::table(g, f, p).is_none(),
+        _ => false,
+    })
+    .count()
 }
 
 /// Without what is only for the reader, and how it came to be.
@@ -125,8 +246,9 @@ fn bare(mut f: Fun) -> Fun {
 /// `n`: how many arguments it has at least.
 fn face(g: &Game, k: u32, n: usize) -> Face {
     let called = |s: &Sig| Called {
+        at: s.params.iter().map(|p| p.at).collect(),
         bits: s.params.iter().map(|p| p.bits).collect(),
-        ret: s.ret,
+        gives: s.gives.clone(),
     };
     let (sig, code) = (g.sigs.get(&k).map(called), g.code.get(&k).map(called));
     let all = [&sig, &code].into_iter().flatten().map(|s| s.bits.len());
@@ -156,7 +278,11 @@ fn typed(g: &Game, t: Option<&Type>) -> Option<Typed> {
 fn tree(g: &Game, p: &Prog) -> Tree {
     let mut places = vec![];
     crate::prog::places(&p.body, &mut |at| {
-        places.push((size(g, p, at), p.way(g, at) != Way::Any));
+        places.push(Placed {
+            size: size(g, p, at),
+            referred: p.way(g, at) != Way::Any,
+            arrays: arrays(g, p, at),
+        });
     });
     let m = &p.moved;
     Tree {
@@ -180,10 +306,35 @@ fn tree(g: &Game, p: &Prog) -> Tree {
     }
 }
 
+/// [`Placed::arrays`].
+fn arrays(g: &Game, p: &Prog, at: &Place) -> Vec<Option<u32>> {
+    let Root::Local(i) = at.root else {
+        return vec![];
+    };
+    if p.lent.contains(&i) {
+        return vec![];
+    }
+    let mut t = Some(p.objs[i].2.clone());
+    let mut step = |s: &Step| {
+        let (n, to) = match (s, t.take()) {
+            (Step::Idx(..), Some(Ty::Array(e, n))) => (Some(n), Some(*e)),
+            (Step::Field(name, _), Some(Ty::Named(s))) => {
+                let of = g.map.typed.fields_of(&s);
+                let f = of.and_then(|of| of.1.into_iter().find(|f| f.0 == *name));
+                (None, f.map(|f| g.field(&s, f.1, f.2)))
+            }
+            _ => (None, None),
+        };
+        t = to;
+        n
+    };
+    at.steps.iter().map(&mut step).collect()
+}
+
 /// Takes the names of fields out of a tree: a run goes by where they are, and
 /// a new name is the commonest thing anyone says.
 fn unnamed(body: &mut [S]) {
-    fn place(p: &mut Place) {
+    each_place(body, &mut |p| {
         for s in &mut p.steps {
             if let Step::Field(name, _) = s {
                 name.clear();
@@ -192,34 +343,38 @@ fn unnamed(body: &mut [S]) {
         if let Some((name, ..)) = &mut p.bits {
             name.clear();
         }
-    }
-    fn inside(x: &mut X) {
+    });
+}
+
+/// Every place of a tree, to change it.
+pub(crate) fn each_place(body: &mut [S], f: &mut dyn FnMut(&mut Place)) {
+    fn inside(x: &mut X, f: &mut dyn FnMut(&mut Place)) {
         if let K::Read(p) | K::Addr(p) = &mut x.k {
-            place(p);
+            f(p);
         }
-        each_mut(x, &mut inside);
+        each_mut(x, &mut |x| inside(x, f));
     }
-    fn stored(s: &mut [S]) {
+    fn stored(s: &mut [S], f: &mut dyn FnMut(&mut Place)) {
         for s in s {
             match s {
-                S::Store(p, _) => place(p),
+                S::Store(p, _) => f(p),
                 S::If(_, a, b) => {
-                    stored(a);
-                    stored(b);
+                    stored(a, f);
+                    stored(b, f);
                 }
                 S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
-                    stored(a);
+                    stored(a, f);
                 }
                 S::Match(_, c, d) => {
-                    c.iter_mut().for_each(|c| stored(&mut c.1));
-                    stored(d);
+                    c.iter_mut().for_each(|c| stored(&mut c.1, f));
+                    stored(d, f);
                 }
                 _ => {}
             }
         }
     }
-    change(body, &mut inside);
-    stored(body);
+    change(body, &mut |x| inside(x, f));
+    stored(body, f);
 }
 
 /// The bytes of what place `at` is in.
@@ -251,7 +406,7 @@ fn in_memory(w: &Game, s: &Spot) -> (bool, String) {
 fn code(w: &Game, f: &Fun, raw: &Fun) -> Code {
     let blocks = w.blocks[&f.key].blocks.values();
     let real = real(w, f.key);
-    let u = crate::frame::uses(raw);
+    let u = crate::frame::uses(w, raw);
     let word = |o: &i32| SP.wrapping_add_signed(*o) & !3;
     let loads: BTreeSet<u32> = u.loads.iter().map(word).collect();
     Code {
@@ -263,6 +418,8 @@ fn code(w: &Game, f: &Fun, raw: &Fun) -> Code {
         parts: parts(w, f.key, &real),
         ways: ways(w, f.key, &real),
         turns: turns(w, f.key),
+        copied: w.copied(f.key),
+        mode: (crate::mode::of(w, f.key).ok().flatten()).map(|m| (m.came, m.own)),
         // As decoded: one a rule loses is missed.
         waits: (crate::waits::all(raw))
             .filter(|w| w.0 != Wait::Left)
@@ -276,7 +433,7 @@ fn real(w: &Game, k: u32) -> BTreeSet<u32> {
     let blocks = &w.blocks[&k].blocks;
     let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for (&b, gb) in blocks {
-        let all = exits(w.ctx, gb);
+        let all = exits(w.ctx_at(gb.key), gb);
         let on = |e: &ExitInfo| match e.plan {
             Plan::Static(t) | Plan::Rekey(t) => Some(t),
             _ => None,
@@ -306,7 +463,7 @@ fn parts(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, u32> {
     for &b in real {
         let (gb, size) = (&blocks[&b], if b & 1 != 0 { 2 } else { 4 });
         let (mut from, end) = (b & !1, gb.end);
-        for to in exits(w.ctx, gb).iter().map(|e| e.at + size) {
+        for to in exits(w.ctx_at(gb.key), gb).iter().map(|e| e.at + size) {
             if (from + 1..end).contains(&to) {
                 parts.insert(from, to);
                 from = to;
@@ -318,7 +475,8 @@ fn parts(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, u32> {
 }
 
 /// Where the branches in the `real` blocks of `k` go that have more than one
-/// way out: on a condition, or by a table. None that leads to no code.
+/// way out: on a condition, or by a table. None that leads to no code. And the
+/// loads and stores on a condition.
 fn ways(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<u32>> {
     let blocks = &w.blocks[&k].blocks;
     let mut ways: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
@@ -328,7 +486,7 @@ fn ways(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<u32>> 
     };
     for gb in real.iter().map(|b| &blocks[b]) {
         let (thumb, size) = (gb.key & 1, if gb.key & 1 != 0 { 2 } else { 4 });
-        for e in exits(w.ctx, gb) {
+        for e in exits(w.ctx_at(gb.key), gb) {
             let on: Vec<Option<u32>> = match e.plan {
                 Plan::Static(t) | Plan::Rekey(t) => vec![to(t)],
                 Plan::Dynamic {
@@ -336,10 +494,12 @@ fn ways(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<u32>> 
                     target: Some(t),
                     ..
                 } => vec![to(t)],
-                Plan::Dynamic { ret: None, .. } => match w.ctx.table_targets(e.at, e.thumb) {
-                    Some(all) => all.into_iter().map(to).collect(),
-                    None => vec![Some(OUT)],
-                },
+                Plan::Dynamic { ret: None, .. } => {
+                    match w.ctx_at(e.at).table_targets(e.at, e.thumb) {
+                        Some(all) => all.into_iter().map(to).collect(),
+                        None => vec![Some(OUT)],
+                    }
+                }
                 Plan::Call { .. } | Plan::CallVia { .. } | Plan::Dynamic { .. } => {
                     vec![Some(OUT)]
                 }
@@ -354,9 +514,21 @@ fn ways(w: &Game, k: u32, real: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<u32>> 
             let all = ways.entry(e.at).or_default();
             all.extend(on.into_iter().flatten().chain(past));
         }
+        for (at, i) in gb.insns.iter().filter(|(_, i)| touches(i)) {
+            let may = !matches!(i.cond(), Cond::Al | Cond::Nv);
+            if may && !ways.contains_key(&(at & !1)) {
+                ways.insert(at & !1, BTreeSet::from([DONE, PASSED]));
+            }
+        }
     }
     ways.retain(|_, to| to.len() > 1);
     ways
+}
+
+/// Whether an instruction loads or stores.
+fn touches(i: &Instr) -> bool {
+    use Instr::{Block, Load, Store, Swap};
+    matches!(i, Load { .. } | Store { .. } | Block { .. } | Swap { .. })
 }
 
 fn turns(w: &Game, k: u32) -> BTreeMap<u32, Turn> {
@@ -429,7 +601,7 @@ fn bearing(w: &Game, f: &Fun) -> BTreeSet<Trust> {
         if t.is_some_and(|t| t.is_void() || bits_of(t) != !0) {
             out.insert(Trust::Returns(a));
         }
-        if k == f.key && sig.ret == 0 && !t.is_some_and(Typed::is_void) {
+        if k == f.key && sig.gives.is_empty() && !t.is_some_and(Typed::is_void) {
             out.insert(Trust::Nothing(a));
         }
         if sig.given {

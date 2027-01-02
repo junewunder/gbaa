@@ -6,7 +6,7 @@ use crate::check::{BIOS, Bad, Checker, JUNK, Ran, Trace};
 use crate::inputs::Input;
 use crate::mem::{Mem, REGIONS, real};
 use crate::prog::{Callee, K, Place, Root, S, Step, X};
-use crate::value::{Bin, Rel, W};
+use crate::value::{Bin, Rel, W, pointed};
 use crate::view::Tree;
 use crate::word::T;
 use codegen::types::Ty;
@@ -27,6 +27,8 @@ pub struct Run<'a, 'b> {
     pub i: &'a Input,
     pub vars: Vec<u32>,
     pub steps: usize,
+    /// Words made at once: what a value of such a type is counts them.
+    pub many: Vec<Vec<u32>>,
 }
 
 fn width(t: &Ty) -> W {
@@ -43,10 +45,10 @@ impl Checker<'_> {
         let p = self.v.tree.as_ref().ok_or(Bad::Other("no tree"))?;
         let mut t = self.enter(mem, i);
         let ret = self.ret(mem, i, p, &mut t);
-        self.ended(mem, i, t, ret.map(|x| x.into_iter().collect()))
+        self.ended(mem, i, t, ret)
     }
 
-    fn ret(&self, mem: &mut Mem, i: &Input, p: &Tree, t: &mut Trace) -> Result<Option<u32>, Bad> {
+    fn ret(&self, mem: &mut Mem, i: &Input, p: &Tree, t: &mut Trace) -> Result<Vec<u32>, Bad> {
         // An unset variable is junk, not 0.
         let mut vars = vec![JUNK; p.vars.len()];
         for (n, l) in p.vars.iter().enumerate() {
@@ -60,11 +62,14 @@ impl Checker<'_> {
             i,
             vars,
             steps: 0,
+            many: vec![],
         };
+        let n = self.f.sig.gives.len();
         match r.list(&p.body, mem, t)? {
             Flow::Ret(None) | Flow::On if p.ret => Err(Bad::Other("ends with no result")),
-            Flow::Ret(x) => Ok(x),
-            Flow::On => Ok(None),
+            Flow::Ret(Some(x)) if n > 1 => Ok(r.many[x as usize].clone()),
+            Flow::Ret(x) => Ok(x.into_iter().collect()),
+            Flow::On => Ok(vec![]),
             _ => Err(Bad::Other("a jump to no label")),
         }
     }
@@ -183,16 +188,25 @@ impl Run<'_, '_> {
         Ok(Flow::On)
     }
 
+    fn words(&mut self, all: Vec<u32>) -> u32 {
+        self.many.push(all);
+        self.many.len() as u32 - 1
+    }
+
     fn place(&mut self, p: &Place, mem: &mut Mem, t: &mut Trace) -> Result<(u32, W), Bad> {
         let w = width(&p.ty);
         let (a, from, (lo, hi)) = self.address(p, mem, t)?;
         let own = matches!(p.root, Root::Local(i) if !self.p.lent.contains(&i));
         // Its size, and whether the print has a reference there.
-        let (size, referred) = self.c.places[&address(p)];
+        let crate::view::Placed { size, referred, .. } = *self.c.places[&address(p)];
         let all = room(from, mem.rom.len() as u32).filter(|_| !own);
         let (o, all) = all.unwrap_or((0, size));
         let (lo, hi) = (o as i64 + lo, o as i64 + hi.max(lo + w.bytes() as i64));
-        mem.astray |= lo < 0 || hi > all as i64;
+        let out = lo < 0 || hi > all as i64;
+        mem.astray |= out;
+        if own && out {
+            return Err(Bad::Past(a));
+        }
         // Only what is printed as the CPU's load or store can be off.
         if p.bits.is_none() && a % w.bytes() != 0 && referred {
             return Err(Bad::Misaligned(a));
@@ -215,11 +229,22 @@ impl Run<'_, '_> {
             Root::Local(i) => self.c.sp().wrapping_add(self.p.objs[*i] as u32),
         };
         let (mut from, mut off, mut all) = (a, 0, (0, 0));
-        for s in &p.steps {
+        let arrays = &self
+            .c
+            .places
+            .get(&address(p))
+            .map_or(&[][..], |p| &p.arrays);
+        let mut past = false;
+        for (k, s) in p.steps.iter().enumerate() {
             let by = match s {
                 Step::Field(_, o) => *o as i64,
                 Step::Off(o) => *o as i64,
-                Step::Idx(x, n) | Step::At(x, n) => self.x(x, mem, t)? as i32 as i64 * *n as i64,
+                Step::Idx(x, n) | Step::At(x, n) => {
+                    let x = self.x(x, mem, t)?;
+                    // Into the next row of a table that is its own.
+                    past |= arrays.get(k).is_some_and(|has| has.is_some_and(|n| x >= n));
+                    x as i32 as i64 * *n as i64
+                }
             };
             a = a.wrapping_add(by as u32);
             off += by;
@@ -228,6 +253,9 @@ impl Run<'_, '_> {
                 Step::At(..) | Step::Off(_) => (from, off, all) = (a, 0, (0, 0)),
                 Step::Field(..) => {}
             }
+        }
+        if past {
+            return Err(Bad::Past(a));
         }
         Ok((a, from, (all.0.min(off), all.1.max(off))))
     }
@@ -253,11 +281,8 @@ impl Run<'_, '_> {
                 }
             }
             K::Addr(p) => {
-                let (a, _, (lo, hi)) = self.address(p, mem, t)?;
-                // The print works it out in the middle of as much as twice the
-                // RAM.
-                let most = REGIONS[1].1 as i64;
-                mem.astray |= lo < -most || hi > most;
+                // An address is only worked out, and as the CPU does it.
+                let (a, ..) = self.address(p, mem, t)?;
                 a
             }
             K::Not(a) => !self.x(a, mem, t)?,
@@ -320,15 +345,30 @@ impl Run<'_, '_> {
             K::Call(c, args, _) => {
                 let to = match c {
                     Callee::Fn(k) => *k,
-                    Callee::Ptr(x) => self.x(x, mem, t)?,
+                    Callee::Ptr(x) => pointed(self.x(x, mem, t)?),
                     Callee::Bios(n) => BIOS | *n as u32,
                     Callee::Wait(w, at) => w.id(*at),
+                    Callee::Cpu(c) => c.id(),
                 };
                 let mut v = vec![];
                 for a in args {
                     v.push(self.x(a, mem, t)?);
                 }
-                self.c.answer(t, mem, self.i, to, v)?.0
+                let all = self.c.answer(t, mem, self.i, to, v)?;
+                match x.t {
+                    T::Words(_) => self.words(all),
+                    _ => all.first().copied().unwrap_or(JUNK),
+                }
+            }
+            K::Many(all) => {
+                let all = all.iter().map(|x| self.x(x, mem, t));
+                let all = all.collect::<Result<Vec<u32>, Bad>>()?;
+                self.words(all)
+            }
+            K::Nth(x, n) => {
+                let all = self.x(x, mem, t)? as usize;
+                let all = self.many.get(all).ok_or(Bad::Other("words nothing made"))?;
+                all.get(*n).copied().unwrap_or(JUNK)
             }
         };
         Ok(x.t.wrap(r))

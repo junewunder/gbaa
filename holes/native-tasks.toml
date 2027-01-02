@@ -1,4 +1,4 @@
-# The stage-A lift's holes for agb/native-tasks (`just lift`, crates/codegen/src/native.rs):
+# The stage-A lift's holes for agb/native-tasks (`gbaa-lift`, crates/codegen/src/native.rs):
 # hand-written stand-ins for the functions the lifter can't print, each
 # with why. agb 0.25's own code, the same in every agb program but for its
 # addresses (`nm agb/native-tasks.elf`).

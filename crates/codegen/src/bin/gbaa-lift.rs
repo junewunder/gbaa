@@ -1,4 +1,4 @@
-//! `gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE]
+//! `gbaa-lift ROM OUT [--name NAME] [--holes FILE]
 //! [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT]
 //! [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--patches-ignored] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY]
 //! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--protos FILE] [--plant-protos=FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]]
@@ -61,13 +61,7 @@
 //! numbers). A dense build must draw the same frames (`route-check
 //! --dense`).
 //!
-//! `--bars FILE` (`crates/codegen/lift-check.toml`, unit
-//! `native/lift-bars`) holds the report's metrics to the maxima of
-//! `[program.NAME.bars]`: the lift fails naming each metric over its bar,
-//! with both numbers, after writing the crate. Metrics under their bars
-//! are listed, to be lowered.
-//!
-//! The check's controls (`just lift-check`): `--drop-standin KEY` leaves
+//! A check's controls: `--drop-standin KEY` leaves
 //! the holes file's stand-in for function KEY (hex) out, a planted hard
 //! hole the lift must name; `--plant AT` makes the store of the
 //! instruction at AT (hex) store its value plus one, a planted wrong store
@@ -162,7 +156,7 @@
 //! each body wrong, which the native check must catch.
 //!
 //! Generated helpers (readable/lift-helper-auto): every pure region
-//! repeated past the bar of `crates/codegen/lift-check.toml`'s
+//! repeated past the bar of `crates/codegen/generated-helpers.toml`'s
 //! `[generated_helpers]` (`min_ops`, `min_sites`; read from the working
 //! directory, the repo root) prints once as a helper named by its shape,
 //! `h_<hash>`, and a call at every exact match, as a declared one does; a
@@ -281,7 +275,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
         eprintln!(
-            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--plant-layout=AT] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--protos FILE] [--plant-protos=FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
+            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--plant-layout=AT] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--protos FILE] [--plant-protos=FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
         );
         ExitCode::FAILURE
     };
@@ -292,7 +286,7 @@ fn main() -> ExitCode {
         [rom, out, rest @ ..] => (rom, out.as_str(), rest),
         _ => return usage(),
     };
-    let (mut name, mut holes, mut bars) = (None, None, None);
+    let (mut name, mut holes) = (None, None);
     let mut names: Vec<PathBuf> = Vec::new();
     let (mut drop, mut plant, mut tail, mut irq_at_waits) = (None, None, false, false);
     let (mut ime_at_waits, mut takes_zeroed, mut keep_dead) = (false, false, false);
@@ -436,7 +430,7 @@ fn main() -> ExitCode {
             }
             continue;
         }
-        // One word, so the lift check's `planted_flags` can name it.
+        // One word, so a list of flags can name it.
         if let Some(f) = a.strip_prefix("--plant-protos=") {
             plant_protos = Some(PathBuf::from(f));
             continue;
@@ -488,7 +482,6 @@ fn main() -> ExitCode {
             ("--holes", Some(f)) => holes = Some(PathBuf::from(f)),
             ("--helpers", Some(f)) => helpers_file = Some(PathBuf::from(f)),
             ("--protos", Some(f)) => protos_file = Some(PathBuf::from(f)),
-            ("--bars", Some(f)) => bars = Some(PathBuf::from(f)),
             ("--names", Some(d)) => names.push(PathBuf::from(d)),
             ("--layout", Some(l)) if l == "guest" => {
                 layout = codegen::native::globals::Layout::Guest
@@ -646,8 +639,8 @@ fn main() -> ExitCode {
     }
     holes.plant_helper = plant_helper;
     // The generated helpers' bar (readable/lift-helper-auto), from the
-    // lift check's file: a lift outside the repo makes none.
-    let bar_file = Path::new(codegen::native::lift_check::FILE);
+    // repo's file: a lift outside the repo makes none.
+    let bar_file = Path::new(codegen::native::helpers::BAR_FILE);
     if !no_generated_helpers && bar_file.exists() {
         match std::fs::read_to_string(bar_file)
             .map_err(|e| e.to_string())
@@ -944,20 +937,6 @@ fn main() -> ExitCode {
             }
         }
     }
-    // Read before the lift, so a bad file fails at once.
-    let bars = match &bars {
-        Some(p) => match std::fs::read_to_string(p)
-            .map_err(|e| e.to_string())
-            .and_then(|t| codegen::native::metrics::bars(&t, &name))
-        {
-            Ok(b) => Some((p, b)),
-            Err(e) => {
-                eprintln!("gbaa-lift: {}: {e}", p.display());
-                return ExitCode::FAILURE;
-            }
-        },
-        None => None,
-    };
     let timings = std::env::var_os("GBAA_LIFT_TIMINGS").is_some();
     if timings {
         eprintln!(
@@ -1166,23 +1145,6 @@ fn main() -> ExitCode {
             lifted.holes.len()
         );
         ok = false;
-    }
-    if let Some((p, bars)) = bars {
-        let v = codegen::native::metrics::check(&lifted.metrics, &bars);
-        for (n, x, b) in &v.lowerable {
-            println!("gbaa-lift: {name}: {n} is {x}, under its bar of {b}: lower it");
-        }
-        for f in &v.failures {
-            eprintln!("gbaa-lift: {name}: {f} ({})", p.display());
-        }
-        if v.failures.is_empty() {
-            println!(
-                "gbaa-lift: {name}: every metric within its bar ({})",
-                p.display()
-            );
-        } else {
-            ok = false;
-        }
     }
     if ok {
         ExitCode::SUCCESS

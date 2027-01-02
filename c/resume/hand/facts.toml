@@ -1,0 +1,8 @@
+# What the callers of resume.s's functions can't see in their code. The lift
+# check puts a facts file's head over it, for each ROM it is for.
+
+[function.0x080001c4]
+takes = { is = 1, by = "person", sure = 100, why = "bail(v): r0 is still v where guard_call goes on, and is what that returns" }
+
+[function.0x080001c8]
+takes = { is = 1, by = "person", sure = 100, why = "bail's ARM half" }

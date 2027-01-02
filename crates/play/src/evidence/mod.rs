@@ -16,6 +16,7 @@ mod shadow;
 mod text;
 mod watch;
 
+use crate::bench::build;
 use crate::bench::compare::{self, Eyes};
 use crate::book::{self, GameEntry};
 use crate::expr::Place;
@@ -177,7 +178,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
     // One named has to be there.
     let usual = Path::new("out").join(format!("lift-{game}"));
     let lift = lift.or(usual.is_dir().then_some(usual));
-    let lift = lift.map(|base| compare::counting(&base, &entry));
+    let lift = lift.map(|base| build::counting(&base, &entry).map_err(String::from));
     let lift = lift.transpose()?;
     let (bin, keys) = lift.unzip();
     let keys = keys.unwrap_or_default().into_iter();

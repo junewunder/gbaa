@@ -1,8 +1,8 @@
 # native-entry-jump: what it draws
 
 `just agb-tests` builds this into `$GBAA_DATA/agb/native-entry-jump.gba`.
-The stage-A lifter's check runs it (`just lift-check`, the
-`native-entry-jump` table of `crates/codegen/lift-check.toml`, on
+The lifter's check runs it (`just lift-check`, the
+`native-entry-jump` table of `crates/lift-check/programs.toml`, on
 `units/native-entry-jump-600.toml`); what it exercises is in
 `src/main.rs`'s header (unit `native/entry-jump-test-program`).
 

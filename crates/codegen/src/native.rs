@@ -74,8 +74,7 @@
 //! fields, [`fields`]; metric names and bars,
 //! [`metrics`]; the crate's files, [`modules`]; functions and data by the
 //! names file's names, [`named`]; register locals and parameters by
-//! their DWARF variables' names, [`local_names`]; `lift-check.toml`'s
-//! programs, [`lift_check`]. A function's blocks and IR come from
+//! their DWARF variables' names, [`local_names`]. A function's blocks and IR come from
 //! [`crate::func`], its summary from [`crate::saves`].
 //!
 //! What each function becomes:
@@ -295,7 +294,6 @@ mod holes;
 pub mod indent;
 pub mod joins;
 pub mod lent_types;
-pub mod lift_check;
 pub mod live;
 pub mod local_names;
 pub mod longjmp;

@@ -94,12 +94,24 @@ fn whatever_a_verdict_goes_by_makes_another_key() {
         ),
         (
             "words given back",
-            g(|g| g.sigs.get_mut(&GET).unwrap().ret = 2),
+            g(|g| {
+                g.sigs
+                    .get_mut(&GET)
+                    .unwrap()
+                    .gives
+                    .push(crate::value::At::Reg(1))
+            }),
             CALLED,
         ),
         (
             "the same by the code",
-            g(|g| g.code.get_mut(&GET).unwrap().ret = 2),
+            g(|g| {
+                g.code
+                    .get_mut(&GET)
+                    .unwrap()
+                    .gives
+                    .push(crate::value::At::Reg(1))
+            }),
             CALLED,
         ),
         (
@@ -110,7 +122,7 @@ fn whatever_a_verdict_goes_by_makes_another_key() {
         (
             "whether a result is read",
             g(|g| _ = g.held.insert(GET)),
-            NONE,
+            ITSELF,
         ),
         (
             "that all callers bear it out",

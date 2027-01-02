@@ -4,7 +4,7 @@
 
 use crate::game::Game;
 use crate::mem::Quick;
-use crate::value::{Bin, Fun, Obj, Op, Rel, Term, To, V, W};
+use crate::value::{Bin, Cpu, Fun, Obj, Op, Rel, Term, To, V, W};
 pub use crate::word::{eval_bin, eval_rel, mask};
 use std::collections::{BTreeSet, HashMap};
 
@@ -29,6 +29,7 @@ pub fn maybe_bits(f: &Fun, narrow: &dyn Fn(&Fun, V) -> u32) -> Vec<u32> {
             let x = match &f.ops[v] {
                 Op::Const(c) => *c,
                 Op::Load(w, _) => w.mask(),
+                Op::Call(To::Cpu(Cpu::Cpsr | Cpu::Spsr), _) => 0xff,
                 Op::Bits { v, lo, n, signed } => {
                     let b = g(*v) >> lo & mask(*n);
                     if *signed && b >> (n - 1) & 1 != 0 {
@@ -220,6 +221,86 @@ impl Rules<'_> {
             }
         }
         f.clean();
+    }
+
+    /// The flags that no rule has made a comparison of, worked out from what
+    /// they are the flags of.
+    pub fn flags(&self, f: &mut Fun) {
+        use Bin::*;
+        let live = f.live();
+        let mut any = false;
+        for v in (0..live.len()).filter(|&v| live[v]) {
+            let bit = |v: V, lo: u8| Op::Bits {
+                v,
+                lo,
+                n: 1,
+                signed: false,
+            };
+            let op = match f.ops[v].clone() {
+                Op::Over(a, b, c) => {
+                    let (s, b) = self.sum(f, a, b, c);
+                    // It has another sign than both, or as a difference than
+                    // the first of two that don't have one sign.
+                    let (x, y) = match b {
+                        Ok(b) => (f.add(Op::Bin(Xor, a, s)), f.add(Op::Bin(Xor, b, s))),
+                        Err(y) => (f.add(Op::Bin(Xor, a, y)), f.add(Op::Bin(Xor, a, s))),
+                    };
+                    bit(f.add(Op::Bin(And, x, y)), 31)
+                }
+                Op::Carry(a, b, c) => {
+                    let s = f.add(Op::Bin(Add, a, b));
+                    let s = f.add(Op::Bin(Add, s, c));
+                    let (both, one) = (f.add(Op::Bin(And, a, b)), f.add(Op::Bin(Or, a, b)));
+                    let s = f.add(Op::Not(s));
+                    let one = f.add(Op::Bin(And, one, s));
+                    bit(f.add(Op::Bin(Or, both, one)), 31)
+                }
+                Op::ShCarry {
+                    kind,
+                    v: x,
+                    amt,
+                    cin,
+                } => {
+                    let low = f.add(Op::Const(0xff));
+                    let n = f.add(Op::Bin(And, amt, low));
+                    let (zero, one) = (f.add(Op::Const(0)), f.add(Op::Const(1)));
+                    let last = match kind {
+                        0 => {
+                            let all = f.add(Op::Const(32));
+                            let by = f.add(Op::Bin(Sub, all, n));
+                            bit(f.add(Op::Bin(Shr, x, by)), 0)
+                        }
+                        3 => bit(f.add(Op::Bin(Ror, x, n)), 31),
+                        _ => {
+                            let by = f.add(Op::Bin(Sub, n, one));
+                            let to = if kind == 1 { Shr } else { Sar };
+                            bit(f.add(Op::Bin(to, x, by)), 0)
+                        }
+                    };
+                    let last = f.add(last);
+                    let none = f.add(Op::Rel(Rel::Eq, n, zero));
+                    Op::Sel(none, cin, last)
+                }
+                _ => continue,
+            };
+            f.ops[v] = op;
+            any = true;
+        }
+        if any {
+            *f.fired.entry("flags worked out").or_default() += 1;
+            self.run(f);
+        }
+    }
+
+    /// `a + b + c`, and `b`; or where that is `a - y`, `y`.
+    fn sum(&self, f: &mut Fun, a: V, b: V, c: V) -> (V, Result<V, V>) {
+        use Bin::*;
+        if f.konst(c) == Some(1) {
+            let y = self.unnot(f, b);
+            return (f.add(Op::Bin(Sub, a, y)), Err(y));
+        }
+        let s = f.add(Op::Bin(Add, a, b));
+        (f.add(Op::Bin(Add, s, c)), Ok(b))
     }
 
     /// A narrow loop variable that everything reads as signed, kept signed:
@@ -501,17 +582,6 @@ impl Rules<'_> {
                     return Some(("literal pool", Op::Const(x)));
                 }
             }
-            Op::Call(To::Ptr(p), ref args) => {
-                if let Some(k) = f.konst(p)
-                    && self.w.sigs.contains_key(&k)
-                {
-                    let n = self.w.sigs[&k].params.len().min(args.len());
-                    return Some((
-                        "call of a known function",
-                        Op::Call(To::Fn(k), args[..n].to_vec()),
-                    ));
-                }
-            }
             Op::Bin(o, a, b) => return self.bin(f, m, o, a, b),
             _ => {}
         }
@@ -630,12 +700,18 @@ impl Rules<'_> {
                     ));
                 }
             }
+            // What one of two has nothing of there.
+            Op::Bin(Or | Xor, a, b) if g(b) >> lo & mask(n) == 0 || g(a) >> lo & mask(n) == 0 => {
+                let v = if g(b) >> lo & mask(n) == 0 { a } else { b };
+                let v = Op::Bits { v, lo, n, signed };
+                return Some(("bits of one side", v));
+            }
             // What only the low bits of a sum need.
             Op::Bin(o @ (Add | Sub | Mul | And | Or | Xor), a, b)
                 if lo == 0 || matches!(o, And | Or | Xor) =>
             {
                 let top = lo + n;
-                let (a2, b2) = (self.low(f, a, top), self.low(f, b, top));
+                let (a2, b2) = (self.low(f, m, a, top), self.low(f, m, b, top));
                 if (a2, b2) != (a, b) {
                     let y = f.add(Op::Bin(o, a2, b2));
                     return Some((
@@ -751,10 +827,13 @@ impl Rules<'_> {
     }
 
     /// `x` without the extensions that change only bits at `top` and up.
-    fn low(&self, f: &mut Fun, x: V, top: u8) -> V {
+    fn low(&self, f: &mut Fun, m: &[u32], x: V, top: u8) -> V {
+        let none = |v: V| m.get(v).is_some_and(|m| m & mask(top) == 0);
         match f.ops[x] {
             Op::Bits { v, lo: 0, n, .. } if n >= top => v,
             Op::Bin(Bin::And, v, c) if f.konst(c).is_some_and(|c| c & mask(top) == mask(top)) => v,
+            Op::Bin(Bin::Or | Bin::Xor, v, y) if none(y) => v,
+            Op::Bin(Bin::Or | Bin::Xor, y, v) if none(y) => v,
             _ => x,
         }
     }
@@ -1569,6 +1648,11 @@ impl Rules<'_> {
 
     /// A jump through a table: the index and each case's block.
     fn table(&self, f: &Fun, v: V, cases: &[(u32, usize)]) -> Option<Term> {
+        // The Thumb bit, which `mov pc` has no use for.
+        let v = match f.ops[v] {
+            Op::Bin(Bin::Or, x, one) if f.konst(one) == Some(1) => x,
+            _ => v,
+        };
         let Op::Load(W::W, addr) = f.ops[v] else {
             return None;
         };

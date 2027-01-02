@@ -4,9 +4,10 @@
 //! ([`Roles`]), and a word found missing on the way is put in the input
 //! ([`Learned`]).
 
+use crate::arm::START;
 use crate::check::JUNK;
 use crate::mem::{Mem, stack};
-use crate::value::{Bin, Fun, Op, To, V, W};
+use crate::value::{Bin, Cpu, Fun, Op, To, V, W};
 use crate::view::{Typed, View, World};
 use crate::word::pointer;
 use codegen::types::Ty;
@@ -37,6 +38,8 @@ pub enum Use {
     Offset,
     /// Where it starts.
     Base,
+    /// None: it goes into the CPU's status, whose mode it has.
+    Status,
 }
 
 /// A use, and what the address must be a multiple of.
@@ -55,7 +58,11 @@ impl Role {
     }
     /// Whether `v` can play it.
     pub fn fits(self, v: u32) -> bool {
-        v.is_multiple_of(self.align) && (self.of == Use::Offset || pointer(v) || stack(v))
+        match self.of {
+            Use::Status => v & 0x3f == START,
+            Use::Offset => v.is_multiple_of(self.align),
+            Use::Base => v.is_multiple_of(self.align) && (pointer(v) || stack(v)),
+        }
     }
 }
 
@@ -113,6 +120,13 @@ impl Roles {
                     };
                     r.walk(f, a, role, &mut seen, &mut sure);
                 }
+                if let Op::Call(To::Cpu(Cpu::SetCpsr), args) = &f.ops[e] {
+                    let role = Role {
+                        of: Use::Status,
+                        align: 1,
+                    };
+                    r.walk(f, args[0], role, &mut seen, &mut sure);
+                }
             }
         }
         r
@@ -159,6 +173,19 @@ impl Roles {
                 self.walk(f, *b, offset, seen, sure);
             }
             Op::Copy(a) => self.walk(f, *a, role, seen, sure),
+            Op::Bits { v, lo: 0, .. } if role.of == Use::Status => {
+                self.walk(f, *v, role, seen, sure)
+            }
+            Op::Bin(Bin::And | Bin::Or, a, b) if role.of == Use::Status => {
+                self.walk(f, *a, role, seen, sure);
+                self.walk(f, *b, role, seen, sure);
+            }
+            // Of a half at an address that may be odd.
+            Op::Bin(Bin::And, a, b)
+                if role.of == Use::Base && f.konst(*b) == Some(!1) && !f.seen.odd.is_empty() =>
+            {
+                self.walk(f, *a, Role { align: 1, ..role }, seen, sure)
+            }
             Op::Sel(_, a, b) => {
                 self.walk(f, *a, role, seen, sure);
                 self.walk(f, *b, role, seen, sure);
@@ -213,6 +240,8 @@ pub enum Junk {
     Zeros,
     /// Another.
     Other,
+    /// In a register every bit of that the other way, and on the stack that.
+    Registers,
     /// In a register, what a variable of ours has that nothing set.
     Ours,
 }
@@ -264,6 +293,7 @@ impl Input {
                 JUNK
             }
             Junk::Below | Junk::Zeros => r.word(),
+            Junk::Registers => !r.word(),
             _ => self.unset_stack(r),
         }
     }
@@ -275,7 +305,7 @@ impl Input {
             Junk::Turned | Junk::Below => !x,
             Junk::Zeros => 0,
             Junk::Other => Rng(x as u64 | 1 << 40).word(),
-            Junk::Drawn | Junk::Ours => x,
+            Junk::Drawn | Junk::Ours | Junk::Registers => x,
         }
     }
 }
@@ -286,8 +316,8 @@ pub struct Gave {
     /// Who gave it: on another way through the function the same call may be
     /// someone else's.
     pub to: u32,
-    pub r0: u32,
-    pub r1: u32,
+    /// Each where the function leaves it ([`crate::value::Sig::gives`]).
+    pub gives: Vec<u32>,
     pub puts: Vec<(u32, u8)>,
 }
 
@@ -372,6 +402,7 @@ impl<'a> Maker<'a> {
         match role.of {
             Use::Base => slot(r),
             Use::Offset => v % 0x100 / role.align * role.align,
+            Use::Status => v & !0x3f | START,
         }
     }
 
@@ -413,6 +444,9 @@ impl<'a> Maker<'a> {
     /// same in every try of a run.
     fn lead(&self, seed: u64, a: u32, role: Role) -> u32 {
         let mut r = Rng(seed ^ (a as u64) << 20 ^ 0x77);
+        if role.of == Use::Status {
+            return r.word() & 0xc0 | START;
+        }
         // Lists end, some runs sooner than others.
         let null = [0, 1, 4][(seed % 3) as usize];
         if role.of == Use::Base && r.below(8) < null {
@@ -485,7 +519,7 @@ impl<'a> Maker<'a> {
         mem: &mut Mem,
         real: bool,
     ) -> Input {
-        let param = |n: usize| {
+        let mut param = |n: usize| {
             if let Some(d) = self.device(r, self.v.given.get(n).map(|g| &g.devices), n, key) {
                 return d;
             }
@@ -503,11 +537,17 @@ impl<'a> Maker<'a> {
             };
             match self.roles.params.get(&n) {
                 Some(p) if p.of == Use::Base && r.below(10) == 0 => 0,
-                Some(&p) => self.play(r, p, v),
+                Some(&p) => {
+                    let a = self.play(r, p, v);
+                    let odd = p.of == Use::Base && p.align == 1 && !self.v.fun.seen.odd.is_empty();
+                    a | (odd && r.below(2) == 0) as u32
+                }
                 None => v,
             }
         };
-        let params = (0..n).map(param).collect();
+        let places = &self.v.fun.sig.params;
+        let fits = |n: usize| places.get(n).map_or(!0, |p| p.at.mask());
+        let params = (0..n).map(|n| param(n) & fits(n)).collect();
         let seed = (r.word() as u64) << 32 | r.word() as u64;
         let mut pokes = vec![];
         let hot: Vec<(u32, W)> = self.seen.hot.iter().copied().collect();
