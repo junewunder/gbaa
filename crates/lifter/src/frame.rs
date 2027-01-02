@@ -733,6 +733,8 @@ fn objects(
         })
     };
     let mut passed: Vec<i32> = vec![];
+    // Whether there is such a word where the next argument would be.
+    let mut made = false;
     if by_ptr && let Some(low) = acc.iter().map(|a| a.0).min() {
         let mut o = low;
         while o < saved
@@ -744,6 +746,7 @@ fn objects(
             passed.push(o);
             o += 4;
         }
+        made = acc.iter().any(|a| a.0 == o && a.2) && o < saved && !in_obj(o) && room(o);
     }
     // A word written that nothing here reads: part of the object below it,
     // which whoever has that one's address reads (`frame.size = n`, where
@@ -853,7 +856,7 @@ fn objects(
             indexed(f, o, n);
         }
     }
-    trailing(w, f);
+    trailing(w, f, made);
     rules.run(f);
     // Leaving: to the caller, with its registers as they came.
     let mut off = None;
@@ -1041,6 +1044,11 @@ pub fn unset(f: &Fun) -> Vec<bool> {
     }
 }
 
+/// What is taken to be so of a `push {r3, lr}` in a function that calls through
+/// a pointer: an argument would look the same.
+pub const ROOM: &str =
+    "what is pushed along with the registers it gives back is no argument of a call by pointer";
+
 /// Drop a call's last arguments where nothing set them: the callee has a
 /// form that takes fewer (C's `GetMonData2` and `GetMonData3` at one
 /// address), or takes them from a pointer's type nobody knows. Not one that
@@ -1052,7 +1060,7 @@ pub fn unset(f: &Fun) -> Vec<bool> {
 /// that, unless the pointer is from a table in the cartridge: there it is
 /// passed if something in the table takes it. Else, unless someone says how
 /// many that call passes, what is dropped is noted in [`Fun::cut`].
-fn trailing(w: &Game, f: &mut Fun) {
+fn trailing(w: &Game, f: &mut Fun, made: bool) {
     let undef: Vec<bool> = f.ops.iter().map(|o| matches!(o, Op::Undef(_))).collect();
     let came = |o: &Op| match o {
         Op::Undef(Why::Came(at)) => Some(*at),
@@ -1067,6 +1075,16 @@ fn trailing(w: &Game, f: &mut Fun) {
         _ => None,
     };
     let tables: Vec<Option<Table>> = f.ops.iter().map(through).collect();
+    let more = |v: V| match &tables[v] {
+        Some(t) => t.takes.max(t.near) > 4,
+        None => matches!(f.ops[v], Op::Call(To::Ptr(_), _)),
+    };
+    if made
+        && f.live_blocks()
+            .any(|b| f.blocks[b].effs.iter().any(|&e| more(e)))
+    {
+        f.assumed.insert(ROOM);
+    }
     for v in 0..f.ops.len() {
         let Op::Call(to, args) = &mut f.ops[v] else {
             continue;

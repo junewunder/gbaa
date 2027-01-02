@@ -3495,6 +3495,7 @@ fn a_word_for_a_call_after_a_branch_is_passed() {
     let f = values(&g, k[1]);
     agrees(&g, &f);
     assert!(by_pointer(&f).all(|c| c.1 <= 4));
+    only_if(&g, k[1], crate::frame::ROOM);
 }
 
 /// But one stored there on its own is an argument: who calls it is asked for it
