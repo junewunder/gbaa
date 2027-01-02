@@ -7,7 +7,7 @@ use crate::check::{
 use crate::inputs::{Input, Junk, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
 use crate::value::{self, At, W, Wait};
-use crate::word::{bios_divided, bios_divides, bios_takes};
+use crate::word::{bios_counts, bios_divided, bios_divides, bios_takes};
 use armv4t::decode::Instr;
 use armv4t::interp::{Bank, Cpu, mode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -583,8 +583,10 @@ impl Checker<'_> {
                 if !bios_takes(n).is_some_and(|b| b.1) {
                     cpu.r[0] = mem.given(i.unset(&mut r));
                 }
-                for k in [1, 3] {
-                    cpu.r[k] = mem.given(i.unset(&mut r));
+                for k in [1, 2, 3] {
+                    if k != 2 || bios_counts(n) {
+                        cpu.r[k] = mem.given(i.unset(&mut r));
+                    }
                 }
                 cpu.pc = at + size(&cpu);
                 continue;

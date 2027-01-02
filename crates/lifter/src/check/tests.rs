@@ -384,6 +384,36 @@ fn a_loop_past_a_row_is_caught() {
     assert!(d.contains("goes outside a local"), "{d}");
 }
 
+/// What a BIOS call leaves in a register is there on the machine, and nobody
+/// here says what: who reads it isn't converted. r2 stays as it is but for the
+/// two that count down in it.
+#[test]
+fn what_a_bios_call_leaves_is_not_read() {
+    // f(a, b, c): push {lr}; swi #`n`; r3 = 2; r3 <<= 24; [r3] = r`r`;
+    // pop {r0}; bx r0
+    let reads = |n: u16, r: u16| {
+        let f = [
+            0xb500,
+            0xdf00 | n,
+            0x2302,
+            0x061b,
+            0x6018 | r,
+            0xbc01,
+            0x4700,
+        ];
+        let (g, k) = cartridge(&[main(), code(&f)]);
+        line(&g, k[1])
+    };
+    for (n, r) in [(0xe, 0), (0xe, 1), (0xe, 2), (0xf, 2), (0xb, 1)] {
+        let l = reads(n, r);
+        let needs = format!("not converted: needs r{r} as BIOS call {n:#x} left it");
+        assert!(l.contains(&needs), "{l}");
+    }
+    for l in [reads(0xb, 2), reads(0x8, 0)] {
+        assert!(l.starts_with("agrees"), "{l}");
+    }
+}
+
 /// A pointer to where there is no memory isn't taken for anything else a run
 /// has a number for.
 #[test]

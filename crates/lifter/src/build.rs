@@ -5,7 +5,7 @@ use crate::game::Game;
 use crate::mode::{Modes, START};
 use crate::value::{At, Bin, Block, Cpu, Fun, Op, Rel, Seen, Term, To, V, W, Wait, Why};
 use crate::waits;
-use crate::word::{bios_divides, bios_takes};
+use crate::word::{bios_counts, bios_divides, bios_takes};
 use analysis::ir::{self, BinOp, BitOp, Exit};
 use armv4t::decode::{Instr, decode_arm, decode_thumb};
 use armv4t::interp::Bank;
@@ -255,7 +255,10 @@ impl Builder<'_> {
             let sp = self.reg(b, 13);
             self.sps.push(sp);
         }
-        let swi = matches!(to, To::Swi(_));
+        let swi = match to {
+            To::Swi(n) => Some(n),
+            _ => None,
+        };
         let (who, kept) = match to {
             To::Fn(k) if self.f.by_hand => (Some(k), w.kept(k)),
             To::Fn(k) => (Some(k), vec![]),
@@ -263,7 +266,8 @@ impl Builder<'_> {
         };
         let c = self.eff(b, at, Op::Call(to, args));
         for r in [0, 1, 2, 3, 12, 14, FLAGS, FLAGS + 1, FLAGS + 2, FLAGS + 3] {
-            if kept.contains(&(r as usize)) || swi && matches!(r, 2 | 12 | 14) {
+            let same = |n| matches!(r, 12 | 14) || r == 2 && !bios_counts(n);
+            if kept.contains(&(r as usize)) || swi.is_some_and(same) {
                 continue;
             }
             // Where a callee has where it returns to, nobody has anything.
@@ -271,7 +275,7 @@ impl Builder<'_> {
             let why = match who {
                 Some(k) if back(k) => Why::Left(None, place(r)),
                 Some(k) if r == 0 && gives.is_empty() && w.returns(k).is_some() => Why::Mute(k),
-                _ => Why::Left(who, place(r)),
+                _ => swi.map_or(Why::Left(who, place(r)), |n| Why::Bios(n, place(r))),
             };
             let gone = self.f.add(Op::Undef(why));
             self.write(b, r, gone);

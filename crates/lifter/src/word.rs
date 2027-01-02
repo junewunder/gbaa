@@ -135,6 +135,11 @@ pub fn bios_takes(n: u8) -> Option<(usize, bool)> {
     })
 }
 
+/// Whether BIOS call `n` counts down in r2, which all others leave as it is.
+pub fn bios_counts(n: u8) -> bool {
+    matches!(n, 0x0e | 0x0f)
+}
+
 /// Whether BIOS call `n` divides, and if so which of r0 and r1 by the other.
 pub fn bios_divides(n: u8) -> Option<(usize, usize)> {
     match n {
