@@ -109,7 +109,10 @@ impl Default for ObjLine {
 }
 
 /// Draw the sprites on line `y` into `out`, given `DISPCNT` as `cnt` and
-/// `MOSAIC`'s block sizes.
+/// `MOSAIC`'s block sizes. Inlined, or the compiler leaves it out of
+/// `render_line` when other code in this crate changes, which cost a native
+/// program 6 to 8% more instructions.
+#[inline(always)]
 pub fn line(v: &Video, cnt: u16, y: usize, mosaic: &Mosaic, out: &mut ObjLine) {
     let one_d = cnt & dispcnt::OBJ_1D != 0;
     let bitmap = (cnt & dispcnt::MODE) >= 3;

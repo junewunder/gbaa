@@ -340,11 +340,13 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
                 stayed.push(name.to_string());
             }
         }
-        // The same picture is no "same" of what wasn't compared.
-        let ram = if word == "skipped" || outcome.ram.compared >= outcome.frames {
+        // The same picture is no "same" of what wasn't compared, and another
+        // sound isn't all that differs if RAM is wrong too.
+        let all = outcome.ram.compared >= outcome.frames;
+        let ram = if word == "skipped" || (all && outcome.ram.wrong.is_none()) {
             String::new()
         } else {
-            rams += 1;
+            rams += usize::from(!all);
             format!("RAM {}", outcome.ram.line(outcome.frames))
         };
         let parts = [said, ram, walk].into_iter().filter(|s| !s.is_empty());
