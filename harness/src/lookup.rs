@@ -1,7 +1,65 @@
 //! The lookups behind the session tools that the transcripts showed
-//! sessions doing by hand, each in many sessions: grep over a lift, `grep
-//! -n` then `sed -n` ranges to find a Rust item, a program's section of
+//! sessions doing by hand, each in many sessions: grep over a game's print,
+//! `grep -n` then `sed -n` ranges to find a Rust item, a program's section of
 //! lift-check.toml, and a name in a names map.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// Keeps beside `bin` when the build that made it was asked for.
+pub fn asked_for(bin: &Path, at: SystemTime) -> std::io::Result<()> {
+    fs::File::create(bin.with_extension("asked"))?.set_modified(at)
+}
+
+/// Whether the program `bin` is there, and `others` and every source that
+/// cargo lists beside it (`bin.d`: `PROGRAM: SOURCE SOURCE…`) are older than
+/// its build was asked for ([`asked_for`]). Its own time won't do: it is the
+/// build's end, and a source may have changed while it ran.
+pub fn unchanged_since_asked(bin: &Path, others: &[PathBuf]) -> bool {
+    let time = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
+    let asked = time(&bin.with_extension("asked")).filter(|_| bin.is_file());
+    let (Some(asked), Ok(list)) = (asked, fs::read_to_string(bin.with_extension("d"))) else {
+        return false;
+    };
+    let Some((_, sources)) = list.trim_end().split_once(": ") else {
+        return false;
+    };
+    // A space in a path is written `\\ `.
+    let sources = sources.replace("\\ ", "\0");
+    let sources = sources
+        .split(' ')
+        .map(|s| PathBuf::from(s.replace('\0', " ")));
+    let older = |path: &Path| time(path).is_some_and(|at| at < asked);
+    others.iter().all(|path| older(path)) && sources.into_iter().all(|path| older(&path))
+}
+
+/// The functions of what `gbaa-read print` gives, each with its name: a line
+/// that is an address and nothing else (`// 0x08000160`) starts one. What
+/// comes before the first says what its structs and globals are for.
+pub fn functions(print: &str) -> Vec<(String, String)> {
+    let starts = |line: &str| {
+        line.strip_prefix("// 0x")
+            .is_some_and(|at| at.len() == 8 && at.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let mut all = vec![(String::from("before the functions"), String::new())];
+    for line in print.lines() {
+        if starts(line) {
+            all.push((line[3..].to_owned(), String::new()));
+            continue;
+        }
+        let in_one = all.len() > 1;
+        let Some((name, text)) = all.last_mut() else {
+            continue;
+        };
+        if in_one && let Some(head) = line.strip_prefix("pub fn ") {
+            *name = head.split(['(', '<']).next().unwrap_or(head).to_owned();
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    all
+}
 
 /// Lines of `sources` that contain `pattern`, as `file:line: text`, at most
 /// `max` of them, then how many more there were.
@@ -337,6 +395,55 @@ mod tests {
 
     fn one(text: &str) -> Vec<(String, String)> {
         vec![(String::from("a.rs"), text.to_owned())]
+    }
+
+    #[test]
+    fn a_program_is_built_again_when_a_source_is_newer_or_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let [bin, source, manifest] = ["tool", "a b.rs", "Cargo.toml"].map(|f| dir.path().join(f));
+        let listed = source.to_str().unwrap().replace(' ', "\\ ");
+        let list = format!("{}: {listed}\n", bin.display());
+        fs::write(dir.path().join("tool.d"), list).unwrap();
+        let write = |path: &Path, second: u64| {
+            let file = fs::File::create(path).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(second);
+            file.set_modified(at).unwrap();
+        };
+        let fresh = || unchanged_since_asked(&bin, std::slice::from_ref(&manifest));
+        write(&source, 1);
+        write(&manifest, 1);
+        assert!(!fresh(), "no program");
+        write(&bin, 9);
+        assert!(!fresh(), "nobody asked");
+        let second = std::time::Duration::from_secs(2);
+        asked_for(&bin, std::time::UNIX_EPOCH + second).unwrap();
+        assert!(fresh());
+        write(&source, 3);
+        assert!(!fresh(), "a source changed while it was built");
+        write(&source, 1);
+        write(&manifest, 3);
+        assert!(!fresh(), "a newer manifest");
+        write(&manifest, 1);
+        fs::remove_file(&source).unwrap();
+        assert!(!fresh(), "a source that is gone");
+    }
+
+    #[test]
+    fn a_line_of_a_print_is_found_by_its_function() {
+        let print = "// gCount: how many\n\n\
+            // 0x08000160\n// agrees: 16 runs\npub fn Count(g: &mut Game) {\n    g[gCount] += 1; // 0x08000164-r2\n}\n\n\
+            // 0x0800018c\n// Wait: not converted: BIOS wait 0x5\n\n";
+        let all = functions(print);
+        let names: Vec<&str> = all.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["before the functions", "Count", "0x0800018c"]);
+        assert_eq!(
+            grep(&all, "gCount", 9),
+            "before the functions:1: // gCount: how many\nCount:3:     g[gCount] += 1; // 0x08000164-r2"
+        );
+        assert_eq!(
+            grep(&all, "not converted", 9),
+            "0x0800018c:1: // Wait: not converted: BIOS wait 0x5"
+        );
     }
 
     #[test]
