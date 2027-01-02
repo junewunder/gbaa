@@ -90,3 +90,28 @@ expect = ["gBattleScripting.drawlvlupboxState == 6"]
 [[prefix.level-up]]
 keys = "a wait:30"
 expect = ["gBattleScripting.drawlvlupboxState == 8"]
+
+# In the Pokémon Center, after `center`: three Potions in the bag, which was
+# empty, and by the party menu's SWITCH Wurmple before Mudkip. Then SAVE, and
+# YES to saving and to writing over the old file. Nothing of this is in the
+# save the game started from. An item's count is stored XOR the low half of
+# gSaveBlock2Ptr->encryptionKey, here 0xcbcf.
+[[prefix.saved]]
+keys = "start wait:36 down a wait:130 a wait:20 down a wait:20 down a wait:100"
+set = { "gSaveBlock1Ptr->bagPocket_Items[0].itemId" = 13, "gSaveBlock1Ptr->bagPocket_Items[0].quantity" = 0xcbcc }
+expect = ["gSaveBlock2Ptr->encryptionKey == 0xff36cbcf", "gMain.callback2 == CB2_UpdatePartyMenu", "gPlayerParty[0].box.personality == 0x5e6f7081", "gPlayerParty[1].box.personality == 0x1a2b3c4d"]
+
+[[prefix.saved]]
+keys = "b wait:100 down*4 a wait:200"
+expect = ["gMain.callback2 == CB2_Overworld", "sSaveDialogCallback != 0", "gSaveCounter == 0"]
+
+[[prefix.saved]]
+keys = "a wait:250"
+
+[[prefix.saved]]
+keys = "a wait:400"
+expect = ["gSaveCounter == 1", "gSaveAttemptStatus == 1"]
+
+[[prefix.saved]]
+keys = "b wait:60"
+expect = ["sLockFieldControls == 0"]

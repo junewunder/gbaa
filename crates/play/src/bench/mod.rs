@@ -5,6 +5,7 @@ mod build;
 pub mod compare;
 mod coverage;
 mod each;
+mod items;
 mod replay;
 mod runner;
 pub mod series;

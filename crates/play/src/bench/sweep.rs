@@ -1,15 +1,19 @@
-//! Go to every room a game has, or do each thing of a kind it has ([`Each`]),
-//! and compare its lift with the ROM there, as a case of compare-lift does,
-//! each from a start of its own. The rooms come from the ROM's own table, so
-//! that none is left out: a game's file in [`SWEEPS`] says where the table is,
-//! and what a door of the game sets.
+//! Go to every room a game has, or use every item ([`Items`]) and do each thing
+//! of a kind it has ([`Each`]), and compare its lift with the ROM there, as a
+//! case of compare-lift does, each from a start of its own. The rooms come from
+//! the ROM's own table, so that none is left out: a game's file in [`SWEEPS`]
+//! says where the table is, and what a door of the game sets.
 use super::{
     Value,
     build::Failed,
     compare::{self, Action, End, How, Route},
     each::Each,
+    items::Items,
 };
-use crate::book::{self, GameEntry};
+use crate::{
+    book::{self, GameEntry},
+    expr::Memory,
+};
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -21,12 +25,15 @@ const MAX: usize = 300;
 /// What a game's file holds.
 enum Plan {
     Rooms(Box<Sweep>),
-    /// `[[each]]`, once for each kind of thing.
-    Each(Vec<Each>),
+    Things(Box<Things>),
 }
+/// What a game has, in place of rooms.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Kinds {
+struct Things {
+    items: Option<Items>,
+    /// Once for each kind of thing.
+    #[serde(default)]
     each: Vec<Each>,
 }
 
@@ -112,6 +119,12 @@ impl Rom<'_> {
         self.bytes(at).map(u32::from_le_bytes)
     }
 }
+impl Memory for Rom<'_> {
+    /// 0 outside it: what a table in the ROM says needs no RAM.
+    fn read8(&self, addr: u32) -> u8 {
+        self.bytes(addr).map_or(0, |[byte]| byte)
+    }
+}
 
 /// Every room in the table, in its order. He comes in where the first door of
 /// the stage that leads there does, or if none does, at the room's own start.
@@ -160,9 +173,9 @@ impl Plan {
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let text = fs::read_to_string(path).map_err(|e| fail(&e))?;
         let keys: toml::Table = toml::from_str(&text).map_err(|e| fail(&e))?;
-        if keys.contains_key("each") {
-            let kinds: Kinds = toml::from_str(&text).map_err(|e| fail(&e))?;
-            return Ok(Self::Each(kinds.each));
+        if keys.contains_key("items") || keys.contains_key("each") {
+            let things = toml::from_str(&text).map_err(|e| fail(&e))?;
+            return Ok(Self::Things(Box::new(things)));
         }
         let sweep: Sweep = toml::from_str(&text).map_err(|e| fail(&e))?;
         if sweep.kind.iter().any(|kind| kind.keys.is_empty()) {
@@ -173,16 +186,23 @@ impl Plan {
 
     /// Every route of it, by the names it is asked for.
     fn routes(&self, entry: &GameEntry) -> Result<Vec<Route>, String> {
+        let rom = book::read(&entry.rom())?;
+        let rom = Rom(&rom);
         match self {
             Self::Rooms(sweep) => {
-                let rom = book::read(&entry.rom())?;
-                let all = rooms(&Rom(&rom), &sweep.table, &sweep.layout)?;
+                let all = rooms(&rom, &sweep.table, &sweep.layout)?;
                 all.iter().map(|room| sweep.route(room)).collect()
             }
-            Self::Each(kinds) => {
+            Self::Things(things) => {
                 let map = crate::map_of(entry)?;
-                let routes = kinds.iter().map(|each| each.routes(&map));
-                Ok(routes.collect::<Result<Vec<_>, _>>()?.concat())
+                let mut routes = Vec::new();
+                if let Some(items) = &things.items {
+                    routes.extend(items.routes(&map, &rom)?);
+                }
+                for each in &things.each {
+                    routes.extend(each.routes(&map)?);
+                }
+                Ok(routes)
             }
         }
     }
@@ -268,6 +288,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
     let mut counts = BTreeMap::<&str, usize>::new();
     // Those that failed, by what differed or stopped.
     let mut causes = BTreeMap::<String, Vec<String>>::new();
+    let look = how.look;
     compare::play_all(&entry, "sweep", &routes, how, |name, outcome| {
         let (word, said, cause) = match outcome.end {
             End::Same => ("same", String::new(), None),
@@ -286,10 +307,13 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
             End::Skipped(why) => ("skipped", why, None),
         };
         *counts.entry(word).or_default() += 1;
+        println!("{}", format!("{name:wide$} {word:9} {said}").trim_end());
         if let Some(cause) = cause {
             causes.entry(cause).or_default().push(name.into());
+            if look {
+                print!("{}", outcome.text);
+            }
         }
-        println!("{}", format!("{name:wide$} {word:9} {said}").trim_end());
     })?;
     let good = causes.is_empty();
     let mut causes: Vec<_> = causes.into_iter().collect();

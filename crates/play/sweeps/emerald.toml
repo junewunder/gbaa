@@ -1,7 +1,379 @@
-# What `gbaa-play sweep --game emerald` plays (crates/play/src/bench/each.rs
-# says what each setting is for): every battle animation in the game's four
-# tables, each in a battle of its own from one save. The prefixes are those of
-# crates/play/cases/emerald/_shared.toml.
+# What `gbaa-play sweep --game emerald` plays: every item, then every battle
+# animation.
+
+# Every item, in the field and in battle (crates/play/src/bench/items.rs says
+# what each setting is for). Which items there are, and which function uses
+# each, it reads from the ROM.
+
+[items]
+start = "rustboro"
+refuse = ["ItemUseOutOfBattle_CannotUse"]
+
+# The lead is a Mew, which can learn every TM and HM, one level below a move
+# and with room for it. Some of its PP is gone, and its effort can go up or
+# down.
+[items.mon]
+species = 151
+experience = 109923
+friendship = 70
+moves = [1, 144, 118, 0]
+pp = [5, 5, 5, 0]
+effort = 50
+
+# It is hurt and poisoned, and the other in the party is well.
+[items.set]
+"gPlayerParty[0].level" = 49
+"gPlayerParty[0].hp" = 60
+"gPlayerParty[0].maxHP" = 170
+"gPlayerParty[0].status" = 8
+
+[items.begin]
+# The bag, from the start menu.
+bag = [
+  { keys = "start wait:36 down*2 a wait:130", expect = ["gMain.callback2 == CB2_BagMenuRun"] },
+]
+
+# The bag, in the first turn of a battle with a wild Pokémon that Rock Smash
+# finds on Route 111. It only uses Splash (150), so that the turn goes on.
+battle = [
+  { set = { "gSaveBlock1Ptr->location.mapNum" = 26, "gRngValue" = 123, "gMain.callback1" = "RockSmashWildEncounter" }, until = "gEnemyParty[0].level > 0", max = 90 },
+  { set = { "gMain.callback1" = "CB1_Overworld" }, keys = "b*90", until = "gBattleBufferA[0][0] == 18" },
+  { set = { "gBattleMons[1].moves[0]" = 150, "gBattleMons[1].moves[1]" = 0, "gBattleMons[1].moves[2]" = 0, "gBattleMons[1].moves[3]" = 0, "gBattleMons[1].pp[0]" = 20 }, keys = "wait:80 right a wait:120", expect = ["gMain.callback2 == CB2_BagMenuRun", "gBattleResults.battleTurnCounter == 0"] },
+]
+
+# The bag, at the empty soil on Route 104, at the shore of Route 103, near
+# Route 104's hidden items and in Granite Cave. The berry trees are as the save has them.
+soil = [
+  { set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 19, "gSaveBlock1Ptr->pos.x" = 35, "gSaveBlock1Ptr->pos.y" = 7, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }, keys = "wait:200 up:3 wait:20", expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 19"] },
+  { keys = "start wait:36 down*2 a wait:130", expect = ["gMain.callback2 == CB2_BagMenuRun"] },
+]
+shore = [
+  { set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 18, "gSaveBlock1Ptr->pos.x" = 21, "gSaveBlock1Ptr->pos.y" = 10, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }, keys = "wait:160 right:3 wait:18", expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 18"] },
+  { keys = "start wait:36 down*2 a wait:130", expect = ["gMain.callback2 == CB2_BagMenuRun"] },
+]
+hidden = [
+  { set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 19, "gSaveBlock1Ptr->pos.x" = 5, "gSaveBlock1Ptr->pos.y" = 6, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }, keys = "wait:200", expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 19"] },
+  { keys = "start wait:36 down*2 a wait:130", expect = ["gMain.callback2 == CB2_BagMenuRun"] },
+]
+cave = [
+  { set = { "gSaveBlock1Ptr->location.mapGroup" = 24, "gSaveBlock1Ptr->location.mapNum" = 7, "gSaveBlock1Ptr->pos.x" = 36, "gSaveBlock1Ptr->pos.y" = 12, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }, keys = "wait:200", expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 24"] },
+  { keys = "start wait:36 down*2 a wait:130", expect = ["gMain.callback2 == CB2_BagMenuRun"] },
+]
+
+# On the lead, chosen in the party menu, and back to the bag.
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_Medicine", "ItemUseOutOfBattle_ReduceEV", "ItemUseOutOfBattle_PPRecovery", "ItemUseOutOfBattle_PPUp", "ItemUseOutOfBattle_RareCandy", "ItemUseOutOfBattle_SacredAsh", "ItemUseOutOfBattle_EnigmaBerry"] }
+begin = "bag"
+step = [
+  { keys = "a wait:30 {use}", until = "gMain.callback2 == CB2_UpdatePartyMenu" },
+  { keys = "wait:60 {mon} wait:200" },
+  { keys = "a*100", until = "gMain.callback2 == CB2_BagMenuRun" },
+  { keys = "wait:60" },
+]
+
+[[items.way.but]]
+of = ["burn-heal", "rawst-berry"]
+set = { "gPlayerParty[0].status" = 16 }
+
+[[items.way.but]]
+of = ["ice-heal", "aspear-berry"]
+set = { "gPlayerParty[0].status" = 32 }
+
+[[items.way.but]]
+of = ["parlyz-heal", "cheri-berry"]
+set = { "gPlayerParty[0].status" = 64 }
+
+[[items.way.but]]
+of = ["awakening", "chesto-berry", "blue-flute"]
+set = { "gPlayerParty[0].status" = 4 }
+
+[[items.way.but]]
+of = ["blue-flute"]
+kept = true
+
+[[items.way.but]]
+of = ["revive", "max-revive", "revival-herb"]
+set = { "gPlayerParty[0].hp" = 0, "gPlayerParty[0].status" = 0 }
+
+[[items.way.but]]
+of = ["sacred-ash"]
+set = { "gPlayerParty[0].hp" = 0, "gPlayerParty[0].status" = 0, "gPlayerParty[1].hp" = 0 }
+
+# What an e-Reader card would make it: a berry that heals 30 HP.
+[[items.way.but]]
+of = ["enigma-berry"]
+set = { "gSaveBlock1Ptr->enigmaBerry.itemEffect[4]" = 4, "gSaveBlock1Ptr->enigmaBerry.itemEffect[6]" = 30 }
+
+# Each stone evolves the lead. Eevee's experience for its level is its own.
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_EvolutionStone"] }
+begin = "bag"
+step = [
+  { keys = "a wait:30 {use}", until = "gMain.callback2 == CB2_UpdatePartyMenu" },
+  { keys = "wait:60 a", until = "gMain.callback2 == CB2_EvolutionSceneUpdate" },
+  { keys = "wait:600" },
+  { keys = "a*200", until = "gMain.callback2 == CB2_BagMenuRun" },
+  { keys = "wait:60" },
+]
+
+[[items.way.but]]
+of = ["fire-stone", "thunderstone", "water-stone"]
+species = 133
+experience = 117649
+
+[[items.way.but]]
+of = ["sun-stone"]
+species = 44
+
+[[items.way.but]]
+of = ["moon-stone"]
+species = 30
+
+[[items.way.but]]
+of = ["leaf-stone"]
+species = 70
+
+# "Booted up a TM. It contained ... Teach ... to a POKéMON?" YES, and the lead
+# learns it.
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_TMHM"] }
+begin = "bag"
+step = [
+  { keys = "a wait:30 {use} wait:100 a wait:120" },
+  { keys = "a*10", until = "gMain.callback2 == CB2_UpdatePartyMenu" },
+  { keys = "wait:60 {mon} wait:200" },
+  { keys = "a*100", until = "gMain.callback2 == CB2_BagMenuRun" },
+  { keys = "wait:60" },
+]
+
+[[items.way.but]]
+of = ["hm01", "hm02", "hm03", "hm04", "hm05", "hm06", "hm07", "hm08"]
+kept = true
+
+# Read, and back to the bag.
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_Mail"] }
+begin = "bag"
+kept = true
+step = [
+  { keys = "a wait:30 {use}", until = "gMain.callback2 == CB2_MailRead" },
+  { keys = "wait:90" },
+  { keys = "a", until = "gMain.callback2 == CB2_BagMenuRun" },
+  { keys = "wait:60" },
+]
+
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_PokeblockCase"] }
+begin = "bag"
+kept = true
+set = { "gSaveBlock1Ptr->pokeblocks[0].color" = 1, "gSaveBlock1Ptr->pokeblocks[0].spicy" = 20, "gSaveBlock1Ptr->pokeblocks[0].feel" = 20 }
+step = [
+  { keys = "a wait:30 {use}", until = "gMain.callback2 == CB2_PokeblockMenu" },
+  { keys = "wait:90" },
+  { keys = "b", until = "gMain.callback2 == CB2_BagMenuRun" },
+  { keys = "wait:60" },
+]
+
+# A message in the bag.
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_Repel"] }
+begin = "bag"
+step = [
+  { keys = "a wait:30 {use} wait:240", expect = ["gSaveBlock1Ptr->vars[33] > 0"] },
+  { keys = "a wait:60", expect = ["gMain.callback2 == CB2_BagMenuRun"] },
+]
+
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_BlackWhiteFlute"] }
+begin = "bag"
+kept = true
+step = [
+  { keys = "a wait:30 {use} wait:240", expect = ["gSaveBlock1Ptr->flags[277] & 96"] },
+  { keys = "a wait:60", expect = ["gMain.callback2 == CB2_BagMenuRun"] },
+]
+
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_CoinCase", "ItemUseOutOfBattle_PowderJar"] }
+begin = "bag"
+kept = true
+set = { "gSaveBlock1Ptr->coins" = 50, "gSaveBlock2Ptr->berryCrush.berryPowderAmount" = 1234 }
+step = [
+  { keys = "a wait:30 {use} wait:150" },
+  { keys = "a wait:60", expect = ["gMain.callback2 == CB2_BagMenuRun"] },
+]
+
+# On the field. The Mach Bike is 2 and the Acro Bike 4.
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_Bike"] }
+begin = "bag"
+kept = true
+step = [
+  { keys = "a wait:30 {use}", until = "gMain.callback2 == CB2_Overworld" },
+  { keys = "wait:130 left:40 wait:60", expect = ["gPlayerAvatar.flags & 6"] },
+]
+
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_Itemfinder"] }
+begin = "hidden"
+kept = true
+step = [
+  { keys = "a wait:30 {use}", until = "gMain.callback2 == CB2_Overworld" },
+  { keys = "wait:300" },
+  { keys = "a*60", until = "sLockFieldControls == 0" },
+  { keys = "wait:60" },
+]
+
+# Nothing answers the bite, so what it hooks gets away.
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_Rod"] }
+begin = "shore"
+kept = true
+step = [
+  { keys = "a wait:30 {use}", until = "gMain.callback2 == CB2_Overworld" },
+  { keys = "wait:900" },
+  { keys = "a*60", until = "sLockFieldControls == 0" },
+  { keys = "wait:60" },
+]
+
+# A Cheri (1), just planted.
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_WailmerPail"] }
+begin = "soil"
+kept = true
+set = { "gSaveBlock1Ptr->berryTrees[9].berry" = 1, "gSaveBlock1Ptr->berryTrees[9].stage" = 1, "gSaveBlock1Ptr->berryTrees[9].minutesUntilNextStage" = 180 }
+step = [
+  { keys = "a wait:30 {use}", until = "gMain.callback2 == CB2_Overworld" },
+  { keys = "wait:300", expect = ["gSaveBlock1Ptr->berryTrees[9].watered1 == 1"] },
+  { keys = "a*60", until = "sLockFieldControls == 0" },
+  { keys = "wait:60" },
+]
+
+# To where the cave was entered from: here, Rustboro.
+[[items.way]]
+name = "field"
+of = { field = ["ItemUseOutOfBattle_EscapeRope"] }
+begin = "cave"
+set = { "gSaveBlock1Ptr->escapeWarp.mapGroup" = 0, "gSaveBlock1Ptr->escapeWarp.mapNum" = 3, "gSaveBlock1Ptr->escapeWarp.warpId" = 255, "gSaveBlock1Ptr->escapeWarp.x" = 16, "gSaveBlock1Ptr->escapeWarp.y" = 39 }
+step = [
+  { keys = "a wait:30 {use}", until = "gMain.callback2 == CB2_Overworld" },
+  { keys = "wait:200 a*10", until = "gSaveBlock1Ptr->location.mapNum == 3" },
+  { keys = "wait:400", expect = ["gMain.callback2 == CB2_Overworld", "sLockFieldControls == 0"] },
+]
+
+# Any berry can be planted, and the pocket does that, not the berry's function.
+[[items.way]]
+name = "plant"
+of = { pocket = 4 }
+begin = "soil"
+step = [
+  { keys = "a wait:30 {use}", until = "gMain.callback2 == CB2_Overworld" },
+  { keys = "wait:200", expect = ["gSaveBlock1Ptr->berryTrees[9].stage == 1"] },
+  { keys = "a*60", until = "sLockFieldControls == 0" },
+  { keys = "wait:60" },
+]
+
+# In battle, on the lead, to the next turn.
+[[items.way]]
+name = "battle"
+of = { battle = ["ItemUseInBattle_Medicine", "ItemUseInBattle_PPRecovery", "ItemUseInBattle_EnigmaBerry"] }
+begin = "battle"
+step = [
+  { keys = "a wait:30 {use}", until = "gMain.callback2 == CB2_UpdatePartyMenu" },
+  { keys = "wait:60 {mon} wait:200" },
+  { keys = "a*200", until = "gBattleResults.battleTurnCounter == 1" },
+  { until = "gBattleBufferA[0][0] == 18" },
+  { keys = "wait:60" },
+]
+
+[[items.way.but]]
+of = ["burn-heal", "rawst-berry"]
+set = { "gPlayerParty[0].status" = 16 }
+
+[[items.way.but]]
+of = ["ice-heal", "aspear-berry"]
+set = { "gPlayerParty[0].status" = 32 }
+
+[[items.way.but]]
+of = ["parlyz-heal", "cheri-berry"]
+set = { "gPlayerParty[0].status" = 64 }
+
+[[items.way.but]]
+of = ["awakening", "chesto-berry", "blue-flute"]
+set = { "gPlayerParty[0].status" = 4 }
+
+[[items.way.but]]
+of = ["blue-flute", "yellow-flute", "red-flute"]
+kept = true
+
+# Three turns of confusion, and in love with the foe.
+[[items.way.but]]
+of = ["persim-berry", "yellow-flute"]
+then = { "gBattleMons[0].status2" = 3 }
+
+[[items.way.but]]
+of = ["red-flute"]
+then = { "gBattleMons[0].status2" = 0x20000 }
+
+[[items.way.but]]
+of = ["revive", "max-revive", "revival-herb"]
+second = true
+set = { "gPlayerParty[1].hp" = 0 }
+
+# Whether it heals is asked of the save, and how much of the battle.
+[[items.way.but]]
+of = ["enigma-berry"]
+set = { "gSaveBlock1Ptr->enigmaBerry.itemEffect[4]" = 4, "gSaveBlock1Ptr->enigmaBerry.itemEffect[6]" = 30 }
+then = { "gEnigmaBerries[0].itemEffect[4]" = 4, "gEnigmaBerries[0].itemEffect[6]" = 30 }
+
+[[items.way]]
+name = "battle"
+of = { battle = ["ItemUseInBattle_StatIncrease"] }
+begin = "battle"
+step = [
+  { keys = "a wait:30 {use} wait:150" },
+  { keys = "a*200", until = "gBattleResults.battleTurnCounter == 1" },
+  { until = "gBattleBufferA[0][0] == 18" },
+  { keys = "wait:60" },
+]
+
+# Away from the battle (4).
+[[items.way]]
+name = "battle"
+of = { battle = ["ItemUseInBattle_Escape"] }
+begin = "battle"
+step = [
+  { keys = "a wait:30 {use} wait:150" },
+  { keys = "a*200", until = "gMain.callback2 == CB2_Overworld", expect = ["gBattleOutcome == 4"] },
+  { keys = "wait:60" },
+]
+
+# The foe is asleep with 1 HP left, which is enough for any ball (7). B gives
+# it no nickname.
+[[items.way]]
+name = "battle"
+of = { battle = ["ItemUseInBattle_PokeBall"] }
+begin = "battle"
+step = [
+  { set = { "gBattleMons[1].hp" = 1, "gBattleMons[1].status1" = 4 }, keys = "a wait:30 {use} wait:600" },
+  { keys = "b*300", until = "gMain.callback2 == CB2_Overworld", expect = ["gBattleOutcome == 7", "gPlayerPartyCount == 3"] },
+  { keys = "wait:60" },
+]
+
+# Every battle animation in the game's four tables, each in a battle of its own
+# from one save (crates/play/src/bench/each.rs says what each setting is for).
+# The prefixes are those of crates/play/cases/emerald/_shared.toml.
 
 # The lead's first move is made each move in turn, and used. sAnimMoveIndex is
 # the move whose animation began last. The route goes on to the next turn in

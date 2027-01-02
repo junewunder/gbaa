@@ -1,0 +1,271 @@
+# Beat the Champion, and play on through the Hall of Fame, the credits and the
+# reset after them, to the saved game's new start at home.
+# Load the last hall of the Pokémon League, below the Champion's door. The
+# scripts, the battle and all that follows are the game's own, but for what
+# `gym` also edits: the first move is Swift, which hits all six opponents, and
+# each of them has 1 HP. Mudkip is given Speed, to move before they do.
+# flags[] holds one bit a flag: [268] & 0x10 the game cleared, [271] & 0x80
+# the player is the Champion.
+start = "league"
+
+[[step]]
+keys = "wait:200"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 16, "gSaveBlock1Ptr->location.mapNum" = 8, "gSaveBlock1Ptr->pos.x" = 5, "gSaveBlock1Ptr->pos.y" = 5, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 8", "gSaveBlock1Ptr->flags[268] == 0x87", "gSaveBlock1Ptr->flags[271] == 0x7f", "gHasHallOfFameRecords == 0"]
+
+# Through the door. The player walks up to Wallace alone.
+[[step]]
+keys = "up:80"
+until = "gSaveBlock1Ptr->location.mapNum == 4"
+
+[[step]]
+keys = "wait:330"
+expect = ["gMain.callback2 == CB2_Overworld", "sLockFieldControls == 1", "gSaveBlock1Ptr->pos.y == 6"]
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+expect = ["gBattleTypeFlags & 8", "gTrainerBattleOpponent_A == 335"]
+
+[[step]]
+keys = "wait:80"
+
+# Wailord.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[0].moves[0]" = 129, "gBattleMons[0].speed" = 999, "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 314"]
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+
+[[step]]
+keys = "wait:80"
+
+# Ludicolo.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[0].moves[0]" = 129, "gBattleMons[0].speed" = 999, "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 297"]
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+
+[[step]]
+keys = "wait:80"
+
+# Tentacruel.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[0].moves[0]" = 129, "gBattleMons[0].speed" = 999, "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 73"]
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+
+[[step]]
+keys = "wait:80"
+
+# Milotic.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[0].moves[0]" = 129, "gBattleMons[0].speed" = 999, "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 329"]
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+
+[[step]]
+keys = "wait:80"
+
+# Whiscash.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[0].moves[0]" = 129, "gBattleMons[0].speed" = 999, "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 324"]
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1200
+
+[[step]]
+keys = "wait:80"
+
+# Gyarados.
+[[step]]
+keys = "a a wait:150"
+set = { "gBattleMons[0].moves[0]" = 129, "gBattleMons[0].speed" = 999, "gBattleMons[1].hp" = 1 }
+expect = ["gBattleMons[1].species == 130"]
+
+[[step]]
+keys = "b*200"
+until = "gBattleOutcome == 1"
+max = 1200
+
+# Wallace's words, and B stops Mudkip's evolution.
+[[step]]
+keys = "b*200"
+until = "gMain.callback2 == CB2_EvolutionSceneUpdate"
+max = 1200
+
+[[step]]
+keys = "b*200"
+until = "gMain.callback2 == CB2_Overworld"
+max = 1200
+expect = ["gPlayerParty[0].level > 50", "gSaveBlock1Ptr->location.mapNum == 4"]
+
+# May and Birch come in, and Wallace leads the way.
+[[step]]
+keys = "wait:200"
+
+[[step]]
+keys = "b*300"
+until = "gObjectEvents[2].active & 1"
+max = 1200
+
+[[step]]
+keys = "b*600"
+until = "gSaveBlock1Ptr->location.mapNum == 11"
+max = 1200
+
+[[step]]
+keys = "wait:250"
+expect = ["gMain.callback2 == CB2_Overworld", "sLockFieldControls == 1", "gSaveBlock1Ptr->flags[268] == 0x87"]
+
+# The machine lights up the party's Poké Balls, and the game is cleared.
+[[step]]
+keys = "b*300"
+until = "gMain.callback2 == CB2_DoHallOfFameScreen"
+max = 1200
+expect = ["gSaveBlock1Ptr->flags[268] == 0x97", "gSaveBlock1Ptr->flags[271] == 0xff"]
+
+[[step]]
+until = "gTasks[0].func == Task_Hof_PrintMonInfoAfterAnimating"
+expect = ["gMain.callback2 == CB2_HallOfFame", "sHofMonPtr->mon[0].species == 283", "sHofMonPtr->mon[1].species == 290", "sHofMonPtr->mon[2].species == 0"]
+
+[[step]]
+keys = "wait:120"
+
+[[step]]
+until = "gTasks[0].func == Task_Hof_DoConfetti"
+
+[[step]]
+keys = "wait:200"
+
+[[step]]
+until = "gTasks[0].func == Task_Hof_ExitOnKeyPressed"
+max = 1000
+
+[[step]]
+keys = "wait:120"
+
+# The credits: nine scenes, by turns the bicycle ride and the
+# Pokémon. Data 7 of their first task is the ride's number, 13 is 1 for the
+# ride and 2 for the Pokémon, and 4 is 1 at the end.
+[[step]]
+keys = "a"
+until = "gMain.callback2 == CB2_Credits"
+expect = ["gTasks[0].data[7] == 0", "gTasks[0].data[13] == 1"]
+
+[[step]]
+until = "gTasks[0].data[13] == 2"
+max = 3000
+
+[[step]]
+keys = "wait:400"
+
+[[step]]
+until = "gTasks[0].data[13] == 1"
+max = 3000
+expect = ["gTasks[0].data[7] == 1"]
+
+[[step]]
+keys = "wait:400"
+
+[[step]]
+until = "gTasks[0].data[13] == 2"
+max = 3000
+
+[[step]]
+keys = "wait:400"
+
+[[step]]
+until = "gTasks[0].data[13] == 1"
+max = 3000
+expect = ["gTasks[0].data[7] == 2"]
+
+[[step]]
+keys = "wait:400"
+
+[[step]]
+until = "gTasks[0].data[13] == 2"
+max = 3000
+
+[[step]]
+keys = "wait:400"
+
+[[step]]
+until = "gTasks[0].data[13] == 1"
+max = 3000
+expect = ["gTasks[0].data[7] == 3"]
+
+[[step]]
+keys = "wait:400"
+
+[[step]]
+until = "gTasks[0].data[13] == 2"
+max = 3000
+
+[[step]]
+keys = "wait:400"
+
+[[step]]
+until = "gTasks[0].data[13] == 1"
+max = 3000
+expect = ["gTasks[0].data[7] == 4"]
+
+[[step]]
+keys = "wait:400"
+
+[[step]]
+until = "gTasks[0].data[4] == 1"
+max = 3000
+
+[[step]]
+until = "gTasks[0].func == Task_CreditsTheEnd4"
+max = 1000
+
+[[step]]
+keys = "wait:200"
+
+# THE END, whose music starts after 360 frames.
+[[step]]
+until = "gTasks[0].func == Task_CreditsTheEnd6"
+
+[[step]]
+keys = "wait:900"
+expect = ["gTasks[0].func == Task_CreditsTheEnd6"]
+
+# A button resets the game, which was saved: it goes on in the player's room.
+[[step]]
+keys = "a"
+until = "gMain.callback2 != CB2_Credits"
+
+[[step]]
+keys = "wait:299 start wait:119 start wait:119 a*40"
+until = "gMain.callback2 == CB2_Overworld"
+max = 1200
+
+[[step]]
+keys = "wait:200"
+expect = ["gMain.callback2 == CB2_Overworld", "sLockFieldControls == 0", "gSaveBlock1Ptr->location.mapGroup == 1", "gSaveBlock1Ptr->location.mapNum == 1", "gSaveBlock1Ptr->flags[268] == 0x97", "gSaveBlock1Ptr->flags[271] == 0xff"]

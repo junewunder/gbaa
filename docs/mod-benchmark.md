@@ -135,7 +135,9 @@ look into a failure, use `gbaa-play` itself on the unmodified guest-layout
 crate from `gbaa-lift` for Emerald. The first
 command builds a copy with the benchmark host and runs every case.
 The second reuses that binary for selected cases. Regenerate the stock
-crate and rebuild after a change to the lifter.
+crate and rebuild after a change to the lifter. A binary whose host is from
+another version of `gbaa-play` is refused before any case runs: build it
+again with `--base`.
 
 ```
 target/release/gbaa-play compare-lift --base out/lift-emerald
@@ -157,8 +159,9 @@ Both machines receive the same save, keys and named RAM edits. The ROM
 decides when an `until` ends and checks the route's `expect` conditions.
 Each frame's picture is compared, and its sound sample for sample: what
 the FIFOs gave at each pop and the PSG's samples, the same streams whose
-count and hash `route-check --native` compares. The two results are apart:
-each has its own first differing frame, and neither hides the other.
+count and hash `route-check --native` compares. So is all that the save chip
+holds, byte for byte. The three results are apart: each has its own first
+differing frame, and none hides another.
 The comparison allows no frame drift, pixel or sample tolerance. A native
 stop ends comparison for that case. The ROM finishes the script so the
 destination can still be checked.
@@ -172,8 +175,10 @@ named starts (`start`), on a new cartridge if that has no save. It runs the
 shared steps in `before` in order, then its own `[[step]]`s. The shared
 steps, if any, are in `_shared.toml` beside the cases. A step applies `set`
 before the first frame of `keys`. A string value names a function or data
-symbol. With `until`, the step tests after each frame
-and waits up to `max` additional frames (default 600) with no keys held.
+symbol. `chip` changes bytes of the save chip on both sides, by their place
+in a `.sav`, as damage does: `chip = { "0x01010" = 0 }`.
+With `until`, the step tests after each frame and waits up to `max`
+additional frames (default 600) with no keys held.
 
 A case that fails for a known reason says where, before its steps:
 
@@ -202,8 +207,9 @@ cause = "One sentence on why."
 
 `differs` is the first frame whose sound differs. A case that fails
 exactly as marked is reported as `KNOWN`. If it passes, or fails earlier,
-later or in another way, it is an error until the mark is changed. A route
-error or a time limit is never a known failure.
+later or in another way, it is an error until the mark is changed. A
+differing save chip has no mark: it is always an error. A route error or a
+time limit is never a known failure.
 
 The native program is built once, then the cases run side by side, each
 with its own host process, interpreter and folder. `--jobs N` sets how many
@@ -227,7 +233,8 @@ in red. `side-N.png` shows the first differing frame N and `peak-K.png`
 the largest difference in stretch K. For the first three stretches of differing sound it prints how many
 samples of each stream differ, and the first one's values on both sides. A
 case's result line also says in how many frames each stream was heard, as
-two silent streams always match. `native.log` holds native diagnostics.
+two silent streams always match, and in how many the ROM wrote to its save
+chip. `native.log` holds native diagnostics.
 `--look` adds `route.png` with the ROM at the end of each step.
 
 `--coverage` prints, before the count, how much of the game the cases
@@ -266,15 +273,37 @@ All 333 rooms take about 4 minutes with 24 at once. What the sweep knows of
 the game (the table of rooms, what a door sets, the keys) is in
 `crates/play/sweeps/GAME.toml`. A failure worth keeping becomes a case.
 
-### Every battle animation
+### Every item of Emerald
 
-`gbaa-play sweep --game emerald` plays each animation in Emerald's four
-tables (moves, general, status, special) in a battle of its own, every one
-from the same save and the same turn. A move is put in the lead's first slot
-and used; the others are played by the command the game's own scripts give.
+`gbaa-play sweep --game emerald` uses each item that has a use, and then plays
+every battle animation (below). An item's use starts from the same save as the
+others, and goes through its message and back to the bag, the field or the next
+turn of the battle. By name the items alone are:
 
 ```
-target/release/gbaa-play sweep --game emerald
+target/release/gbaa-play sweep --game emerald field plant battle
+target/release/gbaa-play sweep --game emerald --look battle field-potion
+```
+
+A name is the use and the item: `field-potion`, `battle-potion`, and
+`plant-oran-berry`, as any berry can be planted from the bag. Which items there
+are, and which function uses each, comes from the ROM's `gItems`. A function
+that `crates/play/sweeps/emerald.toml` doesn't list is an error, so no item is
+left out unseen. That file says what each kind of item needs (a hurt Pokémon, a
+stone's species, water to fish in) and what to press. For every item the
+cartridge has to have used that item, and to have it gone from the bag unless
+it is one that stays. The lines and the pictures are as above.
+
+### Every battle animation
+
+The same command then plays each animation in Emerald's four
+tables (moves, general, status, special) in a battle of its own, every one
+from the same save and the same turn. A move is put in the lead's first slot
+and used; the others are played by the command the game's own scripts give. By
+name the animations alone are:
+
+```
+target/release/gbaa-play sweep --game emerald move general status special
 target/release/gbaa-play sweep --game emerald --look status move-surf
 ```
 
