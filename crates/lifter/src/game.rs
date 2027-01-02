@@ -76,6 +76,8 @@ pub struct Game {
     /// What in the facts files couldn't be read.
     pub wrong: Vec<String>,
     objects: std::sync::OnceLock<HashMap<Ty, Vec<Object>>>,
+    /// What in the cartridge anything has the address of.
+    mentioned: std::sync::OnceLock<BTreeSet<u32>>,
 }
 
 /// Objects of a type that the game has: where, how many in a row, and how far
@@ -306,6 +308,7 @@ impl Game {
             stops: BTreeSet::new(),
             wrong,
             objects: Default::default(),
+            mentioned: Default::default(),
         };
         if let Some(at) = crate::waits::no_loop(&g) {
             return Err(format!("spins.toml: no branch goes back at {at:#010x}"));
@@ -719,6 +722,27 @@ impl Game {
             return None;
         }
         self.map.typed.global_at(c).map(|(a, t)| (a, t.clone()))
+    }
+
+    /// What in the cartridge a word of it, somebody's name or a fact has the
+    /// address of.
+    pub fn mentioned(&self) -> &BTreeSet<u32> {
+        self.mentioned.get_or_init(|| {
+            let words = self.rom.as_chunks::<4>().0.iter();
+            let words = words.map(|w| u32::from_le_bytes(*w));
+            let named = self.map.typed.globals().map(|g| g.0);
+            let of = |t: &Thing| match t {
+                Thing::Spot(Spot::Global(a)) => Some(*a),
+                _ => None,
+            };
+            let called = self.facts.names().filter_map(|n| of(n.0));
+            let types = self.facts.types().filter_map(|t| match t.0 {
+                Spot::Global(a) => Some(*a),
+                _ => None,
+            });
+            let all = words.chain(named).chain(called).chain(types);
+            all.filter(|a| matches!(a >> 24, 8 | 9)).collect()
+        })
     }
 
     pub fn size(&self, t: &Ty) -> u32 {

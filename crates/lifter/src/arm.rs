@@ -29,10 +29,17 @@ pub struct Code {
     /// The stretches between its branches, start and end: not the padding
     /// after a call that doesn't come back.
     pub parts: BTreeMap<u32, u32>,
+    /// Of each branch with more than one way out, where they go: to code, or
+    /// [`OUT`].
+    pub ways: BTreeMap<u32, BTreeSet<u32>>,
     /// The branches back at which time passes.
     pub waits: BTreeMap<u32, Wait>,
     pub turns: BTreeMap<u32, Turn>,
 }
+
+/// Where a way goes that leads to none of the function's blocks: back, or to
+/// another function.
+pub const OUT: u32 = 0;
 
 /// What a load makes of its address where that isn't a multiple of its
 /// width.
@@ -313,7 +320,7 @@ impl Checker<'_> {
             ..Cpu::default()
         };
         for x in cpu.r.iter_mut() {
-            *x = i.unset(&mut r);
+            *x = mem.given(i.unset(&mut r));
         }
         for (n, p) in self.params(i).into_iter().enumerate().take(4) {
             cpu.r[n] = p;
@@ -363,15 +370,18 @@ impl Checker<'_> {
                 t.reached.entry(b).or_insert(t.events.len());
             }
             let (instr, swi) = fetch(&cpu, mem);
+            if let Some(s) = &mut mem.steps {
+                s.step(at, &cpu.r, instr, swi);
+            }
             // A BIOS call is answered here, not taken.
             if let Some(n) = swi {
                 let a = cpu.r[..4].to_vec();
                 cpu.r[0] = self.answer(t, mem, i, BIOS | n as u32, a)?.0;
                 if !matches!(n, 6..=10) {
-                    cpu.r[0] = i.unset(&mut r);
+                    cpu.r[0] = mem.given(i.unset(&mut r));
                 }
                 for k in [1, 3] {
-                    cpu.r[k] = i.unset(&mut r);
+                    cpu.r[k] = mem.given(i.unset(&mut r));
                 }
                 cpu.pc = at + size(&cpu);
                 continue;
@@ -397,7 +407,18 @@ impl Checker<'_> {
                 }
             }
             let from = mem.undo.len();
+            if let Some(asks) = &mut mem.asks {
+                asks.before(at, &cpu.r, &instr);
+            }
+            let next = at + size(&cpu);
             cpu.execute_decoded(mem, instr);
+            // Every branch ends a stretch.
+            if next >= here.end
+                && let Some(ways) = self.arm.ways.get(&at)
+            {
+                let to = if ways.contains(&cpu.pc) { cpu.pc } else { OUT };
+                t.went.entry((at, to)).or_insert(t.events.len());
+            }
             if cpu.cpsr & 0x1f == mode::UND {
                 // No instruction: nobody says what comes of it.
                 return Err(Bad::Stopped);
@@ -464,6 +485,7 @@ impl Checker<'_> {
             if i.real {
                 mem.shut.clone_from(&frame.kept);
             }
+            t.at = at;
             let gave = self.answer(t, mem, i, to, a);
             mem.shut.clear();
             let (x, y) = gave?;
@@ -475,7 +497,7 @@ impl Checker<'_> {
                 false => &[],
             };
             for k in [1, 2, 3, 12] {
-                let junk = i.unset(&mut r);
+                let junk = mem.given(i.unset(&mut r));
                 if !kept.contains(&k) {
                     cpu.r[k] = junk;
                 }
@@ -488,14 +510,14 @@ impl Checker<'_> {
                 n if gives > 0 && n > 0 => cpu.r[n] = x,
                 _ if gives > 0 => cpu.r[0] = x,
                 _ if kept.contains(&0) => {}
-                _ => cpu.r[0] = i.unset(&mut r),
+                _ => cpu.r[0] = mem.given(i.unset(&mut r)),
             }
             if gives == 2 {
                 cpu.r[1] = y;
             }
             let back = cpu.r[14];
-            cpu.r[14] = i.unset(&mut r);
-            cpu.cpsr = (cpu.cpsr & 0x0fff_ffff) | i.unset(&mut r) & 0xf000_0000;
+            cpu.r[14] = mem.given(i.unset(&mut r));
+            cpu.cpsr = (cpu.cpsr & 0x0fff_ffff) | mem.given(i.unset(&mut r)) & 0xf000_0000;
             if back & !1 == SENTINEL {
                 // A tail call's callee returned for us.
                 return self.left(&cpu, &saved, mem, t);
@@ -652,6 +674,9 @@ pub fn callee(
             return Err(Bad::Other("a callee runs off"));
         }
         let (instr, swi) = fetch(&cpu, mem);
+        if let Some(s) = &mut mem.steps {
+            s.step(cpu.pc, &cpu.r, instr, swi);
+        }
         if let Some(n) = swi {
             let a = cpu.r[..4].to_vec();
             let had = mem.work;
@@ -662,6 +687,9 @@ pub fn callee(
             *steps = steps.saturating_sub((mem.work - had) as usize);
             cpu.pc += size(&cpu);
             continue;
+        }
+        if let Some(asks) = &mut mem.asks {
+            asks.before(cpu.pc, &cpu.r, &instr);
         }
         cpu.execute_decoded(mem, instr);
         if cpu.pc == SENTINEL {

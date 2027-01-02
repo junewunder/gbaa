@@ -19,14 +19,17 @@
 //!
 //! - the decoded blocks, which both sides run, and the interpreter;
 //! - that the runs reach what matters: a path no input takes isn't checked
-//!   ([`Verdict::unreached`] has the code none was in);
+//!   ([`Verdict::unreached`] has the code none was in, [`Verdict::untaken`]
+//!   the ways out of a branch none took). What an ARM instruction does only
+//!   on a condition is no branch: of that nothing is said;
 //! - which argument registers a call through a pointer passes. What is on
 //!   the stack for it is seen, but a register may hold a leftover;
 //! - what the summaries say of functions that weren't converted;
 //! - a made-up callee does only what its parameters' types let it, and keeps
 //!   r4-r11; one in four runs calls the real ones.
 
-use crate::inputs::{Gave, Input, Junk, Maker, Rng, slot};
+use crate::arm::OUT;
+use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
 use crate::value::{Fun, Op, Term, To, V, W, Wait};
@@ -136,18 +139,18 @@ pub struct Checker<'a> {
     /// Its blocks before any rule has been at them.
     pub raw: &'a Fun,
     /// The frame's objects, by address.
-    objs: Vec<std::ops::Range<u32>>,
+    pub objs: Vec<std::ops::Range<u32>>,
     pub arm: &'a crate::arm::Code,
     callees: BTreeMap<u32, Callee>,
     /// How many arguments the values pass at each call through a pointer.
-    passes: BTreeMap<u32, usize>,
+    pub passes: BTreeMap<u32, usize>,
     /// How many they pass where the callee's summary has it read more.
     pub short: BTreeMap<u32, BTreeSet<usize>>,
     /// The words it gives back, by its code or by us, whichever is more.
     pub ret: u8,
     trust: BTreeSet<Trust>,
-    /// How often [`lent`] has looked.
-    looked: std::cell::Cell<usize>,
+    /// How often [`crate::lent`] has looked at each way through it.
+    pub looked: std::cell::RefCell<BTreeMap<Ways, usize>>,
     /// Where its frame is ([`SP`], but for [`crate::text`]) and how far down
     /// that stack goes.
     frame: std::cell::Cell<(u32, u32)>,
@@ -214,6 +217,9 @@ pub(crate) fn by_pointer(f: &Fun) -> impl Iterator<Item = (u32, usize)> {
     })
 }
 
+/// Ways out of branches, from where to where.
+pub type Ways = BTreeSet<(u32, u32)>;
+
 /// One side's calls so far.
 pub struct Trace {
     pub events: Vec<Event>,
@@ -233,6 +239,14 @@ pub struct Trace {
     /// The stretches of code that run was in, and how many calls it had made
     /// when it first was.
     pub reached: BTreeMap<u32, usize>,
+    /// The same of the ways out of its branches, from where to where.
+    pub went: BTreeMap<(u32, u32), usize>,
+    /// How many writes of `mem` are what the run starts from.
+    pub start: usize,
+    /// Where the code is that makes the call, and those that lend something,
+    /// if that was asked for ([`Input::lends`]).
+    pub at: u32,
+    pub lends: crate::lent::Lends,
     /// The instructions of that run that accessed something off its
     /// alignment, and whether that is the function's own doing: no pointer it
     /// was given was off.
@@ -420,7 +434,7 @@ impl<'a> Checker<'a> {
         a.wrapping_sub(sp - down) < down + UP
     }
     /// Where `a` would be if its stack were at [`SP`].
-    fn home(&self, a: u32) -> u32 {
+    pub fn home(&self, a: u32) -> u32 {
         a.wrapping_sub(self.sp()).wrapping_add(SP)
     }
 
@@ -478,7 +492,8 @@ impl<'a> Checker<'a> {
         mem.salt = i.seed as u32;
         let mut r = Rng(i.junk);
         for k in 1..=self.arm.deep.div_ceil(4) {
-            mem.store(W::W, self.sp() - 4 * k, i.unset_stack(&mut r));
+            let x = mem.given(i.unset_stack(&mut r));
+            mem.store(W::W, self.sp() - 4 * k, x);
         }
         for &(a, w, v) in &i.pokes {
             mem.store(w, a, v);
@@ -505,6 +520,10 @@ impl<'a> Checker<'a> {
             ran: 0,
             steps: REAL_STEPS,
             reached: BTreeMap::new(),
+            start: mem.undo.len(),
+            at: 0,
+            lends: Default::default(),
+            went: BTreeMap::new(),
             off: vec![],
             own: false,
         }
@@ -632,6 +651,13 @@ impl<'a> Checker<'a> {
             };
             t.gave.push(gave);
             return Ok((0, 0));
+        }
+        if i.lends
+            && to >> 24 != BIOS >> 24
+            && let Some((r0, r1)) = self.lend(t, mem, i, to, args)
+        {
+            t.gave.push(Gave::default());
+            return Ok((r0, r1));
         }
         if i.real && self.w.has_code(to) {
             t.gave.push(Gave::default());
@@ -996,11 +1022,28 @@ pub struct Verdict {
     /// of its stack that nothing had set got out, and in how many runs that
     /// did.
     pub not_set: Option<usize>,
+    /// The calls that lend a part of its stack with something in it that
+    /// nothing set, where no code of the game could be run to see what comes of
+    /// that, and whether each is through a pointer. `sure` leaves them out.
+    pub unfilled: BTreeMap<u32, bool>,
+    /// Those by name where it could, in some run.
+    #[serde(skip)]
+    pub filled: BTreeSet<u32>,
+    /// Whether looking for that ended because it cost too much.
+    #[serde(skip)]
+    pub cut: bool,
+    /// How many bytes of its stack that nothing had set it carried out in a
+    /// run, at most, where that was all it did with any ([`crate::carried`]).
+    pub carries: usize,
     /// The stretches of code its branches make of the function, start and
     /// end, and those no run that was compared was in: of them it says
     /// nothing.
     pub stretches: BTreeMap<u32, u32>,
     pub unreached: BTreeSet<u32>,
+    /// The ways out of its branches that none of those runs took, from where
+    /// to where ([`OUT`]: out of the function). One past an `if` leads to no
+    /// code of its own.
+    pub untaken: Ways,
     /// The runs left out because they differ and something in them is off its
     /// alignment, nobody knows by whose doing: by the first instruction that
     /// accesses something so.
@@ -1025,11 +1068,17 @@ pub struct Verdict {
 impl Checker<'_> {
     /// Whether what nothing had set got out of the function in the run `r` of
     /// its code.
-    fn leaks(&self, r: &Ran) -> bool {
+    pub fn leaks(&self, r: &Ran) -> bool {
         let out = |m: &BTreeSet<u32>| m.iter().any(|&a| !crate::mem::stack(a));
         let used = |x: &Event| {
             let bits = self.callee(x.to).map(|c| &c.bits);
-            let used = |k: &usize| bits.is_some_and(|b| b.get(*k).is_some_and(|b| *b != 0));
+            // Through a pointer, those it passes: ours are no more.
+            let n = self.passes.get(&x.arm.at).copied();
+            let n = n.or((x.arm.at == 0).then_some(x.args.len()));
+            let used = |k: &usize| match bits {
+                Some(b) => b.get(*k).is_some_and(|b| *b != 0),
+                None => x.to >> 24 != BIOS >> 24 && n.is_some_and(|n| *k < n),
+            };
             x.arm.junk_args.iter().any(used)
         };
         let regs = |all: &[Reg]| all.iter().any(|x| x.junk || out(&x.junk_mem));
@@ -1188,6 +1237,41 @@ impl Verdict {
         let part = self.stretches.range(..=at).next_back();
         part.is_some_and(|(b, e)| at < *e && self.unreached.contains(b))
     }
+
+    /// Whether the runs that were compared were in all its code, and took
+    /// every way through it.
+    pub fn whole(&self) -> bool {
+        self.unreached.is_empty() && self.untaken.is_empty()
+    }
+
+    /// The ways not taken between code that was reached: of the others
+    /// `unreached` tells.
+    pub fn skipped(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let seen = |at: u32| !self.missed(at);
+        let all = self.untaken.iter().copied();
+        all.filter(move |&(at, to)| seen(at) && (to == OUT || seen(to)))
+    }
+
+    /// Notes what the run `arm` shows; whether any of it is new.
+    fn note(&mut self, arm: &Ran) -> bool {
+        let had = self.unreached.len() + self.untaken.len();
+        let seen = shows(arm);
+        arm.0.reached.iter().filter(|x| seen(x.1)).for_each(|x| {
+            self.unreached.remove(x.0);
+        });
+        arm.0.went.iter().filter(|x| seen(x.1)).for_each(|x| {
+            self.untaken.remove(x.0);
+        });
+        self.unreached.len() + self.untaken.len() < had
+    }
+
+    /// Whether the run `arm` shows something none has yet.
+    fn lacks(&self, arm: &Ran) -> bool {
+        let (t, seen) = (&arm.0, shows(arm));
+        let mut code = t.reached.iter().filter(|x| seen(x.1));
+        let mut ways = t.went.iter().filter(|x| seen(x.1));
+        code.any(|x| self.unreached.contains(x.0)) || ways.any(|x| self.untaken.contains(x.0))
+    }
 }
 
 /// How `ours` did something else with devices than the code. `all`: neither
@@ -1309,6 +1393,11 @@ fn cut(all: &[(bool, String)], v: &mut Verdict) {
 /// sets, are only used where one has; and if something else that nothing set
 /// got out in a run, as what is in an array, on that it doesn't matter.
 fn unset(all: &BTreeSet<String>, v: &mut Verdict) {
+    if v.wrong.is_none() && !v.unfilled.is_empty() {
+        v.sure |= v.trusts.is_empty();
+        let of = |at: &u32| format!("what the call at {at:#010x} is lent is filled there");
+        v.trusts.extend(v.unfilled.keys().map(of));
+    }
     if all.is_empty() && v.not_set.is_none() || v.wrong.is_some() {
         return;
     }
@@ -1415,12 +1504,11 @@ fn arm(c: &mut Checker, base: &mut Mem, i: &mut Input) -> Result<Ran, String> {
     Ok(arm)
 }
 
-/// The stretches of code of which a run of the ARM code shows something to
-/// compare: of one that was cut short, those before its last call.
-fn shows((t, end): &Ran) -> impl Iterator<Item = u32> + '_ {
-    let n = t.events.len();
-    let shown = move |x: &(&u32, &usize)| end.is_some() || *x.1 < n;
-    t.reached.iter().filter(shown).map(|x| *x.0)
+/// Whether a run of the ARM code shows something to compare of what it got to
+/// after so many calls: of one that was cut short, what is before its last.
+fn shows((t, end): &Ran) -> impl Fn(&usize) -> bool + use<> {
+    let (n, all) = (t.events.len(), end.is_some());
+    move |calls| all || *calls < n
 }
 
 /// Where the code goes off its alignment after the call that the run `arm` of
@@ -1441,41 +1529,6 @@ fn off_later(c: &Checker, base: &mut Mem, i: &Input, arm: &Ran) -> Option<u32> {
 }
 
 /// Compares `side` with the ARM code's run on `i`, `run`'s.
-/// Whether what was on the stack before, in an array of the function, gets out
-/// of it with input `i`. The code's own run doesn't tell: an index that was
-/// made up can go past the array, which ours never does, and a made-up callee
-/// may leave what it is lent as it was, where the real one always fills it.
-fn lent(c: &Checker, base: &mut Mem, i: &Input, side: &mut Side) -> bool {
-    let mut i = i.clone();
-    if !c.v.lent.as_ref().is_some_and(Vec::is_empty) {
-        if by_pointer(c.f).next().is_some() || c.looked.replace(c.looked.get() + 1) >= LOOKS {
-            return false;
-        }
-        if !i.real {
-            i.real = true;
-            i.gave.clear();
-        }
-    }
-    let other = Input {
-        junk_is: Junk::Turned,
-        ..i.clone()
-    };
-    let mut leaks = |run: &mut dyn FnMut(&mut Mem, &Input) -> Result<Ran, Bad>| {
-        let a = run(base, &i);
-        base.reset();
-        let b = run(base, &other);
-        base.reset();
-        let (Ok(mut a), Ok(b)) = (a, b) else {
-            return false;
-        };
-        c.nothings(&mut a, &b, false).is_ok() && c.leaks(&a)
-    };
-    leaks(&mut |m, i| c.arm(m, i, None)) && leaks(&mut |m, i| side(c, m, i))
-}
-
-/// How often that is looked at with real callees.
-const LOOKS: usize = 32;
-
 fn meet(
     c: &Checker,
     base: &mut Mem,
@@ -1529,18 +1582,17 @@ fn meet(
         v.wrong = Some(format!("{run} ({how} callees): {d}"));
         return Tried::Wrong;
     }
-    let had = v.unreached.len();
-    for b in shows(arm) {
-        v.unreached.remove(&b);
-    }
+    let new = v.note(arm);
     match arm.1 {
         Some(_) => v.runs += 1,
         None => v.parts += 1,
     }
-    if c.leaks(arm) && (!c.v.not_set.is_empty() || v.not_set.is_none() && lent(c, base, i, side)) {
-        *v.not_set.get_or_insert(0) += 1;
+    match c.v.not_set.is_empty() {
+        true => crate::lent::look(c, base, i, arm, v, side),
+        false if c.leaks(arm) => *v.not_set.get_or_insert(0) += 1,
+        false => {}
     }
-    Tried::Fine(v.unreached.len() < had)
+    Tried::Fine(new)
 }
 
 fn compare(
@@ -1557,6 +1609,9 @@ fn compare(
     let mut v = Verdict {
         stretches: c.arm.parts.clone(),
         unreached: c.arm.parts.keys().copied().collect(),
+        untaken: (c.arm.ways.iter())
+            .flat_map(|(&at, to)| to.iter().map(move |&to| (at, to)))
+            .collect(),
         ends: (f.live_blocks()).any(|b| matches!(f.blocks[b].term, Term::Ret(_))),
         ..Verdict::default()
     };
@@ -1606,13 +1661,15 @@ fn compare(
         far.extend(astray);
     }
     steer(&mut c, base, far, &mut r, &mut v, &mut side);
-    v.spent = base.spent();
+    v.spent = base.spent() || v.cut;
+    let filled = std::mem::take(&mut v.filled);
+    v.unfilled.retain(|at, by| *by || !filled.contains(at));
     v
 }
 
-/// Runs on inputs made for the code no run was in yet, and then for the
-/// conditions that only went one way, or went it without showing which
-/// condition they are.
+/// Runs on inputs made for the code no run was in yet and the ways out of its
+/// branches none took, and then for the conditions that only went one way, or
+/// went it without showing which condition they are.
 fn steer(
     c: &mut Checker,
     base: &mut Mem,
@@ -1630,7 +1687,7 @@ fn steer(
         (true, false, c.f),
         (true, false, raw),
     ] {
-        if all || !v.unreached.is_empty() {
+        if all || !v.whole() {
             let left = if all { STEERED / 3 } else { STEERED };
             if !turn(c, f, (all, met), left, base, &mut far, r, v, side) {
                 return;
@@ -1676,7 +1733,7 @@ fn turn(
             }
             *n += 1;
             for mut i in p.inputs(c, base, &i, (k, way.2), r) {
-                if left == 0 || base.spent() || !all && v.unreached.is_empty() {
+                if left == 0 || base.spent() || !all && v.whole() {
                     return true;
                 }
                 let a = match arm(c, base, &mut i) {
@@ -1688,7 +1745,7 @@ fn turn(
                     }
                 };
                 left = left.saturating_sub(cost(&a.0));
-                let new = shows(&a).any(|b| v.unreached.contains(&b));
+                let new = v.lacks(&a);
                 if !all && !new {
                     continue;
                 }
@@ -1762,21 +1819,32 @@ impl Said {
             Said::NotConverted(w) => return format!("not converted: {w}"),
         };
         let n = v.runs + v.parts;
-        let mut s = match v.unreached.len() {
-            0 => format!("agrees{if_}: {n} runs, in all its code"),
+        let some = |all: Vec<String>| match all.len().saturating_sub(LISTED) {
+            0 => all.join(" "),
+            more => format!("{} and {more} more", all[..LISTED].join(" ")),
+        };
+        let code = v.unreached.iter().map(|b| format!("{b:#010x}"));
+        let ways = v.skipped().map(|(at, to)| match to {
+            OUT => format!("{at:#010x}-out"),
+            _ => format!("{at:#010x}-{to:#010x}"),
+        });
+        let (code, ways): (Vec<_>, Vec<_>) = (code.collect(), ways.collect());
+        let at = if v.whole() { "" } else { " where it ran" };
+        let mut s = format!("agrees{at}{if_}: {n} runs, ");
+        s += &match code.len() {
+            0 => "in all its code".into(),
             m => {
-                let at = v.unreached.iter().take(LISTED);
-                let at: Vec<String> = at.map(|b| format!("{b:#010x}")).collect();
-                let more = match m.saturating_sub(LISTED) {
-                    0 => String::new(),
-                    more => format!(" and {more} more"),
-                };
-                let (of, at) = (v.stretches.len(), at.join(" "));
-                format!(
-                    "agrees where it ran{if_}: {n} runs, none in {m} of its {of} stretches of code: {at}{more}"
-                )
+                let of = v.stretches.len();
+                format!("none in {m} of its {of} stretches of code: {}", some(code))
             }
         };
+        if !ways.is_empty() {
+            let m = ways.len();
+            s += &format!(
+                "; none took {m} of the ways out of its branches: {}",
+                some(ways)
+            );
+        }
         if v.runs == 0 && v.ends {
             s += "; no run got to its end";
         }
@@ -1797,6 +1865,10 @@ impl Said {
             s += &format!(
                 "; in {n} of them it stored, passed or gave back what was there before, where nothing had set it"
             );
+        }
+        if v.not_set.is_none() && v.carries > 0 {
+            let n = v.carries;
+            s += &format!("; carries {n} bytes nobody set, as the code does, and goes by none");
         }
         if v.untried {
             s += "; perhaps not all of these facts are needed";
