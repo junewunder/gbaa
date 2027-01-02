@@ -135,7 +135,9 @@ look into a failure, use `gbaa-play` itself on the unmodified guest-layout
 crate from `gbaa-lift` for Emerald. The first
 command builds a copy with the benchmark host and runs every case.
 The second reuses that binary for selected cases. Regenerate the stock
-crate and rebuild after a change to the lifter.
+crate and rebuild after a change to the lifter. A binary whose host is from
+another version of `gbaa-play` is refused before any case runs: build it
+again with `--base`.
 
 ```
 target/release/gbaa-play compare-lift --base out/lift-emerald

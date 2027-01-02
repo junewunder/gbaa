@@ -35,9 +35,17 @@ impl Host for Pad {
     }
 }
 
+/// The first bytes sent in compare mode, before the game starts, so that
+/// the runner knows a host that speaks another protocol. Change its number
+/// with the protocol, here and in runner.rs.
+const GREETING: &[u8; 16] = b"gbaa-compare 002";
+
 pub fn make(_: native_host::AnyHost) -> Box<Game> {
     if std::env::var_os("GBAA_COMPARE").is_some() {
         SOUND.set(Some(Default::default()));
+        let mut out = std::io::stdout().lock();
+        out.write_all(GREETING).unwrap();
+        out.flush().unwrap();
     }
     let mut g = Game::new(native_host::AnyHost(Box::new(Pad)));
     let size = g.hw.save.kind.file_size();

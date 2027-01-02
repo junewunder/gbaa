@@ -1285,7 +1285,12 @@ fn program(
 ) -> Result<PathBuf, Failed> {
     match (bin, base) {
         (Some(_), Some(_)) => Err("choose either --base or --bin".into()),
-        (Some(path), None) => Ok(path),
+        (Some(path), None) => {
+            // Before the cases, each of which would only say it again.
+            let save = cartridge_save(None, Kind::detect(&book::read(&entry.rom())?))?;
+            Runner::check(&path, &save)?;
+            Ok(path)
+        }
         (None, Some(base)) => build::stock(base, entry),
         (None, None) => {
             let lift = Path::new("out").join(format!("lift-{}", entry.name));

@@ -34,6 +34,21 @@ pub fn address(offset: usize) -> u32 {
 /// what each is counted at; one takes about 35.
 pub const COMPARE_MB: u64 = 512;
 
+/// What a host in compare mode says first: host.rs has the same.
+const GREETING: &[u8; 16] = b"gbaa-compare 002";
+
+/// Whether a host that said `first` speaks this runner's protocol. One from
+/// before there was a greeting starts with its RAM.
+fn greets(first: &[u8; 16], path: &Path) -> Result<(), String> {
+    if first == GREETING {
+        return Ok(());
+    }
+    Err(format!(
+        "{} was built for another version of this command: build it again with --base DIR, its lift's crate",
+        path.display()
+    ))
+}
+
 pub struct Lift {
     child: Child,
     ram: Vec<u8>,
@@ -102,12 +117,43 @@ impl Runner {
         Self::host(path, save, Some(log), true)
     }
 
+    /// An error if `path`, a program built before, has a host that compare
+    /// mode can't talk to. One that ends at once is left to the cases, which
+    /// say why.
+    pub fn check(path: &Path, save: &[u8]) -> Result<(), String> {
+        let log = std::fs::File::create("/dev/null").map_err(|e| e.to_string())?;
+        let mut l = Self::spawn(path, save, Some(log), false)?;
+        let first = l.first();
+        // It may be sending a frame that nobody will read.
+        let _ = l.child.kill();
+        first.map_or(Ok(()), |first| greets(&first, path))
+    }
+
     fn host(
         path: &Path,
         save: &[u8],
         log: Option<std::fs::File>,
         count: bool,
     ) -> Result<Self, String> {
+        let compare = log.is_some();
+        let mut l = Self::spawn(path, save, log, count)?;
+        if compare {
+            let startup = |e| format!("native startup: {e}");
+            let first = l.first().map_err(startup)?;
+            greets(&first, path).inspect_err(|_| {
+                let _ = l.child.kill();
+            })?;
+            l.receive().map_err(startup)?;
+        }
+        Ok(Self::Lift(l))
+    }
+
+    fn spawn(
+        path: &Path,
+        save: &[u8],
+        log: Option<std::fs::File>,
+        count: bool,
+    ) -> Result<Lift, String> {
         let mut cmd = Command::new("systemd-run");
         let compare = log.is_some();
         // The limit is wall time, the interpreter's turns included, and
@@ -146,7 +192,7 @@ impl Runner {
             .unwrap()
             .write_all(save)
             .map_err(|e| e.to_string())?;
-        let mut l = Lift {
+        Ok(Lift {
             child,
             ram: vec![0; EWRAM_SIZE + IWRAM_SIZE],
             chip: save.to_vec(),
@@ -154,11 +200,7 @@ impl Runner {
             picture: Box::new([0; WIDTH * HEIGHT]),
             sound: compare.then(Sound::default),
             counts: count.then(Vec::new),
-        };
-        if compare {
-            l.receive().map_err(|e| format!("native startup: {e}"))?;
-        }
-        Ok(Self::Lift(l))
+        })
     }
 
     pub fn write(&mut self, addr: u32, value: u8) -> Result<(), String> {
@@ -250,6 +292,13 @@ impl Runner {
 }
 
 impl Lift {
+    /// What the host says first in compare mode.
+    fn first(&mut self) -> std::io::Result<[u8; 16]> {
+        let mut first = [0; 16];
+        self.child.stdout.as_mut().unwrap().read_exact(&mut first)?;
+        Ok(first)
+    }
+
     fn play(&mut self, keys: &[u16]) -> std::io::Result<()> {
         let input = self.child.stdin.as_mut().unwrap();
         input.write_all(&(keys.len() as u32).to_le_bytes())?;
@@ -311,5 +360,27 @@ impl Lift {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_this_protocols_host_is_talked_to() {
+        let path = Path::new("old");
+        assert_eq!(greets(GREETING, path), Ok(()));
+        // The one before sent its RAM first.
+        for first in [&[0; 16], b"gbaa-compare 001"] {
+            let why = greets(first, path).unwrap_err();
+            assert!(
+                why.starts_with("old was built for another version"),
+                "{why}"
+            );
+            assert!(why.contains("--base"), "{why}");
+        }
+        let said = std::str::from_utf8(GREETING).unwrap();
+        assert!(include_str!("host.rs").contains(said));
     }
 }
