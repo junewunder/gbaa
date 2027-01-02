@@ -270,6 +270,39 @@ fn an_array_does_not_start_before_what_a_loop_keeps_to() {
     fine(&g, k[1]);
 }
 
+/// But it does start at what a loop comes to, for all a test says of another
+/// variable, or of two.
+#[test]
+fn an_array_starts_where_a_guarded_loop_gets_to() {
+    // push {r4, lr}; sub sp, #20; r2 = 0; l: r3 = r2 * 4; r3 += sp; [r3] = r2;
+    // r2 += 1; cmp r2, #4; ble l; r0 = 0; r2 = 0;
+    let fills = [
+        0xb510, 0xb085, 0x2200, 0x0093, 0x446b, 0x601a, 0x3201, 0x2a04, 0xddf9, 0x2000, 0x2200,
+    ];
+    // n: r2 += 1; cmp r2, #3; ble o; add sp, #20; pop {r4}; pop {r1}; bx r1
+    let ends = |back: u16| [0x3201, 0x2a03, back, 0xb005, 0xbc10, 0xbc02, 0x4708];
+    // for (j = 0; j < i; j++) a[j + 1] = a[j];
+    // o: r4 = 0; w: cmp r4, r2; bge n; r3 = r4 * 4; r1 = sp; r0 = [r1 + r3];
+    // r1 += 4; [r1 + r3] = r0; r4 += 1; b w
+    let two: &[u16] = &[
+        0x2400, 0x4294, 0xda06, 0x00a3, 0x4669, 0x58c8, 0x3104, 0x50c8, 0x3401, 0xe7f6,
+    ];
+    // if (i > 0) for (j = i; j >= 0; j--) s += a[j];
+    // o: cmp r2, #0; ble n; r4 = r2; w: cmp r4, #0; blt n; r3 = r4 * 4;
+    // r1 = sp; r1 = [r1 + r3]; r0 += r1; r4 -= 1; b w
+    let after: &[u16] = &[
+        0x2a00, 0xdd09, 0x1c14, 0x2c00, 0xdb06, 0x00a3, 0x4669, 0x58c9, 0x1840, 0x3c01, 0xe7f7,
+    ];
+    for (loops, back) in [(two, 0xddf2), (after, 0xddf1)] {
+        let f = code(&[&fills[..], loops, &ends(back)].concat());
+        let (g, k) = cartridge(&[main(), f]);
+        let f = values(&g, k[1]);
+        let objs: Vec<(i32, u32)> = f.objs.iter().map(|o| (o.off, o.size)).collect();
+        assert_eq!(objs, [(-28, 20)], "{}", f.text(&|_| None));
+        fine(&g, k[1]);
+    }
+}
+
 /// Where the code itself goes far from its frame, by an index made up for it,
 /// the print needn't.
 #[test]
