@@ -126,7 +126,7 @@ fn main() -> ExitCode {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "description": "The function's name as pret's C has it, such as AnimateSprites" }
+                    "name": { "type": "string", "description": "The function's name, such as AnimateSprites, as lift_grep gives it (of several with one name in C, all but one have their address added), or its address, such as 0x080069c0" }
                 },
                 "required": ["name"],
                 "additionalProperties": false
@@ -671,26 +671,47 @@ fn in_tree(workspace: &Path, relative: &str) -> Result<PathBuf, String> {
 fn show_lifted_function(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
     let name = text_argument(arguments, "name", "lifted_function")?;
     let lifted = emerald_print(checkout, &[name])?;
-    let decomp = data_dir().join("src/pokeemerald/src");
-    let c = match read_sources(&decomp, "c") {
-        Ok(sources) => c_function(&sources, name).unwrap_or_else(|| {
-            format!(
-                "pret's C under {} has no definition of {name}\n",
-                decomp.display()
-            )
-        }),
-        Err(why) => format!("pret's C could not be read: {why}\n"),
-    };
+    let c = pret_c(&lifted).unwrap_or_else(|why| format!("{why}\n"));
     Ok(format!("# The lift\n\n{lifted}\n# pret's C\n\n{c}"))
 }
 
+/// pret's C for the function that `print` starts with: several files may have
+/// one of its name, so by its address.
+fn pret_c(print: &str) -> Result<String, String> {
+    let read = |path: PathBuf| {
+        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let at = lookup::address(print).ok_or("the print has no function")?;
+    let map = read(data_dir().join("names/pokeemerald.toml"))?;
+    let (name, file) =
+        lookup::in_c(&map, at).ok_or_else(|| format!("no C file is known for {at:#010x}"))?;
+    let source = read(data_dir().join("src/pokeemerald").join(&file))?;
+    let none = || format!("{file} has no definition of {name}: it may be made by a macro");
+    c_function(&[(file.clone(), source)], &name).ok_or_else(none)
+}
+
 /// This checkout's `bin` of `package`, built. If nothing it is made of has
-/// changed since the last build here was asked for, it is taken as it is: a build that finds nothing to do waits for
-/// a slot all the same (`scripts/build-lock`), behind the lanes' builds.
+/// changed since the last build here was asked for, it is taken as it is: a
+/// build that finds nothing to do waits for a slot all the same
+/// (`scripts/build-lock`), behind the lanes' builds.
 fn built(checkout: &Checkout<'_>, package: &str, bin: &str) -> Result<PathBuf, String> {
     let repo = Repo::at(checkout.root);
     let at = repo.bin(bin);
-    let manifests = ["Cargo.toml", "Cargo.lock"].map(|file| checkout.root.join(file));
+    // What cargo doesn't list among a program's sources.
+    let crates = std::fs::read_dir(checkout.root.join("crates"));
+    let manifests = [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+    ];
+    let manifests: Vec<PathBuf> = (manifests.iter().map(|file| checkout.root.join(file)))
+        .chain(
+            (crates.into_iter().flatten())
+                .filter_map(|dir| Some(dir.ok()?.path().join("Cargo.toml"))),
+        )
+        .filter(|file| file.exists())
+        .collect();
     if lookup::unchanged_since_asked(&at, &manifests) {
         return Ok(at);
     }

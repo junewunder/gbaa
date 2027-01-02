@@ -14,7 +14,8 @@ pub fn asked_for(bin: &Path, at: SystemTime) -> std::io::Result<()> {
 
 /// Whether the program `bin` is there, and `others` and every source that
 /// cargo lists beside it (`bin.d`: `PROGRAM: SOURCE SOURCE…`) are older than
-/// its build was asked for ([`asked_for`]). Its own time won't do: it is the
+/// its build was asked for ([`asked_for`]). Not if PROGRAM is another path:
+/// work trees can share a target folder, and the last build was another's. Its own time won't do: it is the
 /// build's end, and a source may have changed while it ran.
 pub fn unchanged_since_asked(bin: &Path, others: &[PathBuf]) -> bool {
     let time = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
@@ -22,9 +23,12 @@ pub fn unchanged_since_asked(bin: &Path, others: &[PathBuf]) -> bool {
     let (Some(asked), Ok(list)) = (asked, fs::read_to_string(bin.with_extension("d"))) else {
         return false;
     };
-    let Some((_, sources)) = list.trim_end().split_once(": ") else {
+    let Some((program, sources)) = list.trim_end().split_once(": ") else {
         return false;
     };
+    if Path::new(&program.replace("\\ ", " ")) != bin {
+        return false;
+    }
     // A space in a path is written `\\ `.
     let sources = sources.replace("\\ ", "\0");
     let sources = sources
@@ -45,7 +49,7 @@ pub fn functions(print: &str) -> Vec<(String, String)> {
     let mut all = vec![(String::from("before the functions"), String::new())];
     for line in print.lines() {
         if starts(line) {
-            all.push((line[3..].to_owned(), String::new()));
+            all.push((line[3..].to_owned(), format!("{line}\n")));
             continue;
         }
         let in_one = all.len() > 1;
@@ -59,6 +63,26 @@ pub fn functions(print: &str) -> Vec<(String, String)> {
         text.push('\n');
     }
     all
+}
+
+/// The address of the first function in what `gbaa-read print` gives.
+pub fn address(print: &str) -> Option<u32> {
+    let all = functions(print);
+    let line = all.get(1)?.1.lines().next()?;
+    u32::from_str_radix(line.strip_prefix("// 0x")?, 16).ok()
+}
+
+/// What the names file `map` has for the function at `at`: its name in C and
+/// its source file. Only that line is read: the file has 300,000.
+pub fn in_c(map: &str, at: u32) -> Option<(String, String)> {
+    let head = [at | 1, at].map(|at| format!("{at:#010x} = "));
+    let rows = map.split_once("[functions]\n")?.1;
+    let row = (rows.lines().take_while(|line| !line.starts_with('[')))
+        .find(|line| head.iter().any(|head| line.starts_with(head)))?;
+    let row: toml::Table = row.parse().ok()?;
+    let row = row.values().next()?;
+    let text = |key| row.get(key)?.as_str().map(str::to_owned);
+    Some((text("name")?, text("src")?))
 }
 
 /// Lines of `sources` that contain `pattern`, as `file:line: text`, at most
@@ -424,6 +448,12 @@ mod tests {
         write(&manifest, 3);
         assert!(!fresh(), "a newer manifest");
         write(&manifest, 1);
+        let list = dir.path().join("tool.d");
+        let ours = fs::read_to_string(&list).unwrap();
+        fs::write(&list, format!("/other/tree/tool: {listed}\n")).unwrap();
+        assert!(!fresh(), "another tree's build");
+        fs::write(&list, ours).unwrap();
+        assert!(fresh());
         fs::remove_file(&source).unwrap();
         assert!(!fresh(), "a source that is gone");
     }
@@ -438,12 +468,27 @@ mod tests {
         assert_eq!(names, ["before the functions", "Count", "0x0800018c"]);
         assert_eq!(
             grep(&all, "gCount", 9),
-            "before the functions:1: // gCount: how many\nCount:3:     g[gCount] += 1; // 0x08000164-r2"
+            "before the functions:1: // gCount: how many\nCount:4:     g[gCount] += 1; // 0x08000164-r2"
         );
         assert_eq!(
             grep(&all, "not converted", 9),
-            "0x0800018c:1: // Wait: not converted: BIOS wait 0x5"
+            "0x0800018c:2: // Wait: not converted: BIOS wait 0x5"
         );
+    }
+
+    #[test]
+    fn two_functions_of_one_name_have_each_their_own_c() {
+        let map = "[map]\n0x08000161 = { name = \"No\", src = \"no.c\" }\n[functions]\n\
+            0x08000161 = { name = \"Go\", size = 4, src = \"src/a.c\" }\n\
+            0x08000201 = { name = \"Go\", size = 4, src = \"src/b.c\" }\n\
+            0x08000300 = { name = \"Arm\" }\n[data]\n0x08000401 = { name = \"D\", src = \"d.c\" }\n";
+        let print = "// uses\n\n// 0x08000200\n// agrees\npub fn Go_08000200() {\n}\n";
+        assert_eq!(address(print), Some(0x0800_0200));
+        let of = |at| in_c(map, at);
+        assert_eq!(of(0x0800_0200), Some(("Go".into(), "src/b.c".into())));
+        assert_eq!(of(0x0800_0160), Some(("Go".into(), "src/a.c".into())));
+        assert_eq!(of(0x0800_0300), None);
+        assert_eq!(of(0x0800_0400), None);
     }
 
     #[test]
