@@ -1,7 +1,34 @@
 //! The lookups behind the session tools that the transcripts showed
-//! sessions doing by hand, each in many sessions: grep over a lift, `grep
+//! sessions doing by hand, each in many sessions: grep over a game's print, `grep
 //! -n` then `sed -n` ranges to find a Rust item, a program's section of
 //! lift-check.toml, and a name in a names map.
+
+/// The functions of what `gbaa-read print` gives, each with its name: a line
+/// that is an address and nothing else (`// 0x08000160`) starts one. What
+/// comes before the first says what its structs and globals are for.
+pub fn functions(print: &str) -> Vec<(String, String)> {
+    let starts = |line: &str| {
+        line.strip_prefix("// 0x")
+            .is_some_and(|at| at.len() == 8 && at.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let mut all = vec![(String::from("before the functions"), String::new())];
+    for line in print.lines() {
+        if starts(line) {
+            all.push((line[3..].to_owned(), String::new()));
+            continue;
+        }
+        let in_one = all.len() > 1;
+        let Some((name, text)) = all.last_mut() else {
+            continue;
+        };
+        if in_one && let Some(head) = line.strip_prefix("pub fn ") {
+            *name = head.split(['(', '<']).next().unwrap_or(head).to_owned();
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    all
+}
 
 /// Lines of `sources` that contain `pattern`, as `file:line: text`, at most
 /// `max` of them, then how many more there were.
@@ -337,6 +364,24 @@ mod tests {
 
     fn one(text: &str) -> Vec<(String, String)> {
         vec![(String::from("a.rs"), text.to_owned())]
+    }
+
+    #[test]
+    fn a_line_of_a_print_is_found_by_its_function() {
+        let print = "// gCount: how many\n\n\
+            // 0x08000160\n// agrees: 16 runs\npub fn Count(g: &mut Game) {\n    g[gCount] += 1; // 0x08000164-r2\n}\n\n\
+            // 0x0800018c\n// Wait: not converted: BIOS wait 0x5\n\n";
+        let all = functions(print);
+        let names: Vec<&str> = all.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["before the functions", "Count", "0x0800018c"]);
+        assert_eq!(
+            grep(&all, "gCount", 9),
+            "before the functions:1: // gCount: how many\nCount:3:     g[gCount] += 1; // 0x08000164-r2"
+        );
+        assert_eq!(
+            grep(&all, "not converted", 9),
+            "0x0800018c:1: // Wait: not converted: BIOS wait 0x5"
+        );
     }
 
     #[test]
