@@ -1,0 +1,24 @@
+# He slides on after Right is let go.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 6, "0x030023ec:u8" = 0, "0x03002468:u8" = 0, "0x020055e0:u16" = 56, "0x0200aef0:u16" = 85, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x8394458"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x8394458"]
+
+[[step]]
+keys = "right:60"
+expect = ["0x030023cc:u16 == 125"]
+
+[[step]]
+keys = "wait:12"
+expect = ["0x030023cc:u16 == 139"]
+
+[[step]]
+keys = "wait:60"
+expect = ["0x030023cc:u16 == 178", "0x030055ec:u32 == 0x8394458"]

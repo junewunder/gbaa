@@ -8,6 +8,7 @@ mod replay;
 mod runner;
 pub mod series;
 mod solver;
+pub mod sweep;
 
 use crate::{
     book::{self, GameEntry},
@@ -60,7 +61,7 @@ struct Step {
     trace: Option<Picture>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged)]
 enum Value {
     Number(u32),

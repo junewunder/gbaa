@@ -1,0 +1,26 @@
+# Water that carries him, each way there is, and a swim against it. In the stage
+# of trial rooms, as slopes is.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 7, "0x030023ec:u8" = 2, "0x03002468:u8" = 4, "0x020055e0:u16" = 584, "0x0200aef0:u16" = 85, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x83a0d2c"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x83a0d2c"]
+
+# No key is held.
+[[step]]
+keys = "wait:200"
+expect = ["0x030023cc:u16 == 602"]
+
+[[step]]
+keys = "left:200"
+expect = ["0x030023cc:u16 == 504"]
+
+[[step]]
+keys = "wait:100"
+expect = ["0x030055ec:u32 == 0x83a0d2c"]

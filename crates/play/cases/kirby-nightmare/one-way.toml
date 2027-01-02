@@ -1,0 +1,27 @@
+# Up through two platforms that only hold him from above, then a flight to the
+# top of this tall, windy room.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 2, "0x030023ec:u8" = 3, "0x03002468:u8" = 4, "0x020055e0:u16" = 104, "0x0200aef0:u16" = 709, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x836f634"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x836f634"]
+
+# On the first.
+[[step]]
+keys = "right:20 a:25 wait:40"
+expect = ["0x03002388:u16 == 613"]
+
+# On the second.
+[[step]]
+keys = "a:20 right+a:20 b wait:60"
+expect = ["0x03002388:u16 == 517"]
+
+[[step]]
+keys = "up:200 b wait:60"
+expect = ["0x03002388:u16 < 120", "0x030055ec:u32 == 0x836f634"]

@@ -1,0 +1,25 @@
+# Breathe in blocks with a star and spit them out at others.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 7, "0x030023ec:u8" = 2, "0x03002468:u8" = 3, "0x020055e0:u16" = 56, "0x0200aef0:u16" = 117, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x83a0aa0"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x83a0aa0"]
+
+[[step]]
+keys = "right:12 b:60"
+expect = ["0x030023cc:u16 == 81"]
+
+[[step]]
+keys = "wait:20 b wait:60"
+expect = ["0x030055ec:u32 == 0x83a0aa0"]
+
+# Through where they were.
+[[step]]
+keys = "right:30 b:60 wait:30 down:10 wait:30"
+expect = ["0x030023cc:u16 > 110"]

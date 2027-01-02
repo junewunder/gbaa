@@ -1,0 +1,21 @@
+# A hammer sets off the blocks that take others with them (0x02004b50 is his
+# ability, 9 Hammer), and he falls through.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 5, "0x030023ec:u8" = 3, "0x03002468:u8" = 1, "0x020055e0:u16" = 56, "0x0200aef0:u16" = 69, "0x03002438:u8" = 3, "0x02004b50:u16" = 9 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x838f788"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x838f788", "0x03002388:u16 == 69"]
+
+[[step]]
+keys = "right:20 wait:10 down:6 b:60"
+expect = ["0x03002388:u16 == 133"]
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x838f788"]

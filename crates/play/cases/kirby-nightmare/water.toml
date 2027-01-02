@@ -1,0 +1,24 @@
+# Dive in, squirt, and fly out.
+start = "stage-1-1"
+before = ["by-door"]
+
+[[step]]
+set = { "0x0300238c:u8" = 5, "0x030023ec:u8" = 5, "0x03002468:u8" = 3, "0x020055e0:u16" = 88, "0x0200aef0:u16" = 85, "0x03002438:u8" = 3 }
+keys = "wait:1"
+until = "0x030055ec:u32 == 0x8392f0c"
+
+[[step]]
+keys = "wait:120"
+expect = ["0x030055ec:u32 == 0x8392f0c", "0x03002388:u16 == 85"]
+
+[[step]]
+keys = "right:60"
+expect = ["0x03002388:u16 > 120"]
+
+[[step]]
+keys = "b:20 wait:30"
+expect = ["0x03002388:u16 > 120"]
+
+[[step]]
+keys = "up:120 wait:20"
+expect = ["0x03002388:u16 < 60", "0x030055ec:u32 == 0x8392f0c"]
