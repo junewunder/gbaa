@@ -250,6 +250,46 @@ fn an_array_starts_where_a_loop_enters_it() {
     fine(&g, k[1]);
 }
 
+/// Where the code itself goes far from its frame, by an index made up for it,
+/// the print needn't.
+#[test]
+fn a_run_far_from_its_frame_is_not_compared() {
+    // f(p): push {lr}; sub sp, #8; r1 = 1; [sp] = r1; r1 = 2; [sp, #4] = r1;
+    // r0 = halfword [p]; r0 <<= 16; r0 >>= 14 (signed); r0 += sp; r0 = [r0];
+    // add sp, #8; pop {r1}; bx r1
+    let f = code(&[
+        0xb500, 0xb082, 0x2101, 0x9100, 0x2102, 0x9101, 0x8800, 0x0400, 0x1380, 0x4468, 0x6800,
+        0xb002, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let f = values(&g, k[1]);
+    let p = crate::tree::program(&g, &f).unwrap();
+    let mut m = Mem::new(g.rom);
+    let v = check_tree(&g, (&f, &p), &mut m, 24, 1, &mut |c, m, i| c.tree(m, i));
+    assert_eq!(v.wrong, None);
+    assert!(
+        v.runs > 0 && v.skips.contains_key(OUTSIDE),
+        "{} {:?}",
+        v.runs,
+        v.skips
+    );
+}
+
+/// Where every run does, there is none to go by.
+#[test]
+fn a_function_that_only_goes_far_from_its_frame_has_no_run() {
+    // As before, with r1 = 0x80; r1 <<= 8; r0 |= r1; r0 <<= 2 for the index.
+    let f = code(&[
+        0xb500, 0xb082, 0x2101, 0x9100, 0x2102, 0x9101, 0x8800, 0x2180, 0x0209, 0x4308, 0x0080,
+        0x4468, 0x6800, 0xb002, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let Said::NoRun(_) = said(&g, k[1]) else {
+        panic!("{}", line(&g, k[1]))
+    };
+    assert!(line(&g, k[1]).contains(OUTSIDE), "{}", line(&g, k[1]));
+}
+
 /// A pointer to where there is no memory isn't taken for anything else a run
 /// has a number for.
 #[test]

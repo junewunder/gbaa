@@ -1,7 +1,9 @@
 //! The reference: a function's ARM code, run by the interpreter, each call
 //! it makes answered by the [`Checker`].
 
-use crate::check::{BIOS, Bad, Checker, End, Event, LOW, Ran, Reg, SP, SPENT, STEPS, Seen, bios};
+use crate::check::{
+    BIOS, Bad, Checker, End, Event, LOW, OUTSIDE, Ran, Reg, SP, SPENT, STEPS, Seen, bios,
+};
 use crate::inputs::{Input, Junk, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
 use crate::value::{self, At, W, Wait};
@@ -190,13 +192,16 @@ impl Code {
         t.copied().unwrap_or(Turn::Turned)
     }
 
+    /// Whether `a` is in the frame, or its caller's.
+    pub fn near(&self, a: u32) -> bool {
+        (SP - self.deep..SP + 0x1000).contains(&a)
+    }
+
     /// Whether the instruction at `pc` runs past an object of the frame to
     /// access `a`: over a variable or a saved register, or the caller's.
     /// C code doesn't; made-up sizes and indexes make it.
     fn past(&self, pc: u32, a: u32) -> bool {
-        (SP - self.deep..SP + 0x1000).contains(&a)
-            && !self.direct.contains(&pc)
-            && (a >= SP || self.words.contains(&(a & !3)))
+        self.near(a) && !self.direct.contains(&pc) && (a >= SP || self.words.contains(&(a & !3)))
     }
 
     /// Whether a block starts here: where a call that comes back comes back
@@ -591,8 +596,9 @@ impl Checker<'_> {
                 if !x.at.is_multiple_of(x.w.bytes()) && !idle {
                     t.off.push(at);
                 }
+                mem.sought = mem.sought.filter(|a| x.sp || *a != x.at);
                 if !x.sp && self.arm.past(at, x.at) && !self.in_obj(x.at) {
-                    return Err(Bad::Other("runs past an object of its frame"));
+                    return Err(Bad::Other(OUTSIDE));
                 }
                 if let Some((given, want)) = &mut want
                     && let Some(&role) = self.make.roles.loads.get(&at)
