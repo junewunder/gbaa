@@ -1,0 +1,128 @@
+# Every tileset animation of the maps outdoors, each loaded as a door
+# loads it. `gbaa-play sweep --game emerald` goes to every map; these are the
+# ordinary cases' share of it, a map a kind (src/tileset_anims.c).
+start = "league"
+
+[known_sound]
+differs = 1610
+cause = "The V-count and V-blank interrupts come due together while a map loads, and hw::dispatch runs the game's IntrMain once, for V-count alone: the V-blank handler, with the music's registers, waits for the next sync, as in trade."
+
+# Petalburg City: flowers and water, which the outdoor maps share.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 0, "gSaveBlock1Ptr->pos.x" = 10, "gSaveBlock1Ptr->pos.y" = 21, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 0"]
+
+[[step]]
+keys = "left:48 wait:16 right:48 wait:16"
+expect = ["sPrimaryTilesetAnimCallback == TilesetAnim_General"]
+
+# Rustboro City.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 3, "gSaveBlock1Ptr->pos.x" = 27, "gSaveBlock1Ptr->pos.y" = 21, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 3"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_Rustboro"]
+
+# Dewford Town.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 11, "gSaveBlock1Ptr->pos.x" = 3, "gSaveBlock1Ptr->pos.y" = 5, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 11"]
+
+[[step]]
+keys = "right:48 wait:16 left:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_Dewford"]
+
+# Slateport City.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 1, "gSaveBlock1Ptr->pos.x" = 19, "gSaveBlock1Ptr->pos.y" = 21, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 1"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_Slateport"]
+
+# Mauville City.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 2, "gSaveBlock1Ptr->pos.x" = 6, "gSaveBlock1Ptr->pos.y" = 6, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 2"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_Mauville"]
+
+# Lavaridge Town.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 12, "gSaveBlock1Ptr->pos.x" = 12, "gSaveBlock1Ptr->pos.y" = 17, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 12"]
+
+[[step]]
+keys = "left:48 wait:16 right:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_Lavaridge"]
+
+# Ever Grande City.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 8, "gSaveBlock1Ptr->pos.x" = 18, "gSaveBlock1Ptr->pos.y" = 7, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 8"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_EverGrande"]
+
+# Pacifidlog Town.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 15, "gSaveBlock1Ptr->pos.x" = 8, "gSaveBlock1Ptr->pos.y" = 17, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 15"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_Pacifidlog"]
+
+# Sootopolis City.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 7, "gSaveBlock1Ptr->pos.x" = 43, "gSaveBlock1Ptr->pos.y" = 33, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 7"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_Sootopolis"]
+
+# The Battle Frontier's west side.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 26, "gSaveBlock1Ptr->location.mapNum" = 4, "gSaveBlock1Ptr->pos.x" = 42, "gSaveBlock1Ptr->pos.y" = 29, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 26", "gSaveBlock1Ptr->location.mapNum == 4"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_BattleFrontierOutsideWest"]
+
+# And its east side.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 26, "gSaveBlock1Ptr->location.mapNum" = 14, "gSaveBlock1Ptr->pos.x" = 16, "gSaveBlock1Ptr->pos.y" = 16, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 26", "gSaveBlock1Ptr->location.mapNum == 14"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_BattleFrontierOutsideEast"]
+
+# Under Route 124.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 0, "gSaveBlock1Ptr->location.mapNum" = 50, "gSaveBlock1Ptr->pos.x" = 44, "gSaveBlock1Ptr->pos.y" = 37, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 0", "gSaveBlock1Ptr->location.mapNum == 50"]
+
+[[step]]
+keys = "right:48 wait:16 left:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_Underwater"]

@@ -1,0 +1,88 @@
+# Every tileset animation of the maps indoors and in caves, each loaded as a door
+# loads it. `gbaa-play sweep --game emerald` goes to every map; these are the
+# ordinary cases' share of it, a map a kind (src/tileset_anims.c).
+start = "league"
+
+[known_sound]
+differs = 1578
+cause = "The V-count and V-blank interrupts come due together while a map loads, and hw::dispatch runs the game's IntrMain once, for V-count alone: the V-blank handler, with the music's registers, waits for the next sync, as in trade."
+
+# The player's house: a television that is on, which the indoor maps share.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 1, "gSaveBlock1Ptr->location.mapNum" = 0, "gSaveBlock1Ptr->pos.x" = 9, "gSaveBlock1Ptr->pos.y" = 6, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 1", "gSaveBlock1Ptr->location.mapNum == 0"]
+
+[[step]]
+keys = "left:48 wait:16 right:48 wait:16"
+expect = ["sPrimaryTilesetAnimCallback == TilesetAnim_Building"]
+
+# Granite Cave.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 24, "gSaveBlock1Ptr->location.mapNum" = 7, "gSaveBlock1Ptr->pos.x" = 36, "gSaveBlock1Ptr->pos.y" = 11, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 24", "gSaveBlock1Ptr->location.mapNum == 7"]
+
+[[step]]
+keys = "right:32 wait:16 left:32 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_Cave"]
+
+# Mauville's Gym.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 10, "gSaveBlock1Ptr->location.mapNum" = 0, "gSaveBlock1Ptr->pos.x" = 4, "gSaveBlock1Ptr->pos.y" = 17, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 10", "gSaveBlock1Ptr->location.mapNum == 0"]
+
+[[step]]
+keys = "right:48 wait:16 left:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_MauvilleGym"]
+
+# Mauville's bike shop.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 10, "gSaveBlock1Ptr->location.mapNum" = 1, "gSaveBlock1Ptr->pos.x" = 3, "gSaveBlock1Ptr->pos.y" = 6, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 10", "gSaveBlock1Ptr->location.mapNum == 1"]
+
+[[step]]
+keys = "right:48 wait:16 left:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_BikeShop"]
+
+# Sootopolis's Gym.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 15, "gSaveBlock1Ptr->location.mapNum" = 0, "gSaveBlock1Ptr->pos.x" = 8, "gSaveBlock1Ptr->pos.y" = 23, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 15", "gSaveBlock1Ptr->location.mapNum == 0"]
+
+[[step]]
+keys = "up:48 wait:16 down:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_SootopolisGym"]
+
+# Sidney's room, of the Elite Four.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 16, "gSaveBlock1Ptr->location.mapNum" = 0, "gSaveBlock1Ptr->pos.x" = 6, "gSaveBlock1Ptr->pos.y" = 11, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 16", "gSaveBlock1Ptr->location.mapNum == 0"]
+
+[[step]]
+keys = "up:48 wait:16 down:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_EliteFour"]
+
+# A square of the Battle Pyramid.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 25, "gSaveBlock1Ptr->location.mapNum" = 44, "gSaveBlock1Ptr->pos.x" = 3, "gSaveBlock1Ptr->pos.y" = 4, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 25", "gSaveBlock1Ptr->location.mapNum == 44"]
+
+[[step]]
+keys = "down:48 wait:16 up:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_BattlePyramid"]
+
+# The Battle Dome's lobby.
+[[step]]
+keys = "wait:240"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 26, "gSaveBlock1Ptr->location.mapNum" = 18, "gSaveBlock1Ptr->pos.x" = 10, "gSaveBlock1Ptr->pos.y" = 15, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapGroup == 26", "gSaveBlock1Ptr->location.mapNum == 18"]
+
+[[step]]
+keys = "up:48 wait:16 down:48 wait:16"
+expect = ["sSecondaryTilesetAnimCallback == TilesetAnim_BattleDome"]

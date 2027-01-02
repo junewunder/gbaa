@@ -59,7 +59,8 @@ usage: gbaa-play COMMAND ...
                                does: a line a room, same, different, stopped
                                or skipped (the ROM didn't get there), then
                                the failures by cause. ROOM is LEVEL-STAGE-ROOM
-                               from 0, or the start of one: 1-2 is a stage
+                               from 0, or GROUP-MAP of emerald, or the start of
+                               one: 1-2 is a stage, 24 a group of maps
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
   bench run NAME [--model MODEL --tokens N --minutes N] [--mods 1,5]
             [--sides lift,c] [--tries N] [--jobs N] [--lift DIR]

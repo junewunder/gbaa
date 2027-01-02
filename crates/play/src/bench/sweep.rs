@@ -2,12 +2,17 @@
 //! case of compare-lift does, each from a start of its own. The rooms come
 //! from the ROM's own table, so that none is left out: a game's file in
 //! [`SWEEPS`] says where the table is, and what a door of the game sets.
+//! Emerald's are its maps ([`Maps`]).
 use super::{
     Value,
     build::Failed,
     compare::{self, Action, End, How, Route},
+    maps::Maps,
 };
-use crate::book::{self, GameEntry};
+use crate::{
+    book::{self, GameEntry},
+    expr::Memory,
+};
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -15,6 +20,18 @@ use std::{collections::BTreeMap, fs, path::Path};
 const SWEEPS: &str = "crates/play/sweeps";
 /// Frames to wait for the room's record once the door is set.
 const MAX: usize = 300;
+
+/// What a game's file holds.
+enum Plan {
+    Rooms(Box<Sweep>),
+    /// `[maps]`.
+    Maps(Maps),
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfMaps {
+    maps: Maps,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,7 +100,7 @@ impl Room {
     }
 }
 
-struct Rom<'a>(&'a [u8]);
+pub(super) struct Rom<'a>(pub(super) &'a [u8]);
 impl Rom<'_> {
     fn bytes<const N: usize>(&self, at: u32) -> Result<[u8; N], String> {
         at.checked_sub(0x0800_0000)
@@ -91,11 +108,17 @@ impl Rom<'_> {
             .copied()
             .ok_or_else(|| format!("{at:#010x} is not in the ROM"))
     }
-    fn u16(&self, at: u32) -> Result<u16, String> {
+    pub(super) fn u16(&self, at: u32) -> Result<u16, String> {
         self.bytes(at).map(u16::from_le_bytes)
     }
-    fn u32(&self, at: u32) -> Result<u32, String> {
+    pub(super) fn u32(&self, at: u32) -> Result<u32, String> {
         self.bytes(at).map(u32::from_le_bytes)
+    }
+}
+impl Memory for Rom<'_> {
+    /// 0 past its end and in RAM, which nothing in a ROM's tables needs.
+    fn read8(&self, addr: u32) -> u8 {
+        self.bytes(addr).map_or(0, |[byte]| byte)
     }
 }
 
@@ -141,17 +164,37 @@ fn rooms(rom: &Rom, table: &Table, layout: &Layout) -> Result<Vec<Room>, String>
     Ok(found)
 }
 
-impl Sweep {
+impl Plan {
     fn load(path: &Path) -> Result<Self, String> {
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let text = fs::read_to_string(path).map_err(|e| fail(&e))?;
-        let sweep: Self = toml::from_str(&text).map_err(|e| fail(&e))?;
+        let keys: toml::Table = toml::from_str(&text).map_err(|e| fail(&e))?;
+        if keys.contains_key("maps") {
+            let OfMaps { maps } = toml::from_str(&text).map_err(|e| fail(&e))?;
+            return Ok(Self::Maps(maps));
+        }
+        let sweep: Sweep = toml::from_str(&text).map_err(|e| fail(&e))?;
         if sweep.kind.iter().any(|kind| kind.keys.is_empty()) {
             return Err(fail(&"a kind needs keys"));
         }
-        Ok(sweep)
+        Ok(Self::Rooms(Box::new(sweep)))
     }
 
+    /// The way to each room, in the table's order.
+    fn routes(&self, entry: &GameEntry) -> Result<Vec<Route>, String> {
+        let bytes = book::read(&entry.rom())?;
+        let rom = Rom(&bytes);
+        match self {
+            Self::Rooms(sweep) => {
+                let all = rooms(&rom, &sweep.table, &sweep.layout)?;
+                all.iter().map(|room| sweep.route(room)).collect()
+            }
+            Self::Maps(maps) => maps.routes(&rom, &crate::map_of(entry)?),
+        }
+    }
+}
+
+impl Sweep {
     fn route(&self, room: &Room) -> Result<Route, String> {
         let kind = self
             .kind
@@ -219,15 +262,14 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         }
     }
     let entry = GameEntry::named(game)?;
-    let sweep = Sweep::load(&Path::new(SWEEPS).join(format!("{game}.toml")))?;
-    let rom = book::read(&entry.rom())?;
-    let mut all = rooms(&Rom(&rom), &sweep.table, &sweep.layout)?;
-    all.retain(|room| asked(&only, &room.name()));
-    if all.is_empty() {
+    let plan = Plan::load(&Path::new(SWEEPS).join(format!("{game}.toml")))?;
+    let mut routes = plan.routes(&entry)?;
+    routes.retain(|route| asked(&only, route.name()));
+    if routes.is_empty() {
         return Err("the game has no such room".into());
     }
-    let routes = all.iter().map(|room| sweep.route(room));
-    let routes = routes.collect::<Result<Vec<_>, _>>()?;
+    let wide = routes.iter().map(|route| route.name().len()).max();
+    let wide = wide.unwrap_or_default();
     let mut counts = BTreeMap::<&str, usize>::new();
     // The rooms that failed, by what differed or stopped.
     let mut causes = BTreeMap::<String, Vec<String>>::new();
@@ -248,7 +290,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         if let Some(cause) = cause {
             causes.entry(cause).or_default().push(name.into());
         }
-        println!("{}", format!("{name:8} {word:9} {said}").trim_end());
+        println!("{}", format!("{name:wide$} {word:9} {said}").trim_end());
     })?;
     let good = causes.is_empty();
     let mut causes: Vec<_> = causes.into_iter().collect();
@@ -329,7 +371,7 @@ mod tests {
     fn every_sweep_reads_and_starts_where_its_game_can() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("sweeps");
         for file in fs::read_dir(root).unwrap() {
-            Sweep::load(&file.unwrap().path()).unwrap();
+            Plan::load(&file.unwrap().path()).unwrap();
         }
     }
 }

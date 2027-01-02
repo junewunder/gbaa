@@ -104,6 +104,10 @@ impl Route {
             step,
         }
     }
+
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl Suite {

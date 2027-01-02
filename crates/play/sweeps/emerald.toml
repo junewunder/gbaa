@@ -1,0 +1,15 @@
+# How `gbaa-play sweep --game emerald` gets to every map, and how long it
+# stays (crates/play/src/bench/maps.rs says what each setting is for).
+# Which maps there are, and where to walk, it reads from the ROM.
+
+[maps]
+# Before the Elite Four, with every badge and the whole of Hoenn open.
+start = "league"
+# What a door does. Wild Pokémon stay away, or the walk would end in a battle.
+set = { "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap", "gMain.state" = 0, "sWildEncountersDisabled" = 1, "gSaveBlock1Ptr->location.warpId" = 255 }
+loaded = "gMain.callback2 == CB2_Overworld"
+fade = "wait:60"
+stand = "wait:120"
+# A trainer, and Scott for his part of the story, call after ten steps outdoors,
+# and would end the walk. vars[243] is VAR_SCOTT_FORTREE_CALL_STEP_COUNTER.
+walk = { "sMatchCallState.stepCounter" = 0, "gSaveBlock1Ptr->vars[243]" = 0 }
