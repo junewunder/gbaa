@@ -821,6 +821,8 @@ fn crt0_copies_and_jumps_over_its_pool() {
     let d = a.run();
     assert_eq!(d.funcs.get(&thumb(0x100)), Some(&Evidence::Confirmed));
     assert!(d.entries.is_empty(), "{:x?}", d.entries);
+    // Nothing runs what was copied.
+    assert!(d.copied_code().is_empty());
     assert_eq!(
         d.copies.iter().copied().collect::<Vec<_>>(),
         [(B + 0x300, 0x0300_0000, 16)]
@@ -1136,6 +1138,17 @@ fn code_copied_to_iwram_is_discovered_where_it_runs() {
     assert_eq!(funcs, [0x0300_0000, 0x0300_0010]);
     let code: Vec<u32> = o.disc.code.keys().copied().collect();
     assert_eq!(code, [0x0300_0000, 0x0300_0010, 0x0300_0018]);
+    // Where the ROM has them it is data, till someone says that it is code.
+    let copied = d.copied_code();
+    assert_eq!(copied, [B + 0x300, B + 0x310]);
+    assert!(d.data.contains(&(B + 0x300, B + 0x320)), "{:x?}", d.data);
+    let d = discover_with(a.0.clone(), &copied);
+    for f in copied {
+        assert_eq!(d.funcs.get(&f), Some(&Evidence::Confirmed), "{f:x}");
+    }
+    assert!(d.code.contains_key(&(B + 0x318)));
+    assert!(!d.code.contains_key(&(B + 0x304)));
+    assert!(d.copied_code().is_empty());
 }
 
 #[test]
