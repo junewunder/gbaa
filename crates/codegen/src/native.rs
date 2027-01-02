@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! The stage-A lifter (`docs/native-port-design.md`, sections 1-6, stage
 //! A; unit `native/lift-stage-a`): a whole program printed from the IR as
 //! plain Rust over byte RAM and the hardware library, with no `Machine`,

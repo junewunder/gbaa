@@ -665,7 +665,8 @@ once with every playthrough case's verdict unchanged
 - **The mod layer waits** and is designed against the new code.
 
 **Costs:** two lifters until the switch. That is the state this repo has been
-stuck in before, so the old one may only shrink, and the switch and the
+stuck in before, so the old one may only shrink
+(`docs/budgets.toml` holds its limit), and the switch and the
 deletion are issues of their own from the start.
 
 **Would change our minds:** functions that never pass the check in numbers

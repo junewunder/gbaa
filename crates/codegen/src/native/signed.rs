@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! Values compared signed declared `i32` (unit `native/lift-signed-values`).
 //! Stage A computes in
 //! `u32`, so a value C keeps in an `int` prints `(v as i32)` at each

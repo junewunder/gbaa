@@ -9,8 +9,8 @@ publish = false
 # string. The private strings themselves can't be in the repo, so they're
 # in $GBAA_DATA/leak-words.txt (src/lib.rs).
 #
-# Also the docs' line budgets (docs/budgets.toml, src/budgets.rs), the
-# other check on tracked text.
+# Also the size budgets of docs and of condemned code (docs/budgets.toml,
+# src/budgets.rs), the other check on tracked text.
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

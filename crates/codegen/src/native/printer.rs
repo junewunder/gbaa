@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! [`FnPrinter`], one function's Rust: `print` (signature, locals, the
 //! block loop), then the passes over its text (`finish` on). Its other
 //! methods are in the modules `native.rs`'s map lists.

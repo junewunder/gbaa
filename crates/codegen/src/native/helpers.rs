@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! Helpers declared once by example (native/lift-helper-match;
 //! `docs/native-port-design.md`, "LLM rewrites that add helpers and change
 //! signatures", Shared helpers).

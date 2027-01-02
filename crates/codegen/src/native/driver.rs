@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! [`lift`], the driver, which prints a whole program: the order it works
 //! in is in `native.rs`'s map.
 

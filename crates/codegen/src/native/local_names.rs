@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! DWARF names for a lifted function's register locals and parameters
 //! (unit `native/lift-local-names`), only where liveness agrees, from the names files' `[locals]`
 //! and prototypes.
