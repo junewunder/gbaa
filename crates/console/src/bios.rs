@@ -28,8 +28,6 @@ fn gbaa_bios(n: u8, args: &[u32], g: &mut Game) -> u32 {
             let x = ld32(g, r[0].wrapping_add(4) & !3);
             r[0] = hw::bios::midi_key2freq(x, r[1], r[2]);
         }
-        // MultiBoot: nobody is there.
-        0x25 => r[0] = 1,
         // The BIOS's sound driver, which nobody has: as in the play build,
         // nothing.
         n if runtime::bios::call::SOUND_DRIVER.contains(&n) => {}
@@ -52,6 +50,11 @@ fn gbaa_long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, guest::Exit>
         0x0B => cpu_set(g, sp, &mut r),
         0x0C => cpu_fast_set(g, sp, &mut r),
         0x11 | 0x12 => lz77(g, sp, &mut r, n == 0x12),
+        // MultiBoot fails at once: nobody is there.
+        0x25 => {
+            r[0] = 1;
+            Ok(())
+        }
         _ => panic!("BIOS call {n:#x}"),
     };
     end.map_err(|_| guest::Exit)?;
