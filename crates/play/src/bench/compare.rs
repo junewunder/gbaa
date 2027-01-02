@@ -61,7 +61,7 @@ pub(super) struct Route {
     before: Vec<String>,
     known: Option<Known>,
     known_sound: Option<KnownSound>,
-    step: Vec<Action>,
+    pub(super) step: Vec<Action>,
 }
 
 /// How a case is known to fail: a wrong picture, a stop, or a wrong
@@ -104,6 +104,9 @@ impl Route {
             known_sound: None,
             step,
         }
+    }
+    pub(super) fn name(&self) -> &str {
+        &self.name
     }
 }
 
@@ -326,7 +329,7 @@ impl Score {
         )
     }
 }
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Action {
     pub(super) keys: String,
@@ -1070,7 +1073,7 @@ impl End {
 /// How one case went.
 pub(super) struct Outcome {
     /// What it prints.
-    text: String,
+    pub(super) text: String,
     verdict: Verdict,
     pub(super) end: End,
     /// The functions it ran, if asked for.
