@@ -3,16 +3,22 @@
 //!
 //! C copies what it never set: a struct's padding, a name past its end mark.
 //! That is whatever was on the stack before, which the two builds use
-//! differently, so some bytes differ with nothing wrong. Those are told from
-//! a fault by two more runs: the new build with [`JUNK`] in every new
-//! function's locals as it starts (`guest`'s `fill`), and the ROM in the
-//! interpreter with the same in the stack that each `sub sp` opens
-//! ([`Opens`]). Where a byte differs it has to hold junk in both, the
-//! same byte of it, and something else in the build and the ROM without.
-//! So neither sets it. Junk in the new build alone is a store that it lost,
-//! also where it has today's byte by chance without the junk. Any other byte
-//! that differs fails the check, as does one that junk changed to something
-//! else: that was worked out from a local nobody set.
+//! differently, so some bytes differ with nothing wrong. The ROM tells those
+//! from a fault: it runs in the interpreter once more with [`JUNK`] in the
+//! stack that each `sub sp` opens ([`Opens`]), and the new build with the
+//! same in every new function's locals as it starts (`guest`'s `fill`).
+//! Where a byte differs from today's build or changes with the junk:
+//!
+//! - One that the ROM has with junk and without is set. The new build has to
+//!   have the ROM's, with junk and without: else it lost a store, also where
+//!   it has the right byte by chance.
+//! - One that is junk in the ROM nobody set there. In the new build it is the
+//!   same byte of junk, and nobody set it there either; or no junk reaches
+//!   it. Then a function in today's form, which gets none, had the local; or
+//!   the new build set it where the ROM doesn't, by too wide a store or too
+//!   long a copy. That it is not the ROM's then proves neither, and is told.
+//! - One that junk changed to something else was worked out from a local
+//!   nobody set, and fails.
 //!
 //! Left out are the stacks, from the lowest the ROM's run had one to
 //! [`STACKS_END`], the video memory (the pictures are compared) and the saves.
@@ -82,25 +88,50 @@ type Held = [u8; 5];
 /// A frame, and a byte in it.
 type Seen = (usize, Held);
 
+/// What a byte is that differs from today's, what matters most last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Is {
+    /// The ROM's.
+    Roms,
+    /// From a local that nobody set, here and in the ROM.
+    Left,
+    /// From one in the ROM, and not the ROM's: nothing shows what it is here.
+    Unproven,
+    Wrong,
+}
+
+impl Is {
+    /// Junk goes by where it was in the local, not where it is now.
+    fn of([_, new, filled, rom, with]: Held) -> Is {
+        if rom == with {
+            return match new == rom && filled == rom {
+                true => Is::Roms,
+                false => Is::Wrong,
+            };
+        }
+        match () {
+            _ if !JUNK.contains(&with) || new == with => Is::Wrong,
+            _ if filled == with => Is::Left,
+            _ if filled != new => Is::Wrong,
+            _ if new == rom => Is::Roms,
+            _ => Is::Unproven,
+        }
+    }
+}
+
 /// How a byte differs, and since when.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Byte {
     first: Seen,
     /// It was never another than today's: only the filled build shows it.
     chance: bool,
-    /// Where junk didn't explain it.
+    /// The worst that it was, and the first time it was wrong.
+    is: Is,
     wrong: Option<Seen>,
 }
 
 /// The bytes that differ, by address.
 pub type Bytes = BTreeMap<u32, Byte>;
-
-/// Whether what a byte holds is a local's that nobody set. Both have the same
-/// byte of junk, which goes by where it was in the local, not where it is now.
-/// What has it without the junk may have set it.
-fn left([_, new, filled, rom, with]: Held) -> bool {
-    JUNK.contains(&filled) && with == filled && new != filled && rom != filled
-}
 
 /// Adds what differs in frame `n`, of the RAM of each in [`Held`]'s order.
 fn compare(bytes: &mut Bytes, n: usize, all: [&[u8]; 5]) {
@@ -120,10 +151,13 @@ fn compare(bytes: &mut Bytes, n: usize, all: [&[u8]; 5]) {
             let b = bytes.entry(a).or_insert(Byte {
                 first: seen,
                 chance: true,
+                is: Is::Roms,
                 wrong: None,
             });
             b.chance &= t == w;
-            if !left(seen.1) {
+            let is = Is::of(seen.1);
+            b.is = b.is.max(is);
+            if is == Is::Wrong {
                 b.wrong.get_or_insert(seen);
             }
         }
@@ -272,26 +306,30 @@ fn first_wrong(bytes: &Bytes) -> Option<(usize, String)> {
     let why = format!(
         "{a:#010x} in frame {n} is {t:#04x} in today's build, {w:#04x} in the new one \
          and {f:#04x} there with junk in locals, {r:#04x} in the ROM and {j:#04x} there \
-         with junk: not a local that nobody set"
+         with junk"
     );
     Some((n, why))
 }
 
-/// A byte of some cases: how many have it, if any has it wrong, and if in all
-/// it was today's by chance.
-type Of = (usize, bool, bool);
+/// A byte of some cases: how many have it, the worst it is in any, and
+/// whether in all it was today's by chance.
+type Of = (usize, Is, bool);
 
 /// All the cases' bytes, a line for each run of them from one place.
 pub fn report(cases: &BTreeMap<u32, Of>, known: &Known, map: &SourceMap) -> String {
     let count = |of: &dyn Fn(u32, &Of) -> bool| cases.iter().filter(|c| of(*c.0, c.1)).count();
-    let wrong = count(&|_, c| c.1);
-    let chance = count(&|_, c| c.2 && !c.1);
-    let named = count(&|a, c| !c.1 && known.from(a).is_some());
+    let of = |is: Is| count(&|_, c| c.1 == is);
+    let chance = count(&|_, c| c.2 && c.1 != Is::Wrong);
+    let named = count(&|a, c| c.1 == Is::Left && known.from(a).is_some());
     let mut out = format!(
-        "replay: {} bytes of RAM differ from today's build and {chance} could, {} a local's that \
-         nobody set, the ROM neither ({named} by a known store), {wrong} wrong\n",
+        "replay: {} bytes of RAM differ from today's build and {chance} could: {} the ROM's, \
+         {} a local's that nobody set, the ROM neither ({named} by a known store), {} not \
+         proven, {} wrong\n",
         cases.len() - chance,
-        cases.len() - wrong,
+        of(Is::Roms),
+        of(Is::Left),
+        of(Is::Unproven),
+        of(Is::Wrong),
     );
     let mut all = cases.iter().peekable();
     while let Some((&a, c)) = all.next() {
@@ -309,9 +347,13 @@ pub fn report(cases: &BTreeMap<u32, Of>, known: &Known, map: &SourceMap) -> Stri
             _ => "no variable".into(),
         };
         let from = match (c.1, from) {
-            (true, _) => "WRONG",
-            (_, Some(from)) => from,
-            _ => "store not known",
+            (Is::Wrong, _) => "WRONG",
+            (Is::Unproven, _) => {
+                "the ROM leaves it unset, and junk didn't reach it in the new build: not proven"
+            }
+            (Is::Roms, _) => "the ROM's",
+            (Is::Left, Some(from)) => from,
+            (Is::Left, None) => "store not known",
         };
         let now = if c.2 { ", today's by chance" } else { "" };
         let _ = writeln!(
@@ -327,8 +369,8 @@ pub fn report(cases: &BTreeMap<u32, Of>, known: &Known, map: &SourceMap) -> Stri
 /// Adds one case's to all.
 pub fn add(all: &mut BTreeMap<u32, Of>, case: &Bytes) {
     for (&a, b) in case {
-        let of = all.entry(a).or_insert((0, false, true));
-        *of = (of.0 + 1, of.1 | b.wrong.is_some(), of.2 & b.chance);
+        let of = all.entry(a).or_insert((0, Is::Roms, true));
+        *of = (of.0 + 1, of.1.max(b.is), of.2 & b.chance);
     }
 }
 
@@ -339,8 +381,8 @@ mod tests {
     const J: u8 = JUNK[2];
     const AT: usize = 302;
 
-    /// Whether what the four have in a byte is wrong, and today's by chance.
-    fn found(held: Held) -> Option<(bool, bool)> {
+    /// What a byte is that each has so, and whether it is today's by chance.
+    fn found(held: Held) -> Option<(Is, bool)> {
         let all = held.map(|b| {
             let mut ram = vec![7; 600];
             ram[AT] = b;
@@ -349,30 +391,40 @@ mod tests {
         let mut bytes = Bytes::new();
         compare(&mut bytes, 1, [0, 1, 2, 3, 4].map(|i| &all[i][..]));
         assert!(bytes.keys().all(|&k| k == 0x0200_0000 + AT as u32));
-        bytes.values().next().map(|b| (b.wrong.is_some(), b.chance))
+        let b = bytes.values().next()?;
+        assert_eq!(b.wrong.is_some(), b.is == Is::Wrong);
+        Some((b.is, b.chance))
     }
 
     #[test]
-    fn only_junk_explains_a_byte() {
+    fn the_rom_tells_what_a_byte_is() {
+        use Is::*;
         assert_eq!(found([1, 1, 1, 1, 1]), None);
         assert_eq!(found([1, 1, 1, 1, J]), None);
-        assert_eq!(found([1, 2, J, 1, J]), Some((false, false)));
+        // Nobody sets it, here or there.
+        assert_eq!(found([1, 2, J, 1, J]), Some((Left, false)));
+        assert_eq!(found([1, 1, J, 1, J]), Some((Left, true)));
         // The ROM sets it: the new build lost that, also where nothing shows.
-        assert_eq!(found([1, 2, J, 1, 1]), Some((true, false)));
-        assert_eq!(found([1, 1, J, 1, 1]), Some((true, true)));
+        assert_eq!(found([1, 2, J, 1, 1]), Some((Wrong, false)));
+        assert_eq!(found([1, 1, J, 1, 1]), Some((Wrong, true)));
+        assert_eq!(found([1, 2, J, 2, 2]), Some((Wrong, false)));
+        assert_eq!(found([1, 2, 2, 1, 1]), Some((Wrong, false)));
         // The ROM stores what is the same as junk.
-        assert_eq!(found([J, 2, J, J, J]), Some((true, false)));
+        assert_eq!(found([J, 2, J, J, J]), Some((Wrong, false)));
         // Another of junk's bytes is from elsewhere.
-        assert_eq!(found([1, 2, J, 1, JUNK[1]]), Some((true, false)));
-        // It doesn't come from a local: junk in them changes nothing.
-        assert_eq!(found([1, 2, 2, 1, 1]), Some((true, false)));
+        assert_eq!(found([1, 2, J, 1, JUNK[1]]), Some((Wrong, false)));
+        // The ROM's, and not today's; or what both had on the stack.
+        assert_eq!(found([1, 2, 2, 2, 2]), Some((Roms, false)));
+        assert_eq!(found([1, 2, 2, 2, J]), Some((Roms, false)));
+        // No junk comes: today's form had the local, or a store is too wide.
+        assert_eq!(found([1, 2, 2, 1, J]), Some((Unproven, false)));
+        assert_eq!(found([1, 0, 0, 1, J]), Some((Unproven, false)));
         // It had that before there was junk.
-        assert_eq!(found([1, J, J, 1, J]), Some((true, false)));
+        assert_eq!(found([1, J, J, 1, J]), Some((Wrong, false)));
         // It is worked out from a local that nobody set.
-        assert_eq!(found([1, 2, 3, 1, 3]), Some((true, false)));
-        assert_eq!(found([1, 1, 3, 1, 3]), Some((true, true)));
-        // All had the same by chance.
-        assert_eq!(found([1, 1, J, 1, J]), Some((false, true)));
+        assert_eq!(found([1, 2, 3, 1, 3]), Some((Wrong, false)));
+        assert_eq!(found([1, 1, 3, 1, 3]), Some((Wrong, true)));
+        assert_eq!(found([1, 2, 2, 2, 3]), Some((Wrong, false)));
     }
 
     /// The ROM sets half of a local and copies all of it. Of a build that
@@ -422,24 +474,29 @@ mod tests {
         let j = JUNK[0];
         let mut bytes = Bytes::new();
         compare(&mut bytes, 1, [&[1], &[2], &[j], &[1], &[j]]);
-        compare(&mut bytes, 2, [&[1], &[2], &[2], &[1], &[j]]);
+        compare(&mut bytes, 2, [&[1], &[2], &[2], &[1], &[1]]);
         compare(&mut bytes, 3, [&[1], &[2], &[j], &[1], &[j]]);
         let b = bytes[&0x0200_0000];
-        assert_eq!((b.first.0, b.wrong), (1, Some((2, [1, 2, 2, 1, j]))));
+        assert_eq!((b.first.0, b.wrong), (1, Some((2, [1, 2, 2, 1, 1]))));
         // What is wrong first is told, not what comes first in memory.
-        compare(&mut bytes, 1, [&[1, 1], &[1, 2], &[j, 2], &[1, 1], &[j, j]]);
+        compare(&mut bytes, 1, [&[1, 1], &[1, 2], &[j, 2], &[1, 1], &[j, 1]]);
         assert_eq!(first_wrong(&bytes).unwrap().0, 1);
         bytes.remove(&0x0200_0001);
         assert_eq!(first_wrong(&bytes).unwrap().0, 2);
         let mut all = BTreeMap::new();
         add(&mut all, &bytes);
-        let fine = Byte { wrong: None, ..b };
+        let fine = Byte {
+            is: Is::Left,
+            wrong: None,
+            ..b
+        };
         add(&mut all, &BTreeMap::from([(0x0200_0000, fine)]));
-        assert_eq!(all[&0x0200_0000], (2, true, false));
+        assert_eq!(all[&0x0200_0000], (2, Is::Wrong, false));
         let known = Known::default();
         let said = report(&all, &known, &SourceMap::default());
         assert!(
-            said.contains("1 bytes of RAM differ") && said.contains("known store), 1 wrong"),
+            said.contains("1 bytes of RAM differ")
+                && said.contains("known store), 0 not proven, 1 wrong"),
             "{said}"
         );
         assert!(
@@ -450,16 +507,33 @@ mod tests {
 
     #[test]
     fn bytes_of_one_store_are_one_line() {
-        let all = [0, 1, 2, 5].map(|a| (0x0200_0010 + a, (1, false, a == 5)));
+        use Is::*;
+        let is = [
+            (0, Left),
+            (1, Left),
+            (2, Left),
+            (5, Left),
+            (6, Roms),
+            (7, Unproven),
+        ];
+        let all = is.map(|(a, is)| (0x0200_0010 + a, (1, is, a == 5)));
         let known: Known = toml::from_str(
-            "[[leftover]]\nstart = 0x02000010\nend = 0x02000012\nfrom = \"copy's local\"\n",
+            "[[leftover]]\nstart = 0x02000010\nend = 0x02000012\nfrom = \"copy's local\"\n\
+             [[leftover]]\nstart = 0x02000016\nend = 0x02000018\nfrom = \"another's\"\n",
         )
         .unwrap();
         let said = report(&all.into(), &known, &SourceMap::default());
         let lines: Vec<&str> = said.lines().collect();
-        assert!(lines[0].contains("3 bytes") && lines[0].contains("and 1 could"));
+        assert_eq!(
+            lines[0],
+            "replay: 5 bytes of RAM differ from today's build and 1 could: 1 the ROM's, \
+             4 a local's that nobody set, the ROM neither (2 by a known store), 1 not proven, \
+             0 wrong"
+        );
         assert!(lines[1].contains("0x02000010 2 bytes") && lines[1].ends_with("copy's local"));
         assert!(lines[2].contains("0x02000012 1 bytes") && lines[2].ends_with("not known"));
         assert!(lines[3].contains("0x02000015 1 bytes") && lines[3].contains("by chance"));
+        assert!(lines[4].contains("0x02000016 1 bytes") && lines[4].ends_with(": the ROM's"));
+        assert!(lines[5].contains("0x02000017 1 bytes") && lines[5].ends_with("not proven"));
     }
 }
