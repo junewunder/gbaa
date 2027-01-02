@@ -603,8 +603,10 @@ pub fn waited() {
 pub fn spin(at: u32) {
     hook(crate::value::Wait::Spin.id(at), &[]);
 }
-pub fn bios(n: u8, args: &[u32]) -> u32 {
-    first(hook(BIOS | n as u32, args))
+/// What it leaves in r0-r3.
+pub fn bios(n: u8, args: &[u32]) -> (u32, u32, u32, u32) {
+    let all = hook(BIOS | n as u32, args);
+    (all[0], all[1], all[2], all[3])
 }
 /// The console's stack pointer, which goes with every call that is handed the
 /// console.

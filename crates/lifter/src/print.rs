@@ -845,7 +845,12 @@ impl<'a> Printer<'a> {
                     }
                     Callee::Ptr(p) => format!("call({}, &[{}], g)", self.x(p, 0), a.join(", ")),
                     Callee::Bios(n) => {
-                        let f = if takes_time(*n) { "long_bios" } else { "bios" };
+                        let f = match (takes_time(*n), matches!(x.t, T::Words(_))) {
+                            (false, false) => "bios",
+                            (true, false) => "long_bios",
+                            (false, true) => "bios_left",
+                            (true, true) => "long_bios_left",
+                        };
                         format!("{f}({n:#x}, &[{}], g)", a.join(", "))
                     }
                     Callee::Wait(w, at) => match w {

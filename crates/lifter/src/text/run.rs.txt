@@ -50,12 +50,12 @@ fn call(f: u32, args: &[u32], g: &mut Game) -> Result<u32, Exit> {
     Ok(text::first(text::hook(text::pointed(f), args)))
 }
 #[unsafe(export_name = "gbaa_bios")]
-fn bios(n: u8, args: &[u32], g: &mut Game) -> u32 {
+fn bios(n: u8, args: &[u32], g: &mut Game) -> (u32, u32, u32, u32) {
     text::stands(g.sp);
     text::bios(n, args)
 }
 #[unsafe(export_name = "gbaa_long_bios")]
-fn long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, Exit> {
+fn long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<(u32, u32, u32, u32), Exit> {
     text::stands(g.sp);
     Ok(text::bios(n, args))
 }

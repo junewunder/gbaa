@@ -53,6 +53,11 @@ fn made(g: &Game, k: u32, by_hand: bool) -> Result<Fun, String> {
                 f.seen.known.insert(at, to);
             }
         }
+        for (why, _) in frame::lacks(g, &f) {
+            if let Why::Bios(_, r, at) = why {
+                *f.seen.bios.entry(at).or_default() |= r == At::Reg(3);
+            }
+        }
         if f.seen == seen {
             done?;
             break f;

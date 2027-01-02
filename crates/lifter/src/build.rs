@@ -5,7 +5,7 @@ use crate::game::Game;
 use crate::mode::{Modes, START};
 use crate::value::{At, Bin, Block, Cpu, Fun, Op, Rel, Seen, Term, To, V, W, Wait, Why};
 use crate::waits;
-use crate::word::{bios_counts, bios_divides, bios_takes};
+use crate::word::{bios_changes, bios_declines, bios_divides, bios_takes};
 use analysis::ir::{self, BinOp, BitOp, Exit};
 use armv4t::decode::{Instr, decode_arm, decode_thumb};
 use armv4t::interp::Bank;
@@ -213,6 +213,8 @@ impl Builder<'_> {
     }
 
     fn call(&mut self, b: usize, at: u32, to: To) -> Result<(), String> {
+        // A BIOS call of which more than a result is read.
+        let all = self.f.seen.bios.get(&at).copied();
         let w = self.w;
         let to = match (to, self.f.seen.known.get(&at)) {
             (To::Ptr(_), Some(&k)) => To::Fn(k),
@@ -234,8 +236,12 @@ impl Builder<'_> {
                     self.divide(b, a, by);
                     return Ok(());
                 }
-                let (n, gives) = bios_takes(*n).ok_or_else(|| format!("BIOS call {n:#x}"))?;
-                (c_like(n), if gives { vec![At::Reg(0)] } else { vec![] })
+                let (args, gives) = bios_takes(*n).ok_or_else(|| format!("BIOS call {n:#x}"))?;
+                match all {
+                    Some(r3) if r3 && bios_declines(*n) => (c_like(4), vec![]),
+                    _ if gives => (c_like(args), vec![At::Reg(0)]),
+                    _ => (c_like(args), vec![]),
+                }
             }
         };
         let mut args = Vec::new();
@@ -265,8 +271,15 @@ impl Builder<'_> {
             _ => (None, vec![]),
         };
         let c = self.eff(b, at, Op::Call(to, args));
+        if let (Some(n), Some(_)) = (swi, all) {
+            for r in (0..4).filter(|r| bios_changes(n) >> r & 1 != 0) {
+                let v = self.f.add(Op::Nth(c, r));
+                self.write(b, r as Var, v);
+            }
+            return Ok(());
+        }
         for r in [0, 1, 2, 3, 12, 14, FLAGS, FLAGS + 1, FLAGS + 2, FLAGS + 3] {
-            let same = |n| matches!(r, 12 | 14) || r == 2 && !bios_counts(n);
+            let same = |n| matches!(r, 12 | 14) || r == 2 && bios_changes(n) & 4 == 0;
             if kept.contains(&(r as usize)) || swi.is_some_and(same) {
                 continue;
             }
@@ -275,7 +288,7 @@ impl Builder<'_> {
             let why = match who {
                 Some(k) if back(k) => Why::Left(None, place(r)),
                 Some(k) if r == 0 && gives.is_empty() && w.returns(k).is_some() => Why::Mute(k),
-                _ => swi.map_or(Why::Left(who, place(r)), |n| Why::Bios(n, place(r))),
+                _ => swi.map_or(Why::Left(who, place(r)), |n| Why::Bios(n, place(r), at)),
             };
             let gone = self.f.add(Op::Undef(why));
             self.write(b, r, gone);

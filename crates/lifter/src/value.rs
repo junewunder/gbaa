@@ -377,9 +377,9 @@ pub enum Why {
     /// It is what the function called there left, and that isn't said to give
     /// it; `None`: one called through a pointer.
     Left(Option<u32>, At),
-    /// What this BIOS call left there. The machine has something there, which
-    /// nobody here works out.
-    Bios(u8, At),
+    /// What this BIOS call left there, and where that is made. Who reads it has
+    /// the call give it ([`Seen::bios`]).
+    Bios(u8, At, u32),
     /// What this function gives in r0, which is said to give nothing.
     Mute(u32),
     Said(&'static str),
@@ -391,7 +391,7 @@ impl std::fmt::Display for Why {
             Why::Came(a) => write!(f, "{a} as it came"),
             Why::Left(Some(k), a) => write!(f, "{a} as 0x{:08x} left it", k & !1),
             Why::Left(None, a) => write!(f, "{a} as a call left it"),
-            Why::Bios(n, a) => write!(f, "{a} as BIOS call {n:#x} left it"),
+            Why::Bios(n, a, _) => write!(f, "{a} as BIOS call {n:#x} left it"),
             Why::Mute(k) => write!(f, "what 0x{:08x} gives, said to give nothing", k & !1),
             Why::Said(s) => f.write_str(s),
         }
@@ -476,6 +476,9 @@ pub struct Seen {
     /// The calls through a pointer that always are to one function, and to
     /// which.
     pub known: BTreeMap<u32, u32>,
+    /// The BIOS calls that give all they leave in r0-r3, as something reads
+    /// more of it than a result in r0, and whether that is r3.
+    pub bios: BTreeMap<u32, bool>,
     /// The loads of a half whose address may be odd ([`crate::parity`]), by
     /// what its callers show too.
     pub odd: BTreeSet<u32>,

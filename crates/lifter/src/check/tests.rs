@@ -404,34 +404,87 @@ fn what_is_given_back_as_it_came_is_passed() {
     assert!(l.starts_with("agrees"), "{l}");
 }
 
-/// What a BIOS call leaves in a register is there on the machine, and nobody
-/// here says what: who reads it isn't converted. r2 stays as it is but for the
-/// two that count down in it.
+/// The print of the function at `k`.
+fn printed(g: &Game, k: u32) -> String {
+    crate::lift::text(g, &crate::lift::lift(g, k).unwrap()).text
+}
+
+/// What a BIOS call leaves in r0-r3 is its to give, to who reads it: what it
+/// changes as its results, and the rest as it was. Who reads a result in r0
+/// alone calls it by that.
 #[test]
-fn what_a_bios_call_leaves_is_not_read() {
-    // f(a, b, c): push {lr}; swi #`n`; r3 = 2; r3 <<= 24; [r3] = r`r`;
-    // pop {r0}; bx r0
+fn what_a_bios_call_leaves_is_read() {
+    // f(a, b, c, d): push {lr}; swi #`n`; r2 = r`r`; r3 = 2; r3 <<= 24;
+    // [r3] = r2; pop {r0}; bx r0
     let reads = |n: u16, r: u16| {
         let f = [
             0xb500,
             0xdf00 | n,
+            0x1c02 | r << 3,
             0x2302,
             0x061b,
-            0x6018 | r,
+            0x601a,
             0xbc01,
             0x4700,
         ];
         let (g, k) = cartridge(&[main(), code(&f)]);
-        line(&g, k[1])
+        let p = printed(&g, k[1]);
+        assert!(
+            line(&g, k[1]).starts_with("agrees"),
+            "{p}{}",
+            line(&g, k[1])
+        );
+        p
     };
-    for (n, r) in [(0xe, 0), (0xe, 1), (0xe, 2), (0xf, 2), (0xb, 1)] {
-        let l = reads(n, r);
-        let needs = format!("not converted: needs r{r} as BIOS call {n:#x} left it");
-        assert!(l.contains(&needs), "{l}");
+    let all = [
+        (0x0e, 0, "bios_left(0xe, &["),
+        (0x0e, 2, "bios_left(0xe, &["),
+        (0x0f, 1, "a1, a2, a3], g);"),
+        (0x0b, 1, "a1, a2], g)?;"),
+        // It is r3's own where the copy isn't made.
+        (0x0c, 3, "a1, a2, a3], g)?;"),
+        (0x0b, 2, "long_bios(0xb, &["),
+        (0x08, 0, "= bios(0x8, &["),
+        (0x19, 0, "bios_left(0x19, &["),
+    ];
+    for (n, r, calls) in all {
+        let p = reads(n, r);
+        assert!(p.contains(calls), "{n:#x}, r{r}: {p}");
     }
-    for l in [reads(0xb, 2), reads(0x8, 0)] {
-        assert!(l.starts_with("agrees"), "{l}");
-    }
+}
+
+/// So is what a function that takes it finds where the BIOS left it.
+#[test]
+fn what_a_bios_call_leaves_is_passed() {
+    // f(a, b, c): push {lr}; swi 0xb; bl g; pop {r0}; bx r0
+    // g(a, b): r2 = 2; r2 <<= 24; [r2] = r0; [r2, 4] = r1; bx lr
+    let mut f = code(&[0xb500, 0xdf0b]);
+    f.extend([Bl(2)]);
+    f.extend(code(&[0xbc01, 0x4700]));
+    let to = code(&[0x2202, 0x0612, 0x6010, 0x6051, 0x4770]);
+    let (g, k) = cartridge(&[main(), f, to]);
+    let p = printed(&g, k[1]);
+    assert!(p.contains("bios_left") && p.contains(".1"), "{p}");
+    assert!(line(&g, k[1]).starts_with("agrees"), "{p}");
+}
+
+/// The check has both sides find the same there, and tells who takes another.
+#[test]
+fn another_of_what_a_bios_call_leaves_is_caught() {
+    // f(a, b, c): push {lr}; swi 0xb; r3 = 2; r3 <<= 24; [r3] = r1;
+    // pop {r0}; bx r0
+    let f = code(&[0xb500, 0xdf0b, 0x2302, 0x061b, 0x6019, 0xbc01, 0x4700]);
+    let (g, k) = cartridge(&[main(), f]);
+    let mut f = values(&g, k[1]);
+    agrees(&g, &f);
+    let one = f
+        .ops
+        .iter_mut()
+        .find(|o| matches!(o, Op::Nth(_, 1)))
+        .unwrap();
+    let Op::Nth(c, _) = *one else { unreachable!() };
+    *one = Op::Nth(c, 0);
+    caught(&g, &f, "0x2000000");
 }
 
 /// A pointer to where there is no memory isn't taken for anything else a run
@@ -800,7 +853,7 @@ fn what_the_bios_divides_and_waits_for() {
     let (g, k) = cartridge(&[main(), wait]);
     let s = said(&g, k[1]);
     assert!(matches!(s, Said::Agrees(_)), "{s:?}");
-    let p = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    let p = printed(&g, k[1]);
     assert!(p.contains("long_bios(0x5, &[], g)?"), "{p}");
 }
 
@@ -860,7 +913,7 @@ fn what_is_called_by_hand_gives_and_keeps_other_registers() {
     assert!(matches!(said(&g, k[1]), Said::Agrees(_)));
     assert!(matches!(said(&g, k[3]), Said::Agrees(_)));
     assert_eq!((g.sigs[&k[3]].gives.len(), g.result(k[3])), (1, 3));
-    let p = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    let p = printed(&g, k[1]);
     assert!(p.contains(&format!("f_{:08x}(a0, a1", k[3] & !1)), "{p}");
     assert!(matches!(said(&g, k[2]), Said::NotConverted(_)));
 }
@@ -2552,7 +2605,7 @@ fn what_a_call_left_on_some_way_is_told() {
         panic!("a plain yes, or no");
     };
     assert!(v.not_set.is_some_and(|n| n > 0), "{v:?}");
-    let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    let t = printed(&g, k[1]);
     assert!(t.contains("uninit()"), "{t}");
 }
 
@@ -2595,7 +2648,7 @@ fn an_argument_set_on_some_ways_is_told() {
     assert_eq!((v.trusts, v.sure), (vec![what], true));
     // It is passed where someone says so.
     let (g, k) = told(&all, passes(2, "person"));
-    let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+    let t = printed(&g, k[1]);
     assert!(t.contains("&[1, v"), "{t}");
 }
 
@@ -2641,7 +2694,7 @@ fn an_argument_is_what_a_table_has_take_it() {
     const SETS: I = Word(8);
     let none = || vec![H(1), H(0)];
     let cut = |(g, k): (Game, Vec<u32>)| {
-        let t = crate::lift::text(&g, &crate::lift::lift(&g, k[1]).unwrap()).text;
+        let t = printed(&g, k[1]);
         match said(&g, k[1]) {
             Said::Agrees(_) => (false, t),
             Said::AgreesIf(v) => {

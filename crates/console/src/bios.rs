@@ -12,14 +12,17 @@ fn four(args: &[u32]) -> [u32; 4] {
 }
 
 #[unsafe(no_mangle)]
-fn gbaa_bios(n: u8, args: &[u32], g: &mut Game) -> u32 {
+fn gbaa_bios(n: u8, args: &[u32], g: &mut Game) -> guest::Left {
     let g = theirs(g);
     let mut r = four(args);
     match n {
         0x01 => register_ram_reset(g, r[0]),
         0x06 => r[0] = hw::bios::div(r[0] as i32, r[1] as i32).0 as u32,
         0x08 => r[0] = hw::bios::sqrt(r[0]),
-        0x0A => r[0] = hw::bios::arc_tan2_of(r[0] as i32, r[1] as i32).0 as u32,
+        0x0A => {
+            let (angle, r1) = hw::bios::arc_tan2_of(r[0] as i32, r[1] as i32);
+            (r[0], r[1], r[3]) = (angle as u32, r1.map_or(r[1], |a| a as u32), 0x170);
+        }
         0x0E | 0x0F => affine_set(g, &mut r, n == 0x0E),
         0x13 => huff(g, &mut r),
         0x14 | 0x15 => rl(g, &mut r, n == 0x15),
@@ -34,11 +37,11 @@ fn gbaa_bios(n: u8, args: &[u32], g: &mut Game) -> u32 {
         _ => panic!("BIOS call {n:#x}"),
     }
     done(g);
-    r[0]
+    r.into()
 }
 
 #[unsafe(no_mangle)]
-fn gbaa_long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, guest::Exit> {
+fn gbaa_long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<guest::Left, guest::Exit> {
     let sp = g.sp;
     let g = theirs(g);
     let mut r = four(args);
@@ -46,7 +49,7 @@ fn gbaa_long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, guest::Exit>
         0x00 => soft_reset(g),
         0x02 | 0x03 => hw::halt(g),
         0x04 => intr_wait(g, sp, r[0] != 0, r[1]).map(|x| r[0] = x),
-        0x05 => intr_wait(g, sp, true, 1).map(|x| r[0] = x),
+        0x05 => intr_wait(g, sp, true, 1).map(|x| (r[0], r[1]) = (x, 1)),
         0x0B => cpu_set(g, sp, &mut r),
         0x0C => cpu_fast_set(g, sp, &mut r),
         0x11 | 0x12 => lz77(g, sp, &mut r, n == 0x12),
@@ -59,7 +62,7 @@ fn gbaa_long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, guest::Exit>
     };
     end.map_err(|_| guest::Exit)?;
     done(g);
-    Ok(r[0])
+    Ok(r.into())
 }
 
 /// A BIOS call has returned: its memory reads as the opcode after that.

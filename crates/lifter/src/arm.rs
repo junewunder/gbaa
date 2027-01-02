@@ -7,7 +7,7 @@ use crate::check::{
 use crate::inputs::{Input, Junk, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
 use crate::value::{self, At, W, Wait};
-use crate::word::{bios_counts, bios_divided, bios_divides, bios_takes};
+use crate::word::{bios_divided, bios_divides};
 use armv4t::decode::Instr;
 use armv4t::interp::{Bank, Cpu, mode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -576,17 +576,10 @@ impl Checker<'_> {
                     continue;
                 }
                 let a = cpu.r[..4].to_vec();
-                cpu.r[0] = self.answer(t, mem, i, BIOS | n as u32, a)?[0];
+                let all = self.answer(t, mem, i, BIOS | n as u32, a)?;
+                cpu.r[..4].copy_from_slice(&all);
                 if let 0 | 0x26 = n {
                     return Err(Bad::Stopped);
-                }
-                if !bios_takes(n).is_some_and(|b| b.1) {
-                    cpu.r[0] = mem.given(i.unset(&mut r));
-                }
-                for k in [1, 2, 3] {
-                    if k != 2 || bios_counts(n) {
-                        cpu.r[k] = mem.given(i.unset(&mut r));
-                    }
                 }
                 cpu.pc = at + size(&cpu);
                 continue;
@@ -915,9 +908,7 @@ pub fn callee(
             let a = cpu.r[..4].to_vec();
             let had = mem.work;
             let x = bios(mem, n, &a)?.ok_or(Bad::Other("a callee's BIOS call"))?;
-            if n == 8 {
-                cpu.r[0] = x;
-            }
+            cpu.r[..4].copy_from_slice(&x);
             *steps = steps.saturating_sub((mem.work - had) as usize);
             cpu.pc += size(&cpu);
             continue;

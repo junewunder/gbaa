@@ -1278,6 +1278,8 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
         _ => None,
     };
     let came: Vec<Option<At>> = f.ops.iter().map(came).collect();
+    let left = |o: &Op| matches!(o, Op::Undef(Why::Bios(..)));
+    let left: Vec<bool> = f.ops.iter().map(left).collect();
     let via_phi = unset(f);
     let back = |v: V| f.ops[f.now(v)] == Op::Entry(14);
     let back: Vec<bool> = (0..f.ops.len()).map(back).collect();
@@ -1296,7 +1298,18 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
     {
         f.assumed.insert(ROOM);
     }
+    // Whether a function's code makes something of an argument.
+    let reads = |k: u32, i: usize| {
+        let sum = w.sums.get(k).filter(|_| i < 4);
+        sum.is_none_or(|s| s.params >> i & 1 != 0)
+    };
     for v in 0..f.ops.len() {
+        // r3 as it came, which the call may leave there.
+        if let Op::Call(To::Swi(_), _) = f.ops[v]
+            && f.at.get(&v).and_then(|at| f.seen.bios.get(at)) == Some(&true)
+        {
+            continue;
+        }
         let Op::Call(to, args) = &mut f.ops[v] else {
             continue;
         };
@@ -1306,14 +1319,14 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
         };
         let asked = |(i, v): (usize, V)| {
             let To::Fn(k) = *to else { return false };
+            if left[v] {
+                return reads(k, i) && crate::unset::looks(w, k, i);
+            }
             let at = w.sigs.get(&k).and_then(|s| Some(s.params.get(i)?.at));
             // Who says how many it takes knows of those it only hands on.
             let ours = w.code.get(&f.key).filter(|_| !f.sig.given);
             // Nor does that know of one that the callee only gives back.
-            let back = || {
-                let reads = w.sums.get(k).is_none_or(|s| s.params >> i & 1 != 0);
-                !reads && !w.sigs[&k].given
-            };
+            let back = || !reads(k, i) && !w.sigs[&k].given;
             crate::unset::looks(w, k, i)
                 && match came[v] {
                     _ if at.is_some_and(|at| at != At::arg(i)) => true,
@@ -1385,8 +1398,10 @@ pub fn lacks(w: &Game, f: &Fun) -> Vec<(Why, String)> {
                 }
             }
             Op::Phi(a) => {
-                // A register as it came isn't what nothing set.
-                let came = a.iter().filter(|x| matches!(f.ops[x.1], Op::Entry(_)));
+                // A register as it came isn't what nothing set, nor as the
+                // BIOS left it.
+                let has = |o: &Op| matches!(o, Op::Entry(_) | Op::Undef(Why::Bios(..)));
+                let came = a.iter().filter(|x| has(&f.ops[x.1]));
                 out.extend(came.filter_map(|x| Some((none(x.1)?, String::new()))));
             }
             op => out.extend(

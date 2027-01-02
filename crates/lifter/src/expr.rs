@@ -979,7 +979,10 @@ impl Maker<'_> {
         let (c, t) = match f {
             To::Fn(k) => (Callee::Fn(*k), self.ret_t(*k)),
             To::Ptr(p) => (Callee::Ptr(Box::new(self.at(*p, &T::U32))), T::U32),
-            To::Swi(n) => (Callee::Bios(*n), T::U32),
+            To::Swi(n) => {
+                let all = (self.f.at.get(&v)).is_some_and(|at| self.f.seen.bios.contains_key(at));
+                (Callee::Bios(*n), if all { T::Words(4) } else { T::U32 })
+            }
             To::Wait(w, at) => (Callee::Wait(*w, *at), T::U32),
             To::Cpu(c) => (Callee::Cpu(*c), T::U32),
         };

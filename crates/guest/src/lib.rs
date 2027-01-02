@@ -42,6 +42,17 @@ pub struct Game {
 #[derive(Debug)]
 pub struct Exit;
 
+/// r0-r3.
+pub type Left = (u32, u32, u32, u32);
+
+/// A BIOS function by its result: most who call one read no more.
+pub fn bios(n: u8, args: &[u32], g: &mut Game) -> u32 {
+    bios_left(n, args, g).0
+}
+pub fn long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, Exit> {
+    Ok(long_bios_left(n, args, g)?.0)
+}
+
 unsafe extern "Rust" {
     /// The cartridge, from a multiple of 4.
     #[link_name = "gbaa_rom"]
@@ -73,11 +84,13 @@ unsafe extern "Rust" {
     /// has one.
     #[link_name = "gbaa_call"]
     pub safe fn call(f: u32, args: &[u32], g: &mut Game) -> Result<u32, Exit>;
-    /// The BIOS function of a number: done at once, or while time passes.
+    /// The BIOS function of a number, done at once or while time passes, and
+    /// what it leaves in r0-r3. Of one of these that it leaves as it was, and
+    /// that isn't among `args`, nobody is to read it here.
     #[link_name = "gbaa_bios"]
-    pub safe fn bios(n: u8, args: &[u32], g: &mut Game) -> u32;
+    pub safe fn bios_left(n: u8, args: &[u32], g: &mut Game) -> Left;
     #[link_name = "gbaa_long_bios"]
-    pub safe fn long_bios(n: u8, args: &[u32], g: &mut Game) -> Result<u32, Exit>;
+    pub safe fn long_bios_left(n: u8, args: &[u32], g: &mut Game) -> Result<Left, Exit>;
     /// The low byte of the CPU's status: its mode, and what it holds back.
     #[link_name = "gbaa_cpsr"]
     pub safe fn cpsr(g: &mut Game) -> u32;
