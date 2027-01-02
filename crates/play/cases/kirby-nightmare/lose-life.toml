@@ -1,0 +1,16 @@
+# Walk into enemies in stage 1-1's third room until Kirby's health is gone.
+# He comes back at the room's start with a life less and full health.
+start = "stage-1-1"
+before = ["third-room"]
+
+[[step]]
+keys = "right:1200"
+until = "0x02005588:u16 == 0"
+
+[[step]]
+keys = "wait:100"
+until = "0x02007d48:u8 == 1"
+
+[[step]]
+keys = "wait:200 right:60"
+expect = ["0x020055e0:u16 == 56", "0x02005588:u16 == 48"]

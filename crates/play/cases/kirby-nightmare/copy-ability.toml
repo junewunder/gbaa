@@ -1,0 +1,28 @@
+# Swallow the Waddle Doo of stage 1-1's first room for Beam, use it, drop it
+# with Select.
+start = "stage-1-1"
+
+[[step]]
+keys = "right:100 wait:60 right:16 wait:120"
+expect = ["0x03002380:u8 == 0", "0x020061d4:u8 == 0"]
+
+[[step]]
+keys = "b:40 wait:40"
+expect = ["0x03002380:u8 == 3", "0x020061d4:u8 == 0"]
+
+[[step]]
+keys = "down:10"
+until = "0x020061d4:u8 == 3"
+
+# Ends with the beam out.
+[[step]]
+keys = "wait:100 b:25"
+expect = ["0x03002380:u8 == 3", "0x020061d4:u8 == 3"]
+
+[[step]]
+keys = "b:5 wait:40"
+expect = ["0x020061d4:u8 == 3"]
+
+[[step]]
+keys = "select wait:150"
+expect = ["0x03002380:u8 == 0", "0x020061d4:u8 == 0", "0x02005588:u16 == 48"]

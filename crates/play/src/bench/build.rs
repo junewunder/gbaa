@@ -151,14 +151,16 @@ pub fn lift(game: &GameEntry, attempt: &Path) -> Result<PathBuf, Failed> {
     compile(&dir, "bench", &[])
 }
 
-/// Use an existing stock guest-layout crate without modifying it.
+/// Use an existing stock guest-layout crate without modifying it. Each game
+/// has a copy and a program of its own.
 pub fn stock(base: &Path, game: &GameEntry) -> Result<PathBuf, Failed> {
     if crate::book::read(&base.join("rom.gba"))? != crate::book::read(&game.rom())? {
         return Err("stock lift and game ROM differ".into());
     }
-    let dir = Path::new(OUT).join("stock");
-    copy_crate(base, &dir, "compare", Vec::new())?;
-    compile(&dir, "compare", &[])
+    let kind = format!("compare-{}", game.name);
+    let dir = Path::new(OUT).join(&kind);
+    copy_crate(base, &dir, &kind, Vec::new())?;
+    compile(&dir, &kind, &[])
 }
 
 /// A crate with the new lifter's functions (`scripts/lift`), and the same with junk in the
@@ -168,9 +170,10 @@ pub fn replay(new: &Path, game: &GameEntry) -> Result<Bins, Failed> {
         return Err("new lift and game ROM differ".into());
     }
     let one = |kind: &str, features: &[&str]| {
-        let dir = Path::new(OUT).join(kind);
-        copy_crate(new, &dir, kind, Vec::new())?;
-        compile(&dir, kind, features)
+        let kind = format!("{kind}-{}", game.name);
+        let dir = Path::new(OUT).join(&kind);
+        copy_crate(new, &dir, &kind, Vec::new())?;
+        compile(&dir, &kind, features)
     };
     Ok(Bins {
         new: one("new", &[])?,
