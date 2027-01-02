@@ -4,7 +4,7 @@
 use super::*;
 use crate::facts::file::Doc;
 use crate::game::Game;
-use crate::tree::{K, Place, Prog, Root, S, T, X};
+use crate::tree::{K, Place, Prog, Root, S, Step, T, X};
 use crate::views::{all, check, check_tree, view, whole};
 
 #[derive(Clone, Copy)]
@@ -295,6 +295,45 @@ fn a_run_far_from_its_frame_is_not_compared() {
     );
 }
 
+/// Nor where it is a part of an element that it goes to there: by where that
+/// is, not by where the element starts.
+#[test]
+fn a_run_far_from_its_frame_goes_to_a_part() {
+    // f(p): push {lr}; sub sp, #16; r1 = 1; [sp] = r1; [sp, #4] = r1;
+    // [sp, #8] = r1; [sp, #12] = r1; r0 = halfword [p]; r0 <<= 16;
+    // r0 >>= 13 (signed); r0 += sp; r0 = [r0, #4]; add sp, #16; pop {r1}; bx r1
+    let f = code(&[
+        0xb500, 0xb084, 0x2101, 0x9100, 0x9101, 0x9102, 0x9103, 0x8800, 0x0400, 0x1340, 0x4468,
+        0x6840, 0xb004, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    let f = values(&g, k[1]);
+    let mut p = crate::tree::program(&g, &f).unwrap();
+    // As a table of pairs, from sp.
+    let pair = |n| Ty::Array(Box::new(Ty::Array(Box::new(Ty::U32), 2)), n);
+    p.objs[0] = (String::new(), -20, pair(2));
+    crate::views::each_place(&mut p.body, &mut |at| {
+        let [Step::Idx(x, 4)] = &at.steps[..] else {
+            return;
+        };
+        let (row, n) = match &x.k {
+            K::Int(k) => (crate::tree::int(k.div_ceil(2)), (k + 1) % 2),
+            K::Bin(_, x, _) => ((**x).clone(), 1),
+            k => panic!("{k:?}"),
+        };
+        at.steps = vec![Step::Idx(row, 8), Step::Idx(crate::tree::int(n), 4)];
+    });
+    let mut m = Mem::new(g.rom);
+    let v = check_tree(&g, (&f, &p), &mut m, 24, 1, &mut |c, m, i| c.tree(m, i));
+    assert_eq!(v.wrong, None);
+    assert!(
+        v.runs > 0 && v.skips.contains_key(OUTSIDE),
+        "{} {:?}",
+        v.runs,
+        v.skips
+    );
+}
+
 /// Where every run does, there is none to go by.
 #[test]
 fn a_function_that_only_goes_far_from_its_frame_has_no_run() {
@@ -334,7 +373,7 @@ fn a_loop_past_a_row_is_caught() {
         p.objs[0].2 = two.unwrap_or_else(|| ty(6));
         crate::views::each_place(&mut p.body, &mut |at| {
             if rows && matches!(at.root, Root::Local(0)) {
-                at.steps.insert(0, crate::prog::Step::Idx(crate::tree::int(0), 8));
+                at.steps.insert(0, Step::Idx(crate::tree::int(0), 8));
             }
         });
         let mut m = Mem::new(g.rom);
