@@ -2294,6 +2294,10 @@ fn who_writes_over_a_copys_code_is_refused() {
         lift(&g, AT | 1).err().unwrap_or_default()
     };
     assert_eq!(why(0x0300_1002), "writes over the code at 0x03001002");
+    assert_eq!(
+        why(AT + 2),
+        format!("writes over the code at {:#010x}", AT + 2)
+    );
     assert!(!why(0x0300_2000).contains("writes over"));
 }
 

@@ -1025,11 +1025,12 @@ impl Game {
         let c = self.copies.iter().find(|c| c.has(a));
         c.map_or(self.ctx, |c| &c.ctx)
     }
-    /// Whether the code that the game copies to work RAM has an instruction
-    /// at `a`.
+    /// Whether there is code at `a` that is printed: in the cartridge, which
+    /// a function that runs as a copy takes for its own place, or in what the
+    /// game copies to work RAM.
     pub fn runs_there(&self, a: u32) -> bool {
-        let code = |c: &Copied| [a & !3, a & !1 | 1].iter().any(|&k| c.ctx.is_code(k));
-        self.copies.iter().any(|c| c.has(a) && code(c))
+        let code = |c: &Ctx| [a & !3, a & !1 | 1].iter().any(|&k| c.is_code(k));
+        code(self.ctx) || self.copies.iter().any(|c| c.has(a) && code(&c.ctx))
     }
 
     /// The code of `k` that is in work RAM: where, and its bytes.
