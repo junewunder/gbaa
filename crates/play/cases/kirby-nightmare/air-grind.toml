@@ -1,0 +1,10 @@
+start = "reset"
+before = ["new-file", "solo"]
+
+[[step]]
+keys = "down*2 a wait:50 a wait:80 a wait:300"
+expect = ["0x030023d8:u8 == 16"]
+
+[[step]]
+keys = "a:200"
+expect = ["0x030023d8:u8 == 16"]

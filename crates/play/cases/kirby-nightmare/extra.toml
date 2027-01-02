@@ -1,0 +1,7 @@
+# 0x03002464:u8 selects the extra progress record. Only three health blocks.
+start = "reset"
+before = ["new-file", "reselect", "unlocked"]
+
+[[step]]
+keys = "a wait:70 down a wait:70 a wait:180 a wait:200"
+expect = ["0x03002464:u8 == 1", "0x02005588:u16 == 24", "0x020055e0:u16 == 64"]

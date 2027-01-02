@@ -1,0 +1,7 @@
+# Move to effects and advance the selection (0x0200a6e2:u8) three times.
+start = "reset"
+before = ["new-file", "reselect", "unlocked"]
+
+[[step]]
+keys = "down*2 a wait:80 right up wait:40 up*2"
+expect = ["0x020055e4:u8 == 2", "0x0200a6e2:u8 == 3"]
