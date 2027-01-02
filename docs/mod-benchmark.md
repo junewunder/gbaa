@@ -218,10 +218,14 @@ time limit is never a known failure.
 ### RAM
 
 A lost store shows in RAM where no picture ever does, so every byte of the
-lift's is held against the ROM's after every frame, until a picture or a sound
-differs (`crates/play/src/bench/ram.rs`). Left out are the stacks (from the
+lift's is held against the ROM's after every frame, until a picture or the save
+chip differs (`crates/play/src/bench/ram.rs`). Another sound doesn't end it. A
+case's line says how many frames were not compared, and the end adds them up,
+with the reads and writes where there is no memory; a sweep says the same. Left out are the stacks (from the
 lowest address the ROM's run had one at to 0x03007FF0; the words above are
 compared; and what a task opened of a `[[stack]]` in `mods/GAME/holes.toml`), video memory, whose pictures are compared, and the saves.
+The case prints that range, and the end the largest: a ROM that uses `sp` for
+something else for a moment would leave out most of IWRAM.
 
 C copies bytes that it never set, and the lift leaves other things on its
 stack than the ROM, so some bytes differ with nothing wrong. Two more runs tell
@@ -242,8 +246,10 @@ are (`start`, `end`, `why`) and the one word that the switcher written by hand
 stores there (`lift`). Only that word is let pass, and only where the ROM has
 the address of Thumb code in the cartridge. And a lift opens a function's whole
 frame as it starts, so its stack can go lower than the ROM's did in that run.
-What differs between the two is let pass where the ROM never set anything. The
-report counts the bytes that each of the two let pass.
+What differs between the two, 256 bytes down at most, is let pass where the ROM
+never stored anything; and, where it only cleared most of IWRAM at once as it
+started, if the lift without junk has the ROM's byte there all the time. The
+report counts the bytes that each of these let pass.
 
 ### Running them
 
