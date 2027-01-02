@@ -440,6 +440,12 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
             },
         ),
         (
+            Cli::new("cases-unchanged").about(
+                "Fail if a file under crates/play/cases differs from the merge-base with origin/main. A gate that leaves compare-lift out runs it on the head it judges.",
+            ),
+            |_, hand| finish("cases-unchanged", commands::cases_unchanged(&repo(hand)?)),
+        ),
+        (
             Cli::new("replay")
                 .about(
                     "Play every case on Emerald in the new lifter's form beside today's form and the ROM, and compare all of RAM (both lifts from the lift cache). Fails on a byte that differs from today's and isn't the ROM's, unless the ROM leaves it unset. Exit 75 for a missing ROM or save, or too little RAM.",
@@ -1167,7 +1173,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 
 /// What the card says of the playthrough cases to a unit whose gate may
 /// leave them out.
-const ONLY_FOR_CASES: &str = ", only if a file under `crates/play/cases` changed: otherwise the gate leaves it out, and running it here only waits for the `heavy` slot";
+const ONLY_FOR_CASES: &str = ", only if a file under `crates/play/cases` changed: otherwise the gate runs `gbaa cases-unchanged` instead, and running it here only waits for the `heavy` slot";
 
 /// Whether the finished work changed a playthrough case, looked up only for a
 /// unit whose checks depend on it. An attempt begun before the factory looked
