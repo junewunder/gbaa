@@ -215,7 +215,7 @@ A lost store shows in RAM where no picture ever does, so every byte of the
 lift's is held against the ROM's after every frame, until a picture or a sound
 differs (`crates/play/src/bench/ram.rs`). Left out are the stacks (from the
 lowest address the ROM's run had one at to 0x03007FF0; the words above are
-compared), video memory, whose pictures are compared, and the saves.
+compared; and what a task opened of a `[[stack]]` in `mods/GAME/holes.toml`), video memory, whose pictures are compared, and the saves.
 
 C copies bytes that it never set, and the lift leaves other things on its
 stack than the ROM, so some bytes differ with nothing wrong. Two more runs tell

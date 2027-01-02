@@ -21,8 +21,8 @@
 //!
 //! Both take their interrupts where a lift does (`Timing::Native`), or a
 //! frame could end in the middle of a loop on one side only. Left out are the
-//! stacks, from the lowest the ROM's run had one to [`STACKS_END`], the video
-//! memory (the pictures are compared) and the saves.
+//! stacks ([`Stacks`]), the video memory (the pictures are compared) and the
+//! saves.
 use super::{
     Value, edit,
     runner::{self, Runner},
@@ -33,7 +33,13 @@ use codegen::names::SourceMap;
 use guest::JUNK;
 use runtime::debug::{Access, Debugger, Watch};
 use serde::Deserialize;
-use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    fs,
+    ops::Range,
+    path::Path,
+};
 
 /// Bytes that are known to be copied from where nobody set them.
 #[derive(Deserialize)]
@@ -70,6 +76,56 @@ impl Known {
 
 /// Where the stacks end: above are the words the BIOS and its handler share.
 const STACKS_END: u32 = 0x0300_7ff0;
+
+/// What is below is no IWRAM.
+const STACKS_START: u32 = 0x0300_0000;
+
+/// Where a game has stacks.
+#[derive(Clone)]
+pub struct Stacks {
+    /// Those outside IWRAM, as the holes file has them (`[[stack]]`): a task
+    /// switcher's, one a task.
+    tasks: Vec<Range<u32>>,
+}
+
+impl Stacks {
+    /// Those of the game of that name.
+    pub fn of(game: &str) -> Result<Self, String> {
+        let at = format!("mods/{game}/holes.toml");
+        if !Path::new(&at).is_file() {
+            return Ok(Self { tasks: vec![] });
+        }
+        let text = fs::read_to_string(&at).map_err(|e| format!("{at}: {e}"))?;
+        Self::parse(&text).map_err(|e| format!("{at}: {e}"))
+    }
+    fn parse(holes: &str) -> Result<Self, String> {
+        /// The file's other tables are another's.
+        #[derive(Deserialize)]
+        struct Holes {
+            #[serde(default)]
+            stack: Vec<Stack>,
+        }
+        #[derive(Deserialize)]
+        struct Stack {
+            start: u32,
+            end: u32,
+        }
+        let all: Holes = toml::from_str(holes).map_err(|e| e.to_string())?;
+        let tasks = all.stack.iter().map(|s| s.start..s.end).collect();
+        Ok(Self { tasks })
+    }
+    /// Whether `to..from` is in one: what an instruction opens of it.
+    fn hold(&self, to: u32, from: u32) -> bool {
+        to >= STACKS_START && from <= STACKS_END
+            || self.tasks.iter().any(|s| to >= s.start && from <= s.end)
+    }
+    /// Whether `a` is in one, where the lowest in IWRAM was at `low_sp`. What
+    /// a task never `opened` of its own is memory like any other.
+    fn have(&self, a: u32, low_sp: u32, opened: &BTreeSet<u32>) -> bool {
+        let task = |s: &Range<u32>| s.contains(&a) && opened.contains(&(a & !3));
+        (low_sp..STACKS_END).contains(&a) || self.tasks.iter().any(task)
+    }
+}
 
 /// A byte: the lift's, the filled one's, the ROM's, the filled ROM's.
 type Held = [u8; 4];
@@ -143,17 +199,19 @@ fn compare(bytes: &mut Bytes, n: usize, all: [&[u8]; 4]) {
 
 /// Puts [`JUNK`] in what an instruction opens of the stack: one that only
 /// lowers sp, not one that stores there as it does.
-#[derive(Default)]
-pub struct Opens {
+pub struct Opens<'a> {
+    stacks: &'a Stacks,
+    /// The words that tasks have opened so far.
+    opened: &'a mut BTreeSet<u32>,
     /// pc, sp and the cpsr, before the instruction that runs.
     was: [u32; 3],
 }
 
-impl Watch for Opens {
+impl Watch for Opens<'_> {
     fn access(&mut self, _: Access) {}
 }
 
-impl Debugger<Pad> for Opens {
+impl Debugger<Pad> for Opens<'_> {
     fn before(&mut self, g: &mut Game) {
         self.was = [g.cpu.pc, g.cpu.r[13], g.cpu.cpsr];
     }
@@ -163,17 +221,27 @@ impl Debugger<Pad> for Opens {
     fn after(&mut self, g: &mut Game) {
         let ([pc, from, cpsr], to) = (self.was, g.cpu.r[13]);
         let mode = |cpsr: u32| cpsr & 0x1f;
-        if to >= from || to < 0x0300_0000 || from > STACKS_END || mode(cpsr) != mode(g.cpu.cpsr) {
+        if to >= from || !self.stacks.hold(to, from) || mode(cpsr) != mode(g.cpu.cpsr) {
             return;
         }
         let instr = match cpsr & armv4t::interp::T_BIT != 0 {
             true => decode_thumb(g.bus.read16(pc & !1), pc & !1),
             false => decode_arm(g.bus.read32(pc & !3), pc & !3),
         };
-        let Instr::Alu { rd, op, .. } = instr else {
-            return;
+        let (lowers, stores) = match instr {
+            Instr::Alu { rd, op, .. } => {
+                let sum = matches!(op, AluOp::Sub | AluOp::Add);
+                (rd == Reg::Sp && sum, false)
+            }
+            Instr::Block { rn, load, .. } => (false, rn == Reg::Sp && !load),
+            Instr::Store { .. } => (false, true),
+            _ => return,
         };
-        if rd == Reg::Sp && matches!(op, AluOp::Sub | AluOp::Add) {
+        // Another task's stack isn't opened by going on there.
+        if (lowers || stores) && to < STACKS_START {
+            self.opened.extend((to & !3..from).step_by(4));
+        }
+        if lowers {
             for a in to..from {
                 g.bus.write8(a, JUNK[a as usize % 4]);
             }
@@ -182,10 +250,13 @@ impl Debugger<Pad> for Opens {
 }
 
 /// The lift and the ROM with junk in their locals, beside them in one case.
-pub struct Ram {
+pub struct Ram<'a> {
     filled: Runner,
     /// The ROM, with junk in what it opens of its stack.
     with: Runner,
+    stacks: &'a Stacks,
+    /// The words that tasks have opened so far.
+    opened: BTreeSet<u32>,
     bytes: Bytes,
     /// Nothing more is looked at once a picture, a sound or a stop shows that
     /// one went another way, and how, if it was one of these two.
@@ -193,13 +264,21 @@ pub struct Ram {
     wrong: Option<(usize, String)>,
 }
 
-impl Ram {
-    pub fn start(filled: &Path, rom: Box<Game>, save: &[u8], log: &Path) -> Result<Self, String> {
+impl<'a> Ram<'a> {
+    pub fn start(
+        filled: &Path,
+        stacks: &'a Stacks,
+        rom: Box<Game>,
+        save: &[u8],
+        log: &Path,
+    ) -> Result<Self, String> {
         let log = fs::File::create(log).map_err(|e| format!("{}: {e}", log.display()))?;
         let filled = Runner::lift(filled, save, Some(log));
         Ok(Self {
             filled: filled.map_err(|e| format!("the lift with junk in its locals: {e}"))?,
             with: Runner::C(rom),
+            stacks,
+            opened: BTreeSet::new(),
             bytes: Bytes::new(),
             over: false,
             wrong: None,
@@ -237,7 +316,11 @@ impl Ram {
             with.bus.io.set_keys(k);
         }
         with.platform.keys = keys.unwrap_or(0);
-        with.run_frame_debug(&mut Opens::default());
+        with.run_frame_debug(&mut Opens {
+            stacks: self.stacks,
+            opened: &mut self.opened,
+            was: [0; 3],
+        });
         let sound = with.platform.sound.as_mut().map(std::mem::take);
         let same = with.platform.picture[..] == was.platform.picture[..];
         if with.fault.is_some() || !same || sound.as_ref() != Some(rom.1) {
@@ -264,10 +347,11 @@ impl Ram {
         Ok(())
     }
 
-    /// The bytes that differ outside the stacks, whose lowest address was
+    /// The bytes that differ outside the stacks, whose lowest in IWRAM was at
     /// `low_sp`, and what is wrong first, if anything, and in which frame.
     pub fn end(mut self, low_sp: u32) -> (Bytes, Option<(usize, String)>) {
-        self.bytes.retain(|&a, _| a < low_sp || a >= STACKS_END);
+        self.bytes
+            .retain(|&a, _| !self.stacks.have(a, low_sp, &self.opened));
         let wrong = first_wrong(&self.bytes).into_iter().chain(self.wrong);
         let wrong = wrong.min_by_key(|w| w.0);
         (self.bytes, wrong)
@@ -410,7 +494,11 @@ mod tests {
         rom.resize(0x200, 0);
         let mut g = crate::game::boot(rom);
         let sp = g.cpu.r[13];
-        g.run_frame_debug(&mut Opens::default());
+        g.run_frame_debug(&mut Opens {
+            stacks: &Stacks { tasks: vec![] },
+            opened: &mut BTreeSet::new(),
+            was: [0; 3],
+        });
         assert!(g.fault.is_none());
         let rom = &g.bus.iwram[..4];
         assert_eq!(rom, [7, 0, JUNK[2], JUNK[3]]);
@@ -430,6 +518,73 @@ mod tests {
         assert_eq!(wrong(stale, JUNK), [true, true, false, false]);
         // Also where what was there before is what should have been stored.
         assert_eq!(wrong(was, JUNK), [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_tasks_stack_is_one() {
+        let none = Stacks::parse("").unwrap();
+        let tasks = "[[stack]]\nstart = 0x0203bf00\nend = 0x02040000\nwhy = \"tasks\"\n";
+        let tasks = Stacks::parse(tasks).unwrap();
+        let low = 0x0300_7d00;
+        for (a, without, with) in [
+            (0x0203_beff, false, false),
+            (0x0203_bf00, false, true),
+            (0x0203_ffff, false, true),
+            (0x0300_0000, false, false),
+            (low - 1, false, false),
+            (low, true, true),
+            (STACKS_END, false, false),
+        ] {
+            let opened = (0x0203_bf00..0x0204_0000).step_by(4).collect();
+            let has = |s: &Stacks| s.have(a, low, &opened);
+            assert_eq!((has(&none), has(&tasks)), (without, with), "{a:#x}");
+        }
+        // Of one that no task opened nothing is left out.
+        assert!(!tasks.have(0x0203_bf00, low, &BTreeSet::new()));
+        // What one instruction opens is all in one.
+        for (to, from, without, with) in [
+            (0x0203_bff0, 0x0203_c000, false, true),
+            (0x0203_bef0, 0x0203_bf10, false, false),
+            (0x0300_7e00, 0x0300_7e10, true, true),
+            (0x0300_7e00, 0x0300_8000, false, false),
+        ] {
+            let has = |s: &Stacks| s.hold(to, from);
+            assert_eq!((has(&none), has(&tasks)), (without, with), "{to:#x}");
+        }
+    }
+
+    /// Going on in another task's stack opens nothing between the two.
+    #[test]
+    fn a_task_opens_its_own_stack_only() {
+        let code: [u32; 7] = [
+            0xe3a0_d781, // mov sp, #0x02040000
+            0xe92d_0003, // push {r0, r1}
+            0xe24d_d008, // sub sp, sp, #8
+            0xe24d_0c01, // sub r0, sp, #0x100
+            0xe1a0_d000, // mov sp, r0
+            0xe52d_1004, // str r1, [sp, #-4]!
+            0xeaff_fffe, // b .
+        ];
+        let mut rom: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+        rom.resize(0x200, 0);
+        let mut g = crate::game::boot(rom);
+        let task = 0x0203_f000..0x0204_0000;
+        let stacks = Stacks { tasks: vec![task] };
+        let mut opened = BTreeSet::new();
+        g.run_frame_debug(&mut Opens {
+            stacks: &stacks,
+            opened: &mut opened,
+            was: [0; 3],
+        });
+        assert!(g.fault.is_none());
+        let want = [
+            0x0203_feec,
+            0x0203_fff0,
+            0x0203_fff4,
+            0x0203_fff8,
+            0x0203_fffc,
+        ];
+        assert_eq!(opened, want.into());
     }
 
     #[test]

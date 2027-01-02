@@ -7,7 +7,7 @@ use super::{
     build::{self, Failed},
     coverage::{Coverage, Named, Ran},
     edit,
-    ram::{self, Ram},
+    ram::{self, Ram, Stacks},
     runner::{self, Runner},
 };
 use crate::{
@@ -654,7 +654,7 @@ struct Pair<'a> {
     lift: Option<Runner>,
     report: Report,
     /// What compares the RAM, if it is compared.
-    ram: Option<Ram>,
+    ram: Option<Ram<'a>>,
     /// What plays the ROM's frames, if they are watched.
     eyes: Option<&'a mut dyn Eyes>,
 }
@@ -919,6 +919,7 @@ struct Bench<'a> {
     suite: &'a Suite,
     names: Names,
     bins: build::Bins,
+    stacks: Stacks,
     cartridge: Cartridge,
     look: bool,
 }
@@ -998,7 +999,13 @@ impl Bench<'_> {
         let ram = match &self.bins.filled {
             Some(filled) => {
                 let log = dir.join("filled.log");
-                Some(Ram::start(filled, self.cartridge.boot(&save), &save, &log)?)
+                Some(Ram::start(
+                    filled,
+                    &self.stacks,
+                    self.cartridge.boot(&save),
+                    &save,
+                    &log,
+                )?)
             }
             None => None,
         };
@@ -1263,6 +1270,7 @@ pub fn run(args: &[String]) -> Result<(String, bool), Failed> {
         suite: &suite,
         names,
         bins,
+        stacks: Stacks::of(game)?,
         cartridge,
         look,
     };
