@@ -306,6 +306,20 @@ pub fn main_with(
 mod tests {
     use super::*;
 
+    /// The cartridge of every test here.
+    #[unsafe(no_mangle)]
+    fn gbaa_rom() -> &'static [u8] {
+        &[7; 0x200]
+    }
+
+    pub fn machine() -> Box<Machine> {
+        let host = hw::PlatformHost(runtime::platform::Headless);
+        Machine::new(
+            native_host::AnyHost(Box::new(host)),
+            calls::Calls::new(&[], &[]),
+        )
+    }
+
     /// A start in assembly may read any register: it has what the CPU has.
     #[test]
     fn the_start_has_the_bios_registers() {

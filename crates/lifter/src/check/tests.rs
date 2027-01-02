@@ -737,9 +737,7 @@ fn what_is_set_past_a_register_nothing_set_is_told() {
         panic!("{:?}", said(&g, k[1]));
     };
     assert!(v.trusts[0].ends_with(" passes no more than 1"), "{v:?}");
-    let all = crate::forms::forms(&g, &[k[1]], 16, &Default::default());
-    let stays = all[0].stays.as_deref();
-    assert_eq!(stays, Some("agrees only if a guess is right"));
+    assert!(!v.sure);
 }
 
 /// What no input gets to is said.
@@ -2250,9 +2248,6 @@ fn what_a_call_left_on_some_way_is_told() {
         format!("0x{at:08x}-join-r2 is set wherever it is used")
     );
     assert!(v.not_set.is_some_and(|n| n > 0), "{v:?}");
-    let all = crate::forms::forms(&g, &[k[1]], 24, &Default::default());
-    let stays = all[0].stays.as_deref();
-    assert_eq!(stays, Some("uses what not every way sets"));
     // f(a, b, c): push {lr}; if b isn't 0, h(); [0x03000000] = r2: c, or what
     // h left. The print doesn't say that it is c there.
     let mut f = vec![H(0xb500), H(0x2900), H(0xd001), Bl(2)];
@@ -2438,9 +2433,6 @@ fn what_was_on_the_stack_before_is_told() {
         let why = ["nothing goes by what was on the stack before"];
         assert_eq!(v.trusts, why, "{what}");
         assert!(v.not_set.is_some_and(|n| n > 0) && !v.sure, "{what} {v:?}");
-        let all = crate::forms::forms(&g, &[k], 24, &Default::default());
-        let stays = all[0].stays.as_deref();
-        assert_eq!(stays, Some("uses what not every way sets"), "{what}");
     }
 }
 
@@ -2470,10 +2462,6 @@ fn what_is_only_carried_is_told_and_no_more() {
         assert_eq!((v.carries, v.not_set), (n, None), "{what}");
         let told = format!("; carries {n} bytes nobody set, as the code does");
         assert!(line(&g, k).contains(&told), "{what} {}", line(&g, k));
-        let all = crate::forms::forms(&g, &[k], 24, &Default::default());
-        assert_eq!(all[0].stays, None, "{what}");
-        let unseen = &all[0].unseen;
-        assert!(unseen.iter().any(|u| u == "carries bytes nobody set"));
     }
     // A print that brings out something else there than the code.
     let (g, k) = lends(&[], LEAVES);
@@ -2540,13 +2528,14 @@ fn what_real_callees_leave_unset_is_told() {
         for more in [false, true] {
             let fs = [main(), f(then, more), code(h), code(&[0x4718])];
             let (g, k) = cartridge(&fs);
-            let all = crate::forms::forms(&g, &[k[1]], 16, &Default::default());
-            let why = told.then_some("uses what not every way sets");
-            let unseen = |u: &String| u == "carries bytes nobody set";
-            let along = all[0].unseen.iter().any(unseen);
-            if all[0].stays.as_deref() != why || along != carried {
-                let line = said(&g, k[1]).line(&|_| String::new());
-                wrong += &format!("{what}, {more}: {:?}, {line}\n", all[0].stays);
+            let s = said(&g, k[1]);
+            let is = match &s {
+                Said::AgreesIf(v) if v.not_set.is_some() => Some((true, false)),
+                Said::AgreesIf(v) | Said::Agrees(v) => Some((false, v.carries > 0)),
+                _ => None,
+            };
+            if is != Some((told, carried)) {
+                wrong += &format!("{what}, {more}: {}\n", s.line(&|_| String::new()));
             }
         }
     }
@@ -2575,20 +2564,26 @@ fn what_is_lent_through_a_pointer_is_followed_or_told() {
     // r3 = [pc, #24]; nop; nop
     let (known, ram) = ([0x4b06, 0x46c0, 0x46c0], [0x2303, 0x061b, 0x685b]);
     let (fills, reads) = ([0x2105, 0x6001, 0x4770], [0x6801, 0x4770]);
-    let why = |r3: &[u16], h: &[u16]| {
+    // Whether it agrees with all that is lent filled, as far as anyone sees.
+    let filled = |r3: &[u16], h: &[u16]| {
         let (g, k) = cartridge(&[main(), f(r3), code(h), code(&[0x4718])]);
-        let all = crate::forms::forms(&g, &[k[1]], 16, &Default::default());
         let s = said(&g, k[1]);
-        (all[0].stays.clone(), s.line(&|_| String::new()))
+        let (Said::Agrees(v) | Said::AgreesIf(v)) = &s else {
+            panic!("{s:?}");
+        };
+        (v.unfilled.is_empty(), s.line(&|_| String::new()))
     };
-    assert_eq!(why(&known, &fills).0, None);
-    let (stays, line) = why(&known, &reads);
-    assert_eq!(stays, None);
-    assert!(line.contains("; carries 4 bytes nobody set"), "{line}");
-    let (stays, line) = why(&ram, &fills);
-    let lends = "lends through a pointer what not every way fills";
-    assert_eq!(stays.as_deref(), Some(lends), "{line}");
-    assert!(line.contains(" is lent is filled there: "), "{line}");
+    assert!(filled(&known, &fills).0);
+    let (all, line) = filled(&known, &reads);
+    assert!(
+        all && line.contains("; carries 4 bytes nobody set"),
+        "{line}"
+    );
+    let (all, line) = filled(&ram, &fills);
+    assert!(
+        !all && line.contains(" is lent is filled there: "),
+        "{line}"
+    );
 }
 
 /// A tree that loads more at once than the code does rests on that being

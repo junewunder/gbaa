@@ -131,3 +131,63 @@ fn gbaa_store(g: &mut Game, a: u32, n: u32, x: u32) {
         _ => st32(g, a & !3, x),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    /// A struct that is not in one memory as a whole is what is at each of
+    /// its bytes, and a register or a pin in it stops the program.
+    #[test]
+    fn past_the_end_of_a_memory_is_what_is_there() {
+        let mut m = crate::tests::machine();
+        m.bios_latch = 0x0102_0304;
+        st16(&mut m, 0x0300_0000, 0x0100);
+        st16(&mut m, 0x0300_7FFE, 0xFFFE);
+        let mut g = m.game(0);
+        let bytes = |p: *const u8, n| unsafe { std::slice::from_raw_parts(p, n) }.to_vec();
+        for n in [2, 4, 7744, 0x4000] {
+            let all = bytes(gbaa_far(&g, 0, n), n);
+            assert!((0..n).all(|i| all[i] == 4 - i as u8 % 4));
+            assert_eq!(bytes(gbaa_far_mut(&mut g, 0, n), n), all);
+        }
+        assert_eq!(bytes(gbaa_far(&g, 0x0800_0100, 8), 8), [7; 8]);
+        assert_eq!(bytes(gbaa_far(&g, 0x0800_01FE, 2), 2), [7; 2]);
+        assert_eq!(bytes(gbaa_far(&g, 0x0300_7FFE, 4), 4), [0xFE, 0xFF, 0, 1]);
+        let mut stops = |a: u32, n: usize, write: bool| {
+            catch_unwind(AssertUnwindSafe(|| match write {
+                true => _ = gbaa_far_mut(&mut g, a, n),
+                false => _ = gbaa_far(&g, a, n),
+            }))
+            .is_err()
+        };
+        assert!(stops(0x0400_0000, 4, false) && stops(0x3FFC, 8, false));
+        assert!(stops(0x0300_7FFE, 4, true) && stops(0x0800_00C4, 2, true));
+        assert!(!stops(0x0800_0100, 8, true));
+    }
+
+    /// Each read stays while those after it are asked for, once each, until
+    /// no one can hold them.
+    #[test]
+    fn what_is_held_stays() {
+        let mut m = crate::tests::machine();
+        for i in 0..0x4000u32 {
+            st16(&mut m, 0x0600_0000 + 2 * i, i);
+        }
+        let mut g = m.game(0);
+        let at = |a: u32| unsafe { &*gbaa_far(&g, a, 4).cast::<[u8; 4]>() };
+        let held = [at(0x0600_0010), at(0x0600_0020), at(0x0600_0030)];
+        (0..300).for_each(|i| _ = at(0x0600_0000 + 4 * (i % 9)));
+        assert_eq!(held.map(|l| l[0]), [0x08, 0x10, 0x18]);
+        let kept = || APART.with_borrow(|a| a.0.len());
+        assert_eq!(kept(), 10);
+        // One more is found without a look at all those before it.
+        let start = std::time::Instant::now();
+        (0..0x2000).for_each(|i| _ = at(0x0600_0000 + 4 * i));
+        assert_eq!(kept(), 0x2000);
+        assert!(start.elapsed().as_secs() < 1, "{:?}", start.elapsed());
+        forget(&mut g);
+        assert_eq!(kept(), 0);
+    }
+}
