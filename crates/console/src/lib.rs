@@ -315,10 +315,13 @@ pub fn main_with(
 mod tests {
     use super::*;
 
-    /// The cartridge of every test here.
+    thread_local! {
+        /// The cartridge of every test here that sets no other.
+        pub static CART: std::cell::Cell<&'static [u8]> = const { std::cell::Cell::new(&[7; 0x200]) };
+    }
     #[unsafe(no_mangle)]
     fn gbaa_rom() -> &'static [u8] {
-        &[7; 0x200]
+        CART.get()
     }
 
     pub fn machine() -> Box<Machine> {

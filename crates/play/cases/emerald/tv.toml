@@ -6,6 +6,8 @@ start = "league"
 
 [known_sound]
 differs = 1679
+how = "PSG 2 of 1092 samples, first 3: lift (96, 96), ROM (128, 128)"
+frames = 1
 cause = "As in the trade case, as the party menu closes: an interrupt due together with another waits for the next sync, because hw::dispatch runs the game's IntrMain once for both."
 
 # Load the Name Rater's house in Slateport, below him.

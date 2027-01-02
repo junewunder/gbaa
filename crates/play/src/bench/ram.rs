@@ -326,13 +326,21 @@ impl Debugger<Pad> for Opens<'_> {
         let (pc, cpsr) = (g.cpu.pc, g.cpu.cpsr);
         self.was = [pc, g.cpu.r[13], cpsr];
         let call = match cpsr & armv4t::interp::T_BIT != 0 {
-            true => Some(g.bus.read16(pc & !1)).filter(|i| i >> 8 == 0xdf),
-            false => None,
+            true => Some(u32::from(g.bus.read16(pc & !1)))
+                .filter(|i| i >> 8 == 0xdf)
+                .map(|i| i & 0xff),
+            false => Some(g.bus.read32(pc & !3))
+                .filter(|i| i >> 24 & 0xf == 0xf)
+                .filter(|&i| g.cpu.cond_passes(decode_arm(i, pc & !3).cond()))
+                .map(|i| i >> 16 & 0xff),
         };
         if let Some(call) = call {
-            let (to, r2) = (g.cpu.r[1], g.cpu.r[2]);
+            let [what, to, r2] = [0, 1, 2].map(|i| g.cpu.r[i]);
             let (n, fill) = (r2 & 0x1f_ffff, r2 & 1 << 24 != 0);
-            match call & 0xff {
+            match call {
+                // RegisterRamReset, if IWRAM is asked for, and HardReset.
+                1 if what & 2 == 0 => {}
+                1 | 0x26 => self.unset.copy(STACKS_START, 0x7e00, true),
                 // CpuSet, of words or halfwords, and CpuFastSet, of eight words.
                 0xb if r2 & 1 << 26 != 0 => self.unset.copy(to, n * 4, fill),
                 0xb => self.unset.copy(to & !1, n * 2, fill),
@@ -547,8 +555,9 @@ impl Seen {
 }
 
 /// Where in IWRAM the ROM stored nothing: by no instruction, no `CpuSet` and no
-/// `CpuFastSet`, and no frame's end has shown another byte than the first, as
-/// what DMA or the BIOS unpacks there would.
+/// `CpuFastSet`, and no frame's end has shown another byte than the first. What
+/// stays unseen is what DMA puts there, and the BIOS's other functions (those
+/// that unpack, and the sound's), where a frame ends with the value of before.
 struct Unset {
     first: Vec<u8>,
     set: Vec<bool>,
@@ -961,6 +970,58 @@ mod tests {
         let set = (0..64).filter(|&i| unset.pass(STACKS_START + i, true).is_none());
         let want: Vec<u32> = [1, 4, 5, 6, 7].into_iter().chain(20..52).collect();
         assert_eq!(set.collect::<Vec<_>>(), want);
+    }
+
+    /// What the ROM cleared and stored, once it ran this, in ARM code.
+    fn after_arm(code: &[u32]) -> Unset {
+        let mut rom: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+        rom.resize(0x200, 0);
+        let mut g = crate::game::boot(rom);
+        let mut unset = Unset::default();
+        g.run_frame_debug(&mut Opens {
+            stacks: &Stacks {
+                tasks: vec![],
+                known: Known::default(),
+            },
+            opened: &mut BTreeSet::new(),
+            unset: &mut unset,
+            was: [0; 3],
+        });
+        assert!(g.fault.is_none(), "{:?}", g.fault);
+        unset
+    }
+
+    /// A game may clear its memory by the BIOS's own call for it, and call the
+    /// BIOS from ARM code.
+    #[test]
+    fn what_the_bios_resets_is_cleared() {
+        const LAST: u32 = STACKS_START + 0x7dff;
+        let is = |unset: &Unset, a: u32| [true, false].map(|chance| unset.pass(a, chance));
+        let cleared = [Some(Is::Cleared), None];
+        let never = [Some(Is::Deeper); 2];
+        let reset = |flags: u32, call: u32| {
+            after_arm(&[0xe3a0_0000 | flags, call, 0xeaff_fffe]) // mov r0, #flags; swi; b .
+        };
+        let all = reset(2, 0xef01_0000);
+        assert_eq!(is(&all, STACKS_START), cleared);
+        assert_eq!(is(&all, LAST), cleared);
+        assert_eq!(is(&all, LAST + 1), never);
+        // Other memory's, and one whose condition doesn't hold: swieq.
+        assert_eq!(is(&reset(0x1d, 0xef01_0000), LAST), never);
+        assert_eq!(is(&reset(2, 0x0f01_0000), LAST), never);
+        // CpuSet from ARM code.
+        let set = after_arm(&[
+            0xe3a0_0403, // mov r0, #0x03000000
+            0xe280_1010, // add r1, r0, #16
+            0xe3a0_2001, // mov r2, #1
+            0xef0b_0000, // swi CpuSet: a halfword
+            0xeaff_fffe, // b .
+        ]);
+        let at = |i| is(&set, STACKS_START + i);
+        assert_eq!(
+            [at(15), at(16), at(17), at(18)],
+            [never, [None; 2], [None; 2], never]
+        );
     }
 
     /// A case's RAM of so many frames, from the ROM's lowest sp up.

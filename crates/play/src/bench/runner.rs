@@ -35,7 +35,7 @@ pub fn address(offset: usize) -> u32 {
 pub const COMPARE_MB: u64 = 512;
 
 /// What a host in compare mode says first: host.rs has the same.
-const GREETING: &[u8; 16] = b"gbaa-compare 003";
+const GREETING: &[u8; 16] = b"gbaa-compare 004";
 
 /// Whether a host that said `first` speaks this runner's protocol. One from
 /// before there was a greeting starts with its RAM.
@@ -393,7 +393,7 @@ mod tests {
         let path = Path::new("old");
         assert_eq!(greets(GREETING, path), Ok(()));
         // The one before sent its RAM first.
-        for first in [&[0; 16], b"gbaa-compare 002"] {
+        for first in [&[0; 16], b"gbaa-compare 003"] {
             let why = greets(first, path).unwrap_err();
             assert!(
                 why.starts_with("old was built for another version"),

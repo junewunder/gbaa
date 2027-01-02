@@ -39,7 +39,7 @@
 //! reaches a frame), exiting [`TIME_LIMIT_EXIT`]. `gbaa-first-stop` reads it.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use desktop::sav_file::SavFile;
 use desktop::{Desktop, Script};
-use native_record::nowhere::Nowhere;
+use native_record::nowhere::{Nowhere, Place, block};
 use native_record::stop::{Stop, Why, functions_in, printed_in};
 use native_record::{Frame as Record, Region, Writer};
 use runtime::Platform;
@@ -363,35 +363,39 @@ pub fn main<G: Native<Host = AnyHost> + 'static>(
     }
 }
 
-/// The program's loads and stores where it has no memory, so far.
-static NOWHERE: Mutex<Option<Nowhere>> = Mutex::new(None);
+/// The program's loads and stores that are for nobody, so far.
+static NOWHERE: Mutex<Nowhere> = Mutex::new(Nowhere(BTreeMap::new()));
 
-/// The program loads from `a` or stores there, where it has no memory.
+/// So many places are told with their function, which takes a while to find.
+const TOLD: usize = 32;
+
+/// The program loads the `n` bytes at `a` or stores there, for nobody.
 #[cold]
-pub fn nowhere(a: u32) {
+pub fn nowhere(a: u32, n: u32) {
     // A panic elsewhere leaves the count as it was.
     let mut all = NOWHERE.lock().unwrap_or_else(|e| e.into_inner());
-    let n = all.get_or_insert_with(|| {
-        let bt = std::backtrace::Backtrace::force_capture().to_string();
-        Nowhere {
+    let tell = all.0.len() < TOLD;
+    let to = a.saturating_add(n.saturating_sub(1));
+    let place = all.0.entry((block(a), block(to))).or_insert_with(|| {
+        let bt = tell.then(|| std::backtrace::Backtrace::force_capture().to_string());
+        let function = bt.as_deref().and_then(printed_in);
+        Place {
             times: 0,
             first: a,
-            function: printed_in(&bt).unwrap_or("no known function").into(),
+            function: function.unwrap_or("no known function").into(),
         }
     });
-    n.times += 1;
+    place.times += 1;
 }
 
-/// Those so far, if any.
-pub fn so_far_nowhere() -> Option<Nowhere> {
+/// Those so far.
+pub fn so_far_nowhere() -> Nowhere {
     NOWHERE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Says on stderr that there were any: for who ends the program.
 pub fn say_nowhere() {
-    if let Some(n) = so_far_nowhere() {
-        eprintln!("{}", n.line());
-    }
+    eprint!("{}", so_far_nowhere().lines());
 }
 
 /// The stop line for a stop now, on stderr.

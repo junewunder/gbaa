@@ -6,6 +6,7 @@ pub mod compare;
 mod coverage;
 mod each;
 mod items;
+pub mod lost;
 mod maps;
 mod ram;
 mod runner;

@@ -1,10 +1,23 @@
-//! What a program says at its end of its loads and stores where it has no
-//! memory, through a null pointer too. They do what the play build's do, so
-//! nothing stops at one; a wrong address may be behind it, though.
+//! What a program says at its end of its loads and stores where nobody has
+//! them, through a null pointer too ([`runtime::bus::Cart::lost`]). They do
+//! what the play build's do, so nothing stops at one; a wrong address may be
+//! behind it, though.
+//!
+//! [`runtime::bus::Cart::lost`]: ../../runtime/bus/struct.Cart.html
 
-/// How often, and where the first was.
+use std::collections::BTreeMap;
+
+/// The addresses told apart: 256 of them are one.
+pub fn block(a: u32) -> u32 {
+    a >> 8
+}
+
+/// How often, by the first and the last [`block`] asked for at once.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Nowhere(pub BTreeMap<(u32, u32), Place>);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Nowhere {
+pub struct Place {
     pub times: u64,
     pub first: u32,
     /// The function that the first was in, as its print is called.
@@ -14,36 +27,51 @@ pub struct Nowhere {
 const PREFIX: &str = "gbaa-nowhere";
 
 impl Nowhere {
-    /// The line on stderr, without its line end.
-    pub fn line(&self) -> String {
-        format!(
-            "{PREFIX}\t{}\t{:#010x}\t{}",
-            self.times, self.first, self.function
-        )
+    pub fn times(&self) -> u64 {
+        self.0.values().map(|p| p.times).sum()
     }
 
-    /// The line in a program's stderr, if it has one.
-    pub fn find(stderr: &str) -> Option<Nowhere> {
-        stderr.lines().rev().find_map(|l| {
+    /// Its lines on stderr, one for each place.
+    pub fn lines(&self) -> String {
+        let line = |(&(from, to), p): (&(u32, u32), &Place)| {
+            format!(
+                "{PREFIX}\t{from:#x}\t{to:#x}\t{}\t{:#010x}\t{}\n",
+                p.times, p.first, p.function
+            )
+        };
+        self.0.iter().map(line).collect()
+    }
+
+    /// Those in a program's stderr.
+    pub fn find(stderr: &str) -> Nowhere {
+        let hex = |s: &str| u32::from_str_radix(s.strip_prefix("0x")?, 16).ok();
+        let place = |l: &str| {
             let mut it = l.split('\t');
             (it.next()? == PREFIX).then_some(())?;
-            Some(Nowhere {
+            let of = (hex(it.next()?)?, hex(it.next()?)?);
+            let place = Place {
                 times: it.next()?.parse().ok()?,
-                first: u32::from_str_radix(it.next()?.strip_prefix("0x")?, 16).ok()?,
+                first: hex(it.next()?)?,
                 function: it.next()?.into(),
-            })
-        })
+            };
+            Some((of, place))
+        };
+        Nowhere(stderr.lines().filter_map(place).collect())
     }
 }
 
 #[test]
-fn a_line_reads_back() {
-    let n = Nowhere {
-        times: 12,
-        first: 0xE55E_C006,
-        function: "Show".into(),
+fn its_lines_read_back() {
+    let place = |times, first, function: &str| Place {
+        times,
+        first,
+        function: function.into(),
     };
-    let all = format!("a word\n{}\nmore\n", n.line());
-    assert_eq!(Nowhere::find(&all), Some(n));
-    assert_eq!(Nowhere::find("a word\n"), None);
+    let n = Nowhere(BTreeMap::from([
+        ((0, 0), place(3, 4, "Hide")),
+        ((0xE5_5EC0, 0xE5_5EC1), place(12, 0xE55E_C006, "Show")),
+    ]));
+    let all = format!("a word\n{}more\n", n.lines());
+    assert_eq!(Nowhere::find(&all), n);
+    assert_eq!(Nowhere::find("a word\n"), Nowhere::default());
 }

@@ -209,6 +209,24 @@ impl To {
     }
 }
 
+/// Why the program stops at a load of two bytes at an odd address: the CPU
+/// turns them in all of a register, `x`, of which a half has no room for the
+/// top. Where that is 0 nothing is lost.
+#[cold]
+pub fn turned(a: u32, x: u32) -> impl core::fmt::Display {
+    struct Turned(u32, u32);
+    impl core::fmt::Display for Turned {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            let Turned(a, x) = self;
+            write!(
+                f,
+                "2 bytes at {a:#010x}, which is odd: the CPU has {x:#010x}, no half"
+            )
+        }
+    }
+    Turned(a, x)
+}
+
 /// The address of a `T`.
 #[repr(transparent)]
 pub struct Ptr<T>(u32, PhantomData<*const T>);
@@ -314,6 +332,8 @@ impl<T: Copy> Ptr<T> {
                 // byte there, with its.
                 if n == 2 && self.0 & 1 != 0 && core::any::type_name::<T>() == "i16" {
                     x = x as i8 as i32 as u32;
+                } else if n == 2 {
+                    assert!(x >> 16 == 0, "{}", turned(self.0, x));
                 }
                 // SAFETY: as above, of its low bytes.
                 unsafe { *(&raw const x).cast::<T>() }

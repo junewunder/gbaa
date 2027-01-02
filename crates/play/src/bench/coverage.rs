@@ -8,6 +8,7 @@
 //! is missed, unless the names map has the copy's functions or a buffer
 //! named for it (`IntrMain_Buffer`). Emerald's flash routines, copied to
 //! the stack, are missed.
+use super::lost::Lost;
 use crate::game::{Game, Pad};
 use codegen::names::{Item, SourceMap};
 use runtime::debug::{Debugger, Watch};
@@ -58,9 +59,10 @@ pub struct Ran(HashMap<u32, usize>);
 
 impl Ran {
     /// Run the game's next frame, the case's `frame`th.
-    pub fn frame(&mut self, game: &mut Game, named: &Named, frame: usize) {
+    pub fn frame(&mut self, game: &mut Game, lost: &mut Lost, named: &Named, frame: usize) {
         game.run_frame_debug(&mut Eyes {
             ran: self,
+            lost,
             named,
             frame,
         });
@@ -69,12 +71,15 @@ impl Ran {
 
 struct Eyes<'a> {
     ran: &'a mut Ran,
+    lost: &'a mut Lost,
     named: &'a Named<'a>,
     frame: usize,
 }
 
 impl Watch for Eyes<'_> {
-    fn access(&mut self, _: runtime::debug::Access) {}
+    fn access(&mut self, a: runtime::debug::Access) {
+        self.lost.access(a);
+    }
 }
 
 impl Debugger<Pad> for Eyes<'_> {
@@ -85,7 +90,7 @@ impl Debugger<Pad> for Eyes<'_> {
         }
     }
     fn watching(&self) -> bool {
-        false
+        true
     }
     fn after(&mut self, _: &mut Game) {}
 }
@@ -262,8 +267,9 @@ rom_sha1 = "00"
         let map = map();
         let named = Named::new(&map, &HashSet::new());
         let mut ran = Ran::default();
-        ran.frame(&mut game, &named, 6);
-        ran.frame(&mut game, &named, 7);
+        let mut lost = Lost::new(game.bus.cart());
+        ran.frame(&mut game, &mut lost, &named, 6);
+        ran.frame(&mut game, &mut lost, &named, 7);
         assert_eq!(ran.0, HashMap::from([(0x0800_0201, 6), (0x0800_0301, 6)]));
     }
 }

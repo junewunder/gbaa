@@ -9,6 +9,8 @@ start = "league"
 
 [known_sound]
 differs = 3533
+how = "PSG 131 of 1088 samples, first 1: lift (32, 32), ROM (0, 0)"
+frames = 1
 cause = "As in the trade case, as the first battle ends: an interrupt due together with another waits for the next sync, because hw::dispatch runs the game's IntrMain once for both."
 
 # Load Route 102 beside where Calvin looks.

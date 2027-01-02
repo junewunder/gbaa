@@ -165,6 +165,10 @@ count and hash `route-check --native` compares. So is all that the save chip
 holds, byte for byte. The three results are apart: each has its own first
 differing frame, and none hides another.
 All of RAM is compared after each frame too (below).
+So are the reads and writes that are for nobody: through a null pointer, past
+the I/O registers or the cartridge's end, and stores to the cartridge. In each
+256 bytes where the lift does one the ROM has to as well, at least a quarter as
+often (`crates/play/src/bench/lost.rs`).
 The comparison allows no frame drift, pixel or sample tolerance. A native
 stop ends comparison for that case. The ROM finishes the script so the
 destination can still be checked.
@@ -205,11 +209,15 @@ a `[known]`, as the two can have different causes:
 ```
 [known_sound]
 differs = 1007
+how = "PSG 14 of 1088 samples, first 19: lift (48, 48), ROM (0, 0)"
+frames = 1
 cause = "One sentence on why."
 ```
 
-`differs` is the first frame whose sound differs. `[known_ram]` says the same
-of a case's RAM: the first frame with a byte that is wrong. A case that fails
+`differs` is the first frame whose sound differs, `how` is what the case says
+of it after `sound frame 1007:`, and `frames` is how many frames differ in all.
+`[known_ram]` has the first frame with a byte of RAM that is wrong (`differs`)
+and the cause. A case that fails
 exactly as marked is reported as `KNOWN`. If it passes, or fails earlier,
 later or in another way, it is an error until the mark is changed. A
 differing save chip has no mark: it is always an error. A route error or a
