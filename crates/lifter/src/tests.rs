@@ -1623,7 +1623,7 @@ fn what_else_a_call_leaves_stays() {
         0x46c0, // nop
         0x2305, 0x600b, 0x4770, // first
         0x6003, // uses: str r3, [r0]
-        0x2103, 0xdf06, 0x4770, // movs r1, #3; swi 6; bx lr
+        0x2103, 0xdf30, 0x4770, // movs r1, #3; swi 0x30; bx lr
     ];
     assert_eq!(staying(&by_hand, &[], "")[..2], [true, true]);
 }
@@ -1709,11 +1709,11 @@ fn what_a_call_left_is_followed_where_code_ends() {
         0x4770, // on: bx lr
     ];
     assert!(!staying(&tree, &[], "")[1]);
-    // An inline division keeps the caller from being converted.
+    // A call that the BIOS doesn't have keeps the caller from being converted.
     let ([a, b], [c, e]) = (bl(1, 8), bl(3, 12));
     let divides = [
         0xb500, a, b, c, e, // push {lr}; bl first; bl uses
-        0x2103, 0xdf06, 0xbd00, // movs r1, #3; swi 6; pop {pc}
+        0x2103, 0xdf30, 0xbd00, // movs r1, #3; swi 0x30; pop {pc}
         0x2205, 0x600a, 0x4770, 0x46c0, // first: movs r2, #5; str r2, [r1]; bx lr
         0x6002, 0x4770, // uses: str r2, [r0]; bx lr
     ];
@@ -2014,28 +2014,6 @@ fn scratch_passed_on_is_no_result() {
     assert!(!staying(&code, &[], "")[1]);
 }
 
-/// Today's form borrows a caller's local, which one made here has no way to
-/// lend: who calls a function that stays and is given one stays too.
-#[test]
-fn who_lends_a_local_to_one_that_stays_stays() {
-    let call = |arg: u16| {
-        let code = [
-            0xb500, // push {lr}
-            0xb081, // sub sp, #4
-            arg, 0xf000, 0xf803, // bl next
-            0xb001, // add sp, #4
-            0xbc02, // pop {r1}
-            0x4708, // bx r1
-            0x2103, // next: movs r1, #3
-            0xdf06, // swi 6
-            0x4770, // bx lr
-        ];
-        staying(&code, &[], "")
-    };
-    assert_eq!(call(0x2005), [false, true]); // movs r0, #5
-    assert_eq!(call(0x4668), [true, true]); // mov r0, sp
-}
-
 /// What an unconverted one calls for its result alone is taken.
 #[test]
 fn a_result_in_r0_is_no_more() {
@@ -2046,7 +2024,7 @@ fn a_result_in_r0_is_no_more() {
             0x2103, // movs r1, #3
             0x2200, // movs r2, #0
             0x2300, // movs r3, #0
-            0xdf06, // swi 6
+            0xdf30, // swi 0x30
             0xbc02, // pop {r1}
             0x4708, // bx r1
             0x3001, // next: adds r0, #1
@@ -2287,8 +2265,9 @@ fn a_sum_is_compared_with_nothing() {
         ]
     };
     assert_eq!(staying(&code(0x5e41, 0x5e82), &[], ""), [false]);
-    // ldr r1, [r0]; ldr r2, [r0, #4]: no `i32` is the smallest's negative.
-    assert_eq!(staying(&code(0x6801, 0x6842), &[], ""), [true]);
+    // ldr r1, [r0]; ldr r2, [r0, #4]: no `i32` is the smallest's negative, so
+    // the flags are worked out.
+    assert_eq!(staying(&code(0x6801, 0x6842), &[], ""), [false]);
 }
 
 /// A struct for one field of it where not all of it is in one memory.

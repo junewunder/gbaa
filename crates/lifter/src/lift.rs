@@ -44,6 +44,7 @@ fn made(g: &Game, k: u32, by_hand: bool) -> Result<Fun, String> {
         .collect();
     frame::resolve(g, &mut f, &r, &sizes)?;
     r.induction(&mut f);
+    r.flags(&mut f);
     Ok(f)
 }
 

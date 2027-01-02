@@ -699,7 +699,8 @@ impl<'a> Checker<'a> {
         args: &[u32],
     ) -> Result<(u32, u32), Bad> {
         let mut r = Rng(seed);
-        if to >> 24 == BIOS >> 24 {
+        // What happens while it waits may change what the function reads.
+        if to >> 24 == BIOS >> 24 && !matches!(to as u8, 2..=5) {
             let known = bios(mem, to as u8, args)?;
             return Ok(known.unwrap_or_else(|| (r.word(), r.word())));
         }

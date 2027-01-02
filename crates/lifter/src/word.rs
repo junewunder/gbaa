@@ -110,6 +110,43 @@ pub fn eval_bin(o: Bin, a: u32, b: u32) -> Option<u32> {
     })
 }
 
+/// How many of r0-r3 a BIOS call reads, and whether it gives something in r0
+/// (GBATEK). `None`: there is no such call, or nobody says.
+pub fn bios_takes(n: u8) -> Option<(usize, bool)> {
+    Some(match n {
+        // It starts the program anew, or waits.
+        0 | 2 | 3 | 5 | 0x26 => (0, false),
+        1 => (1, false),
+        4 => (2, false),
+        0x06 | 0x07 | 0x0a => (2, true),
+        0x08 | 0x09 => (1, true),
+        0x0b | 0x0c | 0x0e | 0x10 | 0x27 => (3, false),
+        0x0d => (0, true),
+        0x0f => (4, false),
+        0x11..=0x18 => (2, false),
+        0x19..=0x1b | 0x2a => (1, false),
+        0x1c..=0x1e | 0x28 | 0x29 => (0, false),
+        0x1f => (3, true),
+        0x25 => (2, true),
+        _ => return None,
+    })
+}
+
+/// Whether BIOS call `n` divides, and if so which of r0 and r1 by the other.
+pub fn bios_divides(n: u8) -> Option<(usize, usize)> {
+    match n {
+        6 => Some((0, 1)),
+        7 => Some((1, 0)),
+        _ => None,
+    }
+}
+
+/// What the BIOS leaves in r0, r1 and r3 where it divides `a` by `b`.
+pub fn bios_divided(a: u32, b: u32) -> Option<[u32; 3]> {
+    let q = eval_bin(Bin::SDiv, a, b)?;
+    Some([q, eval_bin(Bin::SRem, a, b)?, (q as i32).unsigned_abs()])
+}
+
 pub fn eval_rel(o: Rel, a: u32, b: u32) -> bool {
     match o {
         Rel::Eq => a == b,

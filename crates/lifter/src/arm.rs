@@ -5,6 +5,7 @@ use crate::check::{BIOS, Bad, Checker, End, Event, LOW, Ran, Reg, SP, SPENT, STE
 use crate::inputs::{Input, Junk, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
 use crate::value::{W, Wait};
+use crate::word::{bios_divided, bios_divides, bios_takes};
 use armv4t::decode::Instr;
 use armv4t::interp::{Cpu, mode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -375,9 +376,16 @@ impl Checker<'_> {
             }
             // A BIOS call is answered here, not taken.
             if let Some(n) = swi {
+                if let Some((a, by)) = bios_divides(n) {
+                    divide(&mut cpu, a, by)?;
+                    continue;
+                }
                 let a = cpu.r[..4].to_vec();
                 cpu.r[0] = self.answer(t, mem, i, BIOS | n as u32, a)?.0;
-                if !matches!(n, 6..=10) {
+                if let 0 | 0x26 = n {
+                    return Err(Bad::Stopped);
+                }
+                if !bios_takes(n).is_some_and(|b| b.1) {
                     cpu.r[0] = mem.given(i.unset(&mut r));
                 }
                 for k in [1, 3] {
@@ -677,6 +685,10 @@ pub fn callee(
         if let Some(s) = &mut mem.steps {
             s.step(cpu.pc, &cpu.r, instr, swi);
         }
+        if let Some((a, by)) = swi.and_then(bios_divides) {
+            divide(&mut cpu, a, by)?;
+            continue;
+        }
         if let Some(n) = swi {
             let a = cpu.r[..4].to_vec();
             let had = mem.work;
@@ -697,6 +709,16 @@ pub fn callee(
         }
     }
     Err(Bad::Steps)
+}
+
+/// The BIOS's division, of register `a` by register `by`, and on.
+fn divide(cpu: &mut Cpu, a: usize, by: usize) -> Result<(), Bad> {
+    let all = bios_divided(cpu.r[a], cpu.r[by]).ok_or(Bad::Other("divides by zero"))?;
+    for (r, x) in [0, 1, 3].into_iter().zip(all) {
+        cpu.r[r] = x;
+    }
+    cpu.pc += size(cpu);
+    Ok(())
 }
 
 /// A load or store about to happen.
