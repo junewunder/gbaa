@@ -121,7 +121,7 @@ and build that [discovery-prior-art.md](discovery-prior-art.md) set up
   ROM labels. Those last are asm-side data: event scripts
   (`PetalburgCity_Gym_EventScript_OpenUnlockedDoors`), battle scripts
   (`BattleScript_EffectAttackUp`), map layouts, songs (`se_m_flame_wheel`).
-  They name the game's bytecode, which matters once the mod view reaches
+  They name the game's bytecode, which matters once naming reaches
   scripts.
 - **Statics collide.** 225 static names occur in more than one file
   (`sBgTemplates` 25 times, `sWindowTemplates` 21), and so do some static

@@ -130,9 +130,6 @@ pub enum Fault {
     Bios(u32),
     /// A `swi` the BIOS HLE doesn't implement.
     Swi(Unimplemented),
-    /// Code returned to a call a mod added (this reserved key,
-    /// `dispatch::modcall`) whose record isn't at sp.
-    ModCall(u32),
 }
 
 impl core::fmt::Display for Fault {
@@ -140,10 +137,6 @@ impl core::fmt::Display for Fault {
         match self {
             Fault::Bios(at) => write!(f, "reached BIOS address {at:#010x}, which isn't emulated"),
             Fault::Swi(e) => write!(f, "{e}"),
-            Fault::ModCall(k) => write!(
-                f,
-                "returned to a call a mod added ({k:#010x}) with no record of it at sp"
-            ),
         }
     }
 }

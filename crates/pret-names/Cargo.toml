@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-# Exact names for a pret decomp's ROM (the mod view, decision 2): its ELF's
+# Exact names for a pret decomp's ROM (the lift's names): its ELF's
 # symbols matched to the functions codegen compiles and the data they read.
 
 [dependencies]

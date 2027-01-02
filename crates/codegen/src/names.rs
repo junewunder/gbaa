@@ -9,9 +9,9 @@
 //! `[locals]` (each function's variables: a register or stack slot over an
 //! address range), `[lines]` (address → line) and `[types]` (struct,
 //! union and enum layouts by C name, which [`crate::types`] makes the
-//! readable form's `Ptr<T>`s) and `[values]` (pret's `#define` families
+//! native lift's types) and `[values]` (pret's `#define` families
 //! a field, a global, a parameter or a function's result takes, by name
-//! and value, which the readable form prints stored and compared values
+//! and value, which the lift prints stored and compared values
 //! with). Other tables (pret-names' report:
 //! `[inside]`, `[unnamed]`, `[missed]`) are ignored.
 //!
@@ -153,10 +153,7 @@ pub struct SourceMap {
     /// `[text]`, the game's character table: a later layer's replaces it
     /// whole.
     pub text: Option<crate::text::Charmap>,
-    /// A game that reaches its text by message number: its messages, which
-    /// a call passing a constant one prints (`crates/codegen/text-tables.toml`).
-    pub messages: Option<crate::text::Messages>,
-    /// The readable form's types, made from `types` and `data` at load.
+    /// The native lift's types, made from `types` and `data` at load.
     pub typed: crate::types::Types,
     /// Each key's identifier.
     idents: BTreeMap<(Kind, u32), String>,
@@ -227,13 +224,14 @@ pub(crate) const KEYWORDS: &[&str] = &[
 
 /// Names the printer itself uses in generated code besides the prelude's:
 /// locals and parameters, the items of `lib.rs` and `base`, crate names,
-/// and the marker macros.
+/// and the marker macros. The last row is no generated code's: a lifted
+/// function's parameter of such a C name is printed `idx_` because it is
+/// here ([`SourceMap::local_ident`]).
 const PRINTER: &[&str] = &[
     "m", "pc", "cycles", "sp0", "a", "k", "t", "x", "key", "ret", "nf", "zf", "cf", "vf", "P",
     "CODE", "BLOCKS", "INNER", "EXTENTS", "base", "prelude", "ext", "names", "table", "runtime",
-    "armv4t", "desktop", "core", "std", "alloc", "insn", "tick", "call", "addr", "main", "note",
-    "keys", "arg", // The readable macros' locals, and the module of typed globals.
-    "vs", "i", "v", "globals",
+    "armv4t", "desktop", "core", "std", "alloc", "insn", "call", "addr", "main", "note", "idx",
+    "keys", "arg",
 ];
 
 /// The names [`crate::emit`]'s ROM prelude exports, read off its tokens:
@@ -298,12 +296,7 @@ pub fn prelude_exports() -> BTreeSet<String> {
         flush(&mut last, out);
     }
     let mut out = BTreeSet::new();
-    let exact = crate::func::Clock::Exact;
-    let head = crate::emit::lib_head(
-        quote::quote!(runtime::dispatch),
-        crate::emit::rom_alias(exact),
-        exact,
-    );
+    let head = crate::emit::lib_head(quote::quote!(runtime::dispatch), crate::emit::rom_alias());
     walk(head, &mut out);
     out
 }
@@ -607,7 +600,6 @@ impl SourceMap {
         if let Some(t) = crate::text::Table::for_rom(rom_sha1)? {
             m.text = Some(t);
         }
-        m.messages = crate::text::Table::messages_for_rom(rom_sha1)?;
         m.build_idents();
         m.typed = crate::types::Types::new(&m);
         Ok(m)
@@ -811,21 +803,15 @@ impl SourceMap {
         self.keys = keys;
     }
 
-    /// A DWARF local's name as a Rust local of the readable form:
-    /// `name_` where the
-    /// name is reserved, a flag's key in `regs!`, a printer's numbered
-    /// name, a function's or datum's identifier or a value's name (a call
-    /// names its callee bare, and `base::globals::*` brings each typed
-    /// datum and named value in as a const, which a `let` would match
-    /// instead of binding). `None` if it can't be
-    /// made one that is none of those.
+    /// A C parameter's name as a Rust local: `name_` where the name is
+    /// reserved, a flag's letter, a printer's numbered name, a function's
+    /// or datum's identifier or a value's name (the lifted crate brings
+    /// each in as a const, which a `let` would match instead of binding).
+    /// `None` if it can't be made one that is none of those.
     pub fn local_ident(&self, name: &str) -> Option<String> {
-        // `regs!`' flag keys (`n = …, c = …`). The readable macros' own
-        // locals (`i`, `vs`) are reserved for the map's items, which a
-        // macro's pattern would match, but a `let` is hygienic.
         let taken = |s: &str| {
             ["n", "z", "c", "v"].contains(&s)
-                || reserved().contains(s) && !["i", "vs"].contains(&s)
+                || reserved().contains(s)
                 || printer_pattern(s)
                 || self.key_of(s).is_some()
                 || self.typed.value_named(s).is_some()

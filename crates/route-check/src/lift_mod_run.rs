@@ -1,7 +1,6 @@
 //! `route-check --lift-mod-run [--out DIR] [--sides N] REF PROG... ROUTE.toml`:
 //! a lift mod's frames beside the stock lift's (`just lift-mod-run`, unit
-//! `native/lift-mod-run`; the retired mod view's `--mod-run`, for the
-//! lift). REF and each PROG are native programs (each a binary, optionally
+//! `native/lift-mod-run`). REF and each PROG are native programs (each a binary, optionally
 //! followed by its flags; `LABEL=` before it names it, else REF is
 //! `stock` and the rest `mod`, `mod-2`, …), run headless along the route
 //! as the native check runs them ([`crate::native::runner`]), every frame

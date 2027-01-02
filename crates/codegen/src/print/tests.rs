@@ -612,38 +612,3 @@ fn a_result_whose_operand_comes_later_is_its_own_call() {
         "{t}"
     );
 }
-
-#[test]
-fn a_strength_reduced_index_is_a_scale_of_its_value() {
-    use super::linear;
-    let mut b = B::default();
-    let i = b.reg(4);
-    let base = b.reg(6);
-    let (two, three, f) = (b.c(2), b.c(3), b.op(Op::Bit(false)));
-    let shl = |b: &mut B, v, n| {
-        b.op(Op::Shift {
-            kind: ShiftType::Lsl,
-            v,
-            amount: n,
-        })
-    };
-    // ((i << 2) + i) << 3, plus r6, plus 4: agbcc's &gTasks[i].isActive.
-    let x4 = shl(&mut b, i, two);
-    let x5 = b.op(Op::Adc { a: x4, b: i, c: f });
-    let x40 = shl(&mut b, x5, three);
-    let sum = b.op(Op::Adc {
-        a: x40,
-        b: base,
-        c: f,
-    });
-    let four = b.c(4);
-    let at = b.op(Op::Bin(BinOp::Add, sum, four));
-    let r6 = |r: usize| (r == 6).then_some(0x0300_5e00);
-    assert_eq!(linear(&b.0, &r6, at, 8), (0x0300_5e04, Some((i, 40))));
-    // r6 not known: the sum of two values is a leaf.
-    assert_eq!(linear(&b.0, &|_| None, at, 8), (4, Some((sum, 1))));
-    // A multiply by a constant scales too.
-    let k = b.c(36);
-    let m = b.op(Op::Bin(BinOp::Mul, k, i));
-    assert_eq!(linear(&b.0, &|_| None, m, 8), (0, Some((i, 36))));
-}

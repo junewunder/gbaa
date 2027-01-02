@@ -528,8 +528,8 @@ fn a_loop_lifts_as_a_rust_loop() {
     assert_eq!(m.get("loops_for"), Some(0));
 }
 
-/// A pool word pointing at text the map's `[text]` decodes gets the
-/// mod view's note above the statement that uses it (unit
+/// A pool word pointing at text the map's `[text]` decodes gets
+/// its text as a note above the statement that uses it (unit
 /// `native/lift-text`); `lines` leaves the comment out, and without
 /// the map the text is the same but for it.
 #[test]

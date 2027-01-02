@@ -99,9 +99,9 @@ nothing that touches the world rewinds for free. No middle ground for now:
   the oracle.
 - **Settles the stack questions for mods:** no resumable mod functions, no
   replay-from-checkpoint, no held frame hand-off. The guest-RAM record that
-  re-runs a lost mod call's block (`rt::modcall::resume`) is unsound under
-  rollback (a restored run calls the callee one and a half times, a
-  straight run once) and is no longer needed.
+  re-ran a lost mod call's block was unsound under rollback (a restored run
+  called the callee one and a half times, a straight run once), is no
+  longer needed, and is deleted.
 
 **The mod view is retired (june, 2026-11-20;
 d/may-mod-view-deleted-happens).** The native lift is what the mod view
@@ -124,6 +124,9 @@ d/may-these-mod-view-features):
 | The naming loop for games with no decomp (agents name a sample, scored against pret, leak controls) | Unparked in a new form by decision 17. The owner had parked its gate ("june sees the naming score before it runs at scale", 2026-11: naming isn't ready). The loop writes a names file, and the lift reads names files as they are. Port it if she unparks it: the agent would see the lift's print of each function instead of the readable one |
 | `just mod-find` (the functions that read or write a struct field) | The lift prints typed accesses as text, so `grep 'Ref::<t::Pen>::new(.*)\.x()'` over `out/<game>/src` lists them. A tool isn't needed until a game's lift is too big to grep |
 | Snapshots of the readable print (`just snapshots`, `just snapshots-readable`) | They held a printer change against fixed Emerald prints in the private repo. The lift's equivalents are the C programs' lifts (public, rebuilt each check), their bars in `lift-check.toml`, and `just lift-metrics` |
+
+The mod view's code is gone: the readable printer, its prelude, macros and
+types, its text and DWARF comments, and the runtime's mod calls (#51).
 
 **Trust pret's prototypes for two-form calls (june, 2026-11-27;
 d/getmondata-narrow-calls).** Emerald's `GetMonData` has a two-argument

@@ -839,20 +839,6 @@ fn asm_text_prints_insn_markers_as_assembly() {
     );
 }
 
-#[test]
-fn readable_leaves_insn_markers_out_unless_asked() {
-    let (rom, d) = thumb_calls();
-    let mut ctx = Ctx::new(&rom, &d);
-    let list = std::collections::BTreeSet::from([0x0800_0001]);
-    ctx.readable = Some(&list);
-    assert_eq!(ctx.cfg_for(0x0800_0001).insn, Insn::Off);
-    assert_eq!(ctx.cfg_for(0x0800_0009).insn, Insn::Debug);
-    ctx.cfg.insn = Insn::Asm;
-    assert_eq!(ctx.cfg_for(0x0800_0001).insn, Insn::Asm);
-    ctx.cfg.insn = Insn::Comment;
-    assert_eq!(ctx.cfg_for(0x0800_0001).insn, Insn::Comment);
-}
-
 /// `f: ldr r0, =0x02000008; ldr r1, =0x03001000; bl g; b .; pool; g: add
 /// r0, r0, #1; bx lr`, the pool words not code.
 fn pool_calls() -> (Vec<u8>, Discovery) {
@@ -915,7 +901,7 @@ rom_sha1 = "{sha}"
 }
 
 #[test]
-fn the_play_view_names_nothing() {
+fn a_print_without_a_map_names_nothing() {
     // No source map: the pool words print as literals and the functions
     // by key, exactly as before names existed.
     let (rom, d) = pool_calls();
@@ -2492,350 +2478,6 @@ fn a_typedef_struct_returned_by_value_takes_a_hidden_argument() {
 }
 
 #[test]
-fn only_the_readable_list_prints_readable() {
-    use crate::lower::{fn_name, lower_func_checked};
-    use crate::names::{SourceMap, sha1_hex};
-    let (rom, d) = pool_calls();
-    let sha = sha1_hex(&rom);
-    let map = format!(
-        "[map]\nrom_sha1 = \"{sha}\"\n[functions]\n0x08000000 = {{ name = \"CallBoth\" }}\n\
-         [data]\n0x02000000 = {{ name = \"sBuf\", size = 16 }}\n"
-    );
-    let names = SourceMap::from_texts(&sha, &[&map]).unwrap();
-    let list = std::collections::BTreeSet::from([0x0800_0000]);
-    let mut ctx = Ctx::new(&rom, &d);
-    ctx.readable = Some(&list);
-    let r = build_all(&ctx);
-    // The listed function: no `insn!` markers, its registers in `Machine` (ARM
-    // code keeps the play view's statements).
-    let (t, why) = lower_func_checked(&ctx, &r.funcs[0], &fn_name(0x0800_0000));
-    assert_eq!(why, None);
-    let text = pretty(t);
-    assert!(!text.contains("let mut r"), "{text}");
-    assert!(!text.contains("insn!"), "{text}");
-    // The rest as the play view prints it.
-    let callee = pretty(lower_func(&ctx, &r.funcs[1]));
-    assert!(!callee.contains("let mut r"), "{callee}");
-    assert!(callee.contains("insn!("), "{callee}");
-    assert!(!callee.contains("\"bx lr\""), "{callee}");
-    // Named, the pool word is `addr!`.
-    ctx.names = Some(&names);
-    let (t, why) = lower_func_checked(&ctx, &r.funcs[0], &ctx.fn_ident(0x0800_0000));
-    assert_eq!(why, None, "{}", pretty(t.clone()));
-    assert!(pretty(t).contains("addr!(sBuf + 8)"));
-}
-
-/// `push {lr}; ldr r0, =0x2000000; ldrh r1, [r0]; adds r1, #1; strh r1,
-/// [r0]; bl f; pop {r0}; bx r0` and `f: bx lr`, in Thumb.
-fn thumb_readable() -> (Vec<u8>, Discovery) {
-    thumb_readable_at(0x0200_0000)
-}
-
-/// [`thumb_readable`], its halfword at `at` rather than 0x2000000.
-fn thumb_readable_at(at: u32) -> (Vec<u8>, Discovery) {
-    let (lo, hi) = (at as u16, (at >> 16) as u16);
-    let (rom, mut d) = thumb_program(
-        &[
-            0xB500, 0x4804, 0x8801, 0x3101, 0x8001, 0xF000, 0xF805, 0xBC01, 0x4700, 0x46C0, lo, hi,
-            0x4770,
-        ],
-        &[2, 2, 2, 2, 2, 4, 2, 2],
-        &[0x0800_0001, 0x0800_0019],
-    );
-    let code = Code {
-        size: 2,
-        thumb: true,
-        evidence: Evidence::Confirmed,
-    };
-    d.code.insert(0x0800_0018, code);
-    (rom, d)
-}
-
-#[test]
-fn the_readable_form_moves_writes_to_the_exits() {
-    use crate::lower::fn_name;
-    let (rom, d) = thumb_readable();
-    let list = std::collections::BTreeSet::from([0x0800_0001]);
-    let mut ctx = Ctx::new(&rom, &d);
-    ctx.readable = Some(&list);
-    let r = build_all(&ctx);
-    let f = r.funcs.iter().find(|f| f.entry == 0x0800_0001).unwrap();
-    let text = pretty(lower_func_checked(&ctx, f, &fn_name(f.entry)).0);
-    // The machine's registers are written only in the exits' sync blocks.
-    assert!(!text.contains("m.cpu.r[0] ="), "{text}");
-    assert!(!text.contains("m.bus."), "{text}");
-    for s in [
-        "push!(m, 0x0800_0000,",
-        // The pool load folded into the access that uses it.
-        "m.get_via(0x0800_0002, 0x0800_0014, 0x0800_0004, Ptr::<u16>::at(0x200_0000))",
-        "m.set(0x0800_0008, Ptr::<u16>::at(0x200_0000),",
-        "call!(m, pc, f_08000019 -> 0x0800_000f,",
-        "pop!(m, 0x0800_000e,",
-        "ret!(m, pc @ 0x0800_0010, Exit::Exchange(",
-        "regs!(m; 0 =",
-    ] {
-        let flat = |t: &str| t.split_whitespace().collect::<String>();
-        assert!(flat(&text).contains(&flat(s)), "{s} in {text}");
-    }
-    assert!(!text.contains("m.pool("), "{text}");
-    // `call!` writes lr from its return site; the sync doesn't repeat it.
-    assert!(!text.contains("14 = 0x800_000f"), "{text}");
-    // The call goes on only at its return site: no `match pc`.
-    assert!(!text.contains("match pc"), "{text}");
-}
-
-/// `thumb_readable`'s function printed with `clock`, readable or not.
-fn clocked(clock: crate::func::Clock, readable: bool) -> String {
-    use crate::lower::fn_name;
-    let (rom, d) = thumb_readable();
-    let list = std::collections::BTreeSet::from([0x0800_0001]);
-    let mut ctx = Ctx::new(&rom, &d);
-    ctx.cfg.clock = clock;
-    if readable {
-        ctx.readable = Some(&list);
-    }
-    let r = build_all(&ctx);
-    let f = r.funcs.iter().find(|f| f.entry == 0x0800_0001).unwrap();
-    let text = pretty(lower_func_checked(&ctx, f, &fn_name(f.entry)).0);
-    text.split_whitespace().collect()
-}
-
-#[test]
-fn without_the_timing_model_no_access_carries_an_address() {
-    use crate::func::Clock;
-    for clock in [Clock::Static, Clock::Instant] {
-        let text = clocked(clock, true);
-        for s in [
-            "push!(m,",
-            // No pool load: only the access through the word it loads.
-            "m.get(Ptr::<u16>::at(0x200_0000))",
-            "m.set(Ptr::<u16>::at(0x200_0000),",
-            "pop!(m,",
-            // The exit's own address stays: it is where the CPU goes on.
-            "ret!(m,pc@0x0800_0010,Exit::Exchange(",
-        ] {
-            assert!(text.contains(s), "{clock:?}: {s} in {text}");
-        }
-        for s in [
-            "rt::",
-            "0x0800_0000",
-            "0x0800_0002",
-            "0x0800_0004",
-            "0x0800_0008",
-            "0x0800_0014",
-        ] {
-            assert!(!text.contains(s), "{clock:?}: {s} in {text}");
-        }
-    }
-    // Exact keeps both.
-    let text = clocked(Clock::Exact, true);
-    assert!(text.contains("rt::fetch(m,8,true,"), "{text}");
-    assert!(text.contains("push!(m,0x0800_0000,"), "{text}");
-}
-
-#[test]
-fn each_clock_prices_a_block_by_its_own_rule() {
-    use crate::func::Clock;
-    // Up to the `bl`: push, ldr, ldrh, adds, strh and the `bl`'s two
-    // halves. Instant: their listed cycles, no wait states; static: the
-    // same plus WAITCNT 0x4317's 3/1 cart waits.
-    let call = |c| {
-        let t = clocked(c, true);
-        let k = "call!(m,pc,f_08000019->0x0800_000f,";
-        let at = t.find(k).unwrap_or_else(|| panic!("{t}")) + k.len();
-        t[at..].split(',').next().unwrap().to_string()
-    };
-    let ideal: u32 = call(Clock::Instant).parse().unwrap();
-    let stat: u32 = call(Clock::Static).parse().unwrap();
-    assert!(ideal < stat, "{ideal} {stat}");
-    assert!(call(Clock::Exact).contains("rt::fetch"));
-    // The play view: one constant, no stalls, and the tick that drops the
-    // data accesses' cycles.
-    for clock in [Clock::Static, Clock::Instant] {
-        let t = clocked(clock, false);
-        assert!(t.contains("rt::tick_flat(m,"), "{t}");
-        for s in ["rt::stall", "rt::fetch", "rt::block", "rt::tick(m,"] {
-            assert!(!t.contains(s), "{clock:?}: {s} in {t}");
-        }
-    }
-}
-
-#[test]
-fn a_typed_datum_prints_as_its_field() {
-    use crate::names::{SourceMap, sha1_hex};
-    let (rom, d) = thumb_readable();
-    let sha = sha1_hex(&rom);
-    let map = format!(
-        r#"[map]
-rom_sha1 = "{sha}"
-[functions]
-0x08000001 = {{ name = "Bump" }}
-[data]
-0x02000000 = {{ name = "gPair", size = 4, type = "struct Pair" }}
-[types."struct Pair"]
-kind = "struct"
-size = 4
-fields = [
-  {{ name = "count", off = 0, size = 2, type = "u16" }},
-  {{ name = "other", off = 2, size = 2, type = "s16" }},
-]
-"#
-    );
-    let names = SourceMap::from_texts(&sha, &[&map]).unwrap();
-    let list = std::collections::BTreeSet::from([0x0800_0001]);
-    let mut ctx = Ctx::new(&rom, &d);
-    ctx.readable = Some(&list);
-    ctx.names = Some(&names);
-    let r = build_all(&ctx);
-    let f = r.funcs.iter().find(|f| f.entry == 0x0800_0001).unwrap();
-    let text = pretty(lower_func_checked(&ctx, f, &ctx.fn_ident(f.entry)).0);
-    for s in [
-        "m.get_via(0x0800_0002, 0x0800_0014, 0x0800_0004, gPair.count())",
-        "m.set(0x0800_0008, gPair.count(),",
-    ] {
-        let flat = |t: &str| t.split_whitespace().collect::<String>();
-        assert!(flat(&text).contains(&flat(s)), "{s} in {text}");
-    }
-}
-
-/// `push {lr}; ldr r0, =0x2000000; ldrb r1, [r0, #1]; movs r2, #0x38;
-/// bics r1, r2; movs r2, #0x10; orrs r1, r2; strb r1, [r0, #1]; bl f;
-/// pop {r0}; bx r0` and `f: bx lr`, in Thumb, named from a map whose
-/// `struct Opts` has a bitfield `frame` of `w` bits from bit 11: the
-/// function's print.
-fn bit_write_print(w: u32) -> String {
-    bit_write_print_of(
-        &[
-            0xB500, 0x4805, 0x7841, 0x2238, 0x4391, 0x2210, 0x4311, 0x7041, 0xF000, 0xF804, 0xBC01,
-            0x4700, 0x0000, 0x0200, 0x4770,
-        ],
-        &[2, 2, 2, 2, 2, 2, 2, 2, 4, 2, 2],
-        0x0800_001c,
-        (3, w),
-    )
-}
-
-/// The print of `SetFrame`, Thumb `halves` of instructions `sizes` long
-/// and `f: bx lr` at `f`, named as [`bit_write_print`]'s but with `speed`
-/// and `frame` `w.0` and `w.1` bits.
-fn bit_write_print_of(halves: &[u16], sizes: &[u32], f: u32, w: (u32, u32)) -> String {
-    use crate::names::{SourceMap, sha1_hex};
-    let (rom, mut d) = thumb_program(halves, sizes, &[0x0800_0001, f | 1]);
-    let code = Code {
-        size: 2,
-        thumb: true,
-        evidence: Evidence::Confirmed,
-    };
-    d.code.insert(f, code);
-    let sha = sha1_hex(&rom);
-    let map = format!(
-        r#"[map]
-rom_sha1 = "{sha}"
-[functions]
-0x08000001 = {{ name = "SetFrame" }}
-[data]
-0x02000000 = {{ name = "gOpts", size = 4, type = "struct Opts" }}
-[types."struct Opts"]
-kind = "struct"
-size = 4
-fields = [
-  {{ name = "speed", off = 0, size = 4, type = "u32", bits = [8, {}] }},
-  {{ name = "frame", off = 0, size = 4, type = "u32", bits = [11, {}] }},
-]
-"#,
-        w.0, w.1
-    );
-    let names = SourceMap::from_texts(&sha, &[&map]).unwrap();
-    let list = std::collections::BTreeSet::from([0x0800_0001]);
-    let mut ctx = Ctx::new(&rom, &d);
-    ctx.readable = Some(&list);
-    ctx.names = Some(&names);
-    let r = build_all(&ctx);
-    let f = r.funcs.iter().find(|f| f.entry == 0x0800_0001).unwrap();
-    pretty(lower_func_checked(&ctx, f, &ctx.fn_ident(f.entry)).0)
-}
-
-#[test]
-fn a_bitfield_write_prints_as_a_field_set() {
-    // (Without the trailing comma a long call gets.)
-    let flat = |t: &str| t.split_whitespace().collect::<String>().replace(",)", ")");
-    // Bits 3-5 of byte 1 cleared and 2 put in: `gOpts.frame = 2`, the
-    // value stored synced as r1.
-    let text = bit_write_print(3);
-    let want = "= m.set_bits_via(0x0800_0002, 0x0800_0018, 0x0800_0004, 0x0800_000e, \
-                gOpts.frame(), 2);";
-    assert!(flat(&text).contains(&flat(want)), "{want} in {text}");
-    assert!(!text.contains("get_via"), "{text}");
-    // Bits that are no one field's: the load and the store.
-    let text = bit_write_print(2);
-    assert!(!text.contains("set_bits"), "{text}");
-    for s in ["m.get_via(0x0800_0002,", "m.set(0x0800_000e,"] {
-        assert!(flat(&text).contains(&flat(s)), "{s} in {text}");
-    }
-}
-
-/// `push {lr}; ldr r0, =0x2000000; ldrb r1, [r0, #1]; movs r2, #7;
-/// bics r1, r2; ands r2, r3; orrs r1, r2; strb r1, [r0, #1]; movs r2, #0;
-/// bl f; pop {r0}; bx r0`: [`bit_write_print_of`] with `speed` `w` bits.
-fn computed_bit_write_print(w: u32) -> String {
-    bit_write_print_of(
-        &[
-            0xB500, 0x4806, 0x7841, 0x2207, 0x4391, 0x401A, 0x4311, 0x7041, 0x2200, 0xF000, 0xF805,
-            0xBC01, 0x4700, 0x0000, 0x0000, 0x0200, 0x4770,
-        ],
-        &[2, 2, 2, 2, 2, 2, 2, 2, 2, 4, 2, 2],
-        0x0800_0020,
-        (w, 5),
-    )
-}
-
-#[test]
-fn a_computed_bitfield_write_prints_as_a_field_set() {
-    let flat = |t: &str| t.split_whitespace().collect::<String>().replace(",)", ")");
-    // Bits 0-2 of byte 1 cleared and r3's low three put in: `gOpts.speed
-    // = r3`.
-    let text = computed_bit_write_print(3);
-    let want = "m.set_bits_via(0x0800_0002, 0x0800_001c, 0x0800_0004, 0x0800_000e, \
-                gOpts.speed(),";
-    assert!(flat(&text).contains(&flat(want)), "{want} in {text}");
-    assert!(!text.contains("get_via"), "{text}");
-    // Bits that are no one field's: the load and the store.
-    let text = computed_bit_write_print(2);
-    assert!(!text.contains("set_bits"), "{text}");
-    for s in ["m.get_via(0x0800_0002,", "m.set(0x0800_000e,"] {
-        assert!(flat(&text).contains(&flat(s)), "{s} in {text}");
-    }
-}
-
-#[test]
-fn an_io_register_prints_by_name() {
-    use crate::names::{SourceMap, sha1_hex};
-    let (rom, d) = thumb_readable_at(0x0400_0104);
-    let sha = sha1_hex(&rom);
-    let map = format!("[map]\nrom_sha1 = \"{sha}\"\n");
-    let names = SourceMap::from_texts(&sha, &[&map]).unwrap();
-    let list = std::collections::BTreeSet::from([0x0800_0001]);
-    let mut ctx = Ctx::new(&rom, &d);
-    ctx.readable = Some(&list);
-    ctx.names = Some(&names);
-    let r = build_all(&ctx);
-    let f = r.funcs.iter().find(|f| f.entry == 0x0800_0001).unwrap();
-    let text = pretty(lower_func_checked(&ctx, f, &ctx.fn_ident(f.entry)).0);
-    for s in [
-        "m.get_via(0x0800_0002, 0x0800_0014, 0x0800_0004, REG_TM1CNT_L)",
-        "m.set(0x0800_0008, REG_TM1CNT_L,",
-    ] {
-        let flat = |t: &str| t.split_whitespace().collect::<String>();
-        assert!(flat(&text).contains(&flat(s)), "{s} in {text}");
-    }
-    let globals = names.typed.module(&names).to_string();
-    assert!(
-        globals.contains("pub const REG_TM1CNT_L : Ptr < u16 >"),
-        "{globals}"
-    );
-}
-
-#[test]
 fn a_function_key_in_the_pool_prints_as_its_name() {
     use crate::names::{SourceMap, sha1_hex};
     let (rom, d) = pool_calls();
@@ -2852,181 +2494,55 @@ fn a_function_key_in_the_pool_prints_as_its_name() {
     assert!(text.contains("addr!(IwramFn)"), "{text}");
 }
 
-/// `ldr r0, =0x8000010; ldr r1, =0x8000014; bx lr`, in Thumb, then 44
-/// bytes of data: with no `[text]`, each word's bytes print, the first up
-/// to where the second points, the second cut at the cap
-/// (`crates/codegen/data-preview.toml`).
-#[test]
-fn rom_data_with_no_table_prints_its_bytes() {
-    use crate::lower::fn_name;
-    use crate::names::{SourceMap, sha1_hex};
-    let mut halves = vec![
-        0x4801, 0x4902, 0x4770, 0x46C0, 0x0010, 0x0800, 0x0014, 0x0800,
-    ];
-    halves.extend((0..22u16).map(|i| (2 * i + 2) << 8 | (2 * i + 1)));
-    let (rom, mut d) = thumb_program(&halves, &[2, 2, 2, 2], &[0x0800_0001]);
-    d.data.push((0x0800_0008, 0x0800_0010));
-    let sha = sha1_hex(&rom);
-    let map =
-        format!("[map]\nrom_sha1 = \"{sha}\"\n[data]\n0x08000014 = {{ name = \"sTable\" }}\n");
-    let names = SourceMap::from_texts(&sha, &[&map]).unwrap();
-    let list = std::collections::BTreeSet::from([0x0800_0001]);
-    let mut plain = Ctx::new(&rom, &d);
-    plain.readable = Some(&list);
-    let mut named = Ctx::new(&rom, &d);
-    named.names = Some(&names);
-    named.readable = Some(&list);
-    assert_eq!(
-        named.pointed().iter().copied().collect::<Vec<_>>(),
-        [0x0800_0010, 0x0800_0014]
-    );
-    let r = build_all(&plain);
-    let text = pretty(lower_func_checked(&named, &r.funcs[0], &named.fn_ident(0x0800_0001)).0);
-    let cap = crate::text::Preview::get().max_bytes;
-    let rest: Vec<String> = (5..5 + cap).map(|b| format!("0x{b:02x}")).collect();
-    for s in [
-        "0x08000010: [u8; 4] = [0x01, 0x02, 0x03, 0x04]; encoding unknown".to_string(),
-        format!(
-            "sTable: [u8; {cap}] = [{}]; encoding unknown, cut at {cap}",
-            rest.join(", ")
-        ),
-    ] {
-        assert!(text.contains(&s), "{s} in {text}");
-    }
-    // The play view, and the unnamed readable print, show no bytes.
-    let unnamed = pretty(lower_func_checked(&plain, &r.funcs[0], &fn_name(0x0800_0001)).0);
-    assert!(!unnamed.contains("encoding unknown"), "{unnamed}");
-}
-
-/// `ClearBattleMonForms`' shape: `push {lr}; ldr r1, =0x2000000; movs r2,
-/// #0; adds r0, r1, #3; 1: strb r2, [r0]; subs r0, #1; cmp r0, r1; bge 1b;
-/// pop {r0}; bx r0`, in Thumb.
-#[test]
-fn a_counted_loop_prints_as_for() {
-    use crate::lower::fn_name;
-    let (rom, d) = thumb_program(
+/// `push {lr}; ldr r0, =0x2000000; ldrh r1, [r0]; adds r1, #1; strh r1,
+/// [r0]; bl f; pop {r0}; bx r0` and `f: bx lr`, in Thumb: the first,
+/// printed with `clock`, without its white space.
+fn clocked(clock: crate::func::Clock) -> String {
+    let (rom, mut d) = thumb_program(
         &[
-            0xB500, 0x4904, 0x2200, 0x1CC8, 0x7002, 0x3801, 0x4288, 0xDAFB, 0xBC01, 0x4700, 0x0000,
-            0x0200,
+            0xB500, 0x4804, 0x8801, 0x3101, 0x8001, 0xF000, 0xF805, 0xBC01, 0x4700, 0x46C0, 0x0000,
+            0x0200, 0x4770,
         ],
-        &[2; 10],
-        &[0x0800_0001],
+        &[2, 2, 2, 2, 2, 4, 2, 2],
+        &[0x0800_0001, 0x0800_0019],
     );
-    let list = std::collections::BTreeSet::from([0x0800_0001]);
+    let code = Code {
+        size: 2,
+        thumb: true,
+        evidence: Evidence::Confirmed,
+    };
+    d.code.insert(0x0800_0018, code);
     let mut ctx = Ctx::new(&rom, &d);
-    ctx.readable = Some(&list);
-    let r = build_all(&ctx);
-    let text = pretty(lower_func_checked(&ctx, &r.funcs[0], &fn_name(0x0800_0001)).0);
-    let flat = |t: &str| t.split_whitespace().collect::<String>();
-    for s in [
-        // The bound and the zero stored are carried in locals.
-        "let mut r1: u32;",
-        "(r1, r2, r13) = (0x200_0000, 0, ",
-        // The entry's tick checks the variable's start after a yield.
-        "; 0 = 0x200_0003, 1 = r1, 2 = r2, 13 = r13",
-        "'l1: for r0 in (0x200_0000_u32..=0x200_0003).rev() {",
-        "m.set(0x0800_0008, Ptr::<u8>::at(r0), r2);",
-        // The branch back checks the value the variable steps to.
-        "; 0 = v7, 1 = r1, 2 = r2, 13 = r13",
-        "unreachable!();",
-    ] {
-        assert!(flat(&text).contains(&flat(s)), "{s} in {text}");
-    }
-    // The loop's block reads no register from `Machine`.
-    assert!(!text.contains("m.cpu.r[0]"), "{text}");
-    assert!(!text.contains("let mut r0"), "{text}");
+    ctx.cfg.clock = clock;
+    let text = pretty(lower_func(&ctx, &build_func(&ctx, 0x0800_0001)));
+    text.split_whitespace().collect()
 }
 
 #[test]
-fn dwarf_names_values_and_comments_lines_and_calls() {
-    use crate::names::{SourceMap, sha1_hex};
-    let (rom, d) = thumb_readable();
-    let sha = sha1_hex(&rom);
-    // `count` in r1 and `ptr` in r0 over the whole function: the pop's
-    // r0 (the return address) isn't `ptr`.
-    let map = format!(
-        r#"[map]
-rom_sha1 = "{sha}"
-[functions]
-0x08000001 = {{ name = "Bump", src = "src/main.c", proto = "void Bump(void)" }}
-0x08000019 = {{ name = "f", proto = "u16 f(u16 *p)" }}
-[locals]
-0x08000001 = [
-  {{ name = "count", reg = 1, from = 0x08000000, to = 0x08000014, type = "u16" }},
-  {{ name = "ptr", reg = 0, from = 0x08000000, to = 0x08000014, type = "u16 *" }},
-]
-[lines]
-0x08000000 = 10
-0x08000004 = 11
-0x0800000e = "src/other.c:12"
-"#
-    );
-    let names = SourceMap::from_texts(&sha, &[&map]).unwrap();
-    let list = std::collections::BTreeSet::from([0x0800_0001]);
-    let mut plain = Ctx::new(&rom, &d);
-    plain.readable = Some(&list);
-    plain.cfg.insn = Insn::Asm;
-    let mut named = Ctx::new(&rom, &d);
-    named.readable = Some(&list);
-    named.names = Some(&names);
-    named.cfg.insn = Insn::Asm;
-    let r = build_all(&plain);
-    let f = r.funcs.iter().find(|f| f.entry == 0x0800_0001).unwrap();
-    let text = pretty(lower_func_checked(&named, f, &named.fn_ident(f.entry)).0);
-    for s in [
-        "    // src/main.c:10\n    insn!(0x0800_0000,",
-        "    // src/main.c:11\n    insn!(0x0800_0004,",
-        "    // src/other.c:12\n    insn!(0x0800_000e,",
-        "    // r0 = f(p: r0): u16\n    call!(",
-        "1 = count",
-    ] {
-        assert!(text.contains(s), "{s} in {text}");
+fn each_clock_prices_a_block_by_its_own_rule() {
+    use crate::func::Clock;
+    // Up to the `bl`: push, ldr, ldrh, adds, strh and the `bl`'s two
+    // halves. Instant: their listed cycles, no wait states; static: the
+    // same plus WAITCNT 0x4317's 3/1 cart waits.
+    let cycles = |c| {
+        let t = clocked(c);
+        let k = "letcycles:u32=";
+        let at = t.find(k).unwrap_or_else(|| panic!("{t}")) + k.len();
+        t[at..].split(';').next().unwrap().to_string()
+    };
+    let ideal: u32 = cycles(Clock::Instant).parse().unwrap();
+    let stat: u32 = cycles(Clock::Static).parse().unwrap();
+    assert!(ideal < stat, "{ideal} {stat}");
+    assert!(cycles(Clock::Exact).contains("rt::fetch"));
+    // One constant, no stalls, and the tick that drops the data accesses'
+    // cycles.
+    for clock in [Clock::Static, Clock::Instant] {
+        let t = clocked(clock);
+        assert!(t.contains("rt::tick_flat(m,"), "{t}");
+        for s in ["rt::stall", "rt::fetch", "rt::block", "rt::tick(m,"] {
+            assert!(!t.contains(s), "{clock:?}: {s} in {t}");
+        }
     }
-    assert!(!text.contains("ptr"), "{text}");
-    assert!(!text.contains("note!"), "{text}");
-    // The play view, and the unnamed readable print, name nothing.
-    let unnamed = pretty(lower_func_checked(&plain, f, &crate::lower::fn_name(f.entry)).0);
-    assert!(
-        !unnamed.contains("count") && !unnamed.contains("//"),
-        "{unnamed}"
-    );
-}
-
-/// `0: movs r0, #1; b 8; f: cmp r0, #0; beq 0; 8: bx lr`, in Thumb: a
-/// block below the entry, as on tmc 0x08000ee1 and 0x080af7d5, katam
-/// 0x0814f909 and Rogue's build 0x0800c719, where the line in effect at
-/// the block's start was looked up from the entry up to it, a backwards
-/// range, and the readable print panicked (mod/readable-print-btree-panic).
-#[test]
-fn a_block_below_the_entry_prints_readable_and_named() {
-    use crate::names::{SourceMap, sha1_hex};
-    let (rom, d) = thumb_program(
-        &[0x2001, 0xE001, 0x2800, 0xD0FB, 0x4770],
-        &[4, 4, 2],
-        &[0x0800_0005],
-    );
-    let sha = sha1_hex(&rom);
-    let map = format!(
-        "[map]\nrom_sha1 = \"{sha}\"\n[functions]\n\
-         0x08000005 = {{ name = \"Low\", src = \"low.o\" }}\n[lines]\n0x08000004 = 3\n"
-    );
-    let names = SourceMap::from_texts(&sha, &[&map]).unwrap();
-    let list = std::collections::BTreeSet::from([0x0800_0005]);
-    let mut ctx = Ctx::new(&rom, &d);
-    ctx.readable = Some(&list);
-    ctx.names = Some(&names);
-    ctx.cfg.insn = Insn::Asm;
-    let r = build_all(&ctx);
-    let f = r.funcs.iter().find(|f| f.entry == 0x0800_0005).unwrap();
-    let text = pretty(lower_func_checked(&ctx, f, &ctx.fn_ident(f.entry)).0);
-    // The row in effect at the entry and at the block after it; none for
-    // the block below it.
-    let low = text.find("insn!(0x0800_0000,").expect(&text);
-    assert!(!text[..low].trim_end().ends_with("low.o:3"), "{text}");
-    assert!(
-        text.contains("// low.o:3\n    insn!(0x0800_0008,"),
-        "{text}"
-    );
 }
 
 #[test]
@@ -3170,75 +2686,6 @@ fn fn_bytes_cover_code_and_baked_loads_and_stale_spreads_to_callers() {
     changed[0x10] ^= 1;
     code.mark_stale(&changed, &mut stale);
     assert_eq!(stale, [true, false, false]);
-}
-
-/// `ldr r0, =0x2000000; ldrh r1, [r0]; cmp r1, #2; movs r1, #1; strh r1,
-/// [r0]; bx lr`, in Thumb: a compare and a store of a field.
-fn thumb_field_values() -> (Vec<u8>, Discovery) {
-    thumb_program(
-        &[
-            0x4802, 0x8801, 0x2902, 0x2101, 0x8001, 0x4770, 0x0000, 0x0200,
-        ],
-        &[2, 2, 2, 2, 2, 2],
-        &[0x0800_0001],
-    )
-}
-
-#[test]
-fn a_field_s_values_print_by_name() {
-    use crate::names::{SourceMap, sha1_hex};
-    let (rom, d) = thumb_field_values();
-    let sha = sha1_hex(&rom);
-    let map = format!(
-        r#"[map]
-rom_sha1 = "{sha}"
-[functions]
-0x08000001 = {{ name = "SetMode" }}
-[data]
-0x02000000 = {{ name = "gPair", size = 4, type = "struct Pair" }}
-[types."struct Pair"]
-kind = "struct"
-size = 4
-fields = [
-  {{ name = "mode", off = 0, size = 2, type = "u16" }},
-  {{ name = "other", off = 2, size = 2, type = "u16" }},
-]
-[values."PAIR_MODE"]
-file = "include/constants/pair.h"
-fields = ["struct Pair.mode"]
-names = [
-  {{ name = "PAIR_MODE_OFF", value = 0 }},
-  {{ name = "PAIR_MODE_ON", value = 1 }},
-  {{ name = "PAIR_MODE_AUTO", value = 2 }},
-]
-"#
-    );
-    let names = SourceMap::from_texts(&sha, &[&map]).unwrap();
-    let list = std::collections::BTreeSet::from([0x0800_0001]);
-    let mut named = Ctx::new(&rom, &d);
-    named.readable = Some(&list);
-    named.names = Some(&names);
-    let r = build_all(&named);
-    let f = r.funcs.iter().find(|f| f.entry == 0x0800_0001).unwrap();
-    let text = pretty(lower_func_checked(&named, f, &named.fn_ident(f.entry)).0);
-    let flat = |t: &str| t.split_whitespace().collect::<String>();
-    for s in [
-        "m.set(0x0800_0008, gPair.mode(), PAIR_MODE_ON)",
-        "prim::add_with_carry(v",
-        "!PAIR_MODE_AUTO, true)",
-    ] {
-        assert!(flat(&text).contains(&flat(s)), "{s} in {text}");
-    }
-    let globals = names.typed.module(&names).to_string();
-    assert!(
-        globals.contains("pub const PAIR_MODE_ON : u32 = 1 ;"),
-        "{globals}"
-    );
-    // A local can't take a value's name (a `let` would match the const).
-    assert_eq!(
-        names.local_ident("PAIR_MODE_ON").as_deref(),
-        Some("PAIR_MODE_ON_")
-    );
 }
 
 #[test]

@@ -141,7 +141,7 @@
 //!   `native/lift-takes-across-copies`). A context save
 //!   (`setjmp`'s `stm`, `saves::summary`'s `context_saves`) is no read.
 //! - A function's blocks are printed from the structuring plan
-//!   ([`crate::plan`], as the mod view's structured codegen has it; unit
+//!   ([`crate::plan`], as the play build's structured codegen has it; unit
 //!   `native/lift-structured`): labeled `loop`s and blocks, a jump to a
 //!   block a `continue`, a `break`, a fall-through or the block's code
 //!   inline, an irreducible region a `loop { match b }` of its own.

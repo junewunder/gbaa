@@ -1,6 +1,6 @@
 //! The game's text as strings an editor can change (unit
 //! `native/lift-text-editable`). Each string the code's constants lead to that the names
-//! files' text table decodes ([`crate::lower::word_texts`]: the string a
+//! files' text table decodes ([`word_texts`]: the string a
 //! constant points at, or each one a table of pointers at it leads to)
 //! becomes a `runtime::text::Text` in the crate's `src/text.rs`, its text a
 //! string literal; the prelude's ROM is `runtime::text::patch`ed with
@@ -24,6 +24,9 @@
 use crate::func::Ctx;
 use crate::names::SourceMap;
 use crate::native::rom_data::RomData;
+use crate::text::Charmap;
+use analysis::discovery::Evidence;
+use analysis::program::ROM_BASE;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -80,6 +83,80 @@ fn encode(spell: &[(String, Vec<u8>)], end: &[u8], s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Word `x` of code run from ROM as text: the map's table, a label for the
+/// datum `x` lands in, and the comment for a string at `x` itself. `None`
+/// where `x` can't lead to text (no table, a function's key, confirmed
+/// code).
+fn word<'a>(
+    ctx: &Ctx,
+    names: &'a SourceMap,
+    x: u32,
+) -> Option<(&'a Charmap, String, Option<String>)> {
+    if ctx.base != ROM_BASE {
+        return None;
+    }
+    let cm = names.text.as_ref()?;
+    let bytes = x
+        .checked_sub(ROM_BASE)
+        .and_then(|o| ctx.rom.get(o as usize..))
+        .filter(|b| !b.is_empty())?;
+    // Code only the pointer scan found may be a table of pointers it took
+    // for code (Metroid's text tables), but no string.
+    let code = ctx.disc.code.get(&(x & !1)).map(|c| c.evidence);
+    if names.functions.contains_key(&x) || code == Some(Evidence::Confirmed) {
+        return None;
+    }
+    // The datum it lands in: its DWARF type, and the bytes left in it.
+    let name = names.data_at(x);
+    let item = name.and_then(|_| names.data.range(..=x).next_back());
+    let ty = item.and_then(|(_, d)| d.proto.as_deref());
+    let size = item.and_then(|(&k, d)| Some(d.size? as u32 - (x - k)));
+    let at = match name {
+        Some((n, 0)) => n.to_string(),
+        Some((n, off)) => format!("{n}+{off}"),
+        None => format!("0x{x:08x}"),
+    };
+    let direct = code.map_or_else(|| cm.note(x, bytes, name, ty, size), |_| None);
+    Some((cm, at, direct))
+}
+
+/// The size of the datum at `a`, and its name, for a table of pointers.
+fn size_of(names: &SourceMap, a: u32) -> Option<u32> {
+    names.data.get(&a)?.size.map(|n| n as u32)
+}
+fn label_of(names: &SourceMap, a: u32) -> Option<String> {
+    (names.data_at(a)).and_then(|(n, off)| (off == 0).then(|| n.to_string()))
+}
+
+/// The comment for a constant `x` (unit `native/lift-text`):
+/// `gText_MainMenuNewGame: "NEW GAME"`, or a table of pointers' strings.
+pub(crate) fn word_note(ctx: &Ctx, names: &SourceMap, x: u32) -> Option<String> {
+    let (cm, at, direct) = word(ctx, names, x)?;
+    let (size, label) = (|a| size_of(names, a), |a| label_of(names, a));
+    direct.or_else(|| cm.table_note(x, ctx.rom, &at, &size, &label))
+}
+
+/// The strings a pool word `x` leads to, as [`word_note`] finds them (unit
+/// `native/lift-text-editable`): the string at `x`, or each a table of
+/// pointers at `x` leads to, with the table word that points at it and
+/// where it was found (`sFileScreenTextPointers[2] sEnglish…[0]`).
+fn word_texts(ctx: &Ctx, names: &SourceMap, x: u32) -> Vec<(Option<u32>, u32, String)> {
+    let Some((cm, at, direct)) = word(ctx, names, x) else {
+        return Vec::new();
+    };
+    if direct.is_some() {
+        return vec![(None, x, at)];
+    }
+    let (size, label) = (|a| size_of(names, a), |a| label_of(names, a));
+    let Some((head, st)) = cm.table_texts(x, ctx.rom, &at, &size, &label) else {
+        return Vec::new();
+    };
+    let base = st.first().map_or(0, |s| s.0);
+    st.into_iter()
+        .map(|(w, p, _)| (Some(w), p, format!("{head}[{}]", (w - base) / 4)))
+        .collect()
+}
+
 /// Take the text. `consts`: the values of the constants and pool words in
 /// the lifted functions (every code context's); `edits`: literals to print in place
 /// of the decoded ones, by static name (`gbaa-lift --text-edit`).
@@ -104,7 +181,7 @@ pub fn collect(
         .iter()
         .filter(|&&x| (0x0800_0000..0x0a00_0000).contains(&x))
     {
-        for (via, at, label) in crate::lower::word_texts(ctx, names, x) {
+        for (via, at, label) in word_texts(ctx, names, x) {
             let e = found.entry(at).or_insert((label, false));
             e.1 |= via.is_none() || consts.contains(&at);
         }

@@ -10,7 +10,7 @@
 //! side; and the nearest reference library function's own-token similarity
 //! at least `--min`) with a real name in the game's own map are
 //! the trial: the agent (`claude -p` with no tools, `claude.rs`) sees the
-//! function's readable print and the three nearest reference library
+//! function's print and the three nearest reference library
 //! functions', named, and answers which one it is, or none. At most
 //! `--limit` new calls (default 0: write the prompts' plan and score what
 //! is there); answers go to `OUT/<game>/<key>.toml`, a rerun asks only what
@@ -83,7 +83,7 @@ fn answer_path(out: &Path, game: &str, key: u32) -> PathBuf {
     out.join(game).join(format!("{key:08x}.toml"))
 }
 
-/// Readable prints of `keys` in the ROM at `path`, named by `map`.
+/// The play build's prints of `keys` in the ROM at `path`, named by `map`.
 fn prints(
     path: &str,
     map: &SourceMap,
@@ -92,28 +92,15 @@ fn prints(
     let rom = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let disc = discover(rom.clone());
     let mut out = BTreeMap::new();
-    let print = |k: u32, readable: bool| {
-        std::panic::catch_unwind(|| {
-            let mut ctx = Ctx::new(&rom, &disc);
-            let only = BTreeSet::from([k]);
-            ctx.names = Some(map);
-            if readable {
-                ctx.readable = Some(&only);
-            }
-            let f = build_func(&ctx, k);
-            let (body, _) = lower_func_checked(&ctx, &f, &ctx.fn_ident(k));
-            pretty(body)
-        })
-        .ok()
-    };
     for &k in keys {
-        // A function the readable lowering can't print yet is shown plain.
-        let text = print(k, true)
-            .or_else(|| {
-                eprintln!("{path}: 0x{k:08x}: the readable print panicked; printing it plain");
-                print(k, false)
-            })
-            .unwrap_or_else(|| format!("// 0x{k:08x}: no print (codegen panicked)"));
+        let print = || {
+            let mut ctx = Ctx::new(&rom, &disc);
+            ctx.names = Some(map);
+            let f = build_func(&ctx, k);
+            pretty(lower_func_checked(&ctx, &f, &ctx.fn_ident(k)).0)
+        };
+        let text = std::panic::catch_unwind(print)
+            .unwrap_or_else(|_| format!("// 0x{k:08x}: no print (codegen panicked)"));
         let lines: Vec<&str> = text.lines().collect();
         let mut s = lines[..lines.len().min(MAX_LINES)].join("\n");
         if lines.len() > MAX_LINES {

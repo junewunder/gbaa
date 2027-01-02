@@ -5,7 +5,7 @@
 use super::*;
 
 impl FnPrinter<'_, '_> {
-    /// The function's structuring plan ([`plan::plan`], as the mod view's
+    /// The function's structuring plan ([`plan::plan`], as the play build's
     /// structured codegen has it: `docs/structured-codegen-design.md`)
     /// over the jumps this printer prints between its blocks (`order`,
     /// by label), if every block ends in its one unconditional exit, they
@@ -801,7 +801,7 @@ impl FnPrinter<'_, '_> {
 
 /// The deepest a structured function's printed Rust may nest
 /// ([`plan::Depth::indent`]); a deeper one stays a `loop { match b }`.
-/// Deeper than the mod view's ([`crate::lower::MAX_INDENT`], whose tokens
+/// Deeper than the play build's ([`crate::lower::MAX_INDENT`], whose tokens
 /// go through `syn`): rustc parses this text itself (agb's `core::fmt`
 /// code nests 93 deep).
 pub(super) const MAX_INDENT: usize = 256;

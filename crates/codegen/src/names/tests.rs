@@ -313,3 +313,16 @@ fn locals_and_lines_load_and_a_later_list_replaces_the_whole() {
     let e = SourceMap::from_texts(SHA, &[&bad]).unwrap_err();
     assert!(e.contains("reg (0-15) or slot"), "{e}");
 }
+
+#[test]
+fn a_local_never_takes_a_values_name() {
+    let map = head(SHA)
+        + "[values.\"PAIR_MODE\"]\nfile = \"include/constants/pair.h\"\n\
+           names = [{ name = \"PAIR_MODE_ON\", value = 1 }]\n";
+    let m = SourceMap::from_texts(SHA, &[&map]).unwrap();
+    // A `let` of it would match the const the lifted crate brings in.
+    assert_eq!(
+        m.local_ident("PAIR_MODE_ON").as_deref(),
+        Some("PAIR_MODE_ON_")
+    );
+}

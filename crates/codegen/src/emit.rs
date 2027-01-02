@@ -22,8 +22,12 @@ use std::path::Path;
 /// units.
 pub const PER_MODULE: usize = 256;
 
-/// Format a token stream as a Rust file. Each `note!("…");` statement (a
-/// readable form's comment, `crate::dwarf`) prints as `// …`.
+/// A statement [`pretty`] prints as the comment `// …`.
+pub(crate) fn note(s: &str) -> TokenStream {
+    quote!(note!(#s);)
+}
+
+/// Format a token stream as a Rust file, each [`note`] as a comment.
 pub fn pretty(tokens: TokenStream) -> String {
     let file: syn::File = syn::parse2(tokens.clone())
         .unwrap_or_else(|e| panic!("generated code doesn't parse: {e}\n{tokens}"));
@@ -334,562 +338,31 @@ fn extent(ctx: &Ctx, gb: &crate::func::GBlock) -> Extent {
     }
 }
 
-/// The readable form's prelude: typed guest
-/// addresses and the machine's accesses through them. In every generated
-/// crate's `prelude`; [`readable_impl`] implements [`Game`] for its `M`.
-pub fn readable_items(clock: Clock) -> TokenStream {
-    let game = game_trait(clock);
-    quote! {
-        /// A guest object's size, from pret's DWARF.
-        pub trait Guest {
-            const SIZE: u32;
-        }
-        impl Guest for u8 {
-            const SIZE: u32 = 1;
-        }
-        impl Guest for u16 {
-            const SIZE: u32 = 2;
-        }
-        impl Guest for u32 {
-            const SIZE: u32 = 4;
-        }
-        impl<T: Guest, const N: usize> Guest for [T; N] {
-            const SIZE: u32 = T::SIZE * N as u32;
-        }
-
-        /// A typed guest address (`T *` in pret's C).
-        pub struct Ptr<T>(pub u32, pub core::marker::PhantomData<T>);
-        impl<T> Clone for Ptr<T> {
-            fn clone(&self) -> Self {
-                *self
-            }
-        }
-        impl<T> Copy for Ptr<T> {}
-        impl<T> Ptr<T> {
-            pub const fn at(a: u32) -> Ptr<T> {
-                Ptr(a, core::marker::PhantomData)
-            }
-            /// A field `off` bytes in.
-            pub const fn field<F>(self, off: u32) -> Ptr<F> {
-                Ptr(self.0.wrapping_add(off), core::marker::PhantomData)
-            }
-        }
-        impl<T> Guest for Ptr<T> {
-            const SIZE: u32 = 4;
-        }
-        impl<T: Guest, const N: usize> Ptr<[T; N]> {
-            /// `&a[i]`.
-            pub fn idx(self, i: u32) -> Ptr<T> {
-                Ptr(self.0.wrapping_add(i.wrapping_mul(T::SIZE)), core::marker::PhantomData)
-            }
-        }
-
-        /// A value the CPU can load or store at its own width.
-        pub trait Word: Copy {
-            const W: Width;
-            fn from_bus(v: u32) -> Self;
-            fn to_bus(self) -> u32;
-        }
-        impl Word for u8 {
-            const W: Width = Width::Byte;
-            fn from_bus(v: u32) -> u8 {
-                v as u8
-            }
-            fn to_bus(self) -> u32 {
-                self as u32
-            }
-        }
-        impl Word for u16 {
-            const W: Width = Width::Half;
-            fn from_bus(v: u32) -> u16 {
-                v as u16
-            }
-            fn to_bus(self) -> u32 {
-                self as u32
-            }
-        }
-        impl Word for u32 {
-            const W: Width = Width::Word;
-            fn from_bus(v: u32) -> u32 {
-                v
-            }
-            fn to_bus(self) -> u32 {
-                self
-            }
-        }
-        /// A bitfield (`T x : N` in pret's C): `N` bits from bit `LO` of
-        /// the `T` its accessor points at, which loads and stores as `T`.
-        #[derive(Clone, Copy)]
-        pub struct Bits<T, const LO: u32, const N: u32>(pub T);
-        impl<T: Word, const LO: u32, const N: u32> Word for Bits<T, LO, N> {
-            const W: Width = T::W;
-            fn from_bus(v: u32) -> Self {
-                Bits(T::from_bus(v))
-            }
-            fn to_bus(self) -> u32 {
-                self.0.to_bus()
-            }
-        }
-        /// A pointer the guest holds (`T **` in pret's C points at one).
-        impl<T> Word for Ptr<T> {
-            const W: Width = Width::Word;
-            fn from_bus(v: u32) -> Ptr<T> {
-                Ptr::at(v)
-            }
-            fn to_bus(self) -> u32 {
-                self.0
-            }
-        }
-
-        #game
-    }
-}
-
-/// The `Game` trait: [`readable_items`]' accesses, for `clock`.
-fn game_trait(clock: Clock) -> TokenStream {
-    if clock != Clock::Exact {
-        return quote! {
-            /// The machine as the readable form reads and writes it,
-            /// without mGBA's timing (`gbaa-recompile --timing instant|static`):
-            /// an access is the bus's and nothing more.
-            pub trait Game {
-                /// `ldr rN, =X`: the literal-pool word at `lit`.
-                fn pool(&mut self, lit: u32) -> u32;
-                /// `*p`, as the CPU loads it: widened to the register it
-                /// lands in, a misaligned halfword or word rotated.
-                fn get<T: Word>(&mut self, p: Ptr<T>) -> u32;
-                /// The bus's aligned read at `p`, before the CPU's rotate
-                /// (which the code then does itself).
-                fn load<T: Word>(&mut self, p: Ptr<T>) -> u32;
-                /// `*p = v`: `v` is the register stored, which the bus
-                /// narrows to `T`'s width.
-                fn set<T: Word>(&mut self, p: Ptr<T>, v: u32);
-                /// `p`'s bitfield set to `v` (`x.f = v;`) as the code sets
-                /// it: a load, then a store of what it read with the
-                /// field's bits replaced. The value read and the value
-                /// stored, as the registers hold them.
-                fn set_bits<T: Word, const LO: u32, const N: u32>(
-                    &mut self,
-                    p: Ptr<Bits<T, LO, N>>,
-                    v: u32,
-                ) -> (u32, u32) {
-                    let old = self.get(p);
-                    let mask = (u32::MAX >> (32 - N)) << LO;
-                    let new = (old & !mask) | ((v << LO) & mask);
-                    self.set(p, new);
-                    (old, new)
-                }
-            }
-        };
-    }
-    quote! {
-        /// The machine as the readable form reads and writes it. Each
-        /// access names its Thumb instruction's address `at`: the prefetch
-        /// stall after it depends on where it runs.
-        pub trait Game {
-            /// `ldr rN, =X` at `at`: the literal-pool word at `lit`.
-            fn pool(&mut self, at: u32, lit: u32) -> u32;
-            /// `*p`, the load at `at`, as the CPU loads it: widened to the
-            /// register it lands in, a misaligned halfword or word rotated.
-            fn get<T: Word>(&mut self, at: u32, p: Ptr<T>) -> u32;
-            /// The bus's aligned read at `p`, before the CPU's rotate (which
-            /// the code then does itself).
-            fn load<T: Word>(&mut self, at: u32, p: Ptr<T>) -> u32;
-            /// `*p = v`, the store at `at`: `v` is the register stored,
-            /// which the bus narrows to `T`'s width.
-            fn set<T: Word>(&mut self, at: u32, p: Ptr<T>, v: u32);
-            /// `p`'s bitfield set to `v` (`x.f = v;`) as the code sets it:
-            /// the load at `lat`, then the store at `sat` of what it read
-            /// with the field's bits replaced. The value read and the
-            /// value stored, as the registers hold them.
-            fn set_bits<T: Word, const LO: u32, const N: u32>(
-                &mut self,
-                lat: u32,
-                sat: u32,
-                p: Ptr<Bits<T, LO, N>>,
-                v: u32,
-            ) -> (u32, u32) {
-                let old = self.get(lat, p);
-                let mask = (u32::MAX >> (32 - N)) << LO;
-                let new = (old & !mask) | ((v << LO) & mask);
-                self.set(sat, p, new);
-                (old, new)
-            }
-            /// [`Game::get`] with the pool load of its address (`ldr rN,
-            /// =X` at `pat`, the word at `lit`) before it.
-            fn get_via<T: Word>(&mut self, pat: u32, lit: u32, at: u32, p: Ptr<T>) -> u32 {
-                self.pool(pat, lit);
-                self.get(at, p)
-            }
-            /// [`Game::set_bits`] after the pool load of its address.
-            fn set_bits_via<T: Word, const LO: u32, const N: u32>(
-                &mut self,
-                pat: u32,
-                lit: u32,
-                lat: u32,
-                sat: u32,
-                p: Ptr<Bits<T, LO, N>>,
-                v: u32,
-            ) -> (u32, u32) {
-                self.pool(pat, lit);
-                self.set_bits(lat, sat, p, v)
-            }
-            /// [`Game::load`] after the pool load of its address.
-            fn load_via<T: Word>(&mut self, pat: u32, lit: u32, at: u32, p: Ptr<T>) -> u32 {
-                self.pool(pat, lit);
-                self.load(at, p)
-            }
-            /// [`Game::set`] after the pool load of its address.
-            fn set_via<T: Word>(&mut self, pat: u32, lit: u32, at: u32, p: Ptr<T>, v: u32) {
-                self.pool(pat, lit);
-                self.set(at, p, v)
-            }
-        }
-    }
-}
-
-/// `impl Game for #ty`: [`readable_items`]' accesses on a crate's machine.
-pub fn readable_impl(ty: TokenStream, clock: Clock) -> TokenStream {
-    if clock != Clock::Exact {
-        return quote! {
-            impl Game for #ty {
-                #[inline(always)]
-                fn pool(&mut self, lit: u32) -> u32 {
-                    self.bus.load(Width::Word, lit & !3)
-                }
-                #[inline(always)]
-                fn get<T: Word>(&mut self, p: Ptr<T>) -> u32 {
-                    let a = p.0;
-                    match T::W {
-                        Width::Byte => self.bus.load(Width::Byte, a),
-                        Width::Half => self.bus.load(Width::Half, a & !1).rotate_right((a & 1) << 3),
-                        Width::Word => self.bus.load(Width::Word, a & !3).rotate_right((a & 3) << 3),
-                    }
-                }
-                #[inline(always)]
-                fn load<T: Word>(&mut self, p: Ptr<T>) -> u32 {
-                    let a = match T::W {
-                        Width::Byte => p.0,
-                        Width::Half => p.0 & !1,
-                        Width::Word => p.0 & !3,
-                    };
-                    self.bus.load(T::W, a)
-                }
-                #[inline(always)]
-                fn set<T: Word>(&mut self, p: Ptr<T>, v: u32) {
-                    let a = match T::W {
-                        Width::Byte => p.0,
-                        Width::Half => p.0 & !1,
-                        Width::Word => p.0 & !3,
-                    };
-                    self.bus.store(T::W, a, v);
-                }
-            }
-        };
-    }
-    quote! {
-        impl Game for #ty {
-            #[inline(always)]
-            fn pool(&mut self, at: u32, lit: u32) -> u32 {
-                let v = self.bus.load(Width::Word, lit & !3);
-                rt::stall(self, (at >> 24) as usize, at.wrapping_add(4), true);
-                v
-            }
-            #[inline(always)]
-            fn get<T: Word>(&mut self, at: u32, p: Ptr<T>) -> u32 {
-                let a = p.0;
-                let v = match T::W {
-                    Width::Byte => self.bus.load(Width::Byte, a),
-                    Width::Half => self.bus.load(Width::Half, a & !1).rotate_right((a & 1) << 3),
-                    Width::Word => self.bus.load(Width::Word, a & !3).rotate_right((a & 3) << 3),
-                };
-                rt::stall(self, (at >> 24) as usize, at.wrapping_add(4), true);
-                v
-            }
-            #[inline(always)]
-            fn load<T: Word>(&mut self, at: u32, p: Ptr<T>) -> u32 {
-                let a = match T::W {
-                    Width::Byte => p.0,
-                    Width::Half => p.0 & !1,
-                    Width::Word => p.0 & !3,
-                };
-                let v = self.bus.load(T::W, a);
-                rt::stall(self, (at >> 24) as usize, at.wrapping_add(4), true);
-                v
-            }
-            #[inline(always)]
-            fn set<T: Word>(&mut self, at: u32, p: Ptr<T>, v: u32) {
-                let a = match T::W {
-                    Width::Byte => p.0,
-                    Width::Half => p.0 & !1,
-                    Width::Word => p.0 & !3,
-                };
-                self.bus.store(T::W, a, v);
-                rt::stall(self, (at >> 24) as usize, at.wrapping_add(4), false);
-            }
-        }
-    }
-}
-
-/// The readable form's macros, at each generated crate's root (before the
-/// modules that use them). Each expands to the play view's statements for
-/// the same exit, in the same order; `{ sync }` is the registers and flags
-/// the block set (`regs!`), written before anything can see them, and a
-/// second block the flags only a yield writes.
-pub fn readable_macros(clock: Clock) -> TokenStream {
-    let (tick, frame) = match clock {
-        Clock::Exact => (quote!(rt::tick), frame_macros()),
-        _ => (quote!(rt::tick_flat), frame_macros_untimed()),
-    };
-    quote! {
-        /// A comment the printer turns into `// …` (`crate::dwarf`).
-        /// Expands to nothing.
-        macro_rules! note {
-            ($($t:tt)*) => {};
-        }
-        /// The guest's registers and flags a block set, written into
-        /// `Machine`: `regs!(m; 0 = x, 4 = y; n = a, z = b)`.
-        macro_rules! regs {
-            ($m:ident; $($r:literal = $v:expr),* $(; $($f:ident = $fv:expr),*)?) => {{
-                $( $m.cpu.r[$r] = $v; )*
-                $( $( regs!(@flag $m, $f, $fv); )* )?
-            }};
-            (@flag $m:ident, n, $v:expr) => { $m.cpu.cpsr = $m.cpu.cpsr & !(1 << 31) | (($v) as u32) << 31 };
-            (@flag $m:ident, z, $v:expr) => { $m.cpu.cpsr = $m.cpu.cpsr & !(1 << 30) | (($v) as u32) << 30 };
-            (@flag $m:ident, c, $v:expr) => { $m.cpu.cpsr = $m.cpu.cpsr & !(1 << 29) | (($v) as u32) << 29 };
-            (@flag $m:ident, v, $v:expr) => { $m.cpu.cpsr = $m.cpu.cpsr & !(1 << 28) | (($v) as u32) << 28 };
-        }
-        #frame
-        /// The end of a block that goes on in the function at `k`: its
-        /// cycles, and a yield if its tick takes one. After `;`, the
-        /// registers Rust locals carry on, with the value each holds (`0 =
-        /// r0`): a yield taken in place that left one changed unwinds to
-        /// the dispatcher at `k`.
-        macro_rules! tick {
-            ($m:ident, $pc:ident = $k:expr, $n:expr $(, { $($s:tt)* } $(, { $($y:tt)* })?)? $(; $($r:literal = $l:expr),+)?) => {{
-                $( $($s)* )?
-                let cycles: u32 = $n;
-                $pc = $k;
-                if #tick($m, cycles) {
-                    $( $( $($y)* )? )?
-                    if let Some(k) = yield_at($m, $pc) {
-                        return Flow::Jump(k);
-                    }
-                    $(
-                        if false $(|| $m.cpu.r[$r] != $l)+ {
-                            return Flow::Jump($pc);
-                        }
-                    )?
-                }
-            }};
-        }
-        /// A parameter, as the function was called with it: argument
-        /// register `r` read as the `let`'s type (`u32`, or a `Ptr`).
-        macro_rules! arg {
-            ($m:ident, $r:literal) => {
-                Word::from_bus($m.cpu.r[$r])
-            };
-        }
-        /// A Thumb exit at `at` the dispatcher finds the target of (a `bx`
-        /// return): the block's cycles, then out. `return v`: the value it
-        /// returns, into r0 before the rest of its sync.
-        macro_rules! ret {
-            ($m:ident, $pc:ident @ $at:literal, $e:expr, $n:expr $(, return $v:expr)? $(, { $($s:tt)* } $(, { $($y:tt)* })?)?) => {{
-                $( $m.cpu.r[0] = $v; )?
-                $( $($s)* )?
-                let cycles: u32 = $n;
-                $pc = rt::exit($m, $at, true, $e);
-                if #tick($m, cycles) {
-                    $( $( $($y)* )? )?
-                    if let Some(k) = yield_at($m, $pc) {
-                        return Flow::Jump(k);
-                    }
-                }
-                return Flow::Jump($pc);
-            }};
-        }
-        /// `bl f` returning to `ret`: the block's cycles, lr set to `ret`,
-        /// the call to `f` at its entry key (`keys::f`), and on with the
-        /// caller only if it came back to `ret` (else out to the
-        /// dispatcher).
-        ///
-        /// `call!(m, pc, f, { … })`, with no return site: a call a mod
-        /// adds (`rt::modcall`), whose value is the callee's r0. The sync
-        /// runs, then lr gets the site's reserved key and a record below
-        /// sp keeps the registers as the block found them and `pc`, the key
-        /// it began at; the call is free. Back at the key, every register
-        /// and flag is put back as the block had it and the mod goes on,
-        /// with `pc` as it was. If a state load, a rewind or an unwind
-        /// inside the call lost this frame, the guest goes on at `pc` with
-        /// the record's registers instead: the block runs again from its
-        /// start (the stock code, or the mod's from its top at its entry).
-        macro_rules! call {
-            ($m:ident, $pc:ident, $f:ident -> $ret:literal, $n:expr $(, { $($s:tt)* } $(, { $($y:tt)* })?)?) => {{
-                call_any!($m, $pc, $f -> $ret, $n $(, { $($s)* } $(, { $($y)* })?)?);
-                if $pc != $ret {
-                    return Flow::Jump($pc);
-                }
-            }};
-            ($m:ident, $pc:ident, $f:ident $(, { $($s:tt)* })?) => {{
-                const KEY: u32 = rt::modcall::call_key(file!(), line!(), column!());
-                let (at, regs) = ($pc, rt::modcall::regs($m));
-                $( $($s)* )?
-                let sp0 = rt::modcall::enter($m, &regs, at, KEY);
-                let Flow::Jump(a) = $f($m, keys::$f);
-                $pc = settle($m, a, KEY, sp0);
-                if $pc != KEY {
-                    return Flow::Jump($pc);
-                }
-                if rt::yielding($m) {
-                    if let Some(k) = yield_at($m, KEY) {
-                        return Flow::Jump(k);
-                    }
-                }
-                let r0 = $m.cpu.r[0];
-                rt::modcall::leave($m, &regs);
-                $pc = at;
-                r0
-            }};
-        }
-        /// [`call!`], going on wherever the callee came back to (a `match
-        /// pc` follows).
-        macro_rules! call_any {
-            ($m:ident, $pc:ident, $f:ident -> $ret:literal, $n:expr $(, { $($s:tt)* } $(, { $($y:tt)* })?)?) => {{
-                $( $($s)* )?
-                $m.cpu.r[14] = $ret;
-                let cycles: u32 = $n;
-                $pc = keys::$f;
-                if #tick($m, cycles) {
-                    $( $( $($y)* )? )?
-                    if let Some(k) = yield_at($m, $pc) {
-                        return Flow::Jump(k);
-                    }
-                }
-                let sp0 = $m.cpu.r[13];
-                let Flow::Jump(a) = $f($m, keys::$f);
-                $pc = settle($m, a, $ret, sp0);
-                if rt::yielding($m) {
-                    return Flow::Jump($pc);
-                }
-            }};
-        }
-    }
-}
-
-/// `push!` and `pop!` in mGBA's model: an `stm`/`ldm`'s accesses
-/// ([`armv4t::cycles::block_accesses`]) and the stall after it, from the
-/// instruction's address `at`.
-fn frame_macros() -> TokenStream {
-    quote! {
-        /// Thumb `push {…}` at `at`, the lowest slot at `base`: the
-        /// registers' values, lowest first.
-        macro_rules! push {
-            ($m:ident, $at:literal, $base:expr, [$($v:expr),+]) => {{
-                let vs: [u32; _] = [$($v),+];
-                let base: u32 = $base;
-                rt::block($m, vs.len() as u32);
-                for (i, v) in vs.into_iter().enumerate() {
-                    $m.bus.store(Width::Word, base.wrapping_add(4 * i as u32) & !3, v);
-                }
-                rt::stall($m, ($at as u32 >> 24) as usize, ($at as u32).wrapping_add(4), false);
-            }};
-        }
-        /// Thumb `pop {…}` at `at`: `n` words from `base`, lowest first.
-        macro_rules! pop {
-            ($m:ident, $at:literal, $base:expr, $n:literal) => {{
-                let base: u32 = $base;
-                rt::block($m, $n);
-                let mut vs = [0u32; $n];
-                for (i, v) in vs.iter_mut().enumerate() {
-                    *v = $m.bus.load(Width::Word, base.wrapping_add(4 * i as u32) & !3);
-                }
-                rt::stall($m, ($at as u32 >> 24) as usize, ($at as u32).wrapping_add(4), true);
-                vs
-            }};
-        }
-    }
-}
-
-/// `push!` and `pop!` without mGBA's model: only the accesses.
-fn frame_macros_untimed() -> TokenStream {
-    quote! {
-        /// Thumb `push {…}`, the lowest slot at `base`: the
-        /// registers' values, lowest first.
-        macro_rules! push {
-            ($m:ident, $base:expr, [$($v:expr),+]) => {{
-                let vs: [u32; _] = [$($v),+];
-                let base: u32 = $base;
-                for (i, v) in vs.into_iter().enumerate() {
-                    $m.bus.store(Width::Word, base.wrapping_add(4 * i as u32) & !3, v);
-                }
-            }};
-        }
-        /// Thumb `pop {…}`: `n` words from `base`, lowest first.
-        macro_rules! pop {
-            ($m:ident, $base:expr, $n:literal) => {{
-                let base: u32 = $base;
-                let mut vs = [0u32; $n];
-                for (i, v) in vs.iter_mut().enumerate() {
-                    *v = $m.bus.load(Width::Word, base.wrapping_add(4 * i as u32) & !3);
-                }
-                vs
-            }};
-        }
-    }
-}
-
 /// The prelude and `insn!`: what every generated crate's `lib.rs` starts
 /// with. `rt` is the path of the dispatch helpers; `alias` defines `M`, the
 /// machine type generated fns take.
-pub fn lib_head(rt: TokenStream, alias: TokenStream, clock: Clock) -> TokenStream {
-    let (items, macros) = (readable_items(clock), readable_macros(clock));
+pub fn lib_head(rt: TokenStream, alias: TokenStream) -> TokenStream {
     quote! {
         /// Marks where each guest instruction starts. Expands to nothing.
         macro_rules! insn {
             ($($t:tt)*) => {};
         }
-        #macros
 
         pub mod prelude {
             pub use #rt::{self as rt, Flow};
             pub use armv4t::interp::{Bus as _, Exit};
             pub use armv4t::sem::prim::{self, MulKind};
             pub use armv4t::sem::{Flag, PsrMask, Reg, ShiftType, Width};
-            #items
             #alias
-        }
-    }
-}
-
-/// `prelude::keys`: each function's entry key, a `u32` constant named as
-/// its fn is, which `call!` and `call_any!` call it at. One name per key;
-/// a later duplicate of a name is left out.
-pub(crate) fn keys_module(fns: impl IntoIterator<Item = (proc_macro2::Ident, u32)>) -> TokenStream {
-    let mut by_name: BTreeMap<String, (proc_macro2::Ident, u32)> = BTreeMap::new();
-    for (id, k) in fns {
-        by_name.entry(id.to_string()).or_insert((id, k));
-    }
-    let consts = by_name.into_values().map(|(id, k)| {
-        let k = hex(k);
-        quote!(pub const #id: u32 = #k;)
-    });
-    quote! {
-        /// Each function's entry key, by its fn's name: where `call!`
-        /// calls it.
-        #[allow(non_upper_case_globals)]
-        pub mod keys {
-            #(#consts)*
         }
     }
 }
 
 /// The ROM crate's prelude additions to [`lib_head`]: `M`, and the calls
 /// through its own table.
-pub fn rom_alias(clock: Clock) -> TokenStream {
-    let game = readable_impl(quote!(M), clock);
+pub fn rom_alias() -> TokenStream {
     quote! {
         pub type M = runtime::Machine<crate::P>;
-        #game
         /// An indirect call through this ROM's table.
         #[inline]
         pub fn call(m: &mut M, key: u32) -> Flow {
@@ -959,8 +432,8 @@ fn fn_doc(names: &SourceMap, entry: u32) -> TokenStream {
 }
 
 /// `base`'s `names` module and `addr!`, for a named print: each named
-/// datum, and each named function's key, as a `u32` constant; and the
-/// typed `globals` ([`crate::types`]). Empty for the play view.
+/// datum, and each named function's key, as a `u32` constant. Empty without
+/// a map.
 fn names_module(names: Option<&SourceMap>) -> TokenStream {
     let Some(n) = names else {
         return TokenStream::new();
@@ -969,7 +442,6 @@ fn names_module(names: Option<&SourceMap>) -> TokenStream {
         let (id, v) = (quote::format_ident!("{id}"), hex(k));
         quote!(pub const #id: u32 = #v;)
     });
-    let globals = n.typed.module(n);
     quote! {
         /// The source map's data and functions, by name: addresses and keys.
         #[allow(non_upper_case_globals)]
@@ -988,7 +460,6 @@ fn names_module(names: Option<&SourceMap>) -> TokenStream {
                 ($crate::names::$n + $o)
             };
         }
-        #globals
     }
 }
 
@@ -1036,7 +507,6 @@ pub fn write_part(
 /// `funcs` call (by symbol), and `mods`, the modules holding `funcs`.
 fn part_lib(funcs: &[(&Ctx, &Func)], mods: TokenStream) -> TokenStream {
     let names = funcs.first().and_then(|(c, _)| c.names);
-    let clock = funcs.first().map_or(Clock::Exact, |(c, _)| c.cfg.clock);
     let ident = |e: u32| names.map_or_else(|| fn_name(e), |n| n.fn_ident(e));
     let here: std::collections::HashSet<u32> = funcs.iter().map(|(_, f)| f.entry).collect();
     let outside: std::collections::BTreeSet<u32> = funcs
@@ -1063,14 +533,12 @@ fn part_lib(funcs: &[(&Ctx, &Func)], mods: TokenStream) -> TokenStream {
             }
         }
     });
-    // A named print's `addr!` and typed globals.
+    // A named print's `addr!`.
     let addr = names.map(|_| {
         quote!(
             pub(crate) use base::addr;
-            pub(crate) use base::globals::*;
         )
     });
-    let macros = readable_macros(clock);
     quote! {
         //! Generated by `gbaa-recompile`. Don't edit; rerun `just recompile`.
         #![allow(unused, clippy::all, non_snake_case)]
@@ -1078,7 +546,6 @@ fn part_lib(funcs: &[(&Ctx, &Func)], mods: TokenStream) -> TokenStream {
         macro_rules! insn {
             ($($t:tt)*) => {};
         }
-        #macros
         use base::prelude;
         use prelude::*;
         #addr
@@ -1431,13 +898,7 @@ pub fn write_crate(
     };
     files.write(&dir.join("src/table.rs"), pretty(table))?;
 
-    let fn_keys = keys_module(all.iter().map(|(c, f)| (c.fn_ident(f.entry), f.entry)));
-    let alias = rom_alias(cfg.clock);
-    let head = lib_head(
-        quote!(runtime::dispatch),
-        quote!(#alias #fn_keys),
-        cfg.clock,
-    );
+    let head = lib_head(quote!(runtime::dispatch), rom_alias());
     let timing = match cfg.clock {
         Clock::Exact => quote!(Exact),
         Clock::Static => quote!(Static),

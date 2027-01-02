@@ -20,7 +20,7 @@ impl FnPrinter<'_, '_> {
             if !(0x0800_0000..0x0a00_0000).contains(&x) || !said.insert(x) {
                 continue;
             }
-            if let Some(n) = crate::lower::word_note(self.ctx, map, x, false) {
+            if let Some(n) = text_statics::word_note(self.ctx, map, x) {
                 out.insert(i, n.replace('\r', "\\r").replace('\n', "\\n"));
             }
         }

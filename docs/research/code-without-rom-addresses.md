@@ -259,9 +259,9 @@ nothing. Not worth a second call protocol.
 
 The state keeps addresses; the text refers to them by name, with one
 generated table binding names to addresses, the way an assembler's labels
-do. `call!` writes lr itself and takes the callee's key from the prelude's
-`keys` module, and a call a mod adds gets a reserved return key outside
-the GBA map instead of an address (`runtime::dispatch::modcall`). A proc
+do. The mod view did this until it was deleted: `call!` wrote lr itself and
+took the callee's key from a `keys` module, and a call a mod added got a
+reserved return key outside the GBA map instead of an address. A proc
 macro over mod code sees only syntax, so it needs exactly those two: the
 callee's key from a const, and a return key that isn't a ROM address.
 

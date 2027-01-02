@@ -40,20 +40,12 @@ pub struct Ctx<'a> {
     pub entries: BTreeSet<u32>,
     /// Which transformations to make.
     pub cfg: Config,
-    /// The source map a named print takes names from; `None` prints the
-    /// play view, with addresses only.
+    /// The source map a named print takes names from; `None` prints
+    /// addresses only.
     pub names: Option<&'a crate::names::SourceMap>,
     /// The functions proven to keep r4-r11 and sp ([`crate::saves`]): with
-    /// [`Config::callee_saves`], a call to one doesn't reload them; in a
-    /// readable function, a constant one of them holds outlasts the call.
+    /// [`Config::callee_saves`], a call to one doesn't reload them.
     pub kept: BTreeSet<u32>,
-    /// The functions printed in the readable form (`--fn-diff`'s picks
-    /// and `xmatch judge`'s): [`Ctx::cfg_for`] turns on
-    /// their registers in locals and assembly text. `None`: none.
-    pub readable: Option<&'a BTreeSet<u32>>,
-    /// The cartridge addresses the code's literal pools hold, made on
-    /// first use ([`Ctx::pointed`]).
-    pub pointed: std::sync::OnceLock<BTreeSet<u32>>,
     /// The game's listed spin loops (`crates/runtime/spins.toml`,
     /// [`crate::spins`]),
     /// worked out on first use: ROM code only.
@@ -127,15 +119,10 @@ pub struct Config {
     /// sp ([`crate::saves`], [`Ctx::prove_saves`]), reload only the other
     /// registers and the flags.
     pub callee_saves: bool,
-    /// The readable form: each block's
-    /// register and flag writes moved into its exits' sync blocks, its
-    /// accesses as `m.get`/`m.set`, its exits as the prelude's macros.
-    /// [`Ctx::cfg_for`] turns it on for the readable list.
-    pub readable: bool,
     /// How the generated code keeps time (`--timing instant|static|exact`):
     /// mGBA's model, or one of two without it
     /// (`docs/research/mod-view-without-timing.md`). One for the whole
-    /// crate: the prelude's macros and `Game` take its shape.
+    /// crate.
     pub clock: Clock,
     /// End a block at an idle loop's conditional branch, so its not-taken
     /// way out is an exit of its own ([`Idle::Exit`]), as [`Clock::Native`]
@@ -182,8 +169,7 @@ pub const STATIC_WAITCNT: u16 = 0x4317;
 /// to nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Insn {
-    /// `insn!(0x0803_b264, "Shift { .. }")`: its `Debug` form, the play
-    /// view's default.
+    /// `insn!(0x0803_b264, "Shift { .. }")`: its `Debug` form, the default.
     Debug,
     /// `insn!(0x0803_b264, "lsls r0, r0, #17")`: as assembly
     /// (`armv4t::text`; `--asm-text`).
@@ -191,9 +177,6 @@ pub enum Insn {
     /// `// 0x0803_b264 lsls r0, r0, #17`: the assembly as a comment
     /// (`--asm-comments`).
     Comment,
-    /// Not at all: the readable form's default (june, 2026-10-30: they
-    /// were a third of its lines).
-    Off,
 }
 
 impl Default for Config {
@@ -205,7 +188,6 @@ impl Default for Config {
             locals: false,
             insn: Insn::Debug,
             callee_saves: false,
-            readable: false,
             clock: Clock::Exact,
             idle_exits: false,
         }
@@ -225,11 +207,10 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// With [`Config::callee_saves`] or a readable list (whose constants
-    /// in r4-r11 last across such calls), prove which of `funcs` (every
+    /// With [`Config::callee_saves`], prove which of `funcs` (every
     /// function this has) keep r4-r11 and sp, into [`Ctx::kept`].
     pub fn prove_saves(&mut self, funcs: &[Func]) {
-        if self.cfg.callee_saves && self.cfg.locals || self.readable.is_some() {
+        if self.cfg.callee_saves && self.cfg.locals {
             self.kept = crate::saves::prove(self, funcs).kept;
         }
     }
@@ -248,8 +229,6 @@ impl<'a> Ctx<'a> {
             cfg: Config::default(),
             names: None,
             kept: BTreeSet::new(),
-            readable: None,
-            pointed: std::sync::OnceLock::new(),
             spins: std::sync::OnceLock::new(),
             library: std::sync::OnceLock::new(),
             given_jumps: BTreeMap::new(),
@@ -325,59 +304,6 @@ impl<'a> Ctx<'a> {
             }
             l
         })
-    }
-
-    /// The addresses in the cartridge that a word of a literal pool holds
-    /// (jump tables' included, a BIOS copy's source left out): where one
-    /// datum the code points at may end, for the readable print's byte
-    /// previews ([`crate::text::Preview`]). Empty unless the code runs
-    /// from ROM.
-    pub fn pointed(&self) -> &BTreeSet<u32> {
-        self.pointed.get_or_init(|| {
-            let mut out = BTreeSet::new();
-            if self.base != ROM_BASE {
-                return out;
-            }
-            let end = ROM_BASE as u64 + self.rom.len() as u64;
-            for &(s, e) in &self.disc.data {
-                let copied = self
-                    .disc
-                    .copies
-                    .iter()
-                    .any(|&(src, _, n)| s < src.saturating_add(n) && src < e);
-                if copied || s < ROM_BASE {
-                    continue;
-                }
-                let mut a = (s + 3) & !3;
-                while a + 4 <= e && u64::from(a) + 4 <= end {
-                    let w = self.read(a, 4);
-                    if w >= ROM_BASE && u64::from(w) < end {
-                        out.insert(w);
-                    }
-                    a += 4;
-                }
-            }
-            out
-        })
-    }
-
-    /// The configuration function `key` is printed in: [`Ctx::cfg`], with
-    /// `readable` on (and `locals` off: its registers stay in `Machine`)
-    /// if it is on the readable list, and its `insn!` markers left out
-    /// unless `--asm-text` or `--asm-comments` asked for them.
-    pub fn cfg_for(&self, key: u32) -> Config {
-        match self.readable {
-            Some(r) if r.contains(&key) => Config {
-                readable: true,
-                locals: false,
-                insn: match self.cfg.insn {
-                    Insn::Debug => Insn::Off,
-                    i => i,
-                },
-                ..self.cfg
-            },
-            _ => self.cfg,
-        }
     }
 
     /// The targets of the resolved jump at `at` (a Thumb `bl` into a case

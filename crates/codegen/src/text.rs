@@ -1,8 +1,7 @@
-//! A game's text, decoded for the readable form's comments: the source map's `[text]`, a
-//! pret character table (`charmap.txt`, which `just pret-names` reads as
-//! data), turns the bytes a pool word points at into
-//! `// gText_MainMenuNewGame: "NEW GAME"`. A map with no table gets the
-//! bytes instead ([`Preview`]; "Bytes where no table is known").
+//! A game's text, decoded for the native lift's comments and its editable
+//! strings: the source map's `[text]`, a pret character table
+//! (`charmap.txt`, which `just pret-names` reads as data), turns the bytes
+//! a constant points at into `// gText_MainMenuNewGame: "NEW GAME"`.
 //!
 //! - **Characters** are the table's quoted entries; the first entry for a
 //!   byte sequence wins, so Latin over the Japanese tables that reuse the
@@ -82,10 +81,6 @@ pub struct Encoding {
     /// Characters outside ASCII the game's English text uses, besides
     /// [`COMMON`].
     pub extra: String,
-    /// Control codes whose arguments follow them, by their byte (a 1-byte
-    /// table's only): Minish Cap's `03 01 E8`, `{Sound:01:E8}`. They take
-    /// the place of any table entry that starts with the same byte.
-    pub codes: BTreeMap<u8, Code>,
 }
 
 impl Default for Encoding {
@@ -95,29 +90,8 @@ impl Default for Encoding {
             end: vec![EOS],
             pokemon: true,
             extra: String::new(),
-            codes: BTreeMap::new(),
         }
     }
-}
-
-/// A control code with arguments, printed as the game's own source writes
-/// it: `{name:XX:YY}`, each argument byte in hex, the first by its name
-/// where the code names its values (`{Color:Red}`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Code {
-    pub name: String,
-    /// The argument bytes after the code.
-    pub args: usize,
-    /// Where the first argument decides how many there are, that count by
-    /// its value (Minish Cap's `04 10 xx` takes two, `05 FF` one).
-    pub when: Vec<(u8, usize)>,
-    /// The first argument's names, by value (`Color`: `White`, `Red`, …).
-    pub values: Vec<String>,
-    /// Arguments in hex without leading zeros (`{Var:1}`), not two digits.
-    pub short: bool,
-    /// Whole spellings of the code by its first argument's value: Minish
-    /// Cap's `06 00` is `{Player}`, not `{Var:0}`.
-    pub named: Vec<(u8, String)>,
 }
 
 /// One character or code of a decoded string: its spelling and its bytes.
@@ -264,14 +238,7 @@ impl Charmap {
     /// looks like text (the module doc); and its length in bytes, the end
     /// included.
     pub fn decode(&self, bytes: &[u8]) -> Option<(String, usize)> {
-        self.decode_as(bytes, true)
-    }
-
-    /// The string at the start of `bytes`, if it decodes whole up to its
-    /// end, whether or not it looks like text: one a game's own message
-    /// table leads to ([`Messages`]), which is text whatever it holds.
-    pub fn decode_known(&self, bytes: &[u8]) -> Option<(String, usize)> {
-        self.decode_as(bytes, false)
+        self.decode_with(bytes, None)
     }
 
     /// [`Charmap::decode`]'s string as its tokens: each character or code
@@ -279,18 +246,13 @@ impl Charmap {
     /// the spellings are the string.
     pub fn tokens(&self, bytes: &[u8]) -> Option<(Vec<Token>, usize)> {
         let mut toks = Vec::new();
-        let (_, n) = self.decode_with(bytes, true, Some(&mut toks))?;
+        let (_, n) = self.decode_with(bytes, Some(&mut toks))?;
         Some((toks, n))
-    }
-
-    fn decode_as(&self, bytes: &[u8], check: bool) -> Option<(String, usize)> {
-        self.decode_with(bytes, check, None)
     }
 
     fn decode_with(
         &self,
         bytes: &[u8],
-        check: bool,
         mut toks: Option<&mut Vec<Token>>,
     ) -> Option<(String, usize)> {
         let u = self.enc.unit;
@@ -312,34 +274,6 @@ impl Charmap {
             let rest = bytes.get(i..).filter(|r| r.len() >= u)?;
             if rest.starts_with(&self.enc.end) {
                 break;
-            }
-            if u == 1
-                && let Some(c) = self.enc.codes.get(&rest[0])
-            {
-                let n = rest
-                    .get(1)
-                    .and_then(|f| c.when.iter().find(|w| w.0 == *f))
-                    .map_or(c.args, |w| w.1);
-                let a = rest.get(1..1 + n)?;
-                i += 1 + n;
-                if let Some((_, w)) = c.named.iter().find(|w| a.first() == Some(&w.0)) {
-                    out.push('{');
-                    out.push_str(w);
-                    out.push('}');
-                    continue;
-                }
-                out.push('{');
-                out.push_str(&c.name);
-                for (k, b) in a.iter().enumerate() {
-                    out.push(':');
-                    match c.values.get(*b as usize).filter(|_| k == 0) {
-                        Some(v) => out.push_str(v),
-                        None if c.short => out.push_str(&format!("{b:X}")),
-                        None => out.push_str(&format!("{b:02X}")),
-                    }
-                }
-                out.push('}');
-                continue;
             }
             let max = self.longest.min(rest.len());
             let found = (1..=max)
@@ -380,15 +314,14 @@ impl Charmap {
                 holders += usize::from(matches!(s.first(), Some(0xfd)));
             } else {
                 chars += 1;
-                if check
-                    && text.chars().any(|c| {
-                        !c.is_ascii() && !COMMON.contains(c) && !self.enc.extra.contains(c)
-                    })
+                if text
+                    .chars()
+                    .any(|c| !c.is_ascii() && !COMMON.contains(c) && !self.enc.extra.contains(c))
                 {
                     return None;
                 }
                 spaces = if text == " " { spaces + 1 } else { 0 };
-                if check && spaces >= MAX_SPACES {
+                if spaces >= MAX_SPACES {
                     return None;
                 }
                 let c = text.chars().next().unwrap_or('\0');
@@ -401,10 +334,9 @@ impl Charmap {
                 out.push_str(text);
             }
         }
-        let looks = !check
-            || chars > 0
-                && (alnum >= 2 || holders > 0 && alnum >= 1)
-                && plain as f64 >= MIN_PLAIN * chars as f64;
+        let looks = chars > 0
+            && (alnum >= 2 || holders > 0 && alnum >= 1)
+            && plain as f64 >= MIN_PLAIN * chars as f64;
         looks.then_some((out, i + self.enc.end.len()))
     }
 
@@ -583,167 +515,11 @@ pub struct Table {
     /// How its text is laid out.
     pub enc: Encoding,
     /// Whether code reaches its text by address (`"pointer"`), which the
-    /// pool-word notes decode ([`Table::for_rom`]), or by a message number
-    /// (`"index"`), which a call to one of `index.calls` takes in `r0`
-    /// ([`Table::messages_for_rom`]).
+    /// lift's comments decode ([`Table::for_rom`]), or by a message number
+    /// (`"index"`), which nothing in the code points at.
     pub reached: String,
-    /// Where an `"index"` game's message table is, and which calls take a
-    /// message number.
-    pub index: Option<Index>,
-    /// Characters printed in place of the table's own entry for their
-    /// bytes (`chars`): Minish Cap's `22`, which tmc's charmap names
-    /// `QT`, is `\"`, the quote its decomp's text writes.
-    pub chars: Vec<(Vec<u8>, String)>,
     /// Where it came from.
     pub source: String,
-}
-
-/// A game's table of messages by number (`[game.index]`): Minish Cap's
-/// `gTranslations[0]`, a word per bank, each its bank's offset from the
-/// table's start; a bank the same, a word per message. A number's high
-/// byte is its bank, its low byte the message; each table's first word,
-/// over 4, counts its entries. A number past either count, or over
-/// `0xFFFF` (`ShowTextBox`'s argument may be a string's address), has no
-/// message.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Index {
-    /// The table's address.
-    pub table: u32,
-    /// The functions (by the source map's names) whose first argument,
-    /// `r0`, is a message number.
-    pub calls: Vec<String>,
-}
-
-/// An `"index"` game's messages, ready to decode: the readable print's
-/// comment at a call that passes a constant message number,
-/// `message 0x0f07: "{Sound:01:E8}Heh heh heh..."`.
-#[derive(Clone, Debug)]
-pub struct Messages {
-    pub cm: Charmap,
-    pub index: Index,
-}
-
-impl Messages {
-    /// Message `n`'s text, from `rom` (the cartridge from `0x0800_0000`).
-    pub fn get(&self, rom: &[u8], n: u32) -> Option<String> {
-        if n > 0xffff {
-            return None;
-        }
-        let word = |a: u32| {
-            let o = a.checked_sub(0x0800_0000)? as usize;
-            let b = rom.get(o..o + 4)?;
-            Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        };
-        let entry = |t: u32, k: u32| {
-            if k >= word(t)? / 4 {
-                return None;
-            }
-            t.checked_add(word(t + 4 * k)?)
-        };
-        let bank = entry(self.index.table, n >> 8)?;
-        let s = entry(bank, n & 0xff)?;
-        let bytes = rom.get(s.checked_sub(0x0800_0000)? as usize..)?;
-        Some(self.cm.decode_known(bytes)?.0)
-    }
-
-    /// The comment for a call passing `n`, if it's a message with text
-    /// (message 0 of a bank is empty: no message).
-    pub fn note(&self, rom: &[u8], n: u32) -> Option<String> {
-        let s = self.get(rom, n).filter(|s| !s.is_empty())?;
-        let s = match s.char_indices().nth(MAX_CHARS) {
-            Some((at, _)) => format!("{}…", &s[..at]),
-            None => s,
-        };
-        Some(format!("message 0x{n:04x}: \"{s}\""))
-    }
-
-    /// Every message against `want`, the game's text by bank and message
-    /// as its decomp writes it (tmc's `translations/USA.json`, read by
-    /// [`parse_json_banks`]): how many match, and the numbers of those
-    /// that don't, with what each decoded to (`gbaa-recompile
-    /// --messages-check`). A message the decomp leaves empty must decode
-    /// empty, or to nothing.
-    pub fn check(&self, rom: &[u8], want: &[Vec<String>]) -> (usize, Vec<(u32, Option<String>)>) {
-        let (mut ok, mut bad) = (0, Vec::new());
-        for (b, bank) in want.iter().enumerate() {
-            for (m, w) in bank.iter().enumerate() {
-                let n = ((b as u32) << 8) | m as u32;
-                let got = self.get(rom, n);
-                let w = w.replace('"', "\\\"").replace('\n', "\\n");
-                let same = match &got {
-                    Some(g) => *g == w,
-                    None => w.is_empty(),
-                };
-                if same {
-                    ok += 1;
-                } else {
-                    bad.push((n, got));
-                }
-            }
-        }
-        (ok, bad)
-    }
-}
-
-/// A JSON array of arrays of strings (tmc's `translations/USA.json`):
-/// each string unescaped (`\n`, `\"`, `\\`, `\uXXXX`).
-pub fn parse_json_banks(text: &str) -> Result<Vec<Vec<String>>, String> {
-    type It<'a> = std::iter::Peekable<std::str::Chars<'a>>;
-    fn skip(it: &mut It) {
-        while it.peek().is_some_and(|c| c.is_whitespace() || *c == ',') {
-            it.next();
-        }
-    }
-    fn expect(it: &mut It, want: char) -> Result<(), String> {
-        skip(it);
-        match it.next() {
-            Some(c) if c == want => Ok(()),
-            c => Err(format!("JSON: wanted {want:?}, found {c:?}")),
-        }
-    }
-    let mut it = text.chars().peekable();
-    expect(&mut it, '[')?;
-    let mut banks = Vec::new();
-    loop {
-        skip(&mut it);
-        if it.peek() == Some(&']') {
-            break;
-        }
-        expect(&mut it, '[')?;
-        let mut bank = Vec::new();
-        loop {
-            skip(&mut it);
-            if it.peek() == Some(&']') {
-                it.next();
-                break;
-            }
-            expect(&mut it, '"')?;
-            let mut s = String::new();
-            loop {
-                match it.next().ok_or("JSON: unended string")? {
-                    '"' => break,
-                    '\\' => match it.next().ok_or("JSON: unended escape")? {
-                        'n' => s.push('\n'),
-                        't' => s.push('\t'),
-                        'r' => s.push('\r'),
-                        'u' => {
-                            let h: String = (0..4).filter_map(|_| it.next()).collect();
-                            let c = u32::from_str_radix(&h, 16)
-                                .ok()
-                                .and_then(char::from_u32)
-                                .ok_or_else(|| format!("JSON: bad \\u{h}"))?;
-                            s.push(c);
-                        }
-                        c => s.push(c),
-                    },
-                    c => s.push(c),
-                }
-            }
-            bank.push(s);
-        }
-        banks.push(bank);
-    }
-    Ok(banks)
 }
 
 impl Table {
@@ -785,32 +561,6 @@ impl Table {
                 if format != "charmap" && format != "tbl" {
                     return Err(format!("text-tables.toml: game {n}: format {format:?}"));
                 }
-                let err = |e: String| format!("text-tables.toml: game {n}: {e}");
-                let codes = match g.get("codes") {
-                    Some(c) if unit == 1 => parse_codes(c).map_err(err)?,
-                    Some(_) => return Err(err("codes want a 1-byte table".into())),
-                    None => BTreeMap::new(),
-                };
-                let index = match g.get("index") {
-                    Some(i) => Some(parse_index(i).map_err(err)?),
-                    None => None,
-                };
-                if (reached == "index") != index.is_some() {
-                    return Err(err(
-                        "[game.index] is for reached = \"index\", and it wants one".into(),
-                    ));
-                }
-                let mut chars = Vec::new();
-                for (k, v) in g
-                    .get("chars")
-                    .and_then(|c| c.as_table())
-                    .into_iter()
-                    .flatten()
-                {
-                    let b = units(k, unit).map_err(|e| err(format!("chars: {e}")))?;
-                    let c = v.as_str().ok_or_else(|| err("chars want text".into()))?;
-                    chars.push((b, c.to_string()));
-                }
                 Ok(Table {
                     name: s("name")?,
                     rom_sha1: s("rom_sha1")?,
@@ -821,11 +571,8 @@ impl Table {
                         end,
                         pokemon: false,
                         extra: s("extra").unwrap_or_default(),
-                        codes,
                     },
                     reached,
-                    index,
-                    chars,
                     source: s("source")?,
                 })
             })
@@ -838,25 +585,8 @@ impl Table {
     /// finds there is ASCII-looking bytes), or its file isn't there; an
     /// error if the file doesn't parse.
     pub fn for_rom(sha1: &str) -> Result<Option<Charmap>, String> {
-        Table::loaded(sha1, "pointer")
-    }
-
-    /// The messages of the ROM whose sha1 is `sha1`, if its text is
-    /// reached by index (`[game.index]`) and its table's file is there.
-    pub fn messages_for_rom(sha1: &str) -> Result<Option<Messages>, String> {
-        let Some(cm) = Table::loaded(sha1, "index")? else {
-            return Ok(None);
-        };
-        let t = Table::all().iter().find(|t| t.rom_sha1 == sha1);
-        Ok(t.and_then(|t| t.index.clone())
-            .map(|index| Messages { cm, index }))
-    }
-
-    /// The table of the ROM whose sha1 is `sha1`, if its text is reached
-    /// as `reached` says and its file is there.
-    fn loaded(sha1: &str, reached: &str) -> Result<Option<Charmap>, String> {
         let found = Table::all().iter().find(|t| t.rom_sha1 == sha1);
-        let Some(t) = found.filter(|t| t.reached == reached) else {
+        let Some(t) = found.filter(|t| t.reached == "pointer") else {
             return Ok(None);
         };
         let data = match std::env::var_os("GBAA_DATA") {
@@ -881,98 +611,8 @@ impl Table {
             "tbl" => parse_tbl(text, self.enc.unit)?,
             _ => parse_charmap(text, self.enc.unit)?,
         };
-        // The first entry for some bytes wins ([`Charmap::with`]).
-        let over = self
-            .chars
-            .iter()
-            .map(|(b, c)| (b.clone(), Entry::Char(c.clone())));
-        let entries = over.chain(table).collect();
-        Ok(Charmap::with(entries, self.enc.clone()))
+        Ok(Charmap::with(table, self.enc.clone()))
     }
-}
-
-/// A game's `codes`: `[{ code = "03", name = "Sound", args = 2 }, …]`,
-/// with `when = { "10" = 2 }` where the first argument decides how many
-/// there are and `values = ["White", …]` naming the first's values.
-fn parse_codes(v: &toml::Value) -> Result<BTreeMap<u8, Code>, String> {
-    let hex = |h: &str| u8::from_str_radix(h, 16).map_err(|e| format!("codes: {h:?}: {e}"));
-    let mut out = BTreeMap::new();
-    for c in v.as_array().ok_or("codes want an array")? {
-        let s = |k: &str| c.get(k).and_then(|v| v.as_str());
-        let code = hex(s("code").ok_or("codes: one has no code")?)?;
-        let name = s("name").ok_or("codes: one has no name")?.to_string();
-        let count = |v: &toml::Value| match v.as_integer() {
-            Some(n @ 0..=8) => Ok(n as usize),
-            _ => Err(format!("codes: {name}: a count wants 0 to 8")),
-        };
-        let args = count(c.get("args").ok_or(format!("codes: {name}: no args"))?)?;
-        let mut when = Vec::new();
-        for (k, v) in c
-            .get("when")
-            .and_then(|w| w.as_table())
-            .into_iter()
-            .flatten()
-        {
-            when.push((hex(k)?, count(v)?));
-        }
-        let values = c
-            .get("values")
-            .and_then(|v| v.as_array())
-            .into_iter()
-            .flatten()
-            .map(|v| {
-                v.as_str()
-                    .map(str::to_string)
-                    .ok_or(format!("codes: {name}: values"))
-            })
-            .collect::<Result<_, _>>()?;
-        let short = c.get("short").and_then(|v| v.as_bool()).unwrap_or(false);
-        let mut named = Vec::new();
-        for (k, v) in c
-            .get("named")
-            .and_then(|w| w.as_table())
-            .into_iter()
-            .flatten()
-        {
-            let w = v
-                .as_str()
-                .ok_or(format!("codes: {name}: named wants text"))?;
-            named.push((hex(k)?, w.to_string()));
-        }
-        let new = Code {
-            name,
-            args,
-            when,
-            values,
-            short,
-            named,
-        };
-        if out.insert(code, new).is_some() {
-            return Err(format!("codes: {code:02X} twice"));
-        }
-    }
-    Ok(out)
-}
-
-/// A game's `[game.index]`: `table = "0x08109214"`, `calls = [..]`.
-fn parse_index(v: &toml::Value) -> Result<Index, String> {
-    let table = v
-        .get("table")
-        .and_then(|t| t.as_str())
-        .and_then(|t| t.strip_prefix("0x"))
-        .and_then(|t| u32::from_str_radix(&t.replace('_', ""), 16).ok())
-        .ok_or("index: table wants an address, \"0x08109214\"")?;
-    let calls: Vec<String> = v
-        .get("calls")
-        .and_then(|c| c.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|c| c.as_str().map(str::to_string))
-        .collect();
-    if calls.is_empty() {
-        return Err("index: no calls".into());
-    }
-    Ok(Index { table, calls })
 }
 
 /// Hex `units` of `unit` bytes each (`"FF00"`, `"FC 06 01"`), as
@@ -1092,75 +732,6 @@ pub fn parse_tbl(text: &str, unit: usize) -> Result<Vec<(Vec<u8>, Entry)>, Strin
         out.push((bytes, entry));
     }
     Ok(out)
-}
-
-/// The byte previews' settings, from `crates/codegen/data-preview.toml`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Preview {
-    /// The most bytes one preview shows.
-    pub max_bytes: usize,
-}
-
-impl Preview {
-    /// The settings in the committed file.
-    pub fn get() -> Preview {
-        static P: std::sync::OnceLock<Preview> = std::sync::OnceLock::new();
-        *P.get_or_init(|| {
-            Preview::parse(include_str!("../data-preview.toml"))
-                .expect("crates/codegen/data-preview.toml parses")
-        })
-    }
-
-    /// The settings in `text`, a `data-preview.toml`.
-    pub fn parse(text: &str) -> Result<Preview, String> {
-        let t: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
-        let n = t
-            .get("max_bytes")
-            .and_then(|v| v.as_integer())
-            .filter(|&n| n > 0)
-            .ok_or("data-preview.toml: max_bytes wants a positive integer")?;
-        Ok(Preview {
-            max_bytes: n as usize,
-        })
-    }
-
-    /// The comment for a pool word at `x` into ROM data whose encoding
-    /// nobody knows: `bytes` from `x` on (to the cartridge's end), `next`
-    /// the next address after `x` that other code points at or the map
-    /// names, and `name` as for [`Charmap::note`]. The bytes up to `next`,
-    /// at most [`Preview::max_bytes`]:
-    /// `sData+4: [u8; 3] = [0x01, 0x02, 0x03]; encoding unknown`, and
-    /// `, cut at 32` where the cap, not a label, ended it.
-    pub fn note(
-        &self,
-        x: u32,
-        bytes: &[u8],
-        next: Option<u32>,
-        name: Option<(&str, u32)>,
-    ) -> Option<String> {
-        let to_label = next.map_or(usize::MAX, |n| n.saturating_sub(x) as usize);
-        let len = bytes.len().min(to_label);
-        let cut = len > self.max_bytes;
-        let len = len.min(self.max_bytes);
-        if len == 0 {
-            return None;
-        }
-        let at = match name {
-            Some((n, 0)) => n.to_string(),
-            Some((n, off)) => format!("{n}+{off}"),
-            None => format!("0x{x:08x}"),
-        };
-        let each: Vec<String> = bytes[..len].iter().map(|b| format!("0x{b:02x}")).collect();
-        let tail = if cut {
-            format!(", cut at {}", self.max_bytes)
-        } else {
-            String::new()
-        };
-        Some(format!(
-            "{at}: [u8; {len}] = [{}]; encoding unknown{tail}",
-            each.join(", ")
-        ))
-    }
 }
 
 /// `[text]`'s `chars`, as the source map writes them: each entry's bytes
@@ -1306,32 +877,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn previews_stop_at_the_next_label_or_the_cap() {
-        let p = Preview::parse("max_bytes = 4\n").unwrap();
-        let b = [1, 2, 3, 4, 5, 6];
-        // The next label, two bytes on, ends it.
-        assert_eq!(
-            p.note(0x0800_0010, &b, Some(0x0800_0012), Some(("sData", 0))),
-            Some("sData: [u8; 2] = [0x01, 0x02]; encoding unknown".into())
-        );
-        // No label within the cap: the cap ends it, and says so.
-        assert_eq!(
-            p.note(0x0800_0010, &b, Some(0x0800_0020), None),
-            Some(
-                "0x08000010: [u8; 4] = [0x01, 0x02, 0x03, 0x04]; encoding unknown, cut at 4".into()
-            )
-        );
-        // The cartridge's end; a label at the word itself shows nothing.
-        assert_eq!(
-            p.note(0x0800_0010, &b[..3], None, Some(("sData", 4))),
-            Some("sData+4: [u8; 3] = [0x01, 0x02, 0x03]; encoding unknown".into())
-        );
-        assert_eq!(p.note(0x0800_0010, &b, Some(0x0800_0010), None), None);
-        assert!(Preview::parse("max_bytes = 0\n").is_err());
-        assert_eq!(Preview::get().max_bytes, 32);
-    }
-
     /// A 2-byte table as Metroid: Zero Mission's charmap.txt writes one.
     fn wide() -> Charmap {
         let src = "' ' = 0040\n'A' = 0081\n'B' = 0082\n'N' = 008E\n'O' = 008F\n\
@@ -1342,7 +887,6 @@ mod tests {
             end: vec![0x00, 0xff],
             pokemon: false,
             extra: "？".into(),
-            codes: BTreeMap::new(),
         };
         Charmap::with(parse_charmap(src, 2).unwrap(), enc)
     }
@@ -1404,80 +948,6 @@ mod tests {
         // Not aligned; a table with no text.
         assert_eq!(m.table_note(0x0800_0002, &rom, "x", &sizes, &label), None);
         assert_eq!(m.table_note(0x0800_0008, &rom, "x", &sizes, &label), None);
-    }
-
-    #[test]
-    fn looks_messages_up_by_number_with_their_codes() {
-        let all = Table::all();
-        let tmc = all.iter().find(|t| t.name.contains("Minish")).unwrap();
-        let entries = (0x20u8..0x7f)
-            .map(|b| (vec![b], Entry::Char((b as char).to_string())))
-            .chain([(vec![0x0a], Entry::Char("\\n".into()))])
-            .collect();
-        let cm = Charmap::with(entries, tmc.enc.clone());
-        // Two banks; bank 1's message 1 has a sound code (whose argument
-        // holds a 00), a color and a choice whose FF takes no second byte.
-        let base = 0x0800_0000u32;
-        let mut rom = vec![0u8; 0x100];
-        let put = |rom: &mut Vec<u8>, at: usize, w: u32| {
-            rom[at..at + 4].copy_from_slice(&w.to_le_bytes())
-        };
-        put(&mut rom, 0x00, 8); // bank 0 at +8
-        put(&mut rom, 0x04, 0x10); // bank 1 at +0x10
-        put(&mut rom, 0x08, 4); // bank 0: one message, at its own start
-        put(&mut rom, 0x10, 8); // bank 1: two messages
-        put(&mut rom, 0x14, 0x20);
-        let text = b"\x03\x00\xd6Hi \x02\x01Bo\x02\x00!\x05\xffYes\n\x00";
-        rom[0x30..0x30 + text.len()].copy_from_slice(text);
-        let index = Index {
-            table: base,
-            calls: vec!["MessageFromTarget".into()],
-        };
-        let ms = Messages { cm, index };
-        assert_eq!(
-            ms.note(&rom, 0x0101),
-            Some(
-                "message 0x0101: \"{Sound:00:D6}Hi {Color:Red}Bo{Color:White}!{Choice:FF}Yes\\n\""
-                    .into()
-            )
-        );
-        // Past a bank's count, past the banks, an address.
-        assert_eq!(ms.get(&rom, 0x0102), None);
-        assert_eq!(ms.get(&rom, 0x0201), None);
-        assert_eq!(ms.get(&rom, 0x0800_0030), None);
-        assert!(Table::parse("[[game]]\nname = \"x\"\nrom_sha1 = \"0\"\ntable = \"t\"\nformat = \"tbl\"\nunit = 1\nend = \"00\"\nreached = \"index\"\nsource = \"s\"\n").is_err());
-    }
-
-    #[test]
-    fn spells_messages_as_the_decomp_and_checks_them_against_its_json() {
-        let all = Table::all();
-        let tmc = all.iter().find(|t| t.name.contains("Minish")).unwrap();
-        // tmc's charmap names 22 QT; `chars` makes it the decomp's quote.
-        let cm = tmc
-            .load("QT = 22\n'H' = 48\n'i' = 69\n'\\n' = 0A\n")
-            .unwrap();
-        let mut rom = vec![0u8; 0x40];
-        rom[0..4].copy_from_slice(&8u32.to_le_bytes()); // bank 0 at +8
-        rom[8..12].copy_from_slice(&8u32.to_le_bytes()); // two messages
-        rom[12..16].copy_from_slice(&0x10u32.to_le_bytes());
-        let text = b"H\x22i\x06\x00\x06\x0b\n\x00";
-        rom[0x18..0x18 + text.len()].copy_from_slice(text);
-        let index = Index {
-            table: 0x0800_0000,
-            calls: vec![],
-        };
-        let ms = Messages { cm, index };
-        assert_eq!(ms.get(&rom, 1).as_deref(), Some("H\\\"i{Player}{Var:B}\\n"));
-        let json = r#"[ [ "", "H\"i{Player}{Var:B}\n" ] ]"#;
-        let want = parse_json_banks(json).unwrap();
-        assert_eq!(
-            want,
-            vec![vec!["".to_string(), "H\"i{Player}{Var:B}\n".into()]]
-        );
-        assert_eq!(ms.check(&rom, &want), (2, vec![]));
-        let bad = parse_json_banks(r#"[["", "Hi"]]"#).unwrap();
-        assert_eq!(ms.check(&rom, &bad).1.len(), 1);
-        assert!(parse_json_banks("[[\"x]]").is_err());
     }
 
     #[test]

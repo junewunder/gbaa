@@ -233,10 +233,7 @@ impl FnPrinter<'_, '_> {
         }
         let insts = &self.f.blocks[&latch].block.insts;
         let dead_at = |t: u32, bit: live::Live| self.live_in.get(&t).is_some_and(|v| v & bit == 0);
-        let konst = |x: ValueId| match insts[x.index()].op {
-            Op::Const(c) | Op::Pool(c) => Some(c),
-            _ => None,
-        };
+        let konst = |x: ValueId| super::fields::literal(insts, x);
         let mut out = Vec::new();
         for r in (0..13).filter(|&r| r != f.reg) {
             let bit = live::reg(r);
