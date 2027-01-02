@@ -1337,13 +1337,12 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
     // What a call left in the next places and the callee does read is passed,
     // whatever C would have there.
     let real = |v: V| -> usize {
-        let Op::Call(To::Fn(k), args) = &f.ops[v] else {
+        let Op::Call(To::Fn(_), args) = &f.ops[v] else {
             return 0;
         };
-        let with = crate::unset::given(f, args);
         let real = |(i, &a): (usize, &V)| {
             let left = matches!(f.ops[a], Op::Undef(Why::Left(Some(_), _) | Why::Mute(_)));
-            left && crate::unset::uses(w, *k, i, &with) == crate::unset::Reads::Yes
+            left && crate::unset::uses(w, f, v, i) == crate::unset::Reads::Yes
         };
         let all = args.iter().enumerate();
         all.map(real).rposition(|r| r).map_or(0, |n| n + 1)
@@ -1352,6 +1351,16 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
         true => (0..f.ops.len()).map(real).collect(),
         false => vec![0; f.ops.len()],
     };
+    // What came and the callee makes nothing of is nobody's to pass.
+    let idle = |v: V| -> Vec<usize> {
+        let (Op::Call(To::Fn(_), args), true) = (&f.ops[v], w.through) else {
+            return vec![];
+        };
+        let all = args.iter().enumerate().filter(|a| came[*a.1].is_some());
+        let all = all.filter(|a| crate::unset::uses(w, f, v, a.0) <= crate::unset::Reads::Told);
+        all.map(|a| a.0).collect()
+    };
+    let idle: Vec<Vec<usize>> = (0..f.ops.len()).map(idle).collect();
     for v in 0..f.ops.len() {
         // r3 as it came, which the call may leave there.
         if let Op::Call(To::Swi(_), _) = f.ops[v]
@@ -1366,6 +1375,7 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
             let last = args.iter().rposition(|&a| !gone[a]);
             last.map_or(0, |n| n + 1)
         };
+        let idle = &idle[v];
         let asked = |(i, v): (usize, V)| {
             let To::Fn(k) = *to else { return false };
             if left[v] {
@@ -1377,6 +1387,7 @@ fn trailing(w: &Game, f: &mut Fun, made: bool) {
             // Nor does that know of one that the callee only gives back.
             let back = || !reads(k, i) && !w.sigs[&k].given;
             crate::unset::looks(w, k, i)
+                && !idle.contains(&i)
                 && match came[v] {
                     _ if at.is_some_and(|at| at != At::arg(i)) => true,
                     Some(at) => ours.is_some_and(|s| s.takes(at).is_some() || back()),
@@ -1447,7 +1458,11 @@ pub fn lacks(w: &Game, f: &Fun) -> Vec<(Why, String)> {
             Op::Call(To::Fn(k), args) => {
                 let args = args.iter().enumerate();
                 for (i, &u) in args.filter(|a| crate::unset::looks(w, *k, a.0)) {
-                    out.extend(none(u).map(|w| (w, handed(i, k & !1))));
+                    let Some(why) = none(u) else { continue };
+                    if w.through && crate::unset::uses(w, f, v, i) <= crate::unset::Reads::Told {
+                        continue;
+                    }
+                    out.push((why, handed(i, k & !1)));
                 }
             }
             Op::Phi(a) => {

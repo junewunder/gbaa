@@ -3764,7 +3764,7 @@ fn a_pointer_to_one_function_is_its_name() {
     let text = f.text(&|_| None);
     assert_eq!(
         (&at[..], &s.gives[..]),
-        (&[Reg(0), Reg(4)][..], &[Reg(1)][..]),
+        (&[Reg(0), Reg(4)][..], &[Reg(0), Reg(1)][..]),
         "{text}"
     );
     agrees(&g, &f);
@@ -4091,22 +4091,20 @@ fn a_status_kept_is_put_back() {
     assert_eq!(puts.map_or(0, |a| a.len()), 1, "{p}");
 }
 
-/// What a call left in r1 is nobody's to pass, but a callee that takes it
-/// reads it: the verdict says so.
+/// What a call through a pointer left in r1 is nobody's to pass, but a callee
+/// that takes it reads it: the verdict says so.
 #[test]
 fn an_argument_nobody_sets_is_said() {
-    // f: push {lr}; ldr r3, =g; bl via; bl h; pop {r0}; bx r0; via: bx r3
-    let mut f = code(&[0xb500, 0x4b03]);
-    f.extend([Bl(2), Bl(4)]);
-    f.extend(code(&[0xbc01, 0x4700]));
-    f.push(Word(3));
-    // g: r0 = 5; r1 = 6; bx lr
-    let to = code(&[0x2005, 0x2106, 0x4770]);
+    // f: push {lr}; ldr r3, =0x03000000; ldr r3, [r3]; bl via; bl h;
+    // pop {r0}; bx r0; via: bx r3
+    let mut f = code(&[0xb500, 0x4b04, 0x681b]);
+    f.extend([Bl(2), Bl(3)]);
+    f.extend(code(&[0xbc01, 0x4700, 0x46c0, 0x0000, 0x0300]));
     // h(a, b): r2 = 2; r2 <<= 24; [r2] = r0; [r2, 4] = r1; bx lr
     let h = code(&[0x2202, 0x0612, 0x6010, 0x6051, 0x4770]);
-    let (g, k) = cartridge(&[main(), f, code(&[0x4718]), to, h]);
+    let (g, k) = cartridge(&[main(), f, code(&[0x4718]), h]);
     let l = line(&g, k[1]);
-    let at = (k[1] & !1) + 10;
+    let at = (k[1] & !1) + 12;
     let says = format!("argument 1 of the call at 0x{at:08x} is set wherever it is used");
     assert!(l.contains(&says), "{l}\n{}", printed(&g, k[1]));
 }
@@ -4232,12 +4230,149 @@ fn a_held_function_gives_what_it_leaves() {
 /// What becomes of what nothing set is told, place by place.
 #[test]
 fn a_stored_leftover_is_named() {
+    // f: push {lr}; ldr r3, =0x03000000; ldr r3, [r3]; bl via; r2 = 2;
+    // r2 <<= 24; [r2] = r1; pop {r0}; bx r0; via: bx r3
+    let mut f = code(&[0xb500, 0x4b04, 0x681b]);
+    f.push(Bl(2));
+    f.extend(code(&[
+        0x2202, 0x0612, 0x6011, 0xbc01, 0x4700, 0x0000, 0x0300,
+    ]));
+    let (w, k) = cartridge(&[main(), f, code(&[0x4718])]);
+    let l = line(&w, k[1]);
+    assert!(l.contains("stores r1 as a call left it"), "{l}");
+}
+
+/// The same of code written by hand that keeps where it returns to in r12.
+#[test]
+fn a_held_function_that_returns_by_r12_gives_what_it_was_given() {
+    // f: push {lr}; r0 = 5; ldr r3, =g; bl via; pop {r0}; bx r0; via: bx r3
+    let mut f = code(&[0xb500, 0x2005, 0x4b02]);
+    f.push(Bl(2));
+    f.extend(code(&[0xbc01, 0x4700, 0x46c0]));
+    f.push(Word(3));
+    // g(a, b): r12 = lr; bl h; [b] = r3; bx r12; h: r3 = [r1]; bx lr
+    let mut g = code(&[0x46f4]);
+    g.push(Bl(4));
+    g.extend(code(&[0x600b, 0x4760]));
+    let h = code(&[0x680b, 0x4770]);
+    let (w, k) = cartridge(&[main(), f, code(&[0x4718]), g, h]);
+    assert_eq!(w.sigs[&k[3]].gives, [At::Reg(0)]);
+    fine(&w, k[3]);
+}
+
+/// What goes round a loop through a callee that only hands it on through a
+/// pointer starts as it came: the verdict says that, and nothing differs.
+#[test]
+fn what_a_callee_may_not_read_goes_round_a_loop() {
+    // f(a): push {r4, r5, lr}; r5 = r0; r4 = [r5]; cmp r4, #0; ble end;
+    // on: r0 = r5; r1 = r5; bl g; r4 -= 1; cmp r4, #0; bgt on;
+    // end: pop {r4, r5}; pop {r0}; bx r0
+    let mut f = code(&[0xb530, 0x1c05, 0x682c, 0x2c00, 0xdd06, 0x1c28, 0x1c29]);
+    f.push(Bl(2));
+    f.extend(code(&[0x3c01, 0x2c00, 0xdcf8, 0xbc30, 0xbc01, 0x4700]));
+    // g(a, b, c): push {lr}; r3 = [r0]; cmp r3, #0; beq end; bl (bx r3);
+    // end: pop {r0}; bx r0
+    let mut g = code(&[0xb500, 0x6803, 0x2b00, 0xd001]);
+    g.push(Bl(3));
+    g.extend(code(&[0xbc01, 0x4700]));
+    let (w, k) = cartridge(&[main(), f, g, code(&[0x4718])]);
+    let l = line(&w, k[1]);
+    assert!(l.starts_with("agrees"), "{l} {}", printed(&w, k[1]));
+}
+
+/// What one caller alone reads of what a function leaves as it came is no
+/// matter to the others: they pass nothing for it, and take nothing.
+#[test]
+fn what_is_only_given_back_is_passed_where_it_is_read() {
+    // g(a): r0 += 1; cmp r0, #9; bne end; r2 = 7; end: bx lr
+    let g = code(&[0x3001, 0x2809, 0xd100, 0x2207, 0x4770]);
+    // f(a): push {lr}; bl g; r1 = 2; r1 <<= 24; [r1] = r2; pop {r0}; bx r0
+    let mut f = code(&[0xb500]);
+    f.push(Bl(3));
+    f.extend(code(&[0x2102, 0x0609, 0x600a, 0xbc01, 0x4700]));
+    // h(a): push {lr}; bl g; r1 = 2; r1 <<= 24; [r1] = r0; pop {r0}; bx r0
+    let mut h = code(&[0xb500]);
+    h.push(Bl(3));
+    h.extend(code(&[0x2102, 0x0609, 0x6008, 0xbc01, 0x4700]));
+    let main = vec![H(0xb500), H(0x2002), Bl(1), H(0x2002), Bl(2), H(0xe7fe)];
+    let (w, k) = cartridge(&[main, f, h, g]);
+    let takes = |n: usize| w.sigs[&k[n]].takes(At::Reg(2)).is_some();
+    assert_eq!([1, 2, 3].map(takes), [true, false, true]);
+    assert_eq!(w.sigs[&k[3]].gives, [At::Reg(0), At::Reg(2)]);
+    for &k in &k[2..] {
+        fine(&w, k);
+    }
+    assert!(line(&w, k[1]).starts_with("agrees"), "{}", line(&w, k[1]));
+}
+
+/// What came in a register that C passes nothing in, and is stored on some way,
+/// is taken from who calls.
+#[test]
+fn a_stored_register_is_passed() {
     // f(a): cmp r0, #0; beq x; r2 = 1; x: r1 = 2; r1 <<= 24; [r1] = r2; bx lr
     let f = code(&[0x2800, 0xd000, 0x2201, 0x2102, 0x0609, 0x600a, 0x4770]);
     let (w, k) = cartridge(&[main(), f]);
-    let l = line(&w, k[1]);
-    assert!(
-        l.contains("stores ") || w.sigs[&k[1]].params.len() > 1,
-        "{l}"
-    );
+    assert!(w.sigs[&k[1]].takes(At::Reg(2)).is_some());
+    fine(&w, k[1]);
+}
+
+/// Who says that a function gives nothing is held to it: a caller that goes by
+/// what it leaves doesn't do as the code does.
+#[test]
+fn what_nobody_may_give_makes_it_differ() {
+    // f(a): push {lr}; cmp r0, #0; bne c; r0 = 1; b s; c: bl g;
+    // s: r1 = 2; r1 <<= 24; [r1] = r0; pop {r0}; bx r0
+    let mut f = code(&[0xb500, 0x2800, 0xd101, 0x2001, 0xe001]);
+    f.push(Bl(2));
+    f.extend(code(&[0x2102, 0x0609, 0x6008, 0xbc01, 0x4700]));
+    // g: r0 = 5; bx lr
+    let g = code(&[0x2005, 0x4770]);
+    let of = |facts: bool| {
+        let (w, k) = told(&[main(), f.clone(), g.clone()], |k| match facts {
+            true => format!(
+                "[function.0x{:08x}]\nreturns = {{ is = \"void\", by = \"person\" }}\n",
+                k[2] & !1
+            ),
+            false => String::new(),
+        });
+        line(&w, k[1])
+    };
+    assert!(of(false).starts_with("agrees: "), "{}", of(false));
+    assert!(of(true).starts_with("differs: stores "), "{}", of(true));
+}
+
+/// Who calls a function through a pointer may read what it was given, if it
+/// leaves that in r0: only who says it gives nothing is believed.
+#[test]
+fn a_held_function_that_does_nothing_gives_what_it_was_given() {
+    // f: push {lr}; r0 = 5; ldr r3, =g; bl via; pop {r0}; bx r0; via: bx r3
+    let mut f = code(&[0xb500, 0x2005, 0x4b02]);
+    f.push(Bl(2));
+    f.extend(code(&[0xbc01, 0x4700, 0x46c0]));
+    f.push(Word(3));
+    // g: bx lr
+    let fs = [main(), f, code(&[0x4718]), code(&[0x4770])];
+    let (w, k) = cartridge(&fs);
+    assert!(w.held.contains(&k[3]));
+    let s = &w.sigs[&k[3]];
+    assert_eq!((s.params.len(), &s.gives[..]), (1, &[At::Reg(0)][..]));
+    assert!(line(&w, k[3]).starts_with("agrees: "));
+    let void = |k: u32| {
+        let k = k & !1;
+        format!("[function.0x{k:08x}]\nreturns = {{ is = \"void\", by = \"person\" }}\n")
+    };
+    let (w, k) = told(&fs, |k| void(k[3]));
+    let l = line(&w, k[3]);
+    assert!(l.starts_with("agrees if ") && l.contains("void"), "{l}");
+    // Nor does it go unseen if our own rules lose it.
+    let (mut w, k) = cartridge(&fs);
+    w.sigs.get_mut(&k[3]).unwrap().gives.clear();
+    let mut f = values(&w, k[3]);
+    f.sig.gives.clear();
+    for b in &mut f.blocks {
+        if let Term::Ret(all) = &mut b.term {
+            all.clear();
+        }
+    }
+    caught(&w, &f, "leaves something in r0");
 }

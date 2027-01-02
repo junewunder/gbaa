@@ -37,7 +37,7 @@
 //!   r4-r11; one in four runs calls the real ones.
 
 use crate::arm::{DONE, Handed, OUT, PASSED, Status};
-use crate::inputs::{Gave, Input, Maker, Rng, Use, slot};
+use crate::inputs::{Gave, Input, Junk, Maker, Rng, Use, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
 use crate::value::{At, Cpu, Fun, Op, Term, To, V, W, Wait};
@@ -271,6 +271,12 @@ pub struct Trace {
     /// was given was off.
     pub off: Vec<u32>,
     pub own: bool,
+    /// What the ARM code left in r0 where it came back, unless nothing set it
+    /// or it is where to return to.
+    pub left: Option<u32>,
+    /// That it went another way, or made other calls or accesses, with other
+    /// words where nothing set any.
+    pub parted: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -590,6 +596,8 @@ impl<'a> Checker<'a> {
             went: BTreeMap::new(),
             off: vec![],
             own: false,
+            left: None,
+            parted: false,
         }
     }
 
@@ -1227,6 +1235,12 @@ pub struct Verdict {
     /// What it does with what nothing set, place by place: the ROM has what was
     /// left there.
     pub junk: Vec<String>,
+    /// In how many runs the code goes by what nothing set, and nothing of ours
+    /// says that it does.
+    pub unnamed: usize,
+    /// In how many it leaves something in r0, where it may be called through a
+    /// pointer and is said to give nothing.
+    pub leaves: usize,
     /// The stretches of code its branches make of the function, start and
     /// end, and those no run that was compared was in: of them it says
     /// nothing.
@@ -1266,12 +1280,12 @@ impl Checker<'_> {
             let bits = self.callee(x.to).map(|c| &c.bits);
             // Through a pointer, those it passes: ours are no more.
             let n = self.passes.get(&x.arm.at).copied();
-            let n = n.or((x.arm.at == 0).then_some(x.args.len()));
             let used = |k: &usize| match bits {
                 Some(b) => b.get(*k).is_some_and(|b| *b != 0),
                 None => x.to >> 24 != BIOS >> 24 && n.is_some_and(|n| *k < n),
             };
-            x.arm.junk_args.iter().any(used)
+            let idle = |k: &&usize| !self.v.idle.contains(&(x.arm.at, **k));
+            x.arm.junk_args.iter().filter(idle).any(used)
         };
         let regs = |all: &[Reg]| all.iter().any(|x| x.junk || out(&x.junk_mem));
         let all = &r.0.events;
@@ -1280,6 +1294,56 @@ impl Checker<'_> {
             || out(&r.0.loose.mem)
             || !r.0.loose.ret.is_empty() && !self.f.sig.gives.is_empty()
             || r.1.as_ref().is_some_and(|e| regs(&e.regs))
+    }
+
+    /// Whether the code goes by a register that nothing set on `i`, or hands
+    /// one on: that the stack is no matter of, which [`crate::lent`] looks at.
+    fn by_registers(&self, mem: &mut Mem, i: &Input) -> bool {
+        let mut run = |junk_is| {
+            let r = self.arm(
+                mem,
+                &Input {
+                    junk_is,
+                    ..i.clone()
+                },
+                None,
+            );
+            mem.reset();
+            r
+        };
+        let (Ok(mut a), b) = (run(i.junk_is), run(Junk::Registers)) else {
+            return false;
+        };
+        let Ok(b) = b else { return true };
+        // Whom a pointer may not be to, as far as the verdict says, was only
+        // called here. What the call doesn't pass it is no matter.
+        let other = |x: &Event| {
+            let has = self.v.tables.get(&x.arm.at);
+            self.v.fun.cut.contains_key(&x.arm.at) || has.is_some_and(|t| !t.contains(&x.to))
+        };
+        // What it does goes by that, and so does all that comes after.
+        let mut all = a.0.events.iter().zip(&b.0.events);
+        let to = all.position(|(x, y)| other(x) && x.args != y.args);
+        let bad = self.nothings(&mut a, &b, false).is_err();
+        if let Some(n) = to.filter(|n| *n < a.0.events.len()) {
+            a.0.events.truncate(n + 1);
+            a.1 = None;
+            a.0.loose = Default::default();
+        } else if bad || a.0.parted {
+            return true;
+        }
+        // One that goes on with another stack puts what it came with there.
+        let stacks = |o: &Op| matches!(o, Op::Call(To::Cpu(Cpu::SetSp), _));
+        let stacks = self.v.fun.ops.iter().any(stacks);
+        for x in &mut a.0.events {
+            if other(x) {
+                x.arm.junk_args.clear();
+            }
+            if stacks {
+                x.arm.junk_mem.clear();
+            }
+        }
+        self.leaks(&a)
     }
 
     /// How run `c` differs from the ARM code's, `r`. `again`: it is another
@@ -1296,6 +1360,8 @@ impl Checker<'_> {
             // at, where the code says which function that is.
             let bits = |k: usize| match callee {
                 _ if x.arm.junk_args.contains(&k) || x.arm.idle.contains(&k) => 0,
+                // Of one that nothing of ours sets it makes nothing.
+                _ if self.v.idle.contains(&(x.arm.at, k)) => 0,
                 Some(c) => c.bits.get(k).copied().unwrap_or(0),
                 None if again => 0,
                 None => !0,
@@ -1540,12 +1606,13 @@ const TRIES: usize = 6;
 /// the code is not left for a run to find. The verdict says what has to be so
 /// for it to do the same, and the runs take it as so.
 pub fn check(
-    (w, v): (&World, &View),
+    (w, view): (&World, &View),
     base: &mut Mem,
     runs: usize,
     seed: u64,
     side: Side,
 ) -> Verdict {
+    let v = view;
     let (not_set, cuts, blind) = (&v.not_set, &v.cut, v.blind);
     let Some(t) = &v.tree else {
         let all = &v.junk;
@@ -1554,6 +1621,7 @@ pub fn check(
         cut(cuts, &mut v);
         unset(not_set, &mut v);
         leftovers(all, &mut v);
+        by_itself(view, &mut v);
         return v;
     };
     let (m, all) = (&t.moved, &v.junk);
@@ -1582,7 +1650,34 @@ pub fn check(
     cut(cuts, &mut v);
     unset(not_set, &mut v);
     leftovers(all, &mut v);
+    by_itself(view, &mut v);
     v
+}
+
+/// Has the verdict say what the ROM's code shows by itself and nothing of ours
+/// says: that it goes by a register that nothing set, and that it leaves
+/// something in r0 for whoever calls it through a pointer.
+fn by_itself(view: &View, v: &mut Verdict) {
+    let k = view.fun.key;
+    if v.leaves > 0 {
+        let said = |t| view.trust.get(&t).filter(|_| v.wrong.is_none());
+        match (said(Trust::Nothing(k & !1)), said(Trust::Returns(k & !1))) {
+            (None, Some(t)) => cut(&[(t.sure, t.say.clone())], v),
+            _ if v.wrong.is_none() => {
+                v.wrong = Some(
+                    "gives nothing, and leaves something in r0 for who calls it through a pointer"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+    }
+    if v.unnamed > 0 && v.wrong.is_none() {
+        let n = v.unnamed;
+        v.wrong = Some(format!(
+            "goes by a register that nothing set in {n} runs, and nothing says so"
+        ));
+    }
 }
 
 /// Has the verdict say what becomes of what nothing set. Where that is what a
@@ -1841,6 +1936,14 @@ fn meet(
     match arm.1 {
         Some(_) => v.runs += 1,
         None => v.parts += 1,
+    }
+    // The code itself says so, whatever our values do.
+    let named = !c.v.not_set.is_empty() || !c.v.junk.is_empty();
+    if !named && (arm.0.parted || c.leaks(arm)) && c.by_registers(base, i) {
+        v.unnamed += 1;
+    }
+    if c.v.held && c.f.sig.gives.is_empty() && arm.0.left.is_some() {
+        v.leaves += 1;
     }
     match c.v.not_set.is_empty() {
         true => crate::lent::look(c, base, i, arm, v, side),

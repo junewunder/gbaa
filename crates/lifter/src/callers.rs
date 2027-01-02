@@ -19,7 +19,7 @@ pub fn held(rom: &[u8], blocks: &BTreeMap<u32, Func>) -> BTreeSet<u32> {
     let keys: HashSet<u32> = blocks.keys().copied().collect();
     (rom.par_windows(4))
         .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
-        .filter(|w| w >> 24 == 8 && keys.contains(w))
+        .filter(|w| keys.contains(w))
         .collect()
 }
 

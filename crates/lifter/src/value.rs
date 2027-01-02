@@ -281,7 +281,7 @@ impl Term {
     }
 }
 
-#[derive(Clone, Debug, Hash)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct Block {
     pub at: u32,
     pub phis: Vec<V>,
@@ -484,7 +484,7 @@ pub struct Seen {
     pub odd: BTreeSet<u32>,
 }
 
-#[derive(Clone, Debug, Hash)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct Fun {
     pub key: u32,
     pub sig: Sig,

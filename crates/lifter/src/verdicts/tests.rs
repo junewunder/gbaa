@@ -122,7 +122,7 @@ fn whatever_a_verdict_goes_by_makes_another_key() {
         (
             "whether a result is read",
             g(|g| _ = g.held.insert(GET)),
-            NONE,
+            ITSELF,
         ),
         (
             "that all callers bear it out",

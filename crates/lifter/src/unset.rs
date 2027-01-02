@@ -54,8 +54,7 @@ fn unpassed(w: &Game, f: &Fun) -> Vec<String> {
         };
         let (k, at) = (*k, *f.at.get(&v)?);
         let takes = w.sigs.get(&k)?.params.len();
-        let with = given(f, args);
-        let not = (args.len()..takes).filter(move |&i| uses(w, k, i, &with) > Reads::No);
+        let not = (args.len()..takes).filter(move |&i| uses(w, f, v, i) > Reads::Told);
         Some(not.map(move |i| format!("argument {i} of the call at 0x{at:08x}")))
     });
     short.flatten().collect()
@@ -84,126 +83,297 @@ pub fn ways(w: &Game, f: &Fun) -> BTreeSet<(usize, usize, V)> {
     read.collect()
 }
 
-/// Numbers that a function is given, by argument.
-pub type Given = BTreeMap<usize, u32>;
-
-/// What of `args` is a number.
-pub fn given(f: &Fun, args: &[V]) -> Given {
-    let all = args.iter().enumerate();
-    all.filter_map(|(i, &a)| Some((i, f.konst(a)?))).collect()
+/// The arguments of calls by name that nothing set, or may not have, though the
+/// callee looks at them, and that it makes nothing of: where the call is, and
+/// which. With the pointer calls that are said not to pass it on.
+pub fn idle(w: &Game, f: &Fun) -> BTreeMap<(u32, usize), BTreeSet<u32>> {
+    let (live, unset) = (f.live(), crate::frame::unset(f));
+    let mut out = BTreeMap::new();
+    for (v, op) in f.ops.iter().enumerate().filter(|c| live[c.0]) {
+        let (Op::Call(To::Fn(k), args), Some(&at)) = (op, f.at.get(&v)) else {
+            continue;
+        };
+        let takes = w.sigs.get(k).map_or(0, |s| s.params.len());
+        let none = (0..takes).filter(|&i| args.get(i).is_none_or(|&a| unset[a]));
+        for i in none.filter(|&i| looks(w, *k, i)) {
+            let (reads, told) = fate(w, f, v, i);
+            if reads <= Reads::Told {
+                out.insert((at, i), told);
+            }
+        }
+    }
+    out
 }
 
-/// Whether function `k` makes something of its argument `i`, or hands it on to
-/// one that does, where it is given `with`: by its values, as they are in the
-/// end, and only where it gets to with those numbers. `Maybe`: all it does is
-/// pass it on through a pointer, where nobody knows who takes it, or whether it
-/// reads it goes by what else it is given, and that isn't known.
-pub fn uses(w: &Game, k: u32, i: usize, with: &Given) -> Reads {
-    used(w, (k, i, with.clone()), &mut BTreeSet::new())
+/// Numbers that a function is given, by argument.
+type Given = BTreeMap<usize, u32>;
+
+/// Whether the function that call `v` of `f` calls by name makes something of
+/// its argument `i`, or hands it on to one that does: by its values, as they
+/// are in the end, and only where it gets to with the numbers it is given.
+/// What it gives back is read if `f` makes something of it. `Maybe`: all
+/// that is done is pass it on through a pointer, where nobody knows who takes
+/// it, or whether it is read goes by what else the callee is given, and that
+/// isn't known.
+pub fn uses(w: &Game, f: &Fun, v: V, i: usize) -> Reads {
+    fate(w, f, v, i).0
+}
+
+/// The same, and the pointer calls that are said not to pass it on.
+fn fate(w: &Game, f: &Fun, v: V, i: usize) -> (Reads, BTreeSet<u32>) {
+    let Op::Call(To::Fn(k), args) = &f.ops[v] else {
+        return (Reads::Maybe, BTreeSet::new());
+    };
+    let with = args.iter().enumerate();
+    let with = with.filter_map(|(i, &a)| Some((i, f.konst(a)?))).collect();
+    let (it, mut asked) = ((*k, i, with), Asking::default());
+    loop {
+        let mut fate = asked.fate(w, &it);
+        if fate.reads < Reads::Yes && !fate.back.is_empty() {
+            let more = asked.follow(w, f, None, &results(f, v, &fate));
+            // What `f` itself gives back is as good as read.
+            let back = more.back.into_values().max().unwrap_or_default();
+            fate.reads = fate.reads.max(more.reads).max(back);
+            fate.told.extend(more.told);
+        }
+        if !std::mem::take(&mut asked.again) {
+            return (fate.reads, fate.told);
+        }
+        asked.done.clear();
+    }
 }
 
 /// Whether something is read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reads {
+    #[default]
     No,
+    /// By no one, if a pointer call it gets to passes no more than is said.
+    Told,
     Maybe,
     Yes,
 }
 
-impl From<bool> for Reads {
-    fn from(is: bool) -> Reads {
-        if is { Reads::Yes } else { Reads::No }
-    }
+/// What a function does with an argument: whether it makes something of it,
+/// and in which of its results it may be.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Fate {
+    reads: Reads,
+    back: BTreeMap<usize, Reads>,
+    /// The pointer calls that are said not to pass it.
+    told: BTreeSet<u32>,
 }
 
-/// The same; `seen`: those that are being looked at.
-fn used(w: &Game, it: (u32, usize, Given), seen: &mut BTreeSet<(u32, usize, Given)>) -> Reads {
-    let (k, i) = (it.0, it.1);
-    if !looks(w, k, i) || !seen.insert(it.clone()) {
-        return Reads::No;
-    }
-    let Some(Ok(f)) = w.values.get(&k) else {
-        return Reads::Yes;
-    };
-    let mut known = BTreeMap::new();
-    let mut number = |v: V| number(f, v, &it.2, &mut known);
-    // Where it gets to, and where it does whatever else it is given.
-    let mut gets = |whatever: bool| {
-        let (mut been, mut work) = (BTreeSet::new(), vec![0]);
-        while let Some(b) = work.pop() {
-            if !been.insert(b) {
-                continue;
-            }
-            match &f.blocks[b].term {
-                Term::Br(c, x, y) => match number(*c) {
-                    Some(n) => work.push(if n != 0 { *x } else { *y }),
-                    None if whatever && chosen(f, *c) => {}
-                    None => work.extend([*x, *y]),
-                },
-                Term::Switch(v, all, rest) => match number(*v) {
-                    Some(n) => {
-                        let to = all.iter().find(|c| c.0 == n).map(|c| c.1);
-                        work.extend(to.or(*rest));
-                    }
-                    None if whatever && chosen(f, *v) => {}
-                    None => work.extend(f.blocks[b].term.succs()),
-                },
-                t => work.extend(t.succs()),
-            }
-        }
-        been
-    };
-    let (been, sure) = (gets(false), gets(true));
-    // What is worked out from it.
-    let mut its: Vec<bool> = (f.ops.iter())
-        .map(|o| matches!(o, Op::Param(n) if *n == i))
+/// The values of `f` that are the results of call `v` which have what met `fate`.
+fn results(f: &Fun, v: V, fate: &Fate) -> BTreeMap<V, Reads> {
+    let one = |&(n, _): &(&usize, &Reads)| *n == 0;
+    let mut all: BTreeMap<V, Reads> = (fate.back.iter().filter(one))
+        .map(|(_, &r)| (v, r))
         .collect();
-    loop {
-        let mut more = false;
-        for (v, op) in f.ops.iter().enumerate().filter(|o| !o.1.is_effect()) {
-            let of = match op {
-                Op::Phi(a) => a.iter().any(|x| been.contains(&x.0) && its[x.1]),
-                op => op.any_use(|u| its[u]),
-            };
-            more |= of && !std::mem::replace(&mut its[v], true);
-        }
-        if !more {
-            break;
-        }
-    }
-    let live = f.live();
-    let mut all = Reads::No;
-    for &b in &been {
-        let mut reads = Reads::No;
-        for &e in f.blocks[b].effs.iter().filter(|&&e| live[e]) {
-            reads = reads.max(match &f.ops[e] {
-                Op::Call(To::Fn(to), args) => {
-                    let all = args.iter().enumerate();
-                    let with: Given = all.filter_map(|(n, &a)| Some((n, number(a)?))).collect();
-                    let on = (0..args.len()).filter(|&n| its[args[n]]);
-                    let on = on.map(|n| used(w, (*to, n, with.clone()), seen));
-                    on.max().unwrap_or(Reads::No)
-                }
-                Op::Call(To::Ptr(p), _) if its[*p] => Reads::Yes,
-                // As many as someone says it passes.
-                Op::Call(To::Ptr(_), args) => {
-                    let n = f.at.get(&e).and_then(|&at| w.facts.passes(at));
-                    let mut passed = args.iter().take(n.unwrap_or(args.len()));
-                    match passed.any(|&a| its[a]) {
-                        true => Reads::Maybe,
-                        false => Reads::No,
-                    }
-                }
-                op => op.any_use(|u| its[u]).into(),
-            });
-        }
-        reads = reads.max(f.blocks[b].term.uses().into_iter().any(|u| its[u]).into());
-        all = all.max(match sure.contains(&b) {
-            true => reads,
-            false => reads.min(Reads::Maybe),
-        });
+    let parts = f.ops.iter().enumerate().filter_map(|(x, o)| match o {
+        Op::Nth(c, n) if *c == v => Some((x, *n)),
+        _ => None,
+    });
+    let parts: Vec<(V, usize)> = parts.collect();
+    if !parts.is_empty() {
+        let of = |(x, n): (V, usize)| Some((x, *fate.back.get(&n)?));
+        all = parts.into_iter().filter_map(of).collect();
     }
     all
+}
+
+/// Argument `.1` of function `.0`, where it is given these numbers.
+type Asked = (u32, usize, Given);
+
+/// What was asked of functions on the way to one answer.
+#[derive(Default)]
+struct Asking {
+    known: BTreeMap<Asked, Fate>,
+    /// Looked at, or being looked at, since it last began anew.
+    done: BTreeSet<Asked>,
+    /// Being looked at, and whether another asked for it meanwhile.
+    open: BTreeMap<Asked, bool>,
+    /// One that was asked for before all was known of it has more to say.
+    again: bool,
+}
+
+impl Asking {
+    fn fate(&mut self, w: &Game, it: &Asked) -> Fate {
+        let &(k, i, ref with) = it;
+        if !looks(w, k, i) {
+            return Fate::default();
+        }
+        if !self.done.insert(it.clone()) {
+            if let Some(met) = self.open.get_mut(it) {
+                *met = true;
+            }
+            return self.known.get(it).cloned().unwrap_or_default();
+        }
+        let Some(Ok(f)) = w.values.get(&k) else {
+            return self.says(
+                it,
+                Fate {
+                    reads: Reads::Yes,
+                    ..Fate::default()
+                },
+            );
+        };
+        self.open.insert(it.clone(), false);
+        let its = f.ops.iter().enumerate();
+        let its = its.filter(|(_, o)| matches!(o, Op::Param(n) if *n == i));
+        let its = its.map(|(v, _)| (v, Reads::Yes)).collect();
+        let fate = self.follow(w, f, Some(with), &its);
+        self.says(it, fate)
+    }
+
+    fn says(&mut self, it: &Asked, fate: Fate) -> Fate {
+        let met = self.open.remove(it) == Some(true);
+        let before = self.known.insert(it.clone(), fate.clone());
+        self.again |= met && before.unwrap_or_default() != fate;
+        fate
+    }
+
+    /// What `f` does with `its`, each of them what is asked after if only
+    /// maybe. `with`: the numbers it is given; `None` if it is the function
+    /// that asks, which does all that it may do.
+    fn follow(
+        &mut self,
+        w: &Game,
+        f: &Fun,
+        with: Option<&Given>,
+        its: &BTreeMap<V, Reads>,
+    ) -> Fate {
+        let none = Given::new();
+        let (given, mut known) = (with.unwrap_or(&none), BTreeMap::new());
+        let mut number = |v: V| number(f, v, given, &mut known);
+        // Where it gets to, and where it does whatever else it is given.
+        let mut gets = |whatever: bool| {
+            let (mut been, mut work) = (BTreeSet::new(), vec![0]);
+            let mut ways = BTreeSet::new();
+            while let Some(b) = work.pop() {
+                if !been.insert(b) {
+                    continue;
+                }
+                let to = match &f.blocks[b].term {
+                    Term::Br(c, x, y) => match number(*c) {
+                        Some(n) => vec![if n != 0 { *x } else { *y }],
+                        None if whatever && chosen(f, *c) => vec![],
+                        None => vec![*x, *y],
+                    },
+                    Term::Switch(v, all, rest) => match number(*v) {
+                        Some(n) => {
+                            let to = all.iter().find(|c| c.0 == n).map(|c| c.1);
+                            to.or(*rest).into_iter().collect()
+                        }
+                        None if whatever && chosen(f, *v) => vec![],
+                        None => f.blocks[b].term.succs(),
+                    },
+                    t => t.succs(),
+                };
+                ways.extend(to.iter().map(|&t| (b, t)));
+                work.extend(to);
+            }
+            (been, ways)
+        };
+        let ((been, ways), (sure, _)) = (gets(false), gets(with.is_some()));
+        // Of a join, what comes by the ways it gets there.
+        let mut home = vec![0; f.ops.len()];
+        for b in f.live_blocks() {
+            f.blocks[b].phis.iter().for_each(|&p| home[p] = b);
+        }
+        // What is worked out from it.
+        let mut has = vec![Reads::No; f.ops.len()];
+        its.iter().for_each(|(&v, &r)| has[v] = r);
+        let live = f.live();
+        let calls = been.iter().flat_map(|&b| &f.blocks[b].effs);
+        let calls: Vec<V> = calls.copied().filter(|&e| live[e]).collect();
+        let mut passed = BTreeMap::<V, Reads>::new();
+        let mut told = BTreeSet::new();
+        loop {
+            let mut more = false;
+            for (v, op) in f.ops.iter().enumerate().filter(|o| !o.1.is_effect()) {
+                let of = match op {
+                    // What of a call's results is its own is said below.
+                    Op::Nth(..) => continue,
+                    Op::Phi(a) => {
+                        let a = a.iter().filter(|x| ways.contains(&(x.0, home[v])));
+                        a.map(|x| has[x.1]).max()
+                    }
+                    op => op.uses().iter().map(|&u| has[u]).max(),
+                };
+                let of = of.unwrap_or_default();
+                more |= of > has[v];
+                has[v] = has[v].max(of);
+            }
+            for &e in &calls {
+                let Op::Call(To::Fn(to), args) = &f.ops[e] else {
+                    continue;
+                };
+                if args.iter().all(|&a| has[a] == Reads::No) {
+                    continue;
+                }
+                let all = args.iter().enumerate();
+                let with: Given = all.filter_map(|(n, &a)| Some((n, number(a)?))).collect();
+                for (n, &a) in args.iter().enumerate() {
+                    let is = has[a];
+                    if is == Reads::No {
+                        continue;
+                    }
+                    let fate = self.fate(w, &(*to, n, with.clone()));
+                    let reads = passed.entry(e).or_default();
+                    *reads = (*reads).max(fate.reads.min(is));
+                    told.extend(&fate.told);
+                    for (v, r) in results(f, e, &fate) {
+                        more |= r.min(is) > has[v];
+                        has[v] = has[v].max(r.min(is));
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        let mut fate = Fate {
+            told,
+            ..Fate::default()
+        };
+        for &b in &been {
+            let most = match sure.contains(&b) {
+                true => Reads::Yes,
+                false => Reads::Maybe,
+            };
+            let mut reads = |r: Reads| fate.reads = fate.reads.max(r.min(most));
+            for &e in f.blocks[b].effs.iter().filter(|&&e| live[e]) {
+                let any = |all: &[V]| all.iter().map(|&a| has[a]).max().unwrap_or_default();
+                reads(match &f.ops[e] {
+                    Op::Call(To::Fn(_), _) => passed.get(&e).copied().unwrap_or_default(),
+                    Op::Call(To::Ptr(p), _) if has[*p] > Reads::No => has[*p],
+                    // As many as someone says it passes.
+                    Op::Call(To::Ptr(_), args) => {
+                        let at = f.at.get(&e).copied().unwrap_or_default();
+                        let n = w.facts.passes(at).unwrap_or(args.len());
+                        let (args, not) = args.split_at(n.min(args.len()));
+                        let not = any(not).min(Reads::Told);
+                        if not > Reads::No {
+                            fate.told.insert(at);
+                        }
+                        any(args).min(Reads::Maybe).max(not)
+                    }
+                    op => any(&op.uses()),
+                });
+            }
+            match &f.blocks[b].term {
+                Term::Ret(all) => {
+                    for (n, &v) in all.iter().enumerate().filter(|x| has[*x.1] > Reads::No) {
+                        let back = fate.back.entry(n).or_default();
+                        *back = (*back).max(has[v].min(most));
+                    }
+                }
+                t => t.uses().into_iter().for_each(|v| reads(has[v])),
+            }
+        }
+        fate
+    }
 }
 
 /// Whether `v` is only worked out from what the function is given.
@@ -275,7 +445,8 @@ pub enum How {
     /// To this function as this argument, which makes something of it.
     Pass(u32, usize),
     ByPointer(usize),
-    Back,
+    /// As this result.
+    Back(usize),
     /// It is put in the function's own stack.
     Own,
 }
@@ -325,7 +496,7 @@ impl std::fmt::Display for Use {
                 )?
             }
             How::ByPointer(i) => write!(f, "passes through a pointer, as argument {i},")?,
-            How::Back => write!(f, "gives back")?,
+            How::Back(_) => write!(f, "gives back")?,
             How::Own => write!(f, "keeps on its stack")?,
         }
         write!(f, " {} at 0x{:08x}", self.why, self.at)
@@ -467,15 +638,15 @@ impl<'a> Walk<'a> {
     /// What block `b` does with one of `all`.
     fn uses(&self, b: usize, all: &BTreeSet<V>) -> Vec<Use> {
         let (f, mut out) = (self.f, vec![]);
-        let mut of = |how, at, v: V, with: &Given| {
+        let mut of = |how, at, v: V, call: V| {
             let bits = self.bits(v, all, &mut BTreeMap::new());
             let read = |how| match how {
-                How::Pass(k, i) => uses(self.w, k, i, with),
+                How::Pass(_, i) => uses(self.w, f, call, i),
                 How::ByPointer(_) => Reads::Maybe,
                 _ => Reads::Yes,
             };
             let reads = if bits == 0 { Reads::No } else { read(how) };
-            if reads > Reads::No {
+            if reads > Reads::Told {
                 out.push(Use {
                     how,
                     at,
@@ -485,40 +656,39 @@ impl<'a> Walk<'a> {
                 });
             }
         };
-        let (block, none) = (&f.blocks[b], Given::new());
+        let block = &f.blocks[b];
         for &e in block.effs.iter().filter(|&&e| self.live[e]) {
             let at = f.at.get(&e).copied().unwrap_or(block.at);
             match &f.ops[e] {
-                Op::Load(_, a) => of(How::Address, at, *a, &none),
+                Op::Load(_, a) => of(How::Address, at, *a, e),
                 Op::Store(_, a, v) => {
-                    of(How::Address, at, *a, &none);
+                    of(How::Address, at, *a, e);
                     let how = match f.konst(*a).map(|a| a >> 24) {
                         Some(4) => How::Device,
                         _ if self.own(*a) => How::Own,
                         _ => How::Store,
                     };
-                    of(how, at, *v, &none);
+                    of(how, at, *v, e);
                 }
                 Op::Call(to, args) => {
                     if let To::Ptr(p) = to {
-                        of(How::Address, at, *p, &none);
+                        of(How::Address, at, *p, e);
                     }
-                    let with = given(f, args);
                     for (i, &a) in args.iter().enumerate() {
                         match to {
-                            To::Fn(k) => of(How::Pass(*k, i), at, a, &with),
-                            To::Ptr(_) => of(How::ByPointer(i), at, a, &none),
-                            _ => of(How::Device, at, a, &none),
+                            To::Fn(k) => of(How::Pass(*k, i), at, a, e),
+                            To::Ptr(_) => of(How::ByPointer(i), at, a, e),
+                            _ => of(How::Device, at, a, e),
                         }
                     }
                 }
                 _ => {}
             }
         }
-        for v in block.term.uses() {
+        for (n, v) in block.term.uses().into_iter().enumerate() {
             match &block.term {
-                Term::Ret(_) => of(How::Back, block.at, v, &none),
-                _ => of(How::Branch, block.at, v, &none),
+                Term::Ret(_) => of(How::Back(n), block.at, v, v),
+                _ => of(How::Branch, block.at, v, v),
             }
         }
         out
