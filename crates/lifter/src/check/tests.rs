@@ -290,6 +290,18 @@ fn a_function_that_only_goes_far_from_its_frame_has_no_run() {
     assert!(line(&g, k[1]).contains(OUTSIDE), "{}", line(&g, k[1]));
 }
 
+/// The type made up for a local has as many bytes as the local.
+#[test]
+fn a_local_is_no_bigger_than_it_is() {
+    let (g, k) = pairs(false);
+    let mut f = values(&g, k);
+    for size in [6, 7, 24] {
+        f.objs[0].size = size;
+        let p = crate::tree::program(&g, &f).unwrap();
+        assert_eq!(g.size(&p.objs[0].2), size);
+    }
+}
+
 /// The same from one row of a local's table into the next.
 #[test]
 fn a_loop_past_a_row_is_caught() {
