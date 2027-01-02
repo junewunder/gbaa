@@ -249,26 +249,39 @@ impl Crate {
 }
 
 /// Writes a crate's files in the folder `to`, in place of what was there of
-/// it.
+/// it. What is the same stays as it is, and is not compiled again.
 pub fn write(files: &BTreeMap<String, String>, to: &Path) -> Result<(), String> {
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let code: BTreeSet<&Path> = (files.keys())
         .filter_map(|p| Path::new(p).parent())
         .filter(|p| p.ends_with("src/code"))
         .collect();
-    for old in code {
-        let old = to.join(old);
-        if old.exists() {
-            std::fs::remove_dir_all(&old).map_err(|e| err(&old, e))?;
+    for dir in code {
+        let Ok(old) = std::fs::read_dir(to.join(dir)) else {
+            continue;
+        };
+        for old in old.flatten() {
+            let here = dir.join(old.file_name());
+            if !here.to_str().is_some_and(|p| files.contains_key(p)) {
+                std::fs::remove_file(old.path()).map_err(|e| err(&old.path(), e))?;
+            }
         }
     }
     for (p, t) in files {
-        let p = to.join(p);
-        let dir = p.parent().unwrap_or(to);
-        std::fs::create_dir_all(dir).map_err(|e| err(dir, e))?;
-        std::fs::write(&p, t).map_err(|e| err(&p, e))?;
+        put(&to.join(p), t.as_bytes())?;
     }
     Ok(())
+}
+
+/// Writes a file, unless it has just that.
+pub fn put(p: &Path, text: &[u8]) -> Result<(), String> {
+    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    if std::fs::read(p).is_ok_and(|was| was == text) {
+        return Ok(());
+    }
+    let dir = p.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| err(dir, e))?;
+    std::fs::write(p, text).map_err(|e| err(p, e))
 }
 
 /// The module a function goes in.

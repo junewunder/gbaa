@@ -798,6 +798,35 @@ fn a_crate_compiles() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// What a crate has no more goes, and what is the same isn't written again.
+#[test]
+fn a_crate_is_written_over_another() {
+    let dir = std::env::temp_dir().join(format!("gbaa-write-test-{}", std::process::id()));
+    let write = |files: &[(&str, &str)]| {
+        let files = files.iter().map(|f| (f.0.into(), f.1.into())).collect();
+        crate::whole::write(&files, &dir).unwrap();
+    };
+    let when = |p: &str| std::fs::metadata(dir.join(p)).map(|m| m.modified().unwrap());
+    write(&[
+        ("src/code/a.rs", "a"),
+        ("src/code/b.rs", "b"),
+        ("src/code/c.rs", "c"),
+    ]);
+    let long_ago = std::time::UNIX_EPOCH;
+    for p in ["src/code/a.rs", "src/code/c.rs"] {
+        let f = std::fs::File::options()
+            .write(true)
+            .open(dir.join(p))
+            .unwrap();
+        f.set_modified(long_ago).unwrap();
+    }
+    write(&[("src/code/a.rs", "a"), ("src/code/c.rs", "d")]);
+    assert_eq!(when("src/code/a.rs").unwrap(), long_ago);
+    assert!(when("src/code/b.rs").is_err());
+    assert!(when("src/code/c.rs").unwrap() > long_ago);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A device's register reads by its name, and is never a reference.
 #[test]
 fn a_register_has_its_name() {
