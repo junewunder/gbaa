@@ -2,7 +2,11 @@
 //! interpreter, and read as they print.
 
 use crate::check::{Level, Said, Verdict};
-use crate::facts::file::Doc;
+use crate::expr::to;
+use crate::facts::{
+    By, Spot,
+    file::{Doc, read_type},
+};
 use crate::game::Game;
 use crate::lift::{lift, text};
 use crate::mem::Mem;
@@ -12,7 +16,7 @@ use crate::value::Bin;
 use crate::views::{all, check_tree};
 use codegen::names::sha1_hex;
 use codegen::types::Ty;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub(crate) const AT: u32 = 0x0800_00d0;
@@ -701,6 +705,57 @@ type = { is = "u8", by = "person" }
 value.3.name = { is = "BUSY", by = "person" }
 "#;
 
+fn guest() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest")
+}
+
+/// The compiler, in a folder of its own that has `guest`.
+struct Rust(PathBuf);
+
+impl Rust {
+    fn new(name: &str) -> Rust {
+        let dir = format!("gbaa-{name}-test-{}", std::process::id());
+        let rust = Rust(std::env::temp_dir().join(dir));
+        std::fs::create_dir_all(&rust.0).unwrap();
+        let of = |name: &str| guest().join("..").join(name).join("src/lib.rs");
+        let word = ["--crate-type=proc-macro", "--extern=proc_macro"];
+        let macros = [&["--crate-name=guest_macros"], &word[..]].concat();
+        assert_eq!(rust.says(&macros, &of("guest-macros")), "");
+        let lib = ["--crate-name=guest", "--extern=guest_macros"];
+        assert_eq!(rust.says(&[&lib[..], &META].concat(), &of("guest")), "");
+        rust
+    }
+
+    fn says(&self, args: &[&str], from: &Path) -> String {
+        let out = Command::new("rustc")
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .args(["--edition=2024", "-L"])
+            .arg(&self.0)
+            .arg("--out-dir")
+            .arg(&self.0)
+            .args(args)
+            .arg(from)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+
+    /// What is wrong with a game's crate, whose `lib` this is.
+    fn wrong(&self, c: &crate::whole::Crate, lib: &str) -> String {
+        crate::whole::write(&c.files, &self.0).unwrap();
+        let game = ["--crate-name=game", "--extern=guest"];
+        self.says(&[&game[..], &META].concat(), &self.0.join(lib))
+    }
+}
+
+impl Drop for Rust {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const META: [&str; 2] = ["--crate-type=rlib", "--emit=metadata"];
+
 /// A whole game's crate is Rust to the compiler, with all of its functions
 /// and with only some.
 #[test]
@@ -713,35 +768,8 @@ fn a_crate_compiles() {
         let agrees = matches!(said, Said::Agrees(_) | Said::AgreesIf(_));
         assert!(agrees, "{k:#x}: {said:?}");
     }
-    let guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest");
-    let dir = std::env::temp_dir().join(format!("gbaa-crate-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let rustc = |args: &[&str], from: &Path| {
-        let out = Command::new("rustc")
-            .env("RUSTUP_AUTO_INSTALL", "0")
-            .args(["--edition=2024", "-L"])
-            .arg(&dir)
-            .arg("--out-dir")
-            .arg(&dir)
-            .args(args)
-            .arg(from)
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stderr).into_owned()
-    };
-    const META: [&str; 2] = ["--crate-type=rlib", "--emit=metadata"];
-    let of = |name: &str| guest.join("..").join(name).join("src/lib.rs");
-    let word = ["--crate-type=proc-macro", "--extern=proc_macro"];
-    let wrong = rustc(
-        &[&["--crate-name=guest_macros"], &word[..]].concat(),
-        &of("guest-macros"),
-    );
-    assert_eq!(wrong, "");
-    let wrong = rustc(
-        &[&["--crate-name=guest", "--extern=guest_macros"], &META[..]].concat(),
-        &of("guest"),
-    );
-    assert_eq!(wrong, "");
+    let guest = guest();
+    let rust = Rust::new("crate");
     for (ks, missing) in [(&ks[..], 0), (&ks[..1], 1)] {
         let c = crate::whole::whole(&mut g, ks, &guest).unwrap();
         assert_eq!((c.calls.len(), c.missing.len()), (ks.len(), missing));
@@ -759,12 +787,7 @@ fn a_crate_compiles() {
         ] {
             assert!(code.contains(has), "no {has:?} in\n{code}");
         }
-        crate::whole::write(&c.files, &dir).unwrap();
-        let wrong = rustc(
-            &[&["--crate-name=game", "--extern=guest"], &META[..]].concat(),
-            &dir.join("src/lib.rs"),
-        );
-        assert_eq!(wrong, "", "{code}");
+        assert_eq!(rust.wrong(&c, "src/lib.rs"), "", "{code}");
     }
     // As a program: each by what its registers have, and the one it lacks.
     let c = crate::whole::whole(&mut g, &ks[..1], &guest).unwrap();
@@ -783,13 +806,86 @@ fn a_crate_compiles() {
         entries.contains(&format!("({:#010x}, \"", ks[1])),
         "{entries}"
     );
-    crate::whole::write(&c.files, &dir).unwrap();
-    let wrong = rustc(
-        &[&["--crate-name=game", "--extern=guest"], &META[..]].concat(),
-        &dir.join("game/src/lib.rs"),
-    );
-    assert_eq!(wrong, "", "{entries}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(rust.wrong(&c, "game/src/lib.rs"), "", "{entries}");
+}
+
+/// A call's results are a tuple, whatever the first of them is said to point
+/// at: each is read from it, and only then is an address. So it is for two
+/// and for three, by name and through a pointer.
+#[test]
+fn a_call_with_several_results_compiles() {
+    let (two, three, put, through) = (28, 32, 26, 24);
+    let code = [
+        &[0xb500][..], // push {lr}
+        &bl(1, two),
+        &bl(3, put),
+        &[0x4b0f], // ldr r3, =two
+        &bl(6, through),
+        &bl(8, put),
+        &bl(10, three),
+        &[0x1889], // adds r1, r1, r2
+        &bl(13, put),
+        &[0x4b0b], // ldr r3, =three
+        &bl(16, through),
+        &[0x1889],
+        &bl(19, put),
+        &[0xbc01, 0x4700, 0x46c0],         // pop {r0}; bx r0
+        &[0x4718, 0x46c0],                 // through: bx r3
+        &[0x6001, 0x4770],                 // put: str r1, [r0]; bx lr
+        &[0x4805, 0x2105, 0x4770, 0x46c0], // two: ldr r0, =pair; movs r1, #5; bx lr
+        &[0x4803, 0x2106, 0x2207, 0x4770], // three: and movs r2, #7
+    ]
+    .concat();
+    let key = |at: i32| (AT + 2 * at as u32) | 1;
+    let (two, three, put) = (key(two), key(three), key(put));
+    let data = [two, three, 0x0300_0010];
+    let facts = r#"
+[function.0x08000104]
+param.0.type = { is = "struct Pair *", by = "person" }
+[global.0x03000010]
+name = { is = "pair", by = "person" }
+type = { is = "struct Pair", by = "person" }
+[struct.Pair]
+size = { is = 8, by = "person" }
+field.0.type = { is = "u32", by = "person" }
+field.4.type = { is = "u32", by = "person" }
+"#;
+    let mut g = game(&code, &data, facts);
+    for (k, many) in [(two, 2), (three, 3)] {
+        assert_eq!(g.sigs[&k].gives.len(), many);
+        // As a rule says it, while it is thought to give one result.
+        let t = read_type(&g.map, "struct Pair *").unwrap();
+        g.facts.say(Spot::Returns(k & !1), Some(t), By::Rule, "");
+    }
+    let ks = [AT | 1, put, two, three];
+    for (k, said) in all(&g, &ks, Level::Tree, 40) {
+        let agrees = matches!(said, Said::Agrees(_) | Said::AgreesIf(_));
+        assert!(agrees, "{k:#x}: {said:?}");
+    }
+    let c = crate::whole::whole(&mut g, &ks, &guest()).unwrap();
+    let c = crate::program::program(&g, c, &guest().join(".."), "x");
+    let code: String = (c.files.iter())
+        .filter(|f| f.0.starts_with("game/src/code/rom"))
+        .map(|f| f.1.as_str())
+        .collect();
+    assert_eq!(code.matches(": (u32, u32) = ").count(), 2, "{code}");
+    assert_eq!(code.matches(": (u32, u32, u32) = ").count(), 2, "{code}");
+    let rust = Rust::new("results");
+    assert_eq!(rust.wrong(&c, "game/src/lib.rs"), "", "{code}");
+}
+
+/// A number made one pointer and then another is made that one at once: of
+/// the first nobody would know what it points at.
+#[test]
+fn a_number_is_made_one_pointer() {
+    for from in [T::U8, T::I16, T::U32] {
+        let x = X {
+            k: K::Var(0),
+            t: from,
+        };
+        let once = to(x.clone(), &T::Ptr(Ty::U16));
+        assert_eq!(to(to(x, &T::Ptr(Ty::U8)), &T::Ptr(Ty::U16)), once);
+    }
 }
 
 /// A register that C doesn't pass is never made up: who is called through a
