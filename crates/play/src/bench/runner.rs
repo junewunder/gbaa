@@ -44,6 +44,9 @@ pub struct Lift {
     /// The functions that started in the last frames played, by their place
     /// in `build::counting`'s, and how often, if the build counts.
     counts: Option<Vec<(u32, u32)>>,
+    /// In compare mode, the lowest sp of a build that keeps it, else the
+    /// highest number.
+    low_sp: u32,
 }
 
 impl Drop for Lift {
@@ -151,6 +154,7 @@ impl Runner {
             picture: Box::new([0; WIDTH * HEIGHT]),
             sound: compare.then(Sound::default),
             counts: count.then(Vec::new),
+            low_sp: u32::MAX,
         };
         if compare {
             l.receive().map_err(|e| format!("native startup: {e}"))?;
@@ -175,6 +179,14 @@ impl Runner {
         match self {
             Self::C(_) => unreachable!("only a lift sends its RAM"),
             Self::Lift(l) => &l.ram,
+        }
+    }
+
+    /// The lowest sp of a lift's frames in IWRAM, if its build keeps that.
+    pub fn low_sp(&self) -> u32 {
+        match self {
+            Self::C(_) => unreachable!("the machine has it"),
+            Self::Lift(l) => l.low_sp,
         }
     }
 
@@ -263,6 +275,9 @@ impl Lift {
             sound.psg.extend(
                 psg.map(|&[a, b, c, d]| (i16::from_le_bytes([a, b]), i16::from_le_bytes([c, d]))),
             );
+            let mut low = [0; 4];
+            out.read_exact(&mut low)?;
+            self.low_sp = u32::from_le_bytes(low);
         }
         if let Some(counts) = &mut self.counts {
             let mut word = || -> std::io::Result<u32> {

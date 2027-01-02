@@ -22,7 +22,8 @@
 //! Both take their interrupts where a lift does (`Timing::Native`), or a
 //! frame could end in the middle of a loop on one side only. Left out are the
 //! stacks ([`Stacks`]), the video memory (the pictures are compared) and the
-//! saves.
+//! saves. Where a game that switches tasks stores a return address, a lift
+//! has another word ([`Returns`]).
 use super::{
     Value, edit,
     runner::{self, Runner},
@@ -51,11 +52,39 @@ struct Left {
     from: String,
 }
 
+/// Words that hold where a task goes on: an address inside a function of the
+/// cartridge. A lift's functions don't know theirs, and what is written by
+/// hand for the switcher stores a word of its own. Only that word, and only
+/// there, is no fault.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Returns {
+    start: u32,
+    end: u32,
+    /// What the lift has there.
+    lift: u32,
+    /// For who reads the file.
+    #[serde(rename = "why")]
+    _why: String,
+}
+
+impl Returns {
+    /// Whether the word at `a` is one, by the four's RAM from there on.
+    fn hold(all: &[Returns], a: u32, word: [u32; 4]) -> bool {
+        let [lift, filled, rom, with] = word;
+        let code = matches!(rom >> 24, 8 | 9) && rom & 1 != 0;
+        let has = |r: &Returns| (r.start..r.end).contains(&a) && r.lift == lift;
+        all.iter().any(has) && lift == filled && rom == with && code
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Known {
     #[serde(default)]
     leftover: Vec<Left>,
+    #[serde(default)]
+    returns: Vec<Returns>,
 }
 
 impl Known {
@@ -80,23 +109,27 @@ const STACKS_END: u32 = 0x0300_7ff0;
 /// What is below is no IWRAM.
 const STACKS_START: u32 = 0x0300_0000;
 
-/// Where a game has stacks.
+/// Where a game has stacks, and return addresses elsewhere.
 #[derive(Clone)]
 pub struct Stacks {
     /// Those outside IWRAM, as the holes file has them (`[[stack]]`): a task
     /// switcher's, one a task.
     tasks: Vec<Range<u32>>,
+    returns: Vec<Returns>,
 }
 
 impl Stacks {
     /// Those of the game of that name.
     pub fn of(game: &str) -> Result<Self, String> {
+        let returns = Known::load(game)?.returns;
         let at = format!("mods/{game}/holes.toml");
         if !Path::new(&at).is_file() {
-            return Ok(Self { tasks: vec![] });
+            let tasks = vec![];
+            return Ok(Self { tasks, returns });
         }
         let text = fs::read_to_string(&at).map_err(|e| format!("{at}: {e}"))?;
-        Self::parse(&text).map_err(|e| format!("{at}: {e}"))
+        let all = Self::parse(&text).map_err(|e| format!("{at}: {e}"))?;
+        Ok(Self { returns, ..all })
     }
     fn parse(holes: &str) -> Result<Self, String> {
         /// The file's other tables are another's.
@@ -112,7 +145,10 @@ impl Stacks {
         }
         let all: Holes = toml::from_str(holes).map_err(|e| e.to_string())?;
         let tasks = all.stack.iter().map(|s| s.start..s.end).collect();
-        Ok(Self { tasks })
+        Ok(Self {
+            tasks,
+            returns: vec![],
+        })
     }
     /// Whether `to..from` is in one: what an instruction opens of it.
     fn hold(&self, to: u32, from: u32) -> bool {
@@ -170,7 +206,7 @@ pub struct Byte {
 pub type Bytes = BTreeMap<u32, Byte>;
 
 /// Adds what differs in frame `n`, of the RAM of each in [`Held`]'s order.
-fn compare(bytes: &mut Bytes, n: usize, all: [&[u8]; 4]) {
+fn compare(bytes: &mut Bytes, n: usize, all: [&[u8]; 4], returns: &[Returns]) {
     const PAGE: usize = 256;
     for p in (0..all[0].len()).step_by(PAGE) {
         let [lift, filled, rom, _] = all.map(|ram| &ram[p..ram.len().min(p + PAGE)]);
@@ -180,6 +216,16 @@ fn compare(bytes: &mut Bytes, n: usize, all: [&[u8]; 4]) {
         for i in p..p + rom.len() {
             let held = all.map(|ram| ram[i]);
             if held[0] == held[2] && held[1] == held[2] {
+                continue;
+            }
+            let word = i & !3;
+            let words = || {
+                all.map(|ram| {
+                    let word = ram.get(word..word + 4).and_then(|w| w.try_into().ok());
+                    u32::from_le_bytes(word.unwrap_or_default())
+                })
+            };
+            if !returns.is_empty() && Returns::hold(returns, runner::address(word), words()) {
                 continue;
             }
             let is = Is::of(held);
@@ -343,13 +389,17 @@ impl<'a> Ram<'a> {
             &mut self.bytes,
             n,
             [lift.0.ram(), self.filled.ram(), &was, &with],
+            &self.stacks.returns,
         );
         Ok(())
     }
 
     /// The bytes that differ outside the stacks, whose lowest in IWRAM was at
-    /// `low_sp`, and what is wrong first, if anything, and in which frame.
+    /// `low_sp` in the ROM, and what is wrong first, if anything, and in which
+    /// frame. A lift opens all of a function's frame as it starts, which the
+    /// ROM's may do after a call, so its own can be lower.
     pub fn end(mut self, low_sp: u32) -> (Bytes, Option<(usize, String)>) {
+        let low_sp = low_sp.min(self.filled.low_sp());
         self.bytes
             .retain(|&a, _| !self.stacks.have(a, low_sp, &self.opened));
         let wrong = first_wrong(&self.bytes).into_iter().chain(self.wrong);
@@ -444,11 +494,40 @@ mod tests {
             ram
         });
         let mut bytes = Bytes::new();
-        compare(&mut bytes, 1, [0, 1, 2, 3].map(|i| &all[i][..]));
+        compare(&mut bytes, 1, [0, 1, 2, 3].map(|i| &all[i][..]), &[]);
         assert!(bytes.keys().all(|&k| k == 0x0200_0000 + AT as u32));
         let b = bytes.values().next()?;
         assert_eq!(b.wrong.is_some(), b.is == Is::Wrong);
         Some((b.is, b.chance))
+    }
+
+    #[test]
+    fn a_task_goes_on_where_a_lift_cant_say() {
+        let returns = [Returns {
+            start: 0x0200_0000,
+            end: 0x0200_0004,
+            lift: 0x0100_0001,
+            _why: String::new(),
+        }];
+        let goes = 0x0800_9413u32.to_le_bytes();
+        let differ = |lift: [u8; 4], rom: [u8; 4], at: usize| {
+            let put = |w: [u8; 4]| {
+                let mut ram = [0; 8];
+                ram[at..at + 4].copy_from_slice(&w);
+                ram
+            };
+            let (lift, rom) = (put(lift), put(rom));
+            let mut bytes = Bytes::new();
+            compare(&mut bytes, 1, [&lift, &lift, &rom, &rom], &returns);
+            bytes.len()
+        };
+        let own = [1, 0, 0, 1];
+        assert_eq!(differ(own, goes, 0), 0);
+        // Another place, other words of the lift's, and no address.
+        assert_eq!(differ(own, goes, 4), 3);
+        assert_eq!(differ([0; 4], goes, 0), 3);
+        assert_eq!(differ([0x15, 0x94, 0, 8], goes, 0), 1);
+        assert_eq!(differ(own, [1, 2, 3, 4], 0), 3);
     }
 
     #[test]
@@ -495,7 +574,10 @@ mod tests {
         let mut g = crate::game::boot(rom);
         let sp = g.cpu.r[13];
         g.run_frame_debug(&mut Opens {
-            stacks: &Stacks { tasks: vec![] },
+            stacks: &Stacks {
+                tasks: vec![],
+                returns: vec![],
+            },
             opened: &mut BTreeSet::new(),
             was: [0; 3],
         });
@@ -509,7 +591,7 @@ mod tests {
         let (was, stale) = ([7, 0, 1, 2], [3, 4, 5, 6]);
         let wrong = |lift: [u8; 4], filled: [u8; 4]| {
             let mut bytes = Bytes::new();
-            compare(&mut bytes, 1, [&lift, &filled, &was, rom]);
+            compare(&mut bytes, 1, [&lift, &filled, &was, rom], &[]);
             let wrong = bytes.values().map(|b| b.wrong.is_some());
             wrong.collect::<Vec<_>>()
         };
@@ -569,7 +651,10 @@ mod tests {
         rom.resize(0x200, 0);
         let mut g = crate::game::boot(rom);
         let task = 0x0203_f000..0x0204_0000;
-        let stacks = Stacks { tasks: vec![task] };
+        let stacks = Stacks {
+            tasks: vec![task],
+            returns: vec![],
+        };
         let mut opened = BTreeSet::new();
         g.run_frame_debug(&mut Opens {
             stacks: &stacks,
@@ -591,13 +676,13 @@ mod tests {
     fn a_byte_wrong_in_one_frame_is_wrong() {
         let j = JUNK[0];
         let mut bytes = Bytes::new();
-        compare(&mut bytes, 1, [&[2], &[j], &[1], &[j]]);
-        compare(&mut bytes, 2, [&[2], &[2], &[1], &[1]]);
-        compare(&mut bytes, 3, [&[2], &[j], &[1], &[j]]);
+        compare(&mut bytes, 1, [&[2], &[j], &[1], &[j]], &[]);
+        compare(&mut bytes, 2, [&[2], &[2], &[1], &[1]], &[]);
+        compare(&mut bytes, 3, [&[2], &[j], &[1], &[j]], &[]);
         let b = bytes[&0x0200_0000];
         assert_eq!(b.wrong, Some((2, [2, 2, 1, 1])));
         // What is wrong first is told, not what comes first in memory.
-        compare(&mut bytes, 1, [&[1, 2], &[j, 2], &[1, 1], &[j, 1]]);
+        compare(&mut bytes, 1, [&[1, 2], &[j, 2], &[1, 1], &[j, 1]], &[]);
         assert_eq!(first_wrong(&bytes).unwrap().0, 1);
         bytes.remove(&0x0200_0001);
         assert_eq!(first_wrong(&bytes).unwrap().0, 2);

@@ -309,12 +309,21 @@ impl<T> Deref for Data<T> {
     }
 }
 
+/// The lowest that a frame in IWRAM began, for who compares RAM: a frame is
+/// opened whole as its function starts, so this can be lower than the ROM's.
+#[cfg(feature = "fill")]
+pub static LOW_SP: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
+
 /// Some of the game's stack, till this is dropped.
 pub struct Frame<'a>(&'a mut Game, u32);
 impl<'a> Frame<'a> {
     #[inline]
     pub fn new(g: &'a mut Game, bytes: u32) -> Self {
         g.sp = g.sp.wrapping_sub(bytes);
+        #[cfg(feature = "fill")]
+        if g.sp >= 0x0300_0000 {
+            LOW_SP.fetch_min(g.sp, core::sync::atomic::Ordering::Relaxed);
+        }
         #[cfg(feature = "fill")]
         for a in 0..bytes {
             let at = g.sp.wrapping_add(a);

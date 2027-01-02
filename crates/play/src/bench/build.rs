@@ -301,27 +301,49 @@ fn ram(g: &mut Game) -> &mut [u8] {
     &mut g.ram[..]
 }
 
+fn low_sp() -> u32 {
+    u32::MAX
+}
+
 static RAN: &[std::sync::atomic::AtomicU32] = &[];
 ";
-const NEW: &str = "
+const NEW: &str = r#"
 use console::Machine as Game;
 
 fn ram(g: &mut Game) -> &mut [u8] {
     g.ram()
 }
 
+#[cfg(feature = "fill")]
+fn low_sp() -> u32 {
+    guest::LOW_SP.load(Relaxed)
+}
+#[cfg(not(feature = "fill"))]
+fn low_sp() -> u32 {
+    u32::MAX
+}
+
 static RAN: &[std::sync::atomic::AtomicU32] = &[];
-";
+"#;
 /// The same for functions that count.
-const NEW_COUNTS: &str = "
+const NEW_COUNTS: &str = r#"
 use console::Machine as Game;
 
 fn ram(g: &mut Game) -> &mut [u8] {
     g.ram()
+}
+
+#[cfg(feature = "fill")]
+fn low_sp() -> u32 {
+    guest::LOW_SP.load(Relaxed)
+}
+#[cfg(not(feature = "fill"))]
+fn low_sp() -> u32 {
+    u32::MAX
 }
 
 static RAN: &[std::sync::atomic::AtomicU32] = &game::ran::RAN;
-";
+"#;
 
 /// The benchmark's host, for a lift with these.
 fn host(has: &str) -> String {

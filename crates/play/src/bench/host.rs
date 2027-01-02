@@ -1,7 +1,8 @@
 //! Compiled into a lift's program, in place of its own host: the stock
 //! headless one has no cartridge save or way to change RAM between key
-//! presses. `build.rs` adds what a `Game` is there, its `ram`, and `RAN`: how often
-//! each function started, where the build counts.
+//! presses. `build.rs` adds what a `Game` is there, its `ram`, the lowest sp of its
+//! frames if the build keeps that, and `RAN`: how often each function started,
+//! where the build counts.
 use runtime::hw::{Exit, Host};
 use runtime::platform::{AudioChunk, Frame};
 use std::io::{Read, Write};
@@ -52,7 +53,8 @@ pub fn set(g: &mut Game) {
 // Frame 1 is the first keys latch. After each batch, send the RAM and
 // picture, then take the next batch's edits and keys. A zero count ends it.
 // In compare mode frame 1 is sent too, and after each picture the sound
-// since the last: the FIFOs' bytes and the PSG's, each after its length.
+// since the last: the FIFOs' bytes and the PSG's, each after its length, and
+// the lowest sp so far.
 // A build that counts then sends how many functions started since the last,
 // and the place and count of each.
 thread_local! {
@@ -80,6 +82,7 @@ fn boundary(g: &mut Game) {
                 out.write_all(bytes).unwrap();
                 bytes.clear();
             }
+            out.write_all(&low_sp().to_le_bytes()).unwrap();
         });
         if COUNT.get() {
             let all: Vec<(u32, u32)> = (0..)
