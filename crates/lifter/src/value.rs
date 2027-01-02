@@ -197,7 +197,7 @@ pub enum Term {
     Switch(V, Vec<(u32, B)>, Option<B>),
     /// Before the stack is resolved: a jump to `V` with these register
     /// values (r0, r1, r4-r11, sp).
-    Leave(V, Vec<V>),
+    Leave(V, Vec<V>, u32),
     Ret(Vec<V>),
     /// Doesn't come back.
     Stop,
@@ -223,7 +223,7 @@ impl Term {
     pub fn uses_mut(&mut self) -> SmallVec<[&mut V; 4]> {
         match self {
             Term::Br(v, ..) | Term::Switch(v, ..) => smallvec![v],
-            Term::Leave(v, r) => std::iter::once(v).chain(r.iter_mut()).collect(),
+            Term::Leave(v, r, _) => std::iter::once(v).chain(r.iter_mut()).collect(),
             Term::Ret(r) => r.iter_mut().collect(),
             _ => smallvec![],
         }
@@ -231,7 +231,7 @@ impl Term {
     pub fn uses(&self) -> SmallVec<[V; 4]> {
         match self {
             Term::Br(v, ..) | Term::Switch(v, ..) => smallvec![*v],
-            Term::Leave(v, r) => std::iter::once(v).chain(r).copied().collect(),
+            Term::Leave(v, r, _) => std::iter::once(v).chain(r).copied().collect(),
             Term::Ret(r) => r.iter().copied().collect(),
             _ => smallvec![],
         }
@@ -445,6 +445,9 @@ pub struct Fun {
     /// It counts on registers that C takes to be gone after a call: only
     /// code written by hand does.
     pub by_hand: bool,
+    /// The jumps that are calls through a pointer, whose callee returns to
+    /// this function's caller.
+    pub tails: BTreeSet<u32>,
     /// Registers it doesn't give back to its caller as they were, and isn't
     /// said to give.
     pub spoils: BTreeSet<At>,
@@ -1113,7 +1116,7 @@ impl Fun {
                         d.map(|d| format!(", else b{d}")).unwrap_or_default()
                     )
                 }
-                Term::Leave(v, _) => writeln!(s, "  leave to {}", r(*v)),
+                Term::Leave(v, ..) => writeln!(s, "  leave to {}", r(*v)),
                 Term::Ret(v) => writeln!(s, "  return {}", rs(v)),
                 Term::Stop => writeln!(s, "  stop"),
             };

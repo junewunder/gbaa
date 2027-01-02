@@ -3090,10 +3090,10 @@ fn a_far_jump_stays_in_its_function() {
     assert!(t.contains("loop") || t.contains("while"), "{t}");
 }
 
-/// A table's index that is loaded again after its check has no limit that
-/// shows: the word may be another by then.
+/// A table's index that is loaded again after its check has the limit of the
+/// first, if the word is as it was; that it is, is told.
 #[test]
-fn an_index_loaded_again_is_told() {
+fn an_index_loaded_again_has_its_limit() {
     let code = [
         0x4a05, // ldr r2, =0x02000000
         0x6811, // ldr r1, [r2]
@@ -3111,9 +3111,11 @@ fn an_index_loaded_again_is_told() {
     let at = AT + 2 * code.len() as u32;
     let data = [0x0200_0000, at + 8, AT + 20, AT + 20];
     let g = game(&code, &data, "");
-    let why = lift(&g, AT | 1).err().unwrap();
-    let table = format!("jumps by the table at {:#010x}", at + 8);
-    assert!(why.starts_with(&table), "{why}");
+    let l = lift(&g, AT | 1).unwrap();
+    let is = "the index of a table is as it was when it was checked";
+    assert!(l.values.assumed.contains(is));
+    let said = all(&g, &[AT | 1], Level::Tree, 40);
+    assert!(matches!(said[0].1, Said::Agrees(_)), "{said:?}");
 }
 
 /// Of a table's ways out, too, the one that no index leads to is told, though
@@ -3268,4 +3270,36 @@ fn an_address_is_judged_the_same_in_few_steps() {
         seen.len() == 6 && seen.values().all(|&n| n > 100),
         "{seen:?}"
     );
+}
+
+/// Code that is copied to work RAM and jumped to with the frame as it is goes
+/// on there, and is the function's own; m4a's mixer is like that.
+#[test]
+fn a_jump_to_a_copy_goes_on_there() {
+    let code = [
+        0xb510, 0xb082, // push {r4, lr}; sub sp, #8
+        0x9000, 0x4c0a, // str r0, [sp]; ldr r4, =the copy's source
+        0x1c20, 0x490a, // adds r0, r4, #0; ldr r1, =where it goes
+        0x4a0a, 0xdf0b, // ldr r2, =8 halves; swi 0x0b (CpuSet)
+        0x9800, 0x1c41, // ldr r0, [sp]; adds r1, r0, #1
+        0x9101, 0x4b09, // str r1, [sp, #4]; ldr r3, =there, in Thumb
+        0x4718, 0x46c0, // bx r3; nop
+        // What is copied: ldr r0, [sp]; ldr r1, [sp, #4]; cmp r0, #3; bhi 1f;
+        // adds r0, r1; 1: add sp, #8; pop {r4, pc}; nop
+        0x9800, 0x9901, 0x2803, 0xd800, 0x1840, 0xb002, 0xbd10, 0x46c0, 0x0000, 0x0000,
+    ];
+    let from = AT + 28;
+    let of = |what: &str| format!("{what}, by = \"person\" }}\n");
+    let facts = format!("[function.{AT:#010x}]\n")
+        + &of("takes = { is = 1")
+        + &of("returns = { is = \"u32\"");
+    let g = game(&code, &[from, 0x0300_1000, 8, 0x0300_1001], &facts);
+    let l = lift(&g, AT | 1).unwrap();
+    let t = text(&g, &l).text;
+    assert!(!t.contains("call("), "{t}");
+    let said = all(&g, &[AT | 1], Level::Tree, 40);
+    let Said::Agrees(v) = &said[0].1 else {
+        panic!("{said:?} {t}");
+    };
+    assert!(v.unreached.is_empty(), "{v:?} {t}");
 }

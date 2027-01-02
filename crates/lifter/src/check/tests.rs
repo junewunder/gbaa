@@ -2825,3 +2825,103 @@ fn what_c_has_no_place_for_is_passed() {
         assert!(checked(&g, &cut).wrong.is_some(), "{n}");
     }
 }
+
+/// An ARM instruction that loads or stores only on a condition, moves its
+/// base on by it, or returns by what it loads.
+#[test]
+fn a_conditional_load_or_store_is_converted() {
+    let all: [&[u32]; 6] = [
+        // cmp r0, #9; ldrhisb r0, [r1]; ldr r2, [r1, #4]; add r2, r2, r0;
+        // mul r0, r2, r0; bx lr
+        &[
+            0xe350_0009,
+            0x81d1_00d0,
+            0xe591_2004,
+            0xe082_2000,
+            0xe000_0092,
+            0xe12f_ff1e,
+        ],
+        // cmp r0, #9; ldrhi r0, [r1]; bx lr
+        &[0xe350_0009, 0x8591_0000, 0xe12f_ff1e],
+        // cmp r0, #9; strhi r0, [r1], #4; strls r1, [r1, #8]; mov r0, r1;
+        // bx lr
+        &[
+            0xe350_0009,
+            0x8481_0004,
+            0x9581_1008,
+            0xe1a0_0001,
+            0xe12f_ff1e,
+        ],
+        // cmp r0, #9; ldmhi r1, {r0, r1}; add r0, r0, r1; bx lr
+        &[0xe350_0009, 0x8891_0003, 0xe080_0001, 0xe12f_ff1e],
+        // cmp r0, #9; ldrhi r0, [r1]; bxhi lr; ldr r0, [r1, #4]; bx lr
+        &[
+            0xe350_0009,
+            0x8591_0000,
+            0x812f_ff1e,
+            0xe591_0004,
+            0xe12f_ff1e,
+        ],
+        // cmp r0, #9; ldrhih r0, [r1]; ldrlssb r0, [r1]; bx lr
+        &[0xe350_0009, 0x81d1_00b0, 0x91d1_00d0, 0xe12f_ff1e],
+    ];
+    for (n, arm) in all.into_iter().enumerate() {
+        // bx pc; nop; the code
+        let mut f = code(&[0x4778, 0x46c0]);
+        f.extend(arm.iter().flat_map(|&w| [H(w as u16), H((w >> 16) as u16)]));
+        // push {lr}; r1 = 0x02000000; r0 = [r1]; bl; [0x02000000] = r0; stays
+        let mut main = code(&[0xb500, 0x2102, 0x0609, 0x6808]);
+        main.extend([Bl(1), H(0x2102), H(0x0609), H(0x6008), H(0xe7fe)]);
+        let (g, k) = cartridge(&[main, f]);
+        fine(&g, k[1]);
+        let v = agrees(&g, &values(&g, k[1]));
+        assert!(v.unreached.is_empty() && v.untaken.is_empty(), "{n} {v:?}");
+    }
+}
+
+/// A jump to what a register has is a call, if the function it goes to
+/// returns to who called this one.
+#[test]
+fn a_jump_through_a_pointer_is_a_call() {
+    // push {r4, lr}; r4 = [r0]; r0 = 5; r3 = r4; pop {r4}; pop {r1}; lr = r1;
+    // bx r3
+    let f = code(&[
+        0xb510, 0x6804, 0x2005, 0x1c23, 0xbc10, 0xbc02, 0x468e, 0x4718,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    fine(&g, k[1]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    assert_eq!(by_pointer(&f).count(), 1);
+}
+
+/// `mov pc` goes on in the kind of code it is in, whatever the number's
+/// lowest bit.
+#[test]
+fn a_jump_without_exchange_stays_in_thumb() {
+    // r1 = [r0]; mov pc, r1
+    let (g, k) = cartridge(&[main(), code(&[0x6801, 0x468f])]);
+    fine(&g, k[1]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    assert_eq!(by_pointer(&f).count(), 1);
+}
+
+/// An array filled through a pointer that is itself on the stack is as long
+/// as what is read of it: a word that is only read is no variable.
+#[test]
+fn an_array_filled_by_a_pointer_has_all_its_words() {
+    // push {r4, lr}; sub sp, #16; r2 = sp; [sp, #8] = r2; [sp, #12] = r2;
+    // r4 = 0; do { r1 = [sp, #12]; *r1++ = r0; [sp, #12] = r1; r0 += 7;
+    // r4++ } while r4 <= 1; r2 = [sp, #8]; r0 = [sp] * 2 + [r2, #4];
+    // add sp, #16; pop {r4}; pop {r1}; bx r1
+    let f = code(&[
+        0xb510, 0xb084, 0xaa00, 0x9202, 0x9203, 0x2400, 0x9903, 0xc101, 0x9103, 0x3007, 0x3401,
+        0x2c01, 0xd9f8, 0x9a02, 0x9800, 0x6851, 0x0040, 0x1840, 0xb004, 0xbc10, 0xbc02, 0x4708,
+    ]);
+    let (g, k) = cartridge(&[main(), f]);
+    fine(&g, k[1]);
+    let f = values(&g, k[1]);
+    agrees(&g, &f);
+    assert_eq!(f.objs.iter().map(|o| o.size).collect::<Vec<_>>(), [8]);
+}

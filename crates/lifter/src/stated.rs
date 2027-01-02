@@ -1017,13 +1017,11 @@ fn what_only_code_without_a_print_mentions_is_listed() {
     // Where `a` is, which main calls.
     const AT: u32 = 0x0800_0081;
     // Each has r0 = 0x02000300 and ends in that word.
-    let all: [(&[u16], &str); 4] = [
+    let all: [(&[u16], &str); 3] = [
         // swi 0x30; [r0] = r0; bx lr
         (&[0x4801, 0xdf30, 0x6000, 0x4770], "BIOS call 0x30"),
         // sub sp, #4; [r0] = r0; bx lr
         (&[0x4801, 0xb081, 0x6000, 0x4770], "doesn't give sp back"),
-        // r1 = [r0]; mov pc, r1
-        (&[0x4801, 0x6801, 0x468f, 0x4770], "leaves by a jump"),
         // r0 = 1; bx lr
         (&[0x4801, 0x2001, 0x4770, 0], ""),
     ];

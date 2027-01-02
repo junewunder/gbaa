@@ -184,18 +184,23 @@ fn bank_sp(m: &mut Machine, sp: u32) -> &mut Machine {
 }
 
 /// `mrs`: the CPU's status, without its flags.
-pub fn cpsr(g: &mut Game) -> u32 {
+#[unsafe(no_mangle)]
+fn gbaa_cpsr(g: &mut Game) -> u32 {
     theirs(g).cpsr
 }
-pub fn spsr(g: &mut Game) -> u32 {
+#[unsafe(no_mangle)]
+fn gbaa_spsr(g: &mut Game) -> u32 {
     theirs(g).spsr
 }
-pub fn set_spsr(g: &mut Game, to: u32) {
+#[unsafe(no_mangle)]
+fn gbaa_set_spsr(g: &mut Game, to: u32) {
     theirs(g).spsr = to & 0xFF;
 }
 /// `msr`: another mode has its own stack; interrupts no longer held back
 /// come at once.
-pub fn set_cpsr(g: &mut Game, to: u32) {
+#[unsafe(no_mangle)]
+fn gbaa_set_cpsr(g: &mut Game, to: u32) {
+    apart::forget(g);
     let m = theirs(g);
     let held = m.cpsr & 0x80 != 0;
     m.cpsr = to & 0xFF;

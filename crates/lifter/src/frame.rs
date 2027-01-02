@@ -529,9 +529,11 @@ fn objects(
         if let Some(&s) = sizes.get(&o) {
             end = o + s as i32;
         } else if !whole {
-            // Up to the next word the code uses as a variable of its own.
+            // Up to the next word the code uses as a variable of its own: one
+            // it only reads was set by who has this address.
             let least = o + known.unwrap_or(1) as i32;
-            for a in acc.iter().filter(|a| a.0 >= least && a.0 > o) {
+            let set = |o: i32| acc.iter().any(|a| a.2 && a.0 & !3 == o & !3);
+            for a in acc.iter().filter(|a| a.0 >= least && a.0 > o && set(a.0)) {
                 let part = if known.is_some() || elem == 0 {
                     a.1 != W::W
                 } else {
@@ -807,18 +809,24 @@ fn objects(
     trailing(w, f);
     rules.run(f);
     // Leaving: to the caller, with its registers as they came.
+    let mut off = None;
     for b in f.live_blocks().collect::<Vec<_>>() {
-        let Term::Leave(to, regs) = f.blocks[b].term.clone() else {
+        let Term::Leave(to, regs, at) = f.blocks[b].term.clone() else {
             continue;
         };
         if f.ops[to] != Op::Entry(14) {
-            return Err(match f.table_of(to) {
-                Some(t) => format!(
+            if let Some(t) = f.table_of(to) {
+                return Err(format!(
                     "jumps by the table at {t:#010x}, and its index is seen to have no limit: \
                      what was checked may be another load of it"
-                ),
-                None => format!("leaves by a jump that isn't a return ({:?})", f.ops[to]),
-            });
+                ));
+            }
+            f.tails.insert(at);
+            off = Some(format!(
+                "leaves by a jump that isn't a return ({:?})",
+                f.ops[to]
+            ));
+            continue;
         }
         let (gives, keeps) = regs.split_at(f.sig.gives.len());
         for (&v, r) in keeps.iter().zip(KEEPS) {
@@ -837,6 +845,9 @@ fn objects(
             }
         }
         f.blocks[b].term = Term::Ret(gives.to_vec());
+    }
+    if let Some(why) = off {
+        return Err(why);
     }
     nobodys(f);
     rules.run(f);
@@ -978,6 +989,8 @@ fn trailing(w: &Game, f: &mut Fun) {
     };
     let came: Vec<Option<At>> = f.ops.iter().map(came).collect();
     let via_phi = unset(f);
+    let back = |v: V| f.ops[f.now(v)] == Op::Entry(14);
+    let back: Vec<bool> = (0..f.ops.len()).map(back).collect();
     let through = |o: &Op| match o {
         Op::Call(To::Ptr(p), _) => crate::callers::table(w, f, *p),
         _ => None,
@@ -1006,13 +1019,18 @@ fn trailing(w: &Game, f: &mut Fun) {
         let keep = args.iter().copied().enumerate().rposition(asked);
         args.truncate(set(args, &undef).max(keep.map_or(0, |n| n + 1)));
         let To::Ptr(p) = to else { continue };
+        // Nor does anyone pass where it comes back to.
+        let set = |args: &[V], gone: &[bool]| {
+            let last = args.iter().rposition(|&a| !gone[a] && !back[a]);
+            last.map_or(0, |n| n + 1)
+        };
         // The callee's address in the last one is none.
-        let all = args.iter().rposition(|&a| !undef[a] && a != *p);
+        let all = args.iter().rposition(|&a| !undef[a] && !back[a] && a != *p);
         let all = all.map_or(0, |n| n + 1);
         // Arguments fill r0-r3 from the first on, and only a pair of
         // words may leave r1 out: past a register nothing set is what
         // the function itself had there, such as the callee's address.
-        if let Some(gap) = args.iter().take(4).position(|&a| undef[a])
+        if let Some(gap) = args.iter().take(4).position(|&a| undef[a] || back[a])
             && !(gap == 1 && args.len() >= 4 && !undef[args[2]] && args[3] != *p)
         {
             args.truncate(gap);

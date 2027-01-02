@@ -426,7 +426,7 @@ impl Side<'_> {
                     self.out.push(p);
                     return Ok(());
                 }
-                Term::Leave(to, regs) => {
+                Term::Leave(to, regs, _) => {
                     let mut want = vec![(self.get(to, &mut p)?, self.var("entry14".into()))];
                     let (gives, keeps) = regs.split_at(self.f.sig.gives.len());
                     for (&v, r) in keeps.iter().zip(crate::build::KEEPS) {

@@ -521,6 +521,14 @@ impl<'a> Checker<'a> {
             let x = mem.given(i.unset_stack(&mut r));
             mem.store(W::W, self.sp() - 4 * k, x);
         }
+        for (n, &x) in self
+            .arm
+            .copied
+            .iter()
+            .flat_map(|(at, b)| b.iter().enumerate().map(move |(n, x)| (at + n as u32, x)))
+        {
+            mem.store(W::B, n, x as u32);
+        }
         for &(a, w, v) in &i.pokes {
             mem.store(w, a, v);
         }
