@@ -16,9 +16,12 @@ use crate::reach::Way;
 use crate::shape::{change, each_mut};
 use crate::tree::{Place, Prog, Root, T};
 use crate::value::{Fun, Op, Sig, To, Wait};
-use crate::view::{Any, Called, Face, Given, Moves, Told, Tree, Typed, View, Whole, Words, World};
+use crate::view::{
+    Any, Called, Face, Given, Moves, Placed, Told, Tree, Typed, View, Whole, Words, World,
+};
 use armv4t::decode::{Cond, Instr, MemSize};
 use codegen::func::{ExitInfo, Plan, exits};
+use codegen::types::Ty;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -193,7 +196,11 @@ fn typed(g: &Game, t: Option<&Type>) -> Option<Typed> {
 fn tree(g: &Game, p: &Prog) -> Tree {
     let mut places = vec![];
     crate::prog::places(&p.body, &mut |at| {
-        places.push((size(g, p, at), p.way(g, at) != Way::Any));
+        places.push(Placed {
+            size: size(g, p, at),
+            referred: p.way(g, at) != Way::Any,
+            arrays: arrays(g, p, at),
+        });
     });
     let m = &p.moved;
     Tree {
@@ -217,10 +224,35 @@ fn tree(g: &Game, p: &Prog) -> Tree {
     }
 }
 
+/// [`Placed::arrays`].
+fn arrays(g: &Game, p: &Prog, at: &Place) -> Vec<Option<u32>> {
+    let Root::Local(i) = at.root else {
+        return vec![];
+    };
+    if p.lent.contains(&i) {
+        return vec![];
+    }
+    let mut t = Some(p.objs[i].2.clone());
+    let mut step = |s: &Step| {
+        let (n, to) = match (s, t.take()) {
+            (Step::Idx(..), Some(Ty::Array(e, n))) => (Some(n), Some(*e)),
+            (Step::Field(name, _), Some(Ty::Named(s))) => {
+                let of = g.map.typed.fields_of(&s);
+                let f = of.and_then(|of| of.1.into_iter().find(|f| f.0 == *name));
+                (None, f.map(|f| g.field(&s, f.1, f.2)))
+            }
+            _ => (None, None),
+        };
+        t = to;
+        n
+    };
+    at.steps.iter().map(&mut step).collect()
+}
+
 /// Takes the names of fields out of a tree: a run goes by where they are, and
 /// a new name is the commonest thing anyone says.
 fn unnamed(body: &mut [S]) {
-    fn place(p: &mut Place) {
+    each_place(body, &mut |p| {
         for s in &mut p.steps {
             if let Step::Field(name, _) = s {
                 name.clear();
@@ -229,34 +261,38 @@ fn unnamed(body: &mut [S]) {
         if let Some((name, ..)) = &mut p.bits {
             name.clear();
         }
-    }
-    fn inside(x: &mut X) {
+    });
+}
+
+/// Every place of a tree, to change it.
+pub(crate) fn each_place(body: &mut [S], f: &mut dyn FnMut(&mut Place)) {
+    fn inside(x: &mut X, f: &mut dyn FnMut(&mut Place)) {
         if let K::Read(p) | K::Addr(p) = &mut x.k {
-            place(p);
+            f(p);
         }
-        each_mut(x, &mut inside);
+        each_mut(x, &mut |x| inside(x, f));
     }
-    fn stored(s: &mut [S]) {
+    fn stored(s: &mut [S], f: &mut dyn FnMut(&mut Place)) {
         for s in s {
             match s {
-                S::Store(p, _) => place(p),
+                S::Store(p, _) => f(p),
                 S::If(_, a, b) => {
-                    stored(a);
-                    stored(b);
+                    stored(a, f);
+                    stored(b, f);
                 }
                 S::Loop(_, a) | S::Block(_, a) | S::While(_, _, a) | S::For(_, _, _, _, a) => {
-                    stored(a);
+                    stored(a, f);
                 }
                 S::Match(_, c, d) => {
-                    c.iter_mut().for_each(|c| stored(&mut c.1));
-                    stored(d);
+                    c.iter_mut().for_each(|c| stored(&mut c.1, f));
+                    stored(d, f);
                 }
                 _ => {}
             }
         }
     }
-    change(body, &mut inside);
-    stored(body);
+    change(body, &mut |x| inside(x, f));
+    stored(body, f);
 }
 
 /// The bytes of what place `at` is in.

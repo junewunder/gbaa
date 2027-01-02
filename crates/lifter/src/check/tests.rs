@@ -290,6 +290,30 @@ fn a_function_that_only_goes_far_from_its_frame_has_no_run() {
     assert!(line(&g, k[1]).contains(OUTSIDE), "{}", line(&g, k[1]));
 }
 
+/// The same from one row of a local's table into the next.
+#[test]
+fn a_loop_past_a_row_is_caught() {
+    let (g, k) = pairs(false);
+    let f = values(&g, k);
+    let mut p = crate::tree::program(&g, &f).unwrap();
+    let mut tree = |rows: bool| {
+        let ty = |n| Ty::Array(Box::new(Ty::U32), n);
+        let two = rows.then(|| Ty::Array(Box::new(ty(2)), 3));
+        p.objs[0].2 = two.unwrap_or_else(|| ty(6));
+        crate::views::each_place(&mut p.body, &mut |at| {
+            if rows && matches!(at.root, Root::Local(0)) {
+                at.steps
+                    .insert(0, crate::prog::Step::Idx(crate::tree::int(0), 8));
+            }
+        });
+        let mut m = Mem::new(g.rom);
+        check_tree(&g, (&f, &p), &mut m, 24, 1, &mut |c, m, i| c.tree(m, i)).wrong
+    };
+    assert_eq!(tree(false), None);
+    let d = tree(true).expect("nothing caught");
+    assert!(d.contains("goes outside a local"), "{d}");
+}
+
 /// A pointer to where there is no memory isn't taken for anything else a run
 /// has a number for.
 #[test]

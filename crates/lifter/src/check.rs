@@ -171,7 +171,7 @@ pub struct Checker<'a> {
     /// that stack goes.
     frame: std::cell::Cell<(u32, u32)>,
     /// What the view says of each place of its tree.
-    pub places: HashMap<usize, (u32, bool)>,
+    pub places: HashMap<usize, &'a crate::view::Placed>,
     /// The values that are parts of what a call gives, by the call, and which.
     pub parts: HashMap<V, Vec<(usize, V)>>,
 }
@@ -424,7 +424,7 @@ impl<'a> Checker<'a> {
             let mut of = t.places.iter();
             crate::prog::places(&t.body, &mut |p| {
                 let of = of.next().expect("as many as there are");
-                places.insert(crate::run::address(p), *of);
+                places.insert(crate::run::address(p), of);
             });
         }
         Checker {
