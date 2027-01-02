@@ -3507,7 +3507,7 @@ fn the_mode_it_came_in_is_no_constant() {
     let k = (k[1] & !1) + 4;
     agrees(&g, &values(&g, k));
     let text = crate::lift::text(&g, &crate::lift::lift(&g, k).unwrap()).text;
-    assert!(text.contains("set_cpsr(g, cpsr(g) | 0xc0)"), "{text}");
+    assert!(text.contains("set_cpsr(cpsr(g) | 0xc0, g)"), "{text}");
 }
 
 /// Another handler gives who it calls a stack of its own in that mode, which
