@@ -532,7 +532,6 @@ impl Checker<'_> {
         // between, it always will.
         let (mut then, mut there) = (None, 0);
         let (mut here, mut block) = (0..0, 0..0);
-        // Set also by what a real callee does.
         mem.over = false;
         for n in 0..STEPS {
             if mem.spent() {
@@ -710,6 +709,8 @@ impl Checker<'_> {
             let gave = self.answer(t, mem, i, to, a);
             mem.shut.clear();
             let gave = gave?;
+            // What is made up of a callee may be written anywhere.
+            mem.over = false;
             if let Some(e) = t.events.get_mut(n) {
                 e.arm = call.arm;
             }

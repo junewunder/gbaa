@@ -745,7 +745,11 @@ impl<'a> Checker<'a> {
             let args = self
                 .callee(to)
                 .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(args));
+            mem.over = false;
             let r = crate::arm::callee(mem, to, &args, &self.handed(to), &mut t.steps);
+            if std::mem::take(&mut mem.over) {
+                return Err(Bad::Other("a real callee writes over the code"));
+            }
             if std::mem::take(&mut mem.touched) {
                 return Err(Bad::Other("a real callee goes past a local"));
             }
