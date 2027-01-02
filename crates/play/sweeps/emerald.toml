@@ -1,0 +1,425 @@
+# What `gbaa-play sweep --game emerald` plays (crates/play/src/bench/each.rs
+# says what each setting is for): every battle animation in the game's four
+# tables, each in a battle of its own from one save. The prefixes are those of
+# crates/play/cases/emerald/_shared.toml.
+
+# The lead's first move is made each move in turn, and used. sAnimMoveIndex is
+# the move whose animation began last. The route goes on to the next turn in
+# which the player chooses (18), so a move of more turns plays them all.
+#
+# In battle RAM the lead is faster and short of some HP, both sides always hit
+# (16 is two turns of Lock-On's mark), and the foe is a Water type with no
+# ability that only uses Splash (150): it has chosen by now, so the place of
+# its choice is set too. So every type has an effect, and no random number
+# decides whether a move animates.
+[[each]]
+name = "move"
+of = "MOVE"
+none = ["none", "unavailable"]
+start = "rustboro"
+before = ["wild", "sturdy", "choose"]
+
+[each.set]
+"gBattleMons[0].moves[0]" = "{id}"
+"gBattleMons[0].moves[1]" = 33
+"gBattleMons[0].pp[0]" = 20
+"gBattleMons[0].pp[1]" = 20
+"gBattleMons[0].speed" = 300
+"gBattleMons[0].hp" = 300
+"gBattleStruct->chosenMovePositions[1]" = 0
+"gBattleMons[1].moves[0]" = 150
+"gBattleMons[1].moves[1]" = 0
+"gBattleMons[1].moves[2]" = 0
+"gBattleMons[1].moves[3]" = 0
+"gBattleMons[1].pp[0]" = 20
+"gBattleMons[1].speed" = 10
+"gBattleMons[1].ability" = 0
+"gBattleMons[1].types[0]" = 11
+"gBattleMons[1].types[1]" = 11
+"gStatuses3[0]" = 16
+"gStatuses3[1]" = 16
+"gDisableStructs[0].battlerWithSureHit" = 1
+"gDisableStructs[1].battlerWithSureHit" = 0
+
+[[each.step]]
+keys = "a wait:20 a"
+until = "sAnimMoveIndex == {id}"
+max = 1200
+
+[[each.step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 0"
+max = 1800
+
+[[each.step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 6000
+
+[[each.step]]
+keys = "wait:60"
+
+# These end the battle, or one side faints.
+[[each.but]]
+of = ["guillotine", "horn-drill", "fissure", "sheer-cold", "whirlwind", "roar", "teleport", "self-destruct", "explosion", "memento"]
+step = [
+  { keys = "a wait:20 a", until = "sAnimMoveIndex == {id}", max = 1200 },
+  { keys = "wait:1", until = "gAnimScriptActive == 0", max = 1800 },
+  { keys = "b*100" },
+]
+
+[[each.but]]
+of = ["guillotine", "horn-drill", "fissure", "sheer-cold", "whirlwind", "roar"]
+set = { "gBattleMons[1].level" = 5 }
+
+# What a move needs, or it fails before its animation.
+[[each.but]]
+of = ["counter", "bide"]
+set = { "gBattleMons[1].moves[0]" = 33 }
+
+[[each.but]]
+of = ["mirror-coat"]
+set = { "gBattleMons[1].moves[0]" = 55 }
+
+[[each.but]]
+of = ["snore", "sleep-talk"]
+set = { "gBattleMons[0].status1" = 4 }
+
+[[each.but]]
+of = ["dream-eater", "nightmare"]
+set = { "gBattleMons[1].status1" = 4 }
+
+[[each.but]]
+of = ["refresh"]
+set = { "gBattleMons[0].status1" = 8 }
+
+[[each.but]]
+of = ["spit-up", "swallow"]
+set = { "gDisableStructs[0].stockpileCounter" = 3 }
+
+[[each.but]]
+of = ["disable", "encore", "spite", "mimic", "sketch", "conversion-2"]
+set = { "gLastMoves[1]" = 150, "gLastPrintedMoves[1]" = 150, "gLastLandedMoves[0]" = 33 }
+
+[[each.but]]
+of = ["imprison"]
+set = { "gBattleMons[1].moves[1]" = 286, "gBattleMons[1].pp[1]" = 0 }
+
+[[each.but]]
+of = ["role-play", "skill-swap"]
+set = { "gBattleMons[1].ability" = 5 }
+
+[[each.but]]
+of = ["recycle"]
+set = { "gBattleStruct->usedHeldItems[0]" = 139, "gBattleMons[0].item" = 0 }
+
+[[each.but]]
+of = ["trick"]
+set = { "gBattleMons[0].item" = 139 }
+
+# Against a Marill, which is female as the lead is male.
+[[each.but]]
+of = ["attract"]
+before = ["janice", "choose"]
+
+# In a double battle, where the partner chooses a move too.
+[[each.but]]
+of = ["helping-hand"]
+before = ["twins", "choose"]
+set = { "gBattleMons[0].hp" = 30 }
+step = [
+  { keys = "a wait:20 a wait:80 a wait:20 a wait:20 a", until = "sAnimMoveIndex == {id}", max = 1200, expect = ["gBattlersCount == 4"] },
+  { keys = "wait:1", until = "gAnimScriptActive == 0", max = 1800 },
+  { keys = "b*100" },
+]
+
+# The party menu opens, and the second Pokémon is sent out.
+[[each.but]]
+of = ["baton-pass"]
+step = [
+  { keys = "a wait:20 a", until = "sAnimMoveIndex == {id}", max = 1200 },
+  { keys = "wait:1", until = "gAnimScriptActive == 0", max = 1800 },
+  { keys = "wait:1", until = "gMain.callback2 == CB2_UpdatePartyMenu", max = 300 },
+  { keys = "wait:60 right wait:20 a wait:20 a" },
+  { keys = "b*200", until = "gBattleBufferA[0][0] == 18", max = 3000, expect = ["gBattlerPartyIndexes[0] == 1"] },
+  { keys = "wait:60" },
+]
+
+# These only call another move, so no use of theirs plays the animation the
+# table has for them. The player's side is told to play it, as the tables
+# below are: 15 is the command, then the move.
+[[each.but]]
+of = ["mirror-move", "nature-power"]
+step = [
+  { keys = "wait:1", set = { "gBattlerControllerFuncs[0]" = "PlayerBufferRunCommand", "gBattleBufferA[0][0]" = 15, "gBattleBufferA[0][3]" = 0 }, until = "sAnimMoveIndex == {id}", max = 60 },
+  { keys = "wait:1", until = "gAnimScriptActive == 0", max = 1800 },
+  { keys = "wait:30" },
+]
+
+[[each.but]]
+of = ["mirror-move"]
+set = { "gBattleBufferA[0][1]" = 119, "gBattleBufferA[0][2]" = 0 }
+
+[[each.but]]
+of = ["nature-power"]
+set = { "gBattleBufferA[0][1]" = 11, "gBattleBufferA[0][2]" = 1 }
+
+# The ways a move's script goes by what it finds.
+[[each.but]]
+of = ["curse"]
+as = "ghost"
+set = { "gBattleMons[0].types[0]" = 7 }
+
+[[each.but]]
+of = ["weather-ball"]
+as = "rain"
+set = { "gBattleWeather" = 1 }
+
+[[each.but]]
+of = ["weather-ball"]
+as = "sandstorm"
+set = { "gBattleWeather" = 8 }
+
+[[each.but]]
+of = ["weather-ball"]
+as = "sun"
+set = { "gBattleWeather" = 32 }
+
+[[each.but]]
+of = ["weather-ball"]
+as = "hail"
+set = { "gBattleWeather" = 128 }
+
+# The player's side is told to play each of the other animations, as the game's
+# scripts tell it to: the command in gBattleBufferA, and the function that
+# reads it in place of the one that waits for an action.
+[[each]]
+name = "status"
+of = "B_ANIM_STATUS"
+# No script plays it, and it is past the table's end.
+none = ["wrapped"]
+start = "rustboro"
+before = ["wild", "sturdy", "choose"]
+
+# 27 is the command, then whether the bit is of status2, and the bit.
+[each.set]
+"gBattlerControllerFuncs[0]" = "PlayerBufferRunCommand"
+"gBattleBufferA[0][0]" = 27
+"gBattleBufferA[0][1]" = 0
+"gBattleBufferA[0][2]" = 0
+"gBattleBufferA[0][3]" = 0
+"gBattleBufferA[0][4]" = 0
+"gBattleBufferA[0][5]" = 0
+
+[[each.step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 1"
+max = 60
+expect = ["gBattleSpritesDataPtr->healthBoxesData[0].statusAnimActive == 1"]
+
+[[each.step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 0"
+max = 1800
+
+[[each.step]]
+keys = "wait:30"
+
+[[each.but]]
+of = ["slp"]
+set = { "gBattleBufferA[0][2]" = 1 }
+
+[[each.but]]
+of = ["psn"]
+set = { "gBattleBufferA[0][2]" = 8 }
+
+[[each.but]]
+of = ["brn"]
+set = { "gBattleBufferA[0][2]" = 16 }
+
+[[each.but]]
+of = ["frz"]
+set = { "gBattleBufferA[0][2]" = 32 }
+
+[[each.but]]
+of = ["prz"]
+set = { "gBattleBufferA[0][2]" = 64 }
+
+[[each.but]]
+of = ["confusion"]
+set = { "gBattleBufferA[0][1]" = 1, "gBattleBufferA[0][2]" = 1 }
+
+[[each.but]]
+of = ["infatuation"]
+set = { "gBattleBufferA[0][1]" = 1, "gBattleBufferA[0][4]" = 1 }
+
+[[each.but]]
+of = ["nightmare"]
+set = { "gBattleBufferA[0][1]" = 1, "gBattleBufferA[0][5]" = 8 }
+
+[[each.but]]
+of = ["cursed"]
+set = { "gBattleBufferA[0][1]" = 1, "gBattleBufferA[0][5]" = 16 }
+
+# gBattleAnims_General.
+[[each]]
+name = "general"
+of = ["castform-change", "stats-change", "substitute-fade", "substitute-appear", "pokeblock-throw", "item-knockoff", "turn-trap", "held-item-effect", "smokeball-escape", "focus-band", "rain-continues", "sun-continues", "sandstorm-continues", "hail-continues", "leech-seed-drain", "mon-hit", "item-steal", "snatch-move", "future-sight-hit", "doom-desire-hit", "focus-punch-setup", "ingrain-heal", "wish-heal"]
+start = "rustboro"
+before = ["wild", "sturdy", "choose"]
+
+# 52 is the command, then the animation and its argument.
+[each.set]
+"gBattlerControllerFuncs[0]" = "PlayerBufferRunCommand"
+"gBattleBufferA[0][0]" = 52
+"gBattleBufferA[0][1]" = "{id}"
+"gBattleBufferA[0][2]" = 0
+"gBattleBufferA[0][3]" = 0
+"gBattlerAttacker" = 0
+"gBattlerTarget" = 1
+"gEffectBattler" = 1
+
+[[each.step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 1"
+max = 60
+expect = ["gBattleSpritesDataPtr->healthBoxesData[0].animFromTableActive == 1"]
+
+[[each.step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 0"
+max = 1800
+
+[[each.step]]
+keys = "wait:30"
+
+# Attack up by one (15), all stats down by two (58).
+[[each.but]]
+of = ["stats-change"]
+set = { "gBattleBufferA[0][2]" = 15 }
+
+[[each.but]]
+of = ["stats-change"]
+as = "down"
+set = { "gBattleBufferA[0][2]" = 58 }
+
+[[each.but]]
+of = ["substitute-fade"]
+set = { "gBattleSpritesDataPtr->battlerData[0].behindSubstitute" = 1 }
+
+# In the Safari Zone, where the player stands in the lead's place and throws it.
+[[each.but]]
+of = ["pokeblock-throw"]
+before = ["safari", "wild", "choose"]
+set = { "gBattlerControllerFuncs[0]" = "SafariBufferRunCommand" }
+
+# From the foe to the lead.
+[[each.but]]
+of = ["leech-seed-drain"]
+set = { "gBattleBufferA[0][2]" = 0, "gBattleBufferA[0][3]" = 1 }
+
+# The move that trapped it: Wrap, and the four with an animation of their own.
+[[each.but]]
+of = ["turn-trap"]
+set = { "gBattleBufferA[0][2]" = 35 }
+
+[[each.but]]
+of = ["turn-trap"]
+as = "fire-spin"
+set = { "gBattleBufferA[0][2]" = 83 }
+
+[[each.but]]
+of = ["turn-trap"]
+as = "clamp"
+set = { "gBattleBufferA[0][2]" = 128 }
+
+[[each.but]]
+of = ["turn-trap"]
+as = "whirlpool"
+set = { "gBattleBufferA[0][2]" = 250 }
+
+[[each.but]]
+of = ["turn-trap"]
+as = "sand-tomb"
+set = { "gBattleBufferA[0][2]" = 72, "gBattleBufferA[0][3]" = 1 }
+
+# gBattleAnims_Special. Each has a command of its own.
+[[each]]
+name = "special"
+of = ["level-up", "switch-out-player", "switch-out-opponent", "ball-throw", "ball-throw-with-trainer", "substitute-to-mon", "mon-to-substitute"]
+start = "rustboro"
+before = ["wild", "sturdy", "choose"]
+set = { "gBattlerControllerFuncs[0]" = "PlayerBufferRunCommand", "gBattleBufferA[0][1]" = 0 }
+
+[[each.step]]
+keys = "wait:1"
+until = "gBattleSpritesDataPtr->healthBoxesData[0].specialAnimActive == 1"
+max = 300
+expect = ["gAnimScriptActive == 1"]
+
+[[each.step]]
+keys = "wait:1"
+until = "gAnimScriptActive == 0"
+max = 1800
+
+[[each.step]]
+keys = "wait:30"
+
+# 25 gives the first in the party 5000 experience.
+[[each.but]]
+of = ["level-up"]
+set = { "gBattleBufferA[0][0]" = 25, "gBattleBufferA[0][2]" = 136, "gBattleBufferA[0][3]" = 19 }
+
+# 6 calls a Pokémon back.
+[[each.but]]
+of = ["switch-out-player"]
+set = { "gBattleBufferA[0][0]" = 6 }
+
+# The opponent's side waits for a command, and its bit says that it has one.
+[[each.but]]
+of = ["switch-out-opponent"]
+step = [
+  { keys = "wait:1", set = { "gBattlerControllerFuncs[1]" = "OpponentBufferRunCommand", "gBattleBufferA[1][0]" = 6, "gBattleBufferA[1][1]" = 0, "gBattleControllerExecFlags" = 3, "gBattlerControllerFuncs[0]" = "HandleInputChooseAction" }, until = "gBattleSpritesDataPtr->healthBoxesData[1].specialAnimActive == 1", max = 60, expect = ["gAnimScriptActive == 1"] },
+  { keys = "wait:1", until = "gAnimScriptActive == 0", max = 1800 },
+  { keys = "wait:30" },
+]
+
+# 13 throws the ball gLastUsedItem is. It shakes three times and opens (3),
+# holds (4), or the trainer blocks it (5).
+[[each.but]]
+of = ["ball-throw", "ball-throw-with-trainer"]
+set = { "gBattleBufferA[0][0]" = 13, "gBattleBufferA[0][1]" = 3, "gLastUsedItem" = 4 }
+
+[[each.but]]
+of = ["ball-throw"]
+as = "caught"
+set = { "gBattleBufferA[0][1]" = 4 }
+
+[[each.but]]
+of = ["ball-throw"]
+as = "blocked"
+set = { "gBattleBufferA[0][1]" = 5 }
+
+# In the Safari Zone's battles and in Wally's the thrower is on the screen.
+[[each.but]]
+of = ["ball-throw-with-trainer"]
+before = ["safari", "wild", "choose"]
+set = { "gBattlerControllerFuncs[0]" = "SafariBufferRunCommand", "gLastUsedItem" = 5 }
+
+# One called back from behind a substitute comes out from behind it first.
+[[each.but]]
+of = ["substitute-to-mon"]
+set = { "gBattleBufferA[0][0]" = 6, "gBattleSpritesDataPtr->battlerData[0].behindSubstitute" = 1 }
+
+# One that uses a move from behind a substitute goes back after it. 15 is the
+# command, and the move is Tackle.
+[[each.but]]
+of = ["mon-to-substitute"]
+set = { "gBattleBufferA[0][0]" = 15, "gBattleBufferA[0][1]" = 33, "gBattleBufferA[0][2]" = 0, "gBattleBufferA[0][3]" = 0, "gBattleSpritesDataPtr->battlerData[0].behindSubstitute" = 1 }
+step = [
+  { keys = "wait:1", until = "sAnimMoveIndex == 33", max = 300 },
+  { keys = "wait:1", until = "gBattleSpritesDataPtr->healthBoxesData[0].specialAnimActive == 0", max = 600 },
+  { keys = "wait:1", until = "gBattleSpritesDataPtr->healthBoxesData[0].specialAnimActive == 1", max = 600, expect = ["sAnimMoveIndex == 0"] },
+  { keys = "wait:1", until = "gAnimScriptActive == 0", max = 600 },
+  { keys = "wait:30" },
+]

@@ -52,14 +52,16 @@ usage: gbaa-play COMMAND ...
                                --replay plays the new lifter's crate beside the
                                lift, and compares all RAM too: a byte may differ
                                only if the ROM has it too or nobody set it there
-  sweep [--game GAME] [--base DIR | --bin PATH] [--jobs N] [--look] [ROOM...]
-                               go to every room of GAME (default
-                               kirby-nightmare; crates/play/sweeps/GAME.toml),
-                               move a little, and compare as compare-lift
-                               does: a line a room, same, different, stopped
-                               or skipped (the ROM didn't get there), then
-                               the failures by cause. ROOM is LEVEL-STAGE-ROOM
-                               from 0, or the start of one: 1-2 is a stage
+  sweep [--game GAME] [--base DIR | --bin PATH] [--jobs N] [--look] [NAME...]
+                               play all that crates/play/sweeps/GAME.toml
+                               lists, each from the same start, and compare as
+                               compare-lift does: a line each, same, different,
+                               stopped or skipped (the ROM didn't get there),
+                               then the failures by cause. kirby-nightmare
+                               (the default) goes to every room, LEVEL-STAGE-ROOM
+                               from 0; emerald plays every battle animation,
+                               move-tackle or general-mon-hit. NAME is one, or
+                               the start of some: 1-2 is a stage, status a table
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
   bench run NAME [--model MODEL --tokens N --minutes N] [--mods 1,5]
             [--sides lift,c] [--tries N] [--jobs N] [--lift DIR]

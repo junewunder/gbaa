@@ -58,8 +58,14 @@ fn pointee(ty: &str) -> Option<&str> {
 }
 
 /// An array type's element and length: C reads `T [2][3]` as two of
-/// `T [3]`. An array of no known length has length 0.
+/// `T [3]`. An array of no known length has length 0. Of those with a `(`,
+/// only one of pointers to functions is read, `void (*[4])(void)`.
 fn element(ty: &str) -> Option<(String, u32)> {
+    if let Some((result, rest)) = ty.split_once("(*[")
+        && let Some((n, args)) = rest.split_once("])(")
+    {
+        return Some((format!("{result}(*)({args}"), n.parse().ok()?));
+    }
     let open = ty.find('[')?;
     if ty.contains('(') {
         return None;
@@ -545,6 +551,13 @@ names = [{ name = "MODE_WALK", value = 0 }, { name = "MODE_BIKE", value = 2 }]
             Ok(place) => place.show(&map, &ram),
             Err(why) => format!("error: {why}"),
         }
+    }
+
+    #[test]
+    fn an_element_of_an_array_of_functions_is_a_pointer_to_one() {
+        let of = element("void (*[4])(void)");
+        assert_eq!(of, Some(("void (*)(void)".into(), 4)));
+        assert_eq!(element("void (*)(u8 [4])"), None);
     }
 
     #[test]

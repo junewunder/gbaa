@@ -49,7 +49,7 @@ struct Suite {
 struct Shared {
     prefix: HashMap<String, Vec<Action>>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Route {
     /// The file's name.
@@ -57,15 +57,15 @@ pub(super) struct Route {
     name: String,
     start: String,
     #[serde(default)]
-    before: Vec<String>,
+    pub(super) before: Vec<String>,
     known: Option<Known>,
     known_sound: Option<KnownSound>,
-    step: Vec<Action>,
+    pub(super) step: Vec<Action>,
 }
 
 /// How a case is known to fail: a wrong picture, a stop, or a wrong
 /// picture and a stop after it.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Known {
     /// The first frame that differs. Without it, none does.
@@ -76,7 +76,7 @@ struct Known {
     cause: String,
 }
 /// Where a case's sound is known to go wrong, whatever its picture does.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KnownSound {
     /// The first frame whose sound differs.
@@ -84,7 +84,7 @@ struct KnownSound {
     /// One sentence on the cause.
     cause: String,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KnownStop {
     frame: usize,
@@ -104,20 +104,31 @@ impl Route {
             step,
         }
     }
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+impl Shared {
+    /// The steps the cases in `dir` share, if they do.
+    fn load(dir: &Path) -> Result<Self, String> {
+        let shared = dir.join(SHARED);
+        match shared.is_file() {
+            true => read(&shared),
+            false => Ok(Self::default()),
+        }
+    }
 }
 
 impl Suite {
     /// Every case in `dir`, by name.
     fn load(dir: &Path, entry: &GameEntry) -> Result<Self, String> {
-        fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
-            let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
-        }
-        let shared = dir.join(SHARED);
-        let Shared { prefix } = match shared.is_file() {
-            true => read(&shared)?,
-            false => Shared::default(),
-        };
+        let Shared { prefix } = Shared::load(dir)?;
         let mut case = Vec::new();
         for file in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
             let path = file.map_err(|e| e.to_string())?.path();
@@ -284,7 +295,7 @@ impl Score {
         )
     }
 }
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Action {
     pub(super) keys: String,
@@ -411,9 +422,12 @@ struct Report {
     text: String,
 }
 
+#[derive(Default)]
 struct Stopped {
     frame: usize,
     function: Option<String>,
+    /// The whole story.
+    why: String,
 }
 
 struct Peak {
@@ -448,7 +462,11 @@ impl Report {
 
     fn stopped(&mut self, frame: usize, (function, text): (Option<String>, String)) {
         self.say(&format!("  STOP frame {frame}: {text}"));
-        self.stop = Some(Stopped { frame, function });
+        self.stop = Some(Stopped {
+            frame,
+            function,
+            why: text,
+        });
     }
 
     // The first frame may have only a few pixels of a sprite on screen.
@@ -969,6 +987,7 @@ pub(super) enum End {
     Stopped {
         frame: usize,
         function: String,
+        why: String,
     },
     /// The ROM didn't get where it should, and why.
     Skipped(String),
@@ -981,10 +1000,17 @@ impl End {
             return Self::Skipped(why.clone());
         }
         if let Some(stop) = &report.stop {
-            let function = stop.function.as_deref().unwrap_or("no known function");
+            // Of the new lifter's functions only the message tells which.
+            let inner = stop
+                .why
+                .split_once("(in ")
+                .and_then(|s| s.1.split_once(')'));
+            let inner = inner.map(|(name, _)| name);
+            let function = inner.or(stop.function.as_deref());
             return Self::Stopped {
                 frame: stop.frame,
-                function: function.into(),
+                function: function.unwrap_or("no known function").into(),
+                why: stop.why.clone(),
             };
         }
         differs("picture", &report.picture)
@@ -1250,7 +1276,7 @@ pub(super) fn play_all(
     let bench = Bench {
         entry,
         suite: &Suite {
-            prefix: HashMap::new(),
+            prefix: Shared::load(&Path::new(CASES).join(&entry.name))?.prefix,
             case: Vec::new(),
         },
         names: Names::load(entry)?,
@@ -1529,6 +1555,7 @@ keys = "a"
         Some(Stopped {
             frame,
             function: Some(function.into()),
+            ..Stopped::default()
         })
     }
 
@@ -1549,7 +1576,7 @@ keys = "a"
         // later, the picture alone, and a stop that names no function.
         let nameless = Some(Stopped {
             frame: 900,
-            function: None,
+            ..Stopped::default()
         });
         for (first, stop, how) in [
             (None, stopped(900, "Other"), "differently"),

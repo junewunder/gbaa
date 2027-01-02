@@ -28,3 +28,8 @@ hook: a foreign OT above level 10 ignores orders (set 0x86E); moves that fail or
   `gCurrentMove` 0x020241EA, `gMoveResultFlags` 0x0202427C,
   `gBattlescriptCurrInstr` 0x02024214 (names in
   $GBAA_DATA/names/pokeemerald.toml map it to `BattleScript_*`).
+- By the time the player's menu is up (`gBattleBufferA[0][0] == 18`) the foe
+  has chosen its move. To change that turn's, set
+  `gBattleStruct->chosenMovePositions[1]` with its `moves`, or it still uses
+  the old slot. `crates/play/sweeps/emerald.toml` has what each move needs to
+  animate, and the commands that play the other tables' animations.

@@ -266,6 +266,25 @@ All 333 rooms take about 4 minutes with 24 at once. What the sweep knows of
 the game (the table of rooms, what a door sets, the keys) is in
 `crates/play/sweeps/GAME.toml`. A failure worth keeping becomes a case.
 
+### Every battle animation
+
+`gbaa-play sweep --game emerald` plays each animation in Emerald's four
+tables (moves, general, status, special) in a battle of its own, every one
+from the same save and the same turn. A move is put in the lead's first slot
+and used; the others are played by the command the game's own scripts give.
+
+```
+target/release/gbaa-play sweep --game emerald
+target/release/gbaa-play sweep --game emerald --look status move-surf
+```
+
+The lines and the pictures are as above (`out/compare-lift/emerald-sweep/`).
+`crates/play/sweeps/emerald.toml` says how each is set up: the moves come from
+the names map, and those that fail without something (a sleeping foe, an item
+to recycle) get it there. All 405 took 25 minutes with 7 at once on a busy
+machine. A new kind of thing to go through is one more
+`[[each]]` in that file.
+
 ### The new lifter's build beside it
 
 `gbaa replay` lifts Emerald twice, from the cache: with the functions in

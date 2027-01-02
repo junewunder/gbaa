@@ -1,0 +1,28 @@
+# Solar Beam, over the turn that gathers light and the one that fires: an
+# animation for each.
+start = "rustboro"
+before = ["wild", "sturdy", "choose"]
+
+[[step]]
+keys = "a wait:20 a"
+set = { "gBattleMons[0].moves[0]" = 76, "gBattleMons[0].pp[0]" = 20, "gBattleMons[0].speed" = 300, "gBattleStruct->chosenMovePositions[1]" = 0, "gBattleMons[1].moves[0]" = 150, "gBattleMons[1].moves[1]" = 0, "gBattleMons[1].moves[2]" = 0, "gBattleMons[1].moves[3]" = 0, "gBattleMons[1].pp[0]" = 20, "gStatuses3[1]" = 16, "gDisableStructs[1].battlerWithSureHit" = 0 }
+until = "sAnimMoveIndex == 76"
+max = 1200
+
+# The foe's Splash, and then the beam.
+[[step]]
+keys = "b*100"
+until = "sAnimMoveIndex == 150"
+max = 1800
+expect = ["gBattleMons[1].hp == 999"]
+
+[[step]]
+keys = "b*100"
+until = "sAnimMoveIndex == 76"
+max = 1800
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1800
+expect = ["gBattleMons[1].hp < 999"]
