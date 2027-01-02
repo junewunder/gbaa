@@ -280,6 +280,7 @@ fn code(w: &Game, f: &Fun, raw: &Fun) -> Code {
         ways: ways(w, f.key, &real),
         turns: turns(w, f.key),
         copied: w.copied(f.key),
+        mode: (crate::mode::of(w, f.key).ok().flatten()).map(|m| (m.came, m.own)),
         // As decoded: one a rule loses is missed.
         waits: (crate::waits::all(raw))
             .filter(|w| w.0 != Wait::Left)

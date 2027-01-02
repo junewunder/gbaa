@@ -2955,6 +2955,206 @@ fn a_conditional_load_no_run_did_is_told() {
     assert!(of(1).0.untaken.is_empty());
 }
 
+/// bx pc; nop; `arm`, as far as `end`: what it loads. The code in ARM is the
+/// function 4 bytes on.
+fn in_arm(arm: &[u32], end: &[I]) -> Vec<I> {
+    let mut f = code(&[0x4778, 0x46c0]);
+    f.extend(arm.iter().flat_map(|&w| [H(w as u16), H((w >> 16) as u16)]));
+    f.extend(end);
+    f
+}
+
+/// Two stacks, and on to `main`, whose call is the one in ARM at `last`.
+fn starts(last: u32) -> (Game, u32) {
+    let arm = [
+        0xe3a0_0012, // mov r0, #0x12
+        0xe129_f000, // msr cpsr_fc, r0
+        0xe59f_d018, // ldr sp, =0x03007f40
+        0xe3a0_001f, // mov r0, #0x1f
+        0xe129_f000, // msr cpsr_fc, r0
+        0xe59f_d010, // ldr sp, =0x03007e00
+        0xe59f_1010, // ldr r1, =f
+        last,
+        0xe12f_ff11, // bx r1
+        0xeaff_fff5, // b to the start
+    ];
+    let end = [H(0x7f40), H(0x0300), H(0x7e00), H(0x0300), Word(2)];
+    let (g, k) = cartridge(&[main(), in_arm(&arm, &end), code(&[0x4770])]);
+    (g, (k[1] & !1) + 4)
+}
+
+/// Code that a game starts with goes into two modes for their stacks. It
+/// comes back from no call, or calls and starts again.
+#[test]
+fn a_start_of_two_stacks_is_converted() {
+    // mov lr, pc; or nothing.
+    for last in [0xe1a0_e00f, 0xe1a0_0000] {
+        let (g, k) = starts(last);
+        fine(&g, k);
+        let f = values(&g, k);
+        agrees(&g, &f);
+        let cpu: Vec<Cpu> = cpus(&f).collect();
+        use Cpu::{SetCpsr, SetSp};
+        assert_eq!(cpu, [SetCpsr, SetSp, SetCpsr, SetSp]);
+        for n in 0..4 {
+            let mut f = f.clone();
+            lose(&mut f, n);
+            assert!(checked(&g, &f).wrong.is_some(), "{n}");
+        }
+    }
+}
+
+/// What `f` has to do with the CPU, in the order of its blocks.
+fn cpus(f: &Fun) -> impl Iterator<Item = Cpu> + '_ {
+    let live = f.live();
+    let all = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    all.filter(move |e| live[**e])
+        .filter_map(|e| match f.ops[*e] {
+            Op::Call(To::Cpu(c), _) => Some(c),
+            _ => None,
+        })
+}
+
+/// Takes the `n`th of those out that do something.
+fn lose(f: &mut Fun, n: usize) {
+    let does = |f: &Fun, e: V| matches!(f.ops[e], Op::Call(To::Cpu(c), _) if !c.asks());
+    let all: Vec<V> = (f.live_blocks())
+        .flat_map(|b| f.blocks[b].effs.clone())
+        .filter(|e| does(f, *e))
+        .collect();
+    (f.blocks.iter_mut()).for_each(|b| b.effs.retain(|e| *e != all[n]));
+}
+
+/// An interrupt handler that goes into system mode, calls there on that
+/// mode's stack, and comes back. Its own r14 is its caller's place again, and
+/// whom it interrupted has his status.
+#[test]
+fn a_handler_that_calls_in_another_mode_is_converted() {
+    let arm = [
+        0xe14f_0000, // mrs r0, spsr
+        0xe92d_4001, // push {r0, lr}
+        0xe10f_3000, // mrs r3, cpsr
+        0xe3c3_30df, // bic r3, r3, #0xdf
+        0xe383_301f, // orr r3, r3, #0x1f
+        0xe129_f003, // msr cpsr_fc, r3
+        0xe92d_4000, // push {lr}
+        0xe59f_1024, // ldr r1, =f
+        0xe1a0_e00f, // mov lr, pc
+        0xe12f_ff11, // bx r1
+        0xe8bd_4000, // pop {lr}
+        0xe10f_3000, // mrs r3, cpsr
+        0xe3c3_30df, // bic r3, r3, #0xdf
+        0xe383_3092, // orr r3, r3, #0x92
+        0xe129_f003, // msr cpsr_fc, r3
+        0xe8bd_4001, // pop {r0, lr}
+        0xe169_f000, // msr spsr_fc, r0
+        0xe12f_ff1e, // bx lr
+    ];
+    // f(): [0x03000000] = 5
+    let f = code(&[0x2303, 0x061b, 0x2005, 0x6018, 0x4770]);
+    let (g, k) = cartridge(&[main(), in_arm(&arm, &[Word(2)]), f]);
+    let k = (k[1] & !1) + 4;
+    let f = values(&g, k);
+    agrees(&g, &f);
+    fine(&g, k);
+    let text = crate::lift::text(&g, &crate::lift::lift(&g, k).unwrap()).text;
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|l| l.split(" //").next().unwrap())
+        .collect();
+    let is = [
+        "    let v1: u32 = spsr(g);",
+        "    set_cpsr(g, 0x1f);",
+        "    let v2: u32 = g.sp;",
+        "    g.sp = v2 - 4;",
+        &format!("    f_{:08x}(g);", g.sigs.keys().last().unwrap() & !1),
+        "    g.sp = v2;",
+        "    set_cpsr(g, 0x92);",
+        "    set_spsr(g, v1);",
+        "}",
+    ];
+    assert!(lines.ends_with(&is), "{text}");
+    for n in 0..5 {
+        let mut f = f.clone();
+        lose(&mut f, n);
+        assert!(checked(&g, &f).wrong.is_some(), "{n}");
+    }
+}
+
+/// What there is no rule for is refused by its name.
+#[test]
+fn what_else_is_done_with_the_mode_is_refused() {
+    let all: [(&[u32], &str); 9] = [
+        // msr cpsr_c, r0
+        (&[0xe121_f000], "a CPU mode that isn't a constant"),
+        // mov r0, #0x11; msr cpsr_c, r0; or #0x10
+        (&[0xe3a0_0011, 0xe121_f000], "fast interrupts"),
+        (&[0xe3a0_0010, 0xe121_f000], "user mode"),
+        // mov r0, #0x3f; msr cpsr_c, r0
+        (&[0xe3a0_003f, 0xe121_f000], "Thumb's bit"),
+        // mov r0, #0x12; cmp r1, #0; msreq cpsr_c, r0
+        (&[0xe3a0_0012, 0xe351_0000, 0x0121_f000], "on a condition"),
+        // mov r0, #0x12; msr cpsr_c, r0; cmp r1, #0; beq past the next two;
+        // mov r0, #0x13; msr cpsr_c, r0
+        (
+            &[
+                0xe3a0_0012,
+                0xe121_f000,
+                0xe351_0000,
+                0x0a00_0001,
+                0xe3a0_0013,
+                0xe121_f000,
+            ],
+            "more than one CPU mode",
+        ),
+        // mrs r0, spsr
+        (&[0xe14f_0000], "where nobody was"),
+        // movs pc, lr
+        (&[0xe1b0_f00e], "returns from an exception"),
+        // mov r0, #0x12; msr cpsr_c, r0; mrs r0, spsr; str r0, [r1]
+        (
+            &[0xe3a0_0012, 0xe121_f000, 0xe14f_0000, 0xe581_0000],
+            "the flags of who was interrupted",
+        ),
+    ];
+    for (arm, why) in all {
+        let arm = [arm, &[0xe12f_ff1e]].concat();
+        let (g, k) = cartridge(&[main(), in_arm(&arm, &[])]);
+        let said = said(&g, (k[1] & !1) + 4);
+        assert!(
+            matches!(&said, Said::NotConverted(w) if w.contains(why)),
+            "{why}: {said:?}"
+        );
+    }
+}
+
+/// The flags go through a status with the rest of it.
+#[test]
+fn flags_in_a_status_are_kept() {
+    // mrs r2, cpsr; orr r3, r2, #0x80; msr cpsr_c, r3; cmp r0, #9;
+    // str r0, [r1]; msr cpsr_cf, r2; movcs r0, #1; movcc r0, #2; bx lr;
+    // and cmp r0, r1 first of all
+    let arm = [
+        0xe150_0001,
+        0xe10f_2000,
+        0xe382_3080,
+        0xe121_f003,
+        0xe350_0009,
+        0xe581_0000,
+        0xe129_f002,
+        0x23a0_0001,
+        0x33a0_0002,
+        0xe12f_ff1e,
+    ];
+    let (g, k) = cartridge(&[main(), in_arm(&arm, &[])]);
+    let k = (k[1] & !1) + 4;
+    fine(&g, k);
+    let f = values(&g, k);
+    agrees(&g, &f);
+    use Cpu::{Cpsr, SetCpsr};
+    assert_eq!(cpus(&f).collect::<Vec<_>>(), [Cpsr, SetCpsr, SetCpsr]);
+}
+
 /// A jump to what a register has is a call, if the function it goes to
 /// returns to who called this one.
 #[test]
@@ -3064,4 +3264,69 @@ fn what_a_call_left_is_told() {
         "r1, as a call left it, is set wherever it is used",
     );
     fine(&g, k[2]);
+}
+
+/// A local that not every way sets is asked of the callers only where one of
+/// them has something to pass: not up to who is called through a pointer.
+#[test]
+fn what_nobody_can_pass_is_not_asked_for() {
+    use At::Reg;
+    // h, called through a pointer: push {lr}; bl c; pop {r1}; bx r1
+    let on = |to| vec![H(0xb500), Bl(to), H(0xbc02), H(0x4708)];
+    // f: push {r4, lr}; r0 += r4; pop {r4}; pop {r1}; bx r1
+    let f = || code(&[0xb510, 0x1900, 0xbc10, 0xbc02, 0x4708]);
+    let takes = |g: &Game, k: u32| g.sigs[&k].params.iter().map(|p| p.at).collect::<Vec<_>>();
+    // main: push {lr}; r0 = [r0]; bl d; b .; .; .word h
+    let main = |d| vec![H(0xb500), H(0x6800), Bl(d), H(0xe7fe), H(0x46c0), Word(1)];
+    let (g, k) = cartridge(&[main(4), on(2), on(3), f(), code(&[0x4770])]);
+    assert!(g.held.contains(&k[1]));
+    for &k in &k[1..4] {
+        assert_eq!(takes(&g, k), [Reg(0)]);
+        let s = said(&g, k);
+        assert!(matches!(s, Said::Agrees(_) | Said::AgreesIf(_)), "{s:?}");
+    }
+    let s = said(&g, k[3]).line(&|_| String::new());
+    assert!(s.contains("where nothing had set it"), "{s}");
+    // d: push {r4, lr}; r4 = 5; bl c; pop {r4}; pop {r1}; bx r1
+    let d = |to| {
+        let mut d = vec![H(0xb510), H(0x2405), Bl(to)];
+        d.extend(code(&[0xbc10, 0xbc02, 0x4708]));
+        d
+    };
+    // One that passes it has f take it; h still can't.
+    let (g, k) = cartridge(&[main(4), on(2), on(3), f(), d(2)]);
+    let all: Vec<_> = k[1..].iter().map(|&k| takes(&g, k)).collect();
+    let both = vec![Reg(0), Reg(4)];
+    assert_eq!(all, [vec![Reg(0)], both.clone(), both, vec![Reg(0)]]);
+    for &k in &k[1..] {
+        let s = said(&g, k);
+        assert!(matches!(s, Said::Agrees(_) | Said::AgreesIf(_)), "{s:?}");
+    }
+}
+
+/// One that puts r4 by and then stores what came in it, called by name with
+/// 5 there, takes it. Where it may be called through a pointer, too, it takes
+/// nothing there, and that nobody set what it stores is told.
+#[test]
+fn what_a_second_way_in_cannot_pass_is_told() {
+    // main: push {lr}; r0 = [r0]; bl d; b .; .; .word f, or none
+    let main = |held: bool| {
+        let end = if held { Word(2) } else { Word(0) };
+        vec![H(0xb500), H(0x6800), Bl(1), H(0xe7fe), H(0x46c0), end]
+    };
+    // d: push {r4, lr}; r4 = 5; bl f; pop {r4}; pop {r1}; bx r1
+    let mut d = vec![H(0xb510), H(0x2405), Bl(2)];
+    d.extend(code(&[0xbc10, 0xbc02, 0x4708]));
+    // f: push {r4, lr}; r1 = 0x02000000; [r1] = r4; pop {r4}; pop {r1}; bx r1
+    let f = code(&[0xb510, 0x2102, 0x0609, 0x600c, 0xbc10, 0xbc02, 0x4708]);
+    for held in [false, true] {
+        let (g, k) = cartridge(&[main(held), d.clone(), f.clone()]);
+        assert_eq!(g.held.contains(&k[2]), held);
+        let takes = g.sigs[&k[2]].takes(At::Reg(4)).is_some();
+        let s = said(&g, k[2]);
+        assert!(matches!(s, Said::Agrees(_) | Said::AgreesIf(_)), "{s:?}");
+        let line = s.line(&|_| String::new());
+        let told = line.contains("where nothing had set it");
+        assert_eq!((takes, told), (!held, held), "{line}");
+    }
 }

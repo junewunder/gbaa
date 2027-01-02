@@ -74,6 +74,39 @@ pub enum To {
     Swi(u8),
     /// Not a call in the code: time passes at the branch there.
     Wait(Wait, u32),
+    /// Nor this: what it asks of the CPU's status, or does to it.
+    Cpu(Cpu),
+}
+
+/// What only code that goes from one of the CPU's modes to another has to do
+/// with ([`crate::mode`]). A status is its low byte: the mode and what is held
+/// back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Cpu {
+    Cpsr,
+    /// Another mode has its own stack.
+    SetCpsr,
+    /// That of who was interrupted.
+    Spsr,
+    SetSpsr,
+    /// The console's stack pointer, in the mode it is in.
+    Sp,
+    SetSp,
+}
+
+impl Cpu {
+    pub const ALL: [Cpu; 6] = {
+        use Cpu::*;
+        [Cpsr, SetCpsr, Spsr, SetSpsr, Sp, SetSp]
+    };
+    /// What a run knows one by, as [`Wait::id`].
+    pub fn id(self) -> u32 {
+        0x5000_0000 | self as u32
+    }
+    /// Whether it only asks, so that one whose answer nobody uses is nothing.
+    pub fn asks(self) -> bool {
+        matches!(self, Cpu::Cpsr | Cpu::Spsr | Cpu::Sp)
+    }
 }
 
 /// Where a program lets time pass ([`crate::waits`]).
@@ -260,7 +293,7 @@ impl Where {
     /// Of what is made from nothing else.
     fn leaf(o: &Op) -> Where {
         match o {
-            Op::Sp(_) => Where::Memory,
+            Op::Sp(_) | Op::Call(To::Cpu(Cpu::Sp), _) => Where::Memory,
             Op::Const(0) => Where::OrNone,
             Op::Const(c) if matches!(c >> 24, 2 | 3 | 5..0xd) => Where::Memory,
             _ => Where::Unknown,
@@ -804,11 +837,11 @@ impl Fun {
         for b in self.live_blocks() {
             let bl = &self.blocks[b];
             work.extend(bl.term.uses());
-            work.extend(
-                bl.effs.iter().copied().filter(|&e| {
-                    matches!(self.ops[e], Op::Store(..) | Op::Call(..)) || self.stays(e)
-                }),
-            );
+            work.extend(bl.effs.iter().copied().filter(|&e| match &self.ops[e] {
+                Op::Call(To::Cpu(c), _) => !c.asks(),
+                Op::Store(..) | Op::Call(..) => true,
+                _ => self.stays(e),
+            }));
         }
         while let Some(v) = work.pop() {
             if !std::mem::replace(&mut live[v], true) {
@@ -1011,6 +1044,7 @@ impl Fun {
                 Op::Call(To::Ptr(p), a) => format!("call *{}({})", r(*p), rs(a)),
                 Op::Call(To::Swi(n), a) => format!("bios {n:#x}({})", rs(a)),
                 Op::Call(To::Wait(w, at), _) => format!("{w:?} at {at:#x}"),
+                Op::Call(To::Cpu(c), a) => format!("{c:?}({})", rs(a)),
                 Op::Phi(a) => {
                     let a: Vec<String> =
                         a.iter().map(|(b, v)| format!("b{b}: {}", r(*v))).collect();

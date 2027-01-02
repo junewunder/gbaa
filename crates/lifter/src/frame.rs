@@ -457,6 +457,12 @@ fn objects(
                             _ => None,
                         };
                         saves.extend(by);
+                        // Also where it was given something there.
+                        if let Op::Param(n) = f.ops[x]
+                            && let at @ At::Reg(4..=11) = f.sig.params[n].at
+                        {
+                            saves.insert(at);
+                        }
                         acc.push((o, wd, true, by.is_some()));
                     }
                 }
@@ -864,8 +870,16 @@ pub const NOT_SET: &str = "a variable not set on some way";
 /// given, and so was the rest of a function that is given any of r4-r12: it
 /// was written by hand, and goes by no rule of C. So was one that uses such a
 /// register without any way setting it, if all who call it can be asked to
-/// pass it: it may be an argument, and if not, no harm is done.
+/// pass it: it may be an argument, unless it turns out that none of them has
+/// anything to pass ([`crate::odd::unpassed`]).
 fn nobodys(w: &Game, f: &mut Fun) {
+    for v in 0..f.ops.len() {
+        if let Op::Entry(r) = f.ops[v]
+            && w.nobodys.contains(&(f.key, At::Reg(r)))
+        {
+            f.ops[v] = Op::Undef(Why::Said(NOT_SET));
+        }
+    }
     if (f.sig.params.iter()).any(|p| matches!(p.at, At::Reg(4..=12))) {
         return;
     }
@@ -1120,7 +1134,10 @@ pub fn holes(w: &Game, f: &Fun) -> Option<String> {
     if let Some(r) = f.spoils.first() {
         return Some(format!("doesn't give {r} back"));
     }
-    let said = |w: &Why| matches!(w, Why::Said(_) | Why::Left(None, _));
+    let said = |w: &Why| match w {
+        Why::Said(what) => *what != crate::build::THEIR_FLAGS,
+        w => matches!(w, Why::Left(None, _)),
+    };
     let (why, what) = lacks(w, f).into_iter().find(|(w, _)| !said(w))?;
     Some(format!("needs {why}{what}"))
 }

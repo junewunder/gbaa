@@ -4,10 +4,10 @@
 use crate::check::{BIOS, Bad, Checker, End, Event, LOW, Ran, Reg, SP, SPENT, STEPS, Seen, bios};
 use crate::inputs::{Input, Junk, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
-use crate::value::{At, W, Wait};
+use crate::value::{self, At, W, Wait};
 use crate::word::{bios_divided, bios_divides, bios_takes};
 use armv4t::decode::Instr;
-use armv4t::interp::{Cpu, mode};
+use armv4t::interp::{Bank, Cpu, mode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -36,8 +36,115 @@ pub struct Code {
     /// The branches back at which time passes.
     pub waits: BTreeMap<u32, Wait>,
     pub turns: BTreeMap<u32, Turn>,
+    /// The CPU's mode it is run in, if it has to do with that, and whether
+    /// it has a stack of its own there ([`crate::mode`]).
+    pub mode: Option<(u32, bool)>,
     /// Code of its own that runs in work RAM: where, and its bytes.
     pub copied: Option<(u32, &'static [u8])>,
+}
+
+/// What only code that changes the CPU's mode sees of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    /// Its low byte, and those of who was interrupted in each mode.
+    cpsr: u32,
+    spsr: [u32; 6],
+    /// The stack pointer of each, where that is no matter of its frame: 0.
+    sp: [u32; 6],
+    /// Whose is its caller's.
+    frame: Option<Bank>,
+}
+
+impl Status {
+    fn bank(&self) -> usize {
+        Bank::of_mode(self.cpsr) as usize
+    }
+
+    /// The stack pointer, if that is no matter of the function's frame.
+    pub fn sp(&mut self) -> Option<&mut u32> {
+        let now = Bank::of_mode(self.cpsr);
+        (self.frame != Some(now)).then(|| &mut self.sp[now as usize])
+    }
+
+    /// The same of a CPU.
+    fn of(&self, cpu: &Cpu) -> Status {
+        let now = cpu.bank();
+        let sp = |(n, bank): (usize, &[u32; 7])| match n {
+            _ if self.frame.is_some_and(|b| b as usize == n) => 0,
+            _ if now as usize == n => cpu.r[13],
+            _ => bank[5],
+        };
+        let all: Vec<u32> = cpu.banks.iter().enumerate().map(sp).collect();
+        Status {
+            cpsr: cpu.cpsr & 0xdf,
+            spsr: cpu.spsr.map(|x| x & 0xff),
+            sp: all.try_into().unwrap(),
+            frame: self.frame,
+        }
+    }
+
+    /// The CPU it is of, with `junk` in every r14 and status that has room.
+    fn cpu(&self, mut junk: impl FnMut() -> u32) -> Cpu {
+        let mut cpu = Cpu {
+            cpsr: self.cpsr,
+            ..Cpu::default()
+        };
+        for n in 0..6 {
+            cpu.banks[n] = [0, 0, 0, 0, 0, self.sp[n], junk()];
+            cpu.spsr[n] = self.spsr[n] | junk() & 0xf000_0000;
+        }
+        cpu.r[13] = self.sp[self.bank()];
+        cpu
+    }
+
+    /// What `what` gives, and does.
+    pub fn ask(&mut self, what: value::Cpu, x: u32) -> u32 {
+        use value::Cpu::*;
+        let n = self.bank();
+        match what {
+            Cpsr => return self.cpsr,
+            Spsr => return self.spsr[n],
+            Sp => return self.sp[n],
+            SetCpsr => {
+                self.cpsr = x & 0xff;
+                // Others may come now, and leave who they interrupted there.
+                if x & 0x80 == 0 {
+                    self.spsr[Bank::Irq as usize] = self.cpsr;
+                }
+            }
+            SetSpsr => self.spsr[n] = x & 0xff,
+            SetSp => self.sp[n] = x,
+        }
+        0
+    }
+}
+
+impl Code {
+    /// What a run starts with. The stacks are in work RAM, as a game's, above
+    /// and below where its code may look for their end.
+    pub fn status(&self, seed: u64) -> Option<Status> {
+        let (cpsr, own) = self.mode?;
+        let mut r = Rng(seed ^ 0x3a);
+        let mut word = || r.word();
+        let frame = (!own).then_some(Bank::of_mode(cpsr));
+        let mut sp = [0; 6];
+        let ends = [0x0300_1000, 0x0300_7700, 0x0203_c000][word() as usize % 3];
+        for n in (0..6).filter(|n| frame.is_none_or(|b| b as usize != *n)) {
+            sp[n] = ends + 0x80 * n as u32 + (word() & 0x3c);
+        }
+        // An interrupt comes with others held back.
+        let held = if cpsr == mode::IRQ {
+            0x80
+        } else {
+            word() & 0xc0
+        };
+        Some(Status {
+            cpsr: cpsr | held,
+            spsr: std::array::from_fn(|_| word() & 0xff),
+            sp,
+            frame,
+        })
+    }
 }
 
 /// Where a way goes that leads to none of the function's blocks: back, or to
@@ -372,9 +479,13 @@ impl Checker<'_> {
     ) -> Result<End, Bad> {
         let mut r = Rng(i.junk ^ 0x55);
         let mut cpu = Cpu {
-            cpsr: 0x1f | (self.f.key & 1) << 5,
+            cpsr: 0x1f,
             ..Cpu::default()
         };
+        if let Some(s) = &t.status {
+            cpu = s.cpu(|| mem.given(i.unset(&mut r)));
+        }
+        cpu.cpsr |= (self.f.key & 1) << 5;
         for x in cpu.r.iter_mut() {
             *x = mem.given(i.unset(&mut r));
         }
@@ -383,7 +494,10 @@ impl Checker<'_> {
         for (&at, p) in takes.iter().zip(self.params(i)) {
             set(&mut cpu, at, p);
         }
-        cpu.r[13] = SP;
+        cpu.r[13] = match &t.status {
+            Some(s) if s.frame.is_none() => s.sp[s.bank()],
+            _ => SP,
+        };
         // Who calls it is code of its own kind: `pop {pc}` changes none.
         cpu.r[14] = SENTINEL | self.f.key & 1;
         // Arguments we don't know of are no junk: whether the code looks at
@@ -431,6 +545,9 @@ impl Checker<'_> {
             let (instr, swi) = fetch(&cpu, mem);
             if let Some(s) = &mut mem.steps {
                 s.step(at, &cpu.r, instr, swi);
+            }
+            if let Some(s) = &t.status {
+                t.status = Some(s.of(&cpu));
             }
             // A BIOS call is answered here, not taken.
             if let Some(n) = swi {
@@ -502,6 +619,15 @@ impl Checker<'_> {
             if mem.undo.len() > from {
                 frame.wrote(self, mem, from);
             }
+            if let Instr::Msr { spsr, fields, .. } = instr
+                && (fields.c && !spsr && done)
+            {
+                let to = value::Cpu::SetCpsr.id();
+                self.answer(t, mem, i, to, vec![cpu.cpsr & 0xff])?;
+                if let Some(s) = &t.status {
+                    cpu.spsr[Bank::Irq as usize] = s.spsr[Bank::Irq as usize];
+                }
+            }
             if let Some(&w) = self.arm.waits.get(&at) {
                 let w = match (w, cpu.pc == at + size(&cpu)) {
                     (w, false) => Some(w),
@@ -549,6 +675,7 @@ impl Checker<'_> {
                 args: a.clone(),
                 mem: BTreeMap::new(),
                 regs: vec![],
+                status: None,
                 arm: Seen {
                     at,
                     idle,
@@ -681,6 +808,10 @@ impl Checker<'_> {
         let changed = |&r: &usize| cpu.r[r] != saved[r] && !self.gives.contains(&At::Reg(r as u8));
         if (4..12).any(|r| changed(&r)) {
             return Err(Bad::Other("the code changes r4-r11"));
+        }
+        if t.status.as_ref().is_some_and(|s| s.frame.is_none()) {
+            // Who is jumped to has nobody to come back to.
+            return Err(Bad::Stopped);
         }
         if cpu.r[13] != SP {
             return Err(Bad::Other("the code moves sp"));
