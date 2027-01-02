@@ -279,11 +279,8 @@ impl Run<'_, '_> {
                 }
             }
             K::Addr(p) => {
-                let (a, _, (lo, hi)) = self.address(p, mem, t)?;
-                // The print works it out in the middle of as much as twice the
-                // RAM.
-                let most = REGIONS[1].1 as i64;
-                mem.astray |= lo < -most || hi > most;
+                // An address is only worked out, and as the CPU does it.
+                let (a, ..) = self.address(p, mem, t)?;
                 a
             }
             K::Not(a) => !self.x(a, mem, t)?,

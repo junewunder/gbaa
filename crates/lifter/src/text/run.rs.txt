@@ -2,6 +2,7 @@
 //! of this.
 
 use game::game::{Exit, Game};
+use guest::To;
 use lifter::text;
 use lifter::value::Cpu;
 
@@ -10,16 +11,16 @@ fn rom() -> &'static [u8] {
     text::rom()
 }
 #[unsafe(export_name = "gbaa_far")]
-fn far(_: &Game, a: u32, n: usize) -> *const u8 {
-    text::far(a, n)
+fn far(_: &Game, a: u32, n: usize, to: To) -> *const u8 {
+    text::far(a, n, to.lies(a, n))
 }
 #[unsafe(export_name = "gbaa_far_mut")]
-fn far_mut(_: &mut Game, a: u32, n: usize) -> *mut u8 {
-    text::far_mut(a, n)
+fn far_mut(_: &mut Game, a: u32, n: usize, to: To) -> *mut u8 {
+    text::far_mut(a, n, to.lies(a, n))
 }
-#[unsafe(export_name = "gbaa_in_one")]
-fn in_one(a: *const u8, b: *const u8, n: usize) -> bool {
-    text::in_one(a, b, n)
+#[unsafe(export_name = "gbaa_past")]
+fn past(first: *mut u8, off: isize, n: usize, _: To, _: bool) -> *mut u8 {
+    text::past(first, off, n)
 }
 #[unsafe(export_name = "gbaa_load")]
 fn load(_: &mut Game, a: u32, n: u32) -> u32 {

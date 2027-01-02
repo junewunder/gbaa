@@ -13,7 +13,7 @@ mod printed;
 /// A console with one device: a word at 0x04000000 that counts its loads.
 mod console {
     use super::printed::{f_0800013e, functions};
-    use guest::{Exit, FlagC, FlagZ, Game, R4, RAM, Ram, Regs};
+    use guest::{Exit, FlagC, FlagZ, Game, R4, RAM, Ram, Regs, To};
     use std::cell::Cell;
 
     /// Lends its memory to a [`Game`], and is as long there.
@@ -70,11 +70,12 @@ mod console {
         &ROM.0
     }
     #[unsafe(no_mangle)]
-    fn gbaa_far(_: &Game, a: u32, n: usize) -> *const u8 {
+    fn gbaa_far(_: &Game, a: u32, n: usize, to: To) -> *const u8 {
+        assert!(to.lies(a, n), "{n} bytes at {a:#x}, off their alignment");
         ROM.0[(a - 0x0800_0000) as usize..][..n].as_ptr()
     }
     #[unsafe(no_mangle)]
-    fn gbaa_far_mut(_: &mut Game, a: u32, _: usize) -> *mut u8 {
+    fn gbaa_far_mut(_: &mut Game, a: u32, _: usize, _: To) -> *mut u8 {
         panic!("no struct to write at {a:#x}")
     }
     #[unsafe(no_mangle)]
@@ -112,10 +113,15 @@ mod console {
         Err(Exit)
     }
     #[unsafe(no_mangle)]
-    fn gbaa_in_one(a: *const u8, b: *const u8, bytes: usize) -> bool {
+    fn gbaa_past(first: *mut u8, off: isize, n: usize, _: To, _: bool) -> *mut u8 {
         let ram = RAM_AT.get().addr();
-        let all = ram..ram + RAM + 1;
-        all.contains(&a.addr()) && all.contains(&b.addr()) && all.contains(&(b.addr() + bytes))
+        let (all, at) = (ram..=ram + RAM, first.wrapping_offset(off));
+        assert!(
+            [first.addr(), at.addr(), at.addr() + n]
+                .iter()
+                .all(|a| all.contains(a))
+        );
+        at
     }
     #[unsafe(no_mangle)]
     fn gbaa_call(f: u32, a: &[u32], g: &mut Game) -> Result<u32, Exit> {
@@ -200,6 +206,24 @@ fn past_a_table() {
     for wild in [0x10_0000, -0x81] {
         let all = std::panic::AssertUnwindSafe(&g);
         assert!(std::panic::catch_unwind(|| all[p][wild]).is_err());
+    }
+}
+
+/// An address that is only worked out wraps, however far off it is.
+#[test]
+fn an_address_is_only_a_number() {
+    let all = Ptr::<Arr<Actor, 4>>::at(0x0200_0000);
+    for i in [0x1_0000, -0x1_0000, 0x0CCC_CCCC, i32::MAX, i32::MIN] {
+        let at = (i as u32).wrapping_mul(20).wrapping_add(0x0200_0000);
+        assert_eq!(ptr!(all[i]).addr(), at);
+        assert_eq!(ptr!(all[i].friend).addr(), at.wrapping_add(8));
+        let j = ptr!(all[1].fc[i]).addr();
+        assert_eq!(
+            j,
+            ptr!(all[1].fc[0])
+                .addr()
+                .wrapping_add((i as u32).wrapping_mul(4))
+        );
     }
 }
 

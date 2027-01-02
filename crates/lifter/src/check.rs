@@ -1149,7 +1149,8 @@ pub struct Verdict {
     #[serde(default)]
     pub blind: usize,
     /// In how many runs that agree an index goes out of the memory it goes
-    /// into: on the console something else is there, and the print stops.
+    /// into: the print asks the console for it, which stops where it has no
+    /// one answer.
     #[serde(default)]
     pub astray: usize,
     /// Whether looking for that ended because it cost too much.

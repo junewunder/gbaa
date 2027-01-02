@@ -52,6 +52,10 @@ unsafe extern "Rust" {
 /// Work RAM, which the machine and the game's [`Game`]s all reach.
 pub struct Work(*mut Ram);
 impl Work {
+    /// Its first byte, for who has references into it.
+    fn start(&self) -> *mut u8 {
+        self.0.cast()
+    }
     fn new() -> Self {
         let zeros = vec![0u32; RAM / 4].into_boxed_slice();
         const { assert!(align_of::<Ram>() <= 4 && size_of::<Ram>() == RAM) };
@@ -161,7 +165,7 @@ impl Machine {
 
     /// The machine as the game's functions have it, on the stack at `sp`.
     fn game(&mut self, sp: u32) -> Game {
-        apart::here(&self.ram);
+        apart::here(self);
         Game {
             ram: self.ram.0,
             sp,
