@@ -19,18 +19,23 @@ const MAX: usize = 300;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Sweep {
+    /// The start in games.toml that each room is reached from.
     start: String,
+    /// Where the game keeps which room to go to, and where he comes in.
     level: String,
     stage: String,
     room: String,
     x: String,
     y: String,
+    /// What else to set for every room.
     set: BTreeMap<String, Value>,
+    /// Where the address of the loaded room's record is.
     record: String,
     table: Table,
     layout: Layout,
     kind: Vec<Kind>,
 }
+/// Where the ROM lists its rooms, by level and stage.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Table {
@@ -38,6 +43,7 @@ struct Table {
     levels: u32,
     stages: u32,
 }
+/// Offsets in a room's record, and in a door.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Layout {
@@ -47,8 +53,10 @@ struct Layout {
     door_count: u32,
     door_size: u32,
     door_to: u32,
+    /// What to take off a height in the ROM.
     rise: u16,
 }
+/// What to set and press in rooms of these kinds.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Kind {

@@ -1,4 +1,4 @@
-# 2 at 0x54 of the room's record: a boss up in the clouds.
+# A boss up in the clouds.
 start = "stage-1-1"
 before = ["by-door"]
 

@@ -1,78 +1,69 @@
 # How `gbaa-play sweep` gets to every room of the game, and what it does there
-# (crates/play/src/bench/sweep.rs). Addresses, as the game has no names yet.
+# (crates/play/src/bench/sweep.rs says what each setting is for). What the
+# addresses are is in the facts of mods/kirby-nightmare, which is private.
 
 # Any stage will do: this one's first room is the nearest to reset.
 start = "stage-1-1"
 
-# What a door sets: the room's three numbers, where he comes in, and the code
-# the stage's loop leaves by.
-level = "0x0300238c:u8"     # 0 to 7, or 8 for the hubs
-stage = "0x030023ec:u8"     # among the hubs, the hub's level
+level = "0x0300238c:u8"
+stage = "0x030023ec:u8"
 room = "0x03002468:u8"
 x = "0x020055e0:u16"
 y = "0x0200aef0:u16"
 set = { "0x02006170:u8" = 1, "0x020069f0:u8" = 0, "0x0200af00:u8" = 0, "0x03002438:u8" = 3 }
 
-# The record of the room that is loaded: the proof that he got there.
+# The proof that he got there.
 record = "0x030055ec:u32"
 
-# In the ROM: for each level 8 pointers, a stage each, to a list of pointers to
-# records that ends with 0. A pointer of 0 is no stage.
 [table]
 at = 0x087e1d58
 levels = 9
 stages = 8
 
-# In a record. A door is 12 bytes: the room it leads to, where it stands, and
-# where he comes out.
 [layout]
-kind = 0x57                 # u8, see below
-start = 0x50                # two u16
-doors = 0x44                # their address
-door_count = 0x3a           # u16
+kind = 0x57
+start = 0x50
+doors = 0x44
+door_count = 0x3a
 door_size = 12
-door_to = 6                 # two u16
-# The game takes 3 off the height, for a door and a start alike.
+door_to = 6
 rise = 3
 
-# The screen each kind of room is played on (0x030023d8), and the keys there.
-# The first wait is short: in some rooms he lands on a switch, and the game shows
-# the hub for a while, where the switch opened something.
+# What to set and press in each kind of room. The first wait is short, as some
+# rooms don't stay on the screen for long.
 [[kind]]
-kinds = [0, 5]              # a stage's rooms, and its bosses'
+kinds = [0, 5]
 set = { "0x030023d8:u16" = 8 }
 keys = ["wait:60", "wait:90 right:45 wait:10 left:30 wait:10", "a:20 wait:30 up:30 right+a:20 b wait:40"]
 
 [[kind]]
-kinds = [1, 8]              # a hub; 8 is a second one that no door leads to
-# Every stage cleared, 2, seven to a level from 0x03002400: a hub is walled off
-# past the stages that are open, and he would come in behind the wall.
+kinds = [1, 8]
+# With every stage cleared, or he would come in behind a wall.
 set = { "0x030023d8:u16" = 5, "0x03002400:u32" = 0x02020202, "0x03002404:u32" = 0x02020202, "0x03002408:u32" = 0x02020202, "0x0300240c:u32" = 0x02020202, "0x03002410:u32" = 0x02020202, "0x03002414:u32" = 0x02020202, "0x03002418:u32" = 0x02020202, "0x0300241c:u32" = 0x02020202, "0x03002420:u32" = 0x02020202, "0x03002424:u32" = 0x02020202, "0x03002428:u32" = 0x02020202, "0x0300242c:u32" = 0x02020202, "0x03002430:u8" = 2 }
 keys = ["wait:60", "wait:90 right:45 wait:10 left:30 wait:10", "a:20 wait:30 up:30 right+a:20 b wait:40"]
 
 [[kind]]
-kinds = [2]                 # the star that goes from hub to hub
+kinds = [2]
 set = { "0x030023d8:u16" = 17 }
 keys = ["wait:60", "wait:90 right:45 wait:10 left:30 wait:10", "a:20 wait:30 up:30 right+a:20 b wait:40"]
 
 [[kind]]
-kinds = [3]                 # a museum
+kinds = [3]
 set = { "0x030023d8:u16" = 18 }
 keys = ["wait:60", "wait:90 right:45 wait:10 left:30 wait:10", "a:20 wait:30 up:30 right+a:20 b wait:40"]
 
 [[kind]]
-kinds = [4]                 # an arena
+kinds = [4]
 set = { "0x030023d8:u16" = 19 }
 keys = ["wait:60", "wait:90 right:45 wait:10 left:30 wait:10", "a:20 wait:30 up:30 right+a:20 b wait:40"]
 
-# A level's intro, a scene with no buttons. The flag asks for it, and the hub
-# (0x03002150: the screen after) follows.
+# No buttons here.
 [[kind]]
 kinds = [6]
 set = { "0x030023d8:u16" = 7, "0x02007fc0:u8" = 1, "0x03002150:u16" = 5 }
 keys = ["wait:60", "wait:340"]
 
 [[kind]]
-kinds = [7]                 # the goal game
+kinds = [7]
 set = { "0x030023d8:u16" = 10 }
 keys = ["wait:60", "wait:150 a wait:200"]

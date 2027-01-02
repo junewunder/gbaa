@@ -1,4 +1,4 @@
-# 1 at 0x54 of the room's record: it moves on by itself, behind the boss.
+# A room that moves on by itself, behind the boss.
 start = "stage-1-1"
 before = ["by-door"]
 

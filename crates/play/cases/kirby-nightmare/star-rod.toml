@@ -1,4 +1,4 @@
-# 4 at 0x54 of the room's record: a fight in flight, the room moving down.
+# A fight in flight, the room moving down.
 start = "stage-1-1"
 before = ["by-door"]
 

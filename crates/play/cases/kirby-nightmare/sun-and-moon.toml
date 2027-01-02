@@ -1,4 +1,4 @@
-# 7 at 0x54 of the room's record: day and night take turns.
+# A boss fight where day and night take turns.
 start = "stage-1-1"
 before = ["by-door"]
 
