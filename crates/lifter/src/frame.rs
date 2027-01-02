@@ -351,6 +351,102 @@ fn steps(f: &Fun) -> BTreeMap<i32, Steps> {
     out
 }
 
+/// How many rounds at most a loop is looked at.
+const ROUNDS: i64 = 0x1000;
+
+/// Of what each loop that counts to a number steps through, the value in its
+/// last round, or the first if that is more.
+fn lasts(f: &Fun) -> BTreeMap<V, Most> {
+    let mut out = BTreeMap::new();
+    for t in f.live_blocks() {
+        let Term::Br(c, a, b) = f.blocks[t].term else {
+            continue;
+        };
+        for (h, on) in [(a, true), (b, false)] {
+            // What each of the loop's variables starts at and is changed by.
+            let step = |&p: &V| {
+                let Op::Phi(all) = &f.ops[p] else { return None };
+                let back = f.now(all.iter().find(|x| x.0 == t)?.1);
+                let by = match f.ops[back] {
+                    Op::Bin(Bin::Add, x, n) if f.now(x) == p => f.konst(f.now(n))? as i32,
+                    _ => return None,
+                };
+                let mut from = all.iter().filter(|x| x.0 != t).map(|x| last(f, x.1, &out));
+                let first = from.next()??;
+                from.all(|x| x == Some(first))
+                    .then_some((p, back, first, by as i64))
+            };
+            let all: Vec<_> = f.blocks[h].phis.iter().filter_map(step).collect();
+            let rounds = all.iter().find_map(|&(p, back, (sp, first), by)| {
+                let of = |v: V, x: i64| match f.now(v) {
+                    v if v == p => Some(x as u32),
+                    v if v == back => Some((x + by) as u32),
+                    v => f.konst(v),
+                };
+                let goes = |x: i64| match f.ops[f.now(c)] {
+                    Op::Rel(r, a, b) => Some(crate::word::eval_rel(r, of(a, x)?, of(b, x)?) == on),
+                    _ => None,
+                };
+                let mut n = 0;
+                while sp.is_none() && n < ROUNDS {
+                    if !goes(first + n * by)? {
+                        return Some(n);
+                    }
+                    n += 1;
+                }
+                None
+            });
+            if let Some(n) = rounds {
+                let at = |(p, _, (sp, x), by): (V, V, Most, i64)| (p, (sp, x.max(x + n * by)));
+                out.extend(all.into_iter().map(at));
+            }
+        }
+    }
+    out
+}
+
+/// A number, or so far from a stack address.
+type Most = (Option<i32>, i64);
+
+/// What `v` is at most, as far as loops that count say.
+fn last(f: &Fun, v: V, lasts: &BTreeMap<V, Most>) -> Option<Most> {
+    let v = f.now(v);
+    match f.ops[v] {
+        Op::Sp(o) => Some((Some(o), 0)),
+        Op::Const(c) => Some((None, c as i32 as i64)),
+        Op::Phi(_) => lasts.get(&v).copied(),
+        Op::Bin(o, a, b) => {
+            let ((sp, x), (tp, y)) = (last(f, a, lasts)?, last(f, b, lasts)?);
+            match (o, sp, tp) {
+                (Bin::Add, _, None) | (Bin::Add, None, _) => Some((sp.or(tp), x + y)),
+                (Bin::Mul, None, None) if x >= 0 && y >= 0 => Some((None, x.checked_mul(y)?)),
+                (Bin::Shl, None, None) if x >= 0 && (0..16).contains(&y) => {
+                    Some((None, x.checked_mul(1 << y)?))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// How far loops that count load and store from each stack address: where the
+/// last of it ends.
+fn walked(f: &Fun) -> BTreeMap<i32, i32> {
+    let lasts = lasts(f);
+    let mut out = BTreeMap::new();
+    for &e in f.live_blocks().flat_map(|b| &f.blocks[b].effs) {
+        if let Op::Load(w, a) | Op::Store(w, a, _) = f.ops[e]
+            && let Some((Some(o), n)) = last(f, a, &lasts)
+            && (1..FAR as i64).contains(&n)
+        {
+            let end = out.entry(o).or_insert(o);
+            *end = (*end).max(o + n as i32 + w.bytes() as i32);
+        }
+    }
+    out
+}
+
 /// The stack addresses that are no local's start, but inside one or just
 /// before it. What a compiler adds an index to has the index's constant part
 /// in it: `a[i - 1]` starts an element before `a`, `a[i + 1]` and
@@ -501,7 +597,31 @@ fn objects(
     let mut starts: Vec<i32> = esc.keys().copied().filter(|&o| o < 0).collect();
     let used = |o: i32, end: i32, w: W| acc.iter().any(|a| (o..end).contains(&a.0) && a.1 >= w);
     let inside = astray(f, &starts, &used, &|o| sizes.contains_key(&o));
-    starts.retain(|o| !inside.contains_key(o));
+    // What a loop goes through is one thing, be it that the code goes on from
+    // one array into the next: there it finds what that one has.
+    let walked = walked(f);
+    let (mut ends, mut before) = (None::<(i32, i32)>, i32::MIN);
+    starts.retain(|o| {
+        let end = walked.get(o).copied().unwrap_or(*o);
+        match (inside.get(o), &mut ends) {
+            (Some(n), _) if n > o => {
+                before = before.max(end);
+                return false;
+            }
+            (Some(_), Some(e)) => e.1 = e.1.max(end),
+            (None, Some(e)) if *o < e.1 && ![o, &e.0].iter().any(|o| sizes.contains_key(o)) => {
+                e.1 = e.1.max(end);
+            }
+            (None, _) => {
+                ends = Some((*o, end.max(std::mem::replace(&mut before, i32::MIN))));
+            }
+            (Some(_), None) => {}
+        }
+        let (s, e) = ends.unwrap_or((*o, *o));
+        let n = far.entry(s).or_default();
+        *n = (*n).max((e - s) as u32);
+        s == *o && !inside.contains_key(o)
+    });
     // What it saves is nobody's to have the address of: that is past the end
     // of what lies below, where a copy ends, or an index goes back from.
     let below = starts.iter().any(|&o| o < saved);

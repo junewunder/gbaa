@@ -161,37 +161,55 @@ fn a_dropped_word_of_a_local_is_caught() {
 
 /// An array of three pairs, which one loop steps through and another reads two
 /// neighbours of.
-fn pairs() -> (Game, u32) {
+/// `past`: so that it reads one more than there is, which is in the next array,
+/// where it puts what it finds.
+fn pairs(past: bool) -> (Game, u32) {
     // push {r4, lr}; sub sp, #24; r1 = sp; r2 = 0; l: [r1] = r2;
     // [r1, #4] = r2; r1 += 8; r2 += 1; cmp r2, #2; ble l; r2 = 0;
     // m: r3 = r2 * 8; r1 = [sp + r3]; r0 = [sp + 8 + r3]; r0 -= r1;
     // [0x02000000 + r3] = r0; r2 += 1; cmp r2, #1; ble m; r0 = [sp];
     // add sp, #24; pop {r4}; pop {r1}; bx r1
-    let f = code(&[
+    let mut f = code(&[
         0xb510, 0xb086, 0x4669, 0x2200, 0x600a, 0x604a, 0x3108, 0x3201, 0x2a02, 0xddf9, 0x2200,
         0x00d3, 0x4668, 0x18c0, 0x6801, 0xac02, 0x18e4, 0x6820, 0x1a40, 0x2102, 0x0609, 0x50c8,
         0x3201, 0x2a01, 0xddf1, 0x9800, 0xb006, 0xbc10, 0xbc02, 0x4708,
     ]);
+    if past {
+        // sub sp, #48; .. [sp + 24 + r3] = r0; .. cmp r2, #2; ..
+        // r0 = [sp + 40]; add sp, #48
+        let other = [
+            (1, 0xb08c),
+            (19, 0xa906),
+            (20, 0x46c0),
+            (23, 0x2a02),
+            (25, 0x980a),
+            (26, 0xb00c),
+        ];
+        other.iter().for_each(|&(n, x)| f[n] = H(x));
+    }
     let (g, k) = cartridge(&[main(), f]);
     (g, k[1])
 }
 
 /// What a loop steps through isn't over after its first element, where the
-/// second has an address of its own.
+/// second has an address of its own; nor where the next array starts, if it
+/// goes on into that.
 #[test]
 fn a_local_goes_on_as_far_as_a_loop() {
-    let (g, k) = pairs();
-    let f = values(&g, k);
-    let objs: Vec<(i32, u32)> = f.objs.iter().map(|o| (o.off, o.size)).collect();
-    assert_eq!(objs, [(-32, 24)], "{}", f.text(&|_| None));
-    fine(&g, k);
+    for (past, is) in [(false, (-32, 24)), (true, (-56, 48))] {
+        let (g, k) = pairs(past);
+        let f = values(&g, k);
+        let objs: Vec<(i32, u32)> = f.objs.iter().map(|o| (o.off, o.size)).collect();
+        assert_eq!(objs, [is], "{}", f.text(&|_| None));
+        fine(&g, k);
+    }
 }
 
 /// Where a loop goes on from one local into the next, which lies beside it on
 /// the stack only.
 #[test]
 fn a_loop_past_a_local_is_caught() {
-    let (g, k) = pairs();
+    let (g, k) = pairs(false);
     let mut f = values(&g, k);
     let tree = |f: &Fun| {
         let p = crate::tree::program(&g, f).unwrap();
