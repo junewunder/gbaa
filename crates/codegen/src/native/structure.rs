@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! Control flow from the structuring plan ([`crate::plan`]): blocks,
 //! labels, edges, arms and `switch` trees as Rust's.
 

@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! The lift's repeated pure regions: a clone count over every printed
 //! function's blocks (readable/lift-clone-count;
 //! `docs/native-port-design.md`, "LLM rewrites that add helpers and change

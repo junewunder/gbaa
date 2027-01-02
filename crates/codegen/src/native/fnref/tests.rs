@@ -1,3 +1,4 @@
+// Condemned: the new lifter (crates/lifter) replaces this; issue #185 deletes it. Only fix bugs.
 //! The function-address flow on hand-built IR: each use section 4
 //! allows (a call, a store and its load, an equality compare, the halves
 //! split and joined, `| 1`, a vtable word, an argument), and the ones it
