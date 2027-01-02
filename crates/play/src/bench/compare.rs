@@ -1,5 +1,6 @@
-//! Compare every frame of the stock lift, its picture and its sound, with
-//! route-check's native-timing interpreter. Drive both from the ROM even after a difference or stop.
+//! Compare every frame of the stock lift, its picture, its sound and its
+//! save chip, with route-check's native-timing interpreter. Drive both from the
+//! ROM even after a difference or stop.
 //! Each case is a file of its own in the game's folder under [`CASES`]; one that is known to
 //! fail says where ([`Known`]), and is an error once that changes.
 use super::{
@@ -49,7 +50,7 @@ struct Suite {
 struct Shared {
     prefix: HashMap<String, Vec<Action>>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Route {
     /// The file's name.
@@ -57,16 +58,19 @@ pub(super) struct Route {
     name: String,
     start: String,
     #[serde(default)]
-    before: Vec<String>,
+    pub(super) before: Vec<String>,
     known: Option<Known>,
     known_sound: Option<KnownPart>,
     known_ram: Option<KnownPart>,
-    step: Vec<Action>,
+    pub(super) step: Vec<Action>,
+    /// Whether it is one of those that walk about, if there is a way to.
+    #[serde(skip)]
+    pub(super) walks: bool,
 }
 
 /// How a case is known to fail: a wrong picture, a stop, or a wrong
 /// picture and a stop after it.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Known {
     /// The first frame that differs. Without it, none does.
@@ -78,7 +82,7 @@ struct Known {
 }
 /// Where a case's sound, or its RAM, is known to go wrong, whatever its
 /// picture does.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KnownPart {
     /// The first frame whose sound or RAM differs.
@@ -86,7 +90,7 @@ struct KnownPart {
     /// One sentence on the cause.
     cause: String,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KnownStop {
     frame: usize,
@@ -105,6 +109,32 @@ impl Route {
             known_sound: None,
             known_ram: None,
             step,
+            walks: false,
+        }
+    }
+
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// How many of its steps should move something.
+    pub(super) fn moves(&self) -> usize {
+        self.step.iter().filter(|a| a.moves.is_some()).count()
+    }
+}
+
+fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+impl Shared {
+    /// The steps the cases in `dir` share, if they do.
+    fn load(dir: &Path) -> Result<Self, String> {
+        let shared = dir.join(SHARED);
+        match shared.is_file() {
+            true => read(&shared),
+            false => Ok(Self::default()),
         }
     }
 }
@@ -112,15 +142,7 @@ impl Route {
 impl Suite {
     /// Every case in `dir`, by name.
     fn load(dir: &Path, entry: &GameEntry) -> Result<Self, String> {
-        fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
-            let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
-        }
-        let shared = dir.join(SHARED);
-        let Shared { prefix } = match shared.is_file() {
-            true => read(&shared)?,
-            false => Shared::default(),
-        };
+        let Shared { prefix } = Shared::load(dir)?;
         let mut case = Vec::new();
         for file in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
             let path = file.map_err(|e| e.to_string())?.path();
@@ -275,6 +297,47 @@ impl Verdict {
             _ => Self::Known,
         }
     }
+
+    /// And its save chip's.
+    fn with_chip(self, chip: Verdict) -> Verdict {
+        match (self, chip) {
+            (Self::Unexpected(a), Self::Unexpected(b)) => Self::Unexpected(format!("{a}; {b}")),
+            (_, Self::Unexpected(why)) => Self::Unexpected(why),
+            (other, _) => other,
+        }
+    }
+}
+
+/// The save chip's own result. None is known to differ, so it has no mark.
+fn judge_chip(first: Option<usize>) -> Verdict {
+    first.map_or(Verdict::Pass, |now| {
+        Verdict::Unexpected(format!("save chip differs at frame {now}"))
+    })
+}
+
+/// A place on the save chip, as a case writes it: `0x01010`.
+fn chip_place(text: &str) -> Result<usize, String> {
+    text.strip_prefix("0x")
+        .and_then(|hex| usize::from_str_radix(hex, 16).ok())
+        .ok_or_else(|| format!("bad place on the save chip {text:?}: write it as 0x01010"))
+}
+
+/// What differs on the two save chips, by 4 KB sector.
+fn chip_difference(lift: &[u8], rom: &[u8]) -> Option<String> {
+    let differing = |(_, (a, b)): &(usize, (&u8, &u8))| a != b;
+    let mut all = lift.iter().zip(rom).enumerate().filter(differing);
+    let (first, (a, b)) = all.next()?;
+    let mut sectors = vec![first >> 12];
+    let mut bytes = 1;
+    for (i, _) in all {
+        bytes += 1;
+        if sectors.last() != Some(&(i >> 12)) {
+            sectors.push(i >> 12);
+        }
+    }
+    Some(format!(
+        "{bytes} bytes in sectors {sectors:?}, first {first:#07x}: lift {a:#04x}, ROM {b:#04x}"
+    ))
 }
 
 /// The run's last line, and all of it with `--score`.
@@ -313,15 +376,22 @@ impl Score {
         )
     }
 }
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Action {
     pub(super) keys: String,
     pub(super) until: Option<String>,
     pub(super) max: Option<usize>,
     pub(super) set: BTreeMap<String, Value>,
+    /// Bytes of the save chip to change, by their place in a `.sav`, in hex.
+    pub(super) chip: BTreeMap<String, u8>,
     pub(super) expect: Vec<String>,
     pub(super) read: Vec<String>,
+    /// Leave the step out if all of these hold on the ROM.
+    pub(super) unless: Vec<String>,
+    /// A variable that should change on the ROM over the step. If it
+    /// doesn't, the route goes on, and [`Outcome::still`] has the keys.
+    pub(super) moves: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -394,7 +464,7 @@ fn sound_difference(lift: &Sound, rom: &Sound) -> Option<String> {
     (!said.is_empty()).then(|| said.join("; "))
 }
 
-/// The frames that differ, in the picture or in the sound.
+/// The frames that differ, in the picture, the sound or the save chip.
 #[derive(Default)]
 struct Differs {
     frames: usize,
@@ -431,18 +501,27 @@ struct Report {
     compared: usize,
     picture: Differs,
     sound: Differs,
+    chip: Differs,
+    /// Compared frames in which the ROM wrote to its save chip: one never
+    /// written to matches whatever the lift does.
+    wrote: usize,
     /// Compared frames whose FIFOs, and whose PSG, weren't silent on the
     /// ROM: two silent streams match whatever the lift does.
     heard: [usize; 2],
     peak: Option<Peak>,
     stop: Option<Stopped>,
+    /// [`Outcome::still`].
+    still: Vec<String>,
     /// What the case prints, kept until its turn comes.
     text: String,
 }
 
+#[derive(Default)]
 struct Stopped {
     frame: usize,
     function: Option<String>,
+    /// The whole story.
+    why: String,
 }
 
 struct Peak {
@@ -477,7 +556,11 @@ impl Report {
 
     fn stopped(&mut self, frame: usize, (function, text): (Option<String>, String)) {
         self.say(&format!("  STOP frame {frame}: {text}"));
-        self.stop = Some(Stopped { frame, function });
+        self.stop = Some(Stopped {
+            frame,
+            function,
+            why: text,
+        });
     }
 
     // The first frame may have only a few pixels of a sprite on screen.
@@ -509,6 +592,14 @@ impl Report {
             && self.sound.stretches <= 3
         {
             self.say(&format!("  sound frame {}: {said}", self.frame));
+        }
+    }
+
+    fn compare_chip(&mut self, lift: &[u8], rom: &[u8], wrote: bool) {
+        self.wrote += usize::from(wrote);
+        if lift != rom && self.chip.note(self.frame) && self.chip.stretches <= 3 {
+            let said = chip_difference(lift, rom).unwrap_or_default();
+            self.say(&format!("  save chip frame {}: {said}", self.frame));
         }
     }
 
@@ -730,11 +821,17 @@ impl Pair<'_> {
         }
         // Taken even when there is no lift left to compare it with.
         let rom_sound = self.rom.take_sound().ok_or("the ROM's sound isn't kept")?;
+        let Runner::C(g) = &mut self.rom else {
+            unreachable!()
+        };
+        let wrote = std::mem::take(&mut g.bus.save.dirty);
         if let Some(lift) = &mut self.lift {
             let sound = lift.take_sound().ok_or("the lift's sound isn't kept")?;
             self.report
                 .compare(&self.dir, lift.picture(), self.rom.picture())?;
             self.report.compare_sound(&sound, &rom_sound);
+            self.report
+                .compare_chip(lift.chip(), self.rom.chip(), wrote);
             if let Some(ram) = &mut self.ram {
                 ram.frame(n, keys, [(lift, &sound), (&self.rom, &rom_sound)]);
             }
@@ -769,6 +866,15 @@ impl Pair<'_> {
     }
     fn action(&mut self, a: &Action) -> Result<(), String> {
         let map = &self.names.map;
+        let met = |text: &String| Ok(Condition::parse(map, text)?.holds(map, &self.rom));
+        let met = a
+            .unless
+            .iter()
+            .map(met)
+            .collect::<Result<Vec<_>, String>>()?;
+        if !met.is_empty() && met.iter().all(|met| *met) {
+            return Ok(());
+        }
         edit(&mut self.rom, map, &a.set)?;
         if let Some(lift) = &mut self.lift {
             edit(lift, map, &a.set)?;
@@ -776,7 +882,25 @@ impl Pair<'_> {
         if let Some(ram) = &mut self.ram {
             ram.edit(map, &a.set)?;
         }
+        for (at, &value) in &a.chip {
+            let at = chip_place(at)?;
+            self.rom.write_chip(at, value)?;
+            if let Some(lift) = &mut self.lift {
+                lift.write_chip(at, value)?;
+            }
+            if let Some(ram) = &mut self.ram {
+                ram.write_chip(at, value)?;
+            }
+        }
+        let moving = |rom: &Runner| match &a.moves {
+            Some(name) => Ok(Some(Place::find(map, rom, name)?.number(rom))),
+            None => Ok::<_, String>(None),
+        };
+        let before = moving(&self.rom)?;
         self.play(&a.keys, a.until.as_deref(), a.max.unwrap_or(600))?;
+        if before.is_some() && before == moving(&self.rom)? {
+            self.report.still.push(a.keys.clone());
+        }
         for name in &a.read {
             let p = Place::find(map, &self.rom, name)?;
             self.report.say(&format!(
@@ -984,7 +1108,8 @@ impl Cartridge {
 /// What a case came to, whatever its file expects.
 pub(super) enum End {
     Same,
-    /// From `frame` on, in the picture, or else the sound, or else only RAM.
+    /// From `frame` on, in the picture, or else the sound, or else the save
+    /// chip, or else only RAM.
     Differs {
         what: &'static str,
         frame: usize,
@@ -993,6 +1118,7 @@ pub(super) enum End {
     Stopped {
         frame: usize,
         function: String,
+        why: String,
     },
     /// The ROM didn't get where it should, and why.
     Skipped(String),
@@ -1005,14 +1131,22 @@ impl End {
             return Self::Skipped(why.clone());
         }
         if let Some(stop) = &report.stop {
-            let function = stop.function.as_deref().unwrap_or("no known function");
+            // Of the new lifter's functions only the message tells which.
+            let inner = stop
+                .why
+                .split_once("(in ")
+                .and_then(|s| s.1.split_once(')'));
+            let inner = inner.map(|(name, _)| name);
+            let function = inner.or(stop.function.as_deref());
             return Self::Stopped {
                 frame: stop.frame,
-                function: function.into(),
+                function: function.unwrap_or("no known function").into(),
+                why: stop.why.clone(),
             };
         }
         differs("picture", &report.picture)
             .or_else(|| differs("sound", &report.sound))
+            .or_else(|| differs("save chip", &report.chip))
             .or_else(|| ram.map(|&(frame, _)| Self::Differs { what: "RAM", frame }))
             .unwrap_or(Self::Same)
     }
@@ -1021,9 +1155,11 @@ impl End {
 /// How one case went.
 pub(super) struct Outcome {
     /// What it prints.
-    text: String,
+    pub(super) text: String,
     verdict: Verdict,
     pub(super) end: End,
+    /// The keys of each step that should have moved something and didn't.
+    pub(super) still: Vec<String>,
     /// The functions it ran, if asked for.
     ran: Option<Ran>,
     /// The first frame where a part of it didn't match ([`Report::unmatched`]).
@@ -1090,6 +1226,7 @@ impl Bench<'_> {
             Err(e) => Verdict::Unexpected(format!("route error: {e}")),
             Ok(()) => judge(route.known.as_ref(), r.picture.first, r.stop.as_ref())
                 .with_sound(judge_sound(route.known_sound.as_ref(), r.sound.first))
+                .with_chip(judge_chip(r.chip.first))
                 .with_ram(judge_ram(route.known_ram.as_ref(), wrong.as_ref())),
         };
         let word = match &verdict {
@@ -1118,13 +1255,15 @@ impl Bench<'_> {
             (_, Some((n, _))) => format!("wrong first {n}"),
         };
         let line = format!(
-            "{word} {id}: {} frames compared of {}, picture {}, sound {} (FIFO heard in {}, PSG in {}), RAM {}, stop {}",
+            "{word} {id}: {} frames compared of {}, picture {}, sound {} (FIFO heard in {}, PSG in {}), save chip {} (written in {}), RAM {}, stop {}",
             r.compared,
             r.frame,
             r.picture.line(),
             r.sound.line(),
             r.heard[0],
             r.heard[1],
+            r.chip.line(),
+            r.wrote,
             ram_line,
             r.stop.as_ref().map_or("-".into(), |s| s.frame.to_string())
         );
@@ -1133,6 +1272,7 @@ impl Bench<'_> {
             text: std::mem::take(&mut r.text),
             verdict,
             end,
+            still: std::mem::take(&mut r.still),
             unmatched,
             bytes,
             ran: covers.map(|covers| covers.ran),
@@ -1241,7 +1381,14 @@ fn programs(
     }
     Ok(match (bin, base) {
         (Some(_), Some(_)) => return Err("choose either --base or --bin".into()),
-        (Some(lift), None) => build::Bins { lift, filled },
+        (Some(lift), None) => {
+            // Before the cases, each of which would only say it again.
+            let save = cartridge_save(None, Kind::detect(&book::read(&entry.rom())?))?;
+            for path in [Some(&lift), filled.as_ref()].into_iter().flatten() {
+                Runner::check(path, &save)?;
+            }
+            build::Bins { lift, filled }
+        }
         (None, Some(base)) => build::stock(base, entry)?,
         (None, None) => {
             let lift = Path::new("out").join(format!("lift-{}", entry.name));
@@ -1284,7 +1431,7 @@ pub(super) fn play_all(
     let bench = Bench {
         entry,
         suite: &Suite {
-            prefix: HashMap::new(),
+            prefix: Shared::load(&Path::new(CASES).join(&entry.name))?.prefix,
             case: Vec::new(),
         },
         names: Names::load(entry)?,
@@ -1565,6 +1712,7 @@ keys = "a"
         Some(Stopped {
             frame,
             function: Some(function.into()),
+            ..Stopped::default()
         })
     }
 
@@ -1585,7 +1733,7 @@ keys = "a"
         // later, the picture alone, and a stop that names no function.
         let nameless = Some(Stopped {
             frame: 900,
-            function: None,
+            ..Stopped::default()
         });
         for (first, stop, how) in [
             (None, stopped(900, "Other"), "differently"),
@@ -1724,8 +1872,45 @@ keys = "a"
             let steps = suite.case.iter().flat_map(|c| &c.step);
             for step in steps.chain(suite.prefix.values().flatten()) {
                 keys::parse(&step.keys).unwrap();
+                for at in step.chip.keys() {
+                    chip_place(at).unwrap();
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_differing_save_chip_is_never_a_known_failure() {
+        let rom = vec![0xff; 0x8000];
+        assert_eq!(chip_difference(&rom, &rom), None);
+        let mut lift = rom.clone();
+        lift[0x1010] = 3;
+        lift[0x1011] = 4;
+        lift[0x4000] = 5;
+        assert_eq!(
+            chip_difference(&lift, &rom).unwrap(),
+            "3 bytes in sectors [1, 4], first 0x01010: lift 0x03, ROM 0xff"
+        );
+        let mut report = Report {
+            frame: 7,
+            ..Report::default()
+        };
+        report.compare_chip(&rom, &rom, true);
+        assert_eq!((report.chip.first, report.wrote), (None, 1));
+        report.compare_chip(&lift, &rom, false);
+        assert_eq!((report.chip.first, report.wrote), (Some(7), 1));
+        let wrong = || judge_chip(Some(7));
+        for other in [Verdict::Pass, Verdict::Known, Verdict::KnownSound] {
+            assert_eq!(other.with_chip(wrong()), wrong());
+        }
+        assert_eq!(Verdict::Known.with_chip(judge_chip(None)), Verdict::Known);
+    }
+
+    #[test]
+    fn a_place_on_the_save_chip_is_hex() {
+        assert_eq!(chip_place("0x01010"), Ok(0x1010));
+        assert!(chip_place("7184").is_err());
+        assert!(chip_place("0x").is_err());
     }
 
     #[test]

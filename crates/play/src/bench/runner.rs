@@ -34,9 +34,26 @@ pub fn address(offset: usize) -> u32 {
 /// what each is counted at; one takes about 35.
 pub const COMPARE_MB: u64 = 512;
 
+/// What a host in compare mode says first: host.rs has the same.
+const GREETING: &[u8; 16] = b"gbaa-compare 003";
+
+/// Whether a host that said `first` speaks this runner's protocol. One from
+/// before there was a greeting starts with its RAM.
+fn greets(first: &[u8; 16], path: &Path) -> Result<(), String> {
+    if first == GREETING {
+        return Ok(());
+    }
+    Err(format!(
+        "{} was built for another version of this command: build it again with --base DIR, its lift's crate",
+        path.display()
+    ))
+}
+
 pub struct Lift {
     child: Child,
     ram: Vec<u8>,
+    /// In compare mode, all the save chip holds.
+    chip: Vec<u8>,
     edits: Vec<(usize, u8)>,
     picture: Box<Frame>,
     /// In compare mode, the sound of the last frames played.
@@ -90,7 +107,7 @@ impl Runner {
     }
 
     /// Compare mode reports frame one, before the first key latch, sends
-    /// the sound beside each picture, and saves the native stop record on
+    /// the sound and the save chip beside each picture, and saves the native stop record on
     /// stderr. Benchmark runs keep the original request/reply protocol for
     /// already built binaries. `save` is all its chip holds: the host reads
     /// that much before the first keys.
@@ -103,12 +120,48 @@ impl Runner {
         Self::host(path, save, Some(log), true)
     }
 
+    /// An error if `path`, a program built before, has a host that compare
+    /// mode can't talk to. One that ends at once, before or after it has read
+    /// the save, is left to the cases, which say why.
+    pub fn check(path: &Path, save: &[u8]) -> Result<(), String> {
+        if !path.is_file() {
+            return Err(format!("no program {}", path.display()));
+        }
+        let log = std::fs::File::create("/dev/null").map_err(|e| e.to_string())?;
+        let Ok(mut l) = Self::spawn(path, save, Some(log), false) else {
+            return Ok(());
+        };
+        let first = l.first();
+        // It may be sending a frame that nobody will read.
+        let _ = l.child.kill();
+        first.map_or(Ok(()), |first| greets(&first, path))
+    }
+
     fn host(
         path: &Path,
         save: &[u8],
         log: Option<std::fs::File>,
         count: bool,
     ) -> Result<Self, String> {
+        let compare = log.is_some();
+        let mut l = Self::spawn(path, save, log, count)?;
+        if compare {
+            let startup = |e| format!("native startup: {e}");
+            let first = l.first().map_err(startup)?;
+            greets(&first, path).inspect_err(|_| {
+                let _ = l.child.kill();
+            })?;
+            l.receive().map_err(startup)?;
+        }
+        Ok(Self::Lift(l))
+    }
+
+    fn spawn(
+        path: &Path,
+        save: &[u8],
+        log: Option<std::fs::File>,
+        count: bool,
+    ) -> Result<Lift, String> {
         let mut cmd = Command::new("systemd-run");
         let compare = log.is_some();
         // The limit is wall time, the interpreter's turns included, and
@@ -147,19 +200,16 @@ impl Runner {
             .unwrap()
             .write_all(save)
             .map_err(|e| e.to_string())?;
-        let mut l = Lift {
+        Ok(Lift {
             child,
             ram: vec![0; EWRAM_SIZE + IWRAM_SIZE],
+            chip: save.to_vec(),
             edits: vec![],
             picture: Box::new([0; WIDTH * HEIGHT]),
             sound: compare.then(Sound::default),
             counts: count.then(Vec::new),
             low_sp: u32::MAX,
-        };
-        if compare {
-            l.receive().map_err(|e| format!("native startup: {e}"))?;
-        }
-        Ok(Self::Lift(l))
+        })
     }
 
     pub fn write(&mut self, addr: u32, value: u8) -> Result<(), String> {
@@ -172,6 +222,30 @@ impl Runner {
             }
         }
         Ok(())
+    }
+
+    /// Change a byte of the save chip, by its place in a `.sav`.
+    pub fn write_chip(&mut self, at: usize, value: u8) -> Result<(), String> {
+        let size = self.chip().len();
+        if at >= size {
+            return Err(format!("{at:#x} is past the save chip's {size:#x} bytes"));
+        }
+        match self {
+            Self::C(g) => g.bus.save.data[at] = value,
+            Self::Lift(l) => {
+                l.chip[at] = value;
+                l.edits.push((l.ram.len() + at, value));
+            }
+        }
+        Ok(())
+    }
+
+    /// What the save chip holds: a `.sav`.
+    pub fn chip(&self) -> &[u8] {
+        match self {
+            Self::C(g) => &g.bus.save.data[..g.bus.save.kind.file_size()],
+            Self::Lift(l) => &l.chip,
+        }
     }
 
     /// EWRAM and IWRAM as a lift last sent them, at [`address`].
@@ -235,6 +309,13 @@ impl Runner {
 }
 
 impl Lift {
+    /// What the host says first in compare mode.
+    fn first(&mut self) -> std::io::Result<[u8; 16]> {
+        let mut first = [0; 16];
+        self.child.stdout.as_mut().unwrap().read_exact(&mut first)?;
+        Ok(first)
+    }
+
     fn play(&mut self, keys: &[u16]) -> std::io::Result<()> {
         let input = self.child.stdin.as_mut().unwrap();
         input.write_all(&(keys.len() as u32).to_le_bytes())?;
@@ -279,6 +360,14 @@ impl Lift {
             out.read_exact(&mut low)?;
             self.low_sp = u32::from_le_bytes(low);
         }
+        if self.sound.is_some() {
+            let mut len = [0; 4];
+            out.read_exact(&mut len)?;
+            // The whole chip, or nothing if it wasn't written to.
+            if u32::from_le_bytes(len) > 0 {
+                out.read_exact(&mut self.chip)?;
+            }
+        }
         if let Some(counts) = &mut self.counts {
             let mut word = || -> std::io::Result<u32> {
                 let mut bytes = [0; 4];
@@ -291,5 +380,29 @@ impl Lift {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_this_protocols_host_is_talked_to() {
+        let path = Path::new("old");
+        assert_eq!(greets(GREETING, path), Ok(()));
+        // The one before sent its RAM first.
+        for first in [&[0; 16], b"gbaa-compare 002"] {
+            let why = greets(first, path).unwrap_err();
+            assert!(
+                why.starts_with("old was built for another version"),
+                "{why}"
+            );
+            assert!(why.contains("--base"), "{why}");
+        }
+        let why = Runner::check(Path::new("no/such/program"), &[]).unwrap_err();
+        assert!(why.contains("no/such/program"), "{why}");
+        let said = std::str::from_utf8(GREETING).unwrap();
+        assert!(include_str!("host.rs").contains(said));
     }
 }

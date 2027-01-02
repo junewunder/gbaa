@@ -289,3 +289,17 @@ plant = 0x0800027b
 rom = "c/c-stackargs-gcc.gba"
 route = "units/c-stackargs-gcc-600.toml"
 plant = 0x0800028b
+
+# The merge gate's program (`gbaa native-check`; c/hw/SCENE.md): a game's
+# hardware at once. The store is FIFO A's first word by hand in sound_init,
+# which only the samples show.
+[program.c-hw-agbcc]
+rom = "c/c-hw-agbcc.gba"
+route = "units/c-hw-agbcc-600.toml"
+plant = 0x08000417
+
+# The store is the sprite's x in hero_draw.
+[program.c-hw-gcc]
+rom = "c/c-hw-gcc.gba"
+route = "units/c-hw-gcc-600.toml"
+plant = 0x08000965

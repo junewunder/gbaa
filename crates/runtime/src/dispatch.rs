@@ -19,7 +19,6 @@ use crate::overlay::Overlay;
 use crate::platform::Platform;
 use armv4t::interp::{Cpu, Exit};
 
-pub mod modcall;
 pub mod stale;
 
 pub use stale::{FnBytes, Staleness, fn_hash};
@@ -750,20 +749,6 @@ fn run_inner<P: Platform>(
         if stops(m, k) {
             return Stop::At(k);
         }
-        // A call a mod added came back with nobody waiting there: go on
-        // where its block began. A resume at an inner key counts itself
-        // below; one at the function's entry (the mod runs again from its
-        // top) is counted here.
-        if modcall::is_call_key(k) {
-            let Some(at) = modcall::resume(m, k) else {
-                m.fault = Some(crate::machine::Fault::ModCall(k));
-                return Stop::Fault;
-            };
-            if code.is_some_and(|c| c.is_entry(at)) {
-                m.nest.stats().resumes += 1;
-            }
-            continue;
-        }
         let inner = code.and_then(|c| c.find_inner(&m.bus, k));
         // The block-timed interpreter runs a structured function's inner
         // blocks as blocks too.
@@ -854,7 +839,7 @@ fn run_inner<P: Platform>(
                     break;
                 }
             }
-            if yield_ || stops(m, k) || lookup(m, k).is_some() || modcall::is_call_key(k) {
+            if yield_ || stops(m, k) || lookup(m, k).is_some() {
                 break;
             }
         }

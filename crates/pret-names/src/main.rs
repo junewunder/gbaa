@@ -280,8 +280,8 @@ fn run(args: &[String]) -> Result<(), String> {
         fams
     };
     text.push_str(&pret_names::values::toml(&fams));
-    // The character table at the tree's root, for the readable form's
-    // text comments. A tree without one (a non-pret decomp) gives none,
+    // The character table at the tree's root, for the lift's text
+    // comments. A tree without one (a non-pret decomp) gives none,
     // nor does a game crates/codegen/text-tables.toml gives a table of its
     // own layout (tmc, mzm: codegen::text::Table, loaded at print time).
     let charmap = src.join("charmap.txt");

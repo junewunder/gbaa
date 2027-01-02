@@ -313,3 +313,54 @@ fn locals_and_lines_load_and_a_later_list_replaces_the_whole() {
     let e = SourceMap::from_texts(SHA, &[&bad]).unwrap_err();
     assert!(e.contains("reg (0-15) or slot"), "{e}");
 }
+
+#[test]
+fn a_local_never_takes_a_values_name() {
+    let map = head(SHA)
+        + "[values.\"PAIR_MODE\"]\nfile = \"include/constants/pair.h\"\n\
+           names = [{ name = \"PAIR_MODE_ON\", value = 1 }]\n";
+    let m = SourceMap::from_texts(SHA, &[&map]).unwrap();
+    // A `let` of it would match the const the lifted crate brings in.
+    assert_eq!(
+        m.local_ident("PAIR_MODE_ON").as_deref(),
+        Some("PAIR_MODE_ON_")
+    );
+}
+
+#[test]
+fn the_lifts_own_names_get_an_underscore() {
+    let names = [
+        "Ptr", "Guest", "Bits", "Word", "Game", "idx", "keys", "arg", "tick", "vs", "i", "v",
+        "globals",
+    ];
+    let mut map = head(SHA) + "[data]\n";
+    for (i, n) in names.iter().enumerate() {
+        map += &format!("{:#010x} = {{ name = \"{n}\" }}\n", 0x0200_0000 + 4 * i);
+    }
+    // The module of the structs imports these three, and declares each
+    // struct beside them.
+    for n in ["Ptr", "Guest", "Bits"] {
+        map += &format!(
+            "[types.\"struct {n}\"]\nkind = \"struct\"\nsize = 4\n\
+             fields = [{{ name = \"a\", off = 0, size = 4, type = \"u32\" }}]\n"
+        );
+    }
+    let m = SourceMap::from_texts(SHA, &[&map]).unwrap();
+    for (i, n) in names.iter().enumerate() {
+        let id = m.ident(Kind::Data, 0x0200_0000 + 4 * i as u32);
+        assert_eq!(id, Some(format!("{n}_").as_str()));
+    }
+    for n in ["Ptr", "Guest", "Bits"] {
+        let want = format!("{n}_");
+        assert_eq!(m.typed.marker(&format!("struct {n}")), Some(want.as_str()));
+    }
+    // A parameter: all but `i` and `vs`, which a `let` may bind.
+    let plain = SourceMap::from_texts(SHA, &[&head(SHA)]).unwrap();
+    for n in names {
+        let want = match n {
+            "i" | "vs" => n.to_string(),
+            _ => format!("{n}_"),
+        };
+        assert_eq!(plain.local_ident(n), Some(want));
+    }
+}

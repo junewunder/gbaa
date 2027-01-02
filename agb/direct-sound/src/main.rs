@@ -6,8 +6,8 @@
 //! and fills the one just played (agb's mixer's shape).
 //!
 //! The buffers and the synth's state are at fixed IWRAM addresses, not in
-//! statics, so a native port keeps them at the same place and the native
-//! check compares them.
+//! statics: a FIFO refill near a half's end reads on past it, and so finds
+//! the same bytes in every build.
 #![no_std]
 #![no_main]
 

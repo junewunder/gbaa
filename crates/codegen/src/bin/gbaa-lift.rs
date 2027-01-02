@@ -1,4 +1,4 @@
-//! `gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE]
+//! `gbaa-lift ROM OUT [--name NAME] [--holes FILE]
 //! [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT]
 //! [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--patches-ignored] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY]
 //! [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--protos FILE] [--plant-protos=FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]]
@@ -19,7 +19,7 @@
 //!
 //! RAM's globals (`codegen::native::globals`, unit `native/ram-globals`)
 //! take their names from the names files in DIR whose `[map]` names this
-//! ROM (default `$GBAA_DATA/names`, the mod view's maps, library ones
+//! ROM (default `$GBAA_DATA/names`, the games' maps, library ones
 //! included, with the repo's `names/` layered over it, unit
 //! `native/lift-names-default`; `--no-data-names` leaves out
 //! `$GBAA_DATA/names`; none is fine; `--names` again layers
@@ -60,12 +60,6 @@
 //! (the default, the native check's: RAM then holds the play build's
 //! numbers). A dense build must draw the same frames (`route-check
 //! --dense`).
-//!
-//! `--bars FILE` (unit
-//! `native/lift-bars`) holds the report's metrics to the maxima of
-//! `[program.NAME.bars]`: the lift fails naming each metric over its bar,
-//! with both numbers, after writing the crate. Metrics under their bars
-//! are listed, to be lowered.
 //!
 //! A check's controls: `--drop-standin KEY` leaves
 //! the holes file's stand-in for function KEY (hex) out, a planted hard
@@ -108,7 +102,10 @@
 //! `--plant-aligned=KEY` takes the function at KEY to be passed r0-r3
 //! word-aligned whatever its callers pass, so its loads through them drop
 //! their rotates, which a guest-pc build's `ld32`/`ld16` must stop on
-//! where one isn't, on `c-align` (unit `native/lift-aligned-params`).
+//! where one isn't, on `c-align` (unit `native/lift-aligned-params`);
+//! `--plant-layout=AT`, with `--layout packed`, places the global at guest
+//! address AT a word past its field, which `route-check --planted-packed`
+//! must catch, on `c-hw`.
 //!
 //! Where the names files give a function's prototype, its parameters and
 //! result are the prototype's, hole or not, unless its summary proves
@@ -285,7 +282,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
         eprintln!(
-            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--bars FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--protos FILE] [--plant-protos=FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--fn-check-helper NAME]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
+            "usage: gbaa-lift ROM OUT [--name NAME] [--holes FILE] [--names DIR]... [--no-data-names] [--layout guest|packed] [--fn-ids rom|dense] [--drop-standin KEY] [--plant AT] [--fall-as-tail-call] [--irq-at-waits] [--ime-at-waits] [--takes-zeroed] [--gives-kept] [--plant-slot=AT] [--plant-lent=AT] [--plant-div=AT] [--plant-aligned=KEY] [--plant-layout=AT] [--shadow-locals] [--keep-dead-writes] [--keep-temps] [--no-field-types] [--no-local-names] [--no-let-names] [--no-ref-binds] [--no-reg-split] [--no-prototype-shapes] [--plant-proto=KEY] [--no-for-loops] [--no-stack-params] [--helpers FILE] [--protos FILE] [--plant-protos=FILE] [--plant-helper] [--no-generated-helpers] [--copies N] [--holes-only [--flow]] [--fn-check KEY]... [--fn-check-helper NAME]... [--replace FILE [--set NAME=VALUE]...] [--seed N] [--runs N] [--interp-every N] [--plant-reference] [--fn-check-cuts] [--text-edit FILE] [--cut DIR [KEY]...] | gbaa-lift ROM --find FIELD [--route ROUTE [--frames [A-]B]] [FLAGS]"
         );
         ExitCode::FAILURE
     };
@@ -296,7 +293,7 @@ fn main() -> ExitCode {
         [rom, out, rest @ ..] => (rom, out.as_str(), rest),
         _ => return usage(),
     };
-    let (mut name, mut holes, mut bars) = (None, None, None);
+    let (mut name, mut holes) = (None, None);
     let mut names: Vec<PathBuf> = Vec::new();
     let (mut drop, mut plant, mut tail, mut irq_at_waits) = (None, None, false, false);
     let (mut ime_at_waits, mut takes_zeroed, mut keep_dead) = (false, false, false);
@@ -319,6 +316,7 @@ fn main() -> ExitCode {
     let (mut plant_slot, mut shadow, mut copies) = (None, false, 1);
     let mut plant_lent = None;
     let mut plant_div = None;
+    let mut plant_layout = None;
     let mut plant_aligned = None;
     let (mut fn_check, mut replace, mut seed, mut runs) = (Vec::new(), None, None, None);
     let mut fn_check_helpers: Vec<String> = Vec::new();
@@ -466,6 +464,13 @@ fn main() -> ExitCode {
             }
             continue;
         }
+        if let Some(at) = a.strip_prefix("--plant-layout=") {
+            match hex(at) {
+                Some(at) => plant_layout = Some(at),
+                None => return usage(),
+            }
+            continue;
+        }
         if let Some(at) = a.strip_prefix("--plant-lent=") {
             match hex(at) {
                 Some(at) => plant_lent = Some(at),
@@ -485,7 +490,6 @@ fn main() -> ExitCode {
             ("--holes", Some(f)) => holes = Some(PathBuf::from(f)),
             ("--helpers", Some(f)) => helpers_file = Some(PathBuf::from(f)),
             ("--protos", Some(f)) => protos_file = Some(PathBuf::from(f)),
-            ("--bars", Some(f)) => bars = Some(PathBuf::from(f)),
             ("--names", Some(d)) => names.push(PathBuf::from(d)),
             ("--layout", Some(l)) if l == "guest" => {
                 layout = codegen::native::globals::Layout::Guest
@@ -691,6 +695,7 @@ fn main() -> ExitCode {
     holes.plant_slot = plant_slot;
     holes.plant_lent = plant_lent;
     holes.plant_div = plant_div;
+    holes.plant_layout = plant_layout;
     holes.plant_aligned = plant_aligned;
     holes.shadow_locals = shadow;
     holes.copies = copies;
@@ -721,7 +726,7 @@ fn main() -> ExitCode {
     holes.find_touches = find.is_some();
     holes.spans_only = find_route.is_some();
     holes.holes_flow = holes_flow;
-    // By default the mod view's maps (`$GBAA_DATA/names`, which apply only
+    // By default the games' maps (`$GBAA_DATA/names`, which apply only
     // by the ROM's sha1), with the repo's hand names over them.
     if names.is_empty() {
         if !no_data_names {
@@ -949,20 +954,6 @@ fn main() -> ExitCode {
             }
         }
     }
-    // Read before the lift, so a bad file fails at once.
-    let bars = match &bars {
-        Some(p) => match std::fs::read_to_string(p)
-            .map_err(|e| e.to_string())
-            .and_then(|t| codegen::native::metrics::bars(&t, &name))
-        {
-            Ok(b) => Some((p, b)),
-            Err(e) => {
-                eprintln!("gbaa-lift: {}: {e}", p.display());
-                return ExitCode::FAILURE;
-            }
-        },
-        None => None,
-    };
     let timings = std::env::var_os("GBAA_LIFT_TIMINGS").is_some();
     if timings {
         eprintln!(
@@ -1171,23 +1162,6 @@ fn main() -> ExitCode {
             lifted.holes.len()
         );
         ok = false;
-    }
-    if let Some((p, bars)) = bars {
-        let v = codegen::native::metrics::check(&lifted.metrics, &bars);
-        for (n, x, b) in &v.lowerable {
-            println!("gbaa-lift: {name}: {n} is {x}, under its bar of {b}: lower it");
-        }
-        for f in &v.failures {
-            eprintln!("gbaa-lift: {name}: {f} ({})", p.display());
-        }
-        if v.failures.is_empty() {
-            println!(
-                "gbaa-lift: {name}: every metric within its bar ({})",
-                p.display()
-            );
-        } else {
-            ok = false;
-        }
     }
     if ok {
         ExitCode::SUCCESS

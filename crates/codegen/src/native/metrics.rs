@@ -1,15 +1,9 @@
-//! The lift's metrics and their bars (`native/lift-bars`;
-//! `docs/native-stage-b.md`, "How every piece is checked").
-//!
-//! The lifter counts what it printed ([`Metrics`], `name
-//! value` lines in `report.txt`), and `gbaa-lift --bars FILE` fails the
-//! lift when any metric is over its bar ([`check`]). The bars are maxima,
-//! one table per program, and only
-//! lowered. One exception: `lines_prelude` counts the prelude
-//! (`native/prelude.rs`, hand-written runtime code in every lifted crate),
-//! which may rise when a unit adds to it, its evidence saying how many
-//! lines and why; `lines` counts everything else the lift writes but the
-//! modules' wiring (`super::modules`), and only goes down.
+//! The lift's metrics: the lifter counts what it printed ([`Metrics`], `name
+//! value` lines in `report.txt`). What follows calls one barred that had a
+//! maximum for each test program, which only ever came down.
+//! `lines_prelude` counts the prelude (`native/prelude.rs`, hand-written
+//! runtime code in every lifted crate); `lines` everything else the lift
+//! writes but the modules' wiring (`super::modules`).
 //!
 //! Memory accesses are split by how their address is known and by region,
 //! so that a bar on one family means something:
@@ -379,135 +373,6 @@ impl Metrics {
     }
 }
 
-/// The metrics with no bar: they are meant to rise.
-pub const UNBARRED: &[&str] = &[
-    "proto_shapes",
-    "lent_locals_typed",
-    "functions_recognised",
-    "ram_globals",
-    "load_ram_global",
-    "store_ram_global",
-    "fn_words_proven",
-    "fn_ids_dense",
-    "call_fn_complete",
-    "load_ram_object",
-    "load_rom_static",
-    "rom_statics",
-    "store_ram_object",
-    "ref_accesses",
-    "lines_types",
-    "named_field_accesses",
-    "named_inside_accesses",
-    "named_index_accesses",
-    "named_element_addresses",
-    "bitfield_sets",
-    "data_constants_named",
-    "ref_types",
-    "functions_structured",
-    "functions_structured_pct",
-    "blocks_structured",
-    "blocks_structured_pct",
-    "entry_lr_returns",
-    "compare_trees_matched",
-    "compare_tree_blocks",
-    "loops_for",
-    "for_stepped_elements",
-    "narrowing_casts",
-    "masks_folded",
-    "plain_entry_bodies",
-    "closed_tables",
-    "tables_by_case",
-    "text_notes",
-    "line_notes",
-    "text_statics",
-    "io_named",
-    "values_named",
-    "locals_named",
-    "params_folded",
-    "regs_split",
-    "reg_webs_added",
-    "reg_webs_typed",
-    "lets_named",
-    "lets_signed",
-    "refs_bound_named",
-    "refs_bound_proven",
-    "proven_types_agree",
-    "proven_types_disagree",
-    "proven_types_unproven",
-    "field_bases",
-    "libgcc_divisions",
-    "joins_to_return",
-    "joins_to_else",
-    "arm_values",
-    "collapsed_decls",
-    "collapsed_copies",
-    "joins_left_in_if",
-    "joins_left_in_match",
-    "joins_left_in_loop",
-    "joins_left_in_labelled",
-    "joins_left_other",
-    "joins_left_marked",
-];
-
-/// The bars of `program` in a bars file: `[program.<name>.bars]`, each
-/// `metric = maximum`.
-pub fn bars(text: &str, program: &str) -> Result<BTreeMap<String, u64>, String> {
-    let t: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
-    let b = t
-        .get("program")
-        .and_then(|p| p.get(program))
-        .ok_or(format!("no [program.{program}] table"))?
-        .get("bars")
-        .and_then(|b| b.as_table())
-        .ok_or(format!("no [program.{program}.bars] table"))?;
-    b.iter()
-        .map(|(k, v)| {
-            v.as_integer()
-                .and_then(|i| u64::try_from(i).ok())
-                .map(|i| (k.clone(), i))
-                .ok_or(format!("bar {k}: not a whole number"))
-        })
-        .collect()
-}
-
-/// What [`check`] found: every failure, and the bars that could come down.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Verdict {
-    /// Metrics over their bars, bars naming no metric, metrics with no bar.
-    pub failures: Vec<String>,
-    /// Metrics under their bars: (name, value, bar).
-    pub lowerable: Vec<(String, u64, u64)>,
-}
-
-/// Check `m` against `bars`: each metric at most its bar. A bar naming no
-/// metric fails (a typo would hold nothing), and so does a metric with no
-/// bar outside [`UNBARRED`] (a new metric starts with its bar).
-pub fn check(m: &Metrics, bars: &BTreeMap<String, u64>) -> Verdict {
-    let mut v = Verdict::default();
-    for (n, x) in &m.0 {
-        match bars.get(n) {
-            Some(&b) if *x > b => v.failures.push(format!("{n} is {x}, over its bar of {b}")),
-            Some(&b) if *x < b => v.lowerable.push((n.clone(), *x, b)),
-            Some(_) => {}
-            None if UNBARRED.contains(&n.as_str()) => {}
-            None => v
-                .failures
-                .push(format!("{n} is {x} and has no bar (add `{n} = {x}`)")),
-        }
-    }
-    for n in bars.keys() {
-        if m.get(n).is_none() {
-            v.failures
-                .push(format!("the bar {n} names no metric the lift measures"));
-        }
-        if UNBARRED.contains(&n.as_str()) {
-            v.failures
-                .push(format!("{n} is meant to rise, so it has no bar"));
-        }
-    }
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,23 +392,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bar_under_its_metric_fails_naming_both() {
-        let mut m = Metrics::default();
-        m.push("lines", 100);
-        m.push("load_sp", 7);
-        m.push("functions_recognised", 3);
-        let text = "[program.p.bars]\nlines = 100\nload_sp = 6\n";
-        let v = check(&m, &bars(text, "p").unwrap());
-        assert_eq!(v.failures, vec!["load_sp is 7, over its bar of 6"]);
-        let v = check(
-            &m,
-            &bars("[program.p.bars]\nlines = 120\nload_sp = 7\n", "p").unwrap(),
-        );
-        assert!(v.failures.is_empty());
-        assert_eq!(v.lowerable, vec![("lines".to_string(), 100, 120)]);
-    }
-
-    #[test]
     fn metrics_toml_reads_back_in_order() {
         let mut m = Metrics::default();
         m.push("lines", 100);
@@ -552,15 +400,5 @@ mod tests {
         assert_eq!(Metrics::from_toml(&m.to_toml()).unwrap(), m);
         let run = format!("{}[run]\nframes = 2\n", m.to_toml());
         assert_eq!(Metrics::from_toml(&run).unwrap(), m);
-    }
-
-    #[test]
-    fn missing_and_unknown_bars_fail() {
-        let mut m = Metrics::default();
-        m.push("lines", 1);
-        let v = check(&m, &bars("[program.p.bars]\nlnies = 1\n", "p").unwrap());
-        assert_eq!(v.failures.len(), 2, "{:?}", v.failures);
-        assert!(bars("[program.q.bars]\n", "p").is_err());
-        assert!(bars("[program.p.bars]\nlines = -1\n", "p").is_err());
     }
 }

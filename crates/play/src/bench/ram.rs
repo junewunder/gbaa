@@ -346,10 +346,16 @@ impl<'a> Ram<'a> {
         edit(&mut self.with, map, set)
     }
 
+    pub fn write_chip(&mut self, at: usize, value: u8) -> Result<(), String> {
+        self.filled.write_chip(at, value)?;
+        self.with.write_chip(at, value)
+    }
+
     /// Frame `n`, which the lift and the ROM have played with the same `keys`.
     pub fn frame(&mut self, n: usize, keys: Option<u16>, [lift, rom]: [(&Runner, &Sound); 2]) {
         // What the lift does wrong there is the case's own failure.
-        self.over |= lift.0.picture() != rom.0.picture() || lift.1 != rom.1;
+        self.over |=
+            lift.0.picture() != rom.0.picture() || lift.1 != rom.1 || lift.0.chip() != rom.0.chip();
         if self.over {
             return;
         }
@@ -392,6 +398,9 @@ impl<'a> Ram<'a> {
         }
         if self.filled.take_sound().as_ref() != Some(rom.1) {
             return Err(format!("{name} makes another sound"));
+        }
+        if self.filled.chip() != rom.0.chip() {
+            return Err(format!("{name} has another save"));
         }
         let ram = |g: &Game| [&g.bus.ewram[..], &g.bus.iwram[..]].concat();
         self.unset.frame(&was.bus.iwram[..]);

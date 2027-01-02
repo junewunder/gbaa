@@ -1,0 +1,99 @@
+# Watch one TV broadcast, THE NAME RATER SHOW, about a nickname the player has
+# just changed. The game makes the show itself as the Name Rater renames the
+# Pokémon, and it is the only one on the air. Then look at the set again: it is
+# off.
+start = "league"
+
+[known_sound]
+differs = 1679
+cause = "As in the trade case, as the party menu closes: an interrupt due together with another waits for the next sync, because hw::dispatch runs the game's IntrMain once for both."
+
+# Load the Name Rater's house in Slateport, below him.
+[[step]]
+keys = "wait:200 up:3 wait:20"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 9, "gSaveBlock1Ptr->location.mapNum" = 5, "gSaveBlock1Ptr->pos.x" = 7, "gSaveBlock1Ptr->pos.y" = 6, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 5", "sLockFieldControls == 0"]
+
+# YES, and the Mudkip.
+[[step]]
+keys = "a wait:150"
+expect = ["sLockFieldControls == 1"]
+
+[[step]]
+keys = "a*60"
+until = "gMain.callback2 == CB2_UpdatePartyMenu"
+
+[[step]]
+keys = "wait:60 a wait:200"
+
+# YES to a new name.
+[[step]]
+keys = "a*60"
+until = "gMain.callback2 == CB2_NamingScreen"
+
+[[step]]
+keys = "wait:150"
+
+# ACE, in the game's own letters (0xbb is A, 0xff the end).
+[[step]]
+keys = "a right*2 a right*2 a wait:10"
+
+[[step]]
+keys = "start wait:20 a wait:200"
+expect = ["gMain.callback2 == CB2_Overworld", "gPlayerParty[0].box.nickname[0] == 0xbb", "gPlayerParty[0].box.nickname[1] == 0xbd", "gPlayerParty[0].box.nickname[2] == 0xbf", "gPlayerParty[0].box.nickname[3] == 0xff"]
+
+[[step]]
+keys = "b*60"
+until = "sLockFieldControls == 0"
+
+# Load the rival's house in Littleroot, in front of the TV. Something is on the
+# air, so the map's load turns the set on and clears FLAG_SYS_TV_WATCH, which
+# says that the player has watched it (flags[274], bit 1).
+[[step]]
+keys = "wait:200 up:3 wait:20"
+set = { "gSaveBlock1Ptr->location.mapGroup" = 1, "gSaveBlock1Ptr->location.mapNum" = 2, "gSaveBlock1Ptr->pos.x" = 6, "gSaveBlock1Ptr->pos.y" = 5, "gMain.callback1" = 0, "gMain.callback2" = "CB2_LoadMap2", "gMain.state" = 0 }
+expect = ["gMain.callback2 == CB2_Overworld", "gSaveBlock1Ptr->location.mapNum == 2", "gSaveBlock1Ptr->flags[274] == 5"]
+
+# "And now, it's time for… THE NAME RATER SHOW." What he says next depends on
+# the letters of the name: for ACE it is state 8.
+[[step]]
+keys = "a wait:200"
+expect = ["sLockFieldControls == 1", "sTVShowState == 8"]
+
+[[step]]
+keys = "a wait:200 a wait:200"
+
+# What the nickname will do for the Pokémon. The state after it is 9, 10 or 11,
+# by a random number drawn when the show was made.
+[[step]]
+keys = "a*40"
+until = "sTVShowState > 8"
+
+[[step]]
+keys = "wait:200"
+
+# What he says of the name ACE itself.
+[[step]]
+keys = "a*40"
+until = "sTVShowState == 12"
+
+[[step]]
+keys = "wait:200"
+
+# "That's it for today's show." The set goes off.
+[[step]]
+keys = "a*40"
+until = "gSaveBlock1Ptr->flags[274] & 2"
+
+[[step]]
+keys = "wait:60"
+expect = ["sLockFieldControls == 0"]
+
+# "DAD might like this program."
+[[step]]
+keys = "a wait:200"
+expect = ["sLockFieldControls == 1"]
+
+[[step]]
+keys = "b*40"
+until = "sLockFieldControls == 0"

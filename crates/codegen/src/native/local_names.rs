@@ -317,7 +317,7 @@ pub fn plan(
             && !printers(id)
             && syn::parse_str::<syn::Ident>(id).is_ok()
     };
-    // The C names: the prototype's are the readable form's identifiers.
+    // The C names: the prototype's are `names`' identifiers.
     let proto = names.typed.proto_of(f.entry);
     let proto_names = proto_names(names, f.entry);
     let proto_name = |r: usize| proto_names[r].clone();

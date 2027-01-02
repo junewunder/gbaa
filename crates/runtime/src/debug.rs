@@ -125,15 +125,6 @@ impl<P: Platform> Machine<P> {
                 continue;
             }
             self.take_irq();
-            // A call a mod added, whose frame the debugger's interpreter
-            // doesn't have: on where its block began (`dispatch::modcall`).
-            let k = crate::dispatch::key(&self.cpu);
-            if crate::dispatch::modcall::is_call_key(k) {
-                if crate::dispatch::modcall::resume(self, k).is_none() {
-                    self.fault = Some(crate::machine::Fault::ModCall(k));
-                }
-                continue;
-            }
             d.before(self);
             if d.watching() {
                 self.step_watched(d);

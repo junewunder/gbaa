@@ -36,10 +36,18 @@ impl Host for Pad {
     }
 }
 
+/// The first bytes sent in compare mode, before the game starts, so that
+/// the runner knows a host that speaks another protocol. Change its number
+/// with the protocol, here and in runner.rs.
+const GREETING: &[u8; 16] = b"gbaa-compare 003";
+
 /// Puts this host in the machine, before its start.
 pub fn set(g: &mut Game) {
     if std::env::var_os("GBAA_COMPARE").is_some() {
         SOUND.set(Some(Default::default()));
+        let mut out = std::io::stdout().lock();
+        out.write_all(GREETING).unwrap();
+        out.flush().unwrap();
     }
     g.hw.host = native_host::AnyHost(Box::new(Pad));
     let size = g.hw.save.kind.file_size();
@@ -55,6 +63,8 @@ pub fn set(g: &mut Game) {
 // In compare mode frame 1 is sent too, and after each picture the sound
 // since the last: the FIFOs' bytes and the PSG's, each after its length, and
 // the lowest sp so far.
+// Then the save chip if the game wrote to it since the last, after its length,
+// which is zero otherwise. An edit past the RAM's end is to the chip.
 // A build that counts then sends how many functions started since the last,
 // and the place and count of each.
 thread_local! {
@@ -84,6 +94,13 @@ fn boundary(g: &mut Game) {
             }
             out.write_all(&low_sp().to_le_bytes()).unwrap();
         });
+        if SOUND.with_borrow(|s| s.is_some()) {
+            let save = &mut g.hw.save;
+            let size = if save.dirty { save.kind.file_size() } else { 0 };
+            save.dirty = false;
+            out.write_all(&(size as u32).to_le_bytes()).unwrap();
+            out.write_all(&save.data[..size]).unwrap();
+        }
         if COUNT.get() {
             let all: Vec<(u32, u32)> = (0..)
                 .zip(RAN)
@@ -111,6 +128,11 @@ fn boundary(g: &mut Game) {
     NEXT.set(frame + count as u64);
     for _ in 0..word() {
         let offset = word() as usize;
-        ram(g)[offset] = word() as u8;
+        let value = word() as u8;
+        let size = ram(g).len();
+        match offset.checked_sub(size) {
+            None => ram(g)[offset] = value,
+            Some(i) => g.hw.save.data[i] = value,
+        }
     }
 }

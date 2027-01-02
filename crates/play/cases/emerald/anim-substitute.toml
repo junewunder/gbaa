@@ -1,0 +1,35 @@
+# Substitute, and then Tackle from behind it: the Pokémon comes out for its
+# move and goes back after it.
+start = "rustboro"
+before = ["wild", "sturdy", "choose"]
+
+[[step]]
+keys = "a wait:20 a"
+set = { "gBattleMons[0].moves[0]" = 164, "gBattleMons[0].moves[1]" = 33, "gBattleMons[0].pp[0]" = 20, "gBattleMons[0].pp[1]" = 20, "gBattleMons[0].speed" = 300, "gBattleStruct->chosenMovePositions[1]" = 0, "gBattleMons[1].moves[0]" = 150, "gBattleMons[1].moves[1]" = 0, "gBattleMons[1].moves[2]" = 0, "gBattleMons[1].moves[3]" = 0, "gBattleMons[1].pp[0]" = 20, "gStatuses3[1]" = 16, "gDisableStructs[1].battlerWithSureHit" = 0 }
+until = "sAnimMoveIndex == 164"
+max = 1200
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1800
+expect = ["gBattleSpritesDataPtr->battlerData[0].behindSubstitute == 1", "gBattleMons[0].hp == 300"]
+
+[[step]]
+keys = "wait:80"
+
+[[step]]
+keys = "a wait:20 right wait:10 a"
+until = "sAnimMoveIndex == 33"
+max = 1200
+
+[[step]]
+keys = "wait:1"
+until = "gBattleSpritesDataPtr->healthBoxesData[0].specialAnimActive == 1"
+max = 600
+
+[[step]]
+keys = "b*200"
+until = "gBattleBufferA[0][0] == 18"
+max = 1800
+expect = ["gBattleSpritesDataPtr->battlerData[0].behindSubstitute == 1"]

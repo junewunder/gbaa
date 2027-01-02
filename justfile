@@ -838,53 +838,10 @@ recompile-check rom frames="60" timing="exact" play="" *args:
         exit 1
     fi
 
-# The native spike's check (native-spike-check, docs/research/native-agb-spike.md): play and native frame hashes, and a planted store caught. Heavy. Needs `just agb-tests`.
-native-spike:
-    #!/usr/bin/env bash
-    set -eu
-    rom={{quote(gbaa_data / "agb/native-spike.gba")}}
-    [ -f "$rom" ] || { echo "no $rom: run just agb-tests" >&2; exit 1; }
-    mkdir -p out
-    just recompile "$rom" out/native-spike --timing exact > out/native-spike.recompile.txt
-    just build-recompiled out/native-spike
-    {{lock}} cargo build -q --release -p native-spike --features plant --bin native-spike
-    cp target/release/native-spike target/release/native-spike-planted
-    {{lock}} cargo build -q --release -p native-spike
-    target/release/native-spike-check crates/native-spike/check.toml out/native-spike/check \
-        target/recompiled/release/gbaa-native-spike "$rom" target/release/native-spike target/release/native-spike-planted
-
-# The native check (route-check --native; docs/native-port-design.md section 7) on three agb programs, planted faults included. Heavy; the last step of `just check`. Needs `just agb-tests`.
+# The native check (`gbaa native-check`; route-check --native, docs/native-port-design.md section 7) on c/hw's lift, and a planted fault. The last step of `just check`. Needs `just c-tests hw`.
 native-check:
-    #!/usr/bin/env bash
-    set -eu
-    spike={{quote(gbaa_data / "agb/native-spike.gba")}}
-    psg={{quote(gbaa_data / "agb/psg-square.gba")}}
-    direct={{quote(gbaa_data / "agb/direct-sound.gba")}}
-    for r in "$spike" "$psg" "$direct"; do
-        [ -f "$r" ] || { echo "no $r: run just agb-tests" >&2; exit 1; }
-    done
-    mkdir -p out
-    just recompile "$spike" out/native-spike --timing native > out/native-spike.recompile.txt
-    just build-recompiled out/native-spike
-    just recompile "$psg" out/psg-square --timing native > out/psg-square.recompile.txt
-    just build-recompiled out/psg-square
-    just recompile "$direct" out/direct-sound --timing native > out/direct-sound.recompile.txt
-    just build-recompiled out/direct-sound
-    {{lock}} cargo build -q --release -p route-check
-    {{lock}} cargo build -q --release -p native-spike --features guest-layout,plant --bin native-spike --bin native-psg-square
-    cp target/release/native-spike target/release/native-spike-planted-guest
-    cp target/release/native-psg-square target/release/native-psg-square-planted-guest
-    {{lock}} cargo build -q --release -p native-spike --features guest-layout --bin native-spike --bin native-psg-square --bin native-direct-sound
-    cp target/release/native-spike target/release/native-spike-guest
-    {{lock}} cargo build -q --release -p native-spike --bin native-spike
-    {{cap}} MemoryMax=8G target/release/route-check --native target/release/native-spike-guest target/recompiled/release/gbaa-native-spike \
-        units/native-spike.toml --replaced crates/native-spike/check/native-spike.replaced.toml \
-        --packed target/release/native-spike --planted target/release/native-spike-planted-guest
-    {{cap}} MemoryMax=8G target/release/route-check --native target/release/native-psg-square target/recompiled/release/gbaa-psg-square \
-        units/psg-square.toml --replaced crates/native-spike/check/psg-square.replaced.toml \
-        --planted target/release/native-psg-square-planted-guest
-    {{cap}} MemoryMax=8G target/release/route-check --native target/release/native-direct-sound target/recompiled/release/gbaa-direct-sound \
-        units/direct-sound.toml --replaced crates/native-spike/check/direct-sound.replaced.toml
+    {{lock}} cargo build -q --release --manifest-path harness/Cargo.toml
+    harness/target/release/gbaa native-check
 
 # Prints ROM as a program of its own in OUT (`gbaa-read crate`; default out/lift-<name>), with what mods/<name>/ says of the game (facts/) and has written by hand (hand.rs), builds it and records the first stop (`just first-stop`). --name NAME is for a file name with spaces. Heavy.
 [positional-arguments]

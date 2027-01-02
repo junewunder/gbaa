@@ -39,23 +39,32 @@ usage: gbaa-play COMMAND ...
                [--jobs N] [--look] [--score] [--coverage] [CASE...]
                                play the cases of crates/play/cases/GAME (default
                                emerald) on its lift (default out/lift-GAME) and
-                               the ROM, and compare every picture, every sample
-                               of sound and all of RAM (with --bin PATH only if
-                               --filled is its build with junk in its locals),
+                               the ROM, and compare every picture, every
+                               sample of sound, the save chip and all of RAM
+                               (with --bin PATH only if --filled is its build
+                               with junk in its locals),
                                N cases at a time (default: what the cores and
                                the memory available allow);
                                --score prints only the last line, the count;
                                --coverage adds the game's functions the cases
                                check, by source file, and the largest they miss
   sweep [--game GAME] [--base DIR | --bin PATH [--filled PATH]]
-        [--jobs N] [--look] [ROOM...]
-                               go to every room of GAME (default
-                               kirby-nightmare; crates/play/sweeps/GAME.toml),
-                               move a little, and compare as compare-lift
-                               does: a line a room, same, different, stopped
-                               or skipped (the ROM didn't get there), then
-                               the failures by cause. ROOM is LEVEL-STAGE-ROOM
-                               from 0, or the start of one: 1-2 is a stage
+        [--jobs N] [--look] [NAME...]
+                               play all that crates/play/sweeps/GAME.toml
+                               lists, each from a start of its own, and compare
+                               as compare-lift does: a line each, same,
+                               different, stopped or skipped (the ROM didn't get
+                               there), then the failures by cause.
+                               kirby-nightmare (the default) goes to every room,
+                               LEVEL-STAGE-ROOM from 0; emerald goes to every
+                               map, GROUP-MAP, and walks a little, uses every
+                               item, field-potion, and plays every battle
+                               animation, move-tackle or general-mon-hit. NAME
+                               is one, or the start of some: 1-2 is a stage, 24
+                               a group of maps, battle all items used in battle,
+                               status a table.
+                               --look adds all that compare-lift says of one
+                               that fails, and a picture of each step
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
   bench run NAME [--model MODEL --tokens N --minutes N] [--mods 1,5]
             [--sides lift,c] [--tries N] [--jobs N] [--lift DIR]

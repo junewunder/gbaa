@@ -136,7 +136,9 @@ lift`). The first command builds the lift with the benchmark's host, and once mo
 with junk in its locals (`RAM` below), and runs every case.
 The second reuses those programs for selected cases; without `--filled` it
 compares no RAM. Lift again and rebuild
-after a change to the lifter.
+after a change to the lifter. A program whose host is from
+another version of `gbaa-play` is refused before any case runs: build it
+again with `--base`.
 
 ```
 target/release/gbaa-play compare-lift --base out/lift-emerald
@@ -159,8 +161,9 @@ Both machines receive the same save, keys and named RAM edits. The ROM
 decides when an `until` ends and checks the route's `expect` conditions.
 Each frame's picture is compared, and its sound sample for sample: what
 the FIFOs gave at each pop and the PSG's samples, the same streams whose
-count and hash `route-check --native` compares. The two results are apart:
-each has its own first differing frame, and neither hides the other.
+count and hash `route-check --native` compares. So is all that the save chip
+holds, byte for byte. The three results are apart: each has its own first
+differing frame, and none hides another.
 All of RAM is compared after each frame too (below).
 The comparison allows no frame drift, pixel or sample tolerance. A native
 stop ends comparison for that case. The ROM finishes the script so the
@@ -175,8 +178,10 @@ named starts (`start`), on a new cartridge if that has no save. It runs the
 shared steps in `before` in order, then its own `[[step]]`s. The shared
 steps, if any, are in `_shared.toml` beside the cases. A step applies `set`
 before the first frame of `keys`. A string value names a function or data
-symbol. With `until`, the step tests after each frame
-and waits up to `max` additional frames (default 600) with no keys held.
+symbol. `chip` changes bytes of the save chip on both sides, by their place
+in a `.sav`, as damage does: `chip = { "0x01010" = 0 }`.
+With `until`, the step tests after each frame and waits up to `max`
+additional frames (default 600) with no keys held.
 
 A case that fails for a known reason says where, before its steps:
 
@@ -206,8 +211,9 @@ cause = "One sentence on why."
 `differs` is the first frame whose sound differs. `[known_ram]` says the same
 of a case's RAM: the first frame with a byte that is wrong. A case that fails
 exactly as marked is reported as `KNOWN`. If it passes, or fails earlier,
-later or in another way, it is an error until the mark is changed. A route
-error or a time limit is never a known failure.
+later or in another way, it is an error until the mark is changed. A
+differing save chip has no mark: it is always an error. A route error or a
+time limit is never a known failure.
 
 ### RAM
 
@@ -263,7 +269,8 @@ in red. `side-N.png` shows the first differing frame N and `peak-K.png`
 the largest difference in stretch K. For the first three stretches of differing sound it prints how many
 samples of each stream differ, and the first one's values on both sides. A
 case's result line also says in how many frames each stream was heard, as
-two silent streams always match. `native.log` holds native diagnostics, `filled.log` those of the lift with junk.
+two silent streams always match, and in how many the ROM wrote to its save
+chip. `native.log` holds native diagnostics, `filled.log` those of the lift with junk.
 `--look` adds `route.png` with the ROM at the end of each step.
 
 `--coverage` prints, before the count, how much of the game the cases
@@ -278,27 +285,87 @@ uses.
 
 ### Every room of a game
 
-`gbaa-play sweep` goes to each room of Kirby, as the map sweep does for
-Emerald's maps: from a restored state it does what a door does, waits for
-the fade, moves a little, and compares with the cartridge throughout.
+`gbaa-play sweep` goes to each room of Kirby, and to each map of Emerald:
+from a start of its own it does what a door does, waits for the fade, moves a
+little, and compares with the cartridge throughout.
 
 ```
 target/release/gbaa-play sweep --bin target/recompiled/release/gbaa-native-compare-kirby-nightmare
 target/release/gbaa-play sweep --bin target/recompiled/release/gbaa-native-compare-kirby-nightmare --look 4-1 8-1-2
+target/release/gbaa-play sweep --game emerald --look 0 24-7
+target/release/gbaa-play sweep --game emerald $(seq 0 33)
 ```
 
-Without `--bin` it builds the lift in `out/lift-kirby-nightmare` first. A
-room is named by level, stage and room, all from 0, with the hubs as level 8;
-`4-1` is a whole stage. Each gets a line: `same`, `different`, `stopped` (the
-native program gave up), or `skipped` (the cartridge didn't get there
-either). The failures follow again by cause, largest first, then the count.
-It returns 1 if a room differs or stops. The pictures go to
-`out/compare-lift/GAME-sweep/ROOM/`: look at them, as two sides that both
-show a wall are the same too.
+Without `--bin` it builds the lift in `out/lift-GAME` first. A room of Kirby
+is named by level, stage and room, all from 0, with the hubs as level 8; `4-1`
+is a whole stage. A map of Emerald is named by group, number and pret's name,
+as in `24-7-GraniteCave_1F`; `24-7` is enough, and `0` is the whole group of
+towns and routes. The last line above is all the maps alone: without names
+Emerald's sweep goes on to its items and battle animations (below). Each gets
+a line: `same`, `different`, `stopped` (the native program gave up), or
+`skipped` (the cartridge didn't get there either). The failures follow again
+by cause, largest first, then the count. It returns 1 if a room differs or
+stops. The pictures go to `out/compare-lift/GAME-sweep/ROOM/`: look at them,
+as two sides that both show a wall are the same too.
 
-All 333 rooms take about 4 minutes with 24 at once. What the sweep knows of
-the game (the table of rooms, what a door sets, the keys) is in
-`crates/play/sweeps/GAME.toml`. A failure worth keeping becomes a case.
+All 333 rooms of Kirby take about 4 minutes with 24 at once. What the sweep
+knows of the game (the table of rooms, what a door sets, the keys) is in
+`crates/play/sweeps/GAME.toml`. Emerald's maps and where there is room to walk
+on each come from the ROM, through the names map: the player stands for two
+seconds near the map's first door, then walks up to three squares each open
+way and back, with no wild Pokémon and no calls from trainers. Where a script
+of the map's own has the controls after the two seconds (a greeting, a
+question, a trainer), the map is loaded once more without the scripts that run
+from frame to frame, and the player walks then. Each line says how many of the
+open ways moved the player on the cartridge (a person or a current can be in
+the way), and the end lists the maps where none did: seven unused ones with no
+square to walk on. All 518 maps take about 11 minutes with 7 at once. Two are
+skipped: the Union Room, which needs a link, and the Battle Pike's ordinary
+room, which doesn't finish loading from this save. A failure worth keeping
+becomes a case. The cases `weather`, `tilesets-outdoors` and
+`tilesets-indoors` are Emerald's ordinary share: a map for each kind of
+weather and of tileset animation.
+
+### Every item of Emerald
+
+After the maps, `gbaa-play sweep --game emerald` uses each item that has a
+use, and then plays every battle animation (below). An item's use starts from
+the same save as the others, and goes through its message and back to the bag,
+the field or the next turn of the battle. By name the items alone are:
+
+```
+target/release/gbaa-play sweep --game emerald field plant battle
+target/release/gbaa-play sweep --game emerald --look battle field-potion
+```
+
+A name is the use and the item: `field-potion`, `battle-potion`, and
+`plant-oran-berry`, as any berry can be planted from the bag. Which items there
+are, and which function uses each, comes from the ROM's `gItems`. A function
+that `crates/play/sweeps/emerald.toml` doesn't list is an error, so no item is
+left out unseen. That file says what each kind of item needs (a hurt Pokémon, a
+stone's species, water to fish in) and what to press. For every item the
+cartridge has to have used that item, and to have it gone from the bag unless
+it is one that stays. The lines and the pictures are as above.
+
+### Every battle animation
+
+The same command then plays each animation in Emerald's four
+tables (moves, general, status, special) in a battle of its own, every one
+from the same save and the same turn. A move is put in the lead's first slot
+and used; the others are played by the command the game's own scripts give. By
+name the animations alone are:
+
+```
+target/release/gbaa-play sweep --game emerald move general status special
+target/release/gbaa-play sweep --game emerald --look status move-surf
+```
+
+The lines and the pictures are as above (`out/compare-lift/emerald-sweep/`).
+`crates/play/sweeps/emerald.toml` says how each is set up: the moves come from
+the names map, and those that fail without something (a sleeping foe, an item
+to recycle) get it there. All 405 took 25 minutes with 7 at once on a busy
+machine. A new kind of thing to go through is one more
+`[[each]]` in that file.
 
 ### The speed of two lifts
 

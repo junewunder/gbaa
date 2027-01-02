@@ -183,6 +183,12 @@ pub struct Holes {
     /// must print as `/` or `%` ([`FnPrinter::division`]),
     /// gives its value plus one; the native check must catch it.
     pub plant_div: Option<u32>,
+    /// The play layout's planted control (`gbaa-lift
+    /// --plant-layout=AT`): at [`globals::Layout::Packed`], the global at
+    /// this guest address is placed a word past its field, so what reaches
+    /// it by address, the record among them, misses what names it;
+    /// `route-check --planted-packed` must catch it.
+    pub plant_layout: Option<u32>,
     /// The caller-alignment check's planted control (`gbaa-lift
     /// --plant-aligned=KEY`, `native/lift-aligned-params`): the function
     /// at KEY is taken to be passed r0-r3 word-aligned whatever its
@@ -229,8 +235,8 @@ pub struct Holes {
     /// The same files' map, where it has a text table (its `[text]`, or
     /// the game's own, `crate::text::Table`): a constant pointing at text,
     /// or at a table of pointers to it, gets a `// text: …` comment above
-    /// the statement that uses it, as the mod view's notes
-    /// ([`crate::lower::word_note`]; unit `native/lift-text`). Comments
+    /// the statement that uses it
+    /// ([`super::text_statics::word_note`]; unit `native/lift-text`). Comments
     /// only: `lines` leaves them out, `text_notes` counts them.
     pub text: Option<std::sync::Arc<crate::names::SourceMap>>,
     /// The same files' map, where it has `[locals]` or prototypes: a
@@ -242,8 +248,8 @@ pub struct Holes {
     /// The same files' line table, where they have one: each row that
     /// starts a source line, as `file:line` by its instruction's address
     /// ([`line_starts`]). Its `// c/switch/main.c:42` comment prints above
-    /// the statement that instruction starts, as the mod view's `[lines]`
-    /// notes (unit `native/lift-line-comments`). Comments only: `lines`
+    /// the statement that instruction starts
+    /// (unit `native/lift-line-comments`). Comments only: `lines`
     /// leaves them out, `line_notes` counts them.
     pub lines: BTreeMap<u32, String>,
     /// Literals the text module prints in place of the decoded ones, by

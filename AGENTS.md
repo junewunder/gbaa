@@ -41,7 +41,7 @@ C test programs (agbcc and modern GCC builds of each) live in `c/` (`just c-test
 `out/<game>/` (gitignored).
 
 - `just check`: fmt, clippy `-D warnings`, tests, `check-nostd`, `rebuildable` and
-  `native-check` (needs `just agb-tests`' ROMs in `$GBAA_DATA`). The
+  `native-check` (needs `just c-tests`' ROMs in `$GBAA_DATA`). The
   merge gate; the factory's `gbaa check` runs the same steps without just.
 - `just check-nostd`: builds `runtime` for `riscv32imac-unknown-none-elf` to
   prove it stays no_std.

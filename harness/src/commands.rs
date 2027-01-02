@@ -583,109 +583,27 @@ pub fn rebuildable(repo: &Repo) -> Done {
     missing.map_err(|_| failed(1, "rebuildable: files on disk with no source (above)"))
 }
 
-/// The justfile's `native-check`: the native check on three agb programs,
-/// planted faults included. Needs `just agb-tests`' ROMs in $GBAA_DATA.
+/// The lift check's program the merge gate runs: a game's hardware at
+/// once (c/hw/SCENE.md).
+const GATE_PROGRAM: &str = "c-hw-agbcc";
+
+/// `gbaa native-check`: the lift check of [`GATE_PROGRAM`]: every frame is
+/// its play build's, and a store taken out is caught. Needs `just c-tests`'
+/// ROM in $GBAA_DATA.
 pub fn native_check(repo: &Repo) -> Done {
-    let agb = repo.data.join("agb");
-    let programs = [
-        ("native-spike", agb.join("native-spike.gba")),
-        ("psg-square", agb.join("psg-square.gba")),
-        ("direct-sound", agb.join("direct-sound.gba")),
-    ];
-    for (_, rom) in &programs {
-        if !rom.is_file() {
-            return Err(failed(
-                1,
-                format!("no {}: run just agb-tests", rom.display()),
-            ));
-        }
-    }
-    std::fs::create_dir_all(repo.root.join("out"))
-        .map_err(|error| failed(1, format!("out/: {error}")))?;
-    for (name, rom) in &programs {
-        let out = PathBuf::from(format!("out/{name}"));
-        let report = PathBuf::from(format!("out/{name}.recompile.txt"));
-        recompile(repo, rom, &out, &["--timing", "native"], Some(&report))?;
-        build_recompiled(repo, &out, None, gen_need_gib())?;
-    }
-    let build = |args: &[&str]| run(&mut repo.cargo(args));
-    let copy = |from: &str, to: &str| {
-        std::fs::copy(repo.bin(from), repo.bin(to))
-            .map(|_| ())
-            .map_err(|error| failed(1, format!("copying {from} to {to}: {error}")))
+    let build = |args: &str| {
+        let all = ["build", "-q", "--release"]
+            .into_iter()
+            .chain(args.split(' '));
+        run(&mut repo.cargo(&all.collect::<Vec<_>>()))
     };
-    build(&["build", "-q", "--release", "-p", "route-check"])?;
-    build(&[
-        "build",
-        "-q",
-        "--release",
-        "-p",
-        "native-spike",
-        "--features",
-        "guest-layout,plant",
-        "--bin",
-        "native-spike",
-        "--bin",
-        "native-psg-square",
-    ])?;
-    copy("native-spike", "native-spike-planted-guest")?;
-    copy("native-psg-square", "native-psg-square-planted-guest")?;
-    build(&[
-        "build",
-        "-q",
-        "--release",
-        "-p",
-        "native-spike",
-        "--features",
-        "guest-layout",
-        "--bin",
-        "native-spike",
-        "--bin",
-        "native-psg-square",
-        "--bin",
-        "native-direct-sound",
-    ])?;
-    copy("native-spike", "native-spike-guest")?;
-    build(&[
-        "build",
-        "-q",
-        "--release",
-        "-p",
-        "native-spike",
-        "--bin",
-        "native-spike",
-    ])?;
-    let route_check = |args: &[&str]| run(repo.capped("8G", repo.bin("route-check")).args(args));
-    route_check(&[
-        "--native",
-        "target/release/native-spike-guest",
-        "target/recompiled/release/gbaa-native-spike",
-        "units/native-spike.toml",
-        "--replaced",
-        "crates/native-spike/check/native-spike.replaced.toml",
-        "--packed",
-        "target/release/native-spike",
-        "--planted",
-        "target/release/native-spike-planted-guest",
-    ])?;
-    route_check(&[
-        "--native",
-        "target/release/native-psg-square",
-        "target/recompiled/release/gbaa-psg-square",
-        "units/psg-square.toml",
-        "--replaced",
-        "crates/native-spike/check/psg-square.replaced.toml",
-        "--planted",
-        "target/release/native-psg-square-planted-guest",
-    ])?;
-    route_check(&[
-        "--native",
-        "target/release/native-direct-sound",
-        "target/recompiled/release/gbaa-direct-sound",
-        "units/direct-sound.toml",
-        "--replaced",
-        "crates/native-spike/check/direct-sound.replaced.toml",
-    ])
+    build("-p lifter -p route-check -p lift-check")?;
+    build("-p codegen --bin gbaa-recompile")?;
+    run(repo
+        .capped("8G", repo.bin("lift-check"))
+        .arg("--data")
+        .arg(&repo.data)
+        .args(["--only", GATE_PROGRAM]))
 }
 
 /// `gbaa check`: the merge gate, as `just check`: the no_std builds,

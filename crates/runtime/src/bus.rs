@@ -115,7 +115,7 @@ pub struct Bus {
     /// A mod's replacements for compressed blobs (docs/asset-extraction-design.md,
     /// "Overrides: served at the load"): (ROM address of the blob's header, its unpacked bytes),
     /// sorted by address. The HLE LZ77 and RL calls write these instead of
-    /// what they decode. Empty, the play view, unless the front end sets it.
+    /// what they decode. Empty unless the front end sets it.
     pub asset_overrides: &'static [(u32, &'static [u8])],
     /// The keys of the compiled functions this ROM's bytes made stale
     /// ([`crate::dispatch::stale`]), sorted: the dispatcher runs them

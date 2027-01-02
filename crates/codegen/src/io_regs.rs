@@ -1,19 +1,13 @@
-//! The GBA's I/O registers by name, for the readable form: an access at a
-//! constant address in I/O space prints as pret's `REG_*` name of its
-//! width (`REG_TM1CNT_L`, a `Ptr<u16>`), not `Ptr::<u16>::at(0x400_0104)`.
+//! The GBA's I/O registers by name: the native lift prints an access at a
+//! constant address in I/O space as pret's `REG_*` name of its width
+//! ([`base`]: `st16(g, REG_IME, 0x1u32)`).
 //!
 //! Names and widths are pret's `include/gba/io_reg.h` (its `REG_*`, each
 //! `vu8`, `vu16` or `vu32`); where pret gives two names to one address
 //! and width, the one its code uses (`SIOMLT_SEND`, not `SIODATA8`). The
 //! JOY bus registers, `POSTFLG` and `HALTCNT`, which pret leaves out, are
 //! GBATEK's. An access no register of its width starts at prints from the
-//! narrowest register holding it: `REG_VCOUNT.field::<u8>(0)`.
-//!
-//! The native lift prints the same names as addresses ([`base`]):
-//! `st16(g, REG_IME, 0x1u32)`.
-
-use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+//! narrowest register holding it.
 
 /// Each register: its name without `REG_`, address and width in bytes,
 /// by address.
@@ -190,22 +184,6 @@ pub fn base(x: u32, w: u32) -> Option<(&'static str, u32)> {
 /// A register's identifier: `REG_` and its name.
 pub fn ident(name: &str) -> String {
     format!("REG_{name}")
-}
-
-/// Each register as a `Ptr` constant, for the `globals` module.
-pub fn consts() -> TokenStream {
-    let cs = REGS.iter().map(|&(n, a, w)| {
-        let id = format_ident!("{}", ident(n));
-        let t = match w {
-            1 => quote!(u8),
-            2 => quote!(u16),
-            _ => quote!(u32),
-        };
-        let a = crate::lower::hex(a);
-        let doc = format!(" The GBA's I/O register `REG_{n}`.");
-        quote!(#[doc = #doc] pub const #id: Ptr<#t> = Ptr::at(#a);)
-    });
-    quote!(#(#cs)*)
 }
 
 #[cfg(test)]

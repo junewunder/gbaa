@@ -365,9 +365,15 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
         ),
         (
             Cli::new("check").about(
-                "The merge gate, as `just check`: the no_std builds, rebuildable, fmt, clippy -D warnings, the tests, then the native check (needs `just agb-tests`' ROMs). The lander runs it",
+                "The merge gate, as `just check`: the no_std builds, rebuildable, fmt, clippy -D warnings, the tests, then the native check (needs `just c-tests`' ROMs). The lander runs it",
             ),
             |_, hand| finish("check", commands::check(&repo(hand)?)),
+        ),
+        (
+            Cli::new("native-check").about(
+                "The merge gate's last step alone: a lifted program against its play build, every frame, and a planted fault caught",
+            ),
+            |_, hand| finish("native-check", commands::native_check(&repo(hand)?)),
         ),
         (
             Cli::new("lift")
