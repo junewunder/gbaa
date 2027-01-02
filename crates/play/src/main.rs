@@ -49,7 +49,7 @@ usage: gbaa-play COMMAND ...
                                no case checks;
                                --replay plays the new lifter's crate beside the
                                lift, and compares all RAM too: a byte may differ
-                               only if it is from a local that nobody set
+                               only if the ROM has it too or nobody set it there
   check-mod ID lift|c ATTEMPT  build and check a cut, pret tree or C patch
   bench run NAME [--model MODEL --tokens N --minutes N] [--mods 1,5]
             [--sides lift,c] [--tries N] [--jobs N] [--lift DIR]
