@@ -3094,7 +3094,7 @@ fn a_handler_that_calls_in_another_mode_is_converted() {
 /// What there is no rule for is refused by its name.
 #[test]
 fn what_else_is_done_with_the_mode_is_refused() {
-    let all: [(&[u32], &str); 12] = [
+    let all: [(&[u32], &str); 13] = [
         // mov r1, #0x12; msr cpsr_c, r1; msr cpsr_c, r0
         (
             &[0xe3a0_1012, 0xe121_f001, 0xe121_f000],
@@ -3119,6 +3119,24 @@ fn what_else_is_done_with_the_mode_is_refused() {
                 0xe3a0_201f,
                 0xe121_f002,
                 0xe581_e000,
+                0xe3a0_2012,
+                0xe121_f002,
+                0xe169_f000,
+            ],
+            "another mode's r14",
+        ),
+        // mrs r0, spsr; mov r2, #0x1f; msr cpsr_c, r2; mov r1, #0x03000000;
+        // add r1, r1, #0x7f00; mov sp, r1; str lr, [r1, #-0x80];
+        // mov r2, #0x12; msr cpsr_c, r2; msr spsr_fc, r0
+        (
+            &[
+                0xe14f_0000,
+                0xe3a0_201f,
+                0xe121_f002,
+                0xe3a0_1403,
+                0xe281_1c7f,
+                0xe1a0_d001,
+                0xe501_e080,
                 0xe3a0_2012,
                 0xe121_f002,
                 0xe169_f000,
