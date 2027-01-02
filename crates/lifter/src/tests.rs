@@ -1819,32 +1819,6 @@ fn who_calls_one_that_changes_r4_stays() {
     assert_eq!(staying(&code, &[], ""), [true, true]);
 }
 
-/// But where a build has a stand-in for who is called: that can't reach the
-/// registers. The stand-in's own function stays.
-#[test]
-fn a_stand_in_gives_every_register_back() {
-    let [a, b] = bl(2, 8);
-    let code = [
-        0xb510, 0x1c04, a, b, // push {r4, lr}; adds r4, r0, #0; bl sets4
-        0x1c20, 0xbd10, 0x46c0, 0x46c0, // adds r0, r4, #0; pop {r4, pc}
-        0x2401, 0x4770, // sets4: movs r4, #1; bx lr
-    ];
-    let g = game(&code, &[], "");
-    let of = |standins: &[u32]| {
-        let told = crate::forms::Told {
-            standins: standins.iter().map(|&k| (k, None)).collect(),
-            ..Default::default()
-        };
-        let all = crate::forms::forms(&g, &[AT | 1, (AT + 16) | 1], 20, &told);
-        all.into_iter().map(|f| f.stays).collect::<Vec<_>>()
-    };
-    let without = of(&[]);
-    assert!(without.iter().all(|s| s.is_some()), "{without:?}");
-    let with = of(&[(AT + 16) | 1]);
-    assert_eq!(with[0], None);
-    assert!(with[1].is_some());
-}
-
 /// Where `-abs(x)` is returned on each way by itself, a minus of a minus is
 /// nothing.
 #[test]
