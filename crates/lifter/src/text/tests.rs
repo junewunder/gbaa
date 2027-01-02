@@ -282,6 +282,26 @@ fn what_c_has_no_place_for_is_printed() {
         let v = &said[&k];
         assert!(v.starts_with(&format!("differs: {why}")), "{k:#x}: {v}");
     }
+    // Who calls one that isn't printed does so by its registers: what it
+    // passes in them and what it makes of theirs is compared too.
+    let mut g = game(&code, &[], "");
+    make(&mut g, &[AT | 1], &dir).unwrap();
+    let externs = std::fs::read_to_string(dir.join("game/src/externs.rs")).unwrap();
+    assert_eq!(externs.matches("call_with(").count(), 3, "{externs}");
+    let said = verdicts(&dir);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[&AT].starts_with("same "), "{said:?}");
+    let t = std::fs::read_to_string(&at).unwrap();
+    for (old, new, why) in [
+        ("a0, 5,", "a0, 6,", "call 0"),
+        (".0 + ", ".0 - ", "call 2"),
+        ("g) != 0", "g) == 0", "returns"),
+    ] {
+        assert_eq!(t.matches(old).count(), 1, "{old} in\n{t}");
+        std::fs::write(&at, t.replace(old, new)).unwrap();
+        let v = &verdicts(&dir)[&AT];
+        assert!(v.starts_with(&format!("differs: {why}")), "{old}: {v}");
+    }
 }
 
 /// A start-up of two stacks, a handler that calls in another mode and one that

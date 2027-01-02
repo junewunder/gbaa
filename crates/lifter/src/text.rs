@@ -27,7 +27,7 @@ use crate::mem::{Mem, REGIONS, device, real, stack};
 use crate::print::func_name;
 use crate::tree::Prog;
 pub use crate::value::pointed;
-use crate::value::{Cpu, W};
+use crate::value::{At, Cpu, W};
 use crate::view::{Whole, World};
 use crate::views::{view, whole as whole_of};
 use crate::whole::{Crate, Face, of_word, of_words, to_words, whole, word, write};
@@ -660,6 +660,23 @@ pub fn left(at: u32, to: &mut [u8]) {
     for (k, x) in to.iter_mut().enumerate() {
         *x = c.get(sp - at + k as u32);
     }
+}
+
+/// A call by registers, as one of a function written by hand is: of what is
+/// in them it passes what the function takes. Each is known by its number in
+/// `guest`'s list: r0-r12, then N, Z, C and V.
+pub fn enter(to: u32, has: impl Fn(usize) -> u32) -> Vec<(usize, u32)> {
+    let n = now();
+    // SAFETY: as in `Now::get`.
+    let places = unsafe { &*n.c }.handed(to);
+    let number = |at: &At| match *at {
+        At::Reg(r) => r as usize,
+        At::Flag(f) => 13 + f as usize,
+        At::Stack(_) => stop(Stop::Wrong(format!("{to:#x} takes words on the stack"))),
+    };
+    let args: Vec<u32> = places.takes.iter().map(|at| has(number(at))).collect();
+    let gives = places.gives.iter().map(number);
+    gives.zip(hook(to, &args)).collect()
 }
 
 /// What a call gives where one word is taken.

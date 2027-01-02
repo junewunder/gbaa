@@ -2,7 +2,7 @@
 //! of this.
 
 use game::game::{Exit, Game};
-use guest::To;
+use guest::{Reg, Regs, To};
 use lifter::text;
 use lifter::value::Cpu;
 
@@ -49,6 +49,18 @@ fn spin(g: &mut Game, at: u32) -> Result<(), Exit> {
 fn call(f: u32, args: &[u32], g: &mut Game) -> Result<u32, Exit> {
     text::stands(g.sp);
     Ok(text::first(text::hook(text::pointed(f), args)))
+}
+#[unsafe(export_name = "gbaa_enter")]
+fn enter(f: u32, r: &mut Regs, g: &mut Game) -> Result<(), Exit> {
+    use guest::Reg::*;
+    const ALL: [Reg; 17] = [
+        R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, FlagN, FlagZ, FlagC, FlagV,
+    ];
+    text::stands(g.sp);
+    let all = text::enter(text::pointed(f), |n| r.takes(ALL[n]));
+    let all: Vec<(Reg, u32)> = all.into_iter().map(|(n, x)| (ALL[n], x)).collect();
+    r.gives(&all);
+    Ok(())
 }
 #[unsafe(export_name = "gbaa_bios")]
 fn bios(n: u8, args: &[u32], g: &mut Game) -> (u32, u32, u32, u32) {
