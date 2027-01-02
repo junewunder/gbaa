@@ -2,7 +2,7 @@
 //! something, or isn't there.
 
 use crate::{EWRAM, Machine, rom};
-use runtime::hw;
+use runtime::{bus::Cart, hw};
 
 /// Where a work RAM address is in the machine's: its copies too.
 pub fn ram_at(a: u32) -> Option<usize> {
@@ -99,10 +99,15 @@ fn rom16(o: usize) -> u32 {
 /// Whether `a` reaches the EEPROM: all of `0D` behind a ROM of up to
 /// 16 MB, its last 256 bytes behind a larger one (the play build's
 /// `Bus::eeprom_at`).
-fn eeprom_at(g: &Machine, a: u32) -> bool {
-    g.hw.save.kind == runtime::save::Kind::Eeprom
-        && a >> 24 == 0xD
-        && (rom().len() <= 16 << 20 || a & 0x00FF_FF00 == 0x00FF_FF00)
+pub fn eeprom_at(g: &Machine, a: u32) -> bool {
+    cart(g).eeprom_at(a)
+}
+
+pub fn cart(g: &Machine) -> Cart {
+    Cart {
+        len: rom().len(),
+        eeprom: g.hw.save.kind == runtime::save::Kind::Eeprom,
+    }
 }
 
 /// What a load gives where there is no memory. The cartridge gives the
@@ -292,7 +297,6 @@ pub(crate) mod tests {
             m.cpu.cpsr |= 0x20;
             (m.cpu.pc, m.cpu.r[1]) = (0x0800_0100 + at, a);
             m.step();
-            assert_eq!(m.bus.nowhere, runtime::bus::nowhere(a) as u64);
             m.cpu.r[0]
         })
     }
@@ -355,26 +359,43 @@ pub(crate) mod tests {
         assert!(m.ram.iter().all(|&b| b == 0));
     }
 
-    /// Each such load and store is counted, a null pointer's too.
+    /// Each load and store that is for nobody is counted where it is, a null
+    /// pointer's too, and what is stored to the cartridge or read past it.
     #[test]
     fn what_goes_nowhere_is_counted() {
         use guest::Ptr;
-        let (mut m, a) = (machine(), 0xE55E_C006);
+        use native_record::nowhere::block;
+        let mut m = machine();
         let mut g = m.game(0);
-        let count = || {
-            let n = native_host::so_far_nowhere();
-            n.map_or(0, |n| n.times)
+        let count = |a: u32| {
+            let all = native_host::so_far_nowhere();
+            all.0.get(&(block(a), block(a))).map_or(0, |p| p.times)
         };
-        let had = count();
-        for a in [a, 4] {
+        // Each where no other test here is.
+        for (a, load) in [
+            (0x0000_2100, 1),
+            (0xE44E_C004, 1),
+            (0x0400_7704, 1),
+            (0x0977_0000, 1),
+            (0x0800_0010, 0),
+        ] {
+            let had = count(a);
             _ = Ptr::<u8>::at(a).load(&mut g);
             _ = g[Ptr::<[u16; 2]>::at(a)];
+            assert_eq!(count(a) - had, 2 * load, "at {a:#x}");
             Ptr::<u8>::at(a).store(1, &mut g);
-            g[Ptr::<[u16; 2]>::at(a)] = [1, 2];
+            if a >> 24 != 4 {
+                let had = count(a);
+                g[Ptr::<[u16; 2]>::at(a)] = [1, 2];
+                assert!(count(a) > had, "at {a:#x}");
+            }
+            assert!(count(a) > 2 * load, "at {a:#x}");
         }
-        assert!(count() >= had + 8);
-        let first = native_host::so_far_nowhere().unwrap().first;
-        assert!(runtime::bus::nowhere(first));
+        // One of many blocks says all of them: who reads only a part is no
+        // one to ask.
+        _ = g[Ptr::<[u16; 0x180]>::at(0x3300_0000)];
+        let all = native_host::so_far_nowhere();
+        assert_eq!(all.0[&(0x33_0000, 0x33_0002)].times, 1);
     }
 
     /// What is not as the cartridge has it: that gives an opcode.

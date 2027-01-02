@@ -39,7 +39,7 @@ impl Host for Pad {
 /// The first bytes sent in compare mode, before the game starts, so that
 /// the runner knows a host that speaks another protocol. Change its number
 /// with the protocol, here and in runner.rs.
-const GREETING: &[u8; 16] = b"gbaa-compare 003";
+const GREETING: &[u8; 16] = b"gbaa-compare 004";
 
 /// Puts this host in the machine, before its start.
 pub fn set(g: &mut Game) {

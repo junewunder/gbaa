@@ -1,6 +1,6 @@
 //! References to memory that no array of ours has in one piece.
 
-use crate::memory::{ld8, ld16, ld32, ram_at, st8, st16, st32};
+use crate::memory::{cart, eeprom_at, ld8, ld16, ld32, ram_at, st8, st16, st32};
 use crate::{EWRAM, Machine, rom, theirs};
 use guest::{Game, RAM, To};
 use runtime::bus::{BIOS_SIZE, nowhere};
@@ -66,16 +66,31 @@ fn has_pins(o: usize, n: usize) -> bool {
 
 #[unsafe(no_mangle)]
 fn gbaa_far(g: &Game, a: u32, n: usize, to: To) -> *const u8 {
-    far(g.host.cast(), a, n, to)
+    far(g.host.cast(), a, n, to, false)
 }
 
-fn far(m: *mut Machine, a: u32, n: usize, to: To) -> *const u8 {
-    if nowhere(a) {
-        native_host::nowhere(a);
+/// Whether some of `n` bytes at `a` are the EEPROM's.
+fn has_eeprom(m: &Machine, a: u32, n: usize) -> bool {
+    eeprom_at(m, a) || eeprom_at(m, a.wrapping_add(n as u32 - 1))
+}
+
+/// Counts what is for nobody.
+fn count(m: &Machine, a: u32, n: u32, write: bool) {
+    if cart(m).lost(a, n, write) {
+        native_host::nowhere(a, n);
     }
+}
+
+fn far(m: *mut Machine, a: u32, n: usize, to: To, write: bool) -> *const u8 {
+    // SAFETY: as in `theirs`, and only looked at.
+    let here = unsafe { &*m };
+    count(here, a, n as u32, write);
     let o = (a & 0x1FF_FFFF) as usize;
     let lies = to.lies(a, n);
-    let in_rom = matches!(a >> 24, 8..=0xD) && o + n <= rom().len() && !has_pins(o, n);
+    let in_rom = matches!(a >> 24, 8..=0xD)
+        && o + n <= rom().len()
+        && !has_pins(o, n)
+        && !has_eeprom(here, a, n);
     if lies && in_rom {
         return rom()[o..].as_ptr();
     }
@@ -83,7 +98,11 @@ fn far(m: *mut Machine, a: u32, n: usize, to: To) -> *const u8 {
         // As the CPU loads it: two bytes with their sign at an odd address
         // are the one there, with its.
         To::Signed if n == 2 && !lies => vec![load(m, a, 1) as u8 as i8 as u32],
-        To::Signed | To::Unsigned => vec![load(m, a, n as u32)],
+        To::Signed | To::Unsigned => {
+            let x = load(m, a, n as u32);
+            assert!(n != 2 || x >> 16 == 0, "{}", guest::turned(a, x));
+            vec![x]
+        }
         To::Many(_) => many(m, a, n, lies),
     };
     APART.with_borrow_mut(|h| h.hold(a, all))
@@ -111,6 +130,11 @@ fn many(m: *mut Machine, a: u32, n: usize, lies: bool) -> Vec<u32> {
             !matches!(at >> 24, 0xE | 0xF),
             "{n} bytes at {a:#010x}: at {at:#010x} is the save, which goes by how it is loaded"
         );
+        // SAFETY: as in `load`.
+        assert!(
+            !eeprom_at(unsafe { &*m }, at),
+            "{n} bytes at {a:#010x}: at {at:#010x} is the EEPROM, which goes by how it is loaded"
+        );
         all[i / 4] |= load(m, at, 1) << (8 * (i % 4));
     }
     all
@@ -128,11 +152,13 @@ fn far_mut(m: *mut Machine, a: u32, n: usize, to: To) -> *mut u8 {
     // byte the palette and VRAM take two, and OAM none.
     let o = (a & 0x1FF_FFFF) as usize;
     let end = a.wrapping_add(n as u32 - 1);
+    // SAFETY: as in `far`.
+    let eeprom = has_eeprom(unsafe { &*m }, a, n);
     assert!(
-        nowhere(a) && nowhere(end) || matches!(a >> 24, 8..=0xD) && !has_pins(o, n),
+        nowhere(a) && nowhere(end) || matches!(a >> 24, 8..=0xD) && !has_pins(o, n) && !eeprom,
         "{n} bytes at {a:#010x}, to write at once: not all of them are in work RAM"
     );
-    let was = far(m, a, n, to);
+    let was = far(m, a, n, to, true);
     // SAFETY: there are `n` bytes, and room for as many.
     let mut all = vec![0u32; n.div_ceil(4)];
     unsafe {
@@ -183,16 +209,15 @@ fn gbaa_past(first: *mut u8, off: isize, n: usize, to: To, write: bool) -> *mut 
             ram.wrapping_add(o)
         }
         _ if write => far_mut(m, a, n, to),
-        _ => far(m, a, n, to).cast_mut(),
+        _ => far(m, a, n, to, false).cast_mut(),
     }
 }
 
 #[unsafe(no_mangle)]
 fn gbaa_load(g: &mut Game, a: u32, n: u32) -> u32 {
-    if nowhere(a) {
-        native_host::nowhere(a);
-    }
-    load(theirs(g), a, n)
+    let m = theirs(g);
+    count(m, a, n, false);
+    load(m, a, n)
 }
 
 fn load(m: *mut Machine, a: u32, n: u32) -> u32 {
@@ -208,10 +233,8 @@ fn load(m: *mut Machine, a: u32, n: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 fn gbaa_store(g: &mut Game, a: u32, n: u32, x: u32) {
-    if nowhere(a) {
-        native_host::nowhere(a);
-    }
     let g = theirs(g);
+    count(g, a, n, true);
     match n {
         1 => st8(g, a, x),
         2 => st16(g, a & !1, x),
@@ -313,7 +336,15 @@ mod tests {
             let x = theirs(a);
             assert_eq!(g[Ptr::<u32>::at(a)], x[2], "at {a:#x}");
             assert_eq!(g[Ptr::<Ptr<u8>>::at(a)].addr(), x[2], "at {a:#x}");
-            assert_eq!(g[Ptr::<u16>::at(a)], x[1] as u16, "at {a:#x}");
+            // What is turned past a half's 16 bits is no half.
+            if x[1] >> 16 == 0 {
+                assert_eq!(g[Ptr::<u16>::at(a)] as u32, x[1], "at {a:#x}");
+                assert_eq!(Ptr::<u16>::at(a).load(&mut m.game(0)) as u32, x[1]);
+            } else {
+                assert!(stops(|| _ = g[Ptr::<u16>::at(a)]), "at {a:#x}");
+                let mut g = m.game(0);
+                assert!(stops(|| _ = Ptr::<u16>::at(a).load(&mut g)), "at {a:#x}");
+            }
             assert_eq!(g[Ptr::<i16>::at(a)], signed(a, x[1]), "at {a:#x}");
         }
         st32(&mut m, 0x0200_0100, 0x8899_AABB);
@@ -338,6 +369,25 @@ mod tests {
         for a in [0x0200_0102, 0x0600_0102] {
             assert!(stops(|| g[Ptr::<u32>::at(a)] = 1), "at {a:#x}");
         }
+    }
+
+    /// Behind the largest cartridge the EEPROM has its last addresses, where a
+    /// half is its answer and anything else the cartridge's.
+    #[test]
+    fn a_reference_to_the_eeprom_is_to_no_cartridge() {
+        let big = vec![7u8; 32 << 20].leak();
+        let mut m = crate::tests::machine();
+        m.hw.save = runtime::save::Save::new(runtime::save::Kind::Eeprom);
+        crate::tests::CART.set(big);
+        let mut g = m.game(0);
+        for a in [0x0DFF_FF00, 0x0DFF_FFFE] {
+            assert_eq!(Ptr::<u16>::at(a).load(&mut g), 1);
+            assert_eq!(g[Ptr::<u16>::at(a)], 1, "at {a:#x}");
+            assert!(stops(|| g[Ptr::<u16>::at(a)] = 0), "at {a:#x}");
+        }
+        assert_eq!(g[Ptr::<u16>::at(0x0DFF_FEFE)], 0x0707);
+        assert_eq!(g[Ptr::<u16>::at(0x09FF_FF00)], 0x0707);
+        assert!(stops(|| _ = g[Ptr::<[u16; 2]>::at(0x0DFF_FEFE)]));
     }
 
     /// An index past all of the memory that a table is in is what the machine

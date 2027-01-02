@@ -8,6 +8,7 @@ use super::{
     build::{self, Failed},
     coverage::{Coverage, Named, Ran},
     edit,
+    lost::Lost,
     ram::{self, Ram, Stacks},
     runner::{self, Runner},
 };
@@ -61,7 +62,7 @@ pub(super) struct Route {
     #[serde(default)]
     pub(super) before: Vec<String>,
     known: Option<Known>,
-    known_sound: Option<KnownPart>,
+    known_sound: Option<KnownSound>,
     known_ram: Option<KnownPart>,
     pub(super) step: Vec<Action>,
     /// Whether it is one of those that walk about, if there is a way to.
@@ -86,9 +87,21 @@ struct Known {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KnownPart {
-    /// The first frame whose sound or RAM differs.
+    /// The first frame whose RAM differs.
     differs: usize,
     /// One sentence on the cause.
+    cause: String,
+}
+/// How a case's sound is known to differ: another fault may start in the same
+/// frame, or come later.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownSound {
+    /// The first frame that differs, and in what, as the case says it.
+    differs: usize,
+    how: String,
+    /// All the frames that do.
+    frames: usize,
     cause: String,
 }
 #[derive(Clone, Deserialize)]
@@ -174,9 +187,9 @@ impl Suite {
                     "a known failure needs `differs` or `stop`, and its cause".into(),
                 ));
             }
-            let parts = [&route.known_sound, &route.known_ram];
-            let unsaid = |k: &KnownPart| k.cause.trim().is_empty();
-            if parts.iter().any(|k| k.as_ref().is_some_and(unsaid)) {
+            let sound = route.known_sound.as_ref().map(|k| &k.cause);
+            let ram = route.known_ram.as_ref().map(|k| &k.cause);
+            if sound.into_iter().chain(ram).any(|c| c.trim().is_empty()) {
                 return Err(fail(
                     "a known failure of sound or RAM needs its cause".into(),
                 ));
@@ -246,19 +259,24 @@ fn judge(known: Option<&Known>, first: Option<usize>, stop: Option<&Stopped>) ->
     ))
 }
 
-/// The sound's own result, against its own mark.
-fn judge_sound(known: Option<&KnownPart>, first: Option<usize>) -> Verdict {
-    match (known.map(|k| k.differs), first) {
+/// The sound's own result, against its own mark: what differed first, and how.
+fn judge_sound(known: Option<&KnownSound>, sound: &Differs, how: &str) -> Verdict {
+    let show = |first: usize, frames: usize, how: &str| {
+        format!("at frame {first}, in {frames} frames in all, first {how}")
+    };
+    let now = sound.first.map(|first| show(first, sound.frames, how));
+    let marked = known.map(|k| show(k.differs, k.frames, &k.how));
+    match (marked, now) {
         (None, None) => Verdict::Pass,
         (Some(marked), Some(now)) if marked == now => Verdict::Known,
         (None, Some(now)) => Verdict::Unexpected(format!(
-            "sound differs at frame {now}, not marked as a known failure"
+            "sound differs {now}, not marked as a known failure"
         )),
         (Some(_), None) => {
             Verdict::Unexpected("sound passes now: take out its [known_sound]".into())
         }
         (Some(marked), Some(now)) => Verdict::Unexpected(format!(
-            "sound differs at frame {now}, but its [known_sound] says {marked}"
+            "sound differs {now}, but its [known_sound] says {marked}"
         )),
     }
 }
@@ -502,6 +520,8 @@ struct Report {
     compared: usize,
     picture: Differs,
     sound: Differs,
+    /// What differs in the first such frame.
+    sound_first: String,
     chip: Differs,
     /// Compared frames in which the ROM wrote to its save chip: one never
     /// written to matches whatever the lift does.
@@ -593,6 +613,9 @@ impl Report {
             && self.sound.stretches <= 3
         {
             self.say(&format!("  sound frame {}: {said}", self.frame));
+            if self.sound.frames == 1 {
+                self.sound_first = said;
+            }
         }
     }
 
@@ -762,13 +785,17 @@ struct Pair<'a> {
     report: Report,
     /// What compares the RAM, if it is compared.
     ram: Option<Ram<'a>>,
+    /// The ROM's loads and stores that are for nobody.
+    lost: Lost,
     /// What plays the ROM's frames, if they are watched.
     eyes: Option<&'a mut dyn Eyes>,
 }
 
 /// Plays a frame of the ROM and watches it.
 pub trait Eyes {
-    fn frame(&mut self, game: &mut game::Game);
+    /// It counts in the last what the ROM asks for that nobody has, if it is
+    /// for a case of a lift.
+    fn frame(&mut self, game: &mut game::Game, _: &mut Lost);
     /// How often each function started in that frame on the lift, by its
     /// place among the keys: after [`Eyes::frame`], while a build that
     /// counts shows what the ROM does.
@@ -783,20 +810,23 @@ struct Covers<'a> {
 }
 
 impl Eyes for Covers<'_> {
-    fn frame(&mut self, game: &mut game::Game) {
+    fn frame(&mut self, game: &mut game::Game, lost: &mut Lost) {
         self.frame += 1;
-        self.ran.frame(game, self.named, self.frame);
+        self.ran.frame(game, lost, self.named, self.frame);
     }
 }
 
 impl Pair<'_> {
     /// The ROM's next frame.
     fn rom_frame(&mut self, keys: u16) -> Result<(), String> {
-        let (Some(eyes), Runner::C(g)) = (&mut self.eyes, &mut self.rom) else {
-            return self.rom.play(&[keys]);
+        let Runner::C(g) = &mut self.rom else {
+            unreachable!()
         };
         g.platform.keys = keys;
-        eyes.frame(g);
+        match &mut self.eyes {
+            Some(eyes) => eyes.frame(g, &mut self.lost),
+            None => self.lost.frame(g),
+        }
         g.fault.as_ref().map_or(Ok(()), |f| Err(f.to_string()))
     }
     fn frame(&mut self, keys: Option<u16>) -> Result<(), String> {
@@ -1249,6 +1279,7 @@ impl Bench<'_> {
             frame: 0,
         });
         let mut pair = Pair {
+            lost: Lost::new(g.bus.cart()),
             names: &self.names,
             dir,
             rom: Runner::C(g),
@@ -1266,7 +1297,7 @@ impl Bench<'_> {
         drop(pair.lift.take());
         let log = fs::read_to_string(pair.dir.join("native.log")).unwrap_or_default();
         let nowhere = Nowhere::find(&log);
-        let astray = say_nowhere(&mut pair.report, nowhere.as_ref(), g.bus.nowhere);
+        let astray = say_nowhere(&mut pair.report, &nowhere, &pair.lost);
         let ram = pair.ram.take().map(|ram| ram.end(g.low_sp));
         let ram = ram.unwrap_or(ram::Seen {
             wrong: unstarted,
@@ -1289,7 +1320,11 @@ impl Bench<'_> {
         let verdict = match result {
             Err(e) => Verdict::Unexpected(format!("route error: {e}")),
             Ok(()) => judge(route.known.as_ref(), r.picture.first, r.stop.as_ref())
-                .with_sound(judge_sound(route.known_sound.as_ref(), r.sound.first))
+                .with_sound(judge_sound(
+                    route.known_sound.as_ref(),
+                    &r.sound,
+                    &r.sound_first,
+                ))
                 .with_chip(judge_chip(r.chip.first))
                 .with_ram(judge_ram(route.known_ram.as_ref(), wrong.as_ref())),
         };
@@ -1339,38 +1374,32 @@ impl Bench<'_> {
             unmatched,
             frames: r.frame,
             ram,
-            nowhere: [nowhere.map_or(0, |n| n.times), g.bus.nowhere],
+            nowhere: [nowhere.times(), pair.lost.times()],
             ran: covers.map(|covers| covers.ran),
         })
     }
 }
 
-/// So many times the ROM's reads and writes of no memory are more than a print
-/// makes of the same.
-const FAR_MORE: u64 = 4;
-
-/// Says how often the lift read or wrote where there is no memory, and the ROM
-/// by the end; why that is a fault, if the lift did far more of it. The counts
-/// themselves may differ: a print reads a thing twice or not at all where
-/// nothing else can tell.
-fn say_nowhere(r: &mut Report, lift: Option<&Nowhere>, rom: u64) -> Option<String> {
-    if lift.is_none() && rom == 0 {
+/// Says how often the lift read or wrote what nobody has, and the ROM, by the
+/// end; why that is a fault, if the lift did it where the ROM doesn't.
+fn say_nowhere(r: &mut Report, lift: &Nowhere, rom: &Lost) -> Option<String> {
+    let (times, roms) = (lift.times(), rom.times());
+    if times + roms == 0 {
         return None;
     }
-    let (times, first) = lift.map_or((0, String::new()), |n| {
-        (
-            n.times,
-            format!(", first {:#010x} in {}", n.first, n.function),
-        )
-    });
     r.say(&format!(
-        "  reads and writes where there is no memory: the lift {times}{first}; the ROM {rom}"
+        "  reads and writes where there is no memory: the lift {times}, the ROM {roms}"
     ));
-    (times > FAR_MORE * rom).then(|| {
-        format!(
-            "it reads or writes {times} times where there is no memory, and the ROM {rom} times"
-        )
-    })
+    let wrong = rom.against(lift);
+    let more = match wrong.len() {
+        0 => return None,
+        n if n > 3 => format!("; and {} more places", n - 3),
+        _ => String::new(),
+    };
+    let first = wrong[..wrong.len().min(3)].join("; ");
+    Some(format!(
+        "it reads or writes where there is no memory and the ROM doesn't: {first}{more}"
+    ))
 }
 
 /// What both sides' save chip, a `kind`, holds at the start: the file's
@@ -1443,10 +1472,12 @@ pub fn watch<W: Eyes, R: Send>(
                     }
                 }
             });
+            let rom = cartridge.boot(&save);
             let mut pair = Pair {
+                lost: Lost::new(rom.bus.cart()),
                 names: &names,
                 dir,
-                rom: Runner::C(cartridge.boot(&save)),
+                rom: Runner::C(rom),
                 lift: host,
                 report,
                 ram: None,
@@ -1757,20 +1788,37 @@ mod tests {
 
     #[test]
     fn the_sound_is_judged_apart_from_the_picture() {
-        let known = KnownPart {
+        let known = KnownSound {
             differs: 700,
+            how: "PSG 1".into(),
+            frames: 2,
             cause: "A cry.".into(),
         };
         let known = Some(&known);
-        assert_eq!(judge_sound(None, None), Verdict::Pass);
-        assert_eq!(judge_sound(known, Some(700)), Verdict::Known);
-        for (known, first) in [(None, Some(700)), (known, None), (known, Some(701))] {
-            let sound = judge_sound(known, first);
-            assert!(matches!(&sound, Verdict::Unexpected(why) if why.starts_with("sound ")));
+        let sound = |known, now: Option<(usize, usize, &str)>| {
+            let (first, frames, how) = now.map_or((None, 0, ""), |n| (Some(n.0), n.1, n.2));
+            let differs = Differs {
+                first,
+                frames,
+                ..Differs::default()
+            };
+            judge_sound(known, &differs, how)
+        };
+        assert_eq!(sound(None, None), Verdict::Pass);
+        assert_eq!(sound(known, Some((700, 2, "PSG 1"))), Verdict::Known);
+        for (known, now) in [
+            (None, Some((700, 2, "PSG 1"))),
+            (known, None),
+            (known, Some((701, 2, "PSG 1"))),
+            // Another difference in the same frame, and more of them later.
+            (known, Some((700, 2, "FIFO 1"))),
+            (known, Some((700, 3, "PSG 1"))),
+        ] {
+            let sound = || sound(known, now);
+            assert!(matches!(sound(), Verdict::Unexpected(why) if why.starts_with("sound ")));
             // Neither a good picture nor a known bad one hides it.
             for picture in [Verdict::Pass, Verdict::Known] {
-                let both = picture.with_sound(judge_sound(known, first));
-                assert_eq!(both, sound);
+                assert_eq!(picture.with_sound(sound()), sound());
             }
         }
         let both = |picture: Verdict, sound| picture.with_sound(sound);
@@ -1835,24 +1883,32 @@ mod tests {
     }
 
     #[test]
-    fn far_more_to_no_memory_than_the_rom_is_a_fault() {
-        let lift = Nowhere {
-            times: 9,
-            first: 0xE55E_C006,
-            function: "Show".into(),
-        };
+    fn a_place_that_the_rom_never_goes_to_is_a_fault() {
+        use native_record::nowhere::Place;
+        let rom = Lost::new(runtime::bus::Cart {
+            len: 0,
+            eeprom: false,
+        });
         let mut r = Report::default();
-        assert_eq!(say_nowhere(&mut r, None, 0), None);
+        assert_eq!(say_nowhere(&mut r, &Nowhere::default(), &rom), None);
         assert_eq!(r.text, "");
-        assert_eq!(say_nowhere(&mut r, Some(&lift), 3), None);
+        let place = |i| {
+            let function = "Show".into();
+            let (times, first) = (1, i << 8);
+            (
+                (i, i),
+                Place {
+                    times,
+                    first,
+                    function,
+                },
+            )
+        };
+        let why = say_nowhere(&mut r, &Nowhere((0..5).map(place).collect()), &rom).unwrap();
+        assert!(r.text.contains("the lift 5, the ROM 0"));
         assert!(
-            r.text
-                .contains("the lift 9, first 0xe55ec006 in Show; the ROM 3")
+            why.contains("1 times near 0x00000200, first in Show, the ROM 0; and 2 more places")
         );
-        assert_eq!(say_nowhere(&mut r, None, 5), None);
-        for rom in [0, 1, 2] {
-            assert!(say_nowhere(&mut r, Some(&lift), rom).is_some());
-        }
     }
 
     const MARK: &str = r#"

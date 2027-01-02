@@ -13,3 +13,6 @@ corosensei = "0.3.4"
 guest = { path = "../guest" }
 native-host = { path = "../native-host" }
 runtime = { path = "../runtime" }
+
+[dev-dependencies]
+native-record = { path = "../native-record" }

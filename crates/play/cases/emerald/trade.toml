@@ -13,6 +13,8 @@ start = "league"
 
 [known_sound]
 differs = 1829
+how = "PSG 103 of 1092 samples, first 10: lift (32, 32), ROM (48, 48)"
+frames = 1
 cause = "The V-count and V-blank interrupts come due together, and hw::dispatch runs the game's IntrMain once, for V-count alone: the V-blank handler, with the music's registers, waits for the next sync, 366 cycles late."
 
 [[step]]

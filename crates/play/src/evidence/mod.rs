@@ -18,6 +18,7 @@ mod watch;
 
 use crate::bench::build;
 use crate::bench::compare::{self, Eyes};
+use crate::bench::lost::Lost;
 use crate::book::{self, GameEntry};
 use crate::expr::Place;
 use crate::game::Game;
@@ -89,7 +90,7 @@ struct Watcher<'a> {
 }
 
 impl Eyes for Watcher<'_> {
-    fn frame(&mut self, game: &mut Game) {
+    fn frame(&mut self, game: &mut Game, _: &mut Lost) {
         let scene = self.scene.iter().fold(0, |scene, part| {
             // Checked before any case ran.
             let place = Place::find(self.map, game, &part.number).expect("a variable");

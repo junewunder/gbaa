@@ -459,28 +459,44 @@ fn a_flash_rom_gets_the_flash_chip() {
     assert_eq!(b.read16(0x0E00_0000), 0x6262);
 }
 
-/// The CPU's loads and stores through a null pointer, or where there is no
-/// memory, are counted, and no others.
+/// The loads and stores that are for nobody, and no others.
 #[test]
-fn what_goes_nowhere_is_counted() {
-    use armv4t::interp::Bus as _;
-    let mut b = bus();
-    for (a, n) in [
-        (0, 2),
-        (0x3FFC, 2),
-        (0x4000, 2),
-        (0x01FF_FFFC, 2),
-        (0x1000_0000, 2),
-        (0xE55E_C006, 2),
-        (0x0200_0000, 0),
-        (0x0300_0000, 0),
-        (0x0600_0000, 0),
-        (0x0800_0200, 0),
-        (0x0E00_0000, 0),
+fn what_is_lost() {
+    let cart = Cart {
+        len: 0x1000,
+        eeprom: false,
+    };
+    for (a, read, write) in [
+        (0, true, true),
+        (0x3FFC, true, true),
+        (0x01FF_FFFC, true, true),
+        (0x1000_0000, true, true),
+        (0xE55E_C006, true, true),
+        (0x0200_0000, false, false),
+        (0x0300_0000, false, false),
+        (0x0400_03FE, false, false),
+        (0x0400_0400, true, true),
+        (0x04FF_0000, true, true),
+        (0x0600_0000, false, false),
+        (0x0800_0200, false, true),
+        (0x0800_00C4, false, false),
+        (0x0800_0FFE, false, true),
+        (0x0800_0FFF, true, true),
+        (0x0900_0000, true, true),
+        (0x0A00_0200, false, true),
+        (0x0DFF_FF00, true, true),
+        (0x0E00_0000, false, false),
     ] {
-        let had = b.nowhere;
-        b.load(Width::Half, a);
-        b.store(Width::Half, a, 1);
-        assert_eq!(b.nowhere - had, n, "at {a:#x}");
+        let lost = [false, true].map(|w| cart.lost(a, 2, w));
+        assert_eq!(lost, [read, write], "at {a:#x}");
+    }
+    // The EEPROM is there to read and to write.
+    for (len, a, there) in [
+        (0x1000, 0x0D00_0000, true),
+        (32 << 20, 0x0DFF_FF00, true),
+        (32 << 20, 0x0DFF_FEFE, false),
+    ] {
+        let cart = Cart { len, eeprom: true };
+        assert_eq!(!cart.lost(a, 2, true), there, "at {a:#x}");
     }
 }

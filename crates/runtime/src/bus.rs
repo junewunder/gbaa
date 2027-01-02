@@ -86,8 +86,6 @@ pub struct Bus {
     /// opcode; the runner keeps it up to date if it cares (#27), so the
     /// accessors don't pay for it on every load.
     pub open_bus: u32,
-    /// How many of the CPU's loads and stores were [`nowhere`].
-    pub nowhere: u64,
     /// The guards of the code recompiled into IWRAM ([`crate::overlay`]):
     /// every IWRAM store tells them.
     pub overlays: Overlays,
@@ -140,7 +138,6 @@ impl crate::snap::Snap for Bus {
             rom: _,
             bios_latch,
             open_bus,
-            nowhere: _,
             overlays: _,
             gpio,
             waits,
@@ -192,7 +189,6 @@ impl Bus {
             rom,
             bios_latch: BIOS_LATCH_AFTER_BOOT,
             open_bus: 0,
-            nowhere: 0,
             overlays: Overlays::default(),
             gpio: Gpio::for_rom(rom),
             waits: Waits::default(),
@@ -328,9 +324,15 @@ impl Bus {
     /// to 16 MB, its last 256 bytes behind a larger one (as mGBA).
     #[inline(always)]
     pub fn eeprom_at(&self, addr: u32) -> bool {
-        self.save.kind == save::Kind::Eeprom
-            && addr >> 24 == 0x0D
-            && (self.rom.len() <= 16 << 20 || addr & 0x00FF_FF00 == 0x00FF_FF00)
+        self.cart().eeprom_at(addr)
+    }
+
+    #[inline(always)]
+    pub fn cart(&self) -> Cart {
+        Cart {
+            len: self.rom.len(),
+            eeprom: self.save.kind == save::Kind::Eeprom,
+        }
     }
 
     /// A ROM halfword at `o` (an offset into the 32 MB window, halfword
@@ -620,13 +622,11 @@ impl Bus {
 
     #[inline(never)]
     fn load_slow(&mut self, w: Width, addr: u32) -> u32 {
-        self.nowhere += u64::from(nowhere(addr));
         self.load_any(w, addr)
     }
 
     #[inline(never)]
     fn store_slow(&mut self, w: Width, addr: u32, v: u32) {
-        self.nowhere += u64::from(nowhere(addr));
         self.store_any(w, addr, v)
     }
 }
@@ -635,6 +635,37 @@ impl Bus {
 /// to and which doesn't show it what it has, or no memory at all.
 pub fn nowhere(a: u32) -> bool {
     !(0x0200_0000..0x1000_0000).contains(&a)
+}
+
+/// What a cartridge has at its addresses.
+#[derive(Clone, Copy, Debug)]
+pub struct Cart {
+    /// Its ROM's bytes.
+    pub len: usize,
+    pub eeprom: bool,
+}
+
+impl Cart {
+    /// [`Bus::eeprom_at`].
+    #[inline(always)]
+    pub fn eeprom_at(self, a: u32) -> bool {
+        self.eeprom && a >> 24 == 0x0D && (self.len <= 16 << 20 || a & 0x00FF_FF00 == 0x00FF_FF00)
+    }
+
+    /// Whether the `n` bytes at `a` are for nobody, to read or to `write`:
+    /// [`nowhere`], past the I/O registers or the ROM's end, or a store that
+    /// the cartridge doesn't take. Its pins are taken to be there.
+    pub fn lost(self, a: u32, n: u32, write: bool) -> bool {
+        let o = a & 0x1FF_FFFF;
+        let pins = o < crate::gpio::CONTROL + 2 && o + n > crate::gpio::DATA;
+        match a >> 24 {
+            4 => a & 0xFF_FFFF >= 0x400,
+            8..=0xD if self.eeprom_at(a) => false,
+            8..=0xD if write => !pins,
+            8..=0xD => (o + n) as usize > self.len,
+            _ => nowhere(a),
+        }
+    }
 }
 
 #[inline(always)]

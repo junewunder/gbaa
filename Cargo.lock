@@ -482,6 +482,7 @@ dependencies = [
  "corosensei",
  "guest",
  "native-host",
+ "native-record",
  "runtime",
 ]
 

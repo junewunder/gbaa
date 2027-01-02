@@ -5,6 +5,8 @@ start = "league"
 
 [known_sound]
 differs = 1578
+how = "PSG 14 of 1088 samples, first 19: lift (48, 48), ROM (0, 0)"
+frames = 1
 cause = "The V-count and V-blank interrupts come due together while a map loads, and hw::dispatch runs the game's IntrMain once, for V-count alone: the V-blank handler, with the music's registers, waits for the next sync, as in trade."
 
 # The player's house: a television that is on, which the indoor maps share.

@@ -5,6 +5,8 @@ start = "league"
 
 [known_sound]
 differs = 1610
+how = "PSG 1 of 1088 samples, first 18: lift (48, 48), ROM (64, 64)"
+frames = 4
 cause = "The V-count and V-blank interrupts come due together while a map loads, and hw::dispatch runs the game's IntrMain once, for V-count alone: the V-blank handler, with the music's registers, waits for the next sync, as in trade."
 
 # Petalburg City: flowers and water, which the outdoor maps share.
