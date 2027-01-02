@@ -476,3 +476,31 @@ fn a_print_that_does_more_in_an_endless_loop_differs() {
         "{said_more:?}"
     );
 }
+
+/// An address that is only worked out is the print's as it is the tree's,
+/// however far off: no run with one is left out.
+#[test]
+fn an_address_far_off_is_compared() {
+    // lsls r1, #2; adds r0, #8; adds r0, r1; bx lr
+    let code = [0x0089, 0x3008, 0x1840, 0x4770];
+    let facts = format!(
+        "[function.{AT:#010x}]\nparam.0.type = {{ is = \"struct Who *\", by = \"person\" }}\n\
+         [struct.Who]\nsize = {{ is = 24, by = \"person\" }}\n\
+         field.8.type = {{ is = \"u32[3]\", by = \"person\" }}\n\
+         field.8.name = {{ is = \"list\", by = \"person\" }}\n"
+    );
+    let mut g = game(&code, &[], &facts);
+    let (mut m, mut ram) = (crate::mem::Mem::new(g.rom), Box::new([0; RAM]));
+    let w = whole_of(&g);
+    let f: F<Bare> = |a, _| {
+        let off = a[1].wrapping_mul(4).wrapping_add(8);
+        Ok(vec![a[0].wrapping_add(off)])
+    };
+    let said = one::<Bare>((&g, &w), AT | 1, f, 12, &mut m, &mut ram);
+    assert!(
+        matches!(&said, Said::Same(1.., 0, out) if out.is_empty()),
+        "{said:?}"
+    );
+    let c = crate::whole::whole(&mut g, &[AT | 1], Path::new("guest")).unwrap();
+    assert!(c.files.values().any(|t| t.contains("ptr!(a0.list[a1])")));
+}

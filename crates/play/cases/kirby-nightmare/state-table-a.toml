@@ -1,5 +1,5 @@
-# An object whose first state the lift lacks. The sweep stops for it in more
-# rooms.
+# An object whose first state only a table in the cartridge names. The sweep
+# met it in more rooms.
 start = "stage-1-1"
 before = ["by-door"]
 

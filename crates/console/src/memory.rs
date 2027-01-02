@@ -272,12 +272,12 @@ pub fn st32(g: &mut Machine, a: u32, v: u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::tests::machine;
     use guest::Game;
 
     /// What the interpreter's `ldrb`, `ldrh` and `ldr` of `a` give.
-    fn interpreted(timing: runtime::Timing, latch: u32, a: u32) -> [u32; 3] {
+    pub fn interpreted(timing: runtime::Timing, latch: u32, a: u32) -> [u32; 3] {
         // Each `r0, [r1]`, and two more for it to fetch.
         const CODE: [u16; 5] = [0x7808, 0x8808, 0x6808, 0x1111, 0x2222];
         static ROM: [u8; 0x200] = {

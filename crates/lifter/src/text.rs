@@ -534,8 +534,8 @@ pub fn rom() -> &'static [u8] {
     // SAFETY: as in `Now::get`.
     unsafe { (*now().mem).rom }
 }
-pub fn far(a: u32, n: usize) -> *const u8 {
-    plain(a, n);
+pub fn far(a: u32, n: usize, lies: bool) -> *const u8 {
+    plain(a, n, lies);
     let rom = rom();
     match a.checked_sub(0x0800_0000) {
         Some(o) if (o as usize) < rom.len() && o as usize + n <= rom.len() => {
@@ -544,12 +544,16 @@ pub fn far(a: u32, n: usize) -> *const u8 {
         _ => now().lend(a, n, false),
     }
 }
-pub fn far_mut(a: u32, n: usize) -> *mut u8 {
-    plain(a, n);
+pub fn far_mut(a: u32, n: usize, lies: bool) -> *mut u8 {
+    plain(a, n, lies);
     now().lend(a, n, true)
 }
-/// No reference is to a device.
-fn plain(a: u32, n: usize) {
+/// No reference here is to a device, or off its alignment: what that gives is
+/// the console's to say, and the tree's run ends there.
+fn plain(a: u32, n: usize, lies: bool) {
+    if !lies {
+        stop(Stop::Nowhere(format!("{a:#010x} is off its alignment")));
+    }
     if device(a, W::B) || n == 2 && device(a, W::H) {
         stop(Stop::Nowhere(format!("{a:#010x} is a device")));
     }
@@ -582,8 +586,9 @@ pub fn store(a: u32, n: u32, x: u32) {
         c.put(at.wrapping_add(k), (x >> (8 * k)) as u8);
     }
 }
-/// What `guest` asks before it goes past a table's end.
-pub fn in_one(a: *const u8, b: *const u8, n: usize) -> bool {
+/// Past a table's end: further in the memory it is in.
+pub fn past(first: *mut u8, off: isize, n: usize) -> *mut u8 {
+    let at = first.wrapping_offset(off);
     let c = now();
     let ram = c.ram as usize;
     let lent = (c.lent.iter()).map(|l| (l.now.as_ptr() as usize, l.n));
@@ -596,7 +601,10 @@ pub fn in_one(a: *const u8, b: *const u8, n: usize) -> bool {
             .checked_sub(from)
             .is_some_and(|o| o + n <= size)
     };
-    all.any(|m| has(m, a) && has(m, b)) || stop(Stop::Astray)
+    if !all.any(|m| has(m, first) && has(m, at)) {
+        stop(Stop::Astray);
+    }
+    at
 }
 pub fn idle() {
     // Which loop it is the print doesn't say.
@@ -877,8 +885,6 @@ fn stopped(
             let ends = m.contains("unreachable") && tree.1.is_none();
             return match () {
                 _ if ends => cut(),
-                // What `guest` says of a reference.
-                _ if m.contains("is no multiple of") => Err(Not::Nowhere(m.into())),
                 _ => wrong(format!("panics: {m}")),
             };
         }

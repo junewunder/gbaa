@@ -57,13 +57,14 @@ unsafe extern "Rust" {
     /// The cartridge, from a multiple of 4.
     #[link_name = "gbaa_rom"]
     safe fn rom() -> &'static [u8];
-    /// What is at `a`, not all of it in one work RAM, to read `n` bytes of: a
-    /// program reads a struct in the cartridge, or through a null pointer.
+    /// What is at `a`, not all of it in one work RAM or off its alignment, to
+    /// read `n` bytes of: a program reads a struct in the cartridge, or
+    /// through a null pointer.
     #[link_name = "gbaa_far"]
-    safe fn far(g: &Game, a: u32, n: usize) -> *const u8;
+    safe fn far(g: &Game, a: u32, n: usize, to: To) -> *const u8;
     /// The same to write, which may be for nothing.
     #[link_name = "gbaa_far_mut"]
-    safe fn far_mut(g: &mut Game, a: u32, n: usize) -> *mut u8;
+    safe fn far_mut(g: &mut Game, a: u32, n: usize, to: To) -> *mut u8;
     /// The CPU's loads and stores of 1, 2 or 4 bytes, outside work RAM or
     /// off their alignment: a store drops the address's low bits, and a load
     /// comes turned, two bytes as the four of a register.
@@ -141,7 +142,7 @@ impl<T> Index<Ptr<T>> for Game {
         let at: *const T = match in_ram::<T>(p.0) {
             // SAFETY: `in_ram`.
             Some(o) => unsafe { self.ram().0.as_ptr().add(o).cast() },
-            None => far(self, lies::<T>(p.0), size_of::<T>()).cast(),
+            None => far(self, p.0, size_of::<T>(), To::a::<T>()).cast(),
         };
         // SAFETY: all of a `T` is there, and any bytes are a printed type's.
         unsafe { &*at }
@@ -153,7 +154,7 @@ impl<T> IndexMut<Ptr<T>> for Game {
         let at: *mut T = match in_ram::<T>(p.0) {
             // SAFETY: `in_ram`.
             Some(o) => unsafe { self.ram_mut().0.as_mut_ptr().add(o).cast() },
-            None => far_mut(self, lies::<T>(p.0), size_of::<T>()).cast(),
+            None => far_mut(self, p.0, size_of::<T>(), To::a::<T>()).cast(),
         };
         // SAFETY: as above.
         unsafe { &mut *at }
@@ -175,6 +176,37 @@ fn in_ram<T>(a: u32) -> Option<usize> {
         _ => return None,
     };
     (o + size_of::<T>() <= end && (a as usize).is_multiple_of(align_of::<T>())).then_some(o)
+}
+
+/// What a reference is to. Off its alignment the CPU's loads of a word and of
+/// a half come turned, each in its way, so that one of a struct there is only
+/// right where that is the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum To {
+    /// One number of its size, or a pointer.
+    Unsigned,
+    Signed,
+    /// Anything else, of this alignment.
+    Many(usize),
+}
+impl To {
+    #[cold]
+    #[inline(never)]
+    fn a<T>() -> To {
+        match core::any::type_name::<T>() {
+            "u8" | "u16" | "u32" => To::Unsigned,
+            "i8" | "i16" | "i32" => To::Signed,
+            n if n.starts_with("guest::Ptr<") => To::Unsigned,
+            _ => To::Many(align_of::<T>()),
+        }
+    }
+    /// Whether `a` is on the alignment of one of these, of `n` bytes.
+    pub fn lies(self, a: u32, n: usize) -> bool {
+        (a as usize).is_multiple_of(match self {
+            To::Many(align) => align,
+            _ => n,
+        })
+    }
 }
 
 /// The address of a `T`.
@@ -222,23 +254,48 @@ impl<T> Ptr<T> {
     pub fn add(self, i: impl Int) -> Ptr<T> {
         Ptr::at(self.nth(i, size_of::<T>() as i32))
     }
-    /// This and something laid out as what is here: see [`ptr!`].
-    pub fn part(self) -> (Ptr<T>, &'static T) {
+    /// Itself, as [`Data::ptr`].
+    pub fn ptr(self) -> Ptr<T> {
+        self
+    }
+    /// The pointer to a field: as far from this one as `of` finds it in
+    /// something laid out as what is here. See [`ptr!`].
+    pub fn field<U>(self, of: impl FnOnce(&T) -> *const U) -> Ptr<U> {
         const { assert!(size_of::<T>() <= EWRAM) };
         // SAFETY: what is printed is integers and structs of them, for which
         // zeros are a value. Only the distance from it is looked at.
-        (self, unsafe {
-            &*SOME.as_ptr().add(SOME.len() / 2).cast::<T>()
-        })
-    }
-    /// The pointer as far from this one as `part` is from `some`.
-    pub fn at_part<U>(self, some: &T, part: *const U) -> Ptr<U> {
-        let off = (part as usize).wrapping_sub(&raw const *some as usize);
+        let some = unsafe { &*SOME.as_ptr().cast::<T>() };
+        let off = of(some).addr().wrapping_sub((&raw const *some).addr());
         Ptr::at(self.0.wrapping_add(off as u32))
     }
 }
-/// As much in front of its middle as after it: an index may be negative.
-static SOME: [u64; 2 * EWRAM / 8] = [0; 2 * EWRAM / 8];
+static SOME: [u64; EWRAM / 8] = [0; EWRAM / 8];
+
+/// What an index goes into, and where in a `Self` that is.
+pub trait Row {
+    type Of;
+    const OFF: usize;
+}
+impl<T, const N: usize> Row for Arr<T, N> {
+    type Of = T;
+    const OFF: usize = 0;
+}
+impl<T, const N: usize, const OFF: usize> Row for Part<Arr<T, N>, OFF> {
+    type Of = T;
+    const OFF: usize = OFF;
+}
+impl<R: Row> Ptr<R> {
+    /// The pointer to an element, whatever the index: nothing is asked of
+    /// what is there.
+    pub fn element(self, i: impl Int) -> Ptr<R::Of> {
+        Ptr::at(self.0.wrapping_add(R::OFF as u32)).add(i)
+    }
+}
+impl<T, const OFF: usize> Ptr<Part<T, OFF>> {
+    pub fn whole(self) -> Ptr<T> {
+        Ptr::at(self.0.wrapping_add(OFF as u32))
+    }
+}
 
 impl<T: Copy> Ptr<T> {
     /// What is there, wherever that is.
@@ -261,7 +318,7 @@ impl<T: Copy> Ptr<T> {
                 // SAFETY: as above, of its low bytes.
                 unsafe { *(&raw const x).cast::<T>() }
             }
-            n => unsafe { far(g, self.0, n).cast::<T>().read_unaligned() },
+            n => unsafe { far(g, self.0, n, To::Many(1)).cast::<T>().read_unaligned() },
         }
     }
     #[inline]
@@ -278,20 +335,14 @@ impl<T: Copy> Ptr<T> {
         let n = size_of::<T>();
         if n != align_of::<T>() && !self.0.is_multiple_of(n as u32) {
             // SAFETY: as in `load`.
-            return unsafe { far_mut(g, self.0, n).cast::<T>().write_unaligned(x) };
+            return unsafe {
+                far_mut(g, self.0, n, To::Many(1))
+                    .cast::<T>()
+                    .write_unaligned(x)
+            };
         }
         store(g, self.0, n as u32, w);
     }
-}
-
-/// `a`, which a reference to a `T` can be to.
-fn lies<T>(a: u32) -> u32 {
-    let n = align_of::<T>();
-    assert!(
-        (a as usize).is_multiple_of(n),
-        "{a:#010x} is no multiple of {n}"
-    );
-    a
 }
 
 impl<T> Data<T> {
@@ -300,9 +351,6 @@ impl<T> Data<T> {
     }
     pub fn ptr(self) -> Ptr<T> {
         self.0
-    }
-    pub fn part(self) -> (Ptr<T>, &'static T) {
-        self.0.part()
     }
 }
 impl<T, const N: usize> Data<Arr<T, N>> {
@@ -366,17 +414,17 @@ impl DerefMut for Frame<'_> {
 }
 
 /// The address of a part of what is at a pointer: `ptr!(who.list[i])`, and
-/// `ptr!(*any.half)` of what shares its bytes ([`Part`]).
+/// `ptr!(*any.half)` of what shares its bytes ([`Part`]). It wraps, as every
+/// address does.
 #[macro_export]
 macro_rules! ptr {
-    (* $p:tt $($part:tt)+) => {{
-        let (p, x) = $p.part();
-        p.at_part(x, &raw const *x $($part)+)
-    }};
-    ($p:tt $($part:tt)+) => {{
-        let (p, x) = $p.part();
-        p.at_part(x, &raw const x $($part)+)
-    }};
+    (@ $p:expr;) => { $p };
+    (@ $p:expr; $(. $field:ident)+ $([$($i:tt)+] $($part:tt)*)?) => {
+        $crate::ptr!(@ $p.field(|x| &raw const x $(. $field)+); $([$($i)+] $($part)*)?)
+    };
+    (@ $p:expr; [$i:expr] $($part:tt)*) => { $crate::ptr!(@ $p.element($i); $($part)*) };
+    (* $p:tt $($part:tt)+) => { $crate::ptr!(@ $p.ptr(); $($part)+).whole() };
+    ($p:tt $($part:tt)+) => { $crate::ptr!(@ $p.ptr(); $($part)+) };
 }
 
 /// What of a struct or union is `OFF` bytes from its start, where others
@@ -444,7 +492,7 @@ impl<T, const N: usize, I: Int> Index<I> for Arr<T, N> {
         match self.0.get(n) {
             Some(x) => x,
             // SAFETY: as `past` says.
-            None => unsafe { &*past(self.0.as_ptr(), n) },
+            None => unsafe { &*past(self.0.as_ptr().cast_mut(), n, false) },
         }
     }
 }
@@ -456,35 +504,27 @@ impl<T, const N: usize, I: Int> IndexMut<I> for Arr<T, N> {
         match n < N {
             // SAFETY: it is one of them, or as `past` says.
             true => unsafe { &mut *first.add(n) },
-            false => unsafe { &mut *past(first, n).cast_mut() },
+            false => unsafe { &mut *past(first, n, true) },
         }
     }
 }
 
 unsafe extern "Rust" {
-    /// Whether the `bytes` at both addresses are in one and the same of the
-    /// memories that there are of this thread's console. The
-    /// console's maker has it.
-    #[link_name = "gbaa_in_one"]
-    safe fn in_one(a: *const u8, b: *const u8, bytes: usize) -> bool;
+    /// The `n` bytes that are `off` bytes from `first`, which is in memory of
+    /// this thread's console or in what it lent: further in the same, or what
+    /// the machine has so far from there, to read or to write.
+    #[link_name = "gbaa_past"]
+    safe fn beyond(first: *mut u8, off: isize, n: usize, to: To, write: bool) -> *mut u8;
 }
 
 /// What is `i` elements from a table's first, and not in the table: C says
 /// how long its tables are only now and then, and its code goes past the end
-/// of those that do. It is in the memory the table is in, or this panics.
-/// Where only an address is asked for that memory is [`SOME`].
+/// of those that do.
 #[cold]
 #[inline(never)]
-fn past<T>(first: *const T, i: usize) -> *const T {
-    let at = first.wrapping_offset(i as u32 as i32 as isize);
-    let some = SOME.as_ptr_range();
-    let has = |p: *const T| some.contains(&p.cast()) && p.wrapping_add(1).cast() <= some.end;
-    assert!(
-        has(first) && has(at) || in_one(first.cast(), at.cast(), size_of::<T>()),
-        "element {} of a table is outside the memory the table is in",
-        i as u32 as i32
-    );
-    at
+fn past<T>(first: *mut T, i: usize, write: bool) -> *mut T {
+    let off = i as u32 as i32 as isize * size_of::<T>() as isize;
+    beyond(first.cast(), off, size_of::<T>(), To::a::<T>(), write).cast()
 }
 
 /// An integer, as the register that holds it.
