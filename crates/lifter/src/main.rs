@@ -183,10 +183,27 @@ fn game(rom: &Path, a: &Args) -> Result<Game, String> {
     let lost = lifter::astray::astray(&g);
     g.wrong.extend(lost);
     eprintln!(
-        "read in {loaded:.1?}, settled after {rounds} rounds, {:.1?}",
+        "read in {loaded:.1?}, {} after {rounds} rounds, {:.1?}",
+        if g.unsettled.is_some() {
+            "stopped"
+        } else {
+            "settled"
+        },
         t.elapsed()
     );
+    if let Some(what) = unsettled(&g) {
+        eprintln!("{what}");
+    }
     Ok(g)
+}
+
+/// That the rules had to be stopped: nothing made from the game is to be
+/// taken for whole.
+fn unsettled(g: &Game) -> Option<String> {
+    let n = g.unsettled?;
+    Some(format!(
+        "NOT SETTLED: the rules still changed something at the last round, and {n} functions were to be built again"
+    ))
 }
 
 fn facts(g: &Game, to: &mut String) -> bool {
@@ -631,6 +648,10 @@ fn make(what: &str, g: &mut Game, ks: &[u32], a: &Args) -> Result<Output, String
         }
         "faults" => faults(g, ks, a, to),
         _ => return Err(USAGE.into()),
+    }
+    if let Some(what) = unsettled(g) {
+        let _ = writeln!(said, "{what}");
+        fine = false;
     }
     Ok(Output { said, fine, files })
 }

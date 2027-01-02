@@ -184,15 +184,20 @@ impl Game {
     }
 
     /// Runs the rules that carry what one function shows to the others,
-    /// until nothing is new. Gives the rounds it took.
+    /// until nothing is new. Gives the rounds it took. Where it has to stop
+    /// before, [`Game::unsettled`] says so.
     pub fn settle(&mut self) -> usize {
+        self.rounds(ROUNDS)
+    }
+
+    fn rounds(&mut self, most: usize) -> usize {
         let keys: Vec<u32> = self.blocks.keys().copied().collect();
         let mut redo = keys.clone();
         let mut first = self.sigs.clone();
         // What said something of itself, and what had to take it back: that
         // says nothing any more, so that this ends.
         let (mut told, mut back) = (BTreeSet::new(), BTreeSet::new());
-        for round in 1..=ROUNDS {
+        for round in 1..=most {
             let done: Vec<(u32, Result<Fun, String>)> = (redo.par_iter())
                 .map(|&k| (k, safely(|| settled(self, k))))
                 .collect();
@@ -310,12 +315,13 @@ impl Game {
                 return round;
             }
         }
+        self.unsettled = Some(redo.len());
         self.too_small();
         self.borne = crate::callers::borne(self);
         self.devices = crate::callers::Devices::of(self);
         self.memory = crate::callers::Memory::of(self);
         crate::reach::faces(self);
-        ROUNDS
+        most
     }
 }
 
@@ -358,6 +364,18 @@ pub(crate) mod tests {
         assert_eq!(g.wrong, Vec::<String>::new());
         g.settle();
         g
+    }
+
+    /// Rules that are stopped before nothing is new say so.
+    #[test]
+    fn what_does_not_settle_is_said() {
+        let of = |most: usize| {
+            let mut g = Game::of(rom(), vec![], Doc::default()).unwrap();
+            (g.rounds(most), g.unsettled.is_some())
+        };
+        assert_eq!(of(1), (1, true));
+        let (rounds, stopped) = of(super::ROUNDS);
+        assert!(rounds < super::ROUNDS && !stopped, "{rounds}");
     }
 
     const GET: u32 = 0x0800_0024;

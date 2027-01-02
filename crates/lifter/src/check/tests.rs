@@ -3764,7 +3764,7 @@ fn a_pointer_to_one_function_is_its_name() {
     let text = f.text(&|_| None);
     assert_eq!(
         (&at[..], &s.gives[..]),
-        (&[Reg(0), Reg(4)][..], &[Reg(0), Reg(1)][..]),
+        (&[Reg(0), Reg(4)][..], &[Reg(1)][..]),
         "{text}"
     );
     agrees(&g, &f);
@@ -4242,9 +4242,10 @@ fn a_stored_leftover_is_named() {
     assert!(l.contains("stores r1 as a call left it"), "{l}");
 }
 
-/// The same of code written by hand that keeps where it returns to in r12.
+/// Code written by hand that keeps where it returns to in r12 makes nothing
+/// for r0 either.
 #[test]
-fn a_held_function_that_returns_by_r12_gives_what_it_was_given() {
+fn a_held_function_that_returns_by_r12_gives_nothing() {
     // f: push {lr}; r0 = 5; ldr r3, =g; bl via; pop {r0}; bx r0; via: bx r3
     let mut f = code(&[0xb500, 0x2005, 0x4b02]);
     f.push(Bl(2));
@@ -4256,7 +4257,7 @@ fn a_held_function_that_returns_by_r12_gives_what_it_was_given() {
     g.extend(code(&[0x600b, 0x4760]));
     let h = code(&[0x680b, 0x4770]);
     let (w, k) = cartridge(&[main(), f, code(&[0x4718]), g, h]);
-    assert_eq!(w.sigs[&k[3]].gives, [At::Reg(0)]);
+    assert!(w.sigs[&k[3]].gives.is_empty());
     fine(&w, k[3]);
 }
 
@@ -4280,10 +4281,10 @@ fn what_a_callee_may_not_read_goes_round_a_loop() {
     assert!(l.starts_with("agrees"), "{l} {}", printed(&w, k[1]));
 }
 
-/// What one caller alone reads of what a function leaves as it came is no
-/// matter to the others: they pass nothing for it, and take nothing.
+/// What a function leaves as it came on some way is nobody's to pass: it isn't
+/// asked for from caller to caller, and the verdict says where it is given.
 #[test]
-fn what_is_only_given_back_is_passed_where_it_is_read() {
+fn what_is_only_given_back_as_it_came_is_named() {
     // g(a): r0 += 1; cmp r0, #9; bne end; r2 = 7; end: bx lr
     let g = code(&[0x3001, 0x2809, 0xd100, 0x2207, 0x4770]);
     // f(a): push {lr}; bl g; r1 = 2; r1 <<= 24; [r1] = r2; pop {r0}; bx r0
@@ -4296,13 +4297,18 @@ fn what_is_only_given_back_is_passed_where_it_is_read() {
     h.extend(code(&[0x2102, 0x0609, 0x6008, 0xbc01, 0x4700]));
     let main = vec![H(0xb500), H(0x2002), Bl(1), H(0x2002), Bl(2), H(0xe7fe)];
     let (w, k) = cartridge(&[main, f, h, g]);
-    let takes = |n: usize| w.sigs[&k[n]].takes(At::Reg(2)).is_some();
-    assert_eq!([1, 2, 3].map(takes), [true, false, true]);
-    assert_eq!(w.sigs[&k[3]].gives, [At::Reg(0), At::Reg(2)]);
-    for &k in &k[2..] {
-        fine(&w, k);
+    for &k in &k[1..] {
+        assert!(w.sigs[&k].takes(At::Reg(2)).is_none(), "{k:#x}");
     }
+    // What g does make for r2 gets to who reads it.
+    assert_eq!(w.sigs[&k[3]].gives, [At::Reg(0), At::Reg(2)]);
+    let l = line(&w, k[3]);
+    assert!(
+        l.starts_with("agrees") && l.contains("gives back r2 as it came"),
+        "{l}"
+    );
     assert!(line(&w, k[1]).starts_with("agrees"), "{}", line(&w, k[1]));
+    fine(&w, k[2]);
 }
 
 /// The same is seen by the ROM's code alone, though our own rules find nothing.
@@ -4379,22 +4385,29 @@ fn what_nobody_may_give_makes_it_differ() {
     assert!(of(true).starts_with("differs: stores "), "{}", of(true));
 }
 
-/// Who calls a function through a pointer may read what it was given, if it
-/// leaves that in r0: only who says it gives nothing is believed.
+/// A function that does nothing leaves what was in r0 there. That is nothing it
+/// gives, and who reads it after a call through a pointer says so.
 #[test]
-fn a_held_function_that_does_nothing_gives_what_it_was_given() {
-    // f: push {lr}; r0 = 5; ldr r3, =g; bl via; pop {r0}; bx r0; via: bx r3
-    let mut f = code(&[0xb500, 0x2005, 0x4b02]);
+fn a_held_function_that_does_nothing_gives_nothing() {
+    // f(p): push {lr}; r1 = [r0]; bl (bx r1); r1 = 2; r1 <<= 24;
+    // [r1, 4] = r0; pop {r0}; bx r0; .word g
+    let mut f = code(&[0xb500, 0x6801]);
     f.push(Bl(2));
-    f.extend(code(&[0xbc01, 0x4700, 0x46c0]));
+    f.extend(code(&[0x2102, 0x0609, 0x6048, 0xbc01, 0x4700, 0x46c0]));
     f.push(Word(3));
     // g: bx lr
-    let fs = [main(), f, code(&[0x4718]), code(&[0x4770])];
+    // main: push {lr}; r0 = 2; r0 <<= 24; bl f; bl g; b .
+    let mut m = code(&[0xb500, 0x2002, 0x0600]);
+    m.extend([Bl(1), Bl(3), H(0xe7fe)]);
+    let fs = [m, f, code(&[0x4708]), code(&[0x4770])];
     let (w, k) = cartridge(&fs);
     assert!(w.held.contains(&k[3]));
     let s = &w.sigs[&k[3]];
-    assert_eq!((s.params.len(), &s.gives[..]), (1, &[At::Reg(0)][..]));
-    assert!(line(&w, k[3]).starts_with("agrees: "));
+    assert!(s.params.is_empty() && s.gives.is_empty());
+    fine(&w, k[3]);
+    let l = line(&w, k[1]);
+    let of = format!("isn't to 0x{:08x}, said to give nothing", k[3] & !1);
+    assert!(l.starts_with("agrees if ") && l.contains(&of), "{l}");
     let void = |k: u32| {
         let k = k & !1;
         format!("[function.0x{k:08x}]\nreturns = {{ is = \"void\", by = \"person\" }}\n")
@@ -4402,8 +4415,21 @@ fn a_held_function_that_does_nothing_gives_what_it_was_given() {
     let (w, k) = told(&fs, |k| void(k[3]));
     let l = line(&w, k[3]);
     assert!(l.starts_with("agrees if ") && l.contains("void"), "{l}");
-    // Nor does it go unseen if our own rules lose it.
+}
+
+/// What a function that may be called through a pointer does make for r0 is
+/// never passed over, though our own rules lose it.
+#[test]
+fn a_lost_result_of_a_held_function_makes_it_differ() {
+    // f: push {lr}; ldr r3, =g; bl via; pop {r0}; bx r0; via: bx r3
+    let mut f = code(&[0xb500, 0x4b02]);
+    f.push(Bl(2));
+    f.extend(code(&[0xbc01, 0x4700]));
+    f.push(Word(3));
+    // g: r0 = 5; bx lr
+    let fs = [main(), f, code(&[0x4718]), code(&[0x2005, 0x4770])];
     let (mut w, k) = cartridge(&fs);
+    assert_eq!(w.sigs[&k[3]].gives, [At::Reg(0)]);
     w.sigs.get_mut(&k[3]).unwrap().gives.clear();
     let mut f = values(&w, k[3]);
     f.sig.gives.clear();

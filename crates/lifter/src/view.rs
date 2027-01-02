@@ -210,6 +210,9 @@ pub struct View {
     pub idle: BTreeSet<(u32, usize)>,
     /// Whether it may be called through a pointer.
     pub held: bool,
+    /// And makes nothing for r0: that what it leaves there is a leftover is for
+    /// the verdict of who reads it to say.
+    pub silent: bool,
     /// How many arguments its calls through a pointer pass, where there may be
     /// more; each with whether the decompilation or a person says so.
     pub cut: Vec<(bool, String)>,
