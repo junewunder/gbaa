@@ -14,7 +14,7 @@
 
 use crate::frame::lacks;
 use crate::game::Game;
-use crate::value::{At, Fun, Par, Sig, Why};
+use crate::value::{At, Fun, Op, Par, Sig, To, V, Why};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,6 +71,87 @@ pub fn grant(g: &mut Game, fs: &[&Fun], first: &mut BTreeMap<u32, Sig>) {
             }
         }
     }
+}
+
+/// The registers of r4-r11 that functions ask their callers for though nobody
+/// has anything to pass: each caller by name has in it what it came with, all
+/// the way up to one that is called through a pointer, or by the machine.
+/// Such a register is a local that not every way sets, so none of them takes
+/// it any more ([`Game::nobodys`]). One that a function reads and doesn't put
+/// by it was given, whoever calls it.
+pub fn unpassed(g: &mut Game, first: &mut BTreeMap<u32, Sig>) -> BTreeSet<u32> {
+    type Place = (u32, At);
+    let asked = |p: &&Par| matches!(p.at, At::Reg(4..=11));
+    let mut all: BTreeSet<Place> = (g.sigs.iter())
+        .flat_map(|(&k, s)| s.params.iter().filter(asked).map(move |p| (k, p.at)))
+        .collect();
+    if all.is_empty() {
+        return BTreeSet::new();
+    }
+    // What is passed, and what only hands on what came: from whom to whom.
+    let (mut passed, mut on) = (BTreeSet::new(), BTreeSet::<(Place, Place)>::new());
+    for (k, f) in &g.values {
+        let Ok(f) = f else {
+            // It shows nothing of what it passes.
+            let to = g.blocks.get(k).map(|f| crate::callers::goes(g, f));
+            let to: BTreeSet<u32> = to.into_iter().flatten().collect();
+            passed.extend(all.iter().filter(|p| to.contains(&p.0)));
+            continue;
+        };
+        let live = f.live();
+        for v in (0..f.ops.len()).filter(|&v| live[v]) {
+            let Op::Call(To::Fn(to), args) = &f.ops[v] else {
+                continue;
+            };
+            for (p, &a) in g.sigs[to].params.iter().zip(args).filter(|p| asked(&p.0)) {
+                match f.ops[a] {
+                    Op::Param(n) => _ = on.insert(((f.key, f.sig.params[n].at), (*to, p.at))),
+                    Op::Entry(r) => _ = on.insert(((f.key, At::Reg(r)), (*to, p.at))),
+                    Op::Undef(_) => {}
+                    _ => _ = passed.insert((*to, p.at)),
+                }
+            }
+        }
+    }
+    // What came in r0-r3 is an argument like any other.
+    passed.extend(on.iter().filter(|o| !all.contains(&o.0)).map(|o| o.1));
+    while let Some(&(_, to)) = (on.iter()).find(|o| passed.contains(&o.0) && !passed.contains(&o.1))
+    {
+        passed.insert(to);
+    }
+    all.retain(|p| !passed.contains(p));
+    // Of these, those that are its own, or are only handed on to one's own.
+    let own = |&(k, at): &Place| match &g.values[&k] {
+        Ok(f) => f.saves.contains(&at) || !reads(f, at),
+        Err(_) => false,
+    };
+    all.retain(own);
+    while let Some(&(p, _)) = (on.iter()).find(|(p, to)| {
+        let puts_by = |f: &Fun| f.saves.contains(&p.1);
+        all.contains(p)
+            && !passed.contains(to)
+            && !all.contains(to)
+            && !g.values[&p.0].as_ref().is_ok_and(puts_by)
+    }) {
+        all.remove(&p);
+    }
+    for (k, at) in &all {
+        for s in [first.get_mut(k), g.sigs.get_mut(k)].into_iter().flatten() {
+            s.params.retain(|p| p.at != *at);
+        }
+    }
+    g.nobodys.extend(all.iter().copied());
+    all.into_iter().map(|p| p.0).collect()
+}
+
+/// Whether `f` does more with what it was given at `at` than hand it on to a
+/// function called by name.
+fn reads(f: &Fun, at: At) -> bool {
+    let live = f.live();
+    let its = |v: V| matches!(f.ops[v], Op::Param(n) if f.sig.params[n].at == at);
+    let more = |o: &Op| !matches!(o, Op::Call(To::Fn(_), _)) && o.any_use(its);
+    (0..f.ops.len()).any(|v| live[v] && more(&f.ops[v]))
+        || (f.live_blocks()).any(|b| f.blocks[b].term.uses().into_iter().any(its))
 }
 
 /// Whether C has a word for all that it takes and gives.

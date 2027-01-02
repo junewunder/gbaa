@@ -635,6 +635,10 @@ impl<'a> Printer<'a> {
 
     /// An expression, in parentheses if it binds weaker than `min`.
     fn x(&self, x: &X, min: u8) -> String {
+        if let (K::Unset, 1..) = (&x.k, min) {
+            // In the middle of something nothing else says what it is.
+            return format!("uninit::<{}>()", self.t(&x.t));
+        }
         let (s, p) = self.prec(x);
         if p < min { format!("({s})") } else { s }
     }

@@ -210,12 +210,21 @@ impl Game {
                 .collect();
             odd::grant(self, &sure, &mut first);
             let moved = moved(self);
-            let calls = |f: &Fun| calls(f, &moved);
-            redo = (values.iter())
-                .filter(|(k, f)| moved.contains(k) || f.as_ref().map_or(!moved.is_empty(), calls))
-                .map(|(&k, _)| k)
-                .collect();
             self.values = values;
+            let again = |g: &Game, moved: &BTreeSet<u32>| -> Vec<u32> {
+                let to = |f: &Result<Fun, _>| {
+                    (f.as_ref()).map_or(!moved.is_empty(), |f: &Fun| calls(f, moved))
+                };
+                let all = g.values.iter();
+                all.filter(|(k, f)| moved.contains(k) || to(f))
+                    .map(|(&k, _)| k)
+                    .collect()
+            };
+            redo = again(self, &moved);
+            if new == 0 && redo.is_empty() {
+                let gone = odd::unpassed(self, &mut first);
+                redo = again(self, &gone);
+            }
             if new == 0 && redo.is_empty() {
                 self.too_small();
                 self.borne = crate::callers::borne(self);

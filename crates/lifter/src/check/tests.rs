@@ -3265,3 +3265,68 @@ fn what_a_call_left_is_told() {
     );
     fine(&g, k[2]);
 }
+
+/// A local that not every way sets is asked of the callers only where one of
+/// them has something to pass: not up to who is called through a pointer.
+#[test]
+fn what_nobody_can_pass_is_not_asked_for() {
+    use At::Reg;
+    // h, called through a pointer: push {lr}; bl c; pop {r1}; bx r1
+    let on = |to| vec![H(0xb500), Bl(to), H(0xbc02), H(0x4708)];
+    // f: push {r4, lr}; r0 += r4; pop {r4}; pop {r1}; bx r1
+    let f = || code(&[0xb510, 0x1900, 0xbc10, 0xbc02, 0x4708]);
+    let takes = |g: &Game, k: u32| g.sigs[&k].params.iter().map(|p| p.at).collect::<Vec<_>>();
+    // main: push {lr}; r0 = [r0]; bl d; b .; .; .word h
+    let main = |d| vec![H(0xb500), H(0x6800), Bl(d), H(0xe7fe), H(0x46c0), Word(1)];
+    let (g, k) = cartridge(&[main(4), on(2), on(3), f(), code(&[0x4770])]);
+    assert!(g.held.contains(&k[1]));
+    for &k in &k[1..4] {
+        assert_eq!(takes(&g, k), [Reg(0)]);
+        let s = said(&g, k);
+        assert!(matches!(s, Said::Agrees(_) | Said::AgreesIf(_)), "{s:?}");
+    }
+    let s = said(&g, k[3]).line(&|_| String::new());
+    assert!(s.contains("where nothing had set it"), "{s}");
+    // d: push {r4, lr}; r4 = 5; bl c; pop {r4}; pop {r1}; bx r1
+    let d = |to| {
+        let mut d = vec![H(0xb510), H(0x2405), Bl(to)];
+        d.extend(code(&[0xbc10, 0xbc02, 0x4708]));
+        d
+    };
+    // One that passes it has f take it; h still can't.
+    let (g, k) = cartridge(&[main(4), on(2), on(3), f(), d(2)]);
+    let all: Vec<_> = k[1..].iter().map(|&k| takes(&g, k)).collect();
+    let both = vec![Reg(0), Reg(4)];
+    assert_eq!(all, [vec![Reg(0)], both.clone(), both, vec![Reg(0)]]);
+    for &k in &k[1..] {
+        let s = said(&g, k);
+        assert!(matches!(s, Said::Agrees(_) | Said::AgreesIf(_)), "{s:?}");
+    }
+}
+
+/// One that puts r4 by and then stores what came in it, called by name with
+/// 5 there, takes it. Where it may be called through a pointer, too, it takes
+/// nothing there, and that nobody set what it stores is told.
+#[test]
+fn what_a_second_way_in_cannot_pass_is_told() {
+    // main: push {lr}; r0 = [r0]; bl d; b .; .; .word f, or none
+    let main = |held: bool| {
+        let end = if held { Word(2) } else { Word(0) };
+        vec![H(0xb500), H(0x6800), Bl(1), H(0xe7fe), H(0x46c0), end]
+    };
+    // d: push {r4, lr}; r4 = 5; bl f; pop {r4}; pop {r1}; bx r1
+    let mut d = vec![H(0xb510), H(0x2405), Bl(2)];
+    d.extend(code(&[0xbc10, 0xbc02, 0x4708]));
+    // f: push {r4, lr}; r1 = 0x02000000; [r1] = r4; pop {r4}; pop {r1}; bx r1
+    let f = code(&[0xb510, 0x2102, 0x0609, 0x600c, 0xbc10, 0xbc02, 0x4708]);
+    for held in [false, true] {
+        let (g, k) = cartridge(&[main(held), d.clone(), f.clone()]);
+        assert_eq!(g.held.contains(&k[2]), held);
+        let takes = g.sigs[&k[2]].takes(At::Reg(4)).is_some();
+        let s = said(&g, k[2]);
+        assert!(matches!(s, Said::Agrees(_) | Said::AgreesIf(_)), "{s:?}");
+        let line = s.line(&|_| String::new());
+        let told = line.contains("where nothing had set it");
+        assert_eq!((takes, told), (!held, held), "{line}");
+    }
+}

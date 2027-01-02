@@ -302,7 +302,7 @@ fn bits(t: &Type) -> Option<Narrow> {
 }
 
 /// Every function `f` goes to by name.
-fn goes(g: &Game, f: &Func) -> Vec<u32> {
+pub fn goes(g: &Game, f: &Func) -> Vec<u32> {
     let all = f.blocks.values().flat_map(|b| exits(g.ctx_at(b.key), b));
     all.filter_map(|e| match e.plan {
         Plan::Static(t) | Plan::Rekey(t) | Plan::Call { target: t, .. } => Some(t),
