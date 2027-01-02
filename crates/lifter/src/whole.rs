@@ -349,7 +349,7 @@ impl Face {
         let sig = g.sigs.get(&k);
         let t = |t: T| print::spell_t(g, &t);
         let n = sig.map_or(0, |s| s.params.len());
-        let gives = sig.is_some_and(|s| s.ret > 0);
+        let gives = sig.is_some_and(|s| !s.gives.is_empty());
         Face {
             takes: (0..n).map(|i| t(Maker::param_of(g, k, i))).collect(),
             gives: gives.then(|| t(Maker::ret_of(g, k))),
@@ -373,6 +373,24 @@ pub fn of_word(t: &str, x: &str) -> String {
         "bool" => format!("{x} != 0"),
         _ if t.starts_with("Ptr<") => format!("Ptr::at({x})"),
         _ => format!("{x} as {t}"),
+    }
+}
+
+/// The same of what a function gives, which may be more than one word:
+/// `x` is then a list of words, or from one.
+pub fn to_words(t: &str, x: &str) -> Vec<String> {
+    match t.starts_with('(') {
+        true => (0..t.split(',').count())
+            .map(|n| format!("{x}.{n}"))
+            .collect(),
+        false => vec![word(t, x)],
+    }
+}
+pub fn of_words(t: &str, x: &str) -> String {
+    let all = (0..t.split(',').count()).map(|n| format!("{x}[{n}]"));
+    match t.starts_with('(') {
+        true => format!("({})", all.collect::<Vec<_>>().join(", ")),
+        false => of_word(t, &format!("{x}[0]")),
     }
 }
 

@@ -27,7 +27,7 @@ use crate::tree::Prog;
 use crate::value::W;
 use crate::view::{Whole, World};
 use crate::views::{view, whole as whole_of};
-use crate::whole::{Crate, Face, of_word, whole, word, write};
+use crate::whole::{Crate, Face, of_word, of_words, to_words, whole, word, write};
 use rayon::prelude::*;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -143,7 +143,7 @@ fn stub(g: &Game, k: u32) -> String {
         .map(|(i, t)| word(t, &format!("a{i}")))
         .collect();
     let (ret, back) = match &f.gives {
-        Some(t) => (t.as_str(), of_word(t, "r")),
+        Some(t) => (t.as_str(), of_words(t, "r")),
         None => ("()", "()".into()),
     };
     let (ret, back) = match f.stops {
@@ -170,8 +170,8 @@ fn entry(g: &Game, k: u32) -> String {
     let call = format!("code::t_{}({})", func_name(g, k), args.join(", "));
     let call = call + if f.stops { "?" } else { "" };
     let r = match &f.gives {
-        Some(t) => format!("let r = {call}; Ok(Some({}))", word(t, "r")),
-        None => format!("{call}; Ok(None)"),
+        Some(t) => format!("let r = {call}; Ok(vec![{}])", to_words(t, "r").join(", ")),
+        None => format!("{call}; Ok(vec![])"),
     };
     format!("    ({k:#010x}, |p, g| {{ {r} }}),\n")
 }
@@ -575,7 +575,7 @@ pub fn spin(at: u32) {
     hook(crate::value::Wait::Spin.id(at), &[]);
 }
 pub fn bios(n: u8, args: &[u32]) -> u32 {
-    hook(BIOS | n as u32, args)
+    first(hook(BIOS | n as u32, args))
 }
 /// Round again in a loop.
 pub fn tick() {
@@ -595,8 +595,13 @@ pub fn left(at: u32, to: &mut [u8]) {
     }
 }
 
+/// What a call gives where one word is taken.
+pub fn first(r: Vec<u32>) -> u32 {
+    r.first().copied().unwrap_or(0)
+}
+
 /// A call the print makes: held to the tree's, and answered like it.
-pub fn hook(to: u32, mut args: &[u32]) -> u32 {
+pub fn hook(to: u32, mut args: &[u32]) -> Vec<u32> {
     let n = now();
     n.out();
     // SAFETY: as in `Now::get`.
@@ -640,7 +645,7 @@ pub fn hook(to: u32, mut args: &[u32]) -> u32 {
         }
     }
     match r {
-        Ok((r, _)) => r,
+        Ok(r) => r,
         Err(b) => stop(Stop::Bad(b)),
     }
 }
@@ -680,7 +685,7 @@ fn memory(
 // ---- in the program: the runs ----
 
 /// A printed function, on words; an error is the program told to end.
-pub type F<H> = fn(&[u32], &mut <H as Host>::Console) -> Result<Option<u32>, <H as Host>::Exit>;
+pub type F<H> = fn(&[u32], &mut <H as Host>::Console) -> Result<Vec<u32>, <H as Host>::Exit>;
 
 /// The program's console, which is none of ours.
 pub trait Host {
@@ -749,7 +754,7 @@ fn beside<H: Host>(
     wrong
 }
 
-fn ended(c: &Checker, mem: &Mem, t: &Trace, tree: &Ran, ret: Option<u32>) -> Option<String> {
+fn ended(c: &Checker, mem: &Mem, t: &Trace, tree: &Ran, ret: Vec<u32>) -> Option<String> {
     let end = match &tree.1 {
         None => return Some("comes back where the tree was stopped".into()),
         Some(e) => e,
@@ -761,7 +766,6 @@ fn ended(c: &Checker, mem: &Mem, t: &Trace, tree: &Ran, ret: Option<u32>) -> Opt
     if let Some(d) = memory(c, t.from, mem, &end.mem, false) {
         return Some(format!("its end {d}"));
     }
-    let ret: Vec<u32> = ret.into_iter().collect();
     if ret != end.ret {
         return Some(format!("returns {ret:x?}, not {:x?}", end.ret));
     }
@@ -835,7 +839,7 @@ fn moved(i: &Input, sp: u32) -> Input {
         false => a,
     };
     let gave = |g: &Gave| Gave {
-        r0: to(g.r0),
+        gives: g.gives.iter().map(|&x| to(x)).collect(),
         puts: g.puts.iter().map(|&(a, x)| (to(a), x)).collect(),
         ..g.clone()
     };
@@ -897,7 +901,7 @@ fn small(m: &mut Mem, i: &Input, loads: &[(u32, W)]) -> Input {
         stays: false,
         gave: (i.gave.iter())
             .map(|g| Gave {
-                r0: less(g.r0),
+                gives: g.gives.iter().map(|&x| less(x)).collect(),
                 ..g.clone()
             })
             .collect(),
@@ -928,13 +932,27 @@ fn twice<H: Host>(
     let i = moved(i, sp);
     c.put(sp, down);
     m.astray = false;
+    let (had, most) = (m.work, m.most);
     let tree = c.tree(m, &i);
     m.reset();
     let tree = tree.map_err(|e| none(&no_run(&e)))?;
     if m.astray {
         return Err(none(PAST));
     }
-    beside::<H>(c, m, &i, (p, &tree), f, ram)
+    if m.spent() {
+        return Err(none(TIRED));
+    }
+    // As much for the print as there was for the tree.
+    m.most = most.saturating_add(m.work - had);
+    let r = beside::<H>(c, m, &i, (p, &tree), f, ram);
+    // A callee that the one ran to its end and the other didn't says nothing
+    // of the print.
+    let spent = m.spent();
+    m.most = most;
+    match spent {
+        true => Err(none(TIRED)),
+        false => r,
+    }
 }
 
 /// Why the tree's run isn't there to hold the print's to.
@@ -949,7 +967,11 @@ fn no_run(e: &Bad) -> String {
 /// Why a run that goes astray is left out.
 const PAST: &str = "it goes past the end of something";
 
+/// And why one is that had no more work left that it may take.
+const TIRED: &str = "the work it may take ran out";
+
 /// What came of a function.
+#[derive(Debug)]
 enum Said {
     /// In so many runs, and why how many were left out.
     Same(usize, BTreeMap<String, usize>),

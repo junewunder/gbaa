@@ -16,6 +16,9 @@ pub enum T {
     I16,
     I32,
     Ptr(Ty),
+    /// So many words at once: what a function gives that gives more than one
+    /// thing.
+    Words(u8),
 }
 
 impl T {

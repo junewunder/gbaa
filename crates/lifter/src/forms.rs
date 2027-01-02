@@ -493,6 +493,11 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
     if let Some(why) = needs {
         return stays(why.into());
     }
+    let odd = |k: u32| g.sigs.get(&k).is_some_and(|s| !crate::odd::plain(s));
+    let calls = |o: &Op| matches!(o, Op::Call(To::Fn(k), _) if odd(*k));
+    if odd(k) || (g.values[&k].as_ref()).is_ok_and(|f| f.ops.iter().any(calls)) {
+        return stays("takes or gives what today's form has no place for".into());
+    }
     if v.runs == 0 && v.ends {
         return stays("no run to its end".into());
     }
@@ -510,7 +515,7 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
     if params.any(|(i, p)| p.read() && sum.is_some_and(|s| s.params >> i & 1 == 0)) {
         return stays("reads an argument that today's form doesn't pass".into());
     }
-    let void = g.sigs[&k].ret == 0 && g.sums.get(k).is_some_and(|s| s.read_after & 1 != 0);
+    let void = g.sigs[&k].gives.is_empty() && g.sums.get(k).is_some_and(|s| s.read_after & 1 != 0);
     let assumed = g.values[&k].as_ref().map(|f| f.assumed.clone());
     let unseen = [
         (!v.unreached.is_empty(), "code no run reached"),

@@ -371,21 +371,21 @@ fn what_a_person_says_holds_or_is_listed() {
             "local.0x0800008e-join-r1.type",
             "\"s16\"",
             "",
-            "function 0x08000088 local.0x0800008e-join-r1 type: it has no variable of its own in the print",
+            "function 0x08000088 local.0x0800008e-join-r1: no variable is made there",
         ),
         (
             j,
             "local.0x0800008e-join-r1.name",
             "\"n\"",
             "",
-            "function 0x08000088 local.0x0800008e-join-r1 name: it has no variable of its own in the print",
+            "function 0x08000088 local.0x0800008e-join-r1: no variable is made there",
         ),
         (
             j,
             "local.0x0800008e-join-r1.about",
             "\"Most.\"",
             "",
-            "function 0x08000088 local.0x0800008e-join-r1 about: it has no variable of its own in the print",
+            "function 0x08000088 local.0x0800008e-join-r1: no variable is made there",
         ),
         (
             f,
@@ -700,13 +700,13 @@ fn what_a_person_says_holds_or_is_listed() {
             "",
             "global 0x02000200: only data, or code that isn't converted, mentions that address",
         ),
-        // Who calls it has pushed lr there.
+        // It doesn't look at the two more, so who calls it may pass anything.
         (
             f,
             "takes",
             "5",
-            "/// reads r14 as it came, to pass it to 0x08000034 as argument 4",
-            "function 0x08000034 takes: function 0x0800000c has no such argument for it",
+            "pub fn f_08000034(a0: Ptr<u32>, a1: u32, a2: u32, a3: u32, a4: u32, g: &mut Game) -> Result<u32, Exit> {",
+            "",
         ),
     ];
     let agents = |what: &str, is: &str| {
@@ -858,8 +858,12 @@ fn no_fact_vanishes_wherever_it_is() {
     let fact = |what: &str, is: &str| format!("{what} = {{ is = \"{is}\", by = \"person\" }}\n");
     let sa = "[struct.A]\n".to_string() + "size = { is = 16, by = \"person\" }\n";
     let to_a = |at: &str| at.to_string() + &fact("param.0.type", "struct A *") + &sa;
-    // A call more than is there leaves it with what nobody passes.
-    let gone = "[@Q]\ntakes = { is = 1, by = \"person\" }\n";
+    // One that isn't converted: sub sp, #4; and then as it is.
+    let gone = "[@A]\n# not converted\n";
+    let with = |facts: &str| match facts.contains(gone) {
+        true => with_a(facts, &[0xb081, 0x2102, 0x0609, 0x5808, 0x4770]),
+        false => with(facts),
+    };
     let union = "[@F]\n".to_string()
         + &fact("param.0.type", "union U *")
         + "[union.U]\nsize = { is = 16, by = \"person\" }\n";
@@ -883,7 +887,7 @@ fn no_fact_vanishes_wherever_it_is() {
         // Not converted.
         (gone, ""),
         (gone, "param.0."),
-        (gone, "local.0x08000068-r2."),
+        (gone, "local.0x08000080-r2."),
         (gone, "stack.0x10."),
         // No function.
         ("[function.0x08000100]\n", ""),
@@ -1013,19 +1017,13 @@ fn what_only_code_without_a_print_mentions_is_listed() {
     // Where `a` is, which main calls.
     const AT: u32 = 0x0800_0081;
     // Each has r0 = 0x02000300 and ends in that word.
-    let all: [(&[u16], &str); 7] = [
+    let all: [(&[u16], &str); 4] = [
         // swi 0x30; [r0] = r0; bx lr
         (&[0x4801, 0xdf30, 0x6000, 0x4770], "BIOS call 0x30"),
-        // r4 = r0; [r0] = r4; bx lr
-        (&[0x4801, 0x1c04, 0x6004, 0x4770], "doesn't give r4 back"),
         // sub sp, #4; [r0] = r0; bx lr
         (&[0x4801, 0xb081, 0x6000, 0x4770], "doesn't give sp back"),
         // r1 = [r0]; mov pc, r1
         (&[0x4801, 0x6801, 0x468f, 0x4770], "leaves by a jump"),
-        // [r0] = r4; bx lr
-        (&[0x4801, 0x6004, 0x4770, 0], "reads r4 as it came"),
-        // r1 = r12; [r0] = r1; bx lr
-        (&[0x4801, 0x4661, 0x6001, 0x4770], "reads r12 as it came"),
         // r0 = 1; bx lr
         (&[0x4801, 0x2001, 0x4770, 0], ""),
     ];

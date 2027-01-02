@@ -27,6 +27,8 @@ pub struct Run<'a, 'b> {
     pub i: &'a Input,
     pub vars: Vec<u32>,
     pub steps: usize,
+    /// Words made at once: what a value of such a type is counts them.
+    pub many: Vec<Vec<u32>>,
 }
 
 fn width(t: &Ty) -> W {
@@ -43,10 +45,10 @@ impl Checker<'_> {
         let p = self.v.tree.as_ref().ok_or(Bad::Other("no tree"))?;
         let mut t = self.enter(mem, i);
         let ret = self.ret(mem, i, p, &mut t);
-        self.ended(mem, i, t, ret.map(|x| x.into_iter().collect()))
+        self.ended(mem, i, t, ret)
     }
 
-    fn ret(&self, mem: &mut Mem, i: &Input, p: &Tree, t: &mut Trace) -> Result<Option<u32>, Bad> {
+    fn ret(&self, mem: &mut Mem, i: &Input, p: &Tree, t: &mut Trace) -> Result<Vec<u32>, Bad> {
         // An unset variable is junk, not 0.
         let mut vars = vec![JUNK; p.vars.len()];
         for (n, l) in p.vars.iter().enumerate() {
@@ -60,11 +62,14 @@ impl Checker<'_> {
             i,
             vars,
             steps: 0,
+            many: vec![],
         };
+        let n = self.f.sig.gives.len();
         match r.list(&p.body, mem, t)? {
             Flow::Ret(None) | Flow::On if p.ret => Err(Bad::Other("ends with no result")),
-            Flow::Ret(x) => Ok(x),
-            Flow::On => Ok(None),
+            Flow::Ret(Some(x)) if n > 1 => Ok(r.many[x as usize].clone()),
+            Flow::Ret(x) => Ok(x.into_iter().collect()),
+            Flow::On => Ok(vec![]),
             _ => Err(Bad::Other("a jump to no label")),
         }
     }
@@ -181,6 +186,11 @@ impl Run<'_, '_> {
             S::Stop => return Err(Bad::Stopped),
         }
         Ok(Flow::On)
+    }
+
+    fn words(&mut self, all: Vec<u32>) -> u32 {
+        self.many.push(all);
+        self.many.len() as u32 - 1
     }
 
     fn place(&mut self, p: &Place, mem: &mut Mem, t: &mut Trace) -> Result<(u32, W), Bad> {
@@ -328,7 +338,21 @@ impl Run<'_, '_> {
                 for a in args {
                     v.push(self.x(a, mem, t)?);
                 }
-                self.c.answer(t, mem, self.i, to, v)?.0
+                let all = self.c.answer(t, mem, self.i, to, v)?;
+                match x.t {
+                    T::Words(_) => self.words(all),
+                    _ => all.first().copied().unwrap_or(JUNK),
+                }
+            }
+            K::Many(all) => {
+                let all = all.iter().map(|x| self.x(x, mem, t));
+                let all = all.collect::<Result<Vec<u32>, Bad>>()?;
+                self.words(all)
+            }
+            K::Nth(x, n) => {
+                let all = self.x(x, mem, t)? as usize;
+                let all = self.many.get(all).ok_or(Bad::Other("words nothing made"))?;
+                all.get(*n).copied().unwrap_or(JUNK)
             }
         };
         Ok(x.t.wrap(r))

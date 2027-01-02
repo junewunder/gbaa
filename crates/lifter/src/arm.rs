@@ -4,7 +4,7 @@
 use crate::check::{BIOS, Bad, Checker, End, Event, LOW, Ran, Reg, SP, SPENT, STEPS, Seen, bios};
 use crate::inputs::{Input, Junk, Rng, Role};
 use crate::mem::{Mem, STACK, stack};
-use crate::value::{W, Wait};
+use crate::value::{At, W, Wait};
 use crate::word::{bios_divided, bios_divides, bios_takes};
 use armv4t::decode::Instr;
 use armv4t::interp::{Cpu, mode};
@@ -13,7 +13,7 @@ use std::ops::Range;
 
 const SENTINEL: u32 = 0x00ff_ff00;
 /// Words above sp a call's arguments are looked for in.
-const ABOVE: u32 = 16;
+const ABOVE: usize = 16;
 
 /// What is known of a function's own code.
 #[derive(Clone, Debug, Hash)]
@@ -99,6 +99,50 @@ impl Code {
 /// The words already given, and the one that is missing.
 type Want<'a> = Option<(&'a BTreeSet<u32>, &'a mut Option<(u32, W, Role)>)>;
 
+/// Where a function finds what it is given, where C has it for those that
+/// aren't here, and leaves what it gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handed {
+    pub takes: Vec<At>,
+    pub gives: Vec<At>,
+}
+
+/// As C has it: one result.
+impl Default for Handed {
+    fn default() -> Handed {
+        Handed {
+            takes: vec![],
+            gives: vec![At::Reg(0)],
+        }
+    }
+}
+
+impl Handed {
+    pub fn at(&self, n: usize) -> At {
+        self.takes.get(n).copied().unwrap_or(At::arg(n))
+    }
+}
+
+/// What is in a register or a flag, and the other way around.
+fn get(cpu: &Cpu, mem: &mut Mem, at: At) -> u32 {
+    match at {
+        At::Reg(r) => cpu.r[r as usize],
+        At::Flag(f) => cpu.cpsr >> (31 - f) & 1,
+        At::Stack(n) => mem.load(W::W, cpu.r[13].wrapping_add(4 * n)),
+    }
+}
+fn set(cpu: &mut Cpu, at: At, x: u32) {
+    match at {
+        At::Reg(r) => cpu.r[r as usize] = x,
+        At::Flag(f) => cpu.cpsr = cpu.cpsr & !(1 << (31 - f)) | (x & 1) << (31 - f),
+        At::Stack(_) => {}
+    }
+}
+
+fn set_flags(cpu: &mut Cpu, x: u32) {
+    cpu.cpsr = cpu.cpsr & 0x0fff_ffff | x & 0xf000_0000;
+}
+
 /// The words the code has put on the stack that nothing has taken yet.
 struct Frame {
     saved: [u32; 15],
@@ -145,8 +189,10 @@ impl Frame {
                 }
             }
             Some(s) => {
-                for k in 4..s.bits.len() {
-                    self.put.remove(&(sp + 4 * (k as u32 - 4)));
+                for at in &s.to.takes {
+                    if let At::Stack(n) = at {
+                        self.put.remove(&(sp + 4 * n));
+                    }
                 }
             }
         }
@@ -323,16 +369,18 @@ impl Checker<'_> {
         for x in cpu.r.iter_mut() {
             *x = mem.given(i.unset(&mut r));
         }
-        for (n, p) in self.params(i).into_iter().enumerate().take(4) {
-            cpu.r[n] = p;
+        let takes: Vec<At> = self.f.sig.params.iter().map(|p| p.at).collect();
+        set_flags(&mut cpu, mem.given(i.unset(&mut r)));
+        for (&at, p) in takes.iter().zip(self.params(i)) {
+            set(&mut cpu, at, p);
         }
         cpu.r[13] = SP;
         cpu.r[14] = SENTINEL | 1;
         // Arguments we don't know of are no junk: whether the code looks at
         // one is asked apart.
         let mut others = Rng(i.seed ^ i.unsaid);
-        for x in cpu.r[..4].iter_mut().skip(i.params.len()) {
-            *x = others.word();
+        for r in (0..4).filter(|&r| !takes.contains(&At::Reg(r))) {
+            cpu.r[r as usize] = others.word();
         }
         let saved = cpu.r;
         let mut frame = Frame {
@@ -381,7 +429,7 @@ impl Checker<'_> {
                     continue;
                 }
                 let a = cpu.r[..4].to_vec();
-                cpu.r[0] = self.answer(t, mem, i, BIOS | n as u32, a)?.0;
+                cpu.r[0] = self.answer(t, mem, i, BIOS | n as u32, a)?[0];
                 if let 0 | 0x26 = n {
                     return Err(Bad::Stopped);
                 }
@@ -463,10 +511,13 @@ impl Checker<'_> {
                 Some(x) => cpu.r[x],
                 None => key,
             };
-            let mut a = cpu.r[..4].to_vec();
-            for k in 0..ABOVE {
-                a.push(mem.load(W::W, cpu.r[13] + 4 * k));
-            }
+            let known = self.callee(to).map(|c| c.to.clone());
+            let handed = known.clone().unwrap_or_default();
+            let all = match known {
+                Some(h) => h.takes.len(),
+                None => 4 + ABOVE,
+            };
+            let a: Vec<u32> = (0..all).map(|n| get(&cpu, mem, handed.at(n))).collect();
             let n = t.events.len();
             let idle = match want {
                 Some(_) => mem.aside(|m| self.idle(m, at, to, &a)),
@@ -496,7 +547,7 @@ impl Checker<'_> {
             t.at = at;
             let gave = self.answer(t, mem, i, to, a);
             mem.shut.clear();
-            let (x, y) = gave?;
+            let gave = gave?;
             if let Some(e) = t.events.get_mut(n) {
                 e.arm = call.arm;
             }
@@ -513,19 +564,16 @@ impl Checker<'_> {
             // What the code of a callee leaves in r0 is there to read, though
             // we say it gives nothing; if it leaves nothing, that is junk.
             // Through a pointer, one word is what the levels take.
-            let gives = self.callee(to).map_or(1, |c| c.ret);
-            match self.w.result(to) {
-                n if gives > 0 && n > 0 => cpu.r[n] = x,
-                _ if gives > 0 => cpu.r[0] = x,
-                _ if kept.contains(&0) => {}
-                _ => cpu.r[0] = mem.given(i.unset(&mut r)),
-            }
-            if gives == 2 {
-                cpu.r[1] = y;
+            let junk = mem.given(i.unset(&mut r));
+            if !kept.contains(&0) {
+                cpu.r[0] = junk;
             }
             let back = cpu.r[14];
             cpu.r[14] = mem.given(i.unset(&mut r));
-            cpu.cpsr = (cpu.cpsr & 0x0fff_ffff) | mem.given(i.unset(&mut r)) & 0xf000_0000;
+            set_flags(&mut cpu, mem.given(i.unset(&mut r)));
+            for (at, x) in self.handed(to).gives.into_iter().zip(gave) {
+                set(&mut cpu, at, x);
+            }
             if back & !1 == SENTINEL {
                 // A tail call's callee returned for us.
                 return self.left(&cpu, &saved, mem, t);
@@ -559,7 +607,7 @@ impl Checker<'_> {
         let lost = call.arm.lost.iter();
         mem.shut = lost.map(|o| SP.wrapping_add_signed(*o)).collect();
         let args = c.fit(&call.args);
-        let r = mem.aside(|mem| callee(mem, call.to, &args, 0, &mut 120_000));
+        let r = mem.aside(|mem| callee(mem, call.to, &args, &c.to, &mut 120_000));
         mem.shut.clear();
         let touched = std::mem::take(&mut mem.touched);
         mem.back(from);
@@ -579,18 +627,18 @@ impl Checker<'_> {
         let from = mem.undo.len();
         let mut run = |args: &[u32]| {
             let r = mem
-                .aside(|mem| callee(mem, to, args, self.w.result(to), &mut 5_000))
+                .aside(|mem| callee(mem, to, args, &c.to, &mut 5_000))
                 .ok();
             let wrote = mem.written(from, |a| !(STACK.0..LOW).contains(&a));
             mem.back(from);
-            r.map(|(x, y)| ([x, y][..c.ret as usize].to_vec(), wrote))
+            r.map(|r| (r, wrote))
         };
-        let as_is = run(&args[..4]);
+        let as_is = run(args);
         let same = |&k: &usize| {
             let others = [!args[k], args[k] ^ 1, 0, 0x0200_4000];
             as_is.is_some()
                 && others.iter().all(|&x| {
-                    let mut args = args[..4].to_vec();
+                    let mut args = args.to_vec();
                     args[k] = x;
                     run(&args) == as_is
                 })
@@ -610,18 +658,15 @@ impl Checker<'_> {
         mem: &mut Mem,
         t: &crate::check::Trace,
     ) -> Result<End, Bad> {
-        if cpu.r[4..12] != saved[4..12] {
+        let changed = |&r: &usize| cpu.r[r] != saved[r] && !self.gives.contains(&At::Reg(r as u8));
+        if (4..12).any(|r| changed(&r)) {
             return Err(Bad::Other("the code changes r4-r11"));
         }
         if cpu.r[13] != SP {
             return Err(Bad::Other("the code moves sp"));
         }
-        Ok(self.end(
-            mem,
-            t,
-            true,
-            cpu.r[self.w.result(self.f.key)..][..self.ret as usize].to_vec(),
-        ))
+        let gives = self.gives.iter().map(|&at| get(cpu, mem, at)).collect();
+        Ok(self.end(mem, t, true, gives))
     }
 }
 
@@ -650,14 +695,14 @@ fn unset(a: &mut [Reg], b: &[Reg]) -> bool {
 
 /// Runs function `to` for real, for at most `steps`, which it takes from, its stack at a place of its own, the same
 /// for both sides.
-/// Gives what register `result` has, and r1.
+/// Gives what it leaves where `by` says.
 pub fn callee(
     mem: &mut Mem,
     to: u32,
     args: &[u32],
-    result: usize,
+    by: &Handed,
     steps: &mut usize,
-) -> Result<(u32, u32), Bad> {
+) -> Result<Vec<u32>, Bad> {
     let mut cpu = Cpu {
         cpsr: 0x1f | (to & 1) << 5,
         ..Cpu::default()
@@ -665,10 +710,11 @@ pub fn callee(
     for (k, x) in cpu.r.iter_mut().enumerate() {
         *x = 0x5a5a_0000 + k as u32;
     }
-    let regs = args.len().min(4);
-    cpu.r[..regs].copy_from_slice(&args[..regs]);
-    for (k, &a) in args.iter().enumerate().skip(4) {
-        mem.store(W::W, LOW + 4 * (k as u32 - 4), a);
+    for (k, &a) in args.iter().enumerate() {
+        match by.at(k) {
+            At::Stack(n) => mem.store(W::W, LOW + 4 * n, a),
+            at => set(&mut cpu, at, a),
+        }
     }
     cpu.r[13] = LOW;
     cpu.r[14] = SENTINEL | 1;
@@ -694,7 +740,7 @@ pub fn callee(
             let had = mem.work;
             let x = bios(mem, n, &a)?.ok_or(Bad::Other("a callee's BIOS call"))?;
             if n == 8 {
-                cpu.r[0] = x.0;
+                cpu.r[0] = x;
             }
             *steps = steps.saturating_sub((mem.work - had) as usize);
             cpu.pc += size(&cpu);
@@ -705,7 +751,7 @@ pub fn callee(
         }
         cpu.execute_decoded(mem, instr);
         if cpu.pc == SENTINEL {
-            return Ok((cpu.r[result], cpu.r[1]));
+            return Ok(by.gives.iter().map(|&at| get(&cpu, mem, at)).collect());
         }
     }
     Err(Bad::Steps)

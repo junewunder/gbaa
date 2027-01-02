@@ -104,7 +104,7 @@ pub enum Op {
     /// The stack pointer as it came, plus this.
     Sp(i32),
     /// A value nothing defines, and why.
-    Undef(&'static str),
+    Undef(Why),
     Copy(V),
     Not(V),
     Neg(V),
@@ -134,8 +134,9 @@ pub enum Op {
     Load(W, V),
     Store(W, V, V),
     Call(To, Vec<V>),
-    /// r1 after a call that returns 64 bits.
-    Hi(V),
+    /// The `n`th of what a call gives that gives more than one thing
+    /// ([`Sig::gives`]). Nothing else uses what such a call is.
+    Nth(V, usize),
     Phi(Vec<(B, V)>),
 }
 
@@ -147,7 +148,7 @@ impl Op {
         use Op::*;
         match self {
             Const(_) | Param(_) | Entry(_) | Sp(_) | Undef(_) => smallvec![],
-            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Hi(a) => smallvec![*a],
+            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Nth(a, _) => smallvec![*a],
             Bits { v, .. } => smallvec![*v],
             Bin(_, a, b) | Rel(_, a, b) | Store(_, a, b) => smallvec![*a, *b],
             Sel(a, b, c) | Carry(a, b, c) | Over(a, b, c) => smallvec![*a, *b, *c],
@@ -162,7 +163,7 @@ impl Op {
         use Op::*;
         match self {
             Const(_) | Param(_) | Entry(_) | Sp(_) | Undef(_) => false,
-            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Hi(a) => is(*a),
+            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Nth(a, _) => is(*a),
             Bits { v, .. } => is(*v),
             Bin(_, a, b) | Rel(_, a, b) | Store(_, a, b) => is(*a) || is(*b),
             Sel(a, b, c) | Carry(a, b, c) | Over(a, b, c) => is(*a) || is(*b) || is(*c),
@@ -176,7 +177,7 @@ impl Op {
         use Op::*;
         match self {
             Const(_) | Param(_) | Entry(_) | Sp(_) | Undef(_) => smallvec![],
-            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Hi(a) => smallvec![a],
+            Copy(a) | Not(a) | Neg(a) | LNot(a) | Load(_, a) | Nth(a, _) => smallvec![a],
             Bits { v, .. } => smallvec![v],
             Bin(_, a, b) | Rel(_, a, b) | Store(_, a, b) => smallvec![a, b],
             Sel(a, b, c) | Carry(a, b, c) | Over(a, b, c) => smallvec![a, b, c],
@@ -282,13 +283,84 @@ impl Obj {
     }
 }
 
-/// What a call passes and gives back.
+/// Where in the machine a function finds something it is given, or leaves
+/// something it gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum At {
+    Reg(u8),
+    /// N, Z, C or V, by number: a truth value.
+    Flag(u8),
+    /// The word so many above the stack pointer it is called with.
+    Stack(u32),
+}
+
+impl At {
+    /// Where C puts the `n`th argument word.
+    pub fn arg(n: usize) -> At {
+        match n {
+            0..4 => At::Reg(n as u8),
+            _ => At::Stack(n as u32 - 4),
+        }
+    }
+    /// The bits there are in such a place.
+    pub fn mask(self) -> u32 {
+        match self {
+            At::Flag(_) => 1,
+            _ => !0,
+        }
+    }
+    /// The register, if it is one that a call leaves as it was unless it says
+    /// so.
+    pub fn saved(self) -> bool {
+        matches!(self, At::Reg(4..=11))
+    }
+}
+
+impl std::fmt::Display for At {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            At::Reg(n) => write!(f, "r{n}"),
+            At::Flag(n) => write!(f, "flag_{}", ["n", "z", "c", "v"][*n as usize & 3]),
+            At::Stack(n) => write!(f, "s{n}"),
+        }
+    }
+}
+
+/// Why nothing defines a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Why {
+    /// It is what its caller had there, and it isn't said to take that.
+    Came(At),
+    /// It is what the function called there left, and that isn't said to give
+    /// it; `None`: one called through a pointer, or the BIOS.
+    Left(Option<u32>, At),
+    /// What this function gives in r0, which is said to give nothing.
+    Mute(u32),
+    Said(&'static str),
+}
+
+impl std::fmt::Display for Why {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Why::Came(a) => write!(f, "{a} as it came"),
+            Why::Left(Some(k), a) => write!(f, "{a} as 0x{:08x} left it", k & !1),
+            Why::Left(None, a) => write!(f, "{a} as a call left it"),
+            Why::Mute(k) => write!(f, "what 0x{:08x} gives, said to give nothing", k & !1),
+            Why::Said(s) => f.write_str(s),
+        }
+    }
+}
+
+/// What a call passes and gives back. Made from C that is r0-r3, then the
+/// stack, and r0, or r0 and r1 for 64 bits; code written by hand takes and
+/// gives what it likes, and has those after the others
+/// ([`crate::odd`]).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Sig {
     pub name: String,
     pub params: Vec<Par>,
-    /// Words returned: 0, 1 or 2.
-    pub ret: u8,
+    /// Where it leaves what it gives.
+    pub gives: Vec<At>,
     /// Someone said how many it takes (else it is what its code reads).
     pub given: bool,
 }
@@ -296,8 +368,16 @@ pub struct Sig {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Par {
     pub name: String,
+    pub at: At,
     /// The bits of it the function looks at: all, until its code is known.
     pub bits: u32,
+}
+
+impl Sig {
+    /// The argument it finds there.
+    pub fn takes(&self, at: At) -> Option<usize> {
+        self.params.iter().position(|p| p.at == at)
+    }
 }
 
 impl Par {
@@ -365,6 +445,11 @@ pub struct Fun {
     /// It counts on registers that C takes to be gone after a call: only
     /// code written by hand does.
     pub by_hand: bool,
+    /// Registers it doesn't give back to its caller as they were, and isn't
+    /// said to give.
+    pub spoils: BTreeSet<At>,
+    /// Those it puts by on the stack.
+    pub saves: BTreeSet<At>,
     /// Facts used that the code alone doesn't prove.
     pub assumed: BTreeSet<&'static str>,
 }
@@ -532,7 +617,7 @@ impl Fun {
                     if same {
                         self.ops[p] = match one {
                             Some(o) => Op::Copy(o),
-                            None => Op::Undef("a loop with no way in"),
+                            None => Op::Undef(Why::Said("a loop with no way in")),
                         };
                         changed = true;
                     } else {
@@ -580,7 +665,7 @@ impl Fun {
         let of: Vec<(V, Option<V>)> = all.iter().map(|&v| (v, first(v))).collect();
         for (v, u) in of {
             let why = u.map(|u| self.ops[u].clone());
-            self.ops[v] = why.unwrap_or(Op::Undef("nothing on any path"));
+            self.ops[v] = why.unwrap_or(Op::Undef(Why::Said("nothing on any path")));
             if let Some(&at) = u.and_then(|u| self.at.get(&u)) {
                 self.at.insert(v, at);
             }
@@ -628,7 +713,7 @@ impl Fun {
             }
         }
         for &(p, from) in &gone {
-            let u = self.add(Op::Undef("nothing the function ever reads"));
+            let u = self.add(Op::Undef(Why::Said("nothing the function ever reads")));
             if let Op::Phi(a) = &mut self.ops[p] {
                 for a in a.iter_mut().filter(|a| a.0 == from) {
                     a.1 = u;
@@ -937,7 +1022,10 @@ impl Fun {
             "fn {}({}) -> {}",
             self.sig.name,
             ps.join(", "),
-            ["nothing", "a word", "two words"][self.sig.ret as usize]
+            match &self.sig.gives[..] {
+                [] => "nothing".into(),
+                all => all.iter().map(At::to_string).collect::<Vec<_>>().join(", "),
+            }
         );
         for o in &self.objs {
             let _ = writeln!(

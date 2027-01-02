@@ -1387,8 +1387,7 @@ fn who_hands_a_register_on_stays() {
     let all = crate::forms::forms(&g, &ks, 20, &Default::default());
     let why: Vec<_> = all.iter().map(|f| f.stays.as_deref()).collect();
     let between = Some("is between a register and who reads it as it came");
-    let reads = Some("not converted: reads r7 as it came");
-    assert_eq!(why, [between, between, reads]);
+    assert_eq!(why, [between; 3]);
 }
 
 /// A word at every second byte is the CPU's to load: off a multiple of 4 it
@@ -1586,7 +1585,7 @@ fn what_reads_a_register_a_call_left_stays() {
 }
 
 /// `bl` at halfword `at` of a program to halfword `to`.
-fn bl(at: i32, to: i32) -> [u16; 2] {
+pub(crate) fn bl(at: i32, to: i32) -> [u16; 2] {
     let off = to - at - 2;
     [
         0xf000 | (off >> 11) as u16 & 0x7ff,
@@ -1942,7 +1941,7 @@ fn a_result_has_as_many_words_as_who_is_trusted_says() {
     let says = |c: &str, by: &str| {
         let fact = format!("[function.0x{AT:08x}]\nreturns = {{ is = \"{c}\", by = \"{by}\" }}\n");
         let g = game(&code, &[], &fact);
-        (g.words(AT | 1), g.sigs[&(AT | 1)].ret)
+        (g.words(AT | 1), g.sigs[&(AT | 1)].gives.len())
     };
     for wide in ["u64", "signed long long", "unsigned long long int"] {
         assert_eq!(says(wide, "person"), (Some(2), 2), "{wide}");
@@ -3205,16 +3204,17 @@ fn a_variable_not_set_on_some_way_is_told() {
     let t = text(&g, &lift(&g, AT | 1).unwrap()).text;
     assert!(t.contains("= uninit();"), "{t}");
     // r0 = r4; bx lr. And push {r4, lr}; 1: stm r1!, {r0}; r4 -= 1;
-    // cmp r4, #0; bne 1b; pop {r4}; pop {r0}; bx r0. Who reads r4 on every
-    // way was given it, and so was who counts it down.
+    // cmp r4, #0; bne 1b; pop {r4}; pop {r0}; bx r0. Who reads r4 was given
+    // it, but not who puts it by first: that is a local.
     let count = [
         0xb510, 0xc101, 0x3c01, 0x2c00, 0xd1fb, 0xbc10, 0xbc01, 0x4700,
     ];
-    for code in [&[0x1c20, 0x4770][..], &count] {
-        let g = game(code, &[], "");
-        let why = lift(&g, AT | 1).err().unwrap();
-        assert_eq!(why, "reads r4 as it came");
-    }
+    let g = game(&[0x1c20, 0x4770], &[], "");
+    let t = text(&g, &lift(&g, AT | 1).unwrap()).text;
+    assert!(t.contains("(r4: u32)"), "{t}");
+    let g = game(&count, &[], "");
+    let t = text(&g, &lift(&g, AT | 1).unwrap()).text;
+    assert!(!t.contains("r4: u32") && t.contains("uninit()"), "{t}");
 }
 
 /// The short way to tell an address in memory says what the long one does,
@@ -3239,7 +3239,11 @@ fn an_address_is_judged_the_same_in_few_steps() {
         ]
         .map(Op::Const)
         .into();
-        f.ops.extend([Op::Sp(-8), Op::Param(0), Op::Undef("")]);
+        f.ops.extend([
+            Op::Sp(-8),
+            Op::Param(0),
+            Op::Undef(crate::value::Why::Said("")),
+        ]);
         for _ in 0..12 {
             let n = f.ops.len();
             let [a, b, c] = [(); 3].map(|()| r.below(n));

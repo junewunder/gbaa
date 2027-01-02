@@ -28,11 +28,11 @@
 //! - a made-up callee does only what its parameters' types let it, and keeps
 //!   r4-r11; one in four runs calls the real ones.
 
-use crate::arm::OUT;
+use crate::arm::{Handed, OUT};
 use crate::inputs::{Gave, Input, Maker, Rng, slot};
 use crate::mem::{Mem, STACK, Touch, device};
 use crate::steer::{Leaf, Path, Straight, Way};
-use crate::value::{Fun, Op, Term, To, V, W, Wait};
+use crate::value::{At, Fun, Op, Term, To, V, W, Wait};
 use crate::view::{Called, Typed, View, World};
 use crate::word::pointer;
 use codegen::types::Ty;
@@ -146,8 +146,8 @@ pub struct Checker<'a> {
     pub passes: BTreeMap<u32, usize>,
     /// How many they pass where the callee's summary has it read more.
     pub short: BTreeMap<u32, BTreeSet<usize>>,
-    /// The words it gives back, by its code or by us, whichever is more.
-    pub ret: u8,
+    /// What it gives back, by us, or by its code if we say it is nothing.
+    pub gives: Vec<At>,
     trust: BTreeSet<Trust>,
     /// How often [`crate::lent`] has looked at each way through it.
     pub looked: std::cell::RefCell<BTreeMap<Ways, usize>>,
@@ -156,8 +156,8 @@ pub struct Checker<'a> {
     frame: std::cell::Cell<(u32, u32)>,
     /// What the view says of each place of its tree.
     pub places: HashMap<usize, (u32, bool)>,
-    /// The value that is each call's r1, if anything uses it.
-    pub seconds: HashMap<V, V>,
+    /// The values that are parts of what a call gives, by the call, and which.
+    pub parts: HashMap<V, Vec<(usize, V)>>,
 }
 
 /// What a function called by name looks at and gives.
@@ -167,9 +167,10 @@ pub struct Callee {
     pub bits: Vec<u32>,
     /// Those taken to be a narrow type with a sign.
     signed: Vec<bool>,
-    /// How many words it gives, and the bits of the first.
-    pub ret: u8,
-    gives: u32,
+    /// Where those are, and what it gives.
+    pub to: Handed,
+    /// The bits of the first of that.
+    first: u32,
 }
 
 /// Something written in the facts that changes what the lift does, where
@@ -273,7 +274,7 @@ impl Callee {
         let face = v.faces.get(&k)?;
         let (sig, code) = (face.sig.as_ref()?, face.code.as_ref()?);
         let a = k & !1;
-        let ours = sig.bits.clone();
+        let (mut at, mut bits) = (sig.at.clone(), sig.bits.clone());
         let tried = || {
             v.tried
                 .get(&k)
@@ -281,13 +282,17 @@ impl Callee {
                 .is_some_and(|(v, m)| shown(w, v, m))
         };
         let converted = face.converted || tried();
-        let mut bits = if converted || trust.contains(&Trust::Takes(a)) {
-            ours
-        } else {
-            let mut b = code.bits.clone();
-            b.resize(b.len().max(ours.len()), 0);
-            b
-        };
+        if !converted && !trust.contains(&Trust::Takes(a)) {
+            for (&to, &b) in code.at.iter().zip(&code.bits) {
+                match at.iter().position(|x| *x == to) {
+                    Some(n) => bits[n] = b,
+                    None => {
+                        at.push(to);
+                        bits.push(b);
+                    }
+                }
+            }
+        }
         let mut signed = vec![false; bits.len()];
         for (n, b) in bits.iter_mut().enumerate() {
             if let Some(t) = v.param(k, n)
@@ -298,11 +303,17 @@ impl Callee {
             }
         }
         let void = trust.contains(&Trust::Returns(a)) && v.returns(k).is_some_and(Typed::is_void);
+        // What its code leaves is there to read, though we say it gives less.
+        let gives = match (sig.gives.len() >= code.gives.len(), void) {
+            (_, true) => vec![],
+            (true, _) => sig.gives.clone(),
+            _ => code.gives.clone(),
+        };
         Some(Callee {
             bits,
             signed,
-            ret: if void { 0 } else { sig.ret.max(code.ret) },
-            gives: match face.gives {
+            to: Handed { takes: at, gives },
+            first: match face.gives {
                 Some(b) if converted => b,
                 _ => !0,
             },
@@ -365,8 +376,8 @@ impl<'a> Checker<'a> {
         let at = |o: i32| SP.wrapping_add_signed(o);
         let f = &v.fun;
         let own = v.own();
-        let code = own.and_then(|o| o.code.as_ref()).map_or(0, |s| s.ret);
-        let void = f.sig.ret == 0
+        let code = own.and_then(|o| o.code.as_ref());
+        let void = f.sig.gives.is_empty()
             && (own.is_some_and(|o| o.unread)
                 || trust.contains(&Trust::Returns(f.key & !1))
                 || trust.contains(&Trust::Nothing(f.key & !1)));
@@ -378,9 +389,17 @@ impl<'a> Checker<'a> {
                 return None;
             };
             let not = |n: &usize| a.get(*n).is_none_or(|x| v.unset[*x]);
-            let not: BTreeSet<usize> = (0..callees.get(k)?.bits.len().min(4)).filter(not).collect();
+            let all = callees.get(k)?.to.takes.iter().enumerate();
+            let regs = all.filter(|t| !matches!(t.1, At::Stack(_))).map(|t| t.0);
+            let not: BTreeSet<usize> = regs.filter(not).collect();
             (!not.is_empty()).then_some((*f.at.get(&e)?, not))
         });
+        let mut nth: HashMap<V, Vec<(usize, V)>> = HashMap::new();
+        for (v, o) in f.ops.iter().enumerate() {
+            if let Op::Nth(c, n) = o {
+                nth.entry(*c).or_default().push((*n, v));
+            }
+        }
         let mut places = HashMap::new();
         if let Some(t) = &v.tree {
             let mut of = t.places.iter();
@@ -394,12 +413,7 @@ impl<'a> Checker<'a> {
             v,
             f,
             places,
-            seconds: (f.ops.iter().enumerate())
-                .filter_map(|(v, o)| match o {
-                    Op::Hi(c) => Some((*c, v)),
-                    _ => None,
-                })
-                .collect(),
+            parts: nth,
             make: Maker::new(w, v),
             objs: (f.objs.iter())
                 .map(|o| at(o.off)..at(o.off) + o.size)
@@ -410,10 +424,9 @@ impl<'a> Checker<'a> {
             callees,
             passes: by_pointer(f).collect(),
             looked: Default::default(),
-            ret: if void || f.sig.ret > 0 {
-                f.sig.ret
-            } else {
-                code
+            gives: match code {
+                Some(c) if !void && f.sig.gives.is_empty() => c.gives.clone(),
+                _ => f.sig.gives.clone(),
             },
             trust: trust.clone(),
             frame: std::cell::Cell::new((SP, SP - STACK.0)),
@@ -456,7 +469,7 @@ impl<'a> Checker<'a> {
                 fits(self.v.param(k, n), Trust::Param(k & !1, n))
             }
             Leaf::Gave(_, to) => {
-                self.callee(to).is_none_or(|c| x & !c.gives == 0)
+                self.callee(to).is_none_or(|c| x & !c.first == 0)
                     && fits(self.v.returns(to), Trust::Returns(to & !1))
             }
             Leaf::Mem(..) => true,
@@ -483,6 +496,19 @@ impl<'a> Checker<'a> {
         .collect()
     }
 
+    /// `i` with no more in a flag than there can be.
+    pub fn fitted(&self, mut i: Input) -> Input {
+        for (x, p) in i.params.iter_mut().zip(&self.f.sig.params) {
+            *x &= p.at.mask();
+        }
+        for g in &mut i.gave {
+            for (x, at) in g.gives.iter_mut().zip(self.handed(g.to).gives) {
+                *x &= at.mask();
+            }
+        }
+        i
+    }
+
     pub fn in_obj(&self, a: u32) -> bool {
         self.objs.iter().any(|o| o.contains(&self.home(a)))
     }
@@ -498,13 +524,15 @@ impl<'a> Checker<'a> {
         for &(a, w, v) in &i.pokes {
             mem.store(w, a, v);
         }
-        let above = |n: usize| self.sp() + 4 * (n as u32 - 4);
-        let params = self.params(i);
-        for (n, &p) in params.iter().enumerate().skip(4) {
-            mem.store(W::W, above(n), p);
+        let above = |n: u32| self.sp() + 4 * n;
+        let takes = self.f.sig.params.iter().map(|p| p.at);
+        for (at, p) in takes.zip(self.params(i)) {
+            if let At::Stack(n) = at {
+                mem.store(W::W, above(n), p);
+            }
         }
         if i.unsaid != 0 {
-            for n in params.len().max(4)..16 {
+            for n in (0..12).filter(|&n| self.f.sig.takes(At::Stack(n)).is_none()) {
                 mem.store(W::W, above(n), r.word());
             }
         }
@@ -598,12 +626,12 @@ impl<'a> Checker<'a> {
         i: &Input,
         to: u32,
         args: Vec<u32>,
-    ) -> Result<(u32, u32), Bad> {
+    ) -> Result<Vec<u32>, Bad> {
         let n = t.events.len();
         if let Some(d) = self.w.division(to) {
             let by = |k: usize| args.get(k).copied().unwrap_or(0);
             return match crate::word::eval_bin(d, by(0), by(1)) {
-                Some(x) => Ok((x, 0)),
+                Some(x) => Ok(vec![x]),
                 None => Err(Bad::Other("divides by zero")),
             };
         }
@@ -614,7 +642,7 @@ impl<'a> Checker<'a> {
             .any(|w| w.id(0) == to >> 28 << 28)
         {
             t.waits.push((n, mem.touches.len(), to));
-            return Ok((0, 0));
+            return Ok(vec![]);
         }
         if n >= i.calls {
             return Err(Bad::Stopped);
@@ -642,7 +670,7 @@ impl<'a> Checker<'a> {
         i: &Input,
         to: u32,
         args: &[u32],
-    ) -> Result<(u32, u32), Bad> {
+    ) -> Result<Vec<u32>, Bad> {
         let n = t.events.len() - 1;
         if n >= i.until {
             let gave = Gave {
@@ -650,43 +678,57 @@ impl<'a> Checker<'a> {
                 ..Gave::default()
             };
             t.gave.push(gave);
-            return Ok((0, 0));
+            return Ok(vec![0; self.handed(to).gives.len()]);
         }
         if i.lends
             && to >> 24 != BIOS >> 24
-            && let Some((r0, r1)) = self.lend(t, mem, i, to, args)
+            && let Some(r) = self.lend(t, mem, i, to, args)
         {
             t.gave.push(Gave::default());
-            return Ok((r0, r1));
+            return Ok(r);
         }
         if i.real && self.w.has_code(to) {
             t.gave.push(Gave::default());
             let args = self
                 .callee(to)
                 .map_or(args[..4.min(args.len())].to_vec(), |c| c.fit(args));
-            let r = crate::arm::callee(mem, to, &args, self.w.result(to), &mut t.steps);
+            let r = crate::arm::callee(mem, to, &args, &self.handed(to), &mut t.steps);
             if std::mem::take(&mut mem.touched) {
                 return Err(Bad::Other("a real callee goes past a local"));
             }
-            let (r0, r1) = r?;
+            let mut r = r?;
             let ty = self.v.returns(to);
             let ty = ty.filter(|_| self.trusts(Trust::Returns(to & !1)));
-            let r0 = ty.map_or(r0, |t| self.make.of_type(&mut Rng(0), t, r0));
-            return Ok((r0, r1));
+            if let (Some(t), Some(x)) = (ty, r.first_mut()) {
+                *x = self.make.of_type(&mut Rng(0), t, *x);
+            }
+            return Ok(r);
         }
         if let Some(g) = i.gave.get(n).filter(|g| g.to == to) {
             for &(a, v) in &g.puts {
                 mem.put(a, v);
             }
-            let r = (g.r0, g.r1);
             t.gave.push(g.clone());
-            return Ok(r);
+            return Ok(g.gives.clone());
         }
-        let (r0, r1) = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, args)?;
+        let gives = self.make_up(mem, i, i.seed ^ (n as u64) << 32 ^ to as u64, to, args)?;
         let puts: BTreeSet<u32> = mem.undo[t.from..].iter().map(|u| u.0).collect();
         let puts = puts.into_iter().map(|a| (a, mem.get(a))).collect();
-        t.gave.push(Gave { to, r0, r1, puts });
-        Ok((r0, r1))
+        let had = gives.clone();
+        t.gave.push(Gave { to, gives, puts });
+        Ok(had)
+    }
+
+    /// Where the function at `to` finds and leaves things: through a pointer
+    /// one result is what the levels take.
+    pub fn handed(&self, to: u32) -> Handed {
+        match self.callee(to) {
+            Some(c) => c.to.clone(),
+            None => Handed {
+                takes: vec![],
+                gives: vec![At::Reg(self.w.result(to) as u8)],
+            },
+        }
     }
 
     /// What the call gives, and does to memory.
@@ -697,12 +739,12 @@ impl<'a> Checker<'a> {
         seed: u64,
         to: u32,
         args: &[u32],
-    ) -> Result<(u32, u32), Bad> {
+    ) -> Result<Vec<u32>, Bad> {
         let mut r = Rng(seed);
         // What happens while it waits may change what the function reads.
         if to >> 24 == BIOS >> 24 && !matches!(to as u8, 2..=5) {
             let known = bios(mem, to as u8, args)?;
-            return Ok(known.unwrap_or_else(|| (r.word(), r.word())));
+            return Ok(vec![known.unwrap_or_else(|| r.word())]);
         }
         self.fill(mem, seed, to, args);
         // It may change what the function reads again: one call in three
@@ -741,8 +783,17 @@ impl<'a> Checker<'a> {
         {
             v = self.make.play(&mut r, role, v);
         }
-        v &= self.callee(to).map_or(!0, |c| c.gives);
-        Ok((v, r.word()))
+        v &= self.callee(to).map_or(!0, |c| c.first);
+        let gives = self.handed(to).gives;
+        let mut all: Vec<u32> = gives.iter().map(|_| r.word()).collect();
+        match all.first_mut() {
+            Some(x) => *x = v,
+            None => all.push(v),
+        }
+        for (x, at) in all.iter_mut().zip(gives) {
+            *x &= at.mask();
+        }
+        Ok(all)
     }
 
     /// What callee `to` writes through the pointers it is given.
@@ -796,10 +847,10 @@ impl<'a> Checker<'a> {
 
 /// The BIOS calls that compute or copy; the rest (`None`) give something
 /// made up.
-pub fn bios(mem: &mut Mem, n: u8, a: &[u32]) -> Result<Option<(u32, u32)>, Bad> {
+pub fn bios(mem: &mut Mem, n: u8, a: &[u32]) -> Result<Option<u32>, Bad> {
     let a = &[a, &[0; 4]].concat();
     match n {
-        8 => Ok(Some(((a[0] as f64).sqrt() as u32, 0))),
+        8 => Ok(Some((a[0] as f64).sqrt() as u32)),
         0x0b | 0x0c => {
             let (mut s, mut d, c) = (a[0], a[1], a[2]);
             let word = n == 0x0c || c >> 26 & 1 != 0;
@@ -820,7 +871,7 @@ pub fn bios(mem: &mut Mem, n: u8, a: &[u32]) -> Result<Option<(u32, u32)>, Bad> 
                     s = s.wrapping_add(w.bytes());
                 }
             }
-            Ok(Some((0, 0)))
+            Ok(Some(0))
         }
         _ => Ok(None),
     }
@@ -914,7 +965,7 @@ impl Values<'_> {
                 armv4t::sem::prim::add_with_carry(g(*a)?, g(*b)?, g(*c)? != 0).2 as u32
             }
             Op::Entry(_) | Op::ShCarry { .. } => return Err(Bad::Other("not a value")),
-            Op::Load(..) | Op::Store(..) | Op::Call(..) | Op::Phi(_) | Op::Hi(_) => {
+            Op::Load(..) | Op::Store(..) | Op::Call(..) | Op::Phi(_) | Op::Nth(..) => {
                 return Err(Bad::Other("read before it is made"));
             }
         };
@@ -969,11 +1020,11 @@ impl Values<'_> {
                             To::Swi(n) => BIOS | *n as u32,
                             To::Wait(w, at) => w.id(*at),
                         };
-                        let (x, y) = self.c.answer(t, mem, self.i, to, args)?;
-                        if let Some(&h) = self.c.seconds.get(&e) {
-                            self.env.stays(h, y);
+                        let all = self.c.answer(t, mem, self.i, to, args)?;
+                        for &(n, v) in self.c.parts.get(&e).into_iter().flatten() {
+                            self.env.stays(v, all.get(n).copied().unwrap_or(JUNK));
                         }
-                        x
+                        all.first().copied().unwrap_or(JUNK)
                     }
                     _ => continue,
                 };
@@ -1087,7 +1138,7 @@ impl Checker<'_> {
         all.iter()
             .any(|x| used(x) || out(&x.arm.junk_mem) || regs(&x.regs))
             || out(&r.0.loose.mem)
-            || r.0.loose.ret && self.f.sig.ret > 0
+            || r.0.loose.ret && !self.f.sig.gives.is_empty()
             || r.1.as_ref().is_some_and(|e| regs(&e.regs))
     }
 
@@ -1189,7 +1240,7 @@ impl Checker<'_> {
             return None;
         }
         let k = self.f.key;
-        if !again && self.ret > 0 && ours.ret.is_empty() {
+        if !again && !self.gives.is_empty() && ours.ret.is_empty() {
             return Some(format!("returns nothing, not {:x?}", end.ret));
         }
         let mut bits = !0;
