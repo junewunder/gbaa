@@ -395,7 +395,6 @@ static NO_CODE: runtime::dispatch::Code<crate::gba::Pad> = runtime::dispatch::Co
     ram_extents: &[],
     inner: &[],
     inner_extents: &[],
-    modded: &[],
     folded: &[],
     rom_hash: 0,
     fns: &[],

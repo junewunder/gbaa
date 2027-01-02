@@ -107,9 +107,10 @@ nothing that touches the world rewinds for free. No middle ground for now:
 d/may-mod-view-deleted-happens).** The native lift is what the mod view
 (a readable form per function
 beside the play build, and mod copies cut from it) was meant to be, so
-modding a game means editing its lift. The mod view's code goes; Kirby's
-half-speed mod is ported to a lift cut, and Emerald's text-speed and
-main-menu mods are dropped, to be redone on the lift. Source maps and names
+modding a game means editing its lift. The mod view's modes are gone
+from `gbaa-recompile` (#50), and its mods with them: Kirby's half-speed
+port was dropped (june, 2026-12-31), as were Emerald's text-speed and
+main-menu mods, to be redone on the lift. Source maps and names
 carry over: the lift takes its names from them. The owner agreed to leave
 seven of the mod view's features out of the lift (2026-11-19,
 d/may-these-mod-view-features):

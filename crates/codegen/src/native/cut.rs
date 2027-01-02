@@ -1,5 +1,5 @@
-//! A lift's mod copy (unit `native/lift-mod-cut`; the mod view's,
-//! [`crate::modcopy`], for the lift): `gbaa-lift ROM OUT --cut DIR KEY...`
+//! A lift's mod copy (unit `native/lift-mod-cut`):
+//! `gbaa-lift ROM OUT --cut DIR KEY...`
 //! writes the chosen functions' printed text, names and all, to DIR as
 //! ordinary Rust an editor edits, with a replace file that
 //! `gbaa-lift --replace DIR/replace.toml` builds with.
@@ -388,7 +388,7 @@ pub fn cut(
         if edited {
             let new = dir.join(format!(".new-{file}"));
             std::fs::write(&new, &text).map_err(|e| io(&new, e))?;
-            let c = crate::modcopy::merge_file(&s, &o, &new);
+            let c = merge_file(&s, &o, &new);
             let _ = std::fs::remove_file(&new);
             out.merged.push((name.clone(), c?));
         } else {
@@ -402,6 +402,20 @@ pub fn cut(
     let p = dir.join("replace.toml");
     std::fs::write(&p, m.text()).map_err(|e| io(&p, e))?;
     Ok(out)
+}
+
+/// `git merge-file src orig new`: the change from `orig` to `new` merged
+/// into `src` in place. The conflicts it left.
+fn merge_file(src: &Path, orig: &Path, new: &Path) -> Result<usize, String> {
+    let st = std::process::Command::new("git")
+        .args(["merge-file", "-L", "src", "-L", "orig", "-L", "new"])
+        .args([src, orig, new])
+        .status()
+        .map_err(|e| format!("git merge-file: {e}"))?;
+    match st.code() {
+        Some(c) if c >= 0 => Ok(c as usize),
+        _ => Err(format!("git merge-file {}: {st}", src.display())),
+    }
 }
 
 /// The cuts' `orig/` copies by key: what [`stale`] compares.
