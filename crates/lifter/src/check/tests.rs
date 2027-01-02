@@ -4138,3 +4138,28 @@ fn what_a_call_left_may_be_a_pointer_calls() {
     let says = format!("call.0x{at:08x} passes no more than 0");
     assert!(l.contains(&says), "{l}\n{}", printed(&g, k[1]));
 }
+
+/// A loop without end that goes more rounds in the tree does no more in them
+/// with devices than the code's.
+#[test]
+fn a_late_use_of_a_device_in_an_endless_loop_is_caught() {
+    let reg = |at: u32, put: Option<u32>| Reg {
+        touch: crate::mem::Touch {
+            at,
+            w: W::H,
+            put,
+            undo: 0,
+        },
+        mem: BTreeMap::new(),
+        junk: false,
+        junk_mem: BTreeSet::new(),
+    };
+    let looks = || reg(0x0400_0006, None);
+    let code = [looks(), looks()];
+    let more = [looks(), looks(), looks(), looks()];
+    assert_eq!(touched(&code, &more, false), None);
+    let late = [looks(), looks(), looks(), reg(0x0400_0004, Some(8))];
+    let d = touched(&code, &late, false).expect("it stores");
+    assert!(d.contains("a store of 0x8"), "{d}");
+    assert!(touched(&code, &more, true).is_some());
+}

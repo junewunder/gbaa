@@ -1474,8 +1474,8 @@ impl Verdict {
 }
 
 /// How `ours` did something else with devices than the code. `all`: neither
-/// was stopped on the way; else ours went on for longer, and did at least
-/// as much.
+/// was stopped on the way; else both stay in a loop that does nothing more, of
+/// which ours went more rounds.
 fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
     let say = |r: Option<&Reg>| match r.map(|r| &r.touch) {
         None => "none".to_string(),
@@ -1484,19 +1484,22 @@ fn touched(code: &[Reg], ours: &[Reg], all: bool) -> Option<String> {
             None => format!("a load ({:?}) from {:#x}", t.w, t.at),
         },
     };
+    let same = |x: &Reg, y: &Reg| {
+        let (a, b) = (&x.touch, &y.touch);
+        (a.at, a.w) == (b.at, b.w) && (a.put == b.put || x.junk && b.put.is_some())
+    };
     for n in 0..code.len().max(ours.len()) {
         let (x, y) = (code.get(n), ours.get(n));
         if let (Some(x), Some(y)) = (x, y) {
-            let (a, b) = (&x.touch, &y.touch);
-            let same = a.put == b.put || x.junk && b.put.is_some();
-            if (a.at, a.w) == (b.at, b.w) && same {
+            if same(x, y) {
                 if let Some(d) = memdiff(&x.mem, &y.mem, &x.junk_mem) {
                     return Some(format!("memory at {}: {d}", say(Some(x))));
                 }
                 continue;
             }
-        } else if !all && x.is_none() {
-            return None;
+        } else if !all && y.is_some_and(|y| code.iter().any(|x| same(x, y))) {
+            // Another round of what the code does in its last loop.
+            continue;
         }
         return Some(format!(
             "access {n} to a device is {}, not {}",
