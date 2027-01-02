@@ -183,6 +183,12 @@ pub struct Holes {
     /// must print as `/` or `%` ([`FnPrinter::division`]),
     /// gives its value plus one; the native check must catch it.
     pub plant_div: Option<u32>,
+    /// The play layout's planted control (`gbaa-lift
+    /// --plant-layout=AT`): at [`globals::Layout::Packed`], the global at
+    /// this guest address is placed a word past its field, so what reaches
+    /// it by address, the record among them, misses what names it;
+    /// `route-check --planted-packed` must catch it.
+    pub plant_layout: Option<u32>,
     /// The caller-alignment check's planted control (`gbaa-lift
     /// --plant-aligned=KEY`, `native/lift-aligned-params`): the function
     /// at KEY is taken to be passed r0-r3 word-aligned whatever its

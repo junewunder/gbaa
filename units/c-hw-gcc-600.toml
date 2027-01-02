@@ -1,0 +1,67 @@
+# c/hw built by gcc, along presses that walk the sprite into the world's
+# edges and step its palette (c/hw/SCENE.md). Built by `just c-tests`.
+rom = "$GBAA_DATA/c/c-hw-gcc.gba"
+
+[[press]]
+button = "right"
+at = 5
+hold = 100
+
+[[press]]
+button = "b"
+at = 60
+hold = 40
+
+[[press]]
+button = "down"
+at = 110
+hold = 90
+
+[[press]]
+button = "a"
+at = 130
+
+[[press]]
+button = "a"
+at = 200
+
+[[press]]
+button = "left"
+at = 210
+hold = 200
+
+[[press]]
+button = "b"
+at = 250
+hold = 100
+
+[[press]]
+button = "a"
+at = 330
+
+[[press]]
+button = "up"
+at = 420
+hold = 120
+
+[[press]]
+button = "b"
+at = 440
+hold = 60
+
+[[press]]
+button = "right"
+at = 540
+hold = 60
+
+[[press]]
+button = "down"
+at = 540
+hold = 60
+
+[[checkpoint]]
+name = "c-hw-gcc-600"
+frame = 600
+hash = "798ddc908b4c363d"
+# Verified: mGBA 0.10.5 (`mgba-dump --hash`) draws the same at frame 600, with
+# these presses (2027-01-02).

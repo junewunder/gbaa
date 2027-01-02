@@ -1301,7 +1301,7 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
     }
     main.push_str(&pre);
     main.push('\n');
-    let ram_struct = globals.ram_struct(holes.layout);
+    let ram_struct = globals.ram_struct(holes.layout, holes.plant_layout);
     main.push_str(&ram_struct);
     for &t in &soft.ref_tys {
         main.push_str(&heap.types[t].decl());
@@ -1990,6 +1990,18 @@ pub fn lift(rom: &[u8], name: &str, holes: &Holes) -> Lifted {
             at: k,
             kind: HoleKind::HolesFile,
             what: "--plant-aligned: no lifted function has that key".into(),
+        };
+        writeln!(report, "  {h}").unwrap();
+        hard.push(h);
+    }
+    if let Some(at) = holes.plant_layout
+        && !(holes.layout == globals::Layout::Packed && globals.starts_at(at))
+    {
+        let h = Hole {
+            func: at,
+            at,
+            kind: HoleKind::HolesFile,
+            what: "--plant-layout: not --layout packed, or no global starts there".into(),
         };
         writeln!(report, "  {h}").unwrap();
         hard.push(h);

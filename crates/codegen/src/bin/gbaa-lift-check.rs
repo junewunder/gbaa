@@ -17,7 +17,9 @@
 //!    (`--planted`). Each is lifted once more at the play layout
 //!    (`--layout packed`, unit `native/lift-packed-layout`), which must
 //!    draw the same frames and record the same RAM as the guest layout
-//!    (`--packed`); and once with dense function IDs (`--fn-ids dense`,
+//!    (`--packed`), and again with `planted_layout`'s global placed wrong,
+//!    which that comparison must catch (`--planted-packed`); and once with
+//!    dense function IDs (`--fn-ids dense`,
 //!    unit `native/fnref-dense`), which must draw the same frames and
 //!    record the same but RAM (`--dense`).
 //! 3. **The planted hard hole.** A program with `planted_hole` is lifted
@@ -349,6 +351,26 @@ impl Run {
         route
             .arg("--packed")
             .arg(format!("target/recompiled/release/gbaa-native-{n}-packed"));
+        if let Some(at) = p.planted_layout {
+            let out = format!("out/lift-{n}-planted-packed");
+            let mut c = lift(&rom, n, &out);
+            c.args(["--name", &format!("{n}-planted-packed")])
+                .args(["--layout", "packed", &format!("--plant-layout={at:#010x}")])
+                .args(&p.lift_flags);
+            must(
+                &mut c,
+                &log(&format!("lift-{n}-planted-packed.txt")),
+                "the planted layout's lift",
+            )?;
+            must(
+                &mut just(&["build-recompiled", &out, "guest-pc"]),
+                &log(&format!("lift-{n}-planted-packed.build.txt")),
+                "the planted layout's build",
+            )?;
+            route.arg("--planted-packed").arg(format!(
+                "target/recompiled/release/gbaa-native-{n}-planted-packed"
+            ));
+        }
         // Dense function IDs (native/fnref-dense): the same program with
         // the function addresses the flow proved as IDs from 1 must draw
         // the ROM keys' frames.

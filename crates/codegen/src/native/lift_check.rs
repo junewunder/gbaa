@@ -24,6 +24,9 @@ pub struct Program {
     /// The planted wrong store (`gbaa-lift --plant AT`) the native check
     /// must catch (`route-check --planted`).
     pub planted_store: Option<u32>,
+    /// The planted layout fault (`gbaa-lift --plant-layout=AT`) the play
+    /// layout's comparison must catch (`route-check --planted-packed`).
+    pub planted_layout: Option<u32>,
     /// The planted hard hole: the stand-in dropped (`gbaa-lift
     /// --drop-standin KEY`), and the error its crate's build must fail with.
     pub planted_hole: Option<(u32, String)>,
@@ -72,6 +75,7 @@ pub fn programs(text: &str) -> Result<Vec<Program>, String> {
                 "lift_flags",
                 "route_flags",
                 "planted_store",
+                "planted_layout",
                 "planted_hole",
                 "planted_flags",
                 "bars",
@@ -119,6 +123,10 @@ pub fn programs(text: &str) -> Result<Vec<Program>, String> {
                 .get("planted_store")
                 .map(|v| addr(v, "planted_store"))
                 .transpose()?,
+            planted_layout: p
+                .get("planted_layout")
+                .map(|v| addr(v, "planted_layout"))
+                .transpose()?,
             planted_hole,
             planted_flags: list("planted_flags")?,
         });
@@ -154,6 +162,7 @@ mod tests {
             assert!(super::super::metrics::bars(&text, &p.name).is_ok());
         }
         assert!(ps.iter().any(|p| p.planted_store.is_some()));
+        assert!(ps.iter().any(|p| p.planted_layout.is_some()));
         assert!(ps.iter().any(|p| p.planted_hole.is_some()));
         // native/lift-fallthrough's control.
         assert!(

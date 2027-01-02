@@ -685,11 +685,17 @@ pub mod ram_t {
             })
     }
 
-    /// The `Ram` struct at `layout`.
-    pub fn ram_struct(&self, layout: Layout) -> String {
+    /// Whether a global starts at guest address `at`.
+    pub fn starts_at(&self, at: u32) -> bool {
+        ram_at(at).is_some_and(|lo| self.0.contains_key(&lo))
+    }
+
+    /// The `Ram` struct at `layout`; `plant` is
+    /// [`Holes::plant_layout`](super::Holes::plant_layout)'s.
+    pub fn ram_struct(&self, layout: Layout, plant: Option<u32>) -> String {
         let s = match layout {
             Layout::Guest => self.ram_guest(),
-            Layout::Packed => self.ram_packed(),
+            Layout::Packed => self.ram_packed(plant),
         };
         s + &self.structs()
     }
@@ -722,7 +728,8 @@ pub mod ram_t {
     /// the highest guest address down: globals the guest has side by side
     /// aren't, so an access that strays from its field into the next one
     /// reads other bytes here than in the guest layout.
-    fn ram_packed(&self) -> String {
+    /// The global at guest address `plant` is placed a word past its field.
+    fn ram_packed(&self, plant: Option<u32>) -> String {
         let mut gs: Vec<&Global> = self.0.values().collect();
         gs.sort_by_key(|g| (std::cmp::Reverse(g.elem), std::cmp::Reverse(g.lo)));
         let mut s = String::new();
@@ -742,9 +749,13 @@ pub mod ram_t {
         )
         .unwrap();
         for g in self.0.values() {
+            let slip = match plant == Some(guest(g.lo)) {
+                true => " + 4",
+                false => "",
+            };
             writeln!(
                 s,
-                "    ({:#x}, {}, std::mem::offset_of!(Ram, {})),",
+                "    ({:#x}, {}, std::mem::offset_of!(Ram, {}){slip}),",
                 g.lo, g.len, g.name
             )
             .unwrap();
@@ -1052,10 +1063,10 @@ mod tests {
     #[test]
     fn the_struct_is_the_whole_ram() {
         let g = Globals::carve(&[(0x8, 4), (SIZE - 4, 4)], &[], &BTreeMap::new());
-        let s = g.ram_struct(Layout::Guest);
+        let s = g.ram_struct(Layout::Guest, None);
         assert!(s.contains("    _p00000: [u8; 0x8],\n    pub d_02000008: u32,\n"));
         assert!(s.contains("    _p0000c: [u8; 0x47ff0],\n    pub d_03007ffc: u32,\n}"));
-        let s = Globals::default().ram_struct(Layout::Guest);
+        let s = Globals::default().ram_struct(Layout::Guest, None);
         assert!(s.contains("    _p00000: [u8; 0x48000],\n}"));
     }
 
@@ -1066,15 +1077,26 @@ mod tests {
             &[],
             &BTreeMap::new(),
         );
-        let s = g.ram_struct(Layout::Packed);
+        let s = g.ram_struct(Layout::Packed, None);
         // Widest first, then from the highest address down; then bytes.
         assert!(s.contains(
             "    pub d_0200000c: u32,\n    pub d_02000008: u32,\n    pub d_02000020: u16,\n    pub d_02000024: u8,\n    bytes: [u8; 0x48000],\n}"
         ));
         // The table by RAM offset.
         assert!(s.contains("[(usize, usize, usize); 4] = [\n    (0x8, 4, std::mem::offset_of!(Ram, d_02000008)),\n    (0xc, 4,"));
-        let s = Globals::default().ram_struct(Layout::Packed);
+        let s = Globals::default().ram_struct(Layout::Packed, None);
         assert!(s.contains("[(usize, usize, usize); 0] = [\n];"));
+        // A planted layout fault moves the one global, in the table alone.
+        let planted = g.ram_struct(Layout::Packed, Some(0x0200_000c));
+        assert!(
+            planted.contains(
+                "d_02000008)),\n    (0xc, 4, std::mem::offset_of!(Ram, d_0200000c) + 4),\n"
+            )
+        );
+        assert_eq!(
+            planted.replace(") + 4)", "))"),
+            g.ram_struct(Layout::Packed, None)
+        );
     }
     fn pen_types() -> Arc<Types> {
         let sha = "0000000000000000000000000000000000000000";
@@ -1213,7 +1235,7 @@ names = [
             s.contains("    pub struct Vec {\n        pub x: u16,\n        pub y: u16,\n    }\n")
         );
         assert!(
-            g.ram_struct(Layout::Guest)
+            g.ram_struct(Layout::Guest, None)
                 .contains("    pub gPen: ram_t::Pen,\n")
         );
         // An access the struct's fields can't hold keeps the old type.
