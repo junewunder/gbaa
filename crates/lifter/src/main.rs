@@ -625,6 +625,7 @@ fn make(what: &str, g: &mut Game, ks: &[u32], a: &Args) -> Result<Output, String
         "crate" => {
             let c = lifter::whole::whole(g, ks, &guest())?;
             missing(g, &c, ks.len(), to);
+            hands(g, to);
             endless(g, &c, to);
             files = lifter::program::program(g, c, &root().join("crates"), &a.name).files;
         }
@@ -655,6 +656,15 @@ fn missing(g: &Game, c: &Crate, of: usize, to: &mut String) {
         c.calls.len(),
         c.missing.len()
     );
+}
+
+/// What each function written by hand has to take and give: one that gives less
+/// than its callers read ends the program there.
+fn hands(g: &Game, to: &mut String) {
+    for (&k, s) in g.sigs.iter().filter(|s| g.is_by_hand(*s.0)) {
+        let at = lifter::odd::places(s);
+        let _ = writeln!(to, "{}: written by hand; {at}", name(g, k));
+    }
 }
 
 /// The loops in it that hang the program: nothing in them ends them, and no

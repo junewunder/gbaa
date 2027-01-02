@@ -423,6 +423,7 @@ impl Checker<'_> {
     /// otherwise. From where they part `a` is cut off.
     pub fn nothings(&self, a: &mut Ran, b: &Ran, real: bool) -> Result<(), Bad> {
         let (n, m) = (a.0.events.len(), b.0.events.len());
+        a.0.left = a.0.left.filter(|x| b.0.left == Some(*x));
         for (k, (x, y)) in a.0.events.iter_mut().zip(&b.0.events).enumerate() {
             let args = x.args.iter().zip(&y.args).enumerate();
             let args = args.filter(|(_, (p, q))| p != q).map(|a| a.0);
@@ -431,6 +432,7 @@ impl Checker<'_> {
             if x.to != y.to || !unset(&mut x.regs, &y.regs) {
                 a.0.events.truncate(k);
                 a.1 = None;
+                a.0.parted = true;
                 return Ok(());
             }
             let used = |k: &usize| {
@@ -444,11 +446,13 @@ impl Checker<'_> {
         if n != m {
             a.0.events.truncate(n.min(m));
             a.1 = None;
+            a.0.parted = true;
         }
         if let (Some(x), Some(y)) = (&mut a.1, &b.1)
             && !unset(&mut x.regs, &y.regs)
         {
             a.1 = None;
+            a.0.parted = true;
         }
         if let (Some(x), Some(y)) = (&a.1, &b.1) {
             let other = x.ret.iter().zip(&y.ret).enumerate();
@@ -522,7 +526,9 @@ impl Checker<'_> {
         // Arguments we don't know of are no junk: whether the code looks at
         // one is asked apart.
         let mut others = Rng(i.seed ^ i.unsaid);
-        for r in (0..4).filter(|&r| !takes.contains(&At::Reg(r))) {
+        // But those that our values have as they came, and say so, are.
+        let known = |r: &u8| takes.contains(&At::Reg(*r)) || self.v.came.contains(r);
+        for r in (0..4).filter(|r| !known(r)) {
             cpu.r[r as usize] = others.word();
         }
         let saved = cpu.r;
@@ -710,12 +716,13 @@ impl Checker<'_> {
             t.at = at;
             let gave = self.answer(t, mem, i, to, a);
             mem.shut.clear();
-            let gave = gave?;
-            // What is made up of a callee may be written anywhere.
-            mem.over = false;
+            // One that the run ends in is a call like any other.
             if let Some(e) = t.events.get_mut(n) {
                 e.arm = call.arm;
             }
+            let gave = gave?;
+            // What is made up of a callee may be written anywhere.
+            mem.over = false;
             let kept = match self.f.by_hand {
                 true => self.w.kept(to),
                 false => &[],
@@ -821,7 +828,7 @@ impl Checker<'_> {
         cpu: &Cpu,
         saved: &[u32; 15],
         mem: &mut Mem,
-        t: &crate::check::Trace,
+        t: &mut crate::check::Trace,
     ) -> Result<End, Bad> {
         let changed = |&r: &usize| cpu.r[r] != saved[r] && !self.gives.contains(&At::Reg(r as u8));
         if (4..12).any(|r| changed(&r)) {
@@ -835,6 +842,12 @@ impl Checker<'_> {
             return Err(Bad::Other("the code moves sp"));
         }
         let gives = self.gives.iter().map(|&at| get(cpu, mem, at)).collect();
+        // Where a call comes back to is right after it.
+        let back = |x: u32| {
+            let after = |e: &Event| (e.arm.at..=e.arm.at + 4).contains(&(x & !1));
+            x & !1 == SENTINEL || t.events.iter().any(after)
+        };
+        t.left = Some(cpu.r[0]).filter(|&x| !back(x));
         Ok(self.end(mem, t, true, gives))
     }
 }

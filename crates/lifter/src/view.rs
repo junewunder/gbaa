@@ -203,9 +203,19 @@ pub struct View {
     /// What it does with what nothing set, and whether that is what a function
     /// it calls by name gives.
     pub junk: Vec<(bool, String)>,
+    /// The registers of r0-r3 that come to such a place as they came.
+    pub came: BTreeSet<u8>,
+    /// The arguments that nothing set, by the call and their number, of which
+    /// the callee makes nothing with what else it is given.
+    pub idle: BTreeSet<(u32, usize)>,
+    /// Whether it may be called through a pointer.
+    pub held: bool,
     /// How many arguments its calls through a pointer pass, where there may be
     /// more; each with whether the decompilation or a person says so.
     pub cut: Vec<(bool, String)>,
+    /// Of its calls through a pointer that is loaded from a table in the
+    /// cartridge, whom that has.
+    pub tables: BTreeMap<u32, BTreeSet<u32>>,
     /// How many of its calls go through a pointer to where nobody knows.
     pub blind: usize,
     /// The stretches of its frame its callees can get at, if all are known.

@@ -4,7 +4,7 @@
 
 use crate::game::Game;
 use crate::mem::Quick;
-use crate::value::{At, Bin, Cpu, Fun, Obj, Op, Rel, Term, To, V, W};
+use crate::value::{Bin, Cpu, Fun, Obj, Op, Rel, Term, To, V, W};
 pub use crate::word::{eval_bin, eval_rel, mask};
 use std::collections::{BTreeSet, HashMap};
 
@@ -580,22 +580,6 @@ impl Rules<'_> {
                     && let Some(x) = self.w.word(c)
                 {
                     return Some(("literal pool", Op::Const(x)));
-                }
-            }
-            Op::Call(To::Ptr(p), ref args) => {
-                // One that isn't called as C calls is when it is built again
-                // ([`crate::value::Seen`]).
-                if let Some(k) = f.konst(p)
-                    && let Some(s) = self.w.sigs.get(&k)
-                    && crate::odd::plain(s)
-                    && s.gives == [At::Reg(0)]
-                    && s.params.len() <= args.len()
-                {
-                    let n = s.params.len();
-                    return Some((
-                        "call of a known function",
-                        Op::Call(To::Fn(k), args[..n].to_vec()),
-                    ));
                 }
             }
             Op::Bin(o, a, b) => return self.bin(f, m, o, a, b),

@@ -164,6 +164,25 @@ impl Game {
         }
     }
 
+    /// The functions that come out otherwise now: whether an argument is passed
+    /// that nothing here set goes by what the callee does with it
+    /// ([`crate::unset::uses`]), and that may have been built at the same time.
+    fn late(&self) -> Vec<u32> {
+        let unsure = |f: &Fun| {
+            f.ops.iter().any(|o| {
+                let Op::Call(To::Fn(k), args) = o else {
+                    return false;
+                };
+                let unset = |&a: &usize| matches!(f.ops[a], Op::Undef(_));
+                args.len() < self.sigs[k].params.len() || args.iter().any(unset)
+            })
+        };
+        let all = self.values.par_iter();
+        let all = all.filter_map(|(&k, f)| Some((k, f.as_ref().ok().filter(|f| unsure(f))?)));
+        let other = all.filter(|(k, f)| safely(|| settled(self, *k)).as_ref() != Ok(*f));
+        other.map(|(k, _)| k).collect()
+    }
+
     /// Runs the rules that carry what one function shows to the others,
     /// until nothing is new. Gives the rounds it took.
     pub fn settle(&mut self) -> usize {
@@ -266,12 +285,13 @@ impl Game {
             }
             if new == 0 && redo.is_empty() {
                 let all = self.values.par_iter().filter_map(|v| v.1.as_ref().ok());
-                let all: BTreeSet<(u32, At)> = all.flat_map_iter(|f| odd::left(self, f)).collect();
-                let new: BTreeSet<(u32, At)> = (all.into_iter())
-                    .filter(|(k, at)| !self.sigs[k].gives.contains(at))
-                    .collect();
-                odd::give(self, &new, &mut first);
-                redo = again(self, &new.iter().map(|x| x.0).collect());
+                let all = all.map(|f| odd::left(self, f));
+                let all = all.reduce(odd::Asked::default, odd::Asked::or);
+                let new = odd::give(self, &all, &mut first);
+                redo = again(self, &new);
+            }
+            if new == 0 && redo.is_empty() {
+                redo = self.late();
             }
             if new == 0 && redo.is_empty() {
                 let gone = odd::unpassed(self, &mut first);

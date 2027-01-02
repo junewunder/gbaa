@@ -186,8 +186,9 @@ fn read(s: &Summary) -> bool {
 }
 
 /// How many words a function can give back, by its code: those it leaves in
-/// r0 and, if somebody reads it, r1.
-fn leaves(s: &Summary, out: Out) -> u8 {
+/// r0 and, if somebody reads it, r1. `held`: who calls it through a pointer
+/// may read whatever is in r0, its own argument too.
+fn leaves(s: &Summary, out: Out, held: bool) -> u8 {
     let read = s.results as u8 & 1;
     if result(s) > 0 {
         return 1;
@@ -203,7 +204,8 @@ fn leaves(s: &Summary, out: Out) -> u8 {
         // where some way out leaves it as it came.
         2
     } else {
-        read | s.exit[0].def as u8
+        let e = s.exit[0];
+        read | (e.def || held && s.returns && (e.entry || e.clob)) as u8
     }
 }
 
@@ -675,7 +677,7 @@ impl Game {
         // That nobody reads a result says nothing against one; that its code
         // leaves none does, and so does who reads one of nothing.
         let s = self.sums.get(k)?;
-        let has = leaves(s, Out::of(&self.blocks[&k]));
+        let has = leaves(s, Out::of(&self.blocks[&k]), self.by_pointer(k));
         let fits = if n == 0 { s.results & 1 == 0 } else { has > 0 };
         fits.then_some(n)
     }
@@ -740,14 +742,15 @@ impl Game {
     /// register where a path left it alone gives back its argument.
     fn reads(&self, k: u32, s: &Summary) -> u8 {
         let r = result(s);
-        let as_it_came = s.exit[r].entry && s.exit[r].def && self.gives(k, s) > 0;
+        let e = s.exit[r];
+        let as_it_came = e.entry && (e.def || self.by_pointer(k)) && self.gives(k, s) > 0;
         s.params & 15 | (as_it_came as u8) << r
     }
 
     /// How many words `k` gives back, where nobody says.
     fn gives(&self, k: u32, s: &Summary) -> u8 {
         let out = Out::of(&self.blocks[&k]);
-        let n = leaves(s, out);
+        let n = leaves(s, out, self.by_pointer(k));
         if n == 1 && out != Out::PastR0 && self.unread(k) {
             return 0;
         }
@@ -778,6 +781,26 @@ impl Game {
         start || !read && self.called.contains(&k) && !self.held.contains(&k)
     }
 
+    /// Whether `k` may be called through a pointer, and not only by the machine.
+    fn by_pointer(&self, k: u32) -> bool {
+        self.held.contains(&k) && matches!(crate::mode::of(self, k), Ok(None))
+    }
+
+    /// Whether `f` comes back in a way that its summary doesn't know, such as by
+    /// r12, and so isn't known to leave anything for who calls it through a
+    /// pointer.
+    pub fn silent(&self, f: &Fun) -> bool {
+        let k = f.key;
+        let back = |b: usize| matches!(f.blocks[b].term, Term::Ret(_));
+        f.sig.gives.is_empty()
+            && !f.sig.given
+            && !self.facts.settled(&Spot::Returns(k & !1))
+            && self.sums.get(k).is_none_or(|s| !s.returns)
+            && self.by_pointer(k)
+            && Out::of(&self.blocks[&k]) != Out::OverR0
+            && f.live_blocks().any(back)
+    }
+
     /// Of the functions that may be called through a pointer, the first that
     /// leaves something in r0 and is said to give nothing, and how many do.
     pub fn mute(&self) -> Option<(u32, usize)> {
@@ -796,9 +819,7 @@ impl Game {
     fn no_scratch(&mut self) {
         let shown = |k: u32| {
             let read = self.sums.get(k).is_none_or(read);
-            // Who calls it through a pointer may read it.
-            let held = self.held.contains(&k) && matches!(crate::mode::of(self, k), Ok(None));
-            read || held || Out::of(&self.blocks[&k]) == Out::PastR0
+            read || self.by_pointer(k) || Out::of(&self.blocks[&k]) == Out::PastR0
         };
         let none: Vec<u32> = (self.sigs.par_iter())
             .filter(|(k, s)| s.gives.len() == 1 && !s.given && !shown(**k))
@@ -825,7 +846,12 @@ impl Game {
         Sig {
             name: format!("f_{:08x}", k & !1),
             params: (0..8 - params.leading_zeros()).map(par).collect(),
-            gives: self.places(k, sum.map_or(0, |s| leaves(s, Out::of(&self.blocks[&k])))),
+            gives: self.places(
+                k,
+                sum.map_or(0, |s| {
+                    leaves(s, Out::of(&self.blocks[&k]), self.by_pointer(k))
+                }),
+            ),
             given: false,
         }
     }

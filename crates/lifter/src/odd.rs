@@ -15,14 +15,14 @@
 use crate::facts::Spot;
 use crate::frame::lacks;
 use crate::game::Game;
-use crate::unset::Use;
+use crate::unset::{How, Use};
 use crate::value::{At, Fun, Op, Par, Sig, To, V, Why};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Who has to take what, and who to give what.
 #[derive(Default)]
-struct Asked {
+pub struct Asked {
     takes: BTreeSet<(u32, At)>,
     gives: BTreeSet<(u32, At)>,
 }
@@ -45,7 +45,7 @@ impl Asked {
         }
         a
     }
-    fn or(mut self, other: Asked) -> Asked {
+    pub fn or(mut self, other: Asked) -> Asked {
         self.takes.extend(other.takes);
         self.gives.extend(other.gives);
         self
@@ -57,14 +57,29 @@ impl Asked {
 /// there that not every way sets, and the machine reads what was left either
 /// way. To ask only once every rule is through: until then a function may look
 /// as if it read what it doesn't ([`Game::settle`]).
-pub fn left(g: &Game, f: &Fun) -> BTreeSet<(u32, At)> {
+pub fn left(g: &Game, f: &Fun) -> Asked {
     let all = crate::unset::junk(g, f);
+    // Where a way leaves such a result as it came, what came is what it gives.
+    let as_it_came = |u: &Use| match (u.how, u.why) {
+        (How::Back(n), Why::Came(at)) => {
+            let known = at == At::Reg(0) && f.sig.given;
+            (!known && f.sig.gives.get(n) == Some(&at)).then_some((f.key, at))
+        }
+        _ => None,
+    };
     // Who says for sure that it gives none is told ([`crate::astray`]).
     let guess = |u: &&Use| match u.why {
         Why::Mute(k) => !g.facts.settled(&Spot::Returns(k & !1)),
         _ => true,
     };
-    all.iter().filter(guess).filter_map(Use::of).collect()
+    let mut gives: BTreeSet<(u32, At)> = all.iter().filter(guess).filter_map(Use::of).collect();
+    if g.silent(f) {
+        gives.insert((f.key, At::Reg(0)));
+    }
+    Asked {
+        takes: all.iter().filter_map(as_it_came).collect(),
+        gives,
+    }
 }
 
 /// Has each function of `fs` get what it needs, and give what it changes, by
@@ -72,7 +87,14 @@ pub fn left(g: &Game, f: &Fun) -> BTreeSet<(u32, At)> {
 /// rule.
 pub fn grant(g: &mut Game, fs: &[&Fun], first: &mut BTreeMap<u32, Sig>) {
     let all = (fs.par_iter().map(|f| Asked::of(g, f))).reduce(Asked::default, Asked::or);
-    for (k, at) in all.takes {
+    give(g, &all, first);
+}
+
+/// Has each of these functions take and give what is asked. Gives those that
+/// didn't.
+pub fn give(g: &mut Game, all: &Asked, first: &mut BTreeMap<u32, Sig>) -> BTreeSet<u32> {
+    let mut new = BTreeSet::new();
+    for &(k, at) in &all.takes {
         for s in [first.get_mut(&k), g.sigs.get_mut(&k)] {
             let Some(s) = s.filter(|s| s.takes(at).is_none()) else {
                 continue;
@@ -82,21 +104,19 @@ pub fn grant(g: &mut Game, fs: &[&Fun], first: &mut BTreeMap<u32, Sig>) {
                 false => at.to_string(),
             };
             s.params.push(Par { name, at, bits: !0 });
+            new.insert(k);
         }
     }
-    give(g, &all.gives, first);
-}
-
-/// Has each of these functions give what it leaves there.
-pub fn give(g: &mut Game, all: &BTreeSet<(u32, At)>, first: &mut BTreeMap<u32, Sig>) {
-    for &(k, at) in all {
+    for &(k, at) in &all.gives {
         for s in [first.get_mut(&k), g.sigs.get_mut(&k)] {
             if let Some(s) = s.filter(|s| !s.gives.contains(&at)) {
                 s.gives.push(at);
                 s.gives.sort();
+                new.insert(k);
             }
         }
     }
+    new
 }
 
 /// The registers of r4-r11 that functions ask their callers for though nobody
@@ -197,10 +217,15 @@ pub fn plain(s: &Sig) -> bool {
 /// Where such a function finds what it takes and leaves what it gives, each
 /// in its turn, for over its print.
 pub fn line(s: &Sig) -> Option<String> {
+    (!plain(s)).then(|| format!("// {}", places(s)))
+}
+
+/// Where a function finds what it takes and leaves what it gives.
+pub fn places(s: &Sig) -> String {
     let all = |at: Vec<At>| match at.is_empty() {
         true => "nothing".to_string(),
         false => at.iter().map(At::to_string).collect::<Vec<_>>().join(", "),
     };
     let takes = all(s.params.iter().map(|p| p.at).collect());
-    (!plain(s)).then(|| format!("// in: {takes}; out: {}", all(s.gives.clone())))
+    format!("in: {takes}; out: {}", all(s.gives.clone()))
 }

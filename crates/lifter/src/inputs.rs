@@ -240,6 +240,8 @@ pub enum Junk {
     Zeros,
     /// Another.
     Other,
+    /// In a register every bit of that the other way, and on the stack that.
+    Registers,
     /// In a register, what a variable of ours has that nothing set.
     Ours,
 }
@@ -291,6 +293,7 @@ impl Input {
                 JUNK
             }
             Junk::Below | Junk::Zeros => r.word(),
+            Junk::Registers => !r.word(),
             _ => self.unset_stack(r),
         }
     }
@@ -302,7 +305,7 @@ impl Input {
             Junk::Turned | Junk::Below => !x,
             Junk::Zeros => 0,
             Junk::Other => Rng(x as u64 | 1 << 40).word(),
-            Junk::Drawn | Junk::Ours => x,
+            Junk::Drawn | Junk::Ours | Junk::Registers => x,
         }
     }
 }

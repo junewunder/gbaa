@@ -187,7 +187,7 @@ value.2.name = { is = "DYING", by = "agents", sure = 30, why = "x" }
         "f_080000d0: stop_dying?",
         "a0: whom?",
         ": Ptr<Actor>, g: &mut Game)",
-        "g[a0].state == 2 { // 2: DYING?\n",
+        "g[a0].state != 2 { // 2: DYING?\n",
         "g[a0].state = IDLE;\n",
         "g[a0.u16(8)]; // Actor.8: timer; Actor.fa: before?\n",
         "g[D_03000010] = 3; // D_03000010: lives?\n",
@@ -331,7 +331,7 @@ name = { is = "state", by = "person" }
 fn no_two_things_print_alike() {
     let got = read_all(NAMES, &[0x0300_0010], NAMES_FACTS);
     for word in [
-        "(state2: u32, x: u32, x2: u32, g: &mut Game) { // state2: state; x2: x\n",
+        "(state2: u32, x: u32, x2: u32, g: &mut Game) -> u32 { // state2: state; x2: x\n",
         "state2.u32(0).store(x, g);",
         "state2.u32(4).store(x2, g);",
         "g[state] = state2;",
@@ -1007,7 +1007,7 @@ const ASKS: &[u16] = &[
 #[test]
 fn a_loop_that_waits_lets_time_pass() {
     let t = read(LOOKS, &[], "");
-    let want = "while a0.u32(0).load(g) == 0 {\n        g.idle()?;\n    }\n    g.waited()?;\n    Ok(())\n}";
+    let want = "while a0.u32(0).load(g) == 0 {\n        g.idle()?;\n    }\n    g.waited()?;\n    Ok(a0)\n}";
     assert!(t.contains(want), "{t}");
     let t = read(ASKS, &[0x0300_0010], "");
     assert!(t.contains("g.spin(0x80000d8)?;"), "{t}");
@@ -1414,6 +1414,13 @@ fn a_guess_is_not_sure() {
         |by: &str| format!("[function.0x080000d0]\nreturns = {{ is = \"void\", by = \"{by}\" }}\n");
     assert!(sure(&void("person")));
     assert!(!sure(&void("agents\", sure = 90, why = \"x")));
+    // Where nobody says so and it may be called through a pointer, it isn't
+    // guessed: what is left in r0 is given.
+    let g = game(&clears, &[0x0300_0010], "");
+    assert!(g.held.contains(&(AT | 1)));
+    assert_eq!(g.sigs[&(AT | 1)].gives, [crate::value::At::Reg(0)]);
+    let said = &all(&g, &[AT | 1], Level::Tree, 40)[0].1;
+    assert!(matches!(said, Said::Agrees(_)), "{said:?}");
 }
 
 /// A word at every second byte is the CPU's to load: off a multiple of 4 it

@@ -15,7 +15,7 @@ use crate::prog::{K, S, Step, X};
 use crate::reach::Way;
 use crate::shape::{change, each_mut};
 use crate::tree::{Place, Prog, Root, T};
-use crate::value::{Fun, Op, Sig, To, Wait};
+use crate::value::{At, Fun, Op, Sig, To, Wait, Why};
 use crate::view::{
     Any, Called, Face, Given, Moves, Placed, Told, Tree, Typed, View, Whole, Words, World,
 };
@@ -77,14 +77,23 @@ fn alone(g: &Game, f: &Fun) -> View {
         ours: by(t, g).of_ours(),
     };
     let of = named(f).chain([f.key]);
+    let junk = crate::unset::junk(g, f);
+    let came = |u: &crate::unset::Use| match u.why {
+        Why::Came(At::Reg(r @ 0..=3)) => Some(r),
+        _ => None,
+    };
     View {
         arm: code(g, f, &raw),
         unset: frame::unset(f),
         not_set: crate::unset::not_set(g, f),
-        junk: (crate::unset::junk(g, f).iter())
+        junk: (junk.iter())
             .map(|u| (u.of().is_some(), u.to_string()))
             .collect(),
+        came: junk.iter().filter_map(came).collect(),
+        idle: crate::unset::idle(g, f).into_keys().collect(),
+        held: g.held.contains(&f.key),
         cut: cut(g, f),
+        tables: tables(g, f),
         blind: blind(g, f),
         lent: frame::lent(g, f),
         faces: of.map(|k| (k, face(g, k, f.sig.params.len()))).collect(),
@@ -167,11 +176,40 @@ fn cut(g: &Game, f: &Fun) -> Vec<(bool, String)> {
         let what = "what it is given to put back in the CPU's status has the mode it is in";
         (false, what.to_string())
     });
+    // What a callee looks at and is said to pass on to nobody.
+    let told: BTreeSet<u32> = crate::unset::idle(g, f).into_values().flatten().collect();
+    let told = told.into_iter().map(|at| {
+        let t = Trust::Passes(at);
+        (by(t, g) >= By::Decompilation, say(t, g))
+    });
+    // Who calls it by name knows what it does to r4-r11.
+    let saved = f.sig.gives.iter().filter(|at| at.saved());
+    let saved: Vec<String> = saved.map(|at| at.to_string()).collect();
+    let spoils = (g.held.contains(&f.key) && !saved.is_empty()).then(|| {
+        let what = format!(
+            "nobody who calls it through a pointer keeps anything in {}",
+            saved.join(", ")
+        );
+        (false, what)
+    });
     let taken = [crate::tables::INDEX, frame::ROOM].into_iter();
     let taken = taken.filter(|what| f.assumed.contains(what));
     let taken = taken.map(|what| (false, what.to_string()));
     let all = some.map(one).chain(odd).chain(silent).chain(given);
-    all.chain(taken).collect()
+    all.chain(taken).chain(told).chain(spoils).collect()
+}
+
+/// Of each call by a table in the cartridge, whom that has.
+fn tables(g: &Game, f: &Fun) -> BTreeMap<u32, BTreeSet<u32>> {
+    let calls = f.live_blocks().flat_map(|b| &f.blocks[b].effs);
+    let calls = calls.filter_map(|e| {
+        let Op::Call(To::Ptr(p), _) = f.ops[*e] else {
+            return None;
+        };
+        let all = crate::callers::table(g, f, p)?.all;
+        Some((*f.at.get(e)?, all.into_iter().collect()))
+    });
+    calls.collect()
 }
 
 /// Whether `f` makes something of what the call `e` gives.
