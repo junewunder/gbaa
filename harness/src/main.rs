@@ -1089,7 +1089,7 @@ fn change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                             title: unit.title.clone(),
                             body: format!("Closes {}\n\n{report}{}", at.key(), judge.note()),
                             merges: Merges::Factory,
-                            method: MergeMethod::Rebase,
+                            method: MergeMethod::Squash,
                             fix: Ask {
                                 prompt: format!(
                                     "Work gbaa's unit \"{}\" again: its pull request needs a fix. unit.md says how a unit is worked and card.md what this one is.",

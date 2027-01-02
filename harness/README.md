@@ -122,7 +122,8 @@ the `gbaa/factory` commit status on that head and opens the pull request.
 The landing checks, `gbaa check`, `gbaa pret-gate` and `gbaa
 compare-lift`, run only on a repair pushed after the pull request has
 opened, never on its first head. A check every change must pass belongs
-in the gate too. The factory uses rebase to merge.
+in the gate too. The factory merges each pull request as one commit: a
+branch whose later commit mends a conflict can't be rebased by GitHub.
 Only trusted labels admit work. Issue text and comments are checked for
 push access, including the last editor. An untrusted body stops the attempt
 and untrusted comments are omitted.
