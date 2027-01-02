@@ -925,7 +925,7 @@ impl Walk<'_> {
                             To::Fn(k) => *k,
                             To::Ptr(p) => {
                                 let p = get(*p)?;
-                                self.p.nodes[p].val
+                                crate::value::pointed(self.p.nodes[p].val)
                             }
                             To::Swi(n) => BIOS | *n as u32,
                             To::Wait(w, at) => w.id(*at),
