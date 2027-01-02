@@ -5,7 +5,7 @@
 //! than a body (the two signatures; the C source lines the lift's line
 //! notes name), so [`crate::leftovers::score`] counts them.
 
-use crate::leftovers::{Tok, is_code_addr, is_ident, is_punct, is_reg_name, num_value};
+use crate::leftovers::{Tok, is_code_addr, is_ident, is_punct, num_value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A local's declaration: Rust's `let`, C's `T x = …;` or `T x;`.
@@ -391,22 +391,16 @@ pub fn reg_params(rust: &str, c: &str) -> u64 {
     let (Some(rp), Some(cp)) = (params(rust), params(c)) else {
         return 0;
     };
-    // The new lifter's have `g` last, and no stack word.
+    // The console comes last, where a function needs it.
     let rp: &[String] = match rp.as_slice() {
         [all @ .., g] if g == "g: &mut Game" => all,
-        [g, _, all @ ..] if g.starts_with("g:") => all,
-        [_, all @ ..] => all,
-        [] => &[],
+        all => all,
     };
     let named: Vec<bool> = cp.iter().map(|p| c_param_name(p).is_some()).collect();
     let mut n = 0;
     for (i, p) in rp.iter().enumerate() {
-        let (name, ty) = p.split_once(':').unwrap_or((p, ""));
+        let name = p.split_once(':').map_or(p.as_str(), |(name, _)| name);
         let name = name.trim().trim_start_matches("mut ").trim();
-        if name == "a" && ty.trim().starts_with('[') {
-            n += named.iter().filter(|&&x| x).count() as u64;
-            break;
-        }
         if named.get(i).copied().unwrap_or(false) && reg_like(name) {
             n += 1;
         }

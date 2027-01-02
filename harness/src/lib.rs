@@ -250,8 +250,8 @@ pub fn compare_lift_check() -> RunCheck {
     )
 }
 
-/// `gbaa replay`: the same cases on Emerald in the new lifter's form beside
-/// today's, all of RAM compared.
+/// `gbaa replay`: the same cases on Emerald's lift beside the old lifter's, all
+/// of RAM compared.
 pub fn replay_check() -> RunCheck {
     heavy(
         "replay",
@@ -263,7 +263,9 @@ pub fn replay_check() -> RunCheck {
 }
 
 /// The crates that decide what a lift does when it runs.
-const LIFTED_BY: [&str; 3] = ["analysis", "codegen", "runtime"];
+const LIFTED_BY: [&str; 6] = [
+    "analysis", "codegen", "console", "guest", "lifter", "runtime",
+];
 
 /// Whether, and how, a unit's gate and landing play the cases. A change to
 /// what makes the lift always does. A unit of `play` does if it changed a

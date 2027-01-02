@@ -9,7 +9,6 @@
 #   note    printed under the table
 #   rom     the ROM's file name in --roms DIR (default ~/ROMs/gba), for
 #           `--lift` (`just pret-score-ci`), which lifts each first
-#   holes   its stand-ins for `--lift`, as `just lift` finds them
 
 [[game]]
 name = "emerald"
@@ -17,7 +16,6 @@ lift = "out/lift-emerald"
 map = "names/pokeemerald.toml"
 decomp = "src/pokeemerald"
 rom = "Pokemon - Emerald Version.gba"
-holes = "mods/emerald/holes.toml"
 note = "the native route checks a new game through the truck (units/emerald-native.toml)"
 
 [[game]]
@@ -26,5 +24,4 @@ lift = "out/lift-metroid"
 map = "names/mzm.toml"
 decomp = "src/mzm"
 rom = "Metroid - Zero Mission (USA).gba"
-holes = "mods/metroid/holes.toml"
 note = "the native route checks a new game through the first room (units/metroid-native.toml)"

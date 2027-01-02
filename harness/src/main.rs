@@ -381,17 +381,9 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
             |_, hand| finish("check", commands::check(&repo(hand)?)),
         ),
         (
-            Cli::new("score-lift").about("Supply pret-score with a cached lift using the tools it built").hide(true).arg(passed_on("gbaa-lift arguments")),
-            |matches, hand| {
-                let mut repo = repo(hand)?;
-                repo.uncapped = true;
-                finish("score-lift", commands::score_lift(&repo, &os_args(matches)))
-            },
-        ),
-        (
             Cli::new("lift")
                 .about(
-                    "Lift ROM to OUT (default out/lift-<name>) with its holes, helpers, protos and bars files, build it (guest-pc) and record where it stops. FLAGS go to gbaa-lift (--name NAME names the lift). Heavy; GBAA_GEN_NEED_GB (default 4) is what its build needs free beyond 3 GB",
+                    "Print ROM as a program of its own in OUT (default out/lift-<name>), with what mods/<name> says of it (facts, hand.rs), build it and record where it stops. --name NAME names the game. Heavy; GBAA_GEN_NEED_GB (default 4) is what its build needs free beyond 3 GB",
                 )
                 .arg(Arg::new("rom").required(true).value_parser(wf::clap::value_parser!(PathBuf)))
                 .arg(
@@ -399,7 +391,7 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
                         .help("The lift's folder; default out/lift-<name>")
                         .value_parser(wf::clap::value_parser!(PathBuf)),
                 )
-                .arg(passed_on("FLAGS for gbaa-lift")),
+                .arg(passed_on("--name NAME")),
             |matches, hand| {
                 let repo = repo(hand)?;
                 let rom = from_here(matches.get_one::<PathBuf>("rom").expect("required"));
@@ -459,7 +451,7 @@ fn own_commands() -> Vec<(Cli, OwnRun)> {
         (
             Cli::new("replay")
                 .about(
-                    "Play every case on Emerald in the new lifter's form beside today's form and the ROM, and compare all of RAM (both lifts from the lift cache). Fails on a byte that differs from today's and isn't the ROM's, unless the ROM leaves it unset. Exit 75 for a missing ROM or save, or too little RAM.",
+                    "Play every case on Emerald's lift beside the old lifter's and the ROM, and compare all of RAM. Fails on a byte that differs from the old one's and isn't the ROM's, unless the ROM leaves it unset. Exit 75 for a missing ROM or save, or too little RAM.",
                 )
                 .arg(passed_on("gbaa-play compare-lift's arguments: --jobs N, CASE…")),
             |matches, hand| finish("replay", commands::replay(&repo(hand)?, &os_args(matches))),

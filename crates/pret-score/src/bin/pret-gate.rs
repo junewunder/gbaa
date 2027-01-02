@@ -538,10 +538,10 @@ mod tests {
         for unit in ["one", "two"] {
             let here = dir.join(unit);
             fs::create_dir_all(here.join("mods")).unwrap();
-            fs::write(here.join("mods/holes.toml"), unit).unwrap();
+            fs::write(here.join("mods/facts.toml"), unit).unwrap();
             link_mods(&here, &base).unwrap();
             assert_eq!(
-                fs::read_to_string(base.join("mods/holes.toml")).unwrap(),
+                fs::read_to_string(base.join("mods/facts.toml")).unwrap(),
                 unit
             );
             fs::remove_dir_all(here).unwrap();
@@ -550,65 +550,36 @@ mod tests {
     }
 
     #[test]
-    fn a_list_is_held_against_the_one_on_mods_main() {
-        let here = std::env::temp_dir().join(format!("pret-gate-list-{}", std::process::id()));
+    fn what_a_game_is_given_is_held_against_mods_main() {
+        let here = std::env::temp_dir().join(format!("pret-gate-given-{}", std::process::id()));
         let mods = here.join("mods");
-        fs::create_dir_all(mods.join("g")).unwrap();
-        assert!(list(&here, "g").is_empty());
-        let put = |text: &str| fs::write(mods.join("g/forms.txt"), text).unwrap();
-        put("0x08000000 A: new\n");
-        assert!(list(&here, "g")[0].contains("isn't known"));
-        for args in [
-            &["init", "-q"][..],
-            &["add", "."],
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "a",
-            ],
-            &["update-ref", "refs/remotes/origin/main", "HEAD"],
-        ] {
-            git(&mods, args).unwrap();
-        }
-        assert!(list(&here, "g").is_empty());
-        put("0x08000000 A: new\n0x08000010 B: new\n");
-        assert!(list(&here, "g")[0].contains("CHANGED (1 "));
-        // The facts beside it: one more, which git needn't know, another
-        // than on main, and one that is gone. No other file is one.
-        put("0x08000000 A: new\n");
         fs::create_dir_all(mods.join("g/facts")).unwrap();
-        let fact = |f: &str, text: &str| fs::write(mods.join("g/facts").join(f), text).unwrap();
-        fact("notes.md", "a");
-        assert!(list(&here, "g").is_empty());
-        fact("a.toml", "a");
-        fact("b.toml", "b");
-        let said = list(&here, "g");
-        assert!(said.len() == 1 && said[0].contains("2 files"), "{said:?}");
-        let commit = [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "b",
-        ];
-        for args in [
-            &["add", "."][..],
-            &commit,
-            &["update-ref", "refs/remotes/origin/main", "HEAD"],
-        ] {
-            git(&mods, args).unwrap();
-        }
-        assert!(list(&here, "g").is_empty());
-        fact("a.toml", "other");
-        assert!(list(&here, "g")[0].contains("1 file "));
+        let said = || given_changed(&here, "g");
+        let put = |file: &str, text: &str| fs::write(mods.join("g").join(file), text).unwrap();
+        put("hand.rs", "a");
+        assert!(said().unwrap().contains("isn't known"));
+        let land = || {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            git(&mods, &["add", "."]).unwrap();
+            git(&mods, &[&who[..], &["commit", "-qm", "a"]].concat()).unwrap();
+            git(&mods, &["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
+        };
+        git(&mods, &["init", "-q"]).unwrap();
+        land();
+        assert_eq!(said(), None);
+        put("hand.rs", "b");
+        assert!(said().unwrap().contains("CHANGED (1 file "));
+        // Two more, which git needn't know. No other file is one.
+        put("facts/notes.md", "a");
+        put("facts/a.toml", "a");
+        put("facts/b.toml", "b");
+        assert!(said().unwrap().contains("3 files"));
+        land();
+        assert_eq!(said(), None);
+        // Another than on main, and one that is gone.
+        put("facts/a.toml", "other");
         fs::remove_file(mods.join("g/facts/b.toml")).unwrap();
-        assert!(list(&here, "g")[0].contains("2 files"));
+        assert!(said().unwrap().contains("2 files"));
         fs::remove_dir_all(here).unwrap();
     }
 
@@ -629,14 +600,12 @@ mod tests {
 name = "test"
 rom = "test.gba"
 lift = "out/lift-test"
-holes = "mods/test/holes.toml"
 map = "names/test.toml"
 decomp = "test"
 "#;
         let inputs = [
             "roms/test.gba",
-            "mods/test/holes.toml",
-            "mods/test/forms.txt",
+            "mods/test/hand.rs",
             "mods/test/facts/a.toml",
             "data/names/test.toml",
             "data/names/extra.toml",

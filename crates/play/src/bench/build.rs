@@ -146,53 +146,84 @@ pub fn lift(game: &GameEntry, attempt: &Path) -> Result<PathBuf, Failed> {
         };
         edit("src/main.rs", &hosted)?;
         edit("Cargo.toml", &|src| Ok(profiled(src, "bench")))?;
-        put(&dir.join("src/bench_host.rs"), HOST.as_bytes())?;
+        put(&dir.join("src/bench_host.rs"), host(TODAYS).as_bytes())?;
     }
     compile(&dir, "bench", &[])
 }
 
-/// Use an existing stock guest-layout crate without modifying it. Each game
-/// has a copy and a program of its own.
+/// The lift at `base`, with the benchmark's host, in a copy of its own for
+/// each game.
 pub fn stock(base: &Path, game: &GameEntry) -> Result<PathBuf, Failed> {
-    if crate::book::read(&base.join("rom.gba"))? != crate::book::read(&game.rom())? {
-        return Err("stock lift and game ROM differ".into());
-    }
-    let kind = format!("compare-{}", game.name);
-    let dir = Path::new(OUT).join(&kind);
-    copy_crate(base, &dir, &kind, Vec::new())?;
-    compile(&dir, &kind, &[])
+    copied(base, "compare", game, &[])
 }
 
-/// A crate with the new lifter's functions (`scripts/lift`), and the same with junk in the
-/// locals of its functions.
+/// The same of the new lifter's beside it, and with junk in the locals of
+/// its functions.
 pub fn replay(new: &Path, game: &GameEntry) -> Result<Bins, Failed> {
-    if crate::book::read(&new.join("rom.gba"))? != crate::book::read(&game.rom())? {
-        return Err("new lift and game ROM differ".into());
-    }
-    let one = |kind: &str, features: &[&str]| {
-        let kind = format!("{kind}-{}", game.name);
-        let dir = Path::new(OUT).join(&kind);
-        copy_crate(new, &dir, &kind, Vec::new())?;
-        compile(&dir, &kind, features)
-    };
     Ok(Bins {
-        new: one("new", &[])?,
-        filled: one("filled", &["--features", "fill"])?,
+        new: copied(new, "new", game, &[])?,
+        filled: copied(new, "filled", game, &["--features", "fill"])?,
     })
 }
 
-const HOST: &str = include_str!("host.rs");
-
-/// The lift's main.rs with the benchmark host in place of its own.
-fn hosted(main: &str) -> Result<String, String> {
-    let entry = "native_host::main(NAME, true, Game::new,";
-    if !main.contains(entry) {
-        return Err("missing guest-layout native entry".into());
+fn copied(base: &Path, kind: &str, game: &GameEntry, features: &[&str]) -> Result<PathBuf, Failed> {
+    if crate::book::read(&base.join("rom.gba"))? != crate::book::read(&game.rom())? {
+        return Err("the lift and the game's ROM differ".into());
     }
-    Ok(
-        main.replacen(entry, "native_host::main(NAME, true, bench_host::make,", 1)
-            + "\nmod bench_host;\n",
+    let kind = format!("{kind}-{}", game.name);
+    let dir = Path::new(OUT).join(&kind);
+    // The new lifter's (`gbaa-read crate`) has its functions in a crate.
+    if base.join("game").is_dir() {
+        copy_program(base, &dir, &kind)?;
+    } else {
+        copy_crate(base, &dir, &kind, Vec::new())?;
+    }
+    compile(&dir, &kind, features)
+}
+
+/// What [`host`] calls a game and its work RAM, in today's lift and in the
+/// new lifter's.
+const TODAYS: &str = "
+use crate::Game;
+
+pub fn make(host: native_host::AnyHost) -> Box<Game> {
+    let mut g = Game::new(host);
+    set(&mut g);
+    g
+}
+
+fn ram(g: &mut Game) -> &mut [u8] {
+    &mut g.ram[..]
+}
+";
+const NEW: &str = "
+use console::Machine as Game;
+
+fn ram(g: &mut Game) -> &mut [u8] {
+    g.ram()
+}
+";
+
+/// The benchmark's host, for a lift with these.
+fn host(has: &str) -> String {
+    [include_str!("host.rs"), has].concat()
+}
+
+/// Today's lift's main.rs with the benchmark host in place of its own.
+fn hosted(main: &str) -> Result<String, String> {
+    with_host(
+        main,
+        "native_host::main(NAME, true, Game::new,",
+        "native_host::main(NAME, true, bench_host::make,",
     )
+}
+
+/// A main.rs with `old`, where it starts the game, as `new`.
+fn with_host(main: &str, old: &str, new: &str) -> Result<String, String> {
+    if !main.contains(old) {
+        return Err(format!("no `{old}` in the lift's main.rs"));
+    }
+    Ok(main.replacen(old, new, 1) + "\nmod bench_host;\n")
 }
 
 /// The lift's Cargo.toml with a profile that builds the crate quickly.
@@ -223,13 +254,65 @@ fn from_stock(base: &Path, dir: &Path, attempt: &Path) -> Result<(), String> {
 
 fn copy_crate(base: &Path, dir: &Path, kind: &str, edits: cuts::Edits) -> Result<(), String> {
     cuts::copy(base, dir, edits, &hosted)?;
-    put(&dir.join("src/bench_host.rs"), HOST.as_bytes())?;
+    put(&dir.join("src/bench_host.rs"), host(TODAYS).as_bytes())?;
     let src = fs::read_to_string(base.join("Cargo.toml")).map_err(|e| e.to_string())?;
     let cargo = src.replace(crate_name(&src)?, &format!("gbaa-native-{kind}"));
-    // The new lifter's functions, which stay where they are.
-    let game = std::path::absolute(base.join("game")).map_err(|e| e.to_string())?;
-    let cargo = cargo.replace("path = \"game\"", &format!("path = \"{}\"", game.display()));
     put(&dir.join("Cargo.toml"), profiled(&cargo, kind).as_bytes())
+}
+
+/// The program at `base` in `dir`, with the benchmark's host. Its functions
+/// stay where they are, so they are compiled once for all of them.
+fn copy_program(base: &Path, dir: &Path, kind: &str) -> Result<(), String> {
+    let read = |file: &str| {
+        let at = base.join(file);
+        fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))
+    };
+    let text = |file: &str| {
+        String::from_utf8(read(file)?).map_err(|e| format!("{}: {e}", base.join(file).display()))
+    };
+    fs::create_dir_all(dir.join("src")).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for file in ["rom.gba", "src/hand.rs"] {
+        put(&dir.join(file), &read(file)?)?;
+    }
+    let main = with_host(
+        &text("src/main.rs")?,
+        "console::main(env!(\"CARGO_PKG_NAME\"), &all, game::entries::MISSING)",
+        "console::main_with(env!(\"CARGO_PKG_NAME\"), &all, game::entries::MISSING, bench_host::set)",
+    )?;
+    put(&dir.join("src/main.rs"), main.as_bytes())?;
+    put(&dir.join("src/bench_host.rs"), host(NEW).as_bytes())?;
+    let mut cargo: toml::Table = text("Cargo.toml")?
+        .parse()
+        .map_err(|e| format!("{}: {e}", base.join("Cargo.toml").display()))?;
+    let odd = || {
+        format!(
+            "{}: not a printed game's",
+            base.join("Cargo.toml").display()
+        )
+    };
+    let package = cargo.get_mut("package").and_then(toml::Value::as_table_mut);
+    package
+        .ok_or_else(odd)?
+        .insert("name".into(), format!("gbaa-native-{kind}").into());
+    let on = (cargo.get_mut("dependencies"))
+        .and_then(toml::Value::as_table_mut)
+        .ok_or_else(odd)?;
+    let console = on.get("console").and_then(|c| c.get("path"));
+    let crates = (console.and_then(toml::Value::as_str))
+        .and_then(|at| Path::new(at).parent())
+        .ok_or_else(odd)?
+        .to_path_buf();
+    let game = std::path::absolute(base.join("game")).map_err(|e| e.to_string())?;
+    // What the host names, as the console has them.
+    for (name, at) in [
+        ("game", game),
+        ("native-host", crates.join("native-host")),
+        ("runtime", crates.join("runtime")),
+    ] {
+        let at = at.to_str().ok_or_else(odd)?;
+        on.insert(name.into(), toml::toml! { path = at }.into());
+    }
+    put(&dir.join("Cargo.toml"), cargo.to_string().as_bytes())
 }
 
 /// The package a lift's Cargo.toml names.
@@ -251,10 +334,7 @@ mod tests {
             ("rom.gba", "rom"),
             ("build.rs", "fn main() {}"),
             ("pcs.txt", ""),
-            (
-                "Cargo.toml",
-                "name = \"gbaa-native-emerald\"\ngame = { path = \"game\" }\n",
-            ),
+            ("Cargo.toml", "name = \"gbaa-native-emerald\"\n"),
             (
                 "src/main.rs",
                 "fn main() { native_host::main(NAME, true, Game::new, 0) }",
@@ -296,8 +376,42 @@ mod tests {
         assert_eq!(read("src/a.rs"), "two");
         assert!(read("src/main.rs").contains("bench_host::make"));
         assert!(read("Cargo.toml").contains("release.package.gbaa-native-compare]"));
-        let game = format!("path = \"{}\"", base.join("game").display());
-        assert!(read("Cargo.toml").contains(&game));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_printed_game_gets_the_host_and_keeps_its_functions_where_they_are() {
+        let root = std::env::temp_dir().join(format!("gbaa-copy-program-{}", std::process::id()));
+        let (base, dir) = (root.join("lift"), root.join("compare"));
+        fs::create_dir_all(base.join("src")).unwrap();
+        for (file, text) in [
+            ("rom.gba", "rom"),
+            ("src/hand.rs", "hand"),
+            (
+                "src/main.rs",
+                "console::main(env!(\"CARGO_PKG_NAME\"), &all, game::entries::MISSING)",
+            ),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"gbaa-native-emerald\"\n[features]\nfill = [\"game/fill\"]\n\
+                 [dependencies]\ngame = { path = \"game\" }\n\
+                 console = { path = \"/r/crates/console\" }\n",
+            ),
+        ] {
+            fs::write(base.join(file), text).unwrap();
+        }
+        copy_program(&base, &dir, "compare-x").unwrap();
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+        assert!(read("src/main.rs").contains("MISSING, bench_host::set)\nmod bench_host;"));
+        assert!(read("src/bench_host.rs").contains("g.ram()"));
+        let cargo: toml::Table = read("Cargo.toml").parse().unwrap();
+        assert_eq!(
+            cargo["package"]["name"].as_str(),
+            Some("gbaa-native-compare-x")
+        );
+        let path = |name: &str| cargo["dependencies"][name]["path"].as_str().unwrap();
+        assert_eq!(Path::new(path("game")), base.join("game"));
+        assert_eq!(path("runtime"), "/r/crates/runtime");
         fs::remove_dir_all(root).unwrap();
     }
 }

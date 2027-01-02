@@ -1,82 +1,5 @@
 use super::*;
 
-const LIFT: &str = "\
-use crate::*;
-
-/// Reads {r0}; returns {}.
-pub fn UpdateTrack(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> { x_08001851(g, Regs::call(sp, a)) }
-pub fn x_08001851(g: &mut Game, s: Regs) -> Result<[u32; 4], Exit> {
-    let mut r0 = s.r[0];
-    // dwarf r0: var_1
-                // src/audio.c:661
-                let v2: u32 = r13;
-
-                let v4: u32 = v2;
-                // src/audio.c:668
-                if v4 == 0 {
-                // src/audio.c:661
-                r0 = 1;
-                }
-    Ok([r0, 0, 0, 0])
-}
-pub fn x_08001bf1(g: &mut Game, s: Regs) -> (u32, u32) { unk_1bf0(g, s.r[13], s.r[0]) }
-pub fn unk_1bf0(g: &mut Game, mut r13: u32, p: u32) -> (u32, u32) {
-                // src/audio.c:700
-    (p, r13)
-}
-fn helper() -> u32 {
-    3
-}
-";
-
-#[test]
-fn a_line_note_is_one_word_that_ends_in_a_line() {
-    assert!(is_line_note("    // c/switch/main.c:42"));
-    for not in [
-        "// sp+8: x",
-        "// r4: keyInput",
-        "// c/main.c:",
-        "c/main.c:42",
-    ] {
-        assert!(!is_line_note(not), "{not}");
-    }
-}
-
-#[test]
-fn functions_are_named_and_their_lines_counted() {
-    let f = fn_lines([LIFT]);
-    assert_eq!(
-        f,
-        vec![
-            FnLines {
-                name: "UpdateTrack".into(),
-                lines: 7,
-                source_lines: 2
-            },
-            FnLines {
-                name: "unk_1bf0".into(),
-                lines: 1,
-                source_lines: 1
-            },
-        ]
-    );
-}
-
-#[test]
-fn the_median_and_the_worst() {
-    let f = |n: &str, l, s| FnLines {
-        name: n.into(),
-        lines: l,
-        source_lines: s,
-    };
-    let (m, w) = worst(vec![f("a", 4, 1), f("b", 2, 1), f("c", 9, 3), f("d", 1, 1)]);
-    assert_eq!(m, 2.5);
-    assert_eq!(w[0].name, "a");
-    assert_eq!(w[1].name, "c");
-    let (m, _) = worst(vec![f("a", 4, 1), f("b", 2, 1), f("c", 9, 3)]);
-    assert_eq!(m, 3.0);
-}
-
 #[test]
 fn the_map_offers() {
     let map = r#"
@@ -85,125 +8,45 @@ rom_sha1 = "x"
 [functions]
 0x080003a5 = { name = "AgbMain", size = 288 }
 0x080004c5 = { name = "Other", size = 20 }
-[locals]
-0x08000541 = [
-  { name = "callback", reg = 0 },
-]
-0x08000685 = [
-  { name = "i", reg = 1 },
-  { name = "dmaRegs", reg = 0 },
-]
-[lines]
-0x080003a4 = 90
-0x080003aa = 94
-[values."ABILITY"]
-file = "a.h"
-names = [
-  { name = "ABILITY_NONE", value = 0 },
-  { name = "ABILITY_STENCH", value = 1 },
-]
-[values."B"]
-names = [{ name = "B_X", value = 0 }]
 "#;
     assert_eq!(
         offer(map, 7).unwrap(),
         Offer {
             functions: 2,
-            lines: 2,
-            locals: 3,
-            values: 3,
             c_lines: 7
         }
     );
 }
 
 #[test]
-fn the_report_names_its_functions() {
-    let r = "x\nnames (gbaa-lift --names): 2612 of 2624 functions named; 1934 data named\n";
-    assert_eq!(functions_named(r), Some((2612, 2624)));
-    assert_eq!(functions_named("nothing"), None);
+fn the_functions_named_are_those_of_the_map_printed_under_their_names() {
+    let map = "[functions]\n1 = { name = \"A\" }\n2 = { name = \"B\" }\n3 = { size = 4 }\n";
+    assert_eq!(functions_named(map, ["A", "sub_2", "A"]), Ok(1));
 }
 
-fn score(lines: u64, median: f64) -> Score {
+fn score(lines: u64) -> Score {
     Score {
         name: "g".into(),
         note: "a note".into(),
-        lift: [
-            ("lines".to_string(), lines),
-            ("line_notes".to_string(), 5),
-            ("proven_types_agree".to_string(), lines / 10),
-            ("proven_types_disagree".to_string(), 2),
-            ("proven_types_unproven".to_string(), 8),
-        ]
-        .into_iter()
-        .collect(),
+        lift: [("functions", 4), ("written", lines / 50), ("missing", 1)]
+            .map(|(k, n)| (k.to_string(), n))
+            .into(),
+        lines,
         functions_named: 3,
-        functions: 4,
         offer: Offer {
             functions: 4,
-            lines: 10,
-            locals: 0,
-            values: 0,
             c_lines: 50,
         },
         run: String::new(),
-        fns_noted: 2,
-        median,
-        worst: vec![FnLines {
-            name: "Worst".into(),
-            lines: 9,
-            source_lines: 1,
-        }],
         results: Results {
             found: 3,
             void: 2,
             void_agree: 1,
             one: 1,
             one_agree: 1,
-            several: 1,
-            four: 0,
         },
         leftovers: Default::default(),
-        new_form: false,
     }
-}
-
-/// What no note or count is there for is no number, and no change.
-#[test]
-fn what_the_new_form_has_none_for_is_not_counted() {
-    let kinds = ["casts", "names_off_line"].map(|k| (k.to_string(), Default::default()));
-    let mut old = score(100, 2.0);
-    old.leftovers.kinds = kinds.into();
-    let mut new = old.clone();
-    new.new_form = true;
-    new.leftovers.kinds.remove("names_off_line");
-    let of = |g: &Score| Summary {
-        commit: "c".into(),
-        game: vec![g.clone()],
-    };
-    let t = table(&of(&new), Some(&of(&old)));
-    let row = |has: &str| t.lines().find(|l| l.contains(has)).unwrap();
-    for none in NOT_IN_NEW {
-        assert!(row(none).ends_with(NOT_COUNTED), "{t}");
-    }
-    for counted in ["functions named /", "lines / decomp's C lines"] {
-        assert!(!row(counted).contains(NOT_COUNTED), "{t}");
-    }
-    assert!(row("proven ptr types").ends_with(NOT_COUNTED), "{t}");
-    let t = leftover_table(&of(&new), Some(&of(&old)));
-    let row = |has: &str| t.lines().find(|l| l.starts_with(has)).unwrap();
-    assert!(row("C names held off").ends_with(NOT_COUNTED), "{t}");
-    assert!(!row("casts").contains(NOT_COUNTED), "{t}");
-    assert!(!leftover_line(&of(&new)).contains("names_off_line"));
-    let counts = |g: &Score| {
-        let text = toml::to_string(&of(g)).unwrap();
-        gate::kind_totals(&text).unwrap().remove("g").unwrap()
-    };
-    let said = gate::changes("g", &counts(&old), &counts(&new));
-    assert!(
-        said.ends_with(", names_off_line not counted any more"),
-        "{said}"
-    );
 }
 
 #[test]
@@ -218,18 +61,18 @@ fn results_are_scored_against_the_prototypes() {
 0x08000601 = { name = "Four", proto = "s32 Four(void)" }
 "#;
     let lift = "\
-pub fn Draw(g: &mut Game, sp: u32, a0: u32) -> Result<(), Exit> { x_08000101(g, Regs::call(sp, [a0, 0, 0, 0])) }
-pub fn x_08000101(g: &mut Game, s: Regs) -> Result<(), Exit> {
+pub fn Draw(x: u8, g: &mut Game) -> Result<(), Exit> {
 }
-pub fn Get(g: &mut Game, r13: u32) -> u32 {
+pub fn Get() -> Ptr<u16> {
 }
-pub fn Mix(g: &mut Game, r13: u32) -> (u32, u32) {
+pub fn Mix(g: &mut Game) -> u32 {
 }
-pub fn Big(g: &mut Game, r13: u32) -> (u32, u32) {
+pub fn Big(g: &mut Game) -> u64 {
 }
-pub fn Lone(g: &mut Game, r13: u32) -> u32 {
+pub fn Lone(g: &mut Game) -> u32 {
 }
-pub fn Four(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> { x_08000601(g, Regs::call(sp, a)) }
+pub fn Four(a: u32, g: &mut Game) { // a: size
+}
 ";
     let r = results(map, [lift]).unwrap();
     assert_eq!(
@@ -240,8 +83,6 @@ pub fn Four(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> { x_08
             void_agree: 1,
             one: 2,
             one_agree: 1,
-            several: 2,
-            four: 1,
         }
     );
 }
@@ -250,22 +91,21 @@ pub fn Four(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> { x_08
 fn the_table_against_another_run() {
     let now = Summary {
         commit: "b".into(),
-        game: vec![score(100, 2.0)],
+        game: vec![score(100)],
     };
     let was = Summary {
         commit: "a".into(),
-        game: vec![score(120, 2.5)],
+        game: vec![score(150)],
     };
     let t = table(&now, Some(&was));
     assert!(
-        t.contains("lines / decomp's C lines           100 (-20) / 50 (2.00x)"),
+        t.contains("lines / decomp's C lines           100 (-50) / 50 (2.00x)"),
         "{t}"
     );
     assert!(
-        t.contains("line notes / [lines]               5 (0) / 10 (50.0%)"),
+        t.contains("functions written / the game's     2 (-1) / 4 (50.0%)"),
         "{t}"
     );
-    assert!(t.contains("2.00 of 2 fns (-0.50)"), "{t}");
     assert!(
         t.contains("built and run                      not run"),
         "{t}"
@@ -274,19 +114,14 @@ fn the_table_against_another_run() {
         t.contains("results void, one / prototypes     1 (0) of 2, 1 (0) of 1 / 3 (66.7%)"),
         "{t}"
     );
-    assert!(
-        t.contains("proven ptr types: agree/not/none   10 (-2), 2 (0), 8 (0) (50.0%)"),
-        "{t}"
-    );
     assert!(t.contains("g: a note"), "{t}");
-    assert!(t.contains("9.0  Worst (9 lines, 1 source lines)"), "{t}");
 }
 
 #[test]
 fn the_summary_reads_back() {
     let s = Summary {
         commit: "a".into(),
-        game: vec![score(1, 1.5)],
+        game: vec![score(1)],
     };
     let t = toml::to_string(&s).unwrap();
     assert_eq!(toml::from_str::<Summary>(&t).unwrap(), s);
@@ -321,7 +156,7 @@ fn leftovers_count_in_the_lift() {
     // copies of a local set once: p, q; the number: the arm's 3.
     assert_eq!(
         count(LEFT_RUST, true),
-        [2, 3, 2, 3, 2, 3, 2, 0, 0, 2, 0, 1, 0, 1, 0, 0, 3]
+        [2, 3, 2, 3, 2, 3, 2, 0, 0, 2, 0, 1, 1, 0, 0, 3]
     );
 }
 
@@ -357,7 +192,7 @@ fn leftovers_count_in_c() {
     // other copies sprite, set once.
     assert_eq!(
         count(LEFT_C, false),
-        [0, 0, 2, 2, 0, 1, 4, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2]
+        [0, 0, 2, 2, 0, 1, 4, 0, 0, 1, 0, 0, 0, 0, 0, 2]
     );
 }
 
@@ -437,7 +272,7 @@ fn leftovers_score_against_c() {
         l("Twice", "{ }"),
         l("Twice", "{ }"),
     ];
-    let s = leftovers::score(&lift, &c, &Default::default());
+    let s = leftovers::score(&lift, &c);
     assert_eq!(s.functions, 2);
     let r = &s.kinds["reg_locals"];
     assert_eq!((r.total, r.fns_with, r.median, r.p90), (3, 2, 1.5, 2.0));
@@ -451,12 +286,8 @@ fn leftovers_score_against_c() {
 #[test]
 fn leftovers_in_one_line() {
     let l = leftovers::Func::body;
-    let mut g = score(10, 1.0);
-    g.leftovers = leftovers::score(
-        &[l("A", "let r0 = 1; let r1 = 2;")],
-        &[l("A", "{ }")],
-        &Default::default(),
-    );
+    let mut g = score(10);
+    g.leftovers = leftovers::score(&[l("A", "let r0 = 1; let r1 = 2;")], &[l("A", "{ }")]);
     let s = Summary {
         commit: "abc".into(),
         game: vec![g],
@@ -469,7 +300,7 @@ fn leftovers_in_one_line() {
         "{line}"
     );
     assert!(
-        line.ends_with("untyped_ptrs 0/0 decl_then_assign 0/0 reg_params 0/0 stack_slots 0/0 names_off_line 0/0 unnamed_numbers 0/0 code_addr_values 0/0 compiler_shapes 0/0 extra_nesting 0/0\n"),
+        line.ends_with("untyped_ptrs 0/0 decl_then_assign 0/0 reg_params 0/0 stack_slots 0/0 unnamed_numbers 0/0 code_addr_values 0/0 compiler_shapes 0/0 extra_nesting 0/0\n"),
         "{line}"
     );
 }
@@ -559,29 +390,29 @@ fn reg_params_counts_register_names_and_extra_results() {
     let lift = [
         f(
             "A",
-            "pub fn A(g: &mut Game, mut r13: u32, mut r0: u32, _: u32, count: u32) -> (u32, u32) {",
+            "pub fn A(mut r0: u32, _: u32, count: u32, g: &mut Game) -> (u32, u32) {",
         ),
         f(
             "B",
-            "pub fn B(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> { x_08000101(g, Regs::call(sp, a)) }",
+            "pub fn B(r0: u32, a1: u32) -> Result<(u32, u32), Exit> {",
         ),
-        f("C", "pub fn C(g: &mut Game, _: u32, r0: u32) -> u32 {"),
+        f("C", "pub fn C(r0: u32, g: &mut Game) -> u32 {"),
     ];
     let c = [
         f("A", "static void A(struct Task *task, u8 id, u8 count)"),
         f("B", "u16 B(u8 windowId, void (*callback)(u8))"),
         f("C", "u32 C(u8)"),
     ];
-    let s = score(&lift, &c, &Default::default());
+    let s = score(&lift, &c);
     let got: Vec<(String, u64)> = s.kinds["reg_params"]
         .worst
         .iter()
         .map(|w| (w.name.clone(), w.left()))
         .collect();
     // A: r0 and _ where C names task and id, two results where C's is
-    // void; B: the array of four for C's two, four results for one; C:
-    // C's parameter has no name.
-    assert_eq!(got, [("B".to_string(), 5), ("A".to_string(), 4)]);
+    // void; B: r0 and a1, and two results for one; C: C's parameter has no
+    // name.
+    assert_eq!(got, [("A".to_string(), 4), ("B".to_string(), 3)]);
 }
 
 #[test]
@@ -597,47 +428,6 @@ let v11: u32 = ld8(g, v7);
     // Three at r13 + K (v7 its alias until set again); the last is raw.
     assert_eq!(left("stack_slots", rust, "{ }"), (3, 0));
     assert_eq!(left("raw_addr", rust, "{ }"), (1, 0));
-}
-
-#[test]
-fn names_off_line_counts_names_held_past_their_line() {
-    let src: leftovers::Func = leftovers::Func {
-        name: "F".into(),
-        head: "static bool8 F(struct Task *task)".into(),
-        body: "{\n    u32 cardTop, cardBottom;\n    s16 i;\n}".into(),
-        file: "src/card.c".into(),
-    };
-    let lines = "\
-    cardTop = task->tCardTop;
-    for (; i < (s16)cardBottom;
-         i++)
-    {
-";
-    let mut sources = kinds::Sources::new();
-    sources.insert(
-        "src/card.c".into(),
-        lines.lines().map(str::to_string).collect(),
-    );
-    let body = "\
-    task = r0;
-    // src/card.c:1
-    cardTop = v12;
-    // src/card.c:2
-    let card_bottom: u32 = r9;
-    i = 0;
-    cardTop = v23 >> 16;
-    r5 = 3;
-";
-    let lift = leftovers::Func {
-        name: "F".into(),
-        body: body.into(),
-        ..Default::default()
-    };
-    let s = leftovers::score(&[lift], &[src], &sources);
-    // Only cardTop under line 2 (whose statement runs on to line 3, so
-    // i and cardBottom are on it); task is moved in from r0, r5 a
-    // register.
-    assert_eq!(s.kinds["names_off_line"].total, 1);
 }
 
 #[test]
@@ -743,14 +533,13 @@ fn nesting_counts_control_flow_not_braces() {
 #[test]
 fn extra_nesting_clamps_each_function_before_summing() {
     let f = leftovers::Func::body;
-    let mut g = score(10, 1.0);
+    let mut g = score(10);
     g.leftovers = leftovers::score(
         &[f("Deep", "if a {} else { if b {} }"), f("Shallow", "f();")],
         &[
             f("Deep", "{ if (a) f(); else if (b) g(); }"),
             f("Shallow", "{ while (a) if (b) f(); }"),
         ],
-        &Default::default(),
     );
     let s = Summary {
         commit: "abc".into(),
@@ -837,10 +626,10 @@ fn nesting_after_statement_macros_without_semicolons() {
     assert_eq!(depth("else f(); int a[] = {1, 2}; if (c) g();"), 1);
 }
 
-/// What the new lifter prints counts as what today's does: an address with an
+/// What the print has: an address with an
 /// offset, a pointer's type, a register's name, its one result.
 #[test]
-fn the_new_form_counts_as_the_old() {
+fn the_print_counts() {
     use leftovers::{Func, score, wrong_types};
     let rust = "let mon: Ptr<t::Mon> = p.cast(); let v1: u32 = at(0x0e005555).u8(0).load(g);
         mon.u16(8).store(v1 as u16, g); g[gMain].state.store(shl(v1, 24), g); f(24);";
@@ -874,52 +663,9 @@ pub fn B(g: &mut Game) {
     };
     let lift = [of("A", &heads["A"]), of("B", &heads["B"])];
     let c = [of("A", "u8 A(u8 id, u8 *str)"), of("B", "void B(void)")];
-    let s = score(&lift, &c, &Default::default());
+    let s = score(&lift, &c);
     assert_eq!(s.kinds["reg_params"].total, 1);
     let map = "[functions]\n1 = { name = \"A\", proto = \"u8 A(u8)\" }\n2 = { name = \"B\", proto = \"void B(void)\" }\n";
     let r = crate::results(map, [text]).unwrap();
     assert_eq!((r.found, r.void_agree, r.one_agree), (2, 1, 1));
-}
-
-/// The lines are both forms', without the stand-ins; a head with no result
-/// gives none back, whatever it takes.
-#[test]
-fn the_new_forms_lines_are_counted() {
-    let dir = std::env::temp_dir().join(format!("pret-score-lines-{}", std::process::id()));
-    let put = |at: &str, text: &str| {
-        let at = dir.join(at);
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        std::fs::write(at, text).unwrap();
-    };
-    let standin = "pub fn A(g: &mut Game) {\n    crate::bridge::enter(g, 0)\n}\n";
-    put("src/fns.rs", &format!("{standin}pub fn B() {{\n}}\n"));
-    put(
-        "game/src/code/a.rs",
-        "pub fn A() {\n    b();\n    c();\n}\n",
-    );
-    assert_eq!(all_lines(&dir, 105).unwrap(), 105);
-    put("src/bridge.rs", "");
-    assert_eq!(all_lines(&dir, 105).unwrap(), 105 - 3 + 4);
-    std::fs::remove_dir_all(&dir).unwrap();
-
-    let map = "[functions]\n0x08000101 = { name = \"A\", proto = \"void A(void)\" }\n";
-    for head in ["pub fn A() {", "pub fn A(x: u32, g: &mut Game) {"] {
-        let r = results(map, [format!("{head}\n}}\n").as_str()]).unwrap();
-        assert_eq!((r.found, r.void_agree), (1, 1), "{head}");
-    }
-}
-
-#[test]
-fn a_stand_in_is_no_code() {
-    let text = "pub fn A(g: &mut Game, sp: u32, a: [u32; 4]) -> Result<[u32; 4], Exit> {
-    // Calls 0x08000201.
-    crate::bridge::enter(g, sp, a, game::entries::e_08000101)
-}
-
-pub fn B(g: &mut Game) {
-    g.x();
-}
-";
-    let own = crate::without_standins(text);
-    assert_eq!(own, "\npub fn B(g: &mut Game) {\n    g.x();\n}\n");
 }

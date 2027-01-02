@@ -432,7 +432,7 @@ pub fn needs_header(rows: &str) -> bool {
 }
 
 /// FNV-1a over `parts`, each with its length first: the fingerprint of
-/// what a measurement read outside the commit (the holes files in mods/,
+/// what a measurement read outside the commit (what mods/ gives a game,
 /// the names maps in $GBAA_DATA). A cached measurement with another
 /// fingerprint is measured again.
 pub fn fingerprint<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {

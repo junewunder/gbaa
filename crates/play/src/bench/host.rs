@@ -1,7 +1,6 @@
-//! Compiled into the generated guest-layout crate. The stock headless
-//! host has no cartridge save or way to change RAM between key presses.
-//! Use its normal entry point and timeout, with this pad in its place.
-use crate::Game;
+//! Compiled into a lift's program, in place of its own host: the stock
+//! headless one has no cartridge save or way to change RAM between key
+//! presses. `build.rs` adds what a `Game` is there and its `ram`.
 use runtime::hw::{Exit, Host};
 use runtime::platform::{AudioChunk, Frame};
 use std::io::{Read, Write};
@@ -34,17 +33,17 @@ impl Host for Pad {
     }
 }
 
-pub fn make(_: native_host::AnyHost) -> Box<Game> {
+/// Puts this host in the machine, before its start.
+pub fn set(g: &mut Game) {
     if std::env::var_os("GBAA_COMPARE").is_some() {
         SOUND.set(Some(Default::default()));
     }
-    let mut g = Game::new(native_host::AnyHost(Box::new(Pad)));
+    g.hw.host = native_host::AnyHost(Box::new(Pad));
     let size = g.hw.save.kind.file_size();
     std::io::stdin()
         .read_exact(&mut g.hw.save.data[..size])
         .unwrap();
     g.hw.on_frame_end(boundary);
-    g
 }
 
 // Frame 1 is the first keys latch. After each batch, send the RAM and
@@ -64,7 +63,7 @@ fn boundary(g: &mut Game) {
     }
     if frame > 1 || SOUND.with_borrow(|s| s.is_some()) {
         let mut out = std::io::BufWriter::with_capacity(80_000, std::io::stdout().lock());
-        out.write_all(&g.ram[..]).unwrap();
+        out.write_all(&ram(g)[..]).unwrap();
         for pixel in g.hw.frame() {
             out.write_all(&pixel.to_le_bytes()).unwrap();
         }
@@ -91,6 +90,6 @@ fn boundary(g: &mut Game) {
     NEXT.set(frame + count as u64);
     for _ in 0..word() {
         let offset = word() as usize;
-        g.ram[offset] = word() as u8;
+        ram(g)[offset] = word() as u8;
     }
 }

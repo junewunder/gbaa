@@ -46,8 +46,7 @@
 //!   most once (`mon_copy`, `v14 = v9`; `ptr_copies` counts these too).
 //!   C the same, `T x = 0;`.
 //! - `reg_params` (C 0): parameters named `r0`-`r3`, `a0`-`a3` or `_`
-//!   where C names one (a wrapper's `a: [u32; 4]`, each of C's), and
-//!   results beyond C's (`(u32, u32)` for `void`: two).
+//!   where C names one, and results beyond C's (`(u32, u32)` for `void`: two).
 //! - `stack_slots` (C 0): memory calls at `r13`/`sp` or a local holding
 //!   it plus a number, taken out of `raw_addr`.
 //! - `unnamed_numbers`: numbers but 0 and 1 (and code addresses) in
@@ -889,8 +888,7 @@ fn median(v: &[u64]) -> f64 {
 }
 
 /// The leftovers of the lift's functions against the decomp's (`c`, a
-/// name defined twice left out of both), with the C files' lines `src`
-/// for `names_off_line`.
+/// name defined twice left out of both).
 pub fn score(lift: &[Func], c: &[Func]) -> Leftovers {
     let mut cmap: BTreeMap<&str, Option<&Func>> = BTreeMap::new();
     for f in c {

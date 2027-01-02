@@ -80,7 +80,8 @@ pub struct Results {
 }
 
 /// How many of r0-r3 a printed signature's return type gives back: `()` or
-/// `!` none, `u32` one, `u64` two; a `Result`'s `Ok` type.
+/// `!` none, `u32` one, `u64` two, a tuple its length; a `Result`'s `Ok`
+/// type.
 fn returned(ty: &str) -> Option<u64> {
     let t = ty.trim();
     let t = t
@@ -92,6 +93,7 @@ fn returned(ty: &str) -> Option<u64> {
         "u32" | "u16" | "u8" | "i32" | "i16" | "i8" | "bool" => Some(1),
         "u64" | "i64" => Some(2),
         _ if t.starts_with("Ptr<") => Some(1),
+        _ if t.starts_with('(') => Some(t.split(',').count() as u64),
         _ => None,
     }
 }
