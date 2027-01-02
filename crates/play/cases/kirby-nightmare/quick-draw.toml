@@ -1,0 +1,11 @@
+start = "reset"
+before = ["new-file", "solo"]
+
+[[step]]
+keys = "a wait:70 a wait:60"
+expect = ["0x030023d8:u8 == 13"]
+
+# Draw against the first opponent and meet the second (0x0200b048 advances from 0 to 1).
+[[step]]
+keys = "a wait:350 a wait:210"
+expect = ["0x030023d8:u8 == 14", "0x0200b048:u8 == 1"]
