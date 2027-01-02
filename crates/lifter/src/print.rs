@@ -855,9 +855,9 @@ impl<'a> Printer<'a> {
                     },
                     Callee::Cpu(c) => match c {
                         Cpu::Cpsr => "cpsr(g)".into(),
-                        Cpu::SetCpsr => format!("set_cpsr(g, {})", a[0]),
+                        Cpu::SetCpsr => format!("set_cpsr({}, g)", a[0]),
                         Cpu::Spsr => "spsr(g)".into(),
-                        Cpu::SetSpsr => format!("set_spsr(g, {})", a[0]),
+                        Cpu::SetSpsr => format!("set_spsr({}, g)", a[0]),
                         Cpu::Sp => "g.sp".into(),
                         Cpu::SetSp => format!("g.sp = {}", a[0]),
                     },

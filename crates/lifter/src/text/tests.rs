@@ -284,8 +284,9 @@ fn what_c_has_no_place_for_is_printed() {
     }
 }
 
-/// A start-up of two stacks and a handler that calls in another mode do with
-/// the CPU what their trees do, and what they do with it is looked at.
+/// A start-up of two stacks, a handler that calls in another mode and one that
+/// holds interrupts back, its status asked for where it is set, do with the
+/// CPU what their trees do, and what they do with it is looked at.
 #[test]
 fn modes_are_printed() {
     let arm = |all: &[u32]| -> Vec<u16> {
@@ -315,27 +316,35 @@ fn modes_are_printed() {
         0xe3a0_db17, // mov sp, #0x5c00
         0xeaff_fffe, // b to itself
     ]);
-    let (one, two) = (bl(1, 8), bl(3, 8 + handler.len() as i32));
-    // push {lr}; bl handler; bl start; pop {r0}; bx r0; nop
-    let code = [
-        0xb500, one[0], one[1], two[0], two[1], 0xbc01, 0x4700, 0x46c0,
-    ];
-    let code = [&code[..], &handler, &start].concat();
+    let holds = arm(&[
+        0xe150_0001, // cmp r0, r1
+        0xe10f_2000, // mrs r2, cpsr
+        0xe382_2080, // orr r2, r2, #0x80
+        0xe129_f002, // msr cpsr_fc, r2
+        0xe12f_ff1e, // bx lr
+    ]);
+    let second = 10 + handler.len();
+    let third = second + start.len();
+    let calls = [bl(1, third as i32), bl(3, 10), bl(5, second as i32)].concat();
+    // push {lr}; bl holds; bl handler; bl start; pop {r0}; bx r0; nop
+    let code = [&[0xb500], &calls[..], &[0xbc01, 0x4700, 0x46c0]].concat();
+    let code = [&code[..], &handler, &start, &holds].concat();
     let dir = place().with_file_name("text-modes");
     std::fs::create_dir_all(dir.join("names")).unwrap();
     let mut g = game(&code, &[], "");
     std::fs::write(dir.join("rom.gba"), g.rom).unwrap();
-    let at = [AT + 20, AT + 20 + 2 * handler.len() as u32];
+    let at = [10, second, third].map(|i| AT + 4 + 2 * i as u32);
     make(&mut g, &at, &dir).unwrap();
     let said = verdicts(&dir);
-    assert_eq!(said.len(), 2);
+    assert_eq!(said.len(), 3);
     assert!(said.values().all(|v| v.starts_with("same ")), "{said:?}");
     let to = dir.join("game/src/code/rom_08000000.rs");
     let was = std::fs::read_to_string(&to).unwrap();
+    assert!(was.contains("set_cpsr((cpsr(g) | "), "{was}");
     for (k, old, new, why) in [
         (at[0], "g.sp = v2 - 4", "g.sp = v2 - 8", "call 1"),
-        (at[0], "set_cpsr(g, 0x92)", "set_cpsr(g, 0x12)", "call 2"),
-        (at[0], "set_spsr(g, v1)", "set_spsr(g, 5)", "leaves the CPU"),
+        (at[0], "set_cpsr(0x92, g)", "set_cpsr(0x12, g)", "call 2"),
+        (at[0], "set_spsr(v1, g)", "set_spsr(5, g)", "leaves the CPU"),
         (at[1], "g.sp = 0x5c00", "g.sp = 0x5800", "call 2"),
     ] {
         assert_eq!(was.matches(old).count(), 1, "{old} in\n{was}");
