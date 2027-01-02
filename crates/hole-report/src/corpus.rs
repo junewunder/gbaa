@@ -16,7 +16,7 @@
 //! Beside the hard holes is the game's first stop (unit
 //! `native/native-first-stop`): how far its last lift's built program ran
 //! headless, as `just lift` left it in `LIFTS/lift-<name>/metrics.toml`
-//! (`codegen::native::first_stop`; LIFTS defaults to `out`), `-` for a
+//! (`codegen::first_stop`; LIFTS defaults to `out`), `-` for a
 //! game with no lift there. A game that lifts with no hard hole and then
 //! stops still has a hole: that one.
 //!
@@ -198,7 +198,7 @@ pub struct Entry {
     /// None when the child stopped before its report.
     pub line: Option<Line>,
     /// The first stop of the game's last lift
-    /// (`codegen::native::first_stop::Run::summary`); None with no lift.
+    /// (`codegen::first_stop::Run::summary`); None with no lift.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_stop: Option<String>,
 }
@@ -213,7 +213,7 @@ const FIRST_STOP: usize = 2;
 fn first_stop(lifts: &Path, name: &str, now: &str) -> Option<String> {
     let p = lifts.join(format!("lift-{name}")).join("metrics.toml");
     let t = std::fs::read_to_string(p).ok()?;
-    match codegen::native::first_stop::Run::read(&t) {
+    match codegen::first_stop::Run::read(&t) {
         Ok(r) => r.map(|r| match r.commit.as_str() {
             c if c == now => r.summary(),
             "" => format!("{} (lifted at an unknown commit)", r.summary()),
@@ -600,9 +600,9 @@ mod tests {
         // A lift that hasn't been run has none either.
         std::fs::write(lift.join("metrics.toml"), "hard_holes = 2\n").unwrap();
         assert_eq!(first_stop(&dir, "g", "abc1234"), None);
-        let r = codegen::native::first_stop::Run {
+        let r = codegen::first_stop::Run {
             commit: "abc1234".into(),
-            ..codegen::native::first_stop::Run::not_built(600, 2, "")
+            ..codegen::first_stop::Run::not_built(600, 2, "")
         };
         let t = r.write_metrics("hard_holes = 2\n").unwrap();
         std::fs::write(lift.join("metrics.toml"), t).unwrap();

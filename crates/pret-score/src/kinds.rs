@@ -653,7 +653,7 @@ pub fn names_off_line(body: &str, c_names: &BTreeSet<String>, src: &Sources) -> 
     let mut n = 0;
     let mut here: Option<(String, usize)> = None;
     for l in body.lines() {
-        if codegen::native::is_line_note(l) {
+        if crate::is_line_note(l) {
             let s = l.trim()[3..].to_string();
             here = s
                 .rsplit_once(':')

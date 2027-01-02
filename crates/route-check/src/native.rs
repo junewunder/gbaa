@@ -59,6 +59,7 @@
 //! Each binary may be followed by its own flags, space-separated, as
 //! `--same-states` takes them.
 
+use crate::ram::Ram;
 use crate::{Stop, Stop::*, file, tail};
 use native_record::{Frame, Reader, Region};
 use route::{Route, Vars};
@@ -185,12 +186,11 @@ pub fn run(
     let mut stacks = Vec::new();
     if let Some(f) = holes_file(Path::new(""), &r.rom, extra) {
         let text = std::fs::read_to_string(&f).map_err(|e| Bad(format!("{}: {e}", f.display())))?;
-        let h = codegen::native::Holes::parse(&text)
-            .map_err(|e| Bad(format!("{}: {e}", f.display())))?;
-        fixed.extend(holes_copies(&h, &f));
-        stacks = holes_stacks(&h, &f);
+        let ram = Ram::parse(&text, &f).map_err(|e| Bad(format!("{}: {e}", f.display())))?;
+        fixed.extend(ram.copies);
+        stacks = ram.stacks;
         fixed.extend(stacks.iter().cloned());
-        fixed.extend(holes_garbage(&h, &f));
+        fixed.extend(ram.garbage);
     }
     if let Some(f) = &extra.replaced {
         fixed.extend(replaced(f)?);
@@ -495,41 +495,6 @@ fn outside_held((lo, hi): (u32, u32), stacks: &[Skip]) -> Result<(), String> {
     ))
 }
 
-/// The holes file's `[[stack]]`s: stacks outside IWRAM (a task
-/// switcher's), skipped whole as IWRAM's stack is below its lowest sp.
-fn holes_stacks(h: &codegen::native::Holes, file: &Path) -> Vec<Skip> {
-    h.stacks
-        .iter()
-        .map(|s| Skip {
-            start: s.start,
-            end: s.end,
-            why: format!(
-                "a stack outside IWRAM ({}'s [[stack]]): {}",
-                file.display(),
-                s.why
-            ),
-        })
-        .collect()
-}
-
-/// The holes file's `[[garbage]]`: RAM the game writes and never reads
-/// (a struct's padding a whole-struct copy fills from the stack), whose
-/// bytes may differ without the program being wrong.
-fn holes_garbage(h: &codegen::native::Holes, file: &Path) -> Vec<Skip> {
-    h.garbage
-        .iter()
-        .map(|g| Skip {
-            start: g.start,
-            end: g.end,
-            why: format!(
-                "garbage the game never reads ({}'s [[garbage]]): {}",
-                file.display(),
-                g.why
-            ),
-        })
-        .collect()
-}
-
 /// The copies of code out of ROM into IWRAM (agb's `.iwram`): the native
 /// program runs that code as Rust functions and copies none of it. The
 /// whole copy is skipped, so a variable copied with the code (an agb
@@ -571,26 +536,6 @@ fn holes_file(root: &Path, rom: &Path, extra: &Extra) -> Option<PathBuf> {
     ]
     .into_iter()
     .find(|p| p.is_file())
-}
-
-/// The holes file's `[[copy]]` destinations: code the game copies to RAM
-/// itself (by DMA, its own loop), which the lifter lifts at its RAM keys
-/// and the native program runs as Rust, never writing the bytes. The
-/// lifter refuses one that overlaps a static copy, so none is skipped
-/// twice. As with [`code_copies`], the whole copy is skipped.
-fn holes_copies(h: &codegen::native::Holes, file: &Path) -> Vec<Skip> {
-    h.copies_seen
-        .iter()
-        .map(|c| Skip {
-            start: c.dst,
-            end: c.dst + c.len,
-            why: format!(
-                "code the game copies from ROM {:#010x} ({}'s [[copy]])",
-                c.src,
-                file.display()
-            ),
-        })
-        .collect()
 }
 
 fn replaced(path: &str) -> Result<Vec<Skip>, Stop> {
@@ -866,11 +811,10 @@ mod tests {
 
     #[test]
     fn stacks_outside_iwram_must_be_named() {
-        let h = codegen::native::Holes::parse(
-            "[[stack]]\nstart = 0x0203bee0\nend = 0x0203ffe0\nwhy = \"task stacks\"\n",
-        )
-        .unwrap();
-        let stacks = holes_stacks(&h, Path::new("mods/x/holes.toml"));
+        let text = "[[stack]]\nstart = 0x0203bee0\nend = 0x0203ffe0\nwhy = \"task stacks\"\n";
+        let stacks = Ram::parse(text, Path::new("mods/x/holes.toml"))
+            .unwrap()
+            .stacks;
         assert_eq!((stacks[0].start, stacks[0].end), (0x0203_bee0, 0x0203_ffe0));
         assert!(stacks[0].why.contains("task stacks"));
         // Inside, an empty stack's sp at the end included: held.
@@ -898,9 +842,9 @@ len = 0x10
 roots = [0x02010001]
 why = "a Thumb function"
 "#;
-        let h = codegen::native::Holes::parse(text).unwrap();
-        let f = Path::new("mods/x/holes.toml");
-        let skips = holes_copies(&h, f);
+        let skips = Ram::parse(text, Path::new("mods/x/holes.toml"))
+            .unwrap()
+            .copies;
         assert_eq!(
             skips.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(),
             [(0x0300_0C7C, 0x0300_0EAC), (0x0201_0000, 0x0201_0010)]

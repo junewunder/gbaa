@@ -19,12 +19,14 @@
 //! - [`dwarf`]: what a readable block prints from DWARF: names, lines, calls;
 //! - [`modcopy`]: a mod copy: functions cut out as Rust, built back in;
 //! - [`find`]: which functions read or write a struct field;
+//! - [`first_stop`]: how far a built native program ran, and where it stopped;
 //! - [`snapshot`]: the smallest structured function of each shape, printed.
 
 pub mod cfg;
 pub mod dwarf;
 pub mod emit;
 pub mod find;
+pub mod first_stop;
 pub mod fn_diff;
 pub mod func;
 pub mod io_regs;

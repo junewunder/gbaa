@@ -364,7 +364,7 @@ impl Metrics {
     }
 
     /// Read [`Metrics::to_toml`]'s text back, in its order. A table isn't
-    /// a metric: `[run]` is the built program's run (`super::first_stop`).
+    /// a metric: `[run]` is the built program's run (`crate::first_stop`).
     pub fn from_toml(text: &str) -> Result<Metrics, String> {
         let d: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
         d.iter()
@@ -588,6 +588,8 @@ mod tests {
         m.push("blocks", 7);
         m.push("functions", 3);
         assert_eq!(Metrics::from_toml(&m.to_toml()).unwrap(), m);
+        let run = format!("{}[run]\nframes = 2\n", m.to_toml());
+        assert_eq!(Metrics::from_toml(&run).unwrap(), m);
     }
 
     #[test]
