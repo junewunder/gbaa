@@ -1,5 +1,4 @@
-# One of three rooms with 1 at 0x56 of its record, which has the background drawn
-# in another way (0x0200b050 is 2).
+# A room in the sky, with a background of its own kind.
 start = "stage-1-1"
 before = ["by-door"]
 

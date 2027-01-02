@@ -4,7 +4,7 @@
 #                   the room's number, but enough to tell some apart: 64 a new
 #                   game's hub; 41, 40 and 56 stage 1-1's three; 118 its goal
 #                   game, which stays on the way back to the hub; 48 stage
-#                   1-2's first. The room itself is 0x030055ec, see by-door
+#                   1-2's first. The proof of a room is 0x030055ec
 #   0x02004b50:u16  his ability, 0 none: a case sets it to give him one (1 Fire,
 #                   2 Spark, 3 Cutter, 9 Hammer, 21 Light, 25 Star Rod)
 #   0x020055e8:u8   0 until stage 1-1 is cleared, 1 from door 2's opening on
@@ -81,11 +81,9 @@ expect = ["0x030023d8:u8 == 5", "0x03002403:u8 == 2"]
 [[prefix.stars]]
 set = { "0x0200e61a:u8" = 1, "0x0200e620:u8" = 255 }
 
-# A case that goes to a room by its numbers does what a door does: this, then
-# its own first step, which sets the level (0x0300238c, 8 for the hubs), stage
-# (0x030023ec) and room (0x03002468), all from 0, where he comes in, and last
-# 0x03002438 = 3, "to another room". It waits until 0x030055ec holds the record
-# of that room. `gbaa-play sweep` goes to every room so, and its file says more.
+# A case that goes straight to a room starts with this. Its own first step then
+# sets which room and where he comes in, and waits until he is there, as
+# `gbaa-play sweep` does for every room.
 [[prefix.by-door]]
 set = { "0x02006170:u8" = 1, "0x020069f0:u8" = 0, "0x0200af00:u8" = 0 }
 keys = "wait:1"

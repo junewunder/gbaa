@@ -1,4 +1,4 @@
-# A dark room (6 at 0x54 of its record). Light, 21 at 0x02004b50, lights it.
+# A dark room. Light, 21 at 0x02004b50, lights it.
 start = "stage-1-1"
 before = ["by-door"]
 
