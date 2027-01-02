@@ -1937,10 +1937,14 @@ fn an_index_loaded_again_has_its_limit() {
     let data = [0x0200_0000, at + 8, AT + 20, AT + 20];
     let g = game(&code, &data, "");
     let l = lift(&g, AT | 1).unwrap();
-    let is = "the index of a table is as it was when it was checked";
+    let is = crate::tables::INDEX;
     assert!(l.values.assumed.contains(is));
     let said = all(&g, &[AT | 1], Level::Tree, 40);
-    assert!(matches!(said[0].1, Said::Agrees(_)), "{said:?}");
+    let rests = |v: &Verdict| v.trusts == [is];
+    assert!(
+        matches!(&said[0].1, Said::AgreesIf(v) if rests(v)),
+        "{said:?}"
+    );
 }
 
 /// Of a table's ways out, too, the one that no index leads to is told, though
@@ -2001,9 +2005,10 @@ fn a_tables_limit_is_the_check_before_it() {
     let at = AT + 2 * code.len() as u32;
     let g = game(&code, &[0x0200_0000, at + 8, AT + 36, AT + 38], "");
     let said = all(&g, &[AT | 1], Level::Tree, 40);
-    let Said::Agrees(v) = &said[0].1 else {
+    let Said::AgreesIf(v) = &said[0].1 else {
         panic!("{said:?}");
     };
+    assert_eq!(v.trusts, [crate::tables::INDEX]);
     assert!(v.unreached.is_empty() && v.untaken.is_empty(), "{v:?}");
 }
 
@@ -2215,9 +2220,10 @@ fn a_tables_own_targets_are_blocks() {
     let g = game(&code, &[0x0200_0000, at + 8, AT + 20, AT + 22], "");
     assert!(!g.blocks.contains_key(&(AT + 23)));
     let said = all(&g, &[AT | 1], Level::Tree, 40);
-    let Said::Agrees(v) = &said[0].1 else {
+    let Said::AgreesIf(v) = &said[0].1 else {
         panic!("{said:?}");
     };
+    assert_eq!(v.trusts, [crate::tables::INDEX]);
     assert!(v.unreached.is_empty() && v.untaken.is_empty(), "{v:?}");
 }
 

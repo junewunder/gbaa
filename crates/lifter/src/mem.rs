@@ -163,8 +163,8 @@ pub struct Mem {
     pub asks: Option<crate::lent::Asks>,
     /// What ARM code goes through, if asked for.
     pub steps: Option<crate::carried::Steps>,
-    /// Code in work RAM, which stays as it is, and whether anything was to be
-    /// put there.
+    /// Code in work RAM, which stays as it is, and whether anything else was to
+    /// be put there.
     pub code: std::ops::Range<u32>,
     pub over: bool,
     decoded: Decoded,
@@ -265,7 +265,8 @@ impl Mem {
     }
     pub fn put(&mut self, a: u32, v: u8) {
         if self.code.contains(&real(a)) {
-            self.over = true;
+            // The same again is its copy being put there.
+            self.over |= self.get(real(a)) != v;
             return;
         }
         let a = real(a);

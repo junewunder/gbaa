@@ -277,8 +277,11 @@ impl Frame {
     fn wrote(&mut self, c: &Checker, mem: &Mem, from: usize) {
         let mut at: Vec<u32> = mem.undo[from..].iter().map(|u| u.0).collect();
         at.retain(|a| a % 4 == 0 || stack(*a));
+        let word = |a: u32| (0..4).fold(0, |s, i| s | (mem.get((a & !3) + i) as u32) << (8 * i));
+        // A `push` of registers it has to give back.
+        let keeps = at.iter().any(|&a| self.saved[4..].contains(&word(a)));
         for a in at {
-            let word = (0..4).fold(0, |s, i| s | (mem.get((a & !3) + i) as u32) << (8 * i));
+            let word = word(a);
             if !stack(a) || c.in_obj(a) {
                 // Where others look: an address put here is out.
                 if stack(word) && a % 4 == 0 {
@@ -286,10 +289,11 @@ impl Frame {
                 }
             } else if !(SP - c.arm.deep..SP).contains(&a) {
                 // A wild pointer's doing, and no frame of ours.
-            } else if (0..4)
-                .any(|r| self.saved[r] == word && c.f.sig.takes(At::Reg(r as u8)).is_none())
+            } else if keeps
+                && (0..4)
+                    .any(|r| self.saved[r] == word && c.f.sig.takes(At::Reg(r as u8)).is_none())
             {
-                // A register that has nothing, put by to make room.
+                // A register that has nothing, put by there to make room.
                 self.put.remove(&(a & !3));
             } else if c.arm.loads.contains(&(a & !3)) || self.saved[4..].contains(&word) {
                 self.put.remove(&(a & !3));
@@ -528,6 +532,8 @@ impl Checker<'_> {
         // between, it always will.
         let (mut then, mut there) = (None, 0);
         let (mut here, mut block) = (0..0, 0..0);
+        // Set also by what a real callee does.
+        mem.over = false;
         for n in 0..STEPS {
             if mem.spent() {
                 return Err(SPENT);
@@ -605,7 +611,6 @@ impl Checker<'_> {
                 asks.before(at, &cpu.r, &instr);
             }
             let next = at + size(&cpu);
-            mem.over = false;
             cpu.execute_decoded(mem, instr);
             if mem.over {
                 return Err(Bad::Other("the code writes over itself"));
