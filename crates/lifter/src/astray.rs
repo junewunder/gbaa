@@ -93,6 +93,9 @@ pub fn astray(g: &Game) -> Vec<String> {
 
 /// What is said of something inside a function that its print doesn't have,
 /// or that has no print: of one that isn't converted there is its name.
+/// How far from an address in a register a load or store can be.
+const NEAR: u32 = 0x1000;
+
 fn unseen(g: &Game, out: &mut BTreeSet<String>) {
     let inside = |t: &Thing| match t {
         Thing::Module(f) | Thing::Spot(Spot::Param(f, _)) => Some((*f, false)),
@@ -344,7 +347,7 @@ fn unused(g: &Game, out: &mut BTreeSet<String>) {
             }
         }
     }
-    for a in globals {
+    for &a in &globals {
         let size = g
             .datum(a)
             .map_or(1, |(at, t)| (at + g.size(&t)).saturating_sub(a));
@@ -354,8 +357,15 @@ fn unused(g: &Game, out: &mut BTreeSet<String>) {
             .chain(g.datum(a).map(|d| d.0))
             .collect();
         let mut by = consts.range(all.clone()).flat_map(|c| c.1);
+        let after: Vec<u32> = globals
+            .range(a + 1..a.saturating_add(NEAR))
+            .copied()
+            .collect();
         let why = match () {
             _ if by.clone().any(|k| names(k, &asked)) => continue,
+            _ if !after.is_empty() && by.clone().any(|k| names(k, &after)) => {
+                "the print only has others after it, found from its address"
+            }
             _ if by.any(shows) => "the print has it only as a number, which may be no address",
             _ if consts.range(all.clone()).next().is_some()
                 || words.range(all).next().is_some() =>

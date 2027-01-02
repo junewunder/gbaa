@@ -417,6 +417,12 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
             return stays("uses what not every way sets".into());
         }
         Said::AgreesIf(v) if !v.sure => return stays("agrees only if a guess is right".into()),
+        Said::AgreesIf(v) if v.unfilled.values().any(|by| !by) => {
+            return stays("lends a callee that no run got through what not every way fills".into());
+        }
+        Said::AgreesIf(v) if !v.unfilled.is_empty() => {
+            return stays("lends through a pointer what not every way fills".into());
+        }
         Said::AgreesIf(v) | Said::Agrees(v) => v,
     };
     if v.rests.iter().any(|r| r.1 == "differs") {
@@ -446,8 +452,13 @@ fn form(g: &Game, k: u32, s: &Said, needs: Option<&str>) -> Form {
     let assumed = g.values[&k].as_ref().map(|f| f.assumed.clone());
     let unseen = [
         (!v.unreached.is_empty(), "code no run reached"),
+        (
+            v.skipped().next().is_some(),
+            "a way out of a branch no run took",
+        ),
         (v.spent, "stopped early"),
         (!v.ends, "never comes back"),
+        (v.carries > 0, "carries bytes nobody set"),
         (void, "a caller reads r0 of one said to return nothing"),
     ];
     let endless = g.values[&k].as_ref().map_or(vec![], waits::endless);
